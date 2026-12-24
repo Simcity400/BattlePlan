@@ -3,51 +3,51 @@ namespace widget.lanes
 
 /// The lanes of a layout as a list. What is in a lane belongs to it, and the legend to the last one.
 @derive(Copy)
-pub struct LaneRows { pub given: view LanesGiven, pub laid: view LanesLayout }
+pub struct Rows { pub given: view Given, pub laid: view Layout }
 /// What a key of the body stands for.
-pub fn LaneRows.target(rows: LaneRows, key: draw.marks.Key) -> Option<LaneTarget> { target_at(rows.given.now, rows.laid, key) }
-priv fn target_at(own: Lanes, l: LanesLayout, key: draw.marks.Key) -> Option<LaneTarget> {
+pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> { target_at(rows.given.now, rows.laid, key) }
+priv fn target_at(own: Lanes, l: Layout, key: draw.marks.Key) -> Option<Target> {
     for lane in own.lanes {
         if lane.is_section { continue }
         let name = lane.key.text
-        if LaneTarget.Lane(name.clone()).key() == key { return .Some(.Lane(name.clone())) }
-        if LaneTarget.Remove(name.clone()).key() == key { return .Some(.Remove(name.clone())) }
-        if l.geo.values is .Some(_) { if LaneTarget.Readout(name.clone()).key() == key { return .Some(.Readout(name.clone())) } }
+        if Target.Lane(name.clone()).key() == key { return .Some(.Lane(name.clone())) }
+        if Target.Remove(name.clone()).key() == key { return .Some(.Remove(name.clone())) }
+        if l.geo.values is .Some(_) { if Target.Readout(name.clone()).key() == key { return .Some(.Readout(name.clone())) } }
     }
-    for hit in l.keys.hits { if LaneTarget.Legend(hit.id.clone()).key() == key { return .Some(.Legend(hit.id.clone())) } }
+    for hit in l.keys.hits { if Target.Legend(hit.id.clone()).key() == key { return .Some(.Legend(hit.id.clone())) } }
     for lane in own.lanes { if tile_target(own, lane, key) is .Some(target) { return .Some(target) } }
     .None
 }
-priv fn tile_target(own: Lanes, lane: Lane, key: draw.marks.Key) -> Option<LaneTarget> {
+priv fn tile_target(own: Lanes, lane: Lane, key: draw.marks.Key) -> Option<Target> {
     if lane.is_section { return .None }
-    for run in lane.runs { let target = LaneTarget.Run(lane.key.text.clone(), run.start); if target.key() == key { return .Some(target) } }
-    for hole in holes_of(own, lane) { let target = LaneTarget.Hole(lane.key.text.clone(), hole.first); if target.key() == key { return .Some(target) } }
+    for run in lane.runs { let target = Target.Run(lane.key.text.clone(), run.start); if target.key() == key { return .Some(target) } }
+    for hole in holes_of(own, lane) { let target = Target.Hole(lane.key.text.clone(), hole.first); if target.key() == key { return .Some(target) } }
     .None
 }
-impl widget.core.Rows for LaneRows {
-    fn row_count(rows: LaneRows) -> u64 { rows.given.now.lanes.len() }
-    fn key(rows: LaneRows, at: u64) -> draw.marks.Key { LaneTarget.Lane(rows.given.now.lanes[at].key.text.clone()).key() }
-    fn place(rows: LaneRows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.given.now, rows.laid, key) }
-    fn is_heading(rows: LaneRows, at: u64) -> bool { rows.given.now.lanes[at].is_section }
-    fn span(rows: LaneRows, at: u64) -> (f32, f32) { if at < rows.laid.tops.len() { rows.laid.tops[at] } else { (0.0, 0.0) } }
-    fn name(rows: LaneRows, at: u64) -> str { known_name(rows.given.now.lanes[at].name) }
-    fn track(rows: LaneRows) -> widget.core.Track { track_of(rows.laid) }
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.given.now.lanes.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { Target.Lane(rows.given.now.lanes[at].key.text.clone()).key() }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.given.now, rows.laid, key) }
+    fn is_heading(rows: Rows, at: u64) -> bool { rows.given.now.lanes[at].is_section }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { if at < rows.laid.tops.len() { rows.laid.tops[at] } else { (0.0, 0.0) } }
+    fn name(rows: Rows, at: u64) -> str { known_name(rows.given.now.lanes[at].name) }
+    fn track(rows: Rows) -> widget.core.Track { track_of(rows.laid) }
 }
 priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(text) => "${text.text()}", .Part { value: text, .. } => "${text.text()}", .Absent { .. } => "" } }
-priv fn row_of_key(own: Lanes, l: LanesLayout, key: draw.marks.Key) -> Option<u64> {
+priv fn row_of_key(own: Lanes, l: Layout, key: draw.marks.Key) -> Option<u64> {
     let .Some(target) = target_at(own, l, key) else { return .None }
     if target.lane() is .Some(lane) { return own.position(lane) }
     .Some(if l.order.is_empty() { 0 } else { l.order[l.order.len() - 1] })
 }
 /// What a hover card speaks of; nothing while a lane is held.
-pub fn LaneRows.pointed(rows: LaneRows, state: LanesState, list: widget.core.ListState) -> Option<draw.marks.Key> { if is_held(state) { .None } else { list.pointed(rows) } }
+pub fn Rows.pointed(rows: Rows, state: State, list: widget.core.ListState) -> Option<draw.marks.Key> { if is_held(state) { .None } else { list.pointed(rows) } }
 
 /// The option that keeps the order of the lanes, and the one that lists them.
 pub const ORDER_OPTION: str = "laneOrder"
 pub const PICKS_OPTION: str = "regions"
 
 /// Obeys an input. What it asks of the page is answered.
-pub fn obey_lanes(mut w: widget.core.Widget, mut state: LanesState, given: LanesGiven, l: LanesLayout, input: widget.core.Input, cx: widget.core.Cx) -> Vec<widget.family.Intent> {
+pub fn obey_lanes(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input, cx: widget.core.Cx) -> Vec<widget.family.Intent> {
     let own = given.now
     let f = cx.styles.frame
     let asked: Vec<widget.family.Intent> = []
@@ -77,23 +77,23 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: LanesState, given: Lanes
     }
     // Without lanes there is nothing to walk to; the list of the core does not know lists without rows.
     let event: Option<widget.core.ListEvent> = .None
-    if !(own.lanes.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, LaneRows { given, laid: l }, f) }
+    if !(own.lanes.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, Rows { given, laid: l }, f) }
     if event is .Some(meant) { if meant is .Activate(key) { if target_at(own, l, key) is .Some(target) { choose(mut state, own, l, target, mut asked) } } else { asked.push(.Menu) } }
     // Another picture only when something of it is another one: not for every step of the pointer.
     if is_held(before) || is_held(state) { if before.drag != state.drag { state.revision += 1 } }
     if before.order != state.order || before.is_legend_open != state.is_legend_open || hour_under(own, l.geo, state) != l.hover { state.revision += 1 }
     asked
 }
-priv fn is_held(state: LanesState) -> bool { if state.drag is .Some(drag) { drag.is_moved } else { false } }
-priv fn grabbed(own: Lanes, l: LanesLayout, at: draw.marks.Point, over: Option<widget.core.Over>, button: widget.core.Button) -> Option<LaneDrag> {
+priv fn is_held(state: State) -> bool { if state.drag is .Some(drag) { drag.is_moved } else { false } }
+priv fn grabbed(own: Lanes, l: Layout, at: draw.marks.Point, over: Option<widget.core.Over>, button: widget.core.Button) -> Option<Drag> {
     let .Some(hit) = over else { return .None }
     let count: u64 = 0
     for lane in own.lanes { if !lane.is_section { count += 1 } }
     if !(button is .Primary) || count < 2 { return .None }
-    for i in 0..own.lanes.len() { if !own.lanes[i].is_section && LaneTarget.Lane(own.lanes[i].key.text.clone()).key() == hit.key { return .Some(LaneDrag { lane: own.lanes[i].key.text.clone(), from: at, at, grab: at.y - lane_box(l, i).y0, is_moved: false }) } }
+    for i in 0..own.lanes.len() { if !own.lanes[i].is_section && Target.Lane(own.lanes[i].key.text.clone()).key() == hit.key { return .Some(Drag { lane: own.lanes[i].key.text.clone(), from: at, at, grab: at.y - lane_box(l, i).y0, is_moved: false }) } }
     .None
 }
-priv fn choose(mut state: LanesState, own: Lanes, l: LanesLayout, target: LaneTarget, mut asked: Vec<widget.family.Intent>) {
+priv fn choose(mut state: State, own: Lanes, l: Layout, target: Target, mut asked: Vec<widget.family.Intent>) {
     if target is .Remove(gone) {
         let keys: Vec<str> = []
         for i in l.order { if !own.lanes[i].is_section && own.lanes[i].key.text != gone { keys.push(own.lanes[i].key.text.clone()) } }
@@ -106,7 +106,7 @@ priv fn choose(mut state: LanesState, own: Lanes, l: LanesLayout, target: LaneTa
     }
     if opened_by(own, target) is .Some(into) { asked.push(.Drill(into)) }
 }
-priv fn opened_by(own: Lanes, target: LaneTarget) -> Option<widget.core.Into> {
+priv fn opened_by(own: Lanes, target: Target) -> Option<widget.core.Into> {
     if target is .Remove(_) | .Legend(_) { return .None }
     let .Some(lane) = target.lane() else { return .None }
     let .Some(drill) = own.spec.drill else { return .None }
@@ -114,7 +114,7 @@ priv fn opened_by(own: Lanes, target: LaneTarget) -> Option<widget.core.Into> {
 }
 
 /// What is drawn, for scripts.
-pub fn LanesLayout.drawn_facts(l: LanesLayout) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas } {
+pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas } {
     let out: Vec<widget.family.Drawn> = []
     for p in l.visible {
         if p.is_section { continue }
@@ -133,17 +133,17 @@ pub fn LanesLayout.drawn_facts(l: LanesLayout) -> Vec<widget.family.Drawn> needs
 }
 
 /// The key of the stop of the keyboard with this number in `BodyLaid.stops`.
-pub fn LanesLayout.stop_key(l: LanesLayout, n: u64) -> Option<draw.marks.Key> { if n < l.keys.hits.len() { .Some(LaneTarget.Legend(l.keys.hits[n].id.clone()).key()) } else { .None } }
+pub fn Layout.stop_key(l: Layout, n: u64) -> Option<draw.marks.Key> { if n < l.keys.hits.len() { .Some(Target.Legend(l.keys.hits[n].id.clone()).key()) } else { .None } }
 /// The hover card of a place, if it says more than the body does or a click does something. `is_under`: the pointer is on it,
 /// and not only the keyboard.
-pub fn lanes_card(given: LanesGiven, l: LanesLayout, key: draw.marks.Key, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+pub fn lanes_card(given: Given, l: Layout, key: draw.marks.Key, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(target) = target_at(given.now, l, key) else { return .None }
     let .Some(tip) = card_of(given.now, l, target, cx) else { return .None }
     if is_under { if opened_by(given.now, target) is .Some(into) { let intents: Vec<widget.family.Intent> = [.Drill(into)]; if widget.family.click_of(intents) is .Some(click) { tip.click = .Some(click) } } }
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
-priv fn card_of(own: Lanes, l: LanesLayout, target: LaneTarget, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn card_of(own: Lanes, l: Layout, target: Target, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     if target is .Legend(id) { return l.keys.tip(id) }
     let .Some(key) = target.lane() else { return .None }
     let .Some(i) = own.position(key) else { return .None }
@@ -178,7 +178,7 @@ priv fn card_of(own: Lanes, l: LanesLayout, target: LaneTarget, cx: widget.core.
     .Some(tip.shown_at(own.hour).told())
 }
 /// What a lane says at an hour. `has_score`: with what both sides counted then.
-priv fn reading_row(own: Lanes, l: LanesLayout, lane: Lane, hour: i32, label: str, has_score: bool) -> widget.core.TipRow needs { value.missing.Met } {
+priv fn reading_row(own: Lanes, l: Layout, lane: Lane, hour: i32, label: str, has_score: bool) -> widget.core.TipRow needs { value.missing.Met } {
     if gap_index(own, hour) is .Some(_) { return text_row(label, value.missing.NOT_RECORDED) }
     let nothing = widget.core.TipRow { label: label.clone(), tip: .NotApplicable }
     let .Some(i) = run_at(own, lane, hour) else { return nothing }
@@ -200,7 +200,7 @@ priv fn scored(tip: widget.core.TipValue, score: Score) -> widget.core.TipValue 
     }
 }
 /// All lanes at the hour under the pointer, at most as many as a card has room for, with the one that is pointed at.
-priv fn crosshair_card(own: Lanes, l: LanesLayout, pointed: u64, under: (i32, f32), cx: widget.core.Cx) -> widget.core.Tooltip needs { value.missing.Met } {
+priv fn crosshair_card(own: Lanes, l: Layout, pointed: u64, under: (i32, f32), cx: widget.core.Cx) -> widget.core.Tooltip needs { value.missing.Met } {
     let rows: Vec<widget.core.TipRow> = []
     for p in l.visible {
         if p.is_section { continue }

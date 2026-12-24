@@ -53,11 +53,11 @@ priv fn a_part(key: str, parent: Option<str>, units: i64) -> Part { Part { key: 
 priv fn losses(form: Form, move parts: Vec<Part>) -> Breakdown {
     let whole: i64 = 0
     for part in parts { if part.parent is .None { if part.figure.figure() is .Some(x) { whole += x.approx_f64().to_i64() } } }
-    Breakdown { hour: HOUR, spec: BreakdownSpec { form, label: "Losses", title: "Losses", whole: amount(whole) }, parts }
+    Breakdown { hour: HOUR, spec: Spec { form, label: "Losses", title: "Losses", whole: amount(whole) }, parts }
 }
 priv fn three(form: Form) -> Breakdown { losses(form, [a_part("a", .None, 50), a_part("b", .None, 30), a_part("b\u{1f}c", .Some("b"), 20), a_part("b\u{1f}d", .Some("b"), 10), a_part("e", .None, 20)]) }
-priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: BreakdownGiven, opened: Opened, laid: Option<BreakdownLayout> }
-priv fn Page.of(move now: Breakdown) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: BreakdownGiven { now, stamp: draw.marks.Stamp { bits: 1 } }, opened: Opened.new(), laid: .None } }
+priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: Given, opened: Opened, laid: Option<Layout> }
+priv fn Page.of(move now: Breakdown) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: Given { now, stamp: draw.marks.Stamp { bits: 1 } }, opened: Opened.new(), laid: .None } }
 priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if page.opened.follow(page.own.now) { page.w.list = widget.core.ListState {} }
     page.given.data = .Some(page.own.picture(page.opened))
@@ -72,7 +72,7 @@ priv fn refusal(own: Breakdown) -> str { match (try own.check()) { .Ok(_) => "",
 test "a breakdown that would lie is refused, and says where it is wrong" {
     let own = three(.Parts)
     assert refusal(own) == ""
-    assert refusal(Breakdown { spec: BreakdownSpec { label: " ", ..own.spec.clone() }, ..own.clone() }).contains("label is blank")
+    assert refusal(Breakdown { spec: Spec { label: " ", ..own.spec.clone() }, ..own.clone() }).contains("label is blank")
     assert refusal(losses(.Parts, [a_part("a", .None, 1), a_part("a", .None, 1)])).contains("share the key")
     assert refusal(losses(.Parts, [a_part("a", .Some("b"), 1)])).contains("does not hold")
     assert refusal(losses(.Parts, [a_part("a", .Some("b"), 1), a_part("b", .None, 1)])).contains("not listed under")

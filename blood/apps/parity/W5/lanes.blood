@@ -29,7 +29,7 @@ priv fn read_lanes(mut g: Given) -> widget.lanes.Lanes {
     let scale = g.scale()
     let categories = g.all({ mut g => g.category() })
     let start = g.int().to_i32()
-    let s = widget.lanes.LanesSpec { scale, categories, start, end: g.int().to_i32() }
+    let s = widget.lanes.Spec { scale, categories, start, end: g.int().to_i32() }
     for _ in 0..g.number() { let first = g.int().to_i32(); s.gaps.push(widget.lanes.Gap { first, last: g.int().to_i32() }) }
     if g.flag() { s.empty = .Some(read_empty(mut g)) }
     s.legend = a_place(g.word())
@@ -39,17 +39,17 @@ priv fn read_lanes(mut g: Given) -> widget.lanes.Lanes {
     s.scores = g.maybe_word()
     if g.flag() { let own = g.figure(); s.ships = .Some((own, g.figure())) }
     let own = widget.lanes.Lanes { hour, spec: s, lanes: g.all({ mut g => read_lane(mut g) }) }
-    own.check() catch { widget.heat.HeatRefused { why, .. } => { assert why.is_empty() } }
+    own.check() catch { widget.heat.Refused { why, .. } => { assert why.is_empty() } }
     own
 }
 
-pub struct LanesHeld { priv given: Option<widget.lanes.LanesGiven>, priv state: widget.lanes.LanesState, priv drilling: widget.core.Drilling, pub laid: Option<widget.lanes.LanesLayout> }
-pub fn LanesHeld.new() -> LanesHeld { LanesHeld { given: .None, state: widget.lanes.LanesState.new(), drilling: widget.core.Drilling.rooted([]), laid: .None } }
+pub struct LanesHeld { priv given: Option<widget.lanes.Given>, priv state: widget.lanes.State, priv drilling: widget.core.Drilling, pub laid: Option<widget.lanes.Layout> }
+pub fn LanesHeld.new() -> LanesHeld { LanesHeld { given: .None, state: widget.lanes.State.new(), drilling: widget.core.Drilling.rooted([]), laid: .None } }
 pub fn LanesHeld.read(mut held: LanesHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_lanes(mut g)
     let next: Option<widget.lanes.Lanes> = if g.flag() { .Some(read_lanes(mut g)) } else { .None }
     let hour = now.hour
-    held.given = .Some(widget.lanes.LanesGiven { now, next, stamp: draw.marks.Stamp { bits: rows } })
+    held.given = .Some(widget.lanes.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
     hour
 }
 pub fn LanesHeld.ready(mut held: LanesHeld, mut given: widget.core.WidgetGiven) {
@@ -77,7 +77,7 @@ pub fn LanesHeld.card(held: LanesHeld, w: widget.core.Widget, stop: Option<u64>)
     let .Some(laid) = held.laid else { return .None }
     if stop is .Some(n) { return if laid.stop_key(n) is .Some(key) { .Some((key, false)) } else { .None } }
     let .Some(own) = held.given else { return .None }
-    let .Some(key) = (widget.lanes.LaneRows { given: own, laid }).pointed(held.state, w.list) else { return .None }
+    let .Some(key) = (widget.lanes.Rows { given: own, laid }).pointed(held.state, w.list) else { return .None }
     .Some((key, w.list.hover == .Some(key)))
 }
 pub fn LanesHeld.tip(held: LanesHeld, key: draw.marks.Key, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { value.missing.Met } {

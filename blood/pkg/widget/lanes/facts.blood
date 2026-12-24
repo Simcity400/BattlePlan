@@ -174,13 +174,13 @@ priv fn exact_where_cut(text: value.format.Formatted) -> value.format.Formatted 
     if out.unabbreviated.contains("<") && !out.exact.is_empty() { out.unabbreviated = text.exact.clone() }
     out
 }
-priv fn category_row(own: Lanes, key: str, move row: widget.core.TipRow, legend: widget.heat.HeatLegend) -> widget.core.TipRow {
+priv fn category_row(own: Lanes, key: str, move row: widget.core.TipRow, legend: widget.heat.Legend) -> widget.core.TipRow {
     if named(own, key) is .Some(i) { row.art = own.spec.categories[i].art.clone() }
     row.swatch = legend.swatch(key)
     row
 }
 /// What a tile is, in one row.
-priv fn tile_row(own: Lanes, tile: Tile, label: str, legend: widget.heat.HeatLegend, hides: bool) -> widget.core.TipRow needs { value.missing.Met } {
+priv fn tile_row(own: Lanes, tile: Tile, label: str, legend: widget.heat.Legend, hides: bool) -> widget.core.TipRow needs { value.missing.Met } {
     match tile {
         .Level(figure) => {
             let row = widget.core.TipRow.of(label, exact_where_cut(value.format.printed(figure, own.spec.scale.format)))
@@ -202,7 +202,7 @@ priv fn tile_row(own: Lanes, tile: Tile, label: str, legend: widget.heat.HeatLeg
     }
 }
 /// The same with a row for each share.
-priv fn tile_rows(own: Lanes, tile: Tile, label: str, legend: widget.heat.HeatLegend) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+priv fn tile_rows(own: Lanes, tile: Tile, label: str, legend: widget.heat.Legend) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
     let .Parts(parts) = tile else { return Vec.filled(1, tile_row(own, tile, label, legend, false)) }
     let rows: Vec<widget.core.TipRow> = []
     for part in parts {

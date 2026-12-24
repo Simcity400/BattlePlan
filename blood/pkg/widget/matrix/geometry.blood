@@ -4,7 +4,6 @@ namespace widget.matrix
 /// Where everything is. `top`: of the heads of the columns. `grid`: the cells. `rest`: how much of the margin is for what lies
 /// outside the columns. `has_short_margin` and `is_narrow`: figures are written shorter. `cell`: how wide and high one is.
 /// `gutter`: how wide the names are. `head_flag`: the size of the flags over the columns.
-@derive(Copy)
 priv struct Geo {
     body: draw.marks.Rect
     size: widget.core.Size
@@ -72,6 +71,7 @@ priv fn head_widths(own: Matrix, cx: widget.core.Cx) -> Vec<HeadWidth> needs { d
     out
 }
 /// The widest of all rows that are shown. `rests`: of what lies outside the columns. `has_rest`: there is any of that.
+@derive(Copy)
 priv struct Widest { name: f32, margins: (f32, f32), rests: (f32, f32), has_rest: bool, has_art: bool, is_all_flags: bool, least_name: f32 }
 priv fn widest_of(own: Matrix, grid: Grid, heads: [HeadWidth], cx: widget.core.Cx) -> Widest needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.heat_matrix
@@ -129,10 +129,10 @@ priv fn least_cell(own: Matrix, census: Census, is_narrow: bool, cx: widget.core
     (widest + cell_padding(is_narrow, cx) + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap)
 }
 
-priv fn legend_of(own: Matrix, grid: Grid, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> widget.heat.HeatLegend needs { value.missing.Met, sys.maths.C64 } {
+priv fn legend_of(own: Matrix, grid: Grid, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> widget.heat.Legend needs { value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let spec = own.spec
-    let legend = widget.heat.HeatLegend { states: widget.heat.states_of(census.met) }
+    let legend = widget.heat.Legend { states: widget.heat.states_of(census.met) }
     for category in spec.categories {
         let colour = widget.heat.category_colour(category, dealt, cx) ?? cx.ink(st.track_ground)
         legend.entries.push(widget.heat.LegendItem { label: category.label.clone(), look: .Fill(colour), art: category.art.clone(), id: .Some(category.key.clone()), hidden: spec.hidden.contains(category.key) })
@@ -164,7 +164,7 @@ priv fn headed(gutter: f32, is_all_flags: bool, least: f32, flag: f32, cx: widge
     let st = cx.styles.heat_matrix
     if is_all_flags && !(cx.names && least <= size_of(gutter - flag - st.pad)) { (st.flag_w + st.head_gap).min(gutter) } else { gutter }
 }
-priv fn geometry(own: Matrix, grid: Grid, body: draw.marks.Rect, legend: widget.heat.HeatLegend, census: Census, heads: [HeadWidth], is_expanded: bool, cx: widget.core.Cx) -> (Geo, widget.heat.LegendPlaced) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn geometry(own: Matrix, grid: Grid, body: draw.marks.Rect, legend: widget.heat.Legend, census: Census, heads: [HeadWidth], is_expanded: bool, cx: widget.core.Cx) -> (Geo, widget.heat.LegendPlaced) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let f = cx.styles.frame
     let format = own.spec.scale.format

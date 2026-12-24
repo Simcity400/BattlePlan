@@ -3,7 +3,7 @@ namespace widget.lanes
 
 /// Where everything is. `start` and `end`: the hours at both ends of the plot. `values`: the column of readings, and
 /// `now_band` the place of the word above it, if that is not on the axis. `is_stacked`: names stand above their tracks.
-@derive(Copy, Eq)
+@derive(Eq)
 priv struct Geo {
     body: draw.marks.Rect
     legend: Option<(draw.marks.Rect, widget.core.LegendAt)>
@@ -80,7 +80,7 @@ priv struct LevelMotion { entering: Vec<str>, arrived: Vec<str>, grow: Option<dr
 
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout. `base`: the lanes without the one that is
 /// held in another place. `rooms`: what the dates on chips need.
-pub struct LanesLayout {
+pub struct Layout {
     priv geo: Geo
     priv scroll: f32
     priv window: f32
@@ -89,7 +89,7 @@ pub struct LanesLayout {
     priv base: Vec<u64>
     priv order: Vec<u64>
     priv ramp: widget.heat.Ramp
-    priv legend: widget.heat.HeatLegend
+    priv legend: widget.heat.Legend
     priv keys: widget.heat.LegendPlaced
     priv ticks: Vec<AxisWord>
     priv grid: Vec<f32>
@@ -105,7 +105,7 @@ pub struct LanesLayout {
     priv rooms: value.date.SlotWidths
     priv lanes: Vec<str>
     priv is_opened: bool
-    priv spec: LanesSpec
+    priv spec: Spec
     priv census: Census
     /// How many parts have been numbered.
     priv numbered: u64
@@ -114,16 +114,16 @@ pub struct LanesLayout {
     priv list: widget.core.ListState
 }
 /// Where a lane is on the sheet.
-priv fn lane_box(l: LanesLayout, at: u64) -> draw.marks.Rect {
+priv fn lane_box(l: Layout, at: u64) -> draw.marks.Rect {
     let own = l.tops[at]
     let y = l.geo.rows_top + own.0 - l.scroll
     l.geo.body.with_y(y, y + own.1)
 }
-priv fn track_of(l: LanesLayout) -> widget.core.Track from { l } { widget.core.Track.of(l.starts, l.geo.extent, l.geo.viewport) }
+priv fn track_of(l: Layout) -> widget.core.Track from { l } { widget.core.Track.of(l.starts, l.geo.extent, l.geo.viewport) }
 
-priv fn legend_of(own: Lanes, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> widget.heat.HeatLegend needs { value.missing.Met, sys.maths.C64 } {
+priv fn legend_of(own: Lanes, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> widget.heat.Legend needs { value.missing.Met, sys.maths.C64 } {
     let spec = own.spec
-    let legend = widget.heat.HeatLegend { states: widget.heat.states_of(census.met), states_last: true }
+    let legend = widget.heat.Legend { states: widget.heat.states_of(census.met), states_last: true }
     for i in 0..spec.categories.len() {
         let c = spec.categories[i]
         let look: widget.heat.Sample = if widget.heat.category_colour(c, dealt, cx) is .Some(colour) { .Fill(colour) } else { .Outline(cx.ink(cx.styles.heat_lanes.track_ground)) }
@@ -146,7 +146,7 @@ priv fn wanted_name(names: [str], has_flags: bool, cx: widget.core.Cx) -> f32 ne
 }
 /// The heights of all rows together, without the gap behind the last.
 priv fn rows_extent(lanes: u64, sections: u64, row: f32, section: f32, gap: f32) -> f32 { size_of(lanes.to_f32() * (row + gap) + sections.to_f32() * section - gap) }
-priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.HeatLegend, readings: [Reading], cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met } {
+priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, readings: [Reading], cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.heat_lanes
     let f = cx.styles.frame
     let row = cx.styles.legend.row_height
@@ -232,7 +232,7 @@ priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.HeatLege
 priv fn day_begun(hour: i32) -> i32 { if game.time.game_date(hour) is .Some(date) { hour - date.hour.to_i32() + 1 } else { hour } }
 
 /// The lanes in the order they are shown, without the one that is held in the hand.
-priv fn shown_order(own: Lanes, state: LanesState) -> Vec<u64> {
+priv fn shown_order(own: Lanes, state: State) -> Vec<u64> {
     let order = [i for i in 0..own.lanes.len()]
     let .Some(keys) = state.order else { return order }
     let placed: Vec<u64> = []
@@ -240,7 +240,7 @@ priv fn shown_order(own: Lanes, state: LanesState) -> Vec<u64> {
     if placed.len() == order.len() { placed } else { order }
 }
 /// Puts the lane that is held where it is over the others. Answers which one that is.
-priv fn put_held(mut order: Vec<u64>, own: Lanes, state: LanesState, pitch: f32, rows_top: f32, scroll: f32) -> Option<u64> {
+priv fn put_held(mut order: Vec<u64>, own: Lanes, state: State, pitch: f32, rows_top: f32, scroll: f32) -> Option<u64> {
     let .Some(drag) = state.drag else { return .None }
     if !drag.is_moved { return .None }
     let .Some(held) = own.position(drag.lane) else { return .None }
@@ -264,7 +264,7 @@ priv fn tops_of(own: Lanes, order: [u64], g: Geo, cx: widget.core.Cx) -> Vec<(f3
     tops
 }
 /// The hour under the pointer, if it is over the plot and has passed, and where it is.
-priv fn hour_under(own: Lanes, g: Geo, state: LanesState) -> Option<(i32, f32)> {
+priv fn hour_under(own: Lanes, g: Geo, state: State) -> Option<(i32, f32)> {
     let .Some(at) = state.at else { return .None }
     if state.drag is .Some(drag) { if drag.is_moved { return .None } }
     if at.x < g.plot.x0 || at.x > g.plot.x1 || at.y < g.rows_top || at.y > g.axis.y0 { return .None }
@@ -323,7 +323,7 @@ priv fn tile_reach(own: Lanes, g: Geo, hours: (i32, i32), cx: widget.core.Cx) ->
     if gap_index(own, hours.1 + 1) is .None { far } else { far.min(geo_x(g, hours.1 + 1)) }
 }
 /// The stretches of the same run at the next hour, if it is still cut the same way.
-priv fn pieces_then(given: LanesGiven, lane: Lane, run: Run, count: u64) -> Option<Vec<(i32, i32)>> {
+priv fn pieces_then(given: Given, lane: Lane, run: Run, count: u64) -> Option<Vec<(i32, i32)>> {
     let .Some(next) = given.next else { return .None }
     let .Some(at) = next.position(lane.key.text) else { return .None }
     let .Some(i) = run_from(next.lanes[at], run.start) else { return .None }
@@ -332,7 +332,7 @@ priv fn pieces_then(given: LanesGiven, lane: Lane, run: Run, count: u64) -> Opti
     let pieces = pieces_of(next, then)
     if pieces.len() == count { .Some(pieces) } else { .None }
 }
-priv fn place_tiles(given: LanesGiven, lane: Lane, mut p: PlacedLane, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) needs { sys.maths.C64 } {
+priv fn place_tiles(given: Given, lane: Lane, mut p: PlacedLane, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) needs { sys.maths.C64 } {
     let own = given.now
     let playhead = geo_x(g, own.hour + 1)
     let settled: Option<i32> = .None
@@ -361,7 +361,7 @@ priv fn place_tiles(given: LanesGiven, lane: Lane, mut p: PlacedLane, g: Geo, ce
         if is_done { p.reach = p.reach.max(hours_reach(g, (hole.first, hole.last), cx)); p.done.push(tile) } else { p.live.push(tile) }
     }
 }
-priv fn place_lane(given: LanesGiven, i: u64, span: (f32, f32), reading: Reading, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> PlacedLane needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn place_lane(given: Given, i: u64, span: (f32, f32), reading: Reading, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> PlacedLane needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.heat_lanes
     let own = given.now
     let lane = own.lanes[i]
@@ -413,7 +413,7 @@ priv fn bridges_of(own: Lanes, g: Geo, cx: widget.core.Cx) -> Vec<draw.marks.Rec
     out
 }
 /// The legend with what stands in the lanes that are seen before the rest; nothing if that is its order.
-priv fn seen_first(own: Lanes, lanes: [u64], legend: widget.heat.HeatLegend, from: i32) -> Option<widget.heat.HeatLegend> {
+priv fn seen_first(own: Lanes, lanes: [u64], legend: widget.heat.Legend, from: i32) -> Option<widget.heat.Legend> {
     let seen: Vec<str> = []
     for i in lanes { for run in own.lanes[i].runs {
         if last_of(run.end, own.hour) < from { continue }
@@ -442,7 +442,7 @@ priv fn place_axis(g: Geo, held: [(f32, f32)], mut ticks: Vec<AxisWord>, mut gri
     }
 }
 /// The motion of a level goes on until another one is opened or other lanes are there.
-priv fn motion_of(earlier: Option<LanesLayout>, visible: [PlacedLane], lanes: [str], is_opened: bool, clip: draw.marks.Rect) -> LevelMotion {
+priv fn motion_of(earlier: Option<Layout>, visible: [PlacedLane], lanes: [str], is_opened: bool, clip: draw.marks.Rect) -> LevelMotion {
     let level = LevelMotion { entering: [], arrived: [], grow: .None, shift: clip.height(), clip }
     let .Some(last) = earlier else { return level }
     if last.is_opened == is_opened && last.lanes.view_of() == lanes {
@@ -487,7 +487,7 @@ priv fn feed_tile(tile: Tile, mut d: draw.marks.Digest) {
 }
 /// The numbers of both parts of a lane in the layout before, if they are still made of the same: the second is 0 if only the
 /// first is. `playhead`: where it is now. What eases is only put in its place when it is drawn, and a kept part is not.
-priv fn numbers_before(last: LanesLayout, lane: str, p: PlacedLane, playhead: f32) -> Option<(u64, u64)> {
+priv fn numbers_before(last: Layout, lane: str, p: PlacedLane, playhead: f32) -> Option<(u64, u64)> {
     for old in last.visible {
         if last.lanes[old.at] != lane { continue }
         if old.made_of != p.made_of || old.height != p.height || old.reach > last.playhead.from || old.reach > playhead { return .None }
@@ -498,13 +498,13 @@ priv fn numbers_before(last: LanesLayout, lane: str, p: PlacedLane, playhead: f3
 }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
-pub fn lay_lanes(given: LanesGiven, state: LanesState, room: widget.core.BodyGiven, move earlier: Option<LanesLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, LanesLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+pub fn lay_lanes(given: Given, state: State, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let l = lay_rows(given, state, room, earlier, cx)
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(LaneRows { given, laid: l })), stops: l.keys.stops() }
+    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })), stops: l.keys.stops() }
     if !l.is_empty { laid.natural = .Some(l.geo.natural) } else if given.now.spec.empty is .Some(empty) { if empty.pick is .Some(pick) { laid.actions = [value.body.Action.Pick(pick.clone())] } }
     (laid, l)
 }
-priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiven, move earlier: Option<LanesLayout>, cx: widget.core.Cx) -> LanesLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.heat_lanes
     let own = given.now
     let body = room.rect
@@ -531,7 +531,7 @@ priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiv
     let held = put_held(mut order, own, state, g.row_height + gap, g.rows_top, scroll)
     if held is .Some(_) { tops = tops_of(own, order, g, cx); starts = [tops[i].0 for i in order] }
 
-    let rooms = if earlier is .Some(last) { last.rooms.clone() } else { cx.date_rooms(cx.styles.date_chip.font) }
+    let rooms = if earlier is .Some(last) { last.rooms } else { cx.date_rooms(cx.styles.date_chip.font) }
     let playhead = geo_x(g, own.hour + 1)
     let ahead = if given.next is .Some(next) { geo_x(g, next.hour + 1) } else { playhead }
     let hover = hour_under(own, g, state)
@@ -578,5 +578,5 @@ priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiv
         detail = place_scores(given, g, draw.marks.Rect.of(g.body.x0, g.rows_top + g.extent + gap, g.body.x1, g.axis.y0), cx)
         for p in visible { if p.at == 0 { let y = g.rows_top + p.top - scroll; level.grow = .Some(g.body.with_y(y, y + p.height)) } }
     }
-    LanesLayout { scroll, window, tops, starts, base, order, ramp: census.span.ramp, spec: own.spec.clone(), numbered, legend, keys, ticks, grid, chip, now, hover, hover_chip, bridges: bridges_of(own, g, cx), is_empty: visible.is_empty() && own.spec.gaps.is_empty() && own.lanes.is_empty(), visible, detail, level, playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, lanes, is_opened, geo: g, list: room.list.clone(), census }
+    Layout { scroll, window, tops, starts, base, order, ramp: census.span.ramp, spec: own.spec.clone(), numbered, legend, keys, ticks, grid, chip, now, hover, hover_chip, bridges: bridges_of(own, g, cx), is_empty: visible.is_empty() && own.spec.gaps.is_empty() && own.lanes.is_empty(), visible, detail, level, playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, lanes, is_opened, geo: g, list: room.list.clone(), census }
 }

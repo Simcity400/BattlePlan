@@ -29,7 +29,7 @@ pub fn category_named(all: [Category], key: str) -> Option<u64> {
 
 /// Why something cannot be a matrix or lanes. `row` and `column` say where.
 @derive(Eq)
-pub struct HeatRefused { pub why: str, pub row: Option<str> = .None, pub column: Option<str> = .None }
+pub struct Refused { pub why: str, pub row: Option<str> = .None, pub column: Option<str> = .None }
 pub const OUTSIDE_RANGE: str = "a cell lies outside the range the view declares, so its colour would not show its figure"
 pub const NEGATIVE_SEQUENTIAL: str = "a sequential ramp drawn from the data starts at zero, so a figure below zero cannot be coloured"
 pub const EMPTY_RANGE: str = "the declared range is empty: its low end is not below its high end"
@@ -39,10 +39,10 @@ pub const DUPLICATE_CATEGORY: str = "two categories share one key"
 pub const BLANK_CATEGORY: str = "a category has a blank key or label"
 pub fn is_blank(text: str) -> bool { game.text.trim(text).is_empty() }
 
-pub fn Scale.check(scale: Scale) fails { HeatRefused } {
+pub fn Scale.check(scale: Scale) fails { Refused } {
     if scale.range is .Fixed { low, high } {
-        if low >= high { fail HeatRefused { why: EMPTY_RANGE.clone() } }
-        if scale.ramp is .Diverging && (scale.midpoint < low || scale.midpoint > high) { fail HeatRefused { why: MIDPOINT_OUTSIDE.clone() } }
+        if low >= high { fail Refused { why: EMPTY_RANGE.clone() } }
+        if scale.ramp is .Diverging && (scale.midpoint < low || scale.midpoint > high) { fail Refused { why: MIDPOINT_OUTSIDE.clone() } }
     }
 }
 /// Why a figure has no colour on this scale.
@@ -53,13 +53,13 @@ pub fn Scale.refusal(scale: Scale, figure: value.Value<value.number.Fixed>) -> O
         .Data => if scale.ramp is .Sequential && x.is_negative() { .Some(NEGATIVE_SEQUENTIAL.clone()) } else { .None }
     }
 }
-pub fn check_categories(all: [Category]) fails { HeatRefused } {
+pub fn check_categories(all: [Category]) fails { Refused } {
     let seen: Set<str> = Set.new()
     for own in all {
         let column: Option<str> = .Some(own.key.clone())
-        if is_blank(own.key) || is_blank(own.label) { fail HeatRefused { why: BLANK_CATEGORY.clone(), column } }
-        if !seen.insert(own.key.clone()) { fail HeatRefused { why: DUPLICATE_CATEGORY.clone(), column } }
-        if own.paint is .Some(paint) { if paint is .Role(_) { fail HeatRefused { why: ROLE_PAINT.clone(), column } } }
+        if is_blank(own.key) || is_blank(own.label) { fail Refused { why: BLANK_CATEGORY.clone(), column } }
+        if !seen.insert(own.key.clone()) { fail Refused { why: DUPLICATE_CATEGORY.clone(), column } }
+        if own.paint is .Some(paint) { if paint is .Role(_) { fail Refused { why: ROLE_PAINT.clone(), column } } }
     }
 }
 

@@ -49,7 +49,7 @@ priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
     }
 }
 /// The stamp of marks that are drawn with this look.
-priv fn marks_stamp(marks: [Mark], height: f32, l: BreakdownLayout, cx: widget.core.Cx) -> draw.marks.Stamp {
+priv fn marks_stamp(marks: [Mark], height: f32, l: Layout, cx: widget.core.Cx) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     d.f32(height)
     draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, (cx.hairline(), l.is_cell)), mut d)

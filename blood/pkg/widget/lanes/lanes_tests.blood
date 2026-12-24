@@ -49,8 +49,8 @@ priv fn idle_frame(mut w: widget.core.Widget, given: widget.core.WidgetGiven, ki
     w.keep(given, HOUR, kit.cx()) && !w.step(given, REST, kit.cx()).0 && w.next_step(given, kit.styles.frame) is .None
 }
 priv const HOUR: i32 = 60759371
-priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: LanesGiven, state: LanesState, laid: Option<LanesLayout> }
-priv fn Page.of(move now: Lanes) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: LanesGiven { now, stamp: draw.marks.Stamp { bits: 1 } }, state: LanesState.new(), laid: .None } }
+priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: Given, state: State, laid: Option<Layout> }
+priv fn Page.of(move now: Lanes) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: Given { now, stamp: draw.marks.Stamp { bits: 1 } }, state: State.new(), laid: .None } }
 priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     page.state.follow(page.own.now)
     page.given.data = .Some(page.own.picture(page.state))
@@ -61,11 +61,11 @@ priv fn Page.rest(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.
 }
 priv fn a_run(start: i32, end: Option<i32>, units: i64) -> Run { Run { start: HOUR + start, end: if end is .Some(own) { .Some(HOUR + own) } else { .None }, tile: .Level(amount(units)) } }
 priv fn a_lane(key: str, move runs: Vec<Run>) -> Lane { Lane { key: value.RowKey.of(key), name: words("Lane $key"), runs } }
-priv fn a_spec() -> LanesSpec { LanesSpec { scale: widget.heat.Scale { format: .Integer }, start: HOUR - 2000, end: HOUR + 2000 } }
+priv fn a_spec() -> Spec { Spec { scale: widget.heat.Scale { format: .Integer }, start: HOUR - 2000, end: HOUR + 2000 } }
 priv fn some_lanes(n: u64) -> Lanes { Lanes { hour: HOUR, spec: a_spec(), lanes: [a_lane("l$i", [a_run(-1000, .Some(-500), 3), a_run(-400, .None, i.to_i64() + 1)]) for i in 0..n] } }
 
 priv fn refusal(own: Lanes) -> str { match (try own.check()) { .Ok(_) => "", .Err(refused) => refused.why } }
-priv fn with_lane(spec: LanesSpec, lane: Lane) -> str { let lanes: Vec<Lane> = [lane.clone()]; refusal(Lanes { hour: HOUR, spec: spec.clone(), lanes }) }
+priv fn with_lane(spec: Spec, lane: Lane) -> str { let lanes: Vec<Lane> = [lane.clone()]; refusal(Lanes { hour: HOUR, spec: spec.clone(), lanes }) }
 test "lanes that would lie are refused, and say where they are wrong" {
     let spec = a_spec()
     assert refusal(some_lanes(3)) == ""
@@ -74,12 +74,12 @@ test "lanes that would lie are refused, and say where they are wrong" {
     assert with_lane(spec, Lane { is_section: true, ..a_lane("a", [a_run(-5, .None, 1)]) }) == HEADING
     assert with_lane(spec, a_lane("a", [Run { tile: .Category("x"), ..a_run(-5, .None, 1) }])) == UNKNOWN_CATEGORY
     let score = Score { start: HOUR - 5, end: .None, friendly: amount(1), enemy: amount(2) }
-    assert with_lane(spec, Lane { scores: [score.clone()], ..a_lane("a", []) }) == UNSCORED && with_lane(LanesSpec { scores: .Some(" "), ..spec.clone() }, a_lane("a", [])) == UNSCORED && with_lane(LanesSpec { scores: .Some("Ships"), ..spec.clone() }, Lane { scores: [score], ..a_lane("a", []) }) == ""
+    assert with_lane(spec, Lane { scores: [score.clone()], ..a_lane("a", []) }) == UNSCORED && with_lane(Spec { scores: .Some(" "), ..spec.clone() }, a_lane("a", [])) == UNSCORED && with_lane(Spec { scores: .Some("Ships"), ..spec.clone() }, Lane { scores: [score], ..a_lane("a", []) }) == ""
     let category = widget.heat.Category { key: "x", label: "X" }
-    let parted = LanesSpec { categories: [category.clone(), widget.heat.Category { key: "y", ..category.clone() }], ..spec.clone() }
+    let parted = Spec { categories: [category.clone(), widget.heat.Category { key: "y", ..category.clone() }], ..spec.clone() }
     assert with_lane(parted, a_lane("a", [Run { tile: .Parts([("x", amount(1)), ("y", amount(1))]), ..a_run(-5, .None, 1) }])) == PARTS_OVER && with_lane(parted, a_lane("a", [Run { tile: .Parts([("x", amount(0)), ("x", amount(0))]), ..a_run(-5, .None, 1) }])) == PARTS_OVER && with_lane(parted, a_lane("a", [Run { tile: .Parts([("x", amount(-1))]), ..a_run(-5, .None, 1) }])) == PARTS_OVER
-    assert with_lane(LanesSpec { start: HOUR + 1, ..spec.clone() }, a_lane("a", [])) == WINDOW && with_lane(LanesSpec { end: HOUR - 1, ..spec.clone() }, a_lane("a", [])) == WINDOW
-    assert with_lane(LanesSpec { gaps: [Gap { first: HOUR, last: HOUR + 5 }, Gap { first: HOUR + 5, last: HOUR + 6 }], ..spec.clone() }, a_lane("a", [])) == GAPS && with_lane(LanesSpec { gaps: [Gap { first: HOUR, last: HOUR + 2001 }], ..spec.clone() }, a_lane("a", [])) == GAPS
+    assert with_lane(Spec { start: HOUR + 1, ..spec.clone() }, a_lane("a", [])) == WINDOW && with_lane(Spec { end: HOUR - 1, ..spec.clone() }, a_lane("a", [])) == WINDOW
+    assert with_lane(Spec { gaps: [Gap { first: HOUR, last: HOUR + 5 }, Gap { first: HOUR + 5, last: HOUR + 6 }], ..spec.clone() }, a_lane("a", [])) == GAPS && with_lane(Spec { gaps: [Gap { first: HOUR, last: HOUR + 2001 }], ..spec.clone() }, a_lane("a", [])) == GAPS
     assert refusal(Lanes { hour: HOUR, spec: a_spec(), lanes: [a_lane("a", []), a_lane("a", [])] }) == DUPLICATE_KEY
 }
 test "a frame in which nothing has changed takes no memory and builds nothing" {
@@ -114,7 +114,7 @@ test "an hour that comes draws only what is not over yet" {
 }
 test "an order ends with the lanes it is made of" {
     let own = some_lanes(3)
-    let state = LanesState.new()
+    let state = State.new()
     let orders: Vec<Vec<str>> = [["l1", "l0", "l2"], ["l0", "l1", "l2"], ["l1", "l0", "gone"], ["l1", "l0"]]
     for order in orders {
         state.order = .Some(order.clone())

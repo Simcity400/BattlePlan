@@ -2,14 +2,14 @@
 namespace widget.breakdown
 
 /// Lays out and draws the body of `w`. `given.data` is `breakdown.picture(opened)`, and `opened` has followed the data.
-pub fn build_breakdown(mut w: widget.core.Widget, given: widget.core.WidgetGiven, breakdown: BreakdownGiven, mut opened: Opened, mut laid: Option<BreakdownLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn build_breakdown(mut w: widget.core.Widget, given: widget.core.WidgetGiven, breakdown: Given, mut opened: Opened, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_breakdown(breakdown, mut opened, room, move before, look) }
     }, { out, moves, rails, l, _, look => draw_breakdown(breakdown, l, .None, mut out, mut moves, mut rails, look) })
 }
 
 /// `from`: the box that the bar grows out of.
-pub fn draw_breakdown(given: BreakdownGiven, l: BreakdownLayout, from: Option<draw.marks.Rect>, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_breakdown(given: Given, l: Layout, from: Option<draw.marks.Rect>, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
         let own = given.now
         moves.show_hour(mut out, own.hour)
@@ -21,7 +21,7 @@ priv fn part_stamp(part: DrawnPart) -> draw.marks.Stamp { draw.marks.Stamp.of((p
 priv fn picture_key() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "picture")) }
 priv fn picture_slot() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "picture slot")) }
 /// The bar of the parts, if there is one.
-pub fn BreakdownLayout.bar(l: BreakdownLayout) -> Option<draw.marks.Rect> {
+pub fn Layout.bar(l: Layout) -> Option<draw.marks.Rect> {
     let track = draw.marks.Key.of(("breakdown", "track"))
     for mark in l.laid.picture { if mark is .Fill { key, rect, .. } { if key == track { return .Some(rect) } } }
     .None
@@ -36,7 +36,7 @@ priv fn picture_order(marks: [Mark]) -> draw.marks.Key {
     draw.marks.Key { bits: digest.finish() }
 }
 priv fn step_piece(step: Step) -> Piece { match step { .Part(key) => .Part(key.clone()), .Other { parent, from } => .Other { parent: parent.clone(), from } } }
-priv fn draw_level(given: BreakdownGiven, l: BreakdownLayout, from: Option<draw.marks.Rect>, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_level(given: Given, l: Layout, from: Option<draw.marks.Rect>, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let laid = l.laid
     if laid.context is .Some(own) { let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("breakdown", "context")), role: .Label, bounds: own.0, name: own.1.clone() }, widget.core.region_key()) }
     moves.partition = .Some(picture_order(laid.picture))
@@ -71,5 +71,5 @@ priv fn draw_level(given: BreakdownGiven, l: BreakdownLayout, from: Option<draw.
     }
     widget.core.back_to_body(mut out)
     out.set_clip(draw.marks.ClipId.SHEET)
-    rails.beside(mut out, draw.marks.Key.of(("breakdown", "rail")), list.rect, list.scroll, (BreakdownRows { laid: l }).track(), cx)
+    rails.beside(mut out, draw.marks.Key.of(("breakdown", "rail")), list.rect, list.scroll, (Rows { laid: l }).track(), cx)
 }

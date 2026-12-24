@@ -28,7 +28,6 @@ priv fn state_and_share(state: str, score: Score) -> Option<str> {
 }
 
 /// A column of both sides, now and at the next hour.
-@derive(Copy)
 priv struct ScoreColumn { at: u64, friendly: draw.marks.Tween<draw.marks.Rect>, enemy: draw.marks.Tween<draw.marks.Rect> }
 /// Words at a place.
 priv struct Placed { at: draw.marks.Point, line: draw.text.Line, text: str }
@@ -81,7 +80,7 @@ priv fn ships_words(own: Lanes) -> Option<(str, widget.family.Shown)> needs { va
     .Some(("$SHIPS_AT ${value.date.format_day(own.hour)}: ${mine.drawn} $OWN$SEPARATOR${theirs.drawn} $ENEMY", if a > b { a } else { b }))
 }
 
-priv fn place_scores(given: LanesGiven, geo: Geo, area: draw.marks.Rect, cx: widget.core.Cx) -> Option<ScoreDetail> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn place_scores(given: Given, geo: Geo, area: draw.marks.Rect, cx: widget.core.Cx) -> Option<ScoreDetail> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let own = given.now
     let .Some(unit) = own.spec.scores else { return .None }
     if own.lanes.is_empty() { return .None }
@@ -109,7 +108,7 @@ priv fn place_scores(given: LanesGiven, geo: Geo, area: draw.marks.Rect, cx: wid
     }
     let entries: Vec<widget.heat.LegendItem> = [widget.heat.LegendItem { label: "$FRIENDLY $unit", look: .Shade(.Diverging, 1.0) }, widget.heat.LegendItem { label: "$ENEMY $unit", look: .Shade(.Diverging, 0.0) }]
     let said = std.text.join([entry.label.clone() for entry in entries], ", ")
-    let keys = (widget.heat.HeatLegend { entries }).place(head.with_x(head.x0, head.x0 + keys_width.max(0.0)), 1, st.legend_step_width, st.legend_ramp_radius, cx)
+    let keys = (widget.heat.Legend { entries }).place(head.with_x(head.x0, head.x0 + keys_width.max(0.0)), 1, st.legend_step_width, st.legend_ramp_radius, cx)
     let middle = draw.marks.midpoint(plot.y0, plot.y1).round()
     let half = plot.height() * 0.5
     let later: Option<Bins> = .None
@@ -155,6 +154,6 @@ priv fn draw_scores(d: ScoreDetail, lane: str, mut out: draw.marks.Out, cx: widg
     }
     for i in 0..d.missing.len() { widget.heat.draw_cell_hatch(mut out, draw.marks.Key.of(("heat-lanes", "score-missing", i)), draw.marks.still(d.missing[i]), 0.0, cx) }
     if d.ships is .Some(own) { out.text(score_key("ships"), own.0.at, own.0.line, muted) }
-    out.hit(LaneTarget.Lane(lane.clone()).key(), d.plot, .Named)
+    out.hit(Target.Lane(lane.clone()).key(), d.plot, .Named)
     let _ = out.say_in(draw.acts.Said { key: score_key("node"), role: .Image, bounds: d.plot, name: d.said.clone(), value: .Some(draw.acts.SpokenValue { printed: d.spoken.clone(), spoken: d.spoken.clone() }) }, widget.core.region_key())
 }

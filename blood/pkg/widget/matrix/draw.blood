@@ -22,9 +22,8 @@ priv fn go_back(mut out: draw.marks.Out) {
 }
 
 /// What can be seen of each part of the grid.
-@derive(Copy)
 priv struct Clips { cells: draw.marks.Rect, heads: draw.marks.Rect, columns: draw.marks.Rect, margin: Option<draw.marks.Rect>, rows: draw.marks.Rect }
-priv fn clips_of(l: MatrixLayout) -> Clips {
+priv fn clips_of(l: Layout) -> Clips {
     let g = l.geo
     let bottom = (g.grid.y0 + l.window).min(g.grid.y1)
     let margin: Option<draw.marks.Rect> = if g.margin is .Some(own) { .Some(own.with_y(own.y0, own.y1.min(bottom))) } else { .None }
@@ -34,14 +33,14 @@ priv fn cut(r: draw.marks.Rect, between: (f32, f32)) -> draw.marks.Rect { let to
 priv fn cut_clips(c: Clips, between: (f32, f32)) -> Clips { Clips { cells: cut(c.cells, between), heads: cut(c.heads, between), columns: c.columns, margin: if c.margin is .Some(own) { .Some(cut(own, between)) } else { .None }, rows: cut(c.rows, between) } }
 
 /// Lays out and draws the body of `w`. `given.data` is `matrix.picture(state)`, and `state` has followed the data.
-pub fn build_matrix(mut w: widget.core.Widget, given: widget.core.WidgetGiven, matrix: MatrixGiven, mut state: MatrixState, mut laid: Option<MatrixLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn build_matrix(mut w: widget.core.Widget, given: widget.core.WidgetGiven, matrix: Given, mut state: State, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let drag = state.drag.clone()
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_matrix(matrix, mut state, room, move before, look) }
     }, { out, moves, rails, l, _, look => draw_matrix(matrix, drag, l, mut out, mut moves, mut rails, look) })
 }
 /// `drag`: the row or column that is held.
-pub fn draw_matrix(given: MatrixGiven, drag: Option<MatrixDrag>, l: MatrixLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_matrix(given: Given, drag: Option<Drag>, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if l.cell is .Some(open) {
         let from = l.grow
         if from is .None { from = open.laid.bar() }
@@ -54,7 +53,7 @@ pub fn draw_matrix(given: MatrixGiven, drag: Option<MatrixDrag>, l: MatrixLayout
     widget.core.Due {}
 }
 priv fn put_layer(name: str, x: f32, y: f32, mut out: draw.marks.Out, mut moves: widget.core.Moves) { let _ = moves.carry(mut out, widget.core.Moving { key: layer_slot(name), x, y }) }
-priv fn draw_grid(own: Matrix, drag: Option<MatrixDrag>, l: MatrixLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_grid(own: Matrix, drag: Option<Drag>, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let g = l.geo
     put_layer("cells", g.grid.x0 - l.scroll.0, g.grid.y0 - l.scroll.1, mut out, mut moves)
     put_layer("heads", 0.0, g.grid.y0 - l.scroll.1, mut out, mut moves)
@@ -93,7 +92,7 @@ priv fn draw_grid(own: Matrix, drag: Option<MatrixDrag>, l: MatrixLayout, mut ou
 
 /// Where rows, columns and cells go. In a new order they slide there; what is new comes from beyond the edge, and what is gone
 /// leaves over it.
-priv fn put_slides(own: Matrix, l: MatrixLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
+priv fn put_slides(own: Matrix, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
     let g = l.geo
     let (left, top) = (g.grid.x0 - l.scroll.0, g.grid.y0 - l.scroll.1)
     let right = l.scroll.0 + g.grid.width() + g.cell.0
@@ -131,7 +130,7 @@ priv fn put_slides(own: Matrix, l: MatrixLayout, mut out: draw.marks.Out, mut mo
 priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
 
 priv fn feed_word(word: Option<(f32, draw.text.Line)>, mut d: draw.marks.Digest) { if word is .Some(own) { d.f32(own.0); widget.family.feed_line(own.1, mut d) } else { d.u8(0) } }
-priv fn chrome_stamp(own: Matrix, l: MatrixLayout, look: draw.marks.Digest) -> draw.marks.Stamp {
+priv fn chrome_stamp(own: Matrix, l: Layout, look: draw.marks.Digest) -> draw.marks.Stamp {
     let d = look
     l.keys.feed(mut d)
     for entry in l.legend.entries { draw.marks.Keyed.feed((entry.label.clone(), entry.id.clone()), mut d) }
@@ -141,7 +140,7 @@ priv fn chrome_stamp(own: Matrix, l: MatrixLayout, look: draw.marks.Digest) -> d
     if own.spec.margin is .Some(margin) { d.text(margin.header) }
     d.stamp()
 }
-priv fn draw_chrome(own: Matrix, l: MatrixLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_chrome(own: Matrix, l: Layout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let g = l.geo
     go_back(mut out)
@@ -161,7 +160,7 @@ priv fn draw_chrome(own: Matrix, l: MatrixLayout, mut out: draw.marks.Out, cx: w
     l.keys.say(mut out, l.legend, "heat-matrix", { id => named_place(5, id) })
 }
 
-priv fn columns_stamp(l: MatrixLayout, look: draw.marks.Digest) -> draw.marks.Stamp {
+priv fn columns_stamp(l: Layout, look: draw.marks.Digest) -> draw.marks.Stamp {
     let d = look
     d.f32(l.geo.cell.0)
     for p in l.shown_columns {
@@ -172,7 +171,7 @@ priv fn columns_stamp(l: MatrixLayout, look: draw.marks.Digest) -> draw.marks.St
     for key in l.columns { d.text(key) }
     d.stamp()
 }
-priv fn draw_columns(own: Matrix, l: MatrixLayout, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+priv fn draw_columns(own: Matrix, l: Layout, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let g = l.geo
     for p in l.shown_columns {
@@ -189,7 +188,7 @@ priv fn draw_columns(own: Matrix, l: MatrixLayout, c: Clips, mut out: draw.marks
 }
 
 priv fn cell_radius(cx: widget.core.Cx) -> f32 { cx.radius(cx.styles.heat_matrix.cell_radius) }
-priv fn draw_cell(own: Matrix, l: MatrixLayout, p: PlacedRow, cell: PlacedCell, name: str, clip: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
+priv fn draw_cell(own: Matrix, l: Layout, p: PlacedRow, cell: PlacedCell, name: str, clip: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let row = own.rows[p.at].key
     let column = own.columns[cell.at].key
@@ -213,11 +212,11 @@ priv fn draw_cell(own: Matrix, l: MatrixLayout, p: PlacedRow, cell: PlacedCell, 
         .Own => widget.core.draw_swatch(mut out, key, cell.rect, .Legend(cx.ink(st.own_mark), .Dot), radius, cx)
         .Nothing => {}
     }
-    out.hit(MatrixTarget.Cell(row.clone(), column.clone()).key(), cell.rect, .Named)
+    out.hit(Target.Cell(row.clone(), column.clone()).key(), cell.rect, .Named)
     if cell.label is .Some(label) { out.text(key.child("label"), draw.marks.Point { x: label.0, y: widget.core.baseline(cell.rect.y0, cell.rect.height(), label.1) }, label.1, label.2) }
     let _ = out.say_in(draw.acts.Said { key: key.child("node"), role: if cell.opens { .Button } else { .Cell }, bounds: cell.rect, name: pair_words(p.words, name), value: .Some(draw.acts.SpokenValue { printed: cell.printed.clone(), spoken: cell.spoken.clone() }) }, table_key())
 }
-priv fn draw_row(own: Matrix, l: MatrixLayout, p: PlacedRow, is_followed: bool, c: Clips, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_row(own: Matrix, l: Layout, p: PlacedRow, is_followed: bool, c: Clips, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let g = l.geo
     let row = own.rows[p.at].key
@@ -255,7 +254,7 @@ priv fn draw_row(own: Matrix, l: MatrixLayout, p: PlacedRow, is_followed: bool, 
 }
 
 /// The row or the column that is held, on a plate over the others.
-priv fn draw_lift(held: MatrixDrag, l: MatrixLayout, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
+priv fn draw_lift(held: Drag, l: Layout, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
     let g = l.geo
     if held.is_column {
         if column_left(l, held.key) is .Some(x) {
@@ -272,7 +271,7 @@ priv fn draw_lift(held: MatrixDrag, l: MatrixLayout, c: Clips, mut out: draw.mar
 /// What is lit: the row and the column of what is pointed at, by their keys and where they are, and the ring of the keyboard.
 /// `is_cell`: a ring stands around the cell itself.
 priv struct Lit { row: Option<(str, f32)>, column: Option<(str, f32)>, is_cell: bool, focus: Option<(Option<f32>, f32)> }
-priv fn lines_of(l: MatrixLayout, target: Option<MatrixTarget>) -> (Option<(str, f32)>, Option<(str, f32)>) {
+priv fn lines_of(l: Layout, target: Option<Target>) -> (Option<(str, f32)>, Option<(str, f32)>) {
     let .Some(own) = target else { return (.None, .None) }
     let (row, column): (Option<str>, Option<str>) = (.None, .None)
     match own { .Row(key) | .Margin(key) => row = .Some(key.clone()), .Cell(key, across) => { row = .Some(key.clone()); column = .Some(across.clone()) }, .Column(key) => column = .Some(key.clone()), _ => {} }
@@ -281,10 +280,10 @@ priv fn lines_of(l: MatrixLayout, target: Option<MatrixTarget>) -> (Option<(str,
     if column is .Some(key) { if column_left(l, key) is .Some(x) { across = .Some((key.clone(), x)) } }
     (down, across)
 }
-priv fn lit_of(own: Matrix, l: MatrixLayout, is_moving: bool) -> Lit {
-    let focused: Option<MatrixTarget> = .None
+priv fn lit_of(own: Matrix, l: Layout, is_moving: bool) -> Lit {
+    let focused: Option<Target> = .None
     if l.list.keyboard { if l.list.focus is .Some(key) { focused = target_at(own, l, key) } }
-    let hovered: Option<MatrixTarget> = .None
+    let hovered: Option<Target> = .None
     if l.list.hover is .Some(key) { hovered = target_at(own, l, key) } else if l.list.keyboard { hovered = focused.clone() }
     let lit = Lit { row: .None, column: .None, is_cell: false, focus: .None }
     if !is_moving {
@@ -300,7 +299,7 @@ priv fn lit_of(own: Matrix, l: MatrixLayout, is_moving: bool) -> Lit {
     }
     lit
 }
-priv fn draw_under(l: MatrixLayout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
+priv fn draw_under(l: Layout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
     let g = l.geo
     let style = draw.marks.RectStyle.filled(cx.ink(cx.styles.heat_matrix.hover_band)).with_radius(cell_radius(cx))
     let key = part_key("lit")
@@ -318,7 +317,7 @@ priv fn draw_under(l: MatrixLayout, lit: Lit, c: Clips, mut out: draw.marks.Out,
     }
     go_back(mut out)
 }
-priv fn draw_over(l: MatrixLayout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
+priv fn draw_over(l: Layout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
     let st = cx.styles.heat_matrix
     let g = l.geo
     let half = st.cell_gap * 0.5

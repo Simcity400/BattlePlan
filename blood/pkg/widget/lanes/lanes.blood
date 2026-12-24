@@ -20,7 +20,7 @@ pub struct Gap { pub first: i32, pub last: i32 }
 /// All that is said of lanes besides themselves. `start` and `end`: the first and the last hour of the axis. `ends`: words for
 /// the ends of the scale. `scores`: what is counted on both sides below an opened lane. `ships`: of each side at this hour.
 @derive(Eq)
-pub struct LanesSpec {
+pub struct Spec {
     pub scale: widget.heat.Scale
     pub categories: Vec<widget.heat.Category> = []
     pub start: i32
@@ -36,7 +36,7 @@ pub struct LanesSpec {
 }
 /// Lanes as they are at an hour: nothing in them is later.
 @derive(Eq)
-pub struct Lanes { pub hour: i32, pub spec: LanesSpec, pub lanes: Vec<Lane> }
+pub struct Lanes { pub hour: i32, pub spec: Spec, pub lanes: Vec<Lane> }
 
 pub const NO_NAME: str = "This recording does not hold this name."
 pub const WINDOW: str = "the displayed hour lies outside the lanes' time window, or the window is reversed"
@@ -49,31 +49,31 @@ pub const UNKNOWN_CATEGORY: str = "a tile names a category the view does not dec
 pub const PARTS_OVER: str = "a tile's parts are negative, repeated, or add up to more than the whole"
 pub const UNSCORED: str = "a score names no unit, or the lanes hold scores without one"
 
-pub fn Lanes.check(own: Lanes) fails { widget.heat.HeatRefused } {
+pub fn Lanes.check(own: Lanes) fails { widget.heat.Refused } {
     let spec = own.spec
     spec.scale.check()?
     widget.heat.check_categories(spec.categories)?
-    if spec.start > spec.end || own.hour < spec.start || own.hour > spec.end { fail widget.heat.HeatRefused { why: WINDOW.clone() } }
+    if spec.start > spec.end || own.hour < spec.start || own.hour > spec.end { fail widget.heat.Refused { why: WINDOW.clone() } }
     for i in 0..spec.gaps.len() {
         let gap = spec.gaps[i]
-        if gap.first > gap.last || gap.first < spec.start || gap.last > spec.end || i > 0 && spec.gaps[i - 1].last >= gap.first { fail widget.heat.HeatRefused { why: GAPS.clone() } }
+        if gap.first > gap.last || gap.first < spec.start || gap.last > spec.end || i > 0 && spec.gaps[i - 1].last >= gap.first { fail widget.heat.Refused { why: GAPS.clone() } }
     }
-    if spec.scores is .Some(unit) { if widget.heat.is_blank(unit) { fail widget.heat.HeatRefused { why: UNSCORED.clone() } } }
+    if spec.scores is .Some(unit) { if widget.heat.is_blank(unit) { fail widget.heat.Refused { why: UNSCORED.clone() } } }
     let keys: Set<str> = Set.new()
     for lane in own.lanes {
         let row: Option<str> = .Some(lane.key.text.clone())
-        if !keys.insert(lane.key.text.clone()) { fail widget.heat.HeatRefused { why: DUPLICATE_KEY.clone(), row } }
-        if lane.is_section && !(lane.runs.is_empty() && lane.scores.is_empty()) { fail widget.heat.HeatRefused { why: HEADING.clone(), row } }
-        if spec.scores is .None && !lane.scores.is_empty() { fail widget.heat.HeatRefused { why: UNSCORED.clone(), row } }
+        if !keys.insert(lane.key.text.clone()) { fail widget.heat.Refused { why: DUPLICATE_KEY.clone(), row } }
+        if lane.is_section && !(lane.runs.is_empty() && lane.scores.is_empty()) { fail widget.heat.Refused { why: HEADING.clone(), row } }
+        if spec.scores is .None && !lane.scores.is_empty() { fail widget.heat.Refused { why: UNSCORED.clone(), row } }
         let before: Option<(i32, Option<i32>)> = .None
         for run in lane.runs {
-            if span_fault(own, run.start, run.end, before) is .Some(why) { fail widget.heat.HeatRefused { why, row } }
-            if tile_fault(spec, run.tile) is .Some(why) { fail widget.heat.HeatRefused { why, row } }
+            if span_fault(own, run.start, run.end, before) is .Some(why) { fail widget.heat.Refused { why, row } }
+            if tile_fault(spec, run.tile) is .Some(why) { fail widget.heat.Refused { why, row } }
             before = .Some((run.start, run.end))
         }
         before = .None
         for score in lane.scores {
-            if span_fault(own, score.start, score.end, before) is .Some(why) { fail widget.heat.HeatRefused { why, row } }
+            if span_fault(own, score.start, score.end, before) is .Some(why) { fail widget.heat.Refused { why, row } }
             before = .Some((score.start, score.end))
         }
     }
@@ -85,7 +85,7 @@ priv fn span_fault(own: Lanes, start: i32, end: Option<i32>, before: Option<(i32
     if last.1 is .Some(ended) { if ended < start { return .None } }
     .Some(OVERLAP.clone())
 }
-priv fn tile_fault(spec: LanesSpec, tile: Tile) -> Option<str> {
+priv fn tile_fault(spec: Spec, tile: Tile) -> Option<str> {
     match tile {
         .Level(figure) => spec.scale.refusal(figure)
         .Category(key) => if widget.heat.category_named(spec.categories, key) is .Some(_) { .None } else { .Some(UNKNOWN_CATEGORY.clone()) }
@@ -107,8 +107,8 @@ pub fn Lanes.position(own: Lanes, key: str) -> Option<u64> { own.lanes.find_inde
 
 /// A place that can be pointed at. `Hole`: a stretch of a lane without a run, named by its first hour.
 @derive(Eq)
-pub enum LaneTarget { Lane(str), Readout(str), Run(str, i32), Hole(str, i32), Remove(str), Legend(str) }
-pub fn LaneTarget.key(target: LaneTarget) -> draw.marks.Key {
+pub enum Target { Lane(str), Readout(str), Run(str, i32), Hole(str, i32), Remove(str), Legend(str) }
+pub fn Target.key(target: Target) -> draw.marks.Key {
     let digest = widget.family.place_digest(match target { .Lane(_) => 0, .Readout(_) => 1, .Run(_, _) => 2, .Hole(_, _) => 3, .Remove(_) => 4, .Legend(_) => 5 })
     match target {
         .Lane(own) | .Readout(own) | .Remove(own) | .Legend(own) => digest.text(own)
@@ -116,23 +116,23 @@ pub fn LaneTarget.key(target: LaneTarget) -> draw.marks.Key {
     }
     widget.family.finish_place(digest)
 }
-pub fn LaneTarget.lane(target: LaneTarget) -> Option<str> { match target { .Lane(own) | .Readout(own) | .Remove(own) => .Some(own.clone()), .Run(own, _) | .Hole(own, _) => .Some(own.clone()), .Legend(_) => .None } }
+pub fn Target.lane(target: Target) -> Option<str> { match target { .Lane(own) | .Readout(own) | .Remove(own) => .Some(own.clone()), .Run(own, _) | .Hole(own, _) => .Some(own.clone()), .Legend(_) => .None } }
 
 /// A lane that is held with the mouse. `grab`: how far below its top.
 @derive(Eq)
-pub struct LaneDrag { pub lane: str, pub from: draw.marks.Point, pub at: draw.marks.Point, pub grab: f32, pub is_moved: bool }
+pub struct Drag { pub lane: str, pub from: draw.marks.Point, pub at: draw.marks.Point, pub grab: f32, pub is_moved: bool }
 /// What somebody does with lanes. Whoever keeps the widget keeps it beside it. `at`: where the pointer is. `order`: the lanes in
 /// an order of their own, until the option of the widget says it.
 @derive(Eq, Default)
-pub struct LanesState { pub at: Option<draw.marks.Point> = .None, pub drag: Option<LaneDrag> = .None, pub order: Option<Vec<str>> = .None, pub is_legend_open: bool = false, priv revision: u64 = 0 }
-pub fn LanesState.new() -> LanesState { LanesState {} }
+pub struct State { pub at: Option<draw.marks.Point> = .None, pub drag: Option<Drag> = .None, pub order: Option<Vec<str>> = .None, pub is_legend_open: bool = false, priv revision: u64 = 0 }
+pub fn State.new() -> State { State {} }
 /// The lanes of this hour and of the next. `stamp`: another one for other lanes.
-pub struct LanesGiven { pub now: Lanes, pub next: Option<Lanes> = .None, pub stamp: draw.marks.Stamp }
+pub struct Given { pub now: Lanes, pub next: Option<Lanes> = .None, pub stamp: draw.marks.Stamp }
 /// For `WidgetGiven.data`: another one as soon as anything looks different.
-pub fn LanesGiven.picture(given: LanesGiven, state: LanesState) -> draw.marks.Stamp { draw.marks.Stamp.of((given.stamp.bits, state.revision)) }
+pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp { draw.marks.Stamp.of((given.stamp.bits, state.revision)) }
 /// Forgets an order that is not one of these lanes any more, or that is their own. Whoever keeps the widget calls it with the
 /// data of every build.
-pub fn LanesState.follow(mut state: LanesState, own: Lanes) {
+pub fn State.follow(mut state: State, own: Lanes) {
     let .Some(keys) = state.order else { return }
     let is_held = keys.len() == own.lanes.len()
     let is_other = false

@@ -25,14 +25,14 @@ priv fn read_matrix_cell(mut g: Given) -> widget.matrix.Cell {
     own.parts = g.all({ mut g => read_part(mut g) })
     own
 }
-priv fn read_column(mut g: Given) -> widget.matrix.MatrixColumn {
+priv fn read_column(mut g: Given) -> widget.matrix.Column {
     let key = g.word()
-    let own = widget.matrix.MatrixColumn { key, name: g.name() }
+    let own = widget.matrix.Column { key, name: g.name() }
     own.art = g.maybe_art()
     own.short = g.maybe_word()
     own
 }
-priv fn read_row(mut g: Given) -> widget.matrix.MatrixRow {
+priv fn read_row(mut g: Given) -> widget.matrix.Row {
     let key = g.word()
     let name = g.name()
     let art = g.maybe_art()
@@ -40,14 +40,14 @@ priv fn read_row(mut g: Given) -> widget.matrix.MatrixRow {
     let trailing = g.maybe_name()
     let margin = g.maybe_figure()
     let cap = g.maybe_figure()
-    let own = widget.matrix.MatrixRow { key, name, art, short, trailing, margin, cap, rest: read_entry(mut g) }
+    let own = widget.matrix.Row { key, name, art, short, trailing, margin, cap, rest: read_entry(mut g) }
     own.cells = g.all({ mut g => read_matrix_cell(mut g) })
     own.tie = g.maybe_figure()
     own
 }
 priv fn read_matrix(mut g: Given) -> widget.matrix.Matrix {
     let hour = g.int().to_i32()
-    let s = widget.matrix.MatrixSpec { scale: g.scale() }
+    let s = widget.matrix.Spec { scale: g.scale() }
     if g.flag() { let header = g.word(); let format = g.format(); s.margin = .Some(widget.matrix.Margin { header, format, rest: g.maybe_word() }) }
     s.categories = g.all({ mut g => g.category() })
     if g.flag() { s.empty = .Some(read_empty(mut g)) }
@@ -60,17 +60,17 @@ priv fn read_matrix(mut g: Given) -> widget.matrix.Matrix {
     s.chosen = g.maybe_number()
     let columns = g.all({ mut g => read_column(mut g) })
     let own = widget.matrix.Matrix { hour, spec: s, columns, rows: g.all({ mut g => read_row(mut g) }) }
-    own.check() catch { widget.heat.HeatRefused { why, .. } => { assert why.is_empty() } }
+    own.check() catch { widget.heat.Refused { why, .. } => { assert why.is_empty() } }
     own
 }
 
-pub struct MatrixHeld { priv given: Option<widget.matrix.MatrixGiven>, priv state: widget.matrix.MatrixState, pub laid: Option<widget.matrix.MatrixLayout> }
-pub fn MatrixHeld.new() -> MatrixHeld { MatrixHeld { given: .None, state: widget.matrix.MatrixState.new(), laid: .None } }
+pub struct MatrixHeld { priv given: Option<widget.matrix.Given>, priv state: widget.matrix.State, pub laid: Option<widget.matrix.Layout> }
+pub fn MatrixHeld.new() -> MatrixHeld { MatrixHeld { given: .None, state: widget.matrix.State.new(), laid: .None } }
 pub fn MatrixHeld.read(mut held: MatrixHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_matrix(mut g)
     let next: Option<widget.matrix.Matrix> = if g.flag() { .Some(read_matrix(mut g)) } else { .None }
     let hour = now.hour
-    held.given = .Some(widget.matrix.MatrixGiven { now, next, stamp: draw.marks.Stamp { bits: rows } })
+    held.given = .Some(widget.matrix.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
     hour
 }
 pub fn MatrixHeld.ready(mut held: MatrixHeld, mut w: widget.core.Widget, mut given: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
@@ -98,7 +98,7 @@ pub fn MatrixHeld.card(held: MatrixHeld, w: widget.core.Widget, stop: Option<u64
     let .Some(laid) = held.laid else { return .None }
     if stop is .Some(n) { return if laid.stop_key(n) is .Some(key) { .Some((key, false)) } else { .None } }
     let .Some(own) = held.given else { return .None }
-    let .Some(key) = (widget.matrix.MatrixRows { given: own, laid }).pointed(held.state, w.list) else { return .None }
+    let .Some(key) = (widget.matrix.Rows { given: own, laid }).pointed(held.state, w.list) else { return .None }
     .Some((key, w.list.hover == .Some(key)))
 }
 pub fn MatrixHeld.tip(held: MatrixHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {

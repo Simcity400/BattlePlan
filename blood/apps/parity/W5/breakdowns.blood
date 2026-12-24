@@ -44,7 +44,7 @@ priv fn read_breakdown(mut g: Given) -> widget.breakdown.Breakdown {
     let form = a_form(g.word())
     let title = g.word()
     let label = g.word()
-    let s = widget.breakdown.BreakdownSpec { form, title, label, whole: g.figure() }
+    let s = widget.breakdown.Spec { form, title, label, whole: g.figure() }
     s.format = g.format()
     s.unit = g.maybe_word()
     s.has_labels = g.flag()
@@ -75,16 +75,16 @@ priv fn read_breakdown(mut g: Given) -> widget.breakdown.Breakdown {
         parts.push(part)
     }
     let own = widget.breakdown.Breakdown { hour, spec: s, parts }
-    own.check() catch { widget.breakdown.BreakdownRefused { why, .. } => { assert why.is_empty() } }
+    own.check() catch { widget.breakdown.Refused { why, .. } => { assert why.is_empty() } }
     own
 }
 
-pub struct BreakdownHeld { priv given: Option<widget.breakdown.BreakdownGiven>, priv opened: widget.breakdown.Opened, pub laid: Option<widget.breakdown.BreakdownLayout> }
+pub struct BreakdownHeld { priv given: Option<widget.breakdown.Given>, priv opened: widget.breakdown.Opened, pub laid: Option<widget.breakdown.Layout> }
 pub fn BreakdownHeld.read(mut held: BreakdownHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_breakdown(mut g)
     if g.flag() { let _ = read_breakdown(mut g) }
     let hour = now.hour
-    held.given = .Some(widget.breakdown.BreakdownGiven { now, stamp: draw.marks.Stamp { bits: rows }, views: [.Parts, .Ring, .Mosaic] })
+    held.given = .Some(widget.breakdown.Given { now, stamp: draw.marks.Stamp { bits: rows }, views: [.Parts, .Ring, .Mosaic] })
     hour
 }
 pub fn BreakdownHeld.new() -> BreakdownHeld { BreakdownHeld { given: .None, opened: widget.breakdown.Opened.new(), laid: .None } }

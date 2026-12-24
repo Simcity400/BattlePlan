@@ -49,8 +49,8 @@ priv fn idle_frame(mut w: widget.core.Widget, given: widget.core.WidgetGiven, ki
     w.keep(given, HOUR, kit.cx()) && !w.step(given, REST, kit.cx()).0 && w.next_step(given, kit.styles.frame) is .None
 }
 priv const HOUR: i32 = 60759371
-priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: MatrixGiven, state: MatrixState, laid: Option<MatrixLayout> }
-priv fn Page.of(move now: Matrix) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: MatrixGiven { now, stamp: draw.marks.Stamp { bits: 1 } }, state: MatrixState.new(), laid: .None } }
+priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: Given, state: State, laid: Option<Layout> }
+priv fn Page.of(move now: Matrix) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: Given { now, stamp: draw.marks.Stamp { bits: 1 } }, state: State.new(), laid: .None } }
 priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if page.state.follow(page.own.now) { page.w.list = widget.core.ListState {} }
     page.given.data = .Some(page.own.picture(page.state))
@@ -59,29 +59,29 @@ priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.
 priv fn Page.rest(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     for _ in 0..60 { if !page.w.keep(page.given, HOUR, kit.cx()) { page.show(kit) }; let _ = page.w.step(page.given, REST, kit.cx()) }
 }
-priv fn a_row(key: str, move cells: Vec<Cell>) -> MatrixRow { MatrixRow { key: key.clone(), name: words(key), rest: .Figure(amount(0)), cells } }
+priv fn a_row(key: str, move cells: Vec<Cell>) -> Row { Row { key: key.clone(), name: words(key), rest: .Figure(amount(0)), cells } }
 priv fn a_cell(at: u64, units: i64) -> Cell { Cell { at, entry: .Some(.Figure(amount(units))) } }
 /// `n` countries, each with one cell.
 priv fn countries(n: u64) -> Matrix {
-    let columns = [MatrixColumn { key: "c$i", name: words("c$i") } for i in 0..n]
-    let rows: Vec<MatrixRow> = []
+    let columns = [Column { key: "c$i", name: words("c$i") } for i in 0..n]
+    let rows: Vec<Row> = []
     for i in 0..n { let cells: Vec<Cell> = [a_cell((i + 1) % n, i.to_i64() + 1)]; rows.push(a_row("c$i", move cells)) }
-    Matrix { hour: HOUR, spec: MatrixSpec { scale: widget.heat.Scale { format: .Integer } }, columns, rows }
+    Matrix { hour: HOUR, spec: Spec { scale: widget.heat.Scale { format: .Integer } }, columns, rows }
 }
 
 priv fn refusal(own: Matrix) -> str { match (try own.check()) { .Ok(_) => "", .Err(refused) => refused.why } }
-priv fn with_row(own: Matrix, row: MatrixRow) -> str { let rows: Vec<MatrixRow> = [row.clone()]; refusal(Matrix { rows, ..own.clone() }) }
+priv fn with_row(own: Matrix, row: Row) -> str { let rows: Vec<Row> = [row.clone()]; refusal(Matrix { rows, ..own.clone() }) }
 test "a matrix that would lie is refused, and says where it is wrong" {
     let own = countries(3)
     assert refusal(own) == ""
     assert with_row(own, a_row("a", [a_cell(3, 1)])) == UNKNOWN_COLUMN && with_row(own, a_row("a", [a_cell(1, 1), a_cell(0, 1)])) == UNSORTED && with_row(own, a_row("a", [a_cell(1, 1), a_cell(1, 1)])) == UNSORTED
-    assert with_row(own, MatrixRow { rest: .Word(" "), ..a_row("a", []) }) == BLANK_WORD && with_row(own, MatrixRow { rest: .Category("x"), ..a_row("a", []) }) == UNKNOWN_CATEGORY
-    assert with_row(own, MatrixRow { margin: .Some(amount(1)), ..a_row("a", []) }) == NO_MARGIN
+    assert with_row(own, Row { rest: .Word(" "), ..a_row("a", []) }) == BLANK_WORD && with_row(own, Row { rest: .Category("x"), ..a_row("a", []) }) == UNKNOWN_CATEGORY
+    assert with_row(own, Row { margin: .Some(amount(1)), ..a_row("a", []) }) == NO_MARGIN
     assert with_row(own, a_row("a", [Cell { at: 0, facts: [CellFact.Said("")] }])) == BLANK_FACT
     let part = CellPart { key: " ", name: words("p"), figure: amount(1) }
     assert with_row(own, a_row("a", [Cell { at: 0, parts: [part.clone()] }])) == NO_DRILL
     let drill = CellDrill { title: "t", noun: "n", unit: "u" }
-    assert with_row(Matrix { spec: MatrixSpec { drill: .Some(drill), ..own.spec.clone() }, ..own.clone() }, a_row("a", [Cell { at: 0, parts: [part] }])) == BLANK_PART
+    assert with_row(Matrix { spec: Spec { drill: .Some(drill), ..own.spec.clone() }, ..own.clone() }, a_row("a", [Cell { at: 0, parts: [part] }])) == BLANK_PART
     assert with_row(own, a_row("a", [a_cell(0, -1)])) == widget.heat.NEGATIVE_SEQUENTIAL
     assert refusal(Matrix { rows: [a_row("a", []), a_row("a", [])], ..own.clone() }) == DUPLICATE_KEY && refusal(Matrix { columns: [own.columns[0].clone(), own.columns[0].clone()], rows: [], ..own.clone() }) == DUPLICATE_KEY
 }
@@ -113,7 +113,7 @@ test "an hour that comes draws only the rows that changed" {
 test "an order and an opened cell end with what they are made of" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let own = countries(3)
-        let state = MatrixState.new()
+        let state = State.new()
         state.order = .Some(["c2", "c0", "c1"])
         assert !state.follow(own) && state.order is .Some(_)
         state.order = .Some(["c0", "c1", "c2"])

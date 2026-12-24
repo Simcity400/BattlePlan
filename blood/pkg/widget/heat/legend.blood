@@ -12,7 +12,7 @@ pub struct LegendItem { pub label: str, pub look: Sample, pub art: Option<value.
 pub struct RampKey { pub ramp: Ramp, pub reversed: bool, pub low: (str, value.format.Look), pub high: (str, value.format.Look) }
 /// `states_last`: what else is met stands behind the categories. `is_open`: what does not fit is shown all the same.
 @derive(Eq)
-pub struct HeatLegend { pub ramp: Option<RampKey> = .None, pub unit: Option<str> = .None, pub states: Vec<LegendItem> = [], pub entries: Vec<LegendItem> = [], pub states_last: bool = false, pub is_open: bool = false }
+pub struct Legend { pub ramp: Option<RampKey> = .None, pub unit: Option<str> = .None, pub states: Vec<LegendItem> = [], pub entries: Vec<LegendItem> = [], pub states_last: bool = false, pub is_open: bool = false }
 pub const NOT_ACCOUNTED: str = "Not accounted for"
 priv const FEWER: str = "Fewer"
 
@@ -70,9 +70,9 @@ pub fn states_of(met: Met) -> Vec<LegendItem> {
     if met.has_gap { out.push(LegendItem { label: value.missing.NOT_RECORDED.clone(), look: .Hatch }) }
     out
 }
-pub fn HeatLegend.is_empty(legend: HeatLegend) -> bool { legend.ramp is .None && legend.entries.is_empty() && legend.states.is_empty() && legend.unit is .None }
+pub fn Legend.is_empty(legend: Legend) -> bool { legend.ramp is .None && legend.entries.is_empty() && legend.states.is_empty() && legend.unit is .None }
 /// The sample of a category for a hover card.
-pub fn HeatLegend.swatch(legend: HeatLegend, key: str) -> Option<widget.core.Swatch> {
+pub fn Legend.swatch(legend: Legend, key: str) -> Option<widget.core.Swatch> {
     for own in legend.entries {
         if own.id != .Some(key.clone()) { continue }
         return match own.look {
@@ -84,15 +84,15 @@ pub fn HeatLegend.swatch(legend: HeatLegend, key: str) -> Option<widget.core.Swa
     .None
 }
 /// What of the ramp is shown, for scripts.
-pub fn HeatLegend.drawn(legend: HeatLegend) -> Vec<widget.family.Drawn> {
+pub fn Legend.drawn(legend: Legend) -> Vec<widget.family.Drawn> {
     let .Some(own) = legend.ramp else { return [] }
     [widget.family.Drawn { subject: "legend", fact: "range low", shown: widget.family.Shown.of(own.low.1) }, widget.family.Drawn { subject: "legend", fact: "range high", shown: widget.family.Shown.of(own.high.1) }]
 }
 
 // The items of a legend are its ramp and then its entries, by their number.
 
-priv fn legend_count(l: HeatLegend) -> u64 { (if l.ramp is .Some(_) { 1u64 } else { 0u64 }) + l.states.len() + l.entries.len() }
-priv fn legend_entry(l: HeatLegend, i: u64) -> Option<view LegendItem> from { l } {
+priv fn legend_count(l: Legend) -> u64 { (if l.ramp is .Some(_) { 1u64 } else { 0u64 }) + l.states.len() + l.entries.len() }
+priv fn legend_entry(l: Legend, i: u64) -> Option<view LegendItem> from { l } {
     let at = i
     if l.ramp is .Some(_) {
         if at == 0 { return .None }
@@ -104,7 +104,7 @@ priv fn legend_entry(l: HeatLegend, i: u64) -> Option<view LegendItem> from { l 
 }
 priv fn high_label(key: RampKey, unit: Option<str>) -> str { if unit is .Some(own) && !key.high.0.ends_with(own) { "${key.high.0} $own" } else { key.high.0.clone() } }
 priv fn ramp_width(ramp: Ramp, step: f32, cx: widget.core.Cx) -> f32 { std.num.max(cx.tokens.ramp(kind_of(ramp)).steps().len().saturating_sub(1), 1).to_f32() * step }
-priv fn item_width(l: HeatLegend, i: u64, step: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+priv fn item_width(l: Legend, i: u64, step: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
     let st = cx.styles.legend
     if legend_entry(l, i) is .Some(own) {
         let flag: f32 = if own.art is .Some(_) { cx.styles.frame.chip_flag_w + st.swatch_gap } else { 0.0 }
@@ -115,7 +115,7 @@ priv fn item_width(l: HeatLegend, i: u64, step: f32, cx: widget.core.Cx) -> f32 
 }
 
 /// Which items stand in each row; the number behind the last is the word that folds the legend again.
-priv fn legend_flow(l: HeatLegend, is_open: bool, width: f32, most: u64, step: f32, cx: widget.core.Cx) -> Vec<Vec<u64>> needs { draw.text.Measure } {
+priv fn legend_flow(l: Legend, is_open: bool, width: f32, most: u64, step: f32, cx: widget.core.Cx) -> Vec<Vec<u64>> needs { draw.text.Measure } {
     let st = cx.styles.legend
     let n = legend_count(l)
     let widths = [item_width(l, i, step, cx) for i in 0..n]
@@ -155,7 +155,7 @@ priv fn legend_flow(l: HeatLegend, is_open: bool, width: f32, most: u64, step: f
     }
     rows
 }
-pub fn HeatLegend.row_count(legend: HeatLegend, width: f32, most: u64, step: f32, cx: widget.core.Cx) -> u64 needs { draw.text.Measure } { std.num.max(legend_flow(legend, legend.is_open, width, most, step, cx).len(), 1) }
+pub fn Legend.row_count(legend: Legend, width: f32, most: u64, step: f32, cx: widget.core.Cx) -> u64 needs { draw.text.Measure } { std.num.max(legend_flow(legend, legend.is_open, width, most, step, cx).len(), 1) }
 
 @derive(Eq)
 priv enum HeatMark {
@@ -194,7 +194,7 @@ priv fn LegendPlaced.write(mut p: LegendPlaced, x: f32, row: (f32, f32), said: s
     p.lines.push(line)
     end
 }
-priv fn LegendPlaced.put(mut p: LegendPlaced, l: HeatLegend, i: u64, from: f32, row: (f32, f32), right: f32, step: f32, radius: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+priv fn LegendPlaced.put(mut p: LegendPlaced, l: Legend, i: u64, from: f32, row: (f32, f32), right: f32, step: f32, radius: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
     let st = cx.styles.legend
     let ink = cx.ink(st.ink)
     let top = (row.0 + row.1 * 0.5 - st.swatch * 0.5).round()
@@ -228,7 +228,7 @@ priv fn LegendPlaced.put_more(mut p: LegendPlaced, x: f32, row: (f32, f32), said
     p.hits.push(LegendHit { rect: draw.marks.Rect.of(x, row.0, end, row.0 + row.1), id: widget.core.MORE_ID.clone(), hidden })
     end
 }
-priv fn more_of(l: HeatLegend, shown: u64, cx: widget.core.Cx) -> Option<widget.core.LegendEntry> needs { draw.icons.Atlas, sys.maths.C64 } {
+priv fn more_of(l: Legend, shown: u64, cx: widget.core.Cx) -> Option<widget.core.LegendEntry> needs { draw.icons.Atlas, sys.maths.C64 } {
     let n = legend_count(l)
     if shown >= n { return .None }
     let rows: Vec<widget.core.TipRow> = []
@@ -236,7 +236,7 @@ priv fn more_of(l: HeatLegend, shown: u64, cx: widget.core.Cx) -> Option<widget.
     .Some(widget.core.legend_more(move rows))
 }
 /// Lays a legend out in rows across `rect`.
-pub fn HeatLegend.place(legend: HeatLegend, rect: draw.marks.Rect, most: u64, step: f32, radius: f32, cx: widget.core.Cx) -> LegendPlaced needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+pub fn Legend.place(legend: Legend, rect: draw.marks.Rect, most: u64, step: f32, radius: f32, cx: widget.core.Cx) -> LegendPlaced needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
     let gap = cx.styles.legend.entry_gap
     let rows = legend_flow(legend, legend.is_open, rect.width(), most, step, cx)
     let n = legend_count(legend)
@@ -260,7 +260,7 @@ pub fn HeatLegend.place(legend: HeatLegend, rect: draw.marks.Rect, most: u64, st
     p
 }
 /// The same below each other, one in a row.
-pub fn HeatLegend.place_beside(legend: HeatLegend, rect: draw.marks.Rect, step: f32, radius: f32, cx: widget.core.Cx) -> LegendPlaced needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+pub fn Legend.place_beside(legend: Legend, rect: draw.marks.Rect, step: f32, radius: f32, cx: widget.core.Cx) -> LegendPlaced needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
     let height = cx.styles.legend.row_height
     let n = legend_count(legend)
     let fit = std.num.max((rect.height() / height.max(1.0)).floor().to_u64(), 1)
@@ -346,7 +346,7 @@ priv fn draw_ramp(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks
     }
 }
 /// Its entries as buttons. `name`: whose legend it is; `key_of`: the key of a place in the body.
-pub fn LegendPlaced.say(p: LegendPlaced, mut out: draw.marks.Out, legend: HeatLegend, name: str, key_of: str -> draw.marks.Key) {
+pub fn LegendPlaced.say(p: LegendPlaced, mut out: draw.marks.Out, legend: Legend, name: str, key_of: str -> draw.marks.Key) {
     for hit in p.hits {
         out.hit(key_of(hit.id), hit.rect, .Named)
         let is_more = hit.id == widget.core.MORE_ID

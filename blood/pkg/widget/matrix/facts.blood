@@ -23,7 +23,7 @@ priv fn grid_with(grid: Grid, move rows: Vec<u64>, move columns: Vec<u64>) -> Gr
 /// The column of a row's own country, if it is shown.
 priv fn mirror_of(grid: Grid, i: u64) -> Option<u64> { if grid.mirrors[i] is .Some(c) { if grid.places[c] is .Some(_) { return .Some(c) } }; .None }
 
-priv fn cell_at(row: MatrixRow, c: u64) -> Option<u64> {
+priv fn cell_at(row: Row, c: u64) -> Option<u64> {
     let (low, high) = (0u64, row.cells.len())
     while low < high {
         let middle = (low + high) / 2
@@ -33,7 +33,7 @@ priv fn cell_at(row: MatrixRow, c: u64) -> Option<u64> {
     .None
 }
 priv fn entry_at(own: Matrix, i: u64, c: u64) -> view Entry from { own } { entry_in(own.rows[i], c) }
-priv fn entry_in(row: MatrixRow, c: u64) -> view Entry from { row } {
+priv fn entry_in(row: Row, c: u64) -> view Entry from { row } {
     let .Some(n) = cell_at(row, c) else { return row.rest }
     entry_or(row.cells[n], row.rest)
 }
@@ -121,7 +121,7 @@ priv fn rest_of(own: Matrix, grid: Grid, i: u64) -> Option<value.Value<value.num
     let known: value.Value<value.number.Fixed> = .Known(whole)
     .Some(value.difference(known, .Known(sum)) catch { std.Overflow {} => unsummed() })
 }
-priv fn margin_figure(row: MatrixRow) -> value.Value<value.number.Fixed> { if row.margin is .Some(figure) { figure.clone() } else { value.not_recorded(value.Reason.of(NO_ENTRY)) } }
+priv fn margin_figure(row: Row) -> value.Value<value.number.Fixed> { if row.margin is .Some(figure) { figure.clone() } else { value.not_recorded(value.Reason.of(NO_ENTRY)) } }
 /// The words at the end of a row in full, how they are said, and how much of them is known.
 priv struct RowSaid { printed: str, speech: str, shown: widget.family.Shown }
 priv fn trailing_text(text: value.Value<value.Text>) -> value.format.Formatted needs { value.missing.Met } {

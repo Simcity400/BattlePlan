@@ -29,7 +29,7 @@ pub enum Detail { Table(DetailTable), Pair(DetailPair) }
 
 /// All that is said of a breakdown besides its parts.
 @derive(Eq)
-pub struct BreakdownSpec {
+pub struct Spec {
     pub form: Form
     pub title: str = ""
     /// What the figures are, how they are written, and in which unit.
@@ -73,7 +73,7 @@ pub struct Part {
 }
 /// The breakdown of one hour. Each part stands somewhere behind its parent, before the next one that is not below that.
 @derive(Eq)
-pub struct Breakdown { pub hour: i32, pub spec: BreakdownSpec, pub parts: Vec<Part> }
+pub struct Breakdown { pub hour: i32, pub spec: Spec, pub parts: Vec<Part> }
 
 /// Stands between the keys of a part and of what is below it.
 pub const PATH: str = "\u{1f}"
@@ -82,12 +82,12 @@ pub fn child_key(parent: str, key: str) -> value.RowKey { value.RowKey.of("$pare
 
 /// Why parts cannot be a breakdown. `row` and `column` say where.
 @derive(Eq)
-pub struct BreakdownRefused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
-pub fn Breakdown.check(own: Breakdown) fails { BreakdownRefused } {
-    if widget.heat.is_blank(own.spec.label) { fail BreakdownRefused { why: "the breakdown's label is blank" } }
+pub struct Refused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
+pub fn Breakdown.check(own: Breakdown) fails { Refused } {
+    if widget.heat.is_blank(own.spec.label) { fail Refused { why: "the breakdown's label is blank" } }
     let at: Map<str, u64> = Map.new()
     for i in 0..own.parts.len() {
-        if at.lookup(own.parts[i].key.text) is .Some(_) { fail BreakdownRefused { why: "two breakdown rows share the key ${game.text.quoted(own.parts[i].key.text)}", row: .Some(own.parts[i].key.clone()) } }
+        if at.lookup(own.parts[i].key.text) is .Some(_) { fail Refused { why: "two breakdown rows share the key ${game.text.quoted(own.parts[i].key.text)}", row: .Some(own.parts[i].key.clone()) } }
         at.insert(own.parts[i].key.text.clone(), i)
     }
     let path: Vec<str> = []
@@ -95,9 +95,9 @@ pub fn Breakdown.check(own: Breakdown) fails { BreakdownRefused } {
         let part = own.parts[i]
         if part.parent is .Some(parent) {
             let column: Option<str> = .Some("parent")
-            let .Some(above) = at.lookup(parent.text) else { fail BreakdownRefused { why: "row ${game.text.quoted(part.key.text)} names the parent ${game.text.quoted(parent.text)}, which the breakdown does not hold", row: .Some(part.key.clone()), column } }
+            let .Some(above) = at.lookup(parent.text) else { fail Refused { why: "row ${game.text.quoted(part.key.text)} names the parent ${game.text.quoted(parent.text)}, which the breakdown does not hold", row: .Some(part.key.clone()), column } }
             if above < i { while !path.is_empty() && path[path.len() - 1] != parent.text { let _ = path.try_pop() } }
-            if above >= i || path.is_empty() { fail BreakdownRefused { why: "row ${game.text.quoted(part.key.text)} is not listed under its parent ${game.text.quoted(parent.text)}", row: .Some(part.key.clone()), column } }
+            if above >= i || path.is_empty() { fail Refused { why: "row ${game.text.quoted(part.key.text)} is not listed under its parent ${game.text.quoted(parent.text)}", row: .Some(part.key.clone()), column } }
         } else { path = [] }
         path.push(part.key.text.clone())
     }
@@ -200,7 +200,7 @@ priv fn read_step(saved: str) -> Option<Step> {
     if !saved.starts_with(OTHER_MARK) { return .None }
     let rest = "${saved[OTHER_MARK.len()..]}"
     let .Some(cut) = (try rest.find(":")).ok() else { return .None }
-    let from = std.num.parse_u16(rest[..cut]) catch { _ => return .None }
+    let .Some(from) = (try std.num.parse_u16(rest[..cut])).ok() else { return .None }
     let parent = "${rest[cut + 1..]}"
     .Some(.Other { parent: if parent.is_empty() { .None } else { .Some(value.RowKey.of(parent)) }, from })
 }

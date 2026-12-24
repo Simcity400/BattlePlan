@@ -22,7 +22,7 @@ priv fn opened_entry(own: Matrix, cell: (str, str)) -> Option<(value.Value<value
     if entry is .Figure(figure) { .Some((figure.clone(), parts)) } else { .None }
 }
 /// The breakdown of the cell that is opened, if one is.
-pub fn cell_breakdown(own: Matrix, state: MatrixState) -> Option<widget.breakdown.Breakdown> needs { value.missing.Met } {
+pub fn cell_breakdown(own: Matrix, state: State) -> Option<widget.breakdown.Breakdown> needs { value.missing.Met } {
     let .Some(cell) = state.opened else { return .None }
     let .Some(drill) = own.spec.drill else { return .None }
     let figure: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
@@ -30,7 +30,7 @@ pub fn cell_breakdown(own: Matrix, state: MatrixState) -> Option<widget.breakdow
     if opened_entry(own, cell) is .Some(found) { figure = found.0.clone(); parts = found.1.clone() }
     let name = pair_name(own, cell)
     let whole = value.RowKey.of(PAIR)
-    let spec = widget.breakdown.BreakdownSpec {
+    let spec = widget.breakdown.Spec {
         form: .Parts, title: drill.title.clone(), label: drill.noun.clone(), format: own.spec.scale.format.clone(), unit: .Some(drill.unit.clone()), whole: figure.clone(), hierarchy: PAIR.clone(), basis: "${cell.0}>${cell.1}"
         empty: .Some(value.body.Empty { label: NONE_BETWEEN.clone() })
     }
@@ -49,23 +49,23 @@ priv fn part_order(a: CellPart, b: CellPart) -> Ordering {
 }
 
 /// Where a drill-down has led, for `Frame.back`.
-pub fn Matrix.drill(own: Matrix, state: MatrixState) -> Option<widget.core.Drill> needs { value.missing.Met } {
+pub fn Matrix.drill(own: Matrix, state: State) -> Option<widget.core.Drill> needs { value.missing.Met } {
     let .Some(shown) = cell_breakdown(own, state) else { return .None }
     shown.drill(state.parts)
 }
 /// The foot for `WidgetGiven.foot`: that of an opened cell.
-pub fn Matrix.foot(own: Matrix, state: MatrixState, cx: widget.core.Cx) -> widget.core.Foot needs { value.missing.Met, sys.maths.C64 } { if cell_breakdown(own, state) is .Some(shown) { shown.foot(state.parts, cx) } else { widget.core.Foot { scope: .None, total: .None, all: .None, share: .None } } }
+pub fn Matrix.foot(own: Matrix, state: State, cx: widget.core.Cx) -> widget.core.Foot needs { value.missing.Met, sys.maths.C64 } { if cell_breakdown(own, state) is .Some(shown) { shown.foot(state.parts, cx) } else { widget.core.Foot { scope: .None, total: .None, all: .None, share: .None } } }
 
 // An opened cell as it is saved with a page: `r:` its row, `c:` its column, `n:` its name.
 
 priv const ROW_MARK: str = "r:"
 priv const COLUMN_MARK: str = "c:"
-pub fn MatrixState.saved(state: MatrixState, own: Matrix) -> Vec<str> needs { value.missing.Met } {
+pub fn State.saved(state: State, own: Matrix) -> Vec<str> needs { value.missing.Met } {
     let .Some(cell) = state.opened else { return [] }
     ["$ROW_MARK${cell.0}", "$COLUMN_MARK${cell.1}", "${widget.core.NAME_MARK}${pair_name(own, cell)}"]
 }
 /// Takes a saved cell as the widget's own subject. If it answers yes, the list of the widget begins anew.
-pub fn MatrixState.set_root(mut state: MatrixState, saved: [str]) -> bool {
+pub fn State.set_root(mut state: State, saved: [str]) -> bool {
     let (row, column): (Option<str>, Option<str>) = (.None, .None)
     for own in saved {
         if row is .None && own.starts_with(ROW_MARK) { row = .Some("${own[ROW_MARK.len()..]}") }
