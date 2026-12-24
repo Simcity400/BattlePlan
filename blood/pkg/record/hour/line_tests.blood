@@ -39,7 +39,7 @@ test "where runs overlap, a line answers from the run that it goes through" {
     assert runs_told(histories.line(4, chosen)?, 0, 17) == "111112222222222444"
     assert histories.line(4, chosen)?.id != histories.line(4, [])?.id
     // The app opens with the history that has the newest run.
-    let .Some(main) = histories.main([])? else { assert false; return }
+    let .Some(main) = histories.opening([])? else { assert false; return }
     assert main.branch.tip == 4
 }
 
@@ -73,6 +73,14 @@ test "a line that can't be followed is refused by name" {
     assert why_not(histories, 5_000_000_000) == "no such branch: branch 5000000000 names no session of this recording"
     assert why_not(histories, 2) == "a session's parent loops: session 2 is its own ancestor on branch 2"
     assert why_not(histories, 7) == "no such session: session 7 names parent 4, which this recording does not hold"
+    // The app opens with none when a later history can't be followed, although an earlier one shows the newest run.
+    let two = Histories { runs: [link(1, 0, 10), link(2, 5, 4)] }
+    two.runs[1].parent = .Some(from(4, 5))
+    let main = try two.opening([])
+    assert main is .Err(refused) && refused.text() == "no such session: session 2 names parent 4, which this recording does not hold"
+    two.runs[1].parent = .None
+    let .Some(line) = two.opening([])? else { assert false; return }
+    assert line.branch.tip == 1
 }
 
 priv fn why_not(histories: Histories, branch: u64) -> str {

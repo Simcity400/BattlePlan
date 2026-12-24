@@ -56,3 +56,16 @@ test "a dictionary whose entries share their beginnings can't grow past 128 MiB"
     let refused = try decode_snapshot(growing_dictionary(600, shared), .Bytes, 600, EVERY_CHUNK)
     assert refused is .Err(why) && why.text() == "The recording is damaged: an epoch's snapshot vdict exceeds decoded size budget"
 }
+
+test "a plane that another one is put behind holds only in the hours of both" {
+    let (first, second) = (Plane.with_capacity(.Number, 2), Plane.with_capacity(.Number, 1))
+    first.put_number(0, 7)
+    first.put_number(1, 8)
+    second.put_number(0, 9)
+    first.since = 5
+    first.until = 20
+    second.since = 7
+    second.until = 12
+    first.append(second)?
+    assert first.len() == 3 && first.numbers == [7i64, 8, 9] && first.since == 7 && first.until == 12
+}

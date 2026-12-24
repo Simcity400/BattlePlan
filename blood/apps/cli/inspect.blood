@@ -9,17 +9,6 @@ struct CharacterQuery {
 
 const INSPECT_USAGE: str = "battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>"
 
-// Columns of `Characters` and, the last one, of `LexicalTokens`.
-const COUNTRY: u64 = 0
-const NAME: u64 = 4
-const TOKEN: u64 = 5
-const TEMPLATE_PRESENT: u64 = 6
-const TEMPLATE_TAG: u64 = 7
-const TEMPLATE_FILE: u64 = 8
-const TEMPLATE_LINE: u64 = 9
-const TEMPLATE_GENERATED: u64 = 10
-const LITERAL: u64 = 0
-
 /// What `dev inspect` prints, up to its closing line.
 fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let query = parse_query(options)?
@@ -34,7 +23,7 @@ fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, st
     if query.needle.is_empty() { fail Failed { message: "--characters needs a nonempty substring" } }
     let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Characters, .LexicalTokens], query.hour)
     match tables[0] {
-        .Ok(characters) => print_characters(characters, tables[1], query)
+        .Ok(characters) => print_characters(characters, tables[1], query)?
         .Err(refused) => fail Failed { message: refused.told_at(query.hour) }
     }
 }
@@ -57,14 +46,14 @@ priv fn value_of(options: Vec<str>, name: str) -> str fails { Failed } {
     fail Failed { message: INSPECT_USAGE.clone() }
 }
 
-priv fn print_characters(characters: record.hour.TableRows, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, query: CharacterQuery) -> std.bytes.Bytes {
+priv fn print_characters(characters: record.hour.TableRows, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, query: CharacterQuery) -> std.bytes.Bytes fails { Failed } {
     let lines = std.bytes.Bytes.new()
     let count: u64 = 0
     for live in characters.rows {
-        let row = live.to_u64()
-        if contains(characters.text(TOKEN, row), query.needle) || contains(characters.text(NAME, row), query.needle) {
+        let character: record.tables.domains.intelligence.CharacterRow = characters.typed(live.to_u64()) catch { record.Invalid { why } => fail Failed { message: "hour ${query.hour} Characters is unavailable: $why" } }
+        if contains(character.token, query.needle) || contains(character.name, query.needle) {
             count += 1
-            push_character(mut lines, characters, tokens, row, query.hour)
+            push_character(mut lines, character, tokens, query.hour)
         }
     }
     let out = std.bytes.Bytes.with_capacity(lines.len() + 256)
@@ -77,37 +66,33 @@ priv fn print_characters(characters: record.hour.TableRows, tokens: Result<recor
 
 priv fn contains(text: [u8], needle: [u8]) -> bool { text.find(0, text.len(), needle) < text.len() }
 
-priv fn push_character(mut out: std.bytes.Bytes, characters: record.hour.TableRows, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, row: u64, hour: i32) {
-    let tag = characters.number(TEMPLATE_TAG, row).to_u32()
-    out.push_str("character id=")
-    out.push_u64(characters.keys[row].low & 0xffff_ffff)
-    out.push_str(" country=")
-    out.push_u64(characters.number(COUNTRY, row).to_u32().to_u64())
-    out.push_str(" token=")
-    push_quoted(mut out, characters.text(TOKEN, row))
+priv fn push_character(mut out: std.bytes.Bytes, character: record.tables.domains.intelligence.CharacterRow, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, hour: i32) {
+    out.push_str("character id=${character.id} country=${character.country} token=")
+    push_quoted(mut out, character.token)
     out.push_str(" name=")
-    push_quoted(mut out, characters.text(NAME, row))
-    out.push_str(" template_present=")
-    out.push_u64(characters.number(TEMPLATE_PRESENT, row).to_u8().to_u64())
-    out.push_str(" template_tag=")
-    out.push_u64(tag.to_u64())
-    out.push_str(" (")
-    push_literal(mut out, tokens, tag, hour)
+    push_quoted(mut out, character.name)
+    out.push_str(" template_present=${character.template_present} template_tag=${character.template_tag} (")
+    push_literal(mut out, tokens, character.template_tag, hour)
     out.push_str(") template_file=")
-    push_quoted(mut out, characters.text(TEMPLATE_FILE, row))
-    out.push_str(" template_line=")
-    out.push_i64(characters.number(TEMPLATE_LINE, row).to_i32().to_i64())
-    out.push_str(" template_generated=")
-    out.push_u64(characters.number(TEMPLATE_GENERATED, row).to_u8().to_u64())
-    out.push_byte('\n')
+    push_quoted(mut out, character.template_file)
+    out.push_str(" template_line=${character.template_line} template_generated=${character.template_generated}\n")
 }
 
 priv fn push_literal(mut out: std.bytes.Bytes, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, tag: u32, hour: i32) {
-    match tokens {
-        .Err(refused) => out.push_str("LexicalTokens unreadable: ${refused.told_at(hour)}")
-        .Ok(table) => match table.row_of(record.file.Key { high: 0, low: tag.to_u64() }) {
-            .Some(row) => push_quoted(mut out, table.text(LITERAL, row))
-            .None => out.push_str("not in LexicalTokens")
+    let table = match tokens {
+        .Err(refused) => {
+            out.push_str("LexicalTokens unreadable: ${refused.told_at(hour)}")
+            return
         }
+        .Ok(rows) => rows
     }
+    let .Some(place) = table.row_of(record.file.Key { high: 0, low: tag.to_u64() }) else {
+        out.push_str("not in LexicalTokens")
+        return
+    }
+    let token: record.tables.domains.politics.LexicalTokenRow = table.typed(place) catch { record.Invalid { why } => {
+        out.push_str("LexicalTokens unreadable: hour $hour LexicalTokens is unavailable: $why")
+        return
+    } }
+    push_quoted(mut out, token.literal)
 }
