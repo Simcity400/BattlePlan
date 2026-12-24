@@ -46,7 +46,31 @@ pub struct LeaveOut {
     pub rails: bool = false
 }
 /// Names with commas between them, as `trees,rails`.
-pub fn LeaveOut.parse(names: str) -> LeaveOut fails { content.Refused } { sys.missing() }
+pub fn LeaveOut.parse(names: str) -> LeaveOut fails { content.Refused } {
+    let out = LeaveOut {}
+    for part in names.split(",") {
+        let name = game.text.trim(part)
+        match name {
+            "water" => out.water = true
+            "shadows" => out.shadows = true
+            "finish" => out.finish = true
+            "counters" => out.counters = true
+            "labels" => out.labels = true
+            "trees" => out.trees = true
+            "borders" => out.borders = true
+            "gradient" => out.gradient = true
+            "rivers" => out.rivers = true
+            "weather" => out.weather = true
+            "orders" => out.orders = true
+            "models" => out.models = true
+            "sprawl" => out.sprawl = true
+            "buildings" => out.buildings = true
+            "rails" => out.rails = true
+            _ => fail content.Refused { why: "unknown omitted layer `$name`" }
+        }
+    }
+    out
+}
 
 /// Provinces with one line around all of them.
 @derive(Copy)
@@ -129,4 +153,9 @@ pub enum Went {
 pub struct ShownHour { pub line: u64, pub hour: i32, pub viewer: Option<u32> }
 
 /// `is_sought` says that the user jumped, though it may be to the next hour. A look into the gaps of the line.
-pub fn went(before: Option<ShownHour>, now: ShownHour, is_sought: bool, line: record.hour.Line) -> Went { sys.missing() }
+pub fn went(before: Option<ShownHour>, now: ShownHour, is_sought: bool, line: record.hour.Line) -> Went {
+    let .Some(last) = before else { return .Anew }
+    if is_sought || last.line != now.line || last.hour > now.hour { return .Anew }
+    for gap in line.gaps { if gap.last > last.hour && gap.first < now.hour { return .Anew } }
+    if last.viewer == now.viewer { .On } else { .OnForAnother }
+}

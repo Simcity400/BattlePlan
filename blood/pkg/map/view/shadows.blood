@@ -1,0 +1,218 @@
+/// Where the light stands and what it sees, and when that has to be drawn again (crates/viewer-gpu/src/shadow.rs).
+namespace map.view
+
+/// How far the eye looks for the ground, in its own heights.
+priv const RAY_CAP: f32 = 5.0f32
+priv const BOX_PAD: f32 = 10.0f32
+priv const BOX_BACKOFF: f32 = 30.0f32
+
+/// Whether something casts shadows in this picture, and whether what lies in shadow is drawn at all: the fog of war hangs in the same picture.
+@derive(Copy, Eq)
+struct ShadowStages { casts: bool, receives: bool }
+
+fn ShadowStages.of(camera: map.base.Camera, shadows: bool) -> ShadowStages {
+    let casts = shadows && camera.height < camera.defines.shadows[0]
+    ShadowStages { casts, receives: casts || camera.height < camera.defines.fog[0] }
+}
+
+/// The matrices of the light for this camera. None for one that sees no ground. `sun` and `moon` are their places as the frame constants
+/// hold them. Under 1 us.
+fn light_of(camera: map.base.Camera, size: [u32; 2], sun: [f32; 3], moon: [f32; 3]) -> Option<map.ground.Shadows> needs { sys.maths.C } { .Some(LightBox.around(camera, size, light_way(camera, sun, moon))?.matrices()) }
+
+/// The way of the light: from the nearer of sun and moon, on the copy of the map where it stands nearest, to where the eye meets the ground.
+priv fn light_way(camera: map.base.Camera, sun: [f32; 3], moon: [f32; 3]) -> [f32; 3] needs { sys.maths.C } {
+    let eye = camera.eye()
+    let look = camera.look_direction()
+    let reach = (eye[1] / look[1]).abs()
+    let t = if camera.is_free() { reach.min(eye[1] * RAY_CAP) } else { reach }
+    let (x, z) = (eye[0] + t * look[0], eye[2] + t * look[2])
+    let light = if squared_distance(eye, moon) <= squared_distance(eye, sun) { moon } else { sun }
+    let width = camera.map.x()
+    let nearest = light[0] - width
+    for own in [light[0], light[0] + width] { if game.number.total_cmp_f32((own - x).abs(), (nearest - x).abs()) == .Less { nearest = own } }
+    unit([x - nearest, -light[1], z - light[2]])
+}
+
+priv fn squared_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = map.base.subtract(a, b)
+    map.base.dot(d, d)
+}
+
+priv fn unit(v: [f32; 3]) -> [f32; 3] {
+    let length = map.base.dot(v, v).sqrt()
+    if length == 0.0f32 { v } else { [v[0] / length, v[1] / length, v[2] / length] }
+}
+
+/// The box that the light looks through: its sides lie on whole tens, so that shadows stand still under a camera that moves a little.
+@derive(Copy)
+priv struct LightBox { low: [f32; 3], high: [f32; 3], axes: [[f32; 3]; 3], eye: [f32; 3] }
+
+priv fn LightBox.around(camera: map.base.Camera, size: [u32; 2], light: [f32; 3]) -> Option<LightBox> needs { sys.maths.C } {
+    let points: [[f32; 3]; 5] = [
+        water_seen(camera, size, [-1.0f32, 1.0f32]), water_seen(camera, size, [1.0f32, 1.0f32]), water_seen(camera, size, [-1.0f32, -1.0f32])
+        water_seen(camera, size, [1.0f32, -1.0f32]), water_seen(camera, size, [0.0f32, 0.0f32])
+    ]
+    for point in points { for value in point { if !value.is_finite() { return .None } } }
+    .Some(LightBox.over([points[0], points[1], points[2], points[3]], points[4], light))
+}
+
+/// Where the ray through a place of the picture, -1 to 1 each way, meets the water, at most so far away as the game looks.
+priv fn water_seen(camera: map.base.Camera, size: [u32; 2], at: [f32; 2]) -> [f32; 3] needs { sys.maths.C } {
+    let eye = camera.eye()
+    let ray = camera.ray_at_ndc(at, size)
+    let cap = eye[1] * RAY_CAP
+    let found = if ray[1] < -0.001f32 { (eye[1] - map.base.WATER_HEIGHT) / ray[1].abs() } else { cap }
+    let distance = lesser(cap, greater(0.0f32, found))
+    [ray[0] * distance + eye[0], map.base.WATER_HEIGHT, ray[2] * distance + eye[2]]
+}
+
+priv fn LightBox.over(corners: [[f32; 3]; 4], middle: [f32; 3], light: [f32; 3]) -> LightBox {
+    let center: [f32; 3] = [tens(middle[0]), map.base.WATER_HEIGHT, tens(middle[2])]
+    let level = unit([light[0], 0.0f32, light[2]])
+    let level_back: [f32; 3] = [-level[0], -level[1], -level[2]]
+    let forward = unit(light)
+    let distance = map.base.dot(level_back, map.base.subtract(corners[0], center))
+    for at in 1..4 { distance = greater(map.base.dot(level_back, map.base.subtract(corners[at], center)), distance) }
+    distance += BOX_BACKOFF
+    let eye: [f32; 3] = [center[0] + -forward[0] * distance, center[1] + -forward[1] * distance, center[2] + -forward[2] * distance]
+    let ahead = map.base.subtract(center, eye)
+    let right = map.base.cross([0.0f32, 1.0f32, 0.0f32], ahead)
+    let axes: [[f32; 3]; 3] = [unit(right), unit(map.base.cross(ahead, right)), unit(ahead)]
+    let out = LightBox { low: [0.0f32, 0.0f32, 0.0f32], high: [0.0f32, 0.0f32, 0.0f32], axes, eye }
+    for axis in 0..3 {
+        let own = axes[axis]
+        let moved = -map.base.dot(own, eye)
+        // The game compares the corners in this order, which counts where a number is none.
+        let order: [u64; 4] = if axis == 0 { [0, 2, 3, 1] } else { [2, 0, 3, 1] }
+        let first = corners[order[0]]
+        let (low, high) = (first[1] * own[1] + first[0] * own[0] + first[2] * own[2] + moved, first[1] * own[1] + first[0] * own[0] + first[2] * own[2] + moved)
+        for next in 1..4 {
+            let corner = corners[order[next]]
+            let value = corner[1] * own[1] + corner[0] * own[0] + corner[2] * own[2] + moved
+            low = lesser(value, low)
+            high = greater(value, high)
+        }
+        out.low[axis] = tens(low - BOX_PAD)
+        out.high[axis] = tens(high + BOX_PAD)
+    }
+    out
+}
+
+/// The game's own way to choose, which takes the second where one is no number.
+priv fn lesser(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn greater(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// Cut to whole tens towards nothing, in 32 bits as the game does.
+priv fn tens(value: f32) -> f32 {
+    let whole = if value >= -2147483648.0f32 && value < 2147483648.0f32 { value.to_i32() } else { std.i32.MIN }
+    (whole / 10 * 10).to_f32()
+}
+
+priv fn LightBox.matrices(light: LightBox) -> map.ground.Shadows {
+    let (right, up, forward) = (light.axes[0], light.axes[1], light.axes[2])
+    let sight: [[f32; 4]; 4] = [
+        [right[0], up[0], forward[0], 0.0f32]
+        [right[1], up[1], forward[1], 0.0f32]
+        [right[2], up[2], forward[2], 0.0f32]
+        [-map.base.dot(right, light.eye), -map.base.dot(up, light.eye), -map.base.dot(forward, light.eye), 1.0f32]
+    ]
+    let (l, r) = (light.low[0], light.high[0])
+    let (b, t) = (light.low[1], light.high[1])
+    let (n, f) = (light.low[2], light.high[2])
+    let flat: [[f32; 4]; 4] = [
+        [2.0f32 / (r - l), 0.0f32, 0.0f32, 0.0f32]
+        [0.0f32, 2.0f32 / (t - b), 0.0f32, 0.0f32]
+        [0.0f32, 0.0f32, 1.0f32 / (f - n), 0.0f32]
+        [(l + r) / (l - r), (t + b) / (b - t), -n / (f - n), 1.0f32]
+    ]
+    let to_texels: [[f32; 4]; 4] = [[0.5f32, 0.0f32, 0.0f32, 0.0f32], [0.0f32, -0.5f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 1.0f32, 0.0f32], [0.5f32, 0.5f32, 0.0f32, 1.0f32]]
+    let cast = joined(sight, flat)
+    map.ground.Shadows { cast, received: joined(cast, to_texels) }
+}
+
+/// The product as the game adds it up: the second number first.
+priv fn joined(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let out: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    for row in 0..4 { for column in 0..4 { out[row][column] = a[row][1] * b[1][column] + a[row][0] * b[0][column] + a[row][2] * b[2][column] + a[row][3] * b[3][column] } }
+    out
+}
+
+/// A matrix of the light for a copy of the map that lies `offset` to the east.
+fn beside_copy(matrix: [[f32; 4]; 4], offset: f32) -> [[f32; 4]; 4] {
+    let out = matrix
+    for at in 0..4 { out[3][at] = matrix[3][at] + matrix[0][at] * offset }
+    out
+}
+
+/// What the picture of what the light sees was drawn for. Only what is named here may change in it.
+struct CastFor {
+    light: [[f32; 4]; 4]
+    camera: map.base.Camera
+    size: [u32; 2]
+    copies: Vec<f32>
+    /// A number for each thing that casts, another one whenever it looks different: models, trees.
+    casters: Vec<u64>
+}
+
+/// Whether what the light sees stands from picture to picture.
+@derive(Copy, Eq)
+enum CastStep {
+    /// It stands on the card.
+    Keep
+    /// Clear it and draw everything that casts.
+    Draw
+    /// Clear it, for nothing casts any more.
+    Clear
+    Nothing
+}
+
+/// What stands on the card now: one, or none when nobody knows.
+struct CastHeld { drawn: Vec<CastFor> = [], is_clear: bool = false }
+
+/// What to do for this picture. `arrows` cast from their own corners, which change by themselves: such a picture is always drawn.
+fn CastHeld.step(mut held: CastHeld, light: [[f32; 4]; 4], camera: map.base.Camera, size: [u32; 2], copies: [f32], casters: [u64], arrows: bool) -> CastStep {
+    let same = held.drawn.len() == 1 && !arrows && held.drawn[0].stands_for(light, camera, size, copies, casters)
+    if same { return .Keep }
+    held.is_clear = false
+    if held.drawn.is_empty() { held.drawn.push(CastFor { light, camera, size, copies: [], casters: [] }) }
+    held.drawn[0].light = light
+    held.drawn[0].camera = camera
+    held.drawn[0].size = size
+    held.drawn[0].copies.clear()
+    for offset in copies { held.drawn[0].copies.push(offset) }
+    held.drawn[0].casters.clear()
+    for own in casters { held.drawn[0].casters.push(own) }
+    // A picture with arrows is never the same as the next one.
+    if arrows { held.drawn[0].size = [0, 0] }
+    .Draw
+}
+
+/// Nothing casts in this picture.
+fn CastHeld.rest(mut held: CastHeld) -> CastStep {
+    if held.is_clear { return .Nothing }
+    held.drawn.clear()
+    held.is_clear = true
+    .Clear
+}
+
+/// What was recorded never reached the card, or the picture is a new one.
+fn CastHeld.lost(mut held: CastHeld) {
+    held.drawn.clear()
+    held.is_clear = false
+}
+
+priv fn CastFor.stands_for(own: CastFor, light: [[f32; 4]; 4], camera: map.base.Camera, size: [u32; 2], copies: [f32], casters: [u64]) -> bool {
+    if own.camera != camera || own.size != size || own.copies.len() != copies.len() || own.casters.len() != casters.len() { return false }
+    for at in 0..16 { if own.light[at / 4][at % 4].to_bits() != light[at / 4][at % 4].to_bits() { return false } }
+    for at in 0..copies.len() { if own.copies[at].to_bits() != copies[at].to_bits() { return false } }
+    for at in 0..casters.len() { if own.casters[at] != casters[at] { return false } }
+    true
+}
+
+/// The constants of the blur along one side that is `extent` pixels long: the higher the camera, the less it blurs.
+fn shadow_blur_block(extent: u32, height: f32) -> [f32; 8] {
+    let fade = (height / 700.0f32).min(1.0f32)
+    let side = extent.to_f32()
+    let (near, far) = (std.f32.from_bits(0x3fb1_3b14), std.f32.from_bits(0x404e_c4ec))
+    [(0.0f32 - 0.0f32 * fade) / side, (near - near * fade) / side, (far - far * fade) / side, std.f32.from_bits(0x3e68_79c6), std.f32.from_bits(0x3ea1_e718), std.f32.from_bits(0x3d8f_e9dc), 1.0f32, 1.0f32]
+}

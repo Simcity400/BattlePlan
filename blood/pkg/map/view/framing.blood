@@ -10,14 +10,100 @@ namespace map.view
 
 /// The lowest camera that shows a stretch of ground (west, south, east, north) with a margin around it, as a share of its size. The highest one that the
 /// game allows, where even that shows too little. 10 us.
-pub fn fit_ground(map: map.base.MapSize, defines: map.base.MapDefines, bounds: [f32; 4], size: [u32; 2], margin: f32) -> map.base.Placement needs { sys.maths.C } { sys.missing() }
+pub fn fit_ground(whole: map.base.MapSize, defines: map.base.MapDefines, bounds: [f32; 4], size: [u32; 2], margin: f32) -> map.base.Placement needs { sys.maths.C } {
+    let (x, z) = (((bounds[2] - bounds[0]) * margin).max(8.0f32), ((bounds[3] - bounds[1]) * margin).max(8.0f32))
+    let wanted: [f32; 4] = [bounds[0] - x, bounds[1] - z, bounds[2] + x, bounds[3] + z]
+    let center: [f32; 2] = [(wanted[0] + wanted[2]) * 0.5f32, (wanted[1] + wanted[3]) * 0.5f32]
+    let (low, high) = (defines.heights[0], defines.heights[1])
+    let camera = map.base.Placement.over(center, high).on(whole, defines)
+    if !covers(camera, size, wanted) { return camera.placement() }
+    for _ in 0..40 {
+        let middle = 0.5f32 * (low + high)
+        if covers(map.base.Camera { height: middle, ..camera }, size, wanted) { high = middle } else { low = middle }
+    }
+    map.base.Placement.over(center, high)
+}
+
+/// Whether the camera sees all of a stretch of ground.
+priv fn covers(camera: map.base.Camera, size: [u32; 2], wanted: [f32; 4]) -> bool needs { sys.maths.C } {
+    let .Some(seen) = camera.visible_ground(size, 0.0f32) else { return false }
+    seen[0] <= wanted[0] && seen[1] <= wanted[1] && seen[2] >= wanted[2] && seen[3] >= wanted[3]
+}
 
 /// Where the camera ends when the picture was dragged from one point to another and the wheel turned so many notches over the point `at`. Nothing glides.
-pub fn reframed(camera: map.base.Camera, size: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2], law: map.view.steering.CameraLaw, land: map.base.PickedLand) -> map.base.Placement needs { sys.maths.C } { sys.missing() }
+pub fn reframed(camera: map.base.Camera, size: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2], law: map.view.steering.CameraLaw, land: map.base.PickedLand) -> map.base.Placement needs { sys.maths.C } {
+    let own = map.base.Camera { pose: .Map, ..camera }
+    if drag is .Some((start, end)) { own.pan(start, end, size) }
+    if notches != 0 {
+        let ground = (try map.base.motion_ground_point(own, at, size, land)).ok() ?? .None
+        let turned: Vec<i32> = Vec.filled(notches.unsigned_abs().to_u64(), if notches > 0 { 1i32 } else { -1i32 })
+        let motion = map.view.steering.CameraMotion {}
+        let _ = motion.wheel(own, law, 1.0f32 / 60.0f32, turned, ground, land)
+        if motion.target() is .Some(goal) {
+            own.center = goal.center
+            own.height = goal.height
+        }
+    }
+    own.height = own.height.clamp(own.defines.heights[0], own.defines.heights[1])
+    own.clamp_center(size)
+    own.placement()
+}
+
+/// The part as it is taken: no smaller than a twentieth of the picture, and within it.
+priv fn held_part(part: [f32; 4]) -> [f32; 4] {
+    let (width, height) = (part[2].clamp(0.05f32, 1.0f32), part[3].clamp(0.05f32, 1.0f32))
+    [part[0].clamp(0.0f32, 1.0f32 - width), part[1].clamp(0.0f32, 1.0f32 - height), width, height]
+}
+
+priv fn is_whole(part: [f32; 4]) -> bool { part[0].abs() < 1e-4f32 && part[1].abs() < 1e-4f32 && (part[2] - 1.0f32).abs() < 1e-4f32 && (part[3] - 1.0f32).abs() < 1e-4f32 }
 
 /// The camera that shows only a part of what this one shows: left, top, width and height of the part, as shares of the picture.
-pub fn cropped(camera: map.base.Camera, size: [u32; 2], part: [f32; 4]) -> map.base.Placement needs { sys.maths.C } { sys.missing() }
+pub fn cropped(camera: map.base.Camera, size: [u32; 2], part: [f32; 4]) -> map.base.Placement needs { sys.maths.C } {
+    let own = held_part(part)
+    if is_whole(own) || size[0] == 0 || size[1] == 0 { return camera.placement() }
+    let middle: [f32; 2] = [(own[0] + own[2] * 0.5f32) * size[0].to_f32(), (own[1] + own[3] * 0.5f32) * size[1].to_f32()]
+    let .Free(free) = camera.pose else {
+        let heights = camera.defines.heights
+        return map.base.Placement.over(water_under(camera, size, middle) ?? camera.center, (camera.height * own[3]).clamp(heights[0], heights[1]))
+    }
+    let half = sys.maths.C.tan(free.lens.fov_y * 0.5f32)
+    let way = camera.ray(middle, size)
+    let level = way[0].hypot(way[2])
+    if way[0].is_finite() && way[1].is_finite() && way[2].is_finite() && level.hypot(way[1]) > 1e-6f32 {
+        free.yaw = sys.maths.C.atan2(way[0], way[2])
+        free.pitch = sys.maths.C.atan2(way[1], level).clamp(-map.base.PITCH_LIMIT, map.base.PITCH_LIMIT)
+    }
+    free.lens.fov_y = (2.0f32 * sys.maths.C.atan(half * own[3])).clamp(0.05f32, 3.0f32)
+    map.base.Placement { center: camera.center, height: camera.height, pose: .Free(free) }
+}
+
+/// Where the ray through a pixel meets the water, on the map itself.
+priv fn water_under(camera: map.base.Camera, size: [u32; 2], pixel: [f32; 2]) -> Option<[f32; 2]> needs { sys.maths.C } {
+    let back = camera.inverse(size)?
+    let (x, y) = (pixel[0] / size[0].to_f32() * 2.0f32 - 1.0f32, 1.0f32 - pixel[1] / size[1].to_f32() * 2.0f32)
+    let near = unprojected(back, x, y, 0.0f32)?
+    let far = unprojected(back, x, y, 1.0f32)?
+    let drop = far[1] - near[1]
+    if drop.abs() < 1e-6f32 { return .None }
+    let t = (map.base.WATER_HEIGHT - near[1]) / drop
+    if !(0.0f32 <= t && t < 1e6f32) { return .None }
+    .Some([(near[0] + (far[0] - near[0]) * t).rem_euclid(camera.map.x()), (near[2] + (far[2] - near[2]) * t).clamp(0.0f32, camera.map.y())])
+}
+
+priv fn unprojected(back: [[f32; 4]; 4], x: f32, y: f32, z: f32) -> Option<[f32; 3]> {
+    let out: [f32; 4] = [0.0f32; 4]
+    for column in 0..4 { out[column] = x * back[0][column] + y * back[1][column] + z * back[2][column] + back[3][column] }
+    if out[3].abs() > 1e-6f32 { .Some([out[0] / out[3], out[1] / out[3], out[2] / out[3]]) } else { .None }
+}
 
 /// The other way round: which part of this camera's picture another one shows in a picture of the size `output`. It may reach beyond the picture. None when
 /// its middle is not in sight.
-pub fn part_shown(camera: map.base.Camera, size: [u32; 2], other: map.base.Placement, output: [u32; 2]) -> Option<[f32; 4]> needs { sys.maths.C } { sys.missing() }
+pub fn part_shown(camera: map.base.Camera, size: [u32; 2], other: map.base.Placement, output: [u32; 2]) -> Option<[f32; 4]> needs { sys.maths.C } {
+    let middle = camera.project([other.center[0], 0.0f32, other.center[1]], size)?
+    let (across, down) = (side_of(size[0]), side_of(size[1]))
+    let height = other.height / camera.height.max(std.f32.from_bits(0x0080_0000))
+    let width = height * (side_of(output[0]) / side_of(output[1]) * (down / across))
+    .Some([middle[0] / across - width * 0.5f32, middle[1] / down - height * 0.5f32, width, height])
+}
+
+priv fn side_of(pixels: u32) -> f32 { std.num.max(pixels, 1).to_f32() }

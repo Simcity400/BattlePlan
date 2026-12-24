@@ -12,29 +12,107 @@ pub struct DayNight {
 }
 
 /// At the beginning of an hour, at full strength. Under 50 ns.
-pub fn DayNight.at(hour: i32) -> DayNight { sys.missing() }
+pub fn DayNight.at(hour: i32) -> DayNight { DayNight { hour_fraction: game.number.rem_euclid_i32(hour, 24).to_f32() / 24.0f32, sun: season_of(hour), strength: 1.0f32 } }
+
 /// When so much of the hour has passed.
-pub fn DayNight.within(hour: i32, fraction: f64) -> DayNight { sys.missing() }
+pub fn DayNight.within(hour: i32, fraction: f64) -> DayNight { DayNight { hour_fraction: ((game.number.rem_euclid_i32(hour, 24).to_f32() + fraction.to_f32()) / 24.0f32).rem_euclid(1.0f32), ..DayNight.at(hour) } }
+
+/// The way to the sun at this time of the year, of length one.
+priv fn season_of(hour: i32) -> [f32; 3] {
+    let fixed = record.tables.base.day_night.seasonal_direction(hour)
+    let (x, y, z) = (fixed[0].to_f32() / 100000.0f32, fixed[1].to_f32() / 100000.0f32, fixed[2].to_f32() / 100000.0f32)
+    let length = (x * x + y * y + z * z).sqrt()
+    [x / length, y / length, z / length]
+}
+
 pub fn DayNight.with_cycle(light: DayNight, is_shown: bool) -> DayNight { DayNight { strength: if is_shown { 1.0f32 } else { 0.0f32 }, ..light } }
 
 /// The hour and the sun as shaders take them.
 pub fn DayNight.numbers(light: DayNight) -> [f32; 4] { [light.hour_fraction, light.sun[0], light.sun[1], light.sun[2]] }
 
+/// Smaller steps of the light change no pixel.
+priv const LIGHT_TOLERANCE: f32 = 0.00001f32
+
 /// Whether two are so far apart that a picture shows it (Rust: `blending_to`).
-pub fn DayNight.differs(light: DayNight, other: DayNight) -> bool { sys.missing() }
+pub fn DayNight.differs(light: DayNight, other: DayNight) -> bool {
+    if light.hour_fraction != other.hour_fraction || (light.strength - other.strength).abs() > LIGHT_TOLERANCE { return true }
+    for axis in 0..3 { if (light.sun[axis] - other.sun[axis]).abs() > LIGHT_TOLERANCE { return true } }
+    false
+}
+
+priv fn DayNight.sun_place(light: DayNight, map_: map.base.MapSize, defines: map.base.MapDefines) -> [f32; 3] {
+    let middle = map_.x() * 0.5f32
+    let moving = (1.0f32 - light.hour_fraction) * map_.x()
+    [(moving - middle) * light.strength + middle, defines.sun[0], defines.sun[1]]
+}
+
+/// The place on the map itself, for one beyond its ends.
+priv fn on_map(map_: map.base.MapSize, x: f32) -> f32 { x - map_.x() * (x / map_.x()).floor() }
+
+/// The light that a view shows while the campaign plays: it glides from hour to hour (Rust: `DayNightPlayback`). A step of a drag does not ask it.
+@derive(Copy)
+struct LightGlide { shown: Option<GlidingLight> = .None, changed_at: f64 = 0.0 }
+
+@derive(Copy)
+priv struct GlidingLight { hour: i32, light: DayNight, time: f64 }
+
+/// The light at `time` seconds, when the hour's own is `goal` and an hour lasts `interval` seconds.
+fn LightGlide.go(mut glide: LightGlide, hour: i32, goal: DayNight, time: f64, interval: f64) -> DayNight {
+    let .Some(before) = glide.shown else {
+        glide.stand(hour, goal, time)
+        return goal
+    }
+    if hour != before.hour { glide.changed_at = time }
+    let passed = (time - before.time).max(0.0)
+    let left = glide.changed_at + interval - time
+    let share = if left > 0.0 { (passed / left).clamp(0.0, 1.0).to_f32() } else { 1.0f32 }
+    let light = before.light
+    let hours = hour.to_i64() - before.hour.to_i64()
+    light.hour_fraction = if hours >= 0 && hours < 24 { (light.hour_fraction + (goal.hour_fraction - light.hour_fraction).rem_euclid(1.0f32) * share).rem_euclid(1.0f32) } else { goal.hour_fraction }
+    let blend = (12.0f32 * passed.to_f32()).clamp(0.001f32, 1.0f32)
+    for axis in 0..3 { light.sun[axis] = light.sun[axis] + (goal.sun[axis] - light.sun[axis]) * blend }
+    let length = (light.sun[0] * light.sun[0] + light.sun[1] * light.sun[1] + light.sun[2] * light.sun[2]).sqrt()
+    light.sun = [light.sun[0] / length, light.sun[1] / length, light.sun[2] / length]
+    light.strength = light.strength + (goal.strength - light.strength) * blend
+    glide.shown = .Some(GlidingLight { hour, light, time })
+    light
+}
+
+/// Sets the light where it ends up, so that the next picture that glides begins there.
+fn LightGlide.stand(mut glide: LightGlide, hour: i32, light: DayNight, time: f64) { glide = LightGlide { shown: .Some(GlidingLight { hour, light, time }), changed_at: time } }
 
 /// How many seconds the game takes for an hour at each of its five speeds (`NGame.GAME_SPEED_SECONDS`).
 @derive(Copy, Eq)
 pub struct GameSpeeds { pub seconds: [f64; 5] }
-pub fn GameSpeeds.read(defines: content.defines_values.Defines) -> GameSpeeds fails { content.Failure } { sys.missing() }
+pub fn GameSpeeds.read(defines: content.defines_values.Defines) -> GameSpeeds fails { content.Failure } {
+    let read = defines.numbers("NGame", "GAME_SPEED_SECONDS")?
+    let seconds: [f64; 5] = [0.0; 5]
+    for at in 0..std.num.min(read.len(), 5) { seconds[at] = read[at].to_f32().to_f64() }
+    GameSpeeds { seconds }
+}
+
 /// Which speed of the game this is most like, 0 to 4.
-pub fn GameSpeeds.level(speeds: GameSpeeds, hours_per_second: f64) -> u64 { sys.missing() }
+pub fn GameSpeeds.level(speeds: GameSpeeds, hours_per_second: f64) -> u64 {
+    for at in 0..5 { if speeds.seconds[at] <= 0.0 || speeds.seconds[at] * hours_per_second <= 1.0 { return at } }
+    FASTEST
+}
+priv const FASTEST: u64 = 4
+
 /// At the fastest one the game shows no day and night.
-pub fn GameSpeeds.shows_cycle(speeds: GameSpeeds, is_playing: bool, hours_per_second: f64) -> bool { sys.missing() }
+pub fn GameSpeeds.shows_cycle(speeds: GameSpeeds, is_playing: bool, hours_per_second: f64) -> bool { !is_playing || speeds.level(hours_per_second) < FASTEST }
 
 /// How dark shadows are, and how much of the fog of war shows, from this height of the eye: 0 to 1.
-pub fn shadow_fade(defines: map.base.MapDefines, height: f32) -> f32 { sys.missing() }
-pub fn fog_fade(defines: map.base.MapDefines, height: f32, fog: bool) -> f32 { sys.missing() }
+pub fn shadow_fade(defines: map.base.MapDefines, height: f32) -> f32 {
+    let (cutoff, length) = (defines.shadows[0], defines.shadows[1])
+    if height <= cutoff - length { 1.0f32 } else { ((cutoff - height) / length).max(0.0f32) }
+}
+pub fn fog_fade(defines: map.base.MapDefines, height: f32, fog: bool) -> f32 {
+    if !fog { return 0.0f32 }
+    let (cutoff, length) = (defines.fog[0], defines.fog[1])
+    if height <= cutoff - length { return 1.0f32 }
+    let share = ((cutoff - height) / length).max(0.0f32)
+    share * share
+}
 
 @derive(Copy)
 pub struct FrameGiven {
@@ -52,4 +130,47 @@ pub struct FrameGiven {
 
 /// The constants of a picture as `Constants` takes them, `map.base.FRAME_BYTES` of them. None for a camera that sees nothing. Some 200 ns, for each
 /// copy of the map in view.
-pub fn frame_constants(given: FrameGiven) -> Option<[f32; 104]> needs { sys.maths.C } { sys.missing() }
+pub fn frame_constants(given: FrameGiven) -> Option<[f32; 104]> needs { sys.maths.C } {
+    let camera = given.camera
+    let (map_, defines) = (camera.map, camera.defines)
+    let matrix = camera.view_projection(given.size)
+    let inverse = map.base.invert(matrix)?
+    let out: [f32; 104] = [0.0f32; 104]
+    for at in 0..16 {
+        if !inverse[at / 4][at % 4].is_finite() { return .None }
+        out[at] = matrix[at / 4][at % 4]
+        out[at + 16] = inverse[at / 4][at % 4]
+    }
+    let outline = defines.gradient_borders
+    for at in 0..2 {
+        if given.channels[at] is .Some(own) {
+            outline[at] = own[0]
+            outline[at + 2] = own[1]
+        }
+    }
+    put(mut out, 32, outline)
+    let half = map_.x() * 0.5f32
+    let sun = given.light.sun_place(map_, defines)
+    let moon: [f32; 3] = [on_map(map_, sun[0] + half), defines.moon[0], map_.y() - defines.sun[0]]
+    put(mut out, 36, [sun[0], sun[1], sun[2], defines.sun[2]])
+    put(mut out, 40, [moon[0], moon[1], moon[2], defines.moon[1]])
+    put(mut out, 44, [on_map(map_, sun[0] + half), defines.sun[0], defines.second_latitude[0], defines.sun[2]])
+    put(mut out, 48, [on_map(map_, moon[0] + half), defines.moon[0], defines.second_latitude[1], defines.moon[1]])
+    let eye = camera.eye()
+    let look = camera.look_direction()
+    put(mut out, 52, [eye[0], eye[1], eye[2], 1.0f32])
+    put(mut out, 56, [look[0], look[1], look[2], given.time])
+    put(mut out, 60, [if given.fog { 1.0f32 } else { 0.0f32 }, given.time, given.snow_fade, given.light.strength])
+    put(mut out, 64, given.light.numbers())
+    // Behind each of the six colours of the light from around stands a number of something else.
+    let beside: [f32; 6] = [shadow_fade(defines, eye[1]), fog_fade(defines, eye[1], given.fog), 0.0f32, 1.0f32, 0.0f32, defines.cubemap]
+    for at in 0..6 { put(mut out, 68 + at * 4, [defines.ambient[at][0], defines.ambient[at][1], defines.ambient[at][2], beside[at]]) }
+    put(mut out, 92, defines.sun_diffuse)
+    put(mut out, 96, defines.moon_diffuse)
+    // The pictures of the coloured bands are half as high as the map.
+    put(mut out, 100, [(map_.height / 2).to_f32(), defines.sun_specular, 0.0f32, 0.0f32])
+    .Some(out)
+}
+
+@inline
+priv fn put(mut out: [f32; 104], at: u64, four: [f32; 4]) { for next in 0..4 { out[at + next] = four[next] } }
