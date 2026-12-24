@@ -373,8 +373,8 @@ pub fn PoliticalStatusReader.timed_ideas(reader: PoliticalStatusReader, country:
 /// Pushes the ideas of all countries that end by themselves.
 pub fn PoliticalStatus.walk_timed_ideas(state: u64, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(state)?
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
+    let cursor = CountryCursor { ahead: 32 }
+    while cursor.next(countries)? is .Some(country) {
         PoliticalStatusReader.new(country.pointer)?.timed_ideas(country.id, mut output, mut tokens)?
     }
 }

@@ -53,7 +53,7 @@ priv const AGENCY_FIELD: str = "agency field unreadable"
 
 priv fn push_agencies(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, mut names: Vec<u8>, mut upgrades: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog, mut capture: UpgradeCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
-    let cursor = AgencyCursor { ahead: 1 }
+    let cursor = engine.politics.CountryCursor { ahead: 1 }
     while next_agency(mut cursor, countries)? is .Some(found) {
         let agency = found.agency
         let current = agency.expect(engine.parts.IntelligenceAgency.CURRENT_UPGRADE, AGENCY_FIELD)?
@@ -87,7 +87,7 @@ priv const CapturedOperative.HANDLE: u64 = 0x0c
 /// Pushes the operatives that each country has caught.
 pub fn IntelligenceAgency.walk_captured_operatives(game_state: u64, mut output: Vec<CapturedOperativeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
-    let cursor = AgencyCursor { ahead: 64 }
+    let cursor = engine.politics.CountryCursor { ahead: 64, counts_slots: true }
     while next_agency(mut cursor, countries)? is .Some(found) {
         let captured = need(found.agency.list(engine.parts.IntelligenceAgency.CAPTURED_OPERATIVE_REFERENCES, CapturedOperative.STRIDE), "captured operative roster unreadable or invalid")?
         for ordinal in 0..captured.count {

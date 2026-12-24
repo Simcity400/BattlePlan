@@ -72,7 +72,7 @@ priv const OPERATIVE_LIST: str = "operative roster unreadable or invalid"
 priv fn push_operatives(game_state: u64, mut output: Vec<OperativeLeaderRow>, mut names: Vec<u8>, mut walk: OperativeLeaderWalk) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
     let missions = MissionTables.new()
-    let cursor = AgencyCursor { ahead: 1 }
+    let cursor = engine.politics.CountryCursor { ahead: 1 }
     while next_agency(mut cursor, countries)? is .Some(found) {
         let recruitment = object<Recruitment>(found.agency.address_of(engine.parts.IntelligenceAgency.RECRUITMENT))
         expect_table(recruitment.address, Recruitment.VTABLE_RVA, "operative recruitment vtable overflow", "operative recruitment vtable mismatch")?

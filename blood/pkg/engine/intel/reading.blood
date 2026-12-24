@@ -50,21 +50,8 @@ priv fn text_header(bytes: [u8], at: u64) -> [u8; 32] {
 @derive(Copy)
 priv struct AgencyOf { country: engine.memory.Country, agency: engine.memory.Object<engine.parts.IntelligenceAgency> }
 
-/// Goes through the agencies of all countries that have one, in the order of the game's table. The countries are read
-/// `ahead` at a time.
-priv struct AgencyCursor { ahead: u32, slot: u32 = 1, countries: Vec<engine.memory.Country> = [], at: u64 = 0 }
-priv fn next_agency(mut cursor: AgencyCursor, countries: engine.country.CountryReader) -> Option<AgencyOf> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    loop {
-        while cursor.at < cursor.countries.len() {
-            let country = cursor.countries[cursor.at]
-            cursor.at += 1
-            if engine.equipment.IntelligenceAgencyRoot.root(country)? is .Some(agency) { return .Some(AgencyOf { country, agency: object(agency) }) }
-        }
-        if cursor.slot >= countries.count() { return .None }
-        let end = if countries.count() - cursor.slot > cursor.ahead { cursor.slot + cursor.ahead } else { countries.count() }
-        cursor.countries.clear()
-        cursor.at = 0
-        for slot in cursor.slot..end { if countries.at(slot)? is .Some(country) { cursor.countries.push(country) } }
-        cursor.slot = end
-    }
+/// The next agency, of the countries that have one.
+priv fn next_agency(mut cursor: engine.politics.CountryCursor, countries: engine.country.CountryReader) -> Option<AgencyOf> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    while cursor.next(countries)? is .Some(country) { if engine.equipment.IntelligenceAgencyRoot.root(country)? is .Some(agency) { return .Some(AgencyOf { country, agency: object(agency) }) } }
+    .None
 }

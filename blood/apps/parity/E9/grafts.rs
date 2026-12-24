@@ -351,6 +351,7 @@ impl<M: Memory> Graft<'_, M> {
         let days = self.room(capacity * 0x28);
         for i in 0..capacity { self.raws(days + i * 0x28, 2) }
         let (begin, end) = (self.r.below(capacity) as u32, self.r.below(capacity) as u32);
+        let begin = if self.r.one_in(25) { capacity as u32 } else { begin };
         self.u64(at + 0xb8, days as u64); self.u32(at + 0xc0, capacity as u32); self.u32(at + 0xc4, begin); self.u32(at + 0xc8, end);
         at
     }
@@ -462,6 +463,7 @@ impl<M: Memory> Graft<'_, M> {
             self.modifiers(definition + 0xf8 + 0x10, &constant); self.named(definition + 0xf8 + 0x58, &name);
             let mut values: Vec<(u32, i64)> = self.entries(keys);
             if self.r.one_in(2) { let more = values.clone(); values.extend(more); values.reverse() }
+            if self.r.one_in(2) && !keys.is_empty() { let (key, value) = (self.r.pick(keys), self.r.raw()); values.push((key, value)); values.push((key, value.wrapping_neg())) }
             let rows = self.room(values.len() * 0xd8 + 1);
             for (j, (key, _)) in values.iter().enumerate() { self.u32(rows + j * 0xd8, *key) }
             self.u64(definition + 0x1b8, rows as u64); self.u32(definition + 0x1c4, values.len() as u32);
@@ -522,6 +524,8 @@ impl<M: Memory> Graft<'_, M> {
     fn ideas(&mut self, country: Country, ideas: &[usize]) {
         use parts::cpolitical_status_layout as status;
         let own = self.word(country.pointer + ccountry::POLITICAL_STATUS);
+        let now: Vec<u64> = (0..self.r.below(5)).map(|_| { let idea = self.r.pick(ideas); if self.r.one_in(2) { self.table(idea + parts::cidea::SECONDARY_BASE, parts::cidea::SECONDARY_VTABLE_RVA); (idea + parts::cidea::SECONDARY_BASE) as u64 } else { idea as u64 } }).collect();
+        self.pointers(own + status::IDEAS, &now);
         let count = self.r.pick(&[0, 1, 5, 40]);
         let data = self.list(own + status::TIMED_IDEAS, count, status::TIMED_IDEA_STRIDE);
         for i in 0..count { let (idea, days) = (self.r.pick(ideas), self.r.below(900) as u32); self.table(data + i * 0x18, status::TIMED_IDEA_VTABLE_RVA); self.u64(data + i * 0x18 + 8, idea as u64); self.u32(data + i * 0x18 + 16, days) }
@@ -532,7 +536,10 @@ impl<M: Memory> Graft<'_, M> {
         let last = self.r.pick(&[cgame_date::NULL_RAW_HOUR, 43_800_000 - 365 * 24, 43_800_000 - 364 * 24, 43_808_000]);
         let (next, every, allowed) = (self.r.next() as u32, self.r.pick(&[0, 1, 48, u32::MAX]), self.r.pick(&[0, 1, 1, 7]));
         self.u32(own + status::LAST_ELECTION, last as u32); self.u32(own + status::NEXT_ELECTION_CACHE, next); self.u32(own + status::ELECTION_FREQUENCY, every); self.u8(own + status::ELECTIONS_ALLOWED, allowed);
-        for party in self.read_list(own + status::PARTIES, 9) {
+        let parties = self.read_list(own + status::PARTIES, 9);
+        if !parties.is_empty() && self.r.one_in(3) { let ruling = self.r.pick(&parties); self.u64(own + status::RULING_PARTY, ruling as u64) }
+        if self.r.one_in(15) { let other = self.country(); let theirs = self.word(other.pointer + ccountry::POLITICAL_STATUS); let ruling = self.word(theirs + status::RULING_PARTY); self.u64(own + status::RULING_PARTY, ruling as u64) }
+        for party in parties {
             for role in self.read_list(party + 0x70, 9) {
                 let kind = self.r.pick(&[leader::IDEOLOGY_VTABLE_RVA, leader::NULL_IDEOLOGY_VTABLE_RVA, leader::VTABLE_RVA]);
                 let ideology = self.object(0x10, kind); let token = self.r.next() as u32;
@@ -559,7 +566,7 @@ impl<M: Memory> Graft<'_, M> {
         for i in 0..count {
             let at = data + i * 0xa0;
             let (country, flags) = (self.country().id, self.r.next() as u8);
-            self.table(at, Rva(0x0279_edb8)); self.text(at + chuman_layout::PLATFORM_USER); self.u32(at + 0x70, country); self.u8(at + 0x94, flags); let key = match self.r.below(40) { 0 => u32::MAX, 1 => 0, _ => i as u32 * 5 }; self.u32(at + chuman_layout::PLAYER_KEY, key);
+            self.table(at, Rva(0x0279_edb8)); self.text(at + chuman_layout::PLATFORM_USER); self.u32(at + 0x70, country); self.u8(at + 0x94, flags); let key = match self.r.below(12) { 0 => u32::MAX, 1 => 0, _ => i as u32 * 5 }; self.u32(at + chuman_layout::PLAYER_KEY, key);
             if self.r.one_in(3) { let same: Vec<u8> = (0..32).map(|j| read::<u8>(&self.memory, at + chuman_layout::PLATFORM_USER + j).unwrap()).collect(); self.put(at + chuman_layout::NAME, &same) } else { self.text(at + chuman_layout::NAME) }
         }
     }
@@ -568,7 +575,16 @@ impl<M: Memory> Graft<'_, M> {
         let seats = self.list(at + cfaction::ADVISOR_SLOTS, some, cfaction::ADVISOR_SLOT_STRIDE);
         for i in 0..some {
             let seat = seats + i * cfaction::ADVISOR_SLOT_STRIDE;
-            if !advisors.is_empty() && self.r.one_in(2) { let advisor = self.r.pick(advisors); self.u64(seat, advisor as u64) }
+            if !advisors.is_empty() && self.r.one_in(2) {
+                let advisor = self.r.pick(advisors);
+                self.u64(seat, advisor as u64);
+                if self.r.one_in(4) {
+                    let id = read::<u32>(&self.memory, self.word(advisor + cadvisor::CHARACTER) + ccharacter::ID).unwrap_or(1);
+                    let (twin, theirs) = (self.object(0x120, ccharacter::VTABLE_RVA), self.object(0x240, cadvisor::VTABLE_RVA));
+                    self.u32(twin + ccharacter::TYPE, ccharacter::REFERENCE_TYPE); self.u32(twin + ccharacter::ID, id);
+                    self.u64(theirs + cadvisor::CHARACTER, twin as u64); self.u64(seat, theirs as u64);
+                }
+            }
             let owner = if self.r.one_in(3) { 0 } else { self.country().id };
             self.u32(seat + cfaction::ADVISOR_SLOT_COUNTRY, owner);
             self.table(seat + 0x10, cgame_date::VTABLE_RVA); self.table(seat + 0x10 + cgame_date::PERSISTENT_BASE, cgame_date::PERSISTENT_VTABLE_RVA); self.u32(seat + 0x10 + cgame_date::DATE_BASE, hour as u32 - i as u32);
@@ -595,8 +611,8 @@ impl<M: Memory> Graft<'_, M> {
                 self.modifiers(source + 0x10, &held); self.text(source + 0x1a8);
                 let tooltip = u32::from(self.r.one_in(5)); self.u32(source + 0x88, tooltip);
                 sources.push(source as u64);
-                let own = self.r.one_in(4);
-                if own { let one = self.modifier(&[(0x98, 5)]); self.pointers(source + 0x28, &[one as u64]) }
+                let own = self.r.one_in(2);
+                if own { self.header(source + 0x10, 0, 0); let one = self.modifier(&[(0x98, 5)]); self.pointers(source + 0x28, &[one as u64]) }
                 if own || !held.is_empty() || tooltip != 0 || self.r.one_in(9) { let child = self.room(0x100); self.modifiers(child + 0x10, &held); self.text(child + 0x10 + 0x48); children.push(child as u64) }
             }
             self.pointers(record + 0x50, &sources);
@@ -676,7 +692,8 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
         let status = g.word(country.pointer + ccountry::COLLABORATION_STATUS);
         if status == 0 { continue }
         let outgoing: Vec<(u32, u64)> = pairs.get(&at).into_iter().flatten().map(|to| { let one = g.object(0x18, intel::ccountry_collaboration_data::VTABLE_RVA); g.u32(one + 8, known[*to].id); g.raws(one + 0x10, 1); (known[*to].canonical_slot, one as u64) }).collect();
-        let incoming: Vec<u32> = pairs.iter().filter(|(_, to)| to.contains(&at)).map(|(from, _)| known[*from].id).collect();
+        let mut incoming: Vec<u32> = pairs.iter().filter(|(_, to)| to.contains(&at)).map(|(from, _)| known[*from].id).collect();
+        if seed % 4 == 1 && !incoming.is_empty() && g.r.one_in(9) { incoming.push(incoming[0]) }
         g.pointers(status + 0x28, &outgoing.iter().map(|one| one.1).collect::<Vec<_>>());
         g.numbers(status + 0x48, &incoming);
         let mix = |value: u32| (value ^ (value >> 16)).wrapping_mul(0x045d_9f3b);

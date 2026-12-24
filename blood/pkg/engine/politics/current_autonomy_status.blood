@@ -29,8 +29,8 @@ priv const SUBJECT_FIELD: str = "subject field unreadable or address overflow"
 pub fn CurrentAutonomyStatus.walk(game_state: u64, mut output: Vec<CurrentAutonomyStatusRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
     let has_country = false
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
+    let cursor = CountryCursor { ahead: 64 }
+    while cursor.next(countries)? is .Some(country) {
         has_country = true
         let diplomacy = object<engine.parts.DiplomacyStatus>(object<engine.country.Country>(country.pointer).expect(engine.country.Country.DIPLOMACY_STATUS, SUBJECT_FIELD)?)
         if diplomacy.address == 0 { return refused("country diplomacy is null")? }

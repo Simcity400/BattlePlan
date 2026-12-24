@@ -140,7 +140,7 @@ test "an advisor whose objects do not agree refuses the table" {
         (people.objects[0], 1u64), (people.objects[1] + engine.country.CountryRosters.OWNER.offset, people.world.object(1)), (people.lists[0] + 8, 0), (people.advisors[1], 7),
         (people.advisors[1] + engine.equipment.Advisor.CHARACTER.offset, 0), (people.characters[2], 7), (people.objects[0] + APPOINTED_ADVISORS, 0x900_0000), (people.lists[1], 0x900_0000)
     ] { assert (try appointed_in(made.with_64(address, value))) is .Err(_) }
-    assert (try appointed_in(made.with_32(people.characters[0] + engine.equipment.Character.ID.offset, 0))) is .Err(_)
+    assert engine.country.why(try appointed_in(made.with_32(people.characters[0] + engine.equipment.Character.ID.offset, 0))) == "appointed advisor character has a zero id"
     assert (try appointed_in(made.with_32(people.objects[1] + APPOINTED_ADVISORS + 12, 5))) is .Err(_)
     let heap = made.get_64(people.advisors[0] + engine.equipment.Advisor.IDEA_TOKEN.offset)
     made.put_8(heap + "GER_hjalmar_schacht_idea".len(), 0x21)
@@ -253,6 +253,7 @@ test "a character leads each of its ideologies, in their order" {
     assert (try leaders_of(managed.made.with_64(second + engine.parts.CountryLeader.CHARACTER.offset, managed.characters[1]))) is .Err(_)
     let head = managed.made.get_64(managed.characters[0] + engine.equipment.Character.LEADER_MAP_HEAD.offset)
     let root = managed.made.get_64(head + 8)
+    assert engine.country.why(try leaders_of(managed.made.with_32(root + engine.parts.CharacterLeaderNode.IDEOLOGY.offset, (-7i32).to_u32()))) == "country leader ideology map order invalid"
     assert (try leaders_of(managed.made.with_64(root + 8, root))) is .Err(_)
 }
 

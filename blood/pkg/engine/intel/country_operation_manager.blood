@@ -40,8 +40,8 @@ priv fn push_operations(
 ) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
     let has_country = false
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
+    let cursor = engine.politics.CountryCursor { ahead: 64 }
+    while cursor.next(countries)? is .Some(country) {
         has_country = true
         let manager = object<CountryOperationManager>(object<engine.country.Country>(country.pointer).read(engine.country.Country.OPERATION_MANAGER) ?? 0)
         if manager.address == 0 { return refused("country operation manager unreadable or null")? }

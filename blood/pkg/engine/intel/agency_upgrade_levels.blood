@@ -160,11 +160,8 @@ priv fn read_catalog(mut catalog: AgencyUpgradeLevelsCatalog) needs { engine.mem
     catalog.witness = .Some(witness)
     push_definitions(branches, tokens, mut catalog.definitions) catch { engine.memory.Refused { .. } => fail CatalogFault { status: BRANCH_UNAVAILABLE } }
     catalog.definitions.sort_by_key { definition => definition.pointer }
-    for i in 1..catalog.definitions.len() {
-        if catalog.definitions[i - 1].pointer != catalog.definitions[i].pointer { continue }
-        catalog.definitions[i - 1].status = DUPLICATE_MEMBERSHIP
-        catalog.definitions[i].status = DUPLICATE_MEMBERSHIP
-    }
+    // Of several with the same address only the last one is ever found.
+    for i in 1..catalog.definitions.len() { if catalog.definitions[i - 1].pointer == catalog.definitions[i].pointer { catalog.definitions[i].status = DUPLICATE_MEMBERSHIP } }
     expect_registered(globals, catalog.definitions) catch { engine.memory.Refused { .. } => fail CatalogFault { status: DATABASE_UNSUPPORTED } }
 }
 

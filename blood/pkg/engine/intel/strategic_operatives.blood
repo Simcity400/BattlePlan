@@ -36,8 +36,9 @@ pub fn StrategicOperatives.walk(game_state: u64, mut output: Vec<StrategicOperat
     if manager.address == 0 { return .None }
     let objects = need(manager.list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, engine.parts.StrategicOperativeManager.OPERATIVE_STRIDE), "strategic operative vector unreadable or invalid")?
     let resolver = engine.equipment.ScopedResolver.new()
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
+    let cursor = engine.politics.CountryCursor { ahead: 64, counts_slots: true }
+    while cursor.next(countries)? is .Some(country) {
+        let slot = country.canonical_slot
         let lost = "strategic operative slot unreadable or outside the vector"
         let own = object<engine.parts.StrategicOperative>(value_at<u64>(need(objects.element(slot, engine.parts.StrategicOperativeManager.OPERATIVE_STRIDE), lost)?, lost)?)
         if own.address == 0 { continue }

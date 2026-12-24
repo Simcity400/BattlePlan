@@ -127,6 +127,7 @@ test "an operation that stands there twice, or belongs to nobody, refuses the ta
     twice.put_list(made.manager + 0x10, made.roster, 2)
     assert underway(twice).walk.outcome == .Unavailable("duplicate operation identity")
     assert underway(made.world.made.with_64(made.operation + engine.equipment.OperationInstance.OWNER_COUNTRY.offset, 0)).walk.outcome == .Unavailable("operation instance owner mismatch")
+    assert underway(made.world.made.with_64(made.manager + 8, 0)).walk.outcome == .Unavailable("operation manager owner mismatch")
 }
 
 test "phases, needs and equipment stand in the game's order, on either build" {

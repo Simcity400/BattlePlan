@@ -221,7 +221,7 @@ test "lists that change while they are read are refused" {
     provide { engine.memory.Memory.Recorded(tags.made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
         let buckets: Vec<OriginalTagListsBucket> = []
         let members: Vec<u32> = []
-        assert (try OriginalTagLists.capture(0, mut buckets, mut members)) is .Err(_)
+        assert engine.country.why(try OriginalTagLists.capture(0, mut buckets, mut members)) == "original-tag game state null or overflowed"
         assert (try OriginalTagLists.capture(std.u64.MAX, mut buckets, mut members)) is .Err(_)
     }
 }
@@ -272,6 +272,7 @@ test "a table that changes while it is read is refused" {
     let roster = rostered()
     assert engine.country.why(try roster_in(roster.made, STATE, STATE + engine.world.GameState.COUNTRIES.offset)) == "country-array header changed or unreadable"
     for state in [0u64, std.u64.MAX] { assert (try roster_in(roster.made, state, 0)) is .Err(_) }
+    assert engine.country.why(try roster_in(roster.made.with_32(STATE + engine.world.GameState.COUNTRIES.offset + 12, std.u32.MAX), STATE, 0)) == "country-array header invalid"
 }
 
 test "a define that cannot be read costs only itself" {
@@ -289,6 +290,27 @@ test "a define that cannot be read costs only itself" {
             let found = PoliticalRuntimeScalars.capture(17)
             assert found.sample_hour == 17
             for i in 0..sites.len() { if i == lost { assert found.values[i] is .Err(_) } else { assert found.values[i] == .Ok(values[i]) } }
+        }
+    }
+}
+
+test "a broken country is met before what is wrong with those in front of it, a stretch at a time" {
+    let world = engine.country.World.new(6, 0x40)
+    let broken = world.made.with_64(world.object(4), 0)
+    provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(STATE)?
+        for (ahead, whole) in [(1u32, 3u32), (2, 2), (3, 3), (4, 0)] {
+            let cursor = CountryCursor { ahead }
+            for id in 1..=whole { assert cursor.next(countries)?.map({ move country => country.id }) == .Some(id) }
+            assert (try cursor.next(countries)) is .Err(_)
+        }
+    }
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(STATE)?
+        for counts_slots in [false, true] {
+            let cursor = CountryCursor { ahead: 4, counts_slots }
+            for id in 1u32..=6 { assert cursor.next(countries)?.map({ move country => country.id }) == .Some(id) }
+            assert cursor.next(countries)?.is_none()
         }
     }
 }

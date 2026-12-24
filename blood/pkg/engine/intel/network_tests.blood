@@ -172,8 +172,9 @@ test "a network whose parts do not agree is refused" {
     let network = spread.made.networks[0]
     for (address, value) in [
         (spread.made.operatives[0] + engine.parts.StrategicOperative.OWNER.offset, 2u32), (network + CountryIntelNetwork.TARGET.offset, 1), (network + CountryIntelNetwork.SUBNETWORKS.offset + 12, std.u32.MAX),
-        (spread.rows + 0x18, 2), (spread.vertices + 16, 1)
+        (spread.rows + 0x18, 2)
     ] { assert (try states_in(made.with_32(address, value))) is .Err(_) }
+    assert engine.country.why(try states_in(made.with_32(spread.vertices + 16, 1))) == "intel state ids are invalid or not strictly ordered"
     assert (try states_in(made.with_64(spread.vertices + 8, std.u64.MAX))) is .Err(_)
     assert (try states_in(made.with_64(spread.parts, 0))) is .Err(_)
     assert (try states_in(made.without(spread.parts + Subnetwork.STRIDE + Subnetwork.STRENGTH.offset + 7, 1))) is .Err(_)
