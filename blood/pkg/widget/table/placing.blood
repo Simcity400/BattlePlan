@@ -39,7 +39,7 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
                 }
             }
             if is_kept {
-                pen.placed.push(Placed { line: at.line, entry, keys: own.keys.at(key, index), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
+                pen.placed.push(Placed { line: at.line, entry, keys: own.keys_at(index, at.line), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
                 return
             }
         }
@@ -55,7 +55,7 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
     }
     let drawing = draw_entry(place, entry, nexts)
     pen.serial += 1
-    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, keys: LineKeys.of(key, index), top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
+    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, keys: LineKeys.of(key, index, pane.index, at.line), top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
 }
 /// Draws a line of any kind.
 priv fn draw_entry(place: LinePlace, entry: Entry, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {

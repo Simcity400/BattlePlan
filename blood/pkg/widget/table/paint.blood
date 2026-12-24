@@ -121,27 +121,26 @@ priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: L
     let fixed = if own.is_held { rows.fixed[own.pane] } else { rows.fixed_beside[own.pane] }
     let moving = if own.is_held { rows.moving[own.pane] } else { rows.moving_beside[own.pane] }
     out.set_slot(slot)
+    // The marks are kept only where what is selected before them is the same, also when a band comes or goes.
+    let clip = out.clip(fixed)
+    out.set_clip(clip)
     let band = own.band()
     if own.given.is_followed && !own.is_ghost {
-        let clip = out.clip(fixed)
-        out.set_clip(clip)
         let edge = cx.ink(st.accent_mark)
         moves.part(mut out, base.child("selected group"), draw.marks.Stamp.of((band, st.selected_edge, (cx.ink(st.selected_band), edge), cx.radius(.Control)))) { out, _ =>
             widget.core.draw_band(mut out, base.child("selected band"), band, st.selected_band, cx)
             out.rect(base.child("selected edge"), draw.marks.Rect.of(band.x0, band.y0, band.x0 + st.selected_edge, band.y1), draw.marks.RectStyle.filled(edge))
         }
     } else if own.is_lit && !own.is_ghost {
-        let clip = out.clip(fixed)
-        out.set_clip(clip)
         widget.core.draw_hover_band(mut out, base.child("lit"), base, band, st.hover_band, cx)
     }
     let gap: Option<Piece> = if own.gap is .Some(rect) { .Some(.Rule { rect, role: cx.styles.frame.header_rule }) } else { .None }
     moves.part(mut out, own.keys.marks, draw.marks.Stamp.of((own.serial, fixed, moving, own.gap ?? draw.marks.Rect {}))) { out, moves => own.drawing.put(mut out, mut moves, base, gap, fixed, moving, own.is_ghost, cx) }
     if !own.is_ghost && fit.rank_width > 0.0 {
         widget.core.back_to_body(mut out)
-        let clip = out.clip(fixed)
         out.set_clip(clip)
-        if own.drawing.rank is .Some(.Text { origin, line, ink }) { out.text(draw.marks.Key.of(("table", "place", own.pane, own.line)), draw.marks.Point { x: origin.x, y: (rows.offset + own.top).round() + origin.y }, line, ink) }
+        let y = (rows.offset + own.top).round()
+        if own.drawing.rank is .Some(.Text { origin, line, ink }) { moves.part(mut out, own.keys.rank_group, draw.marks.Stamp.of((own.serial, y, fixed))) { out, _ => out.text(own.keys.rank, draw.marks.Point { x: origin.x, y: y + origin.y }, line, ink) } }
     }
     if cues is .Some(keys) && st.show_rank_cues && fit.has_markers {
         let size = cx.styles.bars.rank_cue_size

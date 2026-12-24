@@ -23,14 +23,22 @@ pub struct Placed {
     pub drawing: LineDrawing
     pub serial: u64
 }
-/// The keys of what a line is drawn in, made once: the cues of its rank, its marks, and its nodes, whose key holds `index`, the number
-/// of the line among all that can be walked to.
+/// The keys of what a line is drawn in, made once: the cues of its rank, its marks, its nodes, whose key holds `index`, the number of the
+/// line among all that can be walked to, and its rank, which stays where it is while rows change places.
 @derive(Copy)
-pub struct LineKeys { pub up: draw.marks.Key, pub down: draw.marks.Key, pub cues: draw.marks.Key, pub marks: draw.marks.Key, pub nodes: draw.marks.Key, pub index: Option<u32> }
-pub fn LineKeys.of(key: draw.marks.Key, index: Option<u32>) -> LineKeys {
-    LineKeys { up: key.child("up"), down: key.child("down"), cues: key.child("cues"), marks: key.child("group"), nodes: key.child(("nodes", index)), index }
+pub struct LineKeys { pub up: draw.marks.Key, pub down: draw.marks.Key, pub cues: draw.marks.Key, pub marks: draw.marks.Key, pub nodes: draw.marks.Key, pub index: Option<u32>, pub rank: draw.marks.Key, pub rank_group: draw.marks.Key }
+pub fn LineKeys.of(key: draw.marks.Key, index: Option<u32>, pane: u64, line: u64) -> LineKeys {
+    let rank = rank_key(pane, line)
+    LineKeys { up: key.child("up"), down: key.child("down"), cues: key.child("cues"), marks: key.child("group"), nodes: key.child(("nodes", index)), index, rank, rank_group: rank.child("group") }
 }
-pub fn LineKeys.at(keys: LineKeys, key: draw.marks.Key, index: Option<u32>) -> LineKeys { if keys.index == index { keys } else { LineKeys { nodes: key.child(("nodes", index)), index, ..keys } } }
+priv fn rank_key(pane: u64, line: u64) -> draw.marks.Key { draw.marks.Key.of(("table", "place", pane, line)) }
+/// The keys of `placed`, for its new number and line.
+pub fn Placed.keys_at(placed: Placed, index: Option<u32>, line: u64) -> LineKeys {
+    let keys = placed.keys
+    if keys.index != index { keys = LineKeys { nodes: placed.key.child(("nodes", index)), index, ..keys } }
+    if placed.line != line { let rank = rank_key(placed.pane, line); keys = LineKeys { rank, rank_group: rank.child("group"), ..keys } }
+    keys
+}
 /// The box of the line on its own slot.
 pub fn Placed.band(placed: Placed) -> draw.marks.Rect { draw.marks.Rect.of(placed.given.x, 0.0, placed.given.x + placed.given.width, placed.height) }
 
