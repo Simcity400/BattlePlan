@@ -1,10 +1,25 @@
+/// Everything that the speed of a facility and the gains of its scientists are made of.
 namespace engine.projects
 
 @derive(Copy)
 pub struct ProgramDetails {}
 
-pub const ProgramDetails.BYTES: u64 = 36
+/// The kinds of operands, as the recording numbers them.
+pub const ProgramDetails.BUILDING: u32 = 2
+pub const ProgramDetails.SUPPLY: u32 = 3
+pub const ProgramDetails.RESOURCES: u32 = 4
+pub const ProgramDetails.SKILL: u32 = 5
+pub const ProgramDetails.COUNTRY: u32 = 6
+pub const ProgramDetails.STATE: u32 = 7
+pub const ProgramDetails.TRAIT: u32 = 8
+pub const ProgramDetails.INJURY: u32 = 9
+pub const ProgramDetails.BASIC: u32 = 10
+pub const ProgramDetails.BREAKTHROUGH: u32 = 11
+pub const ProgramDetails.TECHNOLOGY: u32 = 12
+pub const ProgramDetails.EXPERIENCE: u32 = 13
 
+/// `token` is a specialization or a trait, `key` a modifier, `ordinal` its place in its list, and `assignment` the place of
+/// the scientist in the facility. What a kind does not have is 0.
 @derive(Copy, Eq)
 pub struct ProgramDetailsOperand {
     pub kind: u32
@@ -16,5 +31,224 @@ pub struct ProgramDetailsOperand {
     pub raw: i64
 }
 
-pub fn ProgramDetails.observe(game_state: u64, program_pointer: u64, row: ProgramRow, active_owner: () -> (u64, u64) fails E, assignment_count: u64, assignment_reference: (u64) -> u64, emit: (ProgramDetailsOperand) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn ProgramDetailsOperand.decode(bytes: [u8]) -> ProgramDetailsOperand { sys.missing() }
+/// In the facility.
+priv const FACILITY_BUILDING_AT: u64 = 0x48
+priv const FACILITY_SUPPLY_AT: u64 = 0xf8
+priv const FACILITY_BASIC_AT: u64 = 0x180
+/// In the definition of its building.
+priv const BUILDING_SPECIALIZATIONS_AT: u64 = 0x298
+/// In a project, and in its definition from where `Project.DEFINITION` points.
+priv const PROJECT_RESOURCES_AT: u64 = 0x130
+priv const DEFINITION_SPEED_KEYS: u64 = 0x3c8
+/// In a scientist and in one of his traits.
+priv const SCIENTIST_MODIFIERS_AT: u64 = 0x58
+priv const TRAIT_MODIFIERS_AT: u64 = 0x58
+
+priv const MINIMUM_SUPPLY_RVA: exe.Rva = exe.Rva { at: 0x33e46e8 }
+priv const MINIMUM_RESOURCES_RVA: exe.Rva = exe.Rva { at: 0x33e4c18 }
+priv const SUPPORT_FRACTION_RVA: exe.Rva = exe.Rva { at: 0x33df328 }
+priv const INJURY_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e55b8 }
+priv const BREAKTHROUGH_SKILL_GAIN_RVA: exe.Rva = exe.Rva { at: 0x33e525c }
+priv const TECHNOLOGY_BONUS_RVA: exe.Rva = exe.Rva { at: 0x33e5328 }
+priv const BASIC_EXPERIENCE_RVA: exe.Rva = exe.Rva { at: 0x33e5cd0 }
+priv const SKILL_SPEED_RVA: exe.Rva = exe.Rva { at: 0x33e73d0 }
+priv const BREAKTHROUGH_MODIFIER: u32 = 0x27b
+priv const TECHNOLOGY_MODIFIER: u32 = 0x27a
+
+/// The game's 1, in hundred thousandths.
+priv const ONE: i64 = 100_000
+
+/// The game's own product. It wraps on purpose.
+@overflow(wrap)
+priv fn times(a: i64, b: i64) -> i64 { a * b / ONE }
+
+priv fn value_at<T: engine.memory.Raw>(address: u64) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.read<T>(address), "facility detail operand unreadable")? }
+priv fn define<T: engine.memory.Raw>(place: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { value_at<T>(site(place, "facility detail address overflow")?)? }
+priv fn object_at(address: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let pointer = value_at<u64>(address)?
+    if pointer == 0 { return refused("facility detail pointer is null or invalid")? }
+    pointer
+}
+priv fn check_object(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if value_at<u64>(pointer)? != site(table, "facility detail address overflow")? { return refused("facility detail object identity mismatch")? }
+}
+/// An element of a list, with the reason for one that the list does not have.
+priv fn element_of(list: engine.memory.List, index: u32, stride: u64, why: str) -> u64 fails { engine.memory.Refused } { need(list.element(index, stride), why)? }
+
+/// How whole a building is: 1 for one without damage, 0 for none.
+@overflow(wrap)
+priv fn health_of(level: i16, healthy: i16, partial: i64) -> i64 {
+    if level == 0 { return 0 }
+    if level == healthy { return ONE }
+    let fraction = if is_amount(partial) { partial * ONE / 10_000_000 } else { 0xffff_ffff }
+    let total = fraction + healthy.to_i64() * ONE
+    if is_amount(total) { total * ONE / (level.to_i64() * ONE) } else { 0xffff_ffff }
+}
+/// The ends of the range mean something else to the game.
+@overflow(wrap)
+priv fn is_amount(raw: i64) -> bool { (raw + (std.i64.MAX - 1)).to_u64() < std.u64.MAX - 2 }
+
+/// The facility, its state and the project that it works on.
+@derive(Copy)
+priv struct Facility { state: u64, configuration: u64, basic: i64, project: Option<Work> }
+/// `owner` is the country, `specialization` the one of the project, and `keys` are the modifiers that count for its speed.
+@derive(Copy)
+priv struct Work { project: u64, owner: u64, specialization: u32, keys: engine.memory.List }
+
+/// Reads what the facility at `program` works with. `scientists` holds a handle for each of its places.
+priv fn observe_program(game_state: u64, program: u64, row: ProgramRow, owner: engine.memory.Country, countries: engine.country.CountryReader, scientists: [u64], mut out: Vec<ProgramDetailsOperand>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (configuration, state) = observe_building(game_state, program, row.province, mut out)?
+    let supply = value_at<i64>(program.wrapping_add(FACILITY_SUPPLY_AT))?
+    let minimum = define<i64>(MINIMUM_SUPPLY_RVA)?
+    push_plain(ProgramDetails.SUPPLY, if supply < minimum { minimum } else { std.num.min(supply, ONE) }, mut out)
+    let basic = value_at<i64>(program.wrapping_add(FACILITY_BASIC_AT))?
+    push_plain(ProgramDetails.BASIC, basic, mut out)
+    let work: Option<Work> = .None
+    if row.active_project is .Some(token) {
+        let status = engine.equipment.ProgramStatus.from_country(owner, countries)?
+        if engine.equipment.ProjectPool.active_pointer(status, token)? is .Some(project) {
+            let definition = object_at(object<Project>(project).address_of(Project.DEFINITION))?
+            let specialization = value_at<u32>(definition)?
+            let keys = need(engine.memory.List.read(definition.wrapping_add(DEFINITION_SPEED_KEYS), 4), "project speed keys invalid")?
+            work = .Some(Work { project, owner: owner.pointer, specialization, keys })
+        }
+    }
+    push_plain(ProgramDetails.RESOURCES, if work is .Some(own) { resources_of(own.project)? } else { ONE }, mut out)
+    let is_staffed = false
+    for scientist in scientists { if scientist != 0 { is_staffed = true } }
+    let specializations = if is_staffed { need(engine.memory.List.read(configuration.wrapping_add(BUILDING_SPECIALIZATIONS_AT), 4), "facility specializations invalid")? } else { engine.memory.List {} }
+    if work is .Some(own) { push_speed_modifiers(game_state, state, row.owner, own, mut out)? }
+    if work.is_none() && specializations.count == 0 { return }
+    for i in 0..scientists.len() { observe_scientist(scientists[i], i.to_u32(), basic, work, specializations, mut out)? }
+}
+
+priv fn push_plain(kind: u32, raw: i64, mut out: Vec<ProgramDetailsOperand>) { out.push(ProgramDetailsOperand { kind, scientist: 0, token: 0, key: 0, ordinal: 0, assignment: 0, raw }) }
+
+/// Pushes how whole the building is. Answers its definition and the state it stands in.
+priv fn observe_building(game_state: u64, program: u64, number: u32, mut out: Vec<ProgramDetailsOperand>) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let configuration = object_at(program.wrapping_add(FACILITY_BUILDING_AT))?
+    let definition = object<engine.parts.BuildingTemplate>(configuration)
+    check_object(configuration, engine.parts.BuildingTemplate.VTABLE_RVA)?
+    let provinces = need(object<engine.world.GameState>(game_state).list(engine.world.GameState.PROVINCES, 8), "facility province roster invalid")?
+    let province = object<engine.world.Province>(object_at(element_of(provinces, number, 8, "facility province outside roster")?)?)
+    check_object(province.address, engine.world.Province.VTABLE_RVA)?
+    if value_at<u32>(province.address_of(engine.world.Province.ID))? != number { return refused("facility province identity mismatch")? }
+    let state = object_at(province.address_of(engine.world.Province.STATE))?
+    check_object(state, engine.world.State.VTABLE_RVA)?
+    let is_provincial = value_at<i32>(definition.address_of(engine.parts.BuildingTemplate.SCOPE))? > 0
+    let status = object<engine.world.ProvinceBuildings>(if is_provincial { province.address_of(engine.world.Province.BUILDING_STATUS) } else { object<engine.world.State>(state).address_of(engine.world.State.BUILDING_STATUS) })
+    check_object(status.address, engine.world.ProvinceBuildings.VTABLE_RVA)?
+    let health: i64 = 0
+    if value_at<u8>(definition.address_of(engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE))? != 0 {
+        let indices = need(status.list(engine.world.ProvinceBuildings.BUILDING_INDICES, 4), "facility building indices invalid")?
+        if indices.count != 0 {
+            let ordinal = value_at<u32>(definition.address_of(engine.parts.BuildingTemplate.DATABASE_ORDINAL))?
+            let index = value_at<i32>(element_of(indices, ordinal, 4, "facility building ordinal outside indices")?)?
+            if index != engine.world.ProvinceBuildings.NO_BUILDING_INDEX { health = building_health(status, index, configuration)? }
+        }
+    }
+    push_plain(ProgramDetails.BUILDING, health, mut out)
+    (configuration, state)
+}
+
+priv fn building_health(status: engine.memory.Object<engine.world.ProvinceBuildings>, index: i32, configuration: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let buildings = need(status.list(engine.world.ProvinceBuildings.BUILDINGS, 8), "facility buildings invalid")?
+    if index < 0 { return refused("facility building index negative")? }
+    let building = object<engine.world.Building>(object_at(element_of(buildings, index.to_u32(), 8, "facility building index outside roster")?)?)
+    check_object(building.address, engine.world.Building.VTABLE_RVA)?
+    if object_at(building.address_of(engine.world.Building.TEMPLATE))? != configuration { return refused("facility building template mismatch")? }
+    let level = value_at<i16>(building.address_of(engine.world.Building.LEVEL))?
+    if level == 0 { return 0 }
+    let healthy = value_at<i16>(building.address_of(engine.world.Building.HEALTHY_LEVEL))?
+    if level == healthy { return ONE }
+    std.num.clamp(health_of(level, healthy, value_at<i64>(building.address_of(engine.world.Building.PARTIAL_HEALTH))?), -ONE, ONE)
+}
+
+/// How much of the speed is left with the resources that the project gets.
+priv fn resources_of(project: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let minimum = define<i64>(MINIMUM_RESOURCES_RVA)?
+    times(ONE.wrapping_sub(minimum), value_at<i64>(project.wrapping_add(PROJECT_RESOURCES_AT))?).wrapping_add(minimum)
+}
+
+/// What the country and the state add to each modifier of the project.
+priv fn push_speed_modifiers(game_state: u64, state: u64, owner: u32, work: Work, mut out: Vec<ProgramDetailsOperand>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if work.keys.count == 0 { return }
+    let of_state = engine.world.State.country_modifier_accumulator(game_state, state, owner)?
+    let of_country = object<engine.parts.Country>(work.owner).address_of(engine.parts.Country.MODIFIER_ACCUMULATOR)
+    for ordinal in 0..work.keys.count {
+        let key = value_at<u32>(work.keys.data + ordinal.to_u64() * 4)?
+        let country = engine.world.ModifierAccumulator.requested_effective_at(of_country, key)?.wrapping_add(ONE)
+        let own = engine.world.ModifierAccumulator.requested_effective_at(of_state, key)?.wrapping_add(ONE)
+        out.push(ProgramDetailsOperand { kind: ProgramDetails.COUNTRY, scientist: 0, token: 0, key, ordinal, assignment: 0, raw: country })
+        out.push(ProgramDetailsOperand { kind: ProgramDetails.STATE, scientist: 0, token: 0, key, ordinal, assignment: 0, raw: own })
+    }
+}
+
+/// What the scientist with this handle adds from his place in the facility. The first place is the leader's.
+priv fn observe_scientist(reference: u64, assignment: u32, basic: i64, work: Option<Work>, specializations: engine.memory.List, mut out: Vec<ProgramDetailsOperand>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(character) = engine.equipment.ReferenceRegistry.resolve(reference)? else {
+        if work is .Some(own) { out.push(ProgramDetailsOperand { kind: ProgramDetails.SKILL, scientist: reference, token: own.specialization, key: 0, ordinal: 0, assignment, raw: 0 }) }
+        return
+    }
+    let (id, _) = engine.equipment.Character.identity(character)?
+    if reference.to_u32() != game.values.native.character.REFERENCE_TYPE || (reference >> 32).to_u32() != id { return refused("facility scientist reference mismatch")? }
+    let scientist = object<engine.equipment.Scientist>(object_at(object<engine.equipment.Character>(character).address_of(engine.equipment.Character.SCIENTIST))?)
+    check_object(scientist.address, engine.equipment.Scientist.VTABLE_RVA)?
+    let skills = need(scientist.list(engine.equipment.Scientist.SKILLS, engine.parts.ScientistSkillEntry.STRIDE), "facility scientist skills invalid")?
+    let fraction = if assignment != 0 { define<i64>(SUPPORT_FRACTION_RVA)? } else { ONE }
+    if work is .Some(own) {
+        let level = skill_level(skills, own.specialization)?
+        let speeds = need(engine.memory.List.read(site(SKILL_SPEED_RVA, "facility detail address overflow")?, 8), "scientist skill speed array invalid")?
+        if level < 0 { return refused("scientist skill speed level negative")? }
+        let bonus = value_at<i64>(element_of(speeds, level.to_u32(), 8, "scientist skill speed level outside defines")?)?
+        let raw = if assignment != 0 { std.num.max(times(fraction, bonus).wrapping_add(ONE), ONE) } else { bonus.wrapping_add(ONE) }
+        out.push(ProgramDetailsOperand { kind: ProgramDetails.SKILL, scientist: reference, token: own.specialization, key: 0, ordinal: 0, assignment, raw })
+    }
+    for ordinal in 0..specializations.count {
+        let token = value_at<u32>(specializations.data + ordinal.to_u64() * 4)?
+        let gains = gains_of(scientist.address.wrapping_add(SCIENTIST_MODIFIERS_AT), skill_level(skills, token)?, basic, fraction)?
+        for (kind, raw) in gains { out.push(ProgramDetailsOperand { kind, scientist: reference, token, key: 0, ordinal, assignment, raw }) }
+    }
+    if work is .Some(own) && own.keys.count != 0 { push_scientist_modifiers(scientist, reference, assignment, fraction, own.keys, mut out)? }
+}
+
+priv fn skill_level(skills: engine.memory.List, specialization: u32) -> i32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    for i in 0..skills.count {
+        let entry = object<engine.parts.ScientistSkillEntry>(skills.data + i.to_u64() * engine.parts.ScientistSkillEntry.STRIDE)
+        if value_at<u32>(entry.address_of(engine.parts.ScientistSkillEntry.TOKEN))? == specialization { return value_at<i32>(entry.address_of(engine.parts.ScientistSkillEntry.LEVEL))? }
+    }
+    0
+}
+
+/// What a scientist with this level gains each day: points for a breakthrough, speed of research, and experience.
+priv fn gains_of(modifiers: u64, level: i32, basic: i64, fraction: i64) -> [(u32, i64); 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let breakthrough = ONE
+    if level > 0 {
+        let gain = define<i32>(BREAKTHROUGH_SKILL_GAIN_RVA)?
+        let modifier = engine.world.ModifierAccumulator.requested_effective_at(modifiers, BREAKTHROUGH_MODIFIER)?
+        breakthrough = times(times(times(level.wrapping_mul(gain).to_i64().wrapping_mul(basic), ONE), modifier.wrapping_add(ONE)), fraction)
+    }
+    let bonus = define<i64>(TECHNOLOGY_BONUS_RVA)?
+    let modifier = engine.world.ModifierAccumulator.requested_effective_at(modifiers, TECHNOLOGY_MODIFIER)?
+    let technology = times(times(times(times(level.to_i64().wrapping_mul(ONE), bonus), basic), modifier.wrapping_add(ONE)), fraction)
+    let experience = times(define<i64>(BASIC_EXPERIENCE_RVA)?, fraction)
+    [(ProgramDetails.BREAKTHROUGH, breakthrough), (ProgramDetails.TECHNOLOGY, technology), (ProgramDetails.EXPERIENCE, experience)]
+}
+
+/// What an injury takes and what each trait adds, for every modifier of the project.
+priv fn push_scientist_modifiers(scientist: engine.memory.Object<engine.equipment.Scientist>, reference: u64, assignment: u32, fraction: i64, keys: engine.memory.List, mut out: Vec<ProgramDetailsOperand>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let days = value_at<u32>(scientist.address_of(engine.equipment.Scientist.INJURY_DAYS))?.to_i32()
+    let injury = if days > 0 { define<i64>(INJURY_FACTOR_RVA)? } else { ONE }
+    let traits = need(scientist.list(engine.equipment.Scientist.TRAIT_DATA, 8), "facility scientist traits invalid")?
+    for ordinal in 0..keys.count {
+        let key = value_at<u32>(keys.data + ordinal.to_u64() * 4)?
+        out.push(ProgramDetailsOperand { kind: ProgramDetails.INJURY, scientist: reference, token: 0, key, ordinal, assignment, raw: injury })
+        for i in 0..traits.count {
+            let own = object<engine.equipment.Scientist>(object_at(traits.data + i.to_u64() * 8)?)
+            check_object(own.address, engine.equipment.Scientist.TRAIT_VTABLE_RVA)?
+            let token = value_at<u32>(own.address_of(engine.equipment.Scientist.TRAIT_TOKEN))?
+            let amount = engine.world.ModifierAccumulator.requested_effective_at(own.address.wrapping_add(TRAIT_MODIFIERS_AT), key)?
+            out.push(ProgramDetailsOperand { kind: ProgramDetails.TRAIT, scientist: reference, token, key, ordinal, assignment, raw: times(fraction, amount).wrapping_add(ONE) })
+        }
+    }
+}
