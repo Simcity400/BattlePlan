@@ -1,6 +1,3 @@
-# What R3 compares: every change of every cell, and every table at 300 hours read the way a page reads it. What the exporter
-# can't tell is compared by two scripts that lie beside it: blood/parity/R3/prove.py (the command line's answers, damaged
-# files, the campaign in format 1) and blood/parity/R3/asked.py (histories, standings, logs, steps between hours, following).
 folders = ["pkg/record/file", "pkg/record/hour"]
 
 [[case]]

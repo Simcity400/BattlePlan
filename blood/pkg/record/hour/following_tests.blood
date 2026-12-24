@@ -156,20 +156,30 @@ priv fn epochs_follow(run: record.file.RunDirectory) -> bool {
     for table in run.tables {
         for column in table.columns {
             let last: Option<i32> = .None
-            for year in 0..column.held.len() + 1 {
-                let list = if year == column.held.len() {
-                    column.recent.clone()
-                } else if column.held[year] is .Some(held) && held is .Epochs(page) {
-                    page.clone()
-                } else {
-                    return false
-                }
-                for entry in list.entries {
-                    if last is .Some(before) && entry.first <= before { return false }
-                    last = .Some(entry.first)
-                }
+            for page in column.held {
+                if !(page is .Some(held) && held is .Epochs(list) && rise(list, mut last)) { return false }
             }
+            if !rise(column.recent, mut last) { return false }
         }
+    }
+    true
+}
+
+/// Whether every table has as many keys as it says.
+priv fn keys_add_up(run: record.file.RunDirectory) -> bool {
+    for table in run.tables {
+        let held: u64 = 0
+        for block in table.key_blocks { held += block.count.to_u64() }
+        if table.keys.to_u64() != held || table.rows() != held { return false }
+    }
+    true
+}
+
+/// Whether each epoch starts behind the one before, the first of them behind `last`.
+priv fn rise(list: record.file.EpochList, mut last: Option<i32>) -> bool {
+    for entry in list.entries {
+        if last is .Some(before) && entry.first <= before { return false }
+        last = .Some(entry.first)
     }
     true
 }
@@ -180,7 +190,7 @@ test "a recording that is being written is followed from commit to commit" {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         std.sys.Fs.write("r", file.slice(0, commits[0]))?
-        let on = record.file.Recording.open("r", mut unpacker)?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
         defer on.close()
         on.hold_epochs()
         let kept = Kept.nothing()
@@ -195,12 +205,12 @@ test "a recording that is being written is followed from commit to commit" {
             } else {
                 assert i == 0
             }
-            let fresh = record.file.Recording.open("r", mut unpacker)?
+            let fresh = record.file.Recording.open_newest("r", mut unpacker)?
             defer fresh.close()
             assert on.runs.len() == fresh.runs.len() && on.container.length == commits[i]
             for run in 0..on.runs.len() {
                 assert same_directory(on.runs[run].directory, fresh.runs[run].directory) && on.runs[run].words == fresh.runs[run].words
-                assert epochs_follow(on.runs[run].directory)
+                assert epochs_follow(on.runs[run].directory) && keys_add_up(on.runs[run].directory)
             }
             if i % 5 == 0 { kept.keep(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(201), field: .Value(1) }]) }
             let run = on.runs[on.runs.len() - 1].directory.run
@@ -222,8 +232,9 @@ test "a recording that was written anew is told by name and opened again" {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         std.sys.Fs.write("r", file)?
-        let on = record.file.Recording.open("r", mut unpacker)?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
         defer on.close()
+        on.hold_epochs()
         assert on.container.still_holds()
         // In the same file, as the recorder does it.
         let again = std.sys.Fs.open("r", .Truncate)?
@@ -239,5 +250,38 @@ test "a recording that was written anew is told by name and opened again" {
         for hour in [FIRST, 4_050, 5_050, 9_760, LAST] { cells += check_hour(newer, Kept.nothing(), 1, hour)? }
         for hour in [LAST + 1, LAST + 299, LAST + 300, LAST + 329] { cells += check_hour(newer, Kept.nothing(), 3, hour)? }
         assert cells > 700
+    }
+}
+
+/// The log's row `row` of the first run at an hour, as it was written: one is born every 31 hours, and every third one from the
+/// sixth on changes the number of the row four before it and the text of the last one.
+priv fn log_row(row: u64, hour: i32) -> str {
+    let born = 1_023 + 31 * row.to_i64()
+    let (by_fourth, by_next) = (born + 4 * 31, born + 31)
+    let number = if (row + 4) % 3 == 0 && by_fourth <= hour.to_i64() { -by_fourth } else { born * born }
+    let text = if (row + 1) % 3 == 0 && row + 1 > 3 && by_next <= hour.to_i64() { "told anew in hour $by_next" } else { "entry of hour $born" }
+    "$row $born $number $text"
+}
+
+test "a log is read as it stood at an hour" {
+    let (file, _) = provide { std.sys.Host } { vectors()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let .Some(run) = on.run(1) else { assert false; return }
+        let .Some(table) = run.directory.table(.Recorded(202)) else { assert false; return }
+        for (hour, count) in [(FIRST, 0u64), (1_022, 0), (1_023, 1), (1_053, 1), (1_054, 2), (1_208, 6), (1_209, 7), (1_301, 9), (1_302, 10), (9_760, 282), (LAST, 293)] {
+            let log = log_at(on, .Recorded(202), record.file.RunHour { run: 1, hour }, 0, std.u64.MAX)
+            assert log.standing == .Complete && log.rows.len() == count && on.born_by(table, hour, true, mut unpacker)? == count
+            for i in 0..count { assert "${log.rows[i]} ${log.born[i]} ${log.columns[0].numbers[i]} ${std.text.from_utf8_lossy(log.columns[1].bytes(i))}" == log_row(i, hour) }
+        }
+        assert on.born_by(table, 1_054, false, mut unpacker)? == 1 && on.born_by(table, 1_055, false, mut unpacker)? == 2
+        let some = log_at(on, .Recorded(202), record.file.RunHour { run: 1, hour: 5_000 }, 7, 40)
+        assert some.rows.len() == 33 && some.place_of(6) is .None && some.place_of(40) is .None
+        for i in 0..some.rows.len() { assert "${some.rows[i]} ${some.born[i]} ${some.columns[0].numbers[i]} ${std.text.from_utf8_lossy(some.columns[1].bytes(i))}" == log_row(7 + i, 5_000) }
+        assert log_at(on, .Recorded(299), record.file.RunHour { run: 1, hour: 5_000 }, 0, 9).standing == .NotInSession
     }
 }

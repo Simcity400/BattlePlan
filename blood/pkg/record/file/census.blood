@@ -138,7 +138,9 @@ priv fn owner_of(name: str) -> Owner { if name.starts_with(HIDDEN_PREFIX) { .Own
 priv fn Tally.claim_run(mut tally: Tally, container: Container, run: RunRef, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
     if run.directory is .Some(extent) { tally.claim(extent, .Nobody, .RunDirectory) }
     let next = run.page
+    let chain = Chain.within(container)
     while next is .Some(extent) {
+        chain.add(extent, PAGE)?
         tally.claim(extent, .Nobody, .DirectoryPages)
         next = previous_page(container.section(extent, mut unpacker)?)?
     }

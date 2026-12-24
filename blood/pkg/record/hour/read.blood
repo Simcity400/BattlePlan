@@ -165,7 +165,7 @@ priv fn unreadable_at(at: record.file.RunHour, epoch: Option<i32>, move why: Opt
 priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(at.run) else { return Plan.without_values(at, .NotInSession, Held.EVER) }
     let within = Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
-    let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, .NotInSession, within) }
+    let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, on.standing_without(wish.table), within) }
     let (standing, standing_held) = standing_of(run, table, at.hour)
     let held = standing_held.and(within)
     if !standing.has_values() { return Plan.without_values(at, move standing, held) }
@@ -184,7 +184,7 @@ priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.
             .None => return unreadable_at(at, .None, .None)
         }
     }
-    let planned = Plan { at, standing, held, sources, marks_reads, rows: table.keys.to_u64(), listed: .None, same_rows: true }
+    let planned = Plan { at, standing, held, sources, marks_reads, rows: table.rows(), listed: .None, same_rows: true }
     match wish.rows {
         .All => ()
         .Rows(rows) => {
@@ -210,6 +210,11 @@ priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.
 /// The keys of all rows a table has had in a run, by the number of the row.
 pub fn record.file.Recording.keys_of(on: record.file.Recording, kept: Kept, table: record.file.TableDirectory) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     kept.with(on, [block.section.extent for block in table.key_blocks]).keys(table.key_blocks)?
+}
+
+/// How a table stands in a run that does not name it, with the words that a later format has for it.
+fn record.file.Recording.standing_without(on: record.file.Recording, table: record.file.TableId) -> Standing {
+    if on.container.cannot_name(table) { .NotRecorded { reason: "the collector did not read this table this hour", capture: .Full } } else { .NotInSession }
 }
 
 /// How a table stands at an hour, and the hours in which it stands so.
@@ -279,14 +284,16 @@ priv fn pieces_of(plans: [Plan], sections: record.file.Sections) -> Vec<Piece> {
             // Damage is told when the piece is decoded.
             let apart = (try sections.comes_apart(place.entry, place.parts, plans[i].at.hour)).ok() ?? false
             if plans[i].listed is .Some(rows) {
-                push_listed(mut pieces, i, j, rows, a_chunk, if apart { 1 } else { chunks })
+                push_listed(mut pieces, i, j, rows, a_chunk, if apart { 1 } else { chunks }, record.file.Chunks.for_rows(plans[i].rows))
                 continue
             }
+            // Rows that were born after the snapshot belong to the last piece.
+            let end = record.file.Chunks.for_rows(plans[i].rows).to
             let step = if apart { std.num.max(WORTH_A_JOB / a_chunk, 1) } else { chunks }
             let from: u64 = 0
-            while from < chunks {
-                let last = from + step >= chunks
-                pieces.push(Piece { plan: i, source: j, chunks: record.file.Chunks { from, to: if last { std.u64.MAX } else { from + step } }, work: a_chunk * std.num.min(step, chunks - from) })
+            while from < std.num.min(chunks, end) {
+                let last = from + step >= std.num.min(chunks, end)
+                pieces.push(Piece { plan: i, source: j, chunks: record.file.Chunks { from, to: if last { end } else { from + step } }, work: a_chunk * std.num.min(step, chunks - from) })
                 from += step
             }
         }
@@ -295,9 +302,9 @@ priv fn pieces_of(plans: [Plan], sections: record.file.Sections) -> Vec<Piece> {
 }
 
 /// The pieces that hold the listed rows: a chunk each, or all of them in one when the column does not come apart.
-priv fn push_listed(mut pieces: Vec<Piece>, planned: u64, source: u64, rows: [u32], a_chunk: u64, together: u64) {
+priv fn push_listed(mut pieces: Vec<Piece>, planned: u64, source: u64, rows: [u32], a_chunk: u64, together: u64, every: record.file.Chunks) {
     if together > 1 {
-        if !rows.is_empty() { pieces.push(Piece { plan: planned, source, chunks: record.file.EVERY_CHUNK, work: a_chunk * together }) }
+        if !rows.is_empty() { pieces.push(Piece { plan: planned, source, chunks: every, work: a_chunk * together }) }
         return
     }
     let last: Option<u64> = .None

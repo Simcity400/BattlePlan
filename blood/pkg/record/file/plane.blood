@@ -66,9 +66,9 @@ pub fn Plane.len(plane: Plane) -> u64 { plane.states.len() }
 @inline
 pub fn Plane.state(plane: Plane, row: u64) -> State { if row < plane.states.len() { plane.states[row] } else { .Absent } }
 
-/// The bytes of a value, or nothing for any other cell.
+/// The bytes of a value in a column of bytes, or nothing for any other cell.
 pub fn Plane.bytes(plane: Plane, row: u64) -> [u8] {
-    let span = if plane.state(row) == .Value { plane.spans[row] } else { Span { from: 0, length: 0 } }
+    let span = if plane.kind == .Bytes && plane.state(row) == .Value { plane.spans[row] } else { Span { from: 0, length: 0 } }
     let from = span.from.to_u64()
     plane.heap.view_of()[from..from + span.length.to_u64()]
 }

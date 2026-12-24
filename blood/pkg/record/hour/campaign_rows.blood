@@ -20,8 +20,9 @@ pub fn CampaignRows.of(on: record.file.Recording, kept: Kept, table: record.file
     let made = CampaignRows { keys: [], runs: [] }
     for run in on.runs {
         let .Some(held) = run.directory.table(table) else { continue }
-        let rows: Vec<u32> = Vec.with_capacity(held.keys.to_u64())
-        for key in on.keys_of(kept, held)? {
+        let keys = on.keys_of(kept, held)?
+        let rows: Vec<u32> = Vec.with_capacity(keys.len())
+        for key in keys {
             if numbers.get_cloned(key) is .Some(number) {
                 rows.push(number)
                 continue

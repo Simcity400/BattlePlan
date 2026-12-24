@@ -59,6 +59,18 @@ test "some rows are read as all are, however they are named" {
     }
 }
 
+/// Whether two planes of the same rows have the same cells.
+priv fn same_cells(ours: Planes, fresh: Planes) -> bool {
+    if ours.standing != fresh.standing || ours.columns.len() != fresh.columns.len() { return false }
+    for place in 0..std.num.max(ours.len(), fresh.len()) {
+        if !ours.alive.same_cell(place, fresh.alive, place) { return false }
+        for i in 0..fresh.columns.len() {
+            if !ours.columns[i].same_cell(place, fresh.columns[i], place) { return false }
+        }
+    }
+    true
+}
+
 test "steps lead to the values that a read gives, forwards and backwards" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -79,10 +91,10 @@ test "steps lead to the values that a read gives, forwards and backwards" {
                     let moved = Moved.nothing()
                     assert planes[i].step(over[i], to, mut moved)
                     assert planes[i].at == fresh[i].at && planes[i].held.holds(to)
-                    for place in 0..fresh[i].len() {
-                        assert planes[i].alive.same_cell(place, fresh[i].alive, place)
-                        for c in 0..fresh[i].columns.len() { assert planes[i].columns[c].same_cell(place, fresh[i].columns[c], place) }
-                    }
+                    assert same_cells(planes[i], fresh[i])
+                    // Nothing changes up to the last hour that they hold for.
+                    let last = read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: planes[i].held.until - 1 }])
+                    assert planes[i].held.until <= through + 1 && same_cells(planes[i], last[i])
                     steps_taken += 1
                     moved_cells += moved.columns[0].len()
                 }
@@ -134,5 +146,47 @@ test "a step is refused where the table stands differently, and for rows that ar
         assert past[0].standings.len() == 3 && there[0].step(past[0], 7_015, mut moved) && there[0].held.from >= 7_010
         let fresh = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 7_015 }])
         for place in 0..fresh[0].len() { assert there[0].columns[0].same_cell(place, fresh[0].columns[0], place) }
+    }
+}
+
+test "a cell that an epoch opens with and the one before did not end with is a change" {
+    let before = record.file.Plane.with_capacity(.Number, 3)
+    for number in [5i64, 6, 7] { before.put_number(before.len(), number) }
+    let after = before.clone()
+    after.put_number(1, 60)
+    after.put_number(3, 8)
+    after.clear(2, .Missing, 9)
+    let heard = Collector { after: 10, listed: .None, first_row: 0, ended: .None, steps: [], heap: [], refused: .None }
+    heard.opened(before, 10)
+    assert heard.steps.is_empty()
+    heard.ended = .Some(before)
+    heard.opened(after, 20)
+    assert [(step.hour, step.place, step.number) for step in heard.steps] == [(20i32, 1u32, 60i64), (20, 2, 9), (20, 3, 8)]
+    assert heard.steps[1].state == .Missing
+}
+
+test "a fact pack is read whole or in part, and a row knows its birth" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        assert on.container.fact("another", mut unpacker)? is .None && on.container.fact_part("another", 0, 1, mut unpacker)? is .None
+        let .Some(whole) = on.container.fact("made up", mut unpacker)? else { assert false; return }
+        assert whole.format == 3 && whole.bytes == b"facts that nobody needs".to_vec()
+        for (from, count, wanted) in [(6u64, 4u64, "that"), (18, 99, "needs"), (23, 5, ""), (500, 5, ""), (0, 0, "")] {
+            let .Some(part) = on.container.fact_part("made up", from, count, mut unpacker)? else { assert false; return }
+            assert part.format == 3 && std.text.from_utf8_lossy(part.bytes) == wanted
+        }
+        // The stock with key 5 is there from hour 1,485 on.
+        let .Some(run) = on.run(1) else { assert false; return }
+        let .Some(table) = run.directory.table(.Recorded(200)) else { assert false; return }
+        let keys = on.keys_of(Kept.nothing(), table)?
+        let .Some(row) = keys.find_index({ key => key.low == 5 }) else { assert false; return }
+        let planes = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 1_490 }, record.file.RunHour { run: 1, hour: 1_484 }])
+        assert planes[0].born(row, run.directory.first) == .Some(1_485) && planes[1].born(row, run.directory.first) is .None
+        assert !planes[1].shows(row)
     }
 }

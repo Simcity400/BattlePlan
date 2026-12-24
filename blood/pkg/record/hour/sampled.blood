@@ -50,7 +50,10 @@ pub struct Sampling {
 
 /// Reads the notes of a run, once for all questions about it. A recording that was made before the recorder kept them has none.
 pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<ReadMarks> needs { record.file.Reading } fails { record.file.Refused } {
-    let .Some(form) = on.container.root.forms.find_index({ form => form.name == READS }) else { return .None }
+    let .Some(form) = on.container.root.forms.find_index({ form => form.name == READS }) else {
+        // Format 1 had no such log. The copies of its campaign in later formats have one without a line, so it reads the same.
+        return if on.container.coding().is_early() { .Some(ReadMarks { tables: [] }) } else { .None }
+    }
     if form > std.u16.MAX.to_u64() { fail record.file.damaged("the recorder's read marks", "name a form past the last") }
     let .Some(table) = run.directory.table(.Carry(form.to_u16())) else { return .None }
     if !table.amendments.is_empty() { fail marks_refused("were amended") }

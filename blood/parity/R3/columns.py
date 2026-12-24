@@ -24,6 +24,7 @@ def main():
             if not found and field != "alive":
                 sys.exit(f"{name} has no field {field}")
             chosen.update((tables[name]["id"], at) for at in found)
+    sys.stdout.reconfigure(newline="\n")
     for table, field in sorted(chosen):
         print(table, field)
 

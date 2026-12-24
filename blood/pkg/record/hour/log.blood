@@ -32,7 +32,7 @@ pub fn record.file.Recording.born_by(on: record.file.Recording, table: record.fi
 /// The rows from number `from` on and before `to` that were born by `hour`, with all changes up to then.
 pub fn log_at(on: record.file.Recording, id: record.file.TableId, at: record.file.RunHour, from: u64, to: u64) -> LogAt needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(at.run) else { return LogAt.without_rows(.NotInSession) }
-    let .Some(table) = run.directory.table(id) else { return LogAt.without_rows(.NotInSession) }
+    let .Some(table) = run.directory.table(id) else { return LogAt.without_rows(on.standing_without(id)) }
     let (standing, _) = standing_of(run, table, at.hour)
     read_log(on, table, at.hour, from, to, standing) catch { refused => LogAt.without_rows(.Unreadable(Damage { epoch: .None, why: .Some(refused) })) }
 }

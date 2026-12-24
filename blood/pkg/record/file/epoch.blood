@@ -125,7 +125,7 @@ priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: 
         if heads[chunk].changes > 0 { found += plane.replay_bundled(body, chunk, heads[chunk].changes, head, wanted, replay, mut watcher)? }
     }
     c.finish(BUNDLE)?
-    if found != column.changes && wanted_rows == EVERY_CHUNK { fail damaged(BUNDLE, "extracted a different change count than declared") }
+    if found != column.changes && wanted_rows.cover(heads.len()) { fail damaged(BUNDLE, "extracted a different change count than declared") }
     plane
 }
 

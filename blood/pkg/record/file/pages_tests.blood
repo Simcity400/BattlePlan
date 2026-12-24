@@ -16,20 +16,14 @@ priv fn stock_number(run: u32, key: i64, at: i64) -> Option<i64> {
     .Some(at * (key + 1) + (at / 7) % 5 + apart(run))
 }
 
-/// The epoch that answers for an hour and its parts, looked for from the hour's own year back.
-priv fn answering(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> (EpochEntry, Vec<EpochPart>) needs { Reading } fails { Refused } {
-    let year = year_of(directory.first, hour)
-    loop {
-        let list = container.epochs_of_year(column, directory.first, year, mut unpacker)?
-        if list.holding(hour) is .Some(entry) { return (entry, list.parts_of(entry).to_vec()) }
-        if year == 0 { fail damaged("a column", "has no epoch for hour $hour") }
-        year -= 1
-    }
+priv fn answering(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> EpochPlace needs { Reading } fails { Refused } {
+    let .Some(place) = container.epoch_at(column, directory.first, hour, mut unpacker)? else { fail damaged("a column", "has no epoch for hour $hour") }
+    place
 }
 
 priv fn cells_then(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> Plane needs { Reading } fails { Refused } {
-    let (entry, parts) = answering(container, directory, column, hour, mut unpacker)?
-    container.sections([part.section.extent for part in parts], mut unpacker).cells_at(entry, parts, hour)?
+    let place = answering(container, directory, column, hour, mut unpacker)?
+    container.sections([part.section.extent for part in place.parts], mut unpacker).cells_at(place.entry, place.parts, hour)?
 }
 
 /// Compares the first column of two tables at an hour with what was written, and returns how many cells there are.
@@ -78,8 +72,7 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
                     if before is .Some(last) {
                         assert last.closed && last.first < entry.first && last.last <= entry.first
                         if last.last == entry.first && year_of(directory.first, last.first) == year_of(directory.first, entry.first) {
-                            let (answers, _) = answering(container, directory, column, entry.first, mut unpacker)?
-                            assert answers.first == last.first
+                            assert answering(container, directory, column, entry.first, mut unpacker)?.entry.first == last.first
                             shared += 1
                         }
                     }

@@ -33,6 +33,33 @@ pub fn tell_histories(path: str) -> std.bytes.Bytes needs { record.file.Reading,
     out
 }
 
+/// Which state of the recording is opened for a player, and which one is the newest, as `saving.rs` tells it.
+pub fn tell_saves(path: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let out = std.bytes.Bytes.new()
+    for saved in [true, false] {
+        let said = try {
+            let recording = if saved { record.file.Recording.open(path, mut unpacker)? } else { record.file.Recording.open_newest(path, mut unpacker)? }
+            defer recording.close()
+            state_text(recording)
+        } catch { refused => refused.text() }
+        out.push_str("${if saved { "saved" } else { "newest" }}: $said\n")
+    }
+    out
+}
+
+priv fn state_text(recording: record.file.Recording) -> str {
+    let (first, last) = (std.i32.MAX, std.i32.MIN)
+    for run in recording.runs {
+        if run.directory.through < run.directory.first { continue }
+        first = std.num.min(first, run.directory.first)
+        last = std.num.max(last, run.directory.through)
+    }
+    let hours = if first <= last { "Some(($first, $last))" } else { "None" }
+    "revision ${recording.container.root.revision} length ${recording.container.length} damaged ${recording.container.damaged_roots} hours $hours"
+}
+
 /// A recording whose runs are all read. Recordings that were made up for a test have no records of the recorder.
 fn open_runs(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     record.file.Recording.open_runs(path, .Today, mut unpacker) catch {

@@ -39,10 +39,10 @@ priv fn Footer.fits(footer: Footer) -> bool {
     footer.root >= HEADER_BYTES && footer.root.saturating_add(footer.stored).saturating_add(FOOTER_BYTES) == footer.end
 }
 
-priv fn digest_of(root: [u8]) -> (u64, u64) {
-    let hash = std.hash.blake3(root)
-    (std.bytes.load_u64_le(hash, 0), std.bytes.load_u64_le(hash, 8))
-}
+priv fn digest_of(root: [u8]) -> (u64, u64) { halves(std.hash.blake3(root)) }
+
+/// The first 16 bytes, as a footer holds them.
+fn halves(bytes: [u8]) -> (u64, u64) { (std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8)) }
 
 priv fn Footer.root_of(footer: Footer, fd: std.os.Fd) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Refused } {
     let root = read_at(fd, footer.root, footer.stored)?
@@ -120,8 +120,16 @@ priv fn names_a_whole_root(fd: std.os.Fd, end: u64, footer: Footer) -> bool need
     matches_digest(fd, footer.root, end, footer)? || (footer.root != by_length && matches_digest(fd, by_length, end, footer)?)
 }
 
-priv fn matches_digest(fd: std.os.Fd, start: u64, end: u64, footer: Footer) -> bool needs { std.sys.Fs } fails { Refused } {
+fn matches_digest(fd: std.os.Fd, start: u64, end: u64, footer: Footer) -> bool needs { std.sys.Fs } fails { Refused } {
     if start < HEADER_BYTES || start >= end { return false }
-    if read_at(fd, start, 1)?[0] != 1 { return false }
-    digest_of(read_at(fd, start, end - start)?) == footer.digest
+    // A damaged footer may name most of the file, so it is never read whole.
+    let hash = std.hash.Blake3.new()
+    let at = start
+    while at < end {
+        let piece = read_at(fd, at, std.num.min(end - at, SCAN_WINDOW))?
+        if at == start && piece[0] != 1 { return false }
+        hash.update(piece)
+        at += piece.len()
+    }
+    halves(hash.finish()) == footer.digest
 }

@@ -18,15 +18,23 @@ const DIFFERENCES: u8 = 32
 const DICTIONARY: u8 = 64
 const SCALED: u8 = 128
 
-/// The rows that a read wants, in whole chunks from `from` on and before `to`. A piece that reaches the last chunk has no end,
-/// because rows that were born after the snapshot lie behind it.
+/// The rows that a read wants, in whole chunks from `from` on and before `to`. Rows that were born after an epoch's snapshot lie
+/// behind the last chunk that it opens with.
 @derive(Copy, Eq)
 pub struct Chunks {
     pub from: u64
     pub to: u64
 }
 
+/// For whoever knows nothing of the table. A read says how many rows there are, so that no number in the file makes it take
+/// more room than those need.
 pub const EVERY_CHUNK: Chunks = Chunks { from: 0, to: std.u64.MAX }
+
+/// The chunks of a table that has had `rows` rows.
+pub fn Chunks.for_rows(rows: u64) -> Chunks { Chunks { from: 0, to: std.num.max((rows + CHUNK - 1) / CHUNK, 1) } }
+
+/// Whether these are all of the first `count` chunks.
+fn Chunks.cover(chunks: Chunks, count: u64) -> bool { chunks.from == 0 && chunks.to >= count }
 
 pub fn Chunks.holding(row: u64) -> Chunks { Chunks { from: row / CHUNK, to: row / CHUNK + 1 } }
 
@@ -45,7 +53,7 @@ pub fn decode_snapshot(raw: [u8], kind: ColumnKind, rows: u64, wanted: Chunks) -
     for _ in 0..chunks { let _ = c.count()? }
     let held = std.num.min(rows, wanted.to.saturating_mul(CHUNK)).saturating_sub(wanted.from.saturating_mul(CHUNK))
     let plane = Plane.with_capacity(kind, held)
-    if kind == .Bytes && wanted == EVERY_CHUNK { plane.heap.reserve(c.remaining()) }
+    if kind == .Bytes && wanted.cover(chunks) { plane.heap.reserve(c.remaining()) }
     for chunk in 0..std.num.min(chunks, wanted.to) {
         let bytes = lengths.count()?
         if chunk < wanted.from { c.skip(bytes)? } else { plane.read_chunk(c.within(bytes)?, std.num.min(CHUNK, rows - chunk * CHUNK))? }
