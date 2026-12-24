@@ -187,6 +187,12 @@ priv fn some_columns(tables: [map.hour.Wanted], logs: [map.hour.Wanted], most: u
     picked
 }
 
+/// With every run it has, or as somebody who watches it being written opens it.
+priv fn opened(path: str, grows: bool, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading } fails { Failed } {
+    if grows { return record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: refused.text() } } }
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+}
+
 priv fn lines_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Vec<record.hour.Line> needs { record.file.Reading } fails { Failed } {
     let histories = record.hour.Histories.of(on, mut unpacker)
     let lines: Vec<record.hour.Line> = []
@@ -232,9 +238,9 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     let whole: Vec<u8> = if commits.is_empty() { Vec<u8>.new() } else { std.sys.Fs.read(path) catch { _ => fail Failed { message: "$path cannot be read" } } }
     let at_commit = commits.len() / 3
     if !commits.is_empty() { grow_to(path, whole, commits[at_commit])? }
-    let one = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    let one = opened(path, !commits.is_empty(), mut unpacker)?
     defer one.close()
-    let two = record.file.Recording.open_newest(if other.is_empty() { path } else { other }, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    let two = opened(if other.is_empty() { path } else { other }, !commits.is_empty(), mut unpacker)?
     defer two.close()
     one.hold_epochs()
     two.hold_epochs()
