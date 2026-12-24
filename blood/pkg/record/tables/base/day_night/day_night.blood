@@ -45,6 +45,11 @@ pub fn ProvinceClock.new(centroid: [i32; 2], map: [i32; 2], defines: Defines) ->
     ProvinceClock { vectors, phase }
 }
 
+/// Where a province lies on the globe: how far round, which begins at 100,000, and how far up. That is all a clock needs, so a battle can be kept without its map.
+pub fn ProvinceClock.place(centroid: [i32; 2], map: [i32; 2], defines: Defines) -> [i64; 2] { sys.missing() }
+/// The clock of such a place: `new` is `at(place(..))`.
+pub fn ProvinceClock.at(place: [i64; 2]) -> ProvinceClock { sys.missing() }
+
 pub fn ProvinceClock.update(clock: ProvinceClock, hour: HourOperands) -> Clock {
     let vector = clock.vectors[hour.index]
     let dot: i64 = 0
