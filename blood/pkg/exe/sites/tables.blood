@@ -1,0 +1,267 @@
+/// Reading the rows of `generated.blood`, which `tools/sites.py` writes. Rows are little-endian, and the fields of each
+/// stand here in the order of `pack` in that script. A `(from, count)` pair names a run of rows in another table.
+namespace exe.sites
+
+@derive(Copy)
+priv struct Run { from: u64, count: u64 }
+
+priv fn word(table: [u8], at: u64) -> u64 { std.bytes.load_u32_le(table, at).to_u64() }
+priv fn half(table: [u8], at: u64) -> u64 { std.bytes.load_u16_le(table, at).to_u64() }
+priv fn run_at(table: [u8], at: u64) -> Run { Run { from: word(table, at), count: word(table, at + 4) } }
+
+/// A function of the reference build that holds a site or leads to one.
+priv struct Function {
+    head: u64
+    hash: u64
+    /// Of the bytes behind its end that a hook at its last instruction covers.
+    tail_hash: u64
+    reference: u32
+    len: u32
+    masks: Run
+    tail_masks: Run
+    edges: Run
+    tail: u64
+    /// It has unwind data, so its bounds are known in every build.
+    pdata: bool
+    /// Its fingerprint is unique, so it is found without a reference to it.
+    root: bool
+}
+priv const FUNCTION_COUNT: u64 = 2384
+priv fn function_row(index: u64) -> Function {
+    let at = index * 56
+    let flags = half(FUNCTIONS, at + 52)
+    Function {
+        head: std.bytes.load_u64_le(FUNCTIONS, at)
+        hash: std.bytes.load_u64_le(FUNCTIONS, at + 8)
+        tail_hash: std.bytes.load_u64_le(FUNCTIONS, at + 16)
+        reference: std.bytes.load_u32_le(FUNCTIONS, at + 24)
+        len: std.bytes.load_u32_le(FUNCTIONS, at + 28)
+        masks: Run { from: word(FUNCTIONS, at + 32), count: half(FUNCTIONS, at + 44) }
+        tail_masks: Run { from: word(FUNCTIONS, at + 36), count: half(FUNCTIONS, at + 46) }
+        edges: Run { from: word(FUNCTIONS, at + 40), count: half(FUNCTIONS, at + 48) }
+        tail: half(FUNCTIONS, at + 50)
+        pdata: flags & 1 != 0
+        root: flags & 2 != 0
+    }
+}
+/// The function whose reference bounds hold `rva`.
+priv fn function_holding(rva: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = FUNCTION_COUNT
+    while low < high {
+        let middle = (low + high) / 2
+        if std.bytes.load_u32_le(FUNCTIONS, middle * 56 + 24) <= rva { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return .None }
+    let function = function_row(low - 1)
+    if rva - function.reference < function.len { .Some(low - 1) } else { .None }
+}
+
+/// A method table of the game.
+@derive(Copy)
+priv struct Vtable {
+    name: u64
+    offset: u32
+    slots: u64
+    /// The functions that construct its class. If all of them are found, its layout is the reference one.
+    witnesses: Run
+    /// Many readers stand on this layout, so without it nothing is used.
+    veto: bool
+}
+priv const VTABLE_COUNT: u64 = 516
+priv fn vtable_row(index: u64) -> Vtable {
+    let at = index * 24
+    Vtable {
+        name: std.bytes.load_u64_le(VTABLES, at)
+        offset: std.bytes.load_u32_le(VTABLES, at + 8)
+        slots: half(VTABLES, at + 12)
+        witnesses: Run { from: half(VTABLES, at + 14), count: half(VTABLES, at + 16) }
+        veto: half(VTABLES, at + 18) != 0
+    }
+}
+priv fn witness(index: u64) -> u64 { half(WITNESSES, index * 2) }
+
+/// How one located part leads to another.
+@derive(Copy)
+priv enum Edge {
+    /// An operand of a function, relative to the end of its instruction.
+    Field { from: u64, field: u32, end: u32 }
+    Slot { vtable: u64, slot: u32 }
+    After { function: u64, delta: u32 }
+}
+priv fn edge_row(index: u64) -> Edge {
+    let at = index * 12
+    let from = half(EDGES, at + 2)
+    let value = std.bytes.load_u32_le(EDGES, at + 4)
+    match half(EDGES, at) {
+        0 => .Field { from, field: value, end: std.bytes.load_u32_le(EDGES, at + 8) }
+        1 => .Slot { vtable: from, slot: value }
+        _ => .After { function: from, delta: value }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Section { Text, Rdata, Data }
+
+@derive(Copy)
+priv struct Global { edges: Run, section: Section }
+priv const GLOBAL_COUNT: u64 = 238
+priv fn global_row(index: u64) -> Global {
+    let at = index * 8
+    let section: Section = match half(GLOBALS, at + 6) { 0 => .Text, 1 => .Rdata, _ => .Data }
+    Global { edges: Run { from: word(GLOBALS, at), count: half(GLOBALS, at + 4) }, section }
+}
+
+/// What an operand of a function must still reach.
+@derive(Copy)
+priv enum Target { Function(u64), Global(u64), Vtable(u64), Internal(u32), Inside(u64, u32) }
+
+@derive(Copy)
+priv struct Check { function: u64, field: u32, end: u32, target: Target }
+priv const CHECK_COUNT: u64 = 10777
+priv fn check_row(index: u64) -> Check {
+    let at = index * 20
+    let target = word(CHECKS, at + 12)
+    Check {
+        function: half(CHECKS, at)
+        field: std.bytes.load_u32_le(CHECKS, at + 4)
+        end: std.bytes.load_u32_le(CHECKS, at + 8)
+        target: match half(CHECKS, at + 2) {
+            0 => .Function(target)
+            1 => .Global(target)
+            2 => .Vtable(target)
+            3 => .Internal(target.to_u32())
+            _ => .Inside(target, std.bytes.load_u32_le(CHECKS, at + 16))
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Kind { Code(u64), Vtable(u64), Global(u64) }
+
+/// A site the rest of the program names with `exe.Rva`.
+@derive(Copy)
+priv struct Key { rva: u32, kind: Kind, name: Run }
+priv const KEY_COUNT: u64 = 2175
+priv fn key_row(index: u64) -> Key {
+    let at = index * 16
+    let of = half(KEYS, at + 12)
+    Key {
+        rva: std.bytes.load_u32_le(KEYS, at)
+        kind: match half(KEYS, at + 10) { 0 => .Code(of), 1 => .Vtable(of), _ => .Global(of) }
+        name: Run { from: word(KEYS, at + 4), count: half(KEYS, at + 8) }
+    }
+}
+priv fn key_name(key: Key) -> str { NAMES[key.name.from..key.name.from + key.name.count] }
+priv fn key_index(rva: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = KEY_COUNT
+    while low < high {
+        let middle = (low + high) / 2
+        if word(KEYS, middle * 16) < rva { low = middle + 1 } else { high = middle }
+    }
+    if low < KEY_COUNT && word(KEYS, low * 16) == rva { .Some(low) } else { .None }
+}
+
+/// What differs on one exact executable whose fields moved.
+@derive(Copy)
+priv struct BuildEvidence { index: u64, functions: Run, slots: Run, callees: Run }
+priv fn build_evidence(identity: [u8; 32]) -> Option<BuildEvidence> {
+    for index in 0..BUILDS.len() / 56 {
+        let at = index * 56
+        if BUILDS[at..at + 32] == identity[..] {
+            return .Some(BuildEvidence { index, functions: run_at(BUILDS, at + 32), slots: run_at(BUILDS, at + 40), callees: run_at(BUILDS, at + 48) })
+        }
+    }
+    .None
+}
+/// A table whose number of slots changed there, or `slots`.
+priv fn slots_on(build: BuildEvidence, vtable: u64, slots: u64) -> u64 {
+    for i in build.slots.from..build.slots.from + build.slots.count {
+        if half(CHANGED_SLOTS, i * 4) == vtable { return half(CHANGED_SLOTS, i * 4 + 2) }
+    }
+    slots
+}
+
+/// A whole function by its exact bytes.
+@derive(Copy)
+priv struct Exact { len: u32, head: u64, hash: u64 }
+/// A changed function that is only looked for because others call it: which one, and what it is there.
+priv fn changed_callee(row: u64) -> (u64, Exact) {
+    let at = row * 24
+    let code = Exact {
+        len: std.bytes.load_u32_le(CHANGED_CALLEES, at + 4)
+        head: std.bytes.load_u64_le(CHANGED_CALLEES, at + 8)
+        hash: std.bytes.load_u64_le(CHANGED_CALLEES, at + 16)
+    }
+    (word(CHANGED_CALLEES, at), code)
+}
+
+/// A function that shows a class's layout on a build whose layouts were not checked.
+@derive(Copy)
+priv struct LayoutWitness {
+    hash: u64
+    /// Of its distance from the method table.
+    position_hash: u64
+    len: u32
+    slot: Option<u32>
+    callee: Option<LayoutCallee>
+}
+@derive(Copy)
+priv struct LayoutCallee { call_end: u32, len: u32, hash: u64 }
+priv fn layout_witness_row(row: u64) -> LayoutWitness {
+    let at = row * 40
+    let call_end = std.bytes.load_u32_le(LAYOUT_WITNESSES, at + 28)
+    let slot = half(LAYOUT_WITNESSES, at + 36)
+    LayoutWitness {
+        hash: std.bytes.load_u64_le(LAYOUT_WITNESSES, at)
+        position_hash: std.bytes.load_u64_le(LAYOUT_WITNESSES, at + 8)
+        len: std.bytes.load_u32_le(LAYOUT_WITNESSES, at + 24)
+        slot: if slot == 0xffff { .None } else { .Some(slot.to_u32()) }
+        callee: if call_end == 0 { .None } else {
+            .Some(LayoutCallee {
+                call_end
+                len: std.bytes.load_u32_le(LAYOUT_WITNESSES, at + 32)
+                hash: std.bytes.load_u64_le(LAYOUT_WITNESSES, at + 16)
+            })
+        }
+    }
+}
+/// The other proofs of a table's layout: on any build, or on the one whose evidence is `build`.
+priv struct Layouts { priv rows: Vec<(u64, Run)> }
+priv fn layouts_of(build: Option<BuildEvidence>) -> Layouts {
+    let rows: Vec<(u64, Run)> = []
+    for row in 0..LAYOUTS.len() / 12 {
+        let at = row * 12
+        let only = half(LAYOUTS, at)
+        let holds = only == 0xffff || (if build is .Some(known) { known.index == only } else { false })
+        if holds { rows.push((half(LAYOUTS, at + 2), run_at(LAYOUTS, at + 4))) }
+    }
+    Layouts { rows }
+}
+
+/// Sites whose code is another there, each with its place in a function found by its exact bytes.
+@derive(Copy)
+priv struct CodeAlternative { code: Exact, sites: Run }
+priv fn code_alternative_row(row: u64) -> CodeAlternative {
+    let at = row * 32
+    CodeAlternative {
+        code: Exact {
+            len: std.bytes.load_u32_le(CODE_ALTERNATIVES, at + 16)
+            head: std.bytes.load_u64_le(CODE_ALTERNATIVES, at)
+            hash: std.bytes.load_u64_le(CODE_ALTERNATIVES, at + 8)
+        }
+        sites: run_at(CODE_ALTERNATIVES, at + 20)
+    }
+}
+priv fn code_alternatives(identity: [u8; 32]) -> Run {
+    for row in 0..CODE_BUILDS.len() / 40 {
+        let at = row * 40
+        if CODE_BUILDS[at..at + 32] == identity[..] { return run_at(CODE_BUILDS, at + 32) }
+    }
+    Run { from: 0, count: 0 }
+}
+/// The key and the offset in the function.
+priv fn code_site(row: u64) -> (u32, u32) {
+    (std.bytes.load_u32_le(CODE_SITES, row * 8), std.bytes.load_u32_le(CODE_SITES, row * 8 + 4))
+}

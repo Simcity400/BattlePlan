@@ -1,0 +1,6 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirRocketSlots {}
+
+pub fn MapAirRocketSlots.state_rocket_slots(air_base: u64) -> Option<i16> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

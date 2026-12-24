@@ -1,0 +1,74 @@
+namespace engine.fuel
+
+@derive(Copy)
+pub struct FuelAwards {}
+
+pub const FuelAwards.AIR: exe.Rva = exe.Rva { at: 0xca8df1 }
+pub const FuelAwards.BEGIN: exe.Rva = exe.Rva { at: 0x117e3a3 }
+pub const FuelAwards.EAGER_NAME_BYTES: u64 = 128
+pub const FuelAwards.END: exe.Rva = exe.Rva { at: 0x117f1b3 }
+pub const FuelAwards.LAND: [exe.Rva; 5] = [exe.Rva { at: 0x1179d7d }, exe.Rva { at: 0x1179dc2 }, exe.Rva { at: 0x1179e07 }, exe.Rva { at: 0x1179e4d }, exe.Rva { at: 0x1179eba }]
+pub const FuelAwards.NAVAL: exe.Rva = exe.Rva { at: 0xdcab00 }
+pub const FuelAwards.RESET: exe.Rva = exe.Rva { at: 0x1179839 }
+
+@derive(Copy)
+pub struct AirHint { pub cell: u64, pub slot_at: u64 }
+
+@derive(Copy, Eq)
+pub struct FuelAwardsDemand { pub entries: u64, pub names: u64, pub name_stride: u64 }
+
+pub struct FuelAwardsLocated { pub owner: u64, pub country: engine.memory.Country }
+
+@derive(Copy, Eq)
+pub struct FuelAwardsRecipient { pub kind: u32, pub reference: u64, pub owner: u32, pub host: u64 }
+
+pub struct FuelAwardsRegistry {}
+
+@derive(Eq)
+pub struct FuelAwardsSettled {
+    pub gains: [i64; 4]
+    pub own_gain: i64
+    pub transfers: [i64; 4]
+    pub consumed: i64
+    pub received: [i64; 3]
+    pub current: i64
+}
+
+@derive(Eq)
+pub struct FuelAwardsStarted {
+    pub status: u64
+    pub country: u32
+    pub country_instance: u32
+    pub pending_gain: i64
+    pub pending_consumed: i64
+    pub pending_other: i64
+    pub base: i64
+    pub states: i64
+    pub cost: i64
+    pub lend_lease_in: i64
+    pub history_index: i32
+    pub remaining_hours: i32
+}
+
+pub enum LoadedName { Loaded(Vec<u8>), Deferred(engine.memory.TextAt) }
+
+pub struct StoredName {}
+
+@derive(Copy)
+pub struct UnitHint { pub cell: u64, pub name_at: u64, pub heap_data: u64, pub heap_span: u64 }
+
+pub fn FuelAwards.air_held(pointer: u64, container: u64, consuming: u32, held: Option<view engine.memory.Country>) -> (FuelAwardsRecipient, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FuelAwards.air_held_with_hinted(pointer: u64, container: u64, consuming: u32, held: Option<view engine.memory.Country>, mut registry: Option<FuelAwardsRegistry>, mut hint: Option<AirHint>) -> (FuelAwardsRecipient, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FuelAwards.demand(game_state: u64) -> FuelAwardsDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FuelAwards.quantity(raw: i64) -> i64 { sys.missing() }
+pub fn FuelAwards.settle_held(begun: FuelAwardsStarted, status: u64, held: Option<view exe.sites.Located>) -> (FuelAwardsSettled, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FuelAwards.start_held(status: u64, held: Option<view exe.sites.Located>) -> (FuelAwardsStarted, exe.sites.Located, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FuelAwards.unit_with_name_hinted_into(pointer: u64, kind: u32, mut registry: Option<FuelAwardsRegistry>, mut hint: Option<UnitHint>, mut name_buf: [u8; 128]) -> (FuelAwardsRecipient, Result<LoadedName, engine.memory.Refused>, bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LoadedName.byte_len(name: LoadedName) -> u64 { sys.missing() }
+pub fn LoadedName.loaded_bytes(name: LoadedName) -> Option<[u8]> from { name } { sys.missing() }
+pub fn LoadedName.copy_to(name: LoadedName, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LoadedName.to_stored(name: LoadedName) -> StoredName { sys.missing() }
+pub fn FuelAwardsLocated.new(owner: u64, country: engine.memory.Country) -> FuelAwardsLocated { sys.missing() }
+pub fn StoredName.byte_len(name: StoredName) -> u64 { sys.missing() }
+pub fn StoredName.loaded_bytes(name: StoredName) -> Option<[u8]> from { name } { sys.missing() }
+pub fn StoredName.copy_to(name: StoredName, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

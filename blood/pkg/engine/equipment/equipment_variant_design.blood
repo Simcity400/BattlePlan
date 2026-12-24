@@ -1,0 +1,12 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentVariantDesign {}
+
+pub const EquipmentVariantDesign.DESIGN_TEAM_TRAITS: engine.memory.Field<EquipmentVariantDesign, engine.memory.Place> = engine.memory.Field { offset: 0x4b0 }
+pub const EquipmentVariantDesign.DIVISION_NAMES_GROUP: engine.memory.Field<EquipmentVariantDesign, engine.memory.Place> = engine.memory.Field { offset: 0x480 }
+pub const EquipmentVariantDesign.PARENT: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x3f8 }
+pub const EquipmentVariantDesign.TERRAIN_ATTRITION: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x3a0 }
+
+@derive(Eq)
+pub struct DesignSourceLinks { pub direct: Vec<u64>, pub provider: Option<(u32, u64)> }

@@ -1,0 +1,13 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LogisticsStatusAvailability {}
+
+@derive(Copy, Eq)
+pub struct LogisticsStatusAvailabilityKind { pub token: u32, pub convoy: bool, pub truck: bool, pub train: bool }
+
+@derive(Copy, Eq)
+pub struct LogisticsStatusAvailabilityRow { pub country: u32, pub archetype: u32, pub token: u32, pub state: u8 }
+
+pub fn LogisticsStatusAvailability.walk(game_state: u64, mut kinds: Vec<LogisticsStatusAvailabilityKind>, mut rows: Vec<LogisticsStatusAvailabilityRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LogisticsStatusAvailabilityRow.key(row: LogisticsStatusAvailabilityRow) -> (u32, u32, u8, u16, u32) { sys.missing() }

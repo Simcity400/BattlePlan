@@ -1,0 +1,27 @@
+namespace engine.memory
+
+test "the reserved country keeps its object and the reason it was refused for" {
+    let country = Country { pointer: 0x4000, canonical_slot: 0, id: 0 }
+    let good = ReservedCountry.of(.Ok(country))
+    assert good.country()? == country && good.is_at(0x4000)? && !good.is_at(0x5000)? && !good.is_at(0)?
+    let bad = good.with_result(.Err(Refused { why: "no tag" }))
+    assert (try bad.country()) is .Err(Refused { why: "no tag" })
+    assert (try bad.is_at(0x4000)) is .Err(Refused { why: "no tag" })
+    assert !bad.is_at(0x5000)?
+    let unread = ReservedCountry.of(.Err(Refused { why: "gone" }))
+    assert !unread.is_at(0)? && !unread.is_at(0x4000)?
+}
+
+test "nothing is known until a layer says so, and the rest passes through it" {
+    provide { Known.Nothing } {
+        assert Known.countries(1).is_none() && Known.modifier(1, 2).is_none() && Known.modifier_flags(3).is_none()
+        provide { Known.Flags() } {
+            assert Known.modifier_flags(3).is_none()
+            Known.keep_modifier_flags(3, .Some(9))
+            Known.keep_modifier_flags(4, .None)
+            assert Known.modifier_flags(3) == .Some(.Some(9)) && Known.modifier_flags(4) == .Some(.None) && Known.modifier_flags(5).is_none()
+            assert Known.reserved_country(1).is_none()
+        }
+        assert Known.modifier_flags(3).is_none()
+    }
+}

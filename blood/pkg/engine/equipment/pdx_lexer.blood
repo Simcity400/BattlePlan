@@ -1,0 +1,24 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct PdxLexer {}
+
+pub const PdxLexer.MAX_TOKEN_ID_RVA: exe.Rva = exe.Rva { at: 0x368f574 }
+pub const PdxLexer.TOKEN_NAMES_RVA: exe.Rva = exe.Rva { at: 0x368f5a0 }
+pub const PdxLexer.TOKEN_NAME_STRIDE: u64 = 0x20
+pub const PdxLexer.WRITER_FLAG_RVA: exe.Rva = exe.Rva { at: 0x368f59c }
+
+pub struct PreparedWitness {}
+
+pub struct TokenNames {}
+
+pub struct TokenText {}
+
+pub fn PdxLexer.probe_growth_prefix(address: u64, len: u64, used: u64, capacity: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PdxLexer.unchanged(move before: PreparedWitness) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PdxLexer.witness_address() -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn PreparedWitness.from_header(header: [u8; 64]) -> PreparedWitness fails { engine.memory.Refused } { sys.missing() }
+pub fn PreparedWitness.maximum(move witness: PreparedWitness) -> u32 { sys.missing() }
+pub fn PreparedWitness.table(move witness: PreparedWitness) -> u64 { sys.missing() }
+pub fn TokenNames.witnessed() -> (TokenNames, PreparedWitness) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn TokenNames.text(move names: TokenNames, token: u32) -> TokenText needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,12 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct AirWingMissionStats {}
+
+@derive(Copy, Eq)
+pub enum MissionStatError { MultipleMissionBits, IndexUnreadable, AddressOverflow, HeaderInvalid, IndexNegative, IndexOutsideArray }
+
+pub fn AirWingMissionStats.mission_stat_index(wing: u64, mission: u32) -> i8 needs { engine.memory.Game } fails { MissionStatError } { sys.missing() }
+pub fn AirWingMissionStats.mission_stat_record(wing: u64, index: i8) -> u64 needs { engine.memory.Game } fails { MissionStatError } { sys.missing() }
+pub fn AirWingMissionStats.mission_stat_stride() -> u64 { sys.missing() }
+pub fn MissionStatError.reason(error: MissionStatError) -> str { sys.missing() }

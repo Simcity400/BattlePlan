@@ -1,0 +1,8 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct StrategicResource {}
+
+pub struct StrategicResourceRow { pub id: u32, pub token: u32, pub active: u8, pub factory_cost: i64 }
+
+pub fn StrategicResource.walk_buffer(mut output: Vec<StrategicResourceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

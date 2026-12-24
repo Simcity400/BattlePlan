@@ -1,0 +1,6 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct RegionalMissionMutations {}
+
+pub fn RegionalMissionMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }

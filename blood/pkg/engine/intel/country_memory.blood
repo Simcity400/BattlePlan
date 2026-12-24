@@ -1,0 +1,18 @@
+namespace engine.intel
+
+pub struct CountryMemory {}
+
+pub struct CountryMemoryCache {}
+
+@derive(Eq)
+pub enum SeedStatus { Ready, Capacity { required_cells: u64 }, Unavailable { reason: str } }
+
+pub fn CountryMemoryCache.r#view(cache: CountryMemoryCache) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
+pub fn CountryMemoryCache.roster_view(cache: CountryMemoryCache) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
+pub fn CountryMemoryCache.bytes_view(cache: CountryMemoryCache) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
+pub fn CountryMemoryCache.try_with_capacity(cells: u64) -> CountryMemoryCache { sys.missing() }
+pub fn CountryMemoryCache.capacity(cache: CountryMemoryCache) -> u64 { sys.missing() }
+pub fn CountryMemoryCache.cells_for_countries(slots: u64, minimum: u64) -> u64 { sys.missing() }
+pub fn CountryMemoryCache.allocated_bytes(cache: CountryMemoryCache) -> u64 { sys.missing() }
+pub fn CountryMemoryCache.prepare(mut cache: CountryMemoryCache, game_state: u64) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
+pub fn CountryMemory.seed_status(memory: CountryMemory) -> SeedStatus { sys.missing() }

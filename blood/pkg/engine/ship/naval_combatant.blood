@@ -1,0 +1,20 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalCombatant {}
+
+pub const NavalCombatant.COMBAT: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0x18 }
+pub const NavalCombatant.COMMANDER: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0x130 }
+pub const NavalCombatant.GROUPS: engine.memory.Field<NavalCombatant, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
+pub const NavalCombatant.UNITS: engine.memory.Field<NavalCombatant, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const NavalCombatant.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a5d3b8 }
+
+@derive(Copy, Eq)
+pub struct NavalCombatantRow { pub combat: u64, pub side: u8, pub battle_slot: u32, pub ship: u64, pub owner: u32, pub state: u32 }
+
+pub struct NavalCombatantSide { pub pointer: u64, pub scalars: Result<(i64, i64), engine.memory.Refused> }
+
+pub fn NavalCombatant.field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatant.side(pointer: u64, combat: u64, read_scalars: bool) -> NavalCombatantSide needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatantRow.key(row: NavalCombatantRow) -> uint.U128 { sys.missing() }
+pub fn NavalCombatantRow.allocated_bytes(row: NavalCombatantRow) -> u64 { sys.missing() }

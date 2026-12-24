@@ -1,0 +1,63 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalMissionInputs {}
+
+pub fn NavalMissionInputs.mission_kinds() -> [u32; 4] { sys.missing() }
+
+@derive(Eq)
+pub struct NavalMissionInputsOperands {
+    pub stat_block: u64
+    pub location: u64
+    pub id: u64
+    pub kind: u32
+    pub mission_owner: u32
+    pub area: u32
+    pub raiding_factor: i64
+    pub range_base: i64
+    pub fuel: [i64; 2]
+    pub underway: u8
+    pub replenishment: [i32; 2]
+    pub expeditionary_owner: i32
+    pub local: [engine.memory.ModifierValue; 9]
+    pub leader: u64
+    pub headquarters: u64
+    pub range_fleet: u64
+    pub range: [i32; 2]
+    pub convoys: i32
+}
+
+@derive(Copy, Eq)
+pub struct NavalMissionInputsPresence { pub positive: i32, pub total: i32 }
+
+pub struct OriginalSelectors { pub stats: Option<Result<u64, engine.memory.Refused>>, pub location: Option<Result<u64, engine.memory.Refused>> }
+
+pub struct PresenceMap {}
+
+@derive(Eq)
+pub struct RaidingGrid {
+    pub active: u8
+    pub area: Option<u32>
+    pub spotting: Option<i64>
+    pub targets: Option<[Option<bool>; 2]>
+    pub target: TargetOperands
+    pub design: ConvoyDesign
+    pub source_speed: SourceSpeed
+}
+
+pub fn NavalMissionInputs.count_navy_hubs(navy: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalMissionInputs.fleet_leader(leader: u64, resolve: (u64) -> Option<u64> fails E) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalMissionInputs.headquarters_modifiers(character: u64, resolve: (u64) -> Option<u64> fails E, mut out: [[engine.memory.ModifierValue; 9]; 4]) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalMissionInputs.headquarters_sources(character: u64, resolve: (u64) -> Option<u64> fails E) -> Option<(u64, [u64; 4])> needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalMissionInputs.leader_modifiers(leader: u64, resolve: (u64) -> Option<u64> fails E, mut out: [engine.memory.ModifierValue; 9]) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalMissionInputs.ledger(missions: engine.memory.List, mut out: [u64]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalMissionInputs.ledger_regions(navy: u64, visit: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalMissionInputs.ledger_regions_in(outer: engine.memory.List, visit: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalMissionInputs.navy_hubs_array_buffer(array: engine.memory.List, mut out: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalMissionInputs.navy_hubs_buffer(navy: u64, mut out: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalMissionInputs.read_raiding_grid(visit: engine.ship.TaskForceVisit, mut resolver: engine.equipment.ScopedResolver) -> Option<RaidingGrid> needs { engine.memory.Game } { sys.missing() }
+pub fn NavalMissionInputs.read_task_force_transport_observed_buffer_with_stats(visit: engine.ship.TaskForceVisit, mut headquarters: Vec<u64>, mut original_header: Option<Result<[u8; 16], engine.memory.Refused>>, mut original_owner: Option<Result<u32, engine.memory.Refused>>, mut original_selectors: OriginalSelectors) -> NavalMissionInputsOperands needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PresenceMap.from_bytes(raw: [u8; 17]) -> PresenceMap fails { engine.memory.Refused } { sys.missing() }
+pub fn PresenceMap.read(navy: u64) -> PresenceMap needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PresenceMap.presence(map: PresenceMap, slot: u32) -> Option<NavalMissionInputsPresence> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PresenceMap.presences_batch(map: PresenceMap, slots: [u32], mut out: [Option<NavalMissionInputsPresence>]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

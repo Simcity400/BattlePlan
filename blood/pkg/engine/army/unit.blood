@@ -1,0 +1,62 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct Unit {}
+
+pub const Unit.ALTERNATE_ROUTE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x220 }
+pub const Unit.ATTACK_ACCUMULATOR: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
+pub const Unit.CLASS: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x8 }
+pub const Unit.COMBAT_MODIFIER_DATA: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
+pub const Unit.COMBAT_REFERENCE_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x1b4 }
+pub const Unit.COMBAT_REFERENCE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x1a8 }
+pub const Unit.EMBARK_MOVEMENT_DISTANCE_RVA: exe.Rva = exe.Rva { at: 0x33e1048 }
+pub const Unit.EXILED: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x2ae }
+pub const Unit.EXPEDITIONARY_OWNER: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x1dc }
+pub const Unit.HANDLE: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x18 }
+pub const Unit.LOCATION: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x1f0 }
+pub const Unit.LOGICAL_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1e0 }
+pub const Unit.NAVAL_TRANSFER_MEMBERSHIP: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x2f8 }
+pub const Unit.ORDINARY_ROUTE_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x20c }
+pub const Unit.ORDINARY_ROUTE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x200 }
+pub const Unit.QUEUED_ACTION_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x2cc }
+pub const Unit.RECEIVED_SUPPLY_RATIO: engine.memory.Field<Unit, i64> = engine.memory.Field { offset: 0x40 }
+pub const Unit.RETREAT: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x24c }
+pub const Unit.ROSTER_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1d8 }
+pub const Unit.SCHEDULED_MEMBER: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const Unit.STAT_BLOCK: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x138 }
+pub const Unit.STRATEGIC_REDEPLOYMENT: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x2af }
+pub const Unit.THEATRE: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x2a0 }
+pub const Unit.VIEWER_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x278 }
+
+pub struct FirstCombatKey {}
+
+pub struct FirstCombatMemo { pub entries: Map<FirstCombatKey, (u8, u32)> }
+
+pub struct MapMotion {
+    pub target: u32
+    pub combat_role: u8
+    pub combat_province: u32
+    pub combat_count: u32
+    pub attacking: bool
+    pub ordinary: engine.memory.List
+    pub alternate: engine.memory.List
+}
+
+@derive(Copy, Eq)
+pub struct MovementArrowScalars { pub numerator: Option<i64>, pub retreat: Option<u8>, pub withdrawal: Option<u8>, pub naval_transfer: Option<u8> }
+
+pub fn Unit.counter_identity(pointer: u64, mut registry: engine.equipment.HeaderResolver) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Unit.counter_identity_with(pointer: u64, resolve: (u64) -> Option<u64> fails E) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn Unit.read_map_motion(game_state: u64, provinces: engine.memory.List, unit: u64, owner: u32, mut combats: FirstCombatMemo) -> MapMotion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Unit.read_map_motion_combat_links(unit: u64, move motion: MapMotion, mut registry: engine.equipment.HeaderResolver) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Unit.read_map_motion_with_combat_count(game_state: u64, provinces: engine.memory.List, unit: u64, owner: u32, mut combats: FirstCombatMemo, mut count: Option<Result<i32, engine.memory.Refused>>) -> MapMotion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Unit.read_movement_arrow_scalars(unit: u64) -> MovementArrowScalars needs { engine.memory.Game } { sys.missing() }
+pub fn Unit.read_withdrawal(unit: u64) -> Option<u8> needs { engine.memory.Game } { sys.missing() }
+pub fn Unit.registered_province(provinces: engine.memory.List, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Unit.viewer_land_units(state: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FirstCombatMemo.try_new(rows: u64) -> FirstCombatMemo { sys.missing() }
+pub fn FirstCombatMemo.clear(mut memo: FirstCombatMemo) { sys.missing() }
+pub fn FirstCombatMemo.reserve(mut memo: FirstCombatMemo, rows: u64) { sys.missing() }
+pub fn FirstCombatMemo.allocated_bytes(memo: FirstCombatMemo) -> u64 { sys.missing() }
+pub fn FirstCombatMemo.capture(mut memo: FirstCombatMemo, game_state: u64, combat: u64, owner: Option<u32>, province_id: (u64) -> u32 fails E) -> (u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn FirstCombatMemo.role(memo: FirstCombatMemo, game_state: u64, combat: u64, owner: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

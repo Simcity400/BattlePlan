@@ -1,0 +1,82 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct SubUnitDefinition {}
+
+pub const SubUnitDefinition.AFFECTS_SPEED: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x5be }
+pub const SubUnitDefinition.AIR_DEFENSE_DENOMINATOR_RVA: exe.Rva = exe.Rva { at: 0x33e18b8 }
+pub const SubUnitDefinition.AIR_DEFENSE_REDUCTION_RVA: exe.Rva = exe.Rva { at: 0x33e1830 }
+pub const SubUnitDefinition.AIR_FLAGS: engine.memory.Field<SubUnitDefinition, u64> = engine.memory.Field { offset: 0x5a8 }
+pub const SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x318 }
+pub const SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE: u64 = 0x10
+pub const SubUnitDefinition.BATTALION_MULTS: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x88 }
+pub const SubUnitDefinition.BATTALION_MULT_STRIDE: u64 = 0x30
+pub const SubUnitDefinition.CATEGORIES: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x508 }
+pub const SubUnitDefinition.CATEGORY: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x5b0 }
+pub const SubUnitDefinition.CATEGORY_LEN: u64 = 13
+pub const SubUnitDefinition.COMBAT_WIDTH: u64 = 0x58
+pub const SubUnitDefinition.DATABASE_INDEX: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x58c }
+pub const SubUnitDefinition.DEFENSE: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0xa8 }
+pub const SubUnitDefinition.DESIGNER_ADJUSTERS: [u64; 5] = [816, 856, 896, 936, 976]
+pub const SubUnitDefinition.DESIGNER_SPAN: u64 = 1524
+pub const SubUnitDefinition.DESIGN_COST_MODIFIER: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x5f0 }
+pub const SubUnitDefinition.EQUIPMENT_FUEL_FACTOR: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+pub const SubUnitDefinition.ESSENTIAL_ARCHETYPES: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x520 }
+pub const SubUnitDefinition.GROUP: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x5a4 }
+pub const SubUnitDefinition.IS_REAL: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x10 }
+pub const SubUnitDefinition.MAXIMUM_SPEED: engine.memory.Field<SubUnitDefinition, u64> = engine.memory.Field { offset: 0x290 }
+pub const SubUnitDefinition.MAXIMUM_STRENGTH: engine.memory.Field<SubUnitDefinition, i64> = engine.memory.Field { offset: 0x288 }
+pub const SubUnitDefinition.MODULE_NEEDS: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x538 }
+pub const SubUnitDefinition.MODULE_NEED_GROUP_STRIDE: u64 = 0x18
+pub const SubUnitDefinition.MODULE_NEED_STRIDE: u64 = 8
+pub const SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x3f8 }
+pub const SubUnitDefinition.NAME: engine.memory.Field<SubUnitDefinition, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
+pub const SubUnitDefinition.NULL_OBJECT_RVA: exe.Rva = exe.Rva { at: 0x33e7be0 }
+pub const SubUnitDefinition.NULL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c1178 }
+pub const SubUnitDefinition.SPECIAL_FORCES: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x5b7 }
+pub const SubUnitDefinition.SPEED_MODIFIER_KEY: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x5d8 }
+pub const SubUnitDefinition.STATS: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const SubUnitDefinition.TOKEN: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x8 }
+pub const SubUnitDefinition.TRANSPORT: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+pub const SubUnitDefinition.TRANSPORT_WEIGHT: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x2b8 }
+pub const SubUnitDefinition.UNIT_ADJUSTER_ATTACK: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const SubUnitDefinition.UNIT_ADJUSTER_DEFENCE: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const SubUnitDefinition.UNIT_ADJUSTER_MOVEMENT: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const SubUnitDefinition.UNIT_ADJUSTER_STRIDE: u64 = 0x28
+pub const SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x28075d8 }
+pub const SubUnitDefinition.UNLOCKED: engine.memory.Field<SubUnitDefinition, engine.memory.Place> = engine.memory.Field { offset: 0x5bf }
+pub const SubUnitDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2807710 }
+
+@derive(Copy, Eq)
+pub struct DivisionMaxima { pub pointer: u64, pub organisation: i64, pub strength: i64, pub can_exfiltrate_from_coast: u8 }
+
+@derive(Eq)
+pub struct SubUnitDefinitionAttackStats {
+    pub panel: [Option<i64>; 23]
+    pub suppression: Option<i64>
+    pub terrain: Vec<i64>
+    pub river: [i64; 2]
+    pub fort: [i64; 2]
+    pub snow: i64
+    pub night: i64
+    pub movement_terrain: Vec<i64>
+    pub movement: Option<[i64; 3]>
+    pub fuel_rate: i64
+    pub air_defense: i64
+}
+
+pub struct SubUnitDefinitionDatabase {}
+
+@derive(Copy, Eq)
+pub struct SubUnitDefinitionRequirement { pub archetype: u64, pub amount: i64 }
+
+pub fn SubUnitDefinition.capture_attack_stats_holding(stats: u64, mut terrain: Vec<i64>, mut movement_terrain: Vec<i64>, maxima: Option<DivisionMaxima>) -> SubUnitDefinitionAttackStats needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SubUnitDefinition.category_of(bytes: [u8; 13]) -> i32 { sys.missing() }
+pub fn SubUnitDefinition.requirement(vector: engine.memory.List, index: u32) -> SubUnitDefinitionRequirement needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SubUnitDefinition.requirements(definition: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SubUnitDefinition.stage_division_maxima(pointers: [u64], mut out: [Result<DivisionMaxima, engine.memory.Refused>]) needs { engine.memory.Game } { sys.missing() }
+pub fn SubUnitDefinition.template_category(pointer: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SubUnitDefinitionDatabase.read() -> SubUnitDefinitionDatabase needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SubUnitDefinitionDatabase.vector(move database: SubUnitDefinitionDatabase) -> engine.memory.List { sys.missing() }
+pub fn SubUnitDefinitionDatabase.entry(move database: SubUnitDefinitionDatabase, index: i32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionMaxima.effective(maxima: DivisionMaxima) -> (i64, i64) { sys.missing() }

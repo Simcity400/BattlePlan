@@ -1,0 +1,6 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct TaskForceTargetedSpotting {}
+
+pub fn TaskForceTargetedSpotting.read(countries: engine.country.CountryReader, roster: engine.memory.Country, location: Option<u64>) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

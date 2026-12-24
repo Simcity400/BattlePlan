@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct NullUnitLeaderSkill {}
+
+pub const NullUnitLeaderSkill.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33e7c58 }
+pub const NullUnitLeaderSkill.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c29e0 }

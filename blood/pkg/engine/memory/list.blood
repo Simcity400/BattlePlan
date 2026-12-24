@@ -1,0 +1,103 @@
+/// The game's own array, `CPdxArray`: a pointer to the elements, its capacity and its count.
+namespace engine.memory
+
+@derive(Copy, Eq)
+pub struct List { pub data: u64 = 0, pub count: u32 = 0 }
+
+pub const List.DATA: Field<List, u64> = Field { offset: 0 }
+pub const List.CAPACITY: Field<List, u32> = Field { offset: 8 }
+pub const List.COUNT: Field<List, u32> = Field { offset: 12 }
+/// The bytes of the array itself, inside its owner.
+pub const List.STRIDE: u64 = 0x18
+/// The bytes that `List.from_header` wants.
+pub const List.HEADER: u64 = 16
+
+/// Reads the array at an address. `.None` when it cannot be read or cannot be a list of elements of `stride` bytes.
+pub fn List.read(address: u64, stride: u64) -> Option<List> needs { Memory } {
+    let header: [u8; 16] = [0; 16]
+    if Memory.copy(address, mut header) { List.from_header(header, stride) } else { .None }
+}
+pub fn Object.list<Of>(object: Object<Of>, field: Field<Of, List>, stride: u64) -> Option<List> needs { Memory } { List.read(object.address_of(field), stride) }
+
+pub fn List.from_header(header: [u8], stride: u64) -> Option<List> {
+    let data = std.bytes.load_u64_le(header, 0)
+    let capacity = std.bytes.load_u32_le(header, 8)
+    let count = std.bytes.load_u32_le(header, 12)
+    if count > capacity || capacity > 0x7fff_ffff || (count != 0 && data == 0) || stride == 0 { return .None }
+    let .Some(length) = (try count.to_u64().checked_mul(stride)).ok() else { return .None }
+    if length > std.u64.MAX - data { return .None }
+    .Some(List { data, count })
+}
+
+/// `count` elements from `first` on. A window of nothing needs no address of its own.
+pub fn List.window(list: List, first: u32, count: u32, stride: u64) -> List fails { Refused } {
+    if first > list.count || count > list.count - first { fail Refused { why: "array window outside its own count" } }
+    if list.element(first, stride) is .Some(data) { return List { data, count } }
+    if count != 0 { fail Refused { why: "array window address overflow" } }
+    List { data: list.data, count: 0 }
+}
+
+/// The address of an element. `stride` may be another one than the list was read with, so the product is checked as well.
+@inline
+pub fn List.element(list: List, index: u32, stride: u64) -> Option<u64> {
+    if index >= list.count { return .None }
+    let .Some(offset) = (try index.to_u64().checked_mul(stride)).ok() else { return .None }
+    if offset > std.u64.MAX - list.data { .None } else { .Some(list.data + offset) }
+}
+
+priv const NUMBERS: u64 = 1024
+
+/// Pushes the numbers of a `u32` list, or none of them.
+pub fn List.push_numbers(list: List, mut to: Vec<u32>, why: str) needs { Memory } fails { Refused } {
+    let before = to.len()
+    let bytes = Vec.zeroed_u8(std.num.min(list.count.to_u64(), NUMBERS) * 4)
+    let read: u64 = 0
+    while read < list.count.to_u64() {
+        let some = std.num.min(list.count.to_u64() - read, NUMBERS)
+        if !Memory.copy(list.data.wrapping_add(read * 4), mut bytes[..some * 4]) {
+            to.truncate(before)
+            fail Refused { why: why.clone() }
+        }
+        for i in 0..some { to.push(std.bytes.load_u32_le(bytes, i * 4)) }
+        read += some
+    }
+}
+
+pub const PAGE: u64 = 64
+
+/// Calls `each` with the pointers of a list, up to 64 at a time, and the index of the first of them. When one cannot
+/// be read, `each` still gets those before it, and then the walk fails with `why`.
+pub fn List.pages(list: List, why: str, each: (u32, [u64]) -> () fails E) needs { Memory } fails { Refused, E } {
+    let bytes: [u8; 512] = [0; 512]
+    let page: [u64; 64] = [0; 64]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min((list.count - first).to_u64(), PAGE)
+        let at = list.data.wrapping_add(first.to_u64() * 8)
+        let read = count
+        if Memory.copy(at, mut bytes[..count * 8]) {
+            for i in 0..count { page[i] = std.bytes.load_u64_le(bytes, i * 8) }
+        } else {
+            read = 0
+            while read < count && Memory.word(at.wrapping_add(read * 8), 8) is .Some(pointer) {
+                page[read] = pointer
+                read += 1
+            }
+        }
+        each(first, page[..read])?
+        if read < count { fail Refused { why: why.clone() } }
+        first += count.to_u32()
+    }
+}
+
+/// Calls `each` with the index of every element and the pointer it holds.
+pub fn List.pointers(list: List, why: str, each: (u32, u64) -> () fails E) needs { Memory } fails { Refused, E } {
+    list.pages(why) { first, page => for i in 0..page.len() { each(first + i.to_u32(), page[i])? } }?
+}
+
+/// The same for one of the game's tables: slot 0 holds no object, and neither does an empty slot.
+pub fn List.slots(list: List, each: (u32, u64) -> () fails E) needs { Memory } fails { Refused, E } {
+    if list.count == 0 { fail Refused { why: "table has no sentinel slot" } }
+    let .Some(first) = (try list.window(1, list.count - 1, 8)).ok() else { fail Refused { why: "table address overflow" } }
+    first.pointers("table pointer unreadable") { index, pointer => if pointer != 0 { each(index + 1, pointer)? } }?
+}

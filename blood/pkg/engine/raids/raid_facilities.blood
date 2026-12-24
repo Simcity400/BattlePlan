@@ -1,0 +1,17 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidFacilities {}
+
+@derive(Copy, Eq)
+pub struct RaidFacilitiesRow {
+    pub country: u32
+    pub ordinal: u32
+    pub id: u32
+    pub owner: u32
+    pub province: u32
+    pub active_project: Option<u32>
+    pub project_definition: Option<u32>
+}
+
+pub fn RaidFacilities.count(game: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
