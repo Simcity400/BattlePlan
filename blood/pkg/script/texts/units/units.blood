@@ -91,3 +91,57 @@ pub fn province_list(provinces: [str], localisation: content.texts.localisation.
     let first: Vec<str> = [province.clone() for province in provinces[..count - 1]]
     "${std.text.join(first, between)}$last${provinces[count - 1]}"
 }
+
+/// The name of an air wing, which only the raids that it flies in have recorded.
+pub fn raid_wing_name(world: script.triggers.World, wing: u64) -> Vec<u8> fails { content.Refused } {
+    let rows = world.rows
+    if rows.state(.Raids).refusal(.Raids, world.hour()) is .Some(why) { fail refused(why.clone()) }
+    let raids: Vec<u64> = [at for at in 0..rows.raids.len() if wing != 0 && rows.raids[at].air_wing == wing && rows.raids[at].phase != game.values.raids.PHASE_ENDED]
+    if raids.is_empty() { fail refused("WING ${hexed(wing)} name outside selected active raids is not recorded") }
+    if rows.state(.RaidTooltipOperands).refusal(.RaidTooltipOperands, world.hour()) is .Some(why) { fail refused(why.clone()) }
+    let name: Option<Vec<u8>> = .None
+    for at in raids {
+        let id = (rows.raids[at].id.to_u64() << 32) | rows.raids[at].reference_type.to_u64()
+        let around = "active-raid WING ${hexed(wing)} name (raid ${hexed(id)})"
+        let own = WingName { rows: [row.clone() for row in rows.raid_tooltip_operands if row.raid == id] }
+        let told = own.read(wing, rows.raids[at].unit) catch { content.Refused { why } => fail refused("$around: $why") }
+        if name is .Some(before) && before != told { fail refused("$around: selected raids recorded different names for the same wing") }
+        name = .Some(told)
+    }
+    name ?? { fail refused("WING ${hexed(wing)} name is not recorded") }
+}
+priv fn hexed(value: u64) -> str { exe.build.hexadecimal(value) }
+/// What one raid holds of it: eight letters in each row.
+priv struct WingName { rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> }
+priv fn WingName.value(own: WingName, kind: u32, key: u32) -> i64 fails { content.Refused } {
+    let found: Option<i64> = .None
+    for row in own.rows {
+        if row.kind != kind || row.key != key { continue }
+        if found is .Some(_) { fail refused("operand $kind:${hexed(key.to_u64())} is duplicated") }
+        found = .Some(row.raw)
+    }
+    found ?? { fail refused("operand $kind:${hexed(key.to_u64())} is not recorded") }
+}
+priv fn WingName.read(own: WingName, wing: u64, unit: u64) -> Vec<u8> fails { content.Refused } {
+    if own.rows.any({ row => row.kind == game.values.raids.operands.UNREADABLE }) { fail refused("raid operands were unreadable when recorded") }
+    if own.value(game.values.raids.operands.REFERENCES, 0)?.cast_unsigned() != unit || own.value(game.values.raids.operands.REFERENCES, 1)?.cast_unsigned() != wing { fail refused("naming reference differs from recorded raid") }
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.ARMY_RESOLVED)? != 0 { fail refused("wing name was not selected: native Army-before-wing branch") }
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.WING_RESOLVED)? == 0 { fail refused("wing reference did not resolve when recorded") }
+    let said = own.value(game.values.raids.operands.WING_NAME, std.u32.MAX)?
+    if said < 0 { fail refused(game.values.raids.operands.wing_name_error(said)) }
+    let length = said.to_u64()
+    let most = (length + 7) / 8
+    if most > own.rows.len() { fail refused("name byte chunks were not recorded in full") }
+    let name: Vec<u8> = []
+    let next: u64 = 0
+    for row in own.rows {
+        if row.kind != game.values.raids.operands.WING_NAME || row.key == std.u32.MAX { continue }
+        if next >= most || row.key.to_u64() != next { fail refused("name byte chunks are duplicate, extra or out of order") }
+        let letters: Vec<u8> = []
+        letters.push_u64_le(row.raw.cast_unsigned())
+        for place in 0..std.num.min(length - name.len(), 8) { name.push(letters[place]) }
+        next += 1
+    }
+    if name.len() != length { fail refused("name byte chunks were not recorded in full") }
+    name
+}

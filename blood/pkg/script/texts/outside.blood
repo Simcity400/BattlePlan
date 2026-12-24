@@ -1,0 +1,85 @@
+/// Texts of the game for whoever shows them outside the game's windows: in lists, logs and charts. They come in plain words, and a refusal
+/// names the text that it is about.
+namespace script.texts
+
+/// Whom or what the text is about.
+pub enum About {
+    Nobody
+    Country(u32)
+    Tag(str)
+    State(u32)
+    Faction(u64)
+    /// An event that took place, with the names of that time.
+    Occurrence(view script.triggers.EventScopes)
+}
+
+/// The text `raw` that the content has under `key`.
+pub fn Texts.plain(texts: Texts, mut x: Expander, key: str, raw: str, about: About) -> str fails { content.Refused } {
+    let bytes: [u8] = raw
+    let open = std.bytes.find_byte(bytes, 0, bytes.len(), '[')
+    if open == bytes.len() { return content.texts.localisation.plain_text(raw) catch { content.Refused { why } => fail refused("localisation $key holds $why") } }
+    if std.bytes.find_byte(bytes, open + 1, bytes.len(), ']') == bytes.len() { return "" }
+    let told = texts.outside(mut x, raw, about) catch { content.Refused { why } => fail refused("localisation $key holds $why") }
+    content.texts.localisation.plain_text(told) catch { content.Refused { why } => fail refused("localisation $key: its name holds $why") }
+}
+priv fn Texts.outside(texts: Texts, mut x: Expander, raw: str, about: About) -> str fails { content.Refused } {
+    let nobody = texts.about(0)
+    match about {
+        .Nobody => nobody.expand_in(mut x, raw, script.triggers.EventScopes.new([]))?
+        .Faction(id) => nobody.expand_faction(mut x, raw, id)?
+        .State(id) => nobody.expand_in(mut x, raw, alone(.State(id)))?
+        .Country(slot) => texts.about(slot).expand_in(mut x, raw, alone(.Country(slot)))?
+        .Tag(tag) => {
+            let slot = texts.holder(mut x, tag)?
+            texts.about(slot).expand_in(mut x, raw, alone(.Country(slot)))?
+        }
+        .Occurrence(graph) => texts.about(root_of(graph)).expand_in(mut x, raw, graph)?
+    }
+}
+priv fn Texts.holder(texts: Texts, mut x: Expander, tag: str) -> u32 fails { content.Refused } {
+    let found = texts.given.world.country(mut x.notes, tag)
+    found ?? { fail refused("no country holds the tag $tag at this hour") }
+}
+/// Nobody knows here who stands behind FROM and PREV, nor the number for random lines.
+priv fn alone(this: script.triggers.EventObject) -> script.triggers.EventScopes {
+    let scope = script.triggers.EventScope.of(this)
+    scope.r#from = .Unknown
+    scope.prev = .Unknown
+    scope.random_seed_refusal = .Some("random seed is not recorded for this text")
+    script.triggers.EventScopes.new([move scope])
+}
+/// The country at the root of an event, 0 if there is none or nobody knows which one it was.
+priv fn root_of(graph: script.triggers.EventScopes) -> u32 {
+    if graph.scopes.is_empty() { return 0 }
+    let at = match graph.scopes[0].root { .Itself => 0, .Scope(to) => to, .Unknown => return 0 }
+    if at >= graph.scopes.len() { return 0 }
+    if graph.occurrence is .Some(names) && names.get_cloned(at) is .Some(.Unproven(_)) { return 0 }
+    match graph.scopes[at].this { .Country(slot) => slot, .CountryState { country, .. } => country, _ => 0 }
+}
+
+/// The picture of a focus for the country with this tag.
+pub fn Texts.focus_icon(texts: Texts, mut x: Expander, tag: str, icons: content.script.scripted_keys.ScriptedKey) -> str fails { content.Refused } {
+    let scopes = script.triggers.Scopes.of(.Country(texts.holder(mut x, tag)?))
+    let e = script.triggers.Evaluator.new()
+    let chosen = icons.select({ trigger => (e.evaluate(texts.given, trigger, scopes)).decided()? }) catch { failure => fail told_failure(failure) }
+    if chosen is .Some(key) { key.to_owned() } else { fail refused("no focus icon applies at this hour") }
+}
+
+/// The name of a military organisation, with its brackets, and the scopes to fill them in with.
+pub fn Texts.organisation_template(texts: Texts, mut x: Expander, organisation: u64) -> (str, script.triggers.EventScopes) fails { content.Refused } {
+    texts.whole(.IndustrialOrganisations)?
+    let rows = texts.rows()
+    let .Some(at) = script.triggers.at_key(rows.industrial_organisations, uint.U128.from_u64(organisation)) else { fail refused("industrial organisations lacks organisation ${exe.build.hexadecimal(organisation)}") }
+    let bytes = rows.industrial_organisations[at].name.clone()
+    if bytes.is_empty() {
+        texts.whole(.LexicalTokens)?
+        let .Some(word) = script.triggers.at_number(rows.lexical_tokens, rows.industrial_organisations[at].token) else { fail refused("lexical tokens lacks industrial organisation name") }
+        bytes = rows.lexical_tokens[word].literal.clone()
+    }
+    let name = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("industrial organisation name is not UTF-8") }
+    let held = texts.given.world.slot(mut x.notes, rows.industrial_organisations[at].owner)
+    let owner = held ?? { fail refused("country links lacks industrial organisation owner") }
+    let tagged = "${texts.country_tag(mut x, owner)?}_$name"
+    let key = if owner > 0 && texts.localisation.get(tagged) is .Some(_) { tagged } else { name.clone() }
+    (texts.localised(key)?, script.triggers.EventScopes.organisation(organisation, .Some(owner)))
+}

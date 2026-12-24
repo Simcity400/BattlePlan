@@ -44,7 +44,7 @@ def main(text):
                 cache: folder("cache")?,
                 stack: asked.named("stack").map(PathBuf::from),
                 language: asked.named("language").map(str::to_owned),
-                groups: asked.named("groups").unwrap_or("lmdncv").to_owned(),
+                groups: asked.named("groups").unwrap_or("lmdnocv").to_owned(),
                 only: asked.named("only").map(|only| only.split(',').map(str::to_owned).collect()),
                 threads,
             })

@@ -8,25 +8,27 @@ use app_details::details::game_text;
 use app_details::details::reading::Handle;
 use content_reader_defines::defines;
 use content_reader_key_names::equipment::Database;
-use content_reader_key_names::key_name_products::key_names_source;
+use content_reader_key_names::key_name_products::{key_names_source, shared_key_names};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::{GatherOptions, ResolvedContent, gather};
 use content_reader_localisation::localisation::{self, Argument, Localisation};
-use content_reader_military::industrial_organisations::policies;
+use content_reader_military::industrial_organisations::{policies, read_policies};
 use content_reader_military::mio_traits;
 use content_reader_parser::parser::{Item, Kind, Operator, Value, parse_unclosed};
 use content_reader_politics::occupation_laws;
+use content_reader_script::scripted_keys::{Case, ScriptedKey};
 use dashboard_text::catalogue::{Catalogue, View};
 use dashboard_text::flag_choices::{self, Choices, RulingGroups};
 use dashboard_text::identity::{CivilWars, NamingCountry};
-use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, ScriptedText, StateNameUsage, StateNames, state_display_name};
+use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, ScriptedText};
+use dashboard_text::scripted_text::scoped::{self, Evaluation, Request};
 use dashboard_text::triggers::{self, Evaluator, Scopes, World, description};
 use dashboard_text::variant_names::{self, Tags};
 use dashboard_text::{cryptology, division_history, modifier_text, naval_battle_name, occupation_law, organisation_quote, subunit_files, subunit_requirements, template_facts, unit_names};
 use recorder_forms::recorded::open_immediate;
 use replay::campaign::recorded::Threads;
 use replay_data::rows::{ModifierBreakdownNode, TableId, tables};
-use replay_frame::frame::{DecodedFrame, HourFrame};
+use replay_frame::frame::{DecodedFrame, HourFrame, RecordedSource as _};
 
 use crate::out::Out;
 use crate::{answers, hours};
@@ -200,7 +202,7 @@ fn told(out: &mut String, answer: Result<String, String>) -> char {
     mark
 }
 
-fn ask<'a>(text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'_>, asking: usize, at: usize, raw: &str, said: &mut String) -> char {
+fn ask<'a>(text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, asking: usize, at: usize, raw: &str, said: &mut String) -> char {
     let (a, b, s) = (hour.country(at / ASKINGS + hour.turn), hour.country(at / 7 + hour.turn / 24 + 5), hour.state(at / 5 + hour.turn));
     let _ = writeln!(said, " {asking} {a} {b} {s}");
     let own = |country: u32| ScriptedText::new(hour.frame, text.localisation(), text.content(), country);
@@ -250,7 +252,7 @@ fn ask<'a>(text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'_>, asking: 
     }
 }
 
-fn texts_told(group: usize, texts: &Texts, wanted: &Wanted<'_>, text: &ScriptedText<'_>, world: &World<'_>, hour: &Hour<'_>, out: &mut String) {
+fn texts_told<'a>(group: usize, texts: &Texts, wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
     let asked = if group == 1 { ASKINGS } else { 3 };
     for (at, raw) in texts.texts.iter().enumerate() {
         let id = format!("{}{at}", GROUPS[group]);
@@ -268,6 +270,71 @@ fn texts_told(group: usize, texts: &Texts, wanted: &Wanted<'_>, text: &ScriptedT
 fn line(wanted: &Wanted<'_>, out: &mut String, id: &str, marks: &str, name: &str, said: &str) {
     let marks = if marks.is_empty() { "-" } else { marks };
     let _ = if wanted.only.is_some() { writeln!(out, "{id} {marks} {name}\n{said}") } else { writeln!(out, "{id} {marks} {:016x}", hash(said)) };
+}
+
+const TAGS: [&str; 5] = ["GER", "SOV", "XXX", "D01", "ger"];
+
+/// Texts for whoever shows them outside the game's windows, and keys that a condition chooses.
+fn outside_told<'a>(made: &Made, wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
+    let mut frame = hour.frame.clone();
+    let mut read = |_: &[TableId], _: &mut DecodedFrame| Ok(());
+    let only = |id: &str| wanted.only.as_ref().is_some_and(|only| !only.contains(id));
+    for (at, raw) in made.texts[0].texts.iter().enumerate().filter(|(at, _)| (at + hour.turn) % 5 == 0) {
+        let (id, place) = (format!("o{at}"), (at / 5 + hour.turn) % 7);
+        if only(&id) {
+            continue;
+        }
+        let (a, b, s) = (hour.country(at / 5 + hour.turn), hour.country(at / 11), hour.state(at / 5));
+        let mut held = graph(EventObject::Country(a), EventObject::Country(b), EventObject::State(s));
+        if place == 5 {
+            held.scopes[0].root = Link::Scope(if at % 2 == 0 { 1 } else { 2 });
+        }
+        let occurrence = EventScopes::occurrence(held.scopes, vec![ScopeName::Hour, if at % 3 == 0 { ScopeName::Unproven("nobody knows".to_owned()) } else { ScopeName::Hour }, ScopeName::Hour]);
+        let scope = match place {
+            0 => scoped::Scope::Empty,
+            1 => scoped::Scope::Country(a),
+            2 => scoped::Scope::Tag(TAGS[at / 7 % TAGS.len()]),
+            3 => scoped::Scope::State(s),
+            4 if !hour.factions.is_empty() => scoped::Scope::Faction(hour.factions[at / 5 % hour.factions.len()]),
+            _ => scoped::Scope::Occurrence(&occurrence),
+        };
+        let key = &made.texts[0].names[at];
+        let asked = Evaluation { localisation: text.localisation(), content: text.content(), scope, key, text: raw };
+        let answer = scoped::expand(&mut frame, asked, &mut |_, expand| (Vec::new(), expand()), &mut read).unwrap_or_else(|why| Err(format!("the frame was not read: {why}")));
+        let mut said = format!(" {place}\n");
+        let mark = told(&mut said, answer);
+        line(wanted, out, &id, &mark.to_string(), key, &said);
+    }
+    for (at, (key, raw)) in made.shown.localisation.iter().enumerate().filter(|(at, _)| at % 97 == hour.turn / 24 % 97) {
+        let id = format!("p{at}");
+        if only(&id) {
+            continue;
+        }
+        let mut said = String::new();
+        let raw = if at % 3 == 0 { format!("{raw}[") } else { raw.to_owned() };
+        let asked = Evaluation { localisation: text.localisation(), content: text.content(), scope: scoped::Scope::Country(hour.country(at)), key, text: &raw };
+        let mark = told(&mut said, scoped::expand(&mut frame, asked, &mut |_, expand| (Vec::new(), expand()), &mut read).unwrap_or_else(|why| Err(why.to_string())));
+        line(wanted, out, &id, &mark.to_string(), key, &said);
+    }
+    for (at, pair) in made.blocks.windows(2).enumerate().filter(|(at, _)| (at + hour.turn) % 11 == 0) {
+        let id = format!("i{at}");
+        if only(&id) {
+            continue;
+        }
+        let icons = ScriptedKey { cases: vec![Case { key: "first".to_owned(), trigger: Some(pair[0].1.clone()) }, Case { key: "second".to_owned(), trigger: Some(pair[1].1.clone()) }] };
+        let asked = Request::FocusIcon { localisation: text.localisation(), content: text.content(), tag: TAGS[at / 11 % TAGS.len()], icons: &icons };
+        let mut said = String::new();
+        let mark = told(&mut said, scoped::expand_captured(&mut frame, asked, &mut read).map_or_else(|why| Err(why.to_string()), |answer| answer.0));
+        line(wanted, out, &id, &mark.to_string(), &pair[0].0, &said);
+    }
+    if let Ok(rows) = hour.frame.complete::<tables::Raids>() {
+        let mut wings: Vec<u64> = rows.iter().map(|row| row.air_wing).chain([0, 1]).collect();
+        wings.sort_unstable();
+        wings.dedup();
+        for wing in wings {
+            Named { wanted, out, kind: "nx" }.put(format!("{wing:x}"), vec![world.raid_wing_name(wing).map(|name| String::from_utf8_lossy(&name).into_owned()).map_err(|why| why.to_string())]);
+        }
+    }
 }
 
 /// One line for each thing that has a name, all words of it in one hash.
@@ -296,7 +363,6 @@ struct Beside {
     policies: Result<policies::Catalog, String>,
     laws: Result<occupation_laws::Laws, String>,
     names: Result<content_reader_division_names::division_names::Database, String>,
-    states: Result<StateNames, String>,
 }
 
 impl Beside {
@@ -306,16 +372,9 @@ impl Beside {
             units: subunit_requirements::Content::load(layers).map_err(|why| why.to_string()),
             keys: subunit_files::subunit_keys(layers).map_err(|why| why.to_string()),
             traits: mio_traits::read(layers).map_err(|why| why.to_string()),
-            policies: policies::read(layers, &mut Vec::new()).map_err(|why| why.to_string()),
+            policies: shared_key_names(layers, defines::read).and_then(|names| read_policies(layers, &names, &mut Vec::new())).map_err(|why| why.to_string()),
             laws: occupation_laws::read(layers).map_err(|why| why.to_string()),
             names: content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(layers, &source()).map(|(names, _)| names).map_err(|why| why.to_string()),
-            states: (|| {
-                let read = defines::read(layers)?;
-                let provinces = content_reader_map::map::load_definitions(layers)?;
-                let (states, _) = content_reader_states::states::read_with_diagnostics(layers, &read, &provinces, &source())?;
-                Ok::<_, std::io::Error>(states.definitions().iter().map(|(&id, state)| (id, state.name_key.clone())).collect())
-            })()
-            .map_err(|why| why.to_string()),
         }
     }
 }
@@ -324,7 +383,7 @@ fn ok(text: impl ToString) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-fn names_told(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text: &ScriptedText<'_>, world: &World<'_>, hour: &Hour<'_>, out: &mut String) {
+fn names_told<'a>(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
     let frame = hour.frame;
     let words = &*shown.localisation;
     let language = &shown.recorded_language;
@@ -337,10 +396,7 @@ fn names_told(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text: &Sc
     }
     if let Ok(rows) = frame.complete::<tables::States>() {
         for row in rows.iter() {
-            let names = beside.states.as_ref().map_err(String::as_str);
-            let mut answers = vec![text.state_name(row.id)];
-            answers.extend([StateNameUsage::Place, StateNameUsage::Occupation, StateNameUsage::Raid].map(|usage| state_display_name(row, shown, names, usage)));
-            put("ns", row.id.to_string(), answers);
+            put("ns", row.id.to_string(), vec![text.state_name(row.id)]);
         }
     }
     if let Ok(rows) = frame.complete::<tables::Provinces>() {
@@ -474,7 +530,7 @@ fn names_told(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text: &Sc
             put("nu", format!("{:x}", row.task_force), vec![unit_names::task_force_name(row, words, language)]);
         }
     }
-    if let Ok(rows) = frame.complete::<tables::DivisionHistories>() {
+    if let Ok(rows) = frame.complete::<tables::DivisionHistory>() {
         for row in rows.iter().filter(|row| row.division % 7 == (hour.turn % 7) as u64) {
             let key = division_history::event_key(row);
             let date = division_history::date(row.hour);
@@ -501,7 +557,7 @@ fn names_told(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text: &Sc
     match &beside.laws {
         Err(why) => put("nl", "0".to_owned(), vec![Err(why.clone())]),
         Ok(laws) => {
-            for law in laws.iter() {
+            for law in laws.definitions.values() {
                 let pairs = [(0, 0), (0, 1), (3, 3), (4, 9)].map(|(a, b)| (hour.country(a + hour.turn), hour.country(b + hour.turn)));
                 put("nl", law.token.clone(), pairs.map(|(a, b)| occupation_law::admitted(world, law, a, b).map(|held| held.to_string())).to_vec());
             }
@@ -510,7 +566,7 @@ fn names_told(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text: &Sc
 }
 
 /// What a trigger's description says with the names and texts of the hour.
-fn conditions_told(blocks: &[(String, Vec<Item>)], wanted: &Wanted<'_>, text: &ScriptedText<'_>, world: &World<'_>, hour: &Hour<'_>, out: &mut String) {
+fn conditions_told<'a>(blocks: &[(String, Vec<Item>)], wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
     let no_tactic = |_: &[u8]| -> Result<Vec<u8>, String> { Err("no tactic is told here".to_owned()) };
     for (at, (name, items)) in blocks.iter().enumerate() {
         let id = format!("c{at}");
@@ -671,7 +727,7 @@ fn vectors(shown: &Catalogue, beside: &Beside) -> String {
         let _ = writeln!(out, "tree {depth} {} = {:?}", list.join(","), modifier_text::breakdown(&nodes, modifier_text::Breakdown { depth, prefix: "<", suffix: ">" }, leaf));
     }
     for _ in 0..4000 {
-        let row = replay_data::rows::ModifierDefinitionRow { flags: (r.next() % 512) as u32, precision: (r.next() % 7) as i32 - 1, postfix_key: if r.next().is_multiple_of(3) { b"DAY".to_vec() } else { Vec::new() }, ..replay_data::rows::RowCodec::blank(5) };
+        let row = replay_data::rows::ModifierDefinitionRow { flags: (r.next() % 512) as u32, precision: (r.next() % 7) as i32 - 1, postfix_key: if r.next().is_multiple_of(3) { b"DAY".to_vec() } else { Vec::new() }, ..Default::default() };
         let (value, precision, plus, invert) = (r.number(), (r.next() % 6) as i32 - 1, r.next().is_multiple_of(2), r.next().is_multiple_of(2));
         let made = modifier_text::value_text(&row, value, precision, plus, invert, |key, required| if required && key == b"NO" { Err("no NO".to_owned()) } else { Ok(format!("<{}{required}>", String::from_utf8_lossy(key))) });
         let _ = writeln!(out, "value {} {} {} {value} {precision} {plus} {invert} = {made:?}", row.flags, row.precision, if row.postfix_key.is_empty() { "-" } else { "DAY" });
@@ -725,7 +781,7 @@ fn make(wanted: &Wanted<'_>, recorded: &Catalogue) -> Result<Made, String> {
     let language = recorded.recorded_language.clone();
     Ok(Made {
         beside: Beside::read(&content.layers),
-        blocks: if wanted.groups.contains('c') { conditions(&content.layers)? } else { Vec::new() },
+        blocks: conditions(&content.layers)?,
         scripted: ScriptedContent::read(Arc::clone(&content), language.clone())?,
         shown: Catalogue::from_parts(content, dashboard_core::presentation::Presentation::default(), Arc::new(words), content_reader_gfx::gfx::SpriteSet::default(), Vec::new(), Vec::new(), language, Err("no pictures here".to_owned()), None),
         texts,
@@ -799,7 +855,12 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                                     if wanted.groups.contains('n') {
                                         names_told(wanted, &made.shown, &made.beside, &text, world, &at, &mut said);
                                     }
-                                    conditions_told(&made.blocks, wanted, &text, world, &at, &mut said);
+                                    if wanted.groups.contains('o') {
+                                        outside_told(&made, wanted, &text, world, &at, &mut said);
+                                    }
+                                    if wanted.groups.contains('c') {
+                                        conditions_told(&made.blocks, wanted, &text, world, &at, &mut said);
+                                    }
                                     Ok::<_, String>(said)
                                 })
                             })?;

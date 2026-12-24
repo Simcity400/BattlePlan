@@ -16,26 +16,6 @@ priv fn Texts.given_state_name(texts: Texts, row: record.tables.domains.world.St
     .None
 }
 
-/// Who shows the name of a state, which decides the words where there is none.
-@derive(Copy, Eq)
-pub enum StateNameUse { Place, Occupation, Raid }
-/// The state's name in plain words, without anything a script would work out.
-pub fn Texts.state_display_name(texts: Texts, row: record.tables.domains.world.StateRow, use_: StateNameUse) -> str fails { content.Refused } {
-    if texts.given_state_name(row)? is .Some(name) { return content.texts.localisation.plain_text(name)? }
-    let id = row.id
-    let .Some(held) = texts.content.state_names.get_cloned(id) else {
-        fail refused(match use_ { .Place => "state $id: No recorded-content state template", .Occupation => "No recorded-content state template", .Raid => "state $id has no content name" })
-    }
-    let key: str = match held { .Ok(own) => own.clone(), .Err(why) => fail refused(why.clone()) }
-    let text = if use_ == .Raid {
-        content.texts.localisation.localised(texts.localisation, key, .Scripted) catch { content.Refused { .. } => fail refused("state $id name $key is refused") }
-    } else {
-        if texts.localisation.get(key) is .None { fail refused("localisation $key is missing") }
-        content.texts.localisation.localised(texts.localisation, key, .Scripted)?
-    }
-    content.texts.localisation.plain_text(text)?
-}
-
 fn Texts.state_continent(texts: Texts, mut x: Expander, id: u32) -> str fails { content.Refused } {
     let rows = texts.rows()
     texts.whole(.States)?
