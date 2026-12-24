@@ -114,6 +114,23 @@ fn plain_values(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails 
     for block in parity_c2.blocks("$work/spelled.bin")? { words.push(std.text.from_utf8_slice(block)?) }
     for at in 0..words.len() { out.push_str("$at word | ${one_line(content.tables.fold_token(words[at]))} | ${one_line(content.aircraft.model.model_label(words[at]))}\n") }
     for turn in 0..(words.len() + 59) / 60 { push_turn(mut out, turn, words[turn * 60..std.num.min(turn * 60 + 60, words.len())], mut random) }
+    let own = Random { state: 0x0246_8135_7913_5791 }
+    for turn in 0u64..400 { push_legacy(mut out, turn, words, mut own) }
+    let arrows: Vec<str> = []
+    for kind in content.raids.RaidArrowKind.ALL { arrows.push(kind.arrow_type()) }
+    out.push_str("arrows | ${quoted_list(arrows)}\n")
+}
+fn push_legacy(mut out: std.bytes.Bytes, turn: u64, words: [str], mut random: Random) {
+    let all: Vec<content.graphics.equipment_graphics.Candidate> = []
+    let put: Vec<str> = []
+    for _ in 0..random.below(14) {
+        let entity = words[random.below(30)].clone()
+        let weight = random.below(4).to_i64() * 100_000
+        put.push(yes(content.graphics.equipment_graphics.insert_legacy(mut all, content.graphics.equipment_graphics.Candidate { entity, weight })))
+    }
+    let shown: Vec<str> = []
+    for one in all { shown.push("${one_line(one.entity)} ${one.weight}") }
+    out.push_str("$turn legacy | [${std.text.join(put, ", ")}] | ${std.text.join(shown, "/")}\n")
 }
 fn push_turn(mut out: std.bytes.Bytes, turn: u64, some: [str], mut random: Random) {
     let keys = content.tables.table_access.TokenKeys.new(some)

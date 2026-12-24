@@ -12,17 +12,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         let out = std.bytes.Bytes.new()
         match args[0] {
-            "settings" => settings(mut out, parity_c2.vocabulary("${args[5]}/tables.txt")?, work, args[2])?
+            "settings" => provide { sys.files.Native } { settings(mut out, parity_c2.vocabulary("${args[5]}/tables.txt")?, work, args[2])? }
             "documents" => documents(mut out, work)?
             "pure" => plain_values(mut out, work)?
-            "rest" => small_cases(mut out, work, args[2])?
+            "rest" => provide { std.tasks.PoolTasks, sys.files.Native } { small_cases(mut out, work, args[2])? }
             "moves" => moves(mut out, work, args[4])?
-            "content" | "sprites" | "aircraft" => {
+            "content" | "raids" | "pools" | "sprites" | "aircraft" => {
                 let words = parity_c2.vocabulary("${args[5]}/tables.txt")?
                 let designs: Vec<str> = if args[0] == "aircraft" { parity_c2.lines("$work/designs-${args[4]}.txt")? } else { [] }
                 provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native } {
                     let told = match args[0] {
-                        "content" => try mounted(mut out, move words, work, args[2], args[4])
+                        "content" | "raids" | "pools" => try mounted(mut out, move words, work, args[2], args[4], args[0])
                         "sprites" => try sprites_of(mut out, move words, work, args[2], args[4])
                         _ => try aircraft(mut out, move words, work, args[2], args[4], designs)
                     }

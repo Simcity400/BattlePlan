@@ -261,7 +261,7 @@ impl MessageInputs for Ship<'_, '_> {
         let reasons = [Reason::NoTargetBase, Reason::NoSourceBase, Reason::DuringCombat, Reason::AlreadyActive, Reason::NotEnough { available: 3, required: 9 }, Reason::NoAccess, Reason::NoSeaRoute];
         Ok(if x % 4 == 0 { Admission { allowed: true, reason: None } } else { Admission { allowed: false, reason: Some(reasons[(x >> 8) as usize % 7]) } })
     }
-    fn weight(&mut self, unit: Unit) -> Fact<i64> { Ok((self.world.fact("message weight", 105, number_of(unit), 0)? % 900_000) as i64 - 100_000) }
+    fn weight(&mut self, unit: Unit) -> Fact<i64> { let x = self.world.fact("message weight", 105, number_of(unit), 0)?; Ok(match x >> 40 & 15 { 0 => i64::MAX - (x % 150_000) as i64, 1 => i64::MIN + (x % 150_000) as i64, _ => (x % 900_000) as i64 - 100_000 }) }
     fn risk(&mut self, _: Unit, source: u32, target: u32, convoys: i32) -> Fact<i64> { Ok((self.world.fact("message risk", 106, source.into(), target.into())? % 5) as i64 * i64::from(convoys)) }
 }
 

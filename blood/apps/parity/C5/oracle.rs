@@ -73,6 +73,8 @@ fn main() {
             "rest" => rest::answers(&mut out, work, game),
             "moves" => units::answers(&mut out, work, name),
             "content" => content::answers(&mut out, &stack(work, game, name), &work.join("stacks").join(name)),
+            "raids" => content::raids_told(&mut out, &stack(work, game, name)),
+            "pools" => content::pools(&mut out, &stack(work, game, name)),
             "sprites" => pictures::sprites(&mut out, &if let Some(which) = name.strip_prefix("unproven-") { pictures::unproven(work, game, which) } else { stack(work, game, name) }),
             "aircraft" => pictures::aircraft(&mut out, &stack(work, game, name), work, game, name),
             _ => panic!("no such comparison"),

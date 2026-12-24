@@ -98,7 +98,7 @@ fn show_raid(kind: &RaidType) -> Vec<String> {
         t.success.modifiers.iter().map(|m| format!("{} {} {} {} {} {}", m.name, m.weight, m.reference, m.start_weight, m.start_reference, show_items(&m.custom))).collect::<Vec<_>>().join("; "),
     ]
 }
-fn raids_told(out: &mut String, layers: &ResolvedLayers) {
+pub fn raids_told(out: &mut String, layers: &ResolvedLayers) {
     let catalog = tried!(out, "raids", raids::read(layers));
     for (name, category) in &catalog.categories { writeln!(out, "raid category {name} | {} | {} | {} | {}", category.name, show_items(&category.visible), show_items(&category.available), category.free_targeting).unwrap(); }
     for kind in &catalog.types { writeln!(out, "raid {} | {}", kind.name, show_raid(kind).join(" | ")).unwrap(); }
@@ -152,7 +152,7 @@ fn small_ones(out: &mut String, layers: &ResolvedLayers) {
 
 fn show_branch(branch: &CandidateBranch) -> String { format!("{} {} {}", branch.truncated, branch.items.len(), branch.items.join(" ")) }
 fn show_plan(plan: &SinglePlan) -> String { format!("{} | {} | {}", plan.branches.iter().map(show_branch).collect::<Vec<_>>().join(" // "), text(&plan.ambiguity), said(plan.resolve(|item| mixed(3, 202, item.len() as u64, item.as_bytes().first().copied().unwrap_or(0).into()) % 3 == 0), |item| text(&item))) }
-fn pools(out: &mut String, layers: &ResolvedLayers) {
+pub fn pools(out: &mut String, layers: &ResolvedLayers) {
     let default_map = terrain::read_default_map(layers).unwrap();
     let mut warnings = Vec::new();
     let names = graphics::Names::read(layers, &default_map, &mut warnings).unwrap();

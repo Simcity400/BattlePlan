@@ -276,6 +276,9 @@ impl content.units.unit_path.selected.transport.MessageInputs for Ship {
             _ => .Rejected(.NoSeaRoute)
         }
     }
-    fn weight(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit) -> i64 fails { content.Refused } { (inputs.world.fact("message weight", 105, number_of(unit), 0)? % 900_000).to_i64() - 100_000 }
+    fn weight(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit) -> i64 fails { content.Refused } {
+        let x = inputs.world.fact("message weight", 105, number_of(unit), 0)?
+        match x >> 40 & 15 { 0 => std.i64.MAX - (x % 150_000).to_i64(), 1 => std.i64.MIN + (x % 150_000).to_i64(), _ => (x % 900_000).to_i64() - 100_000 }
+    }
     fn risk(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32, convoys: i32) -> i64 fails { content.Refused } { (inputs.world.fact("message risk", 106, source.to_u64(), target.to_u64())? % 5).to_i64() * convoys.to_i64() }
 }

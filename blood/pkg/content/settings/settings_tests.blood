@@ -161,7 +161,7 @@ test "a place takes over what the one around it sets: the game, all campaigns, a
     assert !own.get("$$global").graphics.trees && own.get(KEY).graphics.trees && own.get(KEY).graphics.samples == 2 && own.get(KEY).audio.master == 25.0f32 && own.get("abcd").graphics.samples == 2
     assert own.get("00ff/widget/a").audio.master == 25.0f32 && own.get("00ff/widget/a").visual_mods == .Some([]) && own.get("00ff/widget/b").graphics.trees
     let mods = own.get(KEY).visual_mods ?? []
-    assert [choice.id.clone() for choice in mods] == ["a", "b"] && own.inherited("$$global").graphics.trees && own.preferences("abcd").graphics.is_empty()
+    assert [choice.id.clone() for choice in mods] == ["a", "b"] && own.inherited("$$global").graphics.trees && own.preferences("abcd").graphics.is_empty() && own.game() == content.settings.map_settings.Game.constructed()
     assert own.flipped(KEY, .DayNight)?.graphics.day_night == .Some(false) && own.flipped(KEY, .AlliedPlans)?.graphics.show_allied_plans == .Some(true)
     assert refusal(try own.flipped(KEY, .Fog)) == "Fog is the view's own switch, not a map setting"
 }

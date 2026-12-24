@@ -44,7 +44,7 @@ test "a raid with everything the game reads of it" {
         assert notes.contains("raid made: state building made_plant cannot be used as a raid source")
         assert own.unit_requirements.len() == 1 && own.unit_requirements[0].battalions == [BattalionRequirement { name: "infantry", min: .Some(2), max: .None }]
         let needed: view EquipmentRequirement = own.unit_requirements[0].equipment[0]
-        assert needed.types == ["x", "y"] && std.text.join([std.text.join(own.clone(), "+") for own in needed.modules], " ") == "a+b c" && needed.min is .None && needed.max == .Some(9)
+        assert needed.types == ["x", "y"] && std.text.join([std.text.join(own, "+") for own in needed.modules], " ") == "a+b c" && needed.min is .None && needed.max == .Some(9)
     }
 }
 
