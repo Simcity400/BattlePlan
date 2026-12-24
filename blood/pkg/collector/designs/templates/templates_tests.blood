@@ -1,0 +1,229 @@
+namespace collector.designs.templates
+
+priv const DATABASE: u64 = collector.designs.FREE
+priv const INFANTRY: u64 = collector.designs.FREE + 0x1000
+priv const NO_UNIT: u64 = collector.designs.FREE + 0x2000
+/// The first country has so many templates, so that one that was touched is read by itself, and the second has the one behind them.
+priv const OWN: u64 = 17
+priv fn template(which: u64) -> u64 { collector.designs.FREE + 0x4000 + which * 0x400 }
+priv fn handle(which: u64) -> u64 { (which + 1) << 32 | engine.equipment.ReferencedDivisionTemplate.REFERENCE_TYPE.to_u64() }
+priv const CUSTOM_ICON: u64 = 0x1c0
+
+/// A battalion in the first place of two.
+priv fn put_template(mut made: collector.designs.Made, which: u64, name: str) {
+    let at = template(which)
+    made.put_table(at, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    made.put_64(at + engine.equipment.ReferencedDivisionTemplate.TYPE.offset, handle(which))
+    made.put_text(at + 0x20, name)
+    made.put_text(at + 0x40, "KEY")
+    made.put_text(at + 0x210, "")
+    made.put_32(at + 0x60, 2 | 1u32 << 16)
+    made.put_list(at + engine.equipment.ReferencedDivisionTemplate.REGIMENT_DATA.offset, at + 0x300, [INFANTRY, 0])
+    made.put_32(at + CUSTOM_ICON, 3)
+}
+priv fn put_templates(mut made: collector.designs.Made, country: u32, which: [u64]) {
+    let addresses: Vec<u64> = Vec.from_fn(which.len()) { i => template(which[i]) }
+    made.put_list(collector.designs.country(country) + engine.country.Country.DIVISION_TEMPLATES.offset, collector.designs.FREE + 0x3000 + country.to_u64() * 0x200, addresses)
+}
+priv fn world() -> collector.designs.Made {
+    let made = collector.designs.Made.world(2)
+    made.put_elsewhere(engine.army.SubUnitDefinitionDatabase.RVA.at, DATABASE)
+    made.put_elsewhere(engine.army.SubUnitDefinition.NULL_OBJECT_RVA.at, NO_UNIT)
+    made.put_list(DATABASE + engine.army.SubUnitDefinitionDatabase.ENTRIES, DATABASE + 0x100, [NO_UNIT, INFANTRY])
+    made.put_table(NO_UNIT, engine.army.SubUnitDefinition.NULL_VTABLE_RVA)
+    made.put_table(INFANTRY, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.put_32(INFANTRY + engine.army.SubUnitDefinition.TOKEN.offset, 5)
+    made.put_8(INFANTRY + engine.army.SubUnitDefinition.IS_REAL.offset, 1)
+    made.put_text(INFANTRY + engine.army.SubUnitDefinition.NAME.offset, "infantry")
+    made.put_32(INFANTRY + engine.army.SubUnitDefinition.DATABASE_INDEX.original, 1)
+    made.put_32(INFANTRY + engine.army.SubUnitDefinition.CATEGORY.original, 4)
+    made.put_i64(INFANTRY + engine.army.SubUnitDefinition.COMBAT_WIDTH, 200_000)
+    made.put_32(INFANTRY + engine.army.SubUnitDefinition.SPEED_MODIFIER_KEY.original, 900)
+    for which in 0..OWN + 1 { put_template(mut made, which, "Infantry") }
+    let first: Vec<u64> = Vec.from_fn(OWN) { i => i }
+    put_templates(mut made, 1, first)
+    put_templates(mut made, 2, [OWN])
+    made
+}
+priv fn daily(which: u64, owner: u32, name: str) -> record.tables.base.DivisionTemplateRow {
+    record.tables.base.DivisionTemplateRow { template: handle(which), owner, name: std.bytes.of_str(name), unit_type: 1, name_key: .Value(std.bytes.of_str("KEY")) }
+}
+priv fn chosen(country: u32, selected_staff: u64) -> record.tables.domains.land.CountryTemplateStateRow {
+    record.tables.domains.land.CountryTemplateStateRow { country, selected_staff, lock_all: 0, garrisons: .Value(.None), next_hq_order: 0, garrison_priority: .Value(.None) }
+}
+/// Every column of the icons but this one.
+priv fn all_but(column: u64) -> u64 { ((1u64 << 21) - 1) ^ (1u64 << column) }
+
+/// One hour of the game, as K17 will play it to the unit.
+priv fn play(mut unit: Templates, hour: i32, stretch: collector.projection.Stretch, made: collector.designs.Made) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = collector.observe.events.market.At { game: collector.designs.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+        let times = collector.timing.TableTimes.new()
+        assert unit.walk(at, mut times)
+        unit.tell(at, stretch, mut times)
+    }
+}
+
+/// Some hours of the game, for the test of `collector.designs`.
+fn scenario() needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let made = world()
+    let unit = Templates.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 20)
+    let told = play(mut unit, 20, stretch, made)
+    assert told.templates is .Whole(rows) && rows.len() == OWN + 1 && rows[0] == daily(0, 1, "Infantry") && rows[OWN] == daily(OWN, 2, "Infantry")
+    assert told.countries == .Whole([chosen(1, 0), chosen(2, 0)])
+    assert told.icons is .Whole(rows) && rows.len() == OWN + 1
+    if told.icons is .Whole(rows) {
+        let row: view record.tables.domains.presentation.DivisionTemplateIconRow = rows[2]
+        let infantry = record.tables.base.TemplateSubunit { token: 5, local: 0, count: 1 }
+        assert row.template == handle(2) && row.priority_unit == 5 && row.priority_unit_name == std.bytes.of_str("infantry") && row.custom_icon == 3 && row.representative == 5 && row.model_unreadable == 0
+        assert row.display_name == .Value(.Some(record.tables.domains.presentation.TemplateDisplayName { sample_hour: .Host, value: .SameAsDivisionTemplates }))
+        assert row.grids is .Value(grids) && grids.regiments == [infantry] && grids.support.is_empty()
+        assert row.layout is .Value(.Some(layout)) && layout.regiments.columns == 2 && layout.regiments.rows == 1
+        assert row.layout is .Value(.Some(layout)) && layout.regiments.cells == [record.tables.base.TemplateCell { token: 5, local: 0, occupied: true }, record.tables.base.TemplateCell { token: 0, local: 0, occupied: false }]
+        assert row.settings is .Value(.Some(settings)) && settings.roster_ordinal == 2 && settings.forbidden_equipment == .Some([])
+        assert row.speed_keys == .Value(.Some([900])) && row.base_width == .Value(.Some(0))
+    }
+    unit.settled()
+
+    // Nobody says that this one has changed.
+    made.put_32(template(3) + CUSTOM_ICON, 9)
+    told = play(mut unit, 21, stretch, made)
+    assert told.templates == .Same { on: 20 } && told.icons == .Same { on: 20 } && told.countries == .Same { on: 20 }
+    unit.settled()
+
+    // One is touched, and read by itself. Of its columns only the one that differs is told.
+    made.put_text(template(1) + 0x20, "Guards")
+    made.put_32(template(1) + CUSTOM_ICON, 7)
+    TEMPLATES.touch_also(template(1))
+    told = play(mut unit, 22, stretch, made)
+    assert told.countries == .Same { on: 21 }
+    assert told.templates is .Changed { on, gone, kept, .. } && on == 21 && gone.is_empty() && kept.is_empty()
+    assert told.templates is .Changed { rows, .. } && rows.len() == 1
+    assert told.templates is .Changed { rows, .. } && rows[0] == daily(1, 1, "Guards")
+    assert told.icons is .Changed { on, rows, gone, kept } && on == 21 && rows.len() == 1 && rows[0].template == handle(1) && rows[0].custom_icon == 7 && gone.is_empty() && kept == [all_but(2)]
+    unit.settled()
+    // So is what a country has chosen, and with it all that it has.
+    made.put_64(collector.designs.deployment(2) + engine.parts.DeploymentStatus.SELECTED_STAFF_TEMPLATE.offset, handle(OWN))
+    TEMPLATES.touch_also(2)
+    told = play(mut unit, 23, stretch, made)
+    assert told.templates == .Same { on: 22 } && told.icons == .Same { on: 22 }
+    assert told.countries == .Changed { on: 22, rows: [chosen(2, handle(OWN))], gone: [], kept: [] }
+    unit.settled()
+
+    // The first one goes. The others of its country weren't read, but each stands one place further to the front.
+    let left: Vec<u64> = Vec.from_fn(OWN - 1) { i => i + 1 }
+    put_templates(mut made, 1, left)
+    told = play(mut unit, 24, stretch, made)
+    assert told.templates == .Changed { on: 23, rows: [], gone: [uint.U128.from_u64(handle(0))], kept: [] } && told.countries == .Same { on: 23 }
+    assert told.icons is .Changed { rows, gone, kept, .. } && rows.len() == OWN - 1 && gone == [uint.U128.from_u64(handle(0))] && kept == Vec.filled(OWN - 1, all_but(SETTINGS))
+    assert told.icons is .Changed { rows, .. } && rows[2].template == handle(3) && rows[2].custom_icon == 3 && rows[2].settings is .Value(.Some(settings)) && settings.roster_ordinal == 2
+    unit.settled()
+
+    // It comes back behind them, and the battalions of its country were touched: now all that it has is read.
+    left.push(0)
+    put_templates(mut made, 1, left)
+    collector.designs.subunits.LOCAL_SUBUNITS.touch_also(collector.designs.deployment(1))
+    told = play(mut unit, 25, stretch, made)
+    assert told.templates == .Changed { on: 24, rows: [daily(0, 1, "Infantry")], gone: [], kept: [] }
+    assert told.icons is .Changed { rows, gone, kept, .. } && rows.len() == 2 && rows[0].template == handle(0) && rows[1].template == handle(3) && rows[1].custom_icon == 9 && gone.is_empty() && kept == [0, all_but(2)]
+    unit.settled()
+
+    // A template without its battalion takes all three away, and when it is there again all are told whole.
+    made.put_64(INFANTRY, 0)
+    TEMPLATES.touch_also(template(1))
+    told = play(mut unit, 26, stretch, made)
+    assert told.templates == .Unavailable("template subunit identity mismatch") && told.icons is .Unavailable(_) && told.countries is .Unavailable(_)
+    unit.settled()
+    made.put_table(INFANTRY, engine.army.SubUnitDefinition.VTABLE_RVA)
+    told = play(mut unit, 27, stretch, made)
+    assert told.templates is .Whole(rows) && rows.len() == OWN + 1 && rows[1] == daily(1, 1, "Guards")
+    assert told.countries == .Whole([chosen(1, 0), chosen(2, handle(OWN))]) && told.icons is .Whole(rows) && rows.len() == OWN + 1
+    unit.settled()
+    hooks()
+}
+
+/// What the hooks touch, and what they pass over.
+priv fn hooks() needs { collector.slots.Native, collector.timing.Marking } {
+    let look = collector.timing.Marking.look()
+    let data = template(1) + engine.events.TemplateMutations.DATA.offset
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        let call = collector.observe.changes.call_of(.SetTemplatePriority, [data])
+        assert set_template_priority_before(mut call) && collector.observe.changes.taken(TEMPLATES, mut look) == [template(1)]
+        call = collector.observe.changes.call_of(.SetTemplatePriority, [0])
+        assert set_template_priority_before(mut call) && collector.observe.changes.taken(TEMPLATES, mut look) == [collector.observe.changes.EVERY]
+        call = collector.observe.changes.call_of(.SetTemplateSymbol, [data])
+        assert set_template_symbol_before(mut call) && collector.observe.changes.taken(TEMPLATES, mut look) == [collector.observe.changes.EVERY]
+        call = collector.observe.changes.call_of(.AddHqManpower, [0x9000, 0])
+        assert add_hq_manpower_before(mut call) && collector.observe.changes.taken(HEADQUARTERS, mut look).is_empty()
+        call = collector.observe.changes.call_of(.AddHqManpower, [0x9000, 5])
+        assert add_hq_manpower_before(mut call) && collector.observe.changes.taken(HEADQUARTERS, mut look) == [0x9000u64]
+    }
+    // The type that it has already.
+    for (kind, is_touched) in [(4u64, false), (5, true)] {
+        let made = collector.observe.changes.Made.new()
+        made.put_32(template(1) + engine.equipment.ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset, 4)
+        let call = collector.observe.changes.call_of(.SetTemplateUnitType, [data, kind])
+        provide { engine.memory.Memory.Recorded(made.image()) } { assert set_template_unit_type_before(mut call) }
+        assert collector.observe.changes.taken(TEMPLATES, mut look).is_empty() != is_touched
+    }
+    // What a headquarters wants is worked out anew at every hour, and mostly into the same list at the same or another place.
+    let cases: [([u64; 3], bool); 4] = [([5, 7, 0x200], false), ([5, 7, 0x300], false), ([6, 7, 0x200], true), ([5, 8, 0x200], true)]
+    for (after, is_touched) in cases {
+        let call = collector.observe.changes.call_of(.RebuildHqRequirements, [HOLDER])
+        provide { engine.memory.Memory.Recorded(holder([5, 7, 0x200])) } { assert rebuild_hq_requirements_before(mut call) }
+        provide { engine.memory.Memory.Recorded(holder(after)) } { assert rebuild_hq_requirements_after(mut call) }
+        assert collector.observe.changes.taken(HEADQUARTERS, mut look).is_empty() != is_touched
+    }
+}
+priv const HOLDER: u64 = collector.designs.FREE
+/// A headquarters that has so much of one kind of equipment and wants so much of another, and where it keeps that list.
+priv fn holder(says: [u64; 3]) -> engine.memory.Image {
+    let made = collector.designs.Made.world(1)
+    made.put_header(HOLDER + 0x48, HOLDER + 0x400, 1)
+    made.put_64(HOLDER + 0x408, says[0])
+    made.put_header(HOLDER + 0x70, HOLDER + says[2], 1)
+    made.put_64(HOLDER + says[2] + 8, says[1])
+    made.image()
+}
+
+test "work is shared out by weight" {
+    assert shares([(1, 10), (2, 10), (5, 10), (9, 10)], 2) == [(1, 3), (3, std.u32.MAX)]
+    assert shares([(1, 10)], 1) == [(1, std.u32.MAX)]
+    assert shares([(1, 90), (2, 5), (3, 5)], 3) == [(1, 2), (2, 3), (3, std.u32.MAX)]
+    assert shares([], 4) == [(1, std.u32.MAX)]
+}
+
+priv fn span(start: u64, len: u64) -> engine.equipment.ReferencedDivisionTemplateSpan { engine.equipment.ReferencedDivisionTemplateSpan { start, len } }
+test "an icon says its name itself when the other table isn't told" {
+    let row = blank_row(handle(1))
+    let lists = Lists.new()
+    lists.names.push_bytes(std.bytes.of_str("GuardsKEY"))
+    let none = Template.of(row, lists, Beside { speed_keys: .None, again: .None })
+    assert !none.is_whole && none.told(true, 0).display_name == .Value(.None)
+    row.display_name = .Some(engine.equipment.DisplayName { literal: span(0, 6), fallback_key: .None })
+    row.name_key = .Some(span(6, 3))
+    let named = Template.of(row, lists, Beside { speed_keys: .Some(span(0, 0)), again: .None })
+    assert named.is_whole && named.daily.name == std.bytes.of_str("Guards") && named.daily.name_key == .Value(std.bytes.of_str("KEY"))
+    assert shown(named, true) == .Some(.SameAsDivisionTemplates) && shown(named, false) == .Some(.Changed(std.bytes.of_str("Guards"), .None))
+    row.display_name = .Some(engine.equipment.DisplayName { literal: span(0, 0), fallback_key: .Some(span(6, 3)) })
+    assert shown(Template.of(row, lists, Beside { speed_keys: .None, again: .None }), false) == .Some(.Changed([], .Some(std.bytes.of_str("KEY"))))
+}
+priv fn shown(template: Template, has_daily: bool) -> Option<record.tables.domains.presentation.TemplateNameValue> {
+    if template.told(has_daily, 0).display_name is .Value(.Some(name)) { .Some(name.value.clone()) } else { .None }
+}
+
+test "the end of a headquarters touches the templates that the build says" {
+    assert refreshed_by(.Some(exe.build.BUILD_1_20_1.exe_sha256)) is .Owner && refreshed_by(.Some(exe.build.BUILD_1_19_5.exe_sha256)) is .Nobody
+    assert refreshed_by(.None) is .Everybody && refreshed_by(.Some([0; 32])) is .Everybody
+}
+
+test "a width that the game doesn't say is missing" {
+    let row = blank_row(1)
+    row.counts = span(0, 2)
+    let battalion = engine.equipment.SubunitCount { width: .Some(200_000), token: 5, local: false, count: 9 }
+    assert base_width(row, [battalion, engine.equipment.SubunitCount { width: .Some(150_000), token: 6, local: false, count: 1 }]) == .Some(1_950_000)
+    assert base_width(row, [battalion, engine.equipment.SubunitCount { width: .None, token: 6, local: false, count: 1 }]).is_none()
+    row.model_failure = .Some("gone")
+    assert base_width(row, [battalion, battalion]).is_none()
+}

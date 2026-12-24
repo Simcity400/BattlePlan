@@ -1,0 +1,679 @@
+/// What the game's functions do to the equipment of divisions, wings and garrisons. A hook copies what a pool holds before and after the function and tells both; what was lost is worked out from that when the gate is open
+/// (`ledger.blood`). It takes no memory of its own: what doesn't fit an event goes into a note, which is written on the stack. Only while a nuclear bomb falls (K4: `strikes`) the difference is taken right here.
+///
+/// **What each hour costs the game.** The four that see equipment go in a fight are called for each division and wing that loses some. Each copies some ten designs of 24 bytes twice and tells one event, or none if
+/// nothing was lost. The other fourteen see a division deleted, merged or handed over, a few dozen times in an hour; when equipment goes back, the country's whole stockpile is copied twice, 16 bytes for each design.
+namespace collector.designs.losses
+
+/// What `LossDoing` says: a pool is being looked at, divisions are being merged, and from there on how many are being destroyed.
+priv const LOOKING: u64 = 1
+priv const MERGING: u64 = 2
+priv const ONE_DISCARD: u64 = 0x100
+/// The marks beside the address in `LossDeletion`: nothing of it counts, it goes because it was merged, and what it had was seen already.
+priv const IGNORED: u64 = 1
+priv const MERGED: u64 = 2
+priv const SEEN: u64 = 4
+priv const MARKS: u64 = 15
+
+/// The kinds of events. The lowest byte of the first number says which it is, the next one which site. `items.blood` takes them apart.
+const REFUSED: u64 = 0xff
+const POOL: u64 = 1
+const VARIANT: u64 = 2
+const NESTED: u64 = 3
+const BEGINS: u64 = 4
+const BASIS: u64 = 5
+const ENDS: u64 = 6
+const DELETE: u64 = 7
+const SCOPE_ENDS: u64 = 8
+const DISCARD: u64 = 9
+const DISCARDED: u64 = 10
+const QUEUE: u64 = 11
+const TRANSFER: u64 = 12
+/// What a `DISCARD` has: a scope of its own, the equipment of the division, or why that can't be read; that it goes in its own merge; that a pool is being looked at meanwhile; and that it is the first of its deletion.
+const DIRECT: u64 = 1
+const HAS_ROWS: u64 = 2
+const UNREAD: u64 = 4
+const IN_MERGE: u64 = 8
+const WHILE_LOOKING: u64 = 16
+const IS_FIRST: u64 = 32
+
+priv const OVERLAP: str = "equipment destruction pool observations overlap"
+priv const IN_DESTRUCTOR: str = "equipment observation overlaps active native destructor"
+
+priv fn tell(fields: [u64; 6]) needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.tell(fields) }
+priv fn head(kind: u64, site: engine.events.SiteId) -> u64 { kind | std.arena.Ordinal.index(site) << 8 }
+priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | high.to_u64() << 32 }
+/// Something couldn't be read. `notes` are pages that were begun and lead nowhere, for the reader to let go of. False when there is no memory for the reason.
+priv fn refuse(site: engine.events.SiteId, why: str, army: u64, division: u64, notes: [u64; 2]) -> bool needs { collector.memory.Keeping, collector.observe.events.notes.Telling } {
+    let note = collector.observe.events.notes.Note.new()
+    note.words(why)
+    let .Some(text) = note.close() else { return false }
+    tell([head(REFUSED, site), text, army, division, notes[0], notes[1]])
+    true
+}
+
+priv fn doing() -> u64 needs { collector.slots.Native } { collector.slots.Local.LossDoing.load() }
+priv fn starts(what: u64) needs { collector.slots.Native } { collector.slots.Local.LossDoing.store(doing() | what) }
+priv fn stops(what: u64) needs { collector.slots.Native } { collector.slots.Local.LossDoing.store(doing() & ~what) }
+/// Why a pool can't be looked at now.
+priv fn hindrance() -> Option<str> needs { collector.slots.Native } {
+    if doing() & LOOKING != 0 { .Some(OVERLAP) } else if doing() >= ONE_DISCARD { .Some(IN_DESTRUCTOR) } else { .None }
+}
+/// The marks of the deletion under way, if it is this division's.
+priv fn deletion_of(army: u64) -> Option<u64> needs { collector.slots.Native } {
+    let now = collector.slots.Local.LossDeletion.load()
+    if now != 0 && now & ~MARKS == army { .Some(now & MARKS) } else { .None }
+}
+priv fn is_ignored(army: u64) -> bool needs { collector.slots.Native } { (deletion_of(army) ?? 0) & IGNORED != 0 }
+
+/// Writes down what a pool holds, and answers how many designs that is and one number for all of it.
+priv fn rows_into(mut note: collector.observe.events.notes.Note, pool: u64) -> (u32, u64) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    let print = entries.count.to_u64()
+    note.word(entries.count)
+    engine.equipment.EquipmentEntry.each(entries, "equipment array address overflow") { row =>
+        note.long(row.variant_pointer)
+        note.long(row.variant_handle)
+        note.long(row.amount_raw.to_u64())
+        print = mixed(mixed(print, row.variant_handle), row.amount_raw.to_u64())
+    }?
+    (entries.count, print)
+}
+@inline
+priv fn mixed(print: u64, word: u64) -> u64 {
+    let next = (print ^ word).wrapping_mul(0xff51_afd7_ed55_8ccd)
+    next ^ next >> 32
+}
+/// So many rows fit the first page of a note, whatever stands before them.
+priv const ONE_PAGE: u32 = 40
+/// The same for a stockpile, which has many designs: only where each lies and how much there is of it. The reader knows the handles of those that matter from elsewhere.
+priv fn stock_into(mut note: collector.observe.events.notes.Note, pool: u64) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    note.word(entries.count)
+    each_entry(entries, "reserve variant unreadable") { design, amount =>
+        note.long(design)
+        note.long(amount.to_u64())
+    }?
+}
+priv fn each_entry(entries: engine.memory.List, why: str, visit: (u64, i64) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let page: [u8; 1024] = [0; 1024]
+    let first: u32 = 0
+    while first < entries.count {
+        let count = std.num.min(entries.count - first, 64).to_u64()
+        let at = entries.element(first, engine.equipment.EquipmentEntry.STRIDE) ?? 0
+        if !engine.memory.read_bytes(at, mut page[..count * engine.equipment.EquipmentEntry.STRIDE]) { fail engine.memory.Refused { why: why.clone() } }
+        for i in 0..count { visit(std.bytes.load_u64_le(page, i * engine.equipment.EquipmentEntry.STRIDE), std.bytes.load_i64_le(page, i * engine.equipment.EquipmentEntry.STRIDE + engine.equipment.EquipmentEntry.AMOUNT.offset))? }
+        first += count.to_u32()
+    }
+}
+/// How much a pool holds of a design, which it can hold more than once.
+priv fn amount_of(pool: u64, variant: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let amount: i64 = 0
+    each_entry(engine.equipment.EquipmentVariantPool.entries(pool)?, "destruction variant snapshot unreadable") { design, held => if design == variant { amount = amount.wrapping_add(held) } }?
+    amount
+}
+
+// ---- One pool ----
+
+/// A function that changes one pool. `army` is 0 when it isn't a division's.
+@derive(Copy)
+priv struct Writer { army: u64, pool: u64 }
+/// `first` is the function's first argument: a division, a wing, a garrison, or the pool itself.
+priv fn writer_of(site: engine.events.SiteId, first: u64) -> Writer fails { engine.memory.Refused } {
+    let inside = engine.army.Army.EQUIPMENT_POOL.offset
+    match site {
+        .Land | .Paradrop | .SetExiled => Writer { army: first, pool: first.wrapping_add(inside) }
+        .Air | .Garrison => Writer { army: 0, pool: engine.events.EquipmentDestruction.pool(first, site)? }
+        .ScriptedReserveEquipmentFraction => Writer { army: 0, pool: first }
+        _ => {
+            if first <= inside { fail engine.memory.Refused { why: "army equipment pool address underflow" } }
+            Writer { army: first - inside, pool: first }
+        }
+    }
+}
+priv fn owner_of(site: engine.events.SiteId, writer: Writer, first: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if writer.army != 0 { return engine.events.EquipmentDestruction.army_owner(writer.army)? }
+    match site {
+        .Air => engine.events.EquipmentDestruction.air_owner(first)?
+        .Garrison => engine.events.EquipmentDestruction.garrison_owner(first)?
+        _ => engine.events.EquipmentDestruction.reserve_owner(first)?
+    }
+}
+/// A division's equipment changes while it is merged. The merge as a whole is looked at, so this is only noted.
+priv fn is_nested(army: u64) -> bool needs { collector.slots.Native } { army != 0 && doing() & MERGING != 0 && deletion_of(army).is_some() }
+priv fn nested(site: engine.events.SiteId, army: u64) -> bool needs { collector.observe.changes.Seeing } {
+    match (try engine.events.EquipmentDestruction.army_identity(army)) {
+        .Ok(division) => {
+            tell([head(NESTED, site), army, division, 0, 0, 0])
+            true
+        }
+        .Err(refused) => refuse(site, refused.why, army, 0, [0, 0])
+    }
+}
+
+/// `kept`: the note with what the pool held, and one number for that, or in place of the number what the falling bomb wants back.
+priv const FALLING: u64 = 1u64 << 63
+priv fn pool_begins(mut call: collector.core.Call, site: engine.events.SiteId) -> bool needs { collector.observe.changes.Seeing } {
+    let first = call.arguments[0]
+    let read = try writer_of(site, first)
+    let .Ok(writer) = read else { return refuse(site, "army equipment pool address underflow", 0, 0, [0, 0]) }
+    if is_ignored(writer.army) { return true }
+    if is_nested(writer.army) { return nested(site, writer.army) }
+    if hindrance() is .Some(why) { return refuse(site, why, writer.army, 0, [0, 0]) }
+    let note = collector.observe.events.notes.Note.new()
+    match (try pool_into(mut note, site, writer, first)) {
+        .Ok(print) => {
+            let .Some(text) = note.close() else { return false }
+            if call.kept[0] == 0 { call.kept[1] = print }
+            call.kept[0] |= text
+            starts(LOOKING)
+            true
+        }
+        .Err(refused) => refuse(site, refused.why, writer.army, 0, [note.close() ?? 0, 0])
+    }
+}
+priv fn pool_into(mut note: collector.observe.events.notes.Note, site: engine.events.SiteId, writer: Writer, first: u64) -> u64 needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let owner = owner_of(site, writer, first)?
+    note.long(if writer.army == 0 { 0 } else { engine.events.EquipmentDestruction.army_identity(writer.army)? })
+    note.word(owner)
+    let (_, print) = rows_into(mut note, writer.pool)?
+    print
+}
+priv fn pool_ends(mut call: collector.core.Call, site: engine.events.SiteId, cause: game.values.equipment_destruction.Cause) -> bool needs { collector.observe.changes.Seeing } {
+    let text = call.kept[0] & ~FALLING
+    if text == 0 { return true }
+    stops(LOOKING)
+    let .Ok(writer) = try writer_of(site, call.arguments[0]) else { return true }
+    let note = collector.observe.events.notes.Note.new()
+    match (try rows_into(mut note, writer.pool)) {
+        .Ok((count, print)) => {
+            // Nothing went, and both copies lie in one page. While a bomb falls that number isn't there.
+            if call.kept[0] & FALLING == 0 && print == call.kept[1] && count <= ONE_PAGE {
+                collector.memory.let_go(text)
+                return true
+            }
+            let .Some(after) = note.close() else { return false }
+            tell([head(POOL, site) | std.arena.Ordinal.index(cause) << 16, text, after, writer.army, writer.pool, 0])
+            true
+        }
+        .Err(refused) => refuse(site, refused.why, writer.army, 0, [text, note.close() ?? 0])
+    }
+}
+
+/// One design is taken out of a division's pool. `kept`: 1, and how much of it there was.
+priv fn attrition_begins(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    let read = try writer_of(.Attrition, call.arguments[0])
+    let .Ok(writer) = read else { return refuse(.Attrition, "attrition army address underflow", 0, 0, [0, 0]) }
+    if is_ignored(writer.army) { return true }
+    if is_nested(writer.army) { return nested(.Attrition, writer.army) }
+    if hindrance() is .Some(why) { return refuse(.Attrition, why, writer.army, 0, [0, 0]) }
+    match (try amount_of(writer.pool, call.arguments[1])) {
+        .Ok(amount) => {
+            call.kept = [1, amount.to_u64()]
+            starts(LOOKING)
+            true
+        }
+        .Err(refused) => refuse(.Attrition, refused.why, writer.army, 0, [0, 0])
+    }
+}
+priv fn attrition_ends(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    if call.kept[0] == 0 { return true }
+    stops(LOOKING)
+    let army = call.arguments[0].wrapping_sub(engine.army.Army.EQUIPMENT_POOL.offset)
+    match (try attrition_lost(army, call.arguments[0], call.arguments[1], call.kept[1].to_i64())) {
+        .Ok(.Some((owner, division, design, lost))) => {
+            tell([head(VARIANT, .Attrition) | owner.to_u64() << 32, army, division, design, lost.to_u64(), 0])
+            true
+        }
+        .Ok(.None) => true
+        .Err(refused) => refuse(.Attrition, refused.why, army, 0, [0, 0])
+    }
+}
+priv fn attrition_lost(army: u64, pool: u64, variant: u64, before: i64) -> Option<(u32, u64, u64, i64)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = before.wrapping_sub(amount_of(pool, variant)?)
+    if lost == 0 { return .None }
+    .Some((engine.events.EquipmentDestruction.army_owner(army)?, engine.events.EquipmentDestruction.army_identity(army)?, engine.equipment.EquipmentVariantIdentity.identity(variant)?, lost))
+}
+
+// ---- Two pools and more: another thread may write into the same stockpile, so the reader hears when it begins ----
+
+/// Whether nothing counts now: the game clears its state, or the division is only there for the enemy's intelligence.
+priv fn is_excluded(army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { engine.events.EquipmentDestruction.cleanup()? || engine.events.EquipmentDestruction.fake_intel_division(army)? }
+priv fn division_at(army: u64) -> u64 needs { engine.memory.Game } { (try engine.events.EquipmentDestruction.army_identity(army)).ok() ?? 0 }
+
+/// The equipment of a division goes back into the stockpile of its country. `kept`: 1 when it is looked at.
+priv fn return_begins(mut call: collector.core.Call, site: engine.events.SiteId) -> bool needs { collector.observe.changes.Seeing } {
+    let read = try writer_of(site, call.arguments[1])
+    let .Ok(writer) = read else { return refuse(site, "returned army address underflow", 0, 0, [0, 0]) }
+    let army = writer.army
+    if is_ignored(army) { return true }
+    if hindrance() is .Some(why) { return refuse(site, why, army, division_at(army), [0, 0]) }
+    match (try is_excluded(army)) {
+        .Ok(true) => return true
+        .Ok(false) => {}
+        .Err(refused) => return refuse(site, refused.why, army, division_at(army), [0, 0])
+    }
+    tell([head(BEGINS, site), 0, 0, 0, 0, 0])
+    starts(LOOKING)
+    call.kept[0] = 1
+    let note = collector.observe.events.notes.Note.new()
+    match (try return_into(mut note, call.arguments[0], writer)) {
+        .Ok((owner, division, reserves)) => {
+            let .Some(text) = note.close() else { return false }
+            tell([head(BASIS, site) | owner.to_u64() << 32, text, army, division, reserves, 0])
+            true
+        }
+        .Err(refused) => refuse(site, refused.why, army, division_at(army), [note.close() ?? 0, 0])
+    }
+}
+priv fn return_into(mut note: collector.observe.events.notes.Note, manager: u64, writer: Writer) -> (u32, u64, u64) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let division = engine.events.EquipmentDestruction.army_identity(writer.army)?
+    let owner = engine.events.EquipmentDestruction.army_owner(writer.army)?
+    let reserves = engine.events.EquipmentDestruction.reserve_pool(manager)?
+    let _ = engine.events.EquipmentDestruction.reserve_owner(reserves)?
+    let _ = rows_into(mut note, writer.pool)?
+    stock_into(mut note, reserves)?
+    (owner, division, reserves)
+}
+priv fn return_ends(mut call: collector.core.Call, site: engine.events.SiteId) -> bool needs { collector.observe.changes.Seeing } {
+    if call.kept[0] == 0 { return true }
+    stops(LOOKING)
+    let army = call.arguments[1].wrapping_sub(engine.army.Army.EQUIPMENT_POOL.offset)
+    let note = collector.observe.events.notes.Note.new()
+    let read = try {
+        let division = engine.events.EquipmentDestruction.army_identity(army)?
+        stock_into(mut note, engine.events.EquipmentDestruction.reserve_pool(call.arguments[0])?)?
+        division
+    }
+    let .Some(text) = note.close() else { return false }
+    match read {
+        .Ok(division) => {
+            tell([head(ENDS, site), text, division, 0, 0, 0])
+            true
+        }
+        .Err(refused) => {
+            let is_told = refuse(site, refused.why, army, division_at(army), [text, 0])
+            tell([head(ENDS, site), 0, 0, 0, 0, 0])
+            is_told
+        }
+    }
+}
+
+/// Divisions are merged into one. `kept`: the stockpiles that get something, two at most, for all of the divisions are one country's. Beside the first stand marks: whether it is looked at, and whether the merge is ours to end.
+priv const LOOKED_AT: u64 = 1
+priv const OUTERMOST: u64 = 2
+/// The game's function takes one argument. The division that stays lies in the place of the second, for the command may be changed or gone when the function is over.
+priv const SURVIVOR: u64 = 1
+priv fn merge_begins(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    let hindered = hindrance()
+    if doing() & MERGING == 0 {
+        starts(MERGING)
+        call.kept[0] = OUTERMOST
+    }
+    if hindered is .Some(why) { return refuse(.Merge, why, 0, 0, [0, 0]) }
+    match (try engine.events.EquipmentDestruction.cleanup()) {
+        .Ok(true) => return true
+        .Ok(false) => {}
+        .Err(refused) => return refuse(.Merge, refused.why, 0, 0, [0, 0])
+    }
+    tell([head(BEGINS, .Merge), 0, 0, 0, 0, 0])
+    starts(LOOKING)
+    call.kept[0] |= LOOKED_AT
+    let note = collector.observe.events.notes.Note.new()
+    let stocks: [u64; 2] = [0, 0]
+    let survivor = engine.memory.read<u64>(call.arguments[0]) ?? 0
+    call.arguments[SURVIVOR] = survivor
+    match (try merge_into(mut note, call.arguments[0], survivor, mut stocks)) {
+        .Ok(_) => {
+            let .Some(text) = note.close() else { return false }
+            call.kept = [call.kept[0] | stocks[0], stocks[1]]
+            tell([head(BASIS, .Merge), text, 0, 0, 0, 0])
+            true
+        }
+        .Err(refused) => refuse(.Merge, refused.why, 0, 0, [note.close() ?? 0, 0])
+    }
+}
+/// The division that stays, all of them with their equipment, the deliveries that will never arrive, and the stockpiles that get those and what is left over.
+priv fn merge_into(mut note: collector.observe.events.notes.Note, command: u64, survivor: u64, mut stocks: [u64; 2]) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    if survivor == 0 { fail engine.memory.Refused { why: "destruction owner/context unreadable" } }
+    note.long(survivor)
+    note.long(engine.events.EquipmentDestruction.army_identity(survivor)?)
+    note.word(engine.events.EquipmentDestruction.merge_owner(survivor)?)
+    let has_any = false
+    each_merged(command, survivor) { army =>
+        note.byte(1)
+        note.long(army)
+        note.long(engine.events.EquipmentDestruction.army_identity(army)?)
+        note.word(engine.events.EquipmentDestruction.army_owner(army)?)
+        let pool = army.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset)
+        let _ = rows_into(mut note, pool)?
+        if !has_any { each_entry(engine.equipment.EquipmentVariantPool.entries(pool)?, "reserve variant unreadable") { _design, amount => if amount > 0 { has_any = true } }? }
+    }?
+    note.byte(0)
+    each_merged(command, survivor) { army =>
+        engine.events.EquipmentDestruction.canceled_delivery_pools(army, army != survivor) { pool =>
+            if engine.equipment.EquipmentVariantPool.entries(pool)?.count != 0 {
+                let stock = engine.events.EquipmentDestruction.merge_reserves(army)?
+                add_stock(mut stocks, stock)?
+                note.byte(1)
+                note.long(stock)
+                note.long(pool)
+                let _ = rows_into(mut note, pool)?
+            }
+        }?
+    }?
+    note.byte(0)
+    let main: u64 = 0
+    if has_any {
+        main = engine.events.EquipmentDestruction.merge_reserves(survivor)?
+        add_stock(mut stocks, main)?
+    }
+    note.long(main)
+    stocks_into(mut note, stocks)?
+}
+priv fn add_stock(mut stocks: [u64; 2], stock: u64) fails { engine.memory.Refused } {
+    if stocks[0] == stock || stocks[1] == stock { return }
+    if stocks[0] == 0 { stocks[0] = stock } else if stocks[1] == 0 { stocks[1] = stock } else { fail engine.memory.Refused { why: "merge reserve destination changed identity" } }
+}
+priv fn stocks_into(mut note: collector.observe.events.notes.Note, stocks: [u64; 2]) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    for stock in stocks {
+        if stock == 0 { continue }
+        note.byte(1)
+        note.long(stock)
+        note.word(engine.events.EquipmentDestruction.reserve_owner(stock)?)
+        stock_into(mut note, stock)?
+    }
+    note.byte(0)
+}
+/// The division that stays, and those of the command's list that stand where it does. One can come twice; the reader takes the first.
+priv fn each_merged(command: u64, survivor: u64, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let place = engine.memory.read<u64>(survivor.wrapping_add(engine.army.Unit.LOCATION.offset))
+    let .Some(list) = engine.memory.List.read(command.wrapping_add(8), 8) else { fail engine.memory.Refused { why: "merge input array unreadable" } }
+    visit(survivor)?
+    list.pointers("merge input army unreadable") { _index, army => if army != survivor && engine.memory.read<u64>(army.wrapping_add(engine.army.Unit.LOCATION.offset)) == place { visit(army)? } }?
+}
+priv fn merge_ends(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    if call.kept[0] & OUTERMOST != 0 { stops(MERGING) }
+    if call.kept[0] & LOOKED_AT == 0 { return true }
+    stops(LOOKING)
+    let stocks = [call.kept[0] & ~(LOOKED_AT | OUTERMOST), call.kept[1]]
+    let note = collector.observe.events.notes.Note.new()
+    let read = try {
+        let survivor = call.arguments[SURVIVOR]
+        note.long(engine.events.EquipmentDestruction.army_identity(survivor)?)
+        let _ = rows_into(mut note, survivor.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset))?
+        stocks_into(mut note, stocks)?
+    }
+    let .Some(text) = note.close() else { return false }
+    if read is .Err(refused) {
+        let is_told = refuse(.Merge, refused.why, 0, 0, [text, 0])
+        tell([head(ENDS, .Merge), 0, 0, 0, 0, 0])
+        return is_told
+    }
+    tell([head(ENDS, .Merge), text, 0, 0, 0, 0])
+    true
+}
+
+// ---- Divisions that go ----
+
+/// The game deletes a unit. `kept`: the deletion that was under way before, and 1 when this one is told.
+priv fn delete_begins(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    call.kept = [collector.slots.Local.LossDeletion.load(), 0]
+    collector.slots.Local.LossDeletion.store(0)
+    let army = call.arguments[1]
+    let context = engine.events.EquipmentDestruction.deletion_context(call.caller)
+    match (try deletion_into(context, call.arguments[0], army)) {
+        .Ok(.Ignored) => {
+            collector.slots.Local.LossDeletion.store(army | IGNORED)
+            true
+        }
+        // A ship or a wing.
+        .Ok(.Other) => true
+        .Ok(.Division(division, owners)) => {
+            call.kept[1] = 1
+            let marks: u64 = 0
+            let words = head(DELETE, .Delete)
+            match context {
+                .Loss(cause) => words |= 1u64 << 16 | std.arena.Ordinal.index(cause) << 24
+                .Transfer(disposition) => {
+                    words |= 1u64 << 16 | std.arena.Ordinal.index(disposition) << 32
+                    if disposition == .Merged { marks = MERGED }
+                }
+                _ => {}
+            }
+            collector.slots.Local.LossDeletion.store(army | marks)
+            tell([words, army, division, owners, 0, 0])
+            true
+        }
+        .Err(refused) => {
+            // Whoever marked it to go is done with all the same.
+            call.kept[1] = 2
+            refuse(.Delete, refused.why, army, 0, [0, 0])
+        }
+    }
+}
+priv enum Deleted { Ignored, Other, Division(u64, u64) }
+priv fn deletion_into(context: engine.events.DeletionContext, state: u64, army: u64) -> Deleted needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if context == .Ignore { return .Ignored }
+    engine.events.EquipmentDestruction.current_state(state)?
+    if engine.events.EquipmentDestruction.cleanup()? { return .Ignored }
+    if !engine.events.EquipmentDestruction.is_army(army)? { return .Other }
+    if engine.events.EquipmentDestruction.fake_intel_division(army)? { return .Ignored }
+    .Division(engine.events.EquipmentDestruction.army_identity(army)?, owners_of(army)?)
+}
+/// Whose it is, and who has lent it.
+priv fn owners_of(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { pair(engine.events.EquipmentDestruction.army_owner(army)?, engine.events.EquipmentDestruction.army_expeditionary_owner(army)?) }
+priv fn delete_ends(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    collector.slots.Local.LossDeletion.store(call.kept[0])
+    if call.kept[1] != 0 { tell([head(SCOPE_ENDS, .Delete) | (if call.kept[1] == 1 { 1u64 } else { 0 }) << 16, call.arguments[1], 0, 0, 0, 0]) }
+    true
+}
+
+/// The memory of a division is given back, mostly within its deletion. `kept`: the deletion that was under way before, and 1 when this is told.
+priv fn discard_begins(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    let army = call.arguments[0]
+    call.kept = [collector.slots.Local.LossDeletion.load(), 0]
+    collector.slots.Local.LossDoing.store(doing() + ONE_DISCARD)
+    if is_ignored(army) { return true }
+    let flags: u64 = if doing() & LOOKING != 0 { WHILE_LOOKING } else { 0 }
+    let owners: u64 = 0
+    if deletion_of(army).is_none() {
+        match (try is_excluded(army)) {
+            .Ok(true) => return true
+            .Ok(false) => {}
+            .Err(refused) => return refuse(.DivisionFree, refused.why, army, 0, [0, 0])
+        }
+        match (try owners_of(army)) {
+            .Ok(found) => {
+                owners = found
+                flags |= DIRECT
+                collector.slots.Local.LossDeletion.store(army)
+            }
+            .Err(refused) => return refuse(.DivisionFree, refused.why, army, 0, [0, 0])
+        }
+    }
+    let marks = deletion_of(army) ?? 0
+    if marks & MERGED != 0 && doing() & MERGING != 0 { flags |= IN_MERGE }
+    if marks & SEEN == 0 { flags |= IS_FIRST }
+    let texts: [u64; 2] = [0, 0]
+    // What a merged division had is told with the merge.
+    if marks & (SEEN | MERGED) == 0 {
+        let note = collector.observe.events.notes.Note.new()
+        let read = try rows_into(mut note, army.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset))
+        let .Some(text) = note.close() else { return false }
+        flags |= HAS_ROWS
+        texts[0] = text
+        if read is .Err(refused) {
+            let reason = collector.observe.events.notes.Note.new()
+            reason.words(refused.why)
+            let .Some(words) = reason.close() else { return false }
+            flags |= UNREAD
+            texts[1] = words
+        }
+    }
+    collector.slots.Local.LossDeletion.store(collector.slots.Local.LossDeletion.load() | SEEN)
+    call.kept[1] = 1
+    tell([head(DISCARD, .DivisionFree) | flags << 16, army, division_at(army), owners, texts[0], texts[1]])
+    true
+}
+priv fn discard_ends(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    // What was seen of the deletion around it stays seen.
+    let now = collector.slots.Local.LossDeletion.load()
+    collector.slots.Local.LossDeletion.store(if call.kept[0] & ~MARKS == now & ~MARKS { now } else { call.kept[0] })
+    collector.slots.Local.LossDoing.store(doing() - ONE_DISCARD)
+    if call.kept[1] != 0 { tell([head(DISCARDED, .DivisionFree), call.arguments[0], 0, 0, 0, 0]) }
+    true
+}
+
+/// A division is only marked to go. The game deletes it later, and doesn't say then why.
+priv fn queue_begins(call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
+    let context = engine.events.EquipmentDestruction.queued_context(call.caller)
+    let army = call.arguments[1]
+    let words = head(QUEUE, .Queue)
+    match context {
+        .Ignore => return true
+        .Loss(cause) => words |= std.arena.Ordinal.index(cause) << 24
+        .Transfer(disposition) => words |= std.arena.Ordinal.index(disposition) << 32
+    }
+    match (try deletion_into(.Queue, call.arguments[0], army)) {
+        .Ok(.Division(division, _)) => {
+            tell([words, army, division, 0, 0, 0])
+            true
+        }
+        .Ok(_) => true
+        .Err(refused) => refuse(.Queue, refused.why, army, 0, [0, 0])
+    }
+}
+
+/// A division changes hands. `kept`: its handle, and whose it was. The function answers whether it did.
+priv fn transfer_begins(mut call: collector.core.Call, site: engine.events.SiteId) -> bool needs { collector.observe.changes.Seeing } {
+    let army = call.arguments[1]
+    let read = try {
+        if is_excluded(army)? { [0u64, 0] } else { [engine.events.EquipmentDestruction.army_identity(army)?, owners_of(army)?] }
+    }
+    match read {
+        .Ok(kept) => {
+            call.kept = kept
+            true
+        }
+        .Err(refused) => refuse(site, refused.why, army, 0, [0, 0])
+    }
+}
+priv fn transfer_ends(call: collector.core.Call, site: engine.events.SiteId, disposition: engine.events.EquipmentDestructionDisposition) -> bool needs { collector.observe.events.notes.Telling } {
+    if call.kept[0] != 0 && call.result.to_u8() != 0 { tell([head(TRANSFER, site) | std.arena.Ordinal.index(disposition) << 32, call.arguments[1], call.kept[0], call.kept[1], 0, 0]) }
+    true
+}
+
+// ---- The callbacks ----
+
+/// What a callback does once it can ask the readers of `pkg/engine`.
+enum Step { PoolBegins(engine.events.SiteId), PoolEnds(engine.events.SiteId, game.values.equipment_destruction.Cause), LandEnds, AirEnds, AttritionBegins, AttritionEnds, ReturnBegins(engine.events.SiteId), ReturnEnds(engine.events.SiteId), MergeBegins, MergeEnds, DeleteBegins, DeleteEnds, DiscardBegins, DiscardEnds, QueueBegins, TransferBegins(engine.events.SiteId), TransferEnds(engine.events.SiteId, engine.events.EquipmentDestructionDisposition) }
+fn do_step(mut call: collector.core.Call, step: Step) -> bool needs { collector.observe.changes.Seeing } {
+    match step {
+        .PoolBegins(site) => pool_begins(mut call, site)
+        .PoolEnds(site, cause) => pool_ends(mut call, site, cause)
+        .LandEnds => pool_ends(mut call, .Land, engine.events.EquipmentDestruction.land_cause(call.caller))
+        .AirEnds => pool_ends(mut call, .Air, engine.events.EquipmentDestruction.air_cause(call.caller))
+        .AttritionBegins => attrition_begins(mut call)
+        .AttritionEnds => attrition_ends(mut call)
+        .ReturnBegins(site) => return_begins(mut call, site)
+        .ReturnEnds(site) => return_ends(mut call, site)
+        .MergeBegins => merge_begins(mut call)
+        .MergeEnds => merge_ends(mut call)
+        .DeleteBegins => delete_begins(mut call)
+        .DeleteEnds => delete_ends(mut call)
+        .DiscardBegins => discard_begins(mut call)
+        .DiscardEnds => discard_ends(mut call)
+        .QueueBegins => queue_begins(call)
+        .TransferBegins(site) => transfer_begins(mut call, site)
+        .TransferEnds(site, disposition) => transfer_ends(call, site, disposition)
+    }
+}
+priv fn take(mut call: collector.core.Call, step: Step) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { do_step(mut call, step) } }
+    })
+}
+
+/// Between these two a falling bomb gets what it wants to know. `wing` is the wing whose aircraft go.
+priv fn strike_begins(mut call: collector.core.Call, wing: Option<u64>) -> bool needs { collector.core.Hooked } {
+    if !collector.observe.changes.strikes.is_falling() { return true }
+    let kept: [u64; 2] = [0, 0]
+    let goes_on = collector.observe.changes.strikes.equipment_begins(wing, mut kept)
+    call.kept = [FALLING, kept[1]]
+    goes_on
+}
+/// The bomb takes this equipment, and K4 tells each design at its place among all that the bomb does. The only hook that takes memory; bombs are few.
+priv fn tell_strike(site: engine.events.SiteId, first: u64, text: u64) needs { engine.memory.Game, collector.core.Hooked } {
+    let .Ok(writer) = try writer_of(site, first) else { return }
+    let pages: Vec<u64> = []
+    let written = collector.observe.events.notes.Written.open(text, mut pages)
+    let _ = written.long()
+    let country = written.word()
+    let before = take_rows(mut written)
+    let after: Vec<engine.equipment.EquipmentEntryRow> = []
+    let read = try engine.events.EquipmentDestruction.snapshot(writer.pool, mut after)
+    if read.is_err() { return }
+    let lost = try engine.events.EquipmentDestruction.removals(mut before, mut after) { design, amount => collector.observe.changes.strikes.equipment_lost(site == .Air, country, design, amount) }
+    if lost.is_ok() { collector.observe.changes.strikes.equipment_seen() }
+}
+/// The game's function is over. This comes before the pool's own event, which hands the note over.
+priv fn strike_looks(call: collector.core.Call, site: engine.events.SiteId) -> bool needs { collector.core.Hooked } {
+    let text = call.kept[0] & ~FALLING
+    if call.kept[0] & FALLING == 0 || text == 0 { return true }
+    provide { engine.memory.Known.Nothing } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { tell_strike(site, call.arguments[0], text) } }
+    }
+    true
+}
+priv fn strike_ends(call: collector.core.Call, wing: Option<u64>) -> bool needs { collector.core.Hooked } {
+    if call.kept[0] & FALLING == 0 { return true }
+    // The wing itself, or 1 where there is no crew to be counted.
+    collector.observe.changes.strikes.equipment_ends([if call.kept[1] == 0 { 1 } else { wing ?? 1 }, call.kept[1]])
+}
+
+/// Without damage the game takes nothing.
+pub fn land_equipment_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.divisions.experience_lost(call.arguments[0])
+    call.arguments[1] == 0 || (strike_begins(mut call, .None) && take(mut call, .PoolBegins(.Land)))
+}
+pub fn land_equipment_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { call.kept[0] == 0 || (strike_looks(call, .Land) && take(mut call, .LandEnds) && strike_ends(call, .None)) }
+pub fn attrition_equipment_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .AttritionBegins) }
+pub fn attrition_equipment_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { call.kept[0] == 0 || take(mut call, .AttritionEnds) }
+pub fn air_equipment_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let wing = call.arguments[0]
+    collector.observe.changes.wings.wing_changed(wing)
+    collector.observe.changes.countries.CREWS.touch_also(wing)
+    call.arguments[1].to_u32() == 0 || (strike_begins(mut call, .Some(wing)) && take(mut call, .PoolBegins(.Air)))
+}
+pub fn air_equipment_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { call.kept[0] == 0 || (strike_looks(call, .Air) && take(mut call, .AirEnds) && strike_ends(call, .Some(call.arguments[0]))) }
+pub fn garrison_equipment_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.Garrison)) }
+pub fn garrison_equipment_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.Garrison, .Garrison)) }
+
+pub fn division_delete_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .DeleteBegins) }
+pub fn division_delete_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .DeleteEnds) }
+pub fn division_return_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .ReturnBegins(.Return)) }
+pub fn division_return_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .ReturnEnds(.Return)) }
+pub fn division_discard_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .DiscardBegins) }
+pub fn division_discard_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .DiscardEnds) }
+pub fn division_deletion_queue_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .QueueBegins) }
+pub fn paradrop_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.Paradrop)) }
+pub fn paradrop_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.Paradrop, .ParadropDisruption)) }
+pub fn volunteer_transfer_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .TransferBegins(.VolunteerTransfer)) }
+pub fn volunteer_transfer_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .TransferEnds(.VolunteerTransfer, .VolunteerTransferred)) }
+pub fn exile_transfer_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .TransferBegins(.ExileTransfer)) }
+pub fn exile_transfer_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .TransferEnds(.ExileTransfer, .ExileTransferred)) }
+pub fn exile_equipment_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.SetExiled)) }
+pub fn exile_equipment_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.SetExiled, .ExileEquipment)) }
+pub fn volunteer_return_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.VolunteerReturnLoss)) }
+pub fn volunteer_return_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.VolunteerReturnLoss, .VolunteerReturnEquipment)) }
+pub fn capitulation_escape_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.CapitulationEscapeLoss)) }
+pub fn capitulation_escape_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.CapitulationEscapeLoss, .CapitulationEscapeEquipment)) }
+pub fn scripted_division_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.ScriptedEquipmentFraction)) }
+pub fn scripted_division_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.ScriptedEquipmentFraction, .ScriptedEquipmentFraction)) }
+pub fn scripted_reserve_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolBegins(.ScriptedReserveEquipmentFraction)) }
+pub fn scripted_reserve_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .PoolEnds(.ScriptedReserveEquipmentFraction, .ScriptedStockpileFraction)) }
+pub fn division_merge_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .MergeBegins) }
+pub fn division_merge_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .MergeEnds) }
+pub fn headquarters_return_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .ReturnBegins(.HqReturn)) }
+pub fn headquarters_return_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { take(mut call, .ReturnEnds(.HqReturn)) }

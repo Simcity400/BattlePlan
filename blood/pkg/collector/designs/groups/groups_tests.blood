@@ -1,0 +1,124 @@
+namespace collector.designs.groups
+
+priv const ARMIES: [u64; 2] = [collector.designs.FREE, collector.designs.FREE + 0x400]
+priv const GENERAL: u64 = collector.designs.FREE + 0x1000
+priv const HOLDER: u64 = collector.designs.FREE + 0x3000
+priv const WANTED: u64 = collector.designs.FREE + 0x3400
+priv const RIFLES: u64 = collector.designs.FREE + 0x3800
+priv const DESIGN: u64 = (4u64 << 32) | 52
+priv const GENERAL_HANDLE: u64 = (3u64 << 32) | 4713
+/// Where the game keeps his number for the night, and how much a headquarters wants.
+priv const NIGHT: u64 = GENERAL + 0x270
+priv const AMOUNT: u64 = WANTED + 8
+
+priv fn handle(which: u64) -> u64 { (which + 5) << 32 | 53 }
+priv fn root(which: u64) -> engine.army.OrdersGroupRoot { engine.army.OrdersGroupRoot { pointer: ARMIES[which], handle: handle(which), country: 1 } }
+
+/// Two armies: the first has a general and raises a headquarters, the second has neither.
+priv fn world() -> collector.designs.Made {
+    let made = collector.designs.Made.world(1)
+    for which in 0u64..2 {
+        made.put_table(ARMIES[which], engine.army.OrdersGroup.VTABLE_RVA)
+        made.put_64(ARMIES[which] + engine.army.OrdersGroup.HANDLE.offset, handle(which))
+        made.put_32(ARMIES[which] + engine.army.OrdersGroup.COUNTRY.offset, 1)
+    }
+    made.put_64(ARMIES[0] + engine.army.OrdersGroup.LEADER.offset, GENERAL)
+    made.put_table(GENERAL, engine.army.ArmyLeader.VTABLE_RVA)
+    made.put_64(GENERAL + engine.army.UnitLeader.TYPE.offset, GENERAL_HANDLE)
+    made.put_i64(NIGHT, -20)
+    // One terrain, with his numbers for attack and movement in it.
+    made.put_header(GENERAL + 0x248, GENERAL + 0x1100, 1)
+    made.put_i64(GENERAL + 0x1100 + engine.army.SubUnitDefinition.UNIT_ADJUSTER_ATTACK.offset, 11)
+    made.put_i64(GENERAL + 0x1100 + engine.army.SubUnitDefinition.UNIT_ADJUSTER_MOVEMENT.offset, 12)
+
+    made.put_64(ARMIES[0] + engine.land.TemplateHqContext.HOLDER.offset, HOLDER)
+    made.put_64(ARMIES[0] + engine.army.OrdersGroup.HQ_TEMPLATE.offset, DESIGN)
+    made.put_8(ARMIES[0] + engine.army.OrdersGroup.DEPLOYMENT_PENDING.offset, 1)
+    made.put_table(HOLDER, exe.Rva { at: 0x2a963c8 })
+    made.put_table(HOLDER + 0x18, exe.Rva { at: 0x2a96400 })
+    made.put_32(HOLDER + engine.land.TemplateHqContext.OWNER.offset, 1)
+    made.put_table(HOLDER + 0x28, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.put_table(HOLDER + 0x68, exe.Rva { at: 0x2807538 })
+    made.put_header(HOLDER + 0x70, WANTED, 1)
+    made.put_64(WANTED, RIFLES)
+    made.put_i64(AMOUNT, 10)
+    made.put_table(RIFLES, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.put_32(RIFLES + engine.equipment.EquipmentType.TOKEN.offset, 41)
+    made
+}
+priv fn context(amount: i64) -> record.tables.base.TemplateHqContext {
+    let deployment = record.tables.base.HqDeployment { country: 1, priority: 0, allow_zero: 0, assembled_manpower: 0, requested_manpower: 0, order: 0, requisitioned: 0 }
+    record.tables.base.TemplateHqContext { target: DESIGN, deployed: 0, queued: 1, deployment: .Some(deployment), equipment: [], required: [record.tables.base.HqRequirement { token: 41, amount }] }
+}
+/// The row of the first army, with what its general adds at night and what its headquarters wants. How long he is on his way is missing: this game has no registry to find him in.
+priv fn first(night: i64, wants: Option<i64>) -> record.tables.domains.presentation.OrdersGroupCounterInputRow {
+    record.tables.domains.presentation.OrdersGroupCounterInputRow {
+        group: handle(0), withdrawing: 0, hq_distance: .Value(.Some(0)), leader_enroute_days: .Value(.None), border_war_presence: .Value(.Some(0)), invasion_source_distance: .Value(.Some(0)), attack: .Value(record.rows.Witnessed { value: .None })
+        commander_attack: .Value(.Some(.Some(record.tables.base.CommanderAttackStats { leader: GENERAL_HANDLE, terrain: [11], fort: 0, river: 0, snow: 0, night })))
+        commander_movement: .Value(.Some(.Some(record.tables.base.CommanderMovementStats { terrain: [12] }))), hq_nearest_front: .Value(.Some(0))
+        template_context: .Value(if wants is .Some(amount) { .Some(context(amount)) } else { .None })
+    }
+}
+
+priv fn play(mut unit: Groups, hour: i32, count: u64, made: collector.designs.Made) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = collector.observe.events.market.At { game: collector.designs.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+        let times = collector.timing.TableTimes.new()
+        let roots = [root(0), root(1)]
+        unit.walk(at, roots[..count], .Rows(count), mut times)
+        let told = unit.tell(at, collector.projection.Stretch.from_hour(1, 20), mut times)
+        unit.settled()
+        told
+    }
+}
+
+/// Some hours of the game, for the test of `collector.designs`. From Rust's `fresh_only_hq_context_rereads_without_certificates_and_preserves_native_refusals`.
+fn scenario() needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let made = world()
+    let unit = Groups.new()
+    let watch = collector.designs.templates.HEADQUARTERS
+    let told = play(mut unit, 20, 2, made)
+    assert told is .Whole(rows) && rows.len() == 2 && rows[0] == first(-20, .Some(10))
+    assert told is .Whole(rows) && rows[1].commander_attack == .Value(.Some(.None)) && rows[1].commander_movement == .Value(.Some(.None)) && rows[1].template_context is .Value(.Some(own)) && own.deployment.is_none() && own.target == 0
+    assert play(mut unit, 21, 2, made) == .Same { on: 20 }
+
+    // Nobody says that the headquarters wants something else, but the general is read at every hour.
+    made.put_i64(AMOUNT, 30)
+    assert play(mut unit, 22, 2, made) == .Same { on: 21 }
+    made.put_i64(NIGHT, 5)
+    assert play(mut unit, 23, 2, made) == .Changed { on: 22, rows: [first(5, .Some(10))], gone: [], kept: [] }
+    watch.touch_also(HOLDER)
+    assert play(mut unit, 24, 2, made) == .Changed { on: 23, rows: [first(5, .Some(30))], gone: [], kept: [] }
+    watch.touch_also(ARMIES[0])
+    assert play(mut unit, 25, 2, made) == .Same { on: 24 }
+
+    // What can't be read is tried again when somebody touches it.
+    made.put_64(HOLDER, 0)
+    watch.touch_also(HOLDER)
+    assert play(mut unit, 26, 2, made) == .Changed { on: 25, rows: [first(5, .None)], gone: [], kept: [] }
+    made.put_table(HOLDER, exe.Rva { at: 0x2a963c8 })
+    assert play(mut unit, 27, 2, made) == .Same { on: 26 }
+    watch.touch_also(HOLDER)
+    assert play(mut unit, 28, 2, made) == .Changed { on: 27, rows: [first(5, .Some(30))], gone: [], kept: [] }
+
+    // The second army goes and comes back. The third hour has no list of armies at all.
+    assert play(mut unit, 29, 1, made) == .Changed { on: 28, rows: [], gone: [uint.U128.from_u64(handle(1))], kept: [] }
+    assert play(mut unit, 30, 2, made) is .Changed { rows, .. } && rows.len() == 1 && rows[0].group == handle(1)
+    made.put_64(ARMIES[1], 0)
+    assert play(mut unit, 31, 2, made) == .Unavailable("plan group vtable mismatch")
+    made.put_table(ARMIES[1], engine.army.OrdersGroup.VTABLE_RVA)
+    assert play(mut unit, 32, 2, made) is .Whole(rows) && rows.len() == 2 && rows[0] == first(5, .Some(30))
+}
+
+test "without the list of armies the table says why, and without a walk nothing" {
+    let unit = Groups.new()
+    let at = collector.observe.events.market.At { game: 0, world: 1, hour: 20, look: 1, is_forced: false }
+    let stretch = collector.projection.Stretch.from_hour(1, 20)
+    let times = collector.timing.TableTimes.new()
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert unit.tell(at, stretch, mut times) is .NotRead
+        unit.walk(at, [], .Unavailable("orders registry header invalid"), mut times)
+        assert unit.tell(at, stretch, mut times) == .Unavailable("orders registry header invalid")
+        assert unit.missed(at, stretch, "the game was busy") == .Unavailable("the game was busy")
+    }
+}

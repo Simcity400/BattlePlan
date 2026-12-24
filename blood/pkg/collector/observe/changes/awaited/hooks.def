@@ -1,4 +1,0 @@
-FAMILY(template_changes, "template_changes", OPTIONAL)
-FAMILY(ship_model_changes, "ship_model_changes", OPTIONAL)
-FAMILY(equipment_destruction, "equipment_destruction", OPTIONAL)
-FAMILY(local_subunit_changes, "local_subunit_changes", OPTIONAL)

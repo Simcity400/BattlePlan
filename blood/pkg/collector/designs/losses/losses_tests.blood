@@ -1,0 +1,205 @@
+namespace collector.designs.losses
+
+/// A design by its handle. Where it lies follows from that.
+priv fn row(design: u64, amount_raw: i64) -> engine.equipment.EquipmentEntryRow { engine.equipment.EquipmentEntryRow { source_ordinal: 0, variant_handle: design, amount_raw, variant_pointer: design * 16 } }
+priv const ARMY: u64 = 0x7000
+priv const OTHER: u64 = 0x8000
+priv const STOCK: u64 = 0x9000
+priv const DIVISION: u64 = 501
+priv const SECOND: u64 = 502
+priv const OVERRUN: Reason = Reason { cause: .DivisionOverrun }
+priv const DISBANDED: Reason = Reason { cause: .DivisionDisbanded }
+
+/// A ledger that has seen a whole hour already.
+priv fn seasoned() -> Ledger {
+    let ledger = Ledger.new()
+    let first = ledger.end_hour(false)
+    assert first is .Partial
+    let second = ledger.end_hour(true)
+    assert second is .Rows(entries) && entries.is_empty()
+    ledger
+}
+/// Plays these on one thread and ends the hour.
+priv fn hour_of(mut ledger: Ledger, move items: Vec<Item>) -> HourEnd {
+    let number: u64 = 0
+    for item in move items {
+        number += 1
+        ledger.play(number, 1, move item)
+    }
+    ledger.end_hour(true)
+}
+priv fn lost(country: u32, cause: game.values.equipment_destruction.Cause, design: u64, amount: i64) -> Entry { Entry { country, reason: Reason { cause }, design, amount } }
+priv fn gone(reason: Reason) -> Entry { Entry { country: 3, reason, division: DIVISION } }
+priv fn delete(reason: Option<Reason>) -> Item { .Delete { army: ARMY, division: DIVISION, owner: 3, lender: 0, reason } }
+priv fn discard(rows: [engine.equipment.EquipmentEntryRow]) -> Item { .Discard { army: ARMY, division: DIVISION, direct: .None, is_first: true, rows: .Some(.Ok(rows.to_vec())), in_merge: false, while_looking: false } }
+
+test "a division that was marked to go takes its equipment along, for the reason that was given then" {
+    let ledger = seasoned()
+    let items: Vec<Item> = [.Queue { army: ARMY, division: DIVISION, reason: OVERRUN }, delete(.None), discard([row(7, 50), row(8, 0), row(7, 4)]), .Discarded(ARMY), .ScopeEnds { army: ARMY, has_scope: true }]
+    assert hour_of(mut ledger, move items) is .Rows(entries) && entries == [gone(OVERRUN), lost(3, .DivisionOverrun, 7, 54)]
+    // It is gone, so the same handle isn't marked any more.
+    assert hour_of(mut ledger, [delete(.None), discard([]), .Discarded(ARMY), .ScopeEnds { army: ARMY, has_scope: true }]) is .Rows(entries) && entries == [gone(Reason {})]
+    assert ledger.status.unknown_callers == 1 && ledger.status.handed_over == 3
+}
+
+test "a mark speaks only for the division that it was given to" {
+    let ledger = seasoned()
+    let handed = Reason { disposition: .HqTransferred }
+    let items: Vec<Item> = [.Queue { army: ARMY, division: SECOND, reason: handed }, .Variant { army: ARMY, division: SECOND, owner: 3, design: 7, lost: 4 }, .Variant { army: ARMY, division: DIVISION, owner: 3, design: 7, lost: 9 }]
+    assert hour_of(mut ledger, move items) is .Rows(entries) && entries == [lost(3, .Attrition, 7, 9)]
+}
+
+test "who was marked before anybody looked costs one hour" {
+    let ledger = Ledger.new()
+    assert ledger.end_hour(false) is .Partial
+    let read = hour_of(mut ledger, [delete(.None), discard([row(7, 50)]), .Discarded(ARMY), .ScopeEnds { army: ARMY, has_scope: true }])
+    assert read is .Unavailable(why) && why == "queued division provenance is unavailable; interval is partial"
+    assert hour_of(mut ledger, []) is .Rows(entries) && entries.is_empty()
+}
+
+test "what goes back into the stockpile is no loss, but for what the game rounds away" {
+    let ledger = seasoned()
+    let items: Vec<Item> = [
+        delete(.Some(DISBANDED)), .Begins(.Return)
+        .ReturnBasis { site: .Return, army: ARMY, division: DIVISION, owner: 3, rows: [row(7, 50), row(8, 20)], reserves: Stock { pool: STOCK, owner: 3, rows: [row(7, 1000), row(9, 5)] } }
+        // Of the ninth design somebody else has taken some, which isn't this division's doing.
+        .ReturnEnds { site: .Return, division: DIVISION, rows: [row(7, 1048), row(8, 20), row(9, 1)] }
+        discard([]), .Discarded(ARMY), .ScopeEnds { army: ARMY, has_scope: true }
+    ]
+    assert hour_of(mut ledger, move items) is .Rows(entries) && entries == [gone(Reason { cause: .DivisionDisbanded, disposition: .Returned }), lost(3, .DivisionDisbanded, 7, 2)]
+    assert ledger.credits.all.is_empty()
+}
+
+test "a credit stands over the hours, and is worth nothing once something was missed" {
+    for is_missed in [false, true] {
+        let ledger = seasoned()
+        let back: Vec<Item> = [
+            .Begins(.HqReturn), .ReturnBasis { site: .HqReturn, army: ARMY, division: DIVISION, owner: 3, rows: [row(7, 50)], reserves: Stock { pool: STOCK, owner: 3, rows: [] } }
+            .ReturnEnds { site: .HqReturn, division: DIVISION, rows: [row(7, 45)] }
+        ]
+        assert hour_of(mut ledger, move back) is .Rows(entries) && entries.is_empty()
+        // While it only stands in the books nothing that goes out of its pool is a loss.
+        let more: Vec<Item> = [.Variant { army: ARMY, division: DIVISION, owner: 3, design: 7, lost: 9 }]
+        if is_missed { more.push(.Refused { site: .Paradrop, why: "gone", army: OTHER, division: 0 }) }
+        let read = hour_of(mut ledger, move more)
+        assert if is_missed { read is .Unavailable("gone") } else { read is .Rows(entries) && entries.is_empty() }
+        let end = hour_of(mut ledger, [delete(.Some(DISBANDED)), discard([row(7, 50)]), .Discarded(ARMY), .ScopeEnds { army: ARMY, has_scope: true }])
+        if is_missed { assert end is .Unavailable(why) && why == SKIPPED } else { assert end is .Rows(entries) && entries == [gone(DISBANDED), lost(3, .DivisionDisbanded, 7, 5)] }
+    }
+}
+
+test "divisions that become one lose only what is nowhere afterwards" {
+    let ledger = seasoned()
+    let armies: Vec<Merged> = [Merged { army: ARMY, division: DIVISION, owner: 3, rows: [row(7, 10)] }, Merged { army: OTHER, division: SECOND, owner: 3, rows: [row(7, 5), row(8, 4)] }]
+    let items: Vec<Item> = [
+        .Begins(.Merge)
+        .MergeBasis { survivor: ARMY, division: DIVISION, owner: 3, armies: move armies, deliveries: [Delivery { stock: STOCK, pool: 0xa000, rows: [row(11, 6)] }], main: STOCK, stocks: [Stock { pool: STOCK, owner: 3, rows: [row(7, 100), row(9, 1)] }] }
+        // What goes in between belongs to the merge.
+        .Delete { army: OTHER, division: SECOND, owner: 3, lender: 0, reason: .Some(Reason { disposition: .Merged }) }, .Nested { site: .Land, army: OTHER, division: SECOND }
+        .Discard { army: OTHER, division: SECOND, direct: .None, is_first: true, rows: .None, in_merge: true, while_looking: true }, .Discarded(OTHER), .ScopeEnds { army: OTHER, has_scope: true }
+        .MergeEnds { division: DIVISION, rows: [row(7, 12), row(8, 4)], stocks: [Stock { pool: STOCK, owner: 3, rows: [row(7, 102), row(9, 70), row(11, 6)] }] }
+    ]
+    let merged = Entry { country: 3, reason: Reason { disposition: .Merged }, division: SECOND }
+    assert hour_of(mut ledger, move items) is .Rows(entries) && entries == [merged, lost(3, .DivisionMerged, 7, 1)]
+}
+
+test "two threads that write into one stockpile leave nobody to say who took what" {
+    let ledger = seasoned()
+    let number: u64 = 0
+    for (thread, army, division) in [(1u32, ARMY, DIVISION), (2, OTHER, SECOND)] {
+        ledger.play(number + 1, thread, .Begins(.HqReturn))
+        ledger.play(number + 2, thread, .ReturnBasis { site: .HqReturn, army, division, owner: 3, rows: [row(7, 50)], reserves: Stock { pool: STOCK, owner: 3, rows: [] } })
+        number += 2
+    }
+    ledger.play(5, 1, .ReturnEnds { site: .HqReturn, division: DIVISION, rows: [row(7, 55)] })
+    ledger.play(6, 2, .ReturnEnds { site: .HqReturn, division: SECOND, rows: [row(7, 55)] })
+    assert ledger.end_hour(true) is .Unavailable(why) && why == SHARED_POOL
+    assert ledger.status.contested_pools == 1 && ledger.status.contested_pool == .Some(ContestedPool { reason: SHARED_POOL, site_index: 17, other_site_index: 17, pool: STOCK, country: 3 })
+}
+
+test "rows are summed up, and a division goes once" {
+    let entries = [lost(3, .LandCombat, 7, 5), lost(1, .Attrition, 7, 2), lost(3, .LandCombat, 7, -5), lost(3, .LandCombat, 6, 1), gone(OVERRUN)]
+    let (sums, divisions) = rows_of(entries)?
+    assert sums.len() == 2 && sums[0].country == 1 && sums[0].amount_raw == 2 && sums[1].variant == 6 && sums[1].coverage == .Value(.Complete)
+    assert divisions == [record.tables.domains.economy.DivisionEquipmentDeletionRow { division_handle: DIVISION, country: 3, expeditionary_owner: 0, disposition: .Loss, cause: .Some(.DivisionOverrun) }]
+    // One that was lent out may come back and be deleted within the hour.
+    let handed = Entry { country: 3, reason: Reason { disposition: .VolunteerTransferred }, division: DIVISION }
+    assert rows_of([handed, gone(OVERRUN)])?.1.len() == 1 && (try rows_of([gone(OVERRUN), handed])).is_err()
+}
+
+// ---- From the hook to the table ----
+
+priv const UNIT: u64 = collector.designs.FREE
+priv const DESIGN: u64 = collector.designs.FREE + 0x1000
+priv const UNIT_HANDLE: u64 = (9u64 << 32) | 2
+priv const DESIGN_HANDLE: u64 = (4u64 << 32) | 70
+priv fn division_with(amount: i64) -> collector.designs.Made {
+    let made = collector.designs.Made.world(1)
+    let pool = UNIT + engine.army.Army.EQUIPMENT_POOL.offset
+    made.put_table(UNIT, engine.army.Army.VTABLE_RVA)
+    made.put_table(UNIT + engine.army.Army.SECONDARY_BASE.offset, engine.army.Army.SECONDARY_VTABLE_RVA)
+    made.put_64(UNIT + engine.army.Unit.HANDLE.offset, UNIT_HANDLE)
+    made.put_32(UNIT + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.put_header(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, UNIT + 0x800, 1)
+    made.put_64(UNIT + 0x800, DESIGN)
+    made.put_i64(UNIT + 0x808, amount)
+    made.put_table(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.put_64(DESIGN + 8, DESIGN_HANDLE)
+    made
+}
+/// The events of a fight that leaves so much of a hundred, and one of a hook that nobody here hears.
+priv fn fight(left: i64) -> Vec<[u64; 6]> needs { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, exe.sites.Sites, engine.memory.Known } {
+    // The way back into the function that fights on land.
+    let call = collector.core.Call.made(.LandEquipmentLoss, 0xce7bb8, [UNIT, 1, 0, 0, 0, 0, 0, 0])
+    provide { engine.memory.Memory.Recorded(division_with(100).image()) } { assert do_step(mut call, .PoolBegins(.Land)) }
+    provide { engine.memory.Memory.Recorded(division_with(left).image()) } { assert do_step(mut call, .LandEnds) }
+    collector.observe.events.notes.Told.taken()
+}
+test "a fight that costs equipment is told once, and one that costs nothing not at all" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert fight(100).is_empty()
+        let told = fight(40)
+        assert told.len() == 1
+        let losses = Losses.new()
+        let hook = std.arena.Ordinal.index<collector.timing.Hook>(.LandEquipmentLoss).to_u32()
+        let events: [collector.core.Event; 1] = [collector.core.Event { number: 8, hook, thread: 1, fields: told[0], world: 1 }]
+        let times = collector.timing.TableTimes.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 20)
+        let at = collector.observe.events.market.At { game: 0, world: 1, hour: 20, look: 1, is_forced: false }
+        let all = Hooks { has_losses: true, no_deletions: .None }
+        let tables = losses.tell(at, [], stretch, all, mut times)
+        assert tables.losses is .Whole(rows) && rows.len() == 1 && rows[0].coverage == .Value(.PartialInterval) && tables.deletions is .Unavailable(_)
+        at.hour = 21
+        tables = losses.tell(at, events, stretch, Hooks { has_losses: true, no_deletions: .Some("division_discard: withheld") }, mut times)
+        assert tables.losses is .Changed { rows, .. } && rows.any({ one => one.country == 1 && one.cause == .LandCombat && one.variant == DESIGN_HANDLE && one.amount_raw == 60 })
+        assert tables.losses is .Changed { rows, .. } && rows[0].coverage == .Value(.SupplementalUnavailable) && tables.deletions == .Unavailable("division_discard: withheld")
+        // The frame was lost, so the event comes once more, but it isn't played again.
+        at.hour = 22
+        tables = losses.tell(at, events, stretch, all, mut times)
+        assert tables.losses is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2 && tables.deletions == .Whole([])
+        at.hour = 23
+        tables = losses.tell(at, [], stretch, Hooks { has_losses: false, no_deletions: .None }, mut times)
+        assert tables.losses is .Unavailable(_) && tables.deletions is .Unavailable(_) && losses.status().handed_over == 1
+    }
+}
+
+/// What the game's merge gets: the division that stays, and a list of the others, which is empty here.
+priv const COMMAND: u64 = collector.designs.FREE + 0x2000
+test "the division that stays is known when the merge has cleared its command" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let made = division_with(0)
+        made.put_elsewhere(engine.world.GameState.SINGLETON_RVA.at, collector.designs.GAME)
+        made.put_64(COMMAND, UNIT)
+        let call = collector.core.Call.made(.DivisionMerge, 0, [COMMAND, 0, 0, 0, 0, 0, 0, 0])
+        provide { engine.memory.Memory.Recorded(made.image()) } { assert do_step(mut call, .MergeBegins) }
+        made.put_64(COMMAND, 0)
+        provide { engine.memory.Memory.Recorded(made.image()) } { assert do_step(mut call, .MergeEnds) }
+        let told = collector.observe.events.notes.Told.taken()
+        assert told.len() == 3
+        let texts: Vec<u64> = []
+        assert item_of(told[1], mut texts) is .MergeBasis { survivor, division, armies, .. } && survivor == UNIT && division == UNIT_HANDLE && armies.len() == 1
+        assert item_of(told[2], mut texts) is .MergeEnds { division, rows, stocks } && division == UNIT_HANDLE && rows.len() == 1 && stocks.is_empty()
+        for text in texts { collector.memory.let_go(text) }
+    }
+}
