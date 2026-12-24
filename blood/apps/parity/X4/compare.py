@@ -12,7 +12,7 @@ facts   every technique of every shader file with every set of defines the app h
 words   walk.py over the words of every form of every program, those `facts` kept for --texts
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
-order   the store: nothing is compiled twice, a second start compiles nothing, a damaged file is made again
+order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged file is made again
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
@@ -241,10 +241,10 @@ def main():
                     data = bytearray(victim.read_bytes()); data[len(data) // 2] ^= 1; victim.write_bytes(data)
             texts, waiting = int(told_lines[0][0].split(" ")[0]), int(told_lines[0][0].split(" ")[2])
             files = len(list(held.iterdir()))
-            right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(" 0 waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and told_lines[2][1].startswith(f"compiled 1, from files {files - 1},") and files <= waiting <= texts
+            right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(f" {waiting - files} waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and told_lines[2][1].startswith(f"compiled 1, from files {files - 1},") and files <= waiting <= texts
             for line in told_lines:
                 print("  " + "; ".join(line))
-            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} files")
+            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} files, {waiting - files} that DXC refuses")
             count, found = 0 if right else 1, collections.Counter()
             if not told_lines[2][1].startswith("compiled 1,"):
                 found["order damaged"] = 1
