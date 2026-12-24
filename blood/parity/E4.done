@@ -1,0 +1,35 @@
+commit     35c7bc804d, with the joined branch and blood/E1 merged last
+reference  19f46a0997; the readers of its crates over recorded runs of the game (build 1.20.2.1), by `trace-replay countries` of
+           the branch blood/E4-reference, 6d00378763
+compiler   the pin of blood/toolchain/pin.toml, still without our patches. The patched compiler of 2026-12-24 accepts
+           pkg/engine/country in `check`; nothing was built or run with it
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python blood/apps/parity/E4/compare.py OUT --game DIR --rust trace-replay --blood parity_e4 TRACE
+    the day, 26 hours:  1372994 lines of 65 tables, 239933 of them of hours at which the collector read all of it, 0 differ
+    the paused game:    54815 lines of 34 tables, 54815 of them of hours at which the collector read all of it, 0 differ
+... --from 25 --seed 1001 --seeds 200, on 6da86b6b74, not repeated after the last merges
+    the last hour:      58812 lines of 62 tables, 4539 of them of hours at which the collector read all of it, 0 differ
+The other lines of the day stand on bytes that the collector last read at an earlier hour. Both sides read the same bytes, so
+they compare the readers, not the values of that hour. Among the lines are 7,800 tables read with damaged memory, 3,288 of them
+with another answer than the whole memory gives; rows and the words of every refusal are equal.
+
+wrong values: 26 in 20 files of the folder, 25 found by the comparison (22 on fc668613ac, the others on 6da86b6b74). The 26th, which wars show a country's strength to the
+player, needs a war of the player's country, and the recorded player has none; the unit test of it stands in
+war_overview_tests.blood, and it was not run against the wrong value.
+
+blood test pkg/engine/country: 116 passed. With --guard, with BLOOD_RT_SCRUB=1 and with BLOOD_CPU=generic 115 passed on 6da86b6b74;
+the 116th, "a quarter of the countries in each hour ..", came later and passed alone in these three ways.
+Rust tests that are not ported: those of storage, sizes and how often something is read; those that compare two ways of Rust
+where there is one here; those of functions that no product code uses (goals::walk, co_belligerents*, zero_relation, the
+matrix walk of subjects); and links and relations of a country in slot 70,000.
+
+compared, but empty in both runs, so that only unit tests reach their rows: troops sent and hosted, civil wars, advisors,
+countries that sent each other something, naval bases of the reserved country, a modifier on rivers.
+reached by unit tests only: CountryAhead, RosterSnapshot, Known.Snapshot, CountryReader.{of_pointer, verify_canonical_pointer},
+Country.reserved_from_array, Country.walk_counter_inputs_carried, WarRelationGoalsMutations.sites, RelationStatusBaseline with
+marks, DiscoveryCache when it carries, RelationStatus.abort_shards, ZeroSubjectInputs.read_refusal.
+reached by nothing: RelationSubject.unavailable, which only makes a value.
+catch_unwind: none in the product code of these crates. One Rust test uses it: a walk that ends in a panic must leave no
+baseline. Here `prepare` takes the token out before anything is read, so an interrupted walk leaves none either.
+speed: not timed. Linux: not run.
