@@ -24,6 +24,8 @@ pub struct TableAt {
     whole: Stand
     stood: record.hour.Held
     has_rows: bool
+    /// Of a table that was read in part: a number that is not 0 for each row that the recorder read in this hour.
+    marks: record.file.Plane
     /// Whether it was brought to the hour of the tables around it. Any other must not be looked at.
     is_current: bool
     /// The rows that somebody said to look at, if not all. The others never show, so asking for one stops the program.
@@ -109,6 +111,11 @@ pub fn TableAt.rows(table: TableAt) -> Vec<u32> {
 }
 @inline
 pub fn TableAt.holds(table: TableAt, row: u32) -> bool { if table.came is .Some(hour) { hour.0 <= row && row < hour.1 } else { table.alive.state(row.to_u64()) == .Value } }
+/// Whether the recorder read this row in this hour. Of a table that is there in part it may show rows as they were read before.
+pub fn TableAt.witnessed(table: TableAt, row: u32) -> bool {
+    if table.stand != .InPart || table.marks.len() == 0 { return true }
+    table.marks.state(row.to_u64()) == .Value && table.marks.numbers[row.to_u64()] != 0
+}
 /// The key of a row, also of one that is gone.
 @inline
 pub fn TableAt.key(table: TableAt, row: u32) -> record.file.Key { table.keys[row.to_u64()] }
@@ -213,7 +220,7 @@ pub fn wanted(fields: [Field]) -> Vec<Wanted> {
 
 /// A table before anything of it is read.
 fn TableAt.nothing(table: u16, stand: Stand) -> TableAt {
-    TableAt { stand, whole: stand, table, keys: [], by_key: [], alive: record.file.Plane.unrecorded(.Number, 0), fields: [], planes: [], places: [], stood: record.hour.Held.EVER, has_rows: false, is_current: true }
+    TableAt { stand, whole: stand, table, keys: [], by_key: [], alive: record.file.Plane.unrecorded(.Number, 0), fields: [], planes: [], places: [], stood: record.hour.Held.EVER, has_rows: false, marks: record.file.Plane.unrecorded(.Number, 0), is_current: true }
 }
 /// The rows of a table in a run, before anything of them is read.
 fn TableAt.keyed(table: u16, move keys: Vec<record.file.Key>) -> TableAt {
@@ -227,7 +234,7 @@ fn TableAt.with(wanted: Wanted, stand: Stand, move keys: Vec<record.file.Key>, m
     let places: Vec<u16> = [NOWHERE for _ in 0..if count == 0 { 0 } else { wanted.fields[count - 1].column.to_u64() + 1 }]
     for at in 0..count { places[wanted.fields[at].column.to_u64()] = at.to_u16() }
     let by_key = order_of(keys)
-    TableAt { stand, whole: stand, table: wanted.table, keys: move keys, by_key: move by_key, alive: move alive, fields: wanted.fields.clone(), planes: move planes, places: move places, stood: record.hour.Held.EVER, has_rows: true, is_current: true }
+    TableAt { stand, whole: stand, table: wanted.table, keys: move keys, by_key: move by_key, alive: move alive, fields: wanted.fields.clone(), planes: move planes, places: move places, stood: record.hour.Held.EVER, has_rows: true, marks: record.file.Plane.unrecorded(.Number, 0), is_current: true }
 }
 /// The rows by key. Most tables number their rows so already.
 priv fn order_of(keys: [record.file.Key]) -> Vec<u32> {

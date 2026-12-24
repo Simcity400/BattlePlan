@@ -18,15 +18,15 @@ const UNREAD: str = "This hour was not recorded"
 /// The pages of all questions at an hour of a line of history, each at its place. One that shows something else than before gets a new
 /// version. `loads`: the hours at which the line goes on from a save.
 pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], line: record.hour.Line, loads: [i32], questions: [PageQuestion], hour: i32, mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let runs: Vec<facts.kit.RunHours> = [facts.kit.RunHours { run: stretch.run, first: stretch.first, last: stretch.last } for stretch in line.stretches if stretch.first <= hour]
-    let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
-    let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[runs.len() - 1].run }, hour }
     out.pages.truncate(questions.len())
     for place in 0..questions.len() {
         let question: view PageQuestion = questions[place]
+        let runs = runs_until(line, question.hour ?? hour)
+        let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
+        let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[runs.len() - 1].run }, hour: question.hour ?? hour }
         if place < out.pages.len() {
             let given: view GivenPage = out.pages[place]
-            if given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && given.page.answer.held.holds(hour) {
+            if given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && given.page.answer.held.holds(at.hour) {
                 out.pages[place].page.answer.at = at
                 continue
             }
@@ -43,6 +43,14 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         out.pages[place].line = line.id
         out.pages[place].page = move page
     }
+}
+priv fn runs_until(line: record.hour.Line, hour: i32) -> Vec<facts.kit.RunHours> { [facts.kit.RunHours { run: stretch.run, first: stretch.first, last: stretch.last } for stretch in line.stretches if stretch.first <= hour] }
+/// How many rows of a log are found under each value of an indexed column at an hour, by value. Nothing for a log that nobody made ready.
+pub fn count_log(found: [Found], line: record.hour.Line, dataset: Dataset, column: u8, hour: i32) -> Vec<(u64, u64)> {
+    let runs = runs_until(line, hour)
+    let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
+    if !places.all({ own => own < found.len() && dataset.log_rows(found[own]) is .Some(_) }) { return [] }
+    facts.kit.count_chosen(FoundLog { dataset, found, places: places.view_of() }, runs, hour, column)
 }
 /// A log that nobody made ready, or that is none.
 priv fn no_page(dataset: Dataset, at: record.file.RunHour) -> facts.kit.Page {
