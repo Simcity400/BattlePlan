@@ -1,0 +1,103 @@
+namespace engine.equipment
+
+const REGISTRY_TABLE: u64 = 0x1_0000
+const REGISTRY_ENTRIES: u64 = 0x1_1000
+
+fn registry_root(kind: u32) -> u64 {
+    if kind < 100 { ReferenceRegistry.LOW_ROOTS_RVA.at + kind.to_u64() * 8 } else if kind < 0x1269 { ReferenceRegistry.MID_ROOT_RVA.at } else { ReferenceRegistry.HIGH_ROOT_RVA.at }
+}
+/// The registry's table for a type, with room for 8 objects and none in it.
+fn Made.table(mut made: Made, kind: u32) {
+    made.room(registry_root(kind), 8)
+    made.word(registry_root(kind), REGISTRY_TABLE)
+    made.room(REGISTRY_TABLE, 32)
+    made.word(REGISTRY_TABLE + ReferenceRegistry.ENTRIES, REGISTRY_ENTRIES)
+    made.half(REGISTRY_TABLE + ReferenceRegistry.MASK.offset, 7)
+    made.byte(REGISTRY_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.room(REGISTRY_ENTRIES, 14 * engine.parts.ReferenceBucket.STRIDE)
+    made.byte(REGISTRY_ENTRIES + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+}
+/// Where a handle belongs in that table.
+@overflow(wrap)
+fn registry_place(handle: u64) -> u64 {
+    let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
+    ((hash >> 32) ^ (hash & 0xffff_ffff)) & 7
+}
+fn Made.entry(mut made: Made, place: u64, distance: u8, handle: u64, object: u64) {
+    let bucket = REGISTRY_ENTRIES + place * engine.parts.ReferenceBucket.STRIDE
+    made.byte(bucket + engine.parts.ReferenceBucket.DISTANCE.offset, distance)
+    made.word(bucket + engine.parts.ReferenceBucket.TYPE.offset, handle)
+    made.word(bucket + engine.parts.ReferenceBucket.OBJECT.offset, object)
+}
+priv fn resolved(made: Made, handle: u64) -> Result<Option<u64>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try ReferenceRegistry.resolve(handle) }
+}
+
+test "a handle of every kind of type is found, also behind its own place" {
+    for kind in [0u32, 53, 99, 100, 0x1268, 0x1269, std.u32.MAX] {
+        let handle = (0xffff_ffffu64 << 32) | kind.to_u64()
+        let made = Made.new()
+        made.table(kind)
+        let place = registry_place(handle)
+        made.entry(place, 1, handle ^ (1 << 32), 0x9999)
+        made.entry(place + 1, 2, handle, 0x8888)
+        made.half(REGISTRY_TABLE + ReferenceRegistry.COUNT.offset, 2)
+        for object in [0x8888u64, 0] {
+            made.entry(place + 1, 2, handle, object)
+            let expected: Option<u64> = if object == 0 { .None } else { .Some(object) }
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                assert ReferenceRegistry.resolve(handle)? == expected
+                let kept = HeaderResolver {}
+                assert !kept.holds(handle) && kept.resolve(handle)? == expected && kept.holds(handle) && kept.resolve(handle)? == expected
+                let scoped = ScopedResolver.new()
+                assert scoped.resolve(handle)? == expected && scoped.resolve(handle)? == expected
+                assert ReferenceRegistry.entry_count(kind)? == 2
+                // Somebody who copies the first bucket himself gets the same answer.
+                let .Some((header, cell, _)) = kept.first_cell(handle)? else { assert false; return }
+                assert cell == REGISTRY_ENTRIES + place * engine.parts.ReferenceBucket.STRIDE
+                let bucket: [u8; 24] = [0; 24]
+                assert engine.memory.read_bytes(cell, mut bucket) && kept.resolve_gathered(header, handle, bucket)? == expected
+            }
+        }
+    }
+}
+
+test "an empty handle, an empty root and a bucket that stands nearer mean that there is no object" {
+    assert resolved(Made.new(), 0).ok() == .Some(.None)
+    let handle = (0x7654_3210u64 << 32) | 53
+    let made = Made.new()
+    made.table(53)
+    assert resolved(made, handle).ok() == .Some(.None)
+    let place = registry_place(handle)
+    made.entry(place, 1, handle ^ (1 << 32), 0x9999)
+    made.entry(place + 1, 1, handle, 0x8888)
+    assert resolved(made, handle).ok() == .Some(.None)
+    made.word(registry_root(53), 0)
+    assert resolved(made, handle).ok() == .Some(.None)
+    made.word(registry_root(53), REGISTRY_TABLE)
+    let shared = ReferenceRegistry.STATIC_EMPTY_RVA.at
+    made.word(REGISTRY_TABLE + ReferenceRegistry.ENTRIES, shared)
+    made.half(REGISTRY_TABLE + ReferenceRegistry.MASK.offset, 0)
+    made.byte(REGISTRY_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 0)
+    made.room(shared, 2 * engine.parts.ReferenceBucket.STRIDE)
+    made.byte(shared + engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    assert resolved(made, handle).ok() == .Some(.None)
+}
+
+test "wrong numbers of a table, its end mark and its buckets are refused" {
+    let handle = (42u64 << 32) | 53
+    let bucket = REGISTRY_ENTRIES + registry_place(handle) * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset
+    let sound = Made.new()
+    sound.table(53)
+    for (at, value) in [(REGISTRY_TABLE + ReferenceRegistry.COUNT.offset, 9u32), (REGISTRY_TABLE + ReferenceRegistry.MASK.offset, 6), (REGISTRY_TABLE + ReferenceRegistry.MASK.offset, std.u32.MAX)] {
+        let made = Made { rooms: sound.rooms.clone() }
+        made.half(at, value)
+        assert resolved(made, handle).is_err()
+    }
+    for (at, value) in [(REGISTRY_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 4u8), (REGISTRY_TABLE + ReferenceRegistry.OVERFLOW_DISTANCE.offset, 255), (REGISTRY_ENTRIES + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 0), (bucket, 255), (bucket, 7)] {
+        let made = Made { rooms: sound.rooms.clone() }
+        made.byte(at, value)
+        assert resolved(made, handle).is_err()
+    }
+    provide { engine.memory.Memory.Holed(move sound, bucket, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try ReferenceRegistry.resolve(handle), "reference bucket unreadable") }
+}

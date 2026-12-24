@@ -1,52 +1,414 @@
+/// The wings of every country, `CAirWing`, in the order in which the game keeps them: country by country, pool by
+/// pool. One walk reads them for the table of wings and for the game's score.
 namespace engine.air
 
 @derive(Copy)
 pub struct AirWing {}
 
-@derive(Eq)
+/// The raid that a transport wing says it flies. The game may have forgotten the raid already.
+@derive(Copy, Eq)
+pub struct RaidReference { pub raw: u64, pub resolves: bool }
+
+/// What follows from `acquired_manpower` on down to `raid_reference`, and `name`, `pool_subunit`, `map_flags` and
+/// `fuel_inputs`, the walk leaves empty for its caller.
+@derive(Copy, Eq)
 pub struct AirWingRow {
-    pub id: u64
-    pub owner: u32
-    pub owner_pointer: u64
-    pub owner_slot: u32
-    pub pool_ordinal: u32
-    pub country_override: i32
-    pub air_base: u64
-    pub base_override: u64
-    pub planes: i32
-    pub acquired_manpower: Option<i32>
-    pub exile_country: Option<i32>
-    pub mission_mask: u32
-    pub mission_region: Option<u32>
-    pub region_pointer: u64
-    pub base_range_raw: i64
-    pub ace: u64
-    pub mission_active: u8
-    pub eligibility_veto: u8
-    pub eligibility_counter: i32
-    pub eligibility_limit: i32
-    pub attached_orders_group: Option<u64>
-    pub attached_group_pointer: u64
-    pub name: Option<(u64, u64)>
-    pub pool_subunit: Option<u32>
-    pub raid_reference: Option<RaidReference>
-    pub strategic_bombing_raw: Option<i64>
-    pub replacement_setting: Option<u8>
-    pub map_flags: Option<u32>
-    pub fuel_inputs: Option<engine.equipment.AirWingFuelInputs>
+    pub id: u64 = 0
+    pub owner: u32 = 0
+    pub owner_pointer: u64 = 0
+    pub owner_slot: u32 = 0
+    pub pool_ordinal: u32 = 0
+    pub country_override: i32 = 0
+    pub air_base: u64 = 0
+    pub base_override: u64 = 0
+    pub planes: i32 = 0
+    pub acquired_manpower: Option<i32> = .None
+    pub exile_country: Option<i32> = .None
+    pub mission_mask: u32 = 0
+    pub mission_region: Option<u32> = .None
+    pub region_pointer: u64 = 0
+    pub base_range_raw: i64 = 0
+    pub ace: u64 = 0
+    pub mission_active: u8 = 0
+    pub eligibility_veto: u8 = 0
+    pub eligibility_counter: i32 = 0
+    pub eligibility_limit: i32 = 0
+    pub attached_orders_group: Option<u64> = .None
+    pub attached_group_pointer: u64 = 0
+    pub name: Option<engine.memory.Span> = .None
+    pub pool_subunit: Option<u32> = .None
+    pub raid_reference: Option<RaidReference> = .None
+    pub strategic_bombing_raw: Option<i64> = .None
+    pub replacement_setting: Option<u8> = .None
+    pub map_flags: Option<u32> = .None
+    pub fuel_inputs: Option<engine.equipment.AirWingFuelInputs> = .None
 }
 
 @derive(Copy, Eq)
-pub struct CumulativeRow { pub id: u64, pub accidents: i32, pub experience: i64 }
+pub struct AirWingSource { pub pointer: u64, pub pool: u64, pub row: AirWingRow }
 
+/// More of the wing's memory that was copied together with the row's fields, for whom it saves a reading. All of it is
+/// missing when the wing could not be copied whole.
+@derive(Copy, Eq)
+pub struct AirWingFields {
+    pub name_header: Option<[u8; 32]> = .None
+    /// The manpower that the wing took with it, and the country it is in exile from.
+    pub crew: Option<[i32; 2]> = .None
+    pub fuel: AirWingFuelWords = AirWingFuelWords {}
+    pub replacement_setting: Option<u8> = .None
+    pub raid_reference: Option<u64> = .None
+    pub pool_definition: Option<u64> = .None
+}
+
+/// What the game's score needs of a wing. `score_stat` is which mission's figures count, the list of those figures and
+/// the figure that counts without a mission.
 @derive(Eq)
 pub struct ScoreLeaf { pub id: u64, pub planes: Result<i32, engine.memory.Refused>, pub score_stat: Option<(i8, [u8; 16], i64)> }
 
-@derive(Copy, Eq)
-pub struct WingMembership { pub wing: u64, pub group: u64 }
+/// `has_ended` when the walk stopped before the last wing of its countries.
+@derive(Eq)
+pub struct AirWingWalk { pub rows: engine.memory.Outcome, pub score: engine.memory.Outcome, pub has_ended: bool }
 
-pub fn AirWing.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirWing.equipment_pool(pointer: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirWing.name_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirWing.read_wing_membership(pointer: u64, wing: AirWingRow) -> WingMembership needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirWingRow.key(row: AirWingRow) -> u64 { sys.missing() }
+priv const NO_WING_FIELD: str = "air wing field unreadable or address overflow"
+priv const NO_WING_LIST: str = "air wing roster unreadable or invalid"
+priv const NO_WING_POINTER: str = "air wing roster pointer unreadable or address overflow"
+
+/// The fields of a wing that are copied together.
+priv const WINGS: engine.memory.MovedShape<engine.parts.AirWing> = engine.memory.MovedShape.new([
+    TABLE
+    engine.parts.AirWing.SECONDARY.span(16)
+    engine.parts.AirWing.POOL.part()
+    engine.parts.AirWing.BASE_OVERRIDE.part()
+    engine.parts.AirWing.PLANE_COUNT.span(8)
+    engine.parts.AirWing.MISSION.span(56)
+    engine.memory.Part { from: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset, length: 4 }
+    engine.parts.AirWing.ELIGIBILITY_VETO.part()
+    engine.parts.AirWing.ELIGIBILITY_COUNTER.span(8)
+    engine.parts.AirWing.ACE_REFERENCE.part()
+    engine.parts.AirWing.BASE_RANGE.span(40)
+], [engine.parts.AirWing.BASE_FUEL.part(), engine.parts.AirWing.MISSION_STATS.span(28), engine.parts.AirWing.NAME.span(32), engine.parts.AirWing.ATTACHED_ORDERS_GROUP.part(), engine.parts.AirWing.COUNTRY_OVERRIDE.span(9), engine.parts.AirWing.RAID_REFERENCE.part()])
+/// With the score comes one more of the wing's own figures, behind the range.
+priv const SCORED_WINGS: engine.memory.MovedShape<engine.parts.AirWing> = engine.memory.MovedShape.new([
+    TABLE
+    engine.parts.AirWing.SECONDARY.span(16)
+    engine.parts.AirWing.POOL.part()
+    engine.parts.AirWing.BASE_OVERRIDE.part()
+    engine.parts.AirWing.PLANE_COUNT.span(8)
+    engine.parts.AirWing.MISSION.span(56)
+    engine.memory.Part { from: engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset, length: 4 }
+    engine.parts.AirWing.ELIGIBILITY_VETO.part()
+    engine.parts.AirWing.ELIGIBILITY_COUNTER.span(8)
+    engine.parts.AirWing.ACE_REFERENCE.part()
+    engine.parts.AirWing.BASE_RANGE.span(48)
+], [engine.parts.AirWing.BASE_FUEL.part(), engine.parts.AirWing.MISSION_STATS.span(28), engine.parts.AirWing.NAME.span(32), engine.parts.AirWing.ATTACHED_ORDERS_GROUP.part(), engine.parts.AirWing.COUNTRY_OVERRIDE.span(9), engine.parts.AirWing.RAID_REFERENCE.part()])
+
+/// What the walk over the countries finds, kept until there are enough wings to copy together.
+@derive(Copy)
+priv enum WingStep {
+    Owner { slot: u32, entry: Option<u64> }
+    /// A pool whose base cannot be read.
+    NoBase
+    Wing(WingPlace)
+}
+/// A wing, and what its row takes over from its pool and its country.
+@derive(Copy)
+priv struct WingPlace { wing: u64, pool: u64, definition: Option<u64>, owner: u32, owner_pointer: u64, owner_slot: u32, ordinal: u32, air_base: u64 }
+
+priv const WING_BATCH: u64 = 64
+priv const STEP_BATCH: u64 = 256
+
+priv struct WingWalk {
+    is_scored: bool
+    steps: Vec<WingStep> = []
+    wings: u64 = 0
+    /// Why there will be no more rows, and why no more scores.
+    no_rows: Option<str> = .None
+    no_score: Option<str> = .None
+    scored: u64 = 0
+    areas: Map<u64, u32> = Map.new()
+    groups: Map<u64, Option<u64>> = Map.new()
+    references: engine.equipment.ScopedResolver
+}
+
+priv fn WingWalk.fail_rows(mut walk: WingWalk, why: str) { if walk.no_rows.is_none() { walk.no_rows = .Some(why.clone()) } }
+priv fn WingWalk.fail_score(mut walk: WingWalk, why: str) { if walk.no_score.is_none() { walk.no_score = .Some(why.clone()) } }
+/// Nobody wants the next wing.
+priv fn WingWalk.is_over(walk: WingWalk) -> bool { walk.no_rows.is_some() && (!walk.is_scored || walk.no_score.is_some()) }
+
+/// Every wing of every country.
+pub fn AirWing.walk(game_state: u64, mut output: Vec<AirWingSource>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let walked = AirWing.walk_scored(game_state, 0, std.u32.MAX, false, mut output, { mut _source, _fields => () }, { _wing, _leaf => () }, { _slot, _entry => () })
+    if walked.rows is .Unavailable(why) { return refused(why)? }
+}
+
+/// The wings of the countries in the slots from `first` up to `end`. `visit` gets each row before it is kept, and may
+/// fill it. With `is_scored`, `score` gets each wing too, also when the rows are given up. `owner` hears of every slot
+/// before the slot's wings come, with the address of its air war or `.None`.
+pub fn AirWing.walk_scored(
+    game_state: u64, first: u32, end: u32, is_scored: bool, mut output: Vec<AirWingSource>
+    visit: (mut AirWingSource, AirWingFields) -> (), score: (u64, ScoreLeaf) -> (), owner: (u32, Option<u64>) -> ()
+) -> AirWingWalk needs { engine.memory.Game } {
+    let before = output.len()
+    let walk = WingWalk { is_scored, references: engine.equipment.ScopedResolver.new() }
+    let shape: view engine.memory.Shape<engine.parts.AirWing> = if is_scored { SCORED_WINGS.now() } else { WINGS.now() }
+    let roster = try walk_wing_roster(game_state, first, end, mut walk) { mut held =>
+        replay(shape, mut held, mut output, { mut source, fields => visit(mut source, fields) }, { wing, leaf => score(wing, leaf) }, { slot, entry => owner(slot, entry) })?
+    }
+    let has_ended = if roster is .Ok(over) { over } else { false }
+    if !has_ended {
+        let rest = try replay(shape, mut walk, mut output, { mut source, fields => visit(mut source, fields) }, { wing, leaf => score(wing, leaf) }, { slot, entry => owner(slot, entry) })
+        let failure: Option<str> = if rest is .Err(refused) { .Some(refused.why.clone()) } else if rest is .Ok(over) && over { .None } else if roster is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        if rest is .Ok(over) { has_ended = over }
+        if failure is .Some(why) {
+            walk.fail_rows(why)
+            walk.fail_score(why)
+            has_ended = true
+        }
+    }
+    let rows: engine.memory.Outcome = .Rows(output.len() - before)
+    if walk.no_rows is .Some(why) {
+        output.truncate(before)
+        rows = .Unavailable(why.clone())
+    }
+    let scores: engine.memory.Outcome = .Rows(walk.scored)
+    if is_scored && walk.no_score is .Some(why) { scores = .Unavailable(why.clone()) }
+    AirWingWalk { rows, score: scores, has_ended }
+}
+
+/// Goes over the countries and their pools. `flush` takes what was found so far, and answers whether the walk is over.
+priv fn walk_wing_roster(game_state: u64, first: u32, end: u32, mut walk: WingWalk, flush: (mut WingWalk) -> bool fails E) -> bool needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let manager: engine.memory.Object<engine.parts.StrategicAirManager> = field(state, engine.world.GameState.STRATEGIC_AIR_MANAGER, NO_WING_FIELD)?
+    let absent = if manager.address == 0 { "strategic air manager absent" } else { "" }
+    let owners = engine.memory.List {}
+    if manager.address != 0 {
+        let table = need(engine.memory.read<u64>(manager.address), "strategic air manager vtable unreadable")?
+        if table != site(engine.parts.StrategicAirManager.VTABLE_RVA, "module address overflow")? { return refused("strategic air manager vtable mismatch")? }
+        owners = list_of(manager, engine.parts.StrategicAirManager.COUNTRY_AIR, 8, NO_WING_LIST)?
+        if owners.count == 0 { absent = "strategic air manager has no country slots" }
+    }
+    if absent.len() != 0 {
+        if first == 0 { for slot in 0..countries.count() { if walk.push(.Owner { slot, entry: .None }) && flush(mut walk)? { return true } } }
+        return refused(absent)?
+    }
+    let last = std.num.min(end, owners.count)
+    if first >= last { return false }
+    let over = false
+    let slots = owners.window(first, last - first, 8)?
+    slots.pointers(NO_WING_POINTER) { index, address =>
+        if over { return }
+        let slot = first + index
+        if address == 0 { over = walk.push(.Owner { slot, entry: .None }) && flush(mut walk)? }
+        else { over = walk_country(address, slot, countries, mut walk) { mut held => flush(mut held)? }? }
+    }?
+    over
+}
+
+/// Queues a step. True when there are enough to be taken.
+priv fn WingWalk.push(mut walk: WingWalk, step: WingStep) -> bool {
+    walk.steps.push(step)
+    if step is .Wing(_) { walk.wings += 1 }
+    walk.steps.len() == STEP_BATCH || walk.wings == WING_BATCH
+}
+
+priv fn walk_country(address: u64, slot: u32, countries: engine.country.CountryReader, mut walk: WingWalk, flush: (mut WingWalk) -> bool fails E) -> bool needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let air: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address }
+    expect_table(air, engine.world.StrategicAir.VTABLE_RVA, "module address overflow", "strategic air country vtable mismatch")?
+    let owner = air.expect(engine.world.StrategicAir.COUNTRY, NO_WING_FIELD)?
+    let pools = list_of(air, engine.world.StrategicAir.POOLS, 8, NO_WING_LIST)?
+    let country = if slot == 0 && walk.is_scored {
+        let nobody = need(engine.equipment.GameScoreCountry.read_slot_zero(countries.arrays()[0])?, "strategic air slot zero owner has no catalogue object")?
+        if nobody.id != owner { return refused("strategic air slot zero owner differs from catalogue object")? }
+        nobody
+    } else { countries.resolve(owner)? }
+    if country.canonical_slot != slot { return refused("strategic air owner differs from canonical country slot")? }
+    if walk.push(.Owner { slot, entry: .Some(address) }) && flush(mut walk)? { return true }
+    let ordinal: u32 = 0
+    let over = false
+    pools.pointers(NO_WING_POINTER) { _, pointer =>
+        if over { return }
+        let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address: pointer }
+        expect_table(pool, engine.parts.AirWingPool.VTABLE_RVA, "module address overflow", "air wing pool vtable mismatch")?
+        if pool.expect(engine.parts.AirWingPool.OWNER, NO_WING_FIELD)? != address { return refused("air wing pool owner differs from roster")? }
+        let wings = list_of(pool, engine.parts.AirWingPool.WINGS, 8, NO_WING_LIST)?
+        let base = pool.read(engine.parts.AirWingPool.AIR_BASE_REFERENCE)
+        if base.is_none() {
+            over = walk.push(.NoBase) && flush(mut walk)?
+            // Without scores nobody wants more; the refusal comes when the step is taken.
+            if !walk.is_scored { over = over || flush(mut walk)? }
+            if over { return }
+        }
+        let definition = pool.read(engine.parts.AirWingPool.DEFINITION)
+        wings.pointers(NO_WING_POINTER) { _, wing =>
+            if over { return }
+            if wing == 0 { return refused("air wing roster contains null wing")? }
+            over = walk.push(.Wing(WingPlace { wing, pool: pointer, definition, owner, owner_pointer: country.pointer, owner_slot: slot, ordinal, air_base: base ?? 0 })) && flush(mut walk)?
+            ordinal += 1
+        }?
+    }?
+    over
+}
+
+/// Reads the wings that were found and tells the caller of them in order. True when nobody wants more.
+priv fn replay(
+    shape: engine.memory.Shape<engine.parts.AirWing>, mut walk: WingWalk, mut output: Vec<AirWingSource>
+    visit: (mut AirWingSource, AirWingFields) -> (), score: (u64, ScoreLeaf) -> (), owner: (u32, Option<u64>) -> ()
+) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let steps = std.mem.take(mut walk.steps)
+    walk.wings = 0
+    let pointers: Vec<u64> = []
+    for step in steps { if step is .Wing(place) { pointers.push(place.wing) } }
+    let rows = engine.memory.gather(move pointers, shape)
+    let at: u64 = 0
+    for step in steps {
+        match step {
+            .Owner { slot, entry } => owner(slot, entry)
+            .NoBase => {
+                walk.fail_rows(NO_WING_FIELD)
+                if !walk.is_scored { return refused(NO_WING_FIELD)? }
+            }
+            .Wing(place) => {
+                let wants_row = walk.no_rows.is_none()
+                let read = try read_leaf(rows, at, place, walk.is_scored)
+                if walk.is_scored && walk.no_score.is_none() {
+                    match read {
+                        .Ok(leaf) => {
+                            score(place.wing, leaf)
+                            walk.scored += 1
+                        }
+                        .Err(refused) => walk.fail_score(refused.why)
+                    }
+                }
+                if wants_row {
+                    let row = try walk.read_row(rows, at, place, read)
+                    match row {
+                        .Ok(found) => {
+                            let source = AirWingSource { pointer: place.wing, pool: place.pool, row: found }
+                            visit(mut source, wing_fields(rows, at, place))
+                            output.push(source)
+                        }
+                        .Err(refused) => walk.fail_rows(refused.why)
+                    }
+                }
+                at += 1
+                if walk.is_over() { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Checks that a wing is one, and of its pool.
+priv fn read_leaf(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, place: WingPlace, is_scored: bool) -> ScoreLeaf needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let overflow = "module address overflow"
+    let first_table = site(engine.parts.AirWing.VTABLE_RVA, overflow)?
+    let second_table = site(engine.parts.AirWing.SECONDARY_VTABLE_RVA, overflow)?
+    if rows.read(at, engine.memory.Field<engine.parts.AirWing, u64> { offset: 0 }) != .Some(first_table) { return refused("air wing primary vtable mismatch")? }
+    let no_handle = "air wing secondary vtable mismatch or handle unreadable"
+    let second = rows.read(at, engine.parts.AirWing.SECONDARY)
+    let id = need(rows.read(at, engine.parts.AirWing.REFERENCE_TYPE), no_handle)?
+    if second != .Some(second_table) { return refused(no_handle)? }
+    if id == 0 { return refused("non-null air wing has null handle")? }
+    if need(rows.read(at, engine.parts.AirWing.POOL), "air wing pool field unreadable")? != place.pool { return refused("air wing pool differs from roster")? }
+    let planes = try need(rows.read(at, engine.parts.AirWing.PLANE_COUNT), "game score air-wing plane count unreadable")
+    let score_stat: Option<(i8, [u8; 16], i64)> = .None
+    if is_scored && rows.is_whole(at) {
+        let stats: [u8; 16] = [0; 16]
+        if rows.bytes(at, engine.parts.AirWing.MISSION_STATS.now().offset, 16) is .Some(header) { sys.bytes.copy(mut stats, header) }
+        let index = rows.get(at, engine.memory.Field<engine.parts.AirWing, i8> { offset: engine.parts.AirWing.MISSION_STATS.now().offset + 24 }) ?? 0
+        score_stat = .Some((index, stats, rows.get(at, engine.memory.Field<engine.parts.AirWing, i64> { offset: engine.parts.AirWing.BASE_RANGE.offset + 40 }) ?? 0))
+    }
+    ScoreLeaf { id, planes, score_stat }
+}
+
+priv const TACTICAL_MISSION: u32 = engine.parts.AirWing.TACTICAL_MISSION
+
+priv fn WingWalk.read_row(mut walk: WingWalk, rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, place: WingPlace, leaf: Result<ScoreLeaf, engine.memory.Refused>) -> AirWingRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = match leaf {
+        .Ok(found) => found.id
+        .Err(refused_leaf) => refused(refused_leaf.why)?
+    }
+    let why = "air wing row field unreadable or address overflow"
+    let mission = engine.parts.AirWing.MISSION
+    let planes = need(rows.read(at, engine.parts.AirWing.PLANE_COUNT), why)?
+    let base_override = need(rows.read(at, engine.parts.AirWing.BASE_OVERRIDE), why)?
+    let mission_mask = need(rows.read(at, engine.memory.Field<engine.parts.AirWing, u32> { offset: mission.offset + engine.parts.AirMission.ENABLED_MASK.offset }), why)?
+    let area = need(rows.read(at, engine.memory.Field<engine.parts.AirWing, u64> { offset: mission.offset + engine.parts.AirMission.REGION.offset }), why)?
+    let mission_active = need(rows.read(at, engine.memory.Field<engine.parts.AirWing, u8> { offset: mission.offset + engine.parts.AirMission.ACTIVE.offset }), why)?
+    let eligibility_veto = need(rows.read(at, engine.parts.AirWing.ELIGIBILITY_VETO), why)?
+    let eligibility_counter = need(rows.read(at, engine.parts.AirWing.ELIGIBILITY_COUNTER), why)?
+    let eligibility_limit = need(rows.read(at, engine.parts.AirWing.ELIGIBILITY_LIMIT), why)?
+    let country_override = need(rows.read(at, engine.parts.AirWing.COUNTRY_OVERRIDE.now()), why)?
+    let base_range_raw = need(rows.read(at, engine.parts.AirWing.BASE_RANGE), why)?
+    let ace = need(rows.read(at, engine.parts.AirWing.ACE_REFERENCE), why)?
+    let group = need(rows.read(at, engine.parts.AirWing.ATTACHED_ORDERS_GROUP.now()), why)?
+    let mission_region: Option<u32> = if area == 0 { .None } else { .Some(walk.area_id(area)?) }
+    let attached_orders_group: Option<u64> = if mission_mask & TACTICAL_MISSION == 0 { .None } else if group == 0 { .Some(0) } else { walk.group_handle(group) }
+    let is_bomber = mission_mask & 8 != 0 && mission_mask & 0x202 == 0
+    AirWingRow {
+        id, owner: place.owner, owner_pointer: place.owner_pointer, owner_slot: place.owner_slot, pool_ordinal: place.ordinal
+        country_override, air_base: place.air_base, base_override, planes, mission_mask, mission_region, region_pointer: area
+        base_range_raw, ace, mission_active, eligibility_veto
+        eligibility_counter, eligibility_limit
+        attached_orders_group, attached_group_pointer: group
+        strategic_bombing_raw: if is_bomber { bombing(rows, at, place.wing) } else { .None }
+    }
+}
+
+/// The number of the region that a mission flies in.
+priv fn WingWalk.area_id(mut walk: WingWalk, address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if walk.areas.lookup(address) is .Some(known) { return known }
+    let area: engine.memory.Object<engine.world.StrategicRegion> = engine.memory.Object { address }
+    let overflow = "module address overflow"
+    expect_table(area, engine.world.StrategicRegion.VTABLE_RVA, overflow, "air wing mission region vtable mismatch")?
+    let second: engine.memory.Object<engine.world.StrategicRegion> = engine.memory.Object { address: area.address_of(engine.world.StrategicRegion.SECONDARY) }
+    expect_table(second, engine.world.StrategicRegion.SECONDARY_VTABLE_RVA, overflow, "air wing mission region secondary vtable mismatch")?
+    let id = area.expect(engine.world.StrategicRegion.ID, NO_WING_FIELD)?
+    walk.areas.insert(address, id)
+    id
+}
+
+/// The reference of the army group that the wing supports, or `.None` when the game no longer knows it there.
+priv fn WingWalk.group_handle(mut walk: WingWalk, group: u64) -> Option<u64> needs { engine.memory.Game } {
+    if walk.groups.lookup(group) is .Some(known) { return known }
+    let found: Option<u64> = .None
+    let named = try engine.army.OrdersGroup.plan_pointer_handle(group)
+    if named is .Ok(handle) {
+        if (try walk.references.resolve(handle)).ok() == .Some(.Some(group)) { found = .Some(handle) }
+    }
+    walk.groups.insert(group, found)
+    found
+}
+
+/// The figure for bombing buildings: 0x32 of those for that mission, or of the wing's own.
+priv const BOMBING_STAT: u64 = 0x32 * 8
+priv fn bombing(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, wing: u64) -> Option<i64> needs { engine.memory.Game } {
+    let index = rows.read(at, engine.memory.Field<engine.parts.AirWing, i8> { offset: engine.parts.AirWing.MISSION_STATS.now().offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3 })?
+    if index == -1 { return rows.read(at, engine.memory.Field<engine.parts.AirWing, i64> { offset: engine.parts.AirWing.DEFAULT_STATS.offset + BOMBING_STAT }) }
+    let stats = (try engine.equipment.AirWingMissionStats.mission_stat_record(wing, index)).ok()?
+    engine.memory.read<i64>(stats + BOMBING_STAT)
+}
+
+priv fn wing_fields(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, place: WingPlace) -> AirWingFields needs { exe.sites.Sites } {
+    if !rows.is_whole(at) { return AirWingFields { pool_definition: place.definition } }
+    let name: [u8; 32] = [0; 32]
+    if rows.bytes(at, engine.parts.AirWing.NAME.now().offset, 32) is .Some(header) { sys.bytes.copy(mut name, header) }
+    let mission = engine.parts.AirWing.MISSION
+    AirWingFields {
+        name_header: .Some(name)
+        crew: .Some([rows.get(at, engine.parts.AirWing.ACQUIRED_MANPOWER) ?? 0, rows.get(at, engine.parts.AirWing.EXILE_COUNTRY.now()) ?? 0])
+        fuel: AirWingFuelWords {
+            base_fuel: rows.get(at, engine.parts.AirWing.BASE_FUEL.now())
+            mission_table: rows.get(at, engine.memory.Field<engine.parts.AirWing, u64> { offset: mission.offset })
+            current_type: rows.get(at, engine.memory.Field<engine.parts.AirWing, i32> { offset: mission.offset + engine.parts.AirMission.CURRENT_TYPE.offset })
+            effective_aircraft: rows.get(at, engine.memory.Field<engine.parts.AirWing, i32> { offset: mission.offset + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset })
+            context_mode: rows.get(at, engine.memory.Field<engine.parts.AirWing, u8> { offset: mission.offset + engine.parts.AirMission.CONTEXT_MODE.offset })
+            wing_backlink: rows.get(at, engine.memory.Field<engine.parts.AirWing, u64> { offset: mission.offset + engine.parts.AirMission.WING.offset })
+            capacity_class: rows.get(at, engine.memory.Field<engine.parts.AirWing, i32> { offset: mission.offset + engine.parts.AirMission.CAPACITY_CLASS.offset })
+        }
+        replacement_setting: rows.get(at, engine.memory.Field<engine.parts.AirWing, u8> { offset: engine.parts.AirWing.COUNTRY_OVERRIDE.now().offset + 8 })
+        raid_reference: rows.get(at, engine.parts.AirWing.RAID_REFERENCE.now())
+        pool_definition: place.definition
+    }
+}

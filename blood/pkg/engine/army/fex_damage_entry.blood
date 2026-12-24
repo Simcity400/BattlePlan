@@ -1,9 +1,29 @@
+/// Who did how much damage to a unit in a battle, `CFexDamageEntry`.
 namespace engine.army
 
 @derive(Copy)
 pub struct FexDamageEntry {}
 
+pub const FexDamageEntry.STRIDE: u64 = 0x20
+pub const FexDamageEntry.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x02a9_a208 }
+priv const FexDamageEntry.VTABLE: engine.memory.Field<FexDamageEntry, u64> = engine.memory.Field { offset: 0 }
+pub const FexDamageEntry.SOURCE_HANDLE: engine.memory.Field<FexDamageEntry, u64> = engine.memory.Field { offset: 0x08 }
+pub const FexDamageEntry.COUNTRY: engine.memory.Field<FexDamageEntry, u32> = engine.memory.Field { offset: 0x10 }
+pub const FexDamageEntry.DAMAGE: engine.memory.Field<FexDamageEntry, i64> = engine.memory.Field { offset: 0x18 }
+
 @derive(Copy, Eq)
 pub struct FexDamageEntryRow { pub source: u64, pub country: u32, pub damage: i64 }
 
-pub fn FexDamageEntry.read(pointer: u64) -> FexDamageEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FexDamageEntry.read(pointer: u64) -> FexDamageEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { fail engine.memory.Refused { why: "null naval object pointer" } }
+    let entry = object<FexDamageEntry>(pointer)
+    let unreadable = "naval field unreadable"
+    let vtable = entry.expect(FexDamageEntry.VTABLE, unreadable)?
+    let .Some(expected) = exe.sites.at(FexDamageEntry.VTABLE_RVA) else { fail engine.memory.Refused { why: "naval damage module overflow" } }
+    if vtable != expected { fail engine.memory.Refused { why: "naval damage entry vtable mismatch" } }
+    FexDamageEntryRow {
+        source: entry.expect(FexDamageEntry.SOURCE_HANDLE, unreadable)?
+        country: entry.expect(FexDamageEntry.COUNTRY, unreadable)?
+        damage: entry.expect(FexDamageEntry.DAMAGE, unreadable)?
+    }
+}

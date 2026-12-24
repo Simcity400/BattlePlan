@@ -1,0 +1,121 @@
+/// Questions to readers that answer for one country, one pair or one place. The trace can answer few of them; the Rust
+/// side says which.
+namespace parity_e4
+
+/// `HOUR NAME NUMBER ..` of one line.
+struct Question { hour: i32, name: str, asked: Vec<u64> }
+
+fn questions_of(text: str) -> Vec<Question> fails { Failure } {
+    let all: Vec<Question> = []
+    for line in text.split("\n") {
+        if line == "" { continue }
+        let words = line.split(" ")
+        let numbers: Vec<u64> = []
+        for i in 0..words.len() { if i != 1 { numbers.push(std.text.parse_u64(words[i]) catch { _ => fail Failure { text: "not a question: $line" } }) } }
+        let hour = (numbers.try_remove(0) ?? 0).to_i32()
+        all.push(Question { hour, name: words[1].clone(), asked: move numbers })
+    }
+    all
+}
+
+fn asks_for_damage(questions: [Question], hour: i32) -> bool { std.slice.any(questions) { question => question.hour == hour && question.name.starts_with("damage.") } }
+
+/// Answers how many damaged tables asked for far more memory than the whole one.
+fn Lines.answer_all(mut lines: Lines, state: u64, questions: [Question], mut overview: engine.country.DiscoveryCache, full: str) -> u64 needs { engine.memory.Game, std.sys.Stdio } {
+    let greedy: u64 = 0
+    let made = try engine.country.CountryReader.new(state)
+    let .Ok(reader) = made else { return 0 }
+    let cache = engine.country.CoreSupplyAccessCache.new(state, reader)
+    let whole = WholeTable { name: "", bytes: 0 }
+    for question in questions {
+        if question.hour != lines.hour { continue }
+        lines.text.push_str("${question.hour} ${question.name}")
+        for number in question.asked { lines.text.push_str(" $number") }
+        lines.text.push_str(" =")
+        if question.name.starts_with("damage.") {
+            let table: str = question.name[7..].clone()
+            if whole.name != table { whole = WholeTable.read(table, lines.hour, state) }
+            let bytes = push_damaged(mut lines.text, lines.hour, table, state, question.asked[0], question.asked[1], mut overview, full)
+            if bytes > whole.bytes * 4 + 1_000_000 {
+                std.sys.Stdio.eprintln("greedy: $table ${question.asked[0]} asks for $bytes bytes, the whole table for ${whole.bytes}")
+                greedy += 1
+            }
+        } else { answer(mut lines.text, question.name, question.asked, reader, mut cache) }
+        lines.text.push_str("\n")
+    }
+    greedy
+}
+/// How many bytes of memory a table asks for that has no damage.
+struct WholeTable { name: str, bytes: u64 }
+fn WholeTable.read(table: str, hour: i32, state: u64) -> WholeTable needs { engine.memory.Game } {
+    let lines = Lines { hour, name: "", only: table.clone(), not_held: Map.new(), text: std.bytes.Bytes.new() }
+    let cache = engine.country.DiscoveryCache.new()
+    let before = std.perf.heap_bytes()
+    lines.read_all(state, mut cache)
+    WholeTable { name: table.clone(), bytes: std.perf.heap_bytes() - before }
+}
+
+priv fn answer(mut to: std.bytes.Bytes, name: str, asked: [u64], reader: engine.country.CountryReader, mut cache: engine.country.CoreSupplyAccessCache) needs { engine.memory.Game } {
+    match name {
+        "delivery" => {
+            let histories = std.bytes.Bytes.new()
+            let read = try engine.country.WarRelationParticipation.walk_delivery_histories(asked[1]) { status, target, slot, history =>
+                if target == slot {
+                    histories.push_str(" $status $target")
+                    push_delivery_history(mut histories, history)
+                }
+                target == slot
+            }
+            match read {
+                .Ok(work) => {
+                    to.push_str(" ok")
+                    push_delivery_seed_work(mut to, work)
+                }
+                .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+            }
+            to.push_bytes(histories.view_of())
+        }
+        "launch_base" => {
+            let bases: Vec<engine.country.LaunchNavalBase> = []
+            let captured = engine.country.CountryLaunchSources.capture_naval_buffer(asked[0], mut bases)
+            to.push_str(" ${captured.required}")
+            match captured.provider {
+                .Ok(.NativeNull) => to.push_str(" null")
+                .Ok(.Bases(count)) => {
+                    to.push_str(" [")
+                    for base in bases[..count] { to.push_str(" ${base.base_province} ${base.country}") }
+                    to.push_str(" ]")
+                }
+                .Err(refusal) => to.push_str(" '${refusal.why}'")
+            }
+        }
+        "relation_to" => {
+            let relation = try engine.country.Country.movement_relation_with(reader, asked[0].to_u32(), asked[1].to_u32())
+            match relation {
+                .Ok(.Friendly) => to.push_str(" ok 0")
+                .Ok(.Enemy) => to.push_str(" ok 1")
+                .Ok(.Neither) => to.push_str(" ok 2")
+                .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+            }
+            let is_enemy = try engine.country.Country.movement_enemy_with(reader, asked[0].to_u32(), asked[1].to_u32())
+            push_answer(mut to, is_enemy)
+        }
+        "crossing" => {
+            let owner = engine.memory.Country { pointer: asked[0], canonical_slot: asked[1].to_u32(), id: asked[2].to_u32() }
+            let crossing = try engine.country.Country.river_crossing_against_with(reader, owner, asked[3].to_u32())
+            match crossing {
+                .Ok(.Some(value)) => to.push_str(" ok some $value")
+                .Ok(.None) => to.push_str(" ok none")
+                .Err(refusal) => to.push_str(" refused '${refusal.why}'")
+            }
+        }
+        "supply_access" => {
+            let has_access = try cache.has_access(asked[0].to_u32(), asked[1])
+            push_answer(mut to, has_access)
+        }
+        _ => to.push_str(" an unknown question")
+    }
+}
+priv fn push_answer(mut to: std.bytes.Bytes, found: Result<bool, engine.memory.Refused>) {
+    match found { .Ok(yes) => to.push_str(if yes { " ok yes" } else { " ok no" }), .Err(refusal) => to.push_str(" refused '${refusal.why}'") }
+}

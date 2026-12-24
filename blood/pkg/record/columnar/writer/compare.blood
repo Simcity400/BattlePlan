@@ -64,7 +64,7 @@ fn TableWriter.compare(mut writer: TableWriter, texts: record.columnar.texts.Tex
         if writer.kinds[column] != .Bytes && !fills(batch, column) { compare_column(writer.table.columns[column], batch.columns[column], rows, mut columns[column])? }
     }
     let live = writer.table.rows() - rows.deleted.len() + rows.new_rows.len()
-    if batch.fill is .Some(fill) { fill_column(writer.table, fill, rows, live, mut columns[fill.column]) }
+    if batch.fill is .Some(fill) { fill_column(writer.table, fill, rows, mut columns[fill.column]) }
     for column in 0..columns.len() { columns[column].settle(writer.table, rows, live) }
     if coverage is .Complete { writer.keep_order(rows) }
     let hour = writer.hours
@@ -279,39 +279,28 @@ fn wire_of(kind: record.rows.Kind, number: i64) -> u64 {
 @inline
 priv fn number_len(kind: record.rows.Kind, number: i64) -> u64 { record.columnar.leaf.varint_len(wire_of(kind, number)) }
 
-/// Turns the batch's fill into one run, or into single changes where few rows change.
-priv fn fill_column(table: record.columnar.table.Table, fill: Fill, rows: Rows, live: u64, mut changes: Changes) {
+/// Finds the rows that the batch's fill changes. They all change to one value, so `settle` writes it once where they are many.
+priv fn fill_column(table: record.columnar.table.Table, fill: Fill, rows: Rows, mut changes: Changes) {
     let held = table.columns[fill.column]
     let value = (fill.value ?? 0).to_i64()
     let gone: u64 = 0
-    let changing: Vec<Change> = []
-    let same: Vec<u32> = []
     let slot = table.next(0)
     while slot != record.columnar.table.NONE {
         while gone < rows.deleted.len() && rows.deleted[gone].to_u64() < slot { gone += 1 }
         if gone == rows.deleted.len() || rows.deleted[gone].to_u64() != slot {
             let (was, there) = (held.is_recorded(slot), held.is_there(slot))
-            if was && there == fill.value.is_some() && (!there || held.number(slot) == value) { same.push(slot.to_u32()) } else {
+            if !(was && there == fill.value.is_some() && (!there || held.number(slot) == value)) {
                 let by = value.wrapping_sub(held.number(slot))
                 let nearer = was && there && fill.value.is_some() && number_len(.OptionalI32, by) <= number_len(.OptionalI32, value)
-                changing.push(Change { slot: slot.to_u32(), entry: THE_FILL, op: if nearer { record.columnar.section.ADD } else { record.columnar.section.SET }, by, hunks: 0, hunk_count: 0 })
+                changes.changes.push(Change { slot: slot.to_u32(), entry: THE_FILL, op: if nearer { record.columnar.section.ADD } else { record.columnar.section.SET }, by, hunks: 0, hunk_count: 0 })
             }
         }
         slot = table.next(slot + 1)
     }
-    if changing.len() >= FILL_FROM && changing.len() * 2 >= live {
-        changes.filled = true
-        same.append_copy(rows.new_slots)
-        same.sort_unstable()
-        changes.except = move same
-        changing.truncate(1)
-    }
-    changes.changes = move changing
 }
 
 /// Brings the changes into the order of the slots and decides whether one value for all rows is shorter.
 priv fn Changes.settle(mut changes: Changes, table: record.columnar.table.Table, rows: Rows, live: u64) {
-    if changes.filled { return }
     let rises = true
     for i in 1..changes.changes.len() { if changes.changes[i].slot < changes.changes[i - 1].slot { rises = false } }
     if !rises { changes.changes.sort_by { a, b => a.slot.cmp(b.slot) } }

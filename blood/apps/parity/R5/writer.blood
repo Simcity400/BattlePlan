@@ -2,15 +2,31 @@
 namespace parity_r5
 
 /// One table's writer and what it prepared for the hour.
-struct AskedRows { writer: record.columnar.writer.TableWriter, prepared: Option<record.columnar.writer.Prepared>, status: record.columnar.section.Status, was_read: bool, sample: record.columnar.writer.Sample }
+struct AskedRows { writer: record.columnar.writer.TableWriter, prepared: Option<record.columnar.writer.Prepared>, status: record.columnar.section.Status, was_read: bool, sample: record.columnar.writer.Sample, filled: bool }
+
+/// What differs, by kind: how often, and where first. One kind doesn't hide another.
+struct Found { kinds: Vec<str>, counts: Vec<u64>, firsts: Vec<str> }
+
+priv fn Found.add(mut found: Found, kind: str, at: str) {
+    for i in 0..found.kinds.len() {
+        if found.kinds[i] == kind {
+            found.counts[i] += 1
+            return
+        }
+    }
+    found.kinds.push(kind.clone())
+    found.counts.push(1)
+    found.firsts.push(at.clone())
+}
 
 fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
     let case = Case.open("$name.case")?
     let rust = Case.open("$name.rust")?
-    let (hours, sections, bytes, held) = (0u64, 0u64, 0u64, 0u64)
+    let (hours, sections, bytes, held, packed) = (0u64, 0u64, 0u64, 0u64, 0u64)
     let sessions = case.u32()
+    let found = Found { kinds: [], counts: [], firsts: [] }
     for session in 0..sessions {
-        let told = write_session(mut case, mut rust) catch {
+        let told = write_session(mut case, mut rust, session, mut found) catch {
             Differs { why } => fail Differs { why: "session $session, $why" }
             record.Invalid { why } => fail Differs { why: "session $session refused: $why" }
         }
@@ -18,9 +34,11 @@ fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fai
         sections += told.1
         bytes += told.2
         held += told.3
+        packed += told.4
     }
+    if !found.kinds.is_empty() { fail Differs { why: std.text.join(["\n    ${found.counts[i]} times ${found.kinds[i]}, first in ${found.firsts[i]}" for i in 0..found.kinds.len()], "") } }
     if !case.ends() || !rust.ends() { fail Differs { why: "one side has more" } }
-    "$sessions sessions, $hours hours, $sections sections of $bytes bytes, $held bytes held at the end"
+    "$sessions sessions, $hours hours, $sections sections of $bytes bytes, $packed times a packed table was read, $held bytes held at the end"
 }
 
 fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
@@ -33,14 +51,14 @@ fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
     tables
 }
 
-priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
+priv fn write_session(mut case: Case, mut rust: Case, session: u64, mut found: Found) -> (u64, u64, u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
     let kinds = take_schema(mut case)
     let columns: Vec<u64> = [table.len() for table in kinds]
-    let tables: Vec<AskedRows> = [AskedRows { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
+    let tables: Vec<AskedRows> = [AskedRows { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead, filled: false } for table in kinds]
     let texts = record.columnar.texts.Texts.new()
     let hours = case.u32()
     let first = case.i32()
-    let (sections, bytes) = (0u64, 0u64)
+    let (sections, bytes, packed) = (0u64, 0u64, 0u64)
     for at in 0..hours {
         let hour = first + at.to_i32()
         let known = texts.len()
@@ -64,23 +82,27 @@ priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) ne
         if !manifest.samples.is_empty() { manifest.flags = record.columnar.section.SAMPLES }
         let out = std.bytes.Bytes.new()
         manifest.put(columns, mut out)?
-        if out.view_of() != rust.block() { fail Differs { why: "hour $at: another manifest" } }
+        if out.view_of() != rust.block() { found.add("another manifest", "session $session, hour $at") }
         if rust.u32() != manifest.sections.len() { fail Differs { why: "hour $at: another count of sections" } }
         for table in 0..tables.len() {
             if tables[table].prepared is .Some(prepared) && prepared.section is .Some(section) {
                 if rust.u32() != table { fail Differs { why: "hour $at: a section of table $table that Rust doesn't write" } }
                 let theirs = rust.block()
-                if section.view_of() != theirs { fail Differs { why: "hour $at, table $table: ${first_difference(section, theirs)}" } }
+                if section.view_of() != theirs { found.add(if tables[table].filled { "another section of rows with one value for a column" } else { "another section" }, "session $session, hour $at, table $table: ${first_difference(section, theirs)}") }
                 sections += 1
                 bytes += section.len()
             }
         }
+        let table: u64 = 0
         for asked in mut tables {
             let prepared = std.mem.replace(mut asked.prepared, .None)
             asked.writer.commit(prepared, asked.status, asked.was_read, asked.sample, hour)?
             // Neither may show in what follows.
             if at % 5 == 3 { asked.writer.fit() }
             if at % 4 == 1 { let _ = asked.writer.freeze() }
+            if asked.writer.is_frozen() { packed += 1 }
+            asked.compare_held(mut rust, at / 4 + table, "session $session, hour $at, table $table", mut found)?
+            table += 1
         }
     }
     let held: u64 = 0
@@ -89,7 +111,74 @@ priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) ne
         let _ = asked.writer.prepare(mut texts, .Changes { removed: [] }, record.columnar.writer.Batch.new(asked.writer.kinds(), false))?
         held += asked.writer.bytes()
     }
-    (hours, sections, bytes, held)
+    (hours, sections, bytes, held, packed)
+}
+
+/// What a writer remembers of an hour: how its table was read, when last, and in some hours its rows. A packed table is read
+/// in one of two ways, by `turn`.
+priv fn AskedRows.compare_held(mut asked: AskedRows, mut rust: Case, turn: u64, at: str, mut found: Found) needs { codec.zstd.Library } fails { Differs } {
+    let status: record.columnar.section.Status = match rust.u8() {
+        0 => .Complete
+        1 => .NotRecorded
+        2 => .Unavailable { reason: rust.u32().to_u32() }
+        _ => .Truncated { missing: rust.u32().to_u32() }
+    }
+    if asked.writer.status() != status { found.add("another status", at) }
+    let last = rust.option()
+    if asked.writer.last_read() != last {
+        let sample = match asked.sample { .AsRead => "", .Reset => " and the hour taken away", .At { .. } => " and an hour of its own" }
+        found.add("another last read, ${if asked.was_read { "read" } else { "not read" }}$sample", "$at: ${option_text(asked.writer.last_read())}, Rust says ${option_text(last)}")
+    }
+    if rust.u8() == 0 { return }
+    let (count, hash) = (rust.u32(), rust.u64())
+    let packed = asked.writer.is_frozen()
+    let ours: (u64, u64) = (0, 0)
+    let way = if !packed { "never packed" } else if turn % 2 == 0 { "unpacked" } else { "looked at while packed" }
+    if packed && turn % 2 == 0 {
+        asked.writer.thaw()
+        ours = (asked.writer.table().rows(), rows_hash(asked.writer.table()))
+    } else {
+        ours = asked.writer.look { table => (table.rows(), rows_hash(table)) }
+        if asked.writer.is_frozen() != packed { found.add("a table that a look unpacked", at) }
+    }
+    if ours.0 != count || ours.1 != hash { found.add("other rows held, $way", "$at: ${ours.0} rows, Rust has $count") }
+}
+
+priv fn mix(mut hash: u64, word: u64) { hash = (hash ^ word).wrapping_mul(0x0100_0000_01b3) }
+
+priv fn rows_hash(table: record.columnar.table.Table) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    let slot = table.next(0)
+    while slot != record.columnar.table.NONE {
+        let key = table.key(slot)
+        mix(mut hash, slot)
+        mix(mut hash, key.low_u64())
+        mix(mut hash, key.high_u64())
+        for column in 0..table.columns.len() {
+            match table.value(slot, column) {
+                .Unrecorded => mix(mut hash, 3)
+                .Missing => {
+                    mix(mut hash, 2)
+                    mix(mut hash, 0)
+                }
+                .Number(number) => {
+                    mix(mut hash, 0)
+                    mix(mut hash, number.to_u64())
+                }
+                .Text(id) => {
+                    mix(mut hash, 5)
+                    mix(mut hash, id.to_u64())
+                }
+                .List(bytes) => {
+                    mix(mut hash, 1)
+                    mix(mut hash, bytes.len())
+                    for byte in bytes { mix(mut hash, byte.to_u64()) }
+                }
+            }
+        }
+        slot = table.next(slot + 1)
+    }
+    hash
 }
 
 fn first_difference(ours: [u8], theirs: [u8]) -> str {
@@ -102,6 +191,7 @@ priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut
     asked.was_read = case.u8() != 0
     asked.sample = match case.u8() { 0 => .AsRead, 1 => .Reset, _ => .At { hour: case.i32() } }
     asked.prepared = .None
+    asked.filled = false
     match case.u8() {
         0 => asked.status = .Complete
         1 => asked.status = .NotRecorded
@@ -123,6 +213,7 @@ priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut
             if case.u8() != 0 {
                 let column = case.u32()
                 batch.fill(column, case.option())?
+                asked.filled = true
             }
             let columns = asked.writer.kinds().len()
             let cells = record.rows.Cells.new()

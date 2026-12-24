@@ -23,13 +23,7 @@ impl<T: Value> Value for Recorded<T> {
     fn least() -> u64 { Value.least<T>() }
     fn has_steps() -> bool { Value.has_steps<T>() }
     fn round(mut x: Recorded<T>) {
-        x = match move x {
-            .Value(value) => {
-                Value.round(mut value)
-                .Value(move value)
-            }
-            .NotRecorded => .NotRecorded
-        }
+        x = match move x { .Value(value) => .Value(rounded(move value)), .NotRecorded => .NotRecorded }
     }
     fn is_restored() -> bool { Value.is_restored<T>() }
     fn is_lacking(x: Recorded<T>) -> bool { x is .NotRecorded }

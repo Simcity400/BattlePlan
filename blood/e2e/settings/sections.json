@@ -1,0 +1,21 @@
+{
+ "about": "Every section of the settings as it opens",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "settings:folders"],
+  {"keep": "folders"},
+  ["app", "show", "settings:appearance"],
+  {"keep": "appearance"},
+  ["app", "show", "settings:map"],
+  {"keep": "map"},
+  ["app", "show", "settings:widgets"],
+  {"keep": "widgets"},
+  ["app", "show", "settings:key-bindings"],
+  {"keep": "key-bindings"},
+  ["app", "show", "settings:about"],
+  {"keep": "about"}
+ ]
+}
