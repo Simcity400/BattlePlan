@@ -1,5 +1,8 @@
 /// The battles at sea that are being fought: both sides with every ship and plane, what makes each better or worse, and the convoys and armies that are caught in them (Rust: `naval_details.rs`, `naval_trees.rs`,
 /// `naval_combat_sources.rs`). That there is a battle, and who fights in it, is in K14's `NavalCombats` and `NavalCombatParticipants`.
+///
+/// **Kept over the hours:** the trees of countries and admirals (`trees.blood`), and which provinces had a battle. **Kept within a capture,** by the readers of `pkg/engine`: an admiral who leads in several battles, the modifiers of
+/// a task force, of a place and of a kind of terrain, what the game says of each modifier, and the terms of sources that share them.
 namespace collector.naval.battles
 
 pub const TABLES: [record.tables.Table; 8] = [
@@ -28,16 +31,212 @@ pub struct Tables {
 pub struct Battles {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv fought: Vec<engine.ship.NavalCombatDetailsRow>
+    priv ships: Vec<engine.ship.NavalMemberDetailsRow>
+    priv buffers: engine.ship.DetailBuffers
+    priv went: engine.ship.NavalCombatCapture
+    priv bases: Vec<engine.naval.NavalCombatAirBaseWingsRow>
+    priv base_wings: Vec<u64>
+    priv bases_went: engine.memory.Outcome
+    priv trees: Trees
+    priv places: Places
+    priv caught: engine.naval.NavalCombatTransfersBuffers
+    priv caught_went: engine.memory.Outcome
+    priv held: TellHeld
 }
-pub fn Battles.new() -> Battles { sys.missing() }
+/// The provinces with battles. `known` are those of the last walk, rising, which stands as of look `looked` of `world`; 0: nothing is known.
+priv struct Places {
+    rows: Vec<engine.world.DirectCombatsRow>
+    combats: Vec<u64>
+    kinds: Vec<u8>
+    went: engine.memory.Outcome
+    known: Vec<u32>
+    /// Where the game kept its list of provinces.
+    header: Option<[u8; 16]>
+    world: u64
+    looked: u32
+}
+/// What the last hour told.
+priv struct TellHeld {
+    details: collector.projection.Held<bool>
+    ships: collector.projection.Held<bool>
+    bases: collector.projection.Held<bool>
+    trees: collector.projection.Held<u64>
+    samples: collector.projection.Rows<record.tables.base.NavalModifierTreeSampleRow>
+    provinces: collector.projection.Held<bool>
+    transfers: collector.projection.Held<bool>
+    units: collector.projection.Held<bool>
+}
+priv fn TellHeld.new() -> TellHeld {
+    TellHeld {
+        details: collector.projection.Held.new(), ships: collector.projection.Held.new(), bases: collector.projection.Held.new(), trees: collector.projection.Held.new(), samples: collector.projection.Rows.new()
+        provinces: collector.projection.Held.new(), transfers: collector.projection.Held.new(), units: collector.projection.Held.new()
+    }
+}
+priv const NO_HOUR: str = "naval battles not captured this hour"
+priv fn not_read() -> engine.memory.Outcome { .Unavailable(NO_HOUR.clone()) }
+
+pub fn Battles.new() -> Battles {
+    Battles {
+        withheld: collector.memory.Withheld.nothing(), fought: [], ships: [], buffers: engine.ship.DetailBuffers.new(), went: engine.ship.NavalCombatCapture { combats: not_read(), participants: not_read() }, bases: [], base_wings: []
+        bases_went: not_read(), trees: Trees.new(), places: Places { rows: [], combats: [], kinds: [], went: not_read(), known: [], header: .None, world: 0, looked: 0 }, caught: engine.naval.NavalCombatTransfersBuffers {}
+        caught_went: not_read(), held: TellHeld.new()
+    }
+}
 
 /// Behind the closed gate.
 ///
 /// **Cost,** while the game waits: nothing but a few lists as long as no ship fights. For a battle about 600 bytes and two commanders; for a ship in it about 400 bytes, four texts, its hits, and each source of its modifiers; for a
 /// group of planes about 150 and its hits. A tree of modifiers is walked again only when it was touched, or belongs to a ship or a region.
-pub fn Battles.read(mut battles: Battles, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } { sys.missing() }
+pub fn Battles.read(mut battles: Battles, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+    let withheld = std.mem.replace(mut battles.withheld, collector.memory.Withheld.nothing())
+    battles.clear()
+    // One walk reads both tables, and its time stands with the first.
+    times.timed(.NavalCombatDetails, { mut _times => withheld.reading(.NavalCombatDetails, { =>
+        let timed = engine.ship.NavalCombatDetails.walk_details_timed(at.game, mut battles.fought, mut battles.ships, mut battles.buffers, { _ => 0u64 })
+        battles.went = engine.ship.NavalCombatCapture { combats: timed.capture.combats.clone(), participants: timed.capture.participants.clone() }
+    }) })
+    times.timed(.NavalCombatAirBaseWingHandles, { mut _times => withheld.reading(.NavalCombatAirBaseWingHandles, { =>
+        let walked = try battles.read_bases()
+        battles.bases_went = engine.memory.Outcome.of(walked, mut battles.bases, 0)
+    }) })
+    times.timed(.NavalModifierTrees, { mut _times => withheld.reading(.NavalModifierTrees, { =>
+        let fought: Option<[engine.ship.NavalCombatDetailsRow]> = if battles.went.combats is .Rows(_) { .Some(battles.fought.view_of()) } else { .None }
+        let ships: Option<[engine.ship.NavalMemberDetailsRow]> = if battles.went.participants is .Rows(_) { .Some(battles.ships.view_of()) } else { .None }
+        battles.trees.read(at.game, fought, ships, battles.buffers)
+    }) })
+    times.timed(.NavalProvinceCombats, { mut _times => withheld.reading(.NavalProvinceCombats, { => battles.places.read(at) }) })
+    times.timed(.NavalCombatTransfers, { mut _times => withheld.reading(.NavalCombatTransfers, { =>
+        let walked = try engine.naval.NavalCombatTransfers.walk(at.game, mut battles.caught)
+        battles.caught_went = if walked is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(0) }
+    }) })
+    battles.withheld = move withheld
+}
+
+/// The bases of the planes that fly for a whole group and not for a carrier, and the carriers that fight.
+priv fn Battles.read_bases(mut battles: Battles) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !(battles.went.combats is .Rows(_)) || !(battles.went.participants is .Rows(_)) { fail engine.memory.Refused { why: "naval combat air base source incomplete" } }
+    let handles = base_handles(battles.fought, battles.ships, battles.buffers.planes)
+    engine.naval.NavalCombatAirBaseWings.walk(handles, mut battles.bases, mut battles.base_wings)?
+}
+priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow]) -> engine.naval.UniqueHandles {
+    let handles = engine.naval.UniqueHandles.new()
+    for battle in fought {
+        for side in battle.sides {
+            for plane in part(planes, side.planes) {
+                // 2 and 3: the plane's home was found.
+                if plane.source == 0 && plane.group_index != std.u32.MAX && plane.flags[1] == 0 && (plane.efficiency.source == 2 || plane.efficiency.source == 3) { handles.insert(plane.air_base) }
+            }
+        }
+    }
+    for ship in ships { if ship.live_ship != 0 && ship.weapon_context.air_base != 0 { handles.insert(ship.weapon_context.air_base) } }
+    handles
+}
+
+priv fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs { engine.memory.Game, collector.timing.Marking } {
+    let listed: Vec<u32> = []
+    let is_vouched = places.looked != 0 && places.world == at.world && !at.is_forced
+    if is_vouched {
+        let touched: Vec<u64> = []
+        is_vouched = collector.observe.changes.combats.PROVINCE_COMBATS.touched(places.looked, mut touched)
+        for key in touched { if key > std.u32.MAX.to_u64() { is_vouched = false } else { listed.push(key.to_u32()) } }
+    }
+    let header = engine.world.Province.unit_order_header(at.game)
+    is_vouched = is_vouched && header.is_some() && header == places.header
+    if is_vouched {
+        for province in places.known { listed.push(province) }
+        listed.sort()
+        listed.dedup()
+    }
+    let walk = engine.world.Province.walk_direct_combats(at.game, mut places.rows, mut places.combats, mut places.kinds, if is_vouched { .Some(listed.view_of()) } else { .None })
+    places.went = walk.outcome.clone()
+    places.known.clear()
+    if walk.outcome is .Rows(_) && header.is_some() {
+        for row in places.rows { places.known.push(row.province) }
+        places.header = header
+        places.world = at.world
+        places.looked = at.look
+    } else { places.looked = 0 }
+}
+
 /// The gate is open again. A row is made only when something in it differs from the hour before. Rust makes those of battles, trees and transfers anew at every hour.
-pub fn Battles.tell(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn Battles.missed(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
-pub fn Battles.settled(mut battles: Battles) { sys.missing() }
-pub fn Battles.forget(mut battles: Battles) { sys.missing() }
+pub fn Battles.tell(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = at.hour
+    times.timed(.NavalModifierTrees, { mut _times => battles.trees.print(at.look) })
+    // Out of the way, so that what was read can be looked at while what was told changes.
+    let held = std.mem.replace(mut battles.held, TellHeld.new())
+    let tables = Tables {
+        details: times.timed(.NavalCombatDetails, { mut _times => held.details.tell_noted(stretch.at(.NavalCombatDetails, hour), battles.went.combats, battles.fought, { one, mut lists =>
+            note_battle(one, battles.buffers, mut lists)
+            (uint.U128.from_u64(one.combat), .Some(true))
+        }, { one => battle_row(one, battles.buffers) }) })
+        ships: times.timed(.NavalCombatShips, { mut _times => held.ships.tell_noted(stretch.at(.NavalCombatShips, hour), battles.went.participants, battles.ships, { one, mut lists =>
+            note_ship(one, battles.buffers, mut lists)
+            (one.member.key(), .Some(true))
+        }, { one => ship_row(one, battles.buffers) }) })
+        air_base_wings: times.timed(.NavalCombatAirBaseWingHandles, { mut _times => held.bases.tell_noted(stretch.at(.NavalCombatAirBaseWingHandles, hour), battles.bases_went, battles.bases, { one, mut lists =>
+            note_ids(part(battles.base_wings, [one.wings_start, one.wings_len]), mut lists)
+            (uint.U128.from_u64(one.base), .Some(true))
+        }, { one => record.tables.domains.land.NavalCombatAirBaseWingHandlesRow { base: one.base, wings: part(battles.base_wings, [one.wings_start, one.wings_len]).to_vec() } }) })
+        trees: times.timed(.NavalModifierTrees, { mut _times => held.trees.tell_noted(stretch.at(.NavalModifierTrees, hour), battles.trees.went, battles.trees.owners, { one, mut _lists => (Trees.key(one), .Some(battles.trees.number_of(one))) }, { one => battles.trees.row_of(one) }) })
+        tree_samples: held.samples.tell(stretch.at(.NavalModifierTreeSamples, hour), .Rows(0), [])
+        provinces: times.timed(.NavalProvinceCombats, { mut _times => held.provinces.tell_noted(stretch.at(.NavalProvinceCombats, hour), battles.places.went, battles.places.rows, { one, mut lists =>
+            note_ids(part(battles.places.combats, one.combats), mut lists)
+            lists.text(part(battles.places.kinds, one.combats))
+            (uint.U128.from_u64(one.province.to_u64()), .Some(true))
+        }, { one => record.tables.domains.weather.NavalProvinceCombatRow { province: one.province, combats: part(battles.places.combats, one.combats).to_vec(), kinds: part(battles.places.kinds, one.combats).to_vec() } }) })
+        transfers: times.timed(.NavalCombatTransfers, { mut _times => held.transfers.tell_noted(stretch.at(.NavalCombatTransfers, hour), battles.caught_outcome(battles.caught.combats.len()), battles.caught.combats, { one, mut lists =>
+            note_ids(part(battles.caught.transfer_handles, one.transfers), mut lists)
+            (uint.U128.from_u64(one.combat), .Some(true))
+        }, { one => record.tables.domains.weather.NavalCombatTransferRow { combat: one.combat, transfers: part(battles.caught.transfer_handles, one.transfers).to_vec() } }) })
+        transfer_units: times.timed(.NavalTransferUnits, { mut _times => held.units.tell_noted(stretch.at(.NavalTransferUnits, hour), battles.caught_outcome(battles.caught.transfers.len()), battles.caught.transfers, { one, mut lists =>
+            note_ids(part(battles.caught.unit_handles, one.units), mut lists)
+            (uint.U128.from_u64(one.transfer), .Some(true))
+        }, { one => record.tables.domains.weather.NavalTransferUnitRow { transfer: one.transfer, units: part(battles.caught.unit_handles, one.units).to_vec() } }) })
+    }
+    battles.held = move held
+    tables
+}
+/// One walk finds both the transports in the battles and the divisions on them.
+priv fn Battles.caught_outcome(battles: Battles, rows: u64) -> engine.memory.Outcome { if battles.caught_went is .Rows(_) { .Rows(rows) } else { battles.caught_went.clone() } }
+
+pub fn Battles.missed(mut battles: Battles, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    let hour = at.hour
+    battles.clear()
+    Tables {
+        details: battles.held.details.missed(.NavalCombatDetails, stretch.at(.NavalCombatDetails, hour), at.is_forced, why)
+        ships: battles.held.ships.missed(.NavalCombatShips, stretch.at(.NavalCombatShips, hour), at.is_forced, why)
+        air_base_wings: battles.held.bases.missed(.NavalCombatAirBaseWingHandles, stretch.at(.NavalCombatAirBaseWingHandles, hour), at.is_forced, why)
+        trees: battles.held.trees.missed(.NavalModifierTrees, stretch.at(.NavalModifierTrees, hour), at.is_forced, why)
+        tree_samples: battles.held.samples.missed(.NavalModifierTreeSamples, stretch.at(.NavalModifierTreeSamples, hour), at.is_forced, why)
+        provinces: battles.held.provinces.missed(.NavalProvinceCombats, stretch.at(.NavalProvinceCombats, hour), at.is_forced, why)
+        transfers: battles.held.transfers.missed(.NavalCombatTransfers, stretch.at(.NavalCombatTransfers, hour), at.is_forced, why)
+        transfer_units: battles.held.units.missed(.NavalTransferUnits, stretch.at(.NavalTransferUnits, hour), at.is_forced, why)
+    }
+}
+/// What is kept stands as of its look, whatever became of the frame, so there is nothing to do.
+pub fn Battles.settled(mut battles: Battles) { let _ = battles }
+pub fn Battles.forget(mut battles: Battles) {
+    battles.clear()
+    battles.trees.kept.clear()
+    battles.places.known.clear()
+    battles.places.header = .None
+    battles.places.looked = 0
+    battles.held = TellHeld.new()
+}
+/// What was read of one hour never counts for another.
+priv fn Battles.clear(mut battles: Battles) {
+    battles.fought.clear()
+    battles.ships.clear()
+    battles.buffers.clear()
+    battles.went = engine.ship.NavalCombatCapture { combats: not_read(), participants: not_read() }
+    battles.bases.clear()
+    battles.base_wings.clear()
+    battles.bases_went = not_read()
+    battles.trees.clear()
+    battles.places.rows.clear()
+    battles.places.combats.clear()
+    battles.places.kinds.clear()
+    battles.places.went = not_read()
+    battles.caught_went = not_read()
+}

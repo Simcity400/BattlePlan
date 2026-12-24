@@ -29,6 +29,18 @@ fn MadeGame.text(mut game: MadeGame, at: u64, text: str) {
     game.put_64(at + 16, bytes.len())
     game.put_64(at + 24, 15)
 }
+/// A sum of modifiers, which must rise by key, and what the game says of them: nothing special, so that each counts as it is.
+fn MadeGame.modifiers(mut game: MadeGame, at: u64, data: u64, entries: [(u32, i64)]) {
+    game.list(at, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        game.put_64(data + i * 16, entries[i].0.to_u64())
+        game.put_64(data + i * 16 + 8, entries[i].1.to_u64())
+    }
+}
+fn MadeGame.definitions(mut game: MadeGame, keys: [u32]) {
+    game.list(engine.world.ModifierDefinition.TABLE_RVA.at, 0x7000_0000, 0x800)
+    for key in keys { game.zeros(0x7000_0000 + key.to_u64() * engine.world.ModifierDefinition.STRIDE, engine.world.ModifierDefinition.STRIDE) }
+}
 fn MadeGame.image(game: MadeGame) -> engine.memory.Image {
     let places = game.bytes.keys()
     places.sort()
