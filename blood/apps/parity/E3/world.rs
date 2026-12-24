@@ -111,6 +111,7 @@ impl Changes {
     }
     fn lines(&self, base: &Changes) -> String {
         use std::fmt::Write as _;
+        assert!(base.bytes.keys().all(|at| self.bytes.contains_key(at)), "a case has to keep every shared change");
         let (mut text, mut next) = (String::new(), None);
         for (&at, &byte) in self.bytes.iter().filter(|(at, byte)| base.bytes.get(at) != Some(byte)) {
             if next != Some(at) { let _ = write!(text, "{}{at} ", if next.is_some() { "\n" } else { "" }); }
@@ -1308,7 +1309,7 @@ impl Made {
     }
 
     fn other_tables<M: Memory>(&self, memory: &M, base: usize, state: usize) -> Vec<Changes> {
-        let mut made = Changes::default();
+        let mut made = self.changes.clone();
         let site = |key| engine_sites::at(base, key).unwrap_or(0);
         let word = |at: usize| read::<u64>(memory, at).unwrap_or(0) as usize;
         let list = |at: usize| Array::read(memory, at, 8).unwrap_or_default();

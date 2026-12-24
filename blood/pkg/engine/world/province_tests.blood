@@ -208,6 +208,19 @@ test "a failed walk or an hour without marks lets nothing stand" {
     }
 }
 
+test "rows whose memory was given back come again from what is held" {
+    let capture = carrying()
+    provide { engine.memory.Memory.Recorded(carried_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        capture.walk_carrying(0x1000, TAKEN)?
+        capture.park_buffers()
+        assert capture.rows.is_empty() && capture.conflicts.is_empty() && capture.groups.is_empty()
+        assert capture.province_store.holds()
+        capture.walk_carrying(0x1000, TAKEN)?
+        assert capture.province_store.counts().carried == 67 && capture.province_store.counts().read == 0
+        assert is_like_new(capture)
+    }
+}
+
 test "areas of rows that were taken over are read again when asked" {
     let made = carried_game()
     let capture = carrying()
