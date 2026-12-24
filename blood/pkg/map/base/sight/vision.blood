@@ -210,13 +210,13 @@ priv fn Vision.read_units(mut seen: Vision, frame: record.derive.Frame, links: r
         .Complete => {}
     }
     if frame.table(.UnitIntel) is .Some(held) && held.stand.has_rows() {
-        let (viewers, levels) = (held.numbers(frame.hour, "viewer")?, held.numbers(frame.hour, "level")?)
+        let (viewers, levels) = (held.column(frame.hour, "viewer")?, held.column(frame.hour, "level")?)
         // The rows stand by unit and then by place: the last 32 bits of the key. The first of ours counts.
         for at in 0..viewers.len() {
-            if viewers[at].to_u32() != seen.ours { continue }
+            if viewers.number(at).to_u32() != seen.ours { continue }
             let unit = held.keys[at].high << 32 | held.keys[at].low >> 32
             if !seen.levels.is_empty() && seen.levels[seen.levels.len() - 1].0 == unit { continue }
-            seen.levels.push((unit, levels[at].to_i8()))
+            seen.levels.push((unit, levels.number(at).to_i8()))
         }
     }
     let modifiers: Option<Vec<record.tables.domains.presentation.CountryVisibilityRow>> = frame.whole()?

@@ -86,7 +86,7 @@ priv fn site_slots(basis: map.world.Basis, roster: content.map.mesh.descriptors.
 priv fn count<T, E>(held: Result<T, E>) -> u64 { if held is .Ok(_) { 1 } else { 0 } }
 
 /// The rules about one hour.
-fn hour_cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: HourContent, basis: map.world.Basis, mut lines: Vec<str>) needs { All } {
+fn hour_cost(at: str, run: u32, frames: Frames, index: map.base.sight.CountryIndex, own: HourContent, basis: map.world.Basis, mut lines: Vec<str>) needs { All } {
     let links: view record.derive.Links = index.links
     let raws = raws_of(links)
     let slots = index.tags.keys_cloned()
@@ -119,11 +119,11 @@ fn hour_cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: H
         sum
     })
     let states: Vec<record.tables.domains.world.StateRow> = frames.asked.complete() catch { record.Invalid { .. } => [] }
-    let told = try map.base.sight.ResourceWords.read(frames.words, own.types)
-    taken(mut lines, "words of the resources|$at", { => count(try map.base.sight.ResourceWords.read(frames.words, own.types)) })
+    let told = try map.base.sight.ResourceWords.read(frames.words, run, own.types)
+    taken(mut lines, "words of the resources|$at", { => count(try map.base.sight.ResourceWords.read(frames.words, run, own.types)) })
     taken(mut lines, "resources of all states|$at", { =>
         let .Ok(words) = told else { return 0 }
-        let hour = map.base.sight.ResourceHour.read(frames.resources, own.resources, words) catch { record.Invalid { .. } => return 0 }
+        let hour = map.base.sight.ResourceHour.read(frames.resources, run, own.resources, words) catch { record.Invalid { .. } => return 0 }
         let sum: u64 = 0
         for row in states { if (try hour.icon(row.id)) is .Ok(.Some(icon)) { sum += icon.rows.len() } }
         sum

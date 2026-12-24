@@ -53,7 +53,7 @@ pub fn CountryIndex.read(frame: record.derive.Frame) -> CountryIndex fails { rec
         if index.ids.get_cloned(slot) != .Some(id) { continue }
         let .Some(at) = cosmetic.find(id.to_u64()) else { continue }
         let own = try std.text.from_utf8_slice(cosmetic.bytes(at))
-        let number: record.rows.Recorded<Option<i32>> = match reference.recorded(at) { .Value(.Some(read)) => .Value(.Some(read.to_i32())), .Value(.None) => .Value(.None), .NotRecorded => .NotRecorded }
+        let number: record.rows.Recorded<Option<i32>> = match reference.recorded(at)? { .Value(.Some(read)) => .Value(.Some(read.to_i32())), .Value(.None) => .Value(.None), .NotRecorded => .NotRecorded }
         let first = try record.tables.country.original_tag_of(number, original.nested<record.rows.Recorded<Option<Vec<u8>>>>(at)?, tags.bytes(place))
         index.flag_tags.insert(slot, FlagTags {
             cosmetic: if own is .Ok(tag) { .Ok(tag) } else { .Err("country cosmetic tag is not UTF-8") }
