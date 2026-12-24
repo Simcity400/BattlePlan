@@ -1,0 +1,115 @@
+/// What a recording says of its campaign, for whoever goes on with it or shows it.
+namespace record.session
+
+/// Hours of a branch that one run holds, without a gap.
+@derive(Copy, Eq)
+pub struct Span { pub branch: u64, pub run: u32, pub why: u8, pub first_hour: i32, pub last_hour: i32 }
+
+pub struct RecordedCampaign {
+    /// Empty when nobody named it.
+    pub campaign: Vec<u8>
+    pub identity: record.identity.Identity
+    pub capture_mode: record.file.CaptureMode
+    pub records: record.records.CampaignRecords
+    pub spans: Vec<Span>
+    /// What cannot be read, in words for the user, and how many parts that is.
+    pub warnings: Vec<str>
+    pub damaged_parts: u64
+}
+
+fn inconsistent(why: str) -> record.file.Refused { .Inconsistent { why: why.clone() } }
+
+/// The recorder's records of a recording, whole, and why each of its runs began.
+pub fn read_records(container: record.file.Container, mut unpacker: record.file.Unpacker) -> (record.records.CampaignRecords, Vec<RunStarted>) needs { record.file.Reading } fails { record.file.Refused } {
+    let records = record.records.CampaignRecords.none()
+    let runs: Vec<RunStarted> = []
+    for link in container.record_links(mut unpacker)? {
+        let c = record.file.open_section(.Named, link)?
+        if c.flag()? { let _before = record.file.Extent.read_link(mut c)? }
+        let body = c.ahead(c.remaining())?
+        add_records(body, mut records, mut runs) catch { record.Invalid { why } => fail inconsistent(why) }
+    }
+    (records, runs)
+}
+
+/// Reads all of it but the hours. Damage that leaves the hours readable is told in `warnings` and refuses nothing.
+pub fn RecordedCampaign.of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> RecordedCampaign needs { record.file.Reading } fails { record.file.Refused } {
+    let (records, runs) = read_records(recording.container, mut unpacker)?
+    if records.sessions.is_empty() { fail inconsistent("the recording names no session") }
+    let capture_mode = records.sessions[0].capture_mode
+    if records.sessions.any({ session => session.capture_mode != capture_mode }) { fail inconsistent("the recording's sessions name different capture modes") }
+    let identities: Vec<record.identity.Identity> = [session.identity.clone() for session in records.sessions]
+    let held = RecordedCampaign {
+        campaign: container_campaign(recording.container, mut unpacker)?, identity: identities[0].with_sessions_loaded(identities), capture_mode, records, spans: [], warnings: [], damaged_parts: recording.container.damaged_roots
+    }
+    if held.damaged_parts > 0 { held.warnings.push("The latest revision failed its integrity check. BattlePlan opened earlier revision ${recording.container.revision().number}. Later changes may be missing.") }
+    let check = check_records(mut held.records, held.identity, held.campaign) catch { record.Invalid { why } => fail inconsistent(why) }
+    held.damaged_parts += check.damaged_parts
+    for warning in check.warnings { held.warnings.push(warning.clone()) }
+    for run in recording.runs {
+        let (number, first, last) = (run.directory.run, run.directory.first, run.directory.through)
+        if last < first { continue }
+        let .Some(at) = runs.find_index({ begun => begun.run == number }) else {
+            held.tell_damage("Run $number names no branch in the recorder's records")
+            continue
+        }
+        let begun = runs[at]
+        if !held.records.branches.any({ start => start.id == begun.branch }) {
+            held.tell_damage("Run $number records branch ${begun.branch}, which no branch start names")
+            continue
+        }
+        held.spans.push(Span { branch: begun.branch, run: number, why: begun.why, first_hour: first, last_hour: last })
+    }
+    held
+}
+
+priv fn RecordedCampaign.tell_damage(mut held: RecordedCampaign, warning: str) {
+    held.warnings.push(warning.clone())
+    held.damaged_parts += 1
+}
+
+priv fn container_campaign(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { record.file.Reading } fails { record.file.Refused } { container.campaign(mut unpacker)? ?? [] }
+
+/// Hours of a branch between which something happened that nobody recorded: after the first and up to the second.
+pub fn RecordedCampaign.event_losses(held: RecordedCampaign, branch: u64) -> Vec<(i32, i32)> {
+    let losses: Vec<(i32, i32)> = []
+    for control in held.records.controls { if control is .EventLoss { branch: lost, after_hour, hour, .. } && lost == branch { losses.push((after_hour, hour)) } }
+    losses
+}
+
+/// What recording went on without, if it did.
+pub fn RecordedCampaign.partial(held: RecordedCampaign) -> Option<record.records.Control> {
+    let .Some(at) = held.records.controls.find_index({ control => control is .Partial { .. } }) else { return .None }
+    .Some(held.records.controls[at].clone())
+}
+
+/// Whether the content of every session was proven to be what its identity says.
+pub fn RecordedCampaign.is_content_verified(held: RecordedCampaign) -> bool { held.records.sessions.all({ session => session.identity.verification is .Verified { .. } }) }
+
+/// Which part of a session's journal the recording has taken over.
+pub fn RecordedCampaign.cursor(held: RecordedCampaign, source: str, capture: u32) -> Option<record.records.JournalCursor> {
+    for back in 0..held.records.cursors.len() {
+        let cursor = held.records.cursors[held.records.cursors.len() - 1 - back]
+        if cursor.source == source && cursor.capture == capture { return .Some(cursor.clone()) }
+    }
+    .None
+}
+
+/// The history a recorder goes on from. A damaged recording has none: nobody adds to it.
+pub fn RecordedCampaign.history(held: RecordedCampaign, recording: record.file.Recording) -> CampaignHistory needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if !held.warnings.is_empty() { fail inconsistent("This recording is damaged, so it can't be added to; start a new file.") }
+    let hours: Vec<HoursHeld> = []
+    let kept = record.hour.Kept.nothing()
+    for span in held.spans { hours.push(HoursHeld { branch: span.branch, first: span.first_hour, last: span.last_hour, load_signal: load_signal_at(recording, kept, span)? }) }
+    CampaignHistory.of(held.campaign, held.identity, held.records, hours) catch { record.Invalid { why } => fail inconsistent(why) }
+}
+
+/// The game's mark of the load that the last hour of the span follows, if its clock was recorded.
+priv fn load_signal_at(recording: record.file.Recording, kept: record.hour.Kept, span: Span) -> Option<i64> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(run) = recording.run(span.run) else { return .None }
+    let read = record.hour.rows(recording, kept, run, [.Clock], span.last_hour)
+    let .Ok(clock) = read[0] else { return .None }
+    if clock.rows.is_empty() { return .None }
+    let row: record.tables.domains.world.ClockRow = clock.typed(clock.rows[0].to_u64()) catch { record.Invalid { why } => fail inconsistent(why) }
+    .Some(row.play_session_started_at)
+}

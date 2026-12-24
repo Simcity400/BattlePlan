@@ -1,0 +1,225 @@
+/// Tells what a recording says beside its hours, in the words of session.rs.
+namespace parity_r6
+
+fn compare_told(recording: str, answers: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let out = tell_file(recording)?
+    let state = "${answers}.state"
+    if std.sys.Fs.exists(state) catch { std.sys.IoError { .. } => false } { tell_state(read_whole(state)?, mut out)? }
+    // Without an identity there are no facts of it.
+    if (try identity_of(recording)) is .Ok(identity) {
+        let other = identity.clone()
+        other.exe_hash[0] ^= 1
+        let facts = record.session.encode_facts(identity, b"a pack of facts") catch { record.Invalid { why } => fail Differs { why } }
+        out.push("facts ${sum(facts)} ${length_of(record.session.facts_for(facts, identity))} ${length_of(record.session.facts_for(facts, other))}\n")
+    }
+    same_text(out, read_text(answers)?)?
+}
+
+fn compare_facts(recording: str, held: str, answers: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let identity = identity_of(recording)?
+    let pack = if record.session.facts_for(read_whole(held)?, identity) is .Some(pack) { "${pack.len()} ${sum(pack)}" } else { "-" }
+    let file = std.sys.Fs.open(held, .Read) catch { std.sys.IoError { .. } => fail Differs { why: "cannot open $held" } }
+    defer std.sys.Fs.close_quiet(move file)
+    let found = record.session.facts_place(file, identity) catch { std.sys.IoError { .. } => fail Differs { why: "cannot read $held" } }
+    let where_ = if found is .Some((at, length)) { "$at $length" } else { "-" }
+    same_text("facts $pack at $where_\n", read_text(answers)?)?
+}
+
+priv fn length_of(pack: Option<Vec<u8>>) -> str { if pack is .Some(bytes) { "Some(${bytes.len()})" } else { "None" } }
+
+priv fn identity_of(recording: str) -> record.identity.Identity needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = record.file.Recording.open_newest(recording, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    defer opened.close()
+    let held = record.session.RecordedCampaign.of(opened, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    held.identity
+}
+
+fn compare_spool(folder: str, answers: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let segments = record.spool.recover_folder(folder) catch { why => fail Differs { why: why.text() } }
+    let out = ""
+    let answer1 = try record.session.CampaignHistory.of_spool(b"a campaign", segments)
+    match move answer1 {
+        .Ok(history) => tell_history(history, mut out)?
+        .Err(record.Invalid { why }) => out.push("no history: $why\n")
+    }
+    same_text(out, read_text(answers)?)?
+}
+
+fn compare_damaged_files(recording: str, folder: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let whole = read_whole(recording)?
+    let out = ""
+    let number: u64 = 0
+    let work = std.path.join(folder, "damaged-blood.battleplan")
+    for line in game_lines(read_text(std.path.join(folder, "cases"))?) {
+        let words = std.text.split(line, " ")
+        let (place, by) = (std.num.parse_u64(words[0]) ?? 0, (std.num.parse_u64(words[1]) ?? 0).to_u8())
+        let bytes = whole.clone()
+        if by == 0 { bytes.truncate(place) } else { bytes[place] ^= by }
+        std.sys.Fs.write(work, bytes) catch { std.sys.IoError { .. } => fail Differs { why: "cannot write $work" } }
+        out.push("case $number $place $by\n")
+        out.push(tell_file(work)?)
+        number += 1
+    }
+    same_text(out, read_text(std.path.join(folder, "damaged.rust"))?)?
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Differs } { std.text.from_utf8_lossy(read_whole(path)?) }
+
+fn same_text(ours: str, theirs: str) -> str fails { Differs } {
+    let (our_lines, their_lines) = (game_lines(ours), game_lines(theirs))
+    for i in 0..std.num.min(our_lines.len(), their_lines.len()) {
+        if our_lines[i] != their_lines[i] { fail Differs { why: "line ${i + 1}: ours\n    ${our_lines[i]}\nand Rust's\n    ${their_lines[i]}" } }
+    }
+    if our_lines.len() != their_lines.len() { fail Differs { why: "ours has ${our_lines.len()} lines and Rust's ${their_lines.len()}" } }
+    "${our_lines.len()} lines"
+}
+
+priv fn place(revision: record.file.RevisionPlace) -> str {
+    let root = std.bytes.Bytes.new()
+    root.push_u64_le(revision.digest.0)
+    root.push_u64_le(revision.digest.1)
+    let hex = std.bytes.Bytes.new()
+    for byte in root.view_of() { hex.push_hex(byte.to_u64(), 2, .Lower) }
+    "${revision.number} ${revision.length} ${std.text.from_utf8_lossy(hex.view_of())}"
+}
+
+priv fn place_or_none(revision: Option<record.file.RevisionPlace>) -> str { if revision is .Some(held) { place(held) } else { "-" } }
+
+fn or_none<T: std.Show>(value: Option<T>) -> str { if value is .Some(held) { "$held" } else { "-" } }
+
+priv fn tell_file(path: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let out = "holds no revision ${record.session.holds_no_revision(path)}\n"
+    let answer2 = try record.session.Newest.of(path)
+    match move answer2 {
+        .Ok(newest) => out.push("newest ${place(newest.revision)} saved ${place_or_none(newest.saved)} campaign ${if newest.campaign is .Some(campaign) { sum(campaign) } else { "-" }} damaged ${newest.damaged_roots}\n")
+        .Err(why) => out.push("no newest: ${why.text()}\n")
+    }
+    let answer3 = try record.session.Newest.to_go_on_from(path)
+    match move answer3 {
+        .Ok(newest) => out.push("goes on from ${place(newest.revision)}\n")
+        .Err(why) => out.push("nobody goes on: ${why.text()}\n")
+    }
+    for saved in [false, true] {
+        if (try tell_recording(path, saved, mut out)) is .Err(Differs { why }) { out.push("not opened: $why\n") }
+    }
+    out
+}
+
+priv fn open_at(path: str, saved: bool, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { record.file.NotOpened } {
+    if saved { record.file.Recording.open(path, mut unpacker)? } else { record.file.Recording.open_newest(path, mut unpacker)? }
+}
+
+priv fn tell_recording(path: str, saved: bool, mut out: str) needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = open_at(path, saved, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    defer recording.close()
+    let held = record.session.RecordedCampaign.of(recording, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    let saved_place = recording.container.saved_revision(mut unpacker) catch { why => fail Differs { why: why.text() } }
+    out.push("revision ${place(recording.container.revision())} saved ${place_or_none(saved_place)}\n")
+    let identity = std.bytes.Bytes.new()
+    record.records.put_identity(mut identity, held.identity) catch { record.Invalid { why } => fail Differs { why } }
+    out.push("campaign ${sum(held.campaign)} ${sum(identity.view_of())} ${if held.capture_mode == .Full { "0" } else { "1" }} ${held.damaged_parts} ${held.is_content_verified()}\n")
+    let records = std.bytes.Bytes.new()
+    held.records.put(mut records) catch { record.Invalid { why } => fail Differs { why } }
+    out.push("records ${sum(records.view_of())} ${held.records.sessions.len()} ${held.records.branches.len()} ${held.records.gaps.len()} ${held.records.controls.len()} ${held.records.notes.len()} ${held.records.cursors.len()} ${held.records.stops.len()}\n")
+    for warning in held.warnings { out.push("warning $warning\n") }
+    for span in held.spans { out.push("span ${span.branch} ${span.run} ${span.why} ${span.first_hour} ${span.last_hour}\n") }
+    for start in held.records.branches {
+        let losses = std.text.join(["${loss.0}..${loss.1}" for loss in held.event_losses(start.id)], " ")
+        out.push("losses ${start.id} $losses\n")
+    }
+    out.push("partial ${held.partial().is_some()}\n")
+    for cursor in held.records.cursors {
+        let .Some(last) = held.cursor(cursor.source, cursor.capture) else { fail differs("a cursor is lost") }
+        out.push("cursor ${cursor.capture} ${last.session} ${last.segments} ${last.finished}\n")
+    }
+    if saved_place is .Some(saved) {
+        let wrong = saved
+        wrong.digest.0 ^= 1 << 24
+        out.push("holds ${record.session.holds_revision(path, saved)} ${record.session.holds_revision(path, wrong)}\n")
+    }
+    let answer4 = try held.history(recording)
+    match move answer4 {
+        .Ok(history) => tell_history(history, mut out)?
+        .Err(why) => out.push("no history: ${why.text()}\n")
+    }
+}
+
+fn tell_history(history: record.session.CampaignHistory, mut out: str) fails { Differs } {
+    out.push("history ${sum(history.campaign)} ${history.sessions.len()} sessions\n")
+    for branch in history.branches {
+        let start = std.bytes.Bytes.new()
+        branch.start.put(mut start) catch { record.Invalid { why } => fail Differs { why } }
+        let hours = std.bytes.Bytes.new()
+        for hour in branch.hours { hours.push_u32_le(hour.to_u32()) }
+        out.push("branch ${branch.start.id} ${sum(start.view_of())} ${branch.hours.len()} ${sum(hours.view_of())} ${or_none(branch.last_missing_hour)}\n")
+    }
+    let sessions = history.sessions.clone()
+    let stranger = history.sessions[0].clone()
+    stranger.id = 0xffff_ffff_0000
+    let other = history.sessions[0].clone()
+    other.process_id ^= 1
+    sessions.push(stranger)
+    sessions.push(other)
+    for session in sessions {
+        if history.tail(session.id) is .Some(tail) { out.push("tail ${session.id} ${tail.branch} ${tail.hour} ${or_none(tail.load_signal)} ${tail.is_recorded}\n") } else { out.push("tail ${session.id} -\n") }
+        let answer5 = try history.tracker_for(session)
+        match move answer5 {
+            .Ok(tracker) => {
+                let last = if tracker.last_seen() is .Some((branch, hour)) { "$branch $hour" } else { "-" }
+                out.push("tracker $last ${or_none(tracker.last_load_signal())} ${or_none(tracker.first_recorded_hour())} ${tracker.starts().len()}\n")
+            }
+            .Err(record.Invalid { why }) => out.push("no tracker: $why\n")
+        }
+    }
+}
+
+priv fn tell_state(bytes: [u8], mut out: str) fails { Differs } {
+    let state = record.session.RecorderState.read(bytes) catch { record.Invalid { why } => fail Differs { why } }
+    if state.encode().view_of() != bytes { fail differs("the recorder's state is written in other bytes") }
+    let saved = match state.saved { .Never => "no", .Now => "this", .Earlier(earlier) => place(earlier) }
+    let run = if state.run is .Some(run) { "${run.run} ${run.branch} ${run.why} ${run.first_hour}" } else { "-" }
+    let named = state.campaign_named() catch { record.Invalid { why } => fail Differs { why } }
+    out.push("state ${sum(std.bytes.of_str(state.source))} ${state.capture} ${state.at.segment} ${state.at.read} $saved ${sum(state.identity)} ${sum(state.campaign)} ${sum(state.records)} $run ${sum(state.intake)} ${sum(state.writers)} named ${if named is .Some(campaign) { sum(campaign) } else { "-" }}\n")
+}
+
+/// Made-up records: what is wrong with them, and what history they tell.
+fn compare_history(folder: str) -> str needs { std.sys.Fs } fails { Differs } {
+    let given = Given { bytes: read_whole(std.path.join(folder, "given"))?, at: 8 }
+    if !given.bytes.view_of().starts_with(b"R6HISTOR") { fail differs("the records are of another form") }
+    let first_line = game_lines(read_text(std.path.join(folder, "history.rust"))?)[0].clone()
+    let number = std.num.parse_u64(std.text.split(first_line, " ")[1]) ?? 0
+    let out = ""
+    while given.u8() == 1 {
+        let records = record.records.CampaignRecords.none()
+        records.add_from(given.field()) catch { record.Invalid { why } => fail Differs { why } }
+        let held: Vec<record.session.HoursHeld> = []
+        for _ in 0..given.u32() {
+            let (branch, first, last) = (given.u64(), given.u32().to_i32(), given.u32().to_i32())
+            let has_signal = given.u8() == 1
+            let signal = given.u64().to_i64()
+            held.push(record.session.HoursHeld { branch, first, last, load_signal: if has_signal { .Some(signal) } else { .None } })
+        }
+        out.push("case $number\n")
+        number += 1
+        let identity = records.sessions[0].identity.clone()
+        let checked = records.clone()
+        let answer6 = try record.session.check_records(mut checked, identity, b"0123ABCD-0123-4567-89ab-0123456789ab")
+        match move answer6 {
+            .Ok(check) => {
+                let warnings = std.text.join(check.warnings, " / ")
+                out.push("checked ${checked.gaps.len()} ${checked.controls.len()} ${check.damaged_parts} $warnings\n")
+            }
+            .Err(record.Invalid { why }) => out.push("no records: $why\n")
+        }
+        let answer7 = try record.session.CampaignHistory.of(b"a campaign", identity, records, held)
+        match move answer7 {
+            .Ok(history) => tell_history(history, mut out)?
+            .Err(record.Invalid { why }) => out.push("no history: $why\n")
+        }
+    }
+    same_text(out, read_text(std.path.join(folder, "history.rust"))?)?
+}

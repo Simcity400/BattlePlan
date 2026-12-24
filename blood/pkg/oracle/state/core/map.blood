@@ -1,0 +1,235 @@
+/// Countries, and who owns and controls which province and state.
+namespace oracle.state.core
+
+fn compare_countries(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    report.record_country_emissions(save)
+    for row in countries.rows {
+        let label = std.text.from_utf8_lossy(row.tag)
+        let .Some(saved) = save.countries.get_view(row.tag) else {
+            report.difference("country $label", "present", "absent")
+            continue
+        }
+        report.countries += 1
+        report.check({ => "$label.manpower.current" }, row.manpower_residual, saved.manpower_residual)
+        report.scalar(label, "political_power", row.political_power_raw, oracle.raw(saved.political_power))
+        report.scalar(label, "command_power", .Some(row.command_power_raw), oracle.raw(saved.command_power))
+        report.scalar(label, "stability", .Some(row.stability_raw), oracle.raw(saved.stability))
+        report.scalar(label, "war_support", .Some(row.war_support_raw), oracle.raw(saved.war_support))
+        let .Some(convoys) = row.convoys_raw else {
+            report.limitation("convoy cache was invalid at capture; no value was invented", label)
+            continue
+        }
+        let counted = try convoys_of(saved, save, equipment)
+        if counted is .Ok(expected) { report.check({ => "$label.convoys" }, convoys, expected) }
+        if counted is .Err(refused) { report.failed_comparisons.insert("country $label convoys", "$label.convoys cannot be compared: ${refused.why}") }
+    }
+    report.limitation("rendered country names are not serialized by the country writer", "all ${countries.rows.len()} countries")
+    report.limitation("border_land_doctrine_level is a stored technology cache; reset can leave it stale, so saved research counts do not certify it", "Countries.border_land_doctrine_level")
+    report.limitation(
+        "peace_conference_participant is the peace-conference participant flag, which the game sets for the running conference's winner and loser tag lists and the game clears; no saved country field is known to hold it and the parsed peace_conference history does not carry those lists, so it is not compared (UNVERIFIED until a live conference is recorded)",
+        "all ${countries.rows.len()} countries"
+    )
+    save.countries.for_each { tag, _ => if report.is_canonical(tag) && countries.of_tag(tag).is_none() { report.difference("country ${std.text.from_utf8_lossy(tag)}", "absent", "present") } }
+}
+
+/// The most convoys that the game counts, in hundred-thousandths.
+priv const CONVOY_LIMIT: i64 = 0x53e2_d620_fb40
+/// What a country has in convoys, out of its pool of equipment.
+priv fn convoys_of(country: content.save.Country, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>) -> i64 fails { record.Invalid } {
+    let database = oracle.required("verified equipment", equipment)?
+    let .Some(pool) = country.convoy_equipment else { fail oracle.invalid("save lacks the convoy equipment pool") }
+    let total: i64 = 0
+    for entry in pool {
+        let .Some(definition) = save.equipment_definitions.get_view((entry.id, entry.id_type)) else { fail oracle.invalid("save lacks equipment definition (${entry.id}, ${entry.id_type})") }
+        if is_convoy(database, definition)? { total = std.num.max(0 - CONVOY_LIMIT, std.num.min(CONVOY_LIMIT, total.saturating_add(entry.amount.raw))) }
+    }
+    total
+}
+/// Whether a kind of equipment is a convoy. Refuses one with modules, because those decide it and the save's are not read here.
+priv fn is_convoy(database: content.names.equipment.Database, definition: Vec<u8>) -> bool fails { record.Invalid } {
+    let .Some(kind) = database.named(definition) else { fail oracle.invalid("verified content has no equipment ${std.text.from_utf8_lossy(definition)}") }
+    let allowed = if kind.archetype is .Some(at) { database.equipment[at].allowed_types } else { 0 }
+    let flags = database.primary_category(kind)
+    if allowed != 0 { flags = flags & allowed }
+    if kind.module_slots.is_empty() { return content.names.equipment.normalize_category(flags) & 1 != 0 }
+    if flags & 1 == 0 && !database.modules_add(1) { return false }
+    fail oracle.invalid("equipment ${std.text.from_utf8_lossy(definition)} has module slots, and whether its variants are convoys depends on their installed modules, which the save comparison does not read")
+}
+
+/// Whether the game holds a reference to a country for one: it asks for a number above 0 with a sign.
+priv fn is_positive(reference: u32) -> bool { reference.to_i32() > 0 }
+
+fn compare_provinces(captured: oracle.Captured, save: content.save.Save, given: Result<content.save.PartialMapMembership, str>, read: Result<Vec<record.tables.domains.world.ProvinceRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let membership = oracle.required("known map membership", given)?
+    let countries = captured.countries()?
+    let rows = record.derive.kept(read)?.view_of()
+    for at in 1..rows.len() { if rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate province row") } }
+    let affected: std.BTreeSet<u32> = std.BTreeSet.new()
+    let skipped: u64 = 0
+    membership.provinces.for_each { id, entry =>
+        if entry is .Unknown(states) {
+            states.for_each { state => let _ = affected.insert(state) }
+            if id != 0 { skipped += 1 }
+        }
+    }
+    report.membership_skip("Provinces", skipped, membership, affected)
+    // One for each province but 0, by number.
+    let control = oracle.told_by_content(try save.province_control(membership))?
+    let nonpositive: u64 = 0
+    for expected in control {
+        let at = rows.partition_point({ row => row.id < expected.id })
+        if at == rows.len() || rows[at].id != expected.id {
+            report.difference("province ${expected.id}", "absent", "present")
+            continue
+        }
+        report.provinces += 1
+        let points = if save.provinces.get_view(expected.id) is .Some(own) { own.victory_points ?? 0 } else { 0 }
+        report.compared("Provinces.victory_points", 1)
+        report.equal({ => "province ${expected.id}.victory_points" }, rows[at].victory_points, points)
+        if compare_province(rows[at], expected, countries, mut report)? { nonpositive += 1 }
+    }
+    for row in rows { if row.id == 0 || !membership.provinces.contains(row.id) { report.difference("province ${row.id}", "present", "absent") } }
+    if nonpositive > 0 { report.limitation("omitted state owners and province controllers certify the signed nonpositive class, not raw0 or the exact negative magnitude", "Provinces: $nonpositive nonpositive-owner provinces") }
+    report.limitation("Provinces.move_gate has no save field: the COwnerArea partition and each province's border-conflict set are rebuilt at load", "Provinces.move_gate")
+    report.limitation(
+        "Provinces.port_sea has no save field: it is content, the seventh map/buildings.txt field of each admitted port slot that map-building loading stores in file order (last write wins, zero included). The oracle does not reproduce that loader's slot admission (raster placement, land and declared-state checks, the floating harbour exemption), which only the viewer's map-building layer implements, so it is not derived here",
+        "Provinces.port_sea"
+    )
+}
+/// Owner and controller of a province. Answers whether the save says that nobody owns it.
+priv fn compare_province(actual: record.tables.domains.world.ProvinceRow, expected: content.save.control.ProvinceControl, countries: oracle.Countries, mut report: oracle.Report) -> bool fails { record.Invalid } {
+    let id = expected.id
+    let owner: Option<Vec<u8>> = .None
+    let nobody = expected.membership_known && expected.owner.is_none()
+    if expected.membership_known {
+        if actual.state != (expected.state ?? 0) { report.difference("province $id.state", actual.state, expected.state) }
+        if nobody { if is_positive(actual.owner) { report.difference("province $id.owner positive class", actual.owner, "signed nonpositive owner") } } else {
+            if is_positive(actual.owner) && countries.tag(actual.owner)? is .Some(tag) { owner = .Some(tag.to_owned()) }
+            if owner != expected.owner { report.difference("province $id.owner", oracle.tag_text(oracle.lent(owner)), oracle.tag_text(oracle.lent(expected.owner))) }
+        }
+    }
+    if !expected.membership_known && !expected.controller_explicit { return nobody }
+    if expected.controller is .None {
+        if is_positive(actual.controller) { report.difference("province $id.controller positive class", actual.controller, "signed nonpositive controller") }
+        return nobody
+    }
+    let controller: Option<Vec<u8>> = .None
+    if is_positive(actual.controller) { if countries.tag(actual.controller)? is .Some(tag) { controller = .Some(tag.to_owned()) } } else if !expected.controller_explicit { controller = owner.clone() }
+    if controller != expected.controller { report.difference("province $id.controller", oracle.tag_text(oracle.lent(controller)), oracle.tag_text(oracle.lent(expected.controller))) }
+    nobody
+}
+
+fn compare_states(captured: oracle.Captured, save: content.save.Save, given: Result<content.save.PartialMapMembership, str>, read: Result<Vec<record.tables.domains.world.ProvinceRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let membership = oracle.required("known map membership", given)?
+    let countries = captured.countries()?
+    let rows: Vec<record.tables.domains.world.StateRow> = captured.frame.complete()?
+    for at in 1..rows.len() { if rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate state row") } }
+    report.limitation("text saves omit the cached victory-point index and the cached controller-group branch; recorded range/availability checks cannot certify the cached choices, which need matched native observations", "States.best_vp_index and States.single_controller")
+    let provinces = record.derive.kept(read)?.view_of()
+    check_cached_choices(rows, provinces, mut report)
+    let tokens = captured.tokens(mut report)?
+    let found: std.BTreeSet<u32> = std.BTreeSet.new()
+    for expected in oracle.told_by_content(try save.state_control_emissions(membership))? {
+        let id = match expected {
+            .Positive(control) => control.id
+            .NonPositiveOwner { id } => id
+        }
+        let at = rows.view_of().partition_point({ row => row.id < id })
+        if at == rows.len() || rows[at].id != id {
+            report.difference("state $id", "absent", "present")
+            continue
+        }
+        let _ = found.insert(id)
+        report.states += 1
+        if expected is .Positive(control) {
+            let owner = countries.tag(rows[at].owner)?
+            if !(owner is .Some(tag) && tag.view_of() == control.owner.view_of()) { report.difference("state $id.owner", oracle.tag_text(owner), std.text.from_utf8_lossy(control.owner)) }
+            let controller = countries.tag(rows[at].controller)?
+            if !(controller is .Some(tag) && tag.view_of() == control.controller.view_of()) { report.difference("state $id.controller", oracle.tag_text(controller), std.text.from_utf8_lossy(control.controller)) }
+        } else {
+            if is_positive(rows[at].owner) { report.difference("state $id.owner positive class", true, false) }
+            report.limitation("the state save writer omits a signed-nonpositive owner; omission certifies the nonpositive class, not raw0 or the exact negative magnitude", "state $id.owner")
+            report.limitation("the state save writer also omits controller inside the nonpositive-owner arm; no controller value can be inferred", "state $id.controller")
+        }
+        let .Some(saved) = save.states.get_view(id) else { fail oracle.invalid("save lacks state $id") }
+        compare_category(rows[at], saved, tokens, mut report)
+        compare_state_scalars(rows[at], saved, mut report)
+        compare_marked_owners(rows[at], saved, countries, mut report)
+    }
+    for row in rows { if !found.contains(row.id) { report.difference("state ${row.id}", "present", "absent") } }
+    report.limitation("the save does not carry the owner-qualified state name the game sets on each owner change, so it is not compared", "States.owner_name")
+    report.limitation("the save does not carry the retained continent cache; final authored provinces cannot establish its stale continent cache", "States.continent")
+    report.limitation("for positive owners, state serializer omits controllers equal to owner by raw or canonical country-link identity; omitted fields compare to the saved owner without accepting captured zero", "positive-owner states with no explicit saved controller")
+}
+/// Whether what the game keeps ready of a state can be at all.
+priv fn check_cached_choices(rows: [record.tables.domains.world.StateRow], provinces: [record.tables.domains.world.ProvinceRow], mut report: oracle.Report) {
+    let counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for province in provinces {
+        let before = counts.remove(province.state) ?? 0
+        counts.insert(province.state, before + 1)
+    }
+    for state in rows {
+        if report.recorded(state.best_vp_index, "States.best_vp_index", { => "state ${state.id} cached victory point" }) is .Some(kept) && kept is .Some(index) {
+            let count = counts.get_cloned(state.id) ?? 0
+            if index >= 0 && index.to_u64() >= count { report.difference("state ${state.id}.best_vp_index", index, "negative or below $count") }
+        }
+        if report.recorded(state.single_controller, "States.single_controller", { => "state ${state.id} cached controller branch" }) is .Some(branch) && branch is .Some(own) && own > 1 {
+            report.difference("state ${state.id}.single_controller", branch, "captured 0 or 1")
+        }
+    }
+}
+priv fn compare_category(actual: record.tables.domains.world.StateRow, saved: content.save.State, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let field = "state ${actual.id}.category"
+    let .Some(category) = report.recorded(actual.category, "States.category", { => field.clone() }) else { return }
+    if tokens.rows.is_empty() {
+        report.limitation("the recorded lexical dictionary is unavailable, so the category token is not named", field)
+        return
+    }
+    let expected: Option<str> = if saved.category is .Some(name) { .Some(std.text.from_utf8_lossy(name)) } else { .None }
+    let .Some(token) = category else {
+        report.difference(field, "refused read", expected)
+        return
+    }
+    let .Some(name) = tokens.word(token) else {
+        report.difference(field, "token $token outside the recorded dictionary", expected)
+        return
+    }
+    if saved.category is .Some(own) && record.derive.small_letters(own) == record.derive.small_letters(name.view_of()) { return }
+    report.difference(field, oracle.shown(name), expected)
+}
+priv fn compare_marked_owners(actual: record.tables.domains.world.StateRow, saved: content.save.State, countries: oracle.Countries, mut report: oracle.Report) {
+    let field = "state ${actual.id}.marked_owners"
+    let .Some(kept) = report.recorded(actual.marked_owners, "States.marked_owners", { => field.clone() }) else { return }
+    let expected = [std.text.from_utf8_lossy(tag) for tag in saved.contested_owners]
+    let .Some(owners) = oracle.there(kept) else {
+        report.difference(field, "refused read", std.text.join(expected, " "))
+        return
+    }
+    let recorded: Vec<str> = Vec.with_capacity(owners.len())
+    for raw in owners.view_of() {
+        let found = try countries.tag(raw)
+        if found is .Ok(tag) { recorded.push(oracle.tag_text(tag)) } else { recorded.push("unresolved country link $raw") }
+    }
+    if recorded != expected { report.difference(field, std.text.join(recorded, " "), std.text.join(expected, " ")) }
+}
+priv fn compare_state_scalars(actual: record.tables.domains.world.StateRow, saved: content.save.State, mut report: oracle.Report) {
+    let id = actual.id
+    if saved.manpower_available is .Some(available) { report.equal({ => "state $id.manpower_available" }, actual.manpower_available, available) } else {
+        report.limitation("CState omits the manpower pool when total <= 0; available is not independently saved", "state $id.manpower_available")
+    }
+    if report.recorded(actual.manpower_locked, "States.manpower_locked", { => "state $id.manpower_locked" }) is .Some(kept) && saved.population.is_some() {
+        let locked: Option<i32> = .Some(kept.to_owned())
+        report.equal({ => "state $id.manpower_locked" }, locked, saved.manpower_locked)
+    }
+    if report.recorded(actual.population, "States.population", { => "state $id.population" }) is .Some(kept) {
+        let population = kept.to_owned()
+        if saved.population is .Some(pool) {
+            if pool is .Some(total) { report.equal({ => "state $id.population" }, population, total) } else { report.difference("state $id.population", population, "pool without total") }
+        } else if population > 0 { report.difference("state $id.population", population, "omitted pool (total <= 0)") } else {
+            report.limitation("CState omits the manpower pool when total <= 0; omission certifies a nonpositive population, not its value", "state $id.population")
+        }
+    }
+    let name: Option<Vec<u8>> = if actual.custom_name.is_empty() { .None } else { .Some(report.saved_text({ => "state $id.custom_name" }, actual.custom_name).to_vec()) }
+    if name != saved.name { report.difference("state $id.custom_name", name, saved.name) }
+}

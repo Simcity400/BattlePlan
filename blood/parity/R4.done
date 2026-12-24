@@ -1,0 +1,54 @@
+Unit R4: pkg/record/write with pkg/record/write/hours, and pkg/record/layout
+commit     ab7a626756 on blood/R4, with t3/rewrite-repo-in-blood-1 at 9410a25958 merged last. Behind it only this record. The
+           comparisons ran at c4d94a6e77, those of spain1, long6, long8 and the answers at its first parent. Nothing that the
+           program is built from in pkg/record changed after that parent, only tests
+reference  71e97dd60d for the writer (script.rs and hours.rs, built there as an example of recording-writer), f9dbc16b06 for the answers
+compiler   the pin of blood/toolchain/pin.toml. Our patched one accepts parity_r4 and passes the 20 tests of the unit
+           The programs that were compared are Windows programs, built on Boat from an empty store and run there under Wine. An
+           earlier one ran a part on Windows itself: 20 recordings of calls, 40 of hours, fixture8 treated, all the same
+reader     nobody yet
+
+COMPARED
+r4_script.exe seeds, r4.exe seeds: calls of the writer
+    240 recordings, 237,950,067 bytes the same byte for byte in 239; 1 has the epochs of shared sections in another order
+r4_script.exe hours, r4.exe hours: the store hour by hour, stopped and taken up again
+    240 recordings, 51,634,003 bytes the same byte for byte in 231; 1 has another order; 8 hold only what the Rust side with
+    tables of its own wrote, so nothing of ours
+r4_script.exe dump and play, r4.exe play: kept recordings as calls, with compactions
+    main7, joined7, lowest6, fixture6, fixture8, open8, loads8 whole, uk8 and long8 700 hours a run: 9 of 9 files the same
+r4_script.exe take-up, r4.exe take-up: open8, which was still being written
+    the same: 20559277 bytes and 20559277 from Rust; both said the same
+r4.exe anew: every section of ten recordings decoded and written again
+    145,421 sections written again byte for byte, 0 differ, 6,392,863,222 raw bytes
+r4.exe treat, then R3's digests of both files and r4.exe same: our own rule for states, sections by reader and time
+    16 of 16 recordings: every change of every cell the same. spain1 45,641 lines, long6 and long8 46,121, loads8 17,307
+today's Rust exporter answers from the treated file as from the original, 305 answer files at 20 hours
+    fixture8 every answer the same
+    uk8 every answer the same
+So the format number stays 8.
+
+SIZE in bytes, treated without findings, against the same recording packed by our port of Rust's tightening
+    long8 and long6 266,122,783 against 253,769,393 (the file that Rust tightened): 4.9 % more
+    spain1 (format 1, the same campaign) 261,830,269: 3.2 % more
+    uk8 235,561,675 against 275,545,652: 14.5 % less. loads8 24,084,369 against 25,831,328: 6.8 % less
+Findings of 7 MB would bring the campaign to 6 to 8 %. No recording with real findings was measured: there is none yet.
+A file that is still written, and one that ended, has Rust's own bytes. With sections grouped by reader it is 3.4 % larger at
+135 KB, 1.1 % at 2 MB, and no more from 5 MB on.
+
+WRONG VALUES
+45 in one program, turned on one at a time by a byte that is read at run time, all in pkg/record/write and write/hours: 45 found
+7 more in one build of the tests, each in a test of its own, 2 of them in pkg/record/layout: 7 found
+
+TESTS
+python tools/blood.py test pkg/record
+    ok listed=0 picked=256 executed=256 passed=256 failed=0 skipped=0 refused=0
+The 20 of the unit also with BLOOD_RT_SCRUB=1, with --guard (three of them given more time), with BLOOD_CPU=generic and with
+PATCHED=1. check: ok. lint: no warning in the unit's folders, some advice.
+
+NOT COVERED
+The Rust app's window did not open a treated file, its exporter did. EquipmentAvailability, which is recorded for the first time,
+is in no recording yet, so its size is unknown. Damaged files have no cases of their own here: R3's reader refuses them.
+
+catch_unwind: one, in writer/cycle.rs, around a compaction on its own thread. Every failure of `lay_out` is a value here, and
+recording saves in a process of its own (Q1).
+speed: not timed. What a read of one hour has to unpack and replay is counted by `r4.exe weigh`.
