@@ -10,6 +10,17 @@ hours (blood/parity/hours). EXPECTED holds what the Rust side said, one file a q
     NAME.digests   a digest of every change of every cell, by the exporter (`reference digests`)
 and made/, what following.rs wrote, with following.hours. None of it lies in the repository.
 
+lines.rs and following.rs are examples of the `replay` crate: copy them to crates/replay/examples in a checkout of the app at
+19f46a0997 and build them there. `lines RECORDING [HOURS]` prints NAME.lines, or NAME.tables. `following DIR` writes a recording
+the way the recorder does while a campaign is played, with values that are made up: following.recording (the first run lasts
+longer than a year, the second starts from a save inside the first, the third goes on where the first ended and is still being
+written), following.commits (where each commit ends; a file cut there is what a reader finds at that moment) and
+rewritten.recording (the same after the recorder has laid its finished parts anew, in place).
+
+The Rust app can't open the campaign in format 1 (spain1). long6 holds the same and answers for it, except for the six
+tables that format 1 has no name for and fifteen columns of others. Lines that are about the typed rows of a table, which are
+not read here, are counted and left out.
+
 Prints PASS or FAIL for each check, with how much was compared. --short leaves out the recordings of more than 100 MB.
 """
 import argparse
@@ -25,9 +36,7 @@ import compare
 
 LONG = ["long6", "long8", "uk8", "spain1"]
 NAMES = ["fixture6", "fixture8", "main7", "joined7", "open8", "loads8", "lowest6", *LONG]
-# The Rust app can't open the campaign in format 1. The gate's recording holds the same and answers for it.
 STANDS_IN = {"spain1": "long6"}
-# What the typed rows of a table say, which are not read here.
 TYPED = re.compile(r"unavailable: (\w+\.\w+ is not recorded and its row cannot say so|A Missing cell in a text column|changed table: .*|.* invalid)$")
 
 
@@ -78,7 +87,6 @@ class Asked:
             if TYPED.search(b) or a.split()[:5] == b.split()[:5] and 'changed table' in b:
                 typed += 1
             elif name == "spain1" and "not in this session" in a:
-                # When the six tables were read that format 1 has no name for.
                 typed += 1
             else:
                 compared += 1
@@ -95,7 +103,6 @@ class Asked:
             return self.equal(what, answer, self.expected / f"{name}.cells")
         ours = answer.read_text(encoding="utf-8").splitlines() if answer else []
         copy = [line for line in (self.expected / f"{STANDS_IN[name]}.cells").read_text(encoding="utf-8").splitlines() if " recorded " in line]
-        # Format 1 lacks six tables and fifteen columns of others, and a table without values is not read.
         apart = [f"{a!r} is not {b!r}" for a, b in zip(ours, copy) if a != b and not a.endswith((" is not here", " has other columns here", " has no values then"))]
         same = sum(a == b for a, b in zip(ours, copy))
         self.say(f"{what}, against the copy: {same} of {len(copy)} lines the same, the others about what the original lacks", same > 0.9 * len(copy) and not apart and len(ours) == len(copy), f"{len(apart)} differ, {len(ours)} lines; {apart[:2]}")

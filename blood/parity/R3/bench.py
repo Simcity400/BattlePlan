@@ -18,7 +18,8 @@ import sys
 
 
 def limited(command, cores):
-    """Two threads a core, on the first cores alone. Blood counts all processors of the computer, so it is told how many."""
+    """Two threads a core, on the first cores alone. Blood counts all processors of the computer, so it is told how many. A
+    child begins with the mask of its parent, which gets its own one back afterwards."""
     environment = dict(os.environ)
     if not cores:
         return subprocess.run(command, capture_output=True, text=True, env=environment)
@@ -29,13 +30,16 @@ def limited(command, cores):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.GetCurrentProcess.restype = ctypes.c_void_p
         kernel.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-        # A child begins with the mask of its parent.
+        kernel.GetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+        before, every = ctypes.c_size_t(), ctypes.c_size_t()
+        if not kernel.GetProcessAffinityMask(kernel.GetCurrentProcess(), ctypes.byref(before), ctypes.byref(every)):
+            raise ctypes.WinError(ctypes.get_last_error())
         if not kernel.SetProcessAffinityMask(kernel.GetCurrentProcess(), mask):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
             return subprocess.run(command, capture_output=True, text=True, env=environment)
         finally:
-            kernel.SetProcessAffinityMask(kernel.GetCurrentProcess(), (1 << os.cpu_count()) - 1)
+            kernel.SetProcessAffinityMask(kernel.GetCurrentProcess(), before.value)
     return subprocess.run(["taskset", hex(mask), *command], capture_output=True, text=True, env=environment)
 
 

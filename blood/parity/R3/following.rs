@@ -1,18 +1,3 @@
-//! Writes a recording the way the recorder does while a campaign is played, and keeps where each of its commits ends.
-//! A file cut at one of those places is what a reader finds at that moment. All values are made up.
-//!
-//!     following DIR
-//!
-//! writes into DIR
-//!     following.recording    three runs: the first lasts longer than a year, the second starts from a save inside the first,
-//!                            the third goes on where the first ended and is still being written
-//!     following.commits      where each commit ends, one a line
-//!     rewritten.recording    the same recording after the recorder has laid its finished parts anew, in place
-//!
-//! It is an example of the `replay` crate. In a checkout of the app at 19f46a0997:
-//!
-//!     cp blood/parity/R3/following.rs crates/replay/examples/
-//!     python tools/cargo.py --local run --release -p replay --example following -- DIR
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +16,6 @@ const FIRST: i32 = 1_000;
 const YEAR: i32 = 8_760;
 const LAST: i32 = FIRST + YEAR + 340;
 const LOADED: i32 = FIRST + 7_500;
-/// The hour of the first run at which a table is declared that it did not have before.
 const DECLARED: i32 = FIRST + 5_003;
 
 type Writer = FileWriter<Vec<u8>>;
@@ -57,7 +41,6 @@ fn late_spec() -> TableSpec {
     TableSpec::state(LATE, Refresh::Sliced, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)]).spatial()
 }
 
-/// What happened in `hour`. `apart` keeps the runs from recording the same values.
 fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64) {
     let held = writer.run(run).expect("the run is open");
     let lost = held.lexicon().id("the game had lost it");
@@ -85,7 +68,6 @@ fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64)
         _ => Standing::Complete,
     });
     for key in 0..30i64 {
-        // Some rows are not there from the start, some leave for a while and some for good.
         let there = at >= i64::from(FIRST) + key * 97 && (at / 500 + key) % 11 != 0 && !(key == 3 && at > i64::from(FIRST) + 4_000);
         if !there {
             if let Some(row) = stock.ordinal(key as u128).filter(|&row| stock.is_alive(row)) {
@@ -122,7 +104,6 @@ fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64)
     }
 }
 
-/// The recorder's records: one session, and the runs with their branches.
 fn records(runs: &[(u32, u64, i32)]) -> Vec<u8> {
     fn item(out: &mut Vec<u8>, body: &[u8]) {
         out.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -229,7 +210,6 @@ fn main() -> io::Result<()> {
     writer.finish_run(loaded)?;
     commits.note(&writer);
 
-    // The save was made in the hour the first run ended in, so that hour is read again.
     let going_on = Join { parent: first, hour: LAST, evidence: Evidence::Unconfirmed, carried: true };
     let candidates = vec![
         Candidate { parent: first, hour: LAST, evidence: Evidence::Unconfirmed },
@@ -253,7 +233,6 @@ fn main() -> io::Result<()> {
     let lines: String = commits.0.iter().map(|length| format!("{length}\n")).collect();
     std::fs::write(folder.join("following.commits"), lines)?;
 
-    // The recorder lays what is finished anew while it goes on writing, and then moves it to the front of the file.
     let from = writer.settled()?.from(true);
     let input = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(io::Error::other)?;
     let how = Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None };

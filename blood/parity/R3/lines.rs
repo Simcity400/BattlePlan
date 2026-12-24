@@ -1,14 +1,3 @@
-//! What the Rust app's reader says about the histories of a recording and about whole tables at single hours.
-//!
-//!     lines FILE               every branch: its stretches, joins, gaps and loads, which run answers for each hour, and the
-//!                              same with every other parent somebody could choose
-//!     lines FILE HOURS         every recorded table at each `run hour` of the file HOURS: whether it is whole, how many rows it
-//!                              has, when it was last read, and for a log its rows with their later changes
-//!
-//! It is an example of the `replay` crate. In a checkout of the app at 19f46a0997:
-//!
-//!     cp blood/parity/R3/lines.rs crates/replay/examples/
-//!     python tools/cargo.py --local run --release -p replay --example lines -- FILE
 use std::io::Write as _;
 use std::sync::Arc;
 
@@ -121,7 +110,6 @@ fn histories(reader: &Reader) -> String {
     }
     for run in &branches.runs {
         let others = run.candidates.iter().chain(&run.parent).copied().map(Some).chain([None]);
-        // A parent that nobody offered: the run before, from where this one starts.
         let made_up = branches.runs.iter().filter(|other| other.id < run.id).map(|other| Some(Candidate { run: other.id, hour: run.first, evidence: recording::Evidence::Chosen }));
         for chosen in others.chain(made_up) {
             let mut choices = Choices::default();
@@ -172,7 +160,6 @@ fn standing(held: &Standing) -> String {
     }
 }
 
-/// Every table at one hour of a run, asked along the line that ends in that run.
 fn tables(reader: &Reader, run: u32, hour: i32) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
