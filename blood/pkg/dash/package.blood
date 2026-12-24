@@ -11,7 +11,7 @@ Package {
         Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "widget", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "window", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "ui", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
-        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "views" }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "views", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
     ]
 }

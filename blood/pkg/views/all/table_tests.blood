@@ -1,0 +1,27 @@
+namespace views.all
+
+test "every view of the app is declared rightly and has a name of its own" {
+    let table = Views.of(every_view())
+    assert table.faults() == []
+    // Rust: `catalogue::views()`, 213 of 118 kinds.
+    let kinds: u64 = 0
+    for at in 0..table.len() { if at == 0 || table.kind(at) != table.kind(at - 1) { kinds += 1 } }
+    assert table.len() == 213 && kinds == 118
+}
+test "the families say what is greyed" {
+    // Rust: `produced_view::greyed` (F5) and `casualty_breakdown::greyed` (F9), each with its line in `greyed`.
+    assert greyed("equipment-produced", "count", .Some("units"), { _ => .None }) == .Some("One Equipment Type At A Time")
+    assert greyed("casualties-breakdown", "splitBy", .Some("war"), { name => if name == "measure" { .Some("dealt") } else { .None } }) == .Some("Recorded By Enemy Only")
+    assert greyed("casualties-breakdown", "splitBy", .Some("war"), { _ => .None }).is_none() && greyed("aces", "top", .None, { _ => .None }).is_none()
+}
+test "a view is found by its kind and name" {
+    let table = Views.of(every_view())
+    let .Some(at) = table.find("army-size", "race") else { assert false; return }
+    assert table.kind(at) == "army-size" && table.name(at) == "race" && table.is_ranked(at) && !table.spans_time(at)
+    assert table.view(at) == View.Shared(.ArmyRace)
+    let .Some(lines) = table.find("army-size", "lines") else { assert false; return }
+    assert table.family(lines) is .Chart && table.spans_time(lines) && !table.is_ranked(lines)
+    assert table.find("army-size", "none").is_none() && table.find("map", "default").is_none() && table.find("", "").is_none()
+    let (first, end) = table.of_kind("factories")
+    assert end - first == 5 && table.name(first) == "country" && table.name(end - 1) == "sources"
+}

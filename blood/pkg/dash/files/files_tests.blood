@@ -1,0 +1,102 @@
+namespace dash.files
+
+priv fn guarding(folder: str) -> Protection { Protection { folders: [folder.clone()] } }
+priv fn told(refused: record.settings.Failed) -> str { refused.why.clone() }
+
+test "nothing is written into a guarded folder, whatever it is called" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        std.sys.Fs.make_dir_all("$root/game/map")?
+        std.sys.Fs.make_dir_all("$root/own")?
+        let guard = guarding("$root/game")
+        assert guard.judge("$root/own/a.png").is_none() && guard.judge("$root/own/new/deeper/a.png").is_none()
+        assert guard.judge("$root/game/a.png") == .Some("$RECORDING_DESTINATION: $root/game/a.png was not written.")
+        // A folder below it that isn't there, and a way around.
+        assert guard.judge("$root/game/map/new/a.png").is_some() && guard.judge("$root/own/../game/a.png").is_some()
+        assert guard.judge("$root/own/a.battleplan").is_some() && guard.judge("$root/own/a.BattlePlan").is_some()
+        assert guard.judge("$root/own/a.lock") == .Some("$COORDINATION: $root/own/a.lock was not written.")
+    }
+}
+test "an open recording is guarded under any name" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        std.sys.Fs.write_atomic("$root/renamed.old", b"x")?
+        std.sys.Fs.write_atomic("$root/other.old", b"x")?
+        let guard = Protection { open: ["$root/./renamed.old"] }
+        assert guard.judge("$root/renamed.old").is_some() && guard.judge("$root/other.old").is_none()
+    }
+}
+test "folders that are asked for are guarded, but for one that holds the app's data" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        std.sys.Fs.make_dir_all("$root/game/data")?
+        std.sys.Fs.make_dir_all("$root/data")?
+        let none = settings.choices.Folders.none()
+        let asked = settings.choices.Folders { game: .Some(settings.paths.Path.of("$root/game")), user: .None, recordings: .Some(settings.paths.Path.of("$root/data")) }
+        let elsewhere = Protection.of([], none, none).asking(.Some(asked), none, ["$root/none"])
+        assert elsewhere.judge("$root/game/a.png").is_some() && !elsewhere.can_refresh_in("$root/game") && elsewhere.can_refresh_in("$root/data")
+        let inside = Protection.of([], none, none).asking(.Some(asked), none, ["$root/game/data"])
+        assert inside.judge("$root/game/a.png").is_none()
+        // Recordings may be written to, but the app's data doesn't belong there.
+        let saved = Protection.of([], asked, none)
+        assert saved.judge("$root/data/a.png").is_none() && saved.data_inside("$root/data/new") == .Some("$DATA_INSIDE: $root/data/new is inside one of them.")
+        assert saved.holding(["$root", "$root/game"]).is_some() && saved.data_inside("$root").is_none()
+    }
+}
+test "two folders overlap when one lies in the other" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        assert overlaps("$root/a", "$root/a/b") && overlaps("$root/a/b/", "$root/a") && overlaps("$root/a/../b", "$root/b")
+        assert !overlaps("$root/a", "$root/ab") && !overlaps("$root/a", "$root/b")
+        assert nearest_existing("$root/a/b/c") == (try sys.files.canonical(root)).ok()
+    }
+}
+test "a file appears whole or not at all" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let exit = record.settings.Exit.new()
+        let free = Protection {}
+        let first = try write(exit, free, "$root/new/a.txt", b"one", .Some("$root/a.lock"), { => false }, { refused => told(refused) })
+        let second = try write(exit, free, "$root/new/a.txt", b"two", .None, { => true }, { refused => told(refused) })
+        exit.close()
+        assert first.is_ok() && second is .Err(why) && why.why == STOPPED
+        assert std.sys.Fs.read("$root/new/a.txt")? == b"one" && std.sys.Fs.list("$root/new")?.len() == 1
+    }
+}
+test "a film gets its name when it is finished" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path()
+        let free = Protection {}
+        let exit = record.settings.Exit.new()
+        defer record.settings.Exit.close(move exit)
+        let one = Stage.create(free, "$root/film.mp4")?
+        let picture = try std.sys.Fs.write_atomic(one.path(), b"film")
+        let done = try one.publish(exit, free, .CreateOnly, { => false }, { _ => .None })
+        let two = Stage.create(free, "$root/film.mp4")?
+        let sound = try std.sys.Fs.write_atomic("${two.path()}.audio.pcm", b"sound")
+        let taken = try two.publish(exit, free, .CreateOnly, { => false }, { _ => .None })
+        let three = Stage.create(free, "$root/film.mp4")?
+        let broken = try three.publish(exit, free, .Confirmed, { => false }, { _ => .Some("It has no picture") })
+        let four = Stage.create(free, "$root/film.mp4")?
+        let part = try four.publish_partial(exit, free, "$root/film.mp4", { _ => .None })
+        let five = Stage.create(free, "$root/film.mp4")?
+        five.discard()
+        assert picture.is_ok() && sound.is_ok() && done == .Ok(Published { path: "$root/film.mp4", warning: .None })
+        assert taken == .Err(NotWritten { why: "$root/film.mp4 already exists, so the export was not saved there." }) && broken == .Err(NotWritten { why: "It has no picture" })
+        assert part is .Ok(kept) && kept.path == "$root/film (1).mp4"
+        // Nothing of the others stays, their sound neither.
+        assert std.sys.Fs.list(root)?.len() == 2
+    }
+}

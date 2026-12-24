@@ -16,31 +16,162 @@ pub const STOPPED: str = "it was stopped before it was written"
 pub struct Protection { pub open: Vec<str> = [], pub folders: Vec<str> = [], pub recordings: Vec<str> = [], pub asked: Option<Box<AskedFolders>> = .None }
 @derive(Eq)
 pub struct AskedFolders { pub protection: Protection, pub roots: Vec<str> }
-pub fn Protection.of(open: [str], saved: settings.choices.Folders, session: settings.choices.Folders) -> Protection { sys.missing() }
-pub fn Protection.asking(move protection: Protection, asked: Option<view settings.choices.Folders>, session: settings.choices.Folders, roots: [str]) -> Protection { sys.missing() }
+priv fn add(mut to: Vec<str>, folder: Option<settings.paths.Path>) { if folder is .Some(own) { to.push(own.text.clone()) } }
+pub fn Protection.of(open: [str], saved: settings.choices.Folders, session: settings.choices.Folders) -> Protection {
+    let (folders, recordings): (Vec<str>, Vec<str>) = ([], [])
+    for folder in [saved.game.clone(), session.game.clone(), saved.user.clone(), session.user.clone()] { add(mut folders, folder) }
+    for folder in [saved.recordings.clone(), session.recordings.clone()] { add(mut recordings, folder) }
+    Protection { open: open.to_vec(), folders, recordings }
+}
+pub fn Protection.asking(move protection: Protection, asked: Option<view settings.choices.Folders>, session: settings.choices.Folders, roots: [str]) -> Protection {
+    protection.asked = if asked is .Some(own) { .Some(Box.new(AskedFolders { protection: Protection.of([], own, session), roots: roots.to_vec() })) } else { .None }
+    protection
+}
+/// The folders that nothing is written into: also those that are asked for, unless the app keeps its own data in them and they are refused.
+priv fn Protection.guarded(protection: Protection) -> Vec<str> needs { std.sys.Fs, sys.files.Native } {
+    let folders = protection.folders.clone()
+    if protection.asked is .Some(held) {
+        let asked: view AskedFolders = held.view()
+        if asked.protection.holding(asked.roots).is_none() { for folder in asked.protection.folders { folders.push(folder.clone()) } }
+    }
+    folders
+}
+
+/// What a path leads to: the number that the system gives a file or folder, or its true name on a drive that gives none.
+priv struct Identity { id: Option<std.sys.FileId>, name: str }
+priv fn Identity.of(path: str) -> Option<Identity> needs { std.sys.Fs, sys.files.Native } {
+    let stat = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()?
+    .Some(Identity { id: stat.file_id(), name: folded((try sys.files.canonical(path)).ok() ?? path.clone()) })
+}
+priv fn Identity.is(own: Identity, other: Identity) -> bool { if own.id is .Some(_) && other.id is .Some(_) { own.id == other.id } else { own.name == other.name } }
+
+/// The path from the root on, with the folder the app runs in before one that begins nowhere.
+priv fn full(path: str) -> Option<str> needs { std.sys.Fs } {
+    let whole = path.clone()
+    if !game.text.is_absolute_path(path) {
+        let here = (try std.sys.Fs.resolve(".")).ok()?
+        whole = game.text.join_path(here, path)
+    }
+    // Windows takes `..` out by the letters, Linux follows the links before it.
+    .Some(if std.os.target() is .Windows { std.path.normalize(without_mark(whole)) } else { whole })
+}
+/// Without Windows' mark for long paths.
+priv fn without_mark(path: str) -> str { if path.starts_with("\\\\?\\UNC\\") { "\\\\${path[8..]}" } else if path.starts_with("\\\\?\\") { "${path[4..]}" } else { path.clone() } }
+/// In the form in which two spellings of one path are the same text.
+priv fn folded(path: str) -> str {
+    if !(std.os.target() is .Windows) { return path.clone() }
+    game.text.lower(without_mark(path)).replace("/", "\\")
+}
+
+/// The nearest folder above a path that exists, as the system calls it.
+pub fn nearest_existing(path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } {
+    let at = full(path)?
+    loop {
+        at = game.text.parent_path(at)?
+        if at.is_empty() { return .None }
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(at))) is .Ok(_) { return (try sys.files.canonical(at)).ok() }
+    }
+}
+/// Whether a path lies in one of these folders, or is one.
+pub fn within(path: str, folders: [str]) -> bool needs { std.sys.Fs, sys.files.Native } {
+    let held: Vec<Identity> = []
+    for folder in folders { if Identity.of(folder) is .Some(own) { held.push(own) } }
+    if held.is_empty() { return false }
+    let at = path.clone()
+    loop {
+        if Identity.of(at) is .Some(own) { for folder in held { if own.is(folder) { return true } } }
+        let .Some(above) = game.text.parent_path(at) else { return false }
+        if above.is_empty() { return false }
+        at = above
+    }
+}
+/// Whether one text of a path begins with all parts of the other.
+priv fn begins_with(path: str, folder: str) -> bool {
+    let sep: str = if std.os.target() is .Windows { "\\" } else { "/" }
+    let end = folder.len()
+    while end > 0 && folder.byte(end - 1) == sep.byte(0) { end -= 1 }
+    let stem: view str = folder[..end]
+    path == stem || path == folder || path.starts_with("$stem$sep")
+}
+/// Whether of two folders one lies in the other, by their names or by what they lead to. Neither has to be there yet.
+pub fn overlaps(left: str, right: str) -> bool needs { std.sys.Fs, sys.files.Native } {
+    if full(left) is .Some(one) && full(right) is .Some(other) {
+        let (a, b) = (folded(std.path.normalize(one)), folded(std.path.normalize(other)))
+        if begins_with(a, b) || begins_with(b, a) { return true }
+    }
+    leads_into(left, right) || leads_into(right, left)
+}
+priv fn leads_into(path: str, folder: str) -> bool needs { std.sys.Fs, sys.files.Native } {
+    let found: Option<str> = (try sys.files.canonical(path)).ok()
+    if found.is_none() { found = nearest_existing(path) }
+    if found is .Some(own) { within(own, [folder.clone()]) } else { false }
+}
+priv fn ends_in(path: str, ending: str) -> bool { if settings.paths.Path.of(path).ending() is .Some(own) { std.text.eq_ignore_ascii_case(own, ending) } else { false } }
+pub fn is_recording_name(path: str) -> bool { ends_in(path, "battleplan") }
 
 /// Why nothing may be written to this path, in a sentence with the path in it; nothing if it may. Links and other spellings of a
 /// folder are followed: the folders are told apart by the system, not by their names. `settings.files.save` takes it as its `judge`:
 /// `{ path => protection.judge(path) }`.
-pub fn Protection.judge(protection: Protection, path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+pub fn Protection.judge(protection: Protection, path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } {
+    if ends_in(path, "lock") { return .Some("$COORDINATION: $path was not written.") }
+    let refused = "$RECORDING_DESTINATION: $path was not written."
+    if is_recording_name(path) { return .Some(refused) }
+    if Identity.of(path) is .Some(existing) { for open in protection.open { if Identity.of(open) is .Some(own) && own.is(existing) { return .Some(refused) } } }
+    let .Some(above) = nearest_existing(path) else { return .Some("$path names no folder that exists, so it was not written.") }
+    if within(above, protection.guarded()) { .Some(refused) } else { .None }
+}
 /// The same for a folder in which the app keeps its data, and for the first of several.
-pub fn Protection.data_inside(protection: Protection, folder: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
-pub fn Protection.holding(protection: Protection, roots: [str]) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
+pub fn Protection.data_inside(protection: Protection, folder: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } {
+    let found: Option<str> = (try sys.files.canonical(folder)).ok()
+    if found.is_none() { found = nearest_existing(game.text.join_path(folder, "_")) }
+    let folders = protection.folders.clone()
+    for own in protection.recordings { folders.push(own.clone()) }
+    if within(found ?? folder.clone(), folders) { .Some("$DATA_INSIDE: $folder is inside one of them.") } else { .None }
+}
+pub fn Protection.holding(protection: Protection, roots: [str]) -> Option<str> needs { std.sys.Fs, sys.files.Native } {
+    for root in roots { if protection.data_inside(root) is .Some(why) { return .Some(why) } }
+    .None
+}
 /// Whether a recording in this folder may be brought up to date.
-pub fn Protection.can_refresh_in(protection: Protection, folder: str) -> bool needs { std.sys.Fs, sys.files.Native } { sys.missing() }
-
-/// The nearest folder above a path that exists, as the system calls it.
-pub fn nearest_existing(path: str) -> Option<str> needs { std.sys.Fs, sys.files.Native } { sys.missing() }
-/// Whether a path lies in one of these folders, and whether of two one lies in the other.
-pub fn within(path: str, folders: [str]) -> bool needs { std.sys.Fs, sys.files.Native } { sys.missing() }
-pub fn overlaps(left: str, right: str) -> bool needs { std.sys.Fs, sys.files.Native } { sys.missing() }
-pub fn is_recording_name(path: str) -> bool { sys.missing() }
+pub fn Protection.can_refresh_in(protection: Protection, folder: str) -> bool needs { std.sys.Fs, sys.files.Native } {
+    let found: Option<str> = (try sys.files.canonical(folder)).ok()
+    if found is .Some(own) { !within(own, protection.guarded()) } else { false }
+}
 
 /// Why a file was not written, for the user.
+@derive(Eq)
 pub struct NotWritten { pub why: str }
+priv fn failed(why: str) -> record.settings.Failed { record.settings.Failed { kind: .Invalid, why: why.clone() } }
 /// Puts `bytes` in place of the file, whole or not at all; the answer is a warning, if there is one. `lock`: the file that keeps
-/// other windows of the app out meanwhile. `is_stopped` is asked once more when the new file is ready, and so is the judge.
-pub fn write(exit: record.settings.Exit, protection: Protection, path: str, bytes: [u8], lock: Option<str>, is_stopped: () -> bool) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } { sys.missing() }
+/// other windows of the app out meanwhile. `is_stopped` is asked once more when the new file is ready, and so is the judge. `explain`
+/// puts a refusal of the system into words, first the line for everybody.
+pub fn write(exit: record.settings.Exit, protection: Protection, path: str, bytes: [u8], lock: Option<str>, is_stopped: () -> bool, explain: record.settings.Failed -> str) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
+    if protection.judge(path) is .Some(why) { fail NotWritten { why } }
+    if lock is .Some(own) {
+        let applied = exit.under_lock(own, .Change, { receipt => try staged(receipt, protection, path, bytes, is_stopped()) }) catch { refused => fail NotWritten { why: explain(refused) } }
+        return applied.warning
+    }
+    let receipt = exit.admit(.Change) catch { refused => fail NotWritten { why: explain(refused) } }
+    let done = try staged(receipt, protection, path, bytes, is_stopped())
+    exit.finish(move receipt)
+    match done {
+        .Ok(applied) => applied.warning.clone()
+        .Err(refused) => fail NotWritten { why: explain(refused) }
+    }
+}
+/// The new file beside its place, then in it. `was_stopped`: asked right before, because these bytes are all there already.
+priv fn staged(receipt: record.settings.Receipt, protection: Protection, path: str, bytes: [u8], was_stopped: bool) -> record.settings.Applied<()> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { record.settings.Failed } {
+    if was_stopped { fail failed(STOPPED) }
+    record.settings.make_folder_of(path)?
+    let beside = sys.places.stage_path(path)
+    record.settings.write_new(beside, bytes)?
+    // Somebody may have led the folder elsewhere meanwhile.
+    if protection.judge(path) is .Some(why) {
+        remove_stage(beside)
+        fail failed(why)
+    }
+    record.settings.replace_staged(receipt, beside, path)?
+}
 
 /// What becomes of a file that is already there.
 @derive(Copy, Eq)
@@ -50,21 +181,64 @@ pub enum Overwrite { Confirmed, CreateOnly }
 pub struct Published { pub path: str, pub warning: Option<str> }
 /// A file that an encoder writes under another name beside its destination, until it is finished. It has to be published or discarded.
 pub linear struct Stage { priv destination: str, priv path: str }
-pub fn Stage.create(protection: Protection, destination: str) -> Stage needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } { sys.missing() }
+pub fn Stage.create(protection: Protection, destination: str) -> Stage needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
+    if protection.judge(destination) is .Some(why) { fail NotWritten { why } }
+    record.settings.make_folder_of(destination) catch { refused => fail NotWritten { why: "$destination could not be prepared: ${refused.why}" } }
+    let path = sys.places.stage_path(destination)
+    record.settings.write_new(path, []) catch { refused => fail NotWritten { why: "$path could not be prepared beside $destination: ${refused.why}" } }
+    Stage { destination: destination.clone(), path }
+}
 /// Where the encoder writes to.
-pub fn Stage.path(stage: Stage) -> str { sys.missing() }
-pub fn Stage.destination(stage: Stage) -> str { sys.missing() }
+pub fn Stage.path(stage: Stage) -> str { stage.path.clone() }
+pub fn Stage.destination(stage: Stage) -> str { stage.destination.clone() }
+/// What encoders lay down beside the file they write: picture and sound of a film before they are joined, and its last rearrangement.
+priv const SIDECARS: [str; 3] = [".video.mp4", ".audio.pcm", ".faststart"]
+priv fn remove_stage(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+    for own in SIDECARS { let _ = try std.sys.Fs.remove("$path$own") }
+}
+/// Looks at the finished file and brings it to the disk.
+priv fn make_ready(path: str, target: str, protection: Protection, was_stopped: bool, verify: str -> Option<str>) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
+    if was_stopped { fail NotWritten { why: "$target: $STOPPED." } }
+    if verify(path) is .Some(why) { fail NotWritten { why } }
+    if protection.judge(target) is .Some(why) { fail NotWritten { why } }
+    sys.places.sync(path) catch { refused => fail NotWritten { why: "$path could not be flushed: ${sys.files.system_words(refused.code)}" } }
+}
 /// Gives it its name. `verify` looks at the finished file first and says what is wrong with it. Of one that is refused nothing stays.
 pub fn Stage.publish(move stage: Stage, exit: record.settings.Exit, protection: Protection, overwrite: Overwrite, is_stopped: () -> bool, verify: str -> Option<str>) -> Published needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
-    let Stage { .. } = move stage
-    sys.missing()
+    let Stage { destination, path } = move stage
+    errdefer remove_stage(path)
+    make_ready(path, destination, protection, is_stopped(), verify)?
+    let receipt = exit.admit(.Export) catch { refused => fail NotWritten { why: refused.why.clone() } }
+    let done: Result<Option<str>, NotWritten> = if is_stopped() { .Err(NotWritten { why: "$destination: $STOPPED." }) } else { try named(receipt, path, destination, overwrite) }
+    exit.finish(move receipt)
+    match done {
+        .Ok(warning) => Published { path: destination, warning: warning.clone() }
+        .Err(refused) => fail refused.clone()
+    }
+}
+priv fn named(receipt: record.settings.Receipt, path: str, destination: str, overwrite: Overwrite) -> Option<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
+    if overwrite is .Confirmed {
+        let applied = record.settings.replace_staged(receipt, path, destination) catch { refused => fail NotWritten { why: "$destination was not saved: ${refused.why}" } }
+        return applied.warning
+    }
+    let placed = sys.places.rename_new(path, destination) catch { refused => fail NotWritten { why: if refused.is_taken() { "$destination already exists, so the export was not saved there." } else { "$destination was not saved: ${sys.files.system_words(refused.code)}" } } }
+    record.settings.Applied.new((), placed).warning
 }
 /// Keeps what there is of a film that was stopped, under `preferred` or the next free name like it.
 pub fn Stage.publish_partial(move stage: Stage, exit: record.settings.Exit, protection: Protection, preferred: str, verify: str -> Option<str>) -> Published needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { NotWritten } {
-    let Stage { .. } = move stage
-    sys.missing()
+    let Stage { path, .. } = move stage
+    errdefer remove_stage(path)
+    make_ready(path, preferred, protection, false, verify)?
+    let receipt = exit.admit(.Export) catch { refused => fail NotWritten { why: refused.why.clone() } }
+    let done = try record.settings.publish_distinct(receipt, path, preferred)
+    exit.finish(move receipt)
+    match done {
+        .Ok(applied) => Published { path: applied.value.clone(), warning: applied.warning.clone() }
+        .Err(refused) => fail NotWritten { why: "$preferred was not saved: ${refused.why}" }
+    }
 }
 pub fn Stage.discard(move stage: Stage) needs { std.sys.Fs } {
-    let Stage { .. } = move stage
-    sys.missing()
+    let Stage { path, .. } = move stage
+    remove_stage(path)
 }

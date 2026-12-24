@@ -1,9 +1,57 @@
 /// How a table is to look, as the settings keep it and as `widget.table` wants it.
 namespace dash.tables
 
+priv fn density_of(height: settings.widgets.RowHeight) -> draw.style.Density {
+    match height {
+        .Compact => .Compact
+        .Normal => .Normal
+        .Comfortable => .Comfortable
+    }
+}
+priv fn height_of(density: draw.style.Density) -> settings.widgets.RowHeight {
+    match density {
+        .Compact => .Compact
+        .Normal => .Normal
+        .Comfortable => .Comfortable
+    }
+}
+priv fn mode_of(bars: settings.widgets.Bars) -> widget.table.BarsMode {
+    match bars {
+        .Every => .All
+        .Sorted => .Sorted
+        .Off => .Off
+    }
+}
+priv fn bars_of(mode: widget.table.BarsMode) -> settings.widgets.Bars {
+    match mode {
+        .All => .Every
+        .Sorted => .Sorted
+        .Off => .Off
+    }
+}
+priv fn density_in(height: Option<settings.widgets.RowHeight>) -> Option<draw.style.Density> { if height is .Some(own) { .Some(density_of(own)) } else { .None } }
+priv fn mode_in(bars: Option<settings.widgets.Bars>) -> Option<widget.table.BarsMode> { if bars is .Some(own) { .Some(mode_of(own)) } else { .None } }
+
 /// What all tables take from the settings unless they have a mind of their own.
-pub fn inherited(widgets: settings.widgets.WidgetDefaults) -> widget.table.Inherited { sys.missing() }
+pub fn inherited(widgets: settings.widgets.WidgetDefaults) -> widget.table.Inherited { widget.table.Inherited { density: density_in(widgets.row_height), bars: mode_in(widgets.bars), rank: widgets.table_ranks() } }
 /// The choices of one widget with those in them, for `TableState.restore`. A few texts are copied; ask when the choices change.
-pub fn saved(table: settings.widgets.TableChoices, widgets: settings.widgets.WidgetDefaults) -> widget.table.Saved { sys.missing() }
+pub fn saved(table: settings.widgets.TableChoices, widgets: settings.widgets.WidgetDefaults) -> widget.table.Saved {
+    let columns: Vec<(str, widget.table.ColumnChoice)> = []
+    table.columns.for_each { key, own => columns.push((key.clone(), widget.table.ColumnChoice { shown: own.shown, names: own.names, width: own.width })) }
+    let sort: Option<(str, value.Direction)> = if table.sort is .Some(own) { .Some((own.column.clone(), if own.descending { .Descending } else { .Ascending })) } else { .None }
+    widget.table.Saved { choices: widget.table.Choices { density: density_in(table.height), bars: mode_in(table.bars), rank: table.rank, order: table.order.clone(), columns, inherited: inherited(widgets), is_opened: false }, sort }
+}
 /// Back again, for `Change.Table`: what came from the settings is left out.
-pub fn chosen(saved: widget.table.Saved) -> settings.widgets.TableChoices { sys.missing() }
+pub fn chosen(saved: widget.table.Saved) -> settings.widgets.TableChoices {
+    let choices = saved.choices
+    let columns = std.BTreeMap.new<str, settings.widgets.ColumnChoice>()
+    for own in choices.columns { columns.insert(own.0.clone(), settings.widgets.ColumnChoice { shown: own.1.shown, names: own.1.names, width: own.1.width }) }
+    settings.widgets.TableChoices {
+        height: if choices.density is .Some(own) { .Some(height_of(own)) } else { .None }
+        bars: if choices.bars is .Some(own) { .Some(bars_of(own)) } else { .None }
+        rank: choices.rank
+        sort: if saved.sort is .Some(own) { .Some(settings.widgets.TableSort { column: own.0.clone(), descending: own.1 is .Descending }) } else { .None }
+        order: choices.order.clone()
+        columns
+    }
+}

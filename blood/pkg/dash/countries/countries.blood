@@ -6,6 +6,8 @@ pub const FIND_COUNTRY: str = "Find A Country"
 pub const LOADING_COUNTRIES: str = "Loading Countries"
 pub const CHOOSE_COUNTRY: str = "Choose Country"
 pub const HEADER: str = "Header Country"
+/// What is said when nobody can tell who held which slot. `why`: that of `facts.shared.Tenures`.
+pub fn unread(why: str) -> str { "Couldn’t read the recording’s countries: $why" }
 
 /// A country at an hour. `tag`: with the slot behind it (`GER#5`) while two countries have that tag. `name_missing`: why there is no
 /// name, or not all of it. `is_selectable`: it has owned a state at some time.
@@ -19,55 +21,201 @@ pub struct Country {
     pub art: Option<str> = .None
     pub colour: Option<[u8; 3]> = .None
 }
+/// The letters in front of the slot.
+priv fn letters_of(tag: str) -> str {
+    for at in 0..tag.len() { if tag.byte(at) == '#' { return "${tag[..at]}" } }
+    tag.clone()
+}
 /// The holder as recordings key it: `GER#5`, always with the slot.
-pub fn Country.holder_key(country: Country) -> str { sys.missing() }
+pub fn Country.holder_key(country: Country) -> str { "${letters_of(country.tag)}#${country.slot}" }
 /// Its name, if that says anything.
-pub fn Country.display_name(country: Country) -> Option<str> { sys.missing() }
+pub fn Country.display_name(country: Country) -> Option<str> {
+    let .Some(name) = country.name else { return .None }
+    let own = game.text.trim(name).to_owned()
+    if own.is_empty() { .None } else { .Some(own) }
+}
 /// `German Reich (GER)`, or the tag alone.
-pub fn Country.label(country: Country) -> str { sys.missing() }
+pub fn Country.label(country: Country) -> str { if country.display_name() is .Some(name) { "$name (${country.tag})" } else { country.tag.clone() } }
 /// `German Reich`; with the tag only while two countries have it.
-pub fn Country.title(country: Country) -> str { sys.missing() }
+pub fn Country.title(country: Country) -> str { if country.tag.contains("#") { country.label() } else { country.display_name() ?? country.tag.clone() } }
 
-/// Who held a slot from hour `first` to `last`, both included. `goes_on`: it is the same country as the holder before it.
-@derive(Eq)
-pub struct Tenure { pub slot: u32, pub tag: str, pub first: i32, pub last: i32, pub goes_on: bool = false }
-/// How the holder of a slot was called and looked in these hours.
-@derive(Eq)
-pub struct Identity { pub slot: u32, pub first: i32, pub last: i32, pub name: Option<str> = .None, pub name_missing: Option<str> = .None, pub art: Option<str> = .None, pub colour: Option<[u8; 3]> = .None }
-/// The hours in which a slot owned no state.
-@derive(Copy, Eq)
-pub struct Landless { pub slot: u32, pub first: i32, pub last: i32 }
+/// The spans of a slot, from place `first` to before `end`.
+@derive(Copy)
+priv struct SlotSpans { slot: u32, first: u64, end: u64 }
+/// All countries of one history. Made once when a history is shown (some 400 slots, under a millisecond), and lent to everybody who
+/// names a country.
+///
+/// `spans`: by slot, then hours. `slots`: where each slot's spans stand, by slot. `tags`: the slots that each tag ever held, in rising
+/// order. `is_landless`: by span, whether the country in it never owned a state.
+pub struct Countries { priv spans: Vec<campaign.content.LookSpan>, priv slots: Vec<SlotSpans>, priv tags: std.BTreeMap<str, Vec<u32>>, priv is_landless: Vec<bool> }
+/// `spans`: what `campaign.content.Countries.spans` gives. `landless`: by slot the hours in which it owned no state, both ends in them
+/// (`campaign.content.without_states`).
+///
+/// A country can't be chosen only when none of its spans saw it own a state. Spans that go on are one country, also where it changed its
+/// tag or its looks in between.
+pub fn Countries.of(move spans: Vec<campaign.content.LookSpan>, landless: std.BTreeMap<u32, Vec<(i32, i32)>>) -> Countries {
+    let slots: Vec<SlotSpans> = []
+    let tags = std.BTreeMap.new<str, Vec<u32>>()
+    let is_landless: Vec<bool> = Vec.with_capacity(spans.len())
+    let first: u64 = 0
+    while first < spans.len() {
+        let slot = spans[first].slot
+        let end = first
+        while end < spans.len() && spans[end].slot == slot { end += 1 }
+        slots.push(SlotSpans { slot, first, end })
+        let start = first
+        while start < end {
+            let after = start + 1
+            while after < end && spans[after].goes_on { after += 1 }
+            let never_owned = landless.get_view(slot) is .Some(hours) && owned_nothing(spans[start..after], hours.view_of())
+            for _ in start..after { is_landless.push(never_owned) }
+            start = after
+        }
+        for at in first..end {
+            let held = tags.remove(spans[at].tag) ?? []
+            if !held.contains(slot) { held.push(slot) }
+            tags.insert(spans[at].tag.clone(), held)
+        }
+        first = end
+    }
+    Countries { spans: move spans, slots: move slots, tags: move tags, is_landless: move is_landless }
+}
+/// Whether each of these spans lies in a stretch without states.
+priv fn owned_nothing(spans: [campaign.content.LookSpan], hours: [(i32, i32)]) -> bool { spans.all({ span => hours.any({ own => own.0 <= span.first && own.1 >= span.last }) }) }
 
-/// All countries of one history. Made once when a history is shown, out of what the campaign knows (some 400 slots, under a
-/// millisecond), and lent to everybody who names a country.
-pub struct Countries { priv tenures: Vec<Tenure>, priv identities: Vec<Identity>, priv landless: Vec<Landless> }
-/// Each list by slot, then by hours.
-pub fn Countries.of(move tenures: Vec<Tenure>, move identities: Vec<Identity>, landless: [Landless]) -> Countries { sys.missing() }
-
-/// The tag of whoever holds a slot, as `Country.tag` has it; nothing while nobody does or it isn't known who. Searches by halves in
-/// one slot, under 0.1 us.
-pub fn Countries.held_tag(countries: Countries, slot: u32, hour: i32) -> Option<str> { sys.missing() }
+priv fn Countries.of_slot(countries: Countries, slot: u32) -> Option<SlotSpans> {
+    let at = countries.slots.view_of().partition_point({ own => own.slot < slot })
+    if at < countries.slots.len() && countries.slots[at].slot == slot { .Some(countries.slots[at]) } else { .None }
+}
+/// The place of the span in which a slot is at an hour. Nothing while nobody holds it, or two under different tags.
+priv fn Countries.span_at(countries: Countries, slot: u32, hour: i32) -> Option<u64> {
+    let own = countries.of_slot(slot)?
+    let found: Option<u64> = .None
+    for at in own.first..own.end {
+        if countries.spans[at].first > hour || countries.spans[at].last < hour { continue }
+        if found is .Some(before) { if countries.spans[before].tag != countries.spans[at].tag { return .None } } else { found = .Some(at) }
+    }
+    found
+}
 /// The tag alone, for the check that a picked country is still there.
-pub fn Countries.holder(countries: Countries, slot: u32, hour: i32) -> Option<str> { sys.missing() }
+pub fn Countries.holder(countries: Countries, slot: u32, hour: i32) -> Option<str> {
+    let at = countries.span_at(slot, hour)?
+    .Some(countries.spans[at].tag.clone())
+}
+/// The tag of whoever holds a slot, as `Country.tag` has it; nothing while nobody does or it isn't known who. It looks through one slot,
+/// and through the few others that ever had the tag: under 0.1 us.
+pub fn Countries.held_tag(countries: Countries, slot: u32, hour: i32) -> Option<str> {
+    let tag = countries.holder(slot, hour)?
+    let is_shared = countries.tags.get_view(tag) is .Some(slots) && slots.any({ other => other != slot && countries.holder(other, hour) == .Some(tag.clone()) })
+    if is_shared { .Some("$tag#$slot") } else { .Some(tag) }
+}
 /// The last tag that a slot had before the hour, for a country that is gone.
-pub fn Countries.last_tag_before(countries: Countries, slot: u32, hour: i32) -> Option<str> { sys.missing() }
+pub fn Countries.last_tag_before(countries: Countries, slot: u32, hour: i32) -> Option<str> {
+    let own = countries.of_slot(slot)?
+    let last: Option<i32> = .None
+    for at in own.first..own.end { if countries.spans[at].last < hour && (last ?? std.i32.MIN) <= countries.spans[at].last { last = .Some(countries.spans[at].last) } }
+    countries.held_tag(slot, last?)
+}
+
+/// The only slot that a tag as saved stands for.
+priv fn Countries.slot_of(countries: Countries, tag: str, hour: i32) -> Option<u32> {
+    let mark: Option<u64> = .None
+    for at in 0..tag.len() { if tag.byte(at) == '#' { mark = .Some(at) } }
+    if mark is .Some(at) {
+        let slot: Option<u32> = (try std.num.parse_u32(tag[at + 1..])).ok()
+        let own = slot?
+        return if countries.holder(own, hour) == .Some("${tag[..at]}") { .Some(own) } else { .None }
+    }
+    let .Some(slots) = countries.tags.get_view(tag) else { return .None }
+    let found: Option<u32> = .None
+    for slot in slots.view_of() {
+        if countries.holder(slot, hour) != .Some(tag.clone()) { continue }
+        if found.is_some() { return .None }
+        found = .Some(slot)
+    }
+    found
+}
 /// By a tag as saved, `GER` or `GER#5`. Nothing when nobody has it at the hour, or two and it doesn't say which.
-pub fn Countries.by_tag(countries: Countries, tag: str, hour: i32) -> Option<Country> { sys.missing() }
+pub fn Countries.by_tag(countries: Countries, tag: str, hour: i32) -> Option<Country> {
+    let slot = countries.slot_of(tag, hour)?
+    countries.country(tag, slot, hour)
+}
+priv fn Countries.country(countries: Countries, tag: str, slot: u32, hour: i32) -> Option<Country> {
+    let at = countries.span_at(slot, hour)?
+    let own = named(tag, slot, countries.spans[at].look)
+    own.is_selectable = !countries.is_landless[at]
+    .Some(own)
+}
+/// The country with its look. A name that is nothing but the tag is none.
+priv fn named(tag: str, slot: u32, look: facts.rules.Identity) -> Country {
+    let own = Country { tag: tag.clone(), slot }
+    match look.name {
+        .Known(text) => {
+            let name = game.text.trim(text.text()).to_owned()
+            if !name.is_empty() { own.name = .Some(name) }
+        }
+        .Part { value, reason, .. } => {
+            let name = game.text.trim(value.text()).to_owned()
+            if !name.is_empty() && name != letters_of(tag) { own.name = .Some(name) }
+            own.name_missing = .Some(reason.text().to_owned())
+        }
+        .Absent { reason, .. } => own.name_missing = .Some(reason.text().to_owned())
+    }
+    if look.art is .Some(art) { own.art = .Some(art.handle.clone()) }
+    if look.paint is .Some(paint) { own.colour = .Some([paint.red, paint.green, paint.blue]) }
+    own
+}
 
 /// The list of the picker: everybody at an hour by name. `held`: how long it stays so. Making it sorts some 400 names, about 0.2 ms;
 /// keep it until the hour leaves `held`.
 pub struct Listed { pub countries: Vec<Country>, pub held: record.hour.Held }
-pub fn Countries.listed(countries: Countries, hour: i32) -> Listed { sys.missing() }
-/// The hours around this one in which no country changes its holder, name, flag or colour. Under 5 us.
-pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held { sys.missing() }
+pub fn Countries.listed(countries: Countries, hour: i32) -> Listed {
+    let met: Vec<(str, Country)> = []
+    for own in countries.slots {
+        let .Some(tag) = countries.held_tag(own.slot, hour) else { continue }
+        let .Some(country) = countries.country(tag, own.slot, hour) else { continue }
+        met.push((game.text.lower(country.display_name() ?? tag), country))
+    }
+    met.sort_by({ a, b =>
+        let names = std.Ord.cmp(a.0, b.0)
+        if names is .Equal { std.Ord.cmp(a.1.tag, b.1.tag) } else { names }
+    })
+    Listed { countries: [own.1.clone() for own in met], held: countries.held(hour) }
+}
+/// The hours around this one in which no country changes its holder, name, flag or colour. One pass over all spans, under 5 us.
+pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for span in countries.spans {
+        if span.last < hour { held.from = std.num.max(held.from, span.last.saturating_add(1)) } else if span.first > hour { held.until = std.num.min(held.until, span.first) } else { held = held.and(record.hour.Held { from: span.first, until: span.last.saturating_add(1) }) }
+    }
+    held
+}
 
 /// Whom a page is about: the player, or the country that was picked, by its slot through its changes of tag.
 @derive(Eq)
 pub enum Follow { Player, Country(settings.campaigns.Pick) }
 /// That, and what the tag of either is at an hour, for the questions of `settings.pages.Catalogue` (`header`, `player`). A country
 /// that is gone answers with its last tag.
+@derive(Eq)
 pub struct Followed { pub header: Header, pub player: Option<str> }
+@derive(Eq)
 pub enum Header { Player, Country(settings.campaigns.Pick), Gone(settings.campaigns.Pick) }
-pub fn Header.lent(header: Header) -> settings.campaigns.Followed from { header } { sys.missing() }
+pub fn Header.lent(header: Header) -> settings.campaigns.Followed from { header } {
+    match header {
+        .Player => .Player
+        .Country(pick) => .Country(pick)
+        .Gone(pick) => .Gone(pick)
+    }
+}
 /// `player`: the player's slot.
-pub fn Follow.at(follow: Follow, player: Option<u32>, countries: Option<view Countries>, hour: i32) -> Followed { sys.missing() }
+pub fn Follow.at(follow: Follow, player: Option<u32>, countries: Option<view Countries>, hour: i32) -> Followed {
+    let .Country(pick) = follow else {
+        let tag: Option<str> = if player is .Some(slot) && countries is .Some(own) { own.held_tag(slot, hour) } else { .None }
+        return Followed { header: .Player, player: tag }
+    }
+    if countries is .Some(own) {
+        if own.held_tag(pick.slot, hour) is .Some(tag) { return Followed { header: .Country(settings.campaigns.Pick { tag, slot: pick.slot }), player: .None } }
+        if own.last_tag_before(pick.slot, hour) is .Some(tag) { return Followed { header: .Gone(settings.campaigns.Pick { tag, slot: pick.slot }), player: .None } }
+    }
+    Followed { header: .Gone(pick.clone()), player: .None }
+}

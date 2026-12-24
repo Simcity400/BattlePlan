@@ -6,37 +6,173 @@ namespace dash.stack
 
 /// How many previews can stand on a page at once.
 pub const PREVIEWS: u32 = 4096
+/// Where the numbers of further views begin, and how many a widget has for them.
+priv const PANES: u32 = 0x4000_0000
+priv const SLOTS: u32 = 16
+
 /// The number of the preview in this place, and whether a number is one.
-pub fn preview(slot: u32) -> settings.pages.PlacementId { sys.missing() }
-pub fn is_preview(placement: settings.pages.PlacementId) -> bool { sys.missing() }
+pub fn preview(slot: u32) -> settings.pages.PlacementId { settings.pages.PlacementId { number: std.u32.MAX - std.num.min(slot, PREVIEWS - 1) } }
+pub fn is_preview(placement: settings.pages.PlacementId) -> bool { placement.number > std.u32.MAX - PREVIEWS }
 /// The number of the view at place `at` in the stack of a widget; the first one is the widget itself.
-pub fn pane(owner: settings.pages.PlacementId, at: u64) -> settings.pages.PlacementId { sys.missing() }
+pub fn pane(owner: settings.pages.PlacementId, at: u64) -> settings.pages.PlacementId {
+    let place = std.num.min(at, SLOTS.to_u64() - 1).to_u32()
+    settings.pages.PlacementId { number: PANES.saturating_add(owner.number.saturating_mul(SLOTS)).saturating_add(place) }
+}
 /// Whose stack it is in, and where. Nothing for a widget of a page.
-pub fn owner_of(placement: settings.pages.PlacementId) -> Option<(settings.pages.PlacementId, u64)> { sys.missing() }
+pub fn owner_of(placement: settings.pages.PlacementId) -> Option<(settings.pages.PlacementId, u64)> {
+    if placement.number < PANES || is_preview(placement) { return .None }
+    let inside = placement.number - PANES
+    .Some((settings.pages.PlacementId { number: inside / SLOTS }, (inside % SLOTS).to_u64()))
+}
 
 @derive(Eq)
 pub struct Part { pub view: str, pub rect: draw.marks.Rect }
 /// A widget's box shared out among its views.
 @derive(Eq)
 pub struct Laid { pub parts: Vec<Part> }
+/// The least height of a part that all of them can have.
+priv fn floor_of(room: f32, count: u64, least: f32) -> f32 { least.max(0.0f32).min(room / std.num.max(count, 1).to_f32()) }
+priv fn weight_of(part: settings.pages.Stacked) -> f32 { std.num.max(part.weight, 1).to_f32() }
 /// Nothing for a single view. `least`: the least height of a view in pixels, by the look of widgets; with too little room for that
 /// all are equally high.
-pub fn lay(stack: [settings.pages.Stacked], rect: draw.marks.Rect, least: f32) -> Option<Laid> { sys.missing() }
+pub fn lay(stack: [settings.pages.Stacked], rect: draw.marks.Rect, least: f32) -> Option<Laid> {
+    if stack.len() < 2 { return .None }
+    let total: f32 = 0.0f32
+    for part in stack { total += weight_of(part) }
+    let room = rect.height().max(0.0f32)
+    let floor = floor_of(room, stack.len(), least)
+    let spare = room - floor * stack.len().to_f32()
+    let parts: Vec<Part> = Vec.with_capacity(stack.len())
+    let y = rect.y0
+    for at in 0..stack.len() {
+        let share = floor + spare * weight_of(stack[at]) / total
+        let end = if at + 1 == stack.len() { rect.y1 } else { (y + share).round().min(rect.y1) }
+        parts.push(Part { view: stack[at].view.clone(), rect: draw.marks.Rect.of(rect.x0, y, rect.x1, end) })
+        y = end
+    }
+    .Some(Laid { parts })
+}
 /// How much of the box lies below the first view.
-pub fn Laid.below(laid: Laid) -> f32 { sys.missing() }
+pub fn Laid.below(laid: Laid) -> f32 {
+    let count = laid.parts.len()
+    if count == 0 { return 0.0f32 }
+    (laid.parts[count - 1].rect.y1 - laid.parts[0].rect.y1).max(0.0f32)
+}
 /// Where the lines between the views lie, from the top. The place in the list is the number for `resized`.
-pub fn Laid.dividers(laid: Laid) -> Vec<f32> { sys.missing() }
-/// The stack after a line was dragged to `to`, for `Change.Stack`. Nothing when there is no room to share.
-pub fn resized(laid: Laid, divider: u64, to: f32, least: f32) -> Option<Vec<settings.pages.Stacked>> { sys.missing() }
-/// With one view more or one less; the last one stays.
-pub fn toggled(placement: settings.pages.Placement, view: str) -> Vec<settings.pages.Stacked> { sys.missing() }
-/// With the view at `from` moved to `to`.
-pub fn moved(placement: settings.pages.Placement, from: u64, to: u64) -> Vec<settings.pages.Stacked> { sys.missing() }
+pub fn Laid.dividers(laid: Laid) -> Vec<f32> {
+    let lines: Vec<f32> = []
+    for at in 1..laid.parts.len() { lines.push(laid.parts[at - 1].rect.y1) }
+    lines
+}
 
+/// What each part has beyond the least height, as weights: 1,000 for a part of the usual size.
+priv fn weights(spares: [f32]) -> Vec<u16> {
+    let total: f32 = 0.0f32
+    for spare in spares { total += spare }
+    let count = std.num.max(spares.len(), 1).to_f32()
+    let most = std.u16.MAX.to_f32()
+    let out: Vec<u16> = Vec.with_capacity(spares.len())
+    for spare in spares {
+        if total > 0.0f32 {
+            let weight = (spare / total * settings.pages.STACK_WEIGHT.to_f32() * count).round()
+            out.push(weight.max(1.0f32).min(most).to_u16())
+        } else {
+            out.push(settings.pages.STACK_WEIGHT)
+        }
+    }
+    out
+}
+/// The stack after a line was dragged to `to`, for `Change.Stack`. Nothing when there is no room to share.
+pub fn resized(laid: Laid, divider: u64, to: f32, least: f32) -> Option<Vec<settings.pages.Stacked>> {
+    let count = laid.parts.len()
+    if count < 2 || divider >= count - 1 { return .None }
+    let (above, below) = (laid.parts[divider].rect, laid.parts[divider + 1].rect)
+    let room = laid.parts[count - 1].rect.y1 - laid.parts[0].rect.y0
+    let floor = floor_of(room, count, least)
+    if room - floor * count.to_f32() <= 0.0f32 { return .None }
+    let highest = above.y0 + floor
+    let lowest = (below.y1 - floor).max(highest)
+    let at = if to < highest { highest } else if to > lowest { lowest } else { to }
+    let moved_by = at - above.y1
+    let spares: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        let height = laid.parts[i].rect.height()
+        if i == divider { height = (height + moved_by).max(floor) }
+        if i == divider + 1 { height = (height - moved_by).max(floor) }
+        spares.push((height - floor).max(0.0f32))
+    }
+    let shares = weights(spares)
+    .Some([settings.pages.Stacked { view: laid.parts[i].view.clone(), weight: shares[i] } for i in 0..count])
+}
+priv fn place_of(stack: [settings.pages.Stacked], view: str) -> Option<u64> { stack.find_index({ part => part.view == view }) }
+/// With one view more or one less; the last one stays. A new view gets the middle weight of the others.
+pub fn toggled(placement: settings.pages.Placement, view: str) -> Vec<settings.pages.Stacked> {
+    let stack = placement.stacked()
+    if place_of(stack, view) is .Some(at) {
+        if stack.len() > 1 { let _ = stack.try_remove(at) }
+        return stack
+    }
+    let sum: u64 = 0
+    for part in stack { sum += part.weight.to_u64() }
+    let weight = std.num.clamp(sum / std.num.max(stack.len(), 1), 1, std.u16.MAX.to_u64()).to_u16()
+    stack.push(settings.pages.Stacked { view: view.clone(), weight })
+    stack
+}
+/// With the view at `from` moved to `to`.
+pub fn moved(placement: settings.pages.Placement, from: u64, to: u64) -> Vec<settings.pages.Stacked> {
+    let stack = placement.stacked()
+    if from >= stack.len() || to >= stack.len() { return stack }
+    let next: Vec<settings.pages.Stacked> = Vec.with_capacity(stack.len())
+    for at in 0..stack.len() {
+        if at == from { continue }
+        if next.len() == to { next.push(stack[from].clone()) }
+        next.push(stack[at].clone())
+    }
+    if next.len() == to { next.push(stack[from].clone()) }
+    next
+}
+
+/// What a further view of a widget is called: what it shows over time, or its own word in the menu of views.
+priv fn title_of(kinds: dash.kinds.Kinds, owner: settings.pages.Placement, at: u64, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> str {
+    if kinds.at(owner.view).is_none() { return kinds.title(at).to_owned() }
+    if !kinds.spans_time(at) { return kinds.label(at).to_owned() }
+    if kinds.measure_label(kinds.view_ref(at), options) is .Some(measure) { "Over Time · $measure" } else { "Over Time" }
+}
 /// The widget that shows one of the further views of a stack: it follows the owner in everything that both have. Nothing where the
-/// view is of another kind or gone.
-pub fn pane_of(catalogue: settings.pages.Catalogue, owner: settings.pages.Placement, view: str, id: settings.pages.PlacementId) -> Option<settings.pages.Placement> { sys.missing() }
+/// view is gone.
+pub fn pane_of(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, owner: settings.pages.Placement, view: str, id: settings.pages.PlacementId) -> Option<settings.pages.Placement> {
+    let wanted = settings.pages.ViewRef { kind: owner.view.kind.clone(), view: view.clone() }
+    let pane = catalogue.placement(wanted, id, .Some(owner.cell))?
+    let .Some(entry) = catalogue.entry(wanted) else { return .None }
+    for option in entry.options {
+        if owner.options.get_view(option.name) is .Some(value) && option.kind.holds(value) {
+            pane.options.insert(option.name.clone(), value.to_owned())
+        } else if owner.aside.get_view(option.name) is .Some(value) && option.kind.holds(value) {
+            pane.options.insert(option.name.clone(), value.to_owned())
+        }
+    }
+    if owner.countries.group().is_none() || entry.countries_option().is_some() { pane.countries = owner.countries.clone() }
+    pane.zoom = owner.zoom
+    pane.reads = owner.reads
+    pane.time = settings.pages.kept_time(owner.time, entry.times_for(pane.options))
+    pane.table = owner.table.clone()
+    pane.folded = owner.folded.clone()
+    pane.title = if kinds.at(wanted) is .Some(at) { .Some(title_of(kinds, owner, at, pane.options)) } else { .None }
+    .Some(pane)
+}
 /// A page with the views of all stacks as widgets of their own behind its widgets, and a box for each. `rects` are the boxes of
 /// `placements`, at the same places; the first view of a stack keeps the whole box, as its header has it. `Page` does this itself; a
 /// film's board and pictures ask here.
-pub fn with_panes(catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], rects: [draw.marks.Rect], least: f32) -> (Vec<settings.pages.Placement>, Vec<draw.marks.Rect>) { sys.missing() }
+pub fn with_panes(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], rects: [draw.marks.Rect], least: f32) -> (Vec<settings.pages.Placement>, Vec<draw.marks.Rect>) {
+    let (all, boxes): (Vec<settings.pages.Placement>, Vec<draw.marks.Rect>) = (placements.to_vec(), rects.to_vec())
+    for at in 0..placements.len() {
+        let .Some(laid) = lay(placements[at].stack, rects[at], least) else { continue }
+        for place in 1..laid.parts.len() {
+            if pane_of(kinds, catalogue, placements[at], laid.parts[place].view, pane(placements[at].id, place)) is .Some(own) {
+                all.push(own)
+                boxes.push(laid.parts[place].rect)
+            }
+        }
+    }
+    (all, boxes)
+}

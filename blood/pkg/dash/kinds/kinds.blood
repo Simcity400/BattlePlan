@@ -1,66 +1,275 @@
 /// The kinds of widgets as the user meets them: their categories, icons and names, which views belong together, and the eleven
 /// pages that the app comes with. All of it is known when the program is built; nothing here reads a recording or a setting.
 ///
-/// The answers are fixed texts and small numbers out of tables in read-only data. A `ViewRef` is looked up by its two names, about
-/// 0.1 us; whoever asks for each widget in each frame keeps the `views.all.View` instead. Times here are estimates, not measured.
+/// `Kinds` is made once when the app starts and lent to everybody. It calls a view by its place (`Kinds.at`), a look in a list by halves,
+/// by estimate 0.1 us; whoever asks for each widget in each frame keeps the place. Times here are estimates, not measured.
 namespace dash.kinds
 
 /// The campaign map, the one widget that is no view.
 pub const MAP_TITLE: str = "Campaign Map"
 pub const MAP: str = "map"
-pub fn map_view() -> settings.pages.ViewRef { sys.missing() }
-pub fn is_map(view: settings.pages.ViewRef) -> bool { sys.missing() }
+priv const ONLY_VIEW: str = "default"
+pub fn map_view() -> settings.pages.ViewRef { settings.pages.ViewRef { kind: MAP.clone(), view: ONLY_VIEW.clone() } }
+pub fn is_map(view: settings.pages.ViewRef) -> bool { view.kind == MAP && view.view == ONLY_VIEW }
 
-/// The view a saved widget names; nothing for the map and for a view that is gone.
-pub fn find(view: settings.pages.ViewRef) -> Option<views.all.View> { sys.missing() }
-pub fn view_ref(view: views.all.View) -> settings.pages.ViewRef { sys.missing() }
+/// How many widgets stand beside each other on the app's own pages, and how high the row of them is at least.
+priv const ACROSS: u64 = 3
+priv const PAGE_ROW: u16 = 11
+priv const ROWS: u16 = 10
+priv const MATRIX_ROWS: u16 = 13
+priv const LEAST_ROWS: u16 = 7
+priv const CARD_LEAST_ROWS: u16 = 5
+priv const MAP_LEAST_ROWS: u16 = 8
+/// Behind everything that the tables name.
+priv const NOWHERE: u64 = std.u64.MAX
 
-/// Everything that the settings know of widgets: each view with its options and hours, the presets and the built-in pages. Made once
-/// when the app starts and handed to `settings.pages.Pages.new`; about 214 entries, under a millisecond.
-pub fn built() -> settings.pages.Catalogue { sys.missing() }
-/// Views, kinds and tiles of the tables here that do not fit each other, for the test that wants none: `aces/default has no row`.
-pub fn unplaced() -> Vec<str> { sys.missing() }
-/// The views that can't be shown at all, and why. Asked once at the start; every view of a release is missing in it.
-pub fn unavailable() -> Vec<(settings.pages.ViewRef, str)> { sys.missing() }
+/// Where a kind stands in the tables.
+priv fn row_of(kind: str) -> Option<(u64, u64)> {
+    for at in 0..CATEGORIES.len() { if CATEGORIES[at].kinds.find_index({ row => row.kind == kind }) is .Some(rank) { return .Some((at, rank)) } }
+    .None
+}
+/// `category` and `rank`: where the kind stands in the tables, `order`: where the view does in its kind; `NOWHERE` for what is not there.
+priv struct Place { category: u64, rank: u64, order: u64 }
+priv fn place_of(sheet: views.shared.Sheet) -> Place {
+    let .Some(row) = row_of(sheet.kind) else { return Place { category: CATEGORIES.len(), rank: NOWHERE, order: NOWHERE } }
+    Place { category: row.0, rank: row.1, order: CATEGORIES[row.0].kinds[row.1].views.find_index({ own => own.view == sheet.view }) ?? NOWHERE }
+}
+
+/// The table of all views, with where each stands among the others. `offered`: the places of the views, those of a kind in the order in
+/// which they are offered, at the same places in the list as in the table.
+pub struct Kinds { pub table: views.all.Views, priv places: Vec<Place>, priv offered: Vec<u64> }
+/// Some 213 sheets, under a millisecond. Tests give views of their own.
+pub fn Kinds.new() -> Kinds { Kinds.of(views.all.every_view()) }
+pub fn Kinds.of(all: [views.all.View]) -> Kinds {
+    let table = views.all.Views.of(all)
+    let places: Vec<Place> = [place_of(table.sheet(at)) for at in 0..table.len()]
+    let offered: Vec<u64> = [at for at in 0..table.len()]
+    let kinds = Kinds { table: move table, places: move places, offered: [] }
+    // The kinds stand together in the table already.
+    offered.sort_by({ a, b =>
+        let same = std.Ord.cmp(kinds.table.kind(a), kinds.table.kind(b))
+        if same is .Equal { kinds.compare(a, b) } else { same }
+    })
+    kinds.offered = move offered
+    kinds
+}
+/// The order in which views are offered: by category, kind, title, then as the tables have them.
+priv fn Kinds.compare(kinds: Kinds, a: u64, b: u64) -> Ordering {
+    let (one, other): (view Place, view Place) = (kinds.places[a], kinds.places[b])
+    let table: view views.all.Views = kinds.table
+    if one.category != other.category { return std.Ord.cmp(one.category, other.category) }
+    if one.rank != other.rank { return std.Ord.cmp(one.rank, other.rank) }
+    let titles = std.Ord.cmp(table.title(a), table.title(b))
+    if !(titles is .Equal) { return titles }
+    if one.order != other.order { return std.Ord.cmp(one.order, other.order) }
+    let labels = std.Ord.cmp(table.label(a), table.label(b))
+    if labels is .Equal { std.Ord.cmp(a, b) } else { labels }
+}
+
+/// The place of the view a saved widget names; nothing for the map and for a view that is gone.
+pub fn Kinds.at(kinds: Kinds, view: settings.pages.ViewRef) -> Option<u64> { kinds.table.find(view.kind, view.view) }
+pub fn Kinds.sheet(kinds: Kinds, at: u64) -> view views.shared.Sheet from { kinds } { kinds.table.sheet(at) }
+pub fn Kinds.view_ref(kinds: Kinds, at: u64) -> settings.pages.ViewRef { kinds.table.sheet(at).reference() }
+pub fn Kinds.title(kinds: Kinds, at: u64) -> view str from { kinds } { kinds.table.title(at) }
+/// What a view is called in a list of views of its kind: its label, or its title where it has none.
+pub fn Kinds.label(kinds: Kinds, at: u64) -> view str from { kinds } { if kinds.table.label(at).is_empty() { kinds.table.title(at) } else { kinds.table.label(at) } }
+pub fn Kinds.spans_time(kinds: Kinds, at: u64) -> bool { kinds.table.spans_time(at) }
+/// The sheet of a view as saved widgets name it.
+fn Kinds.found(kinds: Kinds, view: settings.pages.ViewRef) -> Option<view views.shared.Sheet> from { kinds } { if kinds.at(view) is .Some(at) { .Some(kinds.table.sheet(at)) } else { .None } }
 
 /// The icon of a page of the app's own by its id (`army`), else that of a page the user made.
-pub fn page_icon(page: settings.pages.PageId) -> draw.icons.Icon { sys.missing() }
+pub fn page_icon(page: settings.pages.PageId) -> draw.icons.Icon {
+    for own in CATEGORIES { if own.id == page.text { return own.icon } }
+    .Layout
+}
 /// By the name that the settings give a category: `category_icon("Navy")`.
-pub fn category_icon(category: str) -> draw.icons.Icon { sys.missing() }
-pub fn kind_icon(kind: str) -> draw.icons.Icon { sys.missing() }
+pub fn category_icon(category: str) -> draw.icons.Icon {
+    for own in CATEGORIES { if own.label == category { return own.icon } }
+    .Layout
+}
+pub fn kind_icon(kind: str) -> draw.icons.Icon { if row_of(kind) is .Some(row) { CATEGORIES[row.0].kinds[row.1].icon } else { .Grid } }
+/// How the tables have a view, if they say anything of it beyond its kind.
+priv fn shown_as(kind: str, view: str) -> Option<Shown> {
+    let .Some(row) = row_of(kind) else { return .None }
+    let .Some(at) = CATEGORIES[row.0].kinds[row.1].views.find_index({ own => own.view == view }) else { return .None }
+    .Some(CATEGORIES[row.0].kinds[row.1].views[at].clone())
+}
 /// The icon in a widget's header: that of its kind, or one that the view has for itself.
-pub fn icon(view: settings.pages.ViewRef) -> draw.icons.Icon { sys.missing() }
+pub fn icon(view: settings.pages.ViewRef) -> draw.icons.Icon {
+    if shown_as(view.kind, view.view) is .Some(own) && own.icon is .Some(icon) { icon } else { kind_icon(view.kind) }
+}
 /// The icon of the way a view draws, for the view menu: bars, a chart, a table.
-pub fn view_icon(view: views.all.View) -> draw.icons.Icon { sys.missing() }
+pub fn Kinds.view_icon(kinds: Kinds, at: u64) -> draw.icons.Icon {
+    let sheet: view views.shared.Sheet = kinds.table.sheet(at)
+    if shown_as(sheet.kind, sheet.view) is .Some(own) && own.switcher is .Some(icon) { return icon }
+    let name: view str = sheet.view
+    match sheet.family {
+        .Table => .Table
+        .Bars => if name == "mix" { .Layers } else if name == "butterfly" { .ChartButterfly } else { .ChartBars }
+        .Chart => if name == "mix" || name == "breakdown" || name == "tension" { .ChartArea } else if name == "months" { .ChartBars } else { .ChartLine }
+        .Breakdown => if name == "mosaic" { .Grid } else { .Sunburst }
+        .Meter => .Sliders
+        .Card | .Upgrades => .Layout
+        .Flow => .Flows
+        .Matrix => .Grid
+        .Timeline | .Lanes => .Calendar
+    }
+}
 
-/// What a view is called in a list of views of its kind: its label, or its title where it has none.
-pub fn view_label(view: views.all.View) -> str { sys.missing() }
 /// A shorter form of a long title for narrow headers: `short_title("Political Power Spending Breakdown")` is `PP Spending Breakdown`.
-pub fn short_title(title: str) -> Option<str> { sys.missing() }
-/// One sentence about a kind of widget, for its title's hover card and the list of widgets.
-pub fn about(kind: str) -> Option<str> { sys.missing() }
+pub fn short_title(title: str) -> Option<str> { if title == "Political Power Spending Breakdown" { .Some("PP Spending Breakdown") } else { .None } }
 
-/// The views of a kind in the order in which they are offered. Lent from a table: free.
-pub fn kin(kind: str) -> [views.all.View] from {} { sys.missing() }
+/// The places of a kind's views in the order in which they are offered. Lent: free.
+pub fn Kinds.kin(kinds: Kinds, kind: str) -> [u64] from { kinds } {
+    let (first, end) = kinds.table.of_kind(kind)
+    kinds.offered[first..end]
+}
 /// The menu of views in the header, or nothing for a kind with a single view. Its places are those of `kin`.
-pub fn switch(view: settings.pages.ViewRef, title: str) -> Option<widget.core.ViewSwitch> { sys.missing() }
+pub fn Kinds.switch(kinds: Kinds, view: settings.pages.ViewRef, title: str) -> Option<widget.core.ViewSwitch> {
+    let kin = kinds.kin(view.kind)
+    let current = kin.find_index({ at => kinds.table.name(at) == view.view })?
+    if kin.len() < 2 { return .None }
+    .Some(widget.core.ViewSwitch { label: "$title view", choices: [kinds.label(at).to_owned() for at in kin], current, icon: kinds.view_icon(kin[current]) })
+}
 /// The view of the same kind that shows over time what a ranking shows now, for a click on a country: `army-size/race` has
-/// `ArmySizeLines`.
-pub fn over_time(view: settings.pages.ViewRef) -> Option<views.all.View> { sys.missing() }
-/// What the measures and figures of a kind are called, each once, for the search in the list of widgets. Made at the first question
-/// for a kind out of the datasets' columns, about 20 us; the list of widgets keeps it.
-pub struct Names { pub measures: Vec<str>, pub figures: Vec<str> }
-pub fn names(kind: str) -> Option<Names> { sys.missing() }
+/// `army-size/lines`.
+pub fn Kinds.over_time(kinds: Kinds, view: settings.pages.ViewRef) -> Option<u64> {
+    let shown = kinds.at(view)?
+    if !(kinds.table.family(shown) is .Bars) || kinds.table.sheet(shown).prompt.is_some() || kinds.table.spans_time(shown) { return .None }
+    for at in kinds.kin(view.kind) { if kinds.table.spans_time(at) && kinds.table.sheet(at).offer(views.shared.COUNTRIES).is_some() { return .Some(at) } }
+    .None
+}
 
 /// Which hours can be chosen for a view, in the order of the menu.
-pub fn time_kinds(view: views.all.View) -> Vec<settings.pages.TimeKind> { sys.missing() }
+pub fn Kinds.time_kinds(kinds: Kinds, at: u64) -> Vec<settings.pages.TimeKind> {
+    let sheet: view views.shared.Sheet = kinds.table.sheet(at)
+    if sheet.is_ranked() || sheet.family is .Breakdown | .Flow {
+        // A breakdown that can begin at an hour of its own offers that as an option.
+        return if sheet.family is .Breakdown && sheet.offer(views.shared.SINCE).is_some() { [.Follow, .Pin, .Range] } else { [.Follow, .Pin] }
+    }
+    let time: Option<Time> = .None
+    if shown_as(sheet.kind, sheet.view) is .Some(own) && own.time is .Some(mine) { time = .Some(mine) } else if row_of(sheet.kind) is .Some(row) { time = .Some(CATEGORIES[row.0].kinds[row.1].time) }
+    let kinds_of_time: Vec<settings.pages.TimeKind> = [.Follow]
+    if time != .Some(.Hour) { kinds_of_time.push(.Campaign) }
+    kinds_of_time.push(.Pin)
+    if time == .Some(.Range) || kinds.table.spans_time(at) { kinds_of_time.push(.Range) }
+    kinds_of_time
+}
 
-/// The presets that are the same in every campaign.
-pub fn presets() -> Vec<settings.pages.PresetEntry> { sys.missing() }
-/// A category of ideas that the politics screen of a recording's game has. `name`: nothing where the recording does not hold it;
-/// `is_withheld`: it is hidden on purpose.
-@derive(Eq)
-pub struct IdeaCategory { pub token: str, pub name: Option<str> = .None, pub is_withheld: bool = false }
-/// One preset of the idea timeline for each of them, for `Pages.set_recording_presets` whenever another campaign is shown.
-/// `categories`: those with a slot on the politics screen, in the game's order; a token that comes twice counts once.
-pub fn idea_presets(categories: [IdeaCategory]) -> Vec<settings.pages.PresetEntry> { sys.missing() }
+priv fn least_rows(sheet: views.shared.Sheet) -> u16 {
+    if sheet.family is .Card && row_of(sheet.kind) is .Some(row) && CATEGORIES[row.0].kinds[row.1].is_compact { CARD_LEAST_ROWS } else { LEAST_ROWS }
+}
+priv fn rows(sheet: views.shared.Sheet) -> u16 {
+    let usual: u16 = if row_of(sheet.kind) is .Some(row) { CATEGORIES[row.0].kinds[row.1].rows } else { 0 }
+    if usual == 0 { usual = if sheet.family is .Matrix { MATRIX_ROWS } else { ROWS } }
+    std.num.max(usual, least_rows(sheet))
+}
+priv fn map_entry() -> settings.pages.ViewEntry {
+    settings.pages.ViewEntry {
+        view: map_view(), title: MAP_TITLE.clone(), category: if row_of(MAP) is .Some(row) { CATEGORIES[row.0].label.clone() } else { "" }, least_rows: MAP_LEAST_ROWS
+        size: settings.pages.Size { w: settings.pages.Share.new(7, 12), h: 11 }, options: [], times: [.Follow, .Campaign, .Pin], totals: .None, is_map: true
+    }
+}
+priv fn Kinds.entry(kinds: Kinds, at: u64) -> settings.pages.ViewEntry {
+    let sheet: view views.shared.Sheet = kinds.table.sheet(at)
+    settings.pages.ViewEntry {
+        view: sheet.reference(), title: sheet.title.clone(), category: CATEGORIES[kinds.places[at].category].label.clone(), least_rows: least_rows(sheet)
+        size: settings.pages.Size { w: settings.pages.Share.new(1, ACROSS.to_u32()), h: rows(sheet) }, options: sheet.entries(), times: kinds.time_kinds(at)
+        totals: if sheet.offer(views.shared.PERIOD).is_some() { .Some(views.shared.PERIOD.clone()) } else { .None }, is_map: false
+    }
+}
+/// Everything that the settings know of widgets: each view with its options and hours, the presets and the built-in pages. Made once
+/// when the app starts and handed to `settings.pages.Pages.new`; about 214 entries, a few milliseconds by estimate.
+pub fn Kinds.built(kinds: Kinds) -> settings.pages.Catalogue {
+    let faults: Vec<str> = []
+    kinds.catalogue(mut faults)
+}
+/// `faults`: what the pages of the app name and the views do not have. It is left out of the page and told here.
+priv fn Kinds.catalogue(kinds: Kinds, mut faults: Vec<str>) -> settings.pages.Catalogue {
+    let placed: Vec<u64> = [at for at in 0..kinds.table.len() if kinds.places[at].category < CATEGORIES.len()]
+    placed.sort_by({ a, b => kinds.compare(a, b) })
+    let entries: Vec<settings.pages.ViewEntry> = [map_entry()]
+    for at in placed { entries.push(kinds.entry(at)) }
+    let catalogue = settings.pages.Catalogue { views: move entries, presets: presets(), pages: [], widgets: settings.widgets.WidgetDefaults {} }
+    let pages: Vec<settings.pages.DefaultPage> = []
+    for category in CATEGORIES { pages.push(page_of(catalogue, category, mut faults)) }
+    catalogue.pages = move pages
+    catalogue
+}
+priv fn page_of(catalogue: settings.pages.Catalogue, category: Category, mut faults: Vec<str>) -> settings.pages.DefaultPage {
+    let placements: Vec<settings.pages.Placement> = []
+    let (first, y): (u64, u16) = (0, 0)
+    while first < category.page.len() {
+        let end = std.num.min(first + ACROSS, category.page.len())
+        let tall = PAGE_ROW
+        for at in first..end { tall = std.num.max(tall, height_of(catalogue, category.page[at]) + (if category.page[at].below is .Some(kind) { height_of(catalogue, Tile { kind: kind.clone() }) } else { 0 })) }
+        for at in first..end {
+            let tile: view Tile = category.page[at]
+            let x = settings.pages.Share.new((at - first).to_u32(), ACROSS.to_u32())
+            let own = if tile.below.is_some() { height_of(catalogue, tile) } else { tall }
+            place(catalogue, category, tile, settings.pages.Cell { x, y, w: settings.pages.Share.new(1, ACROSS.to_u32()), h: own }, mut placements, mut faults)
+            if tile.below is .Some(kind) { place(catalogue, category, Tile { kind: kind.clone() }, settings.pages.Cell { x, y: y + own, w: settings.pages.Share.new(1, ACROSS.to_u32()), h: tall - own }, mut placements, mut faults) }
+        }
+        y += tall
+        first = end
+    }
+    settings.pages.DefaultPage { id: settings.pages.PageId { text: category.id.clone() }, label: category.label.clone(), placements }
+}
+priv fn height_of(catalogue: settings.pages.Catalogue, tile: Tile) -> u16 {
+    if tile.rows > 0 { return tile.rows }
+    if catalogue.entry(settings.pages.ViewRef { kind: tile.kind.clone(), view: tile.view.clone() }) is .Some(entry) { entry.size.h } else { 0 }
+}
+/// Puts a widget of the app's own behind the others, with the next number.
+priv fn place(catalogue: settings.pages.Catalogue, category: Category, tile: Tile, cell: settings.pages.Cell, mut placements: Vec<settings.pages.Placement>, mut faults: Vec<str>) {
+    let id = "${tile.kind}/${tile.view}"
+    let asked = catalogue.placement(settings.pages.ViewRef { kind: tile.kind.clone(), view: tile.view.clone() }, settings.pages.PlacementId { number: placements.len().to_u32() + 1 }, .Some(cell))
+    let .Some(widget) = asked else {
+        faults.push("the page ${category.id} places $id, which is no widget view")
+        return
+    }
+    for own in tile.sets {
+        match own {
+            .FlagsOnly(column) => {
+                let choice = widget.table.columns.get_cloned(column) ?? settings.widgets.ColumnChoice {}
+                choice.names = .Some(false)
+                widget.table.columns.insert(column.clone(), choice)
+            }
+            .Drill(steps) => widget.root = steps.clone()
+            .Choice(name, value) => widget = set_to(catalogue, widget, .Option(name.clone(), .Choice(value.clone())), category, id, mut faults)
+            .Toggle(name, is_on) => widget = set_to(catalogue, widget, .Option(name.clone(), .Toggle(is_on)), category, id, mut faults)
+            .Top(count) => widget = set_to(catalogue, widget, .Option(views.shared.TOP.clone(), .Count(.Some(count))), category, id, mut faults)
+            .EveryCountry => widget = set_to(catalogue, widget, .Option(settings.pages.COUNTRY_OPTION.clone(), .NoCountry), category, id, mut faults)
+        }
+    }
+    let preset = catalogue.presets.find_index({ own => (if tile.title is .Some(title) { own.title == title } else { own.category == category.label }) && own.matches(widget) })
+    if preset is .Some(at) { widget.preset = .Some(catalogue.presets[at].id.clone()) } else { widget.title = tile.title.clone() }
+    placements.push(set_to(catalogue, widget, .Time(if tile.is_campaign { .Campaign } else { .Follow }), category, id, mut faults))
+}
+/// The widget with a change, or as it was where the view does not offer that.
+priv fn set_to(catalogue: settings.pages.Catalogue, widget: settings.pages.Placement, change: settings.pages.Change, category: Category, id: str, mut faults: Vec<str>) -> settings.pages.Placement {
+    let next = try catalogue.changed(widget, change)
+    if next is .Ok(own) { return own.clone() }
+    faults.push("the page ${category.id} sets $id to something that it does not offer: ${game.json.to_text(change)}")
+    widget.clone()
+}
+
+/// Views, kinds and tiles of the tables here that do not fit each other, for the test that wants none: `aces/default has no row`.
+pub fn Kinds.unplaced(kinds: Kinds) -> Vec<str> {
+    let found = std.BTreeSet.new<str>()
+    for at in 0..kinds.table.len() { if kinds.places[at].rank == NOWHERE { let _ = found.insert("${kinds.table.kind(at)}/${kinds.table.name(at)} has no row") } }
+    if row_of(MAP).is_none() { let _ = found.insert("$MAP_TITLE ($MAP/$ONLY_VIEW) has no row") }
+    for category in CATEGORIES {
+        for row in category.kinds {
+            let count: u64 = 0
+            for other in CATEGORIES { for own in other.kinds { if own.kind == row.kind { count += 1 } } }
+            if count > 1 { let _ = found.insert("${row.kind} has $count rows") }
+            let (first, end) = kinds.table.of_kind(row.kind)
+            if first == end && row.kind != MAP { let _ = found.insert("the row ${row.kind} names no widget kind") }
+            for own in row.views { if kinds.table.find(row.kind, own.view).is_none() { let _ = found.insert("the row ${row.kind} lists the view ${own.view}, which the kind does not have") } }
+        }
+    }
+    let faults: Vec<str> = []
+    let _ = kinds.catalogue(mut faults)
+    for fault in faults { let _ = found.insert(fault.clone()) }
+    found.to_vec_cloned()
+}

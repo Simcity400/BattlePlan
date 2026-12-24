@@ -4,54 +4,245 @@
 /// Menus ask these while they are open. Each question looks its view up, about 0.1 us, and walks at most some thirty options.
 namespace dash.kinds
 
+/// The choices of an option as saved and as shown, and which holds at first; nothing for an option of another kind.
+priv fn choices_of(offer: views.shared.Offer) -> Option<(Vec<(str, str)>, str)> {
+    match offer.kind {
+        .Measure { choices, default } => .Some((choices.clone(), default.clone()))
+        .Choice { choices, default } => .Some((choices.clone(), default.clone()))
+        _ => .None
+    }
+}
+/// The word for a choice in a list of them.
+priv fn word_of(choices: [(str, str)], choice: str) -> Option<str> {
+    let at = choices.find_index({ own => own.0 == choice })?
+    .Some(choices[at].1.clone())
+}
+/// What an option of choices holds: its own, or its default.
+priv fn held_choice(options: std.BTreeMap<str, settings.widgets.OptionValue>, name: str, default: str) -> str {
+    if options.get_view(name) is .Some(value) && value is .Choice(own) { own.clone() } else { default.clone() }
+}
+
 /// The option whose choice stands in the header as the measure, by its name.
-pub fn measure(view: settings.pages.ViewRef) -> Option<str> { sys.missing() }
-/// What the header says of it: `Manpower`. The default where nothing is chosen.
-pub fn measure_label(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Option<str> { sys.missing() }
+pub fn Kinds.measure(kinds: Kinds, view: settings.pages.ViewRef) -> Option<str> {
+    let .Some(sheet) = kinds.found(view) else { return .None }
+    if sheet.measure() is .Some(offer) { .Some(offer.name.clone()) } else { .None }
+}
+/// What the header says of it: `Fielded Manpower`. The default where nothing is chosen.
+pub fn Kinds.measure_label(kinds: Kinds, view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Option<str> {
+    let .Some(sheet) = kinds.found(view) else { return .None }
+    let .Some(offer) = sheet.measure() else { return .None }
+    let .Some(offered) = choices_of(offer) else { return .None }
+    word_of(offered.0, held_choice(options, offer.name, offered.1))
+}
+/// The measures of a mix that have parts; the others have nothing to show there.
+priv const AIR_WITH_PARTS: [str; 3] = ["planes", "wings", "equipment"]
 /// Why a measure can't be chosen in this view, in the words of the menu: `No Parts`.
-pub fn unoffered(view: settings.pages.ViewRef, measure: str) -> Option<str> { sys.missing() }
+pub fn unoffered(view: settings.pages.ViewRef, measure: str) -> Option<str> {
+    if view.kind == "air-force-size" && view.view == "mix" && !AIR_WITH_PARTS.any({ own => own == measure }) { .Some("No Parts") } else { .None }
+}
 
 /// An option whose rows are chosen in the header, and what several of them are called: `leader`, `Commanders`.
 @derive(Eq)
 pub struct HeaderRows { pub option: str, pub many: str }
-pub fn header_rows(view: settings.pages.ViewRef) -> Option<HeaderRows> { sys.missing() }
+pub fn Kinds.header_rows(kinds: Kinds, view: settings.pages.ViewRef) -> Option<HeaderRows> {
+    let .Some(sheet) = kinds.found(view) else { return .None }
+    if sheet.head_rows() is .Some(own) { .Some(HeaderRows { option: own.0.clone(), many: own.1.clone() }) } else { .None }
+}
 /// What the header says of them. `name_of`: the name of a row by its key, as far as it is known. `shown`: how many are shown where
 /// nothing is chosen. `header_rows_label(view, options, { _ => .None }, .Some(3))` is `3 Regions`.
-pub fn header_rows_label(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>, name_of: str -> Option<str>, shown: Option<u64>) -> Option<str> { sys.missing() }
+pub fn Kinds.header_rows_label(kinds: Kinds, view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>, name_of: str -> Option<str>, shown: Option<u64>) -> Option<str> {
+    let rows = kinds.header_rows(view)?
+    let .Some(sheet) = kinds.found(view) else { return .None }
+    let .Some(offer) = sheet.offer(rows.option) else { return .None }
+    let choosable = choosable_of(offer)?
+    let chosen: Vec<str> = []
+    if options.get_view(rows.option) is .Some(value) {
+        if value is .Rows(keys) { chosen = keys.clone() }
+        if value is .Row(key) && key is .Some(own) { chosen = [own.clone()] }
+    }
+    if chosen.len() == 1 { return .Some(name_of(chosen[0]) ?? chosen[0].clone()) }
+    if chosen.len() > 1 { return .Some("${chosen.len()} ${rows.many}") }
+    if offer.kind is .Row(_) { return .Some(choosable.choose.clone()) }
+    if choosable.every is .Some(every) { return .Some(every.0.clone()) }
+    if shown is .Some(count) && count > 0 { return .Some("$count ${rows.many}") }
+    .Some(offer.label.clone())
+}
 /// Whether they stand in the place of the country's chip.
-pub fn header_replaces_country(view: settings.pages.ViewRef) -> bool { sys.missing() }
+pub fn Kinds.header_replaces_country(kinds: Kinds, view: settings.pages.ViewRef) -> bool { kinds.header_rows(view) is .Some(rows) && rows.option == "faction" }
 
-/// The choices of an option as saved and as shown: `[("planes", "Aircraft"), ..]`; nothing for an option without choices. Lent: free.
-pub fn labelled(view: settings.pages.ViewRef, option: str) -> [(str, str)] from {} { sys.missing() }
-pub fn choice_label(view: settings.pages.ViewRef, option: str, choice: str) -> Option<str> { sys.missing() }
+/// The choices of an option as saved and as shown: `[("planes", "Aircraft"), ..]`; empty for an option without choices.
+pub fn Kinds.labelled(kinds: Kinds, view: settings.pages.ViewRef, option: str) -> Vec<(str, str)> {
+    let .Some(sheet) = kinds.found(view) else { return [] }
+    let .Some(offer) = sheet.offer(option) else { return [] }
+    if choices_of(offer) is .Some(offered) { offered.0.clone() } else { [] }
+}
+pub fn Kinds.choice_label(kinds: Kinds, view: settings.pages.ViewRef, option: str, choice: str) -> Option<str> { word_of(kinds.labelled(view, option), choice) }
 /// The numbers of countries that are offered: 5, 10, 15 and 20 for most views.
-pub fn top_choices(view: settings.pages.ViewRef) -> [u32] from {} { sys.missing() }
+pub fn Kinds.top_choices(kinds: Kinds, view: settings.pages.ViewRef) -> Vec<u32> {
+    if kinds.found(view) is .Some(sheet) && sheet.offer(views.shared.TOP) is .Some(offer) { views.shared.top_choices(offer) } else { views.shared.top_choices(views.shared.top_option()) }
+}
 
 /// What rows of the recording an option chooses from, and the words of its picker.
 ///
 /// `choose` and `find`: what the button and the field say. `every`: what is said when all are shown, and its sentence. `unset`: what
-/// a widget shows in which nothing is chosen. The rows themselves come from `dash.page.Page.offers`.
+/// a widget shows in which nothing is chosen. `automatic`: the words for that where the widget chooses by itself. The rows themselves
+/// come from `dash.page.Page.offers`.
 @derive(Eq)
-pub struct Choosable { pub choose: str, pub find: str, pub every: Option<(str, str)> = .None, pub unset: settings.widgets.Unset }
-pub fn choosable(view: settings.pages.ViewRef, option: str) -> Option<Choosable> { sys.missing() }
+pub struct Choosable { pub choose: str, pub find: str, pub every: Option<(str, str)> = .None, pub unset: settings.widgets.Unset, pub automatic: Option<str> = .None }
+priv fn choosable_of(offer: views.shared.Offer) -> Option<Choosable> {
+    match offer.kind {
+        .Row(choices) => .Some(choosable_in(choices.view()))
+        .Rows(choices) => .Some(choosable_in(choices.view()))
+        _ => .None
+    }
+}
+priv fn choosable_in(choices: views.shared.Choices) -> Choosable {
+    let own = Choosable { choose: choices.choose.clone(), find: choices.find.clone(), every: choices.every.clone(), unset: .Follow }
+    match choices.unset {
+        .Choose => own.unset = .Choose
+        .Every => own.unset = .Every
+        .Follow(_) => own.unset = .Follow
+        .Scoped { follow, automatic, .. } => if follow.is_some() { own.automatic = .Some(automatic.clone()) } else { own.unset = .Choose }
+    }
+    own
+}
+pub fn Kinds.choosable(kinds: Kinds, view: settings.pages.ViewRef, option: str) -> Option<Choosable> {
+    let .Some(sheet) = kinds.found(view) else { return .None }
+    if sheet.offer(option) is .Some(offer) { choosable_of(offer) } else { .None }
+}
 /// A row that a picker offers. `group`: the heading it stands under.
 @derive(Eq)
 pub struct Offered { pub key: str, pub label: str, pub art: Option<value.Art> = .None, pub group: Option<str> = .None }
 
-/// Whether the option belongs under Chart in the settings of a widget, and whether the measures of this view stand in groups.
-pub fn is_chart_option(kind: str, option: str) -> bool { sys.missing() }
-pub fn has_grouped_measures(view: settings.pages.ViewRef) -> bool { sys.missing() }
-/// Why an option, or one choice of it, does nothing with what else is chosen. `value_of`: what another option holds.
-pub fn greyed(kind: str, option: str, choice: Option<str>, value_of: str -> Option<str>) -> Option<str> { sys.missing() }
+/// What belongs under Chart in the settings of any widget, and of a breakdown only: other views have decimals as data.
+priv const CHART: [str; 20] = [
+    views.shared.HIGHLIGHT, views.shared.RANK_CHANGES, views.shared.COUNTRY_NAMES, views.shared.LEGEND, views.shared.SHOW_AS, views.shared.BAR_LABELS, views.shared.END_LABELS
+    views.shared.LOG_SCALE, views.shared.AXIS, views.shared.AXIS_FROM, views.shared.AXIS_TO, views.shared.RATIO, views.shared.ORDER, views.shared.MEMBERS, views.shared.COLOUR
+    views.shared.ICONS_ON_BARS, views.shared.BY_CATEGORY, views.shared.MONTH_COLUMNS, views.shared.MONTH_AXIS, "efficiencyBar"
+]
+priv const BREAKDOWN_CHART: [str; 4] = [views.shared.PART_LABELS, views.shared.SHOW_LEGEND, views.shared.IC_DECIMALS, views.shared.DECIMALS]
+/// The kinds that split what was produced, where that is a matter of the chart.
+priv fn is_split_look(kind: str) -> bool { kind == "equipment-produced" || kind == "ships-produced" }
+/// Whether the option belongs under Chart in the settings of a widget.
+pub fn Kinds.is_chart_option(kinds: Kinds, view: settings.pages.ViewRef, option: str) -> bool {
+    if CHART.any({ own => own == option }) || option == views.shared.SPLIT && is_split_look(view.kind) { return true }
+    BREAKDOWN_CHART.any({ own => own == option }) && kinds.found(view) is .Some(sheet) && sheet.family is .Breakdown
+}
+/// Whether the measures of this view stand in groups.
+pub fn has_grouped_measures(view: settings.pages.ViewRef) -> bool { view.kind == "scoreboard" && view.view == ONLY_VIEW }
 /// Whether the option for a country can also be left at every country.
-pub fn accepts_every_country(view: settings.pages.ViewRef, option: str) -> bool { sys.missing() }
+pub fn Kinds.accepts_every_country(kinds: Kinds, view: settings.pages.ViewRef, option: str) -> bool {
+    if option != settings.pages.COUNTRY_OPTION { return false }
+    let .Some(sheet) = kinds.found(view) else { return false }
+    if sheet.prompt is .Some(prompt) { prompt.option != option } else { true }
+}
 
-/// The stretch of time that a chart follows, as saved (`year`), and how the header says it (`Year`); that only while the widget
-/// follows the page.
-pub fn live_window(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Option<str> { sys.missing() }
-pub fn window_label(view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>, time: settings.pages.TimeMode) -> Option<str> { sys.missing() }
+/// How long the windows of a chart are called in the header; from the start of the campaign has no name there.
+priv const WINDOWS: [(str, str); 4] = [(views.shared.WHOLE_TIME, ""), ("year", "Year"), ("quarter", "3 Months"), (views.shared.LAST_MONTH, "Month")]
+/// The stretch of time that a chart follows, as saved (`year`).
+pub fn Kinds.live_window(kinds: Kinds, view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>) -> Option<str> {
+    let .Some(sheet) = kinds.found(view) else { return .None }
+    let .Some(offer) = sheet.offer(views.shared.WINDOW) else { return .None }
+    if options.get_view(views.shared.WINDOW) is .Some(value) && value is .Choice(own) { return if WINDOWS.any({ known => known.0 == own }) { .Some(own.clone()) } else { .None } }
+    if choices_of(offer) is .Some(offered) { .Some(offered.1.clone()) } else { .None }
+}
+/// How the header says it (`Year`); only while the widget follows the page.
+pub fn Kinds.window_label(kinds: Kinds, view: settings.pages.ViewRef, options: std.BTreeMap<str, settings.widgets.OptionValue>, time: settings.pages.TimeMode) -> Option<str> {
+    if !(time is .Follow) { return .None }
+    let window = kinds.live_window(view, options)?
+    let label = word_of(WINDOWS, window)?
+    if label.is_empty() { .None } else { .Some(label) }
+}
 
 /// The widget as another view of its kind shows it while a drill-down leads there. Nothing where the view is gone.
-pub fn drawn(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, to: widget.core.Sibling) -> Option<settings.pages.Placement> { sys.missing() }
+pub fn drawn(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, to: widget.core.Sibling) -> Option<settings.pages.Placement> {
+    let view = settings.pages.ViewRef { kind: placement.view.kind.clone(), view: to.view.clone() }
+    let shown = catalogue.placement(view, placement.id, .Some(placement.cell))?
+    let .Some(entry) = catalogue.entry(view) else { return .None }
+    for option in entry.options { if placement.options.get_view(option.name) is .Some(value) { shown.options.insert(option.name.clone(), value.to_owned()) } }
+    let names_country = false
+    for own in to.options {
+        let .Some(held) = shown.options.get_cloned(own.0) else { continue }
+        match held {
+            .Country(_) | .NoCountry => {
+                shown.options.insert(own.0.clone(), .Country(.Some(own.1.clone())))
+                names_country = true
+            }
+            .Countries(_) => {
+                shown.options.insert(own.0.clone(), .Countries([own.1.clone()]))
+                names_country = true
+            }
+            .Choice(_) => shown.options.insert(own.0.clone(), .Choice(own.1.clone()))
+            _ => {}
+        }
+    }
+    shown.countries = if names_country { .Follow } else { placement.countries.clone() }
+    shown.reads = placement.reads
+    shown.zoom = placement.zoom
+    shown.time = if to.hour is .Some(hour) { .Pin(hour) } else { placement.time }
+    shown.title = placement.title.clone()
+    shown.preset = placement.preset.clone()
+    .Some(shown)
+}
 /// The options of the saved view that do nothing meanwhile. `name`: the view that is shown.
-pub fn unused_below(view: settings.pages.ViewRef, name: str) -> Vec<str> { sys.missing() }
+pub fn Kinds.unused_below(kinds: Kinds, view: settings.pages.ViewRef, name: str) -> Vec<str> {
+    let (.Some(own), .Some(shown)) = (kinds.table.find(view.kind, view.view), kinds.table.find(view.kind, name)) else { return [] }
+    [offer.name.clone() for offer in kinds.table.sheet(own).offers if kinds.table.sheet(shown).offer(offer.name).is_none()]
+}
+
+/// What the measures and figures of a kind are called, each once, for the search in the list of widgets.
+pub struct Names { pub measures: Vec<str>, pub figures: Vec<str> }
+priv fn keep(mut list: Vec<str>, name: str) { if !name.is_empty() && !list.any({ own => own == name }) { list.push(name.clone()) } }
+/// Made at the question out of what its views ask and the columns of those datasets, some 0.1 ms: the list of widgets keeps it.
+pub fn Kinds.names(kinds: Kinds, kind: str) -> Option<Names> {
+    let names = Names { measures: [], figures: [] }
+    let kin = kinds.kin(kind)
+    if kin.is_empty() { return .None }
+    for at in kin {
+        let sheet: view views.shared.Sheet = kinds.table.sheet(at)
+        if sheet.measure() is .Some(offer) && choices_of(offer) is .Some(offered) { for own in offered.0 { keep(mut names.measures, own.1) } }
+        for dataset in kinds.may_ask(at) { for column in dataset.descriptor().columns { if column.kind is .Figure && column.label != column.key { keep(mut names.figures, column.label) } } }
+    }
+    .Some(names)
+}
+/// The datasets that a view asks with any of its choices, each once: first those it asks as it comes, then those that a single other
+/// choice brings. Nothing of a recording is known here, so no country and no row is chosen.
+fn Kinds.may_ask(kinds: Kinds, at: u64) -> Vec<facts.all.Dataset> {
+    let sheet: view views.shared.Sheet = kinds.table.sheet(at)
+    let (world, tenures) = (views.shared.World.nobody(), facts.shared.Tenures.none(""))
+    let known = views.shared.Known { hour: 0, world, tenures, room: views.shared.Room {} }
+    let out: Vec<facts.all.Dataset> = []
+    let ways: Vec<std.BTreeMap<str, settings.widgets.OptionValue>> = [std.BTreeMap.new()]
+    for offer in sheet.offers {
+        if choices_of(offer) is .Some(offered) { for own in offered.0 { if own.0 != offered.1 { ways.push(only(offer.name, .Choice(own.0.clone()))) } } }
+        if offer.kind is .Toggle { default } { ways.push(only(offer.name, .Toggle(!default))) }
+    }
+    for way in ways {
+        let options = try views.shared.Options.of(sheet, way)
+        let .Ok(chosen) = options else { continue }
+        let asks = views.shared.Asks.nothing()
+        kinds.table.view(at).ask(chosen, known, mut asks)
+        for dataset in asks.questions.datasets() { if !out.contains(dataset) { out.push(dataset) } }
+    }
+    out
+}
+priv fn only(name: str, move held: settings.widgets.OptionValue) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let one = std.BTreeMap.new<str, settings.widgets.OptionValue>()
+    one.insert(name.clone(), move held)
+    one
+}
+
+pub const NO_SOURCE: str = "This view reads no recorded table, so the dashboard can’t host it."
+/// The views that can't be shown at all, and why. Asked once at the start; every view of a release is missing in it.
+pub fn Kinds.unavailable(kinds: Kinds) -> Vec<(settings.pages.ViewRef, str)> {
+    let out: Vec<(settings.pages.ViewRef, str)> = []
+    for at in 0..kinds.table.len() {
+        let options = try views.shared.Options.of(kinds.table.sheet(at), std.BTreeMap.new())
+        if options is .Err(why) {
+            out.push((kinds.view_ref(at), why.detail.clone()))
+            continue
+        }
+        if kinds.may_ask(at).is_empty() { out.push((kinds.view_ref(at), NO_SOURCE.clone())) }
+    }
+    out
+}
