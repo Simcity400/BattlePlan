@@ -65,7 +65,8 @@ priv struct PlacedLane {
     readout: Option<ReadoutPlaced> = .None
     spoken: (str, str, str)
     is_lifted: bool = false
-    /// The numbers of its two parts, `made_of` the lane and all of it that is over, and `reach` how far that goes.
+    /// The numbers of its two parts, `made_of` the lane and all of it that is over, and `reach` how far that would go if the
+    /// playhead did not cut it off.
     done_number: u64 = 0u64
     live_number: u64 = 0u64
     made_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
@@ -316,6 +317,11 @@ priv fn tile_box(own: Lanes, g: Geo, track: draw.marks.Rect, hours: (i32, i32), 
     let x1 = edge.max(x0 + cx.hairline()).min(edge).min(playhead)
     draw.marks.Rect.of(x0.min(x1 - cx.hairline()), track.y0, x1, track.y1)
 }
+priv fn hours_reach(g: Geo, hours: (i32, i32), cx: widget.core.Cx) -> f32 { geo_x(g, hours.1 + 1).max(geo_x(g, hours.0) + cx.hairline()) }
+priv fn tile_reach(own: Lanes, g: Geo, hours: (i32, i32), cx: widget.core.Cx) -> f32 {
+    let far = hours_reach(g, hours, cx)
+    if gap_index(own, hours.1 + 1) is .None { far } else { far.min(geo_x(g, hours.1 + 1)) }
+}
 /// The stretches of the same run at the next hour, if it is still cut the same way.
 priv fn pieces_then(given: LanesGiven, lane: Lane, run: Run, count: u64) -> Option<Vec<(i32, i32)>> {
     let .Some(next) = given.next else { return .None }
@@ -335,7 +341,10 @@ priv fn place_tiles(given: LanesGiven, lane: Lane, mut p: PlacedLane, g: Geo, ce
         let pieces = pieces_of(own, run)
         if run.end is .Some(last) {
             settled = .Some(if settled is .Some(before) { std.num.max(before, last) } else { last })
-            for n in 0..pieces.len() { p.done.push(PlacedTile { start: run.start, is_hole: false, part: n, rect: draw.marks.still(tile_box(own, g, p.track, pieces[n], playhead, cx)), look: look.0, shown: look.1 }) }
+            for n in 0..pieces.len() {
+                p.reach = p.reach.max(tile_reach(own, g, pieces[n], cx))
+                p.done.push(PlacedTile { start: run.start, is_hole: false, part: n, rect: draw.marks.still(tile_box(own, g, p.track, pieces[n], playhead, cx)), look: look.0, shown: look.1 })
+            }
             continue
         }
         let then = pieces_then(given, lane, run, pieces.len())
@@ -349,7 +358,7 @@ priv fn place_tiles(given: LanesGiven, lane: Lane, mut p: PlacedLane, g: Geo, ce
     for hole in holes_of(own, lane) {
         let tile = PlacedTile { start: hole.first, is_hole: true, part: 0, rect: draw.marks.still(hours_box(g, p.track, (hole.first, hole.last), playhead, cx)), look: if hole.is_gap { .Gap } else { .Empty }, shown: if hole.is_gap { .Missing } else { .Exact } }
         let is_done = if settled is .Some(last) { hole.last < last } else { false }
-        if is_done { p.done.push(tile) } else { p.live.push(tile) }
+        if is_done { p.reach = p.reach.max(hours_reach(g, (hole.first, hole.last), cx)); p.done.push(tile) } else { p.live.push(tile) }
     }
 }
 priv fn place_lane(given: LanesGiven, i: u64, span: (f32, f32), reading: Reading, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> PlacedLane needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
@@ -476,12 +485,6 @@ priv fn feed_tile(tile: Tile, mut d: draw.marks.Digest) {
         .Parts(parts) => { d.u8(2); d.u64(parts.len()); for part in parts { d.text(part.0); feed_amount(part.1, mut d) } }
     }
 }
-/// How far to the right the runs that are over reach, if the playhead did not cut them off.
-priv fn reach_of(lane: Lane, g: Geo) -> f32 {
-    let far: f32 = g.plot.x0
-    for run in lane.runs { if run.end is .Some(last) { far = far.max(geo_x(g, last + 1)) } }
-    far
-}
 /// The numbers of both parts of a lane in the layout before, if they are still made of the same: the second is 0 if only the
 /// first is. `playhead`: where it is now. What eases is only put in its place when it is drawn, and a kept part is not.
 priv fn numbers_before(last: LanesLayout, lane: str, p: PlacedLane, playhead: f32) -> Option<(u64, u64)> {
@@ -561,7 +564,6 @@ priv fn lay_rows(given: LanesGiven, state: LanesState, room: widget.core.BodyGiv
     for p in mut visible {
         p.is_lifted = held == .Some(p.at)
         p.made_of = lane_stamp(own.lanes[p.at])
-        p.reach = reach_of(own.lanes[p.at], g)
         let before: Option<(u64, u64)> = if is_same && earlier is .Some(last) { numbers_before(last, own.lanes[p.at].key.text, p, playhead) } else { .None }
         let done: Option<u64> = if before is .Some(kept) { .Some(kept.0) } else { .None }
         let live: Option<u64> = if before is .Some(kept) { if kept.1 > 0 { .Some(kept.1) } else { .None } } else { .None }

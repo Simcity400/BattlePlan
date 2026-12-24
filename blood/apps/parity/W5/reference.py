@@ -12,7 +12,9 @@ gone at the next hour, the header names it for one more build while the body sho
 the pointer the widget is built after every step, which shows all that moves at its goal for one frame; repaired it is built once, as ours is. Lanes are built after every
 move of the pointer over them, with the same effect; repaired only when it is on another hour. And what is lit under the pointer fades at the pace
 of other things once the widget is built again, as it stands in a group that is kept. A row that is
-held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there.
+held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there. And scripts are
+told of the rows of a matrix without columns, which shows none. While a cell
+is opened the keyboard stops at the entries of the matrix's own legend, which are not there.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -56,6 +58,8 @@ REPAIRED = [
 
     fn drillable(model: &LanesModel)"""),
     ("widget-heat/src/lanes/marks.rs", "    out.group(Key::of((\"heat-lanes\", \"under\")), l.overlay, |out| under(model, l, state, cx, out));\n", "    under(model, l, state, cx, out);\n"),
+    ("widget-heat/src/matrix/family.rs", "        for p in &layout.visible {\n            let subject: Arc<str> = p.key.0.clone();\n", "        for p in layout.visible.iter().filter(|_| !marks::says_nothing(model, layout)) {\n            let subject: Arc<str> = p.key.0.clone();\n"),
+    ("widget-heat/src/matrix/family.rs", "        layout.legend_marks.hits.iter().map(", "        layout.legend_marks.hits.iter().filter(|_| layout.drilled.is_none()).map("),
     ("widget-heat/src/matrix/family.rs", "s.drag.take().filter(|d| d.drag.moved) {", "s.drag.take().filter(|d| d.drag.moved && layout.squared.is_none()) {"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"under\")), l.overlay, |out| under(model, l, state, &c, cx, out));\n", "    under(model, l, state, &c, cx, out);\n"),
     ("widget-heat/src/matrix/marks.rs", "    out.group(Key::of((\"heat-matrix\", \"over\")), l.overlay, |out| over(model, l, state, &c, cx, out));\n", "    over(model, l, state, &c, cx, out);\n"),

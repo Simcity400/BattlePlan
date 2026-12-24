@@ -59,6 +59,9 @@ pub struct MatrixLayout {
     priv is_empty: bool
     /// What is pointed at and walked to.
     priv list: widget.core.ListState
+    /// The picture it was made for, and what the core asked for.
+    priv picture: draw.marks.Stamp
+    priv asked: (widget.core.ListState, f32)
 }
 priv fn index_in(keys: [str], key: str) -> Option<u64> { keys.find_index({ own => own == key }) }
 /// How far below the first row this one is.
@@ -473,31 +476,42 @@ priv fn figure_form(own: Matrix, grid: Grid, g: Geo, rows: (u64, u64), slots: [P
 /// Lays the body out. `earlier`: the last layout, as long as it counts. What an opened cell keeps from one layout to the next
 /// goes into `state`.
 pub fn lay_matrix(given: MatrixGiven, mut state: MatrixState, room: widget.core.BodyGiven, move earlier: Option<MatrixLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, MatrixLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let picture = given.picture(state)
+    let is_same = if earlier is .Some(last) { last.picture == picture && last.geo.body == room.rect && last.asked.0 == room.list && last.asked.1 == room.across } else { false }
+    // What follows from the last layout would not end where that one did: columns without a row take the order of the rows.
+    let before = earlier
+    if is_same { if std.mem.replace(mut before, .None) is .Some(last) { let laid = body_of(given, last, room); return (laid, last) } }
+    let l = lay_anew(given, mut state, room, before, cx)
+    l.picture = given.picture(state)
+    (body_of(given, l, room), l)
+}
+priv fn lay_anew(given: MatrixGiven, mut state: MatrixState, room: widget.core.BodyGiven, move earlier: Option<MatrixLayout>, cx: widget.core.Cx) -> MatrixLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let before = earlier
     let earlier_cell: Option<OpenCell> = .None
     if std.mem.replace(mut before, .None) is .Some(last) { earlier_cell = std.mem.replace(mut last.cell, .None); before = .Some(last) }
     let bar: Option<draw.marks.Rect> = if earlier_cell is .Some(open) { open.laid.bar() } else { .None }
     let cell: Option<OpenCell> = .None
-    let laid = widget.core.BodyLaid {}
     if cell_breakdown(given.now, state) is .Some(now) {
         fix_path(mut state)
         let parts = widget.breakdown.BreakdownGiven { now, stamp: given.stamp, is_expanded: given.is_expanded, is_cell: true }
         let last: Option<widget.breakdown.BreakdownLayout> = if earlier_cell is .Some(open) { .Some(open.laid) } else { .None }
-        let (own_laid, own) = widget.breakdown.lay_breakdown(parts, mut state.parts, room, last, cx)
-        laid.list = own_laid.list
+        let (_, own) = widget.breakdown.lay_breakdown(parts, mut state.parts, room, last, cx)
         cell = .Some(OpenCell { given: parts, laid: own })
     }
-    let l = lay_cells(given, state, room, before, bar, cell, cx)
-    laid.view = widget.core.DrawnView { shown: l.squared }
+    lay_cells(given, state, room, before, bar, cell, cx)
+}
+/// What the core is told of a layout.
+priv fn body_of(given: MatrixGiven, l: MatrixLayout, room: widget.core.BodyGiven) -> widget.core.BodyLaid {
+    let laid = widget.core.BodyLaid { view: widget.core.DrawnView { shown: l.squared } }
     if l.squared is .None { if given.now.spec.chosen is .Some(chosen) { if given.now.rows.len() > chosen.to_u64() { laid.view = widget.core.DrawnView { shown: .Some(given.now.rows.len().to_u32()) } } } }
     if !l.is_empty { laid.natural = .Some(l.geo.natural) }
-    if l.cell is .None {
+    if l.cell is .Some(open) { laid.list = .Some(room.list.settled(widget.breakdown.BreakdownRows { laid: open.laid })) } else {
         laid.list = .Some(room.list.settled(MatrixRows { given, laid: l }))
         laid.across = .Some(room.across.clamp(0.0, (l.geo.extent.0 - l.geo.grid.width()).max(0.0)))
         laid.stops = l.keys.stops()
         if l.is_empty { if given.now.spec.empty is .Some(empty) { if empty.pick is .Some(pick) { laid.actions = [value.body.Action.Pick(pick.clone())] } } }
     }
-    (laid, l)
+    laid
 }
 /// The cell that an opened one grew out of, and the one that was left with the bar it had.
 priv fn motion_of(before: Option<MatrixLayout>, bar: Option<draw.marks.Rect>, state: MatrixState, is_open: bool) -> (Option<draw.marks.Rect>, Option<(str, str, draw.marks.Rect)>) {
@@ -549,7 +563,7 @@ priv fn lay_cells(given: MatrixGiven, state: MatrixState, room: widget.core.Body
     } }
     let l = MatrixLayout {
         geo: g, grid: fit.grid, scroll: (scroll_x, scroll_y), window, ramp: fit.census.span.ramp, legend: fit.legend, keys: fit.keys, heads: [], margin_heads: (.None, .None), shown_columns: [], visible: [], seen: draw.marks.Stamp { bits: 0 }, is_short: false, form: .None, form_number: 0
-        is_empty: rows.is_empty() || columns.is_empty(), rows, columns, entered, grow: motion.0, shrink: motion.1, opened: if is_open { state.opened.clone() } else { .None }, cell, squared: square, list
+        is_empty: rows.is_empty() || columns.is_empty(), rows, columns, entered, grow: motion.0, shrink: motion.1, opened: if is_open { state.opened.clone() } else { .None }, cell, squared: square, list, picture: draw.marks.Stamp { bits: 0 }, asked: (room.list.clone(), room.across)
     }
     if is_open { l.is_empty = if l.cell is .Some(open) { open.laid.says_nothing() } else { false }; return l }
     if l.is_empty { return l }

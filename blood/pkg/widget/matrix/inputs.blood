@@ -29,9 +29,10 @@ priv fn known_name(name: value.Value<value.Text>) -> str { match name { .Known(t
 priv fn row_of_key(own: Matrix, l: MatrixLayout, key: draw.marks.Key) -> Option<u64> {
     let .Some(target) = target_at(own, l, key) else { return .None }
     match target {
-        .Row(row) | .Cell(row, _) => index_in(l.rows, row)
+        .Row(row) => index_in(l.rows, row)
+        .Cell(row, column) => if index_in(l.columns, column) is .Some(_) { index_in(l.rows, row) } else { .None }
         .Margin(row) => if l.geo.margin is .Some(_) { index_in(l.rows, row) } else { .None }
-        .Column(_) => .Some(0)
+        .Column(column) => if index_in(l.columns, column) is .Some(_) { .Some(0) } else { .None }
         .Legend(_) => if l.rows.is_empty() { .None } else { .Some(l.rows.len() - 1) }
         .Part(_) => .None
     }

@@ -96,9 +96,13 @@ pub fn LanesHeld.leave(mut held: LanesHeld, depth: Option<u64>) {
     let shown: Option<widget.core.Drillable> = if held.given is .Some(own) { own.now.spec.drill.clone() } else { .None }
     let _ = if depth is .Some(n) { held.drilling.back_to(shown, n) } else { held.drilling.back(shown) }
 }
-pub fn LanesHeld.page(mut held: LanesHeld, word: str, saved: Vec<str>) {
+/// The Rust app builds the widget for another subject also where nothing of it is seen. So this does too, for both to show the
+/// same moment of what moves.
+pub fn LanesHeld.page(mut held: LanesHeld, mut w: widget.core.Widget, word: str, saved: Vec<str>) {
+    let before = held.drilling.clone()
     if word == "root" {
         let rooted = widget.core.Drilling.rooted(saved)
         if rooted.root != held.drilling.root || rooted.label != held.drilling.label { held.drilling = rooted }
     } else { held.drilling = held.drilling.holding(saved) }
+    if held.drilling != before { w.kept.is_due = true }
 }
