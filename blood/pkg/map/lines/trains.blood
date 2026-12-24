@@ -100,7 +100,8 @@ priv fn read_trains(basis: map.world.Basis, stack: content.layers.Layers) -> Tra
     let equipment = EquipmentNames.of(basis.names.equipment)?
     let library = map.models.Library.new()
     let unsaid: Vec<str> = []
-    library.add(shelf, [wagon.entity.clone() for wagon in database.wagons], mut unsaid)?
+    let names: Vec<str> = [wagon.entity.clone() for wagon in database.wagons]
+    library.add(shelf, names, mut unsaid)?
     let wagon_models = [library.place(wagon.entity) for wagon in database.wagons]
     let reaches: Vec<Option<map.models.Reach3>> = Vec.with_capacity(wagon_models.len())
     let longest: f32 = 0.0f32
@@ -415,7 +416,7 @@ fn TrainPlan.fill<R: TrainRows>(mut plan: TrainPlan, trains: Trains, ways: RailW
     if !rows.are_whole() { return }
     if !rows.inventory(country, mut plan.inventory)? { fail map.hour.withheld("complete TrainInventory lacks viewing country") }
     for own in plan.inventory.allocations { plan.fleet = plan.fleet.wrapping_add(own.count) }
-    rows.check()?
+    TrainRows.check(rows)?
     for at in 0..plan.inventory.allocations.len() {
         let variant = plan.inventory.allocations[at].variant
         if variant == 0 || plan.design_of(variant) is .Some(_) { continue }
@@ -476,7 +477,7 @@ priv fn TrainPlan.follow<R: TrainRows>(mut plan: TrainPlan, ways: RailWays, netw
         if node.parent < 1 { break }
         let parent = node.parent.to_u32()
         if node.route_from != 0 {
-            plan.path.append_copy(plan.supply.path(at))
+            map.base.put_words(mut plan.path, plan.supply.path(at))
             if node.break_after != 0 { plan.end_path(ways, network, rows) }
         } else if rows.emits(parent, node.province)? {
             plan.end_path(ways, network, rows)
@@ -696,7 +697,7 @@ priv fn Trains.consist<R: TrainRows>(trains: Trains, rows: R, creator: u32, equi
     let slot: u32 = 0
     let owner: Option<(u32, Vec<u8>)> = .None
     if creator != 0 {
-        let .Some(known) = rows.slot(creator) else { fail content.Refused { why: "train variant creator absent from CountryLinks" } }
+        let .Some(known) = TrainRows.slot(rows, creator) else { fail content.Refused { why: "train variant creator absent from CountryLinks" } }
         slot = known
         owner = rows.country(slot)
         if owner is .None { fail content.Refused { why: "train variant creator absent from Countries" } }

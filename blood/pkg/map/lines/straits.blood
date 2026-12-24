@@ -91,7 +91,7 @@ priv fn authored(end: (i32, i32)) -> Option<(i32, i32)> { if end.0 >= 0 && end !
 /// Where a band begins and ends as the files say it.
 priv fn ends_of(lists: std.BTreeMap<u32, Vec<Beside>>, owner: u32, own: Beside) -> (Option<(i32, i32)>, Option<(i32, i32)>) {
     let back: Option<(i32, i32)> = .None
-    if lists.get_view(own.neighbour) is .Some(list) { for other in list { if other.neighbour == owner {
+    if lists.get_view(own.neighbour) is .Some(list) { for other in list.view_of() { if other.neighbour == owner {
         back = authored(other.end)
         break
     } } }
@@ -107,10 +107,9 @@ priv fn shores_of(land: content.map.MapData, needed: std.BTreeSet<u32>) -> std.B
     if needed.is_empty() { return out }
     let pixels = map.base.ProvinceMap.of(land)
     let (width, height) = (land.width.to_u64(), land.height.to_u64())
-    let largest: u32 = 0
-    needed.for_each { province => largest = std.num.max(largest, province) }
-    let is_needed = Vec.filled(largest.to_u64() + 1, false)
-    needed.for_each { province => is_needed[province.to_u64()] = true }
+    // The map's numbers of provinces end at 65,535, those in the file of straits do not.
+    let is_needed = Vec.filled(65536, false)
+    needed.for_each { province => if province <= 65535 { is_needed[province.to_u64()] = true } }
     let found: Vec<(u32, Shore)> = []
     for z in 0..height {
         let start: u64 = 0
@@ -141,8 +140,8 @@ priv fn nearest_pixels(shores: std.BTreeMap<u32, Vec<Shore>>, first: u32, second
     let other = shores.get_view(second)?
     let least = std.i64.MAX
     let best: Option<((i32, i32), (i32, i32))> = .None
-    for a in one {
-        for b in other {
+    for a in one.view_of() {
+        for b in other.view_of() {
             let dz = (a.z - b.z).to_i64()
             if dz * dz >= least { continue }
             for xa in a.xs {

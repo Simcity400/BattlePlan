@@ -139,7 +139,7 @@ priv fn read_part(basis: map.world.Basis, stack: content.layers.Layers) -> Build
         let ruin = own.destroyed_entity_name()
         if roster.has_entity(ruin) { names.push(ruin) }
     }
-    if !found.harbours.is_empty() { names.push(HARBOUR_ENTITY) }
+    if !found.harbours.is_empty() { names.push(HARBOUR_ENTITY.clone()) }
     let library = map.models.Library.new()
     let unsaid: Vec<str> = []
     library.add(shelf, names, mut unsaid)?
@@ -212,7 +212,7 @@ priv fn PlacesRead.of(lines: Vec<content.map.positions.BuildingPosition>, types:
     names.sort()
     let ranks = [(std.slice.find_index(names, { name => name == own.name }) ?? 0).to_u32() for own in spawns]
     for own in found { out.taken.push(TakenPlace { bucket: ranks[own.bucket.to_u64()], ..own }) }
-    out.taken.sort_by { a, b => (a.location, a.bucket, a.line).cmp((b.location, b.bucket, b.line)) }
+    out.taken.sort_by { a, b => if a.location != b.location { a.location.cmp(b.location) } else if a.bucket != b.bucket { a.bucket.cmp(b.bucket) } else { a.line.cmp(b.line) } }
     out.buckets = names
     out
 }
@@ -225,6 +225,8 @@ fn Buildings.put_together(kinds: Vec<content.names.buildings.BuildingType>, type
         kind_places.insert(kinds[at].name.clone(), at.to_u32())
         names.push(kinds[at].name.clone())
     }
+    // Two names of one word are told in this order.
+    names.sort()
     let out = Buildings {
         library: map.models.Library.new(), art: map.models.Art {}, kinds: kinds.clone(), rules, keys: content.tables.table_access.TokenKeys.new(names), kind_places, looks: [KindLooks {} for _ in kinds], lots: [[] for _ in kinds], lot_count: 0
         stands: [], ordinary: found.taken.len(), choices: [], drawn_order: [], drawn_rank: [], groups: [], grouped: [], watched: [], seas: [], site_flags: Map.new(), harbour_model: .None, town_kinds: town_kinds_of(kinds)
@@ -315,7 +317,7 @@ priv fn Buildings.group(mut buildings: Buildings, found: PlacesRead, boxes: Vec<
     for at in 0..found.harbours.len() { order.push((found.harbours[at].province, found.harbours[at].line, (buildings.ordinary + at).to_u32())) }
     order.sort()
     for (province, _, place) in order {
-        let box = if province.to_u64() < boxes.len() { boxes[province.to_u64()] } else { .None }
+        let box: Option<[f32; 4]> = if province.to_u64() < boxes.len() { boxes[province.to_u64()] } else { .None }
         let .Some(bounds) = box else { continue }
         let last = buildings.groups.len()
         if last == 0 || buildings.groups[last - 1].province != province {

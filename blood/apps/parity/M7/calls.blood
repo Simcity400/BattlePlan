@@ -245,7 +245,7 @@ priv fn Towns.show(mut towns: Towns, parts: Parts, given: map.buildings.FiguresG
     for place in 0..parts.buildings.places() { if parts.buildings.at(towns.hour, place.to_u32()).figure is .Some(_) { drawn += 1 } }
     let sites = parts.buildings.sites(1, 1)
     out.push("$drawn buildings of ${parts.buildings.places()}, ${towns.buildings.crowd.len()} in view, ${towns.houses.crowd.len()} houses, $facilities facilities, grows ${towns.buildings.is_growing()}, sites ${sites[0]} ${towns.hour.town(1) == .Stateless}")
-    for line in towns.hour.told(parts.buildings) { out.push(line) }
+    for line in towns.hour.told(parts.buildings) { out.push(line.clone()) }
     if step > 0 { towns.buildings.withdraw() }
 }
 

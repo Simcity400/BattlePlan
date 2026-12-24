@@ -67,10 +67,10 @@ pub fn BuildingsHour.begin(mut hour: BuildingsHour, buildings: Buildings) {
 /// Makes a list as long as asked, of one value.
 priv fn fill<T: std.Copy>(mut list: Vec<T>, count: u64, value: T) {
     if list.len() != count {
-        list = Vec.filled(count, value)
+        list = Vec.filled(count, value.clone())
         return
     }
-    for at in 0..count { list[at] = value }
+    for at in 0..count { list[at] = value.clone() }
 }
 
 /// Gives what is built on a lot (`Buildings.lot`). Where two rows fall on one lot, that with the higher `token` counts, in whatever order
@@ -148,7 +148,7 @@ priv const WHOLE_TOWN: i64 = 100000
 ///
 /// A frame: a look at each lot of the two kinds that towns go by, some thousand, and the list of states once.
 pub fn BuildingsHour.finish(mut hour: BuildingsHour, buildings: Buildings, states: [u32], refused: Option<str>) {
-    hour.states.append_copy(states)
+    map.base.put_words(mut hour.states, states)
     hour.no_towns = refused.clone()
     match buildings.town_kinds {
         .Err(why) => { if refused is .None { hour.no_towns = .Some(why.clone()) } }

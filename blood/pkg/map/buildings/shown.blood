@@ -60,7 +60,7 @@ pub struct BuildingsShown {
     last_time: Option<f32> = .None
     last_view: Option<(map.base.Camera, [u32; 2])> = .None
     /// The groups near the picture, for which camera they were chosen, and those of them in it.
-    hold: map.base.Hold = map.base.Hold {}
+    hold: map.base.Hold = map.base.Hold.new()
     candidates: Vec<u32> = []
     candidates_for: Option<(map.base.Camera, [u32; 2], map.base.Slack)> = .None
     admitted: Vec<u32> = []
@@ -160,7 +160,7 @@ pub fn BuildingsShown.begin(mut shown: BuildingsShown, buildings: Buildings, giv
     shown.size = given.size
     shown.time = given.time
     shown.copies.clear()
-    shown.copies.append_copy(given.copies)
+    for copy in given.copies { shown.copies.push(copy) }
     shown.is_on = given.is_on
     shown.is_still = given.jumps
     shown.next = 0

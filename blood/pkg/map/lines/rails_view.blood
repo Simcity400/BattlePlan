@@ -32,7 +32,7 @@ pub struct RailsView {
     stencil: u32 = 0
     vertices: map.base.Growing = map.base.Growing { label: "native rail strips", usage: wgpu.BufferUsage.VERTEX }
     /// The numbers of the draw, then those of the vertices.
-    list: map.base.Growing = map.base.Growing { label: "native rail strip indices", usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT }
+    list: map.base.Growing
     /// By province, rising, and room for the next hour's.
     runs: Vec<PlacedRun> = []
     next: Vec<PlacedRun> = []
@@ -69,7 +69,7 @@ priv const RAIL_SLOTS: [map.ground.Shown; 16] = [
 
 /// Compiles what no cache holds and makes the pipeline, so do it on the pool, beside the pictures.
 pub fn RailsView.open(rails: Rails, relief: map.world.Relief, opening: map.ground.Opening) -> RailsView needs { map.world.Loading } fails { wgpu.CardFault } {
-    let view_ = RailsView {}
+    let view_ = RailsView { list: map.base.Growing { label: "native rail strip indices", usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.INDIRECT } }
     let made = try opening.shaders.with_fall_back(rails.effect, opening.basis.layers()) { effect => try made_rails(rails, relief, opening, effect) }
     match move made {
         .Ok(own) => {

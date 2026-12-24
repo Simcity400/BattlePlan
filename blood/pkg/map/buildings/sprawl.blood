@@ -121,7 +121,7 @@ fn Sprawl.settle_in(mut sprawl: Sprawl, plan: HousePlan, models: Vec<Option<u32>
     for number in 0..plan.houses.len() {
         let own = plan.houses[number]
         let .Some(model) = models[own.entity.to_u64()] else { continue }
-        let box = if own.owner.to_u64() < boxes.len() { boxes[own.owner.to_u64()] } else { .None }
+        let box: Option<[f32; 4]> = if own.owner.to_u64() < boxes.len() { boxes[own.owner.to_u64()] } else { .None }
         let .Some(bounds) = box else { continue }
         let town = of_town.lookup(own.province) ?? sprawl.towns.len().to_u32()
         if town.to_u64() == sprawl.towns.len() {

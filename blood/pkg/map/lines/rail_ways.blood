@@ -263,8 +263,9 @@ priv fn RailRules.crossing(rules: RailRules, heights: map.base.HeightField, line
         let nearest: u64 = 0
         for at in 0..line.len() {
             let (x, z) = (line[at][0].to_i32(), line[at][1].to_i32())
-            let (dx0, dz0, dx1, dz1) = (x - a[0].to_i32(), z - a[2].to_i32(), x - b[0].to_i32(), z - b[2].to_i32())
-            let distance = dx0 * dx0 + dz0 * dz0 + dx1 * dx1 + dz1 * dz1
+            // A middle can be a place out of a file, as far away as somebody wrote there.
+            let (dx0, dz0, dx1, dz1) = (x.wrapping_sub(a[0].to_i32()), z.wrapping_sub(a[2].to_i32()), x.wrapping_sub(b[0].to_i32()), z.wrapping_sub(b[2].to_i32()))
+            let distance = dx0.wrapping_mul(dx0).wrapping_add(dz0.wrapping_mul(dz0)).wrapping_add(dx1.wrapping_mul(dx1)).wrapping_add(dz1.wrapping_mul(dz1))
             if distance < least {
                 least = distance
                 nearest = at
