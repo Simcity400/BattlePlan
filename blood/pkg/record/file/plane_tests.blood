@@ -1,0 +1,30 @@
+namespace record.file
+
+/// Rows that all hold `value`, the one entry of a dictionary, as a snapshot gives them.
+priv fn sharing(rows: u64, move value: Vec<u8>) -> Plane {
+    let plane = Plane.with_capacity(.Bytes, rows)
+    let span = Span { from: 0, length: value.len().to_u32() }
+    for _ in 0..rows {
+        plane.push(.Value)
+        plane.spans[plane.len() - 1] = span
+    }
+    plane.heap = move value
+    plane
+}
+
+test "rows that shared a value keep it when the values are packed together" {
+    let value: Vec<u8> = [(i % 251).to_u8() for i in 0u64..40_000]
+    let plane = sharing(5, value.clone())
+    plane.put_bytes(1, b"one")?
+    plane.put_bytes(3, b"three")?
+    // More was unused than used, so the three rows that still share it have their own copies now.
+    assert plane.heap.len() == 3 * 40_000 + 8
+    plane.put_bytes(1, b"")?
+    for row in [0u64, 2, 4] { assert plane.bytes(row) == value }
+    assert plane.bytes(1).is_empty() && plane.bytes(3) == b"three"
+}
+
+test "shared values are refused when a copy for each row needs more than 32 bits" {
+    let plane = sharing(5_000, Vec.zeroed_u8(1_048_576))
+    assert (try plane.put_bytes(0, b"another")) is .Err(refused) && refused.text() == "The recording is damaged: an epoch byte heap exceeds 4 GiB"
+}
