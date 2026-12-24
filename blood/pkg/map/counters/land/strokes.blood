@@ -66,10 +66,14 @@ fn Brush.action_of(brush: Brush, own: Counter, layout: CounterLayout) -> (Option
     (.Some((sheet, frame)), .None)
 }
 
+/// How a country's flag is looked for, lent: `is .Some` on the list itself copies all its names each time.
+fn flag_in(flags: map.gui.sprites.CountryFlags, country: u32) -> Option<view map.gui.sprites.CountryFlag> from { flags } {
+    if country.to_u64() >= flags.slots.len() { return .None }
+    match flags.slots[country.to_u64()] { .Some(own) => .Some(own), .None => .None }
+}
 fn Brush.flag(brush: Brush, country: u32, is_medium: bool) -> Option<map.gui.files.Texture> {
-    let slots: view Vec<Option<map.gui.sprites.CountryFlag>> = brush.countries.flags.slots
-    if country.to_u64() >= slots.len() { return .None }
-    if slots[country.to_u64()] is .Some(own) { if is_medium { brush.sprites.medium_flags.texture(own.keys) } else { brush.sprites.small_flags.texture(own.keys) } } else { .None }
+    let .Some(own) = flag_in(brush.countries.flags, country) else { return .None }
+    if is_medium { brush.sprites.medium_flags.texture(own.keys) } else { brush.sprites.small_flags.texture(own.keys) }
 }
 
 priv fn put_frame(mut out: Vec<Stroke>, child: Child, part: Part, sheet: Option<map.gui.sprites.Sheet>, frame: u32, colour: [f32; 4], shift: f32) {
@@ -307,6 +311,8 @@ fn Brush.add_parts(brush: Brush, given: PartGiven, own: Counter, abilities: [Abi
             }
             .Count => {
                 let (.Some(layout), .Some(text)) = (brush.layouts.of(given.is_gun), element.text_box()) else { continue }
+                // Where no number is painted there is nothing to point at.
+                if brush.sprites.fonts.counter is .None || layout.count.max_width <= 0.0f32 { continue }
                 rect = [
                     (origin[0] + layout.count.at[0]).trunc() + 1.0f32, (origin[1] + layout.count.at[1]).trunc() + 1.0f32, (layout.count.max_width - 1.0f32) * container.scale
                     (if text.max_height == 0 { 199.0f32 } else { text.max_height.to_i32().to_f32() - 1.0f32 }) * container.scale

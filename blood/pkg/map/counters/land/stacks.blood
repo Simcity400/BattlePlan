@@ -221,15 +221,18 @@ priv const GUNS: u64 = 4
 priv const FORCES: u64 = 9
 priv const GEOGRAPHY: u64 = 12
 
+/// The countries whose counters alone are shown, lent: `is .Some` on the field itself copies the whole list each time.
+priv fn chosen_owners(overlay: map.layers.run.Overlay) -> Option<view Vec<u32>> from { overlay } { match overlay.owners { .Some(own) => .Some(own), .None => .None } }
+
 priv fn Scene.drawing(scene: Scene) -> Drawing {
     let (now, versions) = (scene.now, scene.given.made.versions)
     let gathering = Gathering {
         world: now.world.version(), counters: versions[COUNTERS], guns: versions[GUNS], forces: versions[FORCES], geography: versions[GEOGRAPHY], looks: if scene.given.made.counters is .Some(counters) { counters.looks.version } else { 0 }
         picked: now.picked.version, has_armies: scene.mode.unit_kinds == .All
     }
-    let overlay = Mixed.new()
-    overlay.add_flags([now.options.overlay.land, now.options.overlay.railway_guns, now.options.overlay.owners is .Some(_)])
-    if now.options.overlay.owners is .Some(owners) { for owner in owners { overlay.add(owner.to_u64()) } }
+    let (overlay, chosen) = (Mixed.new(), chosen_owners(now.options.overlay))
+    overlay.add_flags([now.options.overlay.land, now.options.overlay.railway_guns, chosen is .Some(_)])
+    if chosen is .Some(owners) { for owner in owners { overlay.add(owner.to_u64()) } }
     Drawing {
         fitting: Fitting { gathering, countries: versions[COUNTRIES], relations: versions[RELATIONS], settings: scene.given.settings, art: scene.sprites.art.version }, hour: now.hour, camera: now.camera, viewport: now.viewport, ui_scale: now.ui_scale
         version: scene.given.version, priorities: scene.mode.priorities, is_strategic: scene.mode.strategic_grouping, opacity: scene.mode.army_opacity, overlay: overlay.own, flags: [scene.sprites.small_flags.version, scene.sprites.medium_flags.version]
@@ -237,8 +240,8 @@ priv fn Scene.drawing(scene: Scene) -> Drawing {
     }
 }
 
-/// Draws the columns with divisions and guns, and places those with ships, whose plates M17 draws from `sea_plates`. After the battles on land and
-/// before M17's `SeaWindows.present`. `glides` moves units while the time runs: at a new hour it is given the ways of the first unit of each place.
+/// Draws the columns with divisions and guns, and places those with ships, whose plates M17 draws from `sea_plates`: so it comes before M17's
+/// `SeaWindows.present`. `glides` moves units while the time runs: at a new hour it is given the ways of the first unit of each place.
 pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.Picture, given: StackGiven, mut glides: map.reads.routes.Glides, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
     let found = try scene_of(now, given)
     let .Ok(scene) = found else { return windows.show_nothing() }
@@ -251,7 +254,8 @@ pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.P
         windows.room.move_along(scene, is_gathered, mut glides)
         windows.room.put_together(scene, drawing.fitting, is_gathered, mut windows.flotillas)
         windows.lay(scene)
-        windows.room.drawn_for = .Some(drawing)
+        // Between two hours the units stand elsewhere than at the hour itself. When the time stops there, they go to their places.
+        windows.room.drawn_for = if glides.is_still() { .Some(drawing) } else { .None }
     }
     windows.paint(scene, mut batch, mut walk)
 }
@@ -676,7 +680,9 @@ priv fn StackRoom.fit_unit(mut room: StackRoom, made: map.layers.counters.Made, 
 }
 priv fn guns_join(made: map.layers.counters.Made, guns: map.layers.counters.GunCounters, own: StackUnit, first: StackUnit, rules: JoinRules) -> bool {
     let (one, other) = (guns.guns[first.at.to_u64()], guns.guns[own.at.to_u64()])
-    gun_joins(other, one, guns.name_of(one) == guns.name_of(other), rules, owners_join(made, first.owner, own.owner, rules.by_country))
+    // Guns whose kind nobody knows are no guns of one kind.
+    let has_one_name = !guns.name_of(other).is_empty() && guns.name_of(one) == guns.name_of(other)
+    gun_joins(other, one, has_one_name, rules, owners_join(made, first.owner, own.owner, rules.by_country))
 }
 
 /// How far a counter is lifted off the figures of its unit when the camera is near the ground.
@@ -834,7 +840,7 @@ priv fn StackWindows.lay_column(mut windows: StackWindows, scene: Scene, given: 
 priv fn Scene.is_shown(scene: Scene, own: Counter) -> bool {
     let overlay: view map.layers.run.Overlay = scene.now.options.overlay
     if !(if own.kind == .Gun { overlay.railway_guns } else { overlay.land }) { return false }
-    if overlay.owners is .Some(owners) { owners.contains(own.owner) } else { true }
+    if chosen_owners(overlay) is .Some(owners) { owners.contains(own.owner) } else { true }
 }
 
 priv fn Scene.brush(scene: Scene, layouts: Layouts) -> Brush from { scene, layouts } { Brush { sprites: scene.sprites, layouts, part: scene.part, countries: scene.countries, empty_plate: scene.empty_plate } }
@@ -919,10 +925,8 @@ priv fn StackRoom.action_lack(room: StackRoom, scene: Scene, own: Counter) -> Op
     if lack == .None { .None } else { .Some(lack.reason(window_of(is_gun), layout.child(.Action).sprite)) }
 }
 priv fn StackWindows.tell_flag(mut windows: StackWindows, scene: Scene, country: u32, is_coarse: bool) {
-    let slots: view Vec<Option<map.gui.sprites.CountryFlag>> = scene.countries.flags.slots
-    if country.to_u64() >= slots.len() { return }
-    let has_flag = scene.brush(windows.room.layouts[0]).flag(country, is_coarse) is .Some(_)
-    if !has_flag && slots[country.to_u64()] is .Some(own) && own.refusal is .Some(why) { windows.notes.tell(.Flags, why) }
+    if scene.brush(windows.room.layouts[0]).flag(country, is_coarse) is .Some(_) { return }
+    if flag_in(scene.countries.flags, country) is .Some(own) && own.refusal is .Some(why) { windows.notes.tell(.Flags, why) }
 }
 /// Of ships only what the app tells in one line with the divisions.
 priv fn StackWindows.tell_ships(mut windows: StackWindows, scene: Scene, own: Counter) {

@@ -90,6 +90,12 @@ test "a column goes by the lowest level in it" {
     stands[1].state = 1
     room.group(stands, [Level.Strategic, Level.Strategic, Level.State], { _, _ => true })
     assert room.groups.len() == 1
+    // A state may lie in two regions. Its column takes whoever is seen from high up as well.
+    let split = [stand_of(1, 1, 1, 1), stand_of(2, 1, 2, 1)]
+    room.group(split, [Level.State, Level.Strategic], { _, _ => true })
+    assert room.groups.len() == 1
+    room.group(split, [Level.Strategic, Level.Strategic], { _, _ => true })
+    assert room.groups.len() == 2
 }
 
 test "a column stands in the middle of its places, also over the seam" {

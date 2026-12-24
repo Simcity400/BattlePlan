@@ -6,10 +6,10 @@
 /// // once an hour, inside the layer of the counters (M15)
 /// out.looks.build(given)?
 /// // once a picture (M15), between `batch.begin(art)` and `batch.done()`
-/// battles.present(picture, made, mut batch, mut canvas.walk)
-/// canvas.begin(battles.count())                                       // M17 counts on from there
 /// stacks.present(picture, StackGiven { .. }, mut glides, mut batch, mut canvas.walk)
-/// sea.present(picture, hour, stacks.sea_plates(), mut batch, mut canvas)
+/// battles.present(picture, made, mut batch, mut canvas.walk)
+/// canvas.order.battles = battles.count()                              // M17 counts on from there
+/// sea.present(picture, made, stacks.sea_plates(), mut batch, mut canvas)
 /// // between two pictures (M23): once at the start, then whenever `Counters.looks.version` is another or a portrait was looked for
 /// land.want_portraits(looks, basis.interface)
 /// let asked = land.take_asked()

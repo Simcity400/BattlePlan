@@ -46,8 +46,10 @@ pub struct BattleWindows {
     terrains: Vec<Option<u32>>
     /// The kinds of land that were seen, each once. The first one stands for none.
     lands: Vec<str>
-    /// With which pictures `terrains` were written: a picture that was not there then is asked for again.
+    /// With which pictures `terrains` were written, and for which size of the picture: a picture that was not there then is asked for again, and
+    /// another size gets new windows, of which none was written.
     art: u64
+    viewport: [i32; 2]
     order: Vec<(f32, u64, u32)>
     /// The texts are laid out in a room of their own, because the windows lie in the other one meanwhile.
     text_walk: map.gui.files.Walk
@@ -57,7 +59,7 @@ pub struct BattleWindows {
     pub notes: LandNotes
 }
 pub fn BattleWindows.new() -> BattleWindows {
-    BattleWindows { pool: map.gui.sprites.PoolView.new(), owners: [], placed: [], terrains: [], lands: [""], art: 0, order: [], text_walk: map.gui.files.Walk.new(), hits: [], notes: LandNotes.nothing() }
+    BattleWindows { pool: map.gui.sprites.PoolView.new(), owners: [], placed: [], terrains: [], lands: [""], art: 0, viewport: [0, 0], order: [], text_walk: map.gui.files.Walk.new(), hits: [], notes: LandNotes.nothing() }
 }
 
 pub fn BattleWindows.clear(mut windows: BattleWindows) {
@@ -69,7 +71,7 @@ pub fn BattleWindows.clear(mut windows: BattleWindows) {
     windows.notes.clear()
 }
 
-/// Before all other windows of a picture, because the icons of battles at sea are numbered behind these. Takes `made.land_markers` and
+/// Before M17's `SeaWindows.present`, because the icons of battles at sea are numbered behind these. Takes `made.land_markers` and
 /// `made.countries`.
 pub fn BattleWindows.present(mut windows: BattleWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
     windows.hits.clear()
@@ -128,15 +130,16 @@ fn progress_text(texts: content.texts.localisation.Localisation, progress: i64) 
 priv fn BattleWindows.write(mut windows: BattleWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
     let basis = now.world.basis()
     let given = map.gui.files.Given.of(basis.interface, basis.texts, now.art)
-    if windows.art != now.art.art.version {
+    let viewport = map.gui.files.gui_viewport(now.viewport, now.ui_scale)
+    if windows.art != now.art.art.version || windows.viewport != viewport {
         windows.art = now.art.art.version
+        windows.viewport = viewport
         windows.terrains.clear()
     }
     // What the closure changes is taken out meanwhile: it runs while the windows are changed.
     let terrains = std.mem.replace(mut windows.terrains, [])
     let texts = std.mem.replace(mut windows.text_walk, map.gui.files.Walk.new())
     let (placed, lands): (view Vec<PlacedBattle>, view Vec<str>) = (windows.placed, windows.lands)
-    let viewport = map.gui.files.gui_viewport(now.viewport, now.ui_scale)
     windows.pool.present(
         map.gui.sprites.Presenting { given, viewport, time: .Some(now.time), stamp: now.art.art.version, flag_stamp: if made.countries is .Some(countries) { .Some(countries.flag_stamp) } else { .None } }
         map.gui.sprites.Plan { name: map.gui.files.LAND_COMBAT_WINDOW, kind: .LandCombat, alignment: 0x12, regions: now.wants_hits }
@@ -250,7 +253,7 @@ priv fn BattleWindows.add_hit(mut windows: BattleWindows, now: map.counters.nava
     if found is .Some(hit) { windows.hits.push(map.reads.combat.Hit { selection: .Land(drawn.owner), rect: hit.rect, layer, order: hit.order, supported: hit.supported }) }
 }
 
-/// How many icons the picture has, for M17's `Canvas.begin`.
+/// How many icons the picture has: M17 numbers battles at sea on from there (`Canvas.order.battles`).
 pub fn BattleWindows.count(windows: BattleWindows) -> u32 { windows.notes.counts.battles.to_u32() }
 
 /// Whether the next picture shows something else although nothing was changed.

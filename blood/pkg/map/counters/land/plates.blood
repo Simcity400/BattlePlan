@@ -225,14 +225,18 @@ fn PlateGiven.of_divisions(given: PlateGiven, counters: map.layers.counters.Coun
     out
 }
 
-/// Which picture of its kind a counter of divisions shows.
+/// Which picture of its kind a counter of divisions shows. A hidden one shows that nobody knows it, but the report counts it all the same among
+/// those of which nobody can tell what their country lets us see.
 priv fn PlateGiven.show_kind(given: PlateGiven, mut out: Counter, lead: StackUnit, looks: StackLooks, mut memo: Memo) {
+    given.choose_kind(mut out, lead, looks, mut memo)
+    if out.is_hidden { out.kind_shown = .Some(given.unknown_kind()) }
+}
+priv fn PlateGiven.unknown_kind(given: PlateGiven) -> TypePick {
+    let icon = map.base.no_intel_icon(given.settings.nato)
+    TypePick { is_custom: false, is_declared: given.part.types.declares(icon.sprite), cell: given.part.types.cell(icon) }
+}
+priv fn PlateGiven.choose_kind(given: PlateGiven, mut out: Counter, lead: StackUnit, looks: StackLooks, mut memo: Memo) {
     let nato = given.settings.nato
-    if out.is_hidden {
-        let icon = map.base.no_intel_icon(nato)
-        out.kind_shown = .Some(TypePick { is_custom: false, is_declared: given.part.types.declares(icon.sprite), cell: given.part.types.cell(icon) })
-        return
-    }
     // Without the template whose picture it shows there is none, whoever sees what.
     let .Some(plain) = lead.alternate_look else { return }
     let name = looks.name_of(plain.name)
@@ -276,10 +280,7 @@ fn PlateGiven.of_guns(given: PlateGiven, guns: map.layers.counters.GunCounters, 
     out.take_action(try action.result())
     out.is_moving = head.placed_kind is .Some(_) && !guns.route_of(head).shown_path().is_empty()
     out.first_ability = room.abilities.len().to_u32()
-    if out.is_hidden {
-        let icon = map.base.no_intel_icon(given.settings.nato)
-        out.kind_shown = .Some(TypePick { is_custom: false, is_declared: given.part.types.declares(icon.sprite), cell: given.part.types.cell(icon) })
-    } else { out.kind_shown = .Some(memo.kind(given.part.types, guns.name_of(head), -1, given.settings.nato)) }
+    out.kind_shown = .Some(if out.is_hidden { given.unknown_kind() } else { memo.kind(given.part.types, guns.name_of(head), -1, given.settings.nato) })
     given.colour(mut out, head.logical)
     out.version = given.version_of(out, room.abilities)
     out

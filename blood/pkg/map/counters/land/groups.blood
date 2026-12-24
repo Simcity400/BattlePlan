@@ -188,7 +188,8 @@ fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], beside
 priv fn GroupRoom.gather(mut room: GroupRoom, own: Stand, level: Level) {
     room.candidates.clear()
     list_begun(room.heads, room.earlier, 0, begun_in(0, own.is_sea, own.province), mut room.candidates)
-    if (level == .State || level == .Strategic && own.is_area_huge) && own.state != 0 && !own.is_state_huge { list_begun(room.heads, room.earlier, 1, begun_in(1, own.is_sea, own.state), mut room.candidates) }
+    // Also from high up: a column that a free camera sees from lower down takes by the state, and a state may lie in several regions.
+    if (level == .State || level == .Strategic) && own.state != 0 && !own.is_state_huge { list_begun(room.heads, room.earlier, 1, begun_in(1, own.is_sea, own.state), mut room.candidates) }
     if (level == .Strategic || own.state == 0) && !own.is_area_huge && own.area is .Some(area) { list_begun(room.heads, room.earlier, 2, begun_in(2, own.is_sea, area), mut room.candidates) }
     room.candidates.sort()
     room.candidates.dedup()
