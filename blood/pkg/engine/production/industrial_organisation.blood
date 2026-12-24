@@ -183,7 +183,7 @@ fn DesignHistory.push_rows(table: DesignHistory, organisation: u64, mut output: 
     if table.data == 0 { return refuse("organisation history table invalid")? }
     if table.slots == 0 { return refuse("organisation history table geometry invalid")? }
     let _ = plus(table.data, table.slots * HISTORY_STRIDE, "organisation history address overflow")?
-    let page = Vec.zeroed_u8(HISTORY_PAGE * HISTORY_STRIDE)
+    let page: [u8; 2048] = [0; 2048]
     let occupied: u32 = 0
     let first: u64 = 0
     while first < table.slots {

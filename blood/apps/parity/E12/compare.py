@@ -113,6 +113,16 @@ def is_another_reason(one, two):
     return tag(one) == tag(two) and tag(one) not in ACTED_ON and one.count(b" ") == two.count(b" ") and all(a == b or a[:1] == b[:1] == b"!" for a, b in cells)
 
 
+def is_left_out(line, hour, one, two):
+    """Whether a refusal that only one side shows is refused by the other side as well, with a reason that its line in the
+    undamaged hour has too: such a line is not written again. Both sides must have come to as many lines, and the hour must have
+    no other line that begins like this one."""
+    start = line[:line.find(b"!") + 1]
+    alike = [known for known in hour if known.startswith(start[:-1])]
+    counts = [side[-1].split(b" ")[:2] for side in (one, two)]
+    return bool(start) and counts[0][0] == b"lines" and counts[0] == counts[1] and len(alike) == 1 and is_another_reason(line, alike[0])
+
+
 def unproven():
     """What the made-up additions should have shown on the Rust side and did not."""
     text = (out / "production.rust").read_bytes()
@@ -159,6 +169,7 @@ def agree():
     """Whether both sides wrote the same lines. In broken memory each side may give another reason for the same refusal: that is
     counted by itself."""
     want, got = sections("rust"), sections("blood")
+    hours = [[part for part in side if part[0].startswith(b"hour ")][-1] for side in (want, got)]
     kinds, lines, others = {}, 0, {}
     counts = {"changed": 0, "missing": 0, "reason": 0}
     if len(want) != len(got):
@@ -175,7 +186,7 @@ def agree():
         if len(found) > 1:
             found = [(a, b) for a, b in found if tag((a or b)[0]) != "lines"]
         for a, b in found:
-            if len(a) == len(b) and all(map(is_another_reason, a, b)):
+            if len(a) == len(b) and all(map(is_another_reason, a, b)) or not (a and b) and all(is_left_out(line, hours[not b], one, two) for line in a or b):
                 counts["reason"] += 1
                 kind = "another reason"
             else:
