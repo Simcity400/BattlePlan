@@ -159,6 +159,10 @@ pub fn Glides.begin(mut glides: Glides, frame: GlideFrame) {
     }
 }
 
+/// Whether units stand where the hour has them: before the first picture, in a drag, and while the speed of the game's clock is not recorded.
+/// Whoever hands over ways or places need not work them out then.
+pub fn Glides.is_still(glides: Glides) -> bool { if glides.frame is .Some(frame) { frame.still || frame.clock_speed is .None } else { true } }
+
 /// Whether some unit is still on its way, so that another picture is due.
 pub fn Glides.are_running(glides: Glides) -> bool {
     let .Some(frame) = glides.frame else { return false }
