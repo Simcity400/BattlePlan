@@ -2,16 +2,36 @@
 namespace derived.politics.power
 
 /// What the recorder saw of the country that holds a slot: the one with the highest number of those that it watched.
-priv fn PowerLedger.witness(ledger: PowerLedger, hour: derived.kit.Hour, holder: u32) -> Option<Witness> {
-    let countries = ledger.aliases.lookup(holder) ?? []
-    for at in 0..countries.len() { if witness_of(hour, countries[countries.len() - 1 - at]) is .Some(witness) { return .Some(witness) } }
+priv fn LiveHolder.witness(holder: LiveHolder, witnesses: Option<view record.columnar.table.Table>) -> Option<Witness> {
+    let .Some(rows) = witnesses else { return .None }
+    if holder.watched == derived.kit.NONE { return .None }
+    let first = witness_at(rows, holder.watched, rows.key(holder.watched).low_u64().to_u32())
+    if first.is_some() { return first }
+    for at in 0..holder.countries.len() { if witness_in(rows, holder.countries[holder.countries.len() - 1 - at]) is .Some(witness) { return .Some(witness) } }
     .None
 }
 
+/// Finds the rows of what the recorder saw of each holder, when rows came or went or numbers lead elsewhere.
+fn PowerLedger.find_witnesses(mut ledger: PowerLedger, hour: derived.kit.Hour, has_moved: bool) {
+    let changes = hour.changes(.PoliticsCaptureCoverage)
+    if !has_moved && !changes.whole && changes.inserted.is_empty() && changes.deleted.is_empty() { return }
+    let rows = hour.table(.PoliticsCaptureCoverage)
+    for holder in mut ledger.live {
+        holder.watched = derived.kit.NONE
+        for country in holder.countries {
+            let slot = rows.find(country_key(country))
+            if slot != derived.kit.NONE { holder.watched = slot }
+        }
+    }
+}
+
+/// The table of what the recorder saw, if it is there in full.
+priv fn witnesses_of(hour: derived.kit.Hour) -> Option<view record.columnar.table.Table> from { hour } { if hour.is_complete(.PoliticsCaptureCoverage) { .Some(hour.table(.PoliticsCaptureCoverage)) } else { .None } }
+
 /// Whether the costs of the holder have not added up for more than this hour.
-priv fn PowerLedger.has_mismatch(ledger: PowerLedger, holder: u32) -> bool {
-    let countries = ledger.aliases.lookup(holder) ?? []
-    countries.any({ country => ledger.mismatched.contains(country) }) || ledger.batches.of_holder(holder).any({ key => ledger.mismatched.contains(key.country) })
+priv fn PowerLedger.has_mismatch(ledger: PowerLedger, holder: LiveHolder) -> bool {
+    if ledger.mismatched.is_empty() { return false }
+    holder.countries.any({ country => ledger.mismatched.contains(country) }) || (ledger.batches.by_holder.get_view(holder.slot) is .Some(keys) && keys.view_of().any({ key => ledger.mismatched.contains(key.country) }))
 }
 
 /// Which streams have gains without an amount, among those that the witness saw.
@@ -27,12 +47,37 @@ priv fn known_since(is_known: bool, before: (bool, Option<i32>), is_next: bool, 
     if is_next && before.0 && before.1.is_some() { before.1 } else { .Some(hour) }
 }
 
-/// How much of a holder's ledger is known this hour, without since when and which table lacks something. The second says whether the recorder watches it.
-priv fn PowerLedger.coverage_of(ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, holder: u32) -> (record.tables.derived.PowerSpendCoverageRow, bool) {
-    let at = hour.hour
-    let (has_changes, has_daily) = (hour.is_complete(.CountryPowerChanges), is_daily_known(hour))
+/// How much of a holder's ledger is known, as a row of PowerSpendCoverage says it.
+@derive(Copy, Eq)
+priv struct Coverage { political: bool, command: bool, reason: u8, political_since: Option<i32>, command_since: Option<i32>, daily_mismatch: u8 }
+
+priv const HELD_POLITICAL: u64 = derived.kit.column(.PowerSpendCoverage, "political")
+priv const HELD_COMMAND: u64 = derived.kit.column(.PowerSpendCoverage, "command")
+priv const HELD_REASON: u64 = derived.kit.column(.PowerSpendCoverage, "reason")
+priv const HELD_POLITICAL_SINCE: u64 = derived.kit.column(.PowerSpendCoverage, "political_since")
+priv const HELD_COMMAND_SINCE: u64 = derived.kit.column(.PowerSpendCoverage, "command_since")
+priv const HELD_MISMATCH: u64 = derived.kit.column(.PowerSpendCoverage, "daily_mismatch")
+priv const HELD_INPUT: u64 = derived.kit.column(.PowerSpendCoverage, "input_reason")
+
+priv fn hour_at(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<i32> { if derived.kit.number(rows, slot, column) is .Some(hour) { .Some(hour.to_i32()) } else { .None } }
+
+/// What the row in this slot says.
+priv fn Coverage.held(rows: record.columnar.table.Table, slot: u64) -> Option<Coverage> {
+    if slot == derived.kit.NONE { return .None }
+    .Some(Coverage {
+        political: derived.kit.number(rows, slot, HELD_POLITICAL)? != 0, command: derived.kit.number(rows, slot, HELD_COMMAND)? != 0, reason: derived.kit.number(rows, slot, HELD_REASON)?.to_u8()
+        political_since: hour_at(rows, slot, HELD_POLITICAL_SINCE), command_since: hour_at(rows, slot, HELD_COMMAND_SINCE), daily_mismatch: derived.kit.number(rows, slot, HELD_MISMATCH)?.to_u8()
+    })
+}
+
+/// What is the same for every holder in an hour.
+priv struct CoverageHour { witnesses: Option<view record.columnar.table.Table>, has_changes: bool, has_daily: bool, is_first: bool, hour: i32 }
+
+/// How much of a holder's ledger is known this hour, without since when. The second says whether the recorder watches it.
+priv fn PowerLedger.coverage_of(ledger: PowerLedger, own: CoverageHour, pending: Pending, holder: LiveHolder) -> (Coverage, bool) {
+    let at = own.hour
     let (pp, cp) = (record.tables.domains.politics.PoliticsCaptureCoverageRow.PP, record.tables.domains.politics.PoliticsCaptureCoverageRow.CP)
-    let witness = ledger.witness(hour, holder)
+    let witness = holder.witness(own.witnesses)
     let gap = record.tables.derived.PowerSpendCoverageRow.NO_CAPTURE
     let (streams, since): (u8, i32) = (0, at)
     if witness is .Some(seen) {
@@ -43,52 +88,70 @@ priv fn PowerLedger.coverage_of(ledger: PowerLedger, hour: derived.kit.Hour, pen
             since = seen.since
         }
     }
-    let countries = ledger.aliases.lookup(holder) ?? []
-    let country: Option<u32> = if witness is .Some(seen) { .Some(seen.country) } else if countries.is_empty() { .None } else { .Some(countries[countries.len() - 1]) }
-    let facts = if country is .Some(own) { pending.facts.get_view(own) } else { Option<view ChangeFacts>.None }
-    let has_gains = facts is .Some(own) && own.daily_gains.any({ gained => since <= gained && gained <= at })
-    let is_unmatched = facts is .Some(own) && own.is_unmatched
+    let count = holder.countries.len()
+    let country: Option<u32> = if witness is .Some(seen) { .Some(seen.country) } else if count == 0 { .None } else { .Some(holder.countries[count - 1]) }
+    let facts = if !pending.facts.is_empty() && country is .Some(number) { pending.facts.get_view(number) } else { Option<view ChangeFacts>.None }
+    let has_gains = facts is .Some(told) && told.daily_gains.any({ gained => since <= gained && gained <= at })
+    let is_unmatched = facts is .Some(told) && told.is_unmatched
     let has_mismatch = ledger.has_mismatch(holder)
     let unknown = unknown_streams(facts, witness, since, at)
-    let has_day = has_daily && !has_mismatch && !is_unmatched && (!has_gains || streams & record.tables.domains.politics.PoliticsCaptureCoverageRow.PP_DAILY_COSTS != 0)
-    let row = record.tables.derived.PowerSpendCoverageRow {
-        holder, political: streams & pp != 0 && has_changes && has_day && unknown & pp == 0, command: streams & cp != 0 && has_changes && unknown & cp == 0, reason: gap, political_since: .None, command_since: .None
+    let has_day = own.has_daily && !has_mismatch && !is_unmatched && (!has_gains || streams & record.tables.domains.politics.PoliticsCaptureCoverageRow.PP_DAILY_COSTS != 0)
+    let now = Coverage {
+        political: streams & pp != 0 && own.has_changes && has_day && unknown & pp == 0, command: streams & cp != 0 && own.has_changes && unknown & cp == 0, reason: gap, political_since: .None, command_since: .None
         daily_mismatch: (if has_mismatch { record.tables.derived.PowerSpendCoverageRow.STEADY_MISMATCH } else { 0u8 }) | (if is_unmatched { record.tables.derived.PowerSpendCoverageRow.GAIN_UNMATCHED } else { 0u8 })
-        input_reason: []
     }
-    if !has_changes { row.reason = record.tables.derived.PowerSpendCoverageRow.CHANGES_UNREAD } else if !has_day { row.reason = record.tables.derived.PowerSpendCoverageRow.DAILY_COSTS_UNREAD } else if unknown == pp {
-        row.reason = record.tables.derived.PowerSpendCoverageRow.POLITICAL_OPERAND
-    } else if unknown == cp { row.reason = record.tables.derived.PowerSpendCoverageRow.COMMAND_OPERAND } else if unknown != 0 { row.reason = record.tables.derived.PowerSpendCoverageRow.BOTH_OPERANDS } else if gap == record.tables.derived.PowerSpendCoverageRow.KNOWN && (!row.political || !row.command) {
-        row.reason = record.tables.derived.PowerSpendCoverageRow.STREAMS
+    if !own.has_changes { now.reason = record.tables.derived.PowerSpendCoverageRow.CHANGES_UNREAD } else if !has_day { now.reason = record.tables.derived.PowerSpendCoverageRow.DAILY_COSTS_UNREAD } else if unknown == pp {
+        now.reason = record.tables.derived.PowerSpendCoverageRow.POLITICAL_OPERAND
+    } else if unknown == cp { now.reason = record.tables.derived.PowerSpendCoverageRow.COMMAND_OPERAND } else if unknown != 0 { now.reason = record.tables.derived.PowerSpendCoverageRow.BOTH_OPERANDS } else if gap == record.tables.derived.PowerSpendCoverageRow.KNOWN && (!now.political || !now.command) {
+        now.reason = record.tables.derived.PowerSpendCoverageRow.STREAMS
     }
-    if pending.faults.lookup(holder) is .Some(faults) && (faults.is_unmatched || faults.is_negative) {
-        row.political = false
-        row.reason = if faults.is_unmatched { record.tables.derived.PowerSpendCoverageRow.COST_UNMATCHED } else { record.tables.derived.PowerSpendCoverageRow.NEGATIVE_COST }
+    if !pending.faults.is_empty() && pending.faults.lookup(holder.slot) is .Some(faults) && (faults.is_unmatched || faults.is_negative) {
+        now.political = false
+        now.reason = if faults.is_unmatched { record.tables.derived.PowerSpendCoverageRow.COST_UNMATCHED } else { record.tables.derived.PowerSpendCoverageRow.NEGATIVE_COST }
     }
-    if hour.first {
-        row.political = false
-        row.command = false
-        row.reason = record.tables.derived.PowerSpendCoverageRow.BACKLOG
+    if own.is_first {
+        now.political = false
+        now.command = false
+        now.reason = record.tables.derived.PowerSpendCoverageRow.BACKLOG
     }
-    (row, gap == record.tables.derived.PowerSpendCoverageRow.KNOWN)
+    (now, gap == record.tables.derived.PowerSpendCoverageRow.KNOWN)
 }
 
 /// Tells how much of every ledger is known. Gives whether the recorder watches any holder. `is_next`: no hour is missing
 /// before this one.
-fn PowerLedger.tell_coverage(ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, is_next: bool, has_moved: bool, mut out: derived.kit.Rows) -> bool fails { record.Invalid } {
-    if has_moved { for key in derived.kit.keys_of(out.table(.PowerSpendCoverage)) { if !ledger.live.contains(key.low_u64().to_u32()) { out.delete(.PowerSpendCoverage, key) } } }
+fn PowerLedger.tell_coverage(mut ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, is_next: bool, has_moved: bool, mut out: derived.kit.Rows) -> bool {
+    if has_moved { for key in derived.kit.keys_of(out.table(.PowerSpendCoverage)) { if ledger.live_place(key.low_u64().to_u32()) == derived.kit.NONE { out.delete(.PowerSpendCoverage, key) } } }
+    let own = CoverageHour { witnesses: witnesses_of(hour), has_changes: hour.is_complete(.CountryPowerChanges), has_daily: is_daily_known(hour), is_first: hour.first, hour: hour.hour }
     let is_watched = false
     let lacking = input_reason(hour)
-    for holder in ledger.live.to_vec_cloned() {
-        let (row, is_seen) = ledger.coverage_of(hour, pending, holder)
+    // In most hours all rows name the same reason, so its text is compared once.
+    let (reason, is_same_reason) = (std.u32.MAX, false)
+    let news: Vec<(u32, Coverage)> = []
+    let rows = out.table(.PowerSpendCoverage)
+    for place in 0..ledger.live.len() {
+        let (now, is_seen) = ledger.coverage_of(own, pending, ledger.live[place])
         if is_seen { is_watched = true }
-        let held = hour.row_of<record.tables.derived.PowerSpendCoverageRow>(out.table(.PowerSpendCoverage), country_key(holder), derived.kit.EVERY_COLUMN)?
-        let (political, command): ((bool, Option<i32>), (bool, Option<i32>)) = if held is .Some(own) { ((own.political, own.political_since), (own.command, own.command_since)) } else { ((false, .None), (false, .None)) }
-        row.political_since = known_since(row.political, political, is_next, hour.hour)
-        row.command_since = known_since(row.command, command, is_next, hour.hour)
-        row.input_reason = lacking.clone()
-        if held is .Some(own) && own == row { continue }
-        out.put(.PowerSpendCoverage, row)
+        let holder = ledger.live[place].slot
+        let slot = rows.find_near(country_key(holder), ledger.live[place].row)
+        if slot != derived.kit.NONE { ledger.live[place].row = slot }
+        let held = Coverage.held(rows, slot)
+        let (political, command): ((bool, Option<i32>), (bool, Option<i32>)) = if held is .Some(before) { ((before.political, before.political_since), (before.command, before.command_since)) } else { ((false, .None), (false, .None)) }
+        now.political_since = known_since(now.political, political, is_next, hour.hour)
+        now.command_since = known_since(now.command, command, is_next, hour.hour)
+        if held == .Some(now) {
+            let id: u32 = if rows.value(slot, HELD_INPUT) is .Text(told) { told } else { std.u32.MAX }
+            if id != reason || id == std.u32.MAX {
+                reason = id
+                is_same_reason = lacking == (hour.text(id) ?? [])
+            }
+            if is_same_reason { continue }
+        }
+        news.push((holder, now))
+    }
+    for (holder, now) in news {
+        out.put(.PowerSpendCoverage, record.tables.derived.PowerSpendCoverageRow {
+            holder, political: now.political, command: now.command, reason: now.reason, political_since: now.political_since, command_since: now.command_since, daily_mismatch: now.daily_mismatch, input_reason: lacking.clone()
+        })
     }
     is_watched
 }
@@ -120,8 +183,7 @@ priv fn apply_hold(mut holds: std.BTreeMap<u64, record.tables.derived.PowerHoldR
     if raw == std.i64.MIN { fail record.Invalid { why: "A command power allocation's amount has no negation" } }
     if holds.get_view(hold) is .Some(held) {
         if held.check != check { fail record.Invalid { why: "Two command power holds' operands share a hash" } }
-        let sum = held.amount.saturating_sub(raw)
-        if sum == std.i64.MAX { fail record.Invalid { why: "A command power hold passes i64" } }
+        let sum = held.amount.checked_sub(raw) catch { std.Overflow {} => fail record.Invalid { why: "A command power hold passes i64" } }
         set_amount(mut holds, hold, sum)
         return
     }
@@ -141,17 +203,28 @@ priv fn do_fit(hour: derived.kit.Hour, holder: u32, holds: std.BTreeMap<u64, rec
     total != 0 && !wide(total).wrapping_sub(sum).is_negative()
 }
 
-/// The holds of a holder after the hour. `is_next`: no hour is missing before this one.
-priv fn PowerLedger.holds_of(ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, holder: u32, is_next: bool, move before: std.BTreeMap<u64, record.tables.derived.PowerHoldRow>) -> std.BTreeMap<u64, record.tables.derived.PowerHoldRow> fails { record.Invalid } {
+/// Whether a holder's holds stay as they are: nothing is missing, no change of the hour is one of them, and the game's own sum
+/// still has room for them.
+priv fn PowerLedger.keeps_holds(ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, holder: u32, witness: Option<Witness>, is_known: bool) -> bool {
+    let .Some(seen) = witness else { return false }
+    let .Some(holds) = ledger.holds.get_view(holder) else { return false }
+    if !is_known || pending.holds.any({ change => change.row.country == seen.country && change.row.epoch == seen.epoch }) { return false }
+    let is_same = true
+    let is_first = true
+    holds.for_each { _, hold =>
+        if is_first { is_same = hold.capture_country == seen.country && hold.capture_epoch == seen.epoch }
+        is_first = false
+    }
+    is_same && do_fit(hour, holder, holds)
+}
+
+/// The holds of a holder after the hour.
+priv fn PowerLedger.holds_of(ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, holder: u32, witness: Option<Witness>, is_known: bool, move before: std.BTreeMap<u64, record.tables.derived.PowerHoldRow>) -> std.BTreeMap<u64, record.tables.derived.PowerHoldRow> fails { record.Invalid } {
     let holds = before
-    let witness = ledger.witness(hour, holder)
-    if holder == NOBODY || !ledger.live.contains(holder) || witness.is_none() {
+    let .Some(seen) = witness else {
         holds.clear()
         return holds
     }
-    let .Some(seen) = witness else { return holds }
-    let cp = record.tables.domains.politics.PoliticsCaptureCoverageRow.CP
-    let is_known = is_next && hour.is_complete(.CountryPowerChanges) && seen.streams & cp != 0 && seen.since <= hour.hour && hour.hour <= seen.through
     let was_other = holds.first_key_value_cloned() is .Some((_, first)) && (first.capture_country != seen.country || first.capture_epoch != seen.epoch)
     let is_new = holds.is_empty()
     if !is_known || was_other { holds.clear() }
@@ -164,16 +237,23 @@ priv fn PowerLedger.holds_of(ledger: PowerLedger, hour: derived.kit.Hour, pendin
     holds
 }
 
-/// Follows what command power is set aside for, for every holder with a hold or a change of one.
+/// Follows what command power is set aside for, for every holder with a hold or a change of one. `is_next`: no hour is missing
+/// before this one.
 fn PowerLedger.follow_holds(mut ledger: PowerLedger, hour: derived.kit.Hour, pending: Pending, is_next: bool, mut out: derived.kit.Rows) fails { record.Invalid } {
-    let holders: std.BTreeSet<u32> = std.BTreeSet.new()
-    for holder in ledger.holds.keys_cloned() { let _ = holders.insert(holder) }
-    for change in pending.holds { let _ = holders.insert(ledger.slot(change.row.country)) }
-    for holder in holders.to_vec_cloned() {
+    let holders = ledger.holds.keys_cloned()
+    for change in pending.holds { holders.push(ledger.slot(change.row.country)) }
+    holders.sort_unstable()
+    holders.dedup()
+    let cp = record.tables.domains.politics.PoliticsCaptureCoverageRow.CP
+    for holder in holders {
+        let place = if holder == NOBODY { derived.kit.NONE } else { ledger.live_place(holder) }
+        let witness: Option<Witness> = if place == derived.kit.NONE { .None } else { ledger.live[place].witness(witnesses_of(hour)) }
+        let is_known = witness is .Some(seen) && is_next && hour.is_complete(.CountryPowerChanges) && seen.streams & cp != 0 && seen.since <= hour.hour && hour.hour <= seen.through
+        if ledger.keeps_holds(hour, pending, holder, witness, is_known) { continue }
         let before = ledger.holds.remove(holder) ?? std.BTreeMap.new()
         let old: std.BTreeMap<u64, record.tables.derived.PowerHoldRow> = std.BTreeMap.new()
         before.for_each { hold, row => old.insert(hold, row.clone()) }
-        let now = ledger.holds_of(hour, pending, holder, is_next, move before)?
+        let now = ledger.holds_of(hour, pending, holder, witness, is_known, move before)?
         for hold in old.keys_cloned() { if !now.contains(hold) { out.delete(.PowerHolds, uint.U128.from_halves(holder.to_u64(), hold)) } }
         now.for_each { hold, row =>
             let is_same = old.get_view(hold) is .Some(held) && held == row

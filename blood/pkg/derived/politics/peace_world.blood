@@ -108,10 +108,14 @@ fn World.new() -> World {
     }
 }
 
-/// Forgets the parts that neither the present nor one of the snapshots names.
-fn World.sweep(mut world: World, snapshots: [Snapshot]) {
-    let named: Vec<WorldParts> = [world.now]
-    for snapshot in snapshots { named.push(snapshot.rest) }
+/// Whether some kind of part is there more than once.
+fn World.has_old_parts(world: World) -> bool {
+    world.countries.parts.len() > 1 || world.owners.parts.len() > 1 || world.wars.parts.len() > 1 || world.points.parts.len() > 1 || world.subjects.parts.len() > 1 || world.governments.parts.len() > 1 || world.exists.parts.len() > 1
+}
+
+/// Forgets the parts that neither the present nor one of the others names.
+fn World.sweep(mut world: World, move named: Vec<WorldParts>) {
+    named.push(world.now)
     world.countries.sweep(named, { one => one.countries })
     world.owners.sweep(named, { one => one.owners })
     world.wars.sweep(named, { one => one.wars })
