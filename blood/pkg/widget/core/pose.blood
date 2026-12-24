@@ -169,6 +169,7 @@ pub fn Pose.due(pose: Pose) -> Option<f32> {
 @derive(Copy)
 priv struct Pace { time: FrameTime, snap: bool, quick: bool, laid: bool, spring: draw.style.Spring, glide: draw.style.Spring, update: ListUpdate }
 priv struct Lengths { ratios: Map<draw.marks.Key, f32>, reached: Map<draw.marks.Key, f32>, aimed: Map<draw.marks.Key, f32>, moved: bool }
+@derive(Copy)
 priv struct Reach { travel: f32, remaining: f32 }
 
 /// Moves on by one frame and answers whether anything moved.
@@ -500,7 +501,7 @@ priv fn Pose.hold_order(mut pose: Pose, moves: Moves, ranked: Set<draw.marks.Key
 /// Tied rows share out their places in the order they had.
 priv fn Pose.hold_ties(pose: Pose, moves: Moves, mut wanted: Map<draw.marks.Key, f32>) {
     let placed: Vec<(Ranked, f32)> = []
-    for own in moves.ranked { if wanted.lookup(own.row) is .Some(y) { placed.push((own, y)) } }
+    for own in moves.ranked { if wanted.lookup(own.row) is .Some(y) { placed.push((own.clone(), y)) } }
     placed.sort_by({ a, b => game.number.total_cmp(a.1.to_f64(), b.1.to_f64()) })
     let start: u64 = 0
     while start < placed.len() {

@@ -2,6 +2,7 @@
 /// scrolled, and every slot after every frame.
 namespace parity.w1
 
+@derive(Copy)
 priv struct PlannedRow { id: u64, y: f32, from: f32, to: f32, tie: Option<u64>, version: u64, enters: bool }
 priv struct Plan {
     hour: Option<i32>

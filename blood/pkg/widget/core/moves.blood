@@ -25,7 +25,7 @@ pub fn Slide.row(key: draw.marks.Key, y: f32, offset: f32) -> Slide { Slide { ke
 /// Something that grows out of one box into another.
 pub fn Slide.growing(key: draw.marks.Key, from: draw.marks.Rect, to: draw.marks.Rect) -> Slide { Slide { key, enter: .Some(fitting(from, to)) } }
 /// Where a slot goes when it is gone. `fit`: the scale it shrinks to and the box that is in it.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Leave { pub x: Option<Exit> = .None, pub y: Option<Exit> = .None, pub fit: Option<(draw.marks.Point, draw.marks.Rect)> = .None }
 /// It leaves only once `member` is gone from `Moves.members`. While that is still there, it goes along with the slot `along`.
 @derive(Copy, Eq)
@@ -44,7 +44,7 @@ priv fn fitting(rect: draw.marks.Rect, content: draw.marks.Rect) -> (draw.marks.
 priv const NOBODY: (Option<draw.marks.Key>, Option<draw.marks.Key>) = (.None, .None)
 /// A row of a ranking and the slots that go along with it. A cue is shown when its `place` changes. `enter` and `leave`:
 /// from where a new row comes and to where an old one goes. Rows with the same `tie` do not change places.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Ranked { pub row: draw.marks.Key, pub with: (Option<draw.marks.Key>, Option<draw.marks.Key>) = NOBODY, pub place: u32, pub enter: Option<f32> = .None, pub leave: Option<f32> = .None, pub up: draw.marks.Key, pub down: draw.marks.Key, pub tie: Option<u64> = .None }
 pub fn Ranked.keys(ranked: Ranked) -> Vec<draw.marks.Key> {
     let out = Vec.filled(1, ranked.row)
@@ -189,7 +189,7 @@ priv fn Moves.land(mut moves: Moves, said: Said, seen: f32) {
         .Length(own) => moves.lengths.push(own)
         .Eased(own) => moves.eased.push(own.clone())
         .Labels(own) => moves.labels.push(AxisLabels { opacity: own.opacity * seen, ..own.clone() })
-        .Ranked(own) => moves.ranked.push(own)
+        .Ranked(own) => moves.ranked.push(own.clone())
         .Pulse(own) => moves.pulses.push(Pulse { low: own.low * seen, high: own.high * seen, ..own })
         .Axis(own) => {
             moves.axes.retain { held => held.key != own.key }
@@ -276,13 +276,13 @@ pub fn Moves.pulse(mut moves: Moves, mut out: draw.marks.Out, pulse: Pulse) -> d
 
 /// The slots of the cues that a row went up or down.
 pub fn Moves.rank(mut moves: Moves, mut out: draw.marks.Out, ranked: Ranked) -> (draw.marks.SlotId, draw.marks.SlotId) {
-    moves.say(out, .Ranked(ranked))
+    moves.say(out, .Ranked(ranked.clone()))
     let hidden = draw.marks.Transform.IDENTITY.with_opacity(0.0)
     let up = out.slot(ranked.up, hidden)
     (up, out.slot(ranked.down, hidden))
 }
 /// A row whose order is held, without cues.
-pub fn Moves.order(mut moves: Moves, out: draw.marks.Out, ranked: Ranked) { moves.say(out, .Ranked(ranked)) }
+pub fn Moves.order(mut moves: Moves, out: draw.marks.Out, ranked: Ranked) { moves.say(out, .Ranked(ranked.clone())) }
 pub fn Moves.label_axis(mut moves: Moves, mut out: draw.marks.Out, labels: AxisLabels, scale: f32, shown: f32) -> Vec<draw.marks.SlotId> {
     let placed = labels.placed(scale, shown)
     let seen = labels.opacity * body_opacity(out)
