@@ -131,6 +131,7 @@ priv fn hours_stretch(mut script: Script, asked: Asked, path: str, is_new: bool,
 
 /// Takes the recording up again with a store of its own.
 priv fn again(asked: Asked, path: str, mut stage: Stage, mut out: std.bytes.Bytes) -> record.write.hours.HourWriter needs { record.write.Writing } fails { record.write.NotWritten } {
+    let held = std.sys.Fs.read(path) catch { error => fail .File(error) }
     let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let opened = try record.file.Container.open(path, .Today)
     let container = match move opened {
@@ -140,11 +141,11 @@ priv fn again(asked: Asked, path: str, mut stage: Stage, mut out: std.bytes.Byte
             fail .Held(why)
         }
     }
-    let number = container.revision().number
+    let (number, length) = (container.revision().number, container.length)
     let resumed = try record.write.hours.HourWriter.resume(move fd, container, asked.rules, asked.cadence, asked.recorded.clone())
     container.close()
     let writer = (move resumed)?
-    out.push_str("taken up $number caller ${writer.found.len()}\n")
+    out.push_str("file ${hex_text(fnv(held.view_of()[..length]))}\ntaken up $number caller ${writer.found.len()}\n")
     stage.beside = asked.beside(path)
     stage.begun = .None
     let done = try taken_up(asked, path, mut writer, mut stage, mut out)
@@ -418,7 +419,7 @@ fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 n
             continue
         }
         let apart = where_apart(path, "$prefix$seed.rust")
-        if apart.is_empty() && told_lines(said.view_of()) == told_lines(trace) {
+        if ours != rust && apart.is_empty() && told_lines(said.view_of()) == told_lines(trace) {
             reordered += 1
             let _ = try std.sys.Fs.remove(path)
             continue
@@ -439,7 +440,7 @@ priv fn told_lines(text: [u8]) -> Vec<u8> {
     for at in 0..text.len() {
         if text[at] != '\n' { continue }
         let line = text[from..at + 1]
-        if !line.starts_with(b"hour ") && !line.starts_with(b"compacted ") { kept.push_bytes(line) }
+        if !line.starts_with(b"hour ") && !line.starts_with(b"compacted ") && !line.starts_with(b"file ") { kept.push_bytes(line) }
         from = at + 1
     }
     kept.into_vec()

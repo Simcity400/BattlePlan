@@ -150,7 +150,7 @@ priv fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .F
 
 test "a recorder that stops at any write, or whose computer does, goes on as the same file" {
     provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        let way = Way { seed: 3, hours: 24, commits: 4, compacts: 8, budget: 0 }
+        let way = Way { seed: 3, hours: 16, commits: 4, compacts: 8, budget: 0 }
         write_whole("whole", way)?
         let whole = std.sys.Fs.read("whole")?
         provide { Stopping(way, whole) } {

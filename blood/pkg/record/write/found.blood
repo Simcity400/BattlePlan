@@ -104,10 +104,10 @@ priv fn PressedTable.add_log(mut table: PressedTable, found: FoundTable, born: [
 }
 
 /// Stores the sections of a table and returns what the directory says of it.
-fn Writer.store_found(mut writer: Writer, move table: PressedTable) -> record.file.TableDirectory needs { Writing } fails { NotWritten } {
-    let PressedTable { directory, sections, .. } = move table
+fn Writer.store_found(mut writer: Writer, table: PressedTable) -> record.file.TableDirectory needs { Writing } fails { NotWritten } {
+    let directory = table.directory.clone()
     let placed: Vec<record.file.Extent> = []
-    for section in move sections { placed.push(writer.file.store(section)?) }
+    for section in table.sections { placed.push(writer.file.store(section)?) }
     for block in mut directory.key_blocks { block.section.extent = placed[block.section.extent.offset] }
     for block in mut directory.log_blocks { block.section.extent = placed[block.section.extent.offset] }
     for column in mut directory.columns { column.recent = moved_epochs(column.recent, { extent => placed[extent.offset] }) }

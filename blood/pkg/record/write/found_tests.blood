@@ -70,17 +70,33 @@ test "a treated recording holds the same cells, and tables that save too little 
         dear.worth = 9
         let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [cheap, dear.clone()], [], SHARES, { => true })?
         assert treated.left_out == 0 && told("b")? == "finding.cheap 1: 3 rows, 0 193 finding.cheap 2; finding.dear 1: 3 rows, 1050 193 finding.dear 2; "
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        assert laid_out_by(laid, mut unpacker) == .Some(record.layout.VERSION.to_u64()) && laid_out_by(container, mut unpacker) == .None
         // A table as large as the recording itself.
-        let large = found_table("finding.large", false, 1)?
-        large.keys = []
-        large.columns = [record.file.Plane.with_capacity(.Number, 0)]
-        let dice: u64 = 1
-        for row in 0..20_000u64 {
-            dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
-            large.keys.push(record.file.Key { high: 0, low: row })
-            large.columns[0].put_number(row, dice.to_i64())
-        }
-        let second = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [large, dear], [], SHARES, { => true })?
+        let second = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [large_table(160_000)?, dear], [], SHARES, { => true })?
         assert second.left_out == 1 && told("c")? == "finding.dear 1: 3 rows, 1050 193 finding.dear 2; "
+        // This one would fit beside a recording as long as this one is now, which its hours don't need.
+        let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], SHARES, { => true })?
+        assert bare.after * 5 < bare.before * 4
+        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [large_table((bare.before + bare.after) / 200 * MOST_ADDED)?], [], SHARES, { => true })?
+        // Its name still stands among the forms.
+        assert third.left_out == 1 && third.after < bare.after + 64 && told("e")? == ""
     }
+}
+
+/// A table of numbers that take about so many bytes, however they are packed.
+priv fn large_table(bytes: u64) -> FoundTable fails { record.file.Refused } {
+    let large = found_table("finding.large", false, 1)?
+    large.keys = []
+    large.columns = [record.file.Plane.with_capacity(.Number, 0)]
+    let dice: u64 = 1
+    for row in 0..bytes / 8 {
+        dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+        large.keys.push(record.file.Key { high: 0, low: row })
+        large.columns[0].put_number(row, dice.to_i64())
+    }
+    large
 }

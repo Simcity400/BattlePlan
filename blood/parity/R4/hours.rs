@@ -325,9 +325,10 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                 let file = RecordingFile::open(Arc::new(bytes.clone()) as Arc<dyn ReadAt + Send + Sync>)?;
                 let mut kept = bytes;
                 kept.truncate(file.revision().length as usize);
+                let digest = kept.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
                 let (mut again, caller) = HourWriter::resume(kept, &file, asked.settings.clone(), Box::new(Saved(Vec::new())))?;
                 again.set_parallel_compression(false);
-                let _ = writeln!(trace, "taken up {} caller {}", file.revision().number, caller.len());
+                let _ = writeln!(trace, "file {digest:x}\ntaken up {} caller {}", file.revision().number, caller.len());
                 beside = cycles(&asked);
                 beside.taken_up(&mut again)?;
                 tell(&mut beside, &mut trace);
@@ -651,8 +652,16 @@ fn table_hour(out: &mut Script, dice: &mut Dice, tables: &mut [MadeTable], at: u
     for _ in 0..dice.below(many + 1).min(if kept.is_empty() { 0 } else { u64::MAX }) {
         let key = kept[dice.below(kept.len() as u64) as usize];
         let column = dice.below(table.kinds.len() as u64);
+        if !table.rows.contains(&key) {
+            continue;
+        }
         out.u8(5).num(at as u64).key(key).num(column);
         made_cell(out, dice, table.kinds[column as usize], texts, pins, false, false);
+        if dice.one_in(20) {
+            table.rows.remove(&key);
+            out.u8(6).num(at as u64).key(key);
+            gone.push(key);
+        }
     }
     for _ in 0..if begins { dice.below(table.size) } else { dice.below(table.size / 30 + 2) } {
         let key = match dice.below(4) {

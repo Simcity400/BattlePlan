@@ -901,7 +901,7 @@ fn made(seed: u64, hours: i32) -> Vec<u8> {
                         table.logged += 1;
                     }
                     if table.logged > 0 {
-                        let many = if dice.one_in(30) { 400 } else { 4 };
+                        let many = if dice.one_in(2_000) { 40_000 } else if dice.one_in(30) { 400 } else { 4 };
                         for _ in 0..dice.below(many) {
                             let field = dice.below(kinds.len() as u64) as usize;
                             let cell = any(dice, table, field, 1);

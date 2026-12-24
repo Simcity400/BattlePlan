@@ -24,7 +24,7 @@ struct Cuts {
     /// Where the epochs of a column lie in `cuts`, by its name. Its place may change until the run is laid out.
     priv places: Map<u64, (u64, u64)>
     priv cuts: Vec<Cut>
-    /// How many more bytes the states take than those that the file had.
+    /// How many more bytes the states take than those that the Rust app would have written.
     added: i64
 }
 
@@ -81,38 +81,39 @@ priv fn plan_table(container: record.file.Container, table: record.file.TableDir
         if epochs.is_empty() { continue }
         let is_read = record.layout.reader_of(record.file.Column { table: table.table, field: held.field }) != .Nobody
         let from = cuts.cuts.len()
-        cuts.cut_column(container, epochs, held.kind, if is_read { kappa } else { kappa * UNREAD }, mut presses, mut unpacker)?
+        let usual = LIVE_RULES.of(held.class)
+        cuts.cut_column(container, epochs, held.kind, usual, if is_read { kappa } else { kappa * UNREAD }, mut presses, mut unpacker)?
         let _ = cuts.places.insert(column_name(table.table, held.field), (from, cuts.cuts.len()))
     }
     cuts
 }
 
-priv fn Cuts.cut_column(mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { NotWritten } {
+priv fn Cuts.cut_column(mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, usual: CloseRule, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { NotWritten } {
     let from: u64 = 0
     while from < epochs.len() {
         // Where hours are missing between two epochs nothing can be joined.
         let to = from + 1
         while to < epochs.len() && epochs[to].entry.first == epochs[to - 1].entry.last { to += 1 }
-        cuts.cut_chain(container, epochs, from, to, kind, kappa, mut presses, mut unpacker)?
+        cuts.cut_chain(container, epochs, from, to, kind, usual, kappa, mut presses, mut unpacker)?
         from = to
     }
 }
 
-/// Cuts epochs that follow each other without a gap.
+/// Cuts epochs that follow each other without a gap. `usual` is the rule by which the Rust app would.
 priv fn Cuts.cut_chain(
-    mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], from: u64, to: u64, kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker,
+    mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], from: u64, to: u64, kind: record.file.ColumnKind, usual: CloseRule, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker,
 ) needs { record.file.Reading } fails { NotWritten } {
-    let replay = Replay.of(container, epochs[from], kind, LIVE_RULES.rare, mut unpacker) catch { why => fail .Held(why) }
+    let replay = Replay.of(container, epochs[from], kind, usual, mut unpacker) catch { why => fail .Held(why) }
     let last = epochs[to - 1].entry.last
     let (state, packed_first) = replay.state(mut presses)?
     let stored = packed_first
     let cutter = record.layout.Cutter.after(stored, kappa)
+    // The epoch that the usual rule would have now, and what its changes cost.
+    let (usual_first, usual_cost) = (epochs[from].entry.first, 0u64)
     let cut = Cut { first: epochs[from].entry.first, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: state, from, to: from + 1 }
     for number in from..to {
         if number > from {
             replay.follow(container, epochs[number], mut unpacker) catch { why => fail .Held(why) }
-            // The file had a state here, and it goes unless the epoch before ends at this very hour.
-            cuts.added -= stored.to_i64() + ENTRY_BYTES
             if cut.first == epochs[number].entry.first { cut.from = number }
             cut.to = number + 1
         }
@@ -120,13 +121,19 @@ priv fn Cuts.cut_chain(
         for hour in epochs[number].entry.first + 1..=epochs[number].entry.last {
             let (bytes, changes) = (0u64, 0u64)
             if next < replay.run.hours.len() && replay.run.hours[next] == hour {
-                let before = replay.next
+                let (before, cost) = (replay.next, replay.column.epoch.cost)
                 bytes = replay.hour(next) catch { why => fail .Held(why) }
                 changes = replay.next - before
+                usual_cost += replay.column.epoch.cost - cost
                 next += 1
             }
             cut.raw += bytes
             cut.changes += changes.to_u32()
+            if hour < last && usual.closes(usual_first, hour, usual_cost, replay.held) {
+                cuts.added -= stored.to_i64() + ENTRY_BYTES
+                usual_first = hour
+                usual_cost = 0
+            }
             if !cutter.hour(bytes, changes) || hour == last { continue }
             cut.through = hour
             cuts.cuts.push(cut)

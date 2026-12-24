@@ -7,7 +7,8 @@ namespace record.write
 pub struct Treated {
     pub before: u64
     pub after: u64
-    /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the new ones take.
+    /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the states take beyond those that the
+    /// Rust app would have written.
     pub kappa: u64
     pub states: u64
     /// What the tables take that were worked out from the runs, and how many had to be left out.
@@ -15,10 +16,22 @@ pub struct Treated {
     pub left_out: u64
 }
 
-/// New states and found tables may take this many hundredths of the file. When they would take more, each state must pay off twice
-/// as much, at most this many times over, and then the tables that save least are left out.
-priv const MOST_ADDED: u64 = 9
+/// New states and found tables may take this many hundredths of what the recording takes without them. When they would take more,
+/// each state must pay off twice as much, at most this many times over, and then the tables that save least are left out.
+const MOST_ADDED: u64 = 9
 priv const DOUBLINGS: u64 = 3
+
+/// With which version of the list of readers a treated recording was laid out.
+priv const LAYOUT_NAME: str = "format.layout"
+
+/// The `record.layout.VERSION` by which a recording was laid out, or nothing when it wasn't or when it was written on since.
+pub fn laid_out_by(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<u64> needs { record.file.Reading } {
+    if !is_tight(container, mut unpacker) { return .None }
+    let .Ok(.Some(raw)) = try container.named(LAYOUT_NAME, mut unpacker) else { return .None }
+    let .Ok(c) = try record.file.open_section(.Named, raw) else { return .None }
+    let .Ok(version) = try c.varint() else { return .None }
+    .Some(version)
+}
 
 /// Writes the recording into an empty file, with the tables that were `found` in its runs and without those of the forms named in
 /// `outdated`. Asks `go_on` often, because this takes long.
@@ -47,6 +60,9 @@ priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, f
     }
     let pressed = writer.press_all_found(container, found, mut tightener, go_on)?
     let treated = writer.treat_with(container, forms, found, pressed, mut tightener, go_on)?
+    let layout = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut layout, record.layout.VERSION.to_u64())
+    writer.put_named(LAYOUT_NAME, layout.into_vec())?
     writer.mark_tight(origin)?
     writer.commit()?
     Treated { after: writer.len(), ..treated }
@@ -57,32 +73,44 @@ priv fn Writer.treat_with(
     mut writer: Writer, container: record.file.Container, forms: [Option<u16>], found: [FoundTable], move tables: Vec<PressedTable>, mut tightener: Tightener, go_on: () -> bool,
 ) -> Treated needs { Writing } fails { NotWritten } {
     let pressed = move tables
-    let most = container.length / 100 * MOST_ADDED
-    let kappa = tightener.shares.kappa
-    let plans = plan_runs(container, forms, kappa, mut tightener, go_on)?
-    for _ in 0..DOUBLINGS {
-        if states_of(plans) + bytes_of(pressed) <= most { break }
-        kappa *= 2
-        plans = plan_runs(container, forms, kappa, mut tightener, go_on)?
+    let (all, start) = (pressed.len(), writer.len())
+    let last = tightener.shares.kappa << DOUBLINGS
+    let treated = Treated { before: container.length, after: 0, kappa: tightener.shares.kappa, states: 0, found: 0, left_out: 0 }
+    // How long the recording is without them is known once it is written. Until then its length now counts, which is too much for
+    // one that was never tightened.
+    let rest = container.length
+    for is_sure in [false, true] {
+        let plans = plan_runs(container, forms, treated.kappa, mut tightener, go_on)?
+        while treated.kappa < last && states_of(plans) + bytes_of(pressed) > most_of(rest) {
+            treated.kappa *= 2
+            plans = plan_runs(container, forms, treated.kappa, mut tightener, go_on)?
+        }
+        treated.states = states_of(plans)
+        while !pressed.is_empty() && treated.states + bytes_of(pressed) > most_of(rest) { drop_least(mut pressed, found) }
+        treated.found = bytes_of(pressed)
+        writer.treat_runs(container, forms, plans, found, pressed, mut tightener, go_on)?
+        let added = treated.states + treated.found
+        rest = (writer.len() - start).saturating_sub(added)
+        if is_sure || added <= most_of(rest) || (treated.kappa >= last && pressed.is_empty()) { break }
+        writer.file.cut(start)?
+        writer.finished = []
+        tightener.bases = Map.new()
     }
-    let states = states_of(plans)
-    let all = pressed.len()
-    while !pressed.is_empty() && states + bytes_of(pressed) > most { drop_least(mut pressed, found) }
-    let treated = Treated { before: container.length, after: 0, kappa, states, found: bytes_of(pressed), left_out: all - pressed.len() }
-    writer.treat_runs(container, forms, plans, found, pressed, mut tightener, go_on)?
+    treated.left_out = all - pressed.len()
     treated
 }
 
+priv fn most_of(rest: u64) -> u64 { rest / 100 * MOST_ADDED }
+
 priv fn Writer.treat_runs(
-    mut writer: Writer, container: record.file.Container, forms: [Option<u16>], move plans: Vec<Cuts>, found: [FoundTable], move pressed: Vec<PressedTable>, mut tightener: Tightener, go_on: () -> bool,
+    mut writer: Writer, container: record.file.Container, forms: [Option<u16>], move plans: Vec<Cuts>, found: [FoundTable], pressed: [PressedTable], mut tightener: Tightener, go_on: () -> bool,
 ) needs { Writing } fails { NotWritten } {
-    let waiting = move pressed
     let cuts = move plans
     for at in 0..container.runs.len() {
         let directory = container.run_directory(container.runs[at], mut tightener.unpacker) catch { why => fail .Held(why) }
         keep_tables(mut directory, forms)
-        let more = take_of_run(mut waiting, found, container.runs[at].run)
-        writer.treat_run(container, directory, std.mem.replace(mut cuts[at], Cuts.none()), move more, mut tightener, go_on)?
+        let more: Vec<u64> = [number for number in 0..pressed.len() if found[pressed[number].found].run == container.runs[at].run]
+        writer.treat_run(container, directory, std.mem.replace(mut cuts[at], Cuts.none()), pressed, more, mut tightener, go_on)?
     }
 }
 
@@ -95,15 +123,6 @@ priv fn Writer.press_all_found(mut writer: Writer, container: record.file.Contai
         pressed.push(press_found(found[number], form, number, container.runs[at].first, container.runs[at].through, .Tight, mut tightener.presses)?)
     }
     pressed
-}
-
-/// Takes out the tables of one run.
-priv fn take_of_run(mut pressed: Vec<PressedTable>, found: [FoundTable], run: u32) -> Vec<PressedTable> {
-    let (more, others): (Vec<PressedTable>, Vec<PressedTable>) = ([], [])
-    let all = std.mem.take(mut pressed)
-    for table in move all { if found[table.found].run == run { more.push(move table) } else { others.push(move table) } }
-    pressed = others
-    more
 }
 
 priv fn bytes_of(pressed: [PressedTable]) -> u64 {
@@ -146,15 +165,17 @@ priv fn plan_runs(container: record.file.Container, forms: [Option<u16>], kappa:
     plans
 }
 
-/// What the states take beyond those that the file had. Fewer states count as none.
+/// What the states take beyond those that the Rust app would have written. Fewer states count as none.
 priv fn states_of(plans: [Cuts]) -> u64 {
     let bytes: i64 = 0
     for plan in plans { bytes += plan.added }
     std.num.max(bytes, 0).to_u64()
 }
 
-/// Lays one run out and writes it.
-priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, move directory: record.file.RunDirectory, move cuts: Cuts, move found: Vec<PressedTable>, mut tightener: Tightener, go_on: () -> bool) needs { Writing } fails { NotWritten } {
+/// Lays one run out and writes it, with the found tables that `more` names.
+priv fn Writer.treat_run(
+    mut writer: Writer, container: record.file.Container, move directory: record.file.RunDirectory, move cuts: Cuts, pressed: [PressedTable], more: [u64], mut tightener: Tightener, go_on: () -> bool,
+) needs { Writing } fails { NotWritten } {
     let begun = Begun { length: container.length, from: record.file.HEADER_BYTES }
     let laying = Laying.over(container, begun, Manner { ends: true, groups: .ByReader, budget: 0 })
     laying.regroups = true
@@ -193,7 +214,7 @@ priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, m
         if laying.image.parts[at].source is .Page(epochs) { placed[at] = writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed_at(placed, extent) })))? }
     }
     move_directory(mut laid, { extent => placed_at(placed, extent) })
-    for table in move found { laid.tables.push(writer.store_found(table)?) }
+    for number in more { laid.tables.push(writer.store_found(pressed[number])?) }
     writer.put_finished(mut laid)?
 }
 
