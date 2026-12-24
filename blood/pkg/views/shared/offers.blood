@@ -1,0 +1,139 @@
+/// The options that many views offer. A constant is the name by which an option is saved and asked for, the function beside it what is
+/// offered: `[top_option(), follow_option(), countries_option(), legend_option(), hidden_option()]`.
+namespace views.shared
+
+/// The words for an option that is the measure of a widget.
+pub const MEASURE_LABEL: str = "Measure"
+
+// Which countries.
+pub const TOP: str = "top"
+pub const FOLLOW: str = "follow"
+pub const COUNTRIES: str = "countries"
+pub const COUNTRY: str = "country"
+pub const ONE_COUNTRY: str = "oneCountry"
+pub const SCOPE: str = "scope"
+/// "Countries Shown": 10, or 9 where they share one bar or one area.
+pub fn top_option() -> Offer { sys.missing() }
+pub fn shown_option() -> Offer { sys.missing() }
+/// The numbers that a menu offers for it.
+pub fn top_choices(offer: Offer) -> Vec<u32> { sys.missing() }
+/// "Always Show"
+pub fn follow_option() -> Offer { sys.missing() }
+pub fn countries_option() -> Offer { sys.missing() }
+pub fn country_option() -> Offer { sys.missing() }
+/// "Single Country", and the two options of which it shows one.
+pub fn one_country_option() -> Offer { sys.missing() }
+pub fn single_option() -> Offer { sys.missing() }
+pub fn multiple_option() -> Offer { sys.missing() }
+/// "Countries": the selected one, every one, or chosen ones.
+pub const SELECTED: str = "selected"
+pub const EVERY: str = "every"
+pub const CHOSEN: str = "chosen"
+pub fn scope_option() -> Offer { sys.missing() }
+
+// How a widget looks: a view gets these by itself where they apply (`Sheet.looks`).
+pub const HIGHLIGHT: str = "highlight"
+pub const RANK_CHANGES: str = "rankChanges"
+pub const COUNTRY_NAMES: str = "countryNames"
+
+// Charts and bars.
+pub const LEGEND: str = "legend"
+pub const HIDDEN: str = "hidden"
+pub const SPLIT: str = "split"
+pub const SHOW_AS: str = "showAs"
+pub const BAR_LABELS: str = "barLabels"
+pub const RATIO: str = "ratio"
+pub const ORDER: str = "order"
+pub const MEMBERS: str = "members"
+pub const COLOUR: str = "colour"
+pub const ICONS_ON_BARS: str = "iconsOnBars"
+pub const BY_CATEGORY: str = "byCategory"
+pub const COUNT: str = "count"
+pub const SHARE: str = "share"
+pub const RATIO_DECIMALS: u8 = 2
+pub fn legend_option() -> Offer { sys.missing() }
+/// Hidden parts and lines, chosen in the legend.
+pub fn hidden_option() -> Offer { sys.missing() }
+/// "Ratio" beside pairs of bars.
+pub fn ratio_option() -> Offer { sys.missing() }
+/// Off at first. `label`: "Split Bars By Type".
+pub fn split_option(label: str) -> Offer { sys.missing() }
+/// "Show As": counts or shares. `default`: `COUNT` or `SHARE`.
+pub fn show_as_option(default: str) -> Offer { sys.missing() }
+/// What every mix offers: how it is shown, and labels on its bars.
+pub fn mix_options() -> Vec<Offer> { sys.missing() }
+
+// Charts over time.
+pub const WINDOW: str = "window"
+pub const WHOLE_TIME: str = "start"
+pub const LAST_MONTH: str = "month"
+pub const END_LABELS: str = "endLabels"
+pub const LOG_SCALE: str = "log"
+pub const AXIS: str = "axis"
+pub const AXIS_FROM: str = "from"
+pub const AXIS_TO: str = "to"
+pub const MONTH_COLUMNS: str = "columns"
+pub const MONTH_AXIS: str = "time"
+/// "Live Window": from the start of the campaign, or the last year, three months or month. `default`: which at first.
+pub fn window_option(default: str) -> Offer { sys.missing() }
+pub fn end_labels_option() -> Offer { sys.missing() }
+pub fn log_scale_option() -> Offer { sys.missing() }
+/// "Value Axis" from and to, always offered: the older charts have them so.
+pub fn plain_axis_options() -> Vec<Offer> { sys.missing() }
+/// The window, labels, scale and axis of a chart of lines, the axis' ends only while it is set by hand.
+pub fn line_chart_options() -> Vec<Offer> { sys.missing() }
+/// The same for a chart that can be split into parts: no end labels and no logarithms while it is.
+pub fn split_line_chart_options() -> Vec<Offer> { sys.missing() }
+/// A chart of areas with counts or shares, and one of shares alone.
+pub fn area_count_options(default: str) -> Vec<Offer> { sys.missing() }
+pub fn area_options() -> Vec<Offer> { sys.missing() }
+/// "Columns" by year or month, and whether months without a recording are folded away.
+pub fn month_columns_option() -> Offer { sys.missing() }
+pub fn month_axis_option() -> Offer { sys.missing() }
+
+// Breakdowns.
+pub const PART_LABELS: str = "labels"
+pub const SHOW_LEGEND: str = "showLegend"
+pub const IC_DECIMALS: str = "icDecimals"
+pub const DECIMALS: str = "decimals"
+pub fn labels_on_bar_option() -> Offer { sys.missing() }
+pub fn labels_on_ring_option() -> Offer { sys.missing() }
+pub fn show_legend_option() -> Offer { sys.missing() }
+pub fn ic_decimals_option() -> Offer { sys.missing() }
+pub fn decimals_option() -> Offer { sys.missing() }
+/// The format that such an option asks for.
+pub fn chosen_decimals(options: Options, name: str) -> value.format.Format { sys.missing() }
+
+// Flows.
+pub const PERIOD: str = "flow-period"
+pub const SINCE: str = "flow-since"
+pub const UNTIL: str = "flow-until"
+pub const BETWEEN: str = "between"
+/// "Period": what goes now, or what has gone in all.
+pub fn period_option() -> Offer { sys.missing() }
+pub fn since_option() -> Offer { sys.missing() }
+pub fn until_option() -> Offer { sys.missing() }
+/// "Chosen Countries Show": two choices, the first at first.
+pub fn between_option(choices: [(str, str)]) -> Offer { sys.missing() }
+
+// Logs.
+pub const SEARCH: str = "search"
+pub const SORT: str = "sort"
+pub const REVERSED: str = "reversed"
+/// The choice of `SORT` by which a log stands as it was written.
+pub const BY_DATE: str = "date"
+pub fn search_option() -> Offer { sys.missing() }
+pub fn reversed_option() -> Offer { sys.missing() }
+
+/// "Country Order" of a matrix and "Region Order" of lanes, both set by dragging.
+pub const MATRIX_ORDER: str = "countryOrder"
+pub const LANE_ORDER: str = "laneOrder"
+/// The regions that a widget with lanes shows, unless it shows all.
+pub const PICKED_REGIONS: str = "regions"
+pub fn matrix_order_option() -> Offer { sys.missing() }
+pub fn lane_order_option(move choices: Choices) -> Offer { sys.missing() }
+
+/// Options that a section of the settings gathers: what counts as the look of a chart, of a breakdown and of a table.
+pub fn is_chart_look(name: str) -> bool { sys.missing() }
+/// The section of an option that is one of the kinds of events or states a table can show: "War And Peace".
+pub fn kind_section(name: str) -> Option<str> { sys.missing() }

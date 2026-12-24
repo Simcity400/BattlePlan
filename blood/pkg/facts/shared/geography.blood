@@ -1,0 +1,44 @@
+/// Names of states, provinces, strategic areas and sea zones. Like all names they are made for rows that are looked at, and cost a frame
+/// nothing afterwards.
+namespace facts.shared
+
+/// The name of a state: the one that its owner or the user gave it, otherwise the game's.
+///
+///     facts.shared.state_name(64, states.bytes(CUSTOM_NAME, row), states.bytes(OWNER_NAME, row))      // "Brandenburg", or in part "State 64"
+pub fn state_name(state: u32, custom: Option<[u8]>, owner: Option<[u8]>) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The game's name of a state, whatever anybody calls it.
+pub fn state_template_name(state: u32) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+
+/// Everything by which a province gets its name: a new name that somebody gave it, the victory point in it as the country in `tag` calls
+/// it, its state, its area. `refusal`: why the table of provinces is not there.
+@derive(Eq)
+pub struct PlaceQuery {
+    pub province: u32
+    pub rename: Option<Vec<u8>> = .None
+    pub tag: Option<str> = .None
+    pub state: Option<u32> = .None
+    pub state_custom: Option<Vec<u8>> = .None
+    pub state_owner: Option<Vec<u8>> = .None
+    pub refusal: Option<str> = .None
+}
+/// What the recording says of a province at the hour of the tables, for `province_name`. The columns are `PLACE_NAME_READS`.
+///
+///     let place = facts.shared.place_query(tables, desk, 6521)
+///     let name = facts.shared.province_name(place)      // "Berlin"
+pub fn place_query(tables: facts.kit.Tables, desk: Desk, province: u32) -> PlaceQuery { sys.missing() }
+pub fn place_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn province_name(query: PlaceQuery) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The query as an id of a row can keep it, for logs whose places were read long before they are named, and back.
+pub fn PlaceQuery.spelled(query: PlaceQuery) -> str { sys.missing() }
+pub fn PlaceQuery.read(text: str) -> Option<PlaceQuery> { sys.missing() }
+
+/// The name of the strategic area that a province lies in.
+pub fn province_area_name(province: u32) -> Result<str, str> needs { facts.kit.Content } { sys.missing() }
+/// The same for a province at sea, as a name that can be shown: in part "Sea zone 9034" where it is not known.
+pub fn sea_zone_name(province: u32) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn province_terrain_name(province: u32) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+
+/// The name of a strategic area. `kind`: "Strategic region", with which one that is not known is told by its number.
+pub fn area_name(area: u32, kind: str) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The least naval dominance that a kind of sea asks for, or that of the open sea where the area names none.
+pub fn naval_minimum(terrain: Option<str>) -> Result<i64, str> needs { facts.kit.Content } { sys.missing() }

@@ -113,6 +113,13 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         .OccupationReserve => drawn_rows(tables, ask)
         // A log is asked for its pages (`pages`).
         .EventChoices => return not_ready(ask)
+        // Until the page keeps a desk beside its tables, each of these lays one out for itself.
+        .Army { count, parts } => facts.shared.army(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, count, parts)
+        .Countries => facts.shared.countries(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
+        .Factories => facts.shared.factories(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
+        // It is told from the tenures of the whole line, which are not handed in here yet.
+        .Holders { .. } => return not_ready(ask)
+        .StatPanels => facts.shared.stat_panels(ask.at)
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
@@ -193,6 +200,11 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
             .EventChoices => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
+            .Army { .. } => facts.shared.army_names(facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Countries => facts.shared.countries_names(facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Factories => facts.shared.factories_names(facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Holders { .. } => facts.kit.Names.with(2, 1, 1, 0)
+            .StatPanels => facts.shared.stat_panels_names(answer, unnamed)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
     }
@@ -228,6 +240,12 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
         }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
         .EventChoices => []
+        .Army { .. } | .Countries | .Factories => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            [facts.shared.country_key(holding, answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        }
+        .Holders { .. } => []
+        .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }
