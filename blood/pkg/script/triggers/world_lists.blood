@@ -105,7 +105,7 @@ priv fn World.words(world: World, list: Wordlist) -> view Late from { world } {
     for at in 0..world.count_of(list) {
         if world.word_at(list, at) is .Some(word) { put_word(mut table, word_hash(word), at) } else if world.rows.characters[at].name_token_id > 0 { short = true }
     }
-    late.make(table, short)
+    late.fill(table, short)
     late
 }
 /// Visits the places of a word in the order of the rows, whatever the case of its letters, until `visit` says that it is enough. A script
@@ -134,7 +134,7 @@ fn World.slot_tagged(world: World, tag: str) -> Option<u32> {
         let tagged: Vec<(str, u64)> = [(lossy(world.rows.countries[world.countries[at].1.to_u64()].tag), at) for at in 0..world.countries.len()]
         tagged.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
         let order = [own.1 for own in tagged]
-        world.lists.tags.make(order, false)
+        world.lists.tags.fill(order, false)
     }
     let low: u64 = 0
     let high = world.countries.len()
@@ -170,7 +170,7 @@ priv fn World.members(world: World) -> view Late from { world } {
     if !list.is_made() {
         let pairs = [owned(world.rows.provinces[at].state, at) for at in 0..world.rows.provinces.len()]
         pairs.sort()
-        list.make(pairs, false)
+        list.fill(pairs, false)
     }
     list
 }
@@ -191,7 +191,7 @@ fn World.area_sizes(world: World, mut notes: Notes) -> view Late from { world } 
         if area != 0 { sizes.insert(area, (sizes.get_cloned(area) ?? 0) + 1) }
     }
     let own = [(sizes.get_cloned(area) ?? 0).to_u64() for area in areas]
-    world.lists.area_sizes.make(own, false)
+    world.lists.area_sizes.fill(own, false)
     world.lists.area_sizes
 }
 /// For each of `World.countries`: how many states it owns and controls.
@@ -207,7 +207,7 @@ fn World.owned_controlled(world: World, mut notes: Notes) -> view Late from { wo
         if row.controller == 0 { continue }
         if world.slot_in(mut notes, row.controller, "states")? == owner && world.country_at(owner) is .Some(at) { counts[at] += 1 }
     }
-    world.lists.owned_controlled.make(counts, false)
+    world.lists.owned_controlled.fill(counts, false)
     world.lists.owned_controlled
 }
 /// Every character with the places of the commanders he is.
@@ -216,7 +216,7 @@ fn World.commanders(world: World) -> view Late from { world } {
     if !list.is_made() {
         let pairs = [owned(world.rows.unit_leaders[at].character_id, at) for at in 0..world.rows.unit_leaders.len()]
         pairs.sort()
-        list.make(pairs, false)
+        list.fill(pairs, false)
     }
     list
 }
@@ -235,7 +235,7 @@ fn World.invasion_groups(world: World, mut notes: Notes) -> view Late from { wor
         pairs.push(owned(owner, at))
     }
     pairs.sort()
-    world.lists.invasion_groups.make(pairs, false)
+    world.lists.invasion_groups.fill(pairs, false)
     world.lists.invasion_groups
 }
 /// For each ideology the place of the last party that has it.
@@ -250,7 +250,7 @@ fn World.ideologies(world: World, mut notes: Notes) -> view Late from { world } 
         if found.find_index({ own => rows[own].id != rows[at].id && content.parser.same_word(rows[own].token, rows[at].token) }) is .Some(_) { fail notes.refuse("political parties ideology ${lossy(rows[at].token)} has conflicting native IDs") }
         if known is .Some(own) { found[own] = at } else { found.push(at) }
     }
-    world.lists.ideologies.make(found, false)
+    world.lists.ideologies.fill(found, false)
     world.lists.ideologies
 }
 /// The place of the last party that has the ideology.

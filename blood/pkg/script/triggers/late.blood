@@ -15,7 +15,7 @@ fn Late.is_made(late: Late) -> bool { late.made.load(.Acquire) != 0 }
 /// Whether something that belongs into the list was missing.
 fn Late.is_short(late: Late) -> bool { late.made.load(.Acquire) == SHORT }
 /// Writes the list. What is left of its room behind it holds the largest number.
-fn Late.make(late: Late, values: [u64], short: bool) {
+fn Late.fill(late: Late, values: [u64], short: bool) {
     assert values.len() <= late.cells.len()
     for at in 0..late.cells.len() { late.set(at, if at < values.len() { values[at] } else { std.u64.MAX }) }
     late.made.store(if short { SHORT } else { MADE }, .Release)

@@ -24,6 +24,7 @@ S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some 
 import argparse
 import collections
 import concurrent.futures
+import os
 import pathlib
 import re
 import subprocess
@@ -349,8 +350,10 @@ def main():
     worst = 0
     for case in args.cases or CASES:
         first, second, told, ours = commands(case, args.rust, args.blood, args.work)
+        own = pathlib.Path(args.work) / "profile"
+        own.mkdir(parents=True, exist_ok=True)
         for command in (first, second):
-            subprocess.run(command, check=True)
+            subprocess.run(command, check=True, env={**os.environ, "LOCALAPPDATA": str(own), "APPDATA": str(own), "BATTLEPLAN_CACHE": str(own)})
         print(case, flush=True)
         worst = max(worst, files(told, ours))
     return worst
