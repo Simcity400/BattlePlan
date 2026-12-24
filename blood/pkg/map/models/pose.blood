@@ -129,15 +129,18 @@ pub fn Pose.world(pose: Pose, node: u64) -> [[f32; 4]; 4] fails { content.Refuse
     if pose.world_faults[node] is .Some(why) { fail content.Refused { why: why.clone() } }
     pose.worlds[node]
 }
+/// Where the joints of a node end. The last one's do at the end of all, also while the pose is being made.
+priv fn Pose.end(pose: Pose, node: u64) -> u64 { if node + 1 < pose.starts.len() { pose.starts[node + 1] } else { pose.joints.len() } }
+
 /// The joints of a node.
 pub fn Pose.joints(pose: Pose, node: u64) -> [[[f32; 4]; 4]] from { pose } fails { content.Refused } {
     if pose.pose_faults[node] is .Some(why) { fail content.Refused { why: why.clone() } }
-    pose.joints.view_of()[pose.starts[node]..pose.starts[node + 1]]
+    pose.joints.view_of()[pose.starts[node]..pose.end(node)]
 }
 /// What moves the vertices of a node: one for each joint.
 pub fn Pose.bones(pose: Pose, node: u64) -> [[[f32; 4]; 4]] from { pose } fails { content.Refused } {
     if pose.pose_faults[node] is .Some(why) { fail content.Refused { why: why.clone() } }
-    pose.bones.view_of()[pose.starts[node]..pose.starts[node + 1]]
+    pose.bones.view_of()[pose.starts[node]..pose.end(node)]
 }
 
 /// Where a place with a name stands on a part. `moved` are its joints; `.None` when it has none that play.
@@ -206,9 +209,15 @@ fn Pose.make(mut pose: Pose, rig: Rig, movements: Vec<Movement>, samples: [Optio
             pose.pose_faults.push(.None)
         }
     }
-    pose.starts.push(pose.joints.len())
     pose.made_of.clear()
     for sample in samples { pose.made_of.push(sample) }
+}
+
+/// How it stands while nobody plays it: as it is built, or `is_frozen` in the first frame of what it begins with.
+pub fn Rig.still(rig: Rig, movements: Vec<Movement>, is_frozen: bool) -> Pose needs { sys.maths.C } {
+    let pose = Pose {}
+    pose.make(rig, movements, [], is_frozen)
+    pose
 }
 
 /// Where the place stands that a part hangs on.

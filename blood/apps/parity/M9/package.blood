@@ -1,0 +1,12 @@
+/// Our side of unit M9's comparison: models, how they stand and play, and how they are drawn.
+Package {
+    name: "parity_m9"
+    entry: "parity_m9.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

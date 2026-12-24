@@ -176,7 +176,7 @@ priv struct MeshFile {
 }
 
 priv fn read_mesh(layers: content.layers.Layers, path: str, scale: f32) -> MeshFile needs { content.Reading } fails { content.Failure } {
-    let bytes = layers.read(std.bytes.of_str(path))?
+    let bytes = layers.read_uncovered(std.bytes.of_str(path))?
     let tree = content.map.mesh.parse(bytes)?
     let collision = (try content.map.mesh.collision(tree)).ok() ?? .None
     let skeleton = content.map.mesh.native_skeleton(tree, scale)?
@@ -185,7 +185,7 @@ priv fn read_mesh(layers: content.layers.Layers, path: str, scale: f32) -> MeshF
     MeshFile { mesh, skeleton, places, collision }
 }
 priv fn read_movement(layers: content.layers.Layers, path: str) -> content.map.mesh.animation.Animation needs { content.Reading } fails { content.Failure } {
-    let bytes = layers.read(std.bytes.of_str(path))?
+    let bytes = layers.read_uncovered(std.bytes.of_str(path))?
     content.map.mesh.animation.read_animation(bytes)?
 }
 
@@ -662,7 +662,7 @@ priv fn Library.body(mut library: Library, mut batch: Batch, from_: From, name: 
     if negative is .Some(level) { fail content.Failure.invalid("native mesh invalid negative LOD $level") }
     // What names no level comes behind all that do.
     if !loose.is_empty() {
-        for piece in loose { pieces.push(Piece { level: levels, ..piece }) }
+        for piece in loose { pieces.push(Piece { level: levels, ..piece.clone() }) }
         levels += 1
     }
     pieces.sort_by { a, b => a.level.cmp(b.level) }

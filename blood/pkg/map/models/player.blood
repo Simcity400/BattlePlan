@@ -32,10 +32,10 @@ pub struct Phase {
 pub struct EventKey {
     pub actor: ActorKey
     pub node: u32
-    clip: u32
+    pub clip: u32
     /// When its state began, as the bits of the number.
-    since: u32
-    event: u32
+    pub since: u32
+    pub event: u32
 }
 
 /// Something that a state brings with it: a sound, a light, smoke. It is there from its moment on until its state ends.
@@ -110,11 +110,12 @@ pub struct Player {
     native_choice: bool = false
     pending_event: bool = false
     heard: Vec<Option<Heard>> = []
-    pose: Pose = Pose {}
+    /// How it stands, once `bend` was called.
+    pub pose: Pose = Pose {}
 }
 
 pub fn Player.new(rig: Rig) -> Player { Player { parts: [Option<Playing>.None for _ in 0..rig.nodes.len()], samples: Vec.filled(rig.nodes.len(), .None) } }
-fn Player.with_native_choice(rig: Rig) -> Player { Player { native_choice: true, ..Player.new(rig) } }
+pub fn Player.with_native_choice(rig: Rig) -> Player { Player { native_choice: true, ..Player.new(rig) } }
 
 /// As if it were new, but with its memory.
 priv fn Player.restart(mut player: Player, rig: Rig) {
@@ -663,10 +664,25 @@ priv fn Player.admit(mut player: Player, rig: Rig, event: Event, phase: f32) {
 fn Player.finish(mut player: Player, number: u32) { player.kept = [kept for kept in player.kept if kept.number != number] }
 
 /// Makes the pose of what plays now, unless it is there already. Whether it had to be worked out.
-fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) -> bool needs { sys.maths.C } {
+pub fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) -> bool needs { sys.maths.C } {
     if player.pose.holds(rig, movements, player.samples) { return false }
     player.pose.make(rig, movements, player.samples, false)
     true
+}
+
+/// What happens on it that has no place, each with how often, sorted.
+pub fn Player.told_lost(player: Player, library: Library, model: u32) -> Vec<str> {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    player.count_lost(library, model, mut counts)
+    let out: Vec<str> = []
+    counts.for_each { why, count => out.push("$count $why") }
+    out
+}
+fn Player.count_lost(player: Player, library: Library, model: u32, mut counts: std.BTreeMap<str, u64>) {
+    for own in player.lost {
+        let event: view content.map.mesh.descriptors.EntityEvent = library.models[model.to_u64()].rig.event(own.node, own.clip, own.ordinal)
+        count_up(mut counts, "refused state event node ${game.text.quoted(event.node)}: ${own.why}", 1)
+    }
 }
 
 /// Whether anything of it still moves or is still to come.

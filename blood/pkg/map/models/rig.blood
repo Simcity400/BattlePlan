@@ -158,7 +158,7 @@ fn Node.plays(node: Node, clip: u32) -> bool { node.has_mesh && node.clips[clip.
 fn Node.has_state(node: Node, name: StateId) -> bool { std.slice.any(node.clips, { clip => clip.name == name }) }
 
 /// Whether any part of it has a state, so that something can play.
-fn Rig.can_play(rig: Rig) -> bool { std.slice.any(rig.nodes, { node => !node.clips.is_empty() }) }
+pub fn Rig.can_play(rig: Rig) -> bool { std.slice.any(rig.nodes, { node => !node.clips.is_empty() }) }
 
 /// Whether a text whose letters are single bytes in the file equals the bytes of another one.
 priv fn is_latin1(stored: str, query: [u8]) -> bool {

@@ -446,10 +446,6 @@ fn count_up(mut counts: std.BTreeMap<str, u64>, line: str, more: u64) {
 pub fn Crowd.told_events(crowd: Crowd, library: Library, mut counts: std.BTreeMap<str, u64>) {
     for seat in crowd.players {
         let .Some(player) = seat.player else { continue }
-        for own in player.lost {
-            let event: view content.map.mesh.descriptors.EntityEvent = library.models[seat.key.model.to_u64()].rig.nodes[own.node.to_u64()].clips[own.clip.to_u64()].events[own.ordinal.to_u64()]
-            let line = "refused state event node ${game.text.quoted(event.node)}: ${own.why}"
-            count_up(mut counts, line, 1)
-        }
+        player.count_lost(library, seat.key.model, mut counts)
     }
 }
