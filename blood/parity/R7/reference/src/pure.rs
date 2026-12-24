@@ -110,8 +110,8 @@ fn naval(out: &mut Lines, seed: u64) {
     out.say(format!("{} {} {}", missions::escort_capacity(coordination, &defines), missions::escort_region_ratio(coordination, &defines), missions::raid_region_ratio(coordination, &defines)));
     let shares: Vec<missions::EscortShare> = (0..made(seed, 50) % 5).map(|at| missions::EscortShare { ships: small(seed, 51 + at, 20, 0) as u32, capacity: small(seed, 61 + at, 3_000_000, 100_000) }).collect();
     let span = small(seed, 70, 12, 1) as i32;
-    out.say(answer(&missions::escort_efficiency(shares, small(seed, 71, 500, 10) as i32, small(seed, 72, 200_000, 50_000), small(seed, 73, 400_000, 1000), [0, span], &defines)));
-    out.say(answer(&missions::raiding_efficiency(made(seed, 74) % 5 != 0, [0, span], small(seed, 75, 60, 5) as i32, small(seed, 76, 400_000, 1000), small(seed, 77, 200_000, 50_000), small(seed, 78, 200_000, 50_000), &defines)));
+    out.say(missions::escort_efficiency(shares, small(seed, 71, 500, 10) as i32, small(seed, 72, 200_000, 50_000), small(seed, 73, 400_000, 1000), [0, span], &defines).to_string());
+    out.say(missions::raiding_efficiency(made(seed, 74) % 5 != 0, [0, span], small(seed, 75, 60, 5) as i32, small(seed, 76, 400_000, 1000), small(seed, 77, 200_000, 50_000), small(seed, 78, 200_000, 50_000), &defines).to_string());
     let registered: Vec<missions::Registration> = (0..made(seed, 80) % 7).map(|at| missions::Registration { kind: made(seed, 81 + at) as u32 % 12, fleet: made(seed, 91 + at) % 4, convoys: small(seed, 101 + at, 9, 2) as i32 }).collect();
     let mut asked = Vec::new();
     let ledger = missions::escort_ledger(&registered, |at| {
