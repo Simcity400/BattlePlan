@@ -1,0 +1,196 @@
+/// Effects on the advisors of a country.
+namespace script.effects
+
+/// The characters of the game's files. `Facts` reads them with the ideas.
+fn Telling.templates(telling: Telling) -> view content.names.characters.Characters from { telling } fails { content.Refused } {
+    match telling.texts.given.facts.characters() { .Ok(all) => all, .Err(why) => fail refused(why.clone()) }
+}
+
+/// The places of the character's roles as an advisor, in their order.
+priv fn Telling.advisor_roles(telling: Telling, mut w: Work, character: u32) -> (u64, u64) fails { content.Refused } {
+    telling.whole(mut w, .AdvisorRoles)?
+    script.triggers.span(telling.texts.rows().advisor_roles, script.triggers.pair(character, 0), script.triggers.pair(character, std.u32.MAX))
+}
+/// The character whom an idea hires: one that can be hired, or a retired one who has the role.
+fn Telling.advisor_character(telling: Telling, mut w: Work, token: str, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    let country = current_country(scopes)?
+    let .Some(raw) = telling.texts.given.world.raw_country(mut w.e.notes, country) else { fail refused("Countries lacks advisor country $country") }
+    let (first, last) = (script.triggers.pair(raw, 0), script.triggers.pair(raw, std.u32.MAX))
+    telling.whole(mut w, .AvailableAdvisors)?
+    let available = telling.lent.operands.available_advisors
+    let (start, end) = script.triggers.span(available, first, last)
+    let wanted: [u8] = token
+    for at in start..end { if available[at].idea.view_of() == wanted { return .Some(available[at].character) } }
+    telling.whole(mut w, .CountryRetiredCharacters)?
+    let retired = telling.texts.rows().country_retired_characters
+    let (old_start, old_end) = script.triggers.span(retired, first, last)
+    for at in old_start..old_end {
+        let .Some(character) = retired[at].character else { fail refused("country retired characters advisor record $raw:${retired[at].ordinal} has no character") }
+        let (role_start, role_end) = telling.advisor_roles(mut w, character)?
+        for role in role_start..role_end { if content.parser.same_word(telling.texts.rows().advisor_roles[role].idea, token) { return .Some(character) } }
+    }
+    .None
+}
+
+/// The template that the game made the character from, or why nobody knows it.
+priv fn Telling.built_template(telling: Telling, character: record.tables.domains.intelligence.CharacterRow) -> Result<content.names.characters.BuiltTemplate, str> {
+    let rows = telling.texts.rows()
+    let spelled: Result<Option<Vec<u8>>, str> = if !rows.is_complete(.LexicalTokens) { .Err("") } else if script.triggers.at_number(rows.lexical_tokens, character.template_tag) is .Some(at) { .Ok(.Some(rows.lexical_tokens[at].literal.clone())) } else { .Ok(.None) }
+    match (try script.texts.countries.built_template(character, spelled)) { .Ok(built) => .Ok(built), .Err(lost) => .Err(lost.why.clone()) }
+}
+
+/// What an advisor does beside his modifiers: before them research and equipment, behind them what concerns single countries.
+priv fn Telling.advisor_fragments(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, role: record.tables.domains.intelligence.AdvisorRoleRow, scopes: script.triggers.Scopes) -> (str, str) fails { content.Refused } {
+    let token = utf8(role.idea, "advisor idea token is not UTF-8")?
+    let found = telling.templates()?.held_advisor(token, telling.built_template(character))?
+    let .Some(template) = found else { fail refused("advisor $token research template is absent from recorded content") }
+    let before = ""
+    for bonus in template.research_bonuses { before.push("${telling.research_bonus(mut w, bonus.key, bonus.value, scopes)?}\n") }
+    telling.whole(mut w, .CharacterRoleTraits)?
+    let rows = telling.texts.rows().character_role_traits
+    let targets = ""
+    let .Some(at) = role_traits(rows, character.id, record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, role.ordinal) else { return (before, targets) }
+    for ordinal in rows[at].definitions {
+        let .Some(own) = telling.country_traits()?.by_ordinal(ordinal) else { fail refused("advisor trait definition $ordinal is absent from recorded content") }
+        before.push(telling.equipment_bonuses(mut w, own.equipment_bonuses, "", scopes)?)
+        for target in own.targeted {
+            let country = telling.empty_country(mut w, target.operand)?
+            let selected = w.country_state_scope(country, 0)?
+            let heading = if country > 0 { telling.country_heading(mut w, country, selected)? } else { "" }
+            newline(mut targets)
+            targets.push(telling.expanded_lines(mut w, target.modifiers, heading, selected, Listing.usual())?)
+        }
+    }
+    (before, targets)
+}
+/// An advisor's name and everything that he does.
+fn Telling.advisor_tooltip(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, token: str, scopes: script.triggers.Scopes, remove: bool, show: bool) -> str fails { content.Refused } {
+    let (start, end) = telling.advisor_roles(mut w, character.id)?
+    let rows = telling.texts.rows().advisor_roles
+    let place: Option<u64> = .None
+    for at in start..end { if place is .None && content.parser.same_word(rows[at].idea, token) { place = .Some(at) } }
+    let .Some(at) = place else { fail refused("advisor roles lacks character ${character.id} idea $token") }
+    let role = rows[at]
+    let cache = role.modifier_cache.require("modifier cache of advisor roles") catch { why => fail from_rows(why) }
+    let .Some(held) = cache else { fail refused("modifier cache of advisor roles unavailable") }
+    let class = if show { "idea tooltip" } else if remove { "idea removal" } else { "idea addition" }
+    let lost: Option<str> = match role.tooltip_keys {
+        .Value(.Some(_)) => .None
+        .Value(.None) => .Some("tooltip keys of advisor roles capture unavailable")
+        .NotRecorded => if (try role.tooltip_keys.require("tooltip keys of advisor roles")) is .Err(why) { .Some(why.why.clone()) } else { .None }
+    }
+    let numbers = if lost is .Some(why) {
+        telling.refuse(mut w, class, why)
+        telling.cached_lines(mut w, held.entries, [], "", Listing.every())?
+    } else { telling.advisor_lines(mut w, role)? }
+    let (details, targets): (str, str) = ("", "")
+    match (try telling.advisor_fragments(mut w, character, role, scopes)) {
+        .Ok(both) => {
+            details = both.0.clone()
+            targets = both.1.clone()
+        }
+        .Err(why) => telling.refuse(mut w, class, why.why)
+    }
+    newline(mut details)
+    details.push(numbers)
+    newline(mut details)
+    details.push(targets)
+    let name = telling.character_name(character)?
+    telling.native_line(mut w, "EFFECT_SHOW_IDEA_TOOLTIP_DETAILED", [("NAME", .Text(name)), ("DESC", .Text(on_one_line(details, true).replace("  ", " ")))], scopes, false)?
+}
+
+/// `activate_advisor` and `deactivate_advisor`.
+fn Telling.activate_advisor(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let idea = utf8(content.parser.c_string(item.value.scalar() ?? b""), "advisor idea token is not UTF-8")?
+    let .Some(id) = telling.advisor_character(mut w, idea, scopes)? else { return "" }
+    let (start, end) = telling.advisor_roles(mut w, id)?
+    let rows = telling.texts.rows().advisor_roles
+    let wanted: [u8] = idea
+    let first: Option<u64> = .None
+    let exact: Vec<u64> = []
+    for at in start..end {
+        if !content.parser.same_word(rows[at].idea, idea) { continue }
+        if first is .None { first = .Some(at) }
+        if rows[at].idea.view_of() == wanted { exact.push(at) }
+    }
+    let .Some(at) = first else { fail refused("advisor roles lacks character $id idea $idea") }
+    if exact.len() > 1 || (exact.len() == 1 && exact[0] != at) { fail refused("advisor $id / $idea has ambiguous role identity after character-only lookup") }
+    let role = rows[at]
+    let cache = role.modifier_cache.require("advisor modifier cache") catch { why => fail from_rows(why) }
+    let .Some(held) = cache else { fail refused("advisor modifier cache capture unavailable") }
+    let .Some(character) = telling.character(mut w, .Character(role.character))? else { fail refused("advisor roles references missing character") }
+    let description = if role.tooltip_keys is .NotRecorded { telling.advisor_without_keys(mut w, character, role, held.entries)? } else { telling.advisor_lines(mut w, role)? }
+    let name = telling.character_name(character)?
+    telling.native(mut w, if item.keyword_is("deactivate_advisor") { "EFFECT_DEACTIVATE_ADVISOR" } else { "EFFECT_ASSIGN_ADVISOR" }, [("NAME", .Text(name)), ("DESC", .Text(description))], scopes, true)?
+}
+/// Older recordings don't say which tooltips the game had put behind an advisor's modifiers. Where only one can be meant it is taken from
+/// the traits.
+priv fn Telling.advisor_without_keys(telling: Telling, mut w: Work, character: record.tables.domains.intelligence.CharacterRow, role: record.tables.domains.intelligence.AdvisorRoleRow, entries: [record.tables.domains.intelligence.CachedModifier]) -> str fails { content.Refused } {
+    let token = utf8(role.idea, "advisor idea token is not UTF-8")?
+    let found = telling.templates()?.held_advisor(token, telling.built_template(character))?
+    let .Some(template) = found else { fail refused("advisor role $token is absent from content") }
+    no_tooltips(template.modifiers)?
+    let tooltip: Option<str> = .None
+    telling.whole(mut w, .CharacterRoleTraits)?
+    let rows = telling.texts.rows().character_role_traits
+    if role_traits(rows, role.character, record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, role.ordinal) is .Some(at) {
+        for definition in rows[at].definitions {
+            let .Some(own) = telling.country_traits()?.by_ordinal(definition) else { fail refused("advisor trait definition $definition is absent from content") }
+            if own.modifiers.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+            for key in own.modifiers.tooltips() {
+                if tooltip is .Some(known) && known != key { fail refused("advisor cached tooltip keys/slot order not recorded") }
+                tooltip = .Some(key.clone())
+            }
+        }
+    }
+    let text = telling.cached_lines(mut w, entries, [], "", Listing.every())?
+    if tooltip is .Some(key) {
+        let said = telling.value_lines(mut w, [], [key.clone()], "", Listing.every())?
+        if !said.is_empty() {
+            newline(mut text)
+            text.push(said)
+        }
+    }
+    text
+}
+priv fn no_tooltips(block: content.script.modifiers.Modifiers) fails { content.Refused } {
+    if block.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    if !block.tooltips().is_empty() { fail refused("advisor own-block custom tooltip presence depends on refresh history") }
+    for child in block.children { no_tooltips(child)? }
+}
+
+fn Telling.add_advisor_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
+    let role = content.names.characters.advisor_role("", if field(children(item), "advisor") is .Some(own) { children(own) } else { [] })?
+    let name = telling.character_name(character)?
+    let slot = telling.localised(mut w, role.slot, [], scopes, true)?
+    let all = content.script.modifiers.Modifiers.default()
+    let traits: Vec<view content.military.leader_traits.LeaderTrait> = []
+    for token in role.traits {
+        let known = telling.country_traits()?
+        let found = known.get(token) catch { gap => fail from_gap(gap) }
+        let .Some(own) = found else { fail refused("country-leader trait $token is absent from recorded content") }
+        traits.push(own)
+    }
+    for at in 0..traits.len() + 1 {
+        let source: view content.script.modifiers.Modifiers = if at < traits.len() { traits[at].modifiers } else { role.modifiers }
+        if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+        for value in source.values { add_value(mut all.values, value, value.value) }
+    }
+    let modifiers = telling.modifier_lines(mut w, all, "", Listing.every())?
+    telling.native(mut w, if says_yes(children(item), "activate") { "EFFECT_ADD_ADVISOR_ROLE_APPOINT" } else { "EFFECT_ADD_ADVISOR_ROLE" }, [("NAME", .Text(name)), ("SLOT", .Text(slot)), ("MODIFIER", .Text(modifiers))], scopes, true)?
+}
+fn Telling.remove_advisor_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
+    let name = telling.character_name(character)?
+    let slot = telling.localised(mut w, scalar_field(children(item), "slot") ?? b"", [], scopes, true)?
+    telling.native(mut w, "EFFECT_REMOVE_ADVISOR_ROLE", [("NAME", .Text(name)), ("SLOT", .Text(slot))], scopes, true)?
+}
+/// Whether an advisor can be dismissed.
+fn Telling.advisor_dismissal(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = ""
+    if telling.character(mut w, scopes.this)? is .None && telling.character_target(mut w, copied_field(children(item), "character"), scopes)? is .Some(own) { name = "${telling.character_name(own)?} " }
+    let slot = scalar_field(children(item), "slot") ?? b""
+    let shown = if slot.is_empty() { "" } else { "(${telling.localised(mut w, slot, [], scopes, true)?}) " }
+    telling.native(mut w, if says_yes(children(item), "value") { "EFFECT_SET_CAN_BE_FIRED" } else { "EFFECT_SET_CANNOT_BE_FIRED" }, [("CHARACTER", .Text(name)), ("SLOT", .Text(shown))], scopes, true)?
+}

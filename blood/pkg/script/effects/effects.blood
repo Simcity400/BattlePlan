@@ -1,0 +1,102 @@
+/// What the effects of scripts do, in the game's words: the tooltip of a focus, a decision, an event's option, a technology or a project.
+///
+/// `Content` is kept for a campaign and `Operands` for an hour. Both start empty and hold only what descriptions have asked for: a description
+/// that lacks something refuses that part by name and writes into `Describer.missing` what is to be read. Read it and ask again.
+///
+/// ```blood
+/// let lent = script.effects.Lent { content, operands, products }
+/// let told = script.effects.Telling.of(texts, lent, "common/national_focus", country).describe(mut d, mut x, focus.completion_reward, mut graph)
+/// if !d.missing.is_empty() {
+///     let missing = d.take_missing()
+///     content.read(layers, before, world, missing.sources)
+///     content.read_events(layers, products.names, events, missing.events)
+///     operands.read(recording, kept, at, floor, missing.tables)
+/// }
+/// ```
+namespace script.effects
+
+/// What was asked for and is not read yet, each once. Something that was read and refused is not among it.
+@derive(Eq, Default)
+pub struct Missing {
+    /// For `Content.read`.
+    pub sources: Vec<Source>
+    /// The identifiers of events, for `Content.read_events`.
+    pub events: Vec<Vec<u8>>
+    /// For `Operands.read`.
+    pub tables: Vec<record.tables.Table>
+}
+pub fn Missing.is_empty(missing: Missing) -> bool { missing.sources.is_empty() && missing.events.is_empty() && missing.tables.is_empty() }
+
+/// What changes while effects are told: one for each thread, beside its `Expander`. It holds no views, and a new one costs nothing.
+pub struct Describer {
+    /// Gathered over all descriptions since it was last taken, so a page with fifty technologies reads once and not fifty times.
+    pub missing: Missing
+    /// Where the definitions of modifiers stand, for as long as the recording has the same.
+    definitions: Option<Definitions>
+}
+pub fn Describer.new() -> Describer { Describer { missing: Missing.default(), definitions: .None } }
+/// Hands out what is missing and begins a new list.
+pub fn Describer.take_missing(mut d: Describer) -> Missing { std.mem.replace(mut d.missing, Missing.default()) }
+
+/// What descriptions need beside the texts. It holds only views, so it is copied freely.
+@derive(Copy)
+pub struct Lent {
+    pub content: view Content
+    /// The same hour as the texts' world: a description refuses rows of another one.
+    pub operands: view Operands
+    /// The keys, buildings and equipment that the app has read already.
+    pub products: view content.names.key_name_products.KeyNameProducts
+}
+
+/// Who tells, and how.
+@derive(Copy)
+pub struct Telling {
+    pub texts: script.texts.Texts
+    pub lent: Lent
+    /// Where the effects stand, for example `common/national_focus`. Every refusal begins with it.
+    pub source: view str
+    /// The country whose words count where the game asks the player's own: for equipment, continents, traits and hidden countries. 0: none.
+    pub perspective: u32
+    /// Whether events may be asked for (`Missing.events`). Without it an effect that fires an event is refused, as in most windows.
+    pub events: bool = false
+    /// Marks the names of equipment, modules, sub units, buildings, tactics and technologies, so that `spans` finds them.
+    pub links: bool = false
+    /// Whether the player sees divisions as NATO symbols: the small icon of a kind of units has a frame for each.
+    pub nato_counters: bool = false
+}
+pub fn Telling.of(texts: script.texts.Texts, lent: Lent, source: str, perspective: u32) -> Telling from { texts, lent, source } { Telling { texts, lent, source, perspective } }
+
+/// A description, and how often something could not be said for which reason: `common/national_focus effect KEY: key KEY: why`.
+@derive(Eq, Default)
+pub struct Description { pub text: str, pub refusals: std.BTreeMap<str, u64> }
+
+/// What the effects do, told in the first scope of `graph`. Targets that the effects save stay in it, for the effects that follow.
+pub fn Telling.describe(telling: Telling, mut d: Describer, mut x: script.texts.Expander, effects: [content.parser.Item], mut graph: script.triggers.EventScopes) -> Description {
+    let w = Work.open(mut d, mut x, std.mem.replace(mut graph, script.triggers.EventScopes.new([])))
+    let text = telling.whole_description(mut w, effects)
+    text = telling.finish(mut w, text)
+    let (after, refusals) = w.close(mut d, mut x)
+    graph = after
+    Description { text, refusals: counted(refusals) }
+}
+/// Ends a description whose graph nobody wants.
+fn Telling.described(telling: Telling, mut w: Work, mut d: Describer, mut x: script.texts.Expander, move told: str) -> Description {
+    let text = telling.finish(mut w, told)
+    let (_, refusals) = w.close(mut d, mut x)
+    Description { text, refusals: counted(refusals) }
+}
+
+/// The same inside a text that is being told, such as the range of a power balance: the temporary variables of `x` count before and after. `unsaid`
+/// takes the reason of every effect that can't be said, as often as it comes.
+pub fn Telling.describe_inside(telling: Telling, mut d: Describer, mut x: script.texts.Expander, effects: [content.parser.Item], graph: script.triggers.EventScopes, mut unsaid: Vec<str>) -> str fails { content.Refused } {
+    if graph.scopes.is_empty() { fail refused("effects need an event scope") }
+    let w = Work.open(mut d, mut x, graph.clone())
+    w.nested = w.outer is .Some(_)
+    w.session = w.outer.clone()
+    let text = telling.whole_description(mut w, effects)
+    text = telling.finish(mut w, text)
+    if w.nested { w.outer = std.mem.replace(mut w.session, .None) }
+    let (_, refusals) = w.close(mut d, mut x)
+    counted(refusals).for_each { why, count => for _ in 0..count { unsaid.push(why.clone()) } }
+    text
+}

@@ -603,6 +603,68 @@ fn question(turn: usize, part: usize, count: usize) -> usize {
     (turn * 4 + part) * 7919 % count
 }
 
+fn opening(wanted: &Wanted<'_>, frame: &DecodedFrame, scripted: &ScriptedContent, held: &[Block]) -> Result<(), String> {
+    let gathered = gather(&GatherOptions { game_dir: wanted.game.clone(), user_dir: wanted.stack.clone().unwrap_or_else(|| wanted.user.clone()), cache_dir: wanted.cache.join("stack"), dlc_order: None }).map_err(|why| why.to_string())?;
+    let begun = process_ns();
+    let _ = shared_key_names(&gathered.layers, content_reader_defines::defines::read).map_err(|why| why.to_string())?;
+    let names = process_ns() - begun;
+    let content = ResolvedContent { layers: gathered.layers, stats: gathered.stats, changed: gathered.changed, notes: gathered.notes };
+    let begun = process_ns();
+    let fresh = ScriptedContent::read_triggers_only(Arc::new(content), scripted.recorded_language.clone())?;
+    let read = process_ns() - begun;
+    triggers::inputs::unrecorded(|| {
+        let world = fresh.recorded_world(frame)?;
+        let scope = Scopes::of(scopes(frame)[0]);
+        let pass = || {
+            let begun = process_ns();
+            for block in held {
+                let _ = Evaluator::new(&world, None).evaluate(&block.items, scope);
+            }
+            process_ns() - begun
+        };
+        let (first, second, third) = (pass(), pass(), pass());
+        let warm = second.min(third);
+        eprintln!("opening, nothing read before but the names of keys ({} ms): {} ms of processor time to read the content, {} ms more for what the first questions load ({} and {warm} ns over all blocks)", names / 1_000_000, read / 1_000_000, first.saturating_sub(warm) / 1_000_000, first);
+        Ok(())
+    })
+}
+
+fn kept_over(before: &DecodedFrame, frame: &DecodedFrame, scripted: &ScriptedContent, held: &[Block]) -> Result<(), String> {
+    use triggers::inputs;
+    let (then, world) = inputs::unrecorded(|| Ok::<_, String>((scripted.recorded_world(before)?, scripted.recorded_world(frame)?)))?;
+    let scope = Scopes::of(scopes(before)[0]);
+    let between = inputs::Between::new(before, frame);
+    let since = inputs::Since::span(frame.branch, before.hour, frame.hour, Some(frame), &between);
+    let (mut same, mut confirm, mut again, mut warm, mut reads) = (0_u64, 0_u64, 0_u64, 0_u64, 0_usize);
+    for block in held {
+        let ask = |world: &World<'_>| Evaluator::new(world, None).evaluate(&block.items, scope);
+        let (_, kept) = inputs::capture(before, || ask(&then));
+        let _ = inputs::unrecorded(|| ask(&world));
+        reads += kept.keys().count();
+        let mut spent = [u64::MAX; 2];
+        let mut confirmed = false;
+        for _ in 0..3 {
+            let mut kept = kept.clone();
+            let begun = thread_cycles();
+            confirmed = kept.confirm_since(frame, Some(&since), |key| match key {
+                inputs::Key::World(query) => Some(world.reread(query)),
+                inputs::Key::Scopes(query) => Some(world.recorded().reread(query)),
+                _ => None,
+            });
+            let done = thread_cycles();
+            let _ = inputs::unrecorded(|| ask(&world));
+            let asked = thread_cycles();
+            spent = [spent[0].min(done - begun), spent[1].min(asked - done)];
+        }
+        same += u64::from(confirmed);
+        confirm += spent[0];
+        warm += spent[1];
+        again += if confirmed { 0 } else { spent[1] };
+    }
+    eprintln!("kept over the hour: {reads} reads noted, {same} of {} answers confirmed, {confirm} cycles to find out and {again} to ask the others again, against {warm} to ask them all", held.len());
+    Ok(())
+}
+
 pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
     content_reader_layers::set_install_dirs(wanted.game.clone(), wanted.user.clone());
     content_reader_layers::content::set_hash_cache_dir(wanted.cache.join("hashes"));
@@ -635,7 +697,9 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
             Ok((blocks, Some((ScriptedContent::read(Arc::new(content), language)?, Arc::new(words)))))
         })?;
         let (blocks, own) = &made;
+        let begun = process_ns();
         let recorded = game_text::scoped(&text, || text.catalogue.scripted_content())?;
+        eprintln!("the scripted content took {} ms of processor time", (process_ns() - begun) / 1_000_000);
         let layers = own.as_ref().map_or(&text.catalogue.content.layers, |(scripted, _)| &scripted.layers.layers);
         let (database, catalog) = game_text::scoped(&text, || -> Result<_, String> {
             let names = shared_key_names(layers, content_reader_defines::defines::read).map_err(|why| why.to_string())?;
@@ -653,6 +717,7 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
         }
         if wanted.speed {
             let mut costs = Vec::new();
+            let (mut before, mut last) = (None, None);
             for (turn, &hour) in hours.iter().enumerate() {
                 let some: Vec<TableId> = triggers::RECORDED_TABLES.to_vec();
                 let begun = process_ns();
@@ -670,8 +735,9 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                         costs.push([read, made - begun, asked - made]);
                         if turn + 1 == hours.len() {
                             let mut least = vec![[u64::MAX; 3]; held.len()];
-                            for _ in 0..5 {
-                                for (at, block) in held.iter().enumerate() {
+                            for round in 0..5 {
+                                let started = process_ns();
+                                for (at, block) in held.iter().enumerate().flat_map(|own| [own, own]) {
                                     let begun = thread_cycles();
                                     let _ = Evaluator::new(&world, None).evaluate(&block.items, scope);
                                     let evaluated = thread_cycles();
@@ -683,6 +749,7 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                                         *least = (*least).min(spent);
                                     }
                                 }
+                                eprintln!("round {round} over all blocks took {} ms of processor time", (process_ns() - started) / 1_000_000);
                             }
                             let mut told = String::new();
                             for (at, (block, least)) in held.iter().zip(&least).enumerate() {
@@ -693,6 +760,13 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                         eprintln!("speed {hour}: read {read} ns, world {}, four questions {} ({})", made - begun, asked - made, answers.iter().map(|value| ended(value, &mut String::new())).collect::<String>());
                         Ok(())
                     })
+                })?;
+                before = last.replace(frame);
+            }
+            if let (Some(before), Some(last)) = (&before, &last) {
+                game_text::scoped(&text, || {
+                    opening(wanted, last, scripted, &blocks.conditions.held)?;
+                    kept_over(before, last, scripted, &blocks.conditions.held)
                 })?;
             }
             for (at, what) in ["nanoseconds of all threads to read an hour", "cycles for its world", "cycles for the first four questions"].into_iter().enumerate() {

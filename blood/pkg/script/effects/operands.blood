@@ -1,0 +1,169 @@
+/// Recorded rows that only effects ask for. They are not in the triggers' `World`, because that is read for every hour of a drag, and hardly any
+/// hour of it has effects to tell.
+namespace script.effects
+
+/// The tables that can be asked for. A row type that is not among them stands in the triggers' `TABLES`.
+priv const OPERAND_TABLES: [record.tables.Table; 23] = [
+    .AirWings, .AvailableAdvisors, .AvailableEquipmentVariants, .CapturedOperativeReferences, .CountryWargoals, .DecisionRandomItems, .Decisions, .DivisionStatus
+    .OccupationSettings, .OperativeMemberships, .PowerBalanceRanges, .ProjectPrograms, .ProvinceUnitOrder, .RaidFacilities, .RailwayGunCounterInputs, .RelationLinks
+    .TaskForces, .TechSharingGroups, .TechSharingMembers, .TimedIdeas, .VariantDefinitions, .VariantUpgrades, .WargoalTargets
+]
+priv fn operand_place(table: record.tables.Table) -> Option<u64> { OPERAND_TABLES.find_index { own => own == table } }
+
+/// The rows of the tables that descriptions have asked for, at one hour. All threads may share it; only its owner reads into it.
+@derive(Default)
+pub struct Operands {
+    /// Nothing: no table was read yet.
+    priv read_at: Option<i32>
+    priv source: Option<script.triggers.Source>
+    /// Of each of `OPERAND_TABLES`: nothing while nobody has asked for it.
+    priv standings: Vec<Option<script.triggers.TableState>>
+    /// In which hours the rows hold.
+    priv held: Vec<record.hour.Held>
+    air_wings: Vec<record.tables.domains.air.AirWingRow>
+    available_advisors: Vec<record.tables.domains.intelligence.AvailableAdvisorRow>
+    available_equipment_variants: Vec<record.tables.domains.economy.AvailableEquipmentVariantRow>
+    captured_operative_references: Vec<record.tables.domains.intelligence.CapturedOperativeReferenceRow>
+    country_wargoals: Vec<record.tables.domains.wars.CountryWargoalRow>
+    decision_random_items: Vec<record.tables.domains.politics.DecisionRandomItemRow>
+    decisions: Vec<record.tables.domains.politics.DecisionRow>
+    division_status: Vec<record.tables.domains.land.DivisionStatusRow>
+    occupation_settings: Vec<record.tables.domains.politics.OccupationSettingsRow>
+    operative_memberships: Vec<record.tables.domains.intelligence.OperativeMembershipRow>
+    power_balance_ranges: Vec<record.tables.domains.politics.PowerBalanceRangeRow>
+    project_programs: Vec<record.tables.domains.projects.ProjectProgramRow>
+    province_unit_order: Vec<record.tables.domains.presentation.ProvinceUnitOrderRow>
+    raid_facilities: Vec<record.tables.domains.projects.RaidFacilityRow>
+    railway_gun_counter_inputs: Vec<record.tables.domains.presentation.RailwayGunCounterInputRow>
+    relation_links: Vec<record.tables.domains.politics.RelationLinkRow>
+    task_forces: Vec<record.tables.domains.naval.TaskForceRow>
+    tech_sharing_groups: Vec<record.tables.domains.politics.TechSharingGroupRow>
+    tech_sharing_members: Vec<record.tables.domains.politics.TechSharingMemberRow>
+    timed_ideas: Vec<record.tables.domains.politics.TimedIdeaRow>
+    variant_definitions: Vec<record.tables.domains.economy.VariantDefinitionRow>
+    variant_upgrades: Vec<record.tables.domains.economy.VariantUpgradeRow>
+    wargoal_targets: Vec<record.tables.domains.wars.WargoalTargetRow>
+}
+pub fn Operands.nothing() -> Operands { Operands { standings: Vec.filled(OPERAND_TABLES.len(), .None), held: Vec.filled(OPERAND_TABLES.len(), record.hour.Held.at(0)), ..Operands.default() } }
+/// The hour of the rows.
+pub fn Operands.hour(own: Operands) -> Option<i32> { own.read_at }
+/// Whether the table was read, or refused.
+pub fn Operands.has(own: Operands, table: record.tables.Table) -> bool { operand_place(table) is .Some(place) && own.standings[place] is .Some(_) }
+/// Whether the table can be believed. Nothing: nobody has read it.
+fn Operands.state(own: Operands, table: record.tables.Table) -> Option<view script.triggers.TableState> from { own } {
+    let .Some(place) = operand_place(table) else { return .None }
+    if own.standings[place] is .Some(state) { .Some(state) } else { .None }
+}
+/// For a small made-up hour: rows put in by hand hold when their table is told to be complete.
+fn Operands.made_up(hour: i32, tables: [record.tables.Table]) -> Operands {
+    let own = Operands.nothing()
+    own.read_at = .Some(hour)
+    for table in tables { own.set_state(table, .Complete) }
+    own
+}
+priv fn Operands.set_state(mut own: Operands, table: record.tables.Table, move state: script.triggers.TableState) { if operand_place(table) is .Some(place) { own.standings[place] = .Some(state) } }
+
+/// Afterwards it has `tables` and those it had before, all at the hour of `at`: call it with `[]` for a new hour. Tables in which nothing has
+/// changed between the hours are not read again. A table that can't be read refuses only itself. `_floor`: see `World.read`; no table here asks when it was read last.
+pub fn Operands.read(mut own: Operands, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, _floor: i32, tables: [record.tables.Table]) needs { record.file.Reading, std.tasks.Tasks } {
+    let asked: Vec<bool> = [state is .Some(_) for state in own.standings]
+    for table in tables { if operand_place(table) is .Some(place) { asked[place] = true } }
+    let before = std.mem.replace(mut own, Operands.nothing())
+    own.read_at = .Some(at.hour)
+    let .Some(run) = on.run(at.run) else {
+        for place in 0..asked.len() { if asked[place] { own.set_state(OPERAND_TABLES[place], .Unavailable { reason: "the recording has no run ${at.run}" }) } }
+        return
+    }
+    if on.container.runs.find_index({ one => one.run == at.run }) is .Some(place) && on.container.runs[place].directory is .Some(directory) { own.source = .Some(script.triggers.Source { run: at.run, directory }) }
+    let wanted: Vec<u64> = []
+    for place in 0..asked.len() {
+        if !asked[place] { continue }
+        if own.source is .None || own.source != before.source || before.standings[place] is .None || !before.held[place].holds(at.hour) {
+            wanted.push(place)
+            continue
+        }
+        before.hand_over(OPERAND_TABLES[place], mut own)
+        own.standings[place] = before.standings[place].clone()
+        own.held[place] = before.held[place]
+    }
+    if wanted.is_empty() { return }
+    let parts: Vec<record.hour.Part> = [record.hour.Part.whole(OPERAND_TABLES[place]) for place in wanted]
+    let read = record.hour.rows_with(on, kept, run, parts, at.hour)
+    let next: u64 = 0
+    for found in move read {
+        let place = wanted[next]
+        next += 1
+        let table = OPERAND_TABLES[place]
+        let record.hour.Found { rows, held } = move found
+        own.held[place] = held
+        match move rows {
+            .Ok(table_rows) => {
+                let record.hour.TableRows { keys, rows: listed, columns } = move table_rows
+                own.set_state(table, .Complete)
+                own.take(table, script.triggers.Cut { keys, rows: listed, columns }) catch { record.Invalid { why } => own.set_state(table, .Unavailable { reason: "${table.name()}: $why" }) }
+            }
+            .Err(refused) => own.set_state(table, match refused {
+                .Unavailable { reason, .. } => .Unavailable { reason: reason.clone() }
+                .NotRecorded { capture, .. } => .NotRecorded { capture }
+                .Truncated { missing, .. } => .Truncated { missing }
+            })
+        }
+    }
+}
+
+priv fn Operands.take(mut own: Operands, table: record.tables.Table, cut: script.triggers.Cut) fails { record.Invalid } {
+    match table {
+        .AirWings => { own.air_wings = script.triggers.typed(cut)? }
+        .AvailableAdvisors => { own.available_advisors = script.triggers.typed(cut)? }
+        .AvailableEquipmentVariants => { own.available_equipment_variants = script.triggers.typed(cut)? }
+        .CapturedOperativeReferences => { own.captured_operative_references = script.triggers.typed(cut)? }
+        .CountryWargoals => { own.country_wargoals = script.triggers.typed(cut)? }
+        .DecisionRandomItems => { own.decision_random_items = script.triggers.typed(cut)? }
+        .Decisions => { own.decisions = script.triggers.typed(cut)? }
+        .DivisionStatus => { own.division_status = script.triggers.typed(cut)? }
+        .OccupationSettings => { own.occupation_settings = script.triggers.typed(cut)? }
+        .OperativeMemberships => { own.operative_memberships = script.triggers.typed(cut)? }
+        .PowerBalanceRanges => { own.power_balance_ranges = script.triggers.typed(cut)? }
+        .ProjectPrograms => { own.project_programs = script.triggers.typed(cut)? }
+        .ProvinceUnitOrder => { own.province_unit_order = script.triggers.typed(cut)? }
+        .RaidFacilities => { own.raid_facilities = script.triggers.typed(cut)? }
+        .RailwayGunCounterInputs => { own.railway_gun_counter_inputs = script.triggers.typed(cut)? }
+        .RelationLinks => { own.relation_links = script.triggers.typed(cut)? }
+        .TaskForces => { own.task_forces = script.triggers.typed(cut)? }
+        .TechSharingGroups => { own.tech_sharing_groups = script.triggers.typed(cut)? }
+        .TechSharingMembers => { own.tech_sharing_members = script.triggers.typed(cut)? }
+        .TimedIdeas => { own.timed_ideas = script.triggers.typed(cut)? }
+        .VariantDefinitions => { own.variant_definitions = script.triggers.typed(cut)? }
+        .VariantUpgrades => { own.variant_upgrades = script.triggers.typed(cut)? }
+        .WargoalTargets => { own.wargoal_targets = script.triggers.typed(cut)? }
+        _ => ()
+    }
+}
+priv fn Operands.hand_over(mut before: Operands, table: record.tables.Table, mut own: Operands) {
+    match table {
+        .AirWings => { own.air_wings = std.mem.take(mut before.air_wings) }
+        .AvailableAdvisors => { own.available_advisors = std.mem.take(mut before.available_advisors) }
+        .AvailableEquipmentVariants => { own.available_equipment_variants = std.mem.take(mut before.available_equipment_variants) }
+        .CapturedOperativeReferences => { own.captured_operative_references = std.mem.take(mut before.captured_operative_references) }
+        .CountryWargoals => { own.country_wargoals = std.mem.take(mut before.country_wargoals) }
+        .DecisionRandomItems => { own.decision_random_items = std.mem.take(mut before.decision_random_items) }
+        .Decisions => { own.decisions = std.mem.take(mut before.decisions) }
+        .DivisionStatus => { own.division_status = std.mem.take(mut before.division_status) }
+        .OccupationSettings => { own.occupation_settings = std.mem.take(mut before.occupation_settings) }
+        .OperativeMemberships => { own.operative_memberships = std.mem.take(mut before.operative_memberships) }
+        .PowerBalanceRanges => { own.power_balance_ranges = std.mem.take(mut before.power_balance_ranges) }
+        .ProjectPrograms => { own.project_programs = std.mem.take(mut before.project_programs) }
+        .ProvinceUnitOrder => { own.province_unit_order = std.mem.take(mut before.province_unit_order) }
+        .RaidFacilities => { own.raid_facilities = std.mem.take(mut before.raid_facilities) }
+        .RailwayGunCounterInputs => { own.railway_gun_counter_inputs = std.mem.take(mut before.railway_gun_counter_inputs) }
+        .RelationLinks => { own.relation_links = std.mem.take(mut before.relation_links) }
+        .TaskForces => { own.task_forces = std.mem.take(mut before.task_forces) }
+        .TechSharingGroups => { own.tech_sharing_groups = std.mem.take(mut before.tech_sharing_groups) }
+        .TechSharingMembers => { own.tech_sharing_members = std.mem.take(mut before.tech_sharing_members) }
+        .TimedIdeas => { own.timed_ideas = std.mem.take(mut before.timed_ideas) }
+        .VariantDefinitions => { own.variant_definitions = std.mem.take(mut before.variant_definitions) }
+        .VariantUpgrades => { own.variant_upgrades = std.mem.take(mut before.variant_upgrades) }
+        .WargoalTargets => { own.wargoal_targets = std.mem.take(mut before.wargoal_targets) }
+        _ => ()
+    }
+}

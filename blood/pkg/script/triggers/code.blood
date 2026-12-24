@@ -142,7 +142,7 @@ priv fn Code.meaning_of(code: Code, node: Node, words: content.script.Vocabulary
     let .Some(own) = node.key else { return (.Keyless, .None) }
     let word = code.text(node.word)
     if word.len() > 0 {
-        let coded = words.trigger(word) catch { _ => return (.Open, .None) }
+        let coded = words.trigger(word) catch { content.Refused { .. } => return (.Open, .None) }
         if coded is .Some(token) { return (.Coded { token, mask: mask_of(words, token) }, .None) }
     }
     if node.held is .Entries(_) {
@@ -198,7 +198,13 @@ fn Given.settled(given: Given, place: Place, mut notes: Notes) -> Option<Option<
         .Nothing => .Some(.None)
         .Scope(at) => {
             let named: view Named = given.code_of(place.home).scopes[at.to_u64()]
-            if named.tag is .Some(tag) && given.world.country(mut notes, tag) is .None { return .None }
+            if named.tag is .Some(tag) {
+                // Whoever looks further notes what was missing.
+                notes.deferred += 1
+                let found = given.world.country(mut notes, tag) is .Some(_)
+                notes.deferred -= 1
+                if !found { return .None }
+            }
             .Some(.Some(.Scope(named.scope.clone())))
         }
     }
