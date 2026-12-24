@@ -1,0 +1,43 @@
+commit     f80c3ca860 on blood/K1, with the joined branch and blood/Z4 (b11e3334d2 and what followed) merged in. After the comparisons only a control of Z4 and this file changed
+reference  blood/K1-reference: blood/Z6-recorder at 92e1b11778 with the example `rows` of trace-replay, laid in by blood/apps/parity/K1/reference.py, built on Boat
+compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1. The patched compiler (PATCHED=1) checks the tree, passes the tests and built
+           the DLLs that were played
+reader     nobody has read it yet
+
+COMPARED WITH RUST'S CODE, both programs on Boat (Wine 9), python3 compare.py RUST OURS OUT ..
+  --rows ROWS --seeds 200 --hours 80          432000 hours of 27 tables. Places that differ: 0
+  --game hoi4.exe --trace day.trace --captures 25 --damaged 60 --rate 5000
+                                              32883 lines of raw reads. Places that differ: 0
+  --looks 300 --seeds 200                     60000 looks. Looks that differ: 0
+     5905153 values: Rust touched and read, Blood touched and read; 5640688: both carried; 79454: Rust read again though nothing touched it, Blood carried
+  --spreads 400                               400 lines of spreads. Places that differ: 0
+ROWS are 17 tables as R1's Rust program wrote them from real recordings. "27 tables" are those in the ways of telling that suit them.
+In about a third of the hours of 14 of the 27 ours tells less than Rust. The recording holds the same after each. It was not looked into why Rust tells more there.
+
+PLAYED IN Z4'S TEST GAME, on this computer, DLLs built on Boat
+  python blood/parity/K1/run.py play HOST DLL OUT      86 scenarios: 1157 PASS, 0 FAIL      (the reader carries by two watches and takes names as kept texts)
+  the same scenarios with Z4's own reader              86 scenarios: 1157 PASS, 0 FAIL      (because this unit changed Z4's shells, gate, files and thread records)
+  the DLL as it ships, for an old processor: its exports, no AVX but in the frames, no way to call an address, no thread of Blood's: all PASS
+  NOT PLAYED again: Z4's still-* (how long the game stands still), hooks.py, its 106 controls (each still finds its place; one had lost it and was mended and
+  played), the variants generic, scrubbed and guarded of the scenarios, the stand-in for the game's script, and today's command line on our files
+
+WRONG VALUES, each in a program of its own
+  found by the comparison (18): timing: touches of some objects forgotten, a touch of the coming look ignored, touches lost when room is made, a wrong rank of a
+    percentile. projection: a changed text not seen, a gone row not told, columns called kept that changed, something carried over a gap, a doubled key, joined
+    ranges cut short, gone keys kept, a first hour refused, a torn count believed. raw: the rest of an array behind a missing page lost, a fault not noted, the places of an added
+    log (it doesn't end), an index that lacks lines
+  found by the scenarios (8 controls in run.py): touches forgotten, touched too early, everything vouched for, values remembered that were never staged, texts over each other (crash),
+    the wait and the game's work counted as ours, only the first call timed
+  found by unit tests only: a touch beyond the room, a read longer than what was copied, an index of another path taken for this one. Nothing in the comparison
+    asks for these. All of collector/memory's Withheld (wrong table, somebody else's site), the nesting of table times, rounding, ranges by owner, faults left from the last hour,
+    a forgotten object that counts as known
+
+tests: 39 of 39 in pkg/collector on Boat: plain, PATCHED=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic. check and lint end without an error for the collector.
+torn counts: 1 test asks for 4 GB by a length that isn't there; the log takes less than 2 MB. The walk fails when a damaged hour asks for more than twice a sound one.
+public functions: each is called by a test, the comparison or the scenarios. Only by unit tests: Withheld.*, TableTimes.*, Watch.touch_also, Watch.touch_every, Log.fail_tables,
+  Log.spans, Held.is_carried, Held.vouch, Held.forget, Keys.stands, Keys.forget, Range.one, Range.from_owner, Record.numbers, Record.ids, Told.put, missed.
+catch_unwind: none in the ten Rust crates.
+not compared with Rust: hook_timing of the status, whose numbers are estimates of a clock (the scenario `times` holds them against what the game did), and the witness as
+  C writes it with more than one record (R1 compared the bytes of a record; a unit test decodes a bundle).
+speed: not timed. That a touch is two stores and a look-up was read, not measured. Z4's `run.py cost` has not been run since the shells time one call in 4,096.
+not ported, because it has no user in the port: see "Where the rest of the ten crates is" in notes/units/K1.md.
