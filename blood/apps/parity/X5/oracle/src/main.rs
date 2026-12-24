@@ -1,4 +1,3 @@
-//! What the app's own libraries answer, one line for each case. `x5-oracle answers CASES OUT`, `x5-oracle pixels LIST FOLDER`.
 #![allow(clippy::all, clippy::pedantic, dead_code, unused)]
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -29,13 +28,11 @@ fn floats(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_bits().to_le_bytes()).collect()
 }
 
-/// A damaged Vorbis file can make sums that are no number. Rust leaves the bits of such a NaN open, so all count as one.
 fn plain(mut samples: Vec<f32>) -> Vec<f32> {
     for s in &mut samples { if s.is_nan() { *s = f32::from_bits(0x7fc0_0000) } }
     samples
 }
 
-/// `flip:AT:MASK`, `cut:LENGTH`, `add:BYTE:COUNT`, `fill:AT:COUNT:BYTE`, joined by `;`. Places count modulo the length.
 fn changed(mut bytes: Vec<u8>, recipe: &str) -> Vec<u8> {
     for step in recipe.split(';').filter(|s| !s.is_empty() && *s != "-") {
         let parts: Vec<&str> = step.split(':').collect();
@@ -137,7 +134,6 @@ fn png_write(bytes: &[u8], arg: &str) -> Result<String, String> {
     Ok(format!("{} {}", out.len(), hex(&out)))
 }
 
-/// Every frame is the same picture, turned upside down by its bytes when the frame's number is odd.
 fn frame(data: &[u8], index: usize) -> Vec<u8> {
     if index % 2 == 0 { data.to_vec() } else { data.chunks_exact(4).rev().flatten().copied().collect() }
 }
@@ -178,7 +174,6 @@ fn webp_write(bytes: &[u8], arg: &str) -> Result<String, String> {
     Ok(format!("{} {}", out.len(), hex(&out)))
 }
 
-/// As the ZIP reader asks for a member: sixteen KiB in, sixty-four out, until `size` bytes are there.
 fn inflate(bytes: &[u8], arg: &str) -> Result<String, String> {
     use miniz_oxide::{DataFormat, MZFlush, MZStatus, inflate::stream::{InflateState, inflate}};
     let size: usize = option(arg, "size").unwrap().parse().unwrap();
@@ -197,6 +192,31 @@ fn inflate(bytes: &[u8], arg: &str) -> Result<String, String> {
         if result.status != Ok(MZStatus::Ok) || (result.bytes_consumed == 0 && result.bytes_written == 0 && to == bytes.len()) { break }
     }
     Ok(format!("{} {} {}", out.len(), hex(&out), hex(calls.as_bytes())))
+}
+
+fn zstd(raw: &[u8], arg: &str) -> Result<String, String> {
+    use engine_allocation::zstd::{Compressor, Decompressor, bound};
+    let level = option(arg, "level").unwrap().parse().unwrap();
+    let mut c = Compressor::new(level).unwrap();
+    c.cap_window(level, option(arg, "window").unwrap().parse().unwrap()).unwrap();
+    if option(arg, "far").is_some() { c.enable_ldm().unwrap() }
+    c.disable_content_size().unwrap();
+    let base = raw.len() / 3;
+    let mut said = String::new();
+    for _ in 0..2 {
+        let (mut out, want) = match option(arg, "way").unwrap() {
+            "whole" => { let mut out = Vec::with_capacity(bound(raw.len())); c.compress_append(raw, &mut out).unwrap(); (out, raw) }
+            "long" => { let mut out = Vec::with_capacity((raw.len() / 8).clamp(64 << 10, 512 << 10)); c.compress_stream(raw, &mut out).unwrap(); (out, raw) }
+            "on" => { let mut out = Vec::new(); assert!(c.compress_prefixed_while(&raw[..base], &raw[base..], &mut out, &mut || true).unwrap()); (out, &raw[base..]) }
+            other => panic!("way {other}"),
+        };
+        write!(said, "{} {} ", out.len(), hex(&out)).unwrap();
+        if let Some(at) = option(arg, "break") { let at = at.parse::<usize>().unwrap() % out.len(); out[at] ^= 0x10 }
+        let (mut d, mut back) = (Decompressor::new().unwrap(), Vec::with_capacity(want.len()));
+        let done = if option(arg, "way") == Some("on") { d.decompress_append_prefixed(&raw[..base], &out, &mut back) } else { d.decompress_append(&out, &mut back) };
+        match done { Ok(_) => write!(said, "{} {} ", back.len(), hex(&back)).unwrap(), Err(e) => write!(said, "{} ", e.name()).unwrap() }
+    }
+    Ok(said.trim_end().to_owned())
 }
 
 fn pcm(pcm: content_reader_sound::wav::Pcm) -> String {
@@ -220,6 +240,7 @@ fn stream(bytes: Vec<u8>) -> Result<String, String> {
 fn answer(kind: &str, arg: &str, bytes: Vec<u8>) -> Result<String, String> {
     match kind {
         "lz4" => { let out = lz4_flex::block::compress(&bytes); Ok(format!("{} {}", out.len(), hex(&out))) }
+        "zstd" => zstd(&bytes, arg),
         "png" => png_read(&bytes, arg),
         "picture" => picture(&bytes, arg),
         "jpeg" => native::jpeg(&bytes).map(|(w, h, c, k, s)| format!("{w} {h} {c} {k} {}", hex(&s))),
@@ -248,7 +269,6 @@ fn answers(cases: &str, out: &str) {
     }
 }
 
-/// Raw pixels for the encoders: width and height, then RGBA. The source is any picture that `image` or our JPEG reader reads.
 fn raw(list: &str, folder: &str) {
     std::fs::create_dir_all(folder).unwrap();
     for (index, line) in std::fs::read_to_string(list).unwrap().lines().enumerate() {
