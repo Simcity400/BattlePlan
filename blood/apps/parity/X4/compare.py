@@ -46,7 +46,7 @@ WRONG = [
     ("instances.blood", "let stride = edit.from.size(block.ty)", "let stride = edit.from.size(block.ty) + 16", "rows"),
     ("pass.blood", "anisotropy: if anisotropic { 16 }", "anisotropy: if anisotropic { 8 }", "asks"),
     ("effect.blood", "if made is .Ok(_) { continue }", "if made is .Ok(_) { return .None }", "note shader"),
-    ("order.blood", "SELECT => return [words[5], words[4], words[3]]", "SELECT => return [words[3], words[4], words[5]]", "words DIFFERENT order"),
+    ("order.blood", "for at in [5u64, 4, 3] {", "for at in [3u64, 4, 5] {", "words DIFFERENT order"),
     ("constants.blood", "DIVIDE => for k", "999 => for k", "words div for c"),
     ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
     ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
