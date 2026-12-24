@@ -157,10 +157,10 @@ priv fn is_spirv(words: [u8]) -> bool {
 /// places of a group so. Elsewhere the library translates them.
 pub fn Card.new_spirv(card: Card, label: str, words: [u8]) -> ShaderModule needs { Gpu } fails { CardFault } {
     if words.len() % 4 != 0 { fail CardFault { why: "SPIR-V of $label is cut inside a word" } }
+    if !is_spirv(words) { fail CardFault { why: "SPIR-V of $label does not hold together" } }
     let room = Room.open()
     defer Room.close(move room)
     if card.has(Feature.OWN_SPIRV) {
-        if !is_spirv(words) { fail CardFault { why: "SPIR-V of $label does not hold together" } }
         let module = Calls.create_own_shader(card.device, COwnSpirv { label: room.text(label), word_count: (words.len() / 4).to_u32(), words: room.bytes(words) })
         errdefer module.release()
         card.check()?
