@@ -1,0 +1,133 @@
+namespace record.columnar.writer
+
+priv const KINDS: [record.rows.Kind; 8] = [.U32, .I64, .OptionalI32, .Bool, .Bytes, .U32List, .Opaque, .U8]
+
+/// A row whose cells follow from two numbers, so that near numbers give cells that are nearly alike.
+priv fn cells_of(row: u64, hour: u64) -> record.rows.Cells {
+    let cells = record.rows.Cells.new()
+    let turn = row * 7 + hour
+    cells.push_number((row * 1_000 + turn / 3).to_i64())
+    cells.push_number(if turn % 5 == 0 { 0 - (turn * turn).to_i64() } else { row.to_i64() })
+    cells.push_optional(if (row + hour) % 4 == 0 { .None } else { .Some((hour / 4).to_i64()) })
+    cells.push_number((turn % 2).to_i64())
+    cells.push_bytes(std.bytes.of_str("text ${turn / 6}"))
+    let list: Vec<u8> = []
+    for i in 0..row % 5 + hour % 3 { list.push_u32_le((i * 900 + turn / 9).to_u32()) }
+    cells.push_bytes(list)
+    let nested = Vec.from_fn(60) { i => ((i * 31 + row) % 251).to_u8() }
+    nested[turn % 60] = hour.to_u8()
+    if row % 11 == 0 && hour % 2 == 0 { nested.clear() }
+    cells.push_bytes(nested)
+    if turn % 13 == 0 { cells.push(.Unrecorded, 0) } else { cells.push_number((hour % 3).to_i64()) }
+    cells
+}
+
+/// Whether a table holds exactly the rows of an hour.
+priv fn check_table(table: record.columnar.table.Table, texts: record.columnar.texts.Texts, rows: [u64], hour: u64) needs { std.test.Asserts } {
+    assert table.rows() == rows.len()
+    for row in rows {
+        let slot = table.find(uint.U128.from_u64(row * 3))
+        assert slot != record.columnar.table.NONE
+        let cells = cells_of(row, hour)
+        for column in 0..KINDS.len() {
+            let good = match table.value(slot, column) {
+                .Unrecorded => cells.states[column] == .Unrecorded
+                .Missing => cells.states[column] == .Missing
+                .Number(number) => cells.states[column] == .Value && cells.numbers[column] == number
+                .Text(id) => texts.at(id.to_u64()) == cells.bytes(column)
+                .List(bytes) => bytes == cells.bytes(column)
+            }
+            assert good
+        }
+    }
+}
+
+test "the table follows every hour, and another one that reads the sections holds the same" {
+    let writer = TableWriter.new(KINDS)
+    let reader = record.columnar.table.Table.new(KINDS)
+    let texts = record.columnar.texts.Texts.new()
+    let batch = Batch.new(KINDS, false)
+    let parts = record.columnar.section.Parts.new()
+    let scratch = record.columnar.section.Scratch.new()
+    let random = std.rand.seeded(3)
+    for hour in 0..60u64 {
+        // Rows come and go, and now and then they come in another order.
+        let rows = [row for row in 0..90u64 if (row * 13 + hour / 4) % 9 != 0]
+        if hour % 5 == 0 { for i in 0..rows.len() { rows.swap(i, random.below(rows.len())) } }
+        batch.clear()
+        for row in rows { batch.push(uint.U128.from_u64(row * 3), cells_of(row, hour))? }
+        let prepared = writer.prepare(mut texts, .Complete, batch)?
+        if prepared.section is .Some(section) {
+            parts.open(section, false)?
+            parts.run(section, KINDS, mut scratch, mut reader)?
+        }
+        writer.commit(.Some(move prepared), .Complete, true, .AsRead, hour.to_i32())?
+        check_table(writer.table(), texts, rows, hour)
+        check_table(reader, texts, rows, hour)
+        // The same rows once more change nothing.
+        assert writer.prepare(mut texts, .Complete, batch)?.section.is_none()
+    }
+}
+
+test "one value for most rows is written once" {
+    let writer = TableWriter.new([.OptionalI32])
+    let texts = record.columnar.texts.Texts.new()
+    let batch = Batch.new([.OptionalI32], true)
+    let cells = record.rows.Cells.new()
+    for row in 0..100u64 {
+        cells.clear()
+        cells.push_optional(.Some(row.to_i64()))
+        batch.push(uint.U128.from_u64(row), cells)?
+    }
+    let first = writer.prepare(mut texts, .Complete, batch)?
+    assert first.ops == record.columnar.section.INSERTS
+    writer.commit(.Some(move first), .Complete, true, .AsRead, 1)?
+    batch.clear()
+    batch.fill(0, .Some(70))?
+    let filled = writer.prepare(mut texts, .Changes { removed: [uint.U128.from_u64(3)] }, batch)?
+    assert filled.ops == record.columnar.section.FILLS | record.columnar.section.DELETES && filled.columns == [1]
+    assert filled.section is .Some(section) && section.len() < 32
+    writer.commit(.Some(move filled), .Complete, false, .At { hour: 9 }, 2)?
+    let table = writer.table()
+    assert table.rows() == 99 && table.value(4, 0) is .Number(number) && number == 70 && writer.last_read() == .Some(9)
+}
+
+test "a batch that contradicts itself is refused" {
+    let writer = TableWriter.new([.U8])
+    let texts = record.columnar.texts.Texts.new()
+    let batch = Batch.new([.U8], false)
+    let cells = record.rows.Cells.new()
+    cells.push_number(1)
+    batch.push(uint.U128.from_u64(5), cells)?
+    batch.push(uint.U128.from_u64(5), cells)?
+    assert (try writer.prepare(mut texts, .Complete, batch)) is .Err(record.Invalid { why }) && why == "An hour inserts a row key twice"
+    batch.clear()
+    batch.push(uint.U128.from_u64(5), cells)?
+    assert (try writer.prepare(mut texts, .Changes { removed: [uint.U128.from_u64(8)] }, batch)) is .Err(record.Invalid { why }) && why == "A removed row key is not held"
+    let some = writer.prepare(mut texts, .Partial, batch)?
+    assert (try writer.commit(.Some(some.clone()), .Complete, true, .AsRead, 1)) is .Err(record.Invalid { why }) && why == "A partial read and a truncated status come together"
+    writer.commit(.Some(some.clone()), .Truncated { missing: 4 }, true, .AsRead, 1)?
+    assert (try writer.commit(.None, .Truncated { missing: 4 }, true, .AsRead, 2)) is .Err(_)
+    let absent = record.rows.Cells.new()
+    absent.push(.Absent, 0)
+    batch.clear()
+    batch.push(uint.U128.from_u64(6), absent)?
+    assert (try writer.prepare(mut texts, .Partial, batch)) is .Err(record.Invalid { why }) && why == "A kept cell's row is not held"
+    batch.clear()
+    batch.push(uint.U128.from_u64(5), absent)?
+    assert writer.prepare(mut texts, .Changes { removed: [] }, batch)?.section.is_none()
+}
+
+test "a new text waits for its turn" {
+    let writer = TableWriter.new([.Bytes])
+    let texts = record.columnar.texts.Texts.new()
+    texts.build_if_missing()
+    let batch = Batch.new([.Bytes], false)
+    let cells = record.rows.Cells.new()
+    cells.push_bytes(b"one")
+    batch.push(uint.U128.ZERO, cells)?
+    assert (try writer.prepare_beside(texts, .Complete, batch)) is .Err(record.Invalid { why }) && why == "A new string is interned in table order"
+    let first = writer.prepare(mut texts, .Complete, batch)?
+    writer.commit(.Some(move first), .Complete, true, .AsRead, 1)?
+    assert writer.prepare_beside(texts, .Complete, batch)?.section.is_none() && texts.len() == 1 && writer.has_texts()
+}

@@ -1,0 +1,134 @@
+/// The number and list forms of the collector's journal. Everything begins where the one before ends, except bitmaps, which
+/// begin at a multiple of eight bytes from the start of their section.
+namespace record.columnar.leaf
+
+/// How a list of slots is written.
+const SLOT_DELTAS: u8 = 0
+const SLOT_BITMAP: u8 = 1
+/// How places in a list are written.
+const POSITION_BITMAP: u8 = 0
+const POSITION_RUNS: u8 = 1
+
+/// How many bytes `value` takes.
+@inline
+pub fn varint_len(value: u64) -> u64 { (63 - (value | 1).leading_zeros()) / 7 + 1 }
+
+/// `value` as a number that is small when it is near zero, and back.
+@inline
+pub fn unzigzag(wire: u64) -> i64 { (wire >> 1).to_i64() ^ (0i64).wrapping_sub((wire & 1).to_i64()) }
+
+/// How long each item is, from where each ends.
+pub fn put_lengths(mut out: std.bytes.Bytes, ends: [u32]) fails { record.Invalid } {
+    let start: u32 = 0
+    for end in ends {
+        if end < start { fail record.Invalid { why: "Cell ends decrease" } }
+        record.codec.push_varint_u64(mut out, (end - start).to_u64())
+        start = end
+    }
+}
+
+/// Keys, each as its distance from the one before.
+pub fn put_keys(mut out: std.bytes.Bytes, keys: [uint.U128]) {
+    let before = uint.U128.ZERO
+    for key in keys {
+        put_wide(mut out, wide_zigzag(key.wrapping_sub(before)))
+        before = key
+    }
+}
+
+/// A difference of two keys, small when they are near each other in either direction.
+pub fn wide_zigzag(difference: uint.U128) -> uint.U128 {
+    let twice = difference.shl(1)
+    if difference.high_u64() >> 63 == 0 { twice } else { twice.bit_not() }
+}
+
+pub fn wide_unzigzag(wire: uint.U128) -> uint.U128 {
+    let half = wire.shr(1)
+    if wire.is_odd() { half.bit_not() } else { half }
+}
+
+@inline
+pub fn put_wide(mut out: std.bytes.Bytes, value: uint.U128) {
+    if value.high_u64() == 0 { record.codec.push_varint_u64(mut out, value.low_u64()) } else { record.codec.push_varint(mut out, value) }
+}
+
+pub fn align(mut out: std.bytes.Bytes, width: u64) { while out.len() % width != 0 { out.push_byte(0) } }
+
+pub fn put_words(mut out: std.bytes.Bytes, words: [u64]) {
+    align(mut out, 8)
+    for word in words { out.push_u64_le(word) }
+}
+
+/// Slots that rise, as distances or as a bitmap, whichever is shorter.
+pub fn put_slots(mut out: std.bytes.Bytes, slots: [u32]) fails { record.Invalid } {
+    let deltas: u64 = 0
+    let next: u64 = 0
+    for slot in slots {
+        if slot.to_u64() < next { fail record.Invalid { why: "Slot list is not strictly ascending" } }
+        deltas += varint_len(slot.to_u64() - next)
+        next = slot.to_u64() + 1
+    }
+    let words = (next + 63) / 64
+    record.codec.push_varint_u64(mut out, slots.len())
+    if words * 8 + varint_len(words) + 7 < deltas {
+        out.push_byte(SLOT_BITMAP)
+        record.codec.push_varint_u64(mut out, words)
+        put_bitmap(mut out, words, slots)
+    } else {
+        out.push_byte(SLOT_DELTAS)
+        next = 0
+        for slot in slots {
+            record.codec.push_varint_u64(mut out, slot.to_u64() - next)
+            next = slot.to_u64() + 1
+        }
+    }
+}
+
+/// Places in a list of `of` items, as runs or as a bitmap, whichever is shorter.
+pub fn put_positions(mut out: std.bytes.Bytes, of: u64, positions: [u32]) fails { record.Invalid } {
+    let (count, bytes) = (0u64, 0u64)
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < positions.len() {
+        let start = positions[at].to_u64()
+        let length = run_at(positions, at)
+        if start < end || start + length > of { fail record.Invalid { why: "Positions are not ascending within their list" } }
+        bytes += varint_len(start - end) + varint_len(length - 1)
+        count += 1
+        end = start + length
+        at += length
+    }
+    let words = (of + 63) / 64
+    if words * 8 + 7 < bytes + varint_len(count) {
+        out.push_byte(POSITION_BITMAP)
+        put_bitmap(mut out, words, positions)
+        return
+    }
+    out.push_byte(POSITION_RUNS)
+    record.codec.push_varint_u64(mut out, count)
+    end = 0
+    at = 0
+    while at < positions.len() {
+        let start = positions[at].to_u64()
+        let length = run_at(positions, at)
+        record.codec.push_varint_u64(mut out, start - end)
+        record.codec.push_varint_u64(mut out, length - 1)
+        end = start + length
+        at += length
+    }
+}
+
+/// How many places from `at` on follow one another without a gap.
+priv fn run_at(positions: [u32], at: u64) -> u64 {
+    let length: u64 = 1
+    while at + length < positions.len() && positions[at + length].to_u64() == positions[at].to_u64() + length { length += 1 }
+    length
+}
+
+priv fn put_bitmap(mut out: std.bytes.Bytes, words: u64, bits: [u32]) {
+    align(mut out, 8)
+    let start = out.len()
+    out.resize(start + words * 8, 0)
+    let map = out.slice_mut(start, start + words * 8)
+    for bit in bits { map[bit.to_u64() / 8] |= 1u8 << (bit % 8).to_u8() }
+}
