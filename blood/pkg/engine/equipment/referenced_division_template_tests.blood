@@ -12,7 +12,7 @@ priv fn Made.battalion(mut made: Made, address: u64, token: u32, index: i32) {
     made.word(address, engine.army.SubUnitDefinition.VTABLE_RVA.at)
     made.half(address + engine.army.SubUnitDefinition.TOKEN.offset, token)
     made.byte(address + engine.army.SubUnitDefinition.IS_REAL.offset, 1)
-    made.number(address + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, index)
+    made.number(address + engine.army.SubUnitDefinition.DATABASE_INDEX.original, index)
 }
 fn Made.short_bytes(mut made: Made, address: u64, bytes: [u8]) {
     made.put(address, bytes)
@@ -37,7 +37,7 @@ priv fn templates_made() -> Made {
     made.number(TEMPLATE_AT + 0x1f4, -1)
     made.battalion(UNIT_GLOBAL, 777, 1)
     made.text(UNIT_GLOBAL + engine.army.SubUnitDefinition.NAME.offset, "infantry")
-    made.number(UNIT_GLOBAL + engine.army.SubUnitDefinition.CATEGORY.offset, 4)
+    made.number(UNIT_GLOBAL + engine.army.SubUnitDefinition.CATEGORY.original, 4)
     made.battalion(UNIT_LOCAL, 777, 1)
     made.room(UNIT_NULL, 0x600)
     made.word(UNIT_NULL, engine.army.SubUnitDefinition.NULL_VTABLE_RVA.at)
@@ -131,7 +131,7 @@ test "a kind of unit that the template names itself comes first, and one that is
     made.number(TEMPLATE_AT + ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset, 123)
     assert icons_of(made).rows[0].unit_type == 123
     made.number(TEMPLATE_AT + ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset, 0)
-    made.cut(UNIT_GLOBAL + engine.army.SubUnitDefinition.CATEGORY.offset)
+    made.cut(UNIT_GLOBAL + engine.army.SubUnitDefinition.CATEGORY.original)
     let read = icons_of(made)
     assert read.walk.outcome == .Rows(1) && read.rows[0].unit_type_failure == .Some("subunit category unreadable")
 }

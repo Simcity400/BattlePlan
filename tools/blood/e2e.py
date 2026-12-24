@@ -64,8 +64,11 @@ ROWS_FAR = 80
 REST = 600
 LOOK_AGAIN = 0.5
 SWINGING = 16
+CHANCE = 0.001
 FRAME = 1 / 30
 BETWEEN_FRAMES = 0.1
+FADES = 20
+NEW_VIEW = 10
 NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
@@ -95,6 +98,7 @@ class App:
         self.session = self.on_map = False
         self.server, self.asked = None, 0
         self.quiet = None
+        self.known = False
 
     def ask(self, words, keep=True):
         """Runs one command and returns its reply. The reply is kept unless it is only the harness's own."""
@@ -153,7 +157,7 @@ class App:
     def __enter__(self):
         wide, high = self.size
         started = self.told(["session", "start", "e2e", "--size", f"{wide}x{high}", "--scale", self.scale, "--scheme", self.scheme, "--idle", str(MINUTES)], keep=False)
-        self.session, self.card, self.process = True, started.get("gpu"), started["pid"]
+        self.session, self.card, self.process = True, started.get("gpu"), at_rest.Program(started["pid"])
         folders = [f"folders.{part}={folder}" for part, folder in (self.stack or {}).items()]
         if folders:
             self.told(["app", "settings", *(word for folder in folders for word in ("--set", folder)), "--session", "e2e"], keep=False)
@@ -196,7 +200,7 @@ class App:
         self.map_whole()
         until, last, before = time.monotonic() + REST, None, None
         while True:
-            if not at_rest.wait(self.process, REST):
+            if not self.process.rest(REST):
                 raise Refused(f"the program was still busy after {REST} s")
             shot = Path(self.own(["app", "shot"])["path"]).read_bytes()
             if shot in (last, before):
@@ -212,16 +216,25 @@ class App:
         Else the frame in which something arrives, and an animation starts, would depend on how busy the computer is."""
         self.quiet = None
         for _ in range(round(seconds / FRAME)):
-            if not at_rest.wait(self.process, REST, BETWEEN_FRAMES):
+            if not self.process.rest(REST, BETWEEN_FRAMES):
                 raise Refused(f"the program was still busy after {REST} s")
             self.own(["app", "wait", "--seconds", repr(FRAME)])
 
     def resting(self):
-        """The picture to keep. On the map what glides, the camera and the counters behind it, needs time to come to rest."""
+        """The picture to keep. What fades in or glides, a widget that has its data, the camera, the counters behind it, needs
+        time to come to rest. The map never rests, water and clouds go on, so there it is a fixed time: longer where the view is
+        new, because the ships and soldiers in it take some seconds to stand as they will."""
+        before = self.still()
         if self.on_map:
-            self.still()
-            self.run(3)
-        return self.still()
+            self.run(3 if self.known else NEW_VIEW)
+            self.known = True
+            return self.still()
+        for _ in range(FADES):
+            self.run(1)
+            if (after := self.still()) == before:
+                return after
+            before = after
+        raise Refused(f"the page still moved after {FADES} s of its own time")
 
     def step(self, words, fails=None):
         if words[:3] == ["app", "wait", "--seconds"]:
@@ -231,6 +244,7 @@ class App:
             self.still()
         self.quiet = None
         reply = self.ask([*words, "--session", "e2e"])
+        self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         if words[:2] == ["app", "show"] and reply.get("ok"):
             self.on_map = words[2] == "map"
         code = None if reply.get("ok") else reply["error"]["code"]
@@ -441,9 +455,17 @@ def fresh(folder):
 
 
 def freeze(run, script, program, look, target, held, kept, marks):
-    """Keeps what two runs of the Rust program both showed. What differs between them can't judge ours, so it is refused."""
+    """Keeps what two runs of the Rust program both showed. Where a few texels differ, because it is chance in the Rust program
+    which size of a portrait it scales or which way it rounds, both versions are kept, and ours may show either. More than
+    that, or a different word, can't judge ours, so it is refused."""
     card = run(script, program, look, fresh(held / "first"), marks)
     run(script, program, look, fresh(held / "second"), marks)
+    for name, path in agree.files(held / "first").items():
+        other = held / "second" / name
+        if path.suffix == ".png" and other.is_file():
+            one = agree.picture(path.read_bytes(), other.read_bytes(), name)
+            if 0 < one.differ <= one.compared["pixels"] * CHANCE:
+                shutil.copyfile(other, path.with_name(path.name + agree.OR))
     found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
     if found.differ:

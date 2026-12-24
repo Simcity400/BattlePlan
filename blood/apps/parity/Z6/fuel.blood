@@ -92,20 +92,23 @@ priv fn Hour.read_country(mut hour: Hour, entry: Entry, tables: Tables) needs { 
     let maximum = status.expect(Status.MAXIMUM, unreadable)?
     let lend_lease_gain = status.expect(Status.LEND_LEASE_GAIN, unreadable)?
 
-    let consumers = try read_consumers(status, entry.id)
-    match consumers {
-        .Ok(rows) => if hour.consumers_failed is .None { hour.consumers.append_copy(rows) }
-        .Err(engine.memory.Refused { why }) => fail_first(mut hour.consumers_failed, why)
+    // The collector reads nothing more for a table that has failed, so the trace may hold nothing more either.
+    if hour.consumers_failed is .None {
+        let consumers = try read_consumers(status, entry.id)
+        match consumers {
+            .Ok(rows) => hour.consumers.append_copy(rows)
+            .Err(engine.memory.Refused { why }) => fail_first(mut hour.consumers_failed, why)
+        }
     }
-    let sums = try read_day(status)
-    match sums {
-        .Ok(sums) => if hour.rows_failed is .None {
-            hour.rows.push(Row {
+    if hour.rows_failed is .None {
+        let sums = try read_day(status)
+        match sums {
+            .Ok(sums) => hour.rows.push(Row {
                 country: entry.id, country_instance: country.read(SURRENDER_TARGET), current, maximum, lend_lease_gain
                 gained: sums[0], consumed: sums[1], other: sums[2], received: [sums[3], sums[4], sums[5]]
             })
+            .Err(engine.memory.Refused { why }) => fail_first(mut hour.rows_failed, why)
         }
-        .Err(engine.memory.Refused { why }) => fail_first(mut hour.rows_failed, why)
     }
 }
 
