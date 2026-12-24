@@ -193,6 +193,7 @@ static void trap_for_good() {
     Player player;
     check(r.attach() && r.reads(), "ready");
     player.play(30);
+    wait_until([&] { return read_recording(r.replay).sessions.at(0).frames.size() >= 25; }, 30000);
     std::atomic<bool> go{false}, there{false};
     std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
     std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
