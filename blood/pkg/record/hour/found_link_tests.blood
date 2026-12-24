@@ -1,0 +1,156 @@
+/// Which branch a new one goes on from, a rule a case. blood/parity/for-merged.toml asks the Rust app about 200,000 more.
+namespace record.hour
+
+/// A branch of session 1 that recorded these hours without a break.
+priv fn branch(id: u64, first: i32, last: i32) -> BranchHours {
+    BranchHours { start: record.records.BranchStart { id, session: 1, loaded_hour: .None, first_hour: first, parent: .Unknown, reason: .LoadSignal }, first, last, recorded: [(first, last)] }
+}
+/// One that was loaded from the save of an hour.
+priv fn loaded(id: u64, hour: i32, first: i32) -> BranchHours {
+    let own = branch(id, first, first)
+    own.start.loaded_hour = .Some(hour)
+    own
+}
+
+/// `parent evidence [candidates] asked`: what is found when each branch's counters stand at the number that `clocks` gives it, and `own`'s at 50.
+priv fn found(earlier: [BranchHours], unseen: [(u64, i32, i32)], own: BranchHours, clocks: [(u64, u32)]) -> str {
+    let starts: Vec<u64> = [held.start.id for held in earlier]
+    for other in unseen { starts.push(other.0) }
+    starts.push(own.start.id)
+    let asked: Vec<str> = []
+    let link = found_link(earlier, unseen, starts, own, .Some(first_counters([.Some(50)])), { id, hour =>
+        asked.push("$id@$hour")
+        let known: Option<Counters> = .None
+        for clock in clocks { if clock.0 == id { known = .Some(first_counters([.Some(clock.1)])) } }
+        known
+    })
+    let parent: str = if link.parent is .Some(id) { "$id" } else { "-" }
+    let evidence: str = match link.evidence { .Counters => "counters", .Only => "only", .Process => "process", .Unrecorded => "unrecorded", .Unconfirmed => "unconfirmed", .Chosen => "chosen" }
+    "$parent $evidence [${std.text.join(["$id" for id in link.candidates], " ")}] ${std.text.join(asked, " ")}"
+}
+
+test "the branch that recorded the hour of the save is the parent when the counters allow it and no other" {
+    let one = branch(1, 100, 200)
+    assert found([one.clone()], [], loaded(5, 150, 151), [(1, 40)]) == "1 only [] 1@150"
+    // Two of them recorded it, and only the first can be meant.
+    assert found([one.clone(), branch(2, 120, 180)], [], loaded(5, 150, 151), [(1, 40), (2, 60)]) == "1 counters [] 1@150 2@150"
+    // Without a save it is the hour before the first one.
+    assert found([one.clone()], [], branch(5, 171, 180), [(1, 50)]) == "1 only [] 1@170"
+}
+
+test "where the counters don't decide, the last of the possible ones is the likeliest" {
+    let two = [branch(1, 100, 200), branch(2, 120, 180)]
+    assert found(two, [], loaded(5, 150, 151), [(1, 40), (2, 45)]) == "2 unconfirmed [1 2] 1@150 2@150"
+    assert found(two, [], loaded(5, 150, 151), [(1, 40)]) == "2 unconfirmed [1 2] 1@150 2@150"
+    assert found(two[..1], [], loaded(5, 150, 151), []) == "1 unconfirmed [1] 1@150"
+    // One that is contradicted counts only when all are.
+    assert found([two[0].clone(), two[1].clone(), branch(3, 100, 190)], [], loaded(5, 150, 151), [(1, 40), (2, 45), (3, 60)]) == "2 unconfirmed [1 2] 1@150 2@150 3@150"
+    assert found(two, [], loaded(5, 150, 151), [(1, 60), (2, 60)]) == "2 unconfirmed [1 2] 1@150 2@150"
+}
+
+test "a branch that nobody read may have recorded the hour too" {
+    let one = [branch(1, 100, 200)]
+    assert found(one, [(2, 140, 160)], loaded(5, 150, 151), [(1, 40)]) == "1 unconfirmed [1] 1@150"
+    assert found(one, [(2, 151, 160)], loaded(5, 150, 151), [(1, 40)]) == "1 only [] 1@150"
+    // One that began later can't be meant.
+    assert found(one, [(6, 140, 160)], loaded(5, 150, 151), [(1, 40)]) == "1 only [] 1@150"
+}
+
+test "an hour that only a gap names is not asked for" {
+    let holed = branch(1, 100, 200)
+    holed.recorded = [(100, 140), (160, 200)]
+    assert found([holed.clone()], [], loaded(5, 150, 151), [(1, 40)]) == "1 unconfirmed [1] "
+    assert found([holed.clone()], [], loaded(5, 160, 161), [(1, 40)]) == "1 only [] 1@160"
+}
+
+test "when nobody recorded the hour of the save, the last hours before it are asked" {
+    let early = [branch(1, 100, 120), branch(2, 110, 130), branch(3, 300, 400)]
+    assert found(early, [], loaded(5, 150, 151), [(1, 40), (2, 45)]) == "2 unrecorded [1 2] 1@120 2@130"
+    assert found(early, [], loaded(5, 150, 151), [(1, 40), (2, 60)]) == "1 unrecorded [1] 1@120 2@130"
+    assert found(early, [], loaded(5, 150, 151), [(1, 60), (2, 60)]) == "2 unrecorded [1 2] 1@120 2@130"
+    assert found(early[2..], [], loaded(5, 150, 151), []) == "- unconfirmed [] "
+    assert found([], [], branch(5, 150, 150), []) == "- unconfirmed [] "
+}
+
+test "after a jump in time the branch before it goes on, unless another start lies between" {
+    let jumped = branch(5, 300, 300)
+    jumped.start.reason = .HourDiscontinuity
+    let early = [branch(1, 100, 200), branch(2, 210, 250)]
+    assert found(early, [], jumped, [(2, 60)]) == "2 process [] "
+    assert found(early, [(3, 260, 270)], jumped, [(2, 40)]) == "2 unrecorded [1 2] 1@200 2@250"
+    let other = early[1].clone()
+    other.start.session = 9
+    assert found([early[0].clone(), other], [], jumped, [(1, 40), (2, 40)]) == "2 unrecorded [1 2] 1@200 2@250"
+    // One that goes on into the hours of the new one is not the one before the jump.
+    assert found([branch(2, 210, 300)], [], jumped, [(2, 40)]) == "2 only [] 2@299"
+}
+
+test "without a recorded hour there is no parent" {
+    let own = branch(5, 150, 160)
+    own.recorded.clear()
+    assert found([branch(1, 100, 200)], [], own, [(1, 40)]) == "- unconfirmed [] "
+}
+
+test "the first hour of its own is the one after the save, if that lies before what was recorded" {
+    assert join_hour(loaded(1, 150, 0).start, 200) == 151 && join_hour(loaded(1, 199, 0).start, 200) == 200 && join_hour(loaded(1, 200, 0).start, 200) == 200
+    assert join_hour(loaded(1, 300, 0).start, 200) == 200 && join_hour(branch(1, 0, 0).start, 200) == 200
+    assert join_hour(loaded(1, std.i32.MIN, 0).start, std.i32.MIN) == std.i32.MIN
+}
+
+test "the evidence has the number that a file gives it, and what somebody chose has none" {
+    for i in 0..EVIDENCE.len() { assert EVIDENCE[i].code() == .Some(i.to_u8()) }
+    assert Evidence.Chosen.code() is .None
+    assert Evidence.Chosen.is_open() && Evidence.Unrecorded.is_open() && Evidence.Unconfirmed.is_open()
+    assert !Evidence.Counters.is_open() && !Evidence.Only.is_open() && !Evidence.Process.is_open()
+}
+
+/// `known` numbers by the place of their column in the clock.
+priv fn clock_store(row: bool, known: [(u64, record.columnar.table.Value)]) -> record.columnar.store.Store needs { codec.zstd.Library } fails { record.Invalid } {
+    let described = record.tables.Table.Clock.columns()
+    let clock = record.columnar.store.TableShape { name: "Clock", columns: [column.name.clone() for column in described], kinds: [column.kind for column in described], is_log: false, keeps_last: false, freezes: false }
+    let store = record.columnar.store.Store.new([clock])
+    store.begin_run(100)
+    store.begin_hour(100, [])?
+    store.open(0)
+    if row {
+        let slot = store.insert(0, uint.U128.ZERO)?
+        for one in known { store.write(0, slot, one.0, one.1)? }
+    }
+    store.end_hour()?
+    store
+}
+
+test "the counters of the hour at hand stand in the store's clock" {
+    provide { codec.zstd.Library } {
+        let described = record.tables.Table.Clock.columns()
+        assert described[5].name == "debug_current_ref_id" && described[17].name == "multiplayer_random_count" && record.tables.Table.Clock.id() == 0
+        let store = clock_store(true, [(0, .Number(100)), (5, .Number(4_000_000_000)), (6, .Number(-7)), (7, .Missing), (8, .Unrecorded), (17, .Number(12)), (18, .Number(3))])?
+        let .Some(counters) = Counters.in_store(store) else { assert false; return }
+        assert counters.held[0] == .Some(4_000_000_000) && counters.held[1] == .Some(4_294_967_289) && counters.held[2] is .None && counters.held[3] is .None && counters.held[12] == .Some(12)
+        assert Counters.in_store(clock_store(false, [])?) is .None
+    }
+}
+
+test "a run of a file is found to go on from the one whose hour it read again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let .Some(first) = on.run(1) else { assert false; return }
+        // Column 5 + k of the made-up clock is `100 * (5 + k) + hour / (5 + k)`.
+        let .Some(counters) = Counters.of_run(on.container, first, 5_000, mut unpacker) else { assert false; return }
+        for k in 0u32..13 { assert counters.held[k.to_u64()] == .Some(100 * (5 + k) + 5_000 / (5 + k)) }
+        assert Counters.of_run(on.container, first, 999, mut unpacker) is .None && Counters.of_run(on.container, first, 10_101, mut unpacker) is .None
+        // Run 3 began in the last hour of run 1, and the numbers of run 2 are 13 higher all along.
+        let earlier: Vec<BranchHours> = []
+        for i in 0u64..2 { earlier.push(branch(i + 1, on.runs[i].directory.first, on.runs[i].directory.through)) }
+        let .Some(third) = on.run(3) else { assert false; return }
+        let begun = third.directory.start.first
+        let seen = Counters.of_run(on.container, third, begun, mut unpacker)
+        let link = found_link(earlier, [], [1, 2, 3], loaded(3, begun - 1, begun), seen, { id, hour => if on.run(id.to_u32()) is .Some(run) { Counters.of_run(on.container, run, hour, mut unpacker) } else { .None } })
+        assert link == BranchLink { parent: .Some(1), evidence: .Only, candidates: [] }
+    }
+}

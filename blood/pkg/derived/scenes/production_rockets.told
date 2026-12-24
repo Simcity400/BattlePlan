@@ -1,0 +1,19 @@
+100 ProductionTotals complete
+100 ProductionCountryTotals complete
+  + 9 units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0
+100 ProductionCoverage complete
+  + ffffffff00 observation_since=- units_unknown_from=- spending_unknown_from=- spending_reason=0
+  + ffffffff01 observation_since=100 units_unknown_from=- spending_unknown_from=- spending_reason=0
+100 ProductionTypeTotals complete
+102 ProductionCoverage complete
+  + 901 observation_since=- units_unknown_from=- spending_unknown_from=102 spending_reason=5
+103 ProductionCoverage complete
+  ~ 901 units_unknown_from=103
+105 ProductionCoverage complete
+  ~ ffffffff01 spending_unknown_from=105 spending_reason=6
+106 ProductionCoverage complete
+  ~ ffffffff01 units_unknown_from=106
+108 saved 25 7cbdc548bf7021eb
+109 ProductionCoverage complete
+  ~ ffffffff01 observation_since=109 units_unknown_from=109 spending_unknown_from=109
+  - 901

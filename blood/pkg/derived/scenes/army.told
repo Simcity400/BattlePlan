@@ -1,0 +1,320 @@
+100 ArmyTotals complete
+  + 1 owner_divisions=2 owner_strength_raw=550000 host_divisions=1 host_strength_raw=250000 owner_battalions=10 host_battalions=9 owner_manpower=201 host_manpower=100
+  + 2 owner_divisions=1 owner_strength_raw=310000 host_divisions=2 host_strength_raw=610000 owner_battalions=0 host_battalions=1 owner_manpower=0 host_manpower=101
+100 ArmyMix complete
+  + 1000000000a battalions=7
+  + 1000000000b battalions=3
+  + 1010000000a battalions=6
+  + 1010000000b battalions=3
+  + 2010000000a battalions=1
+100 ArmyGroupTotals complete
+  + 10000000000000003b6 divisions=2 strength_raw=550000 manpower=201
+  + 10100000000000003b6 divisions=1 strength_raw=250000 manpower=100
+  + 2000000000000000000 divisions=1 strength_raw=310000 manpower=0
+  + 2010000000000000000 divisions=1 strength_raw=310000 manpower=0
+  + 20100000000000003b6 divisions=1 strength_raw=300000 manpower=101
+101 ArmyTotals complete
+  ~ 1 owner_divisions=3 owner_strength_raw=650000 host_divisions=2 host_strength_raw=350000 owner_battalions=? host_battalions=? owner_manpower=? host_manpower=?
+101 ArmyGroupTotals complete
+  ~ 10000000000000003b6 divisions=3 strength_raw=650000 manpower=?
+  ~ 10100000000000003b6 divisions=2 strength_raw=350000 manpower=?
+102 ArmyTotals complete
+102 ArmyGroupTotals complete
+103 ArmyTotals complete
+103 ArmyMix complete
+  - 1000000000a
+  - 1000000000b
+  - 1010000000a
+  - 1010000000b
+103 ArmyGroupTotals complete
+  + 10000000000000003c0 divisions=2 strength_raw=350000 manpower=?
+  + 10100000000000003c0 divisions=2 strength_raw=350000 manpower=?
+  ~ 10000000000000003b6 divisions=1 strength_raw=300000 manpower=101
+  - 10100000000000003b6
+104 ArmyTotals complete
+  ~ 1 owner_divisions=2 owner_strength_raw=540000 host_divisions=1 host_strength_raw=240000 owner_battalions=10 host_battalions=9 owner_manpower=201 host_manpower=100
+104 ArmyGroupTotals complete
+  ~ 10000000000000003c0 divisions=1 strength_raw=240000 manpower=100
+  ~ 10100000000000003c0 divisions=1 strength_raw=240000 manpower=100
+105 ArmyTotals complete
+  ~ 1 owner_divisions=3 owner_strength_raw=630000 host_divisions=2 host_strength_raw=330000 owner_battalions=11 host_battalions=10 owner_manpower=? host_manpower=?
+105 ArmyMix complete
+  + 1000000000a battalions=8
+  + 1000000000b battalions=3
+  + 1010000000a battalions=7
+  + 1010000000b battalions=3
+105 ArmyGroupTotals complete
+  + 10100000000000003b6 divisions=1 strength_raw=90000 manpower=?
+  ~ 10000000000000003b6 divisions=2 strength_raw=390000 manpower=?
+106 ArmyTotals complete
+  ~ 1 owner_divisions=5 owner_strength_raw=800000 host_divisions=4 host_strength_raw=500000 owner_battalions=? host_battalions=?
+106 ArmyMix complete
+  - 1000000000a
+  - 1000000000b
+  - 1010000000a
+  - 1010000000b
+106 ArmyGroupTotals complete
+  + 1000000000000000000 divisions=1 strength_raw=70000 manpower=?
+  + 1010000000000000000 divisions=1 strength_raw=70000 manpower=?
+  ~ 10000000000000003c0 divisions=2 strength_raw=340000 manpower=?
+  ~ 10100000000000003c0 divisions=2 strength_raw=340000 manpower=?
+107 ArmyTotals complete
+  ~ 1 owner_divisions=4 owner_strength_raw=730000 host_divisions=3 host_strength_raw=430000
+107 ArmyGroupTotals complete
+  - 1000000000000000000
+  - 1010000000000000000
+108 ArmyTotals complete
+  ~ 1 owner_divisions=3 owner_strength_raw=630000 host_divisions=2 host_strength_raw=330000 owner_battalions=19 host_battalions=18
+108 ArmyMix complete
+  + 1000000000a battalions=13
+  + 1000000000b battalions=6
+  + 1010000000a battalions=12
+  + 1010000000b battalions=6
+108 ArmyGroupTotals complete
+  ~ 10000000000000003c0 divisions=1 strength_raw=240000 manpower=100
+  ~ 10100000000000003c0 divisions=1 strength_raw=240000 manpower=100
+109 ArmyTotals complete
+  ~ 2 owner_divisions=2 owner_strength_raw=410000 host_divisions=3 host_strength_raw=710000 owner_battalions=? host_battalions=? owner_manpower=? host_manpower=?
+109 ArmyGroupTotals complete
+  + 20000000000000003b6 divisions=1 strength_raw=100000 manpower=?
+  ~ 20100000000000003b6 divisions=2 strength_raw=400000 manpower=?
+110 ArmyTotals complete
+  ~ 2 owner_battalions=1 host_battalions=2
+110 ArmyMix complete
+  + 2000000000a battalions=1
+  ~ 2010000000a battalions=2
+110 ArmyGroupTotals complete
+111 ArmyTotals complete
+  ~ 2 owner_battalions=? host_battalions=?
+111 ArmyMix complete
+  - 2000000000a
+  - 2010000000a
+111 ArmyGroupTotals complete
+113 ArmyTotals complete
+  ~ 2 owner_battalions=1 host_battalions=2
+113 ArmyMix complete
+  + 2000000000a battalions=1
+  + 2010000000a battalions=2
+113 ArmyGroupTotals complete
+114 ArmyTotals complete
+114 ArmyMix complete
+114 ArmyGroupTotals complete
+  + 1000000000000000000 divisions=1 strength_raw=240000 manpower=100
+  + 1010000000000000000 divisions=1 strength_raw=240000 manpower=100
+  - 10000000000000003c0
+  - 10100000000000003c0
+115 ArmyTotals complete
+115 ArmyMix complete
+115 ArmyGroupTotals complete
+  ~ 1000000000000000000 divisions=3 strength_raw=630000 manpower=?
+  ~ 1010000000000000000 divisions=2 strength_raw=330000 manpower=?
+  ~ 2000000000000000000 divisions=2 strength_raw=410000 manpower=?
+  ~ 2010000000000000000 divisions=3 strength_raw=710000 manpower=?
+  - 10000000000000003b6
+  - 10100000000000003b6
+  - 20000000000000003b6
+  - 20100000000000003b6
+116 ArmyTotals complete
+116 ArmyMix complete
+116 ArmyGroupTotals complete
+  + 10000000000000003b6 divisions=2 strength_raw=390000 manpower=?
+  + 10000000000000003c0 divisions=1 strength_raw=240000 manpower=100
+  + 10100000000000003b6 divisions=1 strength_raw=90000 manpower=?
+  + 10100000000000003c0 divisions=1 strength_raw=240000 manpower=100
+  + 20000000000000003b6 divisions=1 strength_raw=100000 manpower=?
+  + 20100000000000003b6 divisions=2 strength_raw=400000 manpower=?
+  ~ 2000000000000000000 divisions=1 strength_raw=310000 manpower=0
+  ~ 2010000000000000000 divisions=1 strength_raw=310000 manpower=0
+  - 1000000000000000000
+  - 1010000000000000000
+117 ArmyTotals complete
+117 ArmyMix complete
+117 ArmyGroupTotals complete
+118 ArmyTotals complete
+  ~ 1 owner_strength_raw=? host_strength_raw=?
+  ~ 2 host_strength_raw=?
+118 ArmyGroupTotals complete
+  ~ 10000000000000003b6 strength_raw=?
+  ~ 10000000000000003c0 strength_raw=?
+  ~ 10100000000000003c0 strength_raw=?
+  ~ 20100000000000003b6 strength_raw=?
+119 ArmyTotals complete
+  ~ 1 host_strength_raw=140000
+119 ArmyMix complete
+119 ArmyGroupTotals complete
+  ~ 10000000000000003b6 divisions=3
+  ~ 10100000000000003b6 divisions=2 strength_raw=140000
+  - 10000000000000003c0
+  - 10100000000000003c0
+120 ArmyTotals complete
+  ~ 1 host_strength_raw=150000
+120 ArmyMix complete
+120 ArmyGroupTotals complete
+  ~ 10100000000000003b6 strength_raw=150000
+121 ArmyTotals complete
+  + 3 owner_divisions=1 owner_strength_raw=30000 host_divisions=1 host_strength_raw=30000 owner_battalions=9 host_battalions=9 owner_manpower=? host_manpower=?
+121 ArmyMix complete
+  + 3000000000a battalions=6
+  + 3000000000b battalions=3
+  + 3010000000a battalions=6
+  + 3010000000b battalions=3
+121 ArmyGroupTotals complete
+  + 3000000000000000000 divisions=1 strength_raw=30000 manpower=?
+  + 3010000000000000000 divisions=1 strength_raw=30000 manpower=?
+122 ArmyTotals complete
+  - 3
+122 ArmyMix complete
+  - 3000000000a
+  - 3000000000b
+  - 3010000000a
+  - 3010000000b
+122 ArmyGroupTotals complete
+  - 3000000000000000000
+  - 3010000000000000000
+123 ArmyTotals complete
+  ~ 1 owner_divisions=? host_divisions=? host_strength_raw=? owner_battalions=? host_battalions=?
+  ~ 2 owner_divisions=? owner_strength_raw=? host_divisions=? owner_battalions=? host_battalions=?
+123 ArmyMix complete
+  - 1000000000a
+  - 1000000000b
+  - 1010000000a
+  - 1010000000b
+  - 2000000000a
+  - 2010000000a
+123 ArmyGroupTotals complete
+  ~ 10000000000000003b6 divisions=?
+  ~ 10100000000000003b6 divisions=? strength_raw=?
+  ~ 2000000000000000000 divisions=? strength_raw=? manpower=?
+  ~ 20000000000000003b6 divisions=? strength_raw=?
+  ~ 2010000000000000000 divisions=? strength_raw=? manpower=?
+  ~ 20100000000000003b6 divisions=?
+124 ArmyTotals complete
+  + 3 owner_divisions=1 owner_strength_raw=30000 host_divisions=1 host_strength_raw=30000 owner_battalions=9 host_battalions=9 owner_manpower=? host_manpower=?
+  ~ 1 owner_divisions=3 host_divisions=2 host_strength_raw=150000 owner_battalions=19 host_battalions=18
+  ~ 2 owner_divisions=2 owner_strength_raw=410000 host_divisions=3 owner_battalions=1 host_battalions=2
+124 ArmyMix complete
+  + 1000000000a battalions=13
+  + 1000000000b battalions=6
+  + 1010000000a battalions=12
+  + 1010000000b battalions=6
+  + 2000000000a battalions=1
+  + 2010000000a battalions=2
+  + 3000000000a battalions=6
+  + 3000000000b battalions=3
+  + 3010000000a battalions=6
+  + 3010000000b battalions=3
+124 ArmyGroupTotals complete
+  + 3000000000000000000 divisions=1 strength_raw=30000 manpower=?
+  + 3010000000000000000 divisions=1 strength_raw=30000 manpower=?
+  ~ 10000000000000003b6 divisions=3
+  ~ 10100000000000003b6 divisions=2 strength_raw=150000
+  ~ 2000000000000000000 divisions=1 strength_raw=310000 manpower=0
+  ~ 20000000000000003b6 divisions=1 strength_raw=100000
+  ~ 2010000000000000000 divisions=1 strength_raw=310000 manpower=0
+  ~ 20100000000000003b6 divisions=2
+124 saved 17 7cefdd5592745288
+125 ArmyTotals complete
+  ~ 1 owner_divisions=4 host_divisions=3 host_strength_raw=180000 owner_battalions=28 host_battalions=27
+  - 3
+125 ArmyMix complete
+  ~ 1000000000a battalions=19
+  ~ 1000000000b battalions=9
+  ~ 1010000000a battalions=18
+  ~ 1010000000b battalions=9
+  - 3000000000a
+  - 3000000000b
+  - 3010000000a
+  - 3010000000b
+125 ArmyGroupTotals complete
+  + 1000000000000000000 divisions=1 strength_raw=30000 manpower=?
+  + 1010000000000000000 divisions=1 strength_raw=30000 manpower=?
+  - 3000000000000000000
+  - 3010000000000000000
+126 ArmyTotals complete
+126 ArmyMix complete
+126 ArmyGroupTotals complete
+  - 1000000000000000000
+  - 10000000000000003b6
+  - 1010000000000000000
+  - 10100000000000003b6
+  - 2000000000000000000
+  - 20000000000000003b6
+  - 2010000000000000000
+  - 20100000000000003b6
+127 ArmyTotals complete
+127 ArmyMix complete
+127 ArmyGroupTotals complete
+  + 1000000000000000000 divisions=1 strength_raw=30000 manpower=?
+  + 10000000000000003b6 divisions=1 strength_raw=90000 manpower=?
+  + 10000000000000003c0 divisions=2 strength_raw=? manpower=102
+  + 1010000000000000000 divisions=1 strength_raw=30000 manpower=?
+  + 10100000000000003b6 divisions=1 strength_raw=90000 manpower=?
+  + 10100000000000003c0 divisions=1 strength_raw=60000 manpower=1
+  + 2000000000000000000 divisions=1 strength_raw=310000 manpower=0
+  + 20000000000000003c0 divisions=1 strength_raw=100000 manpower=?
+  + 2010000000000000000 divisions=1 strength_raw=310000 manpower=0
+  + 20100000000000003c0 divisions=2 strength_raw=? manpower=?
+128 ArmyTotals complete
+  ~ 1 owner_battalions=? host_battalions=?
+  ~ 2 owner_battalions=? host_battalions=?
+128 ArmyMix complete
+  - 1000000000a
+  - 1000000000b
+  - 1010000000a
+  - 1010000000b
+  - 2000000000a
+  - 2010000000a
+128 ArmyGroupTotals complete
+129 ArmyTotals complete
+  ~ 1 owner_battalions=28 host_battalions=27
+  ~ 2 owner_battalions=1 host_battalions=2
+129 ArmyMix complete
+  + 1000000000a battalions=19
+  + 1000000000b battalions=9
+  + 1010000000a battalions=18
+  + 1010000000b battalions=9
+  + 2000000000a battalions=1
+  + 2010000000a battalions=2
+129 ArmyGroupTotals complete
+  ~ 10000000000000003c0 manpower=?
+  ~ 10100000000000003c0 manpower=?
+  ~ 2000000000000000000 manpower=?
+  ~ 2010000000000000000 manpower=?
+130 ArmyTotals complete
+130 ArmyMix complete
+130 ArmyGroupTotals complete
+  ~ 10000000000000003c0 manpower=102
+  ~ 10100000000000003c0 manpower=1
+  ~ 2000000000000000000 manpower=0
+  ~ 2010000000000000000 manpower=0
+131 ArmyTotals complete
+  ~ 1 owner_divisions=3 owner_strength_raw=180000 owner_battalions=27
+  - 2
+131 ArmyMix complete
+  ~ 1000000000a battalions=18
+  - 2000000000a
+  - 2010000000a
+131 ArmyGroupTotals complete
+  ~ 10000000000000003c0 divisions=1 strength_raw=60000 manpower=1
+  - 2000000000000000000
+  - 20000000000000003c0
+  - 2010000000000000000
+  - 20100000000000003c0
+133 ArmyTotals complete
+  ~ 1 owner_battalions=18 host_battalions=18
+133 ArmyMix complete
+  ~ 1000000000a battalions=12
+  ~ 1000000000b battalions=6
+  ~ 1010000000a battalions=12
+  ~ 1010000000b battalions=6
+133 ArmyGroupTotals complete
+134 ArmyTotals complete
+  ~ 1 owner_divisions=2 owner_strength_raw=90000 host_divisions=2 host_strength_raw=90000 owner_battalions=9 host_battalions=9
+134 ArmyMix complete
+  ~ 1000000000a battalions=6
+  ~ 1000000000b battalions=3
+  ~ 1010000000a battalions=6
+  ~ 1010000000b battalions=3
+134 ArmyGroupTotals complete
+  - 10000000000000003b6
+  - 10100000000000003b6

@@ -4,7 +4,7 @@ places = "REFERENCE is a worktree of the Rust app at the commit of blood-referen
 rust = ["parity-v1 cases RECORDING RUN FIRST HOURS SEED CASE", "parity-v1 answer CASE OUT", "parity-v1 define RECORDING OUT"]
 build = "python tools/blood.py build parity_v1.main -o BIN/v1.exe"
 blood = ["v1.exe answer CASE OUT", "v1.exe define RECORDING GAME STACK CACHE RUST OUT"]
-compare = ["python blood/parity/V1/compare.py RUST OURS", "python blood/parity/V1/wrong.py judge LETTER RUST OURS"]
+compare = ["python blood/parity/V1/compare.py RUST OURS", "python blood/parity/V1/wrong.py judge LETTER RUST OURS", "python blood/parity/V1/scenes.py RUST OURS FOLDER", "python blood/parity/V1/times.py RUST OURS CASE"]
 inputs = "The Rust side reads the recorded hours of a recording, not the derived rows that it holds, and writes them as a case: for each hour the status of every table that a writer reads, whether it was read, the rows that came, changed and went, and the new texts. Tables that writers of other units make are worked out by the pinned Rust writers. Both sides feed their writers with the case."
 
 [[case]]
@@ -30,6 +30,11 @@ kind = "rows"
 part = "extreme"
 inputs = "seeds from 2000: besides, 32-bit and 64-bit numbers become the smallest, the largest, half of these, -1 or 0"
 compares = "as `plain`: sums that Rust lets wrap, and rows that a writer refuses"
+
+[[case]]
+kind = "scenes"
+inputs = "28 scenes of hours made by hand in blood/pkg/derived/scenes, for the rules that recorded hours seldom or never reach. NAME.scene says what the hours hold, NAME.told what the Rust app's writers made of them, in words. scenes_tests.blood tells how a scene is written"
+compares = "scenes.py plays them with both programs, writes NAME.told anew and compares as `plain`, also saved states and 400 damaged ones. The unit tests of pkg/derived play the same scenes and compare with NAME.told, without Rust"
 
 [[case]]
 kind = "refusals"

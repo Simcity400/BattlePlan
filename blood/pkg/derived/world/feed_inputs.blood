@@ -29,9 +29,9 @@ fn feed_slot(names: Option<FeedNames>, reference: u32, id: Option<u32>) -> recor
 }
 
 /// A row with all its columns. What is wrong with it is told with its key.
-fn feed_row<T: record.rows.Row>(hour: derived.kit.Hour, table: record.tables.Table, slot: u64) -> T from {} fails { record.Invalid } {
+fn feed_row<T: record.rows.Row>(mut reader: derived.kit.RowReader, hour: derived.kit.Hour, table: record.tables.Table, slot: u64) -> T from {} fails { record.Invalid } {
     let rows = hour.table(table)
-    hour.row<T>(rows, slot, derived.kit.EVERY_COLUMN) catch { record.Invalid { why } => fail record.Invalid { why: "${table.name()} row ${rows.key(slot)}: $why" } }
+    reader.row<T>(hour, rows, slot, derived.kit.EVERY_COLUMN) catch { record.Invalid { why } => fail record.Invalid { why: "${table.name()} row ${rows.key(slot)}: $why" } }
 }
 
 /// The events that the recorder read in this hour.
@@ -39,7 +39,8 @@ fn read_pack(hour: derived.kit.Hour) -> Option<record.tables.domains.events.Even
     if !hour.was_read(.EventFeedHistory) { return .None }
     let slot = hour.table(.EventFeedHistory).find(uint.U128.from_u64(0))
     if slot == derived.kit.NONE { return .None }
-    .Some(feed_row<record.tables.domains.events.EventFeedHistoryRow>(hour, .EventFeedHistory, slot)?)
+    let reader = derived.kit.RowReader.new()
+    .Some(feed_row<record.tables.domains.events.EventFeedHistoryRow>(mut reader, hour, .EventFeedHistory, slot)?)
 }
 
 /// What a decision was paid for by: the hour, the country, the decision, and whether its time had run out.
@@ -51,15 +52,16 @@ fn read_charges(hour: derived.kit.Hour) -> Option<Map<ChargeKey, [Option<game.nu
     if !hour.is_complete(.CountryPowerChanges) || !hour.is_complete(.PoliticsCaptureCoverage) { return .None }
     let (changes, coverage) = (hour.table(.CountryPowerChanges), hour.table(.PoliticsCaptureCoverage))
     let sums: Map<ChargeKey, [Option<game.number.Wide>; 2]> = Map.new()
+    let (reader, coverage_reader) = (derived.kit.RowReader.new(), derived.kit.RowReader.new())
     for slot in derived.kit.slots_of(changes) {
-        let change = feed_row<record.tables.domains.politics.CountryPowerChangeRow>(hour, .CountryPowerChanges, slot)?
+        let change = feed_row<record.tables.domains.politics.CountryPowerChangeRow>(mut reader, hour, .CountryPowerChanges, slot)?
         let is_taken = change.cause is .Decision | .TargetedDecision && change.identity.action == .Execute
         let is_timeout = change.cause == .DecisionTimeout && change.identity.action == .Timeout
         if !is_taken && !is_timeout { continue }
         let at = coverage.find(uint.U128.from_u64(change.country.to_u64()))
         let streams: u8 = 0
         if at != derived.kit.NONE {
-            let cover = feed_row<record.tables.domains.politics.PoliticsCaptureCoverageRow>(hour, .PoliticsCaptureCoverage, at)?
+            let cover = feed_row<record.tables.domains.politics.PoliticsCaptureCoverageRow>(mut coverage_reader, hour, .PoliticsCaptureCoverage, at)?
             if cover.since_hour <= change.hour && change.hour <= cover.through_hour { streams = cover.streams }
         }
         let token = content.parser.c_string(change.identity.item_key)

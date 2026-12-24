@@ -150,19 +150,11 @@ priv fn Input.unit_needs(mut head: Input) -> content.names.unit_leader.sub_unit_
 }
 
 /// What the files say of the weather's temperatures.
-priv fn Input.temperature(mut head: Input) -> content.weather.temperature.Content fails { record.Invalid } {
+priv fn Input.temperature(mut head: Input) -> game.weather.temperature.Content fails { record.Invalid } {
     let bytes = head.framed()
     let at: u64 = 0
     let facts: record.tables.domains.weather.TemperatureFacts = record.rows.Value.take(bytes, mut at)?
-    let own = record.tables.domains.weather.temperature.Content.of(facts)
-    content.weather.temperature.Content {
-        provinces: [content.weather.temperature.Province { active: one.active, neighbours: one.neighbours.clone(), area: one.area, terrain: one.terrain.clone() } for one in own.provinces]
-        periods: own.periods.clone()
-        settings: content.weather.temperature.Settings {
-            variation: own.settings.variation, max_change: own.settings.max_change, smoothing: own.settings.smoothing, change_smoothing: own.settings.change_smoothing, provinces_per_update: own.settings.provinces_per_update
-            terrain: [content.weather.temperature.TerrainModifier { terrain: one.terrain, value: one.value } for one in own.settings.terrain]
-        }
-    }
+    record.tables.domains.weather.temperature.content_of(facts)
 }
 
 /// What a case tells of the game.

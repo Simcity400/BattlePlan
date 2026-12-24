@@ -76,13 +76,11 @@ priv fn check_kinds(table: record.file.TableDirectory, schema: Known) fails { Ta
         if column.field is .Value(index) && index.to_u64() < schema.columns.len() {
             let expected: record.file.ColumnKind = if schema.columns[index.to_u64()].kind.is_number() { .Number } else { .Bytes }
             if column.kind != expected {
-                fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${name_of(column.kind)}; this build's schema expects ${name_of(expected)}")
+                fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${column.kind.name()}; this build's schema expects ${expected.name()}")
             }
         }
     }
 }
-
-priv fn name_of(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
 
 /// Why a table that is not whole has no rows to show.
 @cold

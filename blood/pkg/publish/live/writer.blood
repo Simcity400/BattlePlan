@@ -32,8 +32,10 @@ pub fn Failed.is_wrong(failed: Failed) -> bool {
 }
 
 /// How much of the recording a session must be able to go back to. No compaction moves a byte before it. The last saved revision
-/// stays as well, which nobody has to say: `record.write.hours.Compactions` takes it from every commit, so a player who has the
-/// recording open never loses the revision that he sees.
+/// stays as well, which nobody has to say: `record.write.hours.Compactions` takes it from every commit. So hours that wait to be
+/// saved can be compacted while a player reads the ones before them. When every commit counts as saved there is nothing older to
+/// keep: a compaction then writes over the revision that a player opened, his next read is `Superseded`, and he opens the newest one,
+/// as with the Rust app.
 @derive(Copy, Eq)
 pub enum Kept {
     Through(Option<record.file.RevisionPlace>)

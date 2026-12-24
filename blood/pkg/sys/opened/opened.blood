@@ -49,8 +49,9 @@ pub fn write_alone(path: str, how: How) -> std.os.Fd needs { Native, std.sys.Fs 
     file
 }
 
-/// Whether another program writes the file, as far as the system can tell.
-priv fn has_writer(path: str) -> bool needs { Native, std.sys.Fs } {
+/// Whether another program writes the file, as far as the system can tell. It only asks, and keeps nobody out. A file that is read-only
+/// has none.
+pub fn has_writer(path: str) -> bool needs { Native, std.sys.Fs } {
     let looked = try std.sys.Fs.open(path, .Read)
     match move looked {
         .Ok(file) => {

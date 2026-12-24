@@ -63,7 +63,8 @@ pub const WHILE_PLAYING: Rhythm = Rhythm { cadence: record.write.hours.Cadence {
 pub const CATCHING_UP: Rhythm = Rhythm { cadence: record.write.hours.Cadence { hours: 336, bytes: 50_331_648 }, compacts: record.write.COMPACTED_HOURS, defers: false }
 /// The session has ended and somebody waits for the recording.
 pub const AT_THE_END: Rhythm = Rhythm { cadence: record.write.hours.Cadence { hours: 1_440, bytes: 268_435_456 }, compacts: record.write.COMPACTED_HOURS, defers: true }
-/// For tests and tools, as the Rust app has it there.
+/// For tests, as the Rust app has it there. Its tool `journal-encode` opens a recording with this one and then writes with
+/// `WHILE_PLAYING`, so whoever compares with it gives that one with the orders.
 pub const DAILY: Rhythm = Rhythm { cadence: record.write.hours.RECORDING, compacts: record.write.COMPACTED_HOURS, defers: false }
 
 /// What holds for a stretch of the journal.

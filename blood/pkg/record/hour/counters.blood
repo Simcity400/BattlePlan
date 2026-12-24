@@ -63,7 +63,7 @@ pub fn record.file.Recording.counters_go_on(recording: record.file.Recording, be
 
 /// What the counters of two runs say about one going on from the other.
 @derive(Copy, Eq)
-priv enum Verdict {
+enum Verdict {
     /// There is no counter that both hold.
     Unknown
     /// One of them is lower than before.
@@ -72,7 +72,7 @@ priv enum Verdict {
 }
 
 /// Whether the counters of `now` can be those of `then` at a later time.
-priv fn verdict(then: Counters, now: Counters) -> Verdict {
+fn verdict(then: Counters, now: Counters) -> Verdict {
     let found: Verdict = .Unknown
     for i in 0..then.held.len() {
         if then.held[i] is .Some(from) && now.held[i] is .Some(to) {
@@ -84,7 +84,7 @@ priv fn verdict(then: Counters, now: Counters) -> Verdict {
 }
 
 /// Without a counter that both hold nobody can say.
-priv fn follows(then: Counters, now: Counters) -> bool { verdict(then, now) == .Allows }
+fn follows(then: Counters, now: Counters) -> bool { verdict(then, now) == .Allows }
 
 /// None when the clock was not read then. Mostly all of the counters lie in one section.
 priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } fails { record.file.Refused } {

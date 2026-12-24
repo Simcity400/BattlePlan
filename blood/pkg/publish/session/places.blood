@@ -82,10 +82,11 @@ pub fn locate(recordings: str, campaign: str) -> Option<str> needs { publish.Out
     if unsaved.is_some() { unsaved } else { saved }
 }
 
-/// Whether a path lies in the folder of recordings that wait to be saved.
+/// Whether a path lies in the folder of recordings that wait to be saved. Only the folder's name is asked: the same path may be written
+/// with other strokes between its parts, as somebody types it who ends the recordings' folder with one.
 pub fn is_unsaved_recording(path: str) -> bool {
     let .Some(folder) = game.text.parent_path(path) else { return false }
-    folder == record.settings.unsaved_folder(game.text.parent_path(folder) ?? "")
+    game.text.path_name(folder) == record.settings.unsaved_folder("")
 }
 
 /// The names of the folders in a session's folder.

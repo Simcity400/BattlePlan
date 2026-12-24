@@ -58,7 +58,7 @@ pub struct Definitions {
     pub areas: Result<Vec<i64>, str>
     pub needs: Result<content.names.unit_leader.sub_unit_needs.SubUnitNeeds, str>
     pub regions: Result<ProvinceRegions, str>
-    pub temperature: Result<content.weather.temperature.Content, str>
+    pub temperature: Result<game.weather.temperature.Content, str>
     defines: Vec<(Define, Result<i64, str>)>
     /// Why a number is not there that nobody asked for.
     defines_absent: str
@@ -186,7 +186,7 @@ priv fn number_in(numbers: content.defines_values.Defines, define: Define) -> Re
     }
 }
 
-priv fn temperature_of(layers: content.layers.Layers) -> content.weather.temperature.Content needs { content.Reading, lua.Native } fails { content.Failure } {
+priv fn temperature_of(layers: content.layers.Layers) -> game.weather.temperature.Content needs { content.Reading, lua.Native } fails { content.Failure } {
     let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
     content.weather.temperature.read(layers, products.names)?
 }

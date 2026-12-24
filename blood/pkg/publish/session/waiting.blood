@@ -23,7 +23,10 @@ pub fn unsaved(recordings: str, campaign: str) -> Option<Unsaved> needs { publis
     let hours = publish.live.Hours {}
     for run in runs_at(path, newest.revision)? {
         let first = run.first
-        if saved.find_index({ held => held.run == run.run }) is .Some(at) && saved[at].through >= saved[at].first { first = std.num.max(first, saved[at].through + 1) }
+        if saved.find_index({ held => held.run == run.run }) is .Some(at) && saved[at].through >= saved[at].first {
+            if saved[at].through >= run.through { continue }
+            first = std.num.max(first, saved[at].through + 1)
+        }
         if first > run.through { continue }
         hours.count += (run.through.to_i64() - first.to_i64() + 1).to_u64()
         hours.span = publish.names.widened(hours.span, (first, run.through))

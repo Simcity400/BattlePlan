@@ -1,0 +1,77 @@
+Unit V2: pkg/derived/world, land, equipment, air and naval, the forty writers of derived tables that belong there
+commit     COMMIT on blood/V2, with blood/V1 a91e0edca2 (its repair) and through it t3/rewrite-repo-in-blood-1 merged in
+reference  crates/ at 19f46a0997, asked by blood/parity/V1/reference, a crate of its own. Not one line of the Rust app was changed for it
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the folders and passes the same tests
+           The judged program and the one with the wrong values were built from an empty store and with ThinLTO
+reader     none yet
+
+COMPARED, on Boat under Wine 9 (V2.toml says what each kind asks). The Rust side makes the rows from the recorded hours; the rows that a
+recording holds are not looked at. An answer is one table at one hour, one saved state, or what is said to one damaged state
+    the writers of V1 and V2 together, 47 cases    143,791 hours: 2,879,184 answers, 0 differ
+        of these as recorded              97,691 hours: long8 whole (8 runs), loads8 whole (3 runs), uk8 whole (modded), fixture8 whole
+        noise, wild, extreme              46,100 hours of long8, uk8 and loads8, with loads, resumes and definitions that come and go
+        damaged saved states              400 at each resume: taken, or refused in the same words
+    the writers of V2 alone, the same 47 cases, two states earlier    2,088,129 answers, 0 differ
+    each writer by itself, 78 cases       117,000 hours of long8, wild and extreme: 365,216 answers, 0 differ
+        (TemperatureContent has no input table, so no case of its own; it is in every other run)
+    after the last changes                SAMPLE
+Last line of the comparison: TOTAL all: 8 cases, 54550 hours, 727383 answers of Rust, 0 differ
+                             (after TOTAL all: 39 cases, 89241 hours, 2151801 answers of Rust, 0 differ)
+
+WRONG VALUES
+12 in one build, chosen by a letter that stands in the finished program: all 12 found, each in the table that it breaks (V2/wrong.py names
+them). 2 in world, 2 in land, 2 in equipment, 2 in air, 4 in naval. C (whose a lent division is) needs hours with lent divisions: long8, run 3
+
+COST, both programs in turn on one Boat machine, five rounds, the time of the writers' hours alone. Microseconds an hour, Rust | ours
+    long8, run 5, 1000 hours from 60813365 (1944, large)          mean              middle            95th               worst
+        all forty                    1091.4 |  312.0    0.29 (0.16 to 0.33)      335.6 | 148.9     4046 | 1094      17162 | 9581
+        DivisionEquipment             339.2 |  130.6    0.39 (0.21 to 0.43)       20.7 |  11.8      668 |  364      14441 | 9464
+        Army                          386.1 |   19.9    0.05 (0.04 to 0.06)       30.2 |  16.8     2487 |   43       3640 |  120
+        Feed                           29.8 |   23.0    0.77 (0.34 to 0.88)       24.0 |  18.4       79 |   63        312 |  273
+        EquipmentLosses                44.7 |   18.0    0.40 (0.24 to 0.47)       38.9 |  14.0       80 |   42        225 |  176
+        LeaderBattles                  40.4 |   17.4    0.43 (0.29 to 0.52)       37.6 |  16.1       72 |   31        123 |   45
+        NavalControl                   44.6 |   16.5    0.37 (0.21 to 0.41)        4.2 |   3.1       11 |    6       1130 |  690
+        AirRegionDays                  58.5 |    4.8    0.08 (0.07 to 0.11)        0.2 |   0.1      227 |   16       1352 |  416
+        the other 33 together         148.1 |   81.8    0.55, each 0.42 to 0.82, none of ours above 8 us an hour
+    long8, run 0, 800 hours from 60766571 (1937, middle)
+        all forty                     549.5 |  186.1    0.34 (0.25 to 0.40)      223.9 | 121.6     2225 |  502       7838 | 3556
+        Feed                           48.3 |   49.9    1.03 (0.80 to 1.13), before its rows were read with one set of cells
+    the first hour of a run, which builds everything: 42.1 | 31.7 ms and 38.4 | 27.9 ms. Slower than Rust there: TemperatureContent, 1.9 | 3.2 ms
+    asked for memory 1590 times an hour (middle 881), 408 KiB an hour. Largest memory of both programs over a case of 17 writers: 38 | 35 MiB
+    Not ten times: in an ordinary hour what is left is reading the changed rows, which both programs do. The nested columns of battles and the
+    entries of the feed are decoded whole, because a row that is wrong in a part nobody uses is refused as in Rust
+
+REUSE that the Rust writers have, and where ours is
+    sums that follow the changes of an hour, in place of counting anew          every writer that has it in Rust; Army also follows orders groups,
+                                                                                for which Rust counts everything anew
+    indexes (divisions of a template, ships of a task force, tasks of a fleet, waiting ships, volunteers)      Deployed, Navy, DockyardRepairs
+    kinds of wings numbered once and shared                                     air/wing_shapes.blood
+    what a template needs, by template, with how many divisions use it          equipment/division_equipment.blood, division_needs.blood; besides, the
+                                                                                pools of the divisions are held, so an exchange touches only what differs
+    ports, relations and countries until a table of theirs changes              naval/dockyard_repairs.blood, land/deployed.blood
+    whether the country 0 plays a part; the world of sea control                naval/naval_control.blood; ours holds the world over the hours, Rust doesn't
+    who stands with whom in the air, until a tag, faction or war changes        air/region_days.blood; ours also keeps the operands
+    open events and running decisions                                           world/feed_cards.blood
+    living rows, epochs, first seen looks                                       world
+    None is left out
+
+TESTS
+python tools/blood.py test pkg/derived
+    TESTS
+The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler.
+python tools/blood.py test pkg/record/tables/domains/events
+    ok listed=0 picked=17 executed=17 passed=17 failed=0 skipped=0 refused=0
+The Rust crates of this unit have no unit tests to port.
+
+CHANGED IN OTHER UNITS' FOLDERS
+    pkg/derived/kit (V1)                      cells.blood, columns.blood; Rows.status, sampled, append_row, put_lacking, text_id, name; Hour.stored
+    pkg/record/tables/domains/events (R1)     the feed's entries are read as changes of the entry before (0.4 of the time); an entry before the first
+                                              hour is refused first, as in Rust
+    pkg/record/derive/frame/stored.blood (R7) a table of a frame out of the recorder's store; Frame.note_read
+    pkg/record/derive/naval/control.blood     NavalWorld.add_owners
+    blood/parity/V1, apps/parity/V1           `both`, V2's writers, definitions of every kind, definitions that change in a run
+
+NOT COVERED
+    A sea battle whose result the game lists while it goes on is rare in the recordings (41 results in the runs above).
+    Raids that end, bombs and air losses come mostly from wild cases: long8 has few of them.
+catch_unwind: none in these crates.
