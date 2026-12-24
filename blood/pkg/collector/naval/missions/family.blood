@@ -221,11 +221,11 @@ priv fn push_hubs(game: u64, country: engine.memory.Country, navies: [Navy], mut
 
 priv const NO_VALUE: engine.memory.ModifierValue = engine.memory.ModifierValue { raw: 0, present: false }
 priv const ESCORT_KEYS: [u32; 1] = [game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY]
-priv fn Family.read_country(mut family: Family, game: u64, census: Census, navies: [Navy], met: Met) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn Family.read_country(mut family: Family, state: u64, census: Census, navies: [Navy], met: Met) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let hubs: [u64; 2] = [family.hubs.len(), 0]
     if met.hubs is .Some(known) { hubs = known } else {
         // Once more, for the reason.
-        push_hubs(game, met.country, navies, mut family.hubs)?
+        push_hubs(state, met.country, navies, mut family.hubs)?
         hubs[1] = family.hubs.len() - hubs[0]
     }
     let tree: Option<[u64; 2]> = .None

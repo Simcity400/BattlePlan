@@ -196,10 +196,8 @@ priv fn Census.member(mut census: Census, id: u64) -> Option<u64> {
 }
 /// What the walk knows of a member already. Whatever it didn't get to is missing.
 priv fn Census.original(census: Census, member: u64) -> engine.naval.OriginalSelectors {
-    match census.originals.get_view(member) {
-        .Some(known) => known.clone()
-        .None => engine.naval.OriginalSelectors {}
-    }
+    if census.originals.get_view(member) is .Some(known) { return known.clone() }
+    engine.naval.OriginalSelectors {}
 }
 /// The same with the start of the mission, read now if nobody has before.
 priv fn Census.with_header(mut census: Census, member: u64) -> engine.naval.OriginalSelectors needs { engine.memory.Game } {
@@ -225,7 +223,7 @@ fn Census.read_patrols(mut census: Census, countries: engine.country.CountryRead
         }
     }
 }
-priv fn Census.read_patrol(mut census: Census, countries: engine.country.CountryReader, game: u64, id: u64, known: [(u64, u64)]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn Census.read_patrol(mut census: Census, countries: engine.country.CountryReader, state: u64, id: u64, known: [(u64, u64)]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(member) = census.member(id) else { return refused("naval patrol member outside authenticated census")? }
     let visit = census.members[member].visit
     let original = census.with_header(member)
@@ -247,7 +245,7 @@ priv fn Census.read_patrol(mut census: Census, countries: engine.country.Country
         let first = census.officers.len()
         let context = engine.naval.NavalPatrolInputs.read_context_with_location(visit, original.location, mut census.officers)
         patrol.local = context.local_detection
-        patrol.weather = census.detection_over(game, context.area)
+        patrol.weather = census.detection_over(state, context.area)
         patrol.leader = context.leader
         let count: u64 = 0
         if context.headquarters is .Ok(officers) {

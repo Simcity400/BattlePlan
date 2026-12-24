@@ -45,7 +45,7 @@ pub struct Battles {
     priv held: TellHeld
 }
 /// The provinces with battles. `known` are those of the last walk, rising, which stands as of look `looked` of `world`; 0: nothing is known.
-priv struct Places {
+struct Places {
     rows: Vec<engine.world.DirectCombatsRow>
     combats: Vec<u64>
     kinds: Vec<u8>

@@ -296,7 +296,7 @@ priv fn Accidents.read_touched(mut accidents: Accidents, touched: [u64]) needs {
     let found: Vec<engine.naval.NavalAccidentReportRecord> = []
     let all = accidents.roster.clone()
     for (country, navy) in all {
-        if !touched.contains(navy) { continue }
+        if !touched.any({ one => one == navy }) { continue }
         found.clear()
         engine.naval.NavalAccidentReport.capture(navy, mut found)?
         for one in found { accidents.book.put(accident_row(country, one)) }
