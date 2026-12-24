@@ -9,8 +9,6 @@ namespace map.aircraft
 /// model of a plane: those are in the view's `map.units.Stock`. What costs the Rust app only the planes is kept in it as a reason, because
 /// radar and the lines of missions are drawn without them.
 pub struct Aircraft {
-    /// Where the middle of each state lies, for radar and ranges.
-    pub centers: StateCenters
     pub lines: AirLineDefines
     pub ranges: map.reads.air.RangeDefines
     /// Why no plane flies with these files, in the app's words.

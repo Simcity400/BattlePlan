@@ -1,12 +1,6 @@
 /// Rings and signs that lie flat on the ground: how far radar sees, how far planes reach, planes on their way to another base.
 namespace map.aircraft
 
-/// Where the middle of each state lies, as the game reckons it from the pixels of its provinces.
-pub struct StateCenters {}
-/// A few ms, once for a map.
-pub fn StateCenters.of(basis: map.world.Basis) -> StateCenters { sys.missing() }
-pub fn StateCenters.get(centers: StateCenters, state: u32) -> [i32; 2] fails { content.Refused } { sys.missing() }
-
 @derive(Copy, Eq)
 pub struct Symbol {
     /// Whose it is and in which state, for a pointer that rests on a radar station.
@@ -26,7 +20,10 @@ pub struct Symbols {
     /// Why some are missing, each with how often.
     pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
 }
-pub fn Symbols.clear(mut symbols: Symbols) { sys.missing() }
+pub fn Symbols.clear(mut symbols: Symbols) {
+    symbols.rows.clear()
+    if !symbols.refused.is_empty() { symbols.refused = std.BTreeMap.new() }
+}
 
 /// Radar stations of a country with one range, as M14 reads them from RadarCoverage.
 @derive(Copy, Eq)
@@ -42,20 +39,71 @@ pub struct RadarGroup {
 
 /// Adds the rings of radar in the app's order. `unknown` is why nobody can tell who belongs to our family (Rust: `Field::groups`). Under 10 us
 /// for all groups of an hour. The groups are sorted in place.
-pub fn Symbols.add_radar(mut symbols: Symbols, mut groups: [RadarGroup], unknown: str, ours: u32, centers: StateCenters, heights: map.base.HeightField) { sys.missing() }
+pub fn Symbols.add_radar(mut symbols: Symbols, mut groups: Vec<RadarGroup>, unknown: str, ours: u32, centers: map.base.StateCenters, heights: map.base.HeightField) {
+    for group in groups {
+        if group.country is .None { map.units.tally(mut symbols.refused, "RadarCoverage country is unresolved", 1) } else if group.is_admitted is .None { map.units.tally(mut symbols.refused, "allied radar admission: $unknown", 1) }
+    }
+    groups.retain({ group => group.country is .Some(_) })
+    groups.sort_by { a, b => (a.country != .Some(ours)).cmp(b.country != .Some(ours)).then((a.country ?? 0).cmp(b.country ?? 0)).then(a.ordinal.cmp(b.ordinal)) }
+    for group in groups {
+        let (.Some(state), .Some(radius)) = (group.state, group.radius) else {
+            map.units.tally(mut symbols.refused, "radar range lacks certified radius or host state", 1)
+            continue
+        }
+        if !centers.has(state) {
+            map.units.tally(mut symbols.refused, "radar host state $state is not in recorded content", 1)
+            continue
+        }
+        let middle = try centers.get(state)
+        match middle {
+            .Err(refused) => map.units.tally(mut symbols.refused, refused.why, 1)
+            .Ok(at) => {
+                let (x, z) = (at[0].to_f32(), at[1].to_f32())
+                symbols.rows.push(Symbol {
+                    state, country: group.country ?? 0, is_ours: group.country == .Some(ours), is_listed: group.is_admitted ?? false, position: [x, heights.native_height(x, z), z]
+                    diameter: radius.wrapping_mul(2).to_f32() / 100000.0f32, angle: .None
+                })
+            }
+        }
+    }
+}
 
 /// Each has a picture and a pass of its own.
 @derive(Copy, Eq)
 pub enum SymbolKind { Radar, AirRange, AirTransfer }
+fn SymbolKind.label(kind: SymbolKind) -> str { match kind { .Radar => "Radar symbols", .AirRange => "Air ranges", .AirTransfer => "Air transfer progress" } }
 
-/// The signs of a kind as one view draws them (Rust: `radar_symbols::Pass`).
-pub struct SymbolsView {
-    /// Why they are not drawn.
-    pub refusals: Vec<str> = []
+/// How the signs of a kind are turned now, by their places among those that are shown.
+struct Turning { angles: Vec<f64> = [], random: map.models.Random, repeats: bool = false }
+/// A whole turn, in hundred thousandths.
+priv const ONE_TURN: f64 = 100000.0 * 6.2831854820251465
+/// The game turns them once a picture, thirty times a second.
+priv const GAME_FRAME: f32 = 1.0f32 / 30.0f32
+
+/// Turns `count` signs on (Rust: `Pass::advance`, `turn`). A new one begins at an angle that chance decides. `step` is how far one goes in a
+/// picture of the game; of planes' ranges every second one goes the other way round.
+fn Turning.go_on(mut turning: Turning, kind: SymbolKind, count: u64, step: i64, elapsed: f32, still: bool) {
+    if still && !turning.repeats {
+        turning.repeats = true
+        turning.random = map.models.Random.from_counter(0)
+        turning.angles.clear()
+    }
+    turning.angles.truncate(count)
+    while turning.angles.len() < count {
+        let angle: f32 = 0.0
+        if step != 0 {
+            let word = turning.random.next_word()
+            angle = word.to_f32() / 2147483648.0f32 * 6.2831855f32
+        }
+        turning.angles.push(angle.to_f64() * 100000.0)
+    }
+    if step == 0 || !elapsed.is_finite() || elapsed <= 0.0f32 { return }
+    let far = step.to_f64() * elapsed.to_f64() / GAME_FRAME.to_f64()
+    for at in 0..turning.angles.len() {
+        let own = if kind == .AirRange && at % 2 == 1 { -far } else { far }
+        turning.angles[at] = (turning.angles[at] + own).rem_euclid(ONE_TURN)
+    }
 }
-
-/// Compiles and makes the pipeline: on the pool. The picture, its size and colours are M2's part.
-pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
 
 /// Which of them are shown now.
 @derive(Copy, Eq)
@@ -65,6 +113,20 @@ pub struct SymbolsAsk {
     /// State and country of the station that a pointer rests on.
     pub hovered: Option<(u32, u32)> = .None
 }
+fn SymbolsAsk.shows(ask: SymbolsAsk, symbol: Symbol) -> bool { if ask.is_on { symbol.is_listed } else { ask.hovered == .Some((symbol.state, symbol.country)) } }
+/// Which of the three colours of its kind it has: ours, others, and the one that the pointer rests on.
+fn SymbolsAsk.color(ask: SymbolsAsk, symbol: Symbol) -> u64 { if !ask.is_on { 0 } else if ask.hovered == .Some((symbol.state, symbol.country)) { 2 } else if symbol.is_ours { 0 } else { 1 } }
+
+/// The signs of a kind as one view draws them (Rust: `radar_symbols::Pass`).
+pub struct SymbolsView {
+    /// Why they are not drawn.
+    pub refusals: Vec<str> = []
+    kind: SymbolKind = .Radar
+    turning: Turning = Turning { random: map.models.Random.new(0) }
+}
+
+/// Compiles and makes the pipeline: on the pool. The picture, its size and colours are M2's part.
+pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
 
 /// Turns them on by `elapsed` seconds and puts those in view among the constants. True means: commands finished ahead no longer fit. With `still`
 /// (a film, a comparison) they begin at angles that are the same every time. Nothing in view costs nothing; 0.1 us each otherwise.
@@ -77,6 +139,13 @@ pub fn SymbolsView.draw(view_: SymbolsView, constants: map.base.Constants, mut p
 
 /// Whether they still turn while the hour stands.
 pub fn SymbolsView.motion(view_: SymbolsView) -> map.base.Motion { sys.missing() }
-pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> { sys.missing() }
+/// The app's lines about them.
+pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> {
+    let label = view_.kind.label()
+    let out: Vec<str> = []
+    symbols.refused.for_each { reason, count => out.push("$label: $count refused groups: $reason") }
+    if symbols.rows.any({ symbol => symbol.angle is .None }) { out.push("$label rotation starts a fresh presentation: the game's unsaved initial angles are not recorded.") }
+    out
+}
 pub fn SymbolsView.lost(mut view_: SymbolsView) { sys.missing() }
 pub fn SymbolsView.release(mut view_: SymbolsView) needs { wgpu.Gpu } { sys.missing() }
