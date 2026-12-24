@@ -109,7 +109,7 @@ fn spending_table(currency: facts.politics.Currency, options: views.shared.Optio
             let (above, key) = open.pop() ?? ("", "")
             for at in spent.below.get_cloned(above) ?? [] {
                 let own_key = "$key/${spent.parts[at]}"
-                table.push(spent.line(answer, at, own_key, .Some(key), columns, whole))
+                table.push(spent.line(answer, at, own_key, .Some(key.clone()), columns, whole))
                 open.push((spent.parts[at].clone(), own_key))
             }
         }

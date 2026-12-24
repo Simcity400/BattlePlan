@@ -86,9 +86,9 @@ priv fn FeedPage.told(page: FeedPage, moment: Moment, side: Option<u32>) -> Mome
     let answers: Vec<value.Value<value.Text>> = if recipient is .Some(row) { page.said(row, "Chosen option") } else { [] }
     let told = MomentTold { item: page.event_text(content.place), art: page.names.arts[0][content.place].clone(), side, description: first_of(descriptions), chosen: first_of(answers), offered: [] }
     let .Some(window) = page.window_of(moment, content, told.item) else { return told }
-    if page.event_text(window.place) is .Known(title) { told.item = .Known(title) }
+    if page.event_text(window.place) is .Known(title) { told.item = .Known(title.clone()) }
     if page.names.arts[0][window.place] is .Some(art) { told.art = .Some(art.clone()) }
-    if first_of(page.said(window, "Description")) is .Some(.Known(text)) { told.description = .Some(.Known(text)) }
+    if first_of(page.said(window, "Description")) is .Some(.Known(text)) { told.description = .Some(.Known(text.clone())) }
     if recipient is .Some(_) { told.offered = page.said(window, "Option offered") }
     told
 }

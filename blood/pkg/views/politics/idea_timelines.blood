@@ -135,7 +135,7 @@ fn spirit_history(options: views.shared.Options, on: views.shared.Ground, mut wo
         let look = looks.places[at]
         let name = looks.text(look, facts.politics.IDEA_NAME)
         let art = looks.art(look)
-        let lane = widget.timeline.Lane { key: value.RowKey.of(key), name, blank: .Some(own_words(NOT_ACTIVE)), icon: art.clone() }
+        let lane = widget.timeline.Lane { key: value.RowKey.of(key), name: name.clone(), blank: .Some(own_words(NOT_ACTIVE)), icon: art.clone() }
         if spirit_line(looks.text(look, facts.politics.IDEA_KIND), ideas.held[own[own.len() - 1]]) is .Some((words, day)) {
             lane.sub = .Some(words)
             if day is .Some(hour) { lane.sub_days = .Some((hour, .None)) }
@@ -243,7 +243,7 @@ fn idea_timeline(options: views.shared.Options, on: views.shared.Ground, mut wor
     let count: u64 = 0
     for category in seat_categories(options, on, mut work)? {
         let group = "category:${category.key}"
-        lanes.push(widget.timeline.Lane { key: value.RowKey.of(group), name: category.name, kind: .Group, opens: .Some(true) })
+        lanes.push(widget.timeline.Lane { key: value.RowKey.of(group), name: category.name.clone(), kind: .Group, opens: .Some(true) })
         for number in 0..category.slots.len() {
             let slot: view CategorySlot = category.slots[number]
             let own: Vec<u64> = [slotted[at] for at in 0..slotted.len() if words[at] == slot.word]

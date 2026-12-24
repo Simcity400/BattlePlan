@@ -36,7 +36,7 @@ fn stability_factors(options: views.shared.Options, on: views.shared.Ground, mut
             let why = (try value.Reason.label(facts.politics.FACTORS_UNRECORDED)).ok() ?? value.Reason.of(facts.politics.FACTORS_UNRECORDED)
             rows.push(widget.bars.BarRow { key: value.RowKey.of("$slot/${std.arena.Ordinal.index(measure)}/total"), name: value.not_recorded(why), figure: .Some(total) })
         }
-        for bar in bars { rows.push(widget.bars.BarRow { key: value.RowKey.of(bar.key), name: bar.name.clone(), figure: .Some(bar.effect) }) }
+        for bar in bars { rows.push(widget.bars.BarRow { key: value.RowKey.of(bar.key), name: bar.name.clone(), figure: .Some(bar.effect.clone()) }) }
     }
     if rows.is_empty() { fail views.shared.not_recorded(NO_FACTORS) }
     let spec = widget.bars.Spec { form: .Net, label: "Effect", format: EFFECT_FORMAT, sides: ("In", "Out"), balance: true }
@@ -156,7 +156,8 @@ fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, 
         let line = widget.table.Line.new(key)
         line.put(country, views.shared.country_cell(on, options, slot))
         line.put(host, views.shared.who_cell(names, row, facts.politics.EXILE_HOST_TEXT, .None, .Some(facts.politics.EXILE_HOST_ART)))
-        line.put(legitimacy, widget.table.Figure { amount: rightful, bar: share_of_hundred(rightful) })
+        let bar = share_of_hundred(rightful)
+        line.put(legitimacy, widget.table.Figure { amount: rightful, bar })
         line.amount(manpower, views.shared.figure_at(answer, facts.politics.EXILE_MANPOWER, row, NO_EXILE_READING))
         line.amount(cap, views.shared.figure_at(answer, facts.politics.EXILE_MANPOWER_CAP, row, NO_EXILE_READING))
         line.amount(air, views.shared.figure_at(answer, facts.politics.EXILE_AIR_CREWS, row, NO_EXILE_READING))

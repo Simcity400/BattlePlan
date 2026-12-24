@@ -20,7 +20,8 @@ fn MarkedCountry.shows(country: MarkedCountry, hour: i32) -> bool { country.firs
 fn blind_from(first: i32, why: str) -> widget.chart.DarkSpan { widget.chart.DarkSpan { first, last: .None, kind: .Blind, reason: reason_of(why) } }
 /// The spans of a history, or why there are none.
 fn history_or_why(work: views.shared.Work, ask: u64) -> Result<view facts.kit.Spans, str> from { work } {
-    match try work.spans(ask) {
+    let told = try work.spans(ask)
+    match told {
         .Ok(spans) => .Ok(spans)
         .Err(.Blocked(.NotRecorded(why))) => .Err(why.why)
         .Err(_) => .Err(UNREASONED)
@@ -127,7 +128,8 @@ fn government_marks(country: MarkedCountry, ruling: Option<u64>, on: views.share
     let marks = views.shared.Markers { markers: [], gaps: [] }
     // The hour, the place in the page's answer and the number of each change.
     let changes: Vec<(i32, u32, u64)> = []
-    match try work.page(0) {
+    let log = try work.page(0)
+    match log {
         .Err(_) => return marks
         .Ok(page) => for row in page.rows {
             let (hour, slot) = (hour_at(page.answer, facts.politics.GOVERNMENT_DATE, row.first.to_u64()), whole_at(page.answer, facts.politics.GOVERNMENT_SLOT, row.first.to_u64()))

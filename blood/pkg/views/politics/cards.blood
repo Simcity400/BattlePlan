@@ -42,8 +42,8 @@ fn national_focus(options: views.shared.Options, on: views.shared.Ground, mut wo
         let answer = work.answer(0)?
         for place in 0..rows.len() { if current is .None && facts.politics.focus_row(answer, answer.keys[rows[place].to_u64()].high.to_u32()) == .Some(rows[place].to_u64()) { current = .Some(place) } }
         let .Some(place) = current else { return card_of(on, spec, [lone_row("none", value.not_recorded(value.Reason.of(facts.politics.FOCUS_NO_ROW)))])? }
-        spec.lead_placeholder = .Some(placeholder)
-        let (item, days) = focus_in_progress(answer, rows[place].to_u64(), text_or(names, 0, place, NOT_AT_THIS_HOUR), names.arts[0][place] ?? placeholder, on.hour())
+        spec.lead_placeholder = .Some(placeholder.clone())
+        let (item, days) = focus_in_progress(answer, rows[place].to_u64(), text_or(names, 0, place, NOT_AT_THIS_HOUR), names.arts[0][place].clone() ?? placeholder, on.hour())
         left = days
         list.push(widget.card.Row { key: value.RowKey.of(keys[place]), of: .Item(item) })
         put_completed(answer, rows, keys, names, rows[place].to_u64(), mut list)

@@ -165,7 +165,7 @@ fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut w
         line.put(columns.countries, widget.table.Listed { items: sides_of(on, answer, row, [DECISION_ACTOR, DECISION_TARGET], hour) })
         put_decision_words(names, row, columns, mut line)
         let left = days_left(answer, names, row, on.hour())
-        line.put(columns.left, widget.table.Figure { amount: left, bar: if left.figure() is .Some(_) { timer_share(answer, row, on.hour()) } else { .None } })
+        line.put(columns.left, widget.table.Figure { amount: left.clone(), bar: if left.figure() is .Some(_) { timer_share(answer, row, on.hour()) } else { .None } })
         line.put(columns.cost, widget.table.Words { text: priced(spent_words(answer, row), log_figure(answer, DECISION_PRICE, row)) })
         line.info.tips = decision_tips(answer, names, own, left)
         line.info.is_branch = own.count > 1
@@ -257,7 +257,7 @@ priv fn priced(paid: value.Value<value.Text>, price: value.Value<value.number.Fi
 /// What happened to a decision in one line, and when it was seen to have failed.
 priv fn decision_tips(answer: facts.kit.Answer, names: facts.kit.Names, own: facts.kit.PageRow, left: value.Value<value.number.Fixed>) -> Vec<widget.table.TipLine> {
     let steps = DecisionSteps.of(answer, names, own)
-    let tips = [widget.table.TipLine.words("Lifecycle", value.text_or(.Some(lifecycle(answer, names, own.first.to_u64(), steps, left)), value.Reason.of(NOT_A_READING)))]
+    let tips: Vec<widget.table.TipLine> = [widget.table.TipLine.words("Lifecycle", value.text_or(.Some(lifecycle(answer, names, own.first.to_u64(), steps, left)), value.Reason.of(NOT_A_READING)))]
     if steps.failed is .Some(hour) { tips.push(widget.table.TipLine.words("Failure Observed", own_words(value.date.format_date_time(hour)))) }
     tips
 }
@@ -419,7 +419,7 @@ priv fn choice_tips(stand: ChoiceStand, fired: i32, hour: i32) -> Vec<widget.tab
         .Chosen(at) => [after_line("Chosen", fired, at)]
         .Expired(at) => [after_line("Expired", fired, at)]
         .Awaiting(due) => {
-            let tips = [widget.table.TipLine.words("Since Fired", own_words(since_fired(fired, hour)))]
+            let tips: Vec<widget.table.TipLine> = [widget.table.TipLine.words("Since Fired", own_words(since_fired(fired, hour)))]
             if due is .Some(until) { tips.push(widget.table.TipLine.words("Expires", own_words(expiry(until, hour)))) }
             tips
         }
@@ -453,7 +453,8 @@ fn shown_text(text: value.Value<value.Text>) -> Result<str, str> {
 fn shown_picture(art: Option<value.Art>) -> Result<str, str> {
     let .Some(own) = art else { return .Err("This event names no picture") }
     if own.why_missing() is .Some(why) { return .Err(why.to_owned()) }
-    match try facts.shared.picture_of(own.handle) {
+    let read = try facts.shared.picture_of(own.handle)
+    match read {
         .Ok(.Sprite { name, .. }) => .Ok(name)
         .Ok(_) => .Err("The event's picture ${own.short} is no sprite")
         .Err(why) => .Err("$why")

@@ -190,7 +190,7 @@ priv fn dress_balance(mut chart: widget.chart.TimeChart, line: u64, told: Balanc
     chart.spec.axis.min = axis_figure(told.bounds.0)
     chart.spec.axis.max = axis_figure(told.bounds.1)
     chart.spec.measure = balance_words(told, now)
-    chart.spec.bands = [band for band in balance_bands(told.ranges)]
+    chart.spec.bands = balance_bands(told.ranges)
     chart.spec.thresholds = balance_thresholds(told)
 }
 priv fn axis_figure(units: i64) -> Option<value.number.Fixed> {
