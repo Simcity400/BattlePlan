@@ -1,7 +1,9 @@
 Unit Z8: the timing harness (blood/pkg/pace, perf/pace*.py, perf/operations.toml, perf/alone.py)
 commit     ab57e49843 on blood/Z8 (joined branch 716542ae2f, blood/X1 d035aa1f6a): check, tests, all answers and the self-test with the
-           card. The pairs and the free cores: programs of 31a78adeed; of what they hold only pkg/wgpu changed after it
-           perf/: 113aae59b8 and later for the runs marked 3, 674be13ce1 or 475cef8f7f for those marked 5
+           card. The pairs and the free cores: programs of 31a78adeed. After it the clock, the proof programs, the reader
+           (record/file, record/hour) and pkg/codec stayed the same; pkg/wgpu changed, and other parts of pkg/record and pkg/sys came in.
+           A figure belongs to its program: these are not those of ab57e49843
+           perf/: 113aae59b8 and later for the runs marked 3, 55cc1091d7 to fcc5239f5a for those marked 5
 reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py with the app's own reader, PNG library, allocator and wgpu
 compiler   the pin of blood/toolchain/pin.toml, programs with FRESH=1. Our patched compiler accepts the whole tree and runs the tests
 reader     an independent one read the first version (twelve findings, six of them grave, all repaired). Nobody has read the repair
@@ -34,7 +36,7 @@ marked 3: three programs do each turn with and without the added work. Marked 5:
     3  32.9 ms [31.9, 33.9]; Rust exact in 23 percent
     judge, with these three and the free machine: NOT met, ends with 4
   did not count
-        3  opening Spain held against recording_first_open, 6 starts: Blood 20.0 ms at the 95th, but 1.52 ms added read as 1.93 [1.25, 2.60]
+    3  opening Spain held against recording_first_open, 6 starts: Blood 20.0 ms at the 95th, but 1.52 ms added read as 1.93 [1.25, 2.60]
     3  the same with 6 starts: 1.92 ms added to Blood read as 1.98 [1.50, 2.46]
     3  12 columns with the cache emptied: 3.47 [3.38, 3.55], control 0.996 [0.981, 1.012], but 10 us read as 10.3 [5.6, 15.0]
 In every pair of every run the answers were equal.
