@@ -102,7 +102,7 @@ priv fn made_particles(relief: map.world.Relief, opening: Opening, effect: shade
     state.samplers = samplers
     let place = effect.place(name) ?? 0
     let raster = effect.program.rasterizer(effect.program.techniques[place])
-    let (front_face, cull) = shade.faces_of(raster)
+    let (front_face, cull) = shade.faces_of(raster)?
     // Particles are hidden by what stands before them and hide nothing themselves.
     let tests = content.gui.pdxshader.DepthStencilState { depth_write_mask: 0, ..content.gui.pdxshader.DepthStencilState.new() }
     let ask = shade.PassAsk {
