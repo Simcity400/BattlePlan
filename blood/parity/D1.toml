@@ -1,0 +1,14 @@
+folders = ["pkg/draw/style", "pkg/draw/marks", "pkg/draw/acts", "pkg/draw/text", "pkg/draw/icons", "pkg/draw/controls", "pkg/draw/card"]
+
+[[case]]
+name = "draw"
+kind = "marks"
+rust = ["reference", "draw"]
+blood = ["{answer:draw}"]
+files = ["*.txt"]
+
+[[allowed]]
+case = "draw"
+line = 'ridden .*'
+reason = "after a slot moved that another slot rides on, the Rust scene keeps its old grid and picks nothing until the next build; ours finds the mark at its new place"
+agreed = "2026-12-24"
