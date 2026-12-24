@@ -34,12 +34,12 @@ what = "the same files with a visual mod over them that spoils five and changes 
 [[case]]
 name = "order"
 kind = "files"
-what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing, a damaged file is made again"
+what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing, a damaged answer in the cache file and one that was cut off are made again"
 
 [[case]]
 name = "made"
 kind = "made"
-what = "facts, words and rules of 81 techniques that made.py writes: remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 23 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
+what = "facts, words and rules of 82 techniques that made.py writes: remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 24 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
 
 [[case]]
 name = "vertices"
@@ -105,6 +105,6 @@ part = "unsteady"
 approved = true
 agreed = "the lead, 2026-12-25, 01:49: the radar shaders by name, and only at pixels in which the Rust app's own runs differ"
 reason = """
-Pictures of three radar shaders of one mod (radar.shader, radar5/3.shader, radar5/4.shader) differ on the AMD chip from one run of the Rust
+Pictures of four radar shaders of one mod (radar.shader, radar5/2.shader, 3.shader, 4.shader) differ on the AMD chip from one run of the Rust
 app to the next. compare.py draws them twenty times more with the Rust app and lets a pixel of ours differ only where those runs differ
 among themselves. UNSTEADY names them; every other picture has to be equal."""

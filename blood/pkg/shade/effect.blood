@@ -4,6 +4,8 @@ namespace shade
 
 pub struct Effect {
     pub program: content.gui.pdxshader.program.Program
+    /// Tells it from every other effect of its store, whose techniques are kept by it.
+    priv number: u64
     /// What holds for every shader of the map, and what the caller adds.
     pub globals: Vec<str>
     pub caller: Vec<str>
@@ -23,7 +25,14 @@ priv fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Pro
             .Other => ()
         }
     }
-    Effect { program: program.clone(), globals: globals.clone(), caller: caller.clone(), edited, recorded }
+    Effect { program: program.clone(), number: store.next_effect(), globals: globals.clone(), caller: caller.clone(), edited, recorded }
+}
+
+priv fn Store.next_effect(store: Store) -> u64 {
+    store.effects.with { mut effects =>
+        effects += 1
+        effects
+    }
 }
 
 /// Reads and checks a file. With visual mods every technique that the recording's own file has must be there and compile.
@@ -63,9 +72,9 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
 /// for the recording's with these defines as well. Every technique may be compiled for that, so keep the answer.
 pub fn Store.variant(store: Store, effect: Effect, layers: content.layers.Layers, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } {
     if caller == effect.caller { return effect.clone() }
-    let .Some(recorded) = effect.recorded else { return Effect { caller: caller.clone(), ..effect.clone() } }
-    let base = Effect { caller: caller.clone(), ..recorded.view().to_owned() }
-    let shown = Effect { caller: caller.clone(), recorded: .Some(Box.new(base.clone())), ..effect.clone() }
+    let .Some(recorded) = effect.recorded else { return Effect { number: store.next_effect(), caller: caller.clone(), ..effect.clone() } }
+    let base = Effect { number: store.next_effect(), caller: caller.clone(), ..recorded.view().to_owned() }
+    let shown = Effect { number: store.next_effect(), caller: caller.clone(), recorded: .Some(Box.new(base.clone())), ..effect.clone() }
     let .Some(why) = store.refusal(shown, base) else { return shown }
     layers.note_overlay_refusal("shader ${effect.program.effect} with [${std.text.join([game.text.quoted(define) for define in caller], ", ")}] ($why)")
     base
@@ -100,8 +109,17 @@ fn Effect.defines(effect: Effect) -> Vec<str> {
     out
 }
 
-/// Both stages of a technique. Its texts are put together and its facts worked out at each call: ask once and keep the answer.
+/// Both stages of a technique. The store keeps what it knows of them for the next question, which costs a copy: a frame asks what was
+/// kept of the answer instead.
 pub fn Store.compiled(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let place = (effect.number, effect.edited.is_empty(), effect.place(technique) ?? std.u64.MAX)
+    if store.kept.with({ mut kept => kept.lookup(place) }) is .Some(known) { return known.clone() }
+    let own = store.compiled_now(effect, technique)?
+    store.kept.with { mut kept => kept.insert(place, own.clone()) }
+    own
+}
+
+priv fn Store.compiled_now(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let own = store.shown(effect, technique)?
     // Draws that are joined must also be joined after a fall back to the recording's own file.
     if own.joins && effect.recorded is .Some(recorded) {
