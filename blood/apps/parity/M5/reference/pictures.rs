@@ -82,13 +82,12 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
     }
     let [snow_mud, unknown_cells, intel, gradient1, gradient2, secondary] = std::array::from_fn(|at| &hour[at].view);
     let coverage = HatchCoverage::new(&unknown.0, unknown.1);
-    let effect = |file: &str| match file { "terrain" => viewer_terrain::terrain_shader::load(&read.layers, map, read.decode), "water" => water_shader::load(&read.layers, map, read.decode), "sky" => viewer_terrain::sky_shader::load(&read.layers, map, read.decode), "tree" => viewer_scene_base::tree_caster::load(&read.layers, map, read.decode), _ => viewer_gpu::shadow_blur::load(&read.layers, map, read.decode) };
-    let (terrain_effect, water_effect, sky_effect, tree_effect) = (effect("terrain")?, effect("water")?, effect("sky")?, effect("tree")?);
+    let [terrain_effect, water_effect, sky_effect, tree_effect, blur_effect] = read.effects.clone();
     let mut warnings = Vec::new();
     let (field, assets) = crate::tree_assets(read, &mut warnings)?;
     let particles = sky::assets(read)?;
     let workers = viewer_runtime::parallel::Workers::default();
-    let mut shadows = ShadowPass::new(&device, &effect("blur")?)?;
+    let mut shadows = ShadowPass::new(&device, &blur_effect)?;
     let mut qualities = Vec::new();
     for _ in 0..input.u() {
         let (samples, high, reflections) = (input.u(), input.u() != 0, input.u() != 0);

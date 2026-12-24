@@ -93,6 +93,7 @@ fn Input.lights(mut input: Input) -> Vec<map.ground.Light> {
 }
 
 /// What every command works with.
+@derive(Copy)
 struct Bench {
     basis: view map.world.Basis
     ask: view map.world.LoadAsk

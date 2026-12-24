@@ -244,9 +244,7 @@ fn advance_system(mut sims: Vec<Simulation>, system: ParticleSystem, spaces: [Sp
         }
     }
     if leader is .Some(at) { sims[at].noise = noise }
-    for at in 0..sims.len() {
-        sims[at].time = target
-    }
+    for sim in mut sims { sim.time = target }
 }
 
 /// The same for a system that hangs on something: it stops bringing forth at `end`, and what is there lives on.
@@ -254,7 +252,7 @@ fn advance_hanging(mut sims: Vec<Simulation>, system: ParticleSystem, spaces: [S
     if sims.len() == 0 { return }
     if end is .Some(stops) {
         if sims[0].time < stops { advance_system(mut sims, system, spaces, stops.min(age), 1.0f32) }
-        for at in 0..sims.len() { sims[at].emitting = age < stops }
+        for sim in mut sims { sim.emitting = age < stops }
     }
     advance_system(mut sims, system, spaces, age, 1.0f32)
 }

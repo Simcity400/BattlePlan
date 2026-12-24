@@ -109,6 +109,7 @@ priv struct Spent {
 }
 
 /// Counts from the last stop on.
+@derive(Copy)
 priv struct Stops {
     at: u64
     taken: u64

@@ -39,6 +39,7 @@ struct WeatherDefines {
     playback_rate_length: f32
 }
 
+@derive(Copy)
 priv struct Anchor {
     /// Its place in `Weather.regions`.
     r#region: u32

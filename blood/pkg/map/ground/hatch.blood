@@ -222,7 +222,6 @@ pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid:
         }
     }
     if view_.hatch.made[0] is .Err(_) { return was != 0 }
-    let changed = false
     if view_.hatch.indices.is_empty() {
         let triangles: Vec<u16> = []
         put_triangles([SIDE, SIDE], mut triangles)
@@ -230,7 +229,6 @@ pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid:
         let buffer = card.new_buffer(wgpu.BufferAsk { label: "hatch triangles", size: words.len() * 4, usage: wgpu.BufferUsage.INDEX | wgpu.BufferUsage.COPY_DST })?
         view_.hatch.indices.push(buffer)
         writes.put(buffer, 0, words)
-        changed = true
     }
     view_.hatch.words.clear()
     for copy in 0u32..given.seen.copies.len().to_u32() {
@@ -255,7 +253,7 @@ pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid:
         view_.hatch.blocks.push([land, constants.add(block)])
     }
     if view_.hatch.words.is_empty() { return true }
-    if view_.hatch.rows.fit(card, view_.hatch.words.len() * 4, 65536)? { changed = true }
+    let _ = view_.hatch.rows.fit(card, view_.hatch.words.len() * 4, 65536)?
     writes.put(view_.hatch.rows.buffer(), 0, view_.hatch.words)
     // How many squares it lies on stands in the commands.
     true

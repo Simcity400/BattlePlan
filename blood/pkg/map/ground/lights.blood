@@ -179,7 +179,7 @@ fn LightCells.lay(mut own: LightCells, origin: [i32; 2], lights: [Light]) {
     own.lights.clear()
     for light in lights { own.lights.push(light) }
     own.grid = [origin[0].to_f32() * LIGHT_CELL, origin[1].to_f32() * LIGHT_CELL, 0.125f32, 0.125f32]
-    for at in 0..own.places.len() { own.places[at] = NOBODY }
+    for place in mut own.places { place = NOBODY }
     own.count = 0
     for light in lights {
         let (x, z, r) = (light.position[0], light.position[2], light.radius)

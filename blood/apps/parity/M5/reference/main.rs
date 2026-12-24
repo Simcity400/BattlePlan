@@ -49,6 +49,7 @@ pub struct Read {
     pub defines: MapDefines,
     pub rules: Arc<content_reader_defines::defines::Defines>,
     pub art_rules: Arc<content_reader_defines::defines::Defines>,
+    pub effects: [Arc<shader_pipeline::library::Effect>; 5],
     pub regions: BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
 }
 
@@ -71,7 +72,8 @@ fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let bitmaps = viewer_world::map_assets::load_asset_bitmaps(Some(&loader), &layers, size, &terrain, &files)?;
     let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], content_reader_settings::settings::constructed::CAMERA_TILT).unwrap());
     let defines = MapDefines::load(&rules, tilt)?;
-    Ok(Read { land: land.into(), files, bitmaps, decode, size, defines, rules: rules.into(), art_rules: art_rules.into(), regions, layers })
+    let effects = viewer_world::map_assets::Shaders::load(&layers, &rules, &art_rules, size, decode)?.m5_effects();
+    Ok(Read { effects, land: land.into(), files, bitmaps, decode, size, defines, rules: rules.into(), art_rules: art_rules.into(), regions, layers })
 }
 
 pub fn card() -> io::Result<(wgpu::Device, wgpu::Queue)> {
@@ -102,7 +104,7 @@ fn land(out: &mut Out, read: &Read, input: &mut Input) -> io::Result<()> {
     input.at = from;
     let (device, queue) = card()?;
     let map = [read.size.width, read.size.height];
-    let effect = viewer_terrain::terrain_shader::load(&read.layers, map, read.decode)?;
+    let effect = Arc::clone(&read.effects[0]);
     let workers = viewer_runtime::parallel::Workers::default();
     let mut shown = Terrain::new(&device, &queue, &effect, &read.bitmaps.heightmap.indices, map, 1, &workers)?;
     out.lines("coast refusal", &shown.coast_refusal().map(|why| format!("Map coasts: 1 refused coarse-terrain shore cap, so zoomed-out coasts can show the sea floor: {why}")).into_iter().collect::<Vec<_>>());
@@ -151,8 +153,7 @@ fn forest(out: &mut Out, read: &Read, input: &mut Input) -> io::Result<()> {
     out.words("tree triangles", &geometry.indices);
     out.lines("tree forms", &geometry.lods.iter().map(|(palette, (distances, forms))| format!("{palette} {:?} {}", f(distances), (0..*forms).map(|form| { let range = &geometry.ranges[&(*palette, form)]; format!("{}+{}", if range.is_empty() { 0 } else { range.start }, range.end - range.start) }).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>());
     let (device, queue) = card()?;
-    let map = [read.size.width, read.size.height];
-    let effect = viewer_scene_base::tree_caster::load(&read.layers, map, read.decode)?;
+    let effect = Arc::clone(&read.effects[3]);
     let mut pass = trees::TreePass::new(&device, 1, &queue, viewer_gpu::gpu_contract::SCENE_FORMAT, &assets, &effect)?;
     pass.upload(&device, geometry, &field)?;
     let mut batches = Vec::new();

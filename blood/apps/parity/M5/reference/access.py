@@ -128,7 +128,14 @@ impl WaterPass { pub fn m5_motion(&self, fog: bool, bed: bool) -> viewer_gpu::su
 SKY = '''
 impl Sky { pub fn m5_motion(&self, fog: bool) -> viewer_gpu::surface_motion::Motion { self.clock.live(fog) } }
 '''
+ASSETS = '''
+impl Shaders {
+    pub fn m5_effects(&self) -> [Arc<shader_pipeline::library::Effect>; 5] { [&self.terrain, &self.water, &self.sky, &self.tree, &self.shadow_blur].map(Arc::clone) }
+}
+'''
+
 APPENDED = {
+    "viewer-world/src/map_assets.rs": ASSETS,
     "viewer-weather-effects/src/weather_effects.rs": WEATHER, "viewer-weather-effects/src/weather_effects/native.rs": NATIVE, "viewer-weather-effects/src/entity_effects.rs": LIGHTS,
     "viewer-models/src/entity_animation.rs": EVENTS, "viewer-terrain/src/terrain_shader.rs": TERRAIN, "viewer-terrain/src/trees.rs": TREES,
     "viewer-terrain/src/water_shader.rs": WATER, "viewer-terrain/src/water.rs": WATER_PASS, "viewer-terrain/src/sky_shader.rs": SKY,
