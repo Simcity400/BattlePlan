@@ -14,9 +14,10 @@ linear struct Tightener {
     unpacker: record.file.Unpacker
     /// The sections that others may build on, by what they hold.
     bases: Map<u64, record.file.Extent>
+    shares: Shares
 }
 
-fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new() } }
+fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new(), shares: SHARES } }
 
 fn Tightener.close(move tightener: Tightener) needs { codec.zstd.Library } {
     let Tightener { presses, unpacker, .. } = move tightener

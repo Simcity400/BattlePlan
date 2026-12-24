@@ -22,12 +22,13 @@ priv const DOUBLINGS: u64 = 3
 
 /// Writes the recording into an empty file, with the tables that were `found` in its runs and without those of the forms named in
 /// `outdated`. Asks `go_on` often, because this takes long.
-pub fn treat(container: record.file.Container, move fd: std.os.Fd, found: [FoundTable], outdated: [str], go_on: () -> bool) -> Treated needs { Writing } fails { NotWritten } {
+pub fn treat(container: record.file.Container, move fd: std.os.Fd, found: [FoundTable], outdated: [str], shares: Shares, go_on: () -> bool) -> Treated needs { Writing } fails { NotWritten } {
     let writer = Writer.create(move fd, LIVE_RULES)?
     defer writer.close()
     if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
     if !container.root.open.is_empty() { fail .Misused { why: "a recording that goes on is not laid out for good" } }
     let tightener = Tightener.on(container)
+    tightener.shares = shares
     let done = try writer.treat_all(container, found, outdated, mut tightener, go_on)
     tightener.close()
     (move done)?
@@ -154,6 +155,7 @@ priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, m
     let begun = Begun { length: container.length, from: record.file.HEADER_BYTES }
     let laying = Laying.over(container, begun, Manner { ends: true, groups: .ByReader, budget: 0 })
     laying.regroups = true
+    laying.shares = tightener.shares
     laying.cuts = cuts
     let laid = laying.lay_run(container, directory, true, mut tightener.unpacker) catch { why => fail .Held(why) }
     let names: Vec<Vec<u64>> = Vec.from_fn(laying.image.parts.len()) { _ => [] }

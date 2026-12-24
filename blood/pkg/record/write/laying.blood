@@ -25,6 +25,10 @@ struct Laying {
     groups: Grouping
     /// Whether sections that several epochs share are taken apart, to be shared in another way.
     regroups: bool
+    /// How they are shared then.
+    shares: Shares
+    /// Whether the recording has the codings of format 1, so that no section is taken over as it is.
+    is_early: bool
     /// The epochs that get more states.
     cuts: Cuts
     /// The raw length of each slot of the packs that were looked at.
@@ -33,6 +37,19 @@ struct Laying {
     works: Vec<WorkAt>
     /// Parts of the image that stand for a section as it is, or packed again, by its place and role.
     priv copied: Map<u64, u64>
+}
+
+/// Which short epochs share a section when they are grouped for reading one hour: a read unpacks the whole section, so what
+/// doesn't hold the hour is read for nothing.
+@derive(Copy)
+pub struct Shares {
+    /// The most raw bytes of epochs that hold about the same hours, and of others.
+    pub together: u64
+    pub apart: u64
+    /// Whether the others follow each other by column and not by time.
+    pub by_column: bool
+    /// The fewest raw bytes of a bundle.
+    pub bundled: u64
 }
 
 /// Which columns share sections.
@@ -132,6 +149,7 @@ fn LaidEpoch.stretch(epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry
 
 /// Puts the whole epoch into one section, which it may share.
 fn LaidEpoch.move_to(mut epoch: LaidEpoch, extent: record.file.Extent, slot: Option<u16>) {
+    epoch.entry.coding = .Compact
     epoch.parts = [record.file.EpochPart { after: epoch.entry.first, through: epoch.through(), changes: epoch.changes(), section: record.file.SectionRef { extent, slot } }]
     epoch.source = .None
     epoch.is_done = true
@@ -187,7 +205,7 @@ fn LaidList.epoch_list(list: LaidList) -> record.file.EpochList {
 
 /// Moves what may move of an epoch, joined to one part. What lies before `from` stays.
 fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch: LaidEpoch, role: Role) fails { record.file.Refused } {
-    if epoch.source is .Some(_) || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
+    if epoch.source is .Some(_) || epoch.entry.coding.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
         let extent = laying.work(role, .Join { kind, stretch: epoch.stretch() })
         return epoch.move_to(extent, .None)
     }

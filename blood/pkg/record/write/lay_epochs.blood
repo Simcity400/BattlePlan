@@ -33,7 +33,7 @@ priv fn all_move(container: record.file.Container, column: record.file.ColumnDir
     for year in column.years {
         if year is .Some(extent) {
             if extent.offset < from { return false }
-            if !list_moves(record.file.decode_year_page(container.section(extent, mut unpacker)?, .Compact)?, from) { return false }
+            if !list_moves(record.file.decode_year_page(container.section(extent, mut unpacker)?, column.coding)?, from) { return false }
         }
     }
     true
@@ -57,7 +57,7 @@ fn Laying.open_table(mut laying: Laying, container: record.file.Container, table
         for year in 0..held.years.len() {
             if held.years[year] is .Some(extent) {
                 if extent.offset < laying.from { continue }
-                laid.lists.push(LaidList.of(column, .Some(year), record.file.decode_year_page(container.section(extent, mut unpacker)?, .Compact)?))
+                laid.lists.push(LaidList.of(column, .Some(year), record.file.decode_year_page(container.section(extent, mut unpacker)?, held.coding)?))
             }
         }
     }
@@ -123,7 +123,7 @@ fn Laying.bundle(mut laying: Laying, table: record.file.TableDirectory, mut laid
         while to < keys.len() && keys[to].first == keys[from].first && keys[to].rows == keys[from].rows && keys[to].reader == keys[from].reader { to += 1 }
         let group: Vec<Candidate> = [candidates[key.at] for key in keys[from..to]]
         for batch in batches_of(group, record.file.MAX_BUNDLE_COLUMNS, BUNDLE_BYTES) {
-            if batch.len() < 2 { continue }
+            if batch.len() < 2 || (laying.regroups && raw_of(batch) < laying.shares.bundled) { continue }
             let stretches: Vec<Stretch> = [laid.lists[held.list].epochs[held.epoch].stretch() for held in batch]
             let extent = laying.work(.Final, .Bundle(stretches))
             for slot in 0..batch.len() { laid.lists[batch[slot].list].epochs[batch[slot].epoch].move_to(extent, .Some(slot.to_u16())) }
@@ -169,16 +169,16 @@ fn Laying.pack_table(mut laying: Laying, table: record.file.TableDirectory, mut 
     }
 }
 
-/// Moves every epoch that shares no section, and gives each page its place. Short ones of the last epochs wait to be packed
-/// with those of other tables.
-fn Laying.move_rest(mut laying: Laying, mut table: record.file.TableDirectory, number: u64, mut laid: LaidTable, roles: Roles, mut mixed: Vec<Candidate>) fails { record.file.Refused } {
+/// Moves every epoch that shares no section. Short ones wait to be packed with those of other tables: the last epochs of each
+/// column, or all when sections are grouped anew.
+fn Laying.move_rest(mut laying: Laying, table: record.file.TableDirectory, number: u64, mut laid: LaidTable, roles: Roles, mut mixed: Vec<Candidate>) fails { record.file.Refused } {
     for list in 0..laid.lists.len() {
         let column = laid.lists[list].column
         let kind = table.columns[column].kind
         for epoch in 0..laid.lists[list].epochs.len() {
             if laid.lists[list].epochs[epoch].is_done { continue }
             let role = laid.role(list, epoch, roles)
-            if list >= laid.pages && role == .Final && laid.lists[list].epochs[epoch].is_free(laying.from, laying.regroups) {
+            if (list >= laid.pages || laying.regroups) && role == .Final && laid.lists[list].epochs[epoch].is_free(laying.from, laying.regroups) {
                 let raw = laid.lists[list].epochs[epoch].raw_bytes()
                 if raw <= MIXED_ITEM_BYTES {
                     mixed.push(Candidate { table: number, list, epoch, kind, raw })
@@ -187,10 +187,18 @@ fn Laying.move_rest(mut laying: Laying, mut table: record.file.TableDirectory, n
             }
             laying.move_epoch(kind, mut laid.lists[list].epochs[epoch], role)?
         }
-        if laid.lists[list].year is .Some(year) {
-            let page = laid.lists[list].epoch_list()
+    }
+}
+
+/// Gives each page its place, once all epochs in it have theirs, and the directory the epochs that are in none.
+fn Laying.add_pages(mut laying: Laying, mut table: record.file.TableDirectory, laid: LaidTable) {
+    for list in laid.lists {
+        let column = list.column
+        if list.year is .Some(year) {
             while table.columns[column].years.len() <= year { table.columns[column].years.push(.None) }
-            table.columns[column].years[year] = .Some(laying.add(if laid.is_tail[column] { .Tail } else { .Final }, .Page(page)))
+            table.columns[column].years[year] = .Some(laying.add(if laid.is_tail[column] { .Tail } else { .Final }, .Page(list.epoch_list())))
+        } else {
+            table.columns[column].recent = list.epoch_list()
         }
     }
 }

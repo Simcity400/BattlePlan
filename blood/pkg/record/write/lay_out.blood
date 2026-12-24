@@ -79,7 +79,7 @@ priv fn plan(container: record.file.Container, begun: Begun, manner: Manner, mut
 fn Laying.over(container: record.file.Container, begun: Begun, manner: Manner) -> Laying {
     let from = std.num.max(begun.from, record.file.HEADER_BYTES)
     let image = Image { begun: Begun { length: container.length, from }, hours: hours_of(container.runs), revision: container.root.revision, parts: [], open: [], finished: [], facts: [], named: [], chains: [], links: [] }
-    Laying { from, ends: manner.ends, groups: manner.groups, regroups: false, cuts: Cuts.none(), slots: Map.new(), image, works: [], copied: Map.new() }
+    Laying { from, ends: manner.ends, groups: manner.groups, regroups: false, shares: SHARES, is_early: container.coding().is_early(), cuts: Cuts.none(), slots: Map.new(), image, works: [], copied: Map.new() }
 }
 
 fn hours_of(runs: [record.file.RunRef]) -> u64 {
@@ -107,19 +107,15 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
         let table = laying.open_table(container, directory.tables[number], ended, recovers, mut unpacker)?
         if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker)? }
         laying.bundle(directory.tables[number], mut table, roles)
-        laying.pack_table(directory.tables[number], mut table, roles)
-        laying.move_rest(mut directory.tables[number], number, mut table, roles, mut mixed)?
+        if !laying.regroups { laying.pack_table(directory.tables[number], mut table, roles) }
+        laying.move_rest(directory.tables[number], number, mut table, roles, mut mixed)?
         laid.push(move table)
         laying.lay_keys(container, mut directory.tables[number], place, mut waiting, mut unpacker)?
     }
     laying.lay_words(container, mut directory, rest, mut unpacker)?
-    laying.pack_mixed(directory.tables, mut laid, mixed)?
+    if laying.regroups { laying.pack_by_time(directory.tables, mut laid, mixed)? } else { laying.pack_mixed(directory.tables, mut laid, mixed)? }
     laying.pack_rows(mut directory, waiting)
-    for number in 0..laid.len() {
-        for list in laid[number].lists {
-            if list.year is .None { directory.tables[number].columns[list.column].recent = list.epoch_list() }
-        }
-    }
+    for number in 0..laid.len() { laying.add_pages(mut directory.tables[number], laid[number]) }
     directory
 }
 

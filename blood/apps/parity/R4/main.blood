@@ -51,9 +51,13 @@ priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes
             take_up(path, options[0], mut out)?
         }
         "tell" => tell_sections(path, mut out) catch { refused => fail Failed { message: refused.text() } }
+        "tighten" => {
+            if options.is_empty() { fail Failed { message: USAGE } }
+            tighten_file(path, options[0], mut out) catch { why => fail Failed { message: why.text() } }
+        }
         "treat" => {
             if options.is_empty() { fail Failed { message: USAGE } }
-            treat_file(path, options[0], mut out) catch { why => fail Failed { message: why.text() } }
+            treat_file(path, options[0], options, mut out) catch { why => fail Failed { message: why.text() } }
         }
         "weigh" => weigh_hours(path, if options.is_empty() { 60u64 } else { std.num.parse_u64(options[0]) ?? 60 }, mut out) catch { refused => fail Failed { message: refused.text() } }
         "state" => state(path, mut out) catch { refused => fail Failed { message: refused.text() } }

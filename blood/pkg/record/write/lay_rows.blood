@@ -60,6 +60,7 @@ priv fn Laying.write_keys(mut laying: Laying, mut table: record.file.TableDirect
 /// Lays the keys of a table out in blocks that end at every 16,384th row.
 fn Laying.lay_keys(mut laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, place: RowsPlace, mut waiting: RowsToPack, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
     let blocks = std.mem.take(mut table.key_blocks)
+    if laying.is_early { return laying.rewrite_keys(container, mut table, place, blocks, mut waiting, mut unpacker)? }
     let at: u64 = 0
     while at < blocks.len() {
         if blocks[at].section.extent.offset < laying.from {
@@ -71,6 +72,18 @@ fn Laying.lay_keys(mut laying: Laying, container: record.file.Container, mut tab
         while to < blocks.len() && blocks[to].section.extent.offset >= laying.from { to += 1 }
         laying.lay_key_run(container, mut table, place, blocks[at..to], to < blocks.len(), mut waiting, mut unpacker)?
         at = to
+    }
+}
+
+/// Writes all keys of a table in the coding of today.
+priv fn Laying.rewrite_keys(mut laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, place: RowsPlace, blocks: [record.file.KeyBlock], mut waiting: RowsToPack, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let sections = container.sections([block.section.extent for block in blocks], mut unpacker)
+    let keys = sections.keys(blocks)?
+    let from: u64 = 0
+    while from < keys.len() {
+        let to = std.num.min(from + KEY_ROWS, keys.len())
+        laying.write_keys(mut table, place, from.to_u32(), keys.view_of()[from..to], place.roles.rest, mut waiting)
+        from = to
     }
 }
 
@@ -151,11 +164,11 @@ fn Laying.lay_log(mut laying: Laying, container: record.file.Container, mut tabl
         table.log_blocks.push(blocks[at])
         at += 1
     }
-    while at < blocks.len() && blocks[at].rows.to_u64() == LOG_ROWS {
+    while !laying.is_early && at < blocks.len() && blocks[at].rows.to_u64() == LOG_ROWS {
         laying.take_log(mut table, place, blocks[at], place.roles.closed, mut waiting)
         at += 1
     }
-    if blocks.len() - at == 1 && blocks[at].rows.to_u64() <= LOG_ROWS {
+    if !laying.is_early && blocks.len() - at == 1 && blocks[at].rows.to_u64() <= LOG_ROWS {
         laying.take_log(mut table, place, blocks[at], place.roles.short, mut waiting)
     } else if at < blocks.len() {
         let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
@@ -183,7 +196,7 @@ priv fn Laying.lay_amendments(mut laying: Laying, container: record.file.Contain
         at += 1
     }
     if at == blocks.len() { return }
-    if blocks.len() - at == 1 {
+    if !laying.is_early && blocks.len() - at == 1 {
         let is_long = blocks[at].extent.raw.to_u64() >= LASTING_BYTES
         let role: Role = if place.recovers { .Tail } else if is_long { .Final } else { place.roles.rest }
         table.amendments.push(record.file.AmendmentBlock { extent: laying.take(role, blocks[at].extent), ..blocks[at] })
