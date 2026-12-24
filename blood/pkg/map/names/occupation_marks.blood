@@ -1,9 +1,34 @@
-/// The occupation_marks layer. Unit M8 writes it.
+/// The occupation_marks layer: how much resistance and compliance there is in each occupied state, and which modifiers they bring.
 namespace map.names
 
-/// What it makes of an hour.
-pub struct OccupationMarks {}
+pub struct OccupationMarks {
+    /// By state, rising.
+    marks: Vec<OccupationMark>
+    /// The modifiers of all marks, one behind the other.
+    badges: Vec<ModifierId>
+    /// Why there are no numbers for any state: then only the view says so.
+    missing: Option<str>
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+}
 
-pub fn OccupationMarks.nothing() -> OccupationMarks { OccupationMarks {} }
+struct OccupationMark {
+    state: u32
+    /// Who holds the state: his number, and his slot if he has one.
+    controller: u32
+    slot: Option<u32>
+    level: i64
+    speed: i64
+    compliance: i64
+    /// Where the modifiers of resistance begin among the badges, how many there are, and how many of compliance follow them.
+    first: u32
+    resisting: u32
+    complying: u32
+    /// Nothing is drawn for a state that is not occupied, and its reason told for one that nobody knows.
+    is_occupied: bool
+    refused: Option<str>
+}
+
+pub fn OccupationMarks.nothing() -> OccupationMarks { OccupationMarks { marks: [], badges: [], missing: .None, version: 0 } }
 
 pub fn OccupationMarks.build(mut out: OccupationMarks, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

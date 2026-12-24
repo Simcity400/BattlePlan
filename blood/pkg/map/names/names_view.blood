@@ -1,0 +1,190 @@
+/// How a view draws the names of areas.
+///
+/// A picture, behind the hour's layers:
+///
+///     let fade = if moves_by_itself { fade.step(camera, seconds) } else { NamesFade.settled(camera) }        // settled in every drag frame
+///     let again = names_view.prepare(names, NamesGiven { camera, size, copies, fade, regions, sprites }, card, mut constants, mut writes)?
+///     constants.settle(card, mut writes)?
+///     let _ = names_view.bind(sprites, passes, constants, card)?
+///     names_view.draw(constants, mut pass)                                  // in the scene, behind the late arrows and before the sky
+///
+/// `again` says that commands finished ahead no longer fit. Another hour causes that only when names begin or cease to lie over the map's east
+/// end or need another page of the font: how many letters there are lies in a buffer.
+namespace map.names
+
+/// How strongly the names of afar are shown, from 0 to 1. Those near the ground have the rest. It belongs to what a view remembers from
+/// picture to picture.
+@derive(Copy, Eq)
+pub struct NamesFade { pub far: f32 }
+
+/// What the fade comes to for this camera.
+pub fn NamesFade.settled(camera: map.base.Camera) -> NamesFade { NamesFade { far: if camera.height >= camera.defines.country_names_cutoff { 1.0f32 } else { 0.0f32 } } }
+
+/// The fade `seconds` later. From nothing to everything takes one second.
+pub fn NamesFade.step(fade: NamesFade, camera: map.base.Camera, seconds: f32) -> NamesFade {
+    let target = NamesFade.settled(camera).far
+    let passed = seconds.max(0.0f32)
+    NamesFade { far: if target > fade.far { (fade.far + passed).min(target) } else { (fade.far - passed).max(target) } }
+}
+
+/// Begins anew when the pointer has come to another strategic region and only the one under it shows its name.
+pub fn NamesFade.pointed(fade: NamesFade, show_all: bool, picked: Option<u32>, before: Option<u32>) -> NamesFade { if !show_all && picked is .Some(_) && picked != before { NamesFade { far: 0.0f32 } } else { fade } }
+
+/// Which strategic regions show their names. All other names are shown in any case.
+@derive(Copy, Eq)
+pub enum RegionNames {
+    All
+    /// Only the one that this province belongs to.
+    Around(Option<u32>)
+}
+
+@derive(Copy)
+pub struct NamesGiven {
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    /// How far to the east the map of each of `map.base.views` lies, in their order.
+    pub copies: [f32]
+    pub fade: NamesFade
+    pub regions: RegionNames
+    /// Has the pages of the letters.
+    pub sprites: view map.gui.sprites.Sprites
+}
+
+/// The names of areas in one view.
+pub struct NamesView {
+    made: Vec<LetterPass>
+    /// Why no name is drawn. The rest of the picture is.
+    pub refusals: Vec<map.base.Refusal>
+    /// The letters of the names of afar, and of those near the ground.
+    priv far: LettersOnCard
+    priv near: LettersOnCard
+    priv runs: LetterRuns
+    priv pages: FontPages
+    /// Where the four blocks stand: for the names of afar and for those near the ground, each at its own place and one map further west.
+    priv blocks: [u32; 4]
+    /// What the runs were made for, or nothing.
+    priv made_for: Vec<SeenFrom>
+    priv copies: Vec<f32>
+}
+
+@derive(Copy, Eq)
+priv struct SeenFrom { version: u64, camera: map.base.Camera, size: [u32; 2], fade: NamesFade, regions: RegionNames }
+
+/// Compiles what no cache holds and makes the pipelines, so do it on the pool.
+pub fn NamesView.open(letters: Letters, opening: map.ground.Opening) -> NamesView needs { map.world.Loading } {
+    let refusals: Vec<map.base.Refusal> = []
+    let made = open_letters(opening, letters.names, "mapname", .Names, mut refusals)
+    NamesView { made, refusals, far: LettersOnCard {}, near: LettersOnCard {}, runs: LetterRuns {}, pages: FontPages {}, blocks: [0u32, 0u32, 0u32, 0u32], made_for: [], copies: [] }
+}
+
+/// Finds the names in view and puts what the card lacks among the writes: letters of names that are new, and which are drawn. With the same
+/// names, camera and fade as before it does nothing. True means that commands finished ahead no longer fit.
+pub fn NamesView.prepare(mut view_: NamesView, names: Names, given: NamesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if view_.made.is_empty() { return false }
+    // Always all four, so that everybody behind them keeps his place.
+    let west = -given.camera.map.x()
+    let (far, near) = (label_alpha(given.fade.far), label_alpha(1.0f32 - given.fade.far))
+    let blocks: [u32; 4] = [0u32, 0u32, 0u32, 0u32]
+    for at in 0u64..4 { blocks[at] = constants.add_floats([if at < 2 { far } else { near }, if at % 2 == 0 { 0.0f32 } else { west }, 0.0f32, 0.0f32]) }
+    constants.keep_behind(view_.made[0].tied.widest_block())
+    let is_moved = blocks != view_.blocks
+    view_.blocks = blocks
+    let now = SeenFrom { version: names.version, camera: given.camera, size: given.size, fade: given.fade, regions: given.regions }
+    if !is_moved && view_.made_for.len() == 1 && view_.made_for[0] == now && same_copies(view_.copies, given.copies) { return false }
+    view_.made_for.clear()
+    let again = is_moved
+    let sides: Vec<map.base.Sides> = []
+    for copy in given.copies { sides.push(map.base.side_planes(given.camera.moved(-copy), given.size)) }
+    view_.runs.begin()
+    if given.fade.far != 0.0f32 {
+        if view_.far.send(names.far.writing, card, mut writes)? { again = true }
+        view_.runs.add_seen(names.far, sides, given.regions, west, 0, [blocks[0], blocks[1]])
+    }
+    if 1.0f32 - given.fade.far != 0.0f32 {
+        if view_.near.send(names.near.writing, card, mut writes)? { again = true }
+        view_.runs.add_seen(names.near, sides, given.regions, west, 1, [blocks[2], blocks[3]])
+    }
+    if view_.runs.settle(card, mut writes)? { again = true }
+    view_.copies.clear()
+    for copy in given.copies { view_.copies.push(copy) }
+    view_.made_for.push(now)
+    again
+}
+
+priv fn same_copies(one: [f32], other: [f32]) -> bool {
+    if one.len() != other.len() { return false }
+    for at in 0..one.len() { if one[at] != other[at] { return false } }
+    true
+}
+
+/// Adds the names of a land that are in view. Each is drawn once, on the first copy of the map that shows it; one over the map's east end
+/// is looked for in the west first. All of a copy come before those of the next one.
+priv fn LetterRuns.add_seen(mut runs: LetterRuns, land: NamedLand, sides: Vec<map.base.Sides>, regions: RegionNames, west: f32, turn: u32, blocks: [u32; 2]) {
+    // By area the copy that shows it plus one, and whether it is the one further west.
+    let shown: Vec<(u32, bool)> = Vec.with_capacity(land.areas.len())
+    let chosen = if regions is .Around(province) && land.are_regions() { .Some(province) } else { Option<Option<u32>>.None }
+    for at in 0..land.areas.len() { shown.push(if is_chosen(land, at, chosen) { land.first_copy(at, sides, west) } else { (0u32, false) }) }
+    for copy in 0..sides.len() {
+        for at in 0..shown.len() {
+            if shown[at].0.to_u64() != copy + 1 { continue }
+            let text = land.writing.texts[(land.areas[at].name ?? 0).to_u64()]
+            runs.add(land.writing.letters, text, RunKey { turn, view_: copy.to_u32(), block: blocks[if shown[at].1 { 1u64 } else { 0u64 }], page: map.gui.files.PictureId.NONE }, NAME_CORNERS)
+        }
+    }
+}
+
+/// `chosen` is there when only the strategic region around a province shows its name.
+priv fn is_chosen(land: NamedLand, area: u64, chosen: Option<Option<u32>>) -> bool {
+    let .Some(around) = chosen else { return true }
+    if around is .Some(province) { land.has_province(area, province) } else { false }
+}
+
+priv fn NamedLand.first_copy(land: NamedLand, area: u64, sides: Vec<map.base.Sides>, west: f32) -> (u32, bool) {
+    let .Some(name) = land.areas[area].name else { return (0u32, false) }
+    let text = land.writing.texts[name.to_u64()]
+    for copy in 0..sides.len() {
+        if text.wrapped && sides[copy].admits_box(text.low, text.high, west) { return (copy.to_u32() + 1, true) }
+        if sides[copy].admits_box(text.low, text.high, 0.0f32) { return (copy.to_u32() + 1, false) }
+    }
+    (0u32, false)
+}
+
+/// Ties the buffers and the pages of the letters, behind `Constants.settle`. Whether anything was tied anew.
+pub fn NamesView.bind(mut view_: NamesView, sprites: map.gui.sprites.Sprites, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.made.is_empty() || view_.runs.runs.is_empty() { return false }
+    view_.made[0].bind(view_.runs, mut view_.pages, sprites.art, constants, card)?
+}
+
+/// Draws the names of all copies of the map: first those of afar, then those near the ground.
+pub fn NamesView.draw(view_: NamesView, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if view_.made.is_empty() || view_.runs.runs.is_empty() { return }
+    view_.made[0].begin(mut pass)
+    view_.runs.set_indices(mut pass)
+    let before: Option<RunKey> = .None
+    for at in 0..view_.runs.runs.len() {
+        let key = view_.runs.runs[at].key
+        let is_other_land = if before is .Some(last) { last.turn != key.turn } else { true }
+        if is_other_land { pass.set_vertex(0, (if key.turn == 0 { view_.far.vertices.buffer() } else { view_.near.vertices.buffer() }).whole()) }
+        view_.made[0].set_run(key, before, constants, mut pass)
+        view_.runs.draw(at, mut pass)
+        before = .Some(key)
+    }
+}
+
+/// A picture did not reach the card: the next one brings everything.
+pub fn NamesView.lost(mut view_: NamesView) {
+    view_.far.lost()
+    view_.near.lost()
+    view_.runs.lost()
+    view_.made_for.clear()
+}
+
+pub fn NamesView.release(mut view_: NamesView) needs { wgpu.Gpu } {
+    for own in mut view_.made { own.tied.release() }
+    view_.made.clear()
+    view_.far.release()
+    view_.near.release()
+    view_.runs.release()
+    view_.pages.release()
+    view_.made_for.clear()
+}
