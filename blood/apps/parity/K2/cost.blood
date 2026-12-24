@@ -31,7 +31,7 @@ fn cost(case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.me
     let cursor = Cursor { at: 0 }
     let zeros = Vec.zeroed_u8(0x800_0000)
     provide { engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-        for (name, times) in [("few", 20_000u64), ("many", 200), ("most", 30)] {
+        for (name, times) in [("few", 100_000u64), ("many", 1_500), ("most", 200)] {
             Costs.put(0x1_0000_0000, zeros)
             let pages = cursor.word(case)
             for _ in 0..pages {
@@ -41,7 +41,7 @@ fn cost(case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.me
             let battles = collector.workers.battles.Battles.new()
             for _ in 0..3u64 { battles.read(STATE) { _ => false } }
             time("battles-$name-read", times) { _ => battles.read(STATE, { _ => false }) }
-            time("battles-$name-whole", times) { _ => let _ = battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) }) }
+            time("battles-$name-first", times) { _ => let _ = battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) }) }
             let stretch = collector.projection.Stretch.from_hour(1, 0)
             let told = battles.tell(stretch, 0) { one => is_joined(one.stats.division) }
             time("battles-$name-same", times) { turn => told = battles.tell(stretch, turn.to_i32() + 1, { one => is_joined(one.stats.division) }) }
@@ -53,7 +53,7 @@ fn cost(case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.me
 }
 priv fn cost_owners() needs { Costs, std.sys.Stdio } {
     let prints: Vec<u64> = [mixed(at, 5) for at in 0u64..1000]
-    for (name, owners, times) in [("countries", 200u32, 40_000u64), ("states", 1000, 8_000)] {
+    for (name, owners, times) in [("countries", 200u32, 200_000u64), ("states", 1000, 40_000)] {
         let store = collector.workers.owners.Prints.new()
         let kept: u64 = 0
         time("owners-$name-prints", times) { hour =>
@@ -85,12 +85,12 @@ priv fn cost_balance() needs { Costs, collector.workers.balance.Balances, engine
     put_word(ELSEWHERE, ELSEWHERE + 0x1000)
     put_word(ELSEWHERE + 8, fields << 32 | fields)
     put_word(ELSEWHERE + 0x18, 0x10_0000 + 77 * 0x100)
-    time("balance-write", 1_000_000) { turn =>
+    time("balance-write", 10_000_000) { turn =>
         let kind = (turn % fields).to_u32()
         let begun = collector.workers.balance.begin_write(ELSEWHERE, kind)
         collector.workers.balance.end_write(begun, ELSEWHERE, 0, kind, (ELSEWHERE + 0x3000, 0x90))
     }
-    time("balance-fill", 2_000) { _ => collector.workers.balance.fill_available(mut rows, 1) }
+    time("balance-fill", 10_000) { _ => collector.workers.balance.fill_available(mut rows, 1) }
     assert rows[77 * fields].available_raw == .Some(0)
     collector.workers.balance.close()
 }

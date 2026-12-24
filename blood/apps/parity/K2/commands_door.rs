@@ -7,6 +7,9 @@ pub mod parity {
         pub fn new(memory: &impl Memory, base: usize) -> io::Result<Self> {
             let mut live = Live::new(memory, base, |_, _| {})?;
             live.capture = 1;
+            live.capacity_demand.store(1024, Ordering::Relaxed);
+            live.name_demand.store(256, Ordering::Relaxed);
+            live.grow();
             Ok(Self { live, drain: Drain::default() })
         }
         pub fn catalog(&self) -> &[Kind] { &self.live.catalog }

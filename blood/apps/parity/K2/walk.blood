@@ -228,7 +228,7 @@ priv fn push_roster(hour: i32, mut text: str) needs { engine.memory.Game, std.sy
 }
 
 /// Battles in made-up games, whole and damaged: with reserves, transports, leaders and border wars.
-fn made(case: [u8]) -> str {
+fn made(case: [u8]) -> (str, str) {
     let cursor = Cursor { at: 0 }
     let state = cursor.long(case)
     let seeds = cursor.long(case)
@@ -245,5 +245,5 @@ fn made(case: [u8]) -> str {
             provide { Made(world) } { provide { Damaged(damage, rate), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_battles(state, mut battles, mut text) } }
         }
     }
-    text
+    (text, std.json.encode(battles.speeds()))
 }

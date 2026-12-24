@@ -38,7 +38,7 @@ pub fn run(case_path: &str) -> Result<(), Box<dyn Error>> {
     for (at, size) in PLACES { assert_eq!(unsafe { VirtualAlloc(at, size, 0x3000, 4) }, at, "{at:x} is taken"); }
     let memory = unsafe { LiveMemory::new() };
     let mut case = Case::default();
-    for (name, combats, divisions, times) in [("few", 4, 3, 20_000), ("many", 60, 20, 200), ("most", 300, 24, 30)] {
+    for (name, combats, divisions, times) in [("few", 4, 3, 100_000), ("many", 60, 20, 1_500), ("most", 300, 24, 200)] {
         let pages = made([60, combats, divisions, 30, 40, 40, 200, 6, 2, 40], true, false);
         put(0x1_0000_0000, &vec![0; 0x800_0000]);
         case.word(pages.len() as u32);
@@ -48,14 +48,18 @@ pub fn run(case_path: &str) -> Result<(), Box<dyn Error>> {
         for _ in 0..3 { battles.capture(&memory, 0, GAME, &NoTrees); }
         time(&format!("battles-{name}-read"), times, |_| { black_box(battles.capture(&memory, 0, GAME, &NoTrees)); });
         battles.join_members(joined);
-        time(&format!("battles-{name}-whole"), times, |_| { battles.join_members(joined); black_box(battles.table_inputs(None)); });
-        let mut encoder = FrameEncoder::new();
-        encoder.set_unencoded_filter(Some(|_| true));
-        let mut frame = FrameInput { branch: 1, hour: 0, metrics: Metrics::default(), tables: std::array::from_fn(|_| unavailable("another table").into()) };
-        for (table, input) in TABLES.into_iter().zip(battles.table_inputs(None)) { frame.tables[table.index()] = input; }
-        let mut none = std::array::from_fn(|_| None);
-        let prepared = encoder.prepare_contained_keeping(frame, false, &mut none, |_| false, |_, error| Err(error)).unwrap();
-        encoder.commit_retiring_mode(prepared, |_| BaselineRetention::Full).unwrap();
+        let first = |battles: &Captured| {
+            let mut encoder = FrameEncoder::new();
+            encoder.set_unencoded_filter(Some(|_| true));
+            let mut frame = FrameInput { branch: 1, hour: 0, metrics: Metrics::default(), tables: std::array::from_fn(|_| unavailable("another table").into()) };
+            for (table, input) in TABLES.into_iter().zip(battles.table_inputs(None)) { frame.tables[table.index()] = input; }
+            let mut none = std::array::from_fn(|_| None);
+            let prepared = encoder.prepare_contained_keeping(frame, false, &mut none, |_| false, |_, error| Err(error)).unwrap();
+            encoder.commit_retiring_mode(prepared, |_| BaselineRetention::Full).unwrap();
+            encoder
+        };
+        time(&format!("battles-{name}-first"), times, |_| { battles.join_members(joined); black_box(first(&battles)); });
+        let encoder = first(&battles);
         let scratch = ProjectionScratch::default();
         time(&format!("battles-{name}-same"), times, |_| { battles.join_members(joined); black_box(battles.table_inputs(Some(&mut Projection::new(&encoder, 1, 1, false, &scratch)))); });
     }
@@ -63,7 +67,7 @@ pub fn run(case_path: &str) -> Result<(), Box<dyn Error>> {
     std::fs::write(case_path, case.0)?;
     let mut draws = Draws(7);
     let prints: Vec<u64> = (0..1000).map(|_| draws.next()).collect();
-    for (name, owners, times) in [("countries", 200_u32, 40_000_u64), ("states", 1000, 8_000)] {
+    for (name, owners, times) in [("countries", 200_u32, 200_000_u64), ("states", 1000, 40_000)] {
         let (mut selection, mut store, mut changed) = (SliceSelection::new(), SliceFingerprints::new(), Changed::default());
         time(&format!("owners-{name}-prints"), times, |hour| {
             selection.reset(hour as i32, false);
@@ -90,12 +94,12 @@ pub fn run(case_path: &str) -> Result<(), Box<dyn Error>> {
     put(at + 8, &(fields as u32).to_le_bytes());
     put(at + 12, &(fields as u32).to_le_bytes());
     put(at + 0x18, &(0x10_0000_u64 + 77 * 0x100).to_le_bytes());
-    time("balance-write", 1_000_000, |turn| {
+    time("balance-write", 10_000_000, |turn| {
         let kind = (turn % fields as u64) as u32;
         let begun = book.begin(&memory, at, kind);
         book.end(begun, &memory, 0, at, 0, kind, (at + 0x3000, 0x90));
     });
     let mut rows: Vec<_> = (0..countries * fields).map(|one| native::Row { country: (one / fields) as u32, archetype: (one % fields) as u32, balance_history: 0x10_0000 + one / fields * 0x100, balance_values: at + 0x1000, ..Default::default() }).collect();
-    time("balance-fill", 2_000, |_| book.fill(&mut rows));
+    time("balance-fill", 10_000, |_| book.fill(&mut rows));
     Ok(())
 }

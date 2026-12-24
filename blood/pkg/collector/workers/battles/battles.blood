@@ -49,10 +49,15 @@ pub struct Battles {
     set_tags: Vec<u32>
     trees: ReserveTrees
     held: TellHeld
+    counts: SpeedCounts
 }
 pub fn Battles.new() -> Battles {
-    Battles { failures: [.None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new(), held: TellHeld.new() }
+    Battles { failures: [.None, .None, .None, .None, .None], fought: [], arenas: engine.land.DetailArenas.new(), fighters: [], names: [], exile_tags: [], widths: [], sides: [], modified: [], modifiers: [], sets: [], set_tags: [], trees: ReserveTrees.new(), held: TellHeld.new(), counts: SpeedCounts { known: 0, refused: 0, first_refusal: .None } }
 }
+/// For `status.json`: for how many divisions in reserve the speed was worked out, and why the first of the others has none.
+@derive(Eq, std.Json)
+pub struct SpeedCounts { known: u64, refused: u64, first_refusal: Option<str> }
+pub fn Battles.speeds(battles: Battles) -> SpeedCounts { battles.counts.clone() }
 /// Another world, or an hour that was lost: nothing that was kept may stand.
 pub fn Battles.forget(mut battles: Battles) { battles = Battles.new() }
 priv fn Battles.start(mut battles: Battles) {
@@ -141,7 +146,19 @@ priv fn Battles.read_fighter(mut battles: Battles, combat: u64, side: u8, ordina
     let first_width = battles.widths.len()
     let context = engine.land.DivisionCombatInputs.capture_context(countries, mut shared.sources, pointer, handle, mut battles.widths)?
     // A speed that can't be worked out is missing in its row, and the row stays.
-    let speed = if role == 2 { (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.sources, pointer, handle, context.base_speed)).ok() } else { Option<i64>.None }
+    let speed: Option<i64> = .None
+    if role == 2 {
+        match (try engine.land.LandReinforcementInputsSpeed.capture_share(shared.game_state, mut shared.sources, pointer, handle, context.base_speed)) {
+            .Ok(share) => {
+                speed = .Some(share)
+                battles.counts.known += 1
+            }
+            .Err(refused) => {
+                battles.counts.refused += 1
+                if battles.counts.first_refusal is .None { battles.counts.first_refusal = .Some(refused.why) }
+            }
+        }
+    }
     battles.fighters.push(Fighter { combat, side, ordinal, province, role, stats, exile, context, first_width, speed, is_joined: false })
 }
 

@@ -8,6 +8,16 @@ pub mod parity {
         let [countries, combats, divisions, owners, templates, states, provinces, relations, transports, leaders] = sizes;
         let mut built = world(&Shape { countries: countries as u32, combats, divisions, owners, templates, states, provinces, relations, transports, tactics: 2, leaders });
         let w = &mut built.world;
+        let roots = w.alloc(600 * 8);
+        w.array(GAME + cgame_state::STATES, roots, 600);
+        let registered = w.get_u64(GAME + cgame_state::PROVINCES) as usize;
+        for id in 1000..1000 + provinces {
+            let province = w.get_u64(registered + id * 8) as usize;
+            let state = w.get_u64(province + cprovince::STATE) as usize;
+            let mut number = [0; 4];
+            assert!(w.fill(state + cstate::ID, &mut number));
+            w.u64(roots + u32::from_le_bytes(number) as usize * 8, state as u64);
+        }
         if leaders > 0 && leaders_change {
             let table = w.get_u64(registry::HIGH_ROOT_RVA.0) as usize;
             let entries = w.get_u64(table + registry::ENTRIES) as usize;

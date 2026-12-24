@@ -4,7 +4,7 @@
 
 typedef struct Owner { uint64_t history, first; uint32_t country, fields; _Atomic(uint64_t) changed; } Owner;
 typedef struct Cell { _Atomic(uint64_t) state; uint64_t began, values; int64_t balance, available; } Cell;
-typedef struct Book { Owner *owners; Cell *cells; uint64_t count, bytes, world; } Book;
+typedef struct Book { Owner *owners; Cell *cells; uint64_t count, bytes, world, made; } Book;
 static Book book;
 static _Atomic(uint64_t) moment = 1, lost;
 
@@ -72,6 +72,7 @@ uint32_t balance_open(uint64_t world, const uint64_t *rows, size_t words) {
         }
     }
     balance_close();
+    next.made = next_moment();
     book = next;
     return 1;
 }
@@ -114,7 +115,10 @@ void balance_end(uint64_t ticket, uint32_t is_good, uint64_t values, int64_t bal
 void balance_unknown(void) { count(UNKNOWN); }
 
 uint32_t balance_available(uint64_t history, uint32_t country, uint32_t archetype, uint64_t values, int64_t balance, int64_t *available) {
-    const Owner *owner = owner_of(history);
+    static const Owner *last;
+    static uint64_t last_history, last_moment;
+    if (history != last_history || last_moment != book.made) { last = owner_of(history); last_history = history; last_moment = book.made; }
+    const Owner *owner = last;
     if (!owner || owner->country != country || archetype >= owner->fields) return 0;
     const Cell *cell = &book.cells[owner->first + archetype];
     if (atomic_load(&cell->state) != CERTIFIED || cell->values != values || cell->balance != balance) return 0;

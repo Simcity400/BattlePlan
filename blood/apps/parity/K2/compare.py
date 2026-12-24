@@ -20,6 +20,18 @@ def start(program, *words):
         raise SystemExit(f"{program} {words[0]} ended with {done.returncode}: {(done.stderr or done.stdout)[-1500:]}")
 
 
+def in_order(rows):
+    """Those who leave at one moment stand in the order of a table of hashes in Rust, which means nothing."""
+    at = 0
+    while at < len(rows):
+        end = at
+        while end < len(rows) and rows[end].startswith(" left ") and rows[end].split()[2] == rows[at].split()[-1]:
+            end += 1
+        rows[at:end] = sorted(rows[at:end])
+        at = max(end, at + 1)
+    return rows
+
+
 def judge(kind, asked):
     case, rust, ours = (asked.out / f"{kind}.{end}" for end in ("case", "rust", "ours"))
     if kind == "walk":
@@ -33,6 +45,8 @@ def judge(kind, asked):
         start(asked.rust, kind, *([asked.game] if kind == "facts" else game), *size, case, rust)
         start(asked.ours, kind, *game, case, ours)
     left, right = (one.read_text(encoding="utf-8", errors="replace").rstrip("\n").split("\n") for one in (rust, ours))
+    if kind == "commands":
+        left, right = in_order(left), in_order(right)
     differ, shown, near = 0, 0, ""
     counts, plain = {}, lambda word: word if word.replace("_", "").isalpha() else "line"
     for at in range(max(len(left), len(right))):
