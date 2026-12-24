@@ -5,9 +5,7 @@ namespace engine.events
 pub struct DecisionRuntime {}
 
 /// The six lists by their number, which `container` stands for.
-pub const DecisionRuntime.HEADERS: [engine.memory.Field<DecisionStatus, engine.memory.List>; 6] = [
-    DecisionStatus.DECISIONS_TAKEN, DecisionStatus.RE_ENABLE, DecisionStatus.REMOVE, DecisionStatus.ACTIVE_TIMED, DecisionStatus.TARGETED, DecisionStatus.TARGETED_TIMED
-]
+pub const DecisionRuntime.HEADERS: [engine.memory.Field<DecisionStatus, engine.memory.List>; 6] = [engine.memory.Field { offset: 0x40 }, engine.memory.Field { offset: 0x58 }, engine.memory.Field { offset: 0x70 }, engine.memory.Field { offset: 0xa0 }, engine.memory.Field { offset: 0xe8 }, engine.memory.Field { offset: 0x100 }]
 /// The targets that a decision could be taken against, in four more lists of the status.
 pub const DecisionRuntime.CANDIDATE_HEADERS: [engine.memory.Field<DecisionStatus, engine.memory.List>; 4] = [engine.memory.Field { offset: 0x160 }, engine.memory.Field { offset: 0x178 }, engine.memory.Field { offset: 0x190 }, engine.memory.Field { offset: 0x1a8 }]
 pub const DecisionRuntime.CANDIDATE_STRIDE: u64 = 0x18

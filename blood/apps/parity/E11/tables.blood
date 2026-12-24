@@ -381,6 +381,8 @@ priv fn push_numbers(mut out: str) {
         engine.events.DecisionRuntime.EXPLICIT_TARGETS.offset
         engine.events.DecisionRuntime.REMOVE_REQUESTED.offset
     ])
+    let lists: Vec<u64> = [field.offset for field in engine.events.DecisionRuntime.HEADERS]
+    numbers(mut out, "decision lists", lists)
     numbers(mut out, "receiver arguments", engine.events.ShipModelMutations.RECEIVER_ARGUMENT)
     row(mut out, "window failures", (engine.events.EventWindowSites.VERDICT_FAILURE, engine.events.EventWindowSites.PRESENTATION_FAILURE))
 }
