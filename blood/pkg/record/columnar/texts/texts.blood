@@ -1,0 +1,98 @@
+/// The texts of a run. Cells name them by number, in the order in which they were added.
+namespace record.columnar.texts
+
+/// The numbers are 32 bits wide, and the last one stands for none.
+pub const LIMIT: u64 = 4_294_967_295
+
+pub struct Texts {
+    heap: Vec<u8>
+    ends: Vec<u64>
+    /// The number of a text plus one, or 0, by the text's hash. Of equal texts the first stands here. Made when a text is
+    /// first looked up. Nothing walks it, so its order never shows.
+    buckets: Vec<u32>
+}
+
+pub fn Texts.new() -> Texts { Texts { heap: [], ends: [], buckets: [] } }
+
+pub fn Texts.len(texts: Texts) -> u64 { texts.ends.len() }
+
+/// Text number `id`, which must be there.
+@inline
+pub fn Texts.at(texts: Texts, id: u64) -> [u8] from { texts } {
+    let from = if id == 0 { 0u64 } else { texts.ends[id - 1] }
+    texts.heap.view_of()[from..texts.ends[id]]
+}
+
+pub fn Texts.get(texts: Texts, id: u32) -> Option<[u8]> from { texts } { if id.to_u64() < texts.len() { .Some(texts.at(id.to_u64())) } else { .None } }
+
+/// Adds a text, also one that is there already, and returns its number.
+pub fn Texts.push(mut texts: Texts, text: [u8]) -> u32 fails { record.Invalid } {
+    let id = texts.len()
+    if id >= LIMIT { fail record.Invalid { why: "The run's strings pass 4,294,967,295, the format's string id width" } }
+    let wanted = texts.heap.len() + text.len()
+    if texts.heap.cap() < wanted {
+        let grown: Vec<u8> = Vec.with_capacity(wanted + wanted / 16 + 64)
+        grown.push_bytes(texts.heap)
+        texts.heap = move grown
+    }
+    texts.heap.push_bytes(text)
+    texts.ends.push(texts.heap.len())
+    if texts.buckets.len() != 0 { texts.enter(id) }
+    id.to_u32()
+}
+
+/// The number of a text, or `None` when no text is equal.
+pub fn Texts.find(mut texts: Texts, text: [u8]) -> Option<u32> {
+    texts.build_if_missing()
+    texts.look_up(text)
+}
+
+/// The same for texts whose index is there.
+pub fn Texts.look_up(texts: Texts, text: [u8]) -> Option<u32> {
+    assert texts.buckets.len() != 0
+    let held = texts.buckets[texts.bucket(text)]
+    if held == 0 { .None } else { .Some(held - 1) }
+}
+
+/// The number of a text, which is added when it is new.
+pub fn Texts.intern(mut texts: Texts, text: [u8]) -> u32 fails { record.Invalid } {
+    if texts.find(text) is .Some(id) { return id }
+    texts.push(text)?
+}
+
+/// Makes looking up possible, also for several threads at once.
+pub fn Texts.build_if_missing(mut texts: Texts) { if texts.buckets.len() == 0 { texts.build() } }
+
+priv fn Texts.build(mut texts: Texts) {
+    texts.buckets = Vec.filled(buckets_for(texts.len()), 0u32)
+    for id in 0..texts.len() { texts.enter(id) }
+}
+
+/// Lets go of the index until a text is looked up again.
+pub fn Texts.drop_index(mut texts: Texts) { texts.buckets = [] }
+
+/// Half full at most.
+priv fn buckets_for(count: u64) -> u64 {
+    let buckets: u64 = 16
+    while buckets < count * 2 + 2 { buckets *= 2 }
+    buckets
+}
+
+priv fn Texts.enter(mut texts: Texts, id: u64) {
+    if (id + 1) * 2 > texts.buckets.len() { return texts.build() }
+    let at = texts.bucket(texts.at(id))
+    if texts.buckets[at] == 0 { texts.buckets[at] = (id + 1).to_u32() }
+}
+
+/// The bucket that holds an equal text, or the empty one where it would go.
+priv fn Texts.bucket(texts: Texts, text: [u8]) -> u64 {
+    let mask = texts.buckets.len() - 1
+    let at = std.hash.wyhash(text, 0) & mask
+    loop {
+        let held = texts.buckets[at]
+        if held == 0 || texts.at(held.to_u64() - 1) == text { return at }
+        at = (at + 1) & mask
+    }
+}
+
+pub fn Texts.bytes(texts: Texts) -> u64 { texts.heap.cap() + texts.ends.cap() * 8 + texts.buckets.cap() * 4 }

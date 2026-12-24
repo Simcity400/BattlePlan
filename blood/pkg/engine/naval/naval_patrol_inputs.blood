@@ -1,36 +1,166 @@
+/// What a patrol finds: its target, how far it has spotted it, and what spotting depends on.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalPatrolInputs {}
 
-pub fn NavalPatrolInputs.cache_save_tokens() -> [game.values.fixed_tokens.FixedToken; 2] { sys.missing() }
-pub fn NavalPatrolInputs.save_tokens() -> [game.values.fixed_tokens.FixedToken; 3] { sys.missing() }
+priv const PATROL_RADAR_CACHE: engine.memory.Field<engine.parts.NavalMission, i64> = engine.memory.Field { offset: 0x20 }
+priv const PATROL_AIR_CACHE: engine.memory.Field<engine.parts.NavalMission, i64> = engine.memory.Field { offset: 0x28 }
+priv const PATROL_CHANCE: engine.memory.Field<engine.parts.NavalMission, i64> = engine.memory.Field { offset: 0x78 }
+priv const PATROL_PROGRESS: engine.memory.Field<engine.parts.NavalMission, i64> = engine.memory.Field { offset: 0x80 }
+priv const PATROL_TARGET: engine.memory.Field<engine.parts.NavalMission, u64> = engine.memory.Field { offset: 0x88 }
+priv const TASK_FORMATION_CLASS: engine.memory.Field<engine.ship.TaskForce, i32> = engine.memory.Field { offset: 0x4b8 }
 
+/// What the stat block says of seeing and being seen.
+priv const STAT_SURFACE_DETECTION: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x138 }
+priv const STAT_SUBMARINE_DETECTION: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x140 }
+priv const STAT_SURFACE_VISIBILITY: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x148 }
+priv const STAT_SUBMARINE_VISIBILITY: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x150 }
+priv const STAT_CARRIER_SUBMARINE_DETECTION: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x158 }
+priv const STAT_CARRIER_DETECTION: engine.memory.Field<StatBlock, i64> = engine.memory.Field { offset: 0x160 }
+
+/// The words under which a save has the target, the progress and the chance, and the two kept numbers.
+pub fn NavalPatrolInputs.save_tokens() -> [game.values.fixed_tokens.FixedToken; 3] { [.PatrolTarget, .NavalMissionSpotting, .PatrolSpottingChance] }
+pub fn NavalPatrolInputs.cache_save_tokens() -> [game.values.fixed_tokens.FixedToken; 2] { [.PatrolRadarCache, .PatrolAirCache] }
+
+@derive(Copy, Eq)
+pub struct NavalPatrolInputsOperands {
+    pub target: Option<u64> = .None
+    /// 1 when the target still exists.
+    pub target_live: Option<u32> = .None
+    pub progress: Option<i64> = .None
+    pub chance: Option<i64> = .None
+    pub surface_detection: Option<i64> = .None
+    pub carrier_detection: Option<i64> = .None
+    pub submarine_detection: Option<i64> = .None
+    pub carrier_submarine_detection: Option<i64> = .None
+    pub surface_visibility: Option<i64> = .None
+    pub submarine_visibility: Option<i64> = .None
+    pub formation_class: Option<i32> = .None
+    pub radar_cache: Option<i64> = .None
+    pub air_cache: Option<i64> = .None
+}
+
+priv fn mission_of(visit: engine.ship.TaskForceVisit) -> engine.memory.Object<engine.parts.NavalMission> { object<engine.ship.TaskForce>(visit.task).part(engine.ship.TaskForce.NAVAL_MISSION) }
+priv fn is_own_mission(visit: engine.ship.TaskForceVisit, header: [u8]) -> bool needs { exe.sites.Sites } {
+    exe.sites.at(engine.parts.NavalMission.VTABLE_RVA) == .Some(u64_in(header, 0)) && u64_in(header, engine.parts.NavalMission.TASK_FORCE.offset) == visit.task
+}
+
+/// The start of the mission, which says what it is and whose.
+pub fn NavalPatrolInputs.read_header(visit: engine.ship.TaskForceVisit) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    let at = plus(visit.task, engine.ship.TaskForce.NAVAL_MISSION.offset, "patrol mission address overflow")?
+    if !engine.memory.read_bytes(at, mut header) { return refused("patrol mission header unreadable")? }
+    check_header(visit, header)?
+    header
+}
+priv fn check_header(visit: engine.ship.TaskForceVisit, header: [u8]) needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    if !is_own_mission(visit, header) { return refused("patrol mission identity or backlink invalid")? }
+}
+pub fn NavalPatrolInputs.read_owner(visit: engine.ship.TaskForceVisit, header: Result<[u8; 16], engine.memory.Refused>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match header {
+        .Ok(bytes) => check_header(visit, bytes)?
+        .Err(refusal) => return refused(refusal.why)?
+    }
+    mission_of(visit).expect(MISSION_OWNER, "patrol mission owner unreadable")?
+}
+
+/// What is known of a patrol. `original_header` and `original_stats` are used when somebody has read them before. With
+/// `convoy_demand` also what only the hunt for convoys needs.
+pub fn NavalPatrolInputs.read_member_observed_stats(visit: engine.ship.TaskForceVisit, original_header: Option<Result<[u8; 16], engine.memory.Refused>>, original_stats: Option<Result<u64, engine.memory.Refused>>, convoy_demand: bool, mut resolver: engine.equipment.ScopedResolver) -> NavalPatrolInputsOperands needs { engine.memory.Game } {
+    let row = NavalPatrolInputsOperands {}
+    let force = object<engine.ship.TaskForce>(visit.task)
+    let stats: u64 = 0
+    match original_stats {
+        .Some(.Ok(known)) => stats = known
+        .Some(.Err(_)) => {}
+        .None => if visit.task != 0 { stats = engine.memory.read<u64>(visit.task.wrapping_add(engine.army.Unit.STAT_BLOCK.offset)) ?? 0 }
+    }
+    if stats != 0 { read_sight(object(stats), convoy_demand, mut row) }
+    if convoy_demand { row.formation_class = force.read(TASK_FORMATION_CLASS) }
+    let mission = mission_of(visit)
+    let header: [u8; 16] = [0; 16]
+    match original_header {
+        .Some(.Ok(known)) => header = known
+        .Some(.Err(_)) => return row
+        .None => if !engine.memory.read_bytes(mission.address, mut header) { return row }
+    }
+    if !is_own_mission(visit, header) { return row }
+    if convoy_demand {
+        row.radar_cache = mission.read(PATROL_RADAR_CACHE)
+        row.air_cache = mission.read(PATROL_AIR_CACHE)
+    }
+    row.target = mission.read(PATROL_TARGET)
+    if row.target is .Some(target) {
+        if target == 0 { row.target_live = .Some(0) }
+        else {
+            let found = try resolver.resolve(target)
+            if found is .Ok(pointer) { row.target_live = .Some(if pointer.is_some() { 1 } else { 0 }) }
+        }
+    }
+    if convoy_demand || (row.target ?? 0) != 0 {
+        row.progress = mission.read(PATROL_PROGRESS)
+        row.chance = mission.read(PATROL_CHANCE)
+    }
+    row
+}
+
+priv fn read_sight(stats: engine.memory.Object<StatBlock>, convoy_demand: bool, mut row: NavalPatrolInputsOperands) needs { engine.memory.Game } {
+    row.surface_detection = stats.read(STAT_SURFACE_DETECTION)
+    row.submarine_detection = stats.read(STAT_SUBMARINE_DETECTION)
+    row.carrier_submarine_detection = stats.read(STAT_CARRIER_SUBMARINE_DETECTION)
+    row.carrier_detection = stats.read(STAT_CARRIER_DETECTION)
+    if convoy_demand {
+        row.surface_visibility = stats.read(STAT_SURFACE_VISIBILITY)
+        row.submarine_visibility = stats.read(STAT_SUBMARINE_VISIBILITY)
+    }
+}
+
+/// Where a patrol is and who leads it. `headquarters` is how many officers are attached.
 pub struct NavalPatrolInputsContext {
     pub leader: u64
     pub headquarters: Result<u64, engine.memory.Refused>
-    pub local_detection: Option<engine.memory.ModifierValue>
-    pub area: Option<u32>
+    pub local_detection: Option<engine.memory.ModifierValue> = .None
+    pub area: Option<u32> = .None
 }
 
-@derive(Eq)
-pub struct NavalPatrolInputsOperands {
-    pub target: Option<u64>
-    pub target_live: Option<u32>
-    pub progress: Option<i64>
-    pub chance: Option<i64>
-    pub surface_detection: Option<i64>
-    pub carrier_detection: Option<i64>
-    pub submarine_detection: Option<i64>
-    pub carrier_submarine_detection: Option<i64>
-    pub surface_visibility: Option<i64>
-    pub submarine_visibility: Option<i64>
-    pub formation_class: Option<i32>
-    pub radar_cache: Option<i64>
-    pub air_cache: Option<i64>
+/// Pushes the characters of the attached officers, 0 for one without. After a failure those that it pushed do not count.
+pub fn NavalPatrolInputs.read_context_with_location(visit: engine.ship.TaskForceVisit, original_location: Option<Result<u64, engine.memory.Refused>>, mut headquarters: Vec<u64>) -> NavalPatrolInputsContext needs { engine.memory.Game } {
+    let location: Option<u64> = match original_location {
+        .Some(.Ok(known)) => .Some(known)
+        .Some(.Err(_)) => .None
+        .None => object<engine.army.Unit>(visit.task).read(engine.army.Unit.LOCATION)
+    }
+    let context = NavalPatrolInputsContext { leader: visit.leader, headquarters: .Ok(0) }
+    if location is .Some(place) {
+        if place == 0 {
+            context.area = .Some(0)
+            context.local_detection = .Some(NO_VALUE)
+        } else {
+            context.area = patrol_area(place)
+            let value: [engine.memory.ModifierValue; 1] = [NO_VALUE]
+            let read = try engine.world.ModifierAccumulator.lookup_many_at(visit.task.wrapping_add(engine.ship.TaskForceMission.LOCAL_MODIFIERS.offset), [game.values.modifier_keys.NAVAL_DETECTION], mut value)
+            if read is .Ok(_) { context.local_detection = .Some(value[0]) }
+        }
+    }
+    let before = headquarters.len()
+    let read = try push_patrol_officers(visit.task, mut headquarters)
+    context.headquarters = match read {
+        .Ok(_) => .Ok(headquarters.len() - before)
+        .Err(refusal) => .Err(refusal.clone())
+    }
+    context
 }
-
-pub fn NavalPatrolInputs.read_context_with_location(visit: engine.ship.TaskForceVisit, original_location: Option<Result<u64, engine.memory.Refused>>, mut headquarters: Vec<u64>) -> NavalPatrolInputsContext needs { engine.memory.Game } { sys.missing() }
-pub fn NavalPatrolInputs.read_header(visit: engine.ship.TaskForceVisit) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalPatrolInputs.read_member_observed_stats(visit: engine.ship.TaskForceVisit, original_header: Option<Result<[u8; 16], engine.memory.Refused>>, original_stats: Option<Result<u64, engine.memory.Refused>>, convoy_demand: bool, mut resolver: engine.equipment.ScopedResolver) -> NavalPatrolInputsOperands needs { engine.memory.Game } { sys.missing() }
-pub fn NavalPatrolInputs.read_owner(visit: engine.ship.TaskForceVisit, header: Result<[u8; 16], engine.memory.Refused>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv fn patrol_area(location: u64) -> Option<u32> needs { engine.memory.Game } {
+    let place = object<engine.world.Province>(location)
+    if !place.is_at(engine.world.Province.VTABLE_RVA) { return .None }
+    let named = try engine.world.StrategicRegion.id(place.read(engine.world.Province.STRATEGIC_REGION)?)
+    if named is .Ok(area) { area } else { .None }
+}
+priv fn push_patrol_officers(task: u64, mut to: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let attached = some(engine.memory.List.read(task.wrapping_add(engine.ship.TaskForce.ATTACHED_HEADQUARTERS.offset), 8), "patrol headquarters vector invalid")?
+    push_officers(attached, OfficerWords {
+        entry: "patrol headquarters reference unreadable", null: "patrol headquarters entry is null"
+        commander: "patrol headquarters commander unreadable", character: "patrol headquarters character unreadable"
+    }, mut to)?
+}

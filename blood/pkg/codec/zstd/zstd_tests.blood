@@ -43,6 +43,22 @@ test "what is packed comes back, also through Blood's own decoder" {
     }
 }
 
+test "a frame says how long its data is when it is asked to" {
+    provide { Library } {
+        let raw = sample(5_000)
+        for window_log in [0u32, 15] {
+            let packer = Packer.open(Effort { level: 3, window_log, long_distance: false, tells_length: true })?
+            defer packer.close()
+            let stored: Vec<u8> = []
+            packer.pack(raw, mut stored)?
+            // One piece whose length stands in two bytes, less 256.
+            assert stored[4] >> 5 == 3
+            assert std.bytes.load_u16_le(stored, 5) == 5_000 - 256
+            assert std.compress.zstd.decompress(stored, 5_000)? == raw
+        }
+    }
+}
+
 test "a frame on a base needs that base" {
     provide { Library } {
         let base = sample(300_000)

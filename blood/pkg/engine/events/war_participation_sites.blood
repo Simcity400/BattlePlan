@@ -1,8 +1,27 @@
+/// Where what a country has done in a war grows: the damage, the losses it caused, the help it sent.
 namespace engine.events
 
 @derive(Copy)
 pub struct WarParticipationSites {}
 
-pub fn WarParticipationSites.sites() -> [WarParticipationSitesSite; 15] { sys.missing() }
-
+/// `columns` has a bit for each column of the row that can change there.
 pub struct WarParticipationSitesSite { pub name: str, pub rva: exe.Rva, pub columns: u16 }
+priv fn war_change(name: str, at: u64, columns: u16) -> WarParticipationSitesSite { WarParticipationSitesSite { name: name.clone(), rva: exe.Rva { at }, columns } }
+
+pub fn WarParticipationSites.sites() -> [WarParticipationSitesSite; 15] { [
+    war_change("bombing_decay", 0x12060c0, 8)
+    war_change("air_damage", 0x1206170, 4)
+    war_change("equipment_damage", 0x1206220, 1)
+    war_change("destroyed_unit", 0x1206360, 1)
+    war_change("province_capture", 0x1206590, 2)
+    war_change("strategic_bombing", 0x1206660, 8)
+    war_change("strength_damage", 0x1206690, 1)
+    war_change("sunk_convoys", 0x1206760, 32)
+    war_change("sunk_ships", 0x12067b0, 16)
+    war_change("casualty_score", 0x1206960, 192)
+    war_change("replace_ledger", 0xd8eea0, 1023)
+    war_change("fuel_sent", 0xd8bb20, 2)
+    war_change("industry_sent", 0xd8bb40, 1)
+    war_change("fuel_received", 0xd8bb60, 8)
+    war_change("industry_received", 0xd8bb80, 4)
+] }
