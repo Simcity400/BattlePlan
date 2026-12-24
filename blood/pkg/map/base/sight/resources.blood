@@ -106,16 +106,17 @@ const RESOURCE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RESOURC
 priv const ORIGIN_ROUTE_CLASS: u8 = 0
 
 /// What the words of a recording say about the names in the game's files. Only the table of words is read for it, and that rarely changes:
-/// whoever asks at every hour keeps this until it does.
+/// whoever asks at every hour keeps this until it does. The numbers of the words belong to one run of the campaign.
 pub struct ResourceWords {
+    pub run: u32
     /// What each kind of building gives, by its number, or why nobody knows.
     grants: Result<std.BTreeMap<u32, Result<Vec<(u32, i64)>, str>>, record.Invalid>
 }
 pub const RESOURCE_WORD_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .LexicalTokens, columns: "literal" }]
 const RESOURCE_WORD_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RESOURCE_WORD_READS)
 
-/// Needs `RESOURCE_WORD_READS`.
-pub fn ResourceWords.read(frame: record.derive.Frame, types: content.names.buildings.Buildings) -> ResourceWords fails { record.Invalid } {
+/// Needs `RESOURCE_WORD_READS`. The frame is one of the run.
+pub fn ResourceWords.read(frame: record.derive.Frame, run: u32, types: content.names.buildings.Buildings) -> ResourceWords fails { record.Invalid } {
     frame.check_reads(RESOURCE_WORD_NEEDS)?
     // There are some seventy thousand words. Only those that a building asks for are looked at closely.
     let wanted: Map<Vec<u8>, Option<Result<u32, str>>> = Map.new()
@@ -140,7 +141,7 @@ pub fn ResourceWords.read(frame: record.derive.Frame, types: content.names.build
             .Err(why) => fail record.Invalid { why: why.clone() }
         }
     }
-    ResourceWords { grants }
+    ResourceWords { run, grants }
 }
 
 /// A number out of a word's length and its first and last letter, whatever their size: most words are told apart by it.
@@ -175,15 +176,16 @@ pub struct ResourceHour {
     overrides: Result<Overrides, record.Invalid>
 }
 priv struct Origins { list: record.derive.Column, efficiency: record.derive.Column, route_factor: record.derive.Column, local: record.derive.Column }
-priv struct Inputs { gate: record.derive.Column, global_factor: record.derive.Column, origin: record.derive.Column, level: record.derive.Column, modifier: record.derive.Column, supply_route: record.derive.Column }
+priv struct Inputs { gate: record.derive.Column, global_factor: record.derive.Column, origin: record.derive.Column, level: record.derive.LooseColumn, modifier: record.derive.Column, supply_route: record.derive.Column }
 priv struct Stored { pool: record.derive.Column, additive: record.derive.Column, factor: record.derive.Column, cost: record.derive.Column }
 priv struct Overrides { building: record.derive.Column, count: record.derive.Column, resource: record.derive.Column, amount: record.derive.Column }
 
 priv fn key_of(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
 
-/// Reads the hour. It needs `RESOURCE_READS`.
-pub fn ResourceHour.read(frame: record.derive.Frame, content_: ResourceContent, words: ResourceWords) -> ResourceHour from { frame, content_, words } fails { record.Invalid } {
+/// Reads the hour, which is one of the run. It needs `RESOURCE_READS`. Words that were kept from another run are refused.
+pub fn ResourceHour.read(frame: record.derive.Frame, run: u32, content_: ResourceContent, words: ResourceWords) -> ResourceHour from { frame, content_, words } fails { record.Invalid } {
     frame.check_reads(RESOURCE_NEEDS)?
+    if words.run != run { fail record.Invalid { why: "hour ${frame.hour} is of run $run, but the names of its resources were looked up in run ${words.run}" } }
     let links = record.derive.Links.read(frame)?
     frame.check_complete(.LexicalTokens)?
     let numbers: Vec<record.tables.domains.economy.ResourceDefinitionRow> = frame.complete()?
@@ -207,7 +209,7 @@ pub fn ResourceHour.read(frame: record.derive.Frame, content_: ResourceContent, 
 priv fn inputs_of(frame: record.derive.Frame) -> Inputs from { frame } fails { record.Invalid } {
     Inputs {
         gate: frame.column(.StateResourceInputs, "gate")?, global_factor: frame.column(.StateResourceInputs, "global_factor")?, origin: frame.column(.StateResourceInputs, "origin")?
-        level: frame.column(.StateResourceInputs, "infrastructure_level")?, modifier: frame.column(.StateResourceInputs, "infrastructure_modifier")?, supply_route: frame.column(.StateResourceInputs, "supply_route")?
+        level: frame.loose_column(.StateResourceInputs, "infrastructure_level")?, modifier: frame.column(.StateResourceInputs, "infrastructure_modifier")?, supply_route: frame.column(.StateResourceInputs, "supply_route")?
     }
 }
 priv fn overrides_of(frame: record.derive.Frame) -> Overrides from { frame } fails { record.Invalid } {
@@ -336,11 +338,11 @@ priv fn ResourceHour.operands(hour: ResourceHour, place: Place, definition: u64,
     let input = place.inputs()?
     let token = hour.definitions[definition].token
     let origin: Option<(Option<(i32, i64)>, bool)> = .None
-    if with_origin && hour.inputs.origin.number(input) != 0 { origin = .Some((hour.infrastructure(input), hour.content.bonuses[1] != 0 && hour.has_supply_route(place.state, input)?)) }
+    if with_origin && hour.inputs.origin.number(input) != 0 { origin = .Some((hour.infrastructure(input)?, hour.content.bonuses[1] != 0 && hour.has_supply_route(place.state, input)?)) }
     let stored: Option<[i64; 4]> = if place.stored.find(hour.stored.pool, token) is .Some(at) { .Some([hour.stored.pool.number(at), hour.stored.additive.number(at), hour.stored.factor.number(at), hour.stored.cost.number(at)]) } else { .None }
     content.tables.state_resources.resource_operands(place.base.number(hour.base, token) ?? 0, stored, hour.inputs.gate.number(input) != 0, hour.inputs.global_factor.number(input), origin, hour.content.bonuses, hour.grants_of(place.state, definition, record.derive.kept(yields)?)?)
 }
-priv fn ResourceHour.infrastructure(hour: ResourceHour, input: u64) -> Option<(i32, i64)> { if hour.inputs.level.optional(input) is .Some(level) { .Some((level.to_i32(), hour.inputs.modifier.number(input))) } else { .None } }
+priv fn ResourceHour.infrastructure(hour: ResourceHour, input: u64) -> Option<(i32, i64)> fails { record.Invalid } { if hour.inputs.level.optional(input)? is .Some(level) { .Some((level.to_i32(), hour.inputs.modifier.number(input))) } else { .None } }
 priv fn ResourceHour.has_supply_route(hour: ResourceHour, state: u32, input: u64) -> bool fails { record.Invalid } {
     let read = try hour.frame.find<record.tables.domains.politics.SliceReadRow>(record.file.Key { high: 0, low: key_of(record.tables.Table.StateResourceInputs.id().to_u32(), state) })
     let why = match read {
@@ -389,7 +391,7 @@ priv fn ResourceHour.amounts_for(hour: ResourceHour, place: Place, definition: u
     let sum = ResourceSum {
         full: content.tables.state_resources.base_amount(operands), grants: operands.grants
         oil: if hour.oil == .Some(definition) { ONE.wrapping_add(hour.oil_factors.get_cloned(holder) ?? 0) } else { ONE }
-        infrastructure: content.tables.state_resources.infrastructure_factor(hour.infrastructure(input), bonus)
+        infrastructure: content.tables.state_resources.infrastructure_factor(hour.infrastructure(input)?, bonus)
         route: hour.origins.route_factor.number(origin), local: ONE.wrapping_add(hour.origins.local.number(origin)), cost: operands.cost, damage: damaged.wrapping_mul(bonus)
         temporary: place.temporary.number(hour.temporary, found.token) ?? 0, efficiency: hour.origins.efficiency.number(origin)
     }

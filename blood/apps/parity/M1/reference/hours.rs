@@ -10,6 +10,17 @@ pub struct Content { pub fog: FogContent, pub movement: MovementContent, pub res
 fn some<T: Copy>(all: impl IntoIterator<Item = T>, every: usize, hour: i32) -> Vec<T> { all.into_iter().skip(hour.rem_euclid(every as i32) as usize).step_by(every).collect() }
 fn list(values: impl IntoIterator<Item = impl std::fmt::Display>) -> String { values.into_iter().map(|value| value.to_string()).collect::<Vec<_>>().join(" ") }
 
+/// The rows of the app where ours lends columns.
+fn columns(out: &mut Out, at: &str, frame: &DecodedFrame) {
+    let mut lines = Vec::new();
+    match frame.complete::<tables::Divisions>() { Ok(rows) => for row in rows { lines.push(format!("{} {} {} {}", row.id, row.province, row.hit_points, row.organisation)) }, Err(_) => lines.push("!".into()) }
+    match frame.complete::<tables::DivisionStatus>() { Ok(rows) => for row in rows { lines.push(format!("{} {} {}", row.division, maybe(row.supply_ratio), match &row.supply_grace_remaining { replay_data::rows::Recorded::Value(own) => own.to_string(), _ => "not recorded".into() })) }, Err(_) => lines.push("!".into()) }
+    match frame.complete::<tables::DivisionPanelStats>() { Ok(rows) => for row in rows { lines.push(format!("{} {} {}", row.division, maybe(row.status_maxima[0]), maybe(row.status_maxima[1]))) }, Err(_) => lines.push("!".into()) }
+    match frame.complete::<tables::Ships>() { Ok(rows) => for row in rows { lines.push(format!("{} {}", row.id, row.experience)) }, Err(_) => lines.push("!".into()) }
+    match frame.complete::<tables::StateResourceInputs>() { Ok(rows) => for row in rows { lines.push(format!("{} {}", row.state, maybe(row.infrastructure_level))) }, Err(_) => lines.push("!".into()) }
+    out.lines(&format!("{at} columns"), &lines);
+}
+
 fn relations(out: &mut Out, at: &str, frame: &DecodedFrame, index: &CountryIndex, read: &crate::Read) {
     let links = index.links();
     let mut lines = Vec::new();
@@ -197,6 +208,7 @@ pub fn hours(out: &mut Out, game: &str, user: &str, cache: &str, recording: &str
         let at = format!("{run} {hour}");
         let index = match CountryIndex::read(&frame) { Ok(index) => index, Err(why) => { out.lines(&format!("{at} refused"), &[why.to_string()]); continue } };
         if cost { crate::cost::hour(&mut costs, &at, &frame, &index, &content, land); continue }
+        columns(out, &at, &frame);
         relations(out, &at, &frame, &index, &read);
         vision(out, &at, &frame, &index, &content, &read);
         panel(out, &at, &frame, &index, &content);
@@ -237,7 +249,7 @@ const TABLES: &[TableId] = &[
     TableId::DivisionPanelStats, TableId::DivisionStatus, TableId::DivisionTemplateIcons, TableId::DivisionTemplates, TableId::DivisionTransportSpeeds, TableId::Divisions, TableId::FactionMembers, TableId::Fleets,
     TableId::LandTheatres, TableId::LexicalTokens, TableId::LocalPlayer, TableId::ModifierDefinitions, TableId::MovementStateTerms, TableId::OrdersGroupCounterInputs, TableId::OrdersGroups, TableId::ProvinceUnitOrder,
     TableId::Provinces, TableId::RadarCoverage, TableId::RaidAirScores, TableId::RailCooldowns, TableId::RailEdges, TableId::RelationLinks, TableId::ReservedCountryNaming, TableId::ResourceDefinitions,
-    TableId::ResourceOrigins, TableId::ResourceRights, TableId::RiverRelations, TableId::SimulationFeatures, TableId::SliceReads, TableId::StateBaseResources, TableId::StateBuildings, TableId::StateFlags,
+    TableId::ResourceOrigins, TableId::ResourceRights, TableId::RiverRelations, TableId::Ships, TableId::SimulationFeatures, TableId::SliceReads, TableId::StateBaseResources, TableId::StateBuildings, TableId::StateFlags,
     TableId::StateResourceInputs, TableId::StateResources, TableId::StateTemporaryResources, TableId::StateVisibility, TableId::States, TableId::StationedUnits, TableId::Subjects, TableId::TaskForces,
     TableId::TheatreAreas, TableId::TradeRoutes, TableId::UnitIntel, TableId::UnitLeaders, TableId::VolunteerHosts, TableId::WarOwnedRelations, TableId::WarRelations, TableId::WeatherProvinces,
     TableId::WeatherRegions,

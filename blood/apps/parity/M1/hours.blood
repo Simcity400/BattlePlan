@@ -96,6 +96,44 @@ priv fn Hours.frames(hours: Hours) -> Frames needs { record.file.Reading, std.ta
     }
 }
 
+/// Columns that a recording keeps otherwise than its rows tell them: in steps, or without a value.
+priv const LENT: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .Divisions, columns: "province hit_points organisation" }, record.derive.Reads { table: .DivisionStatus, columns: "supply_ratio supply_grace_remaining" }
+    record.derive.Reads { table: .DivisionPanelStats, columns: "status_maxima[0] status_maxima[1]" }, record.derive.Reads { table: .Ships, columns: "experience" }
+    record.derive.Reads { table: .StateResourceInputs, columns: "infrastructure_level" }
+]
+/// What lent columns tell, beside the rows of the app.
+priv fn columns(at: str, hours: Hours, mut out: Out) needs { record.file.Reading, std.tasks.Tasks } {
+    let frame = hours.frame([LENT])
+    let lines: Vec<str> = []
+    for read in LENT { if (try lent(frame, read.table, mut lines)) is .Err(_) { lines.push("!") } }
+    out.lines("$at columns", lines)
+}
+priv fn lent(frame: record.derive.Frame, table: record.tables.Table, mut lines: Vec<str>) fails { record.Invalid } {
+    match table {
+        .Divisions => {
+            let (provinces, hit_points, organisation) = (frame.numbers(table, "province")?, frame.column(table, "hit_points")?, frame.column(table, "organisation")?)
+            for at in 0..provinces.len() { lines.push("${hit_points.keys()[at].low} ${provinces[at]} ${hit_points.number(at)} ${organisation.number(at)}") }
+        }
+        .DivisionStatus => {
+            let (supply, grace) = (frame.loose_column(table, "supply_ratio")?, frame.loose_column(table, "supply_grace_remaining")?)
+            for at in 0..supply.len() { lines.push("${supply.keys()[at].low} ${maybe(supply.optional(at)?)} ${match grace.recorded(at)? { .Value(own) => maybe(own), .NotRecorded => "not recorded" }}") }
+        }
+        .DivisionPanelStats => {
+            let (hit_points, organisation) = (frame.loose_column(table, "status_maxima[0]")?, frame.loose_column(table, "status_maxima[1]")?)
+            for at in 0..hit_points.len() { lines.push("${hit_points.keys()[at].low} ${maybe(hit_points.optional(at)?)} ${maybe(organisation.optional(at)?)}") }
+        }
+        .Ships => {
+            let experience = frame.column(table, "experience")?
+            for at in 0..experience.len() { lines.push("${experience.keys()[at].low} ${experience.number(at)}") }
+        }
+        _ => {
+            let level = frame.loose_column(table, "infrastructure_level")?
+            for at in 0..level.len() { lines.push("${level.keys()[at].low} ${maybe(level.optional(at)?)}") }
+        }
+    }
+}
+
 priv fn resolution(how: map.base.sight.Resolution) -> str { match how { .Recorded => "recorded", .Requested => "requested", .NoPlayer => "no player", .Absent(tag) => "absent $tag" } }
 
 priv fn relations(at: str, frames: Frames, index: map.base.sight.CountryIndex, basis: map.world.Basis, mut out: Out) {
@@ -349,16 +387,16 @@ priv fn movement(at: str, frames: Frames, own: HourContent, mut out: Out) {
     out.lines("$at movement", lines)
 }
 
-priv fn resources(at: str, frames: Frames, own: HourContent, mut out: Out) {
+priv fn resources(at: str, run: u32, frames: Frames, own: HourContent, mut out: Out) {
     let lines: Vec<str> = []
     let frame: view record.derive.Frame = frames.asked
-    let read = try map.base.sight.ResourceWords.read(frames.words, own.types)
+    let read = try map.base.sight.ResourceWords.read(frames.words, run, own.types)
     if read is .Err(refused) { lines.push(told_of(refused)) }
     let .Ok(words) = read else {
         out.lines("$at resources", lines)
         return
     }
-    match (try map.base.sight.ResourceHour.read(frames.resources, own.resources, words)) {
+    match (try map.base.sight.ResourceHour.read(frames.resources, run, own.resources, words)) {
         .Err(refused) => lines.push(told_of(refused))
         .Ok(hour) => {
             for held in hour.definitions { lines.push("${held.index} ${held.token} ${held.name} ${maybe(held.icon_frame)} ${held.name_key()}") }
@@ -467,13 +505,14 @@ fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: st
         let at = "$run $hour"
         match (try map.base.sight.CountryIndex.read(frames.countries)) {
             .Err(refused) => out.lines("$at refused", [refused.why.clone()])
-            .Ok(index) => if cost { hour_cost(at, frames, index, own, basis, mut costs) } else {
+            .Ok(index) => if cost { hour_cost(at, run, frames, index, own, basis, mut costs) } else {
+                columns(at, looked, mut out)
                 relations(at, frames, index, basis, mut out)
                 vision(at, frames, index, own, mut out)
                 panel(at, frames.board, index, own, mut out)
                 known(at, frames, index, own, mut out)
                 movement(at, frames, own, mut out)
-                resources(at, frames, own, mut out)
+                resources(at, run, frames, own, mut out)
                 frames.board.make_up(looked) catch { record.Invalid { why } => fail Broken { why } }
                 panel("$at made-up", frames.board, index, own, mut out)
             }
