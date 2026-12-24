@@ -1,0 +1,71 @@
+/// `parity_d1 REFERENCE --out OUT`: for each file of cases in the folder REFERENCE, writes a file of the same name with our answers.
+namespace parity_d1
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 3 || args[1] != "--out" {
+        std.sys.Stdio.eprintln("usage: parity_d1 REFERENCE --out OUT")
+        return 2
+    }
+    provide { sys.maths.C, sys.maths.C64 } {
+        try {
+            std.sys.Fs.make_dir_all(args[2])?
+            answer_file("${args[0]}/style.txt", "${args[2]}/style.txt") { cases, mut out => style_answers(cases, mut out) }?
+            answer_file("${args[0]}/marks.in", "${args[2]}/marks.txt") { script, mut out => marks_answers(script, mut out) }?
+            provide { glyph.shape.HarfBuzz, glyph.fonts.Folders, glyph.fill.Processor } {
+                let text = glyph.Text.open(.BuiltIn)
+                defer text.close()
+                answer_file("${args[0]}/controls.txt", "${args[2]}/controls.txt") { cases, mut out => control_answers(cases, mut out, text) }?
+            }
+            answer_file("${args[0]}/geometry.txt", "${args[2]}/geometry.txt") { cases, mut out => geometry_answers(cases, mut out) }?
+            let tokens = std.sys.Fs.read_text("${args[0]}/tokens.json")?
+            let styles = std.sys.Fs.read_text("${args[0]}/family-styles.json")?
+            answer_file("${args[0]}/live.txt", "${args[2]}/live.txt") { cases, mut out => live_answers(cases, tokens, styles, mut out) }?
+            answer_file("${args[0]}/keys.txt", "${args[2]}/keys.txt") { cases, mut out => key_answers(cases, mut out) }?
+            answer_file("${args[0]}/motion.txt", "${args[2]}/motion.txt") { cases, mut out => motion_answers(cases, mut out) }?
+            std.sys.write_text("${args[2]}/marks_wgsl.txt", std.text.from_utf8_slice(draw.card.MARKS_WGSL)?)?
+            std.sys.write_text("${args[2]}/backdrop_wgsl.txt", std.text.from_utf8_slice(draw.card.BACKDROP_WGSL)?)?
+            0
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read or write $path"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("the reference is not text"); 1 }
+        }
+    }
+}
+
+priv fn answer_file(from: str, to: str, answers: (str, mut str) -> ()) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(from)?
+    let out = ""
+    answers(text, mut out)
+    std.sys.write_text(to, out)?
+}
+
+/// One case: the function's name, then its inputs. The reference's answer after them is left alone.
+pub struct Case { pub words: Vec<str> }
+pub fn Case.word(case: Case, i: u64) -> str { case.words[i].clone() }
+pub fn Case.f32(case: Case, i: u64) -> f32 { std.f32.from_bits(hex(case.words[i]).to_u32()) }
+pub fn Case.colour(case: Case, i: u64) -> draw.style.Srgb8 { srgb(case.words[i]) }
+pub fn Case.alpha_colour(case: Case, i: u64) -> draw.style.Colour { draw.style.Colour { srgb: case.colour(i), alpha: case.f32(i + 1) } }
+pub fn Case.mode(case: Case, i: u64) -> draw.style.Mode { if case.words[i] == "Dark" { .Dark } else { .Light } }
+
+pub fn hex(text: str) -> u64 {
+    let out: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        out = out * 16 + (if c >= 'a' { c - 'a' + 10 } else { c - '0' }).to_u64()
+    }
+    out
+}
+pub fn srgb(text: str) -> draw.style.Srgb8 {
+    let n = hex(text[1..])
+    draw.style.Srgb8 { r: (n >> 16).to_u8(), g: (n >> 8).to_u8(), b: n.to_u8() }
+}
+pub fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+/// Neither language promises which NaN comes out, so there is one.
+pub fn bits(x: f32) -> str { word_text(if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() }) }
+pub fn word_text(word: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for i in 0..8 { out.push(digits.byte((word >> (28 - 4 * i).to_u32() & 15).to_u64())) }
+    std.text.from_utf8(out) ?? ""
+}

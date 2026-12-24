@@ -1,0 +1,241 @@
+/// Points, curves and roots, with every sum in the order in which kurbo takes it: the order decides the last bits.
+namespace glyph.fill
+
+priv const ORIGIN: glyph.outline.Point = glyph.outline.Point { x: 0.0, y: 0.0 }
+
+@inline priv fn at(x: f64, y: f64) -> glyph.outline.Point { glyph.outline.Point { x, y } }
+@inline priv fn plus(a: glyph.outline.Point, b: glyph.outline.Point) -> glyph.outline.Point { at(a.x + b.x, a.y + b.y) }
+@inline priv fn minus(a: glyph.outline.Point, b: glyph.outline.Point) -> glyph.outline.Point { at(a.x - b.x, a.y - b.y) }
+@inline priv fn times(a: glyph.outline.Point, by: f64) -> glyph.outline.Point { at(a.x * by, a.y * by) }
+@inline priv fn dot(a: glyph.outline.Point, b: glyph.outline.Point) -> f64 { a.x * b.x + a.y * b.y }
+@inline priv fn cross(a: glyph.outline.Point, b: glyph.outline.Point) -> f64 { a.x * b.y - a.y * b.x }
+@inline priv fn square(a: glyph.outline.Point) -> f64 { dot(a, a) }
+@inline priv fn length(a: glyph.outline.Point) -> f64 { square(a).sqrt() }
+@inline priv fn normalized(a: glyph.outline.Point) -> glyph.outline.Point { times(a, 1.0 / length(a)) }
+@inline priv fn quarter_turn(a: glyph.outline.Point) -> glyph.outline.Point { at(-a.y, a.x) }
+@inline priv fn halfway(a: glyph.outline.Point, b: glyph.outline.Point) -> glyph.outline.Point { at(0.5 * (a.x + b.x), 0.5 * (a.y + b.y)) }
+
+@derive(Copy) priv struct Quad { a: glyph.outline.Point, b: glyph.outline.Point, c: glyph.outline.Point }
+@derive(Copy) priv struct Cubic { a: glyph.outline.Point, b: glyph.outline.Point, c: glyph.outline.Point, d: glyph.outline.Point }
+
+@inline
+priv fn on_quad(q: Quad, t: f64) -> glyph.outline.Point {
+    let m = 1.0 - t
+    plus(times(q.a, m * m), times(plus(times(q.b, m * 2.0), times(q.c, t)), t))
+}
+@inline
+priv fn on_cubic(c: Cubic, t: f64) -> glyph.outline.Point {
+    let m = 1.0 - t
+    plus(times(c.a, m * m * m), times(plus(times(c.b, m * m * 3.0), times(plus(times(c.c, m * 3.0), times(c.d, t)), t)), t))
+}
+/// The curve's speed.
+priv fn speed_of(c: Cubic) -> Quad { Quad { a: times(minus(c.b, c.a), 3.0), b: times(minus(c.c, c.b), 3.0), c: times(minus(c.d, c.c), 3.0) } }
+priv fn raised(q: Quad) -> Cubic { Cubic { a: q.a, b: plus(q.a, times(minus(q.b, q.a), 2.0 / 3.0)), c: plus(q.c, times(minus(q.b, q.c), 2.0 / 3.0)), d: q.c } }
+
+/// The directions at both ends, also when control points lie on each other.
+priv fn quad_ends(q: Quad) -> (glyph.outline.Point, glyph.outline.Point) {
+    let start = minus(q.b, q.a)
+    let end = minus(q.c, q.b)
+    (if square(start) > 1e-12 { start } else { minus(q.c, q.a) }, if square(end) > 1e-12 { end } else { minus(q.c, q.a) })
+}
+priv fn cubic_ends(c: Cubic) -> (glyph.outline.Point, glyph.outline.Point) {
+    let start = minus(c.b, c.a)
+    if square(start) <= 1e-12 {
+        start = minus(c.c, c.a)
+        if square(start) <= 1e-12 { start = minus(c.d, c.a) }
+    }
+    let end = minus(c.d, c.c)
+    if square(end) <= 1e-12 {
+        end = minus(c.d, c.b)
+        if square(end) <= 1e-12 { end = minus(c.d, c.a) }
+    }
+    (start, end)
+}
+
+/// Square of the distance from a point to a stretch of line.
+priv fn from_line(a: glyph.outline.Point, b: glyph.outline.Point, p: glyph.outline.Point) -> f64 {
+    let d = minus(b, a)
+    let v = minus(p, a)
+    let t = dot(d, v) / square(d)
+    // A line without length gives NaN, which counts as 0.
+    let t = if t > 0.0 { t } else { 0.0 }
+    let t = if t < 1.0 { t } else { 1.0 }
+    square(minus(v, times(d, t)))
+}
+
+/// Up to three roots.
+@derive(Copy) priv struct Roots { count: u32, all: [f64; 3] }
+priv const NO_ROOTS: Roots = Roots { count: 0, all: [0.0, 0.0, 0.0] }
+priv fn add_root(mut roots: Roots, root: f64) {
+    roots.all[roots.count.to_u64()] = root
+    roots.count += 1
+}
+
+/// Where `a + b x + c x^2` is 0, rising.
+priv fn quadratic_roots(a: f64, b: f64, c: f64) -> Roots {
+    let roots = NO_ROOTS
+    let over = 1.0 / c
+    let sa = a * over
+    let sb = b * over
+    if !sa.is_finite() || !sb.is_finite() {
+        let root = -a / b
+        if root.is_finite() { add_root(mut roots, root) } else if a == 0.0 && b == 0.0 { add_root(mut roots, 0.0) }
+        return roots
+    }
+    let under = sb * sb - 4.0 * sa
+    let first = -sb
+    if under.is_finite() {
+        if under < 0.0 { return roots }
+        if under == 0.0 {
+            add_root(mut roots, -0.5 * sb)
+            return roots
+        }
+        first = -0.5 * (sb + under.sqrt().copysign(sb))
+    }
+    let second = sa / first
+    if !second.is_finite() { add_root(mut roots, first) }
+    else if second > first {
+        add_root(mut roots, first)
+        add_root(mut roots, second)
+    } else {
+        add_root(mut roots, second)
+        add_root(mut roots, first)
+    }
+    roots
+}
+
+priv fn cubic_roots(a: f64, b: f64, c: f64, d: f64) -> Roots needs { sys.maths.C64 } {
+    let third: f64 = 1.0 / 3.0
+    let over = 1.0 / d
+    let sc = c * (third * over)
+    let sb = b * (third * over)
+    let sa = a * over
+    if !sa.is_finite() || !sb.is_finite() || !sc.is_finite() { return quadratic_roots(a, b, c) }
+    let d0 = std.f64.fma(-sc, sc, sb)
+    let d1 = std.f64.fma(-sb, sc, sa)
+    let d2 = sc * sa - sb * sb
+    let under = 4.0 * d0 * d2 - d1 * d1
+    let de = std.f64.fma(-2.0 * sc, d0, d1)
+    let roots = NO_ROOTS
+    if under < 0.0 {
+        let sq = (-0.25 * under).sqrt()
+        let r = -0.5 * de
+        add_root(mut roots, sys.maths.C64.cbrt(r + sq) + sys.maths.C64.cbrt(r - sq) - sc)
+    } else if under == 0.0 {
+        let t = (-d0).sqrt().copysign(de)
+        add_root(mut roots, t - sc)
+        add_root(mut roots, -2.0 * t - sc)
+    } else {
+        let angle = sys.maths.C64.atan2(under.sqrt(), -de) * third
+        let sin = sys.maths.C64.sin(angle)
+        let cos = sys.maths.C64.cos(angle)
+        let wide = sin * (3.0f64).sqrt()
+        let t = 2.0 * (-d0).sqrt()
+        add_root(mut roots, std.f64.fma(t, cos, -sc))
+        add_root(mut roots, std.f64.fma(t, 0.5 * (-cos + wide), -sc))
+        add_root(mut roots, std.f64.fma(t, 0.5 * (-cos - wide), -sc))
+    }
+    roots
+}
+
+/// Where a quadratic curve comes nearest to the origin, and the square of the distance there.
+priv fn nearest_origin(q: Quad) -> (f64, f64) needs { sys.maths.C64 } {
+    let d0 = minus(q.b, q.a)
+    let d1 = minus(plus(q.a, q.c), times(q.b, 2.0))
+    let d = minus(q.a, ORIGIN)
+    let roots = cubic_roots(dot(d, d0), 2.0 * square(d0) + dot(d, d1), 3.0 * dot(d1, d0), square(d1))
+    let best: Option<f64> = .None
+    let best_t: f64 = 0.0
+    let ends = roots.count == 0
+    for i in 0..roots.count.to_u64() {
+        let t = roots.all[i]
+        if !(t >= 0.0 && t <= 1.0) {
+            ends = true
+            continue
+        }
+        let r = square(minus(on_quad(q, t), ORIGIN))
+        if best is .Some(so_far) && !(r < so_far) { continue }
+        best = .Some(r)
+        best_t = t
+    }
+    if ends {
+        let r = square(minus(q.a, ORIGIN))
+        if best is .Some(so_far) && !(r < so_far) {} else {
+            best = .Some(r)
+            best_t = 0.0
+        }
+        let r = square(minus(q.c, ORIGIN))
+        if best is .Some(so_far) && !(r < so_far) {} else {
+            best = .Some(r)
+            best_t = 1.0
+        }
+    }
+    (best_t, best ?? 0.0)
+}
+
+/// The box around a path, tight around its curves. All zero for a path that draws nothing.
+priv struct Bounds { x0: f64, y0: f64, x1: f64, y1: f64, any: bool }
+priv fn Bounds.take(mut box: Bounds, from: glyph.outline.Point, to: glyph.outline.Point) {
+    if !box.any { box = Bounds { x0: from.x.min(to.x), y0: from.y.min(to.y), x1: from.x.max(to.x), y1: from.y.max(to.y), any: true } }
+    else {
+        box.point(from)
+        box.point(to)
+    }
+}
+priv fn Bounds.point(mut box: Bounds, p: glyph.outline.Point) {
+    box.x0 = box.x0.min(p.x)
+    box.y0 = box.y0.min(p.y)
+    box.x1 = box.x1.max(p.x)
+    box.y1 = box.y1.max(p.y)
+}
+priv fn bounds_of(steps: [glyph.outline.Step]) -> Bounds {
+    let box = Bounds { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, any: false }
+    let start = ORIGIN
+    let last = ORIGIN
+    for step in steps {
+        match step {
+            .Move(p) => {
+                start = p
+                last = p
+            }
+            .Line(p) => {
+                box.take(last, p)
+                last = p
+            }
+            .Quad(b, c) => {
+                let q = Quad { a: last, b, c }
+                box.take(last, c)
+                let d0 = minus(b, last)
+                let dd = minus(minus(c, b), d0)
+                if dd.x != 0.0 {
+                    let t = -d0.x / dd.x
+                    if t > 0.0 && t < 1.0 { box.point(on_quad(q, t)) }
+                }
+                if dd.y != 0.0 {
+                    let t = -d0.y / dd.y
+                    if t > 0.0 && t < 1.0 { box.point(on_quad(q, t)) }
+                }
+                last = c
+            }
+            .Cubic(b, c, d) => {
+                let whole = Cubic { a: last, b, c, d }
+                box.take(last, d)
+                let d0 = minus(b, last)
+                let d1 = minus(c, b)
+                let d2 = minus(d, c)
+                for roots in [quadratic_roots(d0.x, 2.0 * (d1.x - d0.x), d0.x - 2.0 * d1.x + d2.x), quadratic_roots(d0.y, 2.0 * (d1.y - d0.y), d0.y - 2.0 * d1.y + d2.y)] {
+                    for i in 0..roots.count.to_u64() {
+                        let t = roots.all[i]
+                        if t > 0.0 && t < 1.0 { box.point(on_cubic(whole, t)) }
+                    }
+                }
+                last = d
+            }
+            .Close => {
+                if last != start { box.take(last, start) }
+                last = start
+            }
+        }
+    }
+    box
+}
