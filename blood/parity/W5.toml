@@ -1,0 +1,210 @@
+unit = "W5"
+folders = ["pkg/widget/breakdown", "pkg/widget/matrix", "pkg/widget/lanes", "pkg/widget/heat"]
+build = "blood/apps/parity/W5/reference.py lays the Rust side into another checkout as the crates w5-reference and w5-models; its head says how they are built and which faults of the Rust app are repaired there first"
+rust = "OUT/w5-reference.exe OUT; and for the views of a recording OUT/w5-models.exe OUT RECORDING GAME USER CACHE"
+blood = "python tools/blood.py run parity.w5.main -- OUT"
+compare = "python blood/apps/parity/W5/compare.py OUT"
+inputs = "all that is made up, chosen and done to a widget lies in OUT/PART.given, written by the Rust side, which hands it to the app's own Panel. For the made-up parts both sides run on the same system, because the C library of Wine rounds logarithms of 32 bits otherwise than that of Windows; the Rust side of the views ran on Windows"
+
+[[case]]
+kind = "vectors"
+part = "breakdowns"
+what = "widget.breakdown: 300 made-up widgets in its three forms (bar with a list, ring, mosaic), with parts of parts down to the fourth level, others that are opened, a rest, figures below zero, not recorded or known in part, counts, details and tables of details, legends, hidden parts, held and saved places, each through four to seven steps in tiles from 120 by 70 to 820 by 520 and on pages up to 2600 by 1300; data of the same hour, of the next, of a day and of months later, both colour schemes, zoom, names off, pictures that come; between them pointer, clicks, presses that are held, wheel and keys. Every mark, clip, spoken node, fact for scripts, hover card, foot and answer after every build and every frame, with fades and what moves on its way; 1,015,564 lines"
+
+[[case]]
+kind = "vectors"
+part = "matrices"
+what = "widget.matrix: the same for 300 matrices with scales up, around a middle and of categories, legends, totals, what lies outside, followed rows, more rows than fit, rows and columns dragged with the mouse, orders of the user's own, cells opened and set as the subject of a page; 1,659,881 lines"
+
+[[case]]
+kind = "vectors"
+part = "cells"
+what = "widget.matrix with widget.breakdown: 200 matrices whose cells all have parts, walked with the keys, opened and left again; 901,543 lines"
+
+[[case]]
+kind = "vectors"
+part = "lanes"
+what = "widget.lanes: the same for 300 widgets with none to 30 lanes and headings, up to 60 runs in each of figures, categories and shares, scores of two sides, gaps of the recording, all three scales, hidden categories, lanes in another order, dragged, opened and set as the subject of a page; 1,703,507 lines"
+
+[[case]]
+kind = "recording"
+part = "views"
+what = "all 44 views that these families draw (31 breakdowns, 6 matrices, 7 lanes), read from the recording long8 at six hours through the page of the Rust app; 264 widgets in three sizes and both colour schemes, driven like the made-up ones; 2,092,825 lines"
+
+[[case]]
+kind = "recording"
+part = "views-uk8"
+what = "the 41 of these views that the recording uk8 holds (another country, a mod): the same, 246 widgets; 2,042,382 lines"
+
+[[allowed]]
+where = "widget.breakdown: the header when an opened part is gone"
+why = "At the next hour the Rust app names the part in the header for one more build while the body shows what is above it (widget-heat/src/breakdown/family.rs, settle after the header was laid out). Ours names what the body shows. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.breakdown and widget.matrix: something that fades out under the pointer"
+why = "The Rust app builds the widget after every step while it lies there (widget-core/src/panel.rs, rest), as after every click that opens a cell, which itself fades under the pointer. Ours builds once. The app steps after it builds, so there it only costs time; the comparison looks right after a build, where all that moves stands at its goal. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.lanes: a pointer that moves"
+why = "The Rust app builds lanes after every move (widget-heat/src/lanes, reduce). Ours builds when the pointer comes to another hour or lane. The same for a matrix while a mouse button is down on a head. In the app this too only costs time. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.lanes and widget.matrix: the band under the pointer"
+why = "It stands in a group that is kept (marks.rs, under and over), so in the Rust app it fades at the pace of other things once the widget is built again. Ours keeps its own pace. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.matrix: a row that is put down"
+why = "In the Rust app it goes among the rows as they were given, not as they are shown (widget-heat/src/matrix/family.rs, Release): with rows of the same rank it lands elsewhere and others jump. And it can be put down where the matrix has meanwhile become too small for all of its rows, though it could not be taken there. Ours puts it where it is shown, and nowhere in a matrix that leaves rows out. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.matrix: an opened cell and the keyboard"
+why = "The keyboard of the Rust app stops at the entries of the matrix's own legend, which are not there while a cell is opened (family.rs, stops): a ring around nothing. Ours has the stops of what is shown. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.matrix: no columns"
+why = "The Rust app tells scripts of rows that a matrix without columns does not show (family.rs, drawn). Ours tells of none. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.matrix: a new row when an order of the user's own ends for it"
+why = "It stands there at once in the Rust app, where other new rows slide in (family.rs, settle: the second layout of the same build does not know it as new). Ours slides it in. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "widget.core: the words of an empty body in a widget that is zoomed"
+why = "They keep their size in the Rust app (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours are written in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[allowed]]
+where = "the hover card after new data"
+why = "The Rust app forgets what a click does and looks it up only when the pointer comes to another place (widget-core/src/panel.rs), so until then the card does not say Drill, and is not there if it says nothing else. Ours always says it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there."
+approved = false
+
+[[cost]]
+how = "blood/apps/parity/W5/cost.rs and cost.blood: both programs do the same frames, one after the other, on one Boat machine (Wine 9), five rounds in turn. A frame is what an app does between two pictures: an input if there is one, a build where something changed, a step, and the hover card. Making the data is not in it. The middle frame of each phase, by the clock of the program's only thread; the ratio is Rust : ours, the middle of the rounds with the least and the most. taken: how often ours took memory. The letters are measured by the made-up rule of the comparison, not by a font. The number behind a name: how many parts, countries on each side, or lanes with 60 runs each; up to 14 in 500 by 400, more in 1600 by 900. hour: the next one with the one after it known, one figure of 500 is another; hour-all: every figure is another; far: a jump of 5,000 hours; play: time runs within an hour; pointer-new and wheel-new: the frame was built. A frame in which nothing changed takes ours 1 us and no memory"
+table = """
+             phase            Rust us   ours us    ratio (least to most)   taken
+parts-12     first            5787.2     988.9       6.1 (3.9 to 8.0)    1359
+parts-12     hour             5746.1     260.6      21.7 (18.2 to 24.4)     757
+parts-12     play               27.1      12.2       1.4 (1.2 to 2.2)      91
+parts-12     hour-all         4297.8     240.0      16.1 (9.7 to 27.0)     841
+parts-12     far              4111.6     218.9      17.9 (12.0 to 29.4)     803
+parts-12     pointer-new      2425.6     259.2       9.3 (6.7 to 15.4)     746
+parts-12     pointer            42.9      28.6       1.4 (0.9 to 2.3)     111
+parts-12     pointer-rests      12.4       9.9       1.3 (0.5 to 2.3)      17
+parts-12     wheel              13.2      14.7       1.3 (0.6 to 1.6)      17
+parts-60     first           22118.8    2605.4       8.5 (5.6 to 12.5)    3801
+parts-60     hour            20977.0    1362.7      14.1 (10.2 to 25.0)    2783
+parts-60     play               77.8      58.4       1.2 (0.8 to 2.3)     224
+parts-60     hour-all        21732.0    1470.3      13.0 (10.1 to 25.6)    2985
+parts-60     far             22327.8    1330.0      14.3 (11.0 to 27.8)    2868
+parts-60     pointer-new     11852.3    1209.9       8.6 (7.4 to 15.6)    2665
+parts-60     pointer           197.4      98.2       2.0 (1.8 to 3.4)     246
+parts-60     pointer-rests      32.3      19.2       1.7 (1.2 to 2.8)      17
+parts-60     wheel-new       10331.0    1229.2       8.3 (6.6 to 18.9)    2700
+parts-300    first           78975.1    4934.8      16.1 (7.6 to 25.0)    8256
+parts-300    hour            61199.2    3746.4      16.4 (10.8 to 25.0)    6974
+parts-300    play              159.4     140.6       1.2 (0.4 to 1.6)     229
+parts-300    hour-all        69144.0    4234.6      16.1 (8.1 to 27.8)    7304
+parts-300    far             62734.9    3669.8      16.9 (7.5 to 26.3)    7024
+parts-300    pointer-new     34943.1    4109.1      10.3 (5.2 to 13.0)    6325
+parts-300    pointer           360.9     237.4       1.6 (0.9 to 2.8)     251
+parts-300    pointer-rests      81.5      38.9       2.1 (0.9 to 6.2)      17
+parts-300    wheel-new       31461.2    4131.8       9.0 (5.2 to 10.9)    6390
+ring-12      first            6561.9    1030.5       8.8 (5.2 to 11.4)    1213
+ring-12      hour             5626.8     442.6      19.6 (12.2 to 24.4)     572
+ring-12      play               14.5      22.6       1.0 (0.6 to 1.2)      15
+ring-12      hour-all         5719.2     549.6      12.0 (9.0 to 16.7)     654
+ring-12      far              5976.1     502.9      12.0 (10.9 to 21.3)     591
+ring-12      pointer-new      3623.8     625.5       6.4 (5.4 to 12.3)     554
+ring-12      pointer            14.2      14.9       1.1 (0.7 to 1.6)       6
+ring-12      pointer-rests      22.1      24.6       0.9 (0.6 to 1.6)      15
+ring-12      wheel               0.5       1.9       0.3 (0.2 to 0.8)       0
+ring-60      first           14518.9    1297.8      11.2 (6.3 to 19.2)    3384
+ring-60      hour            13318.9     883.4      15.6 (11.4 to 22.2)    2366
+ring-60      play               51.5      64.1       0.8 (0.7 to 1.4)     224
+ring-60      hour-all        13349.1     946.2      13.9 (10.0 to 18.5)    2529
+ring-60      far             13540.2     767.4      16.7 (11.1 to 20.4)    2451
+ring-60      pointer-new      7361.1     688.6      10.9 (6.8 to 12.0)    2248
+ring-60      pointer           105.8      67.6       1.7 (1.2 to 2.1)     246
+ring-60      pointer-rests      22.4      13.3       1.7 (1.6 to 2.5)      17
+ring-60      wheel-new        7256.3     684.9      10.9 (9.7 to 11.4)    2284
+mosaic-12    first           12880.8     889.0      12.7 (5.3 to 25.0)    1687
+mosaic-12    hour            12199.5     264.4      27.0 (14.9 to 76.9)    1215
+mosaic-12    play                9.2       6.2       1.5 (0.6 to 2.3)      10
+mosaic-12    hour-all        10731.8     644.9      15.6 (8.7 to 58.8)    2125
+mosaic-12    far              8562.2     427.8      20.0 (11.0 to 83.3)    1252
+mosaic-12    pointer-new      4704.9     318.2      12.2 (6.4 to 40.0)    1161
+mosaic-12    pointer            10.1       6.1       1.6 (0.7 to 1.9)       5
+mosaic-12    pointer-rests       9.3       3.9       2.1 (0.9 to 2.7)       5
+mosaic-12    wheel              10.2       6.3       1.7 (1.0 to 2.6)       5
+mosaic-300   first          136097.2    8290.7      16.4 (8.3 to 45.5)    8608
+mosaic-300   hour            70792.6    4630.9      15.6 (10.2 to 31.2)    7326
+mosaic-300   play              112.3      98.7       1.1 (0.7 to 1.4)     229
+mosaic-300   hour-all        83057.1    5094.1      16.4 (10.6 to 35.7)    7735
+mosaic-300   far            119075.4    4767.1      25.0 (11.8 to 40.0)    7379
+mosaic-300   pointer-new     56652.2    5836.5      10.2 (8.3 to 25.6)    6677
+mosaic-300   pointer           485.1     154.6       2.6 (1.2 to 3.4)     251
+mosaic-300   pointer-rests      91.5      22.9       3.9 (1.8 to 6.2)      17
+mosaic-300   wheel-new       61031.5    4365.2      13.9 (7.0 to 28.6)    6742
+matrix-12    first            2637.0     954.9       3.3 (1.1 to 6.9)    3280
+matrix-12    hour              535.9     225.1       2.4 (1.1 to 4.8)     581
+matrix-12    play               48.4      39.6       1.2 (1.1 to 1.3)      67
+matrix-12    hour-all         1474.5     810.5       1.2 (0.9 to 5.9)    2352
+matrix-12    far              1391.8     919.5       1.5 (0.9 to 6.0)    2303
+matrix-12    pointer-new       371.1     183.1       2.4 (1.2 to 4.5)     324
+matrix-12    pointer            69.4      56.2       1.2 (1.0 to 1.5)      79
+matrix-12    pointer-rests       3.5       4.3       0.8 (0.8 to 1.2)      22
+matrix-12    wheel               3.9       4.7       0.8 (0.8 to 0.9)      22
+matrix-40    first           18313.7   11905.5       1.6 (0.8 to 3.5)   21284
+matrix-40    hour             7014.4    4370.4       1.9 (1.4 to 3.0)    2431
+matrix-40    play              541.9     438.7       1.2 (1.1 to 1.6)      85
+matrix-40    hour-all        17749.2    5242.9       1.8 (1.5 to 3.8)   17400
+matrix-40    far             11926.4    5170.0       1.6 (0.8 to 2.4)   17296
+matrix-40    pointer-new      2636.4    1077.8       2.6 (1.5 to 3.4)    1504
+matrix-40    pointer           755.8     450.4       1.7 (1.3 to 2.1)      91
+matrix-40    pointer-rests       5.5      12.2       0.4 (0.3 to 0.5)       6
+matrix-40    wheel-new        2969.8    1362.2       2.0 (0.7 to 2.7)    2434
+matrix-40    wheel             591.8     372.5       1.5 (1.4 to 1.6)      85
+matrix-100   first           26857.1   13513.5       1.5 (1.3 to 2.5)   26682
+matrix-100   hour            21086.0    7878.4       2.0 (1.2 to 2.7)    4152
+matrix-100   play              824.5     629.4       1.4 (1.1 to 1.8)     100
+matrix-100   hour-all        24832.7   12352.6       2.0 (1.5 to 2.8)   22078
+matrix-100   far             27815.0   13558.1       2.3 (1.4 to 2.9)   22110
+matrix-100   pointer-new      6816.4    1724.9       2.9 (2.2 to 4.4)    1851
+matrix-100   pointer          1721.2     789.2       2.3 (1.3 to 6.2)     106
+matrix-100   pointer-rests       9.8      14.5       0.6 (0.5 to 0.8)       6
+matrix-100   wheel-new        6906.8    2667.8       2.1 (1.5 to 10.1)    3288
+lanes-12     first            2200.3     939.2       2.3 (1.9 to 8.2)    2670
+lanes-12     hour              812.0     353.0       2.4 (1.6 to 2.8)     656
+lanes-12     play              101.0      91.3       1.1 (1.1 to 1.7)      50
+lanes-12     hour-all          538.9     313.1       2.0 (1.2 to 2.2)     646
+lanes-12     far              2195.3     761.2       2.9 (2.5 to 5.9)    1492
+lanes-12     pointer-new       542.0     209.8       2.6 (2.3 to 3.4)     340
+lanes-12     pointer           125.7     113.1       1.1 (0.9 to 1.3)      53
+lanes-12     pointer-rests       0.1       0.7       0.1 (0.1 to 0.3)       0
+lanes-12     wheel-new        1251.5     501.6       2.4 (2.1 to 3.8)     524
+lanes-12     wheel               0.3       1.0       0.4 (0.2 to 0.6)       0
+lanes-60     first            6405.9    3349.6       1.3 (1.1 to 3.0)    6576
+lanes-60     hour             3434.6     946.2       3.6 (1.7 to 5.3)    1792
+lanes-60     play              389.6     292.8       1.3 (0.5 to 1.5)      88
+lanes-60     hour-all         2165.0    1213.8       2.0 (1.1 to 3.0)    1764
+lanes-60     far              6963.9    4056.4       1.7 (1.4 to 3.2)    4107
+lanes-60     pointer-new      1854.7     722.0       2.7 (1.5 to 3.7)     638
+lanes-60     pointer-rests       0.1       0.7       0.1 (0.1 to 0.2)       0
+lanes-60     wheel-new        2087.4     784.5       2.6 (1.6 to 3.0)     858
+lanes-300    first           14700.6    7163.4       2.1 (1.2 to 4.1)    9279
+lanes-300    hour            34524.3    5451.4       6.4 (4.4 to 8.5)    4968
+lanes-300    play              301.1     473.9       0.7 (0.6 to 1.1)      88
+lanes-300    hour-all        15327.5    6297.0       2.4 (1.1 to 4.2)    4935
+lanes-300    far             22289.5    9810.6       2.5 (0.9 to 2.8)    7040
+lanes-300    pointer-new      7126.5     850.0       8.4 (1.6 to 10.8)     638
+lanes-300    pointer-rests       0.1       0.7       0.1 (0.1 to 0.2)       0
+lanes-300    wheel-new        9219.9    1332.0       6.2 (3.3 to 8.8)     858
+"""
