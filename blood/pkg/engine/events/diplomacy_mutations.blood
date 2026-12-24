@@ -1,0 +1,8 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct DiplomacyMutations {}
+
+pub fn DiplomacyMutations.mutations() -> [DiplomacyMutationsMutationSite; 4] { sys.missing() }
+
+pub struct DiplomacyMutationsMutationSite { pub name: str, pub rva: exe.Rva }

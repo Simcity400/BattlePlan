@@ -1,0 +1,10 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct ShipNavalPower {}
+
+pub struct NavalPowerCache {}
+
+pub fn ShipNavalPower.read_naval_power(source: SelectedModelVariant, mut cache: NavalPowerCache) -> Option<[i64; 5]> needs { engine.memory.Game } { sys.missing() }
+pub fn NavalPowerCache.prepare(mut cache: NavalPowerCache, certificate: Option<(u64, u64, u64)>) -> bool { sys.missing() }
+pub fn NavalPowerCache.allocated_bytes(cache: NavalPowerCache) -> u64 { sys.missing() }

@@ -1,0 +1,13 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct PlayerStatusCache {}
+
+@derive(Copy, Eq)
+pub struct PlayerStatusCacheRow { pub country: u32, pub allowed_start: u64, pub allowed_len: u64 }
+
+@derive(Eq)
+pub struct PlayerStatusCacheWalk { pub outcome: engine.memory.Outcome, pub tokens_len: u64, pub required_tokens: u64 }
+
+pub fn PlayerStatusCache.required_tokens(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PlayerStatusCache.walk_buffer(game_state: u64, mut rows: Vec<PlayerStatusCacheRow>, mut tokens: Vec<u32>, mut known: engine.world.TypeTokens) -> PlayerStatusCacheWalk needs { engine.memory.Game } { sys.missing() }

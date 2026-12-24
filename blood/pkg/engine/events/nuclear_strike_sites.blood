@@ -1,0 +1,32 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct NuclearStrikeSites {}
+
+pub fn NuclearStrikeSites.sites() -> [NuclearStrikeSitesSite; 3] { sys.missing() }
+
+@derive(Eq)
+pub struct NuclearStrikeSitesSite { pub name: str, pub rva: exe.Rva }
+
+@derive(Copy, Eq)
+pub struct NuclearStrikeSitesStrike {
+    pub launcher: CountryIdentity
+    pub nuke_type: u32
+    pub province: u32
+    pub state: u32
+    pub owner: CountryIdentity
+    pub controller: u32
+}
+
+@derive(Copy, Eq)
+pub struct NuclearStrikeSitesUnit {
+    pub handle: u64
+    pub class: u32
+    pub owner: u32
+    pub strength: i64
+    pub organisation: Option<i64>
+    pub manpower: i64
+}
+
+pub fn NuclearStrikeSites.strike(game_state: u64, nuke: u64, province: u64) -> NuclearStrikeSitesStrike needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NuclearStrikeSites.units(province: u64, visit: (Result<NuclearStrikeSitesUnit, engine.memory.Refused>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

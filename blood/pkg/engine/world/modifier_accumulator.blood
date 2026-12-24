@@ -1,0 +1,46 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct ModifierAccumulator {}
+
+@derive(Copy, Eq)
+pub struct EffectiveValue { pub raw: i64, pub present: bool, pub effective: i64 }
+
+pub struct SnapshotArena {}
+
+@derive(Copy, Eq)
+pub struct SnapshotCapacity { pub nodes: u64, pub entries: u64 }
+
+pub struct SnapshotObservation {}
+
+pub fn ModifierAccumulator.entries_at(address: u64, visit: (u32, i64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup(country: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_effective_at(address: u64, key: u32) -> EffectiveValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_key_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_many(country: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_many_at(address: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_many_at_keeping(address: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue], keep: ([u8]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_many_in(array: engine.memory.List, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_requested_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_requested_many_at(address: u64, keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.lookup_snapshot(entries: [u8], key: u32) -> engine.memory.ModifierValue fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.requested_effective_at(address: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.requested_effective_many_with_census_memo(address: u64, explicit_keys: [u32], census_keys: [u32], skip_census_keys: [u32], mut scratch: Vec<u8>, memo: DefinitionMemo, visit: (u32, Result<i64, engine.memory.Refused>) -> ()) needs { engine.memory.Game } { sys.missing() }
+pub fn ModifierAccumulator.requested_effective_memo(address: u64, key: u32, memo: DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.requested_operand_at(address: u64, key: u32) -> game.values.fuel_demand.RequestedOperand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierAccumulator.validate_snapshot(entries: [u8]) fails { engine.memory.Refused } { sys.missing() }
+pub fn SnapshotArena.vacant() -> SnapshotArena { sys.missing() }
+pub fn SnapshotArena.try_new(capacity: SnapshotCapacity) -> SnapshotArena { sys.missing() }
+pub fn SnapshotArena.clear(mut arena: SnapshotArena) { sys.missing() }
+pub fn SnapshotArena.capacity(arena: SnapshotArena) -> SnapshotCapacity { sys.missing() }
+pub fn SnapshotArena.required_capacity(arena: SnapshotArena) -> SnapshotCapacity { sys.missing() }
+pub fn SnapshotArena.allocated_bytes(arena: SnapshotArena) -> u64 { sys.missing() }
+pub fn SnapshotArena.try_grow(mut arena: SnapshotArena, capacity: SnapshotCapacity) { sys.missing() }
+pub fn SnapshotArena.capture(mut arena: SnapshotArena, country: u64, key: u32) -> SnapshotObservation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SnapshotArena.capture_at(mut arena: SnapshotArena, address: u64, key: u32) -> SnapshotObservation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SnapshotArena.hold(mut arena: SnapshotArena, address: u64, entries: [[u8; 16]]) { sys.missing() }
+pub fn SnapshotArena.observe(mut arena: SnapshotArena, address: u64) -> Option<[[u8; 16]]> needs { engine.memory.Game } { sys.missing() }
+pub fn SnapshotArena.observed(arena: SnapshotArena, address: u64) -> Option<[[u8; 16]]> { sys.missing() }
+pub fn SnapshotArena.existing_at(arena: SnapshotArena, address: u64, key: u32) -> Option<Result<engine.memory.ModifierValue, engine.memory.Refused>> { sys.missing() }
+pub fn SnapshotArena.value(arena: SnapshotArena, move observation: SnapshotObservation) -> engine.memory.ModifierValue fails { engine.memory.Refused } { sys.missing() }

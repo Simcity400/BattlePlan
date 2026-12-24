@@ -1,0 +1,30 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct OrderInstanceChildFronts {}
+
+@derive(Copy, Eq)
+pub struct OrderInstanceChildFrontsInputs {
+    pub area_province_count: i32
+    pub count: Option<u32>
+    pub group_child_count: Option<i32>
+    pub sections: Option<(u64, u64)>
+}
+
+pub struct OrderInstanceChildFrontsScratch {}
+
+@derive(Copy, Eq)
+pub struct OrderInstanceChildFrontsSection { pub group: u64, pub segment_start: i32, pub segment_end: i32 }
+
+@derive(Copy, Eq)
+pub struct OrderInstanceChildFrontsWalk {
+    pub sections: u64
+    pub required_sections: u64
+    pub area_failures: u64
+    pub header_failures: u64
+    pub section_failures: u64
+}
+
+pub fn OrderInstanceChildFronts.walk_areas(game_state: u64, roots: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], orders: [OrderInstanceRow], paths: [u32], source: engine.memory.Outcome, mut plans: [PlanRow], placement: [u32], census: [u32], mut scratch: OrderInstanceChildFrontsScratch) -> OrderInstanceChildFrontsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OrderInstanceChildFrontsScratch.allocated_bytes(scratch: OrderInstanceChildFrontsScratch) -> u64 { sys.missing() }
+pub fn OrderInstanceChildFrontsScratch.needs_group_source(scratch: OrderInstanceChildFrontsScratch) -> bool { sys.missing() }

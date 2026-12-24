@@ -1,0 +1,92 @@
+/// Objects of the game and where their fields lie, with the types that keep them apart.
+namespace engine.memory
+
+/// A game object of class `Of`, by its address. `Of` is an empty struct named after the game's class.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Object<Of> { pub address: u64 }
+
+/// Where an object of class `Of` keeps a `T`: a plain value, an `Object` it points at, a `List`, a `Text`, or a `Place`.
+@derive(Copy, Eq)
+pub struct Field<Of, T> { pub offset: u64 }
+
+/// The type of a field whose reader says what it takes from there: several values begin at it, a whole object lies there,
+/// or it is read in more than one way.
+@derive(Copy)
+pub struct Place {}
+
+/// A field that Postern 1.20.2 moved. That build has one number more in the stat block of a unit, a ship, an air wing and
+/// an equipment, and one more in a strategic region, so what lies behind it is 8 bytes further on. `original` is the
+/// offset in the builds before.
+///
+/// Nothing reads a `Moved`. `wing.read(AirWing.BASE_FUEL.now())` asks the game at hand, and a reader that forgets it does
+/// not compile. Every field of such a class at or behind the new number is a `Moved`.
+@derive(Copy, Eq)
+pub struct Moved<Of, T> { pub original: u64 }
+
+/// The field where the game at hand keeps it.
+@inline
+pub fn Moved.now<Of, T>(field: Moved<Of, T>) -> Field<Of, T> needs { exe.sites.Sites } { Field { offset: exe.sites.after_strength(field.original) } }
+
+/// Plain values a game field can hold, built from the field's bytes.
+pub trait Raw {
+    fn width() -> u64
+    fn from_word(word: u64) -> Self from {}
+}
+impl Raw for u8 { fn width() -> u64 { 1 } fn from_word(word: u64) -> u8 { word.to_u8() } }
+impl Raw for i8 { fn width() -> u64 { 1 } fn from_word(word: u64) -> i8 { word.to_i8() } }
+impl Raw for u16 { fn width() -> u64 { 2 } fn from_word(word: u64) -> u16 { word.to_u16() } }
+impl Raw for i16 { fn width() -> u64 { 2 } fn from_word(word: u64) -> i16 { word.to_i16() } }
+impl Raw for u32 { fn width() -> u64 { 4 } fn from_word(word: u64) -> u32 { word.to_u32() } }
+impl Raw for i32 { fn width() -> u64 { 4 } fn from_word(word: u64) -> i32 { word.to_i32() } }
+impl Raw for u64 { fn width() -> u64 { 8 } fn from_word(word: u64) -> u64 { word } }
+impl Raw for i64 { fn width() -> u64 { 8 } fn from_word(word: u64) -> i64 { word.to_i64() } }
+impl<Of> Raw for Object<Of> { fn width() -> u64 { 8 } fn from_word(word: u64) -> Object<Of> { Object { address: word } } }
+
+/// The value at an address.
+@inline
+pub fn read<T: Raw>(address: u64) -> Option<T> needs { Memory } {
+    let .Some(word) = Memory.word(address, Raw.width<T>()) else { return .None }
+    .Some(Raw.from_word(word))
+}
+/// Fills `to` from an address, or returns false and leaves it in any state.
+@inline
+pub fn read_bytes(address: u64, mut to: [u8]) -> bool needs { Memory } { Memory.copy(address, mut to) }
+
+/// A sum that wraps ends below the first page, where nothing can be read.
+@inline
+pub fn Object.address_of<Of, T>(object: Object<Of>, field: Field<Of, T>) -> u64 { object.address.wrapping_add(field.offset) }
+
+/// The part of class `T` that lies inside this object.
+@inline
+pub fn Object.part<Of, T>(object: Object<Of>, field: Field<Of, T>) -> Object<T> { Object { address: object.address_of(field) } }
+
+@inline
+pub fn Object.read<Of, T: Raw>(object: Object<Of>, field: Field<Of, T>) -> Option<T> needs { Memory } { engine.memory.read(object.address_of(field)) }
+
+/// The field, or a refusal that carries `why`.
+@inline
+pub fn Object.expect<Of, T: Raw>(object: Object<Of>, field: Field<Of, T>, why: str) -> T needs { Memory } fails { Refused } {
+    let .Some(value) = object.read(field) else { fail Refused { why: why.clone() } }
+    value
+}
+
+/// Whether the method table at the start of an object is one that lies at `table` in the program.
+pub fn Object.is_at<Of>(object: Object<Of>, table: exe.Rva) -> bool needs { Memory, exe.sites.Sites } {
+    let .Some(expected) = exe.sites.at(table) else { return false }
+    read<u64>(object.address) == .Some(expected)
+}
+
+/// The bytes of a plain value that a row of fields copies.
+@inline
+pub fn Field.part<Of, T: Raw>(field: Field<Of, T>) -> Part { field.span(Raw.width<T>()) }
+/// `length` bytes from where the field begins: a list, a text, or several values side by side.
+@inline
+pub fn Field.span<Of, T>(field: Field<Of, T>, length: u64) -> Part { Part { from: field.offset, length } }
+
+/// A part that Postern 1.20.2 moved. Only `MovedShape` takes it.
+@derive(Copy, Eq)
+pub struct MovedPart { pub original: Part }
+@inline
+pub fn Moved.part<Of, T: Raw>(field: Moved<Of, T>) -> MovedPart { field.span(Raw.width<T>()) }
+@inline
+pub fn Moved.span<Of, T>(field: Moved<Of, T>, length: u64) -> MovedPart { MovedPart { original: Part { from: field.original, length } } }

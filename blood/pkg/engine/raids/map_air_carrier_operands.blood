@@ -1,0 +1,14 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirCarrierOperands {}
+
+@derive(Copy, Eq)
+pub struct MapAirCarrierOperandsRow {
+    pub carrier_stance: Option<i32>
+    pub leader_modifier: engine.memory.ModifierValue
+    pub task_force_combats: Option<i32>
+    pub task_force_region: Option<u32>
+}
+
+pub fn MapAirCarrierOperands.read(air_base: u64, air_base_handle: u64) -> Option<MapAirCarrierOperandsRow> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

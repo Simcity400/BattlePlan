@@ -1,0 +1,14 @@
+namespace engine.air
+
+@derive(Copy, Eq)
+pub struct RaidSourceRow {
+    pub kind: Option<u32>
+    pub kind_present: u8
+    pub province: u32
+    pub ship_reference_type: u32
+    pub ship_reference_id: u32
+    pub country: i32
+    pub building_type: u32
+    pub building_location: i32
+    pub building_country: i32
+}

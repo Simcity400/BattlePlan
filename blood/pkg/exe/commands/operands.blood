@@ -1,0 +1,87 @@
+/// Which fields of a command its permission check looks at. A command's owner is only believed if the game itself reads
+/// it from the same place.
+namespace exe.commands
+
+/// For each general register, how far behind the command's start it leads, if it does.
+priv struct Pointers { known: [Option<i64>; 16] }
+priv struct Walk { at: u32, state: Pointers }
+priv struct Trace { budget: u64, found: Vec<i64> }
+
+/// Every offset in the command that the function reads or passes on, following calls that get a part of it.
+priv fn operand_offsets(program: exe.program.Program, function: u32) -> Vec<i64> {
+    let trace = Trace { budget: CONFIRMATION_BUDGET, found: [] }
+    walk(program, function, 0, true, mut trace)
+    trace.found.sort()
+    trace.found.dedup()
+    std.mem.take(mut trace.found)
+}
+
+priv fn walk(program: exe.program.Program, start: u32, receiver: i64, follows: bool, mut trace: Trace) {
+    let initial = Pointers { known: [Option<i64>.None; 16] }
+    initial.known[x86.Register.RCX.number()] = .Some(receiver)
+    let work: Vec<Walk> = [Walk { at: start, state: initial }]
+    let seen: Set<u32> = Set.new()
+    while !work.is_empty() {
+        let Walk { at, state } = work.pop() catch { NotFound {} => break }
+        while trace.budget > 0 && seen.insert(at) {
+            trace.budget -= 1
+            let .Ok(instruction) = try instruction_at(program, at) else { break }
+            at += instruction.len().to_u32()
+            if memory_offset(instruction, state) is .Some(offset) { trace.found.push(offset) }
+            let flow = instruction.flow_control()
+            if flow is .Return | .Interrupt | .IndirectBranch { break }
+            let target = (try program.rva_of(instruction.near_branch_target())).ok()
+            if flow == .UnconditionalBranch {
+                let .Some(next) = target else { break }
+                at = next
+            } else if flow == .ConditionalBranch {
+                if target is .Some(next) { work.push(Walk { at: next, state: state.clone() }) }
+            } else if flow is .Call | .IndirectCall {
+                if follows && instruction.op0_kind() == .NearBranch64 && state.known[x86.Register.RCX.number()] is .Some(object) && target is .Some(called) {
+                    walk(program, called, object, false, mut trace)
+                }
+                for register in [x86.Register.RAX, .RCX, .RDX, .R8, .R9, .R10, .R11] { state.known[register.number()] = .None }
+            } else { track(instruction, mut state, mut trace.found) }
+        }
+    }
+}
+
+priv fn instruction_at(program: exe.program.Program, rva: u32) -> x86.Instruction fails { exe.Invalid } {
+    for (from, to) in program.executable_ranges() {
+        if rva < from || rva >= to { continue }
+        let instruction = x86.decode(program.bytes_at(rva, std.num.min(to - rva, 15).to_u64())?, program.address_of(rva))
+        if instruction.is_invalid() { fail invalid("command code has an invalid instruction") }
+        return instruction
+    }
+    fail invalid("command code lies outside executable storage")
+}
+
+priv fn memory_offset(instruction: x86.Instruction, state: Pointers) -> Option<i64> {
+    let has_memory = false
+    for n in 0..instruction.op_count() { if instruction.op_kind(n) == .Memory { has_memory = true } }
+    if !has_memory || instruction.memory_index() != .None || !instruction.memory_base().is_gpr64() { return .None }
+    .Some(state.known[instruction.memory_base().number()]?.wrapping_add(instruction.memory_displacement64().to_i64()))
+}
+
+/// Takes over what an instruction does to a register.
+priv fn track(instruction: x86.Instruction, mut state: Pointers, mut found: Vec<i64>) {
+    if instruction.op0_kind() != .Register || !instruction.op0_register().is_gpr() { return }
+    let mnemonic = instruction.mnemonic()
+    if mnemonic is .Cmp | .Test | .Push { return }
+    let full = instruction.op0_register().full_register().number()
+    let value: Option<i64> = .None
+    if instruction.op0_register().is_gpr64() {
+        if mnemonic == .Mov && instruction.op1_kind() == .Register && instruction.op1_register().is_gpr64() {
+            value = state.known[instruction.op1_register().number()]
+        } else if mnemonic == .Lea && instruction.memory_index() == .None && instruction.memory_base().is_gpr64() {
+            if state.known[instruction.memory_base().number()] is .Some(offset) { value = .Some(offset.wrapping_add(instruction.memory_displacement64().to_i64())) }
+        } else if mnemonic == .Add && instruction.op1_kind() is .Immediate8to64 | .Immediate32to64 {
+            if state.known[full] is .Some(offset) {
+                let sum = offset.wrapping_add(instruction.immediate(1).to_i64())
+                value = .Some(sum)
+                found.push(sum)
+            }
+        }
+    }
+    state.known[full] = value
+}

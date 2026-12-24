@@ -1,0 +1,82 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CountryStability {}
+
+pub struct CountryStabilityContext {
+    pub manpower_enabled: bool
+    pub keys: CountryStabilityKeys
+    pub defines: [i64; 12]
+    pub world_tension_raw: i64
+    pub language: Vec<u8>
+}
+
+@derive(Copy, Eq)
+pub struct CountryStabilityDemand { pub inputs: u64, pub lines: u64, pub bytes: u64, pub children: u64, pub candidates: u64, pub values: u64 }
+
+@derive(Eq)
+pub struct CountryStabilityKeys { pub keys: [Option<u32>; 10], pub table: engine.memory.List }
+
+@derive(Copy, Eq)
+pub enum CountryStabilityKind { Unpaired, Idea, CountryLeader, Ideology, Advisor, Static, StaticScaled, DynamicModifier, DynamicModifierValues }
+
+pub struct CountryStabilityScratch {}
+
+@derive(Copy, Eq)
+pub struct CountryStabilitySpan { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct CountryWalk { pub lines: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Eq)
+pub struct CountryWalkCarry { pub walk: CountryWalk, pub carried_lines: bool, pub line_fingerprint: u64 }
+
+@derive(Eq)
+pub struct InputRow {
+    pub country: u32
+    pub manpower: engine.country.CountryManpowerRow
+    pub stability_raw: i64
+    pub war_support_raw: i64
+    pub at_war: bool
+    pub offensive_war: bool
+    pub defensive_war: bool
+    pub ruling_party_popularity_raw: i64
+    pub propaganda_stability_q15: i64
+    pub coastal_protection_stability_raw: i64
+    pub bombing_q15: i64
+    pub heroes_q15: i64
+    pub convoys_q15: i64
+    pub propaganda_war_support_q15: i64
+    pub interception_sum_raw: i64
+    pub totals: [Option<i64>; 8]
+    pub children: u32
+}
+
+@derive(Eq)
+pub struct LineRow {
+    pub country: u32
+    pub line: u32
+    pub key: u32
+    pub kind: CountryStabilityKind
+    pub identity: CountryStabilitySpan
+    pub identity_id: u32
+    pub secondary: i64
+    pub value: i64
+    pub text: CountryStabilitySpan
+}
+
+pub struct WalkTiming {}
+
+pub fn CountryStability.demand(state: u64) -> CountryStabilityDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryStability.walk_country_memo_timed_or_carry(countries: engine.country.CountryReader, country: engine.memory.Country, context: CountryStabilityContext, mut memo: CountryStabilityObservedMemo, mut scratch: CountryStabilityScratch, mut input: InputRow, mut lines: Vec<LineRow>, mut bytes: Vec<u8>, line_start: u64, byte_start: u64, expected_line_fingerprint: Option<u64>, mut timing: WalkTiming) -> CountryWalkCarry needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryStabilityContext.read(game_state: u64, keys: CountryStabilityKeys) -> CountryStabilityContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryStabilityContext.digest(context: CountryStabilityContext) -> u64 { sys.missing() }
+pub fn CountryStabilityDemand.max(demand: CountryStabilityDemand, other: CountryStabilityDemand) -> CountryStabilityDemand { sys.missing() }
+pub fn CountryStabilityKeys.resolve() -> CountryStabilityKeys needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryStabilityKeys.current(keys: CountryStabilityKeys) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryStabilityScratch.with_demand(demand: CountryStabilityDemand) -> CountryStabilityScratch { sys.missing() }
+pub fn CountryStabilityScratch.vacant() -> CountryStabilityScratch { sys.missing() }
+pub fn CountryStabilityScratch.allocated_bytes(scratch: CountryStabilityScratch) -> u64 { sys.missing() }
+pub fn CountryStabilityScratch.batch_fallbacks(scratch: CountryStabilityScratch) -> u64 { sys.missing() }
+pub fn WalkTiming.new(started: i64) -> WalkTiming { sys.missing() }
+pub fn WalkTiming.finish_at(move timing: WalkTiming, ended: i64) -> [u64; 4] { sys.missing() }

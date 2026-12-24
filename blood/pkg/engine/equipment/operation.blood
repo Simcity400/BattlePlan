@@ -1,0 +1,6 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct Operation {}
+
+pub fn Operation.definition(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

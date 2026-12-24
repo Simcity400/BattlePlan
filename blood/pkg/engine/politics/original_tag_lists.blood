@@ -1,0 +1,16 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct OriginalTagLists {}
+
+pub struct OriginalTagListsBucket { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct OriginalTagListsCapture { pub len: Result<u64, engine.memory.Refused>, pub demand: OriginalTagListsDemand }
+
+@derive(Copy, Eq)
+pub struct OriginalTagListsDemand { pub buckets: u64, pub members: u64 }
+
+pub fn OriginalTagLists.capture(state: u64, mut buckets: Vec<OriginalTagListsBucket>, mut members: Vec<u32>) -> OriginalTagListsCapture needs { engine.memory.Game } { sys.missing() }
+pub fn OriginalTagLists.demand(state: u64) -> OriginalTagListsDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OriginalTagListsDemand.max(demand: OriginalTagListsDemand, other: OriginalTagListsDemand) -> OriginalTagListsDemand { sys.missing() }

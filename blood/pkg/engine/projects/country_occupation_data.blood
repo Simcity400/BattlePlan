@@ -1,0 +1,19 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct CountryOccupationData {}
+
+pub const CountryOccupationData.PARENT_STATUS: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0x8 }
+
+@derive(Copy, Eq)
+pub struct GroupLawRow {
+    pub controller: u32
+    pub occupied: u32
+    pub scope_country: Option<u32>
+    pub present: u8
+    pub name_start: u64
+    pub name_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct LawRow { pub controller: u32, pub occupied: u32, pub state: u32, pub name_start: u64, pub name_len: u64 }

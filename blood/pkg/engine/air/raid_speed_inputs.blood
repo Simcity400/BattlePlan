@@ -1,0 +1,35 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct RaidSpeedInputs {}
+
+@derive(Copy)
+pub struct RaidSpeedInputsRaid { pub pointer: u64, pub reference_type: u32, pub id: u32, pub phase: i32, pub outcome: i32, pub end_hour: Option<i32> }
+
+@derive(Eq)
+pub struct RaidSpeedInputsRow {
+    pub reference_type: u32
+    pub id: u32
+    pub phase: i32
+    pub outcome: i32
+    pub end_hour: Option<i32>
+    pub wing_max_speed: Option<i64>
+    pub army_max_speed: Option<i64>
+    pub transport_start: u64
+    pub transport_len: u64
+    pub transport_from_country: u8
+    pub transport_fallback: u8
+    pub ace_present: u8
+    pub ace_alive: u8
+    pub ace_speed: i64
+    pub ace_type_speed: i64
+    pub ace_wing_planes: Option<i32>
+    pub ace_owner: Option<u32>
+    pub wing_country: Option<u32>
+}
+
+pub struct RaidSpeedInputsWalk { pub outcome: engine.memory.Outcome, pub transport_len: u64, pub required_transport: u64 }
+
+pub fn RaidSpeedInputs.live(phase: i32, outcome: i32, end_hour: Option<i32>, hour: i32) -> bool { sys.missing() }
+pub fn RaidSpeedInputs.walk<A: engine.equipment.StatWitness>(game_state: u64, memo: engine.world.DefinitionMemo, mut rows: Vec<RaidSpeedInputsRow>, mut arena: Vec<i64>, witness: A) -> RaidSpeedInputsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RaidSpeedInputsRow.key(row: RaidSpeedInputsRow) -> u64 { sys.missing() }

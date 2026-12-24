@@ -1,0 +1,11 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct SunkConvoyInfo {}
+
+@derive(Copy, Eq)
+pub struct SunkConvoyInfoRow { pub month: i32, pub killer_country: u32, pub owner_country: u32, pub convoys: i32, pub ordinal: u32 }
+
+pub fn SunkConvoyInfo.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SunkConvoyInfo.walk(game_state: u64, mut output: Vec<SunkConvoyInfoRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SunkConvoyInfoRow.key(row: SunkConvoyInfoRow) -> u64 { sys.missing() }

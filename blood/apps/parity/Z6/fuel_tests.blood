@@ -1,0 +1,10 @@
+namespace parity_z6
+
+test "a sum may leave 64 bits on the way but not at its end" {
+    assert sum_of([]) is .Some(0)
+    assert sum_of([-1, 5, -9]) is .Some(-5)
+    assert sum_of([std.i64.MAX, std.i64.MAX, std.i64.MIN, -5]) is .Some(9_223_372_036_854_775_801)
+    assert sum_of([std.i64.MIN, -1, 1]) is .Some(std.i64.MIN)
+    assert sum_of([std.i64.MAX, 1]) is .None
+    assert sum_of([std.i64.MIN, -1]) is .None
+}

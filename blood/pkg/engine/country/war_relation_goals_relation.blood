@@ -1,0 +1,18 @@
+namespace engine.country
+
+@derive(Copy, Eq)
+pub struct WarRelationGoalsRelationRow {
+    pub owner: u32
+    pub relation_ordinal: u32
+    pub side: u8
+    pub ordinal: u32
+    pub handle: u64
+    pub resolved: u8
+    pub type_token: u32
+    pub actor: u32
+    pub recipient: u32
+    pub state_count: u32
+    pub first_state: u32
+    pub country_count: u32
+    pub first_country: u32
+}

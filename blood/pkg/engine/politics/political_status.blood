@@ -1,0 +1,95 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct PoliticalStatus {}
+
+@derive(Copy)
+pub struct FreshIdeas {}
+
+@derive(Copy)
+pub struct FreshParties {}
+
+@derive(Copy, Eq)
+pub struct IdeaDemand { pub rows: u64, pub bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct IdeaRow { pub ordinal: u32, pub token_start: u64, pub token_len: u64 }
+
+@derive(Copy, Eq)
+pub struct PoliticalStatusIdeas { pub country: u32, pub status: u64, pub data: u64, pub count: u32 }
+
+@derive(Copy, Eq)
+pub struct PoliticalStatusParties { pub country: u32, pub status: u64, pub data: u64, pub count: u32 }
+
+pub struct PoliticalStatusReader {}
+
+@derive(Copy, Eq)
+pub struct PoliticalStatusRow {
+    pub last_election: i32
+    pub election_interval: i32
+    pub next_election_cache: Option<i32>
+    pub capital: i32
+    pub original_capital: i32
+    pub ruling_party: Option<u32>
+    pub has_elections: bool
+}
+
+@derive(Copy, Eq)
+pub struct TimedIdeaRow { pub country: u32, pub ordinal: u32, pub token_start: u64, pub token_len: u64, pub days: i32 }
+
+@derive(Eq)
+pub struct TokenWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+pub trait LeaderCarry {
+    fn plan(mut own: Self, parties: PoliticalStatusParties) -> (u64, Option<u64>)
+    fn carry(mut own: Self, token: u64, mut rows: [LeaderRow])
+    fn party(mut own: Self, token: u64, party: u64)
+    fn character(mut own: Self, token: u64, character: u64)
+    fn read(mut own: Self, token: u64, rows: [LeaderRow])
+}
+
+pub trait IdeaCarry {
+    fn active(own: Self) -> bool { sys.missing() }
+    fn plan(mut own: Self, ideas: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>)
+    fn same_ideas(mut own: Self, token: u64, first: u64, chunk: [u64]) -> bool
+    fn carry(mut own: Self, token: u64, mut rows: [IdeaRow], mut text: [u8])
+    fn idea(mut own: Self, token: u64, slot: u64)
+    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, rows: [IdeaRow], text: [u8])
+}
+
+pub trait PartyCarry {
+    fn active(own: Self) -> bool { sys.missing() }
+    fn plan(mut own: Self, parties: PoliticalStatusParties) -> (u64, Option<(u64, u64)>)
+    fn same_parties(mut own: Self, token: u64, first: u64, chunk: [u64]) -> bool
+    fn carry(mut own: Self, token: u64, mut rows: [PoliticalPartyRow], mut text: [u8])
+    fn party(mut own: Self, token: u64, party: u64)
+    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, rows: [PoliticalPartyRow], text: [u8])
+}
+
+pub fn PoliticalStatus.party_leader_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatus.timed_idea_demand(state: u64) -> IdeaDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatus.walk_timed_ideas(state: u64, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) -> TokenWalk needs { engine.memory.Game } { sys.missing() }
+pub fn FreshIdeas.active(ideas: FreshIdeas) -> bool { sys.missing() }
+pub fn FreshIdeas.plan(mut ideas: FreshIdeas, it: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>) { sys.missing() }
+pub fn FreshIdeas.same_ideas(mut ideas: FreshIdeas, it: u64, it2: u64, it3: [u64]) -> bool { sys.missing() }
+pub fn FreshIdeas.carry(mut ideas: FreshIdeas, it: u64, mut it2: [IdeaRow], mut it3: [u8]) { sys.missing() }
+pub fn FreshIdeas.idea(mut ideas: FreshIdeas, it: u64, it2: u64) { sys.missing() }
+pub fn FreshIdeas.read(mut ideas: FreshIdeas, it: u64, it2: engine.memory.Outcome, it3: [IdeaRow], it4: [u8]) { sys.missing() }
+pub fn FreshParties.active(parties: FreshParties) -> bool { sys.missing() }
+pub fn FreshParties.plan(mut parties: FreshParties, it: PoliticalStatusParties) -> (u64, Option<(u64, u64)>) { sys.missing() }
+pub fn FreshParties.same_parties(mut parties: FreshParties, it: u64, it2: u64, it3: [u64]) -> bool { sys.missing() }
+pub fn FreshParties.carry(mut parties: FreshParties, it: u64, mut it2: [PoliticalPartyRow], mut it3: [u8]) { sys.missing() }
+pub fn FreshParties.party(mut parties: FreshParties, it: u64, it2: u64) { sys.missing() }
+pub fn FreshParties.read(mut parties: FreshParties, it: u64, it2: engine.memory.Outcome, it3: [PoliticalPartyRow], it4: [u8]) { sys.missing() }
+pub fn PoliticalStatusReader.new(country: u64) -> PoliticalStatusReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatusReader.row(reader: PoliticalStatusReader) -> PoliticalStatusRow fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatusReader.row_with_election_cache(reader: PoliticalStatusReader, capture_cache: bool) -> PoliticalStatusRow fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatusReader.parties(reader: PoliticalStatusReader, mut output: Vec<PoliticalPartyRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64) -> TokenWalk { sys.missing() }
+pub fn PoliticalStatusReader.parties_carried<A: PartyCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<PoliticalPartyRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64, mut carry: A) -> TokenWalk { sys.missing() }
+pub fn PoliticalStatusReader.party_leaders(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>) fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatusReader.party_leaders_buffer(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>) fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatusReader.party_leaders_carried<A: LeaderCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<LeaderRow>, mut carry: A) fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticalStatusReader.ideas(reader: PoliticalStatusReader, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>) -> TokenWalk { sys.missing() }
+pub fn PoliticalStatusReader.ideas_buffer(reader: PoliticalStatusReader, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>) -> TokenWalk { sys.missing() }
+pub fn PoliticalStatusReader.ideas_carried<A: IdeaCarry>(reader: PoliticalStatusReader, country: u32, mut output: Vec<IdeaRow>, mut tokens: Vec<u8>, mut carry: A) -> TokenWalk { sys.missing() }
+pub fn PoliticalStatusReader.timed_ideas(reader: PoliticalStatusReader, country: u32, mut output: Vec<TimedIdeaRow>, mut tokens: Vec<u8>) -> TokenWalk { sys.missing() }

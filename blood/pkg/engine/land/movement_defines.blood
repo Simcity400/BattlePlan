@@ -1,0 +1,10 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct MovementDefines {}
+
+pub fn MovementDefines.defines() -> [MovementDefinesDefine; 11] { sys.missing() }
+
+pub struct MovementDefinesDefine { pub name: str, pub rva: exe.Rva, pub narrow: bool }
+
+pub fn MovementDefines.capture() -> [Result<i64, engine.memory.Refused>; 11] needs { engine.memory.Game } { sys.missing() }

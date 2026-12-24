@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct MsvcString {}
+
+pub const MsvcString.CONSTRUCT_BYTES_CANDIDATE_RVA: exe.Rva = exe.Rva { at: 0x11f030 }

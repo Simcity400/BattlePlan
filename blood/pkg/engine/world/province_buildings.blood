@@ -1,0 +1,38 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct ProvinceBuildings {}
+
+pub const ProvinceBuildings.ACTIVE_BUILDINGS: engine.memory.Field<ProvinceBuildings, u64> = engine.memory.Field { offset: 0x50 }
+pub const ProvinceBuildings.BUILDINGS: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+pub const ProvinceBuildings.BUILDING_INDEX_COUNT: engine.memory.Field<ProvinceBuildings, i32> = engine.memory.Field { offset: 0x2c }
+pub const ProvinceBuildings.BUILDING_INDICES: engine.memory.Field<ProvinceBuildings, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const ProvinceBuildings.COUNTRY: engine.memory.Field<ProvinceBuildings, i32> = engine.memory.Field { offset: 0x70 }
+pub const ProvinceBuildings.FLAGS: engine.memory.Field<ProvinceBuildings, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
+pub const ProvinceBuildings.ID: engine.memory.Field<ProvinceBuildings, u32> = engine.memory.Field { offset: 0x6c }
+pub const ProvinceBuildings.NO_BUILDING_INDEX: i32 = -1
+pub const ProvinceBuildings.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a15510 }
+
+@derive(Copy, Eq)
+pub struct ProvinceBuildingsIdentity { pub location: u32, pub flags: u32, pub country: u32 }
+
+@derive(Eq)
+pub struct ProvinceBuildingsLocation { pub province: bool, pub status: u64, pub header: [u8; 60], pub buildings: u64 }
+
+pub struct ProvinceBuildingsLocations {}
+
+@derive(Eq)
+pub struct ProvinceBuildingsWalk { pub states: engine.memory.Outcome, pub provinces: engine.memory.Outcome }
+
+pub trait ProvinceBuildingsCarry {
+    fn plan(mut own: Self, location: ProvinceBuildingsLocation) -> (u64, bool)
+    fn carry(mut own: Self, token: u64, mut output: [BuildingRow])
+    fn read(mut own: Self, token: u64, rows: [BuildingRow])
+}
+
+pub fn ProvinceBuildings.refresh(held: [ProvinceBuildingsLocation], mut fresh: [ProvinceBuildingsLocation], mut output: Vec<BuildingRow>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProvinceBuildings.roots(game_state: u64) -> Option<[[u8; 16]; 2]> needs { engine.memory.Game } { sys.missing() }
+pub fn ProvinceBuildings.walk(game_state: u64, mut states: Vec<BuildingRow>, mut provinces: Vec<BuildingRow>) -> ProvinceBuildingsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn ProvinceBuildings.walk_carried<A: ProvinceBuildingsCarry>(game_state: u64, mut states: Vec<BuildingRow>, mut provinces: Vec<BuildingRow>, mut carry: A) -> ProvinceBuildingsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn ProvinceBuildingsLocations.new(game_state: u64) -> ProvinceBuildingsLocations needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProvinceBuildingsLocations.resolve(locations: ProvinceBuildingsLocations, status: u64) -> (ProvinceBuildingsIdentity, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

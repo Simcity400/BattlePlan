@@ -1,0 +1,22 @@
+/// The memory that the program itself holds and what it gives back.
+namespace sys.heap
+
+pub shareable extern service Native {
+    /// 0 before Windows 11.
+    fn committed() -> u64 = "sys_heap_committed"
+    /// Read from the mark at byte 16 that only the newer heap has.
+    fn is_segmented() -> i32 = "sys_heap_segmented"
+}
+
+/// Gives the heap's freed memory back to the system, whichever thread freed it: at the end of a load, before a long wait.
+/// With the segment heap it takes milliseconds, so the thread that draws never calls it. The small blocks that Blood
+/// keeps for each thread stay.
+pub fn return_freed() { let _ = std.mem.trim_heap() }
+
+/// The bytes the heap has from the system, or nothing when it does not say.
+pub fn committed() -> Option<u64> needs { Native } {
+    let bytes = Native.committed()
+    if bytes > 0 { .Some(bytes) } else { .None }
+}
+/// Whether Windows gave the program its newer heap, which the program's manifest asks for.
+pub fn is_segmented() -> bool needs { Native } { Native.is_segmented() != 0 }

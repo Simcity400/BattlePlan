@@ -1,0 +1,44 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirBase {}
+
+pub const AirBase.CONTAINER_SPAN: u64 = 72
+
+@derive(Copy, Eq)
+pub struct AirBaseRow { pub id: u64, pub state: Option<u32>, pub province: Option<u32>, pub host: u64, pub capacity: i32, pub kind: i32 }
+
+@derive(Copy, Eq)
+pub struct DenseEntry { pub slot: u32, pub container: u64 }
+
+@derive(Copy, Eq)
+pub enum DenseRefusal { Header, LongerThanSlots, OverBound, Entry, Container, Country, SlotRange, SharedSlot, Stale }
+
+pub struct PoolDatabase {}
+
+pub struct RegistrationBuffers { pub registrations: Vec<RegistrationRow>, pub wings: Vec<u64>, pub resolved: Vec<Option<engine.memory.Country>> }
+
+@derive(Copy, Eq)
+pub struct RegistrationRow { pub base: u64, pub slot: u32, pub capacity_raw: i64, pub wings_start: u64, pub wings_len: u64 }
+
+@derive(Eq)
+pub struct RegistrationWalk {
+    pub outcome: engine.memory.Outcome
+    pub wings_len: u64
+    pub required_wings: u64
+    pub required_links: u64
+    pub required_bases: u64
+    pub required_indexed: u64
+    pub required_pools: u64
+    pub dense_bases: u64
+    pub reused_bases: u64
+}
+
+@derive(Copy)
+pub struct SlotMode { pub dense: bool }
+
+pub fn AirBase.carrier_demand(state: u64) -> CarrierDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirBase.state_pool_inputs_with_database(image: u64, move registration: IndexedContainer, pool: u64, members: engine.memory.List, wings_start: u64, countries: engine.country.CountryReader, mut resolved: [Option<engine.memory.Country>], mut database: PoolDatabase) -> CarrierPool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirBase.walk_registrations(game_state: u64, mut buffers: RegistrationBuffers) -> RegistrationWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DenseRefusal.reason(refusal: DenseRefusal) -> str { sys.missing() }
+pub fn AirBaseRow.key(row: AirBaseRow) -> u64 { sys.missing() }
