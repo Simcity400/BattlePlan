@@ -10,7 +10,7 @@ priv const NAMES: [i32; 4] = [663, 919, 872, 919]
 
 /// One mode before its pixels: the coefficients as the decoder will see them and the levels of both halves in lanes, the first levels in
 /// the order of the file, a flag for each block with levels (bit 24: the first ones), and the price of it all.
-pub struct Way { back: [[simd<i16, 8>; 16]; 2], levels: [[i16; 128]; 2], first: [i16; 16], filled: u32, price: i32 }
+pub struct Way { back: [[simd<i16, 8>; 16]; 2], levels: [codec.webp.vp8.transform.Levels; 2], first: [i16; 16], filled: u32, price: i32 }
 
 pub struct Room {
     ways: [Way; 4]
@@ -27,7 +27,7 @@ pub fn Room.new() -> Room {
 }
 priv fn way() -> Way {
     let back: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
-    Way { back: [back, back], levels: [[0; 128]; 2], first: [0; 16], filled: 0, price: 0 }
+    Way { back: [back, back], levels: [codec.webp.vp8.transform.Levels.new(), codec.webp.vp8.transform.Levels.new()], first: [0; 16], filled: 0, price: 0 }
 }
 
 /// What the macroblock needs to know of its surroundings.
@@ -164,18 +164,18 @@ pub fn rows(neighbours: simd<i16, 8>) -> simd<i16, 8> {
 /// The price of eight blocks without their first levels.
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, m: u64, half: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
-    let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half], starts, false, mut room.places)
-    if (largest > std.simd.i16x8.splat(126)).any() { return long_prices(room.ways[m].levels[half], codec.webp.vp8.prices.REST, starts, prices) }
+    let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half].sizes, starts, false, mut room.places)
+    if (largest > std.simd.i16x8.splat(126)).any() { return long_prices(room.ways[m].levels[half].sizes, codec.webp.vp8.prices.REST, starts, prices) }
     codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.REST], room.places)
 }
 
 /// The same for levels that are too large for a table.
 @cold
-pub fn long_prices(levels: [i16; 128], kind: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
+pub fn long_prices(sizes: [i16; 128], kind: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
     let sum: u32 = 0
     for k in 0..8u64 {
         let own: [i16; 16] = [0; 16]
-        for n in 0..16u64 { own[n] = levels[8 * PLACE[n].to_u64() + k] }
+        for n in 0..16u64 { own[n] = sizes[8 * PLACE[n].to_u64() + k] }
         sum += prices.of(kind, starts.to_array()[k].to_u32(), own)
     }
     sum
@@ -266,8 +266,8 @@ pub fn Room.write(room: Room, answer: Answer, mut made: [u8; 512], mut block: co
     block.by_fours = false
     block.luma_modes[0] = m.to_u8()
     block.first = room.ways[m].first
-    levels_down(room.ways[m].levels[0], 0, mut block.luma)
-    levels_down(room.ways[m].levels[1], 128, mut block.luma)
+    levels_down(room.ways[m].levels[0].signed, 0, mut block.luma)
+    levels_down(room.ways[m].levels[1].signed, 128, mut block.luma)
     for b in 0..16u64 { block.luma[16 * b] = 0 }
     block.filled = answer.filled
     block.mode_bits = answer.name.to_u32()

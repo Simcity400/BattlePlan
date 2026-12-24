@@ -102,6 +102,10 @@ pub fn pack_bytes(x: simd<i16, 8>, y: simd<i16, 8>) -> simd<u8, 16> {
         b[0].to_u8(), b[1].to_u8(), b[2].to_u8(), b[3].to_u8(), b[4].to_u8(), b[5].to_u8(), b[6].to_u8(), b[7].to_u8()])
 }
 
+/// psrlw: the upper bits of each word, moved down by n.
+@inline(always) @overflow(wrap)
+pub fn upper_bits(x: simd<i16, 8>, n: i16) -> simd<i16, 8> { (x >> std.simd.i16x8.splat(n)) & std.simd.i16x8.splat((65535u32 >> n.to_u32()).to_i16()) }
+
 /// psrlw 8.
 @inline(always) @overflow(wrap)
 pub fn upper_byte(x: simd<i16, 8>) -> simd<i16, 8> { (x >> std.simd.i16x8.splat(8)) & std.simd.i16x8.splat(255) }

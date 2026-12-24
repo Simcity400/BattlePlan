@@ -10,6 +10,16 @@ namespace codec.webp.vp8.transform
 @derive(Copy)
 pub struct Marks { pub squares: simd<i16, 8>, pub texture: simd<i16, 8> }
 
+/// The levels of eight blocks and the same without their signs: the eight numbers from 8 * i on belong to coefficient i, counted row by row.
+pub struct Levels { pub signed: [i16; 128], pub sizes: [i16; 128] }
+pub fn Levels.new() -> Levels { Levels { signed: [0; 128], sizes: [0; 128] } }
+
+@inline(always)
+priv fn keep(level: simd<i16, 8>, size: simd<i16, 8>, i: u64, mut levels: Levels) {
+    std.simd.i16x8.store_slice(level, mut levels.signed, 8 * i)
+    std.simd.i16x8.store_slice(size, mut levels.sizes, 8 * i)
+}
+
 /// `FTransform`, the pass along row y. The differences are scaled by 64 and the factors by 2, so that `>> 9` becomes `>> 16`.
 @inline(always) @overflow(wrap)
 priv fn ahead(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], y: u64, mut t: [simd<i16, 8>; 16]) {
@@ -118,18 +128,18 @@ priv fn weighted(p: [simd<i16, 8>; 4], q: [simd<i16, 8>; 4], r: [simd<i16, 8>; 4
 /// first of a block.
 @inline(always) @overflow(wrap)
 priv fn through<Q: codec.webp.vp8.quantiser.Quantiser>(
-    q: Q, s: codec.webp.vp8.quantiser.Steps, x: u64, mut v: [simd<i16, 8>; 4], mut t: [simd<i16, 8>; 16], mut levels: [i16; 128], mut zeros: simd<u8, 16>
+    q: Q, s: codec.webp.vp8.quantiser.Steps, x: u64, mut v: [simd<i16, 8>; 4], mut t: [simd<i16, 8>; 16], mut levels: Levels, mut zeros: simd<u8, 16>
 ) {
     let top = if x == 0 { 0u64 } else { 1 }
     let l = v[0]
     let s0 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[x], s.inverse[top], s.bias[top], s.step[top], mut v[0], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 8 * x)
+    keep(l, s0, x, mut levels)
     let s1 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[std.num.min(x + 1, 3)], s.inverse[1], s.bias[1], s.step[1], mut v[1], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 32 + 8 * x)
+    keep(l, s1, 4 + x, mut levels)
     let s2 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[std.num.min(x + 2, 3)], s.inverse[1], s.bias[1], s.step[1], mut v[2], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 64 + 8 * x)
+    keep(l, s2, 8 + x, mut levels)
     let s3 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[3], s.inverse[1], s.bias[1], s.step[1], mut v[3], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 96 + 8 * x)
+    keep(l, s3, 12 + x, mut levels)
     zeros = zeros - q.none(if x == 0 { std.simd.i16x8.splat(1) } else { s0 }, s1) - q.none(s2, s3)
     back(mut v)
     t[x] = v[0]
@@ -158,12 +168,12 @@ priv fn finish(
     squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v[3], source[i + 3]))
 }
 
-/// Tries the first eight guesses for one block, all but their price. The eight numbers from 8 * i on in `seen` are pixel i as a decoder will see it, those
-/// in `levels` level i, both row by row. `plain` counts the levels of each way that are 0, the first one left out. `texture` is `textures` of
+/// Tries the first eight guesses for one block, all but their price. The eight numbers from 8 * i on in `seen` are pixel i as a decoder will see it,
+/// counted row by row. `plain` counts the levels of each way that are 0, the first one left out. `texture` is `textures` of
 /// the source.
 @inline(never) @overflow(wrap)
 pub fn eight<Q: codec.webp.vp8.quantiser.Quantiser>(
-    q: Q, source: [simd<i16, 8>; 16], texture: i16, guesses: [simd<u8, 16>; 10], s: codec.webp.vp8.quantiser.Steps, mut seen: [i16; 128], mut levels: [i16; 128],
+    q: Q, source: [simd<i16, 8>; 16], texture: i16, guesses: [simd<u8, 16>; 10], s: codec.webp.vp8.quantiser.Steps, mut seen: [i16; 128], mut levels: Levels,
     mut plain: simd<i16, 8>
 ) -> Marks {
     let zero = std.simd.i16x8.splat(0)
@@ -250,17 +260,17 @@ pub fn coefficients(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], mut o
 /// One coefficient of eight blocks: to its level, and to what the decoder will see.
 @inline(always) @overflow(wrap)
 priv fn level<Q: codec.webp.vp8.quantiser.Quantiser>(
-    q: Q, s: codec.webp.vp8.quantiser.Steps, i: u64, far: u64, mut c: [simd<i16, 8>; 16], mut levels: [i16; 128]
+    q: Q, s: codec.webp.vp8.quantiser.Steps, i: u64, far: u64, mut c: [simd<i16, 8>; 16], mut levels: Levels
 ) -> simd<i16, 8> {
     let l = c[i]
     let size = codec.webp.vp8.quantiser.quantise(q, s.sharpen[far], s.inverse[1], s.bias[1], s.step[1], mut c[i], mut l)
-    std.simd.i16x8.store_slice(l, mut levels, 8 * i)
+    keep(l, size, i, mut levels)
     size
 }
 
 /// Quantises eight blocks, all but their first coefficients: those are the caller's. Answers how many of the fifteen levels of each are 0.
 @inline(never) @overflow(wrap)
-pub fn quantised<Q: codec.webp.vp8.quantiser.Quantiser>(q: Q, s: codec.webp.vp8.quantiser.Steps, mut c: [simd<i16, 8>; 16], mut levels: [i16; 128]) -> simd<i16, 8> {
+pub fn quantised<Q: codec.webp.vp8.quantiser.Quantiser>(q: Q, s: codec.webp.vp8.quantiser.Steps, mut c: [simd<i16, 8>; 16], mut levels: Levels) -> simd<i16, 8> {
     let a = level(q, s, 1, 1, mut c, mut levels)
     let b = level(q, s, 2, 2, mut c, mut levels)
     let zeros = std.simd.u8x16.splat(0) - q.none(a, b)

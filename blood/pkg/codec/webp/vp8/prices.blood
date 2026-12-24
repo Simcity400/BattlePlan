@@ -21,9 +21,11 @@ pub struct Prices {
     tables: [[u16; 4096]; 4]
     /// The least that a 4x4 block can cost: nothing at all, or a level, which has at least a sign.
     least: i32
+    /// The least that one of its levels other than 0 can cost, wherever it stands.
+    least_level: i16
 }
 
-pub fn Prices.new() -> Prices { Prices { tables: [[0; 4096]; 4], least: 0 } }
+pub fn Prices.new() -> Prices { Prices { tables: [[0; 4096]; 4], least: 0, least_level: 0 } }
 
 /// `VP8EncBands`, with one more place behind the last.
 priv const BAND: [u8; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
@@ -127,6 +129,9 @@ pub fn Prices.set(mut prices: Prices, probabilities: [u8; 1056], levels_too: boo
     let least: u16 = 256
     for start in [128u64, 256, 384] { least = std.num.min(least, prices.tables[FOURS][start]) }
     prices.least = least.to_i32()
+    let level: u16 = 32767 / 15
+    for row in 0..32u64 { for value in 2..128u64 { if prices.tables[FOURS][128 * row + value] != 0 { level = std.num.min(level, prices.tables[FOURS][128 * row + value]) } } }
+    prices.least_level = level.to_i16()
 }
 
 /// The levels 0 to 126 behind a level of the given context.
@@ -158,31 +163,31 @@ pub fn Prices.of(prices: Prices, kind: u64, start: u32, levels: [i16; 16]) -> u3
     price
 }
 
-/// Works out the entries for eight blocks side by side whose levels lie row by row. `starts` holds each block's `start`. Without
+/// Works out the entries for eight blocks side by side from the sizes of their levels, which lie row by row. `starts` holds each block's `start`. Without
 /// `with_first` the first levels don't count, as in 16x16 luma. The entries come in the order of the file, eight for each place. Answers the
 /// largest level of each block: above 126 the entries are wrong, and the caller asks `Prices.of`.
 @inline(never) @overflow(wrap)
-pub fn places(levels: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut out: [i16; 128]) -> simd<i16, 8> {
-    let size = codec.webp.vp8.lanes.magnitude(std.simd.i16x8.load_slice(levels, 8 * 15))
+pub fn places(sizes: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut out: [i16; 128]) -> simd<i16, 8> {
+    let size = std.simd.i16x8.load_slice(sizes, 8 * 15)
     let largest = size
     let none = std.simd.i16x8.select(size == std.simd.i16x8.splat(0), std.simd.i16x8.splat(-1), std.simd.i16x8.splat(0))
-    place(levels, 14, 7, 15, mut size, mut largest, mut none, mut out)
-    place(levels, 11, 6, 14, mut size, mut largest, mut none, mut out)
-    place(levels, 7, 6, 13, mut size, mut largest, mut none, mut out)
-    place(levels, 10, 6, 12, mut size, mut largest, mut none, mut out)
-    place(levels, 13, 6, 11, mut size, mut largest, mut none, mut out)
-    place(levels, 12, 6, 10, mut size, mut largest, mut none, mut out)
-    place(levels, 9, 6, 9, mut size, mut largest, mut none, mut out)
-    place(levels, 6, 6, 8, mut size, mut largest, mut none, mut out)
-    place(levels, 3, 6, 7, mut size, mut largest, mut none, mut out)
-    place(levels, 2, 5, 6, mut size, mut largest, mut none, mut out)
-    place(levels, 5, 4, 5, mut size, mut largest, mut none, mut out)
-    place(levels, 8, 6, 4, mut size, mut largest, mut none, mut out)
-    place(levels, 4, 3, 3, mut size, mut largest, mut none, mut out)
-    place(levels, 1, 2, 2, mut size, mut largest, mut none, mut out)
+    place(sizes, 14, 7, 15, mut size, mut largest, mut none, mut out)
+    place(sizes, 11, 6, 14, mut size, mut largest, mut none, mut out)
+    place(sizes, 7, 6, 13, mut size, mut largest, mut none, mut out)
+    place(sizes, 10, 6, 12, mut size, mut largest, mut none, mut out)
+    place(sizes, 13, 6, 11, mut size, mut largest, mut none, mut out)
+    place(sizes, 12, 6, 10, mut size, mut largest, mut none, mut out)
+    place(sizes, 9, 6, 9, mut size, mut largest, mut none, mut out)
+    place(sizes, 6, 6, 8, mut size, mut largest, mut none, mut out)
+    place(sizes, 3, 6, 7, mut size, mut largest, mut none, mut out)
+    place(sizes, 2, 5, 6, mut size, mut largest, mut none, mut out)
+    place(sizes, 5, 4, 5, mut size, mut largest, mut none, mut out)
+    place(sizes, 8, 6, 4, mut size, mut largest, mut none, mut out)
+    place(sizes, 4, 3, 3, mut size, mut largest, mut none, mut out)
+    place(sizes, 1, 2, 2, mut size, mut largest, mut none, mut out)
     let one = std.simd.i16x8.splat(1)
     if with_first {
-        place(levels, 0, 1, 1, mut size, mut largest, mut none, mut out)
+        place(sizes, 0, 1, 1, mut size, mut largest, mut none, mut out)
         std.simd.i16x8.store_slice(starts + size + one + none, mut out, 0)
     } else {
         std.simd.i16x8.store_slice(starts + std.simd.i16x8.splat(1 << 9) + size + one + none, mut out, 8)
@@ -195,10 +200,10 @@ pub fn places(levels: [i16; 128], starts: simd<i16, 8>, with_first: bool, mut ou
 /// all 0; out come the same for the level before, which lies at `before`.
 @inline(always) @overflow(wrap)
 priv fn place(
-    levels: [i16; 128], before: u64, band: i16, n: u64, mut size: simd<i16, 8>, mut largest: simd<i16, 8>, mut none: simd<i16, 8>, mut out: [i16; 128]
+    sizes: [i16; 128], before: u64, band: i16, n: u64, mut size: simd<i16, 8>, mut largest: simd<i16, 8>, mut none: simd<i16, 8>, mut out: [i16; 128]
 ) {
     let zero = std.simd.i16x8.splat(0)
-    let one = codec.webp.vp8.lanes.magnitude(std.simd.i16x8.load_slice(levels, 8 * before))
+    let one = std.simd.i16x8.load_slice(sizes, 8 * before)
     let all = std.simd.i16x8.max(largest, one)
     let nothing = std.simd.i16x8.select(all == zero, std.simd.i16x8.splat(-1), zero)
     let row = std.simd.i16x8.min(one, std.simd.i16x8.splat(2)) << std.simd.i16x8.splat(7)

@@ -9,7 +9,7 @@ priv const PENALTY: i32 = 8 * 140
 
 /// What is left over when the first coefficients of the four blocks of U and then of V are quantised, `derr`: right above, left below and right
 /// below. The next macroblocks take it over.
-pub struct Way { seen: [i16; 128], levels: [i16; 128], left_over: [i32; 6] }
+pub struct Way { seen: [i16; 128], levels: codec.webp.vp8.transform.Levels, left_over: [i32; 6] }
 
 pub struct Room {
     ways: [Way; 2]
@@ -22,7 +22,7 @@ pub fn Room.new() -> Room {
     let zero = std.simd.i16x8.splat(0)
     Room { ways: [way(), way()], guess: [zero; 16], back: [zero; 16], places: [0; 128] }
 }
-priv fn way() -> Way { Way { seen: [0; 128], levels: [0; 128], left_over: [0; 6] } }
+priv fn way() -> Way { Way { seen: [0; 128], levels: codec.webp.vp8.transform.Levels.new(), left_over: [0; 6] } }
 
 @derive(Copy)
 pub struct Job {
@@ -65,7 +65,7 @@ pub fn Room.choose(
         if score >= best { continue }
         // All ones for the blocks with a level.
         let nothing = std.simd.i16x8.splat(0)
-        let first = std.simd.i16x8.select(std.simd.i16x8.load_slice(room.ways[at].levels, 0) == nothing, nothing, std.simd.i16x8.splat(-1))
+        let first = std.simd.i16x8.select(std.simd.i16x8.load_slice(room.ways[at].levels.sizes, 0) == nothing, nothing, std.simd.i16x8.splat(-1))
         let some = std.simd.i16x8.select(zeros == std.simd.i16x8.splat(15), nothing, std.simd.i16x8.splat(-1)) | first
         score += room.paid(at, starts_of(some, job), prices).to_i64() * s.lambda_chroma.to_i64()
         if score >= best { continue }
@@ -107,7 +107,9 @@ priv fn Room.first_levels(mut room: Room, at: u64, job: Job, s: codec.webp.vp8.q
         room.ways[at].left_over[3 * p + 2] = e3 & shared
     }
     room.back[0] = std.simd.i16x8.from_array(c)
-    std.simd.i16x8.store_slice(std.simd.i16x8.from_array(levels), mut room.ways[at].levels, 0)
+    let signed = std.simd.i16x8.from_array(levels)
+    std.simd.i16x8.store_slice(signed, mut room.ways[at].levels.signed, 0)
+    std.simd.i16x8.store_slice(codec.webp.vp8.lanes.magnitude(signed), mut room.ways[at].levels.sizes, 0)
 }
 
 /// `QuantizeSingle`: answers half of what is left over.
@@ -139,8 +141,8 @@ priv fn flag(bits: u32, i: u32) -> i16 { (0 - ((bits >> i) & 1)).to_i16() }
 
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, at: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
-    let largest = codec.webp.vp8.prices.places(room.ways[at].levels, starts, true, mut room.places)
-    if (largest > std.simd.i16x8.splat(126)).any() { return codec.webp.vp8.whole.long_prices(room.ways[at].levels, codec.webp.vp8.prices.CHROMA, starts, prices) }
+    let largest = codec.webp.vp8.prices.places(room.ways[at].levels.sizes, starts, true, mut room.places)
+    if (largest > std.simd.i16x8.splat(126)).any() { return codec.webp.vp8.whole.long_prices(room.ways[at].levels.sizes, codec.webp.vp8.prices.CHROMA, starts, prices) }
     codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.CHROMA], room.places)
 }
 
@@ -154,8 +156,8 @@ priv fn squares_exactly(source: [simd<i16, 8>; 16], seen: [i16; 128]) -> i32 {
 /// Writes the answer down: levels, mode and what naming it costs to `block`, pixels to `made`, from byte 16 of each of the first eight rows on.
 @inline(never) @overflow(wrap)
 pub fn Room.write(room: Room, answer: Answer, mut made: [u8; 512], mut block: codec.webp.vp8.Block) {
-    let v = codec.webp.vp8.whole.turned(room.ways[answer.at & 1].levels, 0)
-    let w = codec.webp.vp8.whole.turned(room.ways[answer.at & 1].levels, 8)
+    let v = codec.webp.vp8.whole.turned(room.ways[answer.at & 1].levels.signed, 0)
+    let w = codec.webp.vp8.whole.turned(room.ways[answer.at & 1].levels.signed, 8)
     for k in 0..8u64 {
         let lane = LANE[k].to_u64()
         std.simd.i16x8.store_slice(v[lane], mut block.chroma, 16 * k)
