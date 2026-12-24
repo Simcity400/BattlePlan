@@ -1,15 +1,20 @@
-/// usage: x2 PART INPUT OUTPUT
+/// usage: x2 PART INPUT OUTPUT, or x2 cost
 namespace parity.x2
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     try {
         let given = std.os.args()
+        let answer = ""
+        if given.len() == 1 && given[0] == "cost" {
+            provide { sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.process.Native, std.sys.Host } { answer = cost() }
+            std.sys.Stdio.write_out(answer)?
+            return 0
+        }
         if given.len() != 3 {
-            std.sys.Stdio.eprintln("usage: x2 PART INPUT OUTPUT")
+            std.sys.Stdio.eprintln("usage: x2 PART INPUT OUTPUT, or x2 cost")
             return 2
         }
         let input = std.text.from_utf8_lossy(std.sys.Fs.read(given[1])?)
-        let answer = ""
         provide { sys.maths.C, sys.maths.C64, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz } {
             match given[0] {
                 "boxes" => answer = boxes(input)

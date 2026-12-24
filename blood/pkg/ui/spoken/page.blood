@@ -57,7 +57,16 @@ pub fn Page.group(mut p: Page, key: draw.marks.Key, stamp: draw.marks.Stamp, rec
     first.bounds = .Some(box_of(rect, p.scale))
     let group = Group { key, stamp, scale: p.scale, nodes: [first], keys: [key] }
     build(mut group)
-    for i in 0..group.nodes.len() { if !(i < old.len() && old[i] == group.nodes[i] || old.contains(group.nodes[i])) { p.changed.push(group.nodes[i].clone()) } }
+    // Most stand where they stood. The others are looked up, in a list that is made for the first of them.
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..group.nodes.len() {
+        let was = i
+        if i >= old.len() || old[i].id != group.nodes[i].id {
+            if places.is_empty() { for k in 0..old.len() { let _ = places.insert(old[k].id.number, k) } }
+            was = places.get(group.nodes[i].id.number) ?? old.len()
+        }
+        if was >= old.len() || old[was] != group.nodes[i] { p.changed.push(group.nodes[i].clone()) }
+    }
     if place is .Some(_) { p.groups[at] = group } else {
         p.groups.push(group)
         p.groups.swap(at, p.groups.len() - 1)
@@ -113,12 +122,13 @@ pub fn Group.say(mut g: Group, place: ui.route.Place, move said: window.access.N
         if place.sense.clicks { own.actions.push(.Click) }
         if place.sense.stops { own.actions.push(.Focus) }
     }
-    g.put(place.key, window.access.NodeId { number: place.key.bits }, own, within)
+    let up: u64 = if within is .Some(holder) { g.nodes.find_index { node => node.id == holder } ?? 0 } else { 0 }
+    g.put(place.key, window.access.NodeId { number: place.key.bits }, own, up)
 }
-priv fn Group.put(mut g: Group, key: draw.marks.Key, id: window.access.NodeId, move said: window.access.Node, within: Option<window.access.NodeId>) -> window.access.NodeId {
+/// Adds it to what the node with the number `up` holds.
+priv fn Group.put(mut g: Group, key: draw.marks.Key, id: window.access.NodeId, move said: window.access.Node, up: u64) -> window.access.NodeId {
     let own = said
     own.id = id
-    let up: u64 = if within is .Some(holder) { g.nodes.find_index { node => node.id == holder } ?? 0 } else { 0 }
     g.nodes[up].children.push(id)
     g.nodes.push(own)
     g.keys.push(key)
@@ -161,7 +171,9 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
     let root: Option<u64> = if shape is .Some(own) { marks.find_index { mark => mark.said.role == root_role(own) } } else { .None }
     let entries: u64 = 0
     if root is .Some(at) { for mark in marks { if mark.said.role is .ListItem && mark.parent == .Some(at.to_u32()) { entries += 1 } } }
-    let places: Vec<Option<window.access.NodeId>> = Vec.with_capacity(marks.len())
+    // The number of each mark's node, and how often each key was there.
+    let places: Vec<Option<u64>> = Vec.with_capacity(marks.len())
+    let repeats: Map<u64, u64> = Map.new()
     let position: u64 = 0
     for i in 0..marks.len() {
         let said = marks[i].said.clone()
@@ -192,7 +204,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
             places.push(.None)
             continue
         }
-        let within: Option<window.access.NodeId> = .None
+        let within: Option<u64> = .None
         while up is .Some(at) {
             if at.to_u64() >= places.len() { break }
             within = places[at.to_u64()]
@@ -200,9 +212,10 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
             up = marks[at.to_u64()].parent
         }
         own.bounds = .Some(box_of(rect, g.scale))
-        let repeat: u64 = 0
-        for key in g.keys { if key == said.key { repeat += 1 } }
-        places.push(.Some(g.put(said.key, window.access.NodeId { number: g.key.child(said.key).child(repeat).bits }, own, within)))
+        let repeat = repeats.get(said.key.bits) ?? 0
+        let _ = repeats.insert(said.key.bits, repeat + 1)
+        places.push(.Some(g.nodes.len()))
+        let _ = g.put(said.key, window.access.NodeId { number: g.key.child(said.key).child(repeat).bits }, own, within ?? 0)
     }
 }
 priv fn lies_in(marks: [draw.acts.Spoken], i: u64, holder: u64) -> bool {

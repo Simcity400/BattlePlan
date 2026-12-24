@@ -1,0 +1,192 @@
+/// What the parts that run in a frame cost, over the same made-up pages as `x2-reference cost`. Each line says the name, the
+/// nanoseconds of one turn in the quickest and the slowest of five rounds, those of the very first turn, and how often memory was asked
+/// for in a turn.
+namespace parity.x2
+
+priv const SCREEN: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 900.0f32, y1: 40000.0f32 }
+priv fn timed(mut out: str, name: str, work: (u64) -> ()) needs { sys.process.Native, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    work(0)
+    let first = std.sys.Clock.now() - began
+    let at: u64 = 1
+    let many: u64 = 1
+    while true {
+        let from = sys.process.thread_ns()
+        for _ in 0..many {
+            work(at)
+            at += 1
+        }
+        if sys.process.thread_ns() - from >= 60_000_000 { break }
+        many *= 2
+    }
+    many *= 5
+    let (least, most) = (std.f64.INFINITY, 0.0f64)
+    let asked = std.perf.heap_allocs()
+    for _ in 0u64..5 {
+        let from = sys.process.thread_ns()
+        for _ in 0..many {
+            work(at)
+            at += 1
+        }
+        let each = (sys.process.thread_ns() - from).to_f64() / many.to_f64()
+        least = least.min(each)
+        most = most.max(each)
+    }
+    let count = (std.perf.heap_allocs() - asked) * 10 / (5 * many)
+    out.push("$name ${least.round().to_u64()} ${most.round().to_u64()} $first ${count / 10}.${count % 10}\n")
+}
+
+priv fn build_page(mut form: ui.form.Form<()>, rows: u64, tokens: draw.style.Tokens) {
+    form.begin(key_of(0), ui.flex.Style { padding: ui.flex.sides(8.0, 8.0), ..ui.flex.column(4.0) }, ())
+    let (body, label, strong) = (tokens.type_scale.get(.Body), tokens.type_scale.get(.Label), tokens.type_scale.get(.BodyStrong))
+    for i in 0..rows {
+        let row = form.add(ui.flex.Style { align: .Middle, gap_x: 8.0, gap_y: 8.0, padding: ui.flex.sides(4.0, 2.0) }, ())
+        form.enter(row)
+        let _ = form.words(ui.flex.Style { shrink: 0.0 }, "Setting $i", body, .One, ())
+        let _ = form.words(ui.flex.Style { grow: 1.0, basis: .Px(0.0) }, "A longer explanation that runs over more than one line, and has the number $i.", label, .Wrapped(3), ())
+        let button = form.place(draw.marks.Key.of("change").child(i), ui.route.Sense.CLICK, ui.flex.Style { align: .Middle, justify: .Middle, ..ui.flex.fixed(60.0, 20.0) }, ())
+        form.enter(button)
+        let _ = form.words(ui.flex.Style {}, "Change", strong, .One, ())
+        form.leave()
+        form.leave()
+    }
+}
+priv fn pointer(turn: u64) -> window.input.Event { .Moved(window.input.Point { x: (turn * 37 % 900).to_f32(), y: (turn * 53 % 720).to_f32() }) }
+priv fn put_grid(count: u64, mut layer: ui.route.Layer) {
+    layer.clear()
+    for i in 0..count { layer.places.push(ui.route.Place { key: draw.marks.Key { bits: i + 1 }, rect: draw.marks.Rect.from_size((i % 25).to_f32() * 36.0, (i / 25).to_f32() * 18.0, 30.0, 14.0), sense: ui.route.Sense.CLICK }) }
+}
+priv fn row_marks(count: u64, changed: u64) -> Vec<draw.acts.Spoken> {
+    let out: Vec<draw.acts.Spoken> = []
+    for i in 0..count {
+        let y = i.to_f32() * 20.0
+        let value: str = if i == changed { "another value" } else { "$i divisions" }
+        out.push(draw.acts.Spoken { said: draw.acts.Said { key: draw.marks.Key { bits: i + 10 }, role: if i == 0 { .List } else { .ListItem }, bounds: draw.marks.Rect.of(0.0, y, 300.0, y + 18.0), name: "Row number $i", value: .Some(draw.acts.SpokenValue { printed: "$i", spoken: value }), pressed: .None }, parent: if i > 0 { .Some(0) } else { .None }, hour: .None })
+    }
+    out
+}
+
+pub fn cost() -> str needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64, sys.process.Native } {
+    let out = ""
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let bounds = ui.form.Bounds { min_width: 200.0, most_width: 600.0, most_height: 40000.0 }
+    provide { Ruled } {
+        for rows in [4u64, 40, 400] {
+            let form = ui.form.Form.new<()>()
+            timed(mut out, "layout-$rows", { turn =>
+                build_page(mut form, rows, tokens)
+                form.lay_out(draw.marks.Stamp { bits: turn }, bounds)
+            })
+            let (width, height) = form.size()
+            out.push("size layout-$rows ${form.len()} ${width.to_u64()} ${height.to_u64()}\n")
+            build_page(mut form, rows, tokens)
+            form.lay_out(draw.marks.Stamp { bits: 1 }, bounds)
+            let built: u64 = 0
+            timed(mut out, "layout-$rows-unchanged", { _ => if form.needs(draw.marks.Stamp { bits: 1 }, bounds) { built += 1 } })
+            if built > 0 { out.push("IT WAS BUILT AGAIN\n") }
+        }
+        for rows in [10u64, 100] {
+            let form = ui.form.Form.new<()>()
+            let names: Vec<draw.marks.Key> = [draw.marks.Key.of("row").child(i) for i in 0..rows]
+            form.begin(key_of(0), ui.flex.Style { padding: ui.flex.sides(4.0, 4.0), ..ui.flex.column(0.0) }, ())
+            for i in 0..rows {
+                let row = form.place(names[i], ui.route.Sense.CLICK, ui.flex.Style { align: .Middle, padding: ui.flex.sides(8.0, 6.0) }, ())
+                form.enter(row)
+                let _ = form.words(ui.flex.Style {}, "Row $i", tokens.type_scale.get(.Label), .One, ())
+                form.leave()
+            }
+            form.lay_out(draw.marks.Stamp { bits: 1 }, bounds)
+            let (menu, opener) = (draw.marks.Key.of("menu"), draw.marks.Rect.from_size(100.0, 10.0, 80.0, 26.0))
+            let router = ui.route.Router.new()
+            let popups = ui.popup.Popups.new()
+            let tips = ui.popup.Tips.new()
+            let layers = [ui.route.Layer.new(draw.marks.Key.of("page")), ui.route.Layer { holds_tab: true, is_popup: true, ..ui.route.Layer.new(menu) }]
+            let told: Vec<ui.route.Told> = []
+            popups.open_menu(menu, .None, .None, tokens.motion, true)
+            let (width, height) = form.size()
+            timed(mut out, "open-menu-$rows", { turn =>
+                if form.needs(draw.marks.Stamp { bits: 1 }, bounds) { form.lay_out(draw.marks.Stamp { bits: 1 }, bounds) }
+                let at = ui.popup.menu_at(styles.chrome, ui.popup.Anchor { rect: opener }, ui.popup.Extent { width, height }, SCREEN, .Start)
+                let rect = draw.marks.Rect.from_size(at.x, at.y, width, height)
+                layers[1].clear()
+                form.put_places(at, mut layers[1].places)
+                for name in names { layers[1].walk.push(name) }
+                layers[1].cover = .Some(rect)
+                popups.lies(menu, rect, opener)
+                told.clear()
+                let now = turn.to_f64() * 0.016
+                router.turn(layers, [pointer(turn)], now, mut told)
+                tips.turn(router, true, told, now)
+                for (key, reason) in popups.hear(told) { popups.close(key, reason, mut router, layers, mut told) }
+                let _ = popups.step(0.016, tokens.motion, true)
+            })
+        }
+    }
+    for count in [40u64, 200, 1000] {
+        let router = ui.route.Router.new()
+        let layers = [ui.route.Layer.new(draw.marks.Key.of("page"))]
+        let told: Vec<ui.route.Told> = []
+        timed(mut out, "pointer-$count", { turn =>
+            put_grid(count, mut layers[0])
+            told.clear()
+            router.turn(layers, [pointer(turn)], turn.to_f64() * 0.016, mut told)
+        })
+    }
+    for long in [20u64, 200, 2000] {
+        let text = ""
+        for i in 0..long { text.push(if i % 6 == 5 { " " } else { "a" }) }
+        let field = ui.field.Field.new(text)
+        timed(mut out, "typing-$long", { turn =>
+            let now = turn.to_f64() * 0.016
+            field.turn(now)
+            let _ = if turn % 2 == 0 { field.typed(.Text("x"), now) } else { field.key(.Backspace, window.input.Mods {}, now) }
+        })
+        out.push("size typing-$long ${field.text.char_count()}\n")
+    }
+    for count in [50u64, 500, 5000] {
+        let versions = [row_marks(count, count), row_marks(count, count / 2)]
+        let page = ui.spoken.Page.new()
+        let rect = draw.marks.Rect.of(0.0, 0.0, 400.0, 200000.0)
+        page.begin("", 400.0, 200000.0, 1.0)
+        page.group(key_of(1), draw.marks.Stamp { bits: 0 }, rect, ui.spoken.holder(.Group, "Equipment"), { mut group => group.sheet(versions[0], rect, rect, .Some(.Choices), "Bars") })
+        let said: u64 = if page.finish(.None) is .Some(tree) { tree.nodes.len() } else { 0 }
+        out.push("size spoken-$count ${said - 1}\n")
+        timed(mut out, "spoken-still-$count", { _ =>
+            page.begin("", 400.0, 200000.0, 1.0)
+            page.group(key_of(1), draw.marks.Stamp { bits: 0 }, rect, ui.spoken.holder(.Group, "Equipment"), { mut group => group.sheet(versions[0], rect, rect, .Some(.Choices), "Bars") })
+            let _ = page.finish(.None)
+        })
+        timed(mut out, "spoken-changed-$count", { turn =>
+            page.begin("", 400.0, 200000.0, 1.0)
+            page.group(key_of(1), draw.marks.Stamp { bits: turn + 1 }, rect, ui.spoken.holder(.Group, "Equipment"), { mut group => group.sheet(versions[(turn + 1) % 2], rect, rect, .Some(.Choices), "Bars") })
+            let _ = page.finish(.None)
+        })
+    }
+    let drawings = draw.icons.Drawings.new()
+    let look = ui.controls.Look { c: styles.chrome, frame: styles.frame, tokens, drawings, scale: 1.0 }
+    let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark, 0)
+    let router = ui.route.Router.new()
+    let layers = [ui.route.Layer.new(draw.marks.Key.of("page"))]
+    let told: Vec<ui.route.Told> = []
+    let count: u64 = 0
+    timed(mut out, "buttons-40", { turn =>
+        let _ = letters.next_frame(.Dark)
+        told.clear()
+        router.turn(layers, [pointer(turn)], turn.to_f64() * 0.016, mut told)
+        let s = ui.controls.Sketch.new(SCREEN)
+        layers[0].clear()
+        for at in 0u64..40 {
+            let key = key_of(at)
+            let button = ui.controls.Button { label: ["Save", "Try Again", "Record Campaign", "Open Replay"][at % 4].clone() }
+            let (width, height) = button.extent(look, mut letters)
+            let rect = draw.marks.Rect.from_size((at % 8).to_f32() * 110.0, (at / 8).to_f32() * 40.0, width, height)
+            button.draw(mut s, look, mut letters, rect, ui.controls.live_of(router, key, true))
+            layers[0].places.push(ui.route.Place { key, rect, sense: ui.route.Sense.CLICK })
+        }
+        count += s.shapes.len()
+    })
+    letters.close()
+    out
+}
