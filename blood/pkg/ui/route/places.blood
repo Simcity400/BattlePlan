@@ -27,6 +27,8 @@ pub const Sense.STOP: Sense = Sense { stops: true }
 pub const Sense.SLIDER: Sense = Sense { clicks: true, drags: true, stops: true, keeps: Keeps { across: true } }
 /// A field of one line. The arrows move in it.
 pub const Sense.FIELD: Sense = Sense { clicks: true, drags: true, stops: true, types: true, keeps: Keeps { across: true, down: true } }
+/// The same for a finger that did not choose the field yet: what it draws over the field scrolls the page.
+pub const Sense.TAPPED_FIELD: Sense = Sense { drags: false, ..Sense.FIELD }
 pub const Sense.INNER: Sense = Sense { stops: true, is_inner: true }
 
 /// `rect` is the part of the place that is seen, in points of the window. One that is scrolled out of sight is a line at the edge.

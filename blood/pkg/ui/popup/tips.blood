@@ -1,0 +1,45 @@
+/// Tips that show while the pointer rests on something, and notices that go by themselves.
+namespace ui.popup
+
+@derive(Copy)
+priv struct Over { key: draw.marks.Key, is_armed: bool = false, is_spent: bool = false, since: Option<f64> = .None }
+/// A tip comes at once when the pointer moves onto something. It goes with a press and does not come back until the pointer was
+/// elsewhere, and it does not come where the pointer only happens to be, because the page changed below it.
+pub struct Tips { priv over: Vec<Over> }
+pub fn Tips.new() -> Tips { Tips { over: [] } }
+
+/// `has_moved`: whether the pointer did in this turn.
+pub fn Tips.turn(mut t: Tips, router: ui.route.Router, has_moved: bool, told: [ui.route.Told], now: f64) {
+    let is_away = router.pointer() is .None
+    t.over.retain { own => !is_away && router.is_hovered(own.key) }
+    if is_away { return }
+    for key in router.hovered { if !(t.over.any { own => own.key == key }) { t.over.push(Over { key }) } }
+    for i in 0..t.over.len() {
+        let own = t.over[i]
+        own.is_armed = own.is_armed || has_moved
+        own.is_spent = own.is_spent || router.is_held(own.key) || was_clicked(told, own.key)
+        if !own.is_armed || own.is_spent { own.since = .None } else { if own.since is .None { own.since = .Some(now) } }
+        t.over[i] = own
+    }
+}
+priv fn was_clicked(told: [ui.route.Told], key: draw.marks.Key) -> bool {
+    for one in told { if one is .Clicked { key: on, .. } { if on == key { return true } } }
+    false
+}
+/// Since when its tip shows, if it does. The button of an open menu has none.
+pub fn Tips.since(t: Tips, key: draw.marks.Key, popups: Popups) -> Option<f64> {
+    if popups.is_opener(key) { return .None }
+    for own in t.over { if own.key == key { return own.since } }
+    .None
+}
+priv fn Popups.is_opener(p: Popups, key: draw.marks.Key) -> bool { p.all.any { own => !own.is_closing && !own.is_dialog && own.opener == .Some(key) } }
+
+/// A notice that goes after a while. As long as the pointer is on it, it stays.
+@derive(Copy, Eq)
+pub struct Notice { since: f64 }
+pub fn Notice.new(now: f64) -> Notice { Notice { since: now } }
+/// `coming` is how long it takes to come in, `lasts` how long it stays, in seconds. Answers how long it still stays.
+pub fn Notice.turn(mut n: Notice, now: f64, is_over: bool, coming: f64, lasts: f64) -> f64 {
+    if is_over { n.since = now - coming.min((now - n.since).max(0.0)) }
+    (lasts - (now - n.since)).max(0.0)
+}

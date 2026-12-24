@@ -126,10 +126,10 @@ fn Router.press_key(mut r: Router, layers: [Layer], focused: Option<Place>, key:
         told.push(.Into { key: p.key, what: if key is .Tab && is_plain { .Tab { back: mods.shift } } else { .Key { key, mods, repeat } } })
         return
     } }
-    told.push(.Key { to: if focused is .Some(p) { .Some(p.key) } else { .None }, key, mods, repeat })
+    let types = if focused is .Some(p) { p.sense.types } else { false }
+    told.push(.Key { to: if focused is .Some(p) { .Some(p.key) } else { .None }, types, key, mods, repeat })
     let keeps = if focused is .Some(p) { p.sense.keeps } else { Keeps {} }
     if focused is .Some(p) { if p.sense.clicks && !p.sense.types && (key is .Enter || key is .Space) { told.push(.Clicked { key: p.key, button: .Primary, count: 1, at: p.rect.centre(), mods, by_keys: true }) } }
-    let types = if focused is .Some(p) { p.sense.types } else { false }
     let is_row_key = key is .Up || key is .Down
     if is_row_key || (key is .Home || key is .End) && !types {
         for back in 0..layers.len() {

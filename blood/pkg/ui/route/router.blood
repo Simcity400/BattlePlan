@@ -16,8 +16,9 @@ pub enum Told {
     TabbedAway(draw.marks.Key)
     /// The arrows chose another one of a choice.
     Chosen(draw.marks.Key)
-    /// Every key that goes down, before what it does to the keyboard's place. `to` is what had the keyboard.
-    Key { to: Option<draw.marks.Key>, key: window.input.Key, mods: window.input.Mods, repeat: bool }
+    /// Every key that goes down, before what it does to the keyboard's place. `to` is what had the keyboard, and `types` says that
+    /// it is a field.
+    Key { to: Option<draw.marks.Key>, types: bool, key: window.input.Key, mods: window.input.Mods, repeat: bool }
     /// What a field is typed: text, a composition, copy, cut or paste.
     Typed { to: draw.marks.Key, what: window.input.Event }
     /// Something with places of its own gets this.
@@ -114,9 +115,10 @@ pub fn Router.turn(mut r: Router, layers: [Layer], events: [window.input.Event],
     r.check_focus(layers, mut told)
     let is_shut = has_popup(layers)
     for event in events { r.note_led(event) }
+    // A button ends a turn, so what was typed came before it and goes to what had the keyboard then.
+    for event in events { r.type_keys(layers, event, is_shut, mut told) }
     for event in events { r.point(layers, event, is_shut, now, mut told) }
     r.meet(layers, now, events, mut told)
-    for event in events { r.type_keys(layers, event, is_shut, mut told) }
 }
 priv fn has_popup(layers: [Layer]) -> bool {
     for layer in layers { if layer.is_popup { return true } }
@@ -298,7 +300,7 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
     if r.is_pressed {
         if r.clicking is .None && hits.click is .Some(p) {
             r.clicking = .Some(p.key)
-            if p.sense.types { r.focus(layers, .Some(p.key), mut told) }
+            if p.sense.types && p.sense.drags { r.focus(layers, .Some(p.key), mut told) }
         }
         if r.dragging is .None && hits.drag is .Some(p) { r.dragging = .Some(p.key) }
         for event in events { if event is .Button { button, pressed, mods, .. } { if pressed { told.push(.Pressed { key: if r.clicking is .Some(_) { r.clicking } else { r.dragging }, button, at, mods }) } } }
@@ -307,6 +309,7 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
         let own = r.ended[i]
         if own.is_click && !is_dragging { if r.clicking is .Some(key) { if place_of(layers, key) is .Some(p) {
             clicked = .Some(key)
+            if p.sense.types { r.focus(layers, .Some(key), mut told) }
             told.push(.Clicked { key, button: own.button, count: own.count, at: own.at, mods: own.mods, by_keys: false })
         } } }
         r.clicking = .None
