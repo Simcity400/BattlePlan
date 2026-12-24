@@ -1,0 +1,131 @@
+/// When divisions arrive: what the game's files say of the ground, joined with the speeds of the hour.
+namespace map.base.sight
+
+/// What the files say of the ways that units take.
+pub struct MovementContent {
+    pub map: content.map.movement.MovementMap
+    pub rules: record.derive.movement.MovementRules
+    pub rail: Result<content.map.movement.RailMovementDefines, str>
+    /// The movement modifier of each kind of terrain.
+    terrain: Vec<i64>
+    /// The strategic region of each province, 0 for none.
+    areas: Vec<u32>
+}
+
+pub fn MovementContent.of(map_: content.map.movement.MovementMap, defines: content.map.movement.MovementDefines, terrain: content.script.terrain.TerrainDefinitions, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> MovementContent {
+    let areas: Vec<u32> = []
+    regions.for_each { id, area =>
+        for province in area.provinces {
+            while areas.len() <= province.to_u64() { areas.push(0) }
+            areas[province.to_u64()] = id
+        }
+    }
+    MovementContent {
+        map: map_.clone(), rail: defines.rail.clone(), areas, terrain: [kind.common_adjuster.movement for kind in terrain.categories]
+        rules: record.derive.movement.MovementRules {
+            embark_distance: defines.embark_distance, transport_scale: defines.transport_scale, invasion_speed: defines.invasion_speed, outer_scale: defines.outer_scale
+            river_crossing_two: defines.river_crossing_two, river_crossing_three: defines.river_crossing_three
+            organisation: if defines.organisation is .Ok((threshold, penalty)) { .Some(record.derive.movement.OrganisationDefines { threshold, penalty }) } else { .None }
+            rail: if defines.rail is .Ok(rail) { .Some(record.derive.movement.RailDefines { speed: game.values.railways.SupplySpeedDefines { road_base: rail.speed[0], road_scale: rail.speed[1], rail_base: rail.speed[2], rail_scale: rail.speed[3] }, maximum_level: rail.maximum_level }) } else { .None }
+            noncore_supply: [ok_of(defines.noncore_supply[0]), ok_of(defines.noncore_supply[1])], combat_movement: ok_of(defines.combat_movement)
+        }
+    }
+}
+priv fn ok_of(value: Result<i64, str>) -> Option<i64> { if value is .Ok(held) { .Some(held) } else { .None } }
+
+/// The ground as the speeds ask for it. It is small: make one where it is needed.
+pub struct Ground { own: view MovementContent, units: view content.script.sub_units.SubUnits }
+pub fn MovementContent.ground(own: MovementContent, units: content.script.sub_units.SubUnits) -> Ground from { own, units } { Ground { own, units } }
+
+impl record.derive.movement.SubUnits for Ground {
+    fn special_forces(units: Ground, name: [u8]) -> Result<bool, record.Invalid> { (try units.units.special_forces(name)).map_err({ move refused => record.Invalid { why: refused.why } }) }
+    fn types(units: Ground, name: [u8]) -> Result<u64, record.Invalid> { (try units.units.category(name)).map_err({ move refused => record.Invalid { why: refused.why } }) }
+}
+impl record.derive.movement.Geography for Ground {
+    fn terrain_index(map: Ground, province: u32) -> Option<i32> { if map.own.map.terrain(province) is .Some(terrain) { .Some(terrain.index) } else { .None } }
+    fn terrain_flags(map: Ground, province: u32) -> Option<u8> { if map.own.map.terrain(province) is .Some(terrain) { .Some(terrain.flags) } else { .None } }
+    fn terrain_movement(map: Ground, index: i32) -> Option<i64> { if index > 0 && index.to_u64() <= map.own.terrain.len() { .Some(map.own.terrain[index.to_u64() - 1]) } else { .None } }
+    fn crossing_kind(map: Ground, from_: u32, to: u32) -> Option<u8> { map.own.map.crossing_kind(from_, to) }
+    fn area(map: Ground, province: u32) -> Option<u32> { if province.to_u64() < map.own.areas.len() && map.own.areas[province.to_u64()] != 0 { .Some(map.own.areas[province.to_u64()]) } else { .None } }
+}
+
+/// What a province means for movement, from the files alone.
+pub fn MovementContent.province(own: MovementContent, province: u32) -> Option<record.derive.movement.ProvinceOperands> {
+    let .Some(terrain) = own.map.terrain(province) else { return .None }
+    .Some(record.derive.movement.ProvinceOperands { terrain_flags: terrain.flags, terrain_index: terrain.index })
+}
+
+/// What a hover card needs besides what `record.derive.movement.READS` names.
+pub const ETA_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .DivisionMovement, columns: "*" }
+    record.derive.Reads { table: .Divisions, columns: "*" }
+]
+priv const NO_ROUTE: str = "it has no ordinary route this hour"
+priv const NO_LOCATION: str = "it has no Divisions row this hour"
+
+/// The hours until the next province and until the end of the way of one division. Nothing is worked out for a division that nobody asks for.
+pub fn arrival_hours(hour: record.derive.movement.HourTerms, own: MovementContent, units: content.script.sub_units.SubUnits, division: u64) -> (i64, i64) fails { record.Invalid } {
+    let row: Option<record.tables.domains.land.DivisionMovementRow> = hour.frame.find_available(division)?
+    let .Some(movement) = row else { fail record.Invalid { why: NO_ROUTE } }
+    if movement.path_total == 0 { fail record.Invalid { why: NO_ROUTE } }
+    let stands: Option<record.tables.domains.land.DivisionRow> = hour.frame.find_available(division)?
+    let .Some(at) = stands else { fail record.Invalid { why: NO_LOCATION } }
+    let ground = own.ground(units)
+    let terms = hour.terms(at, movement, movement.path, ground, own.rules)?
+    record.derive.movement.estimate(movement, at.province, { id => own.province(id) }, { from_, to => own.map.distance(from_, to) }, { from_, to => try terms.edge(hour, ground, own.rules, from_, to) }, terms.speed, own.rules)?
+}
+/// When a division arrives, as far as the viewer may know: his own at the end of the way, another's at the next province.
+pub fn arrival(hour: record.derive.movement.HourTerms, own: MovementContent, units: content.script.sub_units.SubUnits, division: u64, ours: bool) -> i64 fails { record.Invalid } {
+    let (next, end) = arrival_hours(hour, own, units, division)?
+    if ours { end } else { next }
+}
+
+/// How far a division is on the way to the next province.
+pub fn movement_progress(frame: record.derive.Frame, own: MovementContent, division: u64) -> i64 fails { record.Invalid } {
+    let row: Option<record.tables.domains.land.DivisionMovementRow> = frame.find_available(division)?
+    let .Some(movement) = row else { fail record.Invalid { why: "it has no DivisionMovement row this hour" } }
+    if movement.path_total == 0 {
+        let resting: Option<i64> = record.derive.movement.division_progress(movement, .None, { _ => .None }, { _, _ => .None }, own.rules)
+        let .Some(value) = resting else { fail record.Invalid { why: "eta_derive::division_progress refuses its empty route" } }
+        return value
+    }
+    let stands: Option<record.tables.domains.land.DivisionRow> = frame.find_available(division)?
+    let .Some(at) = stands else { fail record.Invalid { why: NO_LOCATION } }
+    let going: Option<i64> = record.derive.movement.division_progress(movement, .Some(at.province), { id => own.province(id) }, { from_, to => own.map.distance(from_, to) }, own.rules)
+    let .Some(value) = going else { fail record.Invalid { why: "eta_derive::division_progress refuses its recorded route with the content map" } }
+    value
+}
+
+/// How the terrain of a strategic region changes the speed of ships.
+pub struct SeaTerrain {
+    terrain: Vec<content.script.terrain.TerrainCategory>
+    /// The kind of each region, or none.
+    regions: std.BTreeMap<u32, Option<u64>>
+}
+pub fn SeaTerrain.of(definitions: content.script.terrain.TerrainDefinitions, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> SeaTerrain {
+    let fallback = definitions.category("ocean")
+    let kinds: std.BTreeMap<u32, Option<u64>> = std.BTreeMap.new()
+    regions.for_each { id, area =>
+        let own: Option<u64> = if area.naval_terrain is .Some(name) { definitions.category(name) } else { .None }
+        kinds.insert(id, if own is .Some(_) { own } else { fallback })
+    }
+    SeaTerrain { terrain: definitions.categories.clone(), regions: kinds }
+}
+/// `class_name` tells the class of the fleet's slowest ship, `units` the names of all units.
+pub fn SeaTerrain.movement(sea: SeaTerrain, area: u32, units: Result<content.tables.table_access.TokenKeys, str>, class_name: () -> Result<Option<str>, str>) -> i64 fails { record.Invalid } {
+    let .Some(selected) = sea.regions.get_cloned(area) else { fail record.Invalid { why: "fresh naval ETA region $area has no content template" } }
+    let .Some(at) = selected else { return 0 }
+    let kind: view content.script.terrain.TerrainCategory = sea.terrain[at]
+    let common = kind.common_adjuster.movement
+    if kind.classes.is_empty() { return common }
+    let asked = class_name()
+    if asked is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(.Some(name)) = asked else { return common }
+    let .Some(place) = kind.classes.find_index({ own => content.parser.same_word(own.0, name) }) else { return common }
+    if units is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(keys) = units else { return common }
+    let known = keys.resolve(name) catch { content.Refused { why } => fail record.Invalid { why } }
+    if known is .None { return common }
+    if place >= kind.class_adjusters.len() { fail record.Invalid { why: "fresh naval ETA terrain class adjuster is unavailable" } }
+    common.wrapping_add(kind.class_adjusters[place].movement)
+}
