@@ -99,12 +99,13 @@ priv fn weather_of(given: RowsGiven, area: u32) -> Option<i64> fails { content.R
 }
 priv fn wings_over(given: RowsGiven, area: u32) -> Vec<(u32, record.tables.domains.air.AirWingRow)> fails { content.Refused } {
     let missions = told(try given.frame.column(.AirRegionalMissions, "ordinal"))?
-    let over = told(try given.frame.column(.AirWings, "mission_region"))?
+    // Most wings have no region, and `column` refuses a column with such a row.
+    let over = told(try given.frame.loose_column(.AirWings, "mission_region"))?
     let out: Vec<(u32, record.tables.domains.air.AirWingRow)> = []
     for at in 0..missions.len() {
         let wing = missions.keys()[at].low
         let place = present(over.find(wing), "registered Air mission wing is unavailable")?
-        if over.optional(place) != .Some(area.to_i64()) { continue }
+        if told(try over.optional(place))? != .Some(area.to_i64()) { continue }
         let row = present(told(try given.frame.find_by<record.tables.domains.air.AirWingRow>(wing))?, "registered Air mission wing is unavailable")?
         out.push((known_slot(given.links, row.owner)?, move row))
     }

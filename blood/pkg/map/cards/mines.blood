@@ -56,14 +56,14 @@ fn MineField.raw(field: MineField) -> u32 fails { content.Refused } {
     fail refused("mine summary viewing country is unavailable")
 }
 /// The place of the first row whose country is the one with this number.
-priv fn MineField.place_in(field: MineField, column: record.derive.Column, raw: u32) -> Option<u64> {
+priv fn MineField.place_in(field: MineField, keys: [record.file.Key], raw: u32) -> Option<u64> {
     let wanted = field.known_slot(raw)
-    for at in 0..column.len() { if field.known_slot(column.keys()[at].low.to_u32()) == wanted { return .Some(at) } }
+    for at in 0..keys.len() { if field.known_slot(keys[at].low.to_u32()) == wanted { return .Some(at) } }
     .None
 }
 priv fn MineField.has_states(field: MineField, raw: u32) -> bool fails { content.Refused } {
     let counts = told(try field.given.frame.column(.CountryCounterInputs, "owned_state_count"))?
-    counts.number(present(field.place_in(counts, raw), "mine summary owned-state count is unavailable")?) > 0
+    counts.number(present(field.place_in(counts.keys(), raw), "mine summary owned-state count is unavailable")?) > 0
 }
 
 /// How much a country's fleet knows of another's.
@@ -92,7 +92,7 @@ fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.
     for enemy in enemies {
         if enemy.to_i32() <= 0 || !field.has_states(enemy)? { continue }
         let fallen = told(try field.given.frame.column(.Capitulation, "capitulated"))?
-        if fallen.number(present(field.place_in(fallen, enemy), "mine penalty enemy capitulation is unavailable")?) != 0 { continue }
+        if fallen.number(present(field.place_in(fallen.keys(), enemy), "mine penalty enemy capitulation is unavailable")?) != 0 { continue }
         let mines = told(try levels.amount(field.given.links, enemy, field.area))?
         amount = amount.wrapping_add(mines)
         let difference = field.intel(raw, enemy)?.wrapping_sub(field.intel(enemy, raw)?)
@@ -116,7 +116,7 @@ fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.
 priv fn MineField.reduction(field: MineField, raw: u32) -> i64 fails { content.Refused } {
     let frame = field.given.frame
     let inputs = told(try frame.loose_column(.CountryCounterInputs, "mines_effect_reduction"))?
-    let place = present(field.place_in(inputs, raw), "mine penalty country accumulator is unavailable")?
+    let place = present(field.place_in(inputs.keys(), raw), "mine penalty country accumulator is unavailable")?
     let recorded: record.rows.Recorded<Option<Option<i64>>> = told(try inputs.nested(place))?
     let read = told(try recorded.require("CountryCounterInputs.mines_effect_reduction"))?
     let .Some(own) = read else { fail refused("mine reduction accumulator census was refused") }
