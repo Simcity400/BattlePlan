@@ -1,0 +1,44 @@
+commit     1aea8de000, with the joined branch (8d53f7b77c) and blood/E2 to blood/E7 merged last
+reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
+compiler   the pin of blood/toolchain/pin.toml; the tests and check of the three folders and of the comparison also with the patched
+           one (8f883a1). Programs were built with the pin
+reader     nobody has read it yet
+
+python blood/apps/parity/E10/compare.py OUT GAME_FILE day.trace 26 --seeds 60 --rate 300 --grafts 30 --graft-seeds 16
+    --graft-rate 60 --games 20 --battle-rate 800 --ship, a release build
+    battles: 40981 lines in 340 hours, made-up games and damaged memories; places that differ: 0 ; refused by both, with another reason: 0
+    trace: 3764462 lines in 86 hours, made-up games and damaged memories; places that differ: 0 ; refused by both, with another reason: 0
+    made: 3348706 lines in 510 hours, made-up games and damaged memories; places that differ: 0 ; refused by both, with another reason: 68 {'influences': 68}
+The 68 are a reader of unit E5, see [[allowed]] in E10.toml. With the change proposed there the made part is equal byte for byte.
+
+python tools/blood.py test pkg/engine/naval pkg/engine/fuel pkg/engine/raids
+    also with --guard, with BLOOD_RT_SCRUB=1, with BLOOD_CPU=generic and with the patched compiler   picked=130 passed=130 failed=0
+python tools/blood.py check pkg/engine/naval pkg/engine/fuel pkg/engine/raids apps/parity/E10    ok: check
+python tools/blood.py check                                             one refusal, in apps/parity/E4/main.blood:36 (unit E4)
+lint: only advice: names that repeat their folder, large records that copy (both from E1's signatures), one failure left unsaid in the
+    comparison's own search for objects
+The tests ran on Linux. On Windows ran the comparison, not the tests.
+
+wrong values: 40, one in each file with a reader, all in one build. The comparison finds all 40. In its first form it missed nine. Two
+of them changed nothing and gave way to others; for the other seven the made-up games never got that far (designs of convoys, results
+with every flag, refits, handles to nothing, planes that train on carriers, stats of a mission, numbers beyond 16 bits). Now they do.
+Three more showed in a few damaged games only: for two (owners of facilities, modifiers of resources) the games were widened, the third
+(a province numbered 0) gave way to another.
+
+fields that 1.20.2 moved: every use of after_strength, postern_fields and native_stat_index in the five crates has its counterpart,
+and the recorded game is build 1.20.2.1. The stats that Rust reads by a fixed number (0x13, 0x14, 0x2f, 0x30) lie before the one that
+was added (62), so they did not move.
+
+refusals: 650 texts in the code; 649 stand word for word in the Rust crates, and for the last one (the census of the states) Rust has
+an error without words. 428 were seen in compared answers, 16 more in unit tests. 87 need an address that overflows or a place that a
+build does not have. 119 were seen nowhere; 19 of them can never be seen, because the walk leaves the country or the menu out and says
+nothing (supply from the air, menus of the air scores), as in Rust.
+
+functions: no public one is reached by nothing. By unit tests only: the keys of seven rows, SunkShipInfo.read_one.
+only made-up memory reaches: sea battles, results and what is in them, transports, sunk ships and convoys, missions of fleets with
+targets, raids and their targets, counter-intelligence, overridden resources, planes that train on carriers. The recorded day has none.
+
+catch_unwind: none in the five crates.
+Not ported, because they are about what is gone: tests of growing buffers, of capacities, of how often something is read, and
+the_ship_join_names_each_tree_scope, which belongs to game.values.
+speed: not timed.
