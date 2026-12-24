@@ -1,0 +1,37 @@
+/// The columns that a dataset or a finding reads, by the names the recorder gives them.
+namespace facts.kit
+
+/// A recorded table. `columns` names its columns in the order they are stored in, each with a letter for its kind.
+pub struct Table { pub id: u16, pub name: str, pub columns: str }
+
+/// n: a number. o: a number that may be missing. b: text. l: a list, or a value in bytes of its own.
+@derive(Copy, Eq)
+pub struct Field { pub table: u16, pub column: u16, pub letter: u8 }
+
+/// Stands for the rows alone, for a table of which nothing but the keys is read.
+pub const ROWS_ONLY: u16 = 65_535
+
+/// Looks a column up by its name. Do it in a `const`: a name that is not there then stops the compiler.
+pub fn Table.field(table: Table, name: str) -> Field {
+    let at: u64 = 0
+    let column: u16 = 0
+    while at < table.columns.len() {
+        let end = at
+        while table.columns.byte(end) != ':' { end += 1 }
+        if same_bytes(table.columns, at, end, name) { return Field { table: table.id, column, letter: table.columns.byte(end + 1) } }
+        at = end + 3
+        column += 1
+    }
+    assert false
+    Field { table: table.id, column: ROWS_ONLY, letter: 'n' }
+}
+priv fn same_bytes(text: str, from: u64, to: u64, name: str) -> bool {
+    if to - from != name.len() { return false }
+    for at in 0..name.len() { if text.byte(from + at) != name.byte(at) { return false } }
+    true
+}
+/// The rows of a table without any of its columns.
+pub fn Table.rows(table: Table) -> Field { Field { table: table.id, column: ROWS_ONLY, letter: 'n' } }
+
+pub fn Field.is_number(field: Field) -> bool { field.letter == 'n' || field.letter == 'o' }
+pub fn Field.kind(field: Field) -> record.file.ColumnKind { if field.is_number() { .Number } else { .Bytes } }

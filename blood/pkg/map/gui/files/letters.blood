@@ -542,7 +542,7 @@ fn Colors.lookup(colors: Colors, code: u32) -> Option<[f32; 4]> {
     if colors.font.get_cloned(byte) is .Some(own) { .Some(own) } else { colors.common.get_cloned(byte) }
 }
 /// A colour as the game keeps it, one byte a part.
-priv fn packed(color: [f32; 4]) -> [f32; 4] {
+fn packed(color: [f32; 4]) -> [f32; 4] {
     let out = color
     for at in 0u64..4 { out[at] = ((color[at] * 255.0f32).to_i64() & 0xff).to_f32() / 255.0f32 }
     out

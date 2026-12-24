@@ -1,0 +1,29 @@
+/// The names of factions.
+namespace script.texts
+
+/// The faction's name: the one it was given, or the one of its template.
+pub fn Texts.faction_name(texts: Texts, mut x: Expander, id: u64) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = script.triggers.at_key(rows.factions, uint.U128.from_u64(id)) else { fail refused("faction $id has no Factions row: ${texts.gap(.Factions)}") }
+    if !rows.factions[at].name.is_empty() { return texts.stored(rows.factions[at].name, "faction name")? }
+    let .Some(token) = rows.factions[at].template_token else { return "" }
+    let name = texts.template_word(token)?
+    if texts.content.templates.why is .Some(why) { fail refused(why.clone()) }
+    let .Some(catalog) = texts.content.templates.value else { fail refused("Faction templates are not read") }
+    template_name(catalog, name, texts.localisation, { word => try texts.token_of(mut x, word) })?
+}
+priv fn Texts.template_word(texts: Texts, token: u32) -> str fails { content.Refused } {
+    texts.whole(.LexicalTokens) catch { content.Refused { why } => fail refused("lexical tokens is not recorded completely: $why") }
+    let rows = texts.rows()
+    let .Some(at) = script.triggers.at_number(rows.lexical_tokens, token) else { fail refused("Faction template token $token has no lexical tokens spelling") }
+    std.text.from_utf8_slice(rows.lexical_tokens[at].literal) catch { std.Malformed { .. } => fail refused("Faction template token $token is not UTF-8") }
+}
+/// The name that a template gives its factions. `token_of` gives the number of a word of the game.
+pub fn template_name(catalog: content.politics.faction_templates.Catalog, name: str, localisation: content.texts.localisation.Localisation, token_of: ([u8]) -> Result<Option<u32>, content.Refused>) -> str fails { content.Refused } {
+    let .Some(bound) = catalog.get(name)? else { fail refused("Faction template ${game.text.quoted(name)} is not in the recorded content") }
+    if bound.is_empty() { return "" }
+    content.politics.faction_templates.bound_name(bound, localisation, { word => match token_of(word) { .Ok(token) => token, .Err(refusal) => fail game.Refused { why: refusal.why.clone() } } }) catch {
+        content.Refused { why } => fail refused("Faction template ${game.text.quoted(name)}: $why")
+        game.Refused { why } => fail refused("Faction template ${game.text.quoted(name)}: $why")
+    }
+}

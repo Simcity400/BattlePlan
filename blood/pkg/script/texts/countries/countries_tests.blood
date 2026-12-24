@@ -1,0 +1,62 @@
+namespace script.texts.countries
+
+fn blank<T: record.rows.Row>(number: u64) -> T { record.rows.Row.blank(uint.U128.from_u64(number)) }
+/// Two countries: 11 stands in slot 1, 12 in slot 2.
+fn sample_frame() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, FLAG_READS)
+    let countries: Vec<record.tables.domains.world.CountryRow> = []
+    let links: Vec<record.tables.domains.world.CountryLinkRow> = []
+    for (raw, slot, tag) in [(11u32, 1u32, "GER"), (12, 2, "ENG")] {
+        let country: record.tables.domains.world.CountryRow = blank(raw.to_u64())
+        country.canonical_slot = slot
+        country.tag = std.bytes.of_str(tag)
+        countries.push(country)
+        let link: record.tables.domains.world.CountryLinkRow = blank(raw.to_u64())
+        link.canonical_slot = slot
+        links.push(link)
+    }
+    frame.put(record.derive.Held.of_rows_in(.Countries, countries, .Truncated { missing: 3 }, .None)?)
+    frame.put(record.derive.Held.of_rows_in(.CountryLinks, links, .Complete, .None)?)
+    frame
+}
+
+test "flags of an hour that lacks rows: each country says what it misses" {
+    let frame = sample_frame()?
+    frame.put(record.derive.Held.without(.Politics, .NotRecorded { capture: .Map }))
+    frame.put(record.derive.Held.without(.PoliticalParties, .Complete))
+    frame.put(record.derive.Held.without(.CountryAppearance, .Unavailable { reason: "" }))
+    let flags = Flags.read(frame) catch {
+        content.Refused { .. } => {
+            assert false
+            return
+        }
+        record.Invalid { .. } => {
+            assert false
+            return
+        }
+    }
+    assert flags.incomplete == .Some("countries: only partly recorded (3 rows not recorded)")
+    let all = flags.choices()
+    assert all.len() == 2 && all[0].raw == 11 && all[0].tag == "GER" && all[0].chain.candidates.is_empty() && flags.choice(13) is .None
+    assert all[0].chain.refusal == .Some("country appearance: not available")
+    let shown = try all[0].key({ _ => true })
+    assert shown is .Err(why) && why.why == "country appearance: not available"
+    let ruling: Option<RulingGroups> = try RulingGroups.read(frame)
+    assert ruling is .Some(own) && own.groups.get_cloned(12) is .Some(.Err(why)) && why == "politics is not recorded at hour 100 in a map recording"
+}
+
+test "without the countries there are no flags at all" {
+    let frame = sample_frame()?
+    frame.put(record.derive.Held.without(.Countries, .Unavailable { reason: "made up" }))
+    let refused = Flags.read(frame) catch {
+        content.Refused { why } => {
+            assert why == "countries: not available (made up)"
+            return
+        }
+        record.Invalid { .. } => {
+            assert false
+            return
+        }
+    }
+    assert refused.choices().is_empty() && false
+}

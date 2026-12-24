@@ -1,0 +1,258 @@
+namespace media.sound
+
+/// How the app wants its sound.
+pub struct How {
+    /// Everything is worked out and nothing is played, and no device is touched: for captures and tests.
+    pub silent: bool
+    /// The file that takes down what plays (`BATTLEPLAN_VIEWER_AUDIO_LOG`), written anew.
+    pub log: Option<str>
+}
+
+/// What the `Line` tells `play`.
+priv linear struct Told { what: What, score: Option<Score> }
+priv enum What {
+    /// A map's files were read: its book is in `Told.score`.
+    Book
+    /// The map closes.
+    NoBook
+    Picture(Picture)
+    /// The volumes changed without a new picture.
+    Volumes(Mix)
+    /// No map is heard any more.
+    Quiet
+}
+
+/// What a picture lets hear.
+struct Picture {
+    view_id: u64
+    /// When it was drawn, and how many seconds after the last one, 0 for the first.
+    at: u64
+    since: f32
+    listener: Listener
+    mix: Mix
+    hour: i32
+    jumped: bool
+    moves: bool
+    emitters: Vec<Emitter>
+    /// Effects that were not named before. Their numbers go on from those of the earlier ones.
+    names: Vec<str>
+    /// The songs' chances, if they are others than before.
+    chances: Option<Option<Vec<Option<f64>>>>
+}
+
+/// The end that the app holds, from `during`. One for the whole app, whatever maps come and go.
+pub linear struct Line {
+    told: std.sync.Sink<Told>
+    news: std.sync.Channel<Status>
+    /// Lists of emitters that came back empty, so that no picture asks for memory.
+    rooms: std.sync.Channel<Vec<Emitter>>
+    /// Whether a sound of the map or the interface plays at this moment.
+    busy: std.sync.Shared<std.sync.Atomic<bool>>
+    logs: bool
+    /// Every effect that was ever named, by its number.
+    names: Map<str, u32>
+    fresh: Vec<str>
+    events: Vec<Emitter>
+    /// The interface's sounds for the next picture: the number of the effect, and who made it.
+    taps: Vec<(u32, Maker)>
+    tapped: u64
+    /// The numbers of `Cues.battle_effects`.
+    battle_effects: Vec<u32>
+    /// When the last picture was drawn, 0 when none was or nothing was heard since.
+    last: u64
+    /// What `play` knows, so that it is told only what is new.
+    sent: Sent
+    status: Status
+}
+priv struct Sent { view_id: Option<u64>, mix: Mix, chances: Option<Vec<Option<f64>>>, emitters: u64 }
+
+/// The other end.
+linear struct Player { told: std.sync.Channel<Told>, news: std.sync.Sink<Status>, rooms: std.sync.Sink<Vec<Emitter>>, busy: std.sync.Shared<std.sync.Atomic<bool>>, how: How }
+
+/// Both ends.
+fn open(how: How) -> (Line, Player) {
+    let told: std.sync.Channel<Told> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<Status> = std.sync.Channel.unbounded()
+    let rooms: std.sync.Channel<Vec<Emitter>> = std.sync.Channel.unbounded()
+    let busy = std.sync.Shared.new_atomic(false)
+    let player = Player { told: move told, news: news.sink(), rooms: rooms.sink(), busy: busy.share(), how: How { silent: how.silent, log: how.log.clone() } }
+    let line = Line {
+        told: player.told.sink(), news: move news, rooms: move rooms, busy: move busy, logs: how.log.is_some()
+        names: Map.new(), fresh: [], events: [], taps: [], tapped: 0, battle_effects: [], last: 0
+        sent: Sent { view_id: .None, mix: Mix.usual(), chances: .None, emitters: 0 }
+        status: Status.new()
+    }
+    (move line, move player)
+}
+
+fn Line.close(move line: Line) {
+    let Line { told, news, rooms, busy, .. } = move line
+    told.release()
+    news.release()
+    rooms.release()
+    busy.release_atomic()
+}
+
+fn Player.close(move player: Player) {
+    let Player { told, news, rooms, busy, .. } = move player
+    told.close_drain({ move one => Told.drop(move one) })
+    news.release()
+    rooms.release()
+    busy.release_atomic()
+}
+
+/// Tells it, unless `play` has ended: then nobody plays the map, and its files need not be read.
+priv fn Line.tell(line: Line, move what: What, move score: Option<Score>) {
+    match move line.told.send(Told { what: move what, score: move score }) {
+        .Ok(_) => {}
+        .Err(refused) => {
+            match move refused {
+                .Full { item } => item.drop()
+                .Closed { item } => item.drop()
+            }
+        }
+    }
+}
+fn Told.drop(move told: Told) {
+    let Told { score, .. } = move told
+    if move score is .Some(score) { score.close() }
+}
+
+/// A map's files were read. What played of another map ends. Songs that were heard lately stay remembered if both maps have the same songs.
+pub fn Line.play_from(mut line: Line, move score: Score) {
+    line.battle_effects.clear()
+    line.tell(.Book, .Some(move score))
+    line.sent.emitters = 1
+}
+
+/// The map closes: its sounds end, its `Files.serve` comes back, and the device is given back.
+pub fn Line.forget(mut line: Line) {
+    line.tell(.NoBook, .None)
+    line.last = 0
+    line.sent.view_id = .None
+    line.events.clear()
+    line.taps.clear()
+}
+
+/// An event of a model or of the weather that is heard in the next picture. `effect` is the name of a sound effect of the game; one that it
+/// does not have is told once in the status. An event that lasts is told again for every picture, with the same `maker`.
+pub fn Line.event(mut line: Line, effect: str, maker: Maker, position: [f32; 3], age: f32, group: Group) {
+    let number = line.number(effect)
+    line.events.push(Emitter { maker, effect: number, position, age, group, restart: false })
+}
+
+/// The interface makes a sound: a click, an opened window. `control` is a number for the control that was clicked, so that a second click on
+/// it cuts the first one's sound off. The sound is heard from the next picture on, wherever the camera is then.
+pub fn Line.tap(mut line: Line, effect: str, control: Option<u64>) {
+    let number = line.number(effect)
+    let maker = if control is .Some(control) { Maker.Control(control) } else {
+        line.tapped += 1
+        Maker.Tap(line.tapped)
+    }
+    line.taps.push((number, maker))
+}
+
+priv fn Line.number(mut line: Line, effect: str) -> u32 {
+    if line.names.get_cloned(effect) is .Some(known) { return known }
+    let number = line.names.len().to_u32()
+    line.names.insert(effect.clone(), number)
+    line.fresh.push(effect.clone())
+    number
+}
+
+/// What a picture is heard with, besides its events and taps.
+pub struct Shown {
+    /// The number of the view that is heard. When it is another one than before, everything falls silent first.
+    pub view_id: u64
+    pub listener: Listener
+    pub mix: Mix
+    /// Only for the log.
+    pub hour: i32
+    /// The hour's battles, for a view that lets them hear.
+    pub battles: Option<(view Cues, view Battles)>
+    /// `.None` where no music shall play.
+    pub chances: Option<view Chances>
+    /// The hour jumped: what still sounds ends, and what began before this picture is not begun again.
+    pub jumped: bool
+    /// Whether sounds fade and begin again between two pictures. False while the map is held still for somebody else's picture.
+    pub moves: bool
+}
+
+/// A picture was drawn. Call it for every picture of the view that is heard, also when nothing sounds.
+pub fn Line.picture(mut line: Line, shown: Shown) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let since: f32 = if line.last == 0 || line.sent.view_id != .Some(shown.view_id) { 0.0 } else { (now.saturating_sub(line.last).to_f64() / 1000000000.0).to_f32() }
+    line.last = std.num.max(now, 1)
+    line.take_taps(shown.listener.position)
+    if shown.battles is .Some((cues, battles)) { line.add_battles(cues, battles, shown.listener.position) }
+    let chances: Option<view Vec<Option<f64>>> = if shown.chances is .Some(chances) { .Some(chances.weights) } else { .None }
+    let other_songs = !same_weights(line.sent.chances, chances)
+    let heard = line.events.len()
+    let still = heard == 0 && line.sent.emitters == 0 && !line.is_heard()
+    if still && !other_songs && !shown.jumped && !line.logs && line.sent.view_id == .Some(shown.view_id) && line.sent.mix == shown.mix { return }
+    let room: Vec<Emitter> = match move line.rooms.try_recv() { .Ok(room) => room, .Err(_) => [] }
+    let emitters = std.mem.replace(mut line.events, move room)
+    let songs: Option<Option<Vec<Option<f64>>>> = .None
+    if other_songs {
+        let own: Option<Vec<Option<f64>>> = if chances is .Some(weights) { .Some(weights.to_owned()) } else { .None }
+        line.sent.chances = own.clone()
+        songs = .Some(own)
+    }
+    line.sent.view_id = .Some(shown.view_id)
+    line.sent.mix = shown.mix
+    line.sent.emitters = heard
+    let names = std.mem.replace(mut line.fresh, [])
+    line.tell(.Picture(Picture { view_id: shown.view_id, at: now, since, listener: shown.listener, mix: shown.mix, hour: shown.hour, jumped: shown.jumped, moves: shown.moves, emitters: move emitters, names: move names, chances: move songs }), .None)
+}
+/// Whether anything but music sounds at this moment.
+fn Line.is_heard(line: Line) -> bool { line.busy.with { flag => flag.load(.Acquire) } }
+priv fn same_weights(a: Option<Vec<Option<f64>>>, b: Option<view Vec<Option<f64>>>) -> bool {
+    if a is .Some(a) && b is .Some(b) { a == b } else { a is .None && b is .None }
+}
+
+/// The taps become emitters where the camera is. Of several on one control only the last one sounds.
+priv fn Line.take_taps(mut line: Line, position: [f32; 3]) {
+    for at in 0..line.taps.len() {
+        let (effect, maker) = line.taps[at]
+        let again = false
+        if maker is .Control(_) { for later in at + 1..line.taps.len() { if line.taps[later].1 == maker { again = true } } }
+        if !again { line.events.push(Emitter { maker, effect, position, age: 0.0, group: .Interface, restart: false }) }
+    }
+    line.taps.clear()
+}
+
+priv fn Line.add_battles(mut line: Line, cues: Cues, battles: Battles, listener: [f32; 3]) {
+    if line.battle_effects.is_empty() && cues.has_battles() {
+        for effect in cues.battle_effects() {
+            let number = line.number(effect)
+            line.battle_effects.push(number)
+        }
+    }
+    battles.heard(cues, listener, { effect, maker, position => line.events.push(Emitter { maker, effect: line.battle_effects[effect], position, age: 0.0, group: .Combat, restart: true }) })
+}
+
+/// The volumes changed, and no picture will be drawn for it.
+pub fn Line.volumes(mut line: Line, mix: Mix) {
+    if line.sent.view_id is .None || line.sent.mix == mix { return }
+    line.sent.mix = mix
+    line.tell(.Volumes(mix), .None)
+}
+
+/// No map is heard any more: another page is shown, or the window lies behind others. The device is given back.
+pub fn Line.quiet(mut line: Line) {
+    line.events.clear()
+    line.taps.clear()
+    line.last = 0
+    if line.sent.view_id is .None { return }
+    line.sent.view_id = .None
+    line.tell(.Quiet, .None)
+}
+
+/// What a person should hear about the sound, as of now.
+pub fn Line.status(mut line: Line) -> view Status from { line } {
+    loop {
+        let next = line.news.try_recv()
+        if move next is .Ok(status) { line.status = move status } else { break }
+    }
+    line.status
+}
