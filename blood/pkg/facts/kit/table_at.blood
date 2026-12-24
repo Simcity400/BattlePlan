@@ -27,6 +27,8 @@ pub struct TableAt {
     is_current: bool
     /// The rows that somebody said to look at, if not all. The others never show, so asking for one stops the program.
     only: Vec<KeyRange> = []
+    /// Of a log, the rows that came in the hour, from the first to the one behind the last. All others are held only for other hours.
+    came: Option<(u32, u32)> = .None
 }
 const NOWHERE: u16 = 65_535
 
@@ -67,22 +69,32 @@ pub fn TableAt.refusal(table: TableAt) -> value.missing.Missing { table.stand.re
 /// The rows that are there, by key.
 pub fn TableAt.rows(table: TableAt) -> Vec<u32> {
     assert table.only.is_empty()
+    if table.came is .Some(hour) {
+        let came: Vec<u32> = [row for row in hour.0..hour.1]
+        came.sort_by { a, b => table.key(a).cmp(table.key(b)).then(a.cmp(b)) }
+        return came
+    }
     let rows: Vec<u32> = Vec.with_capacity(table.by_key.len())
     for row in table.by_key { if table.holds(row) { rows.push(row) } }
     rows
 }
 @inline
-pub fn TableAt.holds(table: TableAt, row: u32) -> bool { table.alive.state(row.to_u64()) == .Value }
+pub fn TableAt.holds(table: TableAt, row: u32) -> bool { if table.came is .Some(hour) { hour.0 <= row && row < hour.1 } else { table.alive.state(row.to_u64()) == .Value } }
 /// The key of a row, also of one that is gone.
 @inline
 pub fn TableAt.key(table: TableAt, row: u32) -> record.file.Key { table.keys[row.to_u64()] }
 /// The row with this key, if it is there.
 pub fn TableAt.find(table: TableAt, high: u64, low: u64) -> Option<u32> {
     assert table.looks_at(record.file.Key { high, low }, record.file.Key { high, low })
+    if table.came is .Some(hour) { return first_with(table, hour, record.file.Key { high, low }) }
     let at = table.first_from(high, low)
     if at == table.by_key.len() { return .None }
     let row = table.by_key[at]
     if table.key(row) == (record.file.Key { high, low }) && table.holds(row) { .Some(row) } else { .None }
+}
+priv fn first_with(table: TableAt, hour: (u32, u32), key: record.file.Key) -> Option<u32> {
+    for row in hour.0..hour.1 { if table.key(row) == key { return .Some(row) } }
+    .None
 }
 /// How many rows have a lower key.
 priv fn TableAt.first_from(table: TableAt, high: u64, low: u64) -> u64 {
@@ -94,9 +106,10 @@ priv fn TableAt.first_from(table: TableAt, high: u64, low: u64) -> u64 {
     }
     from
 }
-/// Every row this run ever has whose key lies between the two, both included, by key.
+/// Every row this run ever has whose key lies between the two, both included, by key. A log is not asked so.
 pub fn TableAt.between(table: TableAt, first: record.file.Key, last: record.file.Key) -> [u32] from { table } {
     assert table.looks_at(first, last)
+    assert table.came is .None
     let from = table.first_from(first.high, first.low)
     let to = from
     while to < table.by_key.len() && !(last < table.keys[table.by_key[to].to_u64()]) { to += 1 }

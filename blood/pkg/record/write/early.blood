@@ -1,0 +1,92 @@
+/// What format 1 has no name for, written as a recorder of today writes what it didn't read: some tables, some columns, and the log
+/// of what was read. The Rust app put them into the copies that it made of such recordings, and without them it says of other
+/// things that they are missing.
+namespace record.write
+
+/// Why nothing was read, in the words of the collector.
+priv const NOT_READ: str = "the collector did not read this table this hour"
+
+/// Adds them to a run that is laid out. `reads` is the declaration of the log.
+fn Laying.name_the_rest(mut laying: Laying, container: record.file.Container, mut laid: record.file.RunDirectory, directory: record.file.RunDirectory, reads: record.file.TableDirectory, mut unpacker: record.file.Unpacker, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
+    let words = container.lexicon(directory, mut unpacker) catch { why => fail .Held(why) }
+    let reason = words.find_index({ word => word == NOT_READ }) ?? words.len()
+    if reason == words.len() { laid.lexicon.push(laying.block(.Final, encode_words(reason, [], [NOT_READ]))) }
+    for recorded in record.write.hours.recorded_tables(capture_of(directory)) {
+        stop.check()?
+        let declared = recorded.declared.clone()
+        // What only a recorder needs is not in a run that ended.
+        declared.columns.retain { column => column.field != .Read && column.field != .Slot }
+        declared.truncatable = false
+        if laid.tables.find_index({ table => table.table == declared.table }) is .Some(at) {
+            if declared.shape == .Log { continue }
+            let .Some(source) = directory.tables.find_index({ table => table.table == declared.table }) else { continue }
+            for column in declared.columns {
+                if laid.tables[at].columns.any({ held => held.field == column.field }) { continue }
+                let new = column.clone()
+                laying.fill_unrecorded(container, directory.tables[source], mut new, mut unpacker, stop)?
+                laid.tables[at].columns.push(move new)
+            }
+        } else if container.cannot_name(declared.table) {
+            declared.standings.push(record.file.StandingRun { from: laid.first, standing: .NotRecorded { reason: reason.to_u32() } })
+            if declared.shape == .State { laying.fill_empty(mut declared, laid.first, laid.through)? }
+            laid.tables.push(move declared)
+        }
+    }
+    laid.tables.push(reads.clone())
+}
+
+priv fn capture_of(directory: record.file.RunDirectory) -> record.file.CaptureMode { if directory.tables.any({ table => table.capture == .Map }) { .Map } else { .Full } }
+
+/// Gives a table without a row the one epoch of each column that such a table has.
+priv fn Laying.fill_empty(mut laying: Laying, mut table: record.file.TableDirectory, first: i32, through: i32) fails { NotWritten } {
+    let raws: Vec<Vec<u8>> = []
+    for column in table.columns { raws.push(empty_epoch(column.kind, first, through) catch { why => fail .Held(why) }) }
+    let extent = laying.work(.Final, .Raw(encode_pack(raws)))
+    for slot in 0..raws.len() {
+        let part = record.file.EpochPart { after: first, through, changes: 0, section: record.file.SectionRef { extent, slot: .Some(slot.to_u16()) } }
+        table.columns[slot].recent.add(new_entry(first, through, true, 0, 0), [part])
+    }
+}
+
+priv fn empty_epoch(kind: record.file.ColumnKind, first: i32, through: i32) -> Vec<u8> fails { record.file.Refused } {
+    encode_epoch(kind, Opening { first, through, rows: 0 }, encode_snapshot(record.file.Plane.with_capacity(kind, 0), 0)?, ChangeRun.after(first))
+}
+
+/// Fills a column of a table that the recording has: every row that is there is not recorded in it.
+priv fn Laying.fill_unrecorded(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, mut column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker, stop: Stop) needs { record.file.Reading } fails { NotWritten } {
+    let .Some(alive) = table.columns.find_index({ held => held.field == .Alive }) else { fail .Held(record.file.damaged("a run directory", "has a table that does not tell its rows")) }
+    let epochs = all_epochs(container, table.columns[alive], mut unpacker) catch { why => fail .Held(why) }
+    for stretch in stretches_of(epochs) {
+        stop.check()?
+        let piece = unrecorded_epoch(container, stretch, column.kind, mut unpacker) catch { why => fail .Held(why) }
+        let ColumnPiece { first, through, rows, changes, raw, .. } = piece
+        let extent = laying.block(.Final, raw)
+        let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None } }
+        column.recent.add(new_entry(first, through, true, rows, changes), [part])
+    }
+}
+
+/// One epoch over a stretch of the column that tells which rows are there.
+priv fn unrecorded_epoch(container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> ColumnPiece needs { record.file.Reading } fails { record.file.Refused } {
+    let alive = Replay.of(container, epochs[0], .Number, LIVE_RULES.rare, mut unpacker)?
+    let column = Column.new(kind, LIVE_RULES.rare)
+    let rows = epochs[0].entry.keys.to_u64()
+    for row in 0..rows { if is_there(mut alive, row.to_u32())? { let _ = column.set(row.to_u32(), .Unrecorded)? } }
+    column.open_epoch(epochs[0].entry.first, rows)
+    for number in 0..epochs.len() {
+        if number > 0 { let _ = alive.follow(container, epochs[number], mut unpacker)? }
+        for i in 0..alive.run.hours.len() {
+            let from = alive.next
+            let _ = alive.hour(i)?
+            for at in from..alive.next {
+                let row = alive.run.rows[at]
+                let _ = column.set(row, if is_there(mut alive, row)? { .Unrecorded } else { .Absent })?
+            }
+            column.apply(alive.run.hours[i], 0)?
+        }
+    }
+    let .Some(piece) = column.close(epochs[epochs.len() - 1].entry.last)? else { fail record.file.damaged("an epoch", "was never opened") }
+    piece
+}
+
+priv fn is_there(mut alive: Replay, row: u32) -> bool fails { record.file.Refused } { alive.column.cell(row)?.state() == .Value }

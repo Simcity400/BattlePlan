@@ -67,6 +67,7 @@ fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
 }
 priv fn every_choice(name: str) -> Vec<facts.all.Dataset> {
     if name == "production.lines" { return [.ProductionLines] }
+    if name == "politics.power-spending" { return [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }] }
     let datasets: Vec<facts.all.Dataset> = []
     if name == "land.equipment-losses-months" {
         for ledger in [facts.land.Ledger.Combat, facts.land.Ledger.Attrition, facts.land.Ledger.Recovered, facts.land.Ledger.Enemy] {

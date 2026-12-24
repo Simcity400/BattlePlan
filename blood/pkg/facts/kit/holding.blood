@@ -139,3 +139,10 @@ pub fn vacant_slots(tables: Tables) -> Vec<u32> {
     slots.sort()
     slots
 }
+
+/// The slots in which a country stands, in their order: those that somebody holds, but for places that are only kept free.
+pub fn standing_slots(tables: Tables) -> Vec<u32> {
+    let holding = Holding.at(tables)
+    let vacant = vacant_slots(tables)
+    [slot for slot in holding.slots() if !(vacant.any({ held => held == slot }) && holding.holder(slot) is .One { .. })]
+}

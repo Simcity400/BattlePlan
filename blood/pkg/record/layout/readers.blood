@@ -1,0 +1,52 @@
+/// Who reads which column. Columns that are asked for together lie together, so that a read opens few sections.
+namespace record.layout
+
+@derive(Copy, Eq)
+pub enum Reader { Map, Page, Both, Nobody }
+
+/// What sections are grouped by.
+pub fn Reader.number(reader: Reader) -> u8 { match reader { .Map => 0, .Page => 1, .Both => 2, .Nobody => 3 } }
+
+/// Goes up whenever the list or the rule for cuts changes. A treated recording says with which one it was laid out.
+pub const VERSION: u32 = 1
+
+/// Who reads a column of a recorded table. One on the wrong list is read slower and never wrongly: a reader opens what the
+/// directory names. Whether a row is there, and whether it was read, is asked by everybody who reads anything of its table.
+pub fn reader_of(column: record.file.Column) -> Reader {
+    let .Recorded(table) = column.table else { return if column.table is .Form(_) { .Page } else { .Nobody } }
+    match column.field {
+        .Slot => .Nobody
+        .Value(field) => listed(table.to_u32() << 16 | field.to_u32() << 2)
+        .Alive | .Read => {
+            let (map, page) = (false, false)
+            let at = first_from(table.to_u32() << 16)
+            while at < READERS.len() && READERS[at] >> 16 == table.to_u32() {
+                map = map || READERS[at] & MAP != 0
+                page = page || READERS[at] & PAGE != 0
+                at += 1
+            }
+            named(map, page)
+        }
+    }
+}
+
+priv const MAP: u32 = 1
+priv const PAGE: u32 = 2
+
+priv fn named(map: bool, page: bool) -> Reader { if map && page { .Both } else if map { .Map } else if page { .Page } else { .Nobody } }
+
+/// The place of the first entry that is not below `key`.
+priv fn first_from(key: u32) -> u64 {
+    let (low, high) = (0u64, READERS.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if READERS[middle] < key { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+priv fn listed(key: u32) -> Reader {
+    let at = first_from(key)
+    if at == READERS.len() || READERS[at] & ~(MAP | PAGE) != key { return .Nobody }
+    named(READERS[at] & MAP != 0, READERS[at] & PAGE != 0)
+}

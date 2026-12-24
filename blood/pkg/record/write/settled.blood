@@ -1,0 +1,132 @@
+/// What the file says about its own layout, for whoever compacts it next, and chains of sections.
+namespace record.write
+
+/// The named sections that hold it.
+pub const SETTLED_NAME: str = "format.settled"
+pub const BEGUN_NAME: str = "format.pending"
+
+/// Where a compaction left things that are still to be moved to their place.
+@derive(Copy, Eq)
+struct Moving {
+    /// The bytes from `from` on and before `dead` are given up: nothing names them any more.
+    from: u64
+    dead: u64
+    /// Where the new image begins, and where its lasting sections and then its pieces end.
+    image: u64
+    finals: u64
+    pieces: u64
+}
+
+@derive(Copy, Eq)
+struct SettledTo {
+    /// Sections before this place stay where they are. Behind them come pieces, which the next compaction joins with more.
+    settled: u64
+    pieces: u64
+    /// How many hours the recording had then, and its revision.
+    hours: u64
+    revision: u64
+    moving: Option<Moving>
+}
+
+priv fn SettledTo.nothing() -> SettledTo { SettledTo { settled: record.file.HEADER_BYTES, pieces: record.file.HEADER_BYTES, hours: 0, revision: 0, moving: .None } }
+
+fn SettledTo.encode(settled: SettledTo) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for value in [settled.settled, settled.pieces, settled.hours, settled.revision] { record.codec.push_varint_u64(mut out, value) }
+    push_flag(mut out, settled.moving is .Some(_))
+    if settled.moving is .Some(moving) {
+        for value in [moving.from, moving.dead, moving.image, moving.finals, moving.pieces] { record.codec.push_varint_u64(mut out, value) }
+    }
+    out.into_vec()
+}
+
+priv fn SettledTo.decode(body: [u8]) -> SettledTo fails { record.file.Refused } {
+    let c = record.file.Cursor.over(body)
+    let settled = SettledTo { settled: c.varint()?, pieces: c.varint()?, hours: c.varint()?, revision: c.varint()?, moving: .None }
+    if c.flag()? { settled.moving = .Some(Moving { from: c.varint()?, dead: c.varint()?, image: c.varint()?, finals: c.varint()?, pieces: c.varint()? }) }
+    c.finish("the settled part's record")?
+    settled
+}
+
+/// From where on a compaction lays the file out anew. The one at the end of a session takes only what the last one left open.
+fn SettledTo.from(settled: SettledTo, ends: bool) -> u64 {
+    if settled.moving is .Some(moving) { return moving.from }
+    if ends { settled.pieces } else { settled.settled }
+}
+
+/// A compaction that has begun: it lays out the bytes from `from` on of the revision that ends at `length`.
+@derive(Copy, Eq)
+pub struct Begun {
+    pub length: u64
+    pub from: u64
+}
+
+/// Reads back a section that was written in this session or before.
+fn Writer.read(writer: Writer, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { Writing } fails { NotWritten } {
+    let stored = writer.file.read(extent.offset, extent.stored.to_u64())?
+    unstored(move stored, extent, mut unpacker) catch { why => fail .Held(why) }
+}
+
+priv fn unstored(move stored: Vec<u8>, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { record.file.Refused } {
+    if record.file.check_of(stored) != extent.check { fail record.file.damaged("an extent", "at ${extent.offset} differs from its check") }
+    unpacker.unpack(extent.codec, move stored, extent.raw)?
+}
+
+/// The body of a named section.
+priv fn Writer.read_named(writer: Writer, name: str) -> Option<Vec<u8>> needs { Writing } fails { NotWritten } {
+    let .Some(extent) = writer.named_extent(name) else { return .None }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let raw = writer.read(extent, mut unpacker)?
+    .Some(raw[1..].to_vec())
+}
+
+fn Writer.settled(writer: Writer) -> SettledTo needs { Writing } fails { NotWritten } {
+    let .Some(body) = writer.read_named(SETTLED_NAME)? else { return SettledTo.nothing() }
+    SettledTo.decode(body) catch { why => fail .Held(why) }
+}
+
+/// The compaction that was begun and not installed yet, also by a recorder before this one.
+pub fn Writer.begun(writer: Writer) -> Option<Begun> needs { Writing } fails { NotWritten } {
+    let .Some(body) = writer.read_named(BEGUN_NAME)? else { return .None }
+    .Some(Begun.decode(body) catch { why => fail .Held(why) })
+}
+
+fn Begun.encode(begun: Begun) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, begun.length)
+    record.codec.push_varint_u64(mut out, begun.from)
+    out.into_vec()
+}
+
+priv fn Begun.decode(body: [u8]) -> Begun fails { record.file.Refused } {
+    let c = record.file.Cursor.over(body)
+    let begun = Begun { length: c.varint()?, from: c.varint()? }
+    c.finish("a pending cycle's record")?
+    begun
+}
+
+/// A link of a chain: where the one before lies, then its own bytes.
+fn encode_link(previous: Option<record.file.Extent>, chunk: [u8]) -> Vec<u8> {
+    let out = section(.Named)
+    push_flag(mut out, previous is .Some(_))
+    if previous is .Some(extent) { push_link(mut out, extent) }
+    out.push_bytes(chunk)
+    out.into_vec()
+}
+
+/// The link before this one, and where its own bytes begin. `raw` is the whole section.
+fn read_link(raw: [u8]) -> (Option<record.file.Extent>, u64) fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    if !c.flag()? { return (.None, 1 + c.position()) }
+    let extent = record.file.Extent.read_link(mut c)?
+    (.Some(extent), 1 + c.position())
+}
+
+/// Hangs bytes onto the chain of that name, which the root names by its newest link.
+pub fn Writer.chain(mut writer: Writer, name: str, chunk: [u8]) needs { Writing } fails { NotWritten } {
+    let previous = writer.named_extent(name)
+    let done = try writer.put(.Live, encode_link(previous, chunk))
+    let extent = writer.or_shut(move done)?
+    writer.name(name, extent)
+}
