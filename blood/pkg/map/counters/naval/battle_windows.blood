@@ -185,6 +185,7 @@ priv fn BattleWindows.judge(windows: BattleWindows, mut own: ShownBattle, icon: 
     if icon.is_home && icon.progress is .Some(progress) {
         let .Some(bars) = all.bars_of(icon.battle) else {
             own.why = "icon omitted: its progress bar is undecided: the hour tells nothing of the battle's sides"
+            own.stamp = stamped_text(own.stamp, own.why)
             return
         }
         // The game asks for a second battle only near the ground.
@@ -466,7 +467,7 @@ priv fn BattleWindows.fill_convoys(mut windows: BattleWindows, slot: u64, side: 
     windows.slots[slot].lacking = lacking
     if places.len() > 0 {
         if windows.slots[slot].convoys[side].is_empty() { windows.slots[slot].convoys[side].push(windows.convoys.tile()) }
-        windows.convoys.write(mut windows.slots[slot].convoys[side][0], own_side.convoys.to_u64(), own_side.tint(ask), room.opacity, ask, mut canvas.walk)
+        windows.convoys.write(mut windows.slots[slot].convoys[side][0], .Count(own_side.convoys), own_side.tint(ask), room.opacity, ask, mut canvas.walk)
     }
     windows.slots[slot].convoy_places[side] = places
 }
@@ -497,10 +498,10 @@ priv fn BattleSlot.put_into(held: BattleSlot, mut out: map.gui.files.Layout, spo
     out.clear_placed()
     for side in 0u64..2 {
         if spots.ships[side] is .Some(grid) && holder_of(out, grid) is .Some(holder) {
-            for at in 0..held.ship_places[side].len() { if held.ships[side][at].gaps.parts.is_empty() && held.ships[side][at].instance.layout() is .Some(item) { out.place(holder, held.ship_places[side][at], item) } }
+            for at in 0..held.ship_places[side].len() { if held.ships[side][at].is_drawn() && held.ships[side][at].instance.layout() is .Some(item) { out.place(holder, held.ship_places[side][at], item) } }
         }
         if spots.convoys[side] is .Some(grid) && holder_of(out, grid) is .Some(holder) {
-            for at in 0..held.convoy_places[side].len() { if held.convoys[side][at].why.is_empty() && held.convoys[side][at].instance.layout() is .Some(item) { out.place(holder, held.convoy_places[side][at], item) } }
+            for at in 0..held.convoy_places[side].len() { if held.convoys[side][at].is_drawn() && held.convoys[side][at].instance.layout() is .Some(item) { out.place(holder, held.convoy_places[side][at], item) } }
         }
     }
 }

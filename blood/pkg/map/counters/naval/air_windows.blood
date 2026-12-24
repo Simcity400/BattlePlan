@@ -70,9 +70,9 @@ priv struct AirEntry { mission: u32, is_shown: bool, instance: map.gui.files.Ins
 /// Those of a slot by mission, and the number of what lies in the list.
 priv struct AirEntries { entries: Vec<AirEntry>, placed: Option<u64> }
 
-/// A region in view.
+/// A region in view, with the first of its provinces that is.
 @derive(Copy)
-priv struct SeenArea { first: u32, area: u32, place: [f32; 3], screen: [f32; 2] }
+struct SeenArea { first: u32, area: u32, place: [f32; 3], screen: [f32; 2] }
 
 /// The icons of air missions, for the mode of strategic air alone.
 pub struct AirWindows {
@@ -132,7 +132,7 @@ pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layer
         return
     }
     // Without the still part nobody knows where a region lies. Whoever draws the picture says why it is not there.
-    let still: map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
+    let still: view map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
     let defines: view map.counters.land.CounterDefines = match (try now.world.land_counters()) { .Ok(own) => own.defines, .Err(_) => return }
     let missions: Option<view AirMissions> = if is_strategic && made.air_missions is .Some(air) { .Some(air.missions) } else { .None }
     if missions is .Some(own) {

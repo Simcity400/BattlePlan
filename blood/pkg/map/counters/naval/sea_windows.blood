@@ -58,7 +58,7 @@ pub fn SeaWindows.present(mut windows: SeaWindows, now: Picture, made: map.layer
         windows.missions.renew()
     }
     // Without the still part nobody knows where an icon stands. Whoever draws the picture says why it is not there.
-    let still: map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
+    let still: view map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
     let defines: view map.counters.land.CounterDefines = match (try now.world.land_counters()) { .Ok(own) => own.defines, .Err(_) => return }
     let ask = NavyAsk.of(now, made, defines)
     // First who has which window, for all kinds; then they are drawn, those of missions below all others.

@@ -183,7 +183,7 @@ priv fn PortWindows.group(mut ports: PortWindows, now: Picture, made: map.layers
         if grouping.is_cleared { continue }
         let port: view Port = forces.ports[number.to_u64()]
         if !forces.is_order_recorded {
-            ports.offers[at].undecided = ORDER_UNRECORDED
+            ports.offers[at].undecided = ORDER_UNRECORDED.clone()
             continue
         }
         match port.undecided {

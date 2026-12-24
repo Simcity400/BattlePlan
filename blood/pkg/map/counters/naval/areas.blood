@@ -15,20 +15,21 @@ fn AreaPlaces.follow(mut places: AreaPlaces, now: Picture, still: map.counters.b
     places.made_of = .Some(now.world.version())
     places.areas.clear()
     places.provinces.clear()
-    let areas: Vec<u32> = []
+    let (areas, provinces): (Vec<u32>, Vec<u32>) = ([], [])
     now.world.basis().regions.for_each { area, _ => areas.push(area) }
     for area in areas {
         let .Some(place) = still.region_place(area) else { continue }
-        let from_ = places.provinces.len()
+        provinces.clear()
         let bounds: Option<[f32; 4]> = .None
         for province in still.region_provinces(area) {
             let .Some(own) = still.bounds_of(province) else { continue }
-            places.provinces.push(province)
+            provinces.push(province)
             bounds = .Some(if bounds is .Some(all) { [all[0].min(own[0]), all[1].min(own[1]), all[2].max(own[2]), all[3].max(own[3])] } else { own })
         }
         let .Some(whole) = bounds else { continue }
-        let own = places.provinces.slice_mut(from_, places.provinces.len())
-        own.sort_by { a, b => a.cmp(b) }
+        provinces.sort_by { a, b => a.cmp(b) }
+        let from_ = places.provinces.len()
+        for province in provinces { places.provinces.push(province) }
         places.areas.push(AreaPlace { area, place, bounds: whole, provinces: map.gui.files.Span { from: from_.to_u32(), to: places.provinces.len().to_u32() } })
     }
 }

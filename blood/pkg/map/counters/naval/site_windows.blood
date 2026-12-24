@@ -186,7 +186,7 @@ pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.lay
         }
     }
     // Without the still part nobody knows where an icon stands. Whoever draws the picture says why it is not there.
-    let still: map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
+    let still: view map.counters.base.Counters = match (try now.world.counters()) { .Ok(own) => own, .Err(_) => return }
     let defines: view map.counters.land.CounterDefines = match (try now.world.land_counters()) { .Ok(own) => own.defines, .Err(_) => return }
     windows.lay_out(now, made, still, defines)
     for (tally, why, count) in windows.lacking { canvas.notes.count(tally, why, count) }
@@ -244,7 +244,8 @@ priv fn GroundWindows.show(mut own: GroundWindows, now: Picture, made: map.layer
     let grids = std.mem.replace(mut own.grids, [])
     let spots = std.mem.replace(mut own.spots, .None)
     let offers: view Vec<SiteOffer> = own.offers
-    let plan = map.gui.sprites.Plan { name: icon.window(), kind: icon.pool(), alignment: CENTRED }
+    let name = icon.window()
+    let plan = map.gui.sprites.Plan { name, kind: icon.pool(), alignment: CENTRED }
     own.view_.present(now.presenting(made), plan, own.owners, { province, slot, mut instance, window =>
         if spots is .None { spots = .Some(match (try SiteSpots.of(window, icon)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
         let .Some(found) = spots else { return .None }
@@ -252,7 +253,7 @@ priv fn GroundWindows.show(mut own: GroundWindows, now: Picture, made: map.layer
         let .Some(offer) = offer_among(offers, province) else { return .None }
         let sprite: str = if offer.sprite is .Some(at) && made.installations is .Some(list) { (if icon == .Facility { list.facilities[at.to_u64()].sprite } else { list.locations[at.to_u64()].sprite }).clone() } else { "" }
         offer.put(mut instance, window, parts, icon, sprite, given, mut room)
-        let .Some(name) = icon.grid() else { return .None }
+        let .Some(box) = icon.grid() else { return .None }
         while grids.len() <= slot.at.to_u64() { grids.push(SiteGrid { province: 0, wings: WingGrid.nothing() }) }
         let at = slot.at.to_u64()
         if grids[at].province != province { grids[at] = SiteGrid { province, wings: WingGrid.nothing() } }
@@ -261,7 +262,7 @@ priv fn GroundWindows.show(mut own: GroundWindows, now: Picture, made: map.layer
             .Several => grids[at].wings.withhold(NOT_UNIQUE)
             .Base(base) => if made.air_missions is .Some(air) { grids[at].wings.gather(air.grids, [base], now.picked.wings) } else { grids[at].wings.withhold(NO_WINGS) }
         }
-        grids[at].wings.write(mut kit, mut instance, window, parts.grid, name, ask, mut room)
+        grids[at].wings.write(mut kit, mut instance, window, parts.grid, box, ask, mut room)
     }, mut canvas.walk, mut canvas.notes.held[tally_at(.MapIcons)])
     own.grids = grids
     own.spots = spots

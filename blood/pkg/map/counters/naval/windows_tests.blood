@@ -1,0 +1,201 @@
+/// The rules of the windows that need neither a recording nor the game's files. The expected values are read off the Rust code.
+namespace map.counters.naval
+
+test "a window has another number for whatever it shows" {
+    assert stamped(FRESH, 1) != stamped(FRESH, 2) && stamped(stamped(FRESH, 1), 2) != stamped(stamped(FRESH, 2), 1)
+    assert stamped_text(FRESH, "a") != stamped_text(FRESH, "b") && stamped_text(FRESH, "") != FRESH
+    assert stamped_colour(FRESH, [1.0, 0.0, 0.0, 1.0]) != stamped_colour(FRESH, [0.0, 1.0, 0.0, 1.0])
+    assert told_bits(.None) == 0 && told_bits(.Some(false)) == 1 && told_bits(.Some(true)) == 2
+    assert slot_bits(.None) == 0 && slot_bits(.Some(0)) == 1
+}
+
+test "a text in a colour of the interface" {
+    let text = coloured("3/4", "R")
+    assert text.len() == 7 && text.ends_with("!") && text.contains("R3/4")
+}
+
+test "a counter is left out as long as one part of it is unknown" {
+    let gaps = Gaps.none()
+    assert gaps.reason() is .None
+    gaps.refuse(.Supply, "first")
+    gaps.refuse(.Bars, "second")
+    gaps.refuse(.Bars, "second")
+    assert gaps.parts.len() == 2 && gaps.reason() is .Some(why) && why == "second"
+    gaps.settle(.Bars)
+    assert gaps.reason() is .Some(left) && left == "second"
+    gaps.settle(.Supply)
+    assert gaps.reason() is .None
+}
+
+test "a window that is asked for at a pixel begins there" {
+    for point in [[0i32, 0], [17, -5], [-301, 88]] { for size in [[64i32, 40], [65, 41], [0, 0]] { assert map.gui.sprites.window_point(screen_of(point, size), size, CENTRED) == point } }
+}
+
+test "the clock of the windows never jumps" {
+    let last: Option<f32> = .None
+    assert tick_of(mut last, 5.0).dt == 0.0
+    assert (tick_of(mut last, 5.05).dt - 0.05f32).abs() < 0.0001f32
+    assert tick_of(mut last, 9.0).dt == 0.1f32 && tick_of(mut last, 2.0).dt == 0.0
+}
+
+test "the rectangle of a window in a holder is cut by it" {
+    let holder = map.gui.files.Holder { path: map.gui.files.Spot { window: 0, at: 0 }, child: .None, content: [0, 0], origin: [10.0, 20.0], scale: 2.0, logical: [0, 0], clip: .None, opacity: 1.0, before: 0, position: .None, within: map.gui.files.NOTHING }
+    assert held_bounds(holder, [3, 4], [5, 6], [100, 200]) == [116.0f32, 228.0, 10.0, 12.0]
+    let cut = map.gui.files.Holder { clip: .Some([0, 0, 20, 30]), ..holder }
+    assert held_bounds(cut, [3, 4], [5, 6], [100, 200]) == [116.0f32, 228.0, 4.0, 2.0]
+    // What lies outside of it has no size.
+    let out = held_bounds(cut, [50, 50], [5, 6], [100, 200])
+    assert out[2] == 0.0 && out[3] == 0.0
+    assert holder_stamp(holder, [3, 4]) != holder_stamp(cut, [3, 4]) && holder_stamp(holder, [3, 4]) != holder_stamp(holder, [4, 3])
+}
+
+priv fn count_of(open: bool, planes: i64) -> SiteCount { SiteCount { planes, capacity: 100, open, stationed: .None, occupied: .None, foreign: .None } }
+test "the picture of an air base" {
+    let ours = count_of(true, 5)
+    // Whose planes stand on our own base is asked, not whether any do.
+    assert air_base_frame(ours, false, .None) == 0
+    ours.stationed = .Some(true)
+    assert air_base_frame(ours, false, .None) == 1 && air_base_frame(ours, true, .None) == 6
+    ours.foreign = .Some(true)
+    assert air_base_frame(ours, false, .None) == 4 && air_base_frame(ours, true, .None) == 6
+    let theirs = count_of(false, 5)
+    theirs.foreign = .Some(true)
+    assert air_base_frame(theirs, true, .None) == 1 && air_base_frame(theirs, false, .Some(false)) == 0
+    theirs.occupied = .Some(false)
+    assert air_base_frame(theirs, false, .Some(true)) == 0 && air_base_frame(theirs, false, .None) == 1
+}
+
+test "the picture of a launch site" {
+    let site = count_of(false, 3)
+    assert site_frame(site) == 3
+    site.open = true
+    assert site_frame(site) == 2
+    site.occupied = .Some(false)
+    assert site_frame(site) == 1
+}
+
+priv fn look_of(planes: i32) -> WingLook {
+    WingLook { planes, picture: 3, archetype: .Some(7), group: 0, group_colour: .NotRecorded, country: .Some(1), capacity: .Some(100), action: .Some(2), lacks_mission: .Some(false), lacks_area: .Some(false), is_training: false, stops_training: .Some(false), is_covered: .Some(false) }
+}
+test "wings of one kind share a counter" {
+    let (first, other) = (look_of(60), look_of(50))
+    let item = WingItem.of(first, false)
+    assert item.takes(other, false) && !item.takes(other, true)
+    item.add(other)
+    assert item.planes == 110 && item.capacity == .Some(200) && item.shown_action() == .Some(2)
+    other.group = 5
+    assert !item.takes(other, false)
+    // Wings that do different things have the sign for several, and one of which nobody knows leaves none.
+    let resting = look_of(1)
+    resting.action = .None
+    let unknown = WingItem.of(resting, false)
+    assert unknown.shown_action() is .None
+    unknown.add(first)
+    assert unknown.shown_action() is .None
+    let flying = look_of(1)
+    flying.action = .Some(4)
+    unknown.add(flying)
+    assert unknown.shown_action() == .Some(1)
+    let broken = look_of(1)
+    broken.capacity = .None
+    item.add(broken)
+    assert item.capacity is .None
+}
+
+test "the signs on a counter of wings" {
+    let look = look_of(10)
+    look.lacks_mission = .Some(true)
+    assert WingItem.of(look, false).signs() == [.Some(true), .Some(false), .Some(false), .Some(false)]
+    look.lacks_mission = .Some(false)
+    look.lacks_area = .Some(true)
+    assert WingItem.of(look, false).signs()[1] == .Some(true)
+    look.lacks_area = .Some(false)
+    look.is_training = true
+    look.stops_training = .Some(true)
+    assert WingItem.of(look, false).signs() == [.Some(false), .Some(false), .Some(true), .Some(true)]
+    // Who flies for a group has no mission of his own to lack. What counts is whether the group is within reach.
+    look.group = 9
+    look.lacks_mission = .Some(true)
+    look.is_covered = .Some(false)
+    assert WingItem.of(look, false).signs()[0] == .Some(false) && WingItem.of(look, false).signs()[1] == .Some(true)
+    look.is_covered = .None
+    assert WingItem.of(look, false).signs()[1] is .None
+}
+
+test "the share of planes that are there" { assert planes_share(50, 100) == 50_000 && planes_share(3, 0) == 0 && planes_share(150, 100) == 150_000 }
+
+test "the bar of a battle" {
+    assert progress_frame(0, false) == 0 && progress_frame(100_000, false) == 100 && progress_frame(50_000, false) == 50
+    assert progress_frame(30_000, true) == 70 && progress_frame(33_400, false) == 33 && progress_frame(33_600, false) == 34
+}
+
+test "how far a raider has found its convoys" { assert spotting_offset(0, 100) == 100 && spotting_offset(5_000_000, 100) == 50 && spotting_offset(10_000_000, 100) == 0 }
+
+priv fn mission_entry(kind: u32, total: u32) -> MissionEntry { MissionEntry { kind, total, active: .Ok(.None), pride: .Ok(false), alert: .Ok(false), efficiency: .None } }
+test "how many task forces have a mission" {
+    let entry = mission_entry(1, 4)
+    assert mission_count(entry) == .Ok(("4", false))
+    entry.active = .Ok(.Some(4))
+    assert mission_count(entry) == .Ok(("4", false))
+    entry.active = .Ok(.Some(3))
+    assert mission_count(entry) == .Ok(("3/4", false))
+    entry.active = .Ok(.Some(0))
+    assert mission_count(entry) == .Ok(("0/4", true))
+    entry.active = .Err("unknown")
+    assert mission_count(entry) is .Err(_)
+}
+
+test "what a region without a mission tells of it" {
+    let nothing: Vec<MissionEntry> = []
+    let patrol = shown_of(1, nothing)
+    assert patrol.count is .None && patrol.alert == .Ok(true) && patrol.efficiency is .None
+    let raid = shown_of(3, nothing)
+    assert raid.alert == .Ok(true) && raid.efficiency == .Some(.Ok(0))
+    let escort = shown_of(4, nothing)
+    assert escort.alert is .Err(_) && escort.efficiency is .Some(.Err(_))
+    assert shown_of(5, nothing).alert == .Ok(false)
+    // A mission that nobody has is told of, but not listed.
+    let idle = mission_entry(3, 0)
+    idle.efficiency = .Some(.Ok(-100_000))
+    let shown = shown_of(3, [idle])
+    assert shown.count is .None && shown.alert == .Ok(false) && shown.efficiency is .None
+}
+
+test "the colour of an efficiency" {
+    assert efficiency_text(100_000) == game.values.fixed5.fixed5_percent(100_000, 0, true) && efficiency_text(200_000) == efficiency_text(100_000)
+    assert efficiency_text(80_000).contains("Y") && efficiency_text(74_999).contains("R") && efficiency_text(-5) == efficiency_text(0)
+}
+
+test "the signs of a sea region stand in one row around their middle" {
+    assert status_places([10, 20, 30, 40], [false, false, false, false], [100, 7], 3) == [.None, .None, .None, .None]
+    assert status_places([10, 20, 30, 40], [true, false, true, false], [100, 7], 3) == [.Some([80, 10]), .None, .Some([90, 10]), .None]
+    assert status_places([11, 0, 0, 0], [true, false, false, false], [0, 0], -4) == [.Some([-5, -4]), .None, .None, .None]
+}
+
+test "whether a battle goes on" {
+    let battles = SeaBattles.nothing()
+    assert battles.goes_on(5) is .None
+    battles.live = .Some([3u64, 5])
+    assert battles.goes_on(5) == .Some(true) && battles.goes_on(4) == .Some(false) && battles.bars_of(5) is .None
+}
+
+test "the wings of a base that the hour does not list" {
+    let grids = WingGrids.nothing()
+    grids.bases = [(4u64, map.gui.files.Span { from: 0, to: 1 })]
+    grids.wings = [9u64]
+    grids.looks = [look_of(10)]
+    grids.refused = [(6u64, "why")]
+    assert grids.span_of(4) is .Ok(span) && span.len() == 1
+    assert grids.span_of(5) is .Ok(none) && none.len() == 0
+    assert grids.span_of(6) is .Err(why) && why == "why"
+    // Another number of planes, another wing picked: another number of the grid.
+    let before = grids.stamp(4, [], .None)
+    assert grids.stamp(4, [9u64], .None) != before
+    grids.looks[0].planes = 11
+    assert grids.stamp(4, [], .None) != before
+    let grid = WingGrid.nothing()
+    grid.gather(grids, [4u64, 5], [9u64])
+    assert grid.items.len() == 1 && grid.items[0].is_selected && grid.wings == [(0u32, 0u32)]
+    grid.gather(grids, [4u64, 6], [])
+    assert grid.items.is_empty() && grid.refused == "why"
+}

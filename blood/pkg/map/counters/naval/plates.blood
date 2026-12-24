@@ -230,6 +230,9 @@ fn NavyTile.tell(tile: NavyTile, mut notes: SeaNotes) -> bool {
     true
 }
 
+/// Whether it is drawn, for whoever has counted what it lacks already.
+fn NavyTile.is_drawn(tile: NavyTile) -> bool { tile.gaps.parts.is_empty() && tile.instance.layout() is .Some(_) }
+
 /// Lets time pass for a counter and lays it out, if anything is another one. Answers whether something in it moves by itself.
 fn NavyKit.settle(mut kit: NavyKit, mut tile: NavyTile, now: Picture, tick: map.gui.files.Tick, stamps: map.gui.files.LayFor, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let given = now.given()

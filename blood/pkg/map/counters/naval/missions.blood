@@ -46,20 +46,31 @@ pub struct AreaStatus {
     /// Places in `SeaAreas.numbers`.
     pub battles: Result<map.gui.files.Span, str>
     pub results: Result<map.gui.files.Span, str>
-    /// Task forces of ours, of enemies, and raiders: places in `SeaAreas.forces`.
+    /// Task forces of ours in the order of their registration, and those of enemies, one behind the other: places in `SeaAreas.ships.in_port`.
     pub ours: Result<map.gui.files.Span, str>
     pub enemies: Result<map.gui.files.Span, str>
+    /// Those of ours that hunt convoys: places in `SeaAreas.raiders`.
     pub raiders: Result<map.gui.files.Span, str>
 }
+/// A task force of ours that hunts convoys, and how far it has found them, in 1,000ths of a percent.
+@derive(Copy, Eq)
+pub struct Raider { pub force: u64, pub spotted: Option<i64> }
 
 /// The sea regions in view, for the mode of strategic navy alone. In every other mode it is empty.
 pub struct SeaAreas {
+    /// By number of the region.
     pub areas: Vec<AreaStatus>
-    pub forces: Vec<SeaForce>
+    /// The forces under the icons as if they lay in a port.
+    pub ships: SeaForces
+    pub raiders: Vec<Raider>
     /// The numbers of battles and results.
     pub numbers: Vec<u64>
+    /// Whether the game has mines at all, which is a matter of its extensions.
+    pub has_mines: Result<bool, str>
+    /// The height from which on counters under the icons are put together by how countries stand to us (naval_mission_allegiance_group_cutoff).
+    pub allegiance_height: Result<f32, str>
 }
-pub fn SeaAreas.nothing() -> SeaAreas { SeaAreas { areas: [], forces: [], numbers: [] } }
+pub fn SeaAreas.nothing() -> SeaAreas { SeaAreas { areas: [], ships: SeaForces.nothing(), raiders: [], numbers: [], has_mines: .Ok(false), allegiance_height: .Ok(std.f32.INFINITY) } }
 pub fn SeaAreas.reads() -> Vec<record.file.Column> { sys.missing() }
 /// Needs the layers `Relations` and `Vision`. It asks for the mode and the ground in view.
 pub fn SeaAreas.build(mut out: SeaAreas, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
