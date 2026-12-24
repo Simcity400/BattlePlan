@@ -67,8 +67,8 @@ priv fn holds(span: engine.memory.Copied, address: u64, length: u64) -> bool {
 /// Gets the log ready to be read, once the walk is over and the gate is open again. When this hour has read the same places as the
 /// one before, nothing is to be done.
 pub fn Log.prepare(mut log: Log) {
-    let is_same = log.indexed == .Before && log.is_as_before && log.spans.len() == log.before.len()
-    if !is_same && log.indexed != .Now { log.index.fill(log.spans) }
+    let is_same = log.indexed == .Before && log.is_as_before && log.reads == log.before.len()
+    if !is_same && log.indexed != .Now { if log.is_as_before { log.index.fill(log.before[..log.reads]) } else { log.index.fill(log.spans) } }
     log.indexed = .Now
 }
 
@@ -76,7 +76,7 @@ pub fn Log.prepare(mut log: Log) {
 @inline
 priv fn Log.find(log: Log, address: u64, length: u64, next: std.cell.Cell<u64>) -> Option<u64> {
     assert log.indexed == .Now
-    log.index.find(log.spans, address, length, next)
+    log.index.find(log.spans(), address, length, next)
 }
 
 /// The game's memory as the log holds it. What nobody has read there can't be read here. The log must be prepared.

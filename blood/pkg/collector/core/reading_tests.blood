@@ -15,13 +15,13 @@ struct CapitalRow { @record.rows.Row(key_shift: 0) country: u32, state: i32 }
 /// What the unit keeps, in a `Root` of its own.
 struct Capitals {
     log: collector.raw.Log
-    held: collector.projection.Held<CapitalRow>
+    held: collector.projection.Rows<CapitalRow>
     withheld: collector.memory.Withheld
     /// The look of the last frame that was staged, and whether this hour was copied.
     looked: u32
     is_copied: bool
 }
-fn Capitals.new() -> Capitals { Capitals { log: collector.raw.Log.new(), held: collector.projection.Held.new(), withheld: collector.memory.Withheld.nothing(), looked: 0, is_copied: false } }
+fn Capitals.new() -> Capitals { Capitals { log: collector.raw.Log.new(), held: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing(), looked: 0, is_copied: false } }
 
 /// All countries, by the reader of `pkg/engine`.
 priv fn countries(world: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -57,7 +57,7 @@ fn Capitals.tell(mut unit: Capitals, world: u64, at: collector.projection.Moment
     let read = provide { engine.memory.Memory.Kept(unit.log) } { try read_rows(world) }
     match read {
         .Ok(rows) => {
-            let told = unit.held.tell(at, .Rows(rows.len()), rows, { row => row.clone() })
+            let told = unit.held.tell(at, .Rows(rows.len()), rows.clone())
             unit.held.vouch([1])
             told
         }

@@ -24,7 +24,8 @@ priv fn note_of(unit: Unit, mut record: Record) -> (uint.U128, Option<UnitNote>)
     (key(unit.owner, unit.id), .Some(UnitNote { strength: unit.strength }))
 }
 
-priv fn tell(mut held: Held<UnitRow>, moment: Moment, units: [Unit]) -> Told<UnitRow> { held.tell(moment, .Rows(units.len()), units, { one => row_of(one) }) }
+priv fn rows_of(units: [Unit]) -> Vec<UnitRow> { [row_of(one) for one in units] }
+priv fn tell(mut kept: Rows<UnitRow>, moment: Moment, units: [Unit]) -> Told<UnitRow> { kept.tell(moment, .Rows(units.len()), rows_of(units)) }
 priv fn tell_noted(mut held: Held<UnitNote>, moment: Moment, units: [Unit]) -> Told<UnitRow> { held.tell_noted(moment, .Rows(units.len()), units, { one, mut record => note_of(one, mut record) }, { one => row_of(one) }) }
 
 priv fn tell_all(mut keys: Keys, moment: Moment, move rows: Vec<UnitRow>) -> Told<UnitRow> {
@@ -34,7 +35,7 @@ priv fn tell_all(mut keys: Keys, moment: Moment, move rows: Vec<UnitRow>) -> Tol
 priv fn tell_part(mut keys: Keys, moment: Moment, covers: Vec<Range>, move rows: Vec<UnitRow>) -> Told<UnitRow> { keys.tell(moment, covers, move rows) }
 
 test "the first hour tells all rows by key, and the next only what differs" {
-    let held: Held<UnitRow> = Held.new()
+    let held: Rows<UnitRow> = Rows.new()
     let units: Vec<Unit> = [unit(3, 1, 500, "c"), unit(1, 1, 250, "a"), unit(2, 1, 100, "b")]
     assert tell(mut held, at(0), units) == .Whole([told_row(1, 1, 200, "a"), told_row(2, 1, 100, "b"), told_row(3, 1, 500, "c")])
     assert tell(mut held, at(1), units) == .Same { on: 0 }
@@ -53,7 +54,7 @@ test "the first hour tells all rows by key, and the next only what differs" {
 test "what was told in another branch, before a lost hour or before the last forgetting doesn't count" {
     let units: Vec<Unit> = [unit(1, 1, 100, "a")]
     let all: Told<UnitRow> = .Whole([told_row(1, 1, 100, "a")])
-    let held: Held<UnitRow> = Held.new()
+    let held: Rows<UnitRow> = Rows.new()
     assert tell(mut held, at(5), units) == all
     assert tell(mut held, Moment { branch: 2, hour: 6, unbroken_since: 6 }, units) == all
     assert tell(mut held, Moment { branch: 2, hour: 8, unbroken_since: 7 }, units) == all
@@ -66,17 +67,17 @@ test "what was told in another branch, before a lost hour or before the last for
 
 test "a table that isn't whole is told so, and the next one is told in full" {
     let units: Vec<Unit> = [unit(2, 1, 150, "b"), unit(1, 1, 100, "a")]
-    let held: Held<UnitRow> = Held.new()
+    let held: Rows<UnitRow> = Rows.new()
     assert tell(mut held, at(0), units) is .Whole(_)
-    let partial = held.tell(at(1), .Partial { rows: 2, unread: 3 }, units, { one => row_of(one) })
+    let partial = held.tell(at(1), .Partial { rows: 2, unread: 3 }, rows_of(units))
     assert partial == .Partial { rows: [told_row(1, 1, 100, "a"), told_row(2, 1, 100, "b")], missing: 3 }
     assert tell(mut held, at(2), units) is .Whole(_)
-    let refused = held.tell(at(3), .Unavailable("no country"), units, { one => row_of(one) })
+    let refused = held.tell(at(3), .Unavailable("no country"), rows_of(units))
     assert refused == .Unavailable("no country")
     assert tell(mut held, at(4), units) is .Whole(_)
-    let too_few = held.tell(at(5), .Rows(3), units, { one => row_of(one) })
+    let too_few = held.tell(at(5), .Rows(3), rows_of(units))
     assert too_few == .Unavailable(TOO_FEW)
-    let nothing_missing = held.tell(at(6), .Partial { rows: 1, unread: 0 }, units, { one => row_of(one) })
+    let nothing_missing = held.tell(at(6), .Partial { rows: 1, unread: 0 }, rows_of(units))
     assert nothing_missing == .Unavailable(NOTHING_MISSING)
     assert tell(mut held, at(7), units) is .Whole(_)
 }
@@ -131,11 +132,11 @@ test "a mask names the columns that stay, and the batch leaves them out" {
 }
 
 /// The hour that a carried table stands on, or -1.
-priv fn carried(mut held: Held<UnitRow>, moment: Moment, witness: [u64]) -> i32 { held.carried(moment, witness) ?? -1 }
+priv fn carried(mut held: Rows<UnitRow>, moment: Moment, witness: [u64]) -> i32 { held.carried(moment, witness) ?? -1 }
 
 test "a table is carried while its witness says the same" {
     let units: Vec<Unit> = [unit(1, 1, 100, "a")]
-    let held: Held<UnitRow> = Held.new()
+    let held: Rows<UnitRow> = Rows.new()
     let _ = tell(mut held, at(0), units)
     assert carried(mut held, at(1), [7, 9]) == -1
     held.vouch([7, 9])
@@ -187,7 +188,7 @@ test "over many hours of coming, going, moving and changing the recording holds 
     for seed in 0u64..60 {
         let state = seed * 1000 + 17
         let units: Vec<Unit> = [unit((i % 5).to_u32(), i.to_u32(), 100, "a") for i in 0u64..seed % 30]
-        let made: Held<UnitRow> = Held.new()
+        let made: Rows<UnitRow> = Rows.new()
         let noted: Held<UnitNote> = Held.new()
         let (by_row, by_note): (Vec<UnitRow>, Vec<UnitRow>) = ([], [])
         for hour in 0i32..40 {
@@ -214,7 +215,7 @@ test "over many hours of coming, going, moving and changing the recording holds 
             assert by_row == wanted && by_note == wanted
             assert tell(mut made, Moment { branch: 1, hour: hour + 1, unbroken_since: 0 }, units) == .Same { on: hour }
             // The hour after tells again, so the clock of `made` runs ahead by one.
-            made.told = .Some((1, hour))
+            made.last.told = .Some((1, hour))
         }
         assert noted.lists.heap.len() <= noted.heap_room
     }
@@ -285,7 +286,7 @@ test "after an hour without its reader a table is told whole, and an hour that w
     while record.tables.Table.DivisionEquipment.should_walk(hour, false) || record.tables.Table.DivisionEquipment.should_walk(hour + 2, false) { hour += 1 }
     let units: Vec<Unit> = [unit(1, 1, 100, "a"), unit(2, 1, 100, "b")]
     let all: Vec<UnitRow> = [row_of(one) for one in units]
-    let held: Held<UnitRow> = Held.new()
+    let held: Rows<UnitRow> = Rows.new()
     let keys = Keys.new()
     let _ = tell(mut held, at(hour - 1), units)
     let _ = tell_all(mut keys, at(hour - 1), all.clone())
@@ -299,7 +300,7 @@ test "after an hour without its reader a table is told whole, and an hour that w
 
 test "what the writer refused of one table is told whole again, and the others stand" {
     let units: Vec<Unit> = [unit(1, 1, 100, "a")]
-    let (states, politics): (Held<UnitRow>, Held<UnitRow>) = (Held.new(), Held.new())
+    let (states, politics): (Rows<UnitRow>, Rows<UnitRow>) = (Rows.new(), Rows.new())
     let stretch = Stretch.from_hour(3, 10)
     assert stretch.at(.States, 12) == Moment { branch: 3, hour: 12, unbroken_since: 10 }
     for hour in 10i32..13 {

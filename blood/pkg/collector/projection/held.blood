@@ -1,20 +1,17 @@
-/// What a unit remembers of a table's rows to tell which of them changed.
+/// What a unit remembers of a table whose rows cost much to make, to tell which of them changed.
 namespace collector.projection
 
-/// A note for every row that was told last, in the order in which the reader gave them. `N` is the row itself or what it is made
-/// from. Lists and texts of a note go into its `Record`, so that a note takes no memory of its own.
+/// A note for every row that was told last, in the order in which the reader gave them. `N` is what a row is made from. Lists and
+/// texts of a note go into its `Record`, so that a note takes no memory of its own.
 pub struct Held<N> {
-    /// Empty where the notes are the rows themselves and so have their keys.
     priv keys: Vec<uint.U128>
     priv notes: Vec<Option<N>>
-    /// Where each row's record lies. Empty where the notes are the rows themselves.
+    /// Where each row's record lies.
     priv records: Vec<Place>
     priv lists: Record
     /// How long the heap may get before what no row uses any more is thrown out.
     priv heap_room: u64
-    /// The branch and the hour of the last telling.
-    priv told: Option<(u64, i32)>
-    priv witness: Vec<u64>
+    priv last: Last
 }
 @derive(Copy)
 struct Place { start: u64, length: u64 }
@@ -100,7 +97,7 @@ fn Record.keep(mut record: Record) -> Place {
     place
 }
 
-pub fn Held.new<N>() -> Held<N> { Held { keys: [], notes: [], records: [], lists: Record.empty(), heap_room: LEAST_ROOM, told: .None, witness: [] } }
+pub fn Held.new<N>() -> Held<N> { Held { keys: [], notes: [], records: [], lists: Record.empty(), heap_room: LEAST_ROOM, last: Last.never() } }
 
 /// Nothing that was told counts any more. The core says so when a world was lost.
 pub fn Held.forget<N>(mut held: Held<N>) {
@@ -108,24 +105,14 @@ pub fn Held.forget<N>(mut held: Held<N>) {
     held.notes.clear()
     held.records.clear()
     held.lists.heap.clear()
-    held.told = .None
-    held.witness.clear()
+    held.last = Last.never()
 }
 pub fn Held.len<N>(held: Held<N>) -> u64 { held.notes.len() }
-
-/// The hour of the last telling, if it says anything about now.
-fn standing_on(told: Option<(u64, i32)>, at: Moment) -> Option<i32> {
-    let (branch, hour) = told?
-    if branch == at.branch && hour >= at.unbroken_since && hour < at.hour { .Some(hour) } else { .None }
-}
 
 /// Whether the table needn't even be read, because everything it is made from is what `witness` said when it was told last. Answers the hour
 /// for `.Same { on }`, and the table then counts as told now. `witness` is whatever the unit vouches with, for example the numbers of its lists.
 pub fn Held.carried<N>(mut held: Held<N>, at: Moment, witness: [u64]) -> Option<i32> {
-    if witness.is_empty() || held.witness.view_of() != witness { return .None }
-    let on = standing_on(held.told, at)?
-    held.told = .Some((at.branch, at.hour))
-    .Some(on)
+    held.last.carried(at, witness)
 }
 /// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
 pub fn Held.missed<N, R>(mut held: Held<N>, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {
@@ -133,230 +120,164 @@ pub fn Held.missed<N, R>(mut held: Held<N>, table: record.tables.Table, at: Mome
     whole_missed(table, at.hour, is_forced, why)
 }
 /// Notes what vouches for the rows that were just told.
-pub fn Held.vouch<N>(mut held: Held<N>, witness: [u64]) { held.witness = witness.to_vec() }
-
-/// Tells a table whose rows cost little to make: `convert` makes every one, every hour, and those that differ once more.
-pub fn Held.tell<T, R: record.rows.Row + std.Eq>(mut held: Held<R>, at: Moment, outcome: engine.memory.Outcome, source: [T], convert: T -> R from {}) -> Told<R> from {} {
-    let compared = held.compare_rows(at, outcome, source, convert) catch { engine.memory.Refused { why } => return .Unavailable(why.clone()) }
-    let made: Vec<R> = Vec.with_capacity(compared.len())
-    for i in 0..compared.len() { made.push(rounded(convert(source[compared.row(i)]))) }
-    compared.told(move made)
-}
+pub fn Held.vouch<N>(mut held: Held<N>, witness: [u64]) { held.last.witness = witness.to_vec() }
 
 /// Tells a table whose rows cost much to make. `note` answers the key of a row and what the row is made from, and puts texts and lists
 /// into the record; `convert` makes the rows whose note differs. A row whose note is `.None`, because what it is made from can't be told this
 /// hour, is made and told in any case.
-pub fn Held.tell_noted<T, N: std.Eq, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, convert: T -> R from {}) -> Told<R> from {} {
-    let compared = held.compare(at, outcome, source, note, false, { _before, _now, _same => 0u64 }) catch { engine.memory.Refused { why } => return .Unavailable(why.clone()) }
-    let made: Vec<R> = Vec.with_capacity(compared.len())
-    for i in 0..compared.len() { made.push(rounded(convert(source[compared.row(i)]))) }
-    compared.told(move made)
+pub fn Held.tell_noted<T, N: std.Eq + std.Storable, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, convert: T -> R from {}) -> Told<R> from {} {
+    held.tell_masked(at, outcome, source, note, { _before, _now, _same => 0u64 }, { row, _kept => convert(row) })
 }
 
 /// The same for wide rows of which mostly few columns change. `keep` answers a bit for each column that is as it was, from the note
 /// before, the note now and whether the records are the same; `convert` may leave those out. It isn't asked about a row without a note.
-pub fn Held.tell_masked<T, N: std.Eq, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, keep: (N, N, bool) -> u64, convert: (T, u64) -> R from {}) -> Told<R> from {} {
-    let compared = held.compare(at, outcome, source, note, true, keep) catch { engine.memory.Refused { why } => return .Unavailable(why.clone()) }
-    let made: Vec<R> = Vec.with_capacity(compared.len())
-    for i in 0..compared.len() { made.push(rounded(convert(source[compared.row(i)], compared.kept(i)))) }
-    compared.told(move made)
+pub fn Held.tell_masked<T, N: std.Eq + std.Storable, R: record.rows.Row>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, keep: (N, N, bool) -> u64, convert: (T, u64) -> R from {}) -> Told<R> from {} {
+    let hour: Hour<N, R> = held.begin(at, outcome, source.len())
+    for row in 0..hour.count {
+        held.lists.begin(if row < hour.stands { held.records[row] } else { hour.old.record() })
+        let (key, now) = note(source[row], mut held.lists)
+        if row < hour.stands && held.keys[row] == key && held.lists.is_as_before() && now.is_some() && held.notes[row] == now { continue }
+        let .Some(was) = held.take(mut hour, row, key, move now) else { continue }
+        let kept: u64 = if was.note is .Some(before) && held.notes[row] is .Some(after) { keep(before, after, was.is_same) } else { 0 }
+        hour.made.push(convert(source[row], kept))
+        hour.kept.push(kept)
+    }
+    held.end(at, move hour)
 }
+/// An hour that is being told. Readers mostly give the same rows in the same order, so as long as the keys agree each note is looked at where
+/// it stands. Behind the first that differs the rest is laid anew.
+priv struct Hour<N, R> {
+    end: Ended
+    /// The hour that it stands on, if any.
+    on: Option<i32>
+    count: u64
+    /// How many rows, from the first one on, can still be looked at where they stand.
+    stands: u64
+    is_anew: bool
+    old: Old<N>
+    has_twice: bool
+    /// The rows to tell, and what of each is as it was. `kept` is empty where nobody asks for it.
+    made: Vec<R>
+    kept: Vec<u64>
+}
+/// What stood behind the last row that stands.
+priv struct Old<N> {
+    keys: Vec<uint.U128>
+    notes: Vec<Option<N>>
+    records: Vec<Place>
+    /// The places by key, made when a key is looked for. Empty where the keys rise by themselves.
+    order: Vec<u32>
+    is_ordered: bool
+    seen: Vec<bool>
+    /// The row that most likely comes next.
+    next: u64
+}
+priv fn Old.nothing<N>() -> Old<N> { Old { keys: [], notes: [], records: [], order: [], is_ordered: true, seen: [], next: 0 } }
 @inline
-priv fn rounded<R: record.rows.Row>(move row: R) -> R {
-    record.rows.Row.round(mut row)
-    row
+priv fn Old.record<N>(old: Old<N>) -> Place { if old.next < old.records.len() { old.records[old.next] } else { NOWHERE } }
+priv fn Old.find<N>(mut old: Old<N>, key: uint.U128) -> u64 {
+    if old.next < old.keys.len() && old.keys[old.next] == key { return old.next }
+    if !old.is_ordered && old.order.is_empty() { old.order = ordered(old.keys) }
+    place_of(old.keys, old.order, key)
+}
+/// What a row had before that is to be told. `note` is `.None` for a new one.
+priv struct Was<N> { note: Option<N>, is_same: bool }
+
+/// What the reader's end refuses is an hour without rows, and nothing stands after it.
+priv fn Held.begin<N, R>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, given: u64) -> Hour<N, R> {
+    let on = held.last.take(at)
+    let end: Ended = end_of(outcome, given) catch { engine.memory.Refused { why } => .Refused(why.clone()) }
+    if !(end is .All) { on = .None }
+    if on is .None { held.forget() }
+    let count = if end is .Refused(_) { 0 } else { outcome.count() }
+    Hour { end, on, count, stands: std.num.min(count, held.notes.len()), is_anew: false, old: Old.nothing(), has_twice: false, made: [], kept: [] }
 }
 
-/// A row that is to be told: its key, its place in what the reader gave, and the columns that are as they were.
-@derive(Copy)
-priv struct Differs { key: uint.U128, row: u64, kept: u64 }
-/// What came of a comparison. The rows stand by their keys, and so do those that are gone. `on` is the hour it was made with, if any. `all` is
-/// how many rows there are where every one is told, in the order of the reader and with rising keys, so that none is listed.
-priv struct Compared { rows: Vec<Differs>, all: Option<u64>, gone: Vec<uint.U128>, end: Ended, on: Option<i32> }
+/// Takes the note of a row that isn't what stands there. Answers what it had before if it is to be told.
+priv fn Held.take<N: std.Eq + std.Storable, R>(mut held: Held<N>, mut hour: Hour<N, R>, row: u64, key: uint.U128, move now: Option<N>) -> Option<Was<N>> from {} {
+    if row < hour.stands && held.keys[row] == key {
+        let is_same = held.lists.is_as_before()
+        let note = std.mem.replace(mut held.notes[row], move now)
+        if !is_same { held.records[row] = held.lists.keep() }
+        return .Some(Was { note, is_same })
+    }
+    if !hour.is_anew { held.lay_anew(mut hour, row) }
+    let place = hour.old.find(key)
+    let was: Option<Was<N>> = .Some(Was { note: .None, is_same: false })
+    let record: Option<Place> = .None
+    if place < hour.old.keys.len() {
+        if hour.old.seen[place] { hour.has_twice = true }
+        hour.old.seen[place] = true
+        hour.old.next = place + 1
+        let is_same = held.lists.says(hour.old.records[place])
+        let note = std.mem.replace(mut hour.old.notes[place], .None)
+        was = if is_same && now.is_some() && note == now { .None } else { .Some(Was { note: move note, is_same }) }
+        if is_same { record = .Some(hour.old.records[place]) }
+    }
+    held.keys.push(key)
+    held.notes.push(move now)
+    held.records.push(record ?? held.lists.keep())
+    was
+}
+/// From `row` on the rows are other ones than before.
+priv fn Held.lay_anew<N, R>(mut held: Held<N>, mut hour: Hour<N, R>, row: u64) {
+    let notes: Vec<Option<N>> = []
+    while held.notes.len() > row { notes.push(held.notes.pop() catch { std.NotFound { .. } => break }) }
+    notes.reverse()
+    let keys = held.keys[row..].to_vec()
+    let records = held.records[row..].to_vec()
+    held.keys.truncate(row)
+    held.records.truncate(row)
+    let more = hour.count - row
+    held.keys.reserve(more)
+    held.notes.reserve(more)
+    held.records.reserve(more)
+    let last = keys.len()
+    if last == 0 { hour.made.reserve(more) }
+    let is_ordered = rises(last, { i => keys[i] })
+    hour.old = Old { keys: move keys, notes: move notes, records: move records, order: [], is_ordered, seen: Vec.filled(last, false), next: 0 }
+    hour.stands = row
+    hour.is_anew = true
+}
 
-/// How many rows are to be told, and which: its place in what the reader gave, and what of it is as it was.
-priv fn Compared.len(compared: Compared) -> u64 { compared.all ?? compared.rows.len() }
-@inline
-priv fn Compared.row(compared: Compared, i: u64) -> u64 { if compared.all.is_some() { i } else { compared.rows[i].row } }
-priv fn Compared.kept(compared: Compared, i: u64) -> u64 { if compared.all.is_some() { 0 } else { compared.rows[i].kept } }
-priv fn Compared.told<R>(move compared: Compared, move made: Vec<R>) -> Told<R> {
-    let Compared { rows, gone, end, on, .. } = move compared
-    if on is .Some(on) && made.is_empty() && gone.is_empty() { return .Same { on } }
+/// All rows were given. A reader that gives a key twice is refused, and then nothing stands.
+priv fn Held.end<N, R: record.rows.Row>(mut held: Held<N>, at: Moment, move hour: Hour<N, R>) -> Told<R> {
+    if !hour.is_anew && hour.count < held.notes.len() {
+        let count = hour.count
+        held.lay_anew(mut hour, count)
+    }
+    let Hour { end, on, is_anew, old, has_twice, made, kept, .. } = move hour
+    if end is .Refused(why) { return .Unavailable(why.clone()) }
+    if is_anew && (has_twice || !are_single(held.keys)) {
+        held.forget()
+        return .Unavailable(DUPLICATE)
+    }
+    let gone: Vec<uint.U128> = [old.keys[i] for i in 0..old.keys.len() if !old.seen[i]]
+    if !rises(gone.len(), { i => gone[i] }) { gone.sort_by { a, b => a.cmp(b) } }
+    held.tidy()
+    if end is .Without(_) { held.forget() } else { held.last.is_told(at) }
+    record.rows.round_rows(mut made)
+    if !kept.any({ one => one != 0 }) { kept = [] }
+    if !rises(made.len(), { i => record.rows.Row.key(made[i]) }) {
+        if kept.is_empty() { made.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) } } else { sort_both(mut made, mut kept) }
+    }
     if end is .Without(missing) { return .Partial { rows: move made, missing } }
     let .Some(on) = on else { return .Whole(move made) }
-    let kept: Vec<u64> = if rows.any({ one => one.kept != 0 }) { [one.kept for one in rows] } else { [] }
+    if made.is_empty() && gone.is_empty() { return .Same { on } }
     .Changed { on, rows: move made, gone, kept }
 }
-
-/// What an hour begins with: how the reader ended, the hour that stands, and how many rows there are.
-priv struct Begun { end: Ended, on: Option<i32>, count: u64 }
-priv fn Held.begin<N>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, given: u64) -> Begun fails { engine.memory.Refused } {
-    let on = standing_on(held.told, at)
-    held.told = .None
-    held.witness.clear()
-    let end = end_of(outcome, given)?
-    if end is .Without(_) { on = .None }
-    if on is .None { held.forget() }
-    Begun { end, on, count: outcome.count() }
-}
-/// The hour is told, unless something is missing in it.
-priv fn Held.end<N>(mut held: Held<N>, at: Moment, move begun: Begun, move rows: Vec<Differs>, move gone: Vec<uint.U128>, all: Option<u64>) -> Compared {
-    let Begun { end, on, .. } = move begun
-    if end is .Without(_) { held.told = .None } else { held.told = .Some((at.branch, at.hour)) }
-    if !rises(rows.len(), { i => rows[i].key }) { rows.sort_by { a, b => a.key.cmp(b.key) } }
-    if !rises(gone.len(), { i => gone[i] }) { gone.sort_by { a, b => a.cmp(b) } }
-    Compared { rows, all, gone, end, on }
-}
-
-/// Holds the rows of now against those that were told last, and takes their place. Readers mostly give the same rows in the
-/// same order, so as long as the keys agree each note is looked at where it stands. Behind the first that differs the rest is
-/// laid anew. A reader that gives a key twice is refused, and then nothing stands.
-priv fn Held.compare<T, N: std.Eq>(mut held: Held<N>, at: Moment, outcome: engine.memory.Outcome, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, has_masks: bool, keep: (N, N, bool) -> u64) -> Compared fails { engine.memory.Refused } {
-    let begun = held.begin(at, outcome, source.len())?
-    let count = begun.count
-    let rows: Vec<Differs> = []
-    let row: u64 = 0
-    while row < count && row < held.keys.len() {
-        held.lists.begin(held.records[row])
-        let (key, now) = note(source[row], mut held.lists)
-        if held.keys[row] != key { break }
-        let is_same = held.lists.is_as_before()
-        if !is_same || !says_the_same(held.notes[row], now) {
-            let kept = if has_masks { kept_of(held.notes[row], now, is_same, keep) } else { 0 }
-            rows.push(Differs { key, row, kept })
-            held.notes[row] = move now
-            if !is_same { held.records[row] = held.lists.keep() }
-        }
-        row += 1
+priv fn sort_both<R: record.rows.Row>(mut rows: Vec<R>, mut kept: Vec<u64>) {
+    let both: Vec<(u64, R)> = []
+    for i in 0..kept.len() {
+        let row = rows.pop() catch { std.NotFound { .. } => break }
+        both.push((kept[kept.len() - 1 - i], move row))
     }
-    let gone: Vec<uint.U128> = []
-    let all: Option<u64> = .None
-    if row == 0 && held.keys.is_empty() {
-        held.keys.reserve(count)
-        held.notes.reserve(count)
-        held.records.reserve(count)
-        for one in 0..count {
-            held.lists.begin(NOWHERE)
-            let (key, now) = note(source[one], mut held.lists)
-            held.keys.push(key)
-            held.notes.push(move now)
-            held.records.push(held.lists.keep())
-        }
-        all = held.all_of(mut rows)?
-    } else if row < count || row < held.keys.len() { gone = held.lay_anew(row, source[..count], note, has_masks, keep, mut rows)? }
-    held.tidy()
-    held.end(at, move begun, move rows, move gone, all)
-}
-/// The same where the notes are the rows: a row that is equal has the same key, so nothing but the rows is looked at.
-priv fn Held.compare_rows<T, R: record.rows.Row + std.Eq>(mut held: Held<R>, at: Moment, outcome: engine.memory.Outcome, source: [T], convert: T -> R from {}) -> Compared fails { engine.memory.Refused } {
-    let begun = held.begin(at, outcome, source.len())?
-    let count = begun.count
-    let rows: Vec<Differs> = []
-    let gone: Vec<uint.U128> = []
-    let all: Option<u64> = .None
-    if held.notes.is_empty() {
-        held.notes.reserve(count)
-        for one in 0..count { held.notes.push(.Some(rounded(convert(source[one])))) }
-        held.keys_of_rows()
-        all = held.all_of(mut rows)?
-        held.keys.clear()
-        return held.end(at, move begun, move rows, move gone, all)
+    both.sort_by { a, b => record.rows.Row.key(a.1).cmp(record.rows.Row.key(b.1)) }
+    kept.clear()
+    for (mask, row) in move both {
+        kept.push(mask)
+        rows.push(move row)
     }
-    let row: u64 = 0
-    while row < count && row < held.notes.len() {
-        let now: Option<R> = .Some(rounded(convert(source[row])))
-        if held.notes[row] != now {
-            let (key, before) = (key_of(now), key_of(held.notes[row]))
-            if key != before { break }
-            rows.push(Differs { key, row, kept: 0 })
-            held.notes[row] = move now
-        }
-        row += 1
-    }
-    if row < count || row < held.notes.len() {
-        held.keys_of_rows()
-        for _ in 0..held.keys.len() { held.records.push(NOWHERE) }
-        gone = held.lay_anew(row, source[..count], { one, mut _lists =>
-            let made = rounded(convert(one))
-            (record.rows.Row.key(made), .Some(move made))
-        }, false, { _before, _now, _same => 0u64 }, mut rows)?
-        held.keys.clear()
-        held.records.clear()
-    }
-    held.end(at, move begun, move rows, move gone, all)
-}
-priv fn key_of<R: record.rows.Row>(row: Option<R>) -> uint.U128 { match row { .Some(one) => record.rows.Row.key(one), .None => uint.U128.ZERO } }
-priv fn Held.keys_of_rows<R: record.rows.Row>(mut held: Held<R>) {
-    held.keys.reserve(held.notes.len())
-    for i in 0..held.notes.len() { held.keys.push(key_of(held.notes[i])) }
-}
-/// All rows are to be told. They are listed only where their keys don't rise already.
-priv fn Held.all_of<N>(mut held: Held<N>, mut rows: Vec<Differs>) -> Option<u64> fails { engine.memory.Refused } {
-    if rises(held.keys.len(), { i => held.keys[i] }) { return .Some(held.keys.len()) }
-    if !are_single(held.keys) { held.refuse_twice()? }
-    for row in 0..held.keys.len() { rows.push(Differs { key: held.keys[row], row, kept: 0 }) }
-    .None
-}
-
-/// Whether two notes say that the row is as it was. Without a note nobody can say so.
-@inline
-priv fn says_the_same<N: std.Eq>(before: Option<N>, now: Option<N>) -> bool { now.is_some() && before == now }
-priv fn kept_of<N>(before: Option<N>, now: Option<N>, is_same: bool, keep: (N, N, bool) -> u64) -> u64 {
-    if before is .Some(old) && now is .Some(new) { keep(old, new, is_same) } else { 0 }
-}
-
-/// Goes on from the first row that is another one than before. Answers the keys that are gone.
-priv fn Held.lay_anew<T, N: std.Eq>(mut held: Held<N>, from: u64, source: [T], note: (T, mut Record) -> (uint.U128, Option<N>) from {}, has_masks: bool, keep: (N, N, bool) -> u64, mut rows: Vec<Differs>) -> Vec<uint.U128> fails { engine.memory.Refused } {
-    // What stood there before, last row first, so that it can be taken off the end.
-    let old_keys: Vec<uint.U128> = held.keys[from..].to_vec()
-    let old_records: Vec<Place> = held.records[from..].to_vec()
-    let old_notes: Vec<Option<N>> = []
-    while held.notes.len() > from {
-        let one = held.notes.pop() catch { std.NotFound { .. } => break }
-        old_notes.push(move one)
-    }
-    held.keys.truncate(from)
-    held.records.truncate(from)
-    let last = old_keys.len()
-    let order: Vec<u32> = []
-    let is_ordered = rises(last, { i => old_keys[i] })
-    let seen: Vec<bool> = Vec.filled(last, false)
-    let next: u64 = 0
-    for row in from..source.len() {
-        held.lists.begin(if next < last { old_records[next] } else { NOWHERE })
-        let (key, now) = note(source[row], mut held.lists)
-        let old = next
-        if next >= last || old_keys[next] != key {
-            if !is_ordered && order.is_empty() { order = ordered(old_keys) }
-            old = place_of(old_keys, order, key)
-        }
-        let place = NOWHERE
-        if old < last {
-            if seen[old] { held.refuse_twice()? }
-            seen[old] = true
-            next = old + 1
-            let is_same = held.lists.says(old_records[old])
-            let before = last - 1 - old
-            if !is_same || !says_the_same(old_notes[before], now) {
-                let kept = if has_masks { kept_of(old_notes[before], now, is_same, keep) } else { 0 }
-                rows.push(Differs { key, row, kept })
-            }
-            place = if is_same { old_records[old] } else { held.lists.keep() }
-        } else {
-            rows.push(Differs { key, row, kept: 0 })
-            place = held.lists.keep()
-        }
-        held.keys.push(key)
-        held.notes.push(move now)
-        held.records.push(place)
-    }
-    if !are_single(held.keys) { held.refuse_twice()? }
-    [old_keys[i] for i in 0..last if !seen[i]]
-}
-@cold
-priv fn Held.refuse_twice<N>(mut held: Held<N>) fails { engine.memory.Refused } {
-    held.forget()
-    fail engine.memory.Refused { why: DUPLICATE }
 }
 
 /// Throws out the records that no row uses any more, once they are more than those in use.
