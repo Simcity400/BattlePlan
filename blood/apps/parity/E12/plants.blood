@@ -219,7 +219,8 @@ priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], agreements: u64
         }
     }
     made.list(resources + engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, lent)
-    made.list(part_of(taker, engine.country.Country.RESOURCES.offset) + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, [lent[agreements - 1 - i] for i in 0..agreements])
+    let received: Vec<u64> = [lent[agreements - 1 - i] for i in 0..agreements]
+    made.list(part_of(taker, engine.country.Country.RESOURCES.offset) + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, received)
 
     let contracts: Vec<u64> = []
     for i in 0..2u64 {
