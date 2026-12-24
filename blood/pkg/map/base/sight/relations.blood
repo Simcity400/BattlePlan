@@ -250,8 +250,12 @@ priv fn gap_of(frame: record.derive.Frame, table: record.tables.Table) -> Option
     }
 }
 
-/// Whether the campaign has naval mines, which came with Man the Guns.
+pub const MINE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }]
+const MINE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(MINE_READS)
+
+/// Whether the campaign has naval mines, which came with Man the Guns. Needs `MINE_READS`.
 pub fn has_naval_mines(frame: record.derive.Frame) -> bool fails { record.Invalid } {
+    frame.check_reads(MINE_NEEDS)?
     let rows: Vec<record.tables.domains.presentation.SimulationFeatureRow> = frame.complete()?
     if rows.len() != 1 { fail record.Invalid { why: "naval mines DLC feature: the DLC mask needs one SimulationFeatures row" } }
     rows[0].dlc_mask & 0x10 != 0
