@@ -22,7 +22,8 @@ priv fn chart(on: record.file.Recording, kept: record.hour.Kept, line: record.ho
         given.lines.hour = hour
         return false
     }
-    if !same { given.lines = facts.kit.Lines.nothing(hour) }
+    // What could not be read is looked for again.
+    if !same || given.lines.lost { given.lines = facts.kit.Lines.nothing(hour) }
     given.dataset = dataset
     given.line = line.id
     given.reach = reach
@@ -30,7 +31,8 @@ priv fn chart(on: record.file.Recording, kept: record.hour.Kept, line: record.ho
     let frame = reach.at(began, ended, hour)
     let edge = std.num.max(facts.kit.step_start(facts.kit.step_of(frame.last, frame.shift), frame.shift), began.to_i64()).to_i32()
     make_blocks(on, kept, line, dataset, frame, edge, mut given.lines)?
-    if given.lines.edge != edge || given.lines.frame.shift != frame.shift || given.lines.version == 0 { open_step(on, kept, line, dataset, frame.shift, edge, mut given.lines)? }
+    let first = if edge > began { edge - 1 } else { edge }
+    if !given.lines.open_for.holds(first) || !given.lines.open_for.holds(frame.last) { open_step(on, kept, line, dataset, frame.shift, edge, mut given.lines)? }
     let settled = if reach.zoom is .Some(zoom) { hour >= zoom.1 } else { false }
     given.lines.drop_far(frame)
     given.lines.hour = hour
@@ -39,7 +41,7 @@ priv fn chart(on: record.file.Recording, kept: record.hour.Kept, line: record.ho
     given.lines.began = began
     given.lines.steps = (facts.kit.step_of(edge, frame.shift) - facts.kit.step_of(frame.first, frame.shift)).to_u64()
     // Behind the end of a zoomed stretch nothing changes any more.
-    given.lines.held = if settled { record.hour.Held { from: std.num.max(frame.last, began), until: std.i32.MAX } } else { record.hour.Held.at(hour) }
+    given.lines.held = if given.lines.lost { facts.kit.no_hour(hour) } else if settled { record.hour.Held { from: std.num.max(frame.last, began), until: std.i32.MAX } } else { record.hour.Held.at(hour) }
     true
 }
 
@@ -84,12 +86,14 @@ priv fn blocks_of(on: record.file.Recording, kept: record.hour.Kept, line: recor
     draw(on, kept, line, dataset, first, last, mut points)?
     points
 }
-/// The hours of the step that is not over at the asked hour, one by one, to its end.
+/// The hours of the step that is not over at the asked hour, one by one, to its end. Steps are taken together up to 64 hours, so that a
+/// chart that shows each hour is not read anew in every one.
 priv fn open_step(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, dataset: Dataset, shift: u32, edge: i32, mut lines: facts.kit.Lines) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let began = line.stretches[0].first
-    let first = if edge > began { edge - 1 } else { edge }
-    let last = std.num.min(facts.kit.step_start(facts.kit.step_of(edge, shift) + 1, shift) - 1, line.through().to_i64()).to_i32()
+    let across = std.num.max(shift, facts.kit.BLOCK_STEPS)
+    let step = facts.kit.step_of(edge, across)
+    let first = std.num.max(facts.kit.step_start(step, across) - 1, line.stretches[0].first.to_i64()).to_i32()
+    let last = std.num.min(facts.kit.step_start(step + 1, across) - 1, line.through().to_i64()).to_i32()
     let points = facts.kit.Points.new(first, last, .None)
     draw(on, kept, line, dataset, first, last, mut points)?
-    lines.take_open(move points, edge)
+    lines.take_open(move points)
 }

@@ -39,6 +39,7 @@ priv fn draw_stretch<D: Drawing>(on: record.file.Recording, kept: record.hour.Ke
     let start = std.num.max(held.directory.first, from - 1)
     let tables = facts.kit.Tables.none()
     tables.bring(on, kept, wanted, record.file.RunHour { run, hour: start })?
+    if tables.lacks(drawing.looks_at()) { out.lost = true }
     let end = last
     for table in wanted { if tables.stand_of(any_field(table)) != .Complete { if comes_after(held.directory, table.table, start, last) is .Some(hour) { end = std.num.min(end, std.num.max(hour - 1, from)) } } }
     let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table.table), fields: [record.file.Field.Value(field.column) for field in table.fields], rows: .All } for table in wanted]

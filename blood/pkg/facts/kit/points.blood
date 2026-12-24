@@ -19,6 +19,8 @@ pub struct Points {
     /// Every line is being put in anew; which of them were, by place.
     is_listing: bool
     listed: Vec<bool>
+    /// Something in these hours is in the file and could not be read.
+    lost: bool
 }
 /// A line where the drawing has come to: what it holds since an hour, and what the hours of the running step before that one came to.
 @derive(Copy)
@@ -26,7 +28,7 @@ struct Drawn { now: Reading, since: i32, sum: Sum, why: u32 }
 
 /// For the hours from `first` to `last`.
 fn Points.new(first: i32, last: i32, shift: Option<u32>) -> Points {
-    Points { hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [], is_listing: false, listed: [] }
+    Points { hour: first, first, last, shift, reasons: [], lights: [LightFrom { hour: first, light: .Lit }], places: Map.new(), keys: [], drawn: [], sums: [], whys: [], changes: [], is_listing: false, listed: [], lost: false }
 }
 
 /// The number of a reason. An hour has few different ones.

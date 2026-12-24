@@ -102,12 +102,11 @@ fn Block.line(block: Block, key: u64) -> Option<u64> {
     if at < block.keys.len() && block.keys[at] == key { .Some(at) } else { .None }
 }
 
-/// A line in the hours after the last whole step.
+/// A line in the hours after the last whole step, and in others beside them that are read with them. `Lines.entered` and
+/// `Lines.changes` leave those out, so there may be nothing of it.
 pub struct OpenLine {
     pub key: u64
-    /// What it held in the hour before them.
-    pub entered: Reading
-    /// Its changes since, by hour, also those that lie behind the asked hour: `Lines.changes` leaves them out.
+    /// By hour. The first is what it holds when they begin.
     changes: Vec<Change>
 }
 
@@ -124,17 +123,21 @@ pub struct Lines {
     pub steps: u64
     /// The first hour behind them.
     pub edge: i32
-    /// By key: the lines that hold something in the hour before `edge` or change after it.
+    /// By key.
     pub open: Vec<OpenLine>
-    /// From the hour before `edge` on, or from `edge` where that is the first of all: each change of it.
+    /// Each change of what is known, for the same hours.
     lights: Vec<LightFrom>
+    /// The hours that `open` is known for, `until` not included.
+    open_for: record.hour.Held
+    /// Something could not be read. It may be there the next time, so nothing of this is kept then.
+    lost: bool
     pub reasons: Vec<str>
     /// By shift and then by their place.
     blocks: Vec<Block>
     began: i32
 }
 fn Lines.nothing(hour: i32) -> Lines {
-    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], reasons: [], blocks: [], began: 0 }
+    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, reasons: [], blocks: [], began: 0 }
 }
 /// The place of the first block that does not come before this one.
 priv fn Lines.block_from(lines: Lines, at: i64, shift: u32) -> u64 { lines.blocks.view_of().partition_point({ block => block.shift < shift || (block.shift == shift && block.at < at) }) }
@@ -145,6 +148,7 @@ fn Lines.has_block(lines: Lines, at: i64, shift: u32) -> bool {
 /// Takes in whole steps that were drawn. Their reasons get the numbers that they have here.
 fn Lines.take_blocks(mut lines: Lines, move points: Points) {
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
+    lines.lost = lines.lost || points.lost
     for block in move points.into_blocks() {
         for extra in mut block.extras { if extra.why != NO_REASON { extra.why = numbers[extra.why.to_u64()] } }
         for held in mut block.lights { held.light = held.light.renumbered(numbers) }
@@ -227,18 +231,15 @@ priv fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Bloc
     }
     block
 }
-/// Takes in the hours of the step that is not over, from the hour before `edge` on, or from `edge` where that is the first of all.
-fn Lines.take_open(mut lines: Lines, move points: Points, edge: i32) {
+/// Takes in hours that were drawn one by one.
+fn Lines.take_open(mut lines: Lines, move points: Points) {
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
+    lines.lost = lines.lost || points.lost
     lines.lights = [LightFrom { hour: held.hour, light: held.light.renumbered(numbers) } for held in points.lights]
+    lines.open_for = record.hour.Held { from: points.first, until: points.last.saturating_add(1) }
     let order: Vec<u64> = [line for line in 0..points.keys.len()]
     order.sort_by_key { line => points.keys[line] }
-    lines.open.clear()
-    for line in order {
-        let own = OpenLine { key: points.keys[line], entered: .Absent, changes: Vec.with_capacity(points.changes[line].len()) }
-        for change in points.changes[line] { if change.hour < edge { own.entered = change.reading.renumbered(numbers) } else { own.changes.push(Change { hour: change.hour, reading: change.reading.renumbered(numbers) }) } }
-        if own.entered != .Absent || !own.changes.is_empty() { lines.open.push(move own) }
-    }
+    lines.open = [OpenLine { key: points.keys[line], changes: [Change { hour: change.hour, reading: change.reading.renumbered(numbers) } for change in points.changes[line]] } for line in order if !points.changes[line].is_empty()]
 }
 
 /// Every key that shows anything in the whole steps of the frame, in rising order.
@@ -302,19 +303,23 @@ fn cover_of(lights: [LightFrom], first: i32, last: i32) -> Cover {
     }
     cover
 }
-/// The changes of an open line up to the hour of the answer.
+/// What an open line held in the hour before `edge`.
+pub fn Lines.entered(lines: Lines, line: u64) -> Reading { lines.reading(line, lines.edge - 1) }
+/// Its changes from `edge` on up to the hour of the answer.
 pub fn Lines.changes(lines: Lines, line: u64) -> [Change] from { lines } {
     let changes = lines.open[line].changes.view_of()
-    changes[..changes.partition_point({ change => change.hour <= lines.frame.last })]
+    changes[changes.partition_point({ change => change.hour < lines.edge })..changes.partition_point({ change => change.hour <= lines.frame.last })]
 }
 /// What an open line holds at an hour from the one before `edge` on.
 pub fn Lines.reading(lines: Lines, line: u64, hour: i32) -> Reading {
     let changes = lines.open[line].changes.view_of()
     let before = changes.partition_point({ change => change.hour <= hour })
-    if before == 0 { lines.open[line].entered } else { changes[before - 1].reading }
+    if before == 0 { .Absent } else { changes[before - 1].reading }
 }
-/// The changes of what is known, from the hour before `edge` on (that of the first is the one before) up to the hour of the answer.
+/// What was known in the hour before `edge`, or in `edge` where that is the first of all, and each change of it up to the hour of the
+/// answer.
 pub fn Lines.open_lights(lines: Lines) -> [LightFrom] from { lines } {
     let lights = lines.lights.view_of()
-    lights[..lights.partition_point({ held => held.hour <= lines.frame.last })]
+    let first = std.num.max(lines.edge - 1, lines.open_for.from)
+    lights[std.num.max(lights.partition_point({ held => held.hour <= first }), 1) - 1..lights.partition_point({ held => held.hour <= lines.frame.last })]
 }
