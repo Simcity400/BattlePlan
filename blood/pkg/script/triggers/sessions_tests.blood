@@ -91,6 +91,12 @@ test "trucks and random numbers that an effect writes into a variable" {
         assert if e.temp_value("n") is .Some(.Ok(value)) { value } else { -1 } == wanted
     }
     assert (try e.description_supply_temp(given, sample_items("x = { var = n type = train }")[0], ger, .Ok(0))) is .Err(_)
+    // Two draws of the same seed: whole numbers between the bounds, and the second one differs.
+    e.description_random_temp(given, sample_items("x = { var = r min = 10 max = 10000 integer = yes }")[0], ger)?
+    let first = if e.temp_value("r") is .Some(.Ok(value)) { value } else { -1 }
+    e.description_random_temp(given, sample_items("x = { var = r min = 10 max = 10000 integer = yes }")[0], ger)?
+    let second = if e.temp_value("r") is .Some(.Ok(value)) { value } else { -1 }
+    assert first >= 1_000_000 && first <= 1_000_000_000 && first % 100_000 == 0 && second >= 1_000_000 && second != first
 }
 
 test "a character's name comes before a number of the same spelling" {
