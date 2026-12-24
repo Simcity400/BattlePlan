@@ -1,0 +1,313 @@
+/// Lays meters out: the lines and the chips on them, the columns, and the rows that are seen.
+namespace widget.meter
+
+/// A row that is seen. `index`: its number among the rows. `folded`: for a heading that a click folds or opens.
+/// `made`: another number whenever the row was laid out anew. `later`: its place among the rows of the next hour.
+priv struct MeterPlaced { index: u64, key: value.RowKey, top: f32, height: f32, is_heading: bool, is_focused: bool, is_hovered: bool, folded: Option<bool>, row: Laid, chip: Option<ChipSpot>, keys: RowKeys, made: u64, later: Option<u64> = .None }
+/// The keys under which a row is drawn.
+@derive(Copy)
+priv struct RowKeys { slot: draw.marks.Key, marks: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key }
+priv fn row_keys(row: value.RowKey) -> RowKeys { RowKeys { slot: row_slot(row), marks: draw.marks.Key.of(("meter", "marks", row.text.clone())), group: draw.marks.Key.of(("meter", "group", row.text.clone())), node: draw.marks.Key.of(("meter", "node", row.text.clone())) } }
+impl widget.family.Keyed for Row {
+    fn row_key(row: Row) -> view value.RowKey { row.key }
+    fn blank() -> Row { Row { key: value.RowKey.of(""), who: Who { name: .Absent { gap: .Pending, reason: value.Reason.of("-") }, art: .None }, of: .Heading { count: .None, caption: .None } } }
+}
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout.
+pub struct Layout {
+    priv stamp: draw.marks.Stamp
+    priv spec: Spec
+    priv shape: draw.marks.Stamp
+    priv folds: Vec<value.RowKey>
+    pub body: draw.marks.Rect
+    /// Where the rows are; a wide body leaves room beside them.
+    priv lane: draw.marks.Rect
+    priv columns: Columns
+    /// Where each row begins, and how high it is: nothing for one that is folded away.
+    priv tops: Vec<(f32, f32)>
+    priv starts: Vec<f32>
+    priv rows_top: f32
+    priv viewport: f32
+    priv window: f32
+    priv extent: f32
+    priv scroll: f32
+    priv visible: Vec<MeterPlaced>
+    /// Something was folded or opened just now.
+    priv is_folding: bool
+    /// The keys of all rows, as places that can be hit and as slots.
+    priv hits: Vec<draw.marks.Key>
+    priv slots: Vec<draw.marks.Key>
+    /// What the next layout takes over: the rows as they were seen, what was worked out of them, and where their lines began.
+    priv turn: u64
+    priv is_open: bool
+    priv form: value.format.Shared
+    priv rows: Vec<Row>
+    priv next_rows: Vec<Row>
+    priv next_form: Option<(value.format.Shared, Spec)>
+    priv facts: Vec<Option<Facts>>
+    priv lines: Lines
+    priv widths: Vec<Option<RowWidths>>
+    priv measured: Vec<u64>
+    priv widest: Widths
+    priv base: Columns
+}
+priv fn lane_rect(l: Layout, i: u64) -> draw.marks.Rect {
+    let y = l.rows_top + l.tops[i].0 - l.scroll
+    let own = if l.lines.chips[i] is .Some(spot) { l.lane.with_x(spot.x0, spot.x1) } else { l.lane }
+    own.with_y(y, y + l.tops[i].1)
+}
+
+/// Which columns the rows declare. Only between hours with the same ones a note stays short.
+priv fn shape_of(meters: Meters) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    let most: u64 = 0
+    let (has_short, has_chips) = (false, false)
+    let labels: Set<str> = Set.new()
+    for row in meters.rows {
+        if row.of is .Meter { ticks, .. } { most = std.num.max(most, ticks.len()) }
+        if row.of is .Chip { .. } { has_chips = true }
+        if row.short_note is .Some(_) { has_short = true }
+        for fact in row.facts { if labels.insert(fact.0.clone()) { d.text(fact.0) } }
+    }
+    draw.marks.Keyed.feed((most, has_short, has_chips), mut d)
+    d.stamp()
+}
+
+/// Where every row begins, and where the chips are on their lines.
+priv struct Lines { tops: Vec<(f32, f32)> = [], chips: Vec<Option<ChipSpot>> = [], extent: f32 = 0.0f32 }
+/// The line of chips that is being filled: its last chip, its top, and where the next one begins.
+@derive(Copy)
+priv struct OpenLine { last: u64, top: f32, x: f32 }
+priv fn end_line(mut chips: Vec<Option<ChipSpot>>, line: Option<OpenLine>) { if line is .Some(own) { if chips[own.last] is .Some(spot) { chips[own.last] = .Some(ChipSpot { is_last: true, ..spot }) } } }
+priv fn lay_lines(given: Given, height: f32, media: f32, from: f32, to: f32, look: ChipLook, cx: widget.core.Cx) -> Lines needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.meter
+    let meters = given.now
+    let own = Lines { tops: [], chips: Vec.filled(meters.rows.len(), .None), extent: 0.0 }
+    let line: Option<OpenLine> = .None
+    let y: f32 = 0.0
+    let is_shut = false
+    for i in 0..meters.rows.len() {
+        let row = meters.rows[i]
+        if row.is_heading() { is_shut = is_foldable(meters, i) && is_folded(given, row.key) } else if is_shut {
+            end_line(mut own.chips, line)
+            line = .None
+            own.tops.push((y, 0.0))
+            continue
+        }
+        let .Chip { line: name, words } = row.of else {
+            end_line(mut own.chips, line)
+            line = .None
+            let h = if row.is_heading() { st.section_height + st.section_after + if i > 0 { st.section_gap } else { 0.0 } } else { height }
+            own.tops.push((y, h))
+            y += h
+            continue
+        }
+        let w = chip_width(row, words, meters.spec, look, media, cx).min(to - from)
+        let (is_first, top, x) = (true, y, from)
+        let is_same = if line is .Some(before) { if meters.rows[before.last].of is .Chip { line: held, .. } { held == name } else { false } } else { false }
+        if line is .Some(before) { if is_same {
+            is_first = false
+            top = before.top
+            x = before.x
+            if x > from && x + w > to { top += height; x = from }
+        } else { end_line(mut own.chips, line) } }
+        own.chips[i] = .Some(ChipSpot { x0: x, x1: x + w, is_first, is_last: false, look })
+        own.tops.push((top, height))
+        line = .Some(OpenLine { last: i, top, x: x + w + st.chip_gap })
+        y = top + height
+    }
+    end_line(mut own.chips, line)
+    own.extent = y
+    own
+}
+
+/// A note that has a shorter form and does not fit.
+priv fn is_too_wide(row: Row, short_note: Option<value.Value<value.Text>>, spec: Spec, room: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+    if short_note is .None { return false }
+    if row.note is .Some(note) { cx.width(said_of(note, spec.note_label).drawn, cx.styles.meter.note_font) > room } else { false }
+}
+/// Whether names beside flags fit, each with its own room.
+priv struct Names { names: Vec<str> = [], rooms: Vec<f32> = [] }
+priv fn Names.add(mut own: Names, name: value.Value<value.Text>, room: f32) needs { value.missing.Met } {
+    own.names.push(widget.family.name_text(name).drawn.clone())
+    own.rooms.push(room.max(0.0))
+}
+priv fn Names.fit(own: Names, cx: widget.core.Cx) -> widget.core.FlagSet needs { draw.text.Measure } { cx.flag_set(own.names, own.rooms, cx.styles.meter.name_font) }
+
+/// Whether two rows are of the same kind and about the same, whatever their figures.
+priv fn is_about_alike(a: Row, b: Row) -> bool {
+    let is_same_kind = match a.of { .Heading { .. } => b.of is .Heading { .. }, .Meter { .. } => b.of is .Meter { .. }, .Chip { .. } => b.of is .Chip { .. } }
+    is_same_kind && a.key == b.key && a.who == b.who && a.pair == b.pair
+}
+priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
+    let out: Vec<Layout> = []
+    let .Some(own) = earlier else { return out }
+    out.push(own)
+    out
+}
+/// What still holds of the last layout. `is_steady`: it was drawn by the same rules in the same place. `is_formed`: the same is
+/// worked out of each row, and its figures are written in the same form. `names`: all rows are where they were and about the same. `is_next_steady`: the rules and
+/// the form of the next hour are the same.
+priv struct Old { is_steady: bool = false, is_formed: bool = false, names: bool = false, is_next_steady: bool = false, now: widget.family.Compared = widget.family.Compared {}, next: widget.family.Compared = widget.family.Compared {} }
+priv fn seen_beside(held: [Layout], given: Given, body: draw.marks.Rect) -> Old {
+    let old = Old {}
+    if held.is_empty() { return old }
+    let last = held[0]
+    old.is_steady = last.body == body && last.spec == given.now.spec
+    if !old.is_steady { return old }
+    old.is_formed = last.form == given.now.form && last.is_open == given.is_expanded
+    old.now = widget.family.compared(last.rows, given.now.rows)
+    old.names = old.now.in_place
+    if old.names { for i in 0..given.now.rows.len() { if !old.now.is_same[i] && !is_about_alike(last.rows[i], given.now.rows[i]) { old.names = false } } }
+    if given.next is .Some(next) { if last.next_form is .Some(was) {
+        old.is_next_steady = was.0 == next.form && was.1 == next.spec
+        old.next = widget.family.compared(last.next_rows, next.rows)
+    } } else { old.is_next_steady = last.next_form is .None }
+    old
+}
+
+/// Lays the body out. `earlier`: the last layout, as long as it counts.
+pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.meter
+    let meters = given.now
+    let spec = meters.spec
+    let body = room.rect
+    let presence = Presence.of(meters.rows)
+    let most = cx.styles.card.row_max_width
+    let lane = body.with_x(body.x0, body.x1.min(body.x0 + st.pad_x + most + st.pad_x))
+    let base = Columns { is_open: given.is_expanded, ..Columns.fit(presence, Widths {}, lane.width(), spec, cx) }
+    let x0 = (lane.x0 + st.pad_x).min(lane.x1)
+    let x1 = (lane.x1 - st.pad_x).max(x0)
+    let look = chip_look(x1 - x0, cx)
+    let owner = (x0, (x0 + if look.owner { st.chip_owner_width } else { base.media.0 }).min(x1))
+    let held = held_layout(move earlier)
+    let old = seen_beside(held, given, body)
+    let is_same = old.is_formed && old.now.all_same && held[0].folds == given.folds
+    let turn = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus)).bits
+    if !held.is_empty() { turn = draw.marks.Stamp.of((held[0].turn, turn)).bits }
+    let lines = if is_same { std.mem.replace(mut held[0].lines, Lines {}) } else { lay_lines(given, base.height, base.media.0, (owner.1 + st.name_gap).min(x1), x1, look, cx) }
+    let rows_top = body.y0 + st.pad_top
+    let viewport = (body.height() - st.pad_top - st.pad_bottom).max(0.0)
+    let stacked = widget.core.stack_rows(lines.tops, lines.extent, viewport, cx.styles.frame.row_tighten)
+    let tops = stacked.rows
+    let starts = [own.0 for own in tops]
+    let track = widget.core.Track.of(starts, stacked.extent, viewport)
+    let scroll = track.held(room.list.scroll.at())
+    let window = track.window(scroll)
+    let first: u64 = 0
+    while first < tops.len() && tops[first].0 + tops[first].1 <= scroll { first += 1 }
+    let end = first
+    while end < tops.len() && tops[end].0 < scroll + window { end += 1 }
+
+    let all: Vec<Option<Facts>> = []
+    let (is_simple, count) = (given.is_expanded && !presence.pair, meters.rows.len())
+    for i in 0..count {
+        if meters.rows[i].is_heading() { all.push(.None); continue }
+        if meters.rows[i].of is .Chip { .. } { is_simple = false }
+        if old.is_formed && old.now.is_same[i] { all.push(std.mem.replace(mut held[0].facts[old.now.at[i]], .None)); continue }
+        let facts = meter_facts(meters, i)
+        if !given.is_expanded {
+            if meters.rows[i].pair is .Some(_) { facts.short_note = .None }
+            if !facts.ticks.is_empty() { facts.style = .Value }
+        }
+        all.push(.Some(facts))
+    }
+    let measured = [i for i in 0..count if (is_simple || i >= first && i < end) && meters.rows[i].of is .Meter { .. }]
+    let each: Vec<Option<RowWidths>> = Vec.filled(count, .None)
+    for i in 0..count { if old.is_formed && old.now.is_same[i] { each[i] = held[0].widths[old.now.at[i]] } }
+    for i in measured { if each[i] is .None { if all[i] is .Some(known) { each[i] = .Some(row_widths(meters.rows[i], known, spec, cx)) } } }
+    let named: Option<Widths> = if old.names && held[0].measured == measured { .Some(held[0].widest) } else { .None }
+    let widths = widest_of(meters.rows, each, measured, named, cx)
+    let columns = Columns { is_open: given.is_expanded, ..Columns.fit(presence, widths, lane.width(), spec, cx) }
+    let natural_w = most
+    if is_simple {
+        let media: f32 = if presence.media { columns.media.0 + st.media_gap } else { 0.0 }
+        let note: f32 = if presence.note { st.note_width + st.note_gap } else { 0.0 }
+        natural_w = (media + widths.name.max(widths.sub).ceil() + st.name_gap + st.figure_gap + columns.figure + note + cx.styles.frame.named_plot_least).max(cx.styles.card.two_column_min).min(most)
+    }
+    // A note that was short stays short, and is short already when it will have to be.
+    let shape = if is_same { held[0].shape } else { shape_of(meters) }
+    if columns.note > 0.0 {
+        if !held.is_empty() { let last = held[0]; if last.body == body && last.spec == spec && last.shape == shape && last.columns.is_short && last.columns.note == columns.note { columns.is_short = true } }
+        for i in 0..count { if !columns.is_short { if all[i] is .Some(facts) { if is_too_wide(meters.rows[i], facts.short_note, spec, columns.note, cx) { columns.is_short = true } } } }
+        if given.next is .Some(next) { for row in next.rows { if !columns.is_short && !row.is_heading() { if is_too_wide(row, row.short_note, next.spec, columns.note, cx) { columns.is_short = true } } } }
+    }
+    let (listed, owners, pairs) = (Names {}, Names {}, Names {})
+    let media_room: f32 = if base.media.0 > 0.0 { base.media.0 + st.media_gap } else { 0.0 }
+    let has_chips = lines.chips.any({ spot => spot is .Some(_) })
+    let is_fitted = old.names && (is_same || !has_chips) && held[0].base == base && held[0].columns.name == columns.name
+    if !is_fitted { for i in 0..count {
+        let row = meters.rows[i]
+        if row.is_heading() { continue }
+        if lines.chips[i] is .Some(spot) {
+            if spot.is_first && look.owner && has_flag(row.who.art) { owners.add(row.who.name, owner.1 - owner.0 - media_room) }
+            if look.names { if row.pair is .Some(pair) { if has_flag(pair.art) { pairs.add(pair.name, spot.x1 - spot.x0 - base.media.0 - st.media_gap) } } }
+        } else if flagged_name(row) is .Some(name) { listed.add(name, columns.name) }
+    } }
+    columns.names = if is_fitted { held[0].columns.names } else { listed.fit(cx) }
+    columns.chip_names = if is_fitted { held[0].columns.chip_names } else if owners.fit(cx) is .Named && pairs.fit(cx) is .Named { .Named } else { .Bare }
+    let chip_columns = Columns { chip_names: columns.chip_names, ..base }
+
+    let hits = if old.now.in_place { std.mem.replace(mut held[0].hits, []) } else { [meter_key(row.key) for row in meters.rows] }
+    let slots = if old.now.in_place { std.mem.replace(mut held[0].slots, []) } else { [row_slot(row.key) for row in meters.rows] }
+    let is_kept = old.is_formed && old.is_next_steady && held[0].shape == shape && held[0].columns == columns && held[0].base == base
+    let from: u64 = 0
+    let visible: Vec<MeterPlaced> = []
+    for i in first..end {
+        let (top, height) = tops[i]
+        if height <= 0.0 { continue }
+        let row = meters.rows[i]
+        let key = hits[i]
+        let folded: Option<bool> = if is_foldable(meters, i) && row.is_heading() { .Some(is_folded(given, row.key)) } else { .None }
+        let laid = Laid { seen: widget.core.Seen.new() }
+        let later = place_ahead(given, i)
+        let found: Option<u64> = .None
+        if is_kept && old.now.is_same[i] {
+            let was = old.now.at[i]
+            for k in from..held[0].visible.len() { if held[0].visible[k].index == was { found = .Some(k); from = k + 1; break } }
+        }
+        if found is .Some(k) {
+            let before = held[0].visible[k]
+            let is_later_same = if later is .Some(j) { before.later is .Some(_) && old.next.is_same[j] && before.later == .Some(old.next.at[j]) } else { before.later is .None }
+            if !(is_later_same && before.height == height && before.folded == folded && before.chip == lines.chips[i]) { found = .None }
+        }
+        if found is .Some(k) {
+            let own = std.mem.replace(mut held[0].visible[k], no_row())
+            visible.push(MeterPlaced { index: i, top, is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), later, ..own })
+            continue
+        }
+        if all[i] is .Some(facts) {
+            if lines.chips[i] is .Some(spot) { laid = place_chip(row, facts, spot, owner, chip_columns, spec, cx) } else { laid = place_meter(row, facts, facts_ahead(given, later), (x0, x1), columns, spec, cx) }
+        } else { laid = place_heading(row, (x0, x1), height, folded, cx) }
+        visible.push(MeterPlaced { index: i, key: row.key.clone(), top, height, is_heading: row.is_heading(), is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), folded, made: turn, row: laid, chip: lines.chips[i], keys: row_keys(row.key), later })
+    }
+    let is_folding = !held.is_empty() && held[0].folds != given.folds
+    let l = Layout {
+        stamp: given.stamp
+        spec: if old.is_steady { std.mem.replace(mut held[0].spec, Spec { label: "" }) } else { spec.clone() }, shape, folds: given.folds.clone(), body, lane, columns, tops, starts, rows_top, viewport, window, extent: stacked.extent, scroll, visible, is_folding
+        hits, slots, turn, is_open: given.is_expanded, form: meters.form, rows: [], next_rows: [], next_form: .None, facts: all, lines, widths: each, measured, widest: widths, base
+    }
+    l.rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].rows, []), meters.rows, old.now) } else { meters.rows.clone() }
+    if given.next is .Some(next) {
+        l.next_rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) } else { next.rows.clone() }
+        l.next_form = .Some((next.form, next.spec.clone()))
+    }
+    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })) }
+    if !l.visible.is_empty() { laid.natural = .Some(widget.core.Natural { width: .Some(st.pad_x + natural_w + st.pad_x), height: .Some(l.extent + st.pad_top + st.pad_bottom) }) }
+    (laid, l)
+}
+/// Where the same row is at the next hour.
+priv fn place_ahead(given: Given, i: u64) -> Option<u64> {
+    let .Some(next) = given.next else { return .None }
+    let key = given.now.rows[i].key
+    if i < next.rows.len() && next.rows[i].key == key { .Some(i) } else { next.position(key) }
+}
+priv fn facts_ahead(given: Given, at: Option<u64>) -> Option<Facts> needs { value.missing.Met } {
+    let .Some(next) = given.next else { return .None }
+    if at is .Some(j) { if !next.rows[j].is_heading() { return .Some(meter_facts(next, j)) } }
+    .None
+}
+/// What stands for a row that was taken over.
+priv fn no_row() -> MeterPlaced {
+    let none = draw.marks.Key {}
+    MeterPlaced { index: widget.family.NOWHERE, key: value.RowKey.of(""), top: 0.0, height: 0.0, is_heading: false, is_focused: false, is_hovered: false, folded: .None, row: Laid { seen: widget.core.Seen.new() }, chip: .None, keys: RowKeys { slot: none, marks: none, group: none, node: none }, made: 0 }
+}

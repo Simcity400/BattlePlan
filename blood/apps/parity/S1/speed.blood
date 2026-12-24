@@ -53,13 +53,14 @@ fn costs_of(given: script.triggers.Given, texts: content.texts.localisation.Loca
 priv fn once(given: script.triggers.Given, texts: content.texts.localisation.Localisation, items: [content.parser.Item], question: script.triggers.Question, scopes: script.triggers.Scopes, way: u64) {
     let e = script.triggers.Evaluator.new()
     let host = Made {}
+    let nothing: u64 = 0
     match way {
         0 => { let _ = e.evaluate(given, items, scopes) }
         1 => { let _ = e.evaluate_colour(given, items, scopes, []) }
-        2 => { let _ = e.describe_lines(given, items, mut host, texts, scopes, 0, 1) }
+        2 => { let _ = e.describe_lines(given, items, host, mut nothing, texts, scopes, 0, 1) }
         3 => { let _ = e.ask(given, question, scopes) }
         4 => { let _ = e.ask_colour(given, question, scopes, []) }
-        _ => { let _ = e.ask_lines(given, question, mut host, texts, scopes, 0, 1) }
+        _ => { let _ = e.ask_lines(given, question, host, mut nothing, texts, scopes, 0, 1) }
     }
 }
 

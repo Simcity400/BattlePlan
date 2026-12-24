@@ -69,8 +69,9 @@ priv fn group_of(inputs: FlagInputs, owner: u32) -> str fails { record.Invalid }
 /// The tag of the country without a number.
 pub fn reserved_tag(frame: record.derive.Frame) -> str fails { record.Invalid } {
     frame.check_reads(NEEDS)?
-    text(reserved_row(frame)?.tag, "reserved country tag")?
+    reserved_tag_of(reserved_row(frame)?)?
 }
+pub fn reserved_tag_of(row: record.tables.domains.presentation.ReservedCountryNamingRow) -> str fails { record.Invalid } { text(row.tag, "reserved country tag")? }
 priv fn reserved_reference(row: record.tables.domains.presentation.ReservedCountryNamingRow) -> i32 fails { record.Invalid } {
     let .Some(reference) = row.original_tag_reference.require("original tag reference of reserved country naming")? else { fail record.Invalid { why: "original tag reference of reserved country naming capture refused" } }
     reference
@@ -78,11 +79,16 @@ priv fn reserved_reference(row: record.tables.domains.presentation.ReservedCount
 /// The tag that a country began with, by slot.
 pub fn original_or_own_tag(frame: record.derive.Frame, slot: u32) -> str fails { record.Invalid } {
     frame.check_reads(NEEDS)?
+    let numbers = numbers_there(frame)?
+    original_tag_among(InFrame { frame, numbers }, slot)?
+}
+/// The same out of rows that somebody holds.
+pub fn original_tag_among<R: CountryRows>(from_: R, slot: u32) -> str fails { record.Invalid } {
     if slot != 0 {
-        let rows = original_rows(frame, slot)?
+        let rows = original_rows_among(from_, slot)?
         return record.tables.country.original_tag(rows.country, rows.appearance)?
     }
-    let row = reserved_row(frame)?
+    let row = from_.reserved_naming()?
     if reserved_reference(row)? <= 0 { return text(row.tag, "reserved original-or-own tag")? }
     let .Some(tag) = row.original_tag.require("original tag of reserved country naming")? else { fail record.Invalid { why: "original tag of reserved country naming capture refused" } }
     text(tag, "reserved original-or-own tag")?
@@ -99,11 +105,18 @@ pub fn original_or_own_reference(frame: record.derive.Frame, slot: u32) -> i32 f
 pub struct OriginalRows { pub country: record.tables.domains.world.CountryRow, pub appearance: record.tables.domains.presentation.CountryAppearanceRow }
 pub fn original_rows(frame: record.derive.Frame, slot: u32) -> OriginalRows fails { record.Invalid } {
     frame.check_reads(NEEDS)?
+    let numbers = numbers_there(frame)?
+    original_rows_among(InFrame { frame, numbers }, slot)?
+}
+/// The number of each slot, as far as the countries are there. When two claim a slot the later row counts.
+priv fn numbers_there(frame: record.derive.Frame) -> std.BTreeMap<u32, u32> fails { record.Invalid } {
     let countries: record.derive.Available<record.tables.domains.world.CountryRow> = frame.available()?
-    let found: Option<record.tables.domains.world.CountryRow> = .None
-    for row in countries.rows { if row.canonical_slot == slot { found = .Some(row.clone()) } }
-    let .Some(country) = found else { fail record.Invalid { why: if countries.complete { "country slot $slot has no Countries row" } else { "countries is incomplete this hour: a country is unknown" } } }
-    let row = find_row<record.tables.domains.presentation.CountryAppearanceRow>(frame, country.id.to_u64())?
-    let .Some(appearance) = row else { fail record.Invalid { why: if frame.is_complete(.CountryAppearance) { "country slot $slot has no country appearance row" } else { "country appearance is incomplete this hour: a country is unknown" } } }
-    OriginalRows { country: country.clone(), appearance: appearance.clone() }
+    let numbers: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for row in countries.rows { numbers.insert(row.canonical_slot, row.id) }
+    numbers
+}
+priv fn original_rows_among<R: CountryRows>(from_: R, slot: u32) -> OriginalRows fails { record.Invalid } {
+    let .Some(country) = from_.country_row(slot)? else { fail record.Invalid { why: if from_.is_complete(.Countries) { "country slot $slot has no Countries row" } else { "countries is incomplete this hour: a country is unknown" } } }
+    let .Some(appearance) = from_.appearance_row(country.id)? else { fail record.Invalid { why: if from_.is_complete(.CountryAppearance) { "country slot $slot has no country appearance row" } else { "country appearance is incomplete this hour: a country is unknown" } } }
+    OriginalRows { country, appearance }
 }

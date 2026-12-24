@@ -70,7 +70,18 @@ pub struct LayerSet {
 pub fn LayerSet.of(options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
     let needed = Vec.filled(LAYER_COUNT, false)
     for at in 0..LAYER_COUNT { if Layer.of(at).shows(options, camera, limits) { need(Layer.of(at), mut needed) } }
-    let set = LayerSet { layers: [], reads: [], refused: [], report: options.report }
+    LayerSet.with(needed, options, camera, limits, options.report)
+}
+
+/// One layer by itself, whether it is shown or not, with those that it needs: for hours that playing passes over.
+pub fn LayerSet.only(layer: Layer, options: MapOptions, camera: Heights, limits: Limits) -> LayerSet {
+    let needed = Vec.filled(LAYER_COUNT, false)
+    need(layer, mut needed)
+    LayerSet.with(needed, options, camera, limits, false)
+}
+
+priv fn LayerSet.with(needed: [bool], options: MapOptions, camera: Heights, limits: Limits, report: bool) -> LayerSet {
+    let set = LayerSet { layers: [], reads: [], refused: [], report }
     for at in 0..LAYER_COUNT {
         if !needed[at] { continue }
         let layer = Layer.of(at)

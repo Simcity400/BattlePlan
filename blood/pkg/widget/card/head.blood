@@ -1,0 +1,394 @@
+/// The head of a card: a person with skills and a badge, one large figure with readings below it, or figures in columns.
+namespace widget.card
+
+priv struct HeroPlaced { key: str, rect: draw.marks.Rect, is_focused: bool, is_hovered: bool, laid: CardLaid }
+/// `playback`: the track of a campaign's length, and how much of it was played.
+priv struct CardHead { height: f32, playback: Option<(draw.marks.Rect, f32)> = .None, flag: Option<(draw.marks.Rect, str, CardLaid)> = .None, profile: Option<(draw.marks.Rect, CardLaid)> = .None, heroes: Vec<HeroPlaced> = [] }
+priv const NO_SIZE: (f32, f32) = (0.0, 0.0)
+/// Where the pieces of a head are. `portrait`: the size of the picture.
+priv struct HeadPlaces { height: f32, profile: Option<draw.marks.Rect> = .None, meter: Option<draw.marks.Rect> = .None, heroes: Vec<draw.marks.Rect>, is_narrow: bool = false, portrait: (f32, f32) = NO_SIZE }
+
+priv fn card_size(body: draw.marks.Rect, cx: widget.core.Cx) -> widget.core.Size { let st = cx.styles.card; widget.core.Size.at(widget.core.padded_width(body, cx), st.wide_min, st.medium_min, st.compressed_min) }
+/// The left and the right edge of what is written.
+priv fn lane_of(body: draw.marks.Rect, most: f32, cx: widget.core.Cx) -> (f32, f32) {
+    let left = (body.x0 + cx.styles.card.pad_x).min(body.x1)
+    (left, (body.x1 - cx.styles.card.pad_x).max(left).min(left + most))
+}
+/// The battles below the skills, each a figure and a word.
+priv fn battle_parts(line: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in std.text.split(line, SUB_JOIN) {
+        let words = std.text.split(part, " ")
+        if words.len() < 2 { out.push((part.clone(), "")) } else { out.push((words[0].clone(), "${part[words[0].len() + 1..]}")) }
+    }
+    out
+}
+priv fn parts_width(parts: [(str, str)], cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.card
+    let sum: f32 = -0.0
+    for part in parts { sum += cx.width(part.0, st.battle_font) + if part.1.is_empty() { 0.0 } else { st.battle_word_gap + cx.width(part.1, st.battle_word_font) } }
+    sum + st.battle_gap * parts.len().saturating_sub(1).to_f32()
+}
+priv fn battles_width(line: value.Value<value.Text>, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let text = said_of(line, "Battles")
+    if text.look.is_missing() { return cx.width(text.drawn, cx.styles.missing.not_applicable_font) }
+    let parts = battle_parts(text.drawn)
+    parts_width(parts, cx).ceil()
+}
+priv fn skill_art(size: widget.core.Size, cx: widget.core.Cx) -> (f32, f32) { let st = cx.styles.card; if size is .Tiny { (st.skill_art_tiny_w, st.skill_art_tiny_h) } else { (st.skill_art_w, st.skill_art_h) } }
+priv fn hero_size(hero: Hero, size: widget.core.Size, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    match hero.look {
+        .Badge => match size { .Tiny => (st.badge_tiny_w, st.badge_tiny_h), .Compressed => (st.badge_compressed_w, st.badge_compressed_h), _ => (st.badge_w, st.badge_h) }
+        .Skill => {
+            let art = skill_art(size, cx)
+            (art.0 + st.skill_number_gap + cx.width(value.format.printed(hero.figure, hero.format).drawn, st.skill_font).ceil(), art.1.max(line_height(st.skill_font, cx)))
+        }
+        .Figure => (st.hero_min_width, st.hero_height)
+        .Reading(_) => (st.hero_min_width, st.section_height)
+    }
+}
+
+/// A portrait with its name, then the badge, then the skills with battles and a track below them; below each other where it is
+/// narrow.
+priv fn profile_places(card: Card, own: Profile, body: draw.marks.Rect, most: f32, cx: widget.core.Cx) -> HeadPlaces needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    let size = card_size(body, cx)
+    let (left, right) = lane_of(body, most, cx)
+    let has_meter = own.meter is .Some(_)
+    let sizes = [hero_size(hero, size, cx) for hero in card.heroes]
+    let badge = card.heroes.find_index { hero => hero.look is .Badge }
+    let skills = [k for k in 0..card.heroes.len() if !(card.heroes[k].look is .Badge)]
+    let skills_w: f32 = -0.0
+    let skill_h: f32 = 0.0
+    for k in skills { skills_w += sizes[k].0; skill_h = skill_h.max(sizes[k].1) }
+    skills_w += st.skill_gap * skills.len().saturating_sub(1).to_f32()
+    let battles_w: f32 = if own.line is .Some(line) { battles_width(line, cx) } else { 0.0 }
+    let line_h = line_height(st.battle_font, cx)
+    let block_w = skills_w.max(battles_w).max(if has_meter { st.profile_meter_min_width } else { 0.0 })
+    let block_h = skill_h + st.profile_row_gap + line_h
+    let meter_h: f32 = if has_meter { st.profile_row_gap + line_h } else { 0.0 }
+    let badge_size: (f32, f32) = if badge is .Some(k) { sizes[k] } else { (0.0, 0.0) }
+    let beside = right - block_w - st.profile_gap - if badge is .Some(_) { badge_size.0 + st.profile_gap } else { 0.0 }
+    let is_narrow = widget.core.padded_width(body, cx) < st.profile_narrow_below || beside - (left + st.portrait_w + st.profile_gap) < cx.width(said_of(own.name, "Name").drawn, st.profile_font)
+    let portrait = if size is .Tiny { (st.portrait_tiny_w, st.portrait_tiny_h) } else if is_narrow { (st.portrait_compressed_w, st.portrait_compressed_h) } else { (st.portrait_w, st.portrait_h) }
+    let top = st.profile_pad_top
+    let places = HeadPlaces { height: 0.0, heroes: Vec.filled(card.heroes.len(), draw.marks.Rect {}), is_narrow, portrait }
+    let (skills_x, skills_y): (f32, f32) = (left, 0.0)
+    if is_narrow {
+        let row_top = top + portrait.1 + st.profile_row_gap
+        let row_h = badge_size.1.max(block_h)
+        if badge is .Some(k) {
+            places.heroes[k] = draw.marks.Rect.from_size(left, row_top + draw.marks.midpoint(row_h, -badge_size.1).round(), badge_size.0, badge_size.1)
+            skills_x += badge_size.0 + st.profile_gap
+        }
+        skills_y = row_top + draw.marks.midpoint(row_h, -block_h).round()
+        let meter_top = row_top + row_h + st.profile_row_gap
+        if has_meter { places.meter = .Some(draw.marks.Rect.of(left, meter_top, right, meter_top + line_h)) }
+        places.profile = .Some(draw.marks.Rect.of(left, top, right, top + portrait.1))
+        places.height = (if has_meter { meter_top + line_h } else { row_top + row_h } + st.profile_pad_bottom).ceil()
+    } else {
+        let row_h = portrait.1.max(badge_size.1).max(block_h + meter_h)
+        skills_x = right - skills_w
+        skills_y = top + draw.marks.midpoint(row_h, -(block_h + meter_h)).round()
+        let meter_top = skills_y + block_h + st.profile_row_gap
+        if has_meter { places.meter = .Some(draw.marks.Rect.of(right - block_w, meter_top, right, meter_top + line_h)) }
+        let name_right = right - block_w - st.profile_gap
+        if badge is .Some(k) {
+            let x = name_right - badge_size.0
+            places.heroes[k] = draw.marks.Rect.from_size(x, top + draw.marks.midpoint(row_h, -badge_size.1).round(), badge_size.0, badge_size.1)
+            name_right = x - st.profile_gap
+        }
+        places.profile = .Some(draw.marks.Rect.of(left, top, name_right.max(left + portrait.0), top + row_h))
+        places.height = (top + row_h + st.profile_pad_bottom).ceil()
+    }
+    for k in skills {
+        places.heroes[k] = draw.marks.Rect.from_size(skills_x, skills_y + draw.marks.midpoint(skill_h, -sizes[k].1).round(), sizes[k].0, sizes[k].1)
+        skills_x += sizes[k].0 + st.skill_gap
+    }
+    places
+}
+/// Where the battles end, and their middle.
+priv fn battles_place(card: Card, own: Profile, places: HeadPlaces, cx: widget.core.Cx) -> Option<(f32, f32)> needs { draw.text.Measure, value.missing.Met } {
+    let (left, end, bottom) = (std.f32.MAX, -std.f32.MAX, -std.f32.MAX)
+    let has_skills = false
+    for k in 0..card.heroes.len() { if card.heroes[k].look is .Skill {
+        let rect = places.heroes[k]
+        has_skills = true
+        left = left.min(rect.x0)
+        end = end.max(rect.x1)
+        bottom = bottom.max(rect.y1)
+    } }
+    if !has_skills { return .None }
+    if places.is_narrow { end = end.max(left + if own.line is .Some(line) { battles_width(line, cx) } else { 0.0 }) }
+    .Some((end, bottom + cx.styles.card.profile_row_gap + half(line_height(cx.styles.card.battle_font, cx))))
+}
+
+/// How much of a campaign's length was played and not paused, where the head says that.
+priv fn playing_share(card: Card) -> Option<f32> {
+    if card.heroes.len() < 3 { return .None }
+    if card.heroes[1].look != .Reading(.Play) || card.heroes[2].look != .Reading(.Pause) { return .None }
+    let seconds: Vec<f64> = []
+    for i in 0..3u64 {
+        let hero = card.heroes[i]
+        if !(hero.format is .ClockSeconds) { return .None }
+        let .Known(x) = hero.figure else { return .None }
+        let n = x.approx_f64()
+        if n < 0.0 { return .None }
+        seconds.push(n)
+    }
+    let run = seconds[1] + seconds[2]
+    if seconds[0] > 0.0 && run > 0.0 { .Some((seconds[1] / run).to_f32()) } else { .None }
+}
+priv fn is_summary(heroes: [Hero]) -> bool {
+    if heroes.len() < 2 || !(heroes[0].look is .Figure) { return false }
+    for i in 1..heroes.len() { if !(heroes[i].look is .Reading(_)) { return false } }
+    true
+}
+/// One large figure and readings in columns below it.
+priv fn summary_places(card: Card, left: f32, right: f32, is_expanded: bool, mut playback: Option<(draw.marks.Rect, f32)>, cx: widget.core.Cx) -> HeadPlaces needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    let width = right - left
+    let first = st.hero_figure_y + half(line_height(st.hero_font, cx)) + st.hero_gap
+    if width > 0.0 { if playing_share(card) is .Some(share) {
+        let y = if is_expanded { first } else { first - draw.marks.midpoint(st.hero_gap, st.lead_bar_height) }
+        let track = draw.marks.Rect.from_size(left, y, width, st.lead_bar_height)
+        playback = .Some((track, share))
+        if is_expanded { first = track.y1 + st.hero_gap }
+    } }
+    let font = if is_expanded { st.lead_figure_font } else { cx.styles.table.figure_font }
+    let least: f32 = 1.0
+    for i in 1..card.heroes.len() {
+        let hero = card.heroes[i]
+        let sign: f32 = if is_expanded { st.chevron_size + st.gap } else { 0.0 }
+        let label = sign + cx.width(hero.label, st.label_font)
+        least = least.max(label.max(cx.width(value.format.printed(hero.figure, hero.format).drawn, font)) + st.gap)
+    }
+    let count = card.heroes.len() - 1
+    let columns = std.num.min(std.num.max((width / least).floor().to_u64(), 1), count)
+    let row = line_height(st.label_font, cx) + line_height(font, cx) + st.gap
+    let places = HeadPlaces { height: first + row * ((count + columns - 1) / columns).to_f32(), heroes: [draw.marks.Rect.from_size(left, 0.0, width, first)] }
+    let w = width / columns.to_f32()
+    for i in 0..count { places.heroes.push(draw.marks.Rect.from_size(left + (i % columns).to_f32() * w, first + (i / columns).to_f32() * row, w, row)) }
+    places
+}
+/// Figures beside each other, behind the flag.
+priv fn figure_places(card: Card, left: f32, right: f32, height: f32, cx: widget.core.Cx) -> HeadPlaces {
+    let st = cx.styles.card
+    let has_flag = card.flag is .Some(_) && right - left >= st.flag_column
+    let x0 = left + if has_flag { st.flag_column } else { 0.0 }
+    let n = card.heroes.len()
+    let room = (right - x0).max(0.0)
+    let per: u64 = if n == 0 { 1 } else { std.num.min(std.num.max((room / st.hero_min_width).floor().to_u64(), 1), n) }
+    let rows = st.hero_rows_count.to_u64()
+    if card.rows.is_empty() && n >= st.hero_split_least_count.to_u64() && n % rows == 0 && per >= n / rows && height - st.pad_top >= st.hero_height * rows.to_f32() { per = n / rows }
+    let column = room / per.to_f32()
+    let lines = (n + per - 1) / per
+    let places = HeadPlaces { height: if n == 0 && !has_flag { 0.0 } else { (std.num.max(lines, 1).to_f32() * st.hero_height).max(st.flag_top + st.flag_h) }, heroes: [] }
+    for k in 0..n {
+        let x = (x0 + (k % per).to_f32() * column).round()
+        places.heroes.push(draw.marks.Rect.of(x, (k / per).to_f32() * st.hero_height, (x + column).round().min(right), (k / per + 1).to_f32() * st.hero_height))
+    }
+    places
+}
+
+/// `column`: how wide one of two columns of rows is, where there are two.
+priv fn lay_head(given: Given, body: draw.marks.Rect, column: Option<f32>, list: widget.core.ListState, cx: widget.core.Cx) -> CardHead needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    let card = given.now
+    let (left, right) = lane_of(body, st.row_max_width, cx)
+    let size = card_size(body, cx)
+    let head = CardHead { height: 0.0 }
+    let places = HeadPlaces { height: 0.0, heroes: [] }
+    if card.profile is .Some(own) {
+        let most = st.row_max_width
+        if given.is_expanded { if column is .Some(w) { most = w + st.column_gap + w } }
+        places = profile_places(card, own, body, most, cx)
+        if places.profile is .Some(rect) {
+            let pen = new_pen()
+            draw_profile(mut pen, own, rect, battles_place(card, own, places, cx), places.portrait, size, cx)
+            if places.meter is .Some(span) { draw_profile_meter(mut pen, given, span, cx) }
+            head.profile = .Some((rect, pen.laid))
+        }
+    } else if is_summary(card.heroes) { places = summary_places(card, left, right, given.is_expanded, mut head.playback, cx) } else { places = figure_places(card, left, right, body.height(), cx) }
+    head.height = places.height
+    if card.profile is .None && right - left >= st.flag_column { if card.flag is .Some(art) {
+        let rect = draw.marks.Rect.from_size(left, st.flag_top, st.flag_w, st.flag_h)
+        let pen = new_pen()
+        put_art(mut pen, rect, art, cx.flag_radius(), "flag")
+        head.flag = .Some((rect, art.short.clone(), pen.laid))
+    } }
+    for k in 0..card.heroes.len() {
+        let key = Target.Hero(card.heroes[k].key.clone()).key()
+        let rect = places.heroes[k]
+        head.heroes.push(HeroPlaced { key: card.heroes[k].key.clone(), rect, is_focused: list.keyboard && list.focus == .Some(key), is_hovered: list.hover == .Some(key), laid: draw_hero(card.heroes[k], card.spec, rect, size, given.is_expanded, cx) })
+    }
+    head
+}
+
+priv fn draw_profile(mut pen: CardPen, own: Profile, rect: draw.marks.Rect, battles: Option<(f32, f32)>, portrait: (f32, f32), size: widget.core.Size, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    if own.art is .Some(art) { put_art(mut pen, draw.marks.Rect.from_size(rect.x0, rect.y0, portrait.0, portrait.1), art, st.art_radius, "portrait") }
+    let x = rect.x0 + (portrait.0 + st.profile_gap)
+    let width = (rect.x1 - x).max(0.0)
+    let (name_h, sub_h, state_h) = (line_height(st.profile_font, cx), line_height(st.sub_font, cx), line_height(st.state_font, cx))
+    let has_sub = own.sub is .Some(_) || own.sub_art is .Some(_)
+    let sub_room: f32 = if has_sub { sub_h } else { 0.0 }
+    let state_room: f32 = if own.state is .Some(_) { state_h } else { 0.0 }
+    let y = rect.y0 + draw.marks.midpoint(portrait.1, -(name_h + sub_room + state_room)).max(0.0).round()
+    let name = said_of(own.name, "Name")
+    let _ = put_words(mut pen, x, width, y + half(name_h), name, "title", Hand { font: st.profile_font, ink: cx.ink(st.title_ink) }, cx)
+    y += name_h
+    if own.sub is .Some(sub) {
+        let middle = y + half(sub_h)
+        let hand = Hand { font: st.sub_font, ink: cx.ink(st.sub_tertiary_ink) }
+        let words = said_of(sub, "Detail")
+        // A flag stands between the rank and what comes after it.
+        let parts = std.text.split(words.drawn, SUB_JOIN)
+        let flag: Option<value.Art> = if parts.len() > 1 && !(size is .Tiny) { own.sub_art.clone() } else { .None }
+        if flag is .Some(art) {
+            let rank = "${parts[0]}$SUB_JOIN"
+            let rest = "${words.drawn[rank.len()..]}"
+            let at = put_words(mut pen, x, width, middle, value.format.Formatted { drawn: rank, ..words.clone() }, "sub", hand, cx).1
+            put_art(mut pen, draw.marks.Rect.from_size(at, (middle - half(st.profile_flag_h)).round(), st.profile_flag_w, st.profile_flag_h), art, cx.flag_radius(), "owner flag")
+            at += st.profile_flag_w + st.sub_flag_gap
+            let _ = put_words(mut pen, at, x + width - at, middle, value.format.Formatted { drawn: rest, ..words.clone() }, "sub", hand, cx)
+        } else { let _ = put_words(mut pen, x, width, middle, words, "sub", hand, cx) }
+    }
+    y += sub_room
+    if own.state is .Some(state) { put_state(mut pen, x, width, y + half(state_h), state, cx) }
+    if own.line is .Some(line) { if battles is .Some(at) { draw_battles(mut pen, said_of(line, "Battles"), rect.x0, at.0, at.1, cx) } }
+    pen.laid.name = name.spoken.clone()
+    pen.laid.spoken = profile_speech(own)
+}
+priv fn draw_battles(mut pen: CardPen, text: value.format.Formatted, left: f32, right: f32, y: f32, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.card
+    if text.look.is_missing() {
+        let h = half(line_height(st.sub_font, cx))
+        let _ = put_missing(mut pen, draw.marks.Rect.of(left, y - h, right, y + h), text, true, cx)
+    } else {
+        let parts = battle_parts(text.drawn)
+        let x = right - parts_width(parts, cx)
+        for part in parts {
+            let figure = cx.shape(part.0, st.battle_font, .None)
+            let w = figure.width
+            put_line(mut pen, x, y, figure, cx.ink(st.battle_ink))
+            x += w
+            if !part.1.is_empty() {
+                x += st.battle_word_gap
+                let word = cx.shape(part.1, st.battle_word_font, .None)
+                let own = word.width
+                put_line(mut pen, x, y, word, cx.ink(st.battle_word_ink))
+                x += own
+            }
+            x += st.battle_gap
+        }
+    }
+    tell(mut pen, FACT_FIGURE, widget.family.Shown.of(text.look))
+}
+priv fn draw_profile_meter(mut pen: CardPen, given: Given, span: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    let meters = given.now.meters
+    let row = meters.rows[0]
+    let facts = widget.meter.meter_facts(meters, 0)
+    let middle = span.centre().y
+    let end = put_words(mut pen, span.x0, span.width(), middle, said_of(row.who.name, "Name"), "label", Hand { font: st.sub_font, ink: cx.ink(st.label_ink) }, cx).1
+    let columns = bare_columns(widget.meter.figure_width(facts, row, meters.spec, cx).ceil(), middle + middle, given.is_expanded)
+    let laid = widget.meter.place_meter(row, facts, later_meter(given, row.key), (end + st.profile_gap, span.x1), columns, meters.spec, cx)
+    put_meter(mut pen, laid.without_name())
+}
+/// The same meter at the next hour.
+priv fn later_meter(given: Given, key: value.RowKey) -> Option<widget.meter.Facts> needs { value.missing.Met } {
+    let .Some(next) = given.next else { return .None }
+    let .Some(at) = next.meters.position(key) else { return .None }
+    .Some(widget.meter.meter_facts(next.meters, at))
+}
+
+priv fn draw_hero(hero: Hero, spec: Spec, rect: draw.marks.Rect, size: widget.core.Size, is_expanded: bool, cx: widget.core.Cx) -> CardLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let said = hero_said(hero, spec)
+    let pen = new_pen()
+    match hero.look {
+        .Figure => draw_figure(mut pen, hero, said, rect, cx)
+        .Reading(icon) => draw_reading(mut pen, hero, said, icon, rect, is_expanded, cx)
+        .Skill => {
+            let st = cx.styles.card
+            let art = skill_art(size, cx)
+            if hero.art is .Some(own) { put_art(mut pen, draw.marks.Rect.from_size(rect.x0, (rect.centre().y - half(art.1)).round(), art.0, art.1), own, 0.0, "art") }
+            let _ = put_figure(mut pen, rect.with_x(rect.x0 + art.0 + st.skill_number_gap, rect.x1), said.figure.text, FACT_HERO_FIGURE, Hand { font: st.skill_font, ink: cx.ink(st.hero_ink) }, cx)
+        }
+        .Badge => draw_badge(mut pen, hero, said.figure.text, rect, cx)
+    }
+    pen.laid.name = hero.label.clone()
+    pen.laid.printed = said.figure.text.drawn.clone()
+    pen.laid.spoken = hero_speech(said)
+    pen.laid
+}
+priv fn put_label(mut pen: CardPen, label: str, x: f32, room: f32, y: f32, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let line = cx.fit_whole(label, cx.styles.card.label_font, room)
+    if !line.truncated && !line.glyphs.is_empty() { pen.laid.seen.shows(widget.core.Of.name(), label) }
+    put_line(mut pen, x, y, line, cx.ink(cx.styles.card.label_ink))
+}
+priv fn draw_reading(mut pen: CardPen, hero: Hero, said: HeroSaid, icon: draw.icons.Icon, rect: draw.marks.Rect, is_expanded: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.card
+    let label_h = line_height(st.label_font, cx)
+    let _ = put_figure(mut pen, draw.marks.Rect.of(rect.x0, rect.y0 + label_h, rect.x1, rect.y1 - st.gap), said.figure.text, FACT_HERO_FIGURE, Hand { font: if is_expanded { st.lead_figure_font } else { cx.styles.table.figure_font }, ink: cx.ink(st.hero_ink) }, cx)
+    let middle = rect.y0 + half(label_h)
+    let size = st.chevron_size
+    let x = rect.x0
+    if rect.width() - st.gap >= size + st.gap + cx.width(hero.label, st.label_font) {
+        let own = draw.marks.Rect.from_size(x, (middle - half(size)).round(), size, size)
+        put(mut pen, .Sign { rect: own, icon, ink: cx.ink(if icon is .Play { st.running_mark } else { st.label_ink }) })
+        x = own.x1 + st.gap
+    }
+    put_label(mut pen, hero.label, x, (rect.x1 - x - st.gap).max(0.0), middle, cx)
+}
+priv fn draw_badge(mut pen: CardPen, hero: Hero, text: value.format.Formatted, rect: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas } {
+    let st = cx.styles.card
+    let sprite: Option<draw.marks.Rect> = .None
+    if hero.art is .Some(art) {
+        if !widget.core.is_unavailable(art) {
+            put(mut pen, .Emblem { rect, art: art.clone() })
+            sprite = widget.core.fitted_art(rect, art)
+        }
+        tell(mut pen, "art", if widget.core.unshown(art) is .Some(_) { .Missing } else { .Exact })
+    }
+    if text.look.is_missing() { let _ = put_missing(mut pen, rect, text, false, cx) } else {
+        let centre = rect.centre()
+        if sprite is .Some(on) { centre = draw.marks.Point { x: on.x0 + on.width() * st.badge_centre_x_ratio, y: on.y0 + on.height() * st.badge_centre_y_ratio } }
+        let line = cx.shape(text.drawn, st.badge_font, .None)
+        let x = (centre.x - half(line.width)).round()
+        let edge = cx.hairline()
+        put_line(mut pen, x + edge, centre.y + edge, line.clone(), cx.ink(st.badge_edge_ink))
+        put_line(mut pen, x, centre.y, line, cx.ink(st.badge_face_ink))
+    }
+    tell(mut pen, FACT_HERO_FIGURE, widget.family.Shown.of(text.look))
+}
+priv fn draw_figure(mut pen: CardPen, hero: Hero, said: HeroSaid, rect: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.card
+    let (x, y) = (rect.x0, rect.y0)
+    let width = (rect.width() - st.hero_gap).max(0.0)
+    let x1 = x + width
+    put_label(mut pen, hero.label, x, width, y + st.hero_label_y, cx)
+    tell(mut pen, "label", .Exact)
+    let tall = half(line_height(st.hero_font, cx))
+    let _ = put_figure(mut pen, draw.marks.Rect.of(x, y + st.hero_figure_y - tall, x1, y + st.hero_figure_y + tall), said.figure.text, FACT_HERO_FIGURE, Hand { font: st.hero_font, ink: cx.ink(st.hero_ink) }, cx)
+    let .Some(change) = said.change else { return }
+    let middle = y + st.hero_delta_y
+    let end = x
+    if change.text.look.is_missing() {
+        let h = half(line_height(st.label_font, cx))
+        end = put_missing(mut pen, draw.marks.Rect.of(x, middle - h, x1, middle + h), change.text, false, cx).1
+    } else {
+        let at = x
+        if change.figure is .Known(by) { if by != value.number.Fixed.ZERO {
+            put_triangle(mut pen, x, middle, by > value.number.Fixed.ZERO, cx)
+            at += st.triangle_width + st.triangle_gap
+        } }
+        let line = cx.fit_whole(change.text.drawn, st.label_font, (x1 - at).max(0.0))
+        end = at + line.width
+        put_line(mut pen, at, middle, line, cx.ink(st.delta_ink))
+    }
+    tell(mut pen, FACT_CHANGE, widget.family.Shown.of(change.text.look))
+    let label = cx.shape(change.label, st.label_font, .None)
+    if end + st.change_gap + label.width <= x1 { put_line(mut pen, end + st.change_gap, middle, label, cx.ink(st.change_ink)) }
+}

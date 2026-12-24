@@ -142,7 +142,7 @@ priv fn Code.meaning_of(code: Code, node: Node, words: content.script.Vocabulary
     let .Some(own) = node.key else { return (.Keyless, .None) }
     let word = code.text(node.word)
     if word.len() > 0 {
-        let coded = words.trigger(word) catch { _ => return (.Open, .None) }
+        let coded = words.trigger(word) catch { content.Refused { .. } => return (.Open, .None) }
         if coded is .Some(token) { return (.Coded { token, mask: mask_of(words, token) }, .None) }
     }
     if node.held is .Entries(_) {

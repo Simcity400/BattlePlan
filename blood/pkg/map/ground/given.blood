@@ -1,0 +1,69 @@
+/// What a view lends to the passes of the ground, and how what they need reaches the card.
+///
+/// A picture goes through three steps. `prepare` works out what the camera changed and puts it among the constants and the writes.
+/// `bind` ties buffers and pictures to the passes; with the same ones as before it does nothing, so a list of commands that was
+/// finished ahead stays right. Then each pass records its draws. Nothing here takes memory once a view has drawn its first pictures.
+namespace map.ground
+
+/// Who looks, and at which copies of the map.
+@derive(Copy)
+pub struct Seen {
+    pub camera: map.base.Camera
+    /// Width and height of the picture that was asked for, whatever size the world is drawn in.
+    pub size: [u32; 2]
+    /// How far to the east each visible copy lies: `copies_in_view`.
+    pub copies: [f32]
+    /// The light's matrices when shadows fall in this picture.
+    pub shadows: Option<Shadows>
+}
+
+@derive(Copy, Eq)
+pub struct Shadows {
+    /// From the world to what the light sees.
+    pub cast: [[f32; 4]; 4]
+    /// From the world to a texel of that.
+    pub received: [[f32; 4]; 4]
+}
+
+/// How the view draws. Other pipelines are needed when one of these changes.
+@derive(Copy, Eq)
+pub struct Quality {
+    pub samples: u32 = 1
+    pub high_shaders: bool = true
+    pub reflections: bool = true
+}
+
+/// What pipelines are made on and from.
+@derive(Copy)
+pub struct Opening {
+    pub card: view wgpu.Card
+    pub passes: view shade.Passes
+    pub shaders: view shade.Store
+    pub basis: view map.world.Basis
+    pub quality: Quality
+}
+
+/// The pictures of a view that change with the hour. They keep their places on the card, and only what lies in them changes.
+@derive(Copy, Eq)
+pub struct ViewPictures {
+    /// `SnowShown.picture`.
+    pub snow_mud: wgpu.TextureView
+    /// `SnowShown.unknown`.
+    pub unknown: wgpu.TextureView
+    /// Who sees what.
+    pub fog: wgpu.TextureView
+    /// The colours of countries or of the map mode, their second layer, and the stripes.
+    pub first: wgpu.TextureView
+    pub second: wgpu.TextureView
+    pub stripes: wgpu.TextureView
+    /// `LightTiles`.
+    pub light_places: wgpu.TextureView
+    pub light_data: wgpu.TextureView
+    /// What lies in shadow, blurred, or one lit texel; the same for the sea bed.
+    pub shadow: wgpu.TextureView
+    pub sea_bed_shadow: wgpu.TextureView
+    /// What the light sees, or an empty picture without shadows.
+    pub light_depth: wgpu.TextureView
+    /// The sea bed as `GroundView.sea_bed` drew it.
+    pub sea_bed: wgpu.TextureView
+}

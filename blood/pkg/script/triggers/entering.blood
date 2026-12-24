@@ -368,7 +368,7 @@ pub fn read_saved(row: record.tables.domains.politics.GlobalSavedEventTargetRow,
     for kind in kinds { if row.live & kind != 0 { return .Unsupported(record.tables.domains.politics.GlobalSavedEventTargetRow.kind_name(kind)) } }
     if variable { .Missing } else { .Caller }
 }
-priv fn Reader.refusal(reader: Reader, name: [u8], kind: str) -> str {
+fn Reader.refusal(reader: Reader, name: [u8], kind: str) -> str {
     let what = match reader { .Variable => "variable storage", .Text => "scripted-text object", _ => "scope" }
     let reference: Option<str> = match kind { "unit" => .Some("unit"), "industrial_organisation" => .Some("organisation"), "raid_instance" => .Some("raid"), "project" => .Some("project"), _ => .None }
     if reference is .Some(own) { return "saved event target ${lossy(name)}: $kind $what needs the full $own reference; global saved event targets records liveness only" }

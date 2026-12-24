@@ -1,0 +1,58 @@
+Unit W3: pkg/widget/bars, flow, meter, card, upgrades, and what they share in pkg/widget/family (facts, legends)
+commit       the compared and timed programs were built at a88ab75358, with the joined branch as of 80c6e9989e in it. After that came one test file
+             (widget/card/kept_tests.blood) and the merge of 5775ea907d (e113c664a6), which changes pkg/content and pkg/sys/process/folders.blood and nothing
+             that these programs use: the tests and checks below ran on the merged state, the comparison was not run again
+reference    the crates of the same commit, with w3-reference and w3-models laid in and the named faults repaired by blood/apps/parity/W3/reference.py
+compiler     as in blood/toolchain/pin.toml, and the patched one. The judged programs are release builds from an empty store (FRESH=1)
+machines     Rust: built on Boat, run on Windows, where w3-models read the recording and the game's content. Ours: a Windows program, run on Boat
+             (Wine); it reads only what the Rust side wrote, so the wrong Wine of 24 December, 21:52, to 25 December, 01:56 could take nothing from it. All runs named here are later
+
+COMPARED (the commands are in W3.toml)
+bars-made: 1913378 lines, 4000 widgets, 0 pictures differ
+bars-asked: 353298 lines, 900 widgets, 0 pictures differ
+bars: 864498 lines, 260 widgets, 0 pictures differ, 9 by rolling digits alone (allowed)
+bars-calm: 935901 lines, 260 widgets, 0 pictures differ, 1 by rolling digits alone (allowed)
+flows: 1177209 lines, 260 widgets, 0 pictures differ
+flows-calm: 1047568 lines, 260 widgets, 0 pictures differ
+meters: 589356 lines, 260 widgets, 0 pictures differ
+meters-calm: 522702 lines, 260 widgets, 0 pictures differ
+cards: 795786 lines, 260 widgets, 0 pictures differ, 1 by rolling digits alone (allowed)
+cards-calm: 599416 lines, 260 widgets, 0 pictures differ
+upgrades: 628547 lines, 260 widgets, 0 pictures differ, 14 by rolling digits alone (allowed)
+views of the recording long8 (Germany): 60 of 60, 360 widgets, 1959401 lines, 0 pictures differ, 0 by rolling digits
+views of the recording uk8 (United Kingdom, with mods): 60 of 60, 360 widgets, 2390329 lines, 0 pictures differ, 0 by rolling digits
+Every way of running:
+  release build from an empty store: 11 of 11 parts, 120 of 120 views, 0 pictures differ, 25 by rolling digits
+  release build of the patched compiler from an empty store: 11 of 11 parts, 120 of 120 views, 0 pictures differ, 25 by rolling digits
+  the first with BLOOD_RT_SCRUB=1: 11 of 11 parts, 120 of 120 views, 0 pictures differ, 25 by rolling digits
+  the first with BLOOD_RT_GUARD=1: 11 of 11 parts, the same answers as without it; the views were not run so
+A picture is all marks, clips, places, spoken nodes, facts and the hover card after one step, frame or input.
+
+TESTS
+python tools/blood.py test pkg/widget
+108 of 108 pass, also scrubbed, with --guard and with the patched compiler, on Linux (Boat). check: ok with both compilers. lint of the unit's folders: 0 findings.
+bars has a test for each rule by which rows are refused, ranked, cut, hidden, grouped and numbered (made_tests), and for ask, deal, quotient and drills. In
+bars, meter, card and flow a layout that takes over what did not change is held against one made from nothing, turn by turn (kept_tests).
+
+THE COST
+The table is [[cost]] of W3.toml, measured on the judged program.
+
+WRONG VALUES
+74 in one release program from an empty store, one after the other (built just before a88ab75358, which changed no behaviour): 67 found by the comparison of the made-up widgets, 7 by unit tests alone
+(an item is kept though its heading says more now, short notes become long again, a track without an end is drawn, why there is no track is not said, no short dates, more tiles in a line than there are columns, the date of a small card is beside the title).
+
+FOUND BY THE VIEWS OF THE RECORDING, not by the made-up widgets
+Ours: the track of a person stayed where it was for a frame when the card was scrolled. Rust: rows of a card keep the number of places of an earlier hour.
+
+CORRECTED: the record of the first round did not say that Bars.of was compared with nothing and tested by nothing (its ranking, cutting, hiding, grouping and
+numbering); its first reviewer found that. The part bars-made compares it now with BarsBuilder::build.
+
+FUNCTIONS THAT NO CASE REACHES
+Nobody calls widget.bars.top_by (a phrase for views, one test) and widget.family.Around.collects (W2's, for tables). Which branches are reached was not measured.
+
+catch_unwind: there is none in the crates of this unit.
+
+NOT DONE
+Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Memory was not measured against the Rust app: a layout keeps the rows of its hour and
+of the next. The views are compared with the options they have by themselves. What a drill-down says to the header (share, held, moved) is not written by the
+comparison. Smaller things that are left: notes/later/W3.md.
