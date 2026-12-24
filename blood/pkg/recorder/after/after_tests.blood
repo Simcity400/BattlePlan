@@ -99,6 +99,23 @@ test "a recording without the game's files gets no looks and says why" {
     }
 }
 
+test "the pass asks for the game's numbers only for a recording that it would touch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("after")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        for (name, end, is_ours, is_wanted) in [("ours", End.Saved, true, true), ("other", End.Saved, false, false), ("going", End.UnderWay, true, false)] {
+            let path = std.path.join(folder.path(), name)
+            write_recording(path, 40, end, is_ours)?
+            assert is_for_the_pass(path, mut unpacker) == is_wanted
+            // None of them carries the files of a game.
+            assert rules_for(path, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }) == .None
+        }
+        assert !is_for_the_pass(std.path.join(folder.path(), "nowhere"), mut unpacker)
+    }
+}
+
 test "what a run lacks is worked out once it has ended" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_recording("a", 200, .Saved, false)?

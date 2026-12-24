@@ -56,7 +56,7 @@ pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> {
 }
 
 /// Lays the recording at `path` out for reading, packs it as small as it gets and adds the findings and looks that it lacks. `rules` are
-/// those of the recording's own game (`rules_of`); without them the looks that it has stay and none are added.
+/// those of the recording's own game (`rules_for`); without them the looks that it has stay and none are added.
 ///
 /// The new file is written beside the old one as `NAME.tighten.tmp`, which nobody else may write meanwhile; one that an earlier pass left
 /// behind is written over. It takes the place of the old one only when it tells the same at every hour, its findings came out equal when

@@ -29,8 +29,44 @@ pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fail
     record.looks.Rules.of(numbers)
 }
 
-/// Whether a run that ended has no looks that count. Only then is it worth asking for `rules_of` before `treat`: mounting the game's files
-/// takes longer than all that a recording costs which needs nothing.
+/// The rules for `treat`, but only when it is going to need them: for a recording of ours in which looks are lacking. Mounting the game's
+/// files takes longer than all that the pass costs for a recording that needs nothing, or that it leaves alone because another recorder
+/// made it. Nothing as well when they can't be read: then the looks that the recording has stay, and none are added.
+///
+///     let outcome = recorder.after.treat(path, recorder.after.rules_for(path, options), stop)
+pub fn rules_for(path: str, options: content.layers.ResolveOptions) -> Option<record.looks.Rules> needs { content.Reading, lua.Native } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    if !is_for_the_pass(path, mut unpacker) { return .None }
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    match move opened {
+        .Ok(on) => {
+            let rules: Option<record.looks.Rules> = .None
+            if wants_rules(on) {
+                let read = try rules_of(on, options)
+                if read is .Ok(own) { rules = .Some(own) }
+            }
+            on.close()
+            rules
+        }
+        .Err(_) => .None
+    }
+}
+
+/// Whether the pass would touch the recording, as far as its root tells.
+fn is_for_the_pass(path: str, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Ok(container) => {
+            let is_so = container.damaged_roots == 0 && container.root.open.is_empty() && record.session.is_ours(container, mut unpacker)
+            container.close()
+            is_so
+        }
+        .Err(_) => false
+    }
+}
+
+/// Whether a run that ended has no looks that count, whoever recorded it.
 pub fn wants_rules(on: record.file.Recording) -> bool needs { record.file.Reading } {
     let unpacker = on.container.unpacker()
     let wants = false
@@ -64,10 +100,7 @@ priv fn numbers_told(raw: [u8]) -> record.looks.Rules fails { record.file.Refuse
 }
 
 /// The rules of a recording that is open: out of the game files that it carries, or out of the installation that it names, which
-/// `options` says the place of. Mounts the content and reads the game's defines, once for each recording.
-///
-///     let rules = if recorder.after.wants_rules(on) { (try recorder.after.rules_of(on, options)).ok() } else { .None }
-///     let outcome = recorder.after.treat(path, rules, stop)
+/// `options` says the place of. Mounts the content and reads the game's defines. For `convert`; before the pass ask `rules_for`.
 pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } {
     let unpacker = on.container.unpacker()
     let read = try facts_of(on, mut unpacker)

@@ -3,7 +3,8 @@ namespace recorder.after
 
 /// Reads the new file at `into` and compares it with the one that it was made from, every cell at every hour
 /// (`record.write.tells_the_same`). What was worked out of the old one is worked out of the new one as well: it must come out equal, and
-/// the new one must hold it, but for the `left_out` tables that there was no room for. The first difference ends it.
+/// the new one must hold it, but for the `left_out` tables that there was no room for. It must also count for whoever opens the file, or
+/// every later pass would find it lacking and lay the recording out once more. The first difference ends it.
 fn prove(on: record.file.Recording, worked: WorkedOut, rules: Option<record.looks.Rules>, left_out: u64, into: str, stop: record.write.Stop) -> Compared needs { Working } fails { record.write.NotWritten } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -29,13 +30,16 @@ priv fn prove_tables(made: record.file.Recording, run: record.file.Run, worked: 
     let again = facts.all.tables_for(made, run, wanted, stop, mut unpacker)?
     let marks: Vec<(str, u32)> = [(called(worked.tables[at]), worked.tables[at].version) for at in own]
     let held = facts.sweep.held_in(made, run, marks)
+    let lacking = facts.all.lacking(made, run)
     let missing: u64 = 0
     for i in 0..own.len() {
         let table: view record.write.FoundTable = worked.tables[own[i]]
+        let name = called(table)
         let .Some(there) = again.find_index({ other => other.name == table.name }) else { fail differs(table) }
         if !same_table(table, again[there]) { fail differs(table) }
         match held[i] {
-            .Some(bytes) => if bytes.view_of() != table.columns[0].bytes(0) { fail differs(table) }
+            // One whose bytes are there and that is lacking all the same is not taken by those who read it.
+            .Some(bytes) => if bytes.view_of() != table.columns[0].bytes(0) || lacking.any({ finding => facts.all.name_of(finding) == name }) { fail differs(table) }
             .None => missing += 1
         }
     }
@@ -66,9 +70,9 @@ priv fn prove_looks(made: record.file.Recording, rules: record.looks.Rules, name
     let section = made.container.named(name, mut unpacker) catch { why => fail .Held(why) }
     // The first byte says what the section is.
     let is_held = if section is .Some(raw) { raw.view_of()[1..] == body } else { false }
-    let place = made.runs.find_index({ run => record.looks.section_of(run.directory.run) == name })
-    if !is_held || place is .None { fail other_looks(name) }
-    let again = record.looks.work_out(made, place ?? 0, rules, stop)?
+    let .Some(place) = made.runs.find_index({ run => record.looks.section_of(run.directory.run) == name }) else { fail other_looks(name) }
+    if !is_held || record.looks.held_for(made, place, rules, mut unpacker) is .None { fail other_looks(name) }
+    let again = record.looks.work_out(made, place, rules, stop)?
     if !again.is_whole() || again.encode(rules).view_of() != body { fail other_looks(name) }
 }
 
