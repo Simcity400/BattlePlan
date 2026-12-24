@@ -40,10 +40,32 @@ def pairs(text):
             at += 1
 
 
-def number(chance, value):
+def keys(text, start):
+    """The keys that stand in the block that begins at a place."""
+    depth, found, before = 0, set(), b""
+    for m in TOKEN.finditer(text, start):
+        word = m.group()
+        if word.startswith(b"#"):
+            continue
+        if word == b"}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif word == b"{":
+            depth += 1
+        elif word == b"=" and depth == 0:
+            found.add(before.lower())
+        before = word
+    return found
+
+
+SIDES = (b"x", b"y", b"width", b"height", b"left", b"right", b"top", b"bottom")
+
+
+def number(chance, value, key):
     whole = value.rstrip(b"%")
     other = chance.choice([b"0", b"-1", b"1", b"2", b"3", b"7", b"-" + whole.lstrip(b"-@"), b"50%%", b"100%%", b"30%", b"-20", b"0.5", b"2.0", b"1000", b"-3.75", whole + b"0"])
-    return other
+    return other if key in SIDES else other.rstrip(b"%")
 
 
 def main():
@@ -54,7 +76,8 @@ def main():
     texts = {path: path.read_bytes() for path in files}
     for path, text in texts.items():
         for block, key, start, end, _ in pairs(text):
-            if key is not None:
+            # What stands for a value of its own file means nothing in another one.
+            if key is not None and not text[start:end].startswith(b"@"):
                 seen[path.suffix, key].add(text[start:end])
                 of_block[path.suffix, block].add((key, text[start:end]))
     seen = {key: sorted(values) for key, values in seen.items()}
@@ -73,7 +96,8 @@ def main():
                 known = of_block.get((path.suffix, block))
                 if known and block not in (b"guitypes", b"spritetypes"):
                     own, value = chance.choice(known)
-                    if own != b"name":
+                    # A window whose block holds one key twice may not be read at all.
+                    if own != b"name" and own not in keys(text, start):
                         edits.append((start, end, b" " + own + b" = " + value + b" "))
                 continue
             value = text[start:end]
@@ -85,9 +109,9 @@ def main():
             elif chance.randrange(9) == 0:
                 edits.append((pair, end, b""))
             elif NUMBER.match(value) and chance.randrange(4):
-                edits.append((start, end, number(chance, value)))
+                edits.append((start, end, number(chance, value, key)))
             else:
-                edits.append((start, end, chance.choice(seen[path.suffix, key])))
+                edits.append((start, end, chance.choice(seen.get((path.suffix, key), [value]))))
         if not edits:
             continue
         for start, end, new in sorted(edits, reverse=True):
