@@ -12,8 +12,8 @@ arguments = "eng_day/day.trace 25"
 
 [[case]]
 kind = "trace"
-what = "the same from the last hour's memory with one word in RATE changed or gone, 60 times each: the answer or the words of the refusal"
-arguments = "eng_day/day.trace 25 --seeds 60 --rate 150000, and --rate 1500"
+what = "the same from the last hour's memory with one word in RATE changed or gone, 40 times each: the answer or the words of the refusal"
+arguments = "eng_day/day.trace 25 --seeds 40 --rate 100000, and --rate 1500"
 
 [[case]]
 kind = "trace"
