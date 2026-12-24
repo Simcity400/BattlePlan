@@ -58,7 +58,7 @@ pub struct ChoiceEvent {
     pub scopes: Option<u32>
 }
 /// Something that an event is about. `holds`: 0 a country in `slot`, 1 a state, 2 both, 3 a character, 4 nobody can say, for `why`.
-@derive(Eq, record.rows.Value)
+@derive(Eq, Hash, record.rows.Value)
 pub struct FoundScope { pub holds: u8, pub slot: u32, pub object: u32, pub why: u32, pub bindings: [u32; 3], pub names: Option<[u32; 3]> }
 @derive(Eq, record.rows.Value)
 pub struct FoundScopes { pub list: Vec<FoundScope> }
@@ -125,17 +125,19 @@ pub struct ChoiceSweep {
     holders: facts.sweep.Holders
     seen: Set<record.file.Key>
     texts: FeedTexts
+    scopes: ScopeBook
     /// The game's list of what waits was told in this run.
     is_listed: bool
     /// The hour before this one could not be read either.
     was_partial: Option<i32>
 }
 pub fn ChoiceSweep.new() -> ChoiceSweep {
-    ChoiceSweep { found: ChoiceEvents.nothing(), holders: facts.sweep.Holders.nothing(), seen: Set.new(), texts: FeedTexts.new(), is_listed: false, was_partial: .None }
+    ChoiceSweep { found: ChoiceEvents.nothing(), holders: facts.sweep.Holders.nothing(), seen: Set.new(), texts: FeedTexts.new(), scopes: ScopeBook.new(), is_listed: false, was_partial: .None }
 }
 pub fn ChoiceSweep.found(mut sweep: ChoiceSweep) -> ChoiceEvents {
     let found = std.mem.replace(mut sweep.found, ChoiceEvents.nothing())
     found.texts = std.mem.replace(mut sweep.texts.list, [])
+    found.scopes = std.mem.replace(mut sweep.scopes.list, [])
     found
 }
 
@@ -303,7 +305,7 @@ priv fn ChoiceSweep.take_events(mut sweep: ChoiceSweep, past: facts.sweep.Past) 
         let (actor, target) = ((slot_in(table, ACTOR_SLOT, row), id_in(table, ACTOR_ID, row)), (slot_in(table, TARGET_SLOT, row), id_in(table, TARGET_ID, row)))
         let word: Option<u32> = if table.bytes(TOKEN, row) is .Some(bytes) && !bytes.is_empty() { .Some(sweep.say(std.text.from_utf8_lossy(bytes))) } else { .None }
         let instance = instance_in(table, row)
-        let scopes = found_scopes(mut sweep.texts, mut sweep.found.scopes, sweep.holders, table.bytes(SCOPES, row) ?? [])
+        let scopes = found_scopes(mut sweep.texts, mut sweep.scopes, sweep.holders, table.bytes(SCOPES, row) ?? [])
         let own = ChoiceEvent { instance, text: word, scopes, ..event }
         if kind == EVENT_OPTION {
             sweep.found.events.push(ChoiceEvent { receiver: side_of(sweep.holders, target.0, target.1), number: table.number(OPTION, row), ..own })
@@ -331,8 +333,11 @@ priv fn window_of(bytes: [u8]) -> Option<(u32, str, str)> {
 
 const CARRIED: [str; 9] = ["a character", "an operation", "an ace", "a unit", "an industrial organisation", "a purchase contract", "a raid", "a project", "a faction"]
 fn are_scopes(own: FoundScopes, texts: u64) -> bool { own.list.all({ scope => is_text(scope.why, texts) && (if scope.names is .Some(names) { is_text(names[0], texts) && is_text(names[1], texts) && is_text(names[2], texts) } else { true }) }) }
-/// The scopes that an event fired with, a place among those that were found, each once. Nothing when none were recorded.
-fn found_scopes(mut texts: FeedTexts, mut found: Vec<FoundScopes>, holders: facts.sweep.Holders, bytes: [u8]) -> Option<u32> {
+/// What events were about, each once.
+struct ScopeBook { list: Vec<FoundScopes>, places: Map<Vec<FoundScope>, u32> }
+fn ScopeBook.new() -> ScopeBook { ScopeBook { list: [], places: Map.new() } }
+/// The scopes that an event fired with, a place among those that were found. Nothing when none were recorded.
+fn found_scopes(mut texts: FeedTexts, mut found: ScopeBook, holders: facts.sweep.Holders, bytes: [u8]) -> Option<u32> {
     if bytes.is_empty() { return .None }
     let at: u64 = 0
     let read: Result<Vec<record.tables.base.EventFeedScope>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
@@ -340,10 +345,11 @@ fn found_scopes(mut texts: FeedTexts, mut found: Vec<FoundScopes>, holders: fact
     if scopes.is_empty() { return .None }
     let list: Vec<FoundScope> = []
     for scope in scopes { list.push(scope_of(mut texts, holders, scope)) }
-    let own = FoundScopes { list }
-    if found.find_index({ held => held == own }) is .Some(place) { return .Some(place.to_u32()) }
-    found.push(own)
-    .Some(found.len().to_u32() - 1)
+    if found.places.get_cloned(list) is .Some(place) { return .Some(place) }
+    let place = found.list.len().to_u32()
+    found.places.insert(list.clone(), place)
+    found.list.push(FoundScopes { list })
+    .Some(place)
 }
 priv fn unproven(mut texts: FeedTexts, scope: record.tables.base.EventFeedScope, why: str) -> FoundScope {
     let place = texts.say(why)
