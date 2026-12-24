@@ -1,0 +1,217 @@
+/// A document of the user: `{"version": 2, "document": {..}}`, in this order and with nothing else.
+namespace settings.machine
+
+pub trait Document {
+    /// What the user calls it, in the middle of a sentence.
+    fn name() -> str from {}
+    fn version() -> u32
+    /// Whether files of this older version can be read.
+    fn converts(version: u32) -> bool
+    /// The document of an older version as one of today's.
+    fn converted(move value: std.json.Value, version: u32) -> std.json.Value
+    /// What the types can't say about it.
+    fn check(x: Self) fails { Undone }
+}
+pub fn is_known<T: Document>(version: u32) -> bool { version == Document.version<T>() || Document.converts<T>(version) }
+
+/// The bytes of a file, laid out for people.
+pub fn written<T: Document + game.json.Serde>(document: T) -> str {
+    let text = "{\"version\":${Document.version<T>()},\"document\":"
+    game.json.Serde.write<T>(document, mut text)
+    text.push("}")
+    std.json.format_pretty(text) catch { std.json.Bad { .. } => text }
+}
+
+/// What a file holds, before its document is checked.
+pub fn read_document<T: Document + game.json.Serde>(bytes: [u8]) -> T fails { game.json.Unread } {
+    let r = game.json.Reader.new()
+    let what = "a ${Document.name<T>()} file: its version, then its document"
+    let mark = r.begin(bytes)?
+    if mark == '[' {
+        r.enter(bytes)?
+        fail r.place_in_list(bytes, game.json.Unread { why: "invalid type: sequence, expected $what" })
+    }
+    if mark != '{' { fail r.unexpected(bytes, what) }
+    r.enter(bytes)?
+    let document: T = read_inside<T>(mut r, bytes) catch { unread => fail r.place_in_object(bytes, unread) }
+    r.leave()
+    r.end(bytes)?
+    document
+}
+priv fn read_inside<T: Document + game.json.Serde>(mut r: game.json.Reader, bytes: [u8]) -> T fails { game.json.Unread } {
+    let name = Document.name<T>()
+    let first = true
+    opens(r.key(bytes, mut first)?, "version", name)?
+    r.colon(bytes)?
+    let version: u32 = game.json.Serde.read<u32>(mut r, bytes)?
+    if !is_known<T>(version) { fail game.json.Unread { why: "The $name file is version $version, which this BattlePlan cannot read" } }
+    opens(r.key(bytes, mut first)?, "document", name)?
+    r.colon(bytes)?
+    let document: T = if version == Document.version<T>() { game.json.Serde.read<T>(mut r, bytes)? } else {
+        let older = r.value(bytes)?
+        game.json.from_value<T>(Document.converted<T>(move older, version))?
+    }
+    if r.key(bytes, mut first)?.is_some() { fail game.json.Unread { why: "The $name file holds more than its document" } }
+    document
+}
+priv fn opens(key: Option<str>, wanted: str, name: str) fails { game.json.Unread } {
+    if key is .Some(own) && own == wanted { return }
+    fail game.json.Unread { why: "The $name file does not hold its $wanted where it should" }
+}
+
+@derive(Eq)
+pub enum Unreadable { UnknownVersion(u32), Damaged(str) }
+/// What came of a file when the app started.
+@derive(Eq)
+pub enum Restored<T> { Missing, Read(T), Unreadable(Unreadable) }
+
+@derive(Eq, game.json.Serde)
+priv struct Version { version: u32 }
+
+/// Reads and checks the bytes of a file. The version is looked at first, so that a newer file is called newer and not damaged.
+pub fn restored<T: Document + game.json.Serde>(bytes: [u8]) -> Restored<T> {
+    let version: Version = game.json.from_bytes<Version>(bytes) catch { unread => return .Unreadable(.Damaged(unread.text())) }
+    if !is_known<T>(version.version) { return .Unreadable(.UnknownVersion(version.version)) }
+    let document: T = read_document<T>(bytes) catch { unread => return .Unreadable(.Damaged(unread.text())) }
+    checked<T>(.Read(move document))
+}
+/// A document that breaks its own rules counts as damaged.
+pub fn checked<T: Document>(move restored: Restored<T>) -> Restored<T> {
+    if restored is .Read(document) {
+        if (try Document.check<T>(document)) is .Err(undone) { return .Unreadable(.Damaged(if undone is .Refused { why } { why.clone() } else { "" })) }
+    }
+    restored
+}
+pub fn unreadable(name: str, problem: Unreadable) -> str {
+    let why = match problem {
+        .UnknownVersion(version) => "the file is version $version, which this BattlePlan cannot read"
+        .Damaged(own) => "the file could not be read ($own)"
+    }
+    "Couldn\u{2019}t restore your saved $name: $why. Defaults are in use, and the file is kept until you change something."
+}
+/// The document, or nothing. What was wrong with the file is told.
+pub fn restore<T: Document>(move restored: Restored<T>, mut notices: Vec<Notice>) -> Option<T> {
+    match move checked<T>(move restored) {
+        .Missing => .None
+        .Read(document) => .Some(document)
+        .Unreadable(problem) => {
+            let name = Document.name<T>()
+            notices.push(Notice { about: .Document(name.clone()), text: unreadable(name, problem), dismissal: .ByUser })
+            .None
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum WriteStatus { Saved, Saving, Failed }
+/// Where a document stands between the app and the disk.
+@derive(Eq)
+pub enum Save<T> {
+    Saved { value: T }
+    Saving { writing: T, newest: T, token: Token, disk: T }
+    Failed { value: T, disk: T, why: str }
+}
+/// A document whose every change is written, one write at a time, the newest state last.
+@derive(Eq)
+pub struct Persisted<T> { priv state: Save<T>, priv mint: Mint, priv failures: u32 }
+
+@derive(Eq)
+pub enum SaveEvent<T> { Change(T), Retry, Written(Token), NotWritten(Token, str) }
+/// The one thing that has to be done: writing the document.
+@derive(Eq)
+pub struct Write<T> { pub token: Token, pub document: T }
+
+pub fn Persisted.loaded<T>(move value: T) -> Persisted<T> { Persisted { state: .Saved { value: move value }, mint: Mint {}, failures: 0 } }
+pub fn Persisted.failures<T>(p: Persisted<T>) -> u32 { p.failures }
+pub fn Persisted.is_retrying<T>(p: Persisted<T>) -> bool { p.failures > 0 && p.state is .Saving { .. } }
+pub fn Persisted.state<T>(p: Persisted<T>) -> view Save<T> { p.state }
+/// The newest state, written or not.
+pub fn Persisted.value<T>(p: Persisted<T>) -> view T from { p } {
+    match p.state {
+        .Saved { value } => value
+        .Failed { value, .. } => value
+        .Saving { newest, .. } => newest
+    }
+}
+/// What the file holds.
+pub fn Persisted.disk<T>(p: Persisted<T>) -> view T from { p } {
+    match p.state {
+        .Saved { value } => value
+        .Saving { disk, .. } => disk
+        .Failed { disk, .. } => disk
+    }
+}
+pub fn Persisted.status<T>(p: Persisted<T>) -> WriteStatus {
+    match p.state {
+        .Saved { .. } => .Saved
+        .Saving { .. } => .Saving
+        .Failed { .. } => .Failed
+    }
+}
+pub fn Persisted.kind<T>(p: Persisted<T>) -> str {
+    match p.status() {
+        .Saved => "saved"
+        .Saving => "saving"
+        .Failed => "failed"
+    }
+}
+pub fn Persisted.awaited<T>(p: Persisted<T>) -> Option<Token> { if p.state is .Saving { token, .. } { .Some(token) } else { .None } }
+
+priv fn Persisted.write<T: std.Clone>(mut p: Persisted<T>, move value: T, move disk: T) -> Vec<Write<T>> {
+    let token = p.mint.next()
+    p.state = .Saving { writing: value.clone(), newest: value.clone(), token, disk: move disk }
+    [Write { token, document: move value }]
+}
+/// A write has ended, with a reason if it failed. What changed meanwhile is written next.
+priv fn Persisted.settle<T: std.Eq + std.Clone>(mut p: Persisted<T>, failed: Option<str>) -> Vec<Write<T>> {
+    let .Saving { writing, newest, disk, .. } = p.state.clone() else { return [] }
+    if failed.is_none() { disk = writing.clone() }
+    p.failures = if failed.is_some() { p.failures.saturating_add(1) } else { 0 }
+    if newest == disk {
+        p.state = .Saved { value: move disk }
+        p.failures = 0
+        return []
+    }
+    if writing != newest { return p.write(move newest, move disk) }
+    p.state = if failed is .Some(why) { .Failed { value: move newest, disk: move disk, why: why.clone() } } else { .Saved { value: move newest } }
+    []
+}
+pub fn Persisted.step<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, move event: SaveEvent<T>) -> Vec<Write<T>> fails { Undone } {
+    match move event {
+        .Change(value) => {
+            Document.check<T>(value)?
+            p.change(move value)?
+        }
+        .Retry => {
+            let .Failed { value, disk, .. } = p.state.clone() else { fail .NotNow }
+            p.write(move value, move disk)
+        }
+        .Written(token) => {
+            check_awaited(token, p.awaited())?
+            p.settle(.None)
+        }
+        .NotWritten(token, why) => {
+            check_awaited(token, p.awaited())?
+            p.settle(.Some(why))
+        }
+    }
+}
+priv fn Persisted.change<T: std.Eq + std.Clone>(mut p: Persisted<T>, move value: T) -> Vec<Write<T>> fails { Undone } {
+    let is_failed = p.state is .Failed { .. }
+    if !is_failed && p.value() == value { fail .Unchanged }
+    let disk: T = match p.state {
+        .Saved { value } => value.clone()
+        .Saving { disk, .. } => disk.clone()
+        .Failed { disk, .. } => disk.clone()
+    }
+    if p.state is .Saving { writing, token, .. } {
+        p.state = .Saving { writing: writing.clone(), newest: move value, token, disk: move disk }
+        return []
+    }
+    if is_failed && disk == value {
+        p.state = .Saved { value: move value }
+        p.failures = 0
+        return []
+    }
+    p.write(move value, move disk)
+}

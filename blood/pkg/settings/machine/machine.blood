@@ -1,0 +1,33 @@
+/// What every part of the app's state has in common. A part takes an event in `step`, changes itself and answers what has to be done
+/// outside, a list of its effects. An event that changes nothing fails with the reason.
+namespace settings.machine
+
+/// Names one request, so that the answer to an earlier one is known as such.
+@derive(Copy, Eq, Ord, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct Token { pub number: u64 }
+
+/// Hands out tokens, each once.
+@derive(Copy, Eq)
+pub struct Mint { priv last: u64 = 0 }
+pub fn Mint.next(mut mint: Mint) -> Token {
+    mint.last += 1
+    Token { number: mint.last }
+}
+
+/// Why an event did nothing.
+@derive(Eq)
+pub enum Undone {
+    /// It can't be done, and the user reads why.
+    Refused { why: str }
+    /// The answer to a request that nobody waits for any more.
+    Stale
+    /// It means nothing in this state.
+    NotNow
+    /// Everything is so already.
+    Unchanged
+}
+pub fn refused(why: str) -> Undone { .Refused { why: why.clone() } }
+
+/// The answer must be one that somebody waits for.
+pub fn check_awaited(token: Token, awaited: Option<Token>) fails { Undone } { if awaited != .Some(token) { fail .Stale } }
