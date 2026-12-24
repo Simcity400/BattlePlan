@@ -1,0 +1,16 @@
+/// The search for the best fleet.
+namespace simulator.fights
+
+/// Changes the fleet of `request.side` within the limits, fights each new one 40 times against every enemy, breeds from the best
+/// 16, and fights the best four 400 times to be sure of them. `shown` hears what there is after each brood of at most 48 fleets,
+/// and once more at the end with `done`, also when `stop` ended it. When the fleet has no ships, or `assemble` names a problem with
+/// the battle, there is a single answer: `done`, nothing in `yours`, a sentence in `problems`.
+///
+///     let last: Option<naval.setup.Progress> = .None
+///     search(own, catalogue, request, workers, stop, { move progress => last = .Some(move progress) })?
+///
+/// The same request finds the same fleets, because its dice start from `request.fleets` alone. `catalogue` is that of the same
+/// files as `own`, with its index (`Catalogue.finish`).
+///
+/// Never in a frame: it takes as long as its battles, some 40 for each fleet and enemy. `shown` runs on the caller's thread.
+pub fn search(own: simulator.loadout.Content, catalogue: naval.setup.Catalogue, request: naval.setup.Request, workers: Workers, stop: std.sync.Atomic<bool>, shown: (move naval.setup.Progress) -> ()) needs { std.tasks.Tasks, sys.maths.C64 } fails { content.Failure, simulator.battle.Unfought } { sys.missing() }

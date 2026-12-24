@@ -1,0 +1,26 @@
+/// One battle fought many times (`simulate`), and the search for the best fleet, which is many such battles (`search`). Both are
+/// jobs beside the frames: they keep their caller's thread until the end, and say in between how far they have come.
+///
+/// What they answer depends on what they are given, never on the computer or on how many threads fight. No battle waits for a lock,
+/// and after the first one of a thread none takes memory.
+namespace simulator.fights
+
+/// After so many battles the chances are steady, so a higher limit changes nothing.
+pub const MOST_BATTLES: u32 = 4_096
+
+/// The threads that fight: all that the computer has but two, which stay free for the window, and at least one. The program makes
+/// one of these and lends it to everything that fights. A battle and a search at the same time then share the threads evenly and
+/// do not take the last two.
+pub struct Workers { priv runs: std.sync.Atomic<u64> }
+pub fn Workers.new() -> Workers { Workers { runs: std.sync.Atomic.new(0) } }
+
+/// Fights the battle in rounds, up to 256, 1,024 and 4,096 times but never more often than `most` (0 counts as 1), until the
+/// chances are steady. `shown` gets a report of all battles so far after each round; that of the last round is `finished`. Once
+/// `stop` is set each thread ends the battle it is in, and no report follows.
+///
+///     let last: Option<naval.setup.Report> = .None
+///     simulate(own, setup, MOST_BATTLES, workers, stop, { move report => last = .Some(move report) })?
+///
+/// Never in a frame: it takes seconds. `shown` runs on the caller's thread while nobody fights, so it should only hand the report
+/// on. A report holds the typical battle hour by hour with everything the battle window shows: keep one and lend it.
+pub fn simulate(own: simulator.loadout.Content, setup: naval.setup.Setup, most: u32, workers: Workers, stop: std.sync.Atomic<bool>, shown: (move naval.setup.Report) -> ()) needs { std.tasks.Tasks } fails { content.Failure, simulator.battle.Unfought } { sys.missing() }
