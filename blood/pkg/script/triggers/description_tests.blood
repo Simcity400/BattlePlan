@@ -1,17 +1,20 @@
 namespace script.triggers
 
 /// Names that say whom they stand for.
-priv struct Plain { depth: i32 }
-impl Host for Plain {
-    fn country_name(mut _host: Self, country: u32) -> str fails { content.Refused } { if country == FRA { fail content.Refused { why: "no name" } } else { "country $country" } }
-    fn country_tag(mut _host: Self, country: u32) -> str fails { content.Refused } { "T$country" }
-    fn state_name(mut _host: Self, state: u32) -> str fails { content.Refused } { "state $state" }
-    fn marked_name(mut _host: Self, country: u32) -> str fails { content.Refused } { "marked $country" }
-    fn viewing_tag(mut _host: Self) -> str fails { content.Refused } { "GER" }
-    fn expand(mut _host: Self, mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str fails { content.Refused } { "$text for ${e.describe(given, scopes.this)}" }
-    fn enter_scope(mut host: Self, _parsed: content.script.scopes.Scope, _entered: Scopes) { host.depth += 1 }
-    fn leave_scope(mut host: Self) { host.depth -= 1 }
-    fn terrain_name(mut _host: Self, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { .None }
+@derive(Copy)
+priv struct Plain {}
+/// How deep the description is in scopes.
+priv struct Depth { depth: i32 }
+impl Host<Depth> for Plain {
+    fn country_name(_host: Self, mut _s: Depth, country: u32) -> str fails { content.Refused } { if country == FRA { fail content.Refused { why: "no name" } } else { "country $country" } }
+    fn country_tag(_host: Self, mut _s: Depth, country: u32) -> str fails { content.Refused } { "T$country" }
+    fn state_name(_host: Self, mut _s: Depth, state: u32) -> str fails { content.Refused } { "state $state" }
+    fn marked_name(_host: Self, mut _s: Depth, country: u32) -> str fails { content.Refused } { "marked $country" }
+    fn viewing_tag(_host: Self, mut _s: Depth) -> str fails { content.Refused } { "GER" }
+    fn expand(_host: Self, mut _s: Depth, mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str fails { content.Refused } { "$text for ${e.describe(given, scopes.this)}" }
+    fn enter_scope(_host: Self, mut s: Depth, _parsed: content.script.scopes.Scope, _entered: Scopes) { s.depth += 1 }
+    fn leave_scope(_host: Self, mut s: Depth) { s.depth -= 1 }
+    fn terrain_name(_host: Self, mut _s: Depth, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { .None }
 }
 /// The lines of a description. Texts that the game does not have are told by their keys.
 priv fn lines(text: str, scope: Scope) -> str fails { content.Failure } {
@@ -21,10 +24,11 @@ priv fn lines(text: str, scope: Scope) -> str fails { content.Failure } {
     let code = Code.new(.Caller)
     let given = Given { world, facts, words, battle: .None, code }
     let e = Evaluator.new()
-    let host = Plain { depth: 0 }
+    let host = Plain {}
+    let s = Depth { depth: 0 }
     let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
-    let told = e.describe_lines(given, sample_items(text), mut host, texts, Scopes.of(scope), 0, 1)
-    assert host.depth == 0
+    let told = e.describe_lines(given, sample_items(text), host, mut s, texts, Scopes.of(scope), 0, 1)
+    assert s.depth == 0
     std.text.join([match line.text { .Ok(own) => own.replace("TRIGGER_", "").replace("FULLFILLED_PREFIX", "+").replace("UN+", "-").replace("\n", ";"), .Err(why) => "(${line.key}: $why)" } for line in told], "")
 }
 
@@ -64,10 +68,11 @@ test "a whole text counts what could not be said" {
     let code = Code.new(.Caller)
     let given = Given { world, facts, words, battle: .None, code }
     let e = Evaluator.new()
-    let host = Plain { depth: 0 }
+    let host = Plain {}
+    let s = Depth { depth: 0 }
     let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
     let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let text = e.describe_text(given, sample_items("always = yes has_country_flag = x has_country_flag = y"), mut host, texts, Scopes.of(.Country(GER)), 0, 1, mut refusals)?
+    let text = e.describe_text(given, sample_items("always = yes has_country_flag = x has_country_flag = y"), host, mut s, texts, Scopes.of(.Country(GER)), 0, 1, mut refusals)?
     assert text == "TRIGGER_FULLFILLED_PREFIXTRIGGER_ALWAYS_TRUE\n" && refusals.get_cloned("trigger has_country_flag description is not reproduced") == .Some(2)
 }
 
@@ -86,8 +91,9 @@ priv fn left_after(text: str) -> str {
     let e = Evaluator.new()
     e.begin_description(given, ger)
     e.store_temp(std.bytes.of_str("x"), 500_000)
-    let host = Plain { depth: 0 }
+    let host = Plain {}
+    let s = Depth { depth: 0 }
     let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")]) catch { _ => return "no texts" }
-    let _ = e.describe_lines(given, sample_items(text), mut host, texts, ger, 0, 1)
+    let _ = e.describe_lines(given, sample_items(text), host, mut s, texts, ger, 0, 1)
     match e.temp_value(given, "x") { .Some(.Ok(value)) => "$value", .Some(.Err(why)) => why.message.clone(), .None => "nothing" }
 }
