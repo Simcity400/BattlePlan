@@ -87,6 +87,12 @@ test "torn counts: organisations, their history, traits, tasks and policies take
         let _ = organised(works)
         assert std.perf.heap_bytes() - before < ROOM
     }
+    let traits = detailed_organisation(0x100)
+    traits.u64(ORG + DETAIL_UNLOCKED.offset + 8, TORN.to_u64())
+    let before_traits = std.perf.heap_bytes()
+    let unlocked = IndustrialOrganisationDetailsRow.new()
+    let _ = detail(traits, [], mut unlocked, EVERYTHING)
+    assert std.perf.heap_bytes() - before_traits < ROOM
     for at in [ORG + DETAIL_QUEUED.offset, ORG + DETAIL_ALLOWED_POLICIES.offset, ORG + engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset, ORG + engine.equipment.ProductionStatus.POLICIES.offset] {
         let works = detailed_organisation(0x100)
         works.u64(at, ORG_QUEUE)
