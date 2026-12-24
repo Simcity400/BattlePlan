@@ -4,7 +4,7 @@ runs it and the Blood program on the same inputs and shows where the first lines
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures sizes cursors mounts (after stacks.py)
       packs (after `oracle.exe cut-packs WORK RECORDING ..`) recorded (after both) defines visual (after stacks.py)
-      extra changes helpers places (after more.py)
+      extra helpers places (after more.py) changes (after changes.py)
 """
 import argparse
 import itertools
@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+from folders import forget
 
 HERE = Path(__file__).parent
 CRATES = ["content_reader_define_values", "content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2", "zstd"]
@@ -97,13 +99,20 @@ def places(build, work):
 
 def folders_that_change(work, rust, env):
     """Each program gets its own copy of the folders, and a list of steps that begins with where its copy lies."""
+    import _winapi
     steps = (work / "changes/steps.list").read_text(encoding="utf-8")
     lists = {}
     for who in ("rust", "blood"):
         root = work / "changes" / who
-        shutil.rmtree(root, ignore_errors=True)
+        forget(root)
         shutil.copytree(work / "changes/base", root)
-        for path in root.glob("*/player/mod/*.mod"):
+        for line in (work / "changes/links.list").read_text().splitlines():
+            kind, link, target = [cell.replace("~", str(root)).replace("/", "\\") for cell in line.split("\t")]
+            if kind == "file":
+                os.symlink(target, link)
+            else:
+                _winapi.CreateJunction(target, link)
+        for path in {*root.glob("*/*/mod/*.mod"), *root.glob("*/*/mod/zz.*"), *root.glob("*/shared/*.mod")}:
             path.write_text(path.read_text().replace("@ROOT@", root.as_posix()), newline="\n")
         for line in (work / "changes/packs.list").read_text().splitlines():
             pack = root / line.removeprefix("~/")
@@ -119,14 +128,21 @@ def folders_that_change(work, rust, env):
     return lists
 
 
-def differences(ours, theirs, shown):
+LISTED = [("changes", f"> case linked-{case}", "  over", "  stands") for case in ("missing", "listing")]
+
+
+def differences(kind, ours, theirs, shown):
     count = lines = 0
     where = ""
+    listed = [one[1:] for one in LISTED if one[0] == kind]
     with open(ours, encoding="utf-8", errors="surrogateescape", newline="\n") as a, open(theirs, encoding="utf-8", errors="surrogateescape", newline="\n") as b:
         for x, y in itertools.zip_longest(a, b):
             lines += 1
             if y and y.startswith(("== ", "> case", "pick ")):
                 where = y.strip()[:140]
+            if x != y and (where, (x or "").rstrip("\n"), (y or "").rstrip("\n")) in listed:
+                listed.remove((where, x.rstrip("\n"), y.rstrip("\n")))
+                continue
             if x != y:
                 count += 1
                 if count <= shown:
@@ -134,6 +150,9 @@ def differences(ours, theirs, shown):
                     print(f"  line {lines}, below {where!r}: {(y or '').split(' | ')[0][:150]!r}")
                     for p, q in parts[:3]:
                         print(f"    blood {(p or '')[:260]!r}\n    rust  {(q or '')[:260]!r}")
+    for part, mine, _ in listed:
+        count += 1
+        print(f"  not met, though listed: {part!r} with {mine!r}")
     return count, lines
 
 
@@ -167,8 +186,9 @@ def main():
                 print(f"{kind}: the Blood program ended with {run.returncode}")
                 failed += 1
                 continue
-            count, lines = differences(ours, theirs, args.show)
-            print(f"{kind}: {count} of {lines} lines differ")
+            count, lines = differences(kind, ours, theirs, args.show)
+            meant = sum(one[0] == kind for one in LISTED)
+            print(f"{kind}: {count} of {lines} lines differ{f', besides {meant} on purpose' if meant else ''}")
             failed += count > 0
     raise SystemExit(1 if failed else 0)
 
