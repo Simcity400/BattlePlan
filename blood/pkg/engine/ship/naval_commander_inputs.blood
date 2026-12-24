@@ -378,7 +378,7 @@ priv fn read_character(pointer: u64, mut row: NavalCommanderInputsPresentation) 
     check_led(pointer, engine.equipment.Character.VTABLE_RVA)?
     let character = the<engine.equipment.Character>(pointer)
     if row.character.to_u32() != game.values.native.character.REFERENCE_TYPE { fail engine.memory.Refused { why: "commander portrait character identity mismatch" } }
-    let handle: u64 = led(character, engine.equipment.Character.TYPE)?
+    let handle: u64 = led(character, CHARACTER_HANDLE)?
     if handle != row.character { fail engine.memory.Refused { why: "commander portrait character identity mismatch" } }
     row.character_state = 2
     row.character_country = led(character, engine.equipment.Character.COUNTRY)?

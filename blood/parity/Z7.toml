@@ -1,5 +1,3 @@
-# The comparison compared: one small case of each kind that the exporter answers today. `our side` is the exporter itself, or
-# a stand-in that changes one value, given with --program. It is the pattern for a unit's own file.
 folders = []
 
 [[case]]
@@ -31,6 +29,12 @@ name = "content-of-vanilla"
 kind = "content"
 rust = ["reference", "content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 blood = ["content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "texts-of-the-spanish-ideas"
+kind = "texts"
+rust = ["reference", "texts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "common/ideas/spain", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["texts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "common/ideas/spain", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 
 [[case]]
 name = "passes-of-europe"

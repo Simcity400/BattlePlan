@@ -1,12 +1,3 @@
-//! What the Rust readers of equipment and the rest of the crate engine-native make of a recorded run of the game: designs,
-//! production, orders, characters, advisors, variables, division templates, the registry, the lexer and small things.
-//! usage: equipment GAME_EXE TRACE CAPTURES SEEDS RATE OUT
-//!        equipment made GAMES SEEDS RATE OUT
-//! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
-//! With `made` the same goes for GAMES made-up games, which are written to `games` beside OUT.
-//! Standard error names every read that the trace cannot answer: in which hour from 0, where, and how many bytes.
-//! `mod pages` and `mod trace` are those of the crate trace-replay.
 #[macro_use]
 mod line;
 mod made;
@@ -24,7 +15,6 @@ use engine_trace::format::Kind;
 use std::{collections::HashMap, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
-/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
 trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { use std::fmt::Write as _; let _ = write!(out, " {self}"); } })* } }
 whole!(u8, u16, i16, u32, i32, u64, i64, usize);
@@ -52,13 +42,9 @@ impl Put for Outcome {
 }
 
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
-/// A length that a walk gives, 0 after a failure: what it has counted until then matters to nobody.
 fn whole(outcome: Outcome, len: usize) -> usize { if matches!(outcome, Outcome::Unavailable { .. }) { 0 } else { len } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
-// ---- memory with damage ----
-
-/// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
 struct Damaged<'a, M: Memory> { inner: &'a M, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
@@ -100,8 +86,6 @@ impl<M: Memory> Memory for Damaged<'_, M> {
     }
     fn prefetch(&self, _address: usize, _len: usize) {}
 
-    /// As the readers of the game do it. When a field is missing, the undamaged trace is also asked for the rows behind it, because
-    /// the Blood readers go on with those: what the trace lacks there has to be known as well.
     fn copy_records(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, to: &mut [u8]) -> usize {
         let Some(count) = layout.count(sources, to.len()) else { return 0 };
         if count == 0 { return 0 }
@@ -146,8 +130,7 @@ impl Put for cvariables::Scope {
     }
 }
 
-// ---- what is kept between hours ----
-
+#[derive(Default)]
 struct Kept {
     modules: production::equipment_modules::Memo,
     entries: Vec<cvariables::Row>,
@@ -157,13 +140,21 @@ struct Kept {
 }
 
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+    line!(out, "reader designs");
     let found = design(memory, base, state, kept, out);
+    line!(out, "reader production");
     produce(memory, base, state, kept, out);
+    line!(out, "reader orders");
     order(memory, base, state, out);
+    line!(out, "reader characters");
     character(memory, base, state, out);
+    line!(out, "reader variables");
     variable(memory, base, state, kept, out);
+    line!(out, "reader templates");
     template(memory, base, state, out);
+    line!(out, "reader the rest");
     small(memory, base, state, &found, kept, out);
+    line!(out, "reader fixed words");
     fixed(memory, base, out);
     kept.hours += 1;
 }
@@ -174,16 +165,12 @@ fn countries<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<Country> {
 }
 fn text(bytes: &[u8], start: usize, len: usize) -> Text<'_> { Text(&bytes[start..start + len]) }
 
-// ---- designs ----
-
-/// Nobody writes designs while they are read. Hears why a figure is withheld.
 #[derive(Default)]
 struct Quiet { withheld: Vec<(usize, &'static str)> }
 impl designs::StatWitness for Quiet {
     fn quiet(&self) -> Result<designs::QuietToken, &'static str> { Ok(designs::QuietToken::new(1, 1)) }
     fn record_withheld(&mut self, lane: usize, reason: &'static str) { self.withheld.push((lane, reason)) }
 }
-/// Reads the organisation of every design but each seventh, and keeps the figures of each third.
 #[derive(Default)]
 struct Some7 { asked: Vec<(u64, u64)>, kept: HashMap<u64, designs::CachedStatCheck> }
 impl designs::OrganisationCarry for Some7 {
@@ -205,7 +192,20 @@ fn definition_rows(out: &mut String, tag: &str, walk: designs::TextOutcome, rows
     }
 }
 
-/// Answers every design: its handle and where it lies.
+fn figure_lines<M: Memory>(memory: &M, base: usize, variants: &[designs::RegistryRow], out: &mut String) {
+    let (mut rows, mut carry, mut witness) = (Vec::new(), Some7::default(), Quiet::default());
+    for tag in ["figures", "figures again"] {
+        let outcome = designs::walk_stats_carried(memory, base, variants, &mut rows, &mut carry, &mut witness);
+        line!(out, tag, outcome);
+        for r in &rows[..count_of(outcome)] { line!(out, tag, r) }
+        for (lane, why) in std::mem::take(&mut witness.withheld) { line!(out, "withheld", lane, why) }
+        for asked in std::mem::take(&mut carry.asked) { line!(out, "asked", asked) }
+    }
+    for r in variants.iter().step_by(9) {
+        for lane in [0, 4, 9, 10] { line!(out, "figure", lane, designs::verified_cached_stat(memory, base, r.pointer(), lane, &witness).map(|stat| (stat.variant_id, stat.classifier_flags, stat.value))) }
+    }
+}
+
 fn design<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<designs::RegistryRow> {
     let mut variants = Vec::new();
     let outcome = designs::walk_registry(memory, base, state, &mut variants);
@@ -226,19 +226,8 @@ fn design<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     let walk = designs::walk_definitions_carried(memory, base, &variants, &mut rows, &mut bytes, known, |design| Ok(Some(design)));
     definition_rows(out, "known definition", walk, &rows, &bytes);
 
-    let (mut rows, mut carry, mut witness) = (Vec::new(), Some7::default(), Quiet::default());
-    for tag in ["figures", "figures again"] {
-        let outcome = designs::walk_stats_carried(memory, base, &variants, &mut rows, &mut carry, &mut witness);
-        line!(out, tag, outcome);
-        for r in &rows[..count_of(outcome)] { line!(out, tag, r) }
-        for (lane, why) in std::mem::take(&mut witness.withheld) { line!(out, "withheld", lane, why) }
-        for asked in std::mem::take(&mut carry.asked) { line!(out, "asked", asked) }
-    }
-    for r in variants.iter().step_by(9) {
-        for lane in [0, 4, 9, 10] { line!(out, "figure", lane, designs::verified_cached_stat(memory, base, r.pointer(), lane, &witness).map(|stat| (stat.variant_id, stat.classifier_flags, stat.value))) }
-    }
+    figure_lines(memory, base, &variants, out);
 
-    // Which kinds of equipment belong to a category, twice, so that the second answer comes from memory.
     kept.classes.prepare(Some((kept.hours, 1, 1)));
     for r in variants.iter().step_by(5).chain(variants.iter().step_by(25)) {
         let kind = read::<u64>(memory, r.pointer() + engine_sites::after_strength(designs::DEFINITION)).unwrap_or(0) as usize;
@@ -246,8 +235,6 @@ fn design<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     }
     variants
 }
-
-// ---- production ----
 
 fn produce<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
     let mut rows = Vec::new();
@@ -300,8 +287,6 @@ fn produce<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, ou
     for r in &rows[..count_of(outcome)] { line!(out, "stockpile", r) }
 }
 
-// ---- orders ----
-
 #[derive(Default)]
 struct Plans { rows: Vec<orders::PlanRow>, assigned: Vec<u64>, links: Vec<u32>, names: Vec<u8>, order: orders::PlanOrder, hosts: orders::AssignedSources }
 
@@ -332,7 +317,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let planned = orders::walk_plans_ordered_with_sources(memory, base, roots, &visits, &lists, walk.outcome, &mut plans.rows, &mut plans.assigned, &mut plans.links, &mut plans.names, &mut plans.order, Some(&mut plans.hosts));
     plan_lines(out, "plan", planned, &plans);
 
-    // The first divisions of the plans, with what they are equipped with.
     if count_of(planned.outcome) != 0 {
         let sources: Vec<_> = plans.hosts.pointers().iter().zip(&plans.assigned).step_by(11).map(|(&pointer, &division)| designs::pool::DivisionSource { pointer, division, template: division ^ 1, country: 7 }).collect();
         for tag in ["equipment", "some equipment"] {
@@ -355,7 +339,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         }
     }
 
-    // The child fronts of the plans, once with what is known of where each lies and once without.
     for (tag, placement, census) in [("fronts", plans.order.rows(), lists.census()), ("fronts unguided", &[][..], &[][..])] {
         if count_of(planned.outcome) == 0 { continue }
         let mut plans = plans.rows[..count_of(planned.outcome)].to_vec();
@@ -368,7 +351,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         for r in &sections[..groups.sections] { line!(out, "section", r) }
     }
 
-    // The same orders and plans walked in three parts and joined.
     let count = count_of(walk.root_outcome);
     let cuts = [0, count / 3, count / 3 * 2, count];
     let mut parts = Vec::new();
@@ -387,8 +369,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let planned = orders::stitch_plans(&views, joined.outcome, &mut plans.rows, &mut plans.assigned, &mut plans.links, &mut plans.names, &mut plans.order, Some(&mut plans.hosts));
     plan_lines(out, "joined plan", planned, &plans);
 }
-
-// ---- characters ----
 
 fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     line!(out, "characters", ccharacter::demand(memory, base, state));
@@ -410,7 +390,6 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
     for entry in entries {
         line!(out, "character", entry);
         let (mut rows, mut bytes) = (Vec::new(), Vec::new());
-        // Every second template is known already.
         let walk = ccharacter::walk_entry(memory, base, entry, |at| files.get(&at).filter(|_| at % 32 == 0).map(|(identity, file)| ccharacter::template::Known { identity: *identity, file }), Buffer::Growing(&mut rows), Buffer::Growing(&mut bytes));
         line!(out, "named", walk.outcome, whole(walk.outcome, walk.bytes_len));
         for r in &rows[..count_of(walk.outcome)] {
@@ -439,9 +418,6 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
     }
 }
 
-// ---- variables ----
-
-/// Takes the variables of every second scope over from the scopes before it.
 #[derive(Default)]
 struct Half { kept: Vec<(Vec<cvariables::Row>, Vec<u8>)>, heard: Vec<(usize, usize, usize)> }
 impl cvariables::VariableCarry for Half {
@@ -498,9 +474,6 @@ fn variable<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, o
     kept.entries.truncate(count_of(walk.outcome));
 }
 
-// ---- division templates ----
-
-/// Reads the templates with an odd place with their details. Hears what the walk says.
 #[derive(Default)]
 struct Odd { heard: Vec<[usize; 4]>, before: usize }
 impl templates::DetailPolicy for Odd {
@@ -508,6 +481,57 @@ impl templates::DetailPolicy for Odd {
     fn before_records(&mut self, templates: &[usize]) { self.before += templates.len() }
     fn demand(&mut self, _country: u32, _pointer: usize, _template: u64, ordinal: u32) -> templates::Acquire { templates::Acquire::Read { details: ordinal % 2 == 1 } }
     fn placed(&mut self, ends: [usize; 4]) { self.heard.push(ends) }
+}
+
+#[derive(Default)]
+struct Keeps { kept: HashMap<u64, Core>, gives: bool, given: usize, heard: Vec<[usize; 4]> }
+struct Core { row: templates::IconRow, bytes: Vec<u8>, counts: Vec<templates::SubunitCount>, variants: Vec<u64>, names: Vec<u8> }
+fn kept_part<T: Copy>(to: &mut Vec<T>, from: &[T], span: templates::Span) -> templates::Span {
+    let start = to.len();
+    to.extend_from_slice(&from[span.start..span.start + span.len]);
+    templates::Span { start, len: span.len }
+}
+impl templates::DetailPolicy for Keeps {
+    fn demand(&mut self, _country: u32, pointer: usize, template: u64, ordinal: u32) -> templates::Acquire {
+        if self.gives && ordinal % 3 != 1 && self.kept.get(&template).is_some_and(|core| core.row.pointer == pointer) { templates::Acquire::Held } else { templates::Acquire::Read { details: ordinal % 2 == 0 } }
+    }
+    fn held(&mut self, template: u64) -> Option<templates::IconCore<'_>> {
+        let core = self.kept.get(&template)?;
+        self.given += 1;
+        Some(templates::IconCore { row: core.row, bytes: &core.bytes, counts: &core.counts, variants: &core.variants, names: &core.names })
+    }
+    fn remember(&mut self, row: &templates::IconRow, bytes: &[u8], counts: &[templates::SubunitCount], variants: &[u64], names: &[u8]) {
+        if self.gives || row.model_failure.is_some() || row.unit_type_failure.is_some() { return }
+        let (Some(shown), Some(key)) = (row.display_name, row.name_key) else { return };
+        let mut core = Core { row: *row, bytes: Vec::new(), counts: Vec::new(), variants: Vec::new(), names: Vec::new() };
+        core.row.priority_unit_name = kept_part(&mut core.bytes, bytes, row.priority_unit_name);
+        core.row.model_entity = kept_part(&mut core.bytes, bytes, row.model_entity);
+        core.row.counts = kept_part(&mut core.counts, counts, row.counts);
+        for (to, from) in core.row.grids.iter_mut().zip(row.grids) { *to = kept_part(&mut core.counts, counts, from) }
+        core.row.excluded_variants = kept_part(&mut core.variants, variants, row.excluded_variants);
+        let literal = kept_part(&mut core.names, names, shown.literal);
+        let key = kept_part(&mut core.names, names, key);
+        core.row.display_name = Some(templates::DisplayName { literal, fallback_key: shown.fallback_key.map(|_| key) });
+        core.row.name_key = Some(key);
+        (core.row.names_group, core.row.cells, core.row.forbidden_equipment, core.row.details_fresh) = (None, Default::default(), Default::default(), false);
+        self.kept.insert(row.template, core);
+    }
+    fn placed(&mut self, ends: [usize; 4]) { self.heard.push(ends) }
+}
+
+fn icons<M: Memory, P: templates::DetailPolicy>(memory: &M, base: usize, state: usize, tag: &str, range: Option<std::ops::Range<u32>>, policy: &mut P, out: &mut String) -> (Vec<templates::IconRow>, Vec<Country>) {
+    let (mut rows, mut bytes, mut counts, mut variants, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut database, mut globals, mut locals) = (vec![0; 4_096], vec![templates::GlobalSlot::default(); 4_096], vec![templates::LocalSlot::default(); 65_536]);
+    let slots = templates::DefinitionSlots { database: &mut database, globals: &mut globals, locals: &mut locals };
+    let mut seen = Vec::new();
+    let mut countries = |country: Country| seen.push(country);
+    let walk = match range {
+        None => templates::walk_icons_with_selected_details(memory, base, state, &mut rows, &mut bytes, &mut counts, &mut variants, slots, &mut names, &mut countries, policy),
+        Some(range) => templates::walk_icons_range(memory, base, state, range, &mut rows, &mut bytes, &mut counts, &mut variants, slots, &mut names, &mut countries, policy),
+    };
+    icon_lines(out, tag, walk, &rows, &bytes, &counts, &variants, &names);
+    rows.truncate(count_of(walk.outcome));
+    (rows, seen)
 }
 
 fn icon_lines(out: &mut String, tag: &str, walk: templates::IconWalk, rows: &[templates::IconRow], bytes: &[u8], counts: &[templates::SubunitCount], variants: &[u64], names: &[u8]) {
@@ -524,44 +548,37 @@ fn template<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     let heard = templates::roster_lengths(memory, base, state, |country, count| lengths.push((country, count)));
     line!(out, "roster lengths", done(heard), Every(&lengths));
     let count = templates::count(memory, base, state);
-    let found = match count.outcome { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows as usize }, other => other };
-    line!(out, "template count", found, whole(found, count.required_bytes));
     let (mut rows, mut bytes) = (Vec::new(), Vec::new());
     let mut memo = vec![(0, 0); count.required_memo.max(1_024)];
     let walk = templates::walk(memory, base, state, &mut rows, &mut bytes, &mut memo);
     line!(out, "template", walk.outcome, whole(walk.outcome, walk.bytes_len));
     for r in &rows[..count_of(walk.outcome)] { line!(out, "template", r, text(&bytes, r.name.start, r.name.len), text(&bytes, r.name_key.start, r.name_key.len)) }
 
-    let mut every = |tag: &str, range: Option<std::ops::Range<u32>>, out: &mut String| {
-        let (mut rows, mut bytes, mut counts, mut variants, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (mut database, mut globals, mut locals) = (vec![0; 4_096], vec![templates::GlobalSlot::default(); 4_096], vec![templates::LocalSlot::default(); 65_536]);
-        let slots = templates::DefinitionSlots { database: &mut database, globals: &mut globals, locals: &mut locals };
-        let (mut odd, mut seen) = (Odd::default(), Vec::new());
-        let mut countries = |country: Country| seen.push(country);
-        let walk = match range {
-            None => templates::walk_icons_with_selected_details(memory, base, state, &mut rows, &mut bytes, &mut counts, &mut variants, slots, &mut names, &mut countries, &mut odd),
-            Some(range) => templates::walk_icons_range(memory, base, state, range, &mut rows, &mut bytes, &mut counts, &mut variants, slots, &mut names, &mut countries, &mut odd),
-        };
-        icon_lines(out, tag, walk, &rows, &bytes, &counts, &variants, &names);
-        if count_of(walk.outcome) != 0 { line!(out, "icon walk", Every(&seen), Every(&odd.heard), odd.before) }
-        rows.truncate(count_of(walk.outcome));
-        rows
-    };
-    let icons = every("icon", None, out);
-    every("icon part", Some(3..40), out);
+    let mut every = Vec::new();
+    for (tag, range) in [("icon part", Some(3..40)), ("icon", None)] {
+        let mut odd = Odd::default();
+        let (rows, seen) = icons(memory, base, state, tag, range, &mut odd, out);
+        if !rows.is_empty() { line!(out, "icon walk", Every(&seen), Every(&odd.heard), odd.before) }
+        every = rows;
+    }
+    let mut keeps = Keeps::default();
+    for tag in ["icon to keep", "kept icon"] {
+        let (rows, _) = icons(memory, base, state, tag, None, &mut keeps, out);
+        if !rows.is_empty() { line!(out, "kept walk", Every(&keeps.heard), keeps.kept.len(), keeps.given) }
+        keeps.heard.clear();
+        keeps.gives = true;
+    }
     for (slot, ordinal, details) in [(1, 0, true), (2, 1, false), (5, 2, true), (9, 90, true), (60_000, 0, true)] {
         let (mut rows, mut bytes, mut counts, mut variants, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let walk = templates::read_icon_occurrence(memory, base, state, slot, ordinal, details, &mut rows, &mut bytes, &mut counts, &mut variants, &mut names);
         icon_lines(out, "one icon", walk, &rows, &bytes, &counts, &variants, &names);
     }
-    for r in icons.iter().step_by(7) {
+    for r in every.iter().step_by(7) {
         let mut bytes = Vec::new();
         let named = templates::copy_names(memory, r.pointer, &mut bytes, 0);
         line!(out, "names", templates::identity(memory, base, r.pointer), named, Text(if named.is_ok() { &bytes } else { &[] }));
     }
 }
-
-// ---- the rest ----
 
 fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::RegistryRow], kept: &mut Kept, out: &mut String) {
     let mut flags = |tag: &str, manager: usize, out: &mut String| {
@@ -581,7 +598,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
     }
     let _ = ccharacter::manager::visit(memory, base, state, |entry| { flags("character flags", entry.pointer + ccharacter::FLAGS, out); Ok(()) });
 
-    // The registry of references. The second pass knows its tables already.
     let handles: Vec<u64> = designs.iter().step_by(4).map(|r| r.id).chain([0, 70, u64::MAX, (3 << 32) | 0x1269, (3 << 32) | 0x1268, (1 << 32) | 99, (2 << 32) | 52]).collect();
     let mut scoped = registry::ScopedResolver::new(base);
     for &handle in &handles {
@@ -625,7 +641,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         let (count, refused) = program_status::read_batch(memory, base, &reader, batch, &mut found);
         line!(out, "program batch", count, refused);
         for one in &found[..count] {
-            // A batch that stops early leaves the rest to be read one by one.
             let block = one.block.or_else(|| read::<[u8; 0x68]>(memory, one.status));
             line!(out, "program", one.country, one.status, block.as_ref().map(|block| Text(block)));
             if let Some(block) = &block { line!(out, "program block", program_status::programs_from_block(block), program_status::pool_from_block(block)) }
@@ -633,7 +648,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
     }
 }
 
-/// The words of the program that the readers rely on by their number.
 fn fixed<M: Memory>(memory: &M, base: usize, out: &mut String) {
     let mut buffer = vec![0; fixed_layout::longest_name()];
     match fixed_layout::check(memory, base, &mut buffer) {
@@ -646,29 +660,33 @@ fn fixed<M: Memory>(memory: &M, base: usize, out: &mut String) {
     }
 }
 
-// ---- the run ----
-
-/// The made-up games go to the other side as numbers: how many, and for each the places of its objects and its stretches.
 fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
     let (mut text, mut file) = (String::new(), games.to_le_bytes().to_vec());
     for game in 0..games {
-        let (made, places) = made::game(game + 1);
-        file.extend((places.all.len() as u64).to_le_bytes());
-        for place in &places.all { file.extend(place.to_le_bytes()) }
-        file.extend((made.stretches.len() as u64).to_le_bytes());
-        for (at, bytes) in &made.stretches {
-            file.extend((*at as u64).to_le_bytes());
-            file.extend((bytes.len() as u64).to_le_bytes());
-            file.extend(bytes);
-        }
-        for seed in 0..=seeds {
-            line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
-            made::objects(&Damaged { inner: &made, seed: if seed == 0 { 0 } else { game * 1000 + seed }, rate }, &places, &mut text);
-        }
+        let is_postern = game % 2 == 1;
+        file.extend(u64::from(is_postern).to_le_bytes());
+        let mut one = || made_game(game, seeds, rate, &mut text, &mut file);
+        if is_postern { engine_sites::with_postern_1_20_2(one) } else { one() }
     }
     std::fs::write(std::path::Path::new(out).with_file_name("games"), file)?;
     std::fs::write(out, text)?;
     Ok(())
+}
+
+fn made_game(game: u64, seeds: u64, rate: u64, text: &mut String, file: &mut Vec<u8>) {
+    let (made, places) = made::game(game + 1);
+    file.extend((places.all.len() as u64).to_le_bytes());
+    for place in &places.all { file.extend(place.to_le_bytes()) }
+    file.extend((made.stretches.len() as u64).to_le_bytes());
+    for (at, bytes) in &made.stretches {
+        file.extend((*at as u64).to_le_bytes());
+        file.extend((bytes.len() as u64).to_le_bytes());
+        file.extend(bytes);
+    }
+    for seed in 0..=seeds {
+        line!(text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
+        made::objects(&Damaged { inner: &made, seed: if seed == 0 { 0 } else { game * 1000 + seed }, rate }, &places, text);
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -685,7 +703,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     engine_executable::executable_tables::enter(Some(engine_executable::executable_tables::initialize_executable(std::path::Path::new(exe))?));
     let mut memory = Replayed::default();
-    let mut kept = Kept { modules: Default::default(), entries: Vec::new(), classes: Default::default(), tables: Default::default(), hours: 0 };
+    let mut kept = Kept::default();
     let (mut captured, mut holes) = (0, std::collections::BTreeSet::new());
     let mut next = reader.next()?;
     while let Some(step) = next {

@@ -79,6 +79,17 @@ test "memory that ends too early gives no rows at all" {
     }
 }
 
+test "a diplomacy that cannot be read is not called another country's" {
+    let made = Relations.new(3)
+    let diplomacy = made.diplomacy(2)
+    let unreadable = "country diplomacy unreadable"
+    for address in [made.country(2).pointer + Country.DIPLOMACY_STATUS.offset, diplomacy, diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset] {
+        assert walked_alike(made.world.made.without(address, 8)).walk == RelationStatusWalk { opinions: .Unavailable(unreadable.clone()), tuples: .Unavailable(unreadable.clone()) }
+    }
+    let other = "diplomacy vtable mismatch"
+    assert walked_alike(made.world.made.with_64(diplomacy, 1)).walk == RelationStatusWalk { opinions: .Unavailable(other.clone()), tuples: .Unavailable(other) }
+}
+
 test "a relation is a row of the country that saves it, whichever end that is" {
     let made = Relations.new(3)
     let received = made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 2, 1)
@@ -89,6 +100,39 @@ test "a relation is a row of the country that saves it, whichever end that is" {
     made.own(2, [received])
     let found = walked_statuses(made.world.made, [false, true], 1)
     assert found.walk.tuples == .Rows(1) && found.tuples[0].owner_country == 2 && found.tuples[0].target_country == 1
+}
+
+test "relations are found on both sides of a page of 64 slots, however often a country is named" {
+    let made = Relations.new(70)
+    let relations = [made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, target) for target in [70u32, 70, 64, 65]]
+    made.own(1, relations)
+    for (target, from, end) in [(70u64, 0u64, 2u64), (64, 2, 3), (65, 3, 4)] {
+        let list = made.status(1, target) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+        made.world.made.put_addresses(list, relations[from..end])
+    }
+    for active in [[true, true], [false, true]] {
+        let found = walked_statuses(made.world.made, active, 1)
+        assert found.walk.tuples == .Rows(4)
+        assert [(row.target_country, row.ordinal) for row in found.tuples] == [(64u32, 0u32), (65, 0), (70, 0), (70, 1)]
+    }
+    let cut = made.world.made.clone()
+    cut.put_32(made.diplomacy(1) + engine.parts.DiplomacyStatus.RELATIONS.offset + 12, 70)
+    assert walked_statuses(cut, [false, true], 1).walk.tuples == .Unavailable("relation matrix does not cover country ordinals")
+}
+
+test "a list of more than 64 relations is read to its end" {
+    let made = Relations.new(2)
+    let relations = [made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, 2) for _ in 0u64..130]
+    for i in 0u64..130 { made.world.made.put_i32(relations[i] + Relation.START_HOUR.offset, i.to_i32()) }
+    made.own(1, relations)
+    let saved = made.status(1, 2) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+    made.world.made.put_addresses(saved, relations)
+    let found = walked_statuses(made.world.made, [false, true], 1)
+    assert [(row.ordinal, row.start_hour) for row in found.tuples] == [(i, i.to_i32()) for i in 0u32..130]
+    let list = made.world.made.get_64(saved)
+    for (at, reason) in [(list + 64 * 8, "null serializable relation entry"), (relations[129], "serializable relation has an unclassified vtable")] {
+        assert walked_statuses(made.world.made.with_64(at, 0), [false, true], 1).walk.tuples == .Unavailable(reason.clone())
+    }
 }
 
 /// Reads the opinions with what the hook saw since the last time.
@@ -177,4 +221,57 @@ test "shards that did not come back leave nothing behind" {
     let walk = RelationStatus.abort_shards([true, false], mut baseline)
     assert walk == RelationStatusWalk { opinions: .Unavailable("relation shard worker execution failed"), tuples: .Rows(0) }
     assert baseline.rows() == 0 && baseline.token().is_none() && baseline.owner(made.diplomacy(2)) == .None
+}
+
+/// The opinions of the countries whose number leaves `rest` over when it is divided by 4.
+priv fn quarter(made: Made, mut baseline: RelationStatusBaseline, observed: Option<RelationStatusBaselineObservation>, rest: u32) -> (RelationStatusWalk, Vec<OpinionRow>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let opinions: Vec<OpinionRow> = []
+        let tuples: Vec<TupleRow> = []
+        let walk = RelationStatus.walk_with(World.GAME_STATE, mut opinions, mut tuples, [true, false], mut baseline, observed) { number => number % 4 == rest }
+        (walk, opinions)
+    }
+}
+
+test "a quarter of the countries in each hour gives the same as reading them anew" {
+    let count: u64 = 12
+    let made = Relations.new(count)
+    let opinion = RelationStatus.OPINION.offset
+    let token = (1u64, 1u64)
+    let baseline = RelationStatusBaseline.new()
+    for owner in 1..count + 1 { made.world.made.put_i32(made.status(owner, owner % count + 1) + opinion, owner.to_i32() * 5) }
+    let _ = observed_opinions(made.world.made, mut baseline, token, [])
+    let seen: u64 = 0
+    for day in 1u64..4 {
+        // All changes of the day are marked in its first hour, when most of their countries are not read yet.
+        let marks: Vec<RelationStatusBaselineMark> = []
+        for owner in 1..count + 1 {
+            for target in [(owner * day) % count + 1, (owner + day * 5) % count + 1] {
+                made.world.made.put_i32(made.status(owner, target) + opinion, if (owner + target) % 3 == 0 { 0 } else { (day * 100 + owner).to_i32() })
+                marks.push(RelationStatusBaselineMark { status: made.status(owner, target), diplomacy: made.diplomacy(owner) })
+            }
+        }
+        // On the last day another object stands for country 11, three hours before it is read.
+        if day == 3 {
+            let moved = made.world.made.alloc(0x1600)
+            made.world.made.put_table(moved, Country.VTABLE_RVA)
+            made.world.made.put_32(moved + Country.ID.offset, 11)
+            made.world.made.put_64(moved + Country.DIPLOMACY_STATUS.offset, made.diplomacy(11))
+            made.world.made.put_64(made.diplomacy(11) + engine.parts.DiplomacyStatus.COUNTRY.offset, moved)
+            let table = made.world.made.get_64(World.GAME_STATE + engine.world.GameState.COUNTRIES.offset)
+            made.world.made.put_64(table + 11 * 8, moved)
+        }
+        for hour in 0u32..4 {
+            let given = if hour == 0 { marks.clone() } else { [] }
+            let (walk, rows) = quarter(made.world.made, mut baseline, .Some(RelationStatusBaselineObservation { token, marks: .Some(given) }), hour)
+            let fresh = RelationStatusBaseline.new()
+            let (anew, expected) = quarter(made.world.made, mut fresh, .None, hour)
+            assert walk == anew && rows == expected
+            seen += rows.len()
+        }
+    }
+    let counts = baseline.counts()
+    // Each country was read once and replayed on three days, but for the one that is another object now.
+    assert counts.read_owners == count + 1 && counts.reused_owners == count * 3 - 1
+    assert counts.invalidated_owners == 1 && counts.refused_observations == 0 && seen > 0
 }

@@ -324,6 +324,8 @@ priv const PRIDE_MODIFIER: engine.memory.Field<PrideRoot, u64> = engine.memory.F
 priv const MEDALS_MODIFIER: u64 = 0x1a0
 /// The admiral of a side or of a fleet.
 priv const ADMIRAL_HANDLE: engine.memory.Field<engine.parts.NavyLeader, u64> = engine.memory.Field { offset: 0x8 }
+priv const FIFTH_WEAPON: engine.memory.Moved<Ship, i64> = engine.memory.Moved { original: 0x318 }
+priv const CHARACTER_HANDLE: engine.memory.Field<engine.equipment.Character, u64> = engine.memory.Field { offset: engine.equipment.Character.TYPE.offset }
 priv const ADMIRAL_MODIFIER: u64 = 0x408
 priv const ADMIRAL_TERRAINS: engine.memory.Field<engine.parts.NavyLeader, engine.memory.List> = engine.memory.Field { offset: 0x248 }
 priv const ADMIRAL_TERRAIN_STRIDE: u64 = 0x28
@@ -429,7 +431,7 @@ priv fn read_vessel(vessel: engine.memory.Object<Ship>, force: engine.memory.Obj
     row.formation_flags = naval(vessel, Ship.FORMATION_FLAGS.now())?
     row.detection_base = naval(vessel, Ship.DETECTION_BASE)?
     row.air_detection_base = naval(vessel, Ship.AIR_DETECTION_BASE)?
-    let bases = [0x1e8u64, 0x1f8, 0x210, 0x208, exe.sites.after_strength(0x318)]
+    let bases = [0x1e8u64, 0x1f8, 0x210, 0x208, FIFTH_WEAPON.now().offset]
     for lane in 0u64..5 {
         let field: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: bases[lane] }
         row.weapon_bases[lane] = naval(vessel, field)?

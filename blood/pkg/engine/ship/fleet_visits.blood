@@ -12,21 +12,19 @@ pub struct TaskForceVisit {
     pub kind: u32
 }
 
-/// A fleet comes before its task forces, each with its place in the fleet's list. The colour and the mission regions are
-/// there only when both were asked for and could be read.
+/// A fleet comes before its task forces, each with its place in the fleet's list. Its colour and its mission regions stand
+/// in `FleetCounterRow` alone, which `Fleet.walk_counters` refuses when they cannot be read.
 @derive(Copy)
 pub enum FleetVisit {
-    Fleet { country: engine.memory.Country, fleet: u64, handle: u64, tasks: engine.memory.List, colour_and_regions: Option<([u32; 4], engine.memory.List)> }
+    Fleet { country: engine.memory.Country, fleet: u64, handle: u64, tasks: engine.memory.List }
     TaskForce(TaskForceVisit, u32)
 }
 
-/// How much is read of a fleet: `Fuel` leaves out leaders and missions, and only `Whole` has the colour and the regions.
+/// How much is read of a fleet: `Fuel` leaves out leaders and missions. `Counters` reads as much as `Mission` and has what
+/// the counters read next brought near.
 @derive(Copy, Eq)
-priv enum Detail { Fuel, Mission, Whole }
+priv enum Detail { Fuel, Mission, Counters }
 
-pub fn Fleet.visit_task_forces(countries: engine.country.CountryReader, visit: (FleetVisit) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    visit_fleets(countries, .Whole, { _ => () }, { event, _ => visit(event)? })?
-}
 pub fn Fleet.visit_mission_task_forces(countries: engine.country.CountryReader, visit: (FleetVisit) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     visit_fleets(countries, .Mission, { _ => () }, { event, _ => visit(event)? })?
 }
@@ -40,43 +38,97 @@ priv const FUEL_FLEET: engine.memory.Shape<Fleet> = engine.memory.Shape.new([
 priv const MISSION_FLEET: engine.memory.Shape<Fleet> = engine.memory.Shape.new([
     FLEET_TABLE.part(), Fleet.HANDLE.part(), Fleet.OWNER.part(), engine.memory.Part { from: Fleet.TASK_FORCES.offset, length: engine.memory.List.HEADER }, Fleet.LEADER.part()
 ])
-priv const WHOLE_FLEET: engine.memory.Shape<Fleet> = engine.memory.Shape.new([
+priv const COUNTERS_FLEET: engine.memory.Shape<Fleet> = engine.memory.Shape.new([
     FLEET_TABLE.part(), Fleet.HANDLE.part(), Fleet.OWNER.part(), engine.memory.Part { from: Fleet.TASK_FORCES.offset, length: engine.memory.List.HEADER }, Fleet.LEADER.part()
     engine.memory.Part { from: Fleet.COLOR_COMPONENTS.offset, length: 16 }, engine.memory.Part { from: Fleet.MISSION_REGIONS.offset, length: engine.memory.List.HEADER }
 ])
 priv const FUEL_TASK: engine.memory.Shape<engine.army.Unit> = engine.memory.Shape.new([TASK_TABLE.part(), TASK_SECONDARY.part(), engine.army.Unit.HANDLE.part(), TASK_FLEET.part()])
 priv const MISSION_TASK_FORCE: engine.memory.Shape<engine.army.Unit> = engine.memory.Shape.new([TASK_TABLE.part(), TASK_SECONDARY.part(), engine.army.Unit.HANDLE.part(), TASK_FLEET.part(), TASK_MISSION_KIND.part()])
 
+/// Fleets of several countries, whose fields are read together.
+priv struct WaitingFleets { fleets: Vec<u64>, owners: Vec<engine.memory.Country> }
+
 /// `before` is asked for each fleet before its fields are read, and `visit` gets the answer with the fleet and with each
 /// of its task forces.
+///
+/// The countries are found 64 at a time and their fleets wait until 64 are there. Of two faults the one that is read
+/// first gives the reason, so a country that cannot be read wins over the fleets that wait.
 priv fn visit_fleets<T: std.Copy>(countries: engine.country.CountryReader, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    let table = site(Fleet.VTABLE_RVA, "module address overflow")?
-    let tables = task_tables()?
+    let tables = VisitTables { fleet: site(Fleet.VTABLE_RVA, "module address overflow")?, tasks: task_tables()? }
+    let waiting = WaitingFleets { fleets: [], owners: [] }
     let is_found = false
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
-        is_found = true
-        let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
-        listed.pages("fleet roster pointer unreadable or null") { _, page =>
-            let marks = [before(fleet) for fleet in page]
-            let rows = engine.memory.gather(page.to_vec(), match detail {
-                .Fuel => FUEL_FLEET
-                .Mission => MISSION_FLEET
-                .Whole => WHOLE_FLEET
-            })
-            for row in 0..rows.len() {
-                if rows.object(row).address == 0 { fail engine.memory.Refused { why: "fleet roster pointer unreadable or null" } }
-                let fleet = visited_fleet(rows, row, country, table, detail)?
-                visit(.Fleet { country, fleet: fleet.at, handle: fleet.id, tasks: fleet.tasks, colour_and_regions: fleet.colour_and_regions }, marks[row])?
-                visit_tasks(fleet, country, tables, detail, { task, index => visit(.TaskForce(task, index), marks[row])? })?
-            }
-        }?
+    let slot: u32 = 1
+    while slot < countries.count() {
+        for country in next_countries(countries, mut slot)? {
+            is_found = true
+            visit_country(country, mut waiting, tables, detail, before, visit)?
+        }
     }
+    visit_waiting(mut waiting, tables, detail, before, visit)?
     if !is_found { fail engine.memory.Refused { why: NO_COUNTRIES } }
+}
+@derive(Copy)
+priv struct VisitTables { fleet: u64, tasks: [u64; 2] }
+
+/// The next 64 countries that there are, from `slot` on.
+priv fn next_countries(countries: engine.country.CountryReader, mut slot: u32) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found: Vec<engine.memory.Country> = []
+    while slot < countries.count() && found.len() < engine.memory.PAGE {
+        if countries.at(slot)? is .Some(country) { found.push(country) }
+        slot += 1
+    }
+    found
+}
+
+/// Lets the fleets of a country wait, or visits them at once when their list is long or broken.
+priv fn visit_country<T: std.Copy>(country: engine.memory.Country, mut waiting: WaitingFleets, tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
+    let own = short_roster(listed)
+    let count = if own is .Some(fleets) { fleets.len() } else { engine.memory.PAGE + 1 }
+    if waiting.fleets.len() + count > engine.memory.PAGE { visit_waiting(mut waiting, tables, detail, before, visit)? }
+    if own is .Some(fleets) {
+        for fleet in fleets {
+            waiting.fleets.push(fleet)
+            waiting.owners.push(country)
+        }
+        return
+    }
+    listed.pages(NO_ROSTER_FLEET) { _, page => visit_page(page.to_vec(), Vec.filled(page.len(), country), tables, detail, before, visit)? }?
+}
+priv const NO_ROSTER_FLEET: str = "fleet roster pointer unreadable or null"
+/// The fleets of a list with up to 64, `.None` for a longer one and for one with a pointer that cannot be followed.
+priv fn short_roster(listed: engine.memory.List) -> Option<Vec<u64>> needs { engine.memory.Game } {
+    if listed.count.to_u64() > engine.memory.PAGE { return .None }
+    let fleets: Vec<u64> = []
+    let is_read = (try listed.pages(NO_ROSTER_FLEET) { _, page => for fleet in page { fleets.push(fleet) } }).is_ok()
+    if is_read && !fleets.contains(0) { .Some(move fleets) } else { .None }
+}
+priv fn visit_waiting<T: std.Copy>(mut waiting: WaitingFleets, tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    if waiting.fleets.len() == 0 { return }
+    let fleets = std.mem.take(mut waiting.fleets)
+    let owners = std.mem.take(mut waiting.owners)
+    visit_page(move fleets, owners, tables, detail, before, visit)?
+}
+
+/// Visits fleets with their task forces up to the first that is refused.
+priv fn visit_page<T: std.Copy>(move fleets: Vec<u64>, owners: [engine.memory.Country], tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let marks = [before(fleet) for fleet in fleets]
+    let rows = engine.memory.gather(move fleets, match detail {
+        .Fuel => FUEL_FLEET
+        .Mission => MISSION_FLEET
+        .Counters => COUNTERS_FLEET
+    })
+    for row in 0..rows.len() {
+        let country = owners[row]
+        if rows.object(row).address == 0 { fail engine.memory.Refused { why: NO_ROSTER_FLEET } }
+        let fleet = visited_fleet(rows, row, country, tables.fleet, detail)?
+        visit(.Fleet { country, fleet: fleet.at, handle: fleet.id, tasks: fleet.tasks }, marks[row])?
+        visit_tasks(fleet, country, tables.tasks, detail, { task, index => visit(.TaskForce(task, index), marks[row])? })?
+    }
 }
 
 @derive(Copy)
-priv struct VisitedFleet { at: u64, id: u64, tasks: engine.memory.List, leader: u64, colour_and_regions: Option<([u32; 4], engine.memory.List)> }
+priv struct VisitedFleet { at: u64, id: u64, tasks: engine.memory.List, leader: u64 }
 
 priv fn visited_fleet(rows: engine.memory.Gathered<Fleet>, row: u64, country: engine.memory.Country, table: u64, detail: Detail) -> VisitedFleet needs { engine.memory.Game } fails { engine.memory.Refused } {
     let fleet = rows.object(row)
@@ -90,9 +142,7 @@ priv fn visited_fleet(rows: engine.memory.Gathered<Fleet>, row: u64, country: en
         let .Some(reference) = rows.read(row, Fleet.LEADER) else { fail engine.memory.Refused { why: "fleet leader unreadable" } }
         leader = reference
     }
-    let colour_and_regions: Option<([u32; 4], engine.memory.List)> = .None
-    if detail == .Whole && rows.is_whole(row) { colour_and_regions = (try fleet_colour(fleet)).ok() }
-    VisitedFleet { at: fleet.address, id, tasks, leader, colour_and_regions }
+    VisitedFleet { at: fleet.address, id, tasks, leader }
 }
 /// The colour of a fleet, the bits of four `f32`, and its mission regions.
 priv fn fleet_colour(fleet: engine.memory.Object<Fleet>) -> ([u32; 4], engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -109,7 +159,7 @@ priv fn visit_tasks(fleet: VisitedFleet, country: engine.memory.Country, tables:
             let task = rows.object(row).address
             if task == 0 { fail engine.memory.Refused { why: "task force pointer unreadable or null" } }
             // Whoever visits a task force for its counter reads most of it.
-            if detail == .Whole && row + 1 < rows.len() { engine.memory.Memory.hint(rows.object(row + 1).address, TASK_LENGTH) }
+            if detail == .Counters && row + 1 < rows.len() { engine.memory.Memory.hint(rows.object(row + 1).address, TASK_LENGTH) }
             let id = task_identity(rows, row, fleet.at, tables)?
             let kind: u32 = 0
             if detail != .Fuel {
@@ -160,13 +210,11 @@ pub fn Fleet.walk_counters<T: std.Copy>(game_state: u64, mut counters: FleetCoun
 priv fn walk_counter_fleets<T: std.Copy>(state: u64, mut counters: FleetCounters, mut no_tasks: Option<str>, visit: (u64, u64) -> (), before: u64 -> T, areas: (u64, u64, engine.memory.List, T) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(state)?
     let left: u32 = 0
-    let known: Option<([u32; 4], engine.memory.List)> = .None
-    visit_fleets(countries, .Whole, before, { event, mark =>
+    visit_fleets(countries, .Counters, before, { event, mark =>
         let done: Option<(u64, u64)> = .None
         match event {
-            .Fleet { fleet, handle, tasks, colour_and_regions, .. } => {
+            .Fleet { fleet, handle, tasks, .. } => {
                 left = tasks.count
-                known = colour_and_regions
                 if left == 0 { done = .Some((fleet, handle)) }
             }
             .TaskForce(task, _) => {
@@ -184,7 +232,7 @@ priv fn walk_counter_fleets<T: std.Copy>(state: u64, mut counters: FleetCounters
             }
         }
         if done is .Some(fleet) {
-            let (rgba, regions) = if known is .Some(kept) { kept } else { fleet_colour(the<Fleet>(fleet.0))? }
+            let (rgba, regions) = fleet_colour(the<Fleet>(fleet.0))?
             areas(fleet.0, fleet.1, regions, mark)
             let start = if counters.fleets.len() == 0 { 0 } else { counters.fleets[counters.fleets.len() - 1].start + counters.fleets[counters.fleets.len() - 1].len }
             counters.fleets.push(FleetCounterRow { id: fleet.1, rgba, mission_region_count: regions.count.to_i32(), start, len: counters.rosters.len() - start })

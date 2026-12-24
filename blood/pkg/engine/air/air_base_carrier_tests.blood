@@ -36,7 +36,7 @@ priv fn deck_game() -> Made {
     made.kind_of_plane(DECK_KINDS[0], true, 987)
     made.kind_of_plane(DECK_KINDS[1], true, 987)
     made.kind_of_plane(DECK_KINDS[2], false, game.values.fixed_tokens.FixedToken.NullDefinition.id())
-    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 1)
+    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.original, 1)
     made.i32(DECK_KINDS[0] + 0x60, std.i32.MIN)
     made.i32(DECK_KINDS[2] + 0x60, -17)
     for (i, country, kind) in [(0u64, 0u32, DECK_KINDS[0]), (1, 2, DECK_KINDS[2])] {
@@ -162,7 +162,7 @@ test "a kind of plane is told by its place in the game's list, not by its keywor
     let twin: u64 = 0x5a_0000
     made.list(DECK_DATABASE + engine.army.SubUnitDefinitionDatabase.ENTRIES, DECK_ENTRIES, 3)
     made.u64(DECK_ENTRIES + 16, twin)
-    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 2)
+    made.i32(DECK_KINDS[0] + engine.army.SubUnitDefinition.DATABASE_INDEX.original, 2)
     for token in [987u32, 0] {
         made.kind_of_plane(DECK_KINDS[0], true, token)
         made.kind_of_plane(twin, true, token)

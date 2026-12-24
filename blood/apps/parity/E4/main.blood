@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks } { print_all(args[0], args[1], args[2], args[3])? }
+        provide { std.tasks.PoolTasks, sys.files.Native } { print_all(args[0], args[1], args[2], args[3])? }
         0
     } catch {
         Failure { text } => {
@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
     let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
     let left_out = std.text.from_utf8_lossy(std.sys.Fs.read(not_held_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $not_held_path" } })
     let asked = std.text.from_utf8_lossy(std.sys.Fs.read(asked_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $asked_path" } })
@@ -42,6 +42,7 @@ priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) nee
         let cache = engine.country.DiscoveryCache.new()
         let left = std.text.parse_u64((try std.os.env("E4_FROM")).ok() ?? "0") catch { _ => fail Failure { text: "E4_FROM is not a number" } }
         let hours: u64 = 0
+        let greedy: u64 = 0
         loop {
             let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
             let .Some(step) = next else { break }
@@ -54,7 +55,7 @@ priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) nee
             let lines = Lines { hour: step.hour, name: "", only: "", not_held: not_held.clone(), text: std.bytes.Bytes.new() }
             provide { exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
                 lines.read_all(state, mut cache)
-                lines.answer_all(state, questions, mut cache, full)
+                greedy += lines.answer_all(state, questions, mut cache, full)
             }
             std.sys.Stdio.write_out(lines.text) catch { std.sys.IoError { .. } => fail Failure { text: "the answer could not be printed" } }
             hours += 1
@@ -63,5 +64,6 @@ priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) nee
         }
         let told = engine.trace.Replay.told()
         std.sys.Stdio.eprintln("$hours hours; reads ${told.reads}, at their place ${told.exact}, from an earlier place ${told.carried}, refused ${told.refused}")
+        if greedy > 0 { fail Failure { text: "$greedy damaged tables ask for far more memory than whole ones" } }
     }
 }

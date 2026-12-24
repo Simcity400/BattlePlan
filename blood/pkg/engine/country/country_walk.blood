@@ -150,9 +150,9 @@ priv fn Roster.row(roster: Roster, from: engine.memory.Country) -> CountryRow ne
         politics_witness: politics_witness(country, status)
         border_land_doctrine_level: .None
         manpower_residual: country.expect(Country.MANPOWER_RESIDUAL, "country manpower residual unreadable")?
-        command_power_raw: country.expect(Country.COMMAND_POWER, scalar)?.to_i64()
-        stability_raw: country.expect(Country.STABILITY, scalar)?.to_i64()
-        war_support_raw: country.expect(Country.WAR_SUPPORT, scalar)?.to_i64()
+        command_power_raw: country.expect(Country.COMMAND_POWER, scalar)?
+        stability_raw: country.expect(Country.STABILITY, scalar)?
+        war_support_raw: country.expect(Country.WAR_SUPPORT, scalar)?
         peace_conference_participant: country.expect(Country.PEACE_CONFERENCE_PARTICIPANT, "peace conference participation unreadable")?
         convoys_raw: if country.expect(Country.HAS_CONVOY_COUNT, "convoy cache validity unreadable")? == 0 { .None } else { .Some(country.expect(Country.CONVOY_COUNT, scalar)?) }
     }

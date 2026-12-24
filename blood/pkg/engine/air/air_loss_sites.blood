@@ -39,7 +39,7 @@ pub fn AirLossSites.selected_family(wing: u64, enemy: u8) -> u32 needs { engine.
     if exe.sites.which(table, [engine.army.SubUnitDefinition.VTABLE_RVA, engine.army.SubUnitDefinition.NULL_VTABLE_RVA]).is_none() {
         return refused("air loss definition form unsupported")?
     }
-    let flags = need(engine.memory.read<u64>(definition.address.wrapping_add(behind_strength<u64>(engine.army.SubUnitDefinition.AIR_FLAGS.offset).offset)), NO_LOSS_FIELD)?
+    let flags = need(engine.memory.read<u64>(definition.address.wrapping_add(engine.army.SubUnitDefinition.AIR_FLAGS.now().offset)), NO_LOSS_FIELD)?
     family_base(flags, enemy != 0)
 }
 priv const ENEMY_FLAG: str = "air loss writer enemy flag is not boolean"
@@ -211,7 +211,8 @@ pub fn AirLossSites.roster(game: u64, mut output: Vec<RosterRow>) needs { engine
     output.clear()
     let countries = engine.country.CountryReader.new(game)?
     let slots = countries.arrays()[0]
-    let eligible: Vec<bool> = Vec.filled(countries.count().to_u64(), false)
+    // It grows with the countries that were read: a torn count of the game must not size it.
+    let eligible: Vec<bool> = []
     let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
     let active = list_of(state, engine.world.GameState.DAILY_COUNTRY_ROSTER, 4, "air daily roster header invalid")?
     for ordinal in 0..active.count {
@@ -220,9 +221,10 @@ pub fn AirLossSites.roster(game: u64, mut output: Vec<RosterRow>) needs { engine
         if slot <= 0 { return refused("air daily roster country slot invalid")? }
         let entry = need(slots.element(slot.to_u32(), 8), "air daily roster country slot outside country table")?
         let country = countries.of_pointer(need(engine.memory.read<u64>(entry), NO_LOSS_FIELD)?)?
+        while eligible.len() <= country.canonical_slot.to_u64() { eligible.push(false) }
         eligible[country.canonical_slot.to_u64()] = true
     }
     for slot in 1..countries.count() {
-        if countries.at(slot)? is .Some(country) { output.push(RosterRow { country: country.id, eligible: eligible[slot.to_u64()] }) }
+        if countries.at(slot)? is .Some(country) { output.push(RosterRow { country: country.id, eligible: slot.to_u64() < eligible.len() && eligible[slot.to_u64()] }) }
     }
 }

@@ -354,3 +354,47 @@ test "arrival: where modifiers may not be read the rest is still there" {
     assert inputs.speed_modifier == .Err(why.clone()) && inputs.modified_range == .Err(why) && inputs.base_speed == .Ok(700_001) && inputs.terrain_class == .Ok(-1)
     assert inputs.exiled == .Ok(0xfe) && inputs.strategic_redeployment == .Ok(0xff) && owner.is_ok()
 }
+
+test "missions and motion: what is kept of a world serves until it is forgotten" {
+    let made = on_mission()
+    let collector = MissionCollector.new()
+    let areas: Vec<Vec<u32>> = []
+    for round in 0u64..3 {
+        if round == 2 { collector.forget() }
+        let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            collector.begin(STATE_AT, .Some(5))
+            collector.visit(FORCE, (7 << 32) | 61)
+            collector.finish(.None)
+        }
+        assert end == .Rows(1)
+        areas.push(collector.regions.clone())
+        // The two regions change their numbers, as they may when another campaign is loaded.
+        for (id, area) in [(1u64, SECOND_AREA), (2, FIRST_AREA)] {
+            made.put_u64(0x3400 + id * 8, area)
+            made.put_u32(area + engine.world.StrategicRegion.ID.offset, id.to_u32())
+        }
+    }
+    assert areas == [[2u32, 1, 2].to_vec(), [2u32, 1, 2].to_vec(), [1u32, 2, 1].to_vec()].to_vec()
+
+    let motion = MapMotionCollector.new()
+    motion.eta.world = .Some(5)
+    motion.eta.operands[0] = .Some(game.values.modifiers.Operands { flags: 0, selector: 0, eligibility_flags: 0 })
+    motion.eta.locations.insert(1, (2, 3))
+    motion.eta.classes.insert((1, 2), 3)
+    motion.eta.class_values.insert(1, NO_VALUES)
+    motion.eta.leaders.insert(1, KeptLeader { leader: .None, of_fleet: (1, 2), of_leader: (3, 4) })
+    motion.eta.kept.insert((1, 2, true), KeptValues { values: NO_VALUES, certificate: (1, 2) })
+    motion.forget()
+    assert motion.eta.world.is_none() && motion.eta.operands[0].is_none() && motion.eta.locations.len() == 0 && motion.eta.classes.len() == 0
+    assert motion.eta.class_values.len() == 0 && motion.eta.leaders.len() == 0 && motion.eta.kept.len() == 0
+}
+
+test "a field of a side is read by its offset, and a side that is nowhere is refused" {
+    let made = MadeGame.new(0x1000)
+    made.put_i64(0x840, -5)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert (try NavalCombatant.field<i64>(0x800, 0x40)) == .Ok(-5)
+        assert is_refused(try NavalCombatant.field<i64>(0, 0x40), "null naval object pointer")
+        assert is_refused(try NavalCombatant.field<i64>(0xffe, 0x40), "naval field unreadable")
+    }
+}

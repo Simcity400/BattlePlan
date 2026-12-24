@@ -1,12 +1,15 @@
 /// Air bases, who stands there, and what a page of a base asks.
 namespace parity_e7
 
-fn push_bases(state: u64, mut out: str) -> Vec<engine.air.AirBaseRow> needs { engine.memory.Game } {
+/// `held` has the bases of the last walk that nothing stopped. A damaged walk mostly has none, and what is asked of each is then
+/// asked of these.
+fn push_bases(state: u64, mut held: Vec<engine.air.AirBaseRow>, mut out: str) -> Vec<engine.air.AirBaseRow> needs { engine.memory.Game } {
     let rows: Vec<engine.air.AirBaseRow> = []
     let done = try engine.air.AirBase.walk(state, mut rows)
     if done is .Err(_) { rows.clear() }
     listed(mut out, "base", done, rows)
-    rows
+    if rows.len() > 0 { held = rows }
+    held.clone()
 }
 
 /// Every third base gets what was read before, and every ninth is believed without a look.
@@ -142,4 +145,31 @@ fn push_state_orders(state: u64, bases: [engine.air.AirBaseRow], mut out: str) n
     }
     let wrong = [engine.air.CountryOccurrence { country: 1, slot: 2 }]
     say(mut out, "state stands", engine.air.AirBase.verify_country_occurrences(countries, mut resolved, wrong))
+}
+
+/// The game's state, the manager of bases and all that hangs on the bases of ships. A walk comes to these last, so that damage
+/// everywhere never lets it get there.
+fn centres(state: u64) -> Vec<u64> needs { engine.memory.Memory } {
+    let found: Vec<u64> = [state]
+    let .Some(manager) = pointer_at(state + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset) else { return found }
+    found.push(manager)
+    for base in objects_in(manager + engine.parts.StrategicAirManager.STATELESS_AIR_BASES.offset) {
+        found.push(base)
+        for container in objects_in(base + engine.parts.AirBase.COUNTRY_CONTAINERS.offset) {
+            found.push(container)
+            for pool in objects_in(container + engine.parts.CountryAirContainer.POOLS.offset) {
+                found.push(pool)
+                if pointer_at(pool + engine.parts.AirWingPool.DEFINITION.offset) is .Some(kind) { found.push(kind) }
+                if pointer_at(pool + engine.parts.AirWingPool.OWNER.offset) is .Some(owner) { found.push(owner) }
+                for wing in objects_in(pool + engine.parts.AirWingPool.WINGS.offset) { found.push(wing) }
+            }
+        }
+    }
+    found
+}
+priv fn objects_in(at: u64) -> Vec<u64> needs { engine.memory.Memory } {
+    let found: Vec<u64> = []
+    let .Some(list) = engine.memory.List.read(at, 8) else { return found }
+    for index in 0..std.num.min(list.count, 400) { if element_at(at, index) is .Some(object) { found.push(object) } }
+    found
 }

@@ -241,3 +241,16 @@ test "a design of no kind keeps its reference and has an empty picture, and noth
         assert model(made).is_err()
     }
 }
+
+test "a memo keeps the picture of a kind of equipment until it is reset" {
+    let made = vessel()
+    let memo = ModelMemo.new()
+    let first = model_with(made, VESSEL, census_row(), mut memo)
+    made.put_text(KINDS[0] + engine.equipment.EquipmentType.HULL_SPRITE.offset, "C")
+    let kept = model_with(made, VESSEL, census_row(), mut memo)
+    memo.reset()
+    let fresh = model_with(made, VESSEL, census_row(), mut memo)
+    assert first is .Ok(one) && one.0.hull_sprite == b"A"[..].to_vec()
+    assert kept is .Ok(two) && two.0.hull_sprite == b"A"[..].to_vec()
+    assert fresh is .Ok(three) && three.0.hull_sprite == b"C"[..].to_vec()
+}

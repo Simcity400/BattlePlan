@@ -57,9 +57,15 @@ test "each country's states and leaders lie in their order, and an empty place i
             assert (row.owned_state_count, row.controlled_state_count) == (3, 3)
             assert row.pride_of_the_fleet == (row.country.to_u64() << 32) | 51
             assert row.first_division == (row.country.to_u64() << 32) | 4
-            let .Some(states) = row.state_rosters else { return }
+            let .Some(states) = row.state_rosters else {
+                assert false
+                return
+            }
             for span in states { assert within(span, counted.rosters.states) == [row.country + 10_000, 0, row.country] }
-            let .Some(leaders) = row.leader_rosters else { return }
+            let .Some(leaders) = row.leader_rosters else {
+                assert false
+                return
+            }
             for span in leaders { assert within(span, counted.rosters.leaders) == [leader_handle(row.country), 0, leader_handle(row.country)] }
         }
     }
@@ -95,7 +101,10 @@ test "troops sent away keep the game's references, and are missing alone" {
     world.made.put_list(world.object(2) + Country.SENT_EXPEDITIONARIES.offset, 0xdead_beef, 1)
     provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
         let counted = count_all()?
-        let .Some(span) = counted.rows[0].sent_expeditionaries else { return }
+        let .Some(span) = counted.rows[0].sent_expeditionaries else {
+            assert false
+            return
+        }
         assert within(span, counted.rosters.leaders) == [std.u64.MAX, 0, leader_handle(1), std.u64.MAX]
         assert counted.rows[1].sent_expeditionaries == .None
         assert counted.rows[1].roster_reason == .None
@@ -124,10 +133,17 @@ test "neighbours and policies keep their order and fail apart from each other" {
     }
     provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
         let counted = count_all()?
+        assert counted.rows.len() == 2
         for row in counted.rows {
-            let .Some(neighbors) = row.neighbors else { return }
+            let .Some(neighbors) = row.neighbors else {
+                assert false
+                return
+            }
             assert within(neighbors, counted.effects.neighbors) == [std.u32.MAX, row.country, row.country]
-            let .Some(policies) = row.mio_policies else { return }
+            let .Some(policies) = row.mio_policies else {
+                assert false
+                return
+            }
             assert within(policies, counted.effects.policies) == [row.country + 80_000, row.country + 80_000]
         }
     }

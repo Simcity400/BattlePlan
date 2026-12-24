@@ -176,6 +176,22 @@ test "a division shows the camouflage of the climate it is used to most" {
     assert state_in(scene)?.camouflage == .None
 }
 
+test "only the climate a division is used to most slows it, and only while it stands in it" {
+    // The factor of a climate counts for as much as the division is used to it.
+    for (active, first, second, expected) in [
+        (SHOWN, 9_000_000i64, 8_000_000i64, 88_000i64), (OTHER, 9_000_000, 8_000_000, 100_000), (SHOWN, 8_000_000, 9_000_000, 100_000), (0u64, 9_000_000, 8_000_000, 100_000)
+    ] {
+        let scene = climate_world((SHOWN, first), (OTHER, second))
+        scene.i64(SHOWN + 0x30, 20_000)
+        scene.i64(OTHER + 0x30, 40_000)
+        scene.u64(A1 + 0x4b8 + 0x20, active)
+        assert state_in(scene)?.weather_factor == .Some(expected)
+        // A factor that nobody asks for may be missing.
+        let seed = first_seed(scene)
+        assert state_with(scene.torn([SHOWN + 0x30, OTHER + 0x30]), seed)?.weather_factor == (if expected == 100_000 { .Some(100_000) } else { .None })
+    }
+}
+
 /// An order of A1's army that A1 has been given.
 fn ordered_world() -> Scene {
     let scene = ready_world()
@@ -281,4 +297,30 @@ test "the numbers for a border war are read for the divisions asked for" {
         assert status.rows[0].border_combat_stats == .None
         assert why(try status.capture_border_stats([44])) == "demanded border army absent from division census"
     }
+}
+
+/// The parts of a pass over A1 and A2, by the places of the divisions that each reads.
+fn joined(scene: Scene, ranges: [(u64, u64)]) -> DivisionStatus fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, MembershipSignals.Nothing } {
+        let held: Vec<Option<DivisionMaxima>> = []
+        let experience: Vec<Option<i64>> = []
+        let one = first_seed(scene)
+        let seeds: Vec<DivisionSeed> = [one, DivisionSeed { pointer: A2, division: reference(9, 51), handle: .Some(reference(9, 51)), ..one.clone() }]
+        let plan = StatusPlan.read(WORLD, seeds, .Rows(2), held)?
+        let parts: Vec<StatusPart> = []
+        for (first, end) in ranges {
+            let part = StatusPart.new()
+            part.capture(WORLD, seeds, first, end, plan, experience, .None)
+            parts.push(move part)
+        }
+        DivisionStatus.join(plan, parts)?
+    }
+}
+test "parts are only joined when each begins where the one before it ends" {
+    let scene = ready_world()
+    let whole = joined(scene, [(0, 2)])?
+    assert joined(scene, [(0, 1), (1, 2)])?.rows == whole.rows && joined(scene, [(0, 0), (0, 2), (2, 2)])?.rows == whole.rows
+    for wrong in [[(1u64, 2u64), (0u64, 1u64)], [(0, 1), (0, 1)], [(0, 2), (1, 2)], [(1, 2), (1, 2)]] { assert why(try joined(scene, wrong)) == "division status part range invalid" }
+    let nothing: Vec<(u64, u64)> = []
+    assert why(try joined(scene, nothing)) == "division status parts incomplete" && why(try joined(scene, [(0, 1)])) == "division status parts incomplete"
 }

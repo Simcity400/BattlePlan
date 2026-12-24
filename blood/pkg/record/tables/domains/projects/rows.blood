@@ -1,0 +1,433 @@
+/// Special projects, nuclear weapons and raids.
+namespace record.tables.domains.projects
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct RaidTooltipOperandRow {
+    @record.rows.Row(key_shift: 32) pub raid: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub kind: u32
+    pub key: u32
+    pub raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidFacilityRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub id: u32
+    pub owner: u32
+    pub province: u32
+    pub active_project: Option<u32>
+    pub project_definition: Option<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProjectProgramRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub owner: u32
+    pub province: u32
+    pub active_project: Option<u32>
+    pub scientist: u64
+    pub unread_rewards: i32
+    pub building: Vec<u8>
+    @record.rows.Row(nested: true) pub assignments: record.rows.Recorded<Option<Vec<ProjectScientistAssignment>>>
+    @record.rows.Row(nested: true) pub facility: record.rows.Recorded<Option<Vec<ProjectFacilityOperand>>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProjectRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub local_id: u32
+    pub definition_id: u32
+    pub program_reference: u64
+    pub started: u8
+    pub completed: u8
+    @record.rows.Row(name: "state.current_offset") pub state_current_offset: u32
+    @record.rows.Row(name: "state.state_enums[0]") pub state_state_enums_0: u32
+    @record.rows.Row(name: "state.state_enums[1]") pub state_state_enums_1: u32
+    @record.rows.Row(name: "state.state_enums[2]") pub state_state_enums_2: u32
+    @record.rows.Row(name: "state.state_enums[3]") pub state_state_enums_3: u32
+    @record.rows.Row(name: "state.not_completed") pub state_not_completed: u8
+    @record.rows.Row(name: "state.phase_progress") pub state_phase_progress: i64
+    @record.rows.Row(name: "state.phase_target") pub state_phase_target: i32
+    @record.rows.Row(name: "state.prototype_progress") pub state_prototype_progress: i32
+    @record.rows.Row(name: "state.iterations") pub state_iterations: i32
+    @record.rows.Row(nested: true) pub runtime: record.rows.Recorded<ProjectRuntime>
+}
+
+/// The columns `state` as one value.
+pub fn ProjectRow.state(row: ProjectRow) -> ProjectState {
+    ProjectState {
+        current_offset: row.state_current_offset
+        state_enums: [row.state_state_enums_0, row.state_state_enums_1, row.state_state_enums_2, row.state_state_enums_3]
+        not_completed: row.state_not_completed
+        phase_progress: row.state_phase_progress
+        phase_target: row.state_phase_target
+        prototype_progress: row.state_prototype_progress
+        iterations: row.state_iterations
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ProjectHistoryRow {
+    @record.rows.Row(key_shift: 64) pub owner: u32
+    @record.rows.Row(key_shift: 32) pub project: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub prototype_reward_handle: u32
+    pub option_handle: u32
+    pub date: i32
+    @record.rows.Row(name: "context.province") pub context_province: i32
+    @record.rows.Row(name: "context.progress") pub context_progress: i32
+    @record.rows.Row(name: "context.character_reference") pub context_character_reference: u64
+    @record.rows.Row(name: "context.country_present") pub context_country_present: u8
+    @record.rows.Row(name: "context.country_reference") pub context_country_reference: Option<u32>
+    @record.rows.Row(name: "context.scientist_present") pub context_scientist_present: u8
+    @record.rows.Row(name: "context.scientist_reference") pub context_scientist_reference: Option<u32>
+    @record.rows.Row(name: "context.state_present") pub context_state_present: u8
+    @record.rows.Row(name: "context.state_reference") pub context_state_reference: Option<u32>
+}
+
+/// The columns `context` as one value.
+pub fn ProjectHistoryRow.context(row: ProjectHistoryRow) -> ProjectContext {
+    ProjectContext {
+        province: row.context_province
+        progress: row.context_progress
+        character_reference: row.context_character_reference
+        country_present: row.context_country_present
+        country_reference: row.context_country_reference
+        scientist_present: row.context_scientist_present
+        scientist_reference: row.context_scientist_reference
+        state_present: row.context_state_present
+        state_reference: row.context_state_reference
+    }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProjectBreakthroughRow {
+    @record.rows.Row(key_shift: 32) pub owner: u32
+    @record.rows.Row(key_shift: 0) pub specialization: u32
+    pub points: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct NukeRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub nuke_type: u32
+    pub amount_raw: i64
+    pub ready: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct RaidCountryRow {
+    @record.rows.Row(key_shift: 0) pub canonical_slot: u32
+    pub country: i32
+    pub eligible_types: Vec<u32>
+    pub used_types: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct RaidPlayerAllowedTypeRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub allowed: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidRow {
+    @record.rows.Row(key_shift: 32) pub id: u32
+    @record.rows.Row(key_shift: 0) pub reference_type: u32
+    pub parent_slot: u32
+    pub ordinal: u32
+    pub phase: i32
+    pub outcome: i32
+    @record.rows.Row(name: "source.kind") pub source_kind: Option<u32>
+    @record.rows.Row(name: "source.kind_present") pub source_kind_present: u8
+    @record.rows.Row(name: "source.province") pub source_province: u32
+    @record.rows.Row(name: "source.ship_reference_type") pub source_ship_reference_type: u32
+    @record.rows.Row(name: "source.ship_reference_id") pub source_ship_reference_id: u32
+    @record.rows.Row(name: "source.country") pub source_country: i32
+    @record.rows.Row(name: "source.building_type") pub source_building_type: u32
+    @record.rows.Row(name: "source.building_location") pub source_building_location: i32
+    @record.rows.Row(name: "source.building_country") pub source_building_country: i32
+    pub show_for: Vec<u32>
+    pub unit: u64
+    pub air_wing: u64
+    pub travelled: Option<i64>
+    pub preparation_hours: i32
+    pub end_hour: Option<i32>
+    pub completion_country: Option<u32>
+    pub completion_recorded: u8
+}
+
+/// The columns `source` as one value.
+pub fn RaidRow.source(row: RaidRow) -> RaidSource {
+    RaidSource {
+        kind: row.source_kind
+        kind_present: row.source_kind_present
+        province: row.source_province
+        ship_reference_type: row.source_ship_reference_type
+        ship_reference_id: row.source_ship_reference_id
+        country: row.source_country
+        building_type: row.source_building_type
+        building_location: row.source_building_location
+        building_country: row.source_building_country
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidTargetRow {
+    @record.rows.Row(key_shift: 32) pub id: u32
+    @record.rows.Row(key_shift: 0) pub reference_type: u32
+    @record.rows.Row(name: "scope.province") pub scope_province: u32
+    @record.rows.Row(name: "scope.state") pub scope_state: u32
+    @record.rows.Row(name: "scope.leader_reference") pub scope_leader_reference: u64
+    @record.rows.Row(name: "scope.leader_province") pub scope_leader_province: u32
+    @record.rows.Row(name: "scope.building_type") pub scope_building_type: u32
+    @record.rows.Row(name: "scope.building_location") pub scope_building_location: u32
+    @record.rows.Row(name: "scope.building_flags") pub scope_building_flags: u32
+    @record.rows.Row(name: "scope.building_country") pub scope_building_country: i32
+    @record.rows.Row(name: "scope.leader_country") pub scope_leader_country: Option<i32>
+    pub raid_type: u32
+    pub detected: u8
+}
+
+/// The columns `scope` as one value.
+pub fn RaidTargetRow.scope(row: RaidTargetRow) -> RaidScope {
+    RaidScope {
+        province: row.scope_province
+        state: row.scope_state
+        leader_reference: row.scope_leader_reference
+        leader_province: row.scope_leader_province
+        building_type: row.scope_building_type
+        building_location: row.scope_building_location
+        building_flags: row.scope_building_flags
+        building_country: row.scope_building_country
+        leader_country: row.scope_leader_country
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct RaidTargetStatusRow {
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub valid: u8
+    @record.rows.Row(name: "scope.province") pub scope_province: u32
+    @record.rows.Row(name: "scope.state") pub scope_state: u32
+    @record.rows.Row(name: "scope.leader_reference") pub scope_leader_reference: u64
+    @record.rows.Row(name: "scope.leader_province") pub scope_leader_province: u32
+    @record.rows.Row(name: "scope.building_type") pub scope_building_type: u32
+    @record.rows.Row(name: "scope.building_location") pub scope_building_location: u32
+    @record.rows.Row(name: "scope.building_flags") pub scope_building_flags: u32
+    @record.rows.Row(name: "scope.building_country") pub scope_building_country: i32
+    @record.rows.Row(name: "scope.leader_country") pub scope_leader_country: Option<i32>
+    pub detected: Vec<u8>
+}
+
+/// The columns `scope` as one value.
+pub fn RaidTargetStatusRow.scope(row: RaidTargetStatusRow) -> RaidScope {
+    RaidScope {
+        province: row.scope_province
+        state: row.scope_state
+        leader_reference: row.scope_leader_reference
+        leader_province: row.scope_leader_province
+        building_type: row.scope_building_type
+        building_location: row.scope_building_location
+        building_flags: row.scope_building_flags
+        building_country: row.scope_building_country
+        leader_country: row.scope_leader_country
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidCooldownRow {
+    @record.rows.Row(key_shift: 32) pub owner_slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub raid_type: u32
+    @record.rows.Row(name: "scope.province") pub scope_province: u32
+    @record.rows.Row(name: "scope.state") pub scope_state: u32
+    @record.rows.Row(name: "scope.leader_reference") pub scope_leader_reference: u64
+    @record.rows.Row(name: "scope.leader_province") pub scope_leader_province: u32
+    @record.rows.Row(name: "scope.building_type") pub scope_building_type: u32
+    @record.rows.Row(name: "scope.building_location") pub scope_building_location: u32
+    @record.rows.Row(name: "scope.building_flags") pub scope_building_flags: u32
+    @record.rows.Row(name: "scope.building_country") pub scope_building_country: i32
+    @record.rows.Row(name: "scope.leader_country") pub scope_leader_country: Option<i32>
+    pub days: i32
+}
+
+/// The columns `scope` as one value.
+pub fn RaidCooldownRow.scope(row: RaidCooldownRow) -> RaidScope {
+    RaidScope {
+        province: row.scope_province
+        state: row.scope_state
+        leader_reference: row.scope_leader_reference
+        leader_province: row.scope_leader_province
+        building_type: row.scope_building_type
+        building_location: row.scope_building_location
+        building_flags: row.scope_building_flags
+        building_country: row.scope_building_country
+        leader_country: row.scope_leader_country
+    }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 65, check: record.tables.domains.projects.check_raid_path_distance)
+pub struct RaidPathDistanceRow {
+    @record.rows.Row(key_shift: 64) pub dispatcher: RaidPathDispatcher
+    @record.rows.Row(key_shift: 32) pub source: u32
+    @record.rows.Row(key_shift: 0) pub target: u32
+    pub distance: i64
+    pub ok: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidSpeedInputRow {
+    @record.rows.Row(key_shift: 32) pub id: u32
+    @record.rows.Row(key_shift: 0) pub reference_type: u32
+    pub phase: i32
+    pub outcome: i32
+    pub end_hour: Option<i32>
+    pub wing_max_speed: Option<i64>
+    pub army_max_speed: Option<i64>
+    @record.rows.Row(nested: true) pub transport_speeds: Vec<i64>
+    pub transport_from_country: u8
+    pub transport_fallback: u8
+    pub ace_present: u8
+    pub ace_alive: u8
+    pub ace_speed: i64
+    pub ace_type_speed: i64
+    pub ace_wing_planes: Option<i32>
+    pub ace_owner: Option<u32>
+    pub wing_country: Option<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidEquipmentRow {
+    @record.rows.Row(key_shift: 32) pub id: u32
+    @record.rows.Row(key_shift: 0) pub reference_type: u32
+    pub phase: i32
+    pub end_hour: Option<i32>
+    pub variants: Vec<u64>
+    @record.rows.Row(nested: true) pub amounts: Vec<i64>
+    pub nukes: i32
+    pub archetype_tokens: Vec<u32>
+    @record.rows.Row(nested: true) pub archetype_amounts: Vec<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct RaidCountryInputRow {
+    @record.rows.Row(key_shift: 0) pub canonical_slot: u32
+    pub air_range_factor: Option<i64>
+    pub naval_commando_range_factor: Option<i64>
+    pub autonomous: Option<u32>
+    pub convoy_reservations: Vec<u32>
+    pub volunteer_stockpile_planes: record.rows.Recorded<Option<i32>>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidAirSiteRow {
+    @record.rows.Row(key_shift: 32) pub canonical_slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub list: u8
+    pub base: u64
+    pub container_capacity_raw: Option<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct AceRangeInputRow {
+    @record.rows.Row(key_shift: 64) pub canonical_slot: u32
+    @record.rows.Row(key_shift: 0) pub ace: u64
+    pub wing: u64
+    pub alive: u8
+    pub range: i64
+    pub type_range: i64
+    @record.rows.Row(nested: true) pub normalization: record.rows.Recorded<Option<[Option<i64>; 2]>>
+    @record.rows.Row(nested: true) pub fuel_modifier: record.rows.Recorded<Option<[Option<i64>; 1]>>
+    pub combat_modifiers_known: record.rows.Recorded<bool>
+    pub speed_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub attack_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub defence_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub type_speed_modifier_raw: record.rows.Recorded<Option<i64>>
+    pub type_combat_flags: record.rows.Recorded<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct RaidAirScoreRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub friendly: i64
+    pub enemy: i64
+    pub impact: record.rows.Recorded<i64>
+    pub friendly_missions: u16
+    pub enemy_missions: u16
+    pub air_spotting_scale: Option<i64>
+    @record.rows.Row(nested: true) pub menu: record.rows.Recorded<Option<game.values.air_power.Menu>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct RaidIntelInputRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub strategic_present: u8
+    pub country_defense: i64
+    pub crypto_strength: Option<i64>
+    @record.rows.Row(nested: true) pub operatives: Vec<RaidCounterOperative>
+    @record.rows.Row(nested: true) pub defense_tree: record.rows.Recorded<Option<Vec<game.values.modifier_breakdown.Node>>>
+}
+
+/// The amount of bombs as the game shows it. An amount at the edge of its range counts as the game counts it.
+pub fn NukeRow.shown(amount_raw: i64) -> i32 {
+    if amount_raw.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
+        (amount_raw.wrapping_mul(100_000) / 10_000_000_000_000).to_i32()
+    } else {
+        0xa7c5
+    }
+}
+
+/// The bits of `completion_recorded`.
+pub const RaidRow.END_HOUR_RECORDED: u8 = 1
+pub const RaidRow.COMPLETION_COUNTRY_RECORDED: u8 = 2
+
+pub fn RaidRow.end_hour_recorded(row: RaidRow) -> record.rows.Recorded<Option<i32>> {
+    if row.completion_recorded & RaidRow.END_HOUR_RECORDED != 0 { .Value(row.end_hour) } else { .NotRecorded }
+}
+
+pub fn RaidRow.completion_country_recorded(row: RaidRow) -> record.rows.Recorded<Option<u32>> {
+    if row.completion_recorded & RaidRow.COMPLETION_COUNTRY_RECORDED != 0 { .Value(row.completion_country) } else { .NotRecorded }
+}
+
+priv fn known_combat_flags(row: AceRangeInputRow) -> u8 fails { game.Refused } {
+    let .Value(flags) = row.type_combat_flags else { fail game.Refused { why: "ace type combat flags not recorded" } }
+    if flags & 1 == 0 { fail game.Refused { why: "ace type combat modifiers are unavailable" } }
+    flags
+}
+
+pub fn AceRangeInputRow.type_attack_positive(row: AceRangeInputRow) -> bool fails { game.Refused } { known_combat_flags(row)? & 2 != 0 }
+pub fn AceRangeInputRow.type_defence_positive(row: AceRangeInputRow) -> bool fails { game.Refused } { known_combat_flags(row)? & 4 != 0 }
+
+pub fn AceRangeInputRow.type_speed_modifier(row: AceRangeInputRow) -> Option<i64> fails { game.Refused } {
+    let _ = known_combat_flags(row)?
+    let .Value(modifier) = row.type_speed_modifier_raw else { fail game.Refused { why: "ace type speed modifier not recorded" } }
+    modifier
+}
+
+priv fn check_raid_path_distance(row: RaidPathDistanceRow) fails { record.Invalid } {
+    if row.ok > 1 { fail record.Invalid { why: "raid path memo ok byte invalid" } }
+}

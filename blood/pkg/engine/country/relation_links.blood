@@ -123,7 +123,7 @@ priv fn push_reserved_war(countries: CountryReader, mut wars: WarBuffers, hour: 
 }
 priv fn reserved_war_source(countries: CountryReader) -> (engine.memory.Object<engine.parts.DiplomacyStatus>, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let country = countries.reserved()?
-    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    let diplomacy = diplomacy_of(country.pointer, ZERO_DIPLOMACY)?
     (diplomacy, object<Country>(country.pointer).expect(Country.CAN_OCCUPY_NON_WAR, "selected reserved occupation rule unreadable")?)
 }
 /// Pushes the numbers of a country's enemies, or none of them.
@@ -162,26 +162,31 @@ priv fn is_link(kind: u32) -> bool needs { exe.sites.Sites } {
 
 /// Pushes the rows of one country. Answers whether one of its wars has ended.
 priv fn push_links(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut output: Vec<RelationStatusLinkRow>, hour: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let relations = owned_relations(diplomacy, OWNED_SHAPE)?
+    let owned = owned_relations(diplomacy)?
     let start = output.len()
     output.push(RelationStatusLinkRow { country: country.id, target: country.canonical_slot, links: 0, transport_subject: .Some(.Ok(TransportSubject { sample_hour: hour, complete_owner: true, target_raw: .None, subject: .None })) })
     let has_ended_war = false
     let subjects_failed = false
-    for i in 0..relations.len() {
-        let kind = relations.get(i, Relation.TYPE_ID) ?? 0
-        let first = relations.get(i, Relation.FIRST_COUNTRY) ?? 0
-        let second = relations.get(i, Relation.SECOND_COUNTRY) ?? 0
-        if is_link(kind) {
-            push_link(mut ends, country, diplomacy, first, second, mut output, start, hour)?
-            continue
+    let from: u32 = 0
+    while from < owned.count {
+        let relations = owned_page(owned, from, OWNED_SHAPE)?
+        for i in 0..relations.len() {
+            let kind = relations.get(i, Relation.TYPE_ID) ?? 0
+            let first = relations.get(i, Relation.FIRST_COUNTRY) ?? 0
+            let second = relations.get(i, Relation.SECOND_COUNTRY) ?? 0
+            if is_link(kind) {
+                push_link(mut ends, country, diplomacy, first, second, mut output, start, hour)?
+                continue
+            }
+            if kind == exe.sites.fixed(.WarRelation) && relations.get(i, Relation.RETIRED) != .Some(0) { has_ended_war = true }
+            if subjects_failed || kind != exe.sites.fixed(.SubjectRelation) { continue }
+            let pushed = try push_subject(mut ends, country, diplomacy, first, second, mut output, start, hour)
+            if pushed is .Err(refusal) {
+                subjects_failed = true
+                output[start].transport_subject = .Some(.Err(refusal.clone()))
+            }
         }
-        if kind == exe.sites.fixed(.WarRelation) && relations.get(i, Relation.RETIRED) != .Some(0) { has_ended_war = true }
-        if subjects_failed || kind != exe.sites.fixed(.SubjectRelation) { continue }
-        let pushed = try push_subject(mut ends, country, diplomacy, first, second, mut output, start, hour)
-        if pushed is .Err(refusal) {
-            subjects_failed = true
-            output[start].transport_subject = .Some(.Err(refusal.clone()))
-        }
+        from += ENTRIES_AT_ONCE
     }
     has_ended_war
 }
@@ -196,6 +201,7 @@ priv fn other_end(country: engine.memory.Country, first: u32, second: u32, why: 
     if first == country.canonical_slot { second } else if second == country.canonical_slot { first } else { refused(why)? }
 }
 
+priv const LINK_SHAPE: engine.memory.Shape<RelationStatus> = engine.memory.Shape.new([STATUS_TABLE.part(), RelationStatus.DIPLOMACY_STATUS.part(), RelationStatus.TARGET_COUNTRY.part(), RelationStatus.ATTACHE.part(), RelationStatus.AIR_BASE_ACCESS.part(), RelationStatus.MILITARY_ACCESS.part(), RelationStatus.DOCKING_RIGHTS.part()])
 priv fn push_link(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, first: u32, second: u32, mut output: Vec<RelationStatusLinkRow>, start: u64, hour: i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let first_slot = ends.resolve(first)?.canonical_slot
     let second_slot = ends.resolve(second)?.canonical_slot
@@ -206,14 +212,16 @@ priv fn push_link(mut ends: RelationEnds, country: engine.memory.Country, diplom
     let missing = "relation status missing from matrix"
     let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?, other, missing)?)
     if status.address == 0 { return refused(missing)? }
-    let unreadable = "relation status link fields unreadable"
-    expect_table(status, RelationStatus.VTABLE_RVA, NO_MODULE, "relation status vtable mismatch")?
-    if status.expect(RelationStatus.DIPLOMACY_STATUS, unreadable)? != diplomacy.address { return refused("relation status diplomacy owner mismatch")? }
-    let target = status.expect(RelationStatus.TARGET_COUNTRY, unreadable)?
+    let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    let fields = engine.memory.gather([status.address], LINK_SHAPE)
+    expect_whole(fields, "relation status link fields unreadable")?
+    if fields.get(0, STATUS_TABLE) != .Some(table) { return refused("relation status vtable mismatch")? }
+    if fields.get(0, RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy.address) { return refused("relation status diplomacy owner mismatch")? }
+    let target = fields.get(0, RelationStatus.TARGET_COUNTRY) ?? 0
     if ends.resolve(target)?.canonical_slot != other { return refused("relation status target differs from matrix slot")? }
     let links: u8 = 0
     for (bit, field) in [(1u8, RelationStatus.ATTACHE), (2, RelationStatus.AIR_BASE_ACCESS), (8, RelationStatus.MILITARY_ACCESS), (16, RelationStatus.DOCKING_RIGHTS)] {
-        if status.expect(field, unreadable)? != 0 { links |= bit }
+        if fields.get(0, field) != .Some(0) { links |= bit }
     }
     if known is .Some(row) {
         output[row].links = links

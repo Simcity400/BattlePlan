@@ -3,6 +3,7 @@
 namespace engine.air
 
 /// A kind of building as the game's list has it.
+@derive(Copy)
 priv struct CommandBuilding { index: u32, ordinal: u32, pointer: u64, is_enabled: bool }
 
 /// The game's kinds of buildings, read once. A command is not followed when they changed since.
@@ -260,8 +261,8 @@ fn CommandOwners.building(owners: CommandOwners, index: u32, state: u32) -> Opti
     let known = owners.buildings
     if owned<u64>(command_site(engine.parts.BuildingDatabase.SINGLETON_RVA)?, 0)? != known.database || building_header(known.database)?[..] != known.header[..] { return refused("command building definitions changed")? }
     let kind: Option<CommandBuilding> = .None
-    for candidate in known.kinds { if candidate.index == index { kind = .Some(CommandBuilding { ordinal: candidate.ordinal, index, pointer: candidate.pointer, is_enabled: candidate.is_enabled }) } }
-    let wanted = need(move kind, "command building definition unsupported")?
+    for candidate in known.kinds { if candidate.index == index { kind = .Some(candidate) } }
+    let wanted = need(kind, "command building definition unsupported")?
     if !wanted.is_enabled { return .None }
     let .Some(place) = owners.location(state, false)? else { return .None }
     let status = place.wrapping_add(engine.world.State.BUILDING_STATUS.offset)
