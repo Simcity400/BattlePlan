@@ -8,7 +8,7 @@ pub struct Treated {
     pub before: u64
     pub after: u64
     /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the states take beyond the first one of
-    /// each column.
+    /// each column. 0 when that is no more than the states of the file took.
     pub kappa: u64
     pub states: u64
     /// What the tables take that were worked out from the runs, and how many had to be left out.
@@ -22,6 +22,8 @@ const MOST_ADDED: u64 = 9
 /// So many of them are for the states. When those would take more, each must pay off twice as much, at most this many times over.
 priv const MOST_STATES: u64 = 4
 priv const DOUBLINGS: u64 = 4
+/// The first format whose epochs were cut by the rules of today.
+priv const OLDEST_OF_TODAY: u32 = 6
 
 /// With which version of the list of readers a treated recording was laid out.
 priv const LAYOUT_NAME: str = "format.layout"
@@ -83,11 +85,11 @@ priv fn Writer.treat_with(
     let rest = container.length
     for is_sure in [false, true] {
         let plans = plan_runs(container, forms, treated.kappa, mut tightener, go_on)?
-        while treated.kappa < last && states_of(plans) > rest / 100 * MOST_STATES {
+        while treated.kappa < last && states_of(container, plans) > rest / 100 * MOST_STATES {
             treated.kappa *= 2
             plans = plan_runs(container, forms, treated.kappa, mut tightener, go_on)?
         }
-        treated.states = states_of(plans)
+        treated.states = states_of(container, plans)
         while !pressed.is_empty() && treated.states + bytes_of(pressed) > rest / 100 * MOST_ADDED { drop_least(mut pressed, found) }
         treated.found = bytes_of(pressed)
         writer.treat_runs(container, forms, plans, found, pressed, mut tightener, go_on)?
@@ -166,10 +168,14 @@ priv fn plan_runs(container: record.file.Container, forms: [Option<u16>], kappa:
     plans
 }
 
-priv fn states_of(plans: [Cuts]) -> u64 {
-    let bytes: u64 = 0
-    for plan in plans { bytes += plan.added }
-    bytes
+/// `Treated.states`. Format 1 had far more states than any app of today writes, so they don't count.
+priv fn states_of(container: record.file.Container, plans: [Cuts]) -> u64 {
+    let (bytes, had) = (0u64, 0u64)
+    for plan in plans {
+        bytes += plan.added
+        if container.format >= OLDEST_OF_TODAY { had += plan.had }
+    }
+    if bytes > had { bytes } else { 0 }
 }
 
 /// Lays one run out and writes it, with the found tables that `more` names.

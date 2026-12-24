@@ -26,9 +26,11 @@ struct Cuts {
     priv cuts: Vec<Cut>
     /// What the states take in the file beyond the first one of each column, which it can't do without.
     added: u64
+    /// The same for the states that the file has, as each would be packed now.
+    had: u64
 }
 
-fn Cuts.none() -> Cuts { Cuts { places: Map.new(), cuts: [], added: 0 } }
+fn Cuts.none() -> Cuts { Cuts { places: Map.new(), cuts: [], added: 0, had: 0 } }
 
 fn Cuts.of(cuts: Cuts, table: record.file.TableId, field: record.file.Field) -> Option<[Cut]> from { cuts } {
     let .Some((from, to)) = cuts.places.get_cloned(column_name(table, field)) else { return .None }
@@ -55,6 +57,7 @@ priv fn Cuts.take(mut cuts: Cuts, more: Cuts) {
     for key in more.places.keys_view() { if more.places.get_cloned(key) is .Some((from, to)) { let _ = cuts.places.insert(key, (from + before, to + before)) } }
     cuts.cuts.append_copy(more.cuts)
     cuts.added += more.added
+    cuts.had += more.had
 }
 
 /// All epochs of a column in the order of their hours.
@@ -110,6 +113,7 @@ priv fn Cuts.cut_chain(
     for number in from..to {
         if number > from {
             let _ = replay.follow(container, epochs[number], mut unpacker) catch { why => fail .Held(why) }
+            cuts.had += stored + ENTRY_BYTES
             if cut.first == epochs[number].entry.first { cut.from = number }
             cut.to = number + 1
         }
@@ -129,8 +133,9 @@ priv fn Cuts.cut_chain(
             cuts.cuts.push(cut)
             replay.column.open_epoch(hour, 0)
             let (new, packed) = replay.state(mut presses)?
-            cuts.added += packed + ENTRY_BYTES
-            cutter = record.layout.Cutter.after(packed, kappa)
+            stored = packed
+            cuts.added += stored + ENTRY_BYTES
+            cutter = record.layout.Cutter.after(stored, kappa)
             cut = Cut { first: hour, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: new, from: number, to: number + 1 }
         }
     }
