@@ -306,12 +306,14 @@ priv fn add_details(c: TimeChart, mut rows: Vec<widget.core.TipRow>, from: u64, 
 priv fn lines_card(given: ChartGiven, l: ChartLayout, own: HourLines, order: [u64], is_exact: bool) -> widget.core.Tooltip needs { value.missing.Met } {
     let c = given.now
     let is_stacked = !(c.spec.form is .Lines)
+    let names: Vec<u64> = [own.lines[i].0 for i in order]
+    let (at, summed) = (own.hour, own.total.clone())
     // The share of each, where all are known and none is below zero.
     let (shares, whole): (Vec<Option<str>>, Option<value.number.Fixed>) = ([], .None)
     if c.spec.form is .Share {
         let counts: Vec<Option<value.number.Fixed>> = []
-        for i in order {
-            let figure = layer_figure(c, own.lines[i].0, own.hour)
+        for line in names {
+            let figure = layer_figure(c, line, at)
             if figure is .Some(x) { if x.is_negative() { figure = .None } }
             counts.push(figure)
         }
@@ -322,7 +324,8 @@ priv fn lines_card(given: ChartGiven, l: ChartLayout, own: HourLines, order: [u6
     let is_one_hour = true
     let lines: Vec<widget.core.TipRow> = []
     for n in 0..order.len() {
-        let (line, said) = (own.lines[order[n]].0, own.lines[order[n]].1)
+        let line = names[n]
+        let said = own.lines[order[n]].1.clone()
         let row = said.row()
         let is_unheld = false
         if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { is_unheld = read.position(c.lines[line].key) is .None } }
@@ -334,32 +337,31 @@ priv fn lines_card(given: ChartGiven, l: ChartLayout, own: HourLines, order: [u6
     let rows: Vec<widget.core.TipRow> = []
     if is_stacked {
         let figure: value.Value<value.number.Fixed> = .Known(whole ?? value.number.Fixed.ZERO)
-        let summed = own.total.clone()
         if whole is .Some(_) {} else if summed is .Some(all) { figure = all.clone() } else {
             let figures: Vec<Option<value.number.Fixed>> = []
-            for i in order { if !(c.lines[own.lines[i].0].role is .Ceiling) { figures.push(layer_figure(c, own.lines[i].0, own.hour)) } }
+            for line in names { if !(c.lines[line].role is .Ceiling) { figures.push(layer_figure(c, line, at)) } }
             figure = known_or_unread(sum_of(figures))
         }
         rows.push(total_row(c, figure))
         for detail in own.wide { rows.push(detail.clone()) }
     }
     for n in 0..order.len() {
-        let line = own.lines[order[n]].0
+        let line = names[n]
         let row = lines[n].clone()
         row.of = .Some(line_fact(c.lines[line].key))
         if !is_stacked && own.on == .Some(line) { row.strong = true }
         rows.push(row)
-        let details = fact_rows(c, .Some(line), own.hour)
-        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { if read.position(c.lines[line].key) is .Some(there) { details = fact_rows(read, .Some(there), own.hour) } } }
+        let details = fact_rows(c, .Some(line), at)
+        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { if read.position(c.lines[line].key) is .Some(there) { details = fact_rows(read, .Some(there), at) } } }
         let from = rows.len() - 1
         add_details(c, mut rows, from, details)
     }
     if !is_stacked {
-        let details = fact_rows(c, .None, own.hour)
-        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { details = fact_rows(read, .None, own.hour) } }
+        let details = fact_rows(c, .None, at)
+        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { details = fact_rows(read, .None, at) } }
         add_details(c, mut rows, 0, details)
     }
-    let hour = if is_one_hour { hour_of_all ?? own.hour } else { own.hour }
+    let hour = if is_one_hour { hour_of_all ?? at } else { at }
     let tip = plain_card(c.spec.measure, .Some(hour), rows, draw.marks.Rect.of(own.x, l.plot.y0, own.x + 1.0, l.plot.y1))
     tip.title_seen = true
     tip.beyond(own.seen)

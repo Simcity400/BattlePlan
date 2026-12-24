@@ -542,7 +542,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     let captions: Vec<(f32, f32)> = []
     for band in spec.bands {
         let (a, z) = (band.min.plotted(), band.max.plotted())
-        let place = BandPlace { low: a.min(z), high: a.max(z), fill: if band.paint is .Some(paint) { paint.colour(cx.tokens).with_alpha(st.band_opacity) } else { cx.ink(st.band_tint).with_alpha(st.band_alt_opacity) }, label: .None, words: band.label ?? "" }
+        let place = BandPlace { low: a.min(z), high: a.max(z), fill: if band.paint is .Some(paint) { paint.colour(cx.tokens).with_alpha(st.band_opacity) } else { cx.ink(st.band_tint).with_alpha(st.band_alt_opacity) }, label: .None, words: band.label.clone() ?? "" }
         if band.label is .Some(words) && !is_small {
             let line = cx.shape(words, st.band_label_font, .None)
             let (high, low) = (heights_px(y, place.high), heights_px(y, place.low))
@@ -558,7 +558,7 @@ priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, mo
     for own in spec.thresholds {
         let label: Option<draw.text.Line> = .None
         if own.label is .Some(words) { label = .Some(cx.shape(words, st.band_label_font, .None)) }
-        thresholds.push(ThresholdPlace { at: own.at.plotted(), colour: if own.paint is .Some(paint) { paint.colour(cx.tokens) } else { cx.ink(st.threshold_rule) }, label, words: own.label ?? "" })
+        thresholds.push(ThresholdPlace { at: own.at.plotted(), colour: if own.paint is .Some(paint) { paint.colour(cx.tokens) } else { cx.ink(st.threshold_rule) }, label, words: own.label.clone() ?? "" })
     }
 
     let gaps: Vec<GapPlace> = if months is .None { gap_places(c.gaps, c, window, px_per_hour, true, cx) } else { [] }
