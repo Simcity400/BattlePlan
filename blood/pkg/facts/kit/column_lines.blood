@@ -1,0 +1,370 @@
+/// Lines that stand in columns of a table: they are drawn from the changes of these columns alone.
+namespace facts.kit
+
+/// A row for each country, a part for each column. Most charts are of this kind, and a dataset of this kind has nothing to write but
+/// this.
+pub struct ColumnLines {
+    pub key: LineKey
+    pub parts: Vec<LinePart>
+    /// Whether the reason that the countries cannot be told comes before that of the table itself.
+    pub holders_first: bool = false
+    /// Lines that are left out.
+    pub skip: Vec<u64> = []
+}
+/// By what the table's rows are counted: by the country's slot, or by its number in the game, which is turned into the slot that holds
+/// it. With several parts a line's key is the slot times 2^32 and the part.
+@derive(Copy, Eq)
+pub enum LineKey { Slot, Object }
+/// `missing`: what is said where the column has no figure; " at this hour" is put behind it. `reasons`: a column that tells why there
+/// is none, as a number, and what the numbers mean; an empty text says nothing.
+pub struct LinePart {
+    pub units: Field
+    pub missing: str
+    pub reasons: Option<(Field, Vec<str>)> = .None
+    pub scale: LineScale = .Plain
+}
+/// `By` refuses with its text what no longer fits. `Of` turns a recorded number into the shown one, or says why there is none.
+pub enum LineScale { Plain, By { factor: i64, too_large: str }, Of(fn(i64) -> Result<i64, str>) }
+
+/// Every column behind the lines.
+pub fn ColumnLines.reads(lines: ColumnLines) -> Vec<Field> {
+    let fields: Vec<Field> = []
+    for part in lines.parts {
+        fields.push(part.units)
+        if part.reasons is .Some(own) { fields.push(own.0) }
+    }
+    if lines.key == .Object { fields.push(TAG_HOLDERS.rows()) }
+    fields
+}
+fn ColumnLines.line(lines: ColumnLines, slot: u64, part: u64) -> u64 { if lines.parts.len() == 1 { slot } else { ((slot & 0xffff_ffff) << 32) | part } }
+
+/// Hours of a line of history that are told in one way: by a run, or by nobody.
+pub struct Hours { pub first: i32, pub last: i32, pub by: ToldBy }
+pub enum ToldBy { Run(u32), Nobody(str) }
+/// Which run tells the hours of a line from `first` to `last`.
+pub fn told_by(line: record.hour.Line, first: i32, last: i32) -> Vec<Hours> {
+    let told: Vec<Hours> = []
+    let hour = first
+    while hour <= last {
+        match line.place(hour) {
+            .At(at) => {
+                let end = std.num.min(line.stretches[line.stretch_at(hour) ?? 0].last, last)
+                told.push(Hours { first: hour, last: end, by: .Run(at.run) })
+                hour = end
+            }
+            .Gap(gap) => {
+                let end = std.num.max(std.num.min(gap.last, last), hour)
+                told.push(Hours { first: hour, last: end, by: .Nobody(gap.reason.clone()) })
+                hour = end
+            }
+            _ => return told
+        }
+        if hour == std.i32.MAX { return told }
+        hour += 1
+    }
+    told
+}
+
+/// Draws the lines through some hours. Fails only when the recording was written anew.
+pub fn draw_columns(on: record.file.Recording, kept: record.hour.Kept, told: [Hours], lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    for hours in told {
+        out.hour = hours.first
+        match hours.by {
+            .Nobody(why) => { let reason = out.why(why); out.light(.Gap(reason)) }
+            .Run(run) => draw_run(on, kept, run, hours.first, hours.last, lines, mut out)?
+        }
+    }
+}
+
+/// How the tables stand from an hour on: the first reason why nothing is known, if there is one.
+priv fn darkness(lines: ColumnLines, own: Stand, holders: Stand) -> Option<value.missing.Missing> {
+    let source: Option<value.missing.Missing> = if own == .Complete { .None } else { .Some(own.refused("This was")) }
+    let countries: Option<value.missing.Missing> = if lines.key == .Slot || holders == .Complete { .None } else { .Some(holders.refused("Countries are")) }
+    let (first, second) = if lines.holders_first { (countries, source) } else { (source, countries) }
+    if first is .Some(_) { first } else { second }
+}
+/// A run that does not have the table did not record it.
+priv fn stand_in(run: record.file.RunDirectory, table: u16, hour: i32) -> Stand { if run.table(.Recorded(table)) is .Some(directory) { stand_of(directory.standing_at(hour)) } else { .NotRecorded } }
+
+priv fn draw_run(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return }
+    let table = lines.parts[0].units.table
+    // The hours at which one of the tables stands differently.
+    let changes: Vec<i32> = [first]
+    for id in [table, TAG_HOLDERS.id] { if held.directory.table(.Recorded(id)) is .Some(directory) { for standing in directory.standings { if first < standing.from && standing.from <= last { changes.push(standing.from) } } } }
+    changes.sort()
+    changes.dedup()
+    for at in 0..changes.len() {
+        let (from, end) = (changes[at], if at + 1 < changes.len() { changes[at + 1] - 1 } else { last })
+        out.hour = from
+        let dark = darkness(lines, stand_in(held.directory, table, from), stand_in(held.directory, TAG_HOLDERS.id, from))
+        if dark is .Some(why) { let reason = out.why(why.why); out.light(.Blind(reason)); continue }
+        draw_stretch(on, kept, run, from, end, lines, mut out)?
+    }
+}
+
+/// Draws hours of a run in which both tables are whole.
+priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32, first: i32, last: i32, lines: ColumnLines, mut out: Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let table = lines.parts[0].units.table
+    let fields: Vec<Field> = []
+    for field in lines.reads() { if field.table == table && !fields.contains(field) { fields.push(field) } }
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(table), fields: [record.file.Field.Value(field.column) for field in fields], rows: .All }]
+    if lines.key == .Object { wishes.push(record.hour.Wish { table: .Recorded(TAG_HOLDERS.id), fields: [], rows: .All }) }
+    let steps = record.hour.steps(on, kept, wishes, run, first, last)
+    for read in steps {
+        if read.start.standing is .Unreadable(damage) {
+            if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
+            // The damage lies somewhere in these hours; which of them it spares is not looked for.
+            let reason = out.why(Stand.Unavailable.refused("This was").why)
+            out.light(.Blind(reason))
+            return
+        }
+    }
+    out.light(.Lit)
+    let own_keys = keys_in(on, kept, run, table)?
+    let holder_keys: Vec<record.file.Key> = if lines.key == .Object { keys_in(on, kept, run, TAG_HOLDERS.id)? } else { [] }
+    let parts: Vec<PartCells> = [PartCells.of(part, fields, steps[0], mut out) for part in lines.parts]
+    let rows = Presence.of(steps[0])
+    let holders = if lines.key == .Object { Presence.of(steps[1]) } else { Presence { there: [], next: 0 } }
+    // The hours in which a row or a holder comes or goes: only there it is another line that a row draws.
+    let moved: Vec<i32> = [first]
+    for read in steps { for step in read.alive.steps { moved.push(step.hour) } }
+    moved.sort()
+    moved.dedup()
+    let shown: Vec<u64> = []
+    for at in 0..moved.len() {
+        let (from, end) = (moved[at], if at + 1 < moved.len() { moved[at + 1] - 1 } else { last })
+        rows.go_to(steps[0], from)
+        if lines.key == .Object { holders.go_to(steps[1], from) }
+        out.hour = from
+        let placed = place_rows(lines.key, own_keys, rows.there, holder_keys, holders.there)
+        let now: Vec<u64> = []
+        for part in 0..parts.len() {
+            parts[part].go_to(steps[0], from)
+            let targets = Targets { from: Vec.filled(own_keys.len() + 1, 0), lines: [] }
+            for row in 0..own_keys.len() {
+                for slot in placed.slots.view_of()[placed.from[row].to_u64()..placed.from[row + 1].to_u64()] {
+                    let key = lines.line(slot, part)
+                    if lines.skip.contains(key) { continue }
+                    let line = out.line(key)
+                    targets.lines.push(line.to_u32())
+                    now.push(line)
+                    out.put_at(line, from, parts[part].reading(lines.parts[part], row, mut out.reasons))
+                }
+                targets.from[row + 1] = targets.lines.len().to_u32()
+            }
+            parts[part].draw(lines.parts[part], steps[0], end, targets, mut out)
+        }
+        // Lines that no row draws any more.
+        now.sort()
+        for line in shown {
+            let place = now.view_of().partition_point({ other => other < line })
+            if place == now.len() || now[place] != line { out.put_at(line, from, .Absent) }
+        }
+        shown = move now
+    }
+}
+priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return [] }
+    let .Some(directory) = held.directory.table(.Recorded(table)) else { return [] }
+    on.keys_of(kept, directory)?
+}
+
+/// Which rows are there.
+priv struct Presence { there: Vec<bool>, next: u64 }
+priv fn Presence.of(steps: record.hour.Steps) -> Presence { Presence { there: [state == .Value for state in steps.start.alive.states], next: 0 } }
+priv fn Presence.go_to(mut presence: Presence, steps: record.hour.Steps, hour: i32) {
+    while presence.next < steps.alive.steps.len() && steps.alive.steps[presence.next].hour <= hour {
+        let step = steps.alive.steps[presence.next]
+        while presence.there.len() <= step.place.to_u64() { presence.there.push(false) }
+        presence.there[step.place.to_u64()] = step.state == .Value
+        presence.next += 1
+    }
+}
+
+/// By row: the lines that it draws, or the slots.
+priv struct Placed { from: Vec<u32>, slots: Vec<u64> }
+priv struct Targets { from: Vec<u32>, lines: Vec<u32> }
+/// Whose line each row draws. Where several of a slot's numbers have a row the lowest counts.
+priv fn place_rows(key: LineKey, keys: [record.file.Key], there: [bool], holder_keys: [record.file.Key], held: [bool]) -> Placed {
+    let placed = Placed { from: Vec.filled(keys.len() + 1, 0), slots: [] }
+    if key == .Slot {
+        for row in 0..keys.len() {
+            if row < there.len() && there[row] { placed.slots.push(keys[row].low) }
+            placed.from[row + 1] = placed.slots.len().to_u32()
+        }
+        return placed
+    }
+    let pairs: Vec<Pair> = []
+    for at in 0..std.num.min(holder_keys.len(), held.len()) {
+        if !held[at] { continue }
+        let (number, slot) = ((holder_keys[at].high >> 32).to_u32(), (holder_keys[at].low >> 32).to_u32())
+        if number != NOBODY && slot != NOBODY { pairs.push(Pair { slot, number: holder_keys[at].low.to_u32() }) }
+    }
+    pairs.sort()
+    pairs.dedup()
+    let rows: Map<u32, u32> = Map.new()
+    for row in 0..std.num.min(keys.len(), there.len()) { if there[row] { rows.insert(keys[row].low.to_u32(), row.to_u32()) } }
+    let drawn: Vec<Pair> = []
+    let last: Option<u32> = .None
+    for pair in pairs {
+        if last == .Some(pair.slot) { continue }
+        if rows.get_cloned(pair.number) is .Some(row) {
+            drawn.push(Pair { slot: row, number: pair.slot })
+            last = .Some(pair.slot)
+        }
+    }
+    drawn.sort()
+    let next: u64 = 0
+    for row in 0..keys.len() {
+        while next < drawn.len() && drawn[next].slot.to_u64() == row {
+            placed.slots.push(drawn[next].number.to_u64())
+            next += 1
+        }
+        placed.from[row + 1] = placed.slots.len().to_u32()
+    }
+    placed
+}
+
+/// A column on its way through the hours.
+priv struct ColumnNow { column: u64, states: Vec<record.file.State>, numbers: Vec<i64>, next: u64 }
+priv fn ColumnNow.of(field: Field, fields: [Field], steps: record.hour.Steps) -> ColumnNow {
+    let column = fields.find_index({ held => held == field }) ?? 0
+    ColumnNow { column, states: steps.start.columns[column].states.clone(), numbers: steps.start.columns[column].numbers.clone(), next: 0 }
+}
+@inline
+priv fn ColumnNow.take(mut now: ColumnNow, step: record.hour.Step) {
+    let row = step.place.to_u64()
+    while now.states.len() <= row { now.states.push(.Absent); now.numbers.push(0) }
+    now.states[row] = step.state
+    now.numbers[row] = step.number
+}
+priv fn ColumnNow.go_to(mut now: ColumnNow, steps: record.hour.Steps, hour: i32) {
+    while now.next < steps.columns[now.column].steps.len() && steps.columns[now.column].steps[now.next].hour <= hour {
+        now.take(steps.columns[now.column].steps[now.next])
+        now.next += 1
+    }
+}
+@inline
+priv fn ColumnNow.number(now: ColumnNow, row: u64) -> Option<i64> { if row < now.states.len() && now.states[row] == .Value { .Some(now.numbers[row]) } else { .None } }
+
+/// `tells`: there is a column of reasons. Otherwise `reasons` is the column of figures again and is not looked at.
+priv struct PartCells { units: ColumnNow, tells: bool, reasons: ColumnNow, unrecorded: u32, said: Vec<u32> }
+priv fn PartCells.of(part: LinePart, fields: [Field], steps: record.hour.Steps, mut out: Points) -> PartCells {
+    let unrecorded = out.why("${part.missing} at this hour")
+    let said: Vec<u32> = []
+    let reasons = ColumnNow { column: 0, states: [], numbers: [], next: 0 }
+    if part.reasons is .Some(own) {
+        reasons = ColumnNow.of(own.0, fields, steps)
+        for text in own.1 { said.push(if text.is_empty() { unrecorded } else { out.why("${part.missing}: $text") }) }
+    }
+    PartCells { units: ColumnNow.of(part.units, fields, steps), tells: part.reasons is .Some(_), reasons, unrecorded, said }
+}
+priv fn PartCells.go_to(mut cells: PartCells, steps: record.hour.Steps, hour: i32) {
+    cells.units.go_to(steps, hour)
+    if cells.tells { cells.reasons.go_to(steps, hour) }
+}
+/// What a row's line holds now.
+priv fn PartCells.reading(cells: PartCells, part: LinePart, row: u64, mut texts: Vec<str>) -> Reading {
+    if cells.units.number(row) is .Some(units) { return to_shown(part.scale, units, mut texts) }
+    if cells.tells && cells.reasons.number(row) is .Some(code) && code >= 0 && code.to_u64() < cells.said.len() { return .Missing(cells.said[code.to_u64()]) }
+    .Missing(cells.unrecorded)
+}
+priv fn to_shown(scale: LineScale, units: i64, mut texts: Vec<str>) -> Reading {
+    match scale {
+        .Plain => .Value(units)
+        .By { factor, too_large } => if (try units.checked_mul(factor)) is .Ok(more) { .Value(more) } else { .Missing(place_of(mut texts, too_large)) }
+        .Of(turn) => match turn(units) {
+            .Ok(shown) => .Value(shown)
+            .Err(why) => .Missing(place_of(mut texts, why))
+        }
+    }
+}
+fn place_of(mut texts: Vec<str>, text: str) -> u32 {
+    if texts.find_index({ held => held == text }) is .Some(at) { return at.to_u32() }
+    texts.push(text.clone())
+    texts.len().to_u32() - 1
+}
+/// Goes on to the hour `end`, during which every row draws the same lines.
+priv fn PartCells.draw(mut cells: PartCells, part: LinePart, steps: record.hour.Steps, end: i32, targets: Targets, mut out: Points) {
+    if !cells.tells {
+        let column: view record.hour.ColumnSteps = steps.columns[cells.units.column]
+        while cells.units.next < column.steps.len() && column.steps[cells.units.next].hour <= end {
+            let step = column.steps[cells.units.next]
+            cells.units.next += 1
+            cells.units.take(step)
+            let row = step.place.to_u64()
+            if targets.from[row] == targets.from[row + 1] { continue }
+            let reading = cells.reading(part, row, mut out.reasons)
+            for line in targets.lines.view_of()[targets.from[row].to_u64()..targets.from[row + 1].to_u64()] { out.put_at(line.to_u64(), step.hour, reading) }
+        }
+        return
+    }
+    // Two columns make one reading, so an hour is taken as a whole.
+    let touched: Vec<u32> = []
+    loop {
+        let hour = std.num.min(cells.units.next_hour(steps), cells.reasons.next_hour(steps))
+        if hour > end || hour == std.i32.MAX { return }
+        touched.clear()
+        cells.units.note_hour(steps, hour, mut touched)
+        cells.reasons.note_hour(steps, hour, mut touched)
+        cells.go_to(steps, hour)
+        for row in touched {
+            let own = row.to_u64()
+            if targets.from[own] == targets.from[own + 1] { continue }
+            let reading = cells.reading(part, own, mut out.reasons)
+            for line in targets.lines.view_of()[targets.from[own].to_u64()..targets.from[own + 1].to_u64()] { out.put_at(line.to_u64(), hour, reading) }
+        }
+    }
+}
+priv fn ColumnNow.next_hour(now: ColumnNow, steps: record.hour.Steps) -> i32 { if now.next < steps.columns[now.column].steps.len() { steps.columns[now.column].steps[now.next].hour } else { std.i32.MAX } }
+priv fn ColumnNow.note_hour(now: ColumnNow, steps: record.hour.Steps, hour: i32, mut rows: Vec<u32>) {
+    let at = now.next
+    while at < steps.columns[now.column].steps.len() && steps.columns[now.column].steps[at].hour == hour {
+        rows.push(steps.columns[now.column].steps[at].place)
+        at += 1
+    }
+}
+
+/// The same at a single hour: a row for each line, with the slot and the part as its key.
+pub fn column_rows(tables: Tables, lines: ColumnLines, scale: value.number.Scale, at: record.file.RunHour) -> Answer {
+    let table: view TableAt = tables.held[tables.place(lines.parts[0].units.table)]
+    let scales: Vec<value.number.Scale> = [scale]
+    let answer = Answer.with_scales(at, scales)
+    let countries: Stand = if lines.key == .Object { tables.stand_of(TAG_HOLDERS.rows()) } else { .Complete }
+    if darkness(lines, table.stand, countries) is .Some(why) {
+        answer.missing = .Some(why)
+        return answer
+    }
+    let there: Vec<bool> = [state == .Value for state in table.alive.states]
+    let holders: Vec<record.file.Key> = []
+    if lines.key == .Object { let held: view TableAt = tables.at(TAG_HOLDERS); for row in held.rows() { holders.push(held.key(row)) } }
+    let everyone: Vec<bool> = [true for _ in holders]
+    let placed = place_rows(lines.key, table.keys, there, holders, everyone)
+    let rows: Vec<(u64, u32)> = []
+    for row in 0..table.keys.len() { for slot in placed.slots.view_of()[placed.from[row].to_u64()..placed.from[row + 1].to_u64()] { rows.push((slot, row.to_u32())) } }
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    for (slot, row) in rows {
+        for part in 0..lines.parts.len() {
+            if lines.skip.contains(lines.line(slot, part)) { continue }
+            answer.keys.push(RowKey { high: slot, low: part })
+            answer.ids.push(if lines.parts.len() > 1 { .Number(part) } else { .Nothing })
+            answer.push(0, lines.parts[part].figure(table, row))
+        }
+    }
+    answer
+}
+priv fn LinePart.figure(part: LinePart, table: TableAt, row: u32) -> Figure {
+    if table.number(part.units, row) is .Some(units) {
+        return match part.scale {
+            .Plain => .Known(units)
+            .By { factor, too_large } => if (try units.checked_mul(factor)) is .Ok(more) { .Known(more) } else { Figure.missing(too_large) }
+            .Of(turn) => match turn(units) { .Ok(shown) => .Known(shown), .Err(why) => Figure.missing(why) }
+        }
+    }
+    if part.reasons is .Some(own) {
+        let code = table.number(own.0, row) ?? -1
+        if code >= 0 && code.to_u64() < own.1.len() && !own.1[code.to_u64()].is_empty() { return Figure.missing("${part.missing}: ${own.1[code.to_u64()]}") }
+    }
+    Figure.missing("${part.missing} at this hour")
+}
