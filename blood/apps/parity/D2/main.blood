@@ -2,6 +2,7 @@
 /// `--whole` draws every picture whole, not only what changed. `--check` also draws each one anew and compares it with the kept
 /// one. `--agree` also reads back what the card holds of each sheet. `--out` writes pictures that differ.
 /// `parity_d2 --alone SEEDS` needs a card and no tape: random pictures against ones drawn anew, refusals, frames, two windows.
+/// `parity_d2 --lived SEEDS` needs a card and no tape: a store and two windows that live long against new ones.
 /// `parity_d2 --vectors FILE` needs no card: it answers where glass is copied and how it is blurred, and compares.
 /// WGPU_ADAPTER_NAME names a part of the card's name; without it the best one is taken.
 namespace parity_d2
@@ -9,7 +10,7 @@ namespace parity_d2
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let ask = Asked {}
     let vectors: Option<str> = .None
-    let alone: Option<u64> = .None
+    let (alone, lived): (Option<u64>, Option<u64>) = (.None, .None)
     let tapes: Vec<str> = []
     let args = std.os.args()
     let i: u64 = 0
@@ -19,6 +20,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "--check" => ask.check = true
             "--agree" => ask.agree = true
             "--alone" => { i += 1; alone = .Some(std.num.parse_u64(args[i]) ?? 1) }
+            "--lived" => { i += 1; lived = .Some(std.num.parse_u64(args[i]) ?? 1) }
             "--vectors" => { i += 1; vectors = .Some(args[i].clone()) }
             "--out" => { i += 1; ask.out = .Some(args[i].clone()) }
             _ => tapes.push(args[i].clone())
@@ -26,12 +28,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         i += 1
     }
     if vectors is .Some(path) { provide { sys.maths.C } { return compare_vectors(path) } }
-    if tapes.is_empty() && alone is .None { std.sys.Stdio.eprintln("parity_d2 TAPE.. [--whole] [--check] [--agree] [--out FOLDER]"); return 2 }
+    if tapes.is_empty() && alone is .None && lived is .None { std.sys.Stdio.eprintln("parity_d2 TAPE.. [--whole] [--check] [--agree] [--out FOLDER]"); return 2 }
     let adapter = std.sys.Env.var("WGPU_ADAPTER_NAME") ?? ""
     let worst: u8 = 0
     provide { std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, glyph.fill.Processor, wgpu.Calls, wgpu.Memory, std.Unsafe } {
-        if alone is .Some(seeds) {
-            let code: u8 = try { if check_alone(wgpu.CardAsk { adapter: adapter.clone() }, seeds)? == 0 { 0 } else { 1 } } catch {
+        if alone is .Some(_) || lived is .Some(_) {
+            let code: u8 = try {
+                let wrong: u64 = 0
+                if alone is .Some(seeds) { wrong += check_alone(wgpu.CardAsk { adapter: adapter.clone() }, seeds)? }
+                if lived is .Some(seeds) { wrong += check_lived(wgpu.CardAsk { adapter: adapter.clone() }, seeds)? }
+                if wrong == 0 { 0 } else { 1 }
+            } catch {
                 wgpu.CardFault { why, .. } => complain("alone", why)
                 draw.card.Refused { why } => complain("alone", why)
                 std.sys.IoError { path, .. } => complain("alone", "$path could not be read or written")

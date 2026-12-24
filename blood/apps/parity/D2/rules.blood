@@ -5,7 +5,7 @@ namespace parity_d2
 priv const WIDE: u32 = 240
 priv const HIGH: u32 = 120
 priv const WHOLE: draw.Area = draw.Area { x1: 240, y1: 120 }
-priv fn sheet_box() -> draw.marks.Rect { draw.marks.Rect.of(0.0, 0.0, 240.0, 120.0) }
+fn sheet_box() -> draw.marks.Rect { draw.marks.Rect.of(0.0, 0.0, 240.0, 120.0) }
 priv fn key(bits: u64) -> draw.marks.Key { draw.marks.Key { bits } }
 /// A picture of sheets one above the other. Answers whether anything was drawn, and sends it.
 priv fn draw_sheets(mut card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: draw.card.Store, mut picture: draw.card.Picture, with: draw.card.Drawing, ids: [draw.card.SheetId]) -> bool needs { Playing } fails { wgpu.CardFault } {
@@ -18,7 +18,7 @@ priv fn is_as_anew(mut card: wgpu.Card, mut ring: wgpu.Ring, mut store: draw.car
     picture.check(mut card, mut ring, mut store, with, steps_of(ids)) { _number, _card, mut _ring, mut _frame => () }? is .None
 }
 priv fn pixels(mut card: wgpu.Card, picture: draw.card.Picture) -> Vec<u8> needs { Playing } fails { wgpu.CardFault } { card.read_texture(picture.target().texture, .Bgra8Unorm, WIDE, HIGH)? }
-priv fn on_plain(rgb: u32) -> draw.card.Drawing { draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(rgb)), glass: true, clock: 0.0 } }
+fn on_plain(rgb: u32) -> draw.card.Drawing { draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(rgb)), glass: true, clock: 0.0 } }
 
 /// A widget starts anew under the number it had, as those of a page do when another recording is opened in it.
 fn other_sheets(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
@@ -74,13 +74,13 @@ fn other_sheets(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut 
     expect("nor when the new one was refused first", is_refused && is_as_anew(mut card, mut ring, mut store, picture, with, [id])?, mut wrong)
 }
 
-priv fn letter_style(size: f32) -> glyph.TypeStyle { glyph.TypeStyle { size, line_height: size, weight: 400, tracking: 0.0, tabular: false, family: .Interface } }
+fn letter_style(size: f32) -> glyph.TypeStyle { glyph.TypeStyle { size, line_height: size, weight: 400, tracking: 0.0, tabular: false, family: .Interface } }
 priv fn put_letters(mut sheet: draw.marks.Sheet, at: draw.marks.Key, line: glyph.ShapedText, x: f32, y: f32) {
     let marks = [draw.marks.Mark { a: [x, y, one.x.to_f32(), one.y.to_f32()], kind: draw.marks.GLYPH, color: 0xffff_ffff, color2: one.id.number } for one in line.glyphs]
     sheet.out.given(at, marks)
 }
 /// So many letters of this size fill all pages: four lie on each of the eight.
-priv const LARGE: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+const LARGE: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
 /// The first and the last reach out of the outlines that stand in for them.
 priv const SMALL: str = "jWilton of Kjaerf"
 
@@ -162,9 +162,9 @@ fn full_letters(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut 
     }
 }
 
-priv fn lit(turn: u64, is_lent: bool) -> draw.card.Drawing {
+priv fn lit(turn: u64) -> draw.card.Drawing {
     let color = draw.marks.Rgba { bits: 0xff30_90f0 ^ (turn * 0x0025_1b0d).to_u32() & 0x00ff_ffff }
-    draw.card.Drawing { ground: draw.card.GroundLook { lights: [draw.card.Light { box: [0.0, 0.0, 0.6, 0.9], color }], lit: true, light_blur: 9.0, glass_blur: 12.0, ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x102030)) }, glass: true, clock: 0.0, is_lent }
+    draw.card.Drawing { ground: draw.card.GroundLook { lights: [draw.card.Light { box: [0.0, 0.0, 0.6, 0.9], color }], lit: true, light_blur: 9.0, glass_blur: 12.0, ..draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x102030)) }, glass: true, clock: 0.0 }
 }
 /// So many grounds one after the other: the card gives a new one the address of an old one after a few.
 priv const GROUNDS: u64 = 60
@@ -185,15 +185,17 @@ fn other_grounds(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut
         store.update(card, mut ring, mut frame, ids[i], mut sheets[i], text)?
     }
     let seen: Vec<draw.card.GlassGround> = []
-    let (alike, stale, bare): (u64, u64, u64) = (0, 0, 0)
+    let (alike, stale, bare, late): (u64, u64, u64, u64) = (0, 0, 0, 0)
     // The first window is opened anew now and then, and shows glass of its own in every other round.
     for round in 0u64..4 {
         let main = draw.card.Picture.open(card, store, WIDE, HIGH)?
         defer draw.card.Picture.close(move main)
+        if main.behind_glass(card, mut frame, mut store)? is .Some(_) { bare += 1 }
         for turn in 0..GROUNDS / 4 {
+            let first = lit(round * GROUNDS + turn)
             let mine: Vec<draw.card.SheetId> = if round % 2 == 0 { [ids[0]] } else { [] }
-            let _ = main.draw(card, mut ring, mut frame, mut store, lit(round * GROUNDS + turn, true), steps_of(mine), []) { _number, _card, mut _ring, mut _frame => () }?
-            let now = main.behind_glass(store)
+            let _ = main.draw(card, mut ring, mut frame, mut store, first, steps_of(mine), []) { _number, _card, mut _ring, mut _frame => () }?
+            let .Some(now) = main.behind_glass(card, mut frame, mut store)? else { bare += 1; continue }
             if seen.contains(now) { alike += 1 }
             seen.push(now)
             let with = draw.card.Drawing { behind: .Some(now), ..on_plain(0x405060) }
@@ -203,17 +205,21 @@ fn other_grounds(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut
             let shown = pixels(mut card, popped)?
             let middle = (60u64 * WIDE.to_u64() + 100) * 4
             if shown[middle] < 8 && shown[middle + 1] < 8 && shown[middle + 2] < 8 { bare += 1 }
+            // Glass that comes into the first window after its ground was blurred for the other.
+            let _ = draw_sheets(mut card, mut ring, mut frame, mut store, mut main, first, [ids[0]])?
+            if !is_as_anew(mut card, mut ring, mut store, main, first, [ids[0]])? { late += 1 }
         }
     }
     expect("no two of $GROUNDS grounds are told as the same", alike == 0, mut wrong)
     expect("glass of another window shows the ground of now, also of a window without glass", stale == 0 && bare == 0, mut wrong)
-    if alike + stale + bare > 0 { say("$alike told as one before, $stale pictures showed an old one, $bare showed none") }
+    expect("glass that comes into a window later shows the ground that was blurred for another", late == 0, mut wrong)
+    if alike + stale + bare + late > 0 { say("$alike told as one before, $stale pictures showed an old one, $bare showed none, $late of the first window were wrong") }
 
     // A store of its own counts its grounds from the start, so the second window is told to forget.
     let main = draw.card.Picture.open(card, store, WIDE, HIGH)?
     defer draw.card.Picture.close(move main)
-    let _ = main.draw(card, mut ring, mut frame, mut store, lit(7, true), [], []) { _number, _card, mut _ring, mut _frame => () }?
-    let with = draw.card.Drawing { behind: .Some(main.behind_glass(store)), ..on_plain(0x405060) }
+    let _ = main.draw(card, mut ring, mut frame, mut store, lit(7), [], []) { _number, _card, mut _ring, mut _frame => () }?
+    let with = draw.card.Drawing { behind: main.behind_glass(card, mut frame, mut store)?, ..on_plain(0x405060) }
     let _ = draw_sheets(mut card, mut ring, mut frame, mut store, mut popped, with, [ids[1]])?
     popped.forget()
     let is_drawn = draw_sheets(mut card, mut ring, mut frame, mut store, mut popped, with, [ids[1]])?

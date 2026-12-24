@@ -72,6 +72,8 @@ struct Ground {
     blur: Option<Blur>
     /// Which of the store's blurred grounds that is, or 0.
     number: u64
+    /// How far the last look asks for it to be blurred.
+    glass_blur: f32
     /// For the page and for its main part, none or one each.
     images: Vec<Vec<HeldImage>>
     own: Bag
@@ -81,7 +83,7 @@ struct Ground {
 fn new_ground(card: wgpu.Card) -> Ground needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let own = Bag {}
     let lights = own.uniform(card, "lights", 240)?
-    Ground { seen: .None, width: 0, height: 0, lights, sharp: .None, sharp_group: .None, blur: .None, number: 0, images: [[], []], own, sharp_bag: Bag {}, blur_bag: Bag {} }
+    Ground { seen: .None, width: 0, height: 0, lights, sharp: .None, sharp_group: .None, blur: .None, number: 0, glass_blur: 0.0, images: [[], []], own, sharp_bag: Bag {}, blur_bag: Bag {} }
 }
 fn Ground.release(mut ground: Ground) needs { wgpu.Gpu } {
     for i in 0u64..2 { ground.drop_image(i) }
@@ -94,7 +96,7 @@ fn Ground.bytes(ground: Ground) -> u64 {
     for held in ground.images { for image in held { sum += image.bag.bytes + image.blur_bag.bytes } }
     sum
 }
-/// What glass of the page shows: one black texel while no ground was blurred.
+/// What glass of the page shows: one black texel while no ground was blurred, and no glass shows it then.
 fn Ground.blurred(ground: Ground, tools: Tools) -> wgpu.TextureView { if ground.blur is .Some(blur) { blur.out } else { tools.blank } }
 
 /// Brings the ground up to date for a picture of this size, and blurred if `has_glass`. `true` when it looks different. `grounds`
@@ -102,14 +104,19 @@ fn Ground.blurred(ground: Ground, tools: Tools) -> wgpu.TextureView { if ground.
 fn Ground.bake(mut ground: Ground, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, tools: Tools, mut grounds: u64, look: GroundLook, has_glass: bool, width: u32, height: u32) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault } {
     let is_new = if ground.seen is .Some(seen) { ground.width != width || ground.height != height || !seen.is(look) } else { true }
     if is_new { ground.generate(card, mut ring, mut frame, tools, look, width, height)? }
-    if !has_glass { return is_new }
+    ground.glass_blur = look.glass_blur
+    let is_blurred_now = if has_glass { ground.blur_for_glass(card, mut frame, tools, mut grounds)? } else { false }
+    is_new || is_blurred_now
+}
+/// Blurs the ground as its last look asks, where that has not been done. `true` when it was done now.
+fn Ground.blur_for_glass(mut ground: Ground, card: wgpu.Card, mut frame: draw.Frame, tools: Tools, mut grounds: u64) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     // It is half as large, so each of its texels is two pixels wide.
-    let shape = BlurShape.of(look.glass_blur, 2.0)
-    if ground.blur is .Some(blur) && blur.shape == shape { return is_new }
-    let .Some(sharp) = ground.sharp else { return is_new }
+    let shape = BlurShape.of(ground.glass_blur, 2.0)
+    if ground.blur is .Some(blur) && blur.shape == shape { return false }
+    let .Some(sharp) = ground.sharp else { return false }
     ground.blur = .None
     ground.blur_bag.empty()
-    let blur = new_blur(card, tools, mut ground.blur_bag, ground.lights, sharp, std.num.max(width / 2, 1), std.num.max(height / 2, 1), shape)?
+    let blur = new_blur(card, tools, mut ground.blur_bag, ground.lights, sharp, half(ground.width), half(ground.height), shape)?
     frame.record(card) { mut encoder => blur.run(tools, mut encoder) }
     ground.blur = .Some(move blur)
     grounds += 1

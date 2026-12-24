@@ -2,14 +2,14 @@
 /// what the card's side answers when it is asked for something it does not have.
 namespace parity_d2
 
-@derive(Copy) priv struct Random { state: u64 }
-priv fn Random.next(mut r: Random) -> u64 {
+@derive(Copy) struct Random { state: u64 }
+fn Random.next(mut r: Random) -> u64 {
     r.state ^= r.state << 13
     r.state ^= r.state >> 7
     r.state ^= r.state << 17
     r.state
 }
-priv fn Random.below(mut r: Random, n: u64) -> u64 { (r.next() >> 9) % n }
+fn Random.below(mut r: Random, n: u64) -> u64 { (r.next() >> 9) % n }
 priv fn Random.color(mut r: Random) -> draw.marks.Rgba { draw.marks.Rgba { bits: r.next().to_u32() | 0x3000_0000 } }
 priv fn Random.float(mut r: Random, low: f32, high: f32) -> f32 { low + (high - low) * (r.below(4097)).to_f32() / 4096.0 }
 
@@ -279,6 +279,29 @@ priv fn frames(mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: u64) needs {
     expect("what is written, held and finished ahead lands in its order", first is .Some(_) && second is .Some(_) && words == [9, 14, 13, 4, 5, 6, 70, 80], mut wrong)
 }
 
+/// A frame like those before it takes no memory but the one list from which the library reads what it is sent.
+priv fn frames_alike(mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault } {
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST })?
+    defer buffer.release()
+    let (told, sent): (u64, u64) = (0, 0)
+    for turn in 0u64..12 {
+        let start = std.perf.heap_allocs()
+        frame.write_words(card, mut ring, buffer, 0, [1, 2, 3, 4])?
+        let written = std.perf.heap_allocs()
+        let going = frame.send(mut card, mut ring)?
+        let end = std.perf.heap_allocs()
+        // The card is done with it before the next, so that every turn finds the ring as the one before did.
+        if going is .Some(one) { card.wait(one)? }
+        if turn < 4 { continue }
+        told = std.num.max(told, written - start)
+        sent = std.num.max(sent, end - written)
+    }
+    expect("a frame like those before it takes no memory to be written and one piece to be sent", told == 0 && sent <= 1, mut wrong)
+    if told > 0 || sent > 1 { say("$told pieces to write it, $sent to send it") }
+}
+
 /// A second picture over the same store, a window it is shown in, and one that is folded away.
 priv fn second_picture(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
     let store = draw.card.Store.open(card, .Bgra8Unorm)?
@@ -305,7 +328,7 @@ priv fn second_picture(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Tex
     let with = draw.card.Drawing { ground: lit.clone(), glass: true, clock: 0.0 }
     let steps = [draw.card.Step.Sheet { id: ids[0], cut: whole, behind: .Ground }]
     let _ = main.draw(card, mut ring, mut frame, mut store, with, steps, []) { _number, _card, mut _ring, mut _frame => () }?
-    let plain = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x405060)), glass: true, clock: 0.0, behind: .Some(main.behind_glass(store)) }
+    let plain = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x405060)), glass: true, clock: 0.0, behind: main.behind_glass(card, mut frame, mut store)? }
     let other = [draw.card.Step.Sheet { id: ids[1], cut: whole, behind: .Ground }]
     let _ = popped.draw(card, mut ring, mut frame, mut store, plain, other, []) { _number, _card, mut _ring, mut _frame => () }?
     let is_quiet = !folded.draw(card, mut ring, mut frame, mut store, plain, [], []) { _number, _card, mut _ring, mut _frame => () }?
@@ -356,6 +379,7 @@ pub fn check_alone(ask: wgpu.CardAsk, seeds: u64) -> u64 needs { Playing, glyph.
     refusals(mut card, mut ring, text, mut wrong)?
     returning(mut card, mut ring, text, mut wrong)?
     frames(mut card, mut ring, mut wrong)?
+    frames_alike(mut card, mut ring, mut wrong)?
     other_sheets(mut card, mut ring, text, mut wrong)?
     full_letters(mut card, mut ring, text, mut wrong)?
     other_grounds(mut card, mut ring, text, mut wrong)?

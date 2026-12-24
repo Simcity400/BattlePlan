@@ -38,8 +38,6 @@ pub struct Drawing {
     pub clock: f64
     /// What glass shows as the ground instead of this picture's own: another picture's `behind_glass`.
     pub behind: Option<GlassGround> = .None
-    /// Whether the glass of another picture shows this one's ground. It is then blurred also while no glass here shows it.
-    pub is_lent: bool = false
 }
 
 /// A step as it was drawn last, where it showed, and how many lines lay below it.
@@ -118,10 +116,16 @@ pub fn Picture.bytes(picture: Picture) -> u64 {
     for line in picture.lines { sum += line.bytes() }
     sum
 }
-/// The blurred ground, for the glass of another picture to show. Ask after each `draw` of this one, with `Drawing.is_lent`, and
-/// draw the other after it: until then the ground is the one before, or black. When this one's store ends while the other lives
-/// on in a store of its own, the other has to `forget`, because a new store counts its grounds anew.
-pub fn Picture.behind_glass(picture: Picture, store: Store) -> GlassGround { GlassGround { view: picture.ground.blurred(store.tools), number: picture.ground.number } }
+/// The blurred ground, for the glass of another picture to show: its `Drawing.behind`. Where no glass here has asked for it, it is
+/// blurred now. Ask after each `draw` of this picture and draw the other after it, because a new ground ends the one before.
+/// `.None` as long as this picture has not been drawn: the other then shows its own. When this one's store ends while the other
+/// lives on in a store of its own, the other has to `forget`, because a new store counts its grounds anew.
+pub fn Picture.behind_glass(mut picture: Picture, card: wgpu.Card, mut frame: draw.Frame, mut store: Store) -> Option<GlassGround> needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if picture.ground.sharp is .None { return .None }
+    // Glass that comes into this picture later has to find it too.
+    if picture.ground.blur_for_glass(card, mut frame, store.tools, mut store.grounds)? { picture.show_other_ground() }
+    .Some(GlassGround { view: picture.ground.blurred(store.tools), number: picture.ground.number })
+}
 /// What the last `draw` drew again: boxes of which no two share a pixel.
 pub fn Picture.areas(picture: Picture) -> [draw.Area] { picture.desk.areas }
 /// The next `draw` draws all of it, as if it had never been drawn.
@@ -141,7 +145,7 @@ pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, 
     // A window that is folded away has no pixel.
     if picture.target.whole().is_empty() { return false }
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
-    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, mut store.grounds, with.ground, with.glass && (with.is_lent || with.behind is .None && shows_ground(store, steps)), picture.target.width, picture.target.height)?
+    let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, mut store.grounds, with.ground, with.glass && with.behind is .None && shows_ground(store, steps), picture.target.width, picture.target.height)?
     let look = picture.new_look(store, with, steps)
     let is_whole = !picture.is_drawn || ground_changed || picture.looks != store.looks || with.behind != picture.behind || picture.looks_other(look)
     if ground_changed || with.behind != picture.behind {

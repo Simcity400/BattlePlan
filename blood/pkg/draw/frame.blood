@@ -185,14 +185,12 @@ priv fn Frame.finish(mut frame: Frame) needs { wgpu.Gpu } fails { wgpu.CardFault
 pub fn Frame.send(mut frame: Frame, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Option<wgpu.Sent> needs { wgpu.Gpu } fails { wgpu.CardFault } {
     frame.finish()?
     if frame.finished.is_empty() { return .None }
-    let pieces = std.mem.replace(mut frame.pieces, Vec.new_linear<wgpu.Piece>())
-    let work = std.mem.replace(mut frame.finished, Vec.new_linear<wgpu.CommandBuffer>())
     // What does not fit a guess is taken beside it, so the guess has the steps between two pieces in it.
     frame.expected = frame.written + STEP
     frame.free = 0
     frame.taken = 0
     frame.written = 0
-    .Some(ring.send(mut card, move pieces, move work)?)
+    .Some(ring.send(mut card, mut frame.pieces, mut frame.finished)?)
 }
 /// Ends it. What was written or recorded and not sent is lost, so whoever did that starts from nothing: see
 /// `draw.card.Store`.
