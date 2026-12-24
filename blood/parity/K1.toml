@@ -14,7 +14,7 @@ blood = "parity_k1 tell CASE OUT"
 [[case]]
 kind = "trace"
 inputs = "hoi4.exe and day.trace of Z6"
-what = "a walk over the countries and states into a log at 25 recorded hours, and the last one again 60 times with one word in 5,000 changed or gone: what was read, what was missed, for which table, and the same read again out of the log"
+what = "a walk over the countries and states into a log at 25 recorded hours, and the last one again 60 times with one word in 5,000 changed or gone: what was read, what was missed, for which table, and the same read again out of the log. Our readers get the game's sites as in the DLL, from `collector.core.LOCATED`"
 rust = "rows walk GAME_FILE day.trace 25 60 5000 OUT"
 blood = "parity_k1 walk GAME_FILE day.trace 25 60 5000 OUT"
 
