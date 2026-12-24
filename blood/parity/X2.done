@@ -35,6 +35,8 @@ WRONG VALUES, python wrong.py, all in one program with FRESH=1: 25 of 25 found
     In the first round 4 of 20 were not found (7, 9, 10, 15). The drawn pages now click two and three times quickly, fields rest just under a
     second, and compare.py asks about tips that should not be there. That found a real mistake: in the turn of a click ours still showed other
     places as pointed at. The old 9 (a widget reached through what lies over it, without a menu) is found by a unit test only.
+    Value 10 was found because the program stopped at a place behind the end of a text. That is mended (583104b96b), and value 10 was not run
+    again after it.
     By the unit tests alone, one mistake at a time: 8 of 8 found
 
 TESTS
@@ -44,7 +46,8 @@ python tools/blood.py test pkg/ui pkg/draw/shapes pkg/glyph/hint pkg/window
     advice only. Not run on Windows itself
 
 THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of one turn, quickest and slowest of 2 x 5 rounds)
-    see [cost] in X2.toml. Nothing is slower than the Rust app. Ten times as fast: menus that are open, the pointer, typing in short texts, and
+    see [cost] in X2.toml. No part is slower than the Rust app once it runs. The very first drawing of 40 buttons is: 1.25 ms against 1.09 ms,
+    measured once in the last run (1.16 to 1.96 against 1.09 to 2.48 in the runs before), because the letters are drawn then. Ten times as fast: menus that are open, the pointer, typing in short texts, and
     widgets that did not change for a reader. Not ten times: a page that is laid out anew (3.2 to 3.3), a widget that did change for a reader (3.1
     to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
 
