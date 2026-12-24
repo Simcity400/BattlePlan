@@ -282,6 +282,22 @@ fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
 }
 
 #[test]
+fn an_admiral_new_to_the_fleet_already_holds_the_enemy_and_brings_more_ships_at_once() {
+    let bench = Bench::new("sim-grip");
+    let mut battle = navy::battle([navy::fleet(OWN, "Patrol", TO_THE_END, &[(CRUISER, 12)]), navy::fleet(RIVAL, LINE, "Low", &[(CRUISER, 3)])], FIGHT);
+    let mut fought = |name: &str, traits: Value| {
+        battle["sides"][0]["commander"] = json!({ "name": "Grapp", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": traits, "rests": 9_000 });
+        let hours = bench.run(name, &battle)["hours"].clone();
+        let standing = |hour: &Value, side: usize, wanted: &str| hour["sides"][side]["tokens"].as_array().unwrap().iter().filter(|token| token["standing"] == wanted).count();
+        let hours = hours.as_array().unwrap();
+        (standing(&hours[0], 0, "arriving"), hours.iter().any(|hour| standing(hour, 1, "escaping") > 0))
+    };
+    let (plain, held) = (fought("plain", json!([])), fought("held", json!(["zz_iron_grip"])));
+    assert!(plain.0 > 0 && held.0 == 0, "ships still on the way in the first hour: {} without the trait, {} with it", plain.0, held.0);
+    assert!(plain.1 && !held.1, "the outnumbered enemy breaks off, unless this admiral holds it");
+}
+
+#[test]
 fn an_admiral_new_to_the_fleet_helps_the_hunt_from_the_hour_they_count() {
     let bench = Bench::new("sim-resting-hunt");
     let mut battle = navy::battle([navy::fleet(OWN, "Patrol", TO_THE_END, &[(CRUISER, 2)]), navy::fleet(RIVAL, "Patrol", "Low", &[(DESTROYER, 1)])], HUNT);
@@ -436,6 +452,19 @@ fn small_wings_strike_together_and_bad_weather_spoils_their_aim() {
 }
 
 #[test]
+fn wings_in_groups_of_their_own_each_pick_a_target() {
+    let bench = Bench::new("sim-groups");
+    let struck = |name: &str, flights: [u32; 3]| {
+        let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
+        let wing = |flight: u32| json!({ "name": "Kite", "planes": 20, "fighter": false, "carrier": true, "flight": flight, "equipment": "zz_kite_1", "strike_attack": 400 * SCALE, "strike_targeting": 40 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
+        battle["sides"][0]["nations"][0]["planes"] = json!(flights.map(wing));
+        number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
+    };
+    let [together, apart] = [struck("together", [0, 0, 0]), struck("apart", [0, 1, 2])];
+    assert!(together > 0.0 && apart > together * 1.5, "one group spends all its bombs on one ship, three groups on three: {apart} against {together}");
+}
+
+#[test]
 fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price() {
     let bench = Bench::new("sim-improved");
     let mut battle = versus(&[(BATTLESHIP, 2), (DESTROYER, 4)], &[(BATTLESHIP, 2), (DESTROYER, 4)]);
@@ -446,7 +475,8 @@ fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price(
     let of = |side: usize, name: &str| classes(&report, side).iter().find(|class| class["name"] == name).unwrap_or_else(|| panic!("{name} fights"));
     let gained = |name: &str, key: &str| stat(of(0, name), key) as f64 / stat(of(1, name), key) as f64;
     assert_eq!([gained("Anvil", "hg_attack"), gained("Picket", "lg_attack")], [1.5, 1.5], "the doctrine and the spirit each improve the ships they name");
-    assert_eq!([gained("Anvil", "lg_attack"), gained("Picket", "naval_speed")], [1.0, 1.0], "and nothing else");
+    assert_eq!(gained("Anvil", "max_strength"), 1.25, "a share more strength counts on top of what the hull has");
+    assert_eq!([gained("Anvil", "lg_attack"), gained("Picket", "naval_speed"), gained("Picket", "max_strength")], [1.0; 3], "and nothing else");
     assert_eq!(number(&of(0, "Anvil")["cost"]) / number(&of(1, "Anvil")["cost"]), 1.25, "a dearer ship costs more to lose");
 }
 
@@ -1362,7 +1392,7 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(types, ["zz_battleship", "zz_destroyer", "zz_leader"], "a refitted ship is still what it was built as");
     assert_eq!((&setup["sides"][0]["disengages"], &setup["sides"][1]["disengages"]), (&Value::Null, &json!([navy::RIVAL_DISENGAGES + 1])), "a side whose waiting ships all flee at once, none of them any farther, was told to disengage after that hour's fight");
     let damage: Vec<_> = forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).map(|group| &group["damage"]).filter(|damage| **damage != json!({})).collect();
-    assert_eq!(damage, [&json!({ (navy::PART): navy::PART_HITS })], "a ship that was already damaged starts with the parts that were hit");
+    assert_eq!(damage, [&json!({ (navy::PART): navy::PART_HITS })], "a ship that was already damaged starts with the parts that were hit, and one hit later starts whole");
     assert_eq!(admiral["rests"], navy::ADMIRAL_RESTS, "an admiral new to the fleet gives nothing until the hour they did: {admiral:#}");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
 
@@ -1385,6 +1415,7 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     assert!(aboard.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
     let order: Vec<_> = aboard.iter().map(|wing| wing["identity"].as_u64().unwrap()).collect();
     assert_eq!(order, navy::WINGS_IN_ORDER, "wings strike in the order the battle held them, and one it never held stays on deck");
+    assert_eq!(aboard.iter().map(|wing| &wing["flight"]).collect::<Vec<_>>(), [0, 1, 2], "wings the battle held apart strike apart: {wings:#?}");
     let struck = ashore.iter().find(|wing| wing["identity"] == navy::ASHORE).expect("the wing from land strikes too");
     let through = struck["getting_through"].as_i64().unwrap_or(SCALE);
     assert!((through - SCALE / 2).abs() < SCALE / 100, "half of the strike from land gets past the fighters: {ashore:#?}");

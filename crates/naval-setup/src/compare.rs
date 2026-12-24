@@ -154,7 +154,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
 }
 
 fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
-    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, intercepted: _, away: _, let_in, joins, leaves, idle: _, ace, identity: _, unhelped: _, helped: _, flown: _ } = held;
+    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, intercepted: _, away: _, let_in, joins, leaves, idle: _, ace, identity: _, unhelped: _, helped: _, flight: _, flown: _ } = held;
     let stats = [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection];
     let role = wording::wing(*carrier, *patrol, *fighter);
     vec![

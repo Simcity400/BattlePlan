@@ -66,9 +66,7 @@ impl Sources {
             }
             let broken = context.sources.iter().filter(|source| source.scope == DAMAGE);
             let broken: Vec<_> = broken.map(|source| (u32::try_from(source.weights[0]).unwrap_or(0), source.terms.iter().map(|term| (term.key, term.raw)).collect())).collect();
-            if !broken.is_empty() {
-                self.damage.entry(row.ship).or_insert((context.weapon_bases, broken));
-            }
+            self.damage.entry(row.ship).or_insert((context.weapon_bases, broken));
             let posts = context.sources.iter().filter(|source| HEADQUARTERS.contains(&source.scope));
             let posts: Vec<u32> = posts.filter_map(|source| u32::try_from(source.reference >> 32).ok()).collect();
             self.headquarters.entry(context.country).or_default().extend(posts);
@@ -88,7 +86,7 @@ impl Sources {
     }
 
     pub fn harm(&self, held: &Held<'_>, ship: u64) -> Option<Harm> {
-        let (attack, broken) = self.damage.get(&ship)?;
+        let (attack, broken) = self.damage.get(&ship).filter(|(_, broken)| !broken.is_empty())?;
         let parts = broken.iter().map(|(hits, terms)| (*hits, terms.iter().filter_map(|&(key, value)| Some((named(held, key)?, value))).collect()));
         Some(Harm { attack: *attack, parts: parts.collect() })
     }

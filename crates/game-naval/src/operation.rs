@@ -15,13 +15,13 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Guidance {
     pub command: Factors,
-    pub leader: Factors,
     pub mines: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Station {
     pub ships: Range<usize>,
+    pub leader: Factors,
     pub rests: i32,
     pub resting: Guidance,
     pub led: Guidance,
@@ -92,7 +92,7 @@ impl Operation {
         TaskForce {
             ships,
             command: guidance.command,
-            leader: guidance.leader,
+            leader: station.leader,
             mission: station.mission,
             risk: station.risk,
             posture: station.posture,

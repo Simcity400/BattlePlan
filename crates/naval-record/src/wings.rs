@@ -120,6 +120,9 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, notes: &mut
     for groups in flown.values_mut() {
         let place = |group: &AirGroup| battle.places.as_ref()?.get(&(group.identity?, !group.carrier));
         groups.sort_by_key(|group| place(group).map_or((true, Default::default()), |&place| (false, place)));
+        for group in groups {
+            group.flight = place(group).map(|&(_, index)| index);
+        }
     }
     flown
 }
@@ -209,6 +212,7 @@ impl Hangar<'_> {
                 flown.entry(slot).or_default().push(AirGroup {
                     name: name.unwrap_or_else(|| "Unnamed air wing".into()),
                     identity: Some(wing.id),
+                    flight: None,
                     planes: count,
                     fighter,
                     carrier: !sent,
@@ -230,7 +234,7 @@ impl Hangar<'_> {
                     flown: reaching.as_ref().and_then(|reaching| reaching.stats),
                     away: sent && home.zip(*region).is_some_and(|(home, region)| home != region),
                     joins: raids,
-                    leaves: leaves.map(|hour| hour - *start),
+                    leaves: leaves.map(|hour| (hour - *start).max(raids.unwrap_or(0) + 1)),
                     idle: interceptions.filter(|_| !sent).map(|held| held.idle(wing.id, *start)).unwrap_or_default(),
                     let_in: reaching.as_ref().filter(|_| sent).map(|reaching| reaching.let_in),
                     getting_through: reaching.as_ref().map_or(SCALE, |reaching| reaching.through),

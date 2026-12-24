@@ -850,7 +850,7 @@ impl<'a> Battle<'a> {
         let withdrawal = Withdrawal {
             decision_bonus: if convoy { 0 } else { self.value(side, at, Factor::RetreatChance) },
             later_decision_bonus: if convoy { 0 } else { self.value(side, at, Factor::LaterRetreatChance) },
-            enemy_factor: self.effect(1 - side)[Factor::EnemyRetreatChance],
+            enemy_factor: self.commander[1 - side].map_or(0, |at| self.admirals[1 - side][at].effect[Factor::EnemyRetreatChance]),
         };
         retreat::decides(self.rules, withdrawal, self.hours, &mut self.dice)
     }

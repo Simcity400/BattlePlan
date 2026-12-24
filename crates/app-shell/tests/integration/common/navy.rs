@@ -728,6 +728,7 @@ const SUBDOCTRINE: &str = "zz_broadside_school = {
 	naval_damage_factor = 0.03
 	equipment_bonus = { zz_battle_hull = { instant = yes hg_attack = 0.5 build_cost_ic = 0.25 } }
 	zz_flyer = { naval_strike_attack = 0.5 }
+	zz_battleship = { max_strength_factor = 0.25 }
 	rewards = {
 		zz_gun_drill = { mastery = 90 naval_hit_chance = 0.03 }
 		zz_salvo_drill = { mastery = 130 naval_damage_factor = 0.03 }
@@ -739,6 +740,7 @@ const TRAITS: &str = "leader_traits = {
 	zz_sea_wolf = { type = navy modifier = { naval_damage_factor = 0.03 } }
 	zz_sharp_eye = { type = navy modifier = { positioning = 0.1 } }
 	zz_keen_watch = { type = navy modifier = { spotting_chance = 1.5 } }
+	zz_iron_grip = { type = navy modifier = { naval_enemy_retreat_chance = -1 ships_at_battle_start = 4 } }
 }
 leader_skills = {
 	1 = { cost = 90 type = navy }
@@ -839,6 +841,7 @@ const NAMES: &[(&str, &str)] = &[
     ("zz_sea_wolf", "Grey Gull"),
     ("zz_sharp_eye", "Sharp Eye"),
     ("zz_keen_watch", "Keen Watch"),
+    ("zz_iron_grip", "Iron Grip"),
     ("zz_deeps", "Zed Deeps"),
     ("ocean", "Zed Ocean"),
     ("DISENGAGE_FROM_COMBAT", "Break Off"),
@@ -983,7 +986,7 @@ fn tables() -> engine_executable::executable_tables::Tables {
                 let kept = |name: &str| name.starts_with("synthetic_stat_") || matches!(name, "reliability" | "reliability_factor" | "carrier_size" | "build_cost_ic");
                 let spare = |at: usize| -> &'static str { Box::leak(format!("synthetic_spare_{at}").into_boxed_str()) };
                 let stats = known.iter().enumerate().map(|(at, &held)| placed(at).unwrap_or_else(|| if kept(held.0) { held } else { (spare(at), "STAT_SYNTHETIC", false) }));
-                tables.stat_metadata = Ok(stats.collect());
+                tables.stat_metadata = Ok(stats.chain([("max_strength_factor", "STAT_SYNTHETIC", true)]).collect());
                 tables.equipment_missions = Ok(vec![("naval_bomber", 1), ("naval_patrol", 2)]);
             })
             .executable(EXECUTABLE)
@@ -1115,7 +1118,7 @@ const FLEET: [Afloat; 5] = [
     Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
 ];
 const LATE: u64 = 23;
-const DAMAGED: u64 = 21;
+const DAMAGED: [(u64, i32); 2] = [(21, 0), (22, SEEN_AFTER)];
 pub const PART_HITS: u32 = 1;
 pub const RECORDED_FUEL: i64 = SCALE / 4;
 pub const PART: &str = "zz_magazine";
@@ -1338,6 +1341,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         let since = hour - BATTLE_FROM;
         let fighting: Vec<&Afloat> = FLEET.iter().filter(|held| held.ship != LATE || since >= SEEN_AFTER).collect();
         let waits = |held: &Afloat| if held.ship == LATE { (JOINS_AFTER - since).max(0) } else { 0 };
+        let damaged = |held: &Afloat| DAMAGED.iter().any(|&(ship, from)| ship == held.ship && from <= since);
         let state = |held: &Afloat| match held.side {
             _ if waits(held) > 0 => ON_THE_WAY,
             1 if since >= RIVAL_DISENGAGES => FLEEING,
@@ -1368,10 +1372,10 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                         state: state(held),
                         arrival_hours: waits(held),
                         variant: held.variant,
-                        live_ship: u8::from(held.ship == DAMAGED),
+                        live_ship: 1,
                         weapon_context: NavalShipWeaponContext {
                             fuel: [RECORDED_FUEL, SCALE],
-                            sources: if held.ship == DAMAGED {
+                            sources: if damaged(held) {
                                 vec![NavalShipModifierSource {
                                     scope: SHIP_DAMAGE,
                                     weights: [i64::from(PART_HITS), 0],

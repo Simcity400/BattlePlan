@@ -483,8 +483,7 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Result<Fou
     }
     let raids = told.raids.iter().flat_map(BTreeMap::keys).copied().collect();
     let aboard = told.places.iter().flatten().flat_map(BTreeMap::keys).filter(|(_, ashore)| !ashore).map(|&(wing, _)| wing).collect();
-    let earliest = told.raids.iter().flat_map(BTreeMap::values).copied().min().unwrap_or(0).min(0);
-    let interceptions = last_seen.and_then(|last| interceptions::read(source, hour + earliest..=last, &raids, &aboard).ok());
+    let interceptions = last_seen.and_then(|last| interceptions::read(source, hour..=last, &raids, &aboard).ok());
     if interceptions.is_none() {
         notes.add("The recording does not hold how much of each strike enemy fighters stopped, so every strike gets through.");
     }

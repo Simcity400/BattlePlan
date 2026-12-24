@@ -194,7 +194,7 @@ pub(crate) fn ship_stats(equipment: &[i64], unit: &UnitType, bonuses: &StatList,
     for (&index, &value) in bonuses {
         *own.entry(index).or_default() += value;
     }
-    let stats = variant_stats(&crate::units::combined(equipment, &own), minimum_speed)?;
+    let stats = variant_stats(&crate::units::combined(equipment, &own)?, minimum_speed)?;
     Ok(Stats { profile_factor: unit.profile_factor, ..stats })
 }
 

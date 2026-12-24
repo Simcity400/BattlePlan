@@ -266,6 +266,8 @@ pub struct AirGroup {
     pub unhelped: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub helped: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<u32>,
     #[serde(skip)]
     pub flown: Option<[i64; 3]>,
 }
