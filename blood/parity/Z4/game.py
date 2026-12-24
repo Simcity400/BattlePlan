@@ -74,6 +74,11 @@ NO_JOURNAL = "no campaign journal found"
 SPACE, PLUS, MINUS, TOP_SPEED = 0x20, 0x6B, 0x6D, 4
 
 
+# What the game loads: no mod, and every DLC that the copy has. It opens a save only with exactly the DLC and mods that the save
+# was made with, so new_saves.py makes the saves with the same line, and makes them again when the copy gets another DLC.
+PLAIN = {"enabled_mods": [], "disabled_dlcs": []}
+
+
 class Stop(Exception):
     """A stop rule. Look first; don't try again."""
 
@@ -425,8 +430,8 @@ class Run:
         return self.programs(flavour) / "battleplan-cli.exe"
 
     def stage(self):
-        """A user folder of our own: the save, no mods, and settings that give the game a window without sound and nothing for
-        Steam's cloud. The user's own folder is not even read."""
+        """A user folder of our own: the save, no mods, every DLC on, and settings that give the game a window without sound and
+        nothing for Steam's cloud. The user's own folder is not even read."""
         saves = (self.profile or numbered(Path(self.asked.profiles), "run")) / "save games"
         self.profile = saves.parent
         saves.mkdir(exist_ok=True)
@@ -434,7 +439,7 @@ class Run:
             old.unlink()
         for name in ("settings.txt", "pdx_settings.txt"):
             shutil.copy(HERE / "user" / name, self.profile)
-        (self.profile / "dlc_load.json").write_text(json.dumps({"enabled_mods": [], "disabled_dlcs": []}), encoding="utf-8")
+        (self.profile / "dlc_load.json").write_text(json.dumps(PLAIN), encoding="utf-8")
         for save in filter(None, (self.asked.save, self.asked.other_save)):
             shutil.copy(save, saves)
 

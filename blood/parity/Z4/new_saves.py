@@ -1,5 +1,5 @@
-"""Makes the saves that the game tests load: a new campaign of the plain game, without mods and without any DLC, so that every
-copy of the game can load them.
+"""Makes the saves that the game tests load: a new campaign of the plain game, without mods and with every DLC of the copy. The
+game opens a save only with the same DLC, so make them again when the copy gets another one.
 
     python tools/blood.py ticket game --why "new saves" -- python blood/parity/Z4/new_saves.py --game HOI4.EXE --profiles DIR --out DIR --cli battleplan-cli.exe [--tag USA] [--months 2]
 
@@ -32,7 +32,7 @@ def profile_in(profiles, tag):
     settings = (HERE / "user" / "settings.txt").read_text(encoding="utf-8").replace('autosave="NEVER"', 'autosave="MONTHLY"')
     (folder / "settings.txt").write_text(settings, encoding="utf-8")
     shutil.copy(HERE / "user" / "pdx_settings.txt", folder)
-    (folder / "dlc_load.json").write_text(json.dumps({"enabled_mods": [], "disabled_dlcs": []}), encoding="utf-8")
+    (folder / "dlc_load.json").write_text(json.dumps(first_runs.PLAIN), encoding="utf-8")
     return folder
 
 
@@ -80,7 +80,7 @@ def main():
     folder = profile_in(asked.profiles.resolve(), asked.tag)
     job = machine.OwnedJob()
     job.configure(affinity=None, priority=0x20, kill_on_close=True)
-    game = job.start([str(asked.game.resolve()), "--gdpr-compliant", f"-userdir={folder}", "-debug", "-force_no_dlc", f"-start_tag={asked.tag}", "-historical"],
+    game = job.start([str(asked.game.resolve()), "--gdpr-compliant", f"-userdir={folder}", "-debug", f"-start_tag={asked.tag}", "-historical"],
                      cwd=asked.game.resolve().parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"started process {game.pid} with {folder}", flush=True)
     began, looked, seen, kept = time.monotonic(), 0, {}, []
