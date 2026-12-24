@@ -268,7 +268,6 @@ priv fn Widget.lay_header(mut w: Widget, frame: Frame, given: WidgetGiven, shows
 /// Answers the box the body was drawn in.
 priv fn Widget.build_once<L: std.Storable>(mut w: Widget, given: WidgetGiven, mut layout_of: Option<L>, fades: draw.marks.Fades, cx: Cx, design: draw.style.Design, lay: (BodyGiven, move Option<L>, Cx) -> (BodyLaid, L), draw_body: (mut draw.marks.Out, mut Moves, mut Rails, L, draw.marks.Rect, Cx) -> Due) -> draw.marks.Rect needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     begin_sheet(mut w.kept)
-    w.pointing.looked_at = .None
     w.fault = .None
     w.ensure_look(given, cx, design)
     let f = cx.styles.frame
