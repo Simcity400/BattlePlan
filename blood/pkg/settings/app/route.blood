@@ -151,7 +151,8 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
             if own is .Set(id, change) {
                 app.check_assignable(id, change)?
                 let is_single = app.pages.placement(id) is .Some(placement) && app.pages.catalogue().is_single_choice(placement, change)
-                return app.framed(frames, .Some(frames.set(id, change, is_single)))?
+                let asked = frames.set(id, change, is_single)
+                return app.framed(frames, .Some(asked))?
             }
             let change = frames.step(own)?
             app.framed(frames, change)?
