@@ -59,7 +59,8 @@ priv fn tell_each<T: settings.machine.Document + game.json.Serde + std.Clone>(ex
     let blocked = "$to/${prefix}file"
     std.sys.Fs.write_atomic(blocked, b"x") catch { _ => fail Failed { message: "$blocked can't be written" } }
     let below = save_text<T>(exit, "$blocked/$file", document, false)
-    sheet.tell("disk ${prefix}below a file", "$below left ${std.sys.Fs.read_text(blocked) catch { _ => "nothing" }}")
+    let kept = std.sys.Fs.read_text(blocked) catch { _ => fail Failed { message: "$blocked is gone" } }
+    sheet.tell("disk ${prefix}below a file", "$below left $kept")
     make_folder("$to/${prefix}game")?
     let guarded = save_text<T>(exit, "$to/${prefix}game/deep/$file", document, true)
     sheet.tell("disk ${prefix}guarded", "$guarded left ${left("$to/${prefix}game")}")

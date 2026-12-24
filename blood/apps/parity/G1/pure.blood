@@ -392,8 +392,32 @@ priv fn themes(mut rng: Random) -> str {
     std.text.join(out, "\n")
 }
 
+priv fn near(mut rng: Random, least: i64, most: i64) -> u16 { std.num.max(rng.pick<i64>([least - 1, least, least + 1, most - 1, most, most + 1]), 0).to_u16() }
+priv fn limits(mut rng: Random) -> str {
+    let own = settings.choices.Settings.new()
+    let out: Vec<str> = []
+    for _ in 0..3 {
+        match rng.below(9) {
+            0 => own.typography.size = near(mut rng, 12, 20).to_u8()
+            1 => own.sidebar.width = near(mut rng, 200, 400)
+            2 => own.map.interface_scale = near(mut rng, 50, 300)
+            3 => own.appearance.colour_saturation = near(mut rng, 50, 200)
+            4 => own.map.map_scale = .Some(near(mut rng, 50, 300))
+            5 => own.map.frame_limit = .Some(near(mut rng, 1, 1000))
+            6 => own.map.choices.samples = .Some(near(mut rng, 1, 8).to_u8())
+            7 => own.map.choices.volumes.insert(.Music, near(mut rng, 0, 100).to_u8())
+            _ => {
+                let x = near(mut rng, 0, 10000)
+                own.map.overlay = .Some(settings.choices.OverlayPlace { x, y: near(mut rng, 0, 10000) })
+            }
+        }
+        let checked = try settings.machine.Document.check(own)
+        out.push(match checked { .Ok(_) => "null", .Err(undone) => refusal_of(undone) })
+    }
+    std.text.join(out, "\n")
+}
 fn tell_pure(seed: u64, count: u64, mut sheet: Sheet) fails { Failed } {
-    let topics: [str; 12] = ["rooms", "shares", "texts", "configs", "boards", "colours", "keys", "windows", "found", "compared", "folders", "themes"]
+    let topics: [str; 13] = ["rooms", "shares", "texts", "configs", "boards", "colours", "keys", "windows", "found", "compared", "folders", "themes", "limits"]
     for at in 0..count {
         if !sheet.takes(at) { continue }
         for place in 0..topics.len() {
@@ -410,7 +434,8 @@ fn tell_pure(seed: u64, count: u64, mut sheet: Sheet) fails { Failed } {
                 8 => found(mut rng)
                 9 => compared(mut rng)
                 10 => folders(mut rng)
-                _ => themes(mut rng)
+                11 => themes(mut rng)
+                _ => limits(mut rng)
             }
             sheet.tell("pure ${seed + at} ${topics[place]}", text)
         }

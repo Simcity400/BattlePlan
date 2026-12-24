@@ -366,9 +366,30 @@ fn themes(rng: &Random) -> String {
     .join("\n")
 }
 
+fn limits(rng: &Random) -> String {
+    let mut settings = app_state::settings::Settings::default();
+    let near = |rng: &Random, least: i64, most: i64| (*rng.pick(&[least - 1, least, least + 1, most - 1, most, most + 1])).max(0);
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        match rng.below(9) {
+            0 => settings.typography.size = near(rng, 12, 20) as u8,
+            1 => settings.sidebar.width = near(rng, 200, 400) as u16,
+            2 => settings.map.interface_scale = near(rng, 50, 300) as u16,
+            3 => settings.appearance.colour_saturation = near(rng, 50, 200) as u16,
+            4 => settings.map.map_scale = Some(near(rng, 50, 300) as u16),
+            5 => settings.map.frame_limit = Some(near(rng, 1, 1000) as u16),
+            6 => settings.map.choices.samples = Some(near(rng, 1, 8) as u8),
+            7 => drop(settings.map.choices.volumes.insert(app_state::map_settings::Sound::Music, near(rng, 0, 100) as u8)),
+            _ => settings.map.overlay = Some(app_state::settings::OverlayPlace { x: near(rng, 0, 10_000) as u16, y: near(rng, 0, 10_000) as u16 }),
+        }
+        out.push(refusal(app_state::document::Document::check(&settings)));
+    }
+    out.join("\n")
+}
+
 pub fn answer(seed: u64, count: u64, sheet: &mut Sheet) {
-    let topics: [(&str, fn(&Random) -> String); 12] = [
-        ("rooms", rooms), ("shares", shares), ("texts", texts), ("configs", configs), ("boards", boards), ("colours", colours), ("keys", keys), ("windows", windows), ("found", found), ("compared", compared), ("folders", folders), ("themes", themes),
+    let topics: [(&str, fn(&Random) -> String); 13] = [
+        ("rooms", rooms), ("shares", shares), ("texts", texts), ("configs", configs), ("boards", boards), ("colours", colours), ("keys", keys), ("windows", windows), ("found", found), ("compared", compared), ("folders", folders), ("themes", themes), ("limits", limits),
     ];
     for at in 0..count {
         for (place, (topic, tell)) in topics.iter().enumerate() {

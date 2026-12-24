@@ -361,7 +361,12 @@ fn reply(rng: &Random, app: &App, awaited: &Value) -> Value {
             };
             json!({ "Campaign": [role, event] })
         }
-        "HeaderCountry" => json!({ "Header": [awaited["role"], { "Resolved": { "token": token, "holder": rng.pick(&[Value::Null, json!("GER"), json!("SOV"), json!("ENG"), json!("GER")]) } }] }),
+        "HeaderCountry" => {
+            let role = app_state::session::Role(awaited["role"].as_u64().unwrap() as u16);
+            let asked = app.header(role).and_then(|header| header.asked().selection()).map_or(Value::Null, |(tag, _)| json!(tag));
+            let holder = if rng.chance(50) { asked } else { rng.pick(&[Value::Null, json!("GER"), json!("SOV"), json!("ENG")]).clone() };
+            json!({ "Header": [role, { "Resolved": { "token": token, "holder": holder } }] })
+        }
         "Map" => {
             let surface = rng.pick(&[json!("Page"), json!({ "Widget": 3 }), json!("PopOut")]).clone();
             let event = if matches!(app.map().state(), MapView::Creating { .. }) {
@@ -369,10 +374,11 @@ fn reply(rng: &Random, app: &App, awaited: &Value) -> Value {
             } else if rng.chance(6) {
                 json!({ "Stopped": failed })
             } else {
-                let sequence = rng.below(20);
+                let sequence = rng.below(4);
+                let tag = *rng.pick(&["SOV", "GER", "ENG"]);
                 let options = json!({ "country": "GER", "country_slot": 1, "country_pinned": rng.chance(50), "fog": true, "map_mode": "supply", "map_mode_slots": ["a"], "picker_hidden": false, "observed": null });
                 let change = rng.pick(&[json!({ "Options": options }), json!({ "Place": { "x": 5.5, "z": 6.25, "height": 100.0 } }), json!({ "ProjectionScale": 1.5 }), json!({ "ProjectionScale": null }), json!({ "Toggle": "Fog" }), json!({ "Toggle": "DayNight" }),
-                    json!({ "Modes": [{ "token": "t", "label": "L", "unavailable": null }] }), json!({ "Observe": { "slot": 1, "tag": "SOV", "sequence": sequence } }), json!({ "Aircraft": { "aircraft": "fw190", "state": "Ready" } }), json!({ "Camera": { "mode": "Fly", "overlays": true } }), json!({ "Camera": { "mode": "Map", "overlays": false } })]).clone();
+                    json!({ "Modes": [{ "token": "t", "label": "L", "unavailable": null }] }), json!({ "Observe": { "slot": 1, "tag": tag, "sequence": sequence } }), json!({ "Aircraft": { "aircraft": "fw190", "state": "Ready" } }), json!({ "Camera": { "mode": "Fly", "overlays": true } }), json!({ "Camera": { "mode": "Map", "overlays": false } })]).clone();
                 json!({ "Changed": { "token": token, "generation": app.map().generation() - u64::from(rng.chance(5)), "change": change } })
             };
             json!({ "Map": [surface, event] })
@@ -476,7 +482,7 @@ fn details_event(rng: &Random, app: &App) -> Value {
     let id = app.details().windows().get(rng.below(3) as usize).map_or(json!(77), |window| json!(window.id));
     let shown = if rng.chance(90) { json!(app.details().shown()) } else { Value::Null };
     if (rng.chance(45) || app.details().windows().is_empty()) && !shown.is_null() {
-        let from = rng.pick(&[json!("Map"), json!("Chrome"), json!({ "Widget": { "placement": 2, "key": 9 } }), json!({ "Detail": { "id": id, "key": 1 } })]).clone();
+        let from = rng.pick(&[json!("Map"), json!("Chrome"), json!({ "Widget": { "placement": rng.pick(&[2, 2, 77]), "key": 9 } }), json!({ "Detail": { "id": id, "key": 1 } })]).clone();
         return json!({ "Open": { "endpoint": rng.pick(&["battle", "leader", ""]), "subject": format!("s{}", rng.below(3)), "title": "T", "from": from, "source": rng.pick(&[Value::Null, area(rng)]), "size": [rng.between(50.0, 700.0), rng.between(50.0, 500.0)], "fit": rng.pick(&["Anchored", "Centred", "Popup"]), "shown": shown, "hour": rng.below(3), "stamp": 5, "parent": if rng.chance(30) { id } else { Value::Null }, "pauses": rng.chance(50), "clock": rng.pick(&["Fixed", "Playhead"]) } });
     }
     rng.pick(&[json!({ "Raise": id }), json!({ "Drag": { "id": id, "dx": rng.between(-400.0, 400.0), "dy": rng.between(-400.0, 400.0) } }), json!({ "Resize": { "id": id, "rect": area(rng) } }), json!({ "Home": id }), json!({ "Close": id }), json!("Escape"), json!({ "Viewport": area(rng) }), json!({ "Viewport": { "x": 0.0, "y": 0.0, "w": 1280.0, "h": 800.0 } })]).clone()
@@ -753,6 +759,12 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
             let leaving = app.leaving().kind() != "staying";
             let (kind, mut value) = if at == 1 {
                 ("Event".to_owned(), json!({ "Load": rng.pick(&PATHS) }))
+            } else if app.playback().kind() == "scrubbing" && rng.chance(60) {
+                let hour = f64::from(rng.between(-50.0, 4000.0));
+                ("Event".to_owned(), rng.pick(&[json!({ "Tick": 0.05 }), json!({ "Tick": 0.1 }), json!({ "Tick": 0.2 }), json!({ "Tick": 0.2 }), json!({ "Playback": { "ScrubMove": hour } }), json!({ "Playback": "ScrubEnd" }), json!({ "Input": "FocusLost" })]).clone())
+            } else if app.header_resolving() && rng.chance(35) {
+                let hour = app.playback().extent().map_or(5, |extent| rng.within(i64::from(extent.first), i64::from(extent.last)));
+                ("Event".to_owned(), rng.pick(&[json!({ "Playback": { "Seek": hour } }), json!({ "Playback": { "Step": "HourBack" } }), json!({ "Playback": "Toggle" }), json!({ "Tick": 1.0 })]).clone())
             } else if leaving && rng.chance(60) {
                 ("Event".to_owned(), json!({ "Leaving": rng.pick(&["Stay", "Discard", "Discard", "Save"]) }))
             } else if !awaited.is_empty() && rng.chance(if at < 8 { 80 } else { 45 }) {
