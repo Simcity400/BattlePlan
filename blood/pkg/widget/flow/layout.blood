@@ -2,10 +2,10 @@
 namespace widget.flow
 
 /// A place that the keyboard stops at.
-priv struct FlowStop { target: FlowTarget, key: draw.marks.Key, span: (f32, f32), name: str }
+priv struct FlowStop { target: Target, key: draw.marks.Key, span: (f32, f32), name: str }
 priv struct Heading { at: draw.marks.Point, line: draw.text.Line }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
-pub struct FlowLayout {
+pub struct Layout {
     priv stamp: draw.marks.Stamp
     priv drill: Option<widget.core.Drillable>
     /// The body without a legend beside it.
@@ -30,7 +30,7 @@ pub struct FlowLayout {
     priv nodes: Vec<FlowPlaced>
     priv present: Vec<draw.marks.Key>
 }
-priv fn layout_placed(l: FlowLayout, target: FlowTarget) -> Option<view FlowPlaced> from { l } {
+priv fn layout_placed(l: Layout, target: Target) -> Option<view FlowPlaced> from { l } {
     for i in 0..l.links.len() { if l.links[i].target == target { return .Some(l.links[i]) } }
     for i in 0..l.nodes.len() { if l.nodes[i].target == target { return .Some(l.nodes[i]) } }
     .None
@@ -57,7 +57,7 @@ priv fn is_unsure(flow: Flow) -> bool {
 }
 
 /// The heads of both sides, and the unit between them where it does not fit beside them.
-priv fn heads_of(spec: FlowSpec, size: widget.core.Size) -> (str, str, Option<str>) {
+priv fn heads_of(spec: Spec, size: widget.core.Size) -> (str, str, Option<str>) {
     let unit: Option<str> = if spec.unit is .Some(own) && !own.is_empty() { spec.unit.clone() } else { .None }
     match size {
         .Wide | .Medium => (headed(spec.left, unit), headed(spec.right, unit), .None)
@@ -66,7 +66,7 @@ priv fn heads_of(spec: FlowSpec, size: widget.core.Size) -> (str, str, Option<st
     }
 }
 priv fn headed(words: str, unit: Option<str>) -> str { if words.is_empty() { "" } else { with_unit(words, unit) } }
-priv fn lay_heads(spec: FlowSpec, said: (str, str, Option<str>), body: draw.marks.Rect, columns: FlowColumns, cx: widget.core.Cx) -> Vec<Heading> needs { draw.text.Measure } {
+priv fn lay_heads(spec: Spec, said: (str, str, Option<str>), body: draw.marks.Rect, columns: FlowColumns, cx: widget.core.Cx) -> Vec<Heading> needs { draw.text.Measure } {
     let st = cx.styles.flow
     let half = draw.marks.midpoint(body.width(), 0.0)
     let (x0, x1) = ((columns.left - columns.left_label).max(body.x0), (columns.right + st.node_bar_width + columns.right_label).min(body.x1))
@@ -134,9 +134,8 @@ priv fn legend_entries(flow: Flow, parts: widget.core.Dealt<str>, alike: Vec<str
 }
 
 /// What is the same however much room the legend takes. `order`: in which the entries stand, if it is one of just these.
-@derive(Copy)
 priv struct FlowTask {
-    given: view FlowGiven
+    given: view Given
     room: view widget.core.BodyGiven
     order: [End]
     ix: view FlowIndex
@@ -162,13 +161,13 @@ priv fn fit_routes(t: FlowTask, plan: Plan, reading: Reading, viewport: f32, cx:
 }
 priv fn lens_at(plan: Plan, key: Option<draw.marks.Key>) -> Option<Lens> {
     let .Some(own) = key else { return .None }
-    for i in 0..plan.entries.len() { if FlowTarget.Node(plan.entries[i].end.clone()).key() == own { return .Some(.Entry(i)) } }
+    for i in 0..plan.entries.len() { if Target.Node(plan.entries[i].end.clone()).key() == own { return .Some(.Entry(i)) } }
     for i in 0..plan.links.len() { if link_target(plan, plan.links[i]).key() == own { return .Some(.Link(i)) } }
     .None
 }
 priv fn is_legend_key(flow: Flow, key: draw.marks.Key) -> bool {
-    for part in flow.parts { if FlowTarget.Legend(part.key.clone()).key() == key { return true } }
-    FlowTarget.Legend(widget.core.MORE_ID.clone()).key() == key
+    for part in flow.parts { if Target.Legend(part.key.clone()).key() == key { return true } }
+    Target.Legend(widget.core.MORE_ID.clone()).key() == key
 }
 priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> FlowPass needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.flow
@@ -221,16 +220,16 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
 }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
-pub fn lay_flow(given: FlowGiven, room: widget.core.BodyGiven, move earlier: Option<FlowLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, FlowLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+pub fn lay_flow(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let l = lay_in_order(given, room, given.order, earlier, cx)
     // Nodes go to the places of their figures as soon as time stands still. What is new comes from where it would have been.
     if given.order.view_of() != l.order.view_of() && is_same_set(given.order, l.order) { if given.is_playing { l.order = given.order.clone() } else { l = lay_in_order(given, room, [], .Some(l), cx) } }
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(FlowRows { laid: l })), stops: [stop.1 for stop in flow_legend_stops(l, cx)] }
+    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), stops: [stop.1 for stop in flow_legend_stops(l, cx)] }
     if !l.plan.entries.is_empty() { laid.natural = .Some(widget.core.Natural.chart(cx.styles.flow.max_aspect)) }
     if l.plan.cut is .Some(n) { if given.now.spec.top is .Some(top) { if n < top.to_u64() { laid.view = widget.core.DrawnView { shown: .Some(n.to_u32()) } } } }
     (laid, l)
 }
-priv fn lay_in_order(given: FlowGiven, room: widget.core.BodyGiven, order: Vec<End>, move earlier: Option<FlowLayout>, cx: widget.core.Cx) -> FlowLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn lay_in_order(given: Given, room: widget.core.BodyGiven, order: Vec<End>, move earlier: Option<Layout>, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.flow
     let flow = given.now
     let spec = flow.spec
@@ -284,7 +283,7 @@ priv fn lay_in_order(given: FlowGiven, room: widget.core.BodyGiven, order: Vec<E
     let legend: Option<draw.marks.Rect> = .None
     if !pass.entries.is_empty() && (pass.strip.0 > 0.0 || pass.strip.1 > 0.0) { legend = .Some(if at is .Side { pass.legend.with_y(pass.legend.y0, (pass.legend.y0 + pass.entries.len().to_f32() * cx.styles.legend.row_height).min(body.y1)) } else { pass.legend }) }
     let heads = lay_heads(spec, said, plot, pass.columns, cx)
-    FlowLayout { stamp: given.stamp, drill: spec.drill.clone(), body: plot, order: pass.natural, striped: if spec.tint is .Own { pass.alike } else { [] }, plan: pass.plan, parts, starts: [own.span.0 for own in stops], stops, top: content_top, viewport, extent: pass.geo.extent, legend, legend_at: at, entries: pass.entries, heads, links, nodes, present }
+    Layout { stamp: given.stamp, drill: spec.drill.clone(), body: plot, order: pass.natural, striped: if spec.tint is .Own { pass.alike } else { [] }, plan: pass.plan, parts, starts: [own.span.0 for own in stops], stops, top: content_top, viewport, extent: pass.geo.extent, legend, legend_at: at, entries: pass.entries, heads, links, nodes, present }
 }
 priv fn seen_only(placed: [FlowPlaced], viewport: f32) -> Vec<FlowPlaced> { [own.clone() for own in placed if own.rect.y1 >= 0.0 && own.rect.y0 <= viewport] }
 
@@ -300,7 +299,7 @@ priv fn recede(mut pass: FlowPass) {
         .Link(own) => { let _ = kept.insert(pass.plan.links[own].from); let _ = kept.insert(pass.plan.links[own].to) }
     }
     for i in 0..pass.nodes.len() { pass.nodes[i].is_receded = !kept.contains(i) }
-    let looked: FlowTarget = match lens { .Entry(own) => .Node(pass.plan.entries[own].end.clone()), .Link(own) => link_target(pass.plan, pass.plan.links[own]) }
+    let looked: Target = match lens { .Entry(own) => .Node(pass.plan.entries[own].end.clone()), .Link(own) => link_target(pass.plan, pass.plan.links[own]) }
     for p in mut pass.links { p.is_receded = match looked { .Node(end) => !does_touch(p.target, end), _ => p.target != looked } }
 }
 
@@ -311,9 +310,9 @@ priv fn collapsed(r: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Rect {
     r.with_y(middle - half, middle + half)
 }
 /// Where a node or a ribbon comes from. After a drill-down that shows the same ones under other keys, it is where they were.
-priv fn enter_of(p: FlowPlaced, last: FlowLayout, given: FlowGiven, spec: FlowSpec, present: Vec<draw.marks.Key>, cx: widget.core.Cx) -> Option<Enter> {
+priv fn enter_of(p: FlowPlaced, last: Layout, given: Given, spec: Spec, present: Vec<draw.marks.Key>, cx: widget.core.Cx) -> Option<Enter> {
     if last.stamp == given.stamp {
-        for list in [last.links.view_of(), last.nodes.view_of()] { for own in list { if own.group == p.group { return own.enter.clone() } } }
+        for list in [last.links.view_of(), last.nodes.view_of()] { for own in list { if own.group == p.group { return own.enter } } }
         return .None
     }
     if last.present.contains(p.group) { return .None }
@@ -340,7 +339,7 @@ priv fn opened_part(before: Option<widget.core.Drillable>, now: Option<widget.co
     for part in was.parts { if part.1.ids == last.ids { return .Some(part.0.clone()) } }
     .None
 }
-priv fn flow_legend_stops(l: FlowLayout, cx: widget.core.Cx) -> Vec<(str, draw.marks.Rect)> needs { draw.text.Measure, draw.icons.Atlas } {
+priv fn flow_legend_stops(l: Layout, cx: widget.core.Cx) -> Vec<(str, draw.marks.Rect)> needs { draw.text.Measure, draw.icons.Atlas } {
     let .Some(rect) = l.legend else { return [] }
     widget.family.entry_stops(l.entries, widget.core.legend_places(l.entries, rect, .None, l.legend_at, cx))
 }

@@ -3,34 +3,34 @@ namespace widget.card
 
 /// The figures of the head, then all rows.
 @derive(Copy)
-pub struct CardRows { pub given: view CardGiven, pub laid: view CardLayout }
-priv fn target_at(rows: CardRows, at: u64) -> CardTarget {
+pub struct Rows { pub given: view Given, pub laid: view Layout }
+priv fn target_at(rows: Rows, at: u64) -> Target {
     let heroes = rows.given.now.heroes.len()
     if at < heroes { .Hero(rows.given.now.heroes[at].key.clone()) } else { .Row(rows.given.now.rows[at - heroes].key.clone()) }
 }
-priv fn place_at(rows: CardRows, key: draw.marks.Key) -> Option<u64> {
+priv fn place_at(rows: Rows, key: draw.marks.Key) -> Option<u64> {
     for at in 0..rows.given.now.heroes.len() + rows.laid.slots.len() { if target_at(rows, at).key() == key { return .Some(at) } }
     .None
 }
-impl widget.core.Rows for CardRows {
-    fn row_count(rows: CardRows) -> u64 { rows.given.now.heroes.len() + rows.laid.slots.len() }
-    fn key(rows: CardRows, at: u64) -> draw.marks.Key { target_at(rows, at).key() }
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.given.now.heroes.len() + rows.laid.slots.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { target_at(rows, at).key() }
     /// What is folded away is not there.
-    fn place(rows: CardRows, key: draw.marks.Key) -> Option<u64> {
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> {
         let heroes = rows.given.now.heroes.len()
         if place_at(rows, key) is .Some(at) { if at < heroes || rows.laid.slots[at - heroes].height > 0.0 { return .Some(at) } }
         .None
     }
-    fn is_heading(rows: CardRows, at: u64) -> bool {
+    fn is_heading(rows: Rows, at: u64) -> bool {
         let heroes = rows.given.now.heroes.len()
         at >= heroes && rows.laid.slots[at - heroes].height <= 0.0
     }
-    fn span(rows: CardRows, at: u64) -> (f32, f32) {
+    fn span(rows: Rows, at: u64) -> (f32, f32) {
         let heroes = rows.given.now.heroes.len()
         let l = rows.laid
         if at < heroes { (l.head_top + l.head.heroes[at].rect.y0, l.head.heroes[at].rect.height()) } else { (l.slots[at - heroes].top, l.slots[at - heroes].height) }
     }
-    fn name(rows: CardRows, at: u64) -> str {
+    fn name(rows: Rows, at: u64) -> str {
         let heroes = rows.given.now.heroes.len()
         if at < heroes { return rows.given.now.heroes[at].label.clone() }
         let row = rows.given.now.rows[at - heroes]
@@ -40,12 +40,12 @@ impl widget.core.Rows for CardRows {
             _ => if row.gutter is .Some(text) { measured_words(text) ?? "" } else { "" }
         }
     }
-    fn track(rows: CardRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
+    fn track(rows: Rows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
 }
 
 /// Obeys an input. What it asks of the page is answered; the page keeps `folds`.
-pub fn obey_card(mut w: widget.core.Widget, mut folds: Vec<value.RowKey>, given: CardGiven, laid: CardLayout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
-    let rows = CardRows { given, laid }
+pub fn obey_card(mut w: widget.core.Widget, mut folds: Vec<value.RowKey>, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let rows = Rows { given, laid }
     let event = w.obey(input, rows, f)
     let .Some(own) = event else { return [] }
     let .Activate(key) = own else { return [.Menu] }
@@ -56,14 +56,14 @@ pub fn obey_card(mut w: widget.core.Widget, mut folds: Vec<value.RowKey>, given:
     if is_section(row) { widget.meter.toggle_fold(mut folds, row.key); return [] }
     row_click(given, row)
 }
-priv fn row_click(given: CardGiven, row: CardRow) -> Vec<widget.family.Intent> {
+priv fn row_click(given: Given, row: Row) -> Vec<widget.family.Intent> {
     if row.of is .Section { .. } | .List { .. } { return [] }
     if row.detail is .Some(detail) { if given.around.offers(detail) { return [.OpenDetail(widget.family.Open { window: detail.clone(), subject: row.key.text.clone() })] } }
     []
 }
 
 /// What is drawn, for scripts.
-pub fn CardLayout.drawn_facts(l: CardLayout) -> Vec<widget.family.Drawn> {
+pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
     if l.head.flag is .Some(own) { for fact in own.2.shows { out.push(widget.family.Drawn { subject: "head", fact: fact.0.clone(), shown: fact.1 }) } }
     for hero in l.head.heroes { for fact in hero.laid.shows { out.push(widget.family.Drawn { subject: "head:${hero.key}", fact: fact.0.clone(), shown: fact.1 }) } }
@@ -74,8 +74,8 @@ pub fn CardLayout.drawn_facts(l: CardLayout) -> Vec<widget.family.Drawn> {
 
 /// The hover card of a place, if it says more than the card does or a click does something. `at`: where the place is now.
 /// `is_under`: the pointer is on it, and not only the keyboard.
-pub fn card_card(given: CardGiven, l: CardLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
-    let .Some(place) = place_at(CardRows { given, laid: l }, key) else { return .None }
+pub fn card_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(place) = place_at(Rows { given, laid: l }, key) else { return .None }
     let heroes = given.now.heroes.len()
     let tip = widget.core.Tooltip { title: "", hour: .None, rows: [], anchor: l.body }
     if place < heroes { tip = hero_card(given, l, place) } else if row_card(given, l, place - heroes) is .Some(own) { tip = own } else { return .None }
@@ -84,7 +84,7 @@ pub fn card_card(given: CardGiven, l: CardLayout, key: draw.marks.Key, at: Optio
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
-priv fn hero_card(given: CardGiven, l: CardLayout, i: u64) -> widget.core.Tooltip needs { value.missing.Met } {
+priv fn hero_card(given: Given, l: Layout, i: u64) -> widget.core.Tooltip needs { value.missing.Met } {
     let card = given.now
     let hero = card.heroes[i]
     let said = hero_said(hero, card.spec)
@@ -98,7 +98,7 @@ priv fn hero_card(given: CardGiven, l: CardLayout, i: u64) -> widget.core.Toolti
     seen.hour = .Some(card.hour)
     tip.beyond(seen)
 }
-priv fn row_card(given: CardGiven, l: CardLayout, i: u64) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn row_card(given: Given, l: Layout, i: u64) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let card = given.now
     let row = card.rows[i]
     let slot = l.slots[i]

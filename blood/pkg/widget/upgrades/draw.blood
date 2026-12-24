@@ -4,16 +4,16 @@ namespace widget.upgrades
 priv fn upgrades_list_key() -> draw.marks.Key { draw.marks.Key.of(("upgrades", "list")) }
 priv fn branch_key(branch: Branch) -> draw.marks.Key { draw.marks.Key.of(("upgrades", "branch", branch.key.clone())) }
 /// Lays out and draws the body of `w`. `given.data` is `tree.picture()`.
-pub fn build_upgrades(mut w: widget.core.Widget, given: widget.core.WidgetGiven, tree: UpgradesGiven, mut laid: Option<UpgradesLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn build_upgrades(mut w: widget.core.Widget, given: widget.core.WidgetGiven, tree: Given, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move _, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_upgrades(tree, room, look) }
     }, { out, moves, rails, l, _, look => draw_upgrades(tree, l, mut out, mut moves, mut rails, look) })
 }
-pub fn draw_upgrades(given: UpgradesGiven, l: UpgradesLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_upgrades(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_body(given.now, l, mut out, mut moves, mut rails, cx) }
     widget.core.Due {}
 }
-priv fn draw_body(now: Upgrades, l: UpgradesLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_body(now: Upgrades, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let clip = out.clip(l.body)
     out.set_clip(clip)
     moves.show_hour(mut out, now.hour)
@@ -49,7 +49,7 @@ priv fn draw_pieces(mut out: draw.marks.Out, key: draw.marks.Key, pieces: [Piece
 priv fn feed_pieces(pieces: [Piece], mut d: draw.marks.Digest) { d.u64(pieces.len()); for own in pieces { draw.marks.Keyed.feed((own.text.clone(), own.font.at(), own.ink.at()), mut d) } }
 
 /// The first line: flag, names, and at the right the figures.
-priv fn draw_lead(now: Upgrades, l: UpgradesLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_lead(now: Upgrades, l: Layout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.upgrades
     let lead = now.lead
     let rect = l.lead.moved(0.0, offset)
@@ -80,17 +80,17 @@ priv fn draw_lead(now: Upgrades, l: UpgradesLayout, offset: f32, look: draw.mark
             let _ = widget.core.draw_text(mut out, k.child("sub"), line, x, lines[1], cx.ink(st.sub_ink))
         } else { let _ = widget.core.draw_text(mut out, k.child("name"), l.lead_name, x, (rect.y0, rect.height()), cx.ink(st.name_ink)) }
         let hit = draw.marks.Rect.of(rect.x0, rect.y0, (x + l.lead_room).max(rect.x0), rect.y1)
-        out.hit(UpgradesTarget.Lead.key(), hit, .Named)
+        out.hit(Target.Lead.key(), hit, .Named)
         let _ = out.say_in(draw.acts.Said { key: k.child("node"), role: .ListItem, bounds: hit, name: name.drawn.clone(), value: .Some(draw.acts.SpokenValue { printed: sub.drawn.clone(), spoken: sub.spoken.clone() }) }, upgrades_list_key())
         let _ = moves
     }
 }
-priv fn latest_upgrade(now: Upgrades, l: UpgradesLayout) -> Option<Upgrade> {
+priv fn latest_upgrade(now: Upgrades, l: Layout) -> Option<Upgrade> {
     let .Some(at) = l.latest else { return .None }
     let .Branches(branches) = now.tree else { return .None }
     .Some(branches[at.branch].upgrades[at.upgrade].clone())
 }
-priv fn draw_block(now: Upgrades, l: UpgradesLayout, own: RightBlock, rect: draw.marks.Rect, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_block(now: Upgrades, l: Layout, own: RightBlock, rect: draw.marks.Rect, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.upgrades
     let k = draw.marks.Key.of(("upgrades", "lead", if own.kind is .Latest | .Column(_) { "kpis" } else { "figures" }))
     let rule = k.child("latest-rule")
@@ -104,7 +104,7 @@ priv fn draw_block(now: Upgrades, l: UpgradesLayout, own: RightBlock, rect: draw
             let art = draw.marks.Rect.of(own.x, y - half(st.kpi_art), own.x + st.kpi_art, y + half(st.kpi_art))
             if latest_upgrade(now, l) is .Some(upgrade) { draw_round(mut out, k.child("latest-art"), art, upgrade, .Held, cx) }
             draw_pieces(mut out, k.child("latest"), own.pieces, art.x1 + st.kpi_art_gap, own.row, cx)
-            out.hit(UpgradesTarget.Latest.key(), draw.marks.Rect.of(own.x, rect.y0, own.x1, rect.y1), .Named)
+            out.hit(Target.Latest.key(), draw.marks.Rect.of(own.x, rect.y0, own.x1, rect.y1), .Named)
         }
         .Column(i) => {
             draw_label(own, k.child(("label", i)), mut out, cx)
@@ -123,7 +123,7 @@ priv fn draw_label(own: RightBlock, key: draw.marks.Key, mut out: draw.marks.Out
 }
 
 /// The heading of the branches with all levels together, and why there are no branches where that is not known.
-priv fn draw_section(tree: Tree, l: UpgradesLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C } {
+priv fn draw_section(tree: Tree, l: Layout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C } {
     let st = cx.styles.upgrades
     let rect = l.section.moved(0.0, offset)
     let pieces: Vec<Piece> = []
@@ -162,11 +162,11 @@ priv fn draw_light(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.mark
     widget.core.draw_hover_band(mut out, key, widget.core.body_slot(), rect, cx.styles.upgrades.hover_band, cx)
     widget.core.back_to_body(mut out)
 }
-priv fn draw_branch(branch: Branch, row: BranchRow, l: UpgradesLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+priv fn draw_branch(branch: Branch, row: BranchRow, l: Layout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.upgrades
     let k = branch_key(branch)
     let label = row.label.moved(0.0, offset)
-    let place = UpgradesTarget.Branch(branch.key.clone()).key()
+    let place = Target.Branch(branch.key.clone()).key()
     if l.lit == .Some(place) { draw_light(mut out, k.child("lit"), label, cx) }
     let is_focused = l.focus == .Some(place)
     let name = words_of(branch.name).drawn.clone()
@@ -205,11 +205,11 @@ priv fn draw_name(name: str, font: draw.style.TypeRole, ink: draw.style.ColourRo
 }
 
 priv fn feed_picture(art: Option<value.Art>, mut d: draw.marks.Digest) { if art is .Some(own) { draw.marks.Keyed.feed((own.handle.clone(), own.why_missing() is .Some(_)), mut d) } else { d.u8(0) } }
-priv fn draw_upgrade(branch: Branch, upgrade: Upgrade, slot: UpgradeSlot, is_created: bool, l: UpgradesLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_upgrade(branch: Branch, upgrade: Upgrade, slot: UpgradeSlot, is_created: bool, l: Layout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.upgrades
     let k = branch_key(branch).child(("upgrade", upgrade.key.clone()))
     let (hit, art) = (slot.hit.moved(0.0, offset), slot.art.moved(0.0, offset))
-    let place = UpgradesTarget.Upgrade(branch.key.clone(), upgrade.key.clone()).key()
+    let place = Target.Upgrade(branch.key.clone(), upgrade.key.clone()).key()
     if l.lit == .Some(place) { draw_light(mut out, k.child("lit"), hit, cx) }
     let is_focused = l.focus == .Some(place)
     let standing = standing_of(upgrade, is_created)

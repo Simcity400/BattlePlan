@@ -4,7 +4,7 @@ namespace widget.bars
 
 /// The bars of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for other
 /// rows or options, the one that `WidgetGiven.data` has. `history`: the view and the option that show a country over time.
-pub struct BarsGiven {
+pub struct Given {
     pub now: Bars
     pub next: Option<Bars> = .None
     pub stamp: draw.marks.Stamp
@@ -17,13 +17,13 @@ pub struct BarsGiven {
 
 /// What a click on a row does.
 priv enum Click { Drill(widget.core.Into), Detail(str), History { view: str, option: str, tag: str } }
-priv fn drill_of(spec: BarsSpec, key: str) -> Option<widget.core.Into> {
+priv fn drill_of(spec: Spec, key: str) -> Option<widget.core.Into> {
     let .Some(drill) = spec.drill else { return .None }
     if drill.part(key) is .Some(into) { return .Some(into.to_owned()) }
     if !key.starts_with(PART) { return .None }
     if drill.part("${key[PART.len()..]}") is .Some(into) { .Some(into.to_owned()) } else { .None }
 }
-priv fn given_click(given: BarsGiven, i: u64) -> Option<Click> {
+priv fn given_click(given: Given, i: u64) -> Option<Click> {
     let row = given.now.rows[i]
     if drill_of(given.now.spec, row.key.text) is .Some(into) { return .Some(.Drill(into)) }
     if row.action is .Some(detail) { if given.around.offers(detail) { return .Some(.Detail(detail.clone())) } }
@@ -72,7 +72,8 @@ priv const PAIRED: str = "›"
 /// A figure as it is written where there is little room.
 priv fn shown_figure(figure: value.Value<value.number.Fixed>, format: value.format.Format, short: bool) -> value.format.Formatted needs { value.missing.Met } {
     if !short { return value.format.printed(figure, format) }
-    value.format.format_value(figure, format, value.format.Options { compact: true }) catch { _ => value.format.printed(figure, format) }
+    if (try value.format.format_value(figure, format, value.format.Options { compact: true })) is .Ok(own) { return own }
+    value.format.printed(figure, format)
 }
 /// A figure of a column, written like the others in it.
 priv fn geo_figure(g: Geo, figure: value.Value<value.number.Fixed>, format: value.format.Format) -> value.format.Formatted needs { value.missing.Met } {
@@ -87,7 +88,7 @@ priv fn geo_figure(g: Geo, figure: value.Value<value.number.Fixed>, format: valu
     shown_figure(figure, format, g.short)
 }
 /// The figures of a row by their column, with their format.
-priv fn figure_columns(spec: BarsSpec) -> Vec<(u8, value.format.Format)> {
+priv fn figure_columns(spec: Spec) -> Vec<(u8, value.format.Format)> {
     match spec.form {
         .Race | .Shares | .Stacked => [(0u8, spec.format.clone())]
         .Paired | .StackedPair => [(1u8, spec.format.clone()), (2u8, spec.format.clone())]
@@ -232,7 +233,7 @@ priv fn tag_beside(row: BarRow) -> Option<str> {
 
 /// `body`: where the bars are, without a legend at their side. `w`: the width that decides about forms. `was_short`: whether
 /// figures were written short the last time, so that they do not change back and forth.
-priv fn geo_of(given: BarsGiven, deal: Deal, rows: [u64], body: draw.marks.Rect, w: f32, was_short: Option<bool>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn geo_of(given: Given, deal: Deal, rows: [u64], body: draw.marks.Rect, w: f32, was_short: Option<bool>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.bars
     let bars = given.now
     let spec = bars.spec

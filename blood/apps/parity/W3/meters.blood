@@ -5,11 +5,11 @@ priv fn read_meters(mut g: Given) -> widget.meter.Meters {
     let hour = g.int().to_i32()
     let s = read_meter_spec(mut g)
     let rows = g.all(read_meter)
-    widget.meter.Meters.of(hour, s, rows) catch { widget.meter.MetersRefused { .. } => widget.meter.Meters.of(hour, widget.meter.MeterSpec { label: "refused" }, []) catch { widget.meter.MetersRefused { .. } => return read_meters(mut g) } }
+    widget.meter.Meters.of(hour, s, rows) catch { widget.meter.Refused { .. } => widget.meter.Meters.of(hour, widget.meter.Spec { label: "refused" }, []) catch { widget.meter.Refused { .. } => return read_meters(mut g) } }
 }
-priv fn read_meter_spec(mut g: Given) -> widget.meter.MeterSpec {
+priv fn read_meter_spec(mut g: Given) -> widget.meter.Spec {
     let label = g.word()
-    let s = widget.meter.MeterSpec { label, format: g.format() }
+    let s = widget.meter.Spec { label, format: g.format() }
     s.max_label = g.word()
     s.note_label = g.word()
     s.chip_label = g.word()
@@ -21,11 +21,11 @@ priv fn read_meter_spec(mut g: Given) -> widget.meter.MeterSpec {
     if g.maybe_word() is .Some(words) { s.empty = .Some(value.body.Empty { label: words }) }
     s
 }
-priv fn read_meter(mut g: Given) -> widget.meter.MeterRow {
+priv fn read_meter(mut g: Given) -> widget.meter.Row {
     let key = value.RowKey.of(g.word())
     let name = g.name()
     let who = widget.meter.Who { name, art: g.maybe_art() }
-    let row = widget.meter.MeterRow { key, who, of: read_kind(mut g) }
+    let row = widget.meter.Row { key, who, of: read_kind(mut g) }
     if g.maybe_name() is .Some(other) { row.pair = .Some(widget.meter.Who { name: other, art: g.maybe_art() }) }
     row.sub = g.maybe_name()
     row.note = g.maybe_name()
@@ -34,7 +34,7 @@ priv fn read_meter(mut g: Given) -> widget.meter.MeterRow {
     for _ in 0..g.number() { let fact = g.word(); row.facts.push((fact, g.name())) }
     row
 }
-priv fn read_kind(mut g: Given) -> widget.meter.MeterOf {
+priv fn read_kind(mut g: Given) -> widget.meter.RowOf {
     let kind = g.word()
     if kind == "heading" { let count = g.maybe_name(); return .Heading { count, caption: g.maybe_name() } }
     if kind == "chip" { let line = value.RowKey.of(g.word()); return .Chip { line, words: g.name() } }

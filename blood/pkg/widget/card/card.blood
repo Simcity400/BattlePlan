@@ -16,7 +16,7 @@ pub enum ArtShape { Icon, Square, Wide, Portrait }
 
 /// Something more that only the hover card says.
 @derive(Eq)
-pub struct CardFact { pub label: value.Value<value.Text>, pub words: value.Value<value.Text>, pub tone: widget.core.Tone = .Default }
+pub struct Fact { pub label: value.Value<value.Text>, pub words: value.Value<value.Text>, pub tone: widget.core.Tone = .Default }
 /// What the figure was before, and how the difference is written.
 @derive(Eq)
 pub struct Earlier { pub then: value.Value<value.number.Fixed>, pub format: value.format.Format }
@@ -30,7 +30,7 @@ pub struct Hero {
     pub earlier: Option<Earlier> = .None
     pub look: HeroLook = .Figure
     pub art: Option<value.Art> = .None
-    pub facts: Vec<CardFact> = []
+    pub facts: Vec<Fact> = []
 }
 /// A figure on a track.
 @derive(Eq)
@@ -74,16 +74,16 @@ pub enum RowOf {
     Item(Item)
     /// `none`: what is written if there is nothing, or why it is not known.
     List { items: Vec<value.Value<value.Text>>, none: value.Value<value.Text> }
-    Meter(widget.meter.MeterRow)
+    Meter(widget.meter.Row)
 }
 /// `gutter`: the label to the left of lists and meters. `detail`: the window of details that a click opens.
 @derive(Eq)
-pub struct CardRow { pub key: value.RowKey, pub of: RowOf, pub gutter: Option<value.Value<value.Text>> = .None, pub detail: Option<str> = .None, pub facts: Vec<CardFact> = [] }
+pub struct Row { pub key: value.RowKey, pub of: RowOf, pub gutter: Option<value.Value<value.Text>> = .None, pub detail: Option<str> = .None, pub facts: Vec<Fact> = [] }
 
 @derive(Eq)
-pub struct CardSpec {
+pub struct Spec {
     /// How all meters of the card are written.
-    pub meter: widget.meter.MeterSpec
+    pub meter: widget.meter.Spec
     /// What a change is measured over.
     pub change: str = "in 30 days"
     /// The shape of the items' pictures; square if there are pictures and nothing is said.
@@ -98,35 +98,35 @@ pub struct CardSpec {
 @derive(Eq)
 pub struct Card {
     pub hour: i32
-    pub spec: CardSpec
+    pub spec: Spec
     pub flag: Option<value.Art>
     pub profile: Option<Profile>
     pub heroes: Vec<Hero>
-    pub rows: Vec<CardRow>
+    pub rows: Vec<Row>
     /// The meters of all rows, that of the profile first; `meter_at`: the number of each row's.
     priv meters: widget.meter.Meters
     priv meter_at: Vec<Option<u64>>
 }
 @derive(Eq)
-pub struct CardRefused { pub why: str, pub row: str }
+pub struct Refused { pub why: str, pub row: str }
 
 pub const PROFILE_METER: str = "profile"
-priv fn gauge_row(key: str, name: value.Value<value.Text>, own: Gauge) -> widget.meter.MeterRow { widget.meter.MeterRow { key: value.RowKey.of(key), who: widget.meter.Who { name: name.clone() }, of: .Meter { figure: own.figure.clone(), max: own.max.clone(), ticks: [] } } }
+priv fn gauge_row(key: str, name: value.Value<value.Text>, own: Gauge) -> widget.meter.Row { widget.meter.Row { key: value.RowKey.of(key), who: widget.meter.Who { name: name.clone() }, of: .Meter { figure: own.figure.clone(), max: own.max.clone(), ticks: [] } } }
 /// Makes a card. It is refused when two rows or two figures have the same key, or when a row is from after its hour.
-pub fn Card.of(hour: i32, move spec: CardSpec, move head: (Option<value.Art>, Option<Profile>, Vec<Hero>), move rows: Vec<CardRow>) -> Card fails { CardRefused } {
+pub fn Card.of(hour: i32, move spec: Spec, move head: (Option<value.Art>, Option<Profile>, Vec<Hero>), move rows: Vec<Row>) -> Card fails { Refused } {
     let keys: Set<str> = Set.new()
-    for own in head.2 { if !keys.insert(own.key.clone()) { fail CardRefused { why: "two hero figures share the key ${game.text.quoted(own.key)}", row: own.key.clone() } } }
+    for own in head.2 { if !keys.insert(own.key.clone()) { fail Refused { why: "two hero figures share the key ${game.text.quoted(own.key)}", row: own.key.clone() } } }
     let known: Set<str> = Set.new()
-    let meters: Vec<widget.meter.MeterRow> = []
+    let meters: Vec<widget.meter.Row> = []
     let meter_at: Vec<Option<u64>> = []
     if head.1 is .Some(profile) { if profile.meter is .Some(own) { meters.push(gauge_row(PROFILE_METER, value.text_or(.Some(own.0.clone()), value.Reason.of(NO_NAME)), own.1)) } }
     for row in rows {
         let key = row.key.text
-        if !known.insert(key.clone()) { fail CardRefused { why: "two card rows share the key ${game.text.quoted(key)}", row: key.clone() } }
+        if !known.insert(key.clone()) { fail Refused { why: "two card rows share the key ${game.text.quoted(key)}", row: key.clone() } }
         let at: Option<u64> = .Some(meters.len())
         match row.of {
             .Item(item) => {
-                if item.date is .Some(.Hour(own)) { if own > hour { fail CardRefused { why: "row ${game.text.quoted(key)} is dated after the card's hour; a card shows nothing from after the hour it is read at", row: key.clone() } } }
+                if item.date is .Some(.Hour(own)) { if own > hour { fail Refused { why: "row ${game.text.quoted(key)} is dated after the card's hour; a card shows nothing from after the hour it is read at", row: key.clone() } } }
                 if item.meter is .Some(own) { meters.push(gauge_row(key, item.title, own)) } else { at = .None }
             }
             .Meter(own) => { let named = own.clone(); named.key = row.key.clone(); meters.push(named) }
@@ -134,7 +134,7 @@ pub fn Card.of(hour: i32, move spec: CardSpec, move head: (Option<value.Art>, Op
         }
         meter_at.push(at)
     }
-    let all = widget.meter.Meters.of(hour, spec.meter.clone(), meters) catch { refused => fail CardRefused { why: refused.why.clone(), row: refused.row.text.clone() } }
+    let all = widget.meter.Meters.of(hour, spec.meter.clone(), meters) catch { refused => fail Refused { why: refused.why.clone(), row: refused.row.text.clone() } }
     Card { hour, spec, flag: head.0.clone(), profile: head.1.clone(), heroes: head.2.clone(), rows, meters: all, meter_at }
 }
 pub const NO_NAME: str = "This recording does not hold this name"
@@ -157,7 +157,7 @@ pub fn signed(format: value.format.Format) -> value.format.Format {
 
 /// The card of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for another
 /// card. `folds`: sections that were folded, a list of their own while the widget is expanded. `picture` has all of them.
-pub struct CardGiven {
+pub struct Given {
     pub now: Card
     pub next: Option<Card> = .None
     pub stamp: draw.marks.Stamp
@@ -166,7 +166,7 @@ pub struct CardGiven {
     pub is_expanded: bool = false
 }
 /// For `WidgetGiven.data`.
-pub fn CardGiven.picture(given: CardGiven) -> draw.marks.Stamp {
+pub fn Given.picture(given: Given) -> draw.marks.Stamp {
     let digest = draw.marks.Digest.new()
     digest.u64(given.stamp.bits)
     digest.u8(if given.is_expanded { 1 } else { 0 })
@@ -175,16 +175,16 @@ pub fn CardGiven.picture(given: CardGiven) -> draw.marks.Stamp {
 }
 /// A place that can be pointed at.
 @derive(Eq)
-pub enum CardTarget { Hero(str), Row(value.RowKey) }
-pub fn CardTarget.key(target: CardTarget) -> draw.marks.Key {
+pub enum Target { Hero(str), Row(value.RowKey) }
+pub fn Target.key(target: Target) -> draw.marks.Key {
     let digest = widget.family.place_digest(match target { .Hero(_) => 0, .Row(_) => 1 })
     match target { .Hero(key) => digest.text(key), .Row(key) => digest.text(key.text) }
     widget.family.finish_place(digest)
 }
 
-priv fn is_section(row: CardRow) -> bool { row.of is .Section { .. } }
-priv fn look_of(row: CardRow) -> Option<ItemLook> { if row.of is .Item(item) { .Some(item.look) } else { .None } }
-priv fn is_plain(row: CardRow) -> bool { look_of(row) is .Some(.Row) }
+priv fn is_section(row: Row) -> bool { row.of is .Section { .. } }
+priv fn look_of(row: Row) -> Option<ItemLook> { if row.of is .Item(item) { .Some(item.look) } else { .None } }
+priv fn is_plain(row: Row) -> bool { look_of(row) is .Some(.Row) }
 priv fn is_blank(card: Card) -> bool { card.rows.is_empty() && card.heroes.is_empty() && card.profile is .None }
 /// The only section of a card without a head needs no heading: the foot says it.
 priv fn sole_section(card: Card) -> Option<u64> {

@@ -4,13 +4,14 @@ namespace widget.flow
 
 /// The lists have the left side first. `is_named`: names are written at all. `forms`: whether figures are written short.
 /// `cued`: some node of the side can be opened.
+@derive(Copy)
 priv struct FlowColumns { is_named: bool, names: [widget.core.FlagSet; 2], is_short: [bool; 2], left: f32, right: f32, centre: f32, left_label: f32, right_label: f32, cued: [bool; 2] }
 priv fn column_bar(own: FlowColumns, side: Side) -> f32 { match side { .Left => own.left, .Right => own.right, .Centre => own.centre } }
 priv fn column_room(own: FlowColumns, side: Side) -> f32 { match side { .Left => own.left_label, .Right => own.right_label, .Centre => 0.0 } }
 priv fn side_number(side: Side) -> u64 { if side is .Right { 1 } else { 0 } }
 priv fn bar_width(side: Side, cx: widget.core.Cx) -> f32 { if side is .Centre { cx.styles.flow.centre_bar_width } else { cx.styles.flow.node_bar_width } }
 
-priv fn drill_into(spec: FlowSpec, end: End) -> Option<widget.core.Into> {
+priv fn drill_into(spec: Spec, end: End) -> Option<widget.core.Into> {
     let .Node(key) = end else { return .None }
     if spec.drill is .Some(drill) { if drill.part(key.text) is .Some(into) { return .Some(into.to_owned()) } }
     .None

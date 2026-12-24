@@ -1,4 +1,4 @@
-/// usage: w3 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood.
+/// usage: w3 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part that is not made up is a view of a recording.
 namespace parity.w3
 
 priv const PARTS: [str; 6] = ["bars-asked", "bars", "flows", "meters", "cards", "upgrades"]
@@ -12,17 +12,19 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         if given.len() == 0 { return 2 }
         let design = draw.style.Design.built_in()
         let looks = both_looks(design)
-        for part in PARTS {
-            if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
+        let wanted: Vec<str> = [own.clone() for own in PARTS]
+        if given.len() > 1 { wanted = given.view_of()[1..].to_vec() }
+        for part in wanted {
             let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
             let out: str = ""
             provide { value.missing.Met.Nowhere, Ruled } {
                 provide { Pictures } {
-                    match part {
-                        "bars-asked" => asked_bars(mut g, mut out)
-                        _ => for number in 0..260u64 {
+                    if part == "bars-asked" { asked_bars(mut g, mut out) } else {
+                        // The widgets of a recording say themselves what they are and how many.
+                        let (family, count) = match part { "bars" => ("Bars", 260u64), "flows" => ("Flow", 260u64), "meters" => ("Meter", 260u64), "cards" => ("Card", 260u64), "upgrades" => ("Upgrades", 260u64), _ => (g.word(), g.number()) }
+                        for number in 0..count {
                             out.push("widget $number\n")
-                            drive(match part { "flows" => .Flow, "meters" => .Meters, "cards" => .Cards, "upgrades" => .Upgrades, _ => .Bars }, mut g, mut out, looks, design)
+                            drive(match family { "Flow" => .Flow, "Meter" => .Meters, "Card" => .Cards, "Upgrades" => .Upgrades, _ => .Bars }, mut g, mut out, looks, design)
                         }
                     }
                 }

@@ -19,7 +19,7 @@ pub fn Quotient.of(left: value.Value<value.number.Fixed>, right: value.Value<val
 priv fn Quotient.ratio(own: Quotient) -> Option<value.number.Ratio> { match own { .Is(x) => .Some(x), .AtLeast { ratio, .. } => .Some(ratio), .Undivided | .Unknown(_) => .None } }
 pub fn Quotient.text(own: Quotient, places: u8) -> str {
     let .Some(x) = own.ratio() else { return value.missing.BLANK.clone() }
-    value.format.format_ratio_padded(x.numerator(), x.denominator(), places) catch { _ => value.missing.BLANK.clone() }
+    value.format.format_ratio_padded(x.numerator(), x.denominator(), places) ?? value.missing.BLANK.clone()
 }
 pub fn Quotient.compare(a: Quotient, b: Quotient, direction: value.Direction) -> Ordering {
     let (first, second) = (a.ratio(), b.ratio())

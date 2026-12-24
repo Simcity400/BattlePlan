@@ -377,7 +377,7 @@ pub fn bars(d: &mut Draws, given: &mut Given, out: &mut String) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
         let world = a_world(d);
         let mut chosen = a_choice(d, &world);
-        let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: d.one_in(3) };
+        let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: d.one_in(3), start: None };
         drive::<Bars>(d, given, out, &around, |d, hour, is_first| {
             if !is_first && d.one_in(3) { chosen = a_choice(d, &world); }
             if d.one_in(4) {

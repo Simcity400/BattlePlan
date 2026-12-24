@@ -16,7 +16,7 @@ priv fn step_between(from: widget.core.Drillable, to: widget.core.Drillable) -> 
     for part in from.parts { if part.1.ids == last.ids { return .Some(part.0.clone()) } }
     .None
 }
-priv fn before_of(laid: BarsLayout, given: BarsGiven) -> Before {
+priv fn before_of(laid: Layout, given: Given) -> Before {
     let before = Before { spans: parts_drawn(laid, laid.stamp == given.stamp) }
     if laid.drill is .Some(was) { if given.now.spec.drill is .Some(now) {
         before.into = step_between(was, now)
@@ -25,7 +25,7 @@ priv fn before_of(laid: BarsLayout, given: BarsGiven) -> Before {
     before
 }
 /// `is_same`: the same rows are laid out again, so what is on its way goes on.
-priv fn parts_drawn(laid: BarsLayout, is_same: bool) -> Vec<WasThere> {
+priv fn parts_drawn(laid: Layout, is_same: bool) -> Vec<WasThere> {
     let out: Vec<WasThere> = []
     let (origin, per_unit): (f32, f32) = (0.0, 1.0)
     if !laid.axes.is_empty() {

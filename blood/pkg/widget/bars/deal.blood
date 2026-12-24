@@ -73,15 +73,15 @@ priv fn deal_of(bars: Bars, rows: [u64], is_keyed: bool, tokens: draw.style.Toke
     deal.rows = lanes.deal(names, tokens)
     deal
 }
-priv fn deal_part_paint(deal: Deal, spec: BarsSpec, at: u64) -> Option<widget.core.Paint> { if spec.parts[at].paint is .Some(own) { deal.series.paint(spec.parts[at].key, own) } else { .None } }
-priv fn deal_pattern(deal: Deal, spec: BarsSpec, key: str) -> widget.core.Pattern {
+priv fn deal_part_paint(deal: Deal, spec: Spec, at: u64) -> Option<widget.core.Paint> { if spec.parts[at].paint is .Some(own) { deal.series.paint(spec.parts[at].key, own) } else { .None } }
+priv fn deal_pattern(deal: Deal, spec: Spec, key: str) -> widget.core.Pattern {
     for part in spec.parts { if part.is_hatched && part.key == key { return .Hatched } }
     if deal.alike.contains(key) { .Striped } else { .Solid }
 }
 priv fn deal_row_paint(deal: Deal, row: BarRow, other: widget.core.Paint) -> Option<widget.core.Paint> { if row.paint is .Some(own) { .Some(deal.rows.paint(row.key, own) ?? other) } else { .None } }
 priv fn deal_opponent_paint(deal: Deal, them: Opponent, other: widget.core.Paint) -> Option<widget.core.Paint> { if them.paint is .Some(own) { .Some(deal.rows.paint(them.key, own) ?? other) } else { .None } }
 /// The same split for the bars of another hour, which may have other parts.
-priv fn deal_mapped(deal: Deal, from: BarsSpec, to: BarsSpec) -> Deal {
+priv fn deal_mapped(deal: Deal, from: Spec, to: Spec) -> Deal {
     let out = deal.clone()
     if from.parts == to.parts { return out }
     let every = [i for i in 0..to.parts.len()]

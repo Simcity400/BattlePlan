@@ -3,30 +3,30 @@ namespace widget.flow
 
 /// The places of a layout: all nodes, then all ribbons. The entries of the legend can be pointed at, but are not walked.
 @derive(Copy)
-pub struct FlowRows { pub laid: view FlowLayout }
+pub struct Rows { pub laid: view Layout }
 /// What a key of the body stands for.
-pub fn FlowRows.target(rows: FlowRows, key: draw.marks.Key) -> Option<FlowTarget> {
+pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> {
     for own in rows.laid.stops { if own.key == key { return .Some(own.target.clone()) } }
-    if rows.laid.legend is .Some(_) { for entry in rows.laid.entries { if entry.id is .Some(id) { if FlowTarget.Legend(id.clone()).key() == key { return .Some(.Legend(id.clone())) } } } }
+    if rows.laid.legend is .Some(_) { for entry in rows.laid.entries { if entry.id is .Some(id) { if Target.Legend(id.clone()).key() == key { return .Some(.Legend(id.clone())) } } } }
     .None
 }
-impl widget.core.Rows for FlowRows {
-    fn row_count(rows: FlowRows) -> u64 { rows.laid.stops.len() }
-    fn key(rows: FlowRows, at: u64) -> draw.marks.Key { rows.laid.stops[at].key }
-    fn place(rows: FlowRows, key: draw.marks.Key) -> Option<u64> {
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.laid.stops.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.stops[at].key }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> {
         for i in 0..rows.laid.stops.len() { if rows.laid.stops[i].key == key { return .Some(i) } }
         if rows.target(key) is .Some(_) { .Some(0) } else { .None }
     }
-    fn span(rows: FlowRows, at: u64) -> (f32, f32) { rows.laid.stops[at].span }
-    fn name(rows: FlowRows, at: u64) -> str { rows.laid.stops[at].name.clone() }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { rows.laid.stops[at].span }
+    fn name(rows: Rows, at: u64) -> str { rows.laid.stops[at].name.clone() }
     /// Everything is made to fit, so nothing scrolls, even where it does not.
-    fn track(rows: FlowRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent.min(rows.laid.viewport), rows.laid.viewport) }
+    fn track(rows: Rows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent.min(rows.laid.viewport), rows.laid.viewport) }
 }
 
 /// Obeys an input. What it asks of the page is answered; the page keeps whose others are opened and whether the legend is.
-pub fn obey_flow(mut w: widget.core.Widget, mut opened: Option<(Side, u16)>, mut is_legend_open: bool, given: FlowGiven, laid: FlowLayout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+pub fn obey_flow(mut w: widget.core.Widget, mut opened: Option<(Side, u16)>, mut is_legend_open: bool, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
     if input is .Wheel { .. } { return [] }
-    let rows = FlowRows { laid }
+    let rows = Rows { laid }
     let before = w.list.focus
     let event = w.obey(input, rows, f)
     // The focus stays on nodes and ribbons.
@@ -46,7 +46,7 @@ pub fn obey_flow(mut w: widget.core.Widget, mut opened: Option<(Side, u16)>, mut
     flow_click(given, target)
 }
 /// What a click on a place asks of the page.
-priv fn flow_click(given: FlowGiven, target: FlowTarget) -> Vec<widget.family.Intent> {
+priv fn flow_click(given: Given, target: Target) -> Vec<widget.family.Intent> {
     match target {
         .Legend(id) => if id == widget.core.MORE_ID { [] } else { [widget.family.toggle_entry(given.now.spec.hidden, id)] }
         .Node(end) => if drill_into(given.now.spec, end) is .Some(into) { [.Drill(into)] } else { [] }
@@ -55,7 +55,7 @@ priv fn flow_click(given: FlowGiven, target: FlowTarget) -> Vec<widget.family.In
 }
 
 /// What is drawn, for scripts.
-pub fn FlowLayout.drawn_facts(l: FlowLayout) -> Vec<widget.family.Drawn> {
+pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
     if l.plan.entries.is_empty() { out.push(widget.family.Drawn { subject: "flow", fact: "flows", shown: .Exact }) }
     for p in l.links { for own in p.shows { out.push(own.clone()) } }
@@ -66,8 +66,8 @@ pub fn FlowLayout.drawn_facts(l: FlowLayout) -> Vec<widget.family.Drawn> {
 
 /// The hover card of a place, if it says more than the body does or a click does something. `at`: where the place is now.
 /// `is_under`: the pointer is on it, and not only the keyboard.
-pub fn flow_card(given: FlowGiven, l: FlowLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met } {
-    let .Some(target) = (FlowRows { laid: l }).target(key) else { return .None }
+pub fn flow_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met } {
+    let .Some(target) = (Rows { laid: l }).target(key) else { return .None }
     let stops: Vec<(str, draw.marks.Rect)> = []
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = flow_legend_stops(l, cx) }
     let .Some(tip) = flow_card_of(given, l, target, stops) else { return .None }
@@ -79,7 +79,7 @@ pub fn flow_card(given: FlowGiven, l: FlowLayout, key: draw.marks.Key, at: Optio
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
-priv fn flow_card_of(given: FlowGiven, l: FlowLayout, target: FlowTarget, stops: [(str, draw.marks.Rect)]) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn flow_card_of(given: Given, l: Layout, target: Target, stops: [(str, draw.marks.Rect)]) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let flow = given.now
     let spec = flow.spec
     let tip = widget.core.Tooltip { title: "", hour: .Some(flow.hour), rows: [], anchor: flow_anchor(l, target) }
@@ -143,7 +143,7 @@ priv fn flow_card_of(given: FlowGiven, l: FlowLayout, target: FlowTarget, stops:
 }
 /// The nodes of an edge.
 priv fn l_ends(flow: Flow, e: u64) -> (u64, u64) { (flow.position(flow.edges[e].from) ?? 0, flow.position(flow.edges[e].to) ?? 0) }
-priv fn flow_anchor(l: FlowLayout, target: FlowTarget) -> draw.marks.Rect {
+priv fn flow_anchor(l: Layout, target: Target) -> draw.marks.Rect {
     if layout_placed(l, target) is .Some(own) { return own.rect.moved(0.0, l.top) }
     for stop in l.stops { if stop.target == target { return l.body.with_y(l.top + stop.span.0, l.top + stop.span.0 + stop.span.1) } }
     l.body.with_y(l.top, l.top)

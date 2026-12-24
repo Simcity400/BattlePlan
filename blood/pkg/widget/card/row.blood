@@ -24,7 +24,7 @@ priv struct CardGeo {
     span: (f32, f32)
     meter_room: f32
     meter_figure: f32
-    meter_widths: widget.meter.MeterWidths = widget.meter.MeterWidths {}
+    meter_widths: widget.meter.Widths = widget.meter.Widths {}
     item_meter_figure: f32
     tile_names: widget.core.FlagSet = .Named
     meter_names: widget.core.FlagSet = .Named
@@ -66,8 +66,8 @@ priv fn lead_bar(g: CardGeo, cx: widget.core.Cx) -> f32 { let st = cx.styles.car
 priv fn lead_art(g: CardGeo, has_art: bool, cx: widget.core.Cx) -> f32 { let st = cx.styles.card; if g.size is .Tiny { st.lead_art_tiny } else if g.size is .Medium | .Wide && g.notes && has_art { st.lead_art_open } else { st.lead_art } }
 
 /// All that laying a row out reads. `later`: its meter at the next hour. `head`: the label of its figures that the heading has.
-priv struct RowTask { given: view CardGiven, i: u64, g: view CardGeo, slot: CardSlot, meter: Option<widget.meter.MeterFacts>, later: Option<widget.meter.MeterFacts>, is_folded: bool, is_ruled: bool, head: Option<str>, said: Option<str>, is_undated: bool, is_unfigured: bool }
-priv fn meter_row_of(t: RowTask) -> Option<widget.meter.MeterRow> { if t.given.now.meter_at[t.i] is .Some(at) { .Some(t.given.now.meters.rows[at].clone()) } else { .None } }
+priv struct RowTask { given: view Given, i: u64, g: view CardGeo, slot: CardSlot, meter: Option<widget.meter.Facts>, later: Option<widget.meter.Facts>, is_folded: bool, is_ruled: bool, head: Option<str>, said: Option<str>, is_undated: bool, is_unfigured: bool }
+priv fn meter_row_of(t: RowTask) -> Option<widget.meter.Row> { if t.given.now.meter_at[t.i] is .Some(at) { .Some(t.given.now.meters.rows[at].clone()) } else { .None } }
 
 priv fn draw_row(t: RowTask, cx: widget.core.Cx) -> CardLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let pen = new_pen()
@@ -150,7 +150,7 @@ priv fn draw_lead(mut pen: CardPen, t: RowTask, item: Item, cx: widget.core.Cx) 
         printed = said.drawn.clone()
         let centre = slot.height - st.lead_pad_bottom - band + half(band)
         // Another thing may be told now under the same key.
-        let later: Option<widget.meter.MeterFacts> = if is_same_name(t, row) { t.later.clone() } else { .None }
+        let later: Option<widget.meter.Facts> = if is_same_name(t, row) { t.later.clone() } else { .None }
         let laid = widget.meter.place_meter(row, facts, later, track_span(slot.x0, slot.x1, 0.0, cx), bare_columns(0.0, centre + centre, g.notes), spec, cx)
         let track = laid.track_only()
         put_meter(mut pen, track)
@@ -166,7 +166,7 @@ priv fn draw_lead(mut pen: CardPen, t: RowTask, item: Item, cx: widget.core.Cx) 
     if state is .Some(own) { put_state(mut pen, x, right - x, second, own, cx) } else if item.sub is .Some(sub) { let _ = put_words(mut pen, x, right - x, second, said_of(sub, "Detail"), "sub", Hand { font: st.sub_font, ink: cx.ink(st.sub_tertiary_ink) }, cx) }
     finish_item(mut pen, t, item, printed)
 }
-priv fn is_same_name(t: RowTask, row: widget.meter.MeterRow) -> bool {
+priv fn is_same_name(t: RowTask, row: widget.meter.Row) -> bool {
     let .Some(next) = t.given.next else { return false }
     let .Some(at) = next.meters.position(row.key) else { return false }
     next.meters.rows[at].who.name == row.who.name
@@ -350,15 +350,15 @@ priv fn items_that_fit(items: [value.Value<value.Text>], room: f32, cx: widget.c
     low
 }
 /// The columns of a meter that is a row of its own, all with the same names' room.
-priv fn meter_columns(row: widget.meter.MeterRow, spec: widget.meter.MeterSpec, g: CardGeo, height: f32, cx: widget.core.Cx) -> widget.meter.MeterColumns needs { draw.text.Measure } {
+priv fn meter_columns(row: widget.meter.Row, spec: widget.meter.Spec, g: CardGeo, height: f32, cx: widget.core.Cx) -> widget.meter.Columns needs { draw.text.Measure } {
     let pair_art = if row.pair is .Some(pair) { pair.art is .Some(_) } else { false }
     let presence = widget.meter.Presence { media: row.who.art is .Some(_) || pair_art, pair: row.pair is .Some(_), note: row.note is .Some(_) }
-    let own = widget.meter.MeterColumns.fit(presence, widget.meter.MeterWidths {}, g.meter_room, spec, cx)
+    let own = widget.meter.Columns.fit(presence, widget.meter.Widths {}, g.meter_room, spec, cx)
     let fits: f32 = if own.media.1 > height { height / own.media.1 } else { 1.0 }
     let media = (own.media.0 * fits, own.media.1 * fits)
     let ms = cx.styles.meter
     let room = (g.span.1 - g.span.0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - g.meter_figure
-    widget.meter.MeterColumns { media, pair: own.pair, note: own.note, name: g.meter_widths.name_column(room, cx), names: g.meter_names, ..bare_columns(g.meter_figure, height, g.notes) }
+    widget.meter.Columns { media, pair: own.pair, note: own.note, name: g.meter_widths.name_column(room, cx), names: g.meter_names, ..bare_columns(g.meter_figure, height, g.notes) }
 }
 priv fn draw_meter(mut pen: CardPen, t: RowTask, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let .Some(facts) = t.meter else { return }

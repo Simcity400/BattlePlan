@@ -2,16 +2,16 @@
 namespace widget.meter
 
 /// A row that is seen. `index`: its number among the rows. `folded`: for a heading that a click folds or opens.
-priv struct MeterPlaced { index: u64, key: value.RowKey, top: f32, height: f32, is_heading: bool, is_focused: bool, is_hovered: bool, folded: Option<bool>, row: MeterLaid, chip: Option<ChipSpot> }
+priv struct MeterPlaced { index: u64, key: value.RowKey, top: f32, height: f32, is_heading: bool, is_focused: bool, is_hovered: bool, folded: Option<bool>, row: Laid, chip: Option<ChipSpot> }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
-pub struct MetersLayout {
-    priv spec: MeterSpec
+pub struct Layout {
+    priv spec: Spec
     priv shape: draw.marks.Stamp
     priv folds: Vec<value.RowKey>
     pub body: draw.marks.Rect
     /// Where the rows are; a wide body leaves room beside them.
     priv lane: draw.marks.Rect
-    priv columns: MeterColumns
+    priv columns: Columns
     /// Where each row begins, and how high it is: nothing for one that is folded away.
     priv tops: Vec<(f32, f32)>
     priv starts: Vec<f32>
@@ -25,7 +25,7 @@ pub struct MetersLayout {
     /// Something was folded or opened just now.
     priv is_folding: bool
 }
-priv fn lane_rect(l: MetersLayout, i: u64) -> draw.marks.Rect {
+priv fn lane_rect(l: Layout, i: u64) -> draw.marks.Rect {
     let y = l.rows_top + l.tops[i].0 - l.scroll
     let own = if l.chips[i] is .Some(spot) { l.lane.with_x(spot.x0, spot.x1) } else { l.lane }
     own.with_y(y, y + l.tops[i].1)
@@ -53,7 +53,7 @@ priv struct Lines { tops: Vec<(f32, f32)>, chips: Vec<Option<ChipSpot>>, extent:
 @derive(Copy)
 priv struct OpenLine { last: u64, top: f32, x: f32 }
 priv fn end_line(mut chips: Vec<Option<ChipSpot>>, line: Option<OpenLine>) { if line is .Some(own) { if chips[own.last] is .Some(spot) { chips[own.last] = .Some(ChipSpot { is_last: true, ..spot }) } } }
-priv fn lay_lines(given: MetersGiven, height: f32, media: f32, from: f32, to: f32, look: ChipLook, cx: widget.core.Cx) -> Lines needs { draw.text.Measure, value.missing.Met } {
+priv fn lay_lines(given: Given, height: f32, media: f32, from: f32, to: f32, look: ChipLook, cx: widget.core.Cx) -> Lines needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.meter
     let meters = given.now
     let own = Lines { tops: [], chips: Vec.filled(meters.rows.len(), .None), extent: 0.0 }
@@ -96,7 +96,7 @@ priv fn lay_lines(given: MetersGiven, height: f32, media: f32, from: f32, to: f3
 }
 
 /// A note that has a shorter form and does not fit.
-priv fn is_too_wide(row: MeterRow, short_note: Option<value.Value<value.Text>>, spec: MeterSpec, room: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+priv fn is_too_wide(row: Row, short_note: Option<value.Value<value.Text>>, spec: Spec, room: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
     if short_note is .None { return false }
     if row.note is .Some(note) { cx.width(said_of(note, spec.note_label).drawn, cx.styles.meter.note_font) > room } else { false }
 }
@@ -109,7 +109,7 @@ priv fn Names.add(mut own: Names, name: value.Value<value.Text>, room: f32) need
 priv fn Names.fit(own: Names, cx: widget.core.Cx) -> widget.core.FlagSet needs { draw.text.Measure } { cx.flag_set(own.names, own.rooms, cx.styles.meter.name_font) }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
-pub fn lay_meters(given: MetersGiven, room: widget.core.BodyGiven, move earlier: Option<MetersLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, MetersLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.meter
     let meters = given.now
     let spec = meters.spec
@@ -117,7 +117,7 @@ pub fn lay_meters(given: MetersGiven, room: widget.core.BodyGiven, move earlier:
     let presence = Presence.of(meters.rows)
     let most = cx.styles.card.row_max_width
     let lane = body.with_x(body.x0, body.x1.min(body.x0 + st.pad_x + most + st.pad_x))
-    let base = MeterColumns { is_open: given.is_expanded, ..MeterColumns.fit(presence, MeterWidths {}, lane.width(), spec, cx) }
+    let base = Columns { is_open: given.is_expanded, ..Columns.fit(presence, Widths {}, lane.width(), spec, cx) }
     let x0 = (lane.x0 + st.pad_x).min(lane.x1)
     let x1 = (lane.x1 - st.pad_x).max(x0)
     let look = chip_look(x1 - x0, cx)
@@ -136,7 +136,7 @@ pub fn lay_meters(given: MetersGiven, room: widget.core.BodyGiven, move earlier:
     let end = first
     while end < tops.len() && tops[end].0 < scroll + window { end += 1 }
 
-    let all: Vec<Option<MeterFacts>> = []
+    let all: Vec<Option<Facts>> = []
     let (is_simple, count) = (given.is_expanded && !presence.pair, meters.rows.len())
     for i in 0..count {
         if meters.rows[i].is_heading() { all.push(.None); continue }
@@ -149,8 +149,8 @@ pub fn lay_meters(given: MetersGiven, room: widget.core.BodyGiven, move earlier:
         all.push(.Some(facts))
     }
     let measured = [i for i in 0..count if (is_simple || i >= first && i < end) && meters.rows[i].of is .Meter { .. }]
-    let widths = MeterWidths.of(meters.rows, all, measured, spec, cx)
-    let columns = MeterColumns { is_open: given.is_expanded, ..MeterColumns.fit(presence, widths, lane.width(), spec, cx) }
+    let widths = Widths.of(meters.rows, all, measured, spec, cx)
+    let columns = Columns { is_open: given.is_expanded, ..Columns.fit(presence, widths, lane.width(), spec, cx) }
     let natural_w = most
     if is_simple {
         let media: f32 = if presence.media { columns.media.0 + st.media_gap } else { 0.0 }
@@ -176,7 +176,7 @@ pub fn lay_meters(given: MetersGiven, room: widget.core.BodyGiven, move earlier:
     }
     columns.names = listed.fit(cx)
     columns.chip_names = if owners.fit(cx) is .Named && pairs.fit(cx) is .Named { .Named } else { .Bare }
-    let chip_columns = MeterColumns { chip_names: columns.chip_names, ..base }
+    let chip_columns = Columns { chip_names: columns.chip_names, ..base }
 
     let visible: Vec<MeterPlaced> = []
     for i in first..end {
@@ -185,20 +185,20 @@ pub fn lay_meters(given: MetersGiven, room: widget.core.BodyGiven, move earlier:
         let row = meters.rows[i]
         let key = meter_key(row.key)
         let folded: Option<bool> = if is_foldable(meters, i) && row.is_heading() { .Some(is_folded(given, row.key)) } else { .None }
-        let laid = MeterLaid { seen: widget.core.Seen.new() }
+        let laid = Laid { seen: widget.core.Seen.new() }
         if all[i] is .Some(facts) {
             if lines.chips[i] is .Some(spot) { laid = place_chip(row, facts, spot, owner, chip_columns, spec, cx) } else { laid = place_meter(row, facts, facts_ahead(given, i), (x0, x1), columns, spec, cx) }
         } else { laid = place_heading(row, (x0, x1), height, folded, cx) }
         visible.push(MeterPlaced { index: i, key: row.key.clone(), top, height, is_heading: row.is_heading(), is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), folded, row: laid, chip: lines.chips[i] })
     }
     let is_folding = if earlier is .Some(last) { last.folds != given.folds } else { false }
-    let l = MetersLayout { spec: spec.clone(), shape, folds: given.folds.clone(), body, lane, columns, tops, starts, chips: lines.chips, rows_top, viewport, window, extent: stacked.extent, scroll, visible, is_folding }
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(MeterRows { given, laid: l })) }
+    let l = Layout { spec: spec.clone(), shape, folds: given.folds.clone(), body, lane, columns, tops, starts, chips: lines.chips, rows_top, viewport, window, extent: stacked.extent, scroll, visible, is_folding }
+    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })) }
     if !l.visible.is_empty() { laid.natural = .Some(widget.core.Natural { width: .Some(st.pad_x + natural_w + st.pad_x), height: .Some(l.extent + st.pad_top + st.pad_bottom) }) }
     (laid, l)
 }
 /// The same row at the next hour.
-priv fn facts_ahead(given: MetersGiven, i: u64) -> Option<MeterFacts> needs { value.missing.Met } {
+priv fn facts_ahead(given: Given, i: u64) -> Option<Facts> needs { value.missing.Met } {
     let .Some(next) = given.next else { return .None }
     let key = given.now.rows[i].key
     let at: Option<u64> = if i < next.rows.len() && next.rows[i].key == key { .Some(i) } else { next.position(key) }

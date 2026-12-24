@@ -10,7 +10,7 @@ pub enum Media { Flag, Picture }
 @derive(Copy, Eq)
 pub enum Height { Regular, Compact }
 @derive(Eq)
-pub struct MeterSpec {
+pub struct Spec {
     /// What the figures are, how they are written, and what the end of the track, a note and the words of a chip are called.
     pub label: str
     pub format: value.format.Format = .Integer
@@ -32,7 +32,7 @@ pub struct Who { pub name: value.Value<value.Text>, pub art: Option<value.Art> =
 @derive(Eq)
 pub struct Threshold { pub at: value.Value<value.number.Fixed>, pub label: Option<value.Value<value.Text>> = .None }
 @derive(Eq)
-pub enum MeterOf {
+pub enum RowOf {
     Heading { count: Option<value.Value<value.Text>>, caption: Option<value.Value<value.Text>> }
     Meter { figure: value.Value<value.number.Fixed>, max: value.Value<value.number.Fixed>, ticks: Vec<Threshold> }
     /// `line`: chips with the same one that follow each other share a line and the picture before it.
@@ -40,10 +40,10 @@ pub enum MeterOf {
 }
 /// One row. `pair`: whom it is about besides `who`, as in one country against another.
 @derive(Eq)
-pub struct MeterRow {
+pub struct Row {
     pub key: value.RowKey
     pub who: Who
-    pub of: MeterOf
+    pub of: RowOf
     pub pair: Option<Who> = .None
     pub sub: Option<value.Value<value.Text>> = .None
     pub note: Option<value.Value<value.Text>> = .None
@@ -55,18 +55,18 @@ pub struct MeterRow {
 }
 /// The meters of one hour. `form`: how all their figures are written, so that they can be read beside each other.
 @derive(Eq)
-pub struct Meters { pub hour: i32, pub spec: MeterSpec, pub rows: Vec<MeterRow>, priv form: value.format.Shared }
+pub struct Meters { pub hour: i32, pub spec: Spec, pub rows: Vec<Row>, priv form: value.format.Shared }
 
 /// Two rows have the same key.
 @derive(Eq)
-pub struct MetersRefused { pub why: str, pub row: value.RowKey }
+pub struct Refused { pub why: str, pub row: value.RowKey }
 /// Makes meters of rows: the facts of every row in the order in which they are first met.
-pub fn Meters.of(hour: i32, move spec: MeterSpec, move rows: Vec<MeterRow>) -> Meters fails { MetersRefused } {
+pub fn Meters.of(hour: i32, move spec: Spec, move rows: Vec<Row>) -> Meters fails { Refused } {
     let keys: Set<str> = Set.new()
     let labels: Map<str, u64> = Map.new()
     let figures: Vec<value.number.Fixed> = []
     for row in rows {
-        if !keys.insert(row.key.text.clone()) { fail MetersRefused { why: "two meter rows share the key ${game.text.quoted(row.key.text)}", row: row.key.clone() } }
+        if !keys.insert(row.key.text.clone()) { fail Refused { why: "two meter rows share the key ${game.text.quoted(row.key.text)}", row: row.key.clone() } }
         for fact in row.facts { if labels.lookup(fact.0) is .None { let _ = labels.insert(fact.0.clone(), labels.len()) } }
         if row.of is .Meter { figure, max, .. } {
             if figure.figure() is .Some(x) { figures.push(x) }
@@ -78,7 +78,7 @@ pub fn Meters.of(hour: i32, move spec: MeterSpec, move rows: Vec<MeterRow>) -> M
     let form = if forms.is_empty() { value.format.shared_form(spec.format, false) } else { forms[0] }
     Meters { hour, spec, rows, form }
 }
-pub fn MeterRow.is_heading(row: MeterRow) -> bool { row.of is .Heading { .. } }
+pub fn Row.is_heading(row: Row) -> bool { row.of is .Heading { .. } }
 pub fn Meters.position(meters: Meters, key: value.RowKey) -> Option<u64> { meters.rows.find_index { row => row.key == key } }
 /// Whether rows follow it that belong to it.
 priv fn has_children(meters: Meters, i: u64) -> bool { i + 1 < meters.rows.len() && !meters.rows[i + 1].is_heading() }
@@ -93,7 +93,7 @@ priv fn is_foldable(meters: Meters, i: u64) -> bool {
 /// The meters of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for other
 /// meters. `folds`: headings that were folded or opened by hand, a list of their own while the widget is expanded. `picture` has
 /// all of them.
-pub struct MetersGiven {
+pub struct Given {
     pub now: Meters
     pub next: Option<Meters> = .None
     pub stamp: draw.marks.Stamp
@@ -102,14 +102,14 @@ pub struct MetersGiven {
     pub is_expanded: bool = false
 }
 /// For `WidgetGiven.data`.
-pub fn MetersGiven.picture(given: MetersGiven) -> draw.marks.Stamp {
+pub fn Given.picture(given: Given) -> draw.marks.Stamp {
     let digest = draw.marks.Digest.new()
     digest.u64(given.stamp.bits)
     digest.u8(if given.is_expanded { 1 } else { 0 })
     for key in given.folds { digest.text(key.text) }
     digest.stamp()
 }
-priv fn is_folded(given: MetersGiven, key: value.RowKey) -> bool { given.folds.contains(key) != (!given.is_expanded && given.now.spec.collapsed.contains(key)) }
+priv fn is_folded(given: Given, key: value.RowKey) -> bool { given.folds.contains(key) != (!given.is_expanded && given.now.spec.collapsed.contains(key)) }
 
 /// A row that can be pointed at. There is only one kind of place, so its number is not in the key.
 pub fn meter_key(row: value.RowKey) -> draw.marks.Key {

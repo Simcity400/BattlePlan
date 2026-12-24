@@ -3,18 +3,18 @@ namespace widget.bars
 
 /// The rows of a layout.
 @derive(Copy)
-pub struct BarRows { pub given: view BarsGiven, pub laid: view BarsLayout }
+pub struct Rows { pub given: view Given, pub laid: view Layout }
 /// What a key of the body stands for, whether it is drawn at this moment or not.
-pub fn BarRows.target(rows: BarRows, key: draw.marks.Key) -> Option<BarTarget> {
+pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> {
     let l = rows.laid
-    for own in l.heads { if own.head is .Some(head) { if BarTarget.Head(head).key() == key { return .Some(.Head(head)) } } }
+    for own in l.heads { if own.head is .Some(head) { if Target.Head(head).key() == key { return .Some(.Head(head)) } } }
     for entry in l.entries { if entry.id is .Some(id) { if legend_key(id) == key { return .Some(.Legend(id.clone())) } } }
-    if BarTarget.Caption.key() == key { return .Some(.Caption) }
+    if Target.Caption.key() == key { return .Some(.Caption) }
     for i in l.drawn { let row = rows.given.now.rows[i]; if !row.is_section { if row_target(rows.given, row, key) is .Some(target) { return .Some(target) } } }
     .None
 }
 /// Whether the place is still there, and in which row of the list.
-priv fn BarRows.slot(rows: BarRows, target: BarTarget) -> Option<u64> {
+priv fn Rows.slot(rows: Rows, target: Target) -> Option<u64> {
     let (l, given) = (rows.laid, rows.given)
     match target {
         .Head(_) => return .Some(0)
@@ -42,24 +42,24 @@ priv fn BarRows.slot(rows: BarRows, target: BarTarget) -> Option<u64> {
     }
     if is_there { .Some(slot) } else { .None }
 }
-impl widget.core.Rows for BarRows {
-    fn row_count(rows: BarRows) -> u64 { rows.laid.tops.len() }
-    fn key(rows: BarRows, at: u64) -> draw.marks.Key {
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.laid.tops.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key {
         let row = rows.given.now.rows[layout_row_at(rows.laid, at)]
-        if rows.given.now.spec.form is .Split && row.figure is .None { if row.opponent is .Some(them) { return BarTarget.Opponent(row.key.clone(), .Some(them.key.clone())).key() } }
-        BarTarget.Row(row.key.clone()).key()
+        if rows.given.now.spec.form is .Split && row.figure is .None { if row.opponent is .Some(them) { return Target.Opponent(row.key.clone(), .Some(them.key.clone())).key() } }
+        Target.Row(row.key.clone()).key()
     }
-    fn place(rows: BarRows, key: draw.marks.Key) -> Option<u64> { if rows.target(key) is .Some(target) { rows.slot(target) } else { .None } }
-    fn is_heading(rows: BarRows, at: u64) -> bool { rows.given.now.rows[layout_row_at(rows.laid, at)].is_section }
-    fn span(rows: BarRows, at: u64) -> (f32, f32) { rows.laid.tops[at] }
-    fn name(rows: BarRows, at: u64) -> str { "${plain_name(rows.given.now.rows[layout_row_at(rows.laid, at)].name)}" }
-    fn track(rows: BarRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { if rows.target(key) is .Some(target) { rows.slot(target) } else { .None } }
+    fn is_heading(rows: Rows, at: u64) -> bool { rows.given.now.rows[layout_row_at(rows.laid, at)].is_section }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { rows.laid.tops[at] }
+    fn name(rows: Rows, at: u64) -> str { "${plain_name(rows.given.now.rows[layout_row_at(rows.laid, at)].name)}" }
+    fn track(rows: Rows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
 }
 
 /// Obeys an input. What it asks of the page is answered; `given` tells how the bars are sorted now and whether the legend is
 /// open, and gets another stamp when that changed.
-pub fn obey_bars(mut w: widget.core.Widget, mut sort: Option<(Head, value.Direction)>, mut is_legend_open: bool, given: BarsGiven, laid: BarsLayout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
-    let rows = BarRows { given, laid }
+pub fn obey_bars(mut w: widget.core.Widget, mut sort: Option<(Head, value.Direction)>, mut is_legend_open: bool, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let rows = Rows { given, laid }
     let before = w.list.focus
     let event = w.obey(input, rows, f)
     // The focus stays on rows.
@@ -72,7 +72,7 @@ pub fn obey_bars(mut w: widget.core.Widget, mut sort: Option<(Head, value.Direct
     clicked(given, target)
 }
 /// What a click on a place asks of the page.
-priv fn clicked(given: BarsGiven, target: BarTarget) -> Vec<widget.family.Intent> {
+priv fn clicked(given: Given, target: Target) -> Vec<widget.family.Intent> {
     let spec = given.now.spec
     match target {
         .Head(_) | .Caption => return []
@@ -104,7 +104,7 @@ priv const COUNTRY: str = "t:"
 /// The words above the rows, which the header need not say again.
 pub fn Bars.heading(bars: Bars) -> Option<str> { if bars.spec.caption is .Some(own) { if own.measured() is .Some(text) { return .Some("${text.text()}") } }; .None }
 /// What is drawn, for scripts.
-pub fn BarsLayout.drawn_facts(l: BarsLayout) -> Vec<widget.family.Drawn> {
+pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
     for p in l.visible { for own in p.shows { out.push(own.clone()) } }
     if l.caption is .Some(_) { if l.spec.caption is .Some(name) { out.push(widget.family.Drawn { subject: "", fact: "caption", shown: match name { .Absent { gap, .. } => if gap is .NotApplicable { .Withheld } else { .Missing }, _ => .Exact } }) } }
@@ -143,8 +143,8 @@ priv fn seen_facts(p: Placed, title: str, rank: Option<i64>, readout: Option<str
 
 /// The hover card of a place, if it says more than the row does or a click does something. `at`: where the place is now.
 /// `is_under`: the pointer is on it, and not only the keyboard.
-pub fn bars_card(given: BarsGiven, l: BarsLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let .Some(target) = (BarRows { given, laid: l }).target(key) else { return .None }
+pub fn bars_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let .Some(target) = (Rows { given, laid: l }).target(key) else { return .None }
     let stops: Vec<(str, draw.marks.Rect)> = []
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = layout_legend_stops(l, cx) }
     let .Some(tip) = card_of(given, l, target, stops) else { return .None }
@@ -153,7 +153,7 @@ pub fn bars_card(given: BarsGiven, l: BarsLayout, key: draw.marks.Key, at: Optio
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
-priv fn card_of(given: BarsGiven, l: BarsLayout, target: BarTarget, stops: [(str, draw.marks.Rect)]) -> Option<widget.core.Tooltip> needs { draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn card_of(given: Given, l: Layout, target: Target, stops: [(str, draw.marks.Rect)]) -> Option<widget.core.Tooltip> needs { draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let bars = given.now
     let spec = bars.spec
     match target {
@@ -216,14 +216,14 @@ priv fn put_first(move rows: Vec<widget.core.TipRow>, move first: widget.core.Ti
     out
 }
 priv fn flag_or_none(art: Option<value.Art>) -> Option<value.Art> { if art is .Some(own) { if own.is_flag() { return art.clone() } }; .None }
-priv fn row_rect(l: BarsLayout, slot: u64) -> draw.marks.Rect {
+priv fn row_rect(l: Layout, slot: u64) -> draw.marks.Rect {
     let (top, height) = l.tops[slot]
     for p in l.visible { if p.slot == slot { top = p.top; height = p.height } }
     let y = l.rows_top + top - l.scroll
     l.body.with_y(y, y + height)
 }
 /// A row of the card with the sample of what it speaks of, and strong if that is under the pointer.
-priv fn dressed(own: AboutRow, l: BarsLayout, placed: Option<u64>, facts: RowFacts, active: Option<str>, target: BarTarget) -> widget.core.TipRow {
+priv fn dressed(own: AboutRow, l: Layout, placed: Option<u64>, facts: RowFacts, active: Option<str>, target: Target) -> widget.core.TipRow {
     let row = own.row.clone()
     match own.about {
         .Part(key) => {

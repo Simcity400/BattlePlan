@@ -180,7 +180,7 @@ pub fn flows(d: &mut Draws, given: &mut Given, out: &mut String) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
         let world = a_world(d);
         let mut chosen = a_choice(d, &world);
-        let around = Around { withheld: Vec::new(), history: false };
+        let around = Around { withheld: Vec::new(), history: false, start: None };
         drive::<Flow>(d, given, out, &around, |d, hour, is_first| {
             if !is_first && d.one_in(3) { chosen = Chosen { drilled: chosen.drilled.clone(), ..a_choice(d, &world) }; }
             if d.one_in(4) { chosen.drilled = if chosen.drilled.is_none() { Some(format!("l{}", d.below(3))) } else { None }; }

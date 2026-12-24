@@ -3,17 +3,17 @@ namespace widget.upgrades
 
 /// The first line, the upgrade reached last, then each branch with its upgrades.
 @derive(Copy)
-pub struct UpgradeRows { pub laid: view UpgradesLayout }
-impl widget.core.Rows for UpgradeRows {
-    fn row_count(rows: UpgradeRows) -> u64 { rows.laid.stops.len() }
-    fn key(rows: UpgradeRows, at: u64) -> draw.marks.Key { rows.laid.stops[at].target.key() }
-    fn place(rows: UpgradeRows, key: draw.marks.Key) -> Option<u64> { rows.laid.stops.find_index({ own => own.target.key() == key }) }
-    fn span(rows: UpgradeRows, at: u64) -> (f32, f32) { (rows.laid.stops[at].top, rows.laid.stops[at].height) }
-    fn name(rows: UpgradeRows, at: u64) -> str { rows.laid.stops[at].name.clone() }
-    fn track(rows: UpgradeRows) -> widget.core.Track { widget.core.Track.of(rows.laid.tops, rows.laid.extent, rows.laid.body.height()) }
+pub struct Rows { pub laid: view Layout }
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.laid.stops.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.stops[at].target.key() }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { rows.laid.stops.find_index({ own => own.target.key() == key }) }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { (rows.laid.stops[at].top, rows.laid.stops[at].height) }
+    fn name(rows: Rows, at: u64) -> str { rows.laid.stops[at].name.clone() }
+    fn track(rows: Rows) -> widget.core.Track { widget.core.Track.of(rows.laid.tops, rows.laid.extent, rows.laid.body.height()) }
 }
 /// Obeys an input. What it asks of the page is answered.
-pub fn obey_upgrades(mut w: widget.core.Widget, laid: UpgradesLayout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> { if w.obey(input, UpgradeRows { laid }, f) is .Some(.Menu) { [.Menu] } else { [] } }
+pub fn obey_upgrades(mut w: widget.core.Widget, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> { if w.obey(input, Rows { laid }, f) is .Some(.Menu) { [.Menu] } else { [] } }
 
 /// What is drawn, for scripts.
 pub fn drawn_facts(now: Upgrades) -> Vec<widget.family.Drawn> needs { value.missing.Met } {
@@ -32,14 +32,14 @@ pub fn drawn_facts(now: Upgrades) -> Vec<widget.family.Drawn> needs { value.miss
 }
 
 /// The hover card of a place, if it says more than the widget does. `at`: where the place is now.
-pub fn upgrades_card(given: UpgradesGiven, l: UpgradesLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+pub fn upgrades_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(place) = l.stops.find_index({ own => own.target.key() == key }) else { return .None }
     let .Some(tip) = tip_of(given.now, l, l.stops[place].target) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }
     tip.inside = true
     if tip.adds() { .Some(tip) } else { .None }
 }
-priv fn tip_of(now: Upgrades, l: UpgradesLayout, target: UpgradesTarget) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn tip_of(now: Upgrades, l: Layout, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let offset = offset_of(l)
     if target is .Lead { return .Some(lead_tip(now, l).beyond(l.seen)) }
     let .Branches(branches) = now.tree else { return .None }
@@ -62,7 +62,7 @@ priv fn tip_of(now: Upgrades, l: UpgradesLayout, target: UpgradesTarget) -> Opti
         }
     }
 }
-priv fn lead_tip(now: Upgrades, l: UpgradesLayout) -> widget.core.Tooltip needs { value.missing.Met } {
+priv fn lead_tip(now: Upgrades, l: Layout) -> widget.core.Tooltip needs { value.missing.Met } {
     let lead = now.lead
     let rows: Vec<widget.core.TipRow> = []
     if lead.status is .Some(status) { rows.push(widget.core.TipRow { label: "Agency", tip: widget.core.TipValue.of(words_of(status)), of: .Some(widget.core.Of.field(FACT_STATUS)) }) }

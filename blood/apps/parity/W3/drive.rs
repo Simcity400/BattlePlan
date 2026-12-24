@@ -15,6 +15,7 @@ use widget_core::{Button, Clock, Ctx, Family, FrameContent, Intent, Mods, Nav, P
 pub struct Around {
     pub withheld: Vec<&'static str>,
     pub history: bool,
+    pub start: Option<(usize, (f32, f32), usize)>,
 }
 pub trait Made: Family {
     fn put(model: &Self::Model, given: &mut Given);
@@ -110,6 +111,9 @@ where
     let (mut look, mut revision) = (d.below(2) as usize, 0);
     let mut hour = d.hour();
     let mut size = (180.0 + d.below(620) as f32, 80.0 + d.below(420) as f32);
+    if let Some(own) = around.start {
+        (look, size) = (own.0, own.1);
+    }
     let frame = FrameContent { title: "Title".to_owned(), ..Default::default() };
     let mut panel = Panel::<F>::new(frame, Subject { subject: "x".to_owned(), things: "y".to_owned(), loading_label: None, pinned: false }, size);
     panel.set_body(Body::Picture);
@@ -121,7 +125,7 @@ where
     given.float(size.1);
     let playing = d.one_in(2);
     let mut now = 0u64;
-    let steps = 4 + d.below(3);
+    let steps = around.start.map_or(4 + d.below(3), |own| own.2 as u64);
     for step in 0..steps {
         if d.one_in(10) {
             look = 1 - look;
@@ -151,7 +155,7 @@ where
             given.float(size.0);
             given.float(size.1);
         }
-        if step == 0 || !d.one_in(4) {
+        if step == 0 || around.start.is_some() || !d.one_in(4) {
             hour += [1, 1, 1, 24, 5000][d.below(5) as usize];
             let (made, next) = model(d, hour, step == 0);
             given.word("model");

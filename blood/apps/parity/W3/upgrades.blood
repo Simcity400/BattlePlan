@@ -26,7 +26,7 @@ priv fn read_upgrades(mut g: Given) -> widget.upgrades.Upgrades {
     })
     let lead = widget.upgrades.LeadLine { flag, name, sub, status, figures }
     let tree: widget.upgrades.Tree = if g.word() == "lost" { .NotRecorded(value.Reason.of(g.word())) } else { .Branches(g.all(read_branch)) }
-    widget.upgrades.Upgrades.of(hour, lead, tree) catch { widget.upgrades.UpgradesRefused { .. } => return read_upgrades(mut g) }
+    widget.upgrades.Upgrades.of(hour, lead, tree) catch { widget.upgrades.Refused { .. } => return read_upgrades(mut g) }
 }
 priv fn read_branch(mut g: Given) -> widget.upgrades.Branch {
     let key = g.word()

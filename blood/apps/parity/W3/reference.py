@@ -7,6 +7,13 @@
     python tools/boat.py build --release -p w3-reference --bin w3-reference --out OUT
     OUT/w3-reference.exe OUT [PART ..]
 
+The widgets of a recording come from a second program, w3-models, built in the same way:
+
+    OUT/w3-models.exe OUT RECORDING GAME USER CACHE [VIEW ..]
+
+It puts each of the 60 views of these families on a page, reads the recording at six hours through the app's own page, and drives what
+it got there like the made-up widgets, in three sizes and both colour schemes. `list` instead of views names them.
+
 Seven faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
 taken out, the head of a row of net or paired bars still counts it: after a change of figures the old bar stays behind the new one, and a row with
 few marks ends the app with a panic. The line between ranked rows and a followed one stays where it was when only the line moves. And while something
@@ -27,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "widget-core/src/project.rs", "widget-core/src/pose.rs", "scene-marks/src/builder.rs"]
 CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-bars", "widget-card", "widget-flow"]
 
+MODELS = ["app-runtime", "catalogue", "catalogue-native", "content-reader-layers", "dashboard-engine", "dashboard-widgets", "dataset", "recorder-forms", "replay", "replay-combat", "views"]
 GONE = "            if matches!(&e, ListEvent::Activate(t) if widget_core::Rows::position(&layout.rows(model), t).is_none()) {\n                continue;\n            }\n"
 REPAIRED = [
     ("widget-bars/src/family.rs", "        for e in events {\n", "        for e in events {\n" + GONE),
@@ -58,14 +66,22 @@ REPAIRED = [
 if len(sys.argv) != 2:
     sys.exit(__doc__)
 crates = Path(sys.argv[1]).resolve() / "crates"
-own = crates / "w3-reference"
-(own / "src").mkdir(parents=True, exist_ok=True)
-for source in [*(HERE.parent / "W1").glob("*.rs"), *HERE.glob("*.rs")]:
-    if source.parent != HERE and source.name == "reference.rs":
-        continue
-    shutil.copy(source, own / "src" / ("main.rs" if source.name == "reference.rs" else source.name.removeprefix("reference_")))
-package = ["[package]", 'name = "w3-reference"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
-(own / "Cargo.toml").write_text("\n".join(package + [f"{name}.workspace = true" for name in CRATES] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+
+
+def lay(name, main, needs):
+    own = crates / name
+    shutil.rmtree(own, ignore_errors=True)
+    (own / "src").mkdir(parents=True)
+    for source in [*(HERE.parent / "W1").glob("*.rs"), *HERE.glob("*.rs")]:
+        if source.name not in ("reference.rs", "models.rs"):
+            shutil.copy(source, own / "src" / source.name.removeprefix("reference_"))
+    shutil.copy(HERE / main, own / "src/main.rs")
+    package = ["[package]", f'name = "{name}"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
+    (own / "Cargo.toml").write_text("\n".join(package + [f"{need}.workspace = true" for need in needs] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+
+
+lay("w3-reference", "reference.rs", CRATES)
+lay("w3-models", "models.rs", CRATES + MODELS)
 for name in OPENED:
     path = crates / name
     lines = path.read_text(encoding="utf-8").split("\n")

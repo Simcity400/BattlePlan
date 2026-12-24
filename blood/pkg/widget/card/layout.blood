@@ -3,7 +3,7 @@ namespace widget.card
 
 priv struct CardPlaced { index: u64, key: value.RowKey, slot: CardSlot, is_section: bool, is_focused: bool, is_hovered: bool, is_folded: bool, laid: CardLaid }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
-pub struct CardLayout {
+pub struct Layout {
     priv folds: Vec<value.RowKey>
     pub body: draw.marks.Rect
     priv g: CardGeo
@@ -146,7 +146,7 @@ priv fn lead_height(g: CardGeo, has_art: bool, cx: widget.core.Cx) -> f32 {
 }
 
 /// Where every row is. `start`: the end of the head. Answers the end of the rows as well.
-priv fn lay_slots(given: CardGiven, g: CardGeo, start: f32, cx: widget.core.Cx) -> (Vec<CardSlot>, f32) needs { draw.text.Measure, value.missing.Met } {
+priv fn lay_slots(given: Given, g: CardGeo, start: f32, cx: widget.core.Cx) -> (Vec<CardSlot>, f32) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.card
     let card = given.now
     let sole = sole_section(card)
@@ -249,7 +249,7 @@ priv fn into_columns(mut slots: Vec<CardSlot>, card: Card, end: f32, shift: f32)
 }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
-pub fn lay_card(given: CardGiven, room: widget.core.BodyGiven, move earlier: Option<CardLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, CardLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.card
     let card = given.now
     let n = card.rows.len()
@@ -287,29 +287,29 @@ pub fn lay_card(given: CardGiven, room: widget.core.BodyGiven, move earlier: Opt
     let window = track.window(scroll)
     let shown = [i for i in 0..n if slots[i].height > 0.0 && slots[i].top + slots[i].height > scroll && slots[i].top < scroll + window]
 
-    let facts: Vec<Option<widget.meter.MeterFacts>> = [if card.meter_at[i] is .Some(at) { .Some(widget.meter.meter_facts(card.meters, at)) } else { .None } for i in shown]
+    let facts: Vec<Option<widget.meter.Facts>> = [if card.meter_at[i] is .Some(at) { .Some(widget.meter.meter_facts(card.meters, at)) } else { .None } for i in shown]
     fit_meters(mut g, card, slots, shown, facts, cx)
     let visible: Vec<CardPlaced> = []
     for k in 0..shown.len() {
         let i = shown[k]
         let row = card.rows[i]
-        let key = CardTarget.Row(row.key.clone()).key()
+        let key = Target.Row(row.key.clone()).key()
         let is_shut = is_section(row) && given.folds.contains(row.key)
-        let later: Option<widget.meter.MeterFacts> = if facts[k] is .Some(_) { later_meter(given, row.key) } else { .None }
+        let later: Option<widget.meter.Facts> = if facts[k] is .Some(_) { later_meter(given, row.key) } else { .None }
         let t = RowTask { given, i, g, slot: slots[i], meter: facts[k].clone(), later, is_folded: is_shut, is_ruled: is_section(row) && (i > 0 || head.height > 0.0), head: shared.figures[i].clone(), said: shared.said[i].clone(), is_undated: shared.is_undated[i], is_unfigured: shared.is_unfigured[i] }
         visible.push(CardPlaced { index: i, key: row.key.clone(), slot: slots[i], is_section: is_section(row), is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), is_folded: is_shut, laid: draw_row(t, cx) })
     }
     let is_folding = if earlier is .Some(last) { last.folds != given.folds } else { false }
-    let l = CardLayout { folds: given.folds.clone(), body, g, head, head_top, slots, starts, viewport, window, extent, scroll, visible, is_folding }
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(CardRows { given, laid: l })) }
+    let l = Layout { folds: given.folds.clone(), body, g, head, head_top, slots, starts, viewport, window, extent, scroll, visible, is_folding }
+    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })) }
     if !is_blank(card) { laid.natural = .Some(widget.core.Natural { width: .Some(st.pad_x + lanes + st.pad_x), height: .Some(end + st.pad_bottom) }) }
     (laid, l)
 }
 /// The room for the figures and names of all tracks that are seen, and whether names beside flags fit.
-priv fn fit_meters(mut g: CardGeo, card: Card, slots: [CardSlot], shown: [u64], facts: [Option<widget.meter.MeterFacts>], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+priv fn fit_meters(mut g: CardGeo, card: Card, slots: [CardSlot], shown: [u64], facts: [Option<widget.meter.Facts>], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.card
     let spec = card.meters.spec
-    let all: Vec<Option<widget.meter.MeterFacts>> = Vec.filled(card.meters.rows.len(), .None)
+    let all: Vec<Option<widget.meter.Facts>> = Vec.filled(card.meters.rows.len(), .None)
     let rows: Vec<u64> = []
     let (own_figure, item_figure): (f32, f32) = (0.0, 0.0)
     for k in 0..shown.len() {
@@ -320,7 +320,7 @@ priv fn fit_meters(mut g: CardGeo, card: Card, slots: [CardSlot], shown: [u64], 
     }
     g.meter_figure = st.meter_figure.max(own_figure.ceil())
     g.item_meter_figure = st.item_meter_figure.max(item_figure.ceil())
-    g.meter_widths = widget.meter.MeterWidths.of(card.meters.rows, all, rows, spec, cx)
+    g.meter_widths = widget.meter.Widths.of(card.meters.rows, all, rows, spec, cx)
     let (tiles, tile_rooms): (Vec<str>, Vec<f32>) = ([], [])
     let (names, rooms): (Vec<str>, Vec<f32>) = ([], [])
     for i in 0..card.rows.len() {

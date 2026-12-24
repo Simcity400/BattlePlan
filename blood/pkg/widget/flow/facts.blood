@@ -14,7 +14,7 @@ priv fn shown_of(figure: value.Value<value.number.Fixed>) -> widget.family.Shown
 /// Whether something goes evenly from one figure to the other.
 priv fn glides(now: value.Value<value.number.Fixed>, then: value.Value<value.number.Fixed>) -> bool { now.figure() is .Some(_) && then.figure() is .Some(_) }
 priv fn known_name(name: value.Value<value.Text>) -> Option<str> { if name is .Known(text) { .Some("${text.text()}") } else { .None } }
-priv fn part_label(part: FlowPart) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(part.name, value.format.Options { about: "Part" }) }
+priv fn part_label(part: Part) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(part.name, value.format.Options { about: "Part" }) }
 /// Words that stand for themselves.
 priv fn plain_words(text: str) -> value.format.Formatted { value.format.Formatted { look: .Figure, drawn: text.clone(), unabbreviated: text.clone(), exact: text.clone(), spoken: text.clone() } }
 
@@ -77,7 +77,7 @@ priv fn node_facts(flow: Flow, ix: FlowIndex, i: u64) -> NodeFacts needs { value
     let .Some(total) = node.total else { return NodeFacts { side: node.side, figure: own, flows: .None, outward: .None, unexplained: .Nothing, partners } }
     NodeFacts { side: node.side, figure: widget.family.Fact.scaled(FLOWS, total, spec.format), flows: .Some(own), outward: .None, unexplained: unexplained_of(total, flows), partners }
 }
-priv fn node_speech(facts: NodeFacts, spec: FlowSpec, name: str) -> str needs { value.missing.Met } {
+priv fn node_speech(facts: NodeFacts, spec: Spec, name: str) -> str needs { value.missing.Met } {
     let words: Vec<str> = [name.clone()]
     if facts.outward is .Some(out) {
         words.push("${spec.left} ${facts.figure.text.spoken}")
@@ -88,7 +88,7 @@ priv fn node_speech(facts: NodeFacts, spec: FlowSpec, name: str) -> str needs { 
     words.retain { word => !word.is_empty() }
     std.text.join(words, ", ")
 }
-priv fn node_tip_rows(facts: NodeFacts, spec: FlowSpec, node: FlowNode) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+priv fn node_tip_rows(facts: NodeFacts, spec: Spec, node: Node) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
     let rows: Vec<widget.core.TipRow> = []
     if facts.outward is .Some(out) {
         rows.push(widget.core.TipRow.of(with_unit(spec.left, spec.unit), facts.figure.text))
@@ -156,12 +156,12 @@ priv fn edge_tip_rows(facts: EdgeFacts, flow: Flow, series: widget.core.Dealt<st
     rows
 }
 /// The first row of a ribbon's card: its amount with its unit.
-priv fn amount_row(spec: FlowSpec, text: value.format.Formatted) -> widget.core.TipRow {
+priv fn amount_row(spec: Spec, text: value.format.Formatted) -> widget.core.TipRow {
     let tip = widget.core.TipValue.of(text)
     if spec.unit is .Some(unit) { tip = tip.with_unit(unit) }
     widget.core.TipRow { label: spec.label.clone(), tip }
 }
-priv fn part_paint(part: FlowPart, series: widget.core.Dealt<str>) -> Option<widget.core.Paint> { if part.paint is .Some(own) { series.paint(part.key, own) } else { .None } }
+priv fn part_paint(part: Part, series: widget.core.Dealt<str>) -> Option<widget.core.Paint> { if part.paint is .Some(own) { series.paint(part.key, own) } else { .None } }
 priv fn deal_parts(flow: Flow, tokens: draw.style.Tokens) -> widget.core.Dealt<str> needs { sys.maths.C64 } {
     let wanted: Vec<(str, widget.core.Paint)> = []
     for part in flow.parts { if part.paint is .Some(own) { wanted.push((part.key.clone(), own)) } }
@@ -169,4 +169,4 @@ priv fn deal_parts(flow: Flow, tokens: draw.style.Tokens) -> widget.core.Dealt<s
     book.deal(wanted, tokens)
 }
 
-priv fn others_label(spec: FlowSpec, n: u64) -> str { "$n ${if n == 1 { spec.other } else { spec.others }}" }
+priv fn others_label(spec: Spec, n: u64) -> str { "$n ${if n == 1 { spec.other } else { spec.others }}" }

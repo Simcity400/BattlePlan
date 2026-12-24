@@ -17,7 +17,7 @@ priv fn a_pair(mut g: Given) -> (str, str) {
 priv fn a_place(name: str) -> widget.core.LegendAt { match name { "Bottom" => .Bottom, "Side" => .Side, _ => .Top } }
 priv fn read_bars(mut g: Given) -> widget.bars.Bars {
     let hour = g.int().to_i32()
-    let s = widget.bars.BarsSpec { form: a_form(g.word()) }
+    let s = widget.bars.Spec { form: a_form(g.word()) }
     s.label = g.word()
     s.format = g.format()
     s.sides = a_pair(mut g)
@@ -212,14 +212,14 @@ priv fn asked_bars(mut g: Given, mut out: str) {
         out.push("asked $number\n")
         let what = g.int()
         let form: widget.bars.Form = match what { 0 | 1 | 2 => .Race, 3 => .Shares, 4 => .Stacked, 5 => .Paired, 6 => .StackedPair, _ => .Net }
-        let spec = widget.bars.BarsSpec { form }
+        let spec = widget.bars.Spec { form }
         spec.label = g.word()
         spec.format = g.format()
         if form is .Net { spec.side_format = spec.format.clone(); spec.sides = ("Label l", "Label r") }
         if form is .Paired { spec.sides = ("Label l", "Label r") }
         if form is .StackedPair { spec.sides = ("Label r", "Label l") }
         spec.parts = g.all({ mut g => a_part(mut g) })
-        let ask = widget.bars.BarsAsk { needs: what == 2, splits: what == 1 }
+        let ask = widget.bars.Ask { needs: what == 2, splits: what == 1 }
         if g.flag() { ask.direction = .Ascending }
         ask.top = g.maybe_number()
         if g.flag() { ask.only = .Some([value.RowKey.of(key) for key in g.words()]) }

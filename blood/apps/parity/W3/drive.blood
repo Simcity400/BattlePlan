@@ -49,7 +49,7 @@ priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip>
     s.held.card(key, at, s.w.list.hover == .Some(key), s.w.body_cx(s.given, cx))
 }
 
-priv struct BarsHeld { given: Option<widget.bars.BarsGiven>, laid: Option<widget.bars.BarsLayout>, around: widget.family.Around, history: Option<(str, str)> }
+priv struct BarsHeld { given: Option<widget.bars.Given>, laid: Option<widget.bars.Layout>, around: widget.family.Around, history: Option<(str, str)> }
 priv fn BarsHeld.read(mut held: BarsHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
     let now = read_bars(mut g)
     let next: Option<widget.bars.Bars> = if g.flag() { .Some(read_bars(mut g)) } else { .None }
@@ -58,7 +58,7 @@ priv fn BarsHeld.read(mut held: BarsHeld, mut g: Given, rows: u64, mut given: wi
     given.foot = now.foot(.None, false)
     given.heading = now.heading()
     let hour = now.hour
-    held.given = .Some(widget.bars.BarsGiven { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone(), history: held.history.clone(), sort, is_legend_open })
+    held.given = .Some(widget.bars.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone(), history: held.history.clone(), sort, is_legend_open })
     hour
 }
 priv fn BarsHeld.build(mut held: BarsHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -86,7 +86,7 @@ priv fn BarsHeld.obey(mut held: BarsHeld, mut w: widget.core.Widget, input: widg
 priv fn BarsHeld.pointed(held: BarsHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
     let .Some(own) = held.given else { return .None }
     let .Some(laid) = held.laid else { return .None }
-    w.list.pointed(widget.bars.BarRows { given: own, laid })
+    w.list.pointed(widget.bars.Rows { given: own, laid })
 }
 priv fn BarsHeld.card(held: BarsHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(own) = held.given else { return .None }
@@ -97,12 +97,12 @@ priv fn BarsHeld.facts(held: BarsHeld) -> Vec<widget.family.Drawn> { if held.lai
 priv fn BarsHeld.drillable(held: BarsHeld) -> Option<widget.core.Drillable> { if held.given is .Some(own) { own.now.spec.drill.clone() } else { .None } }
 
 /// `opened`: what was folded or opened while the widget was expanded, forgotten when that ends.
-priv struct MetersHeld { given: Option<widget.meter.MetersGiven>, laid: Option<widget.meter.MetersLayout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
+priv struct MetersHeld { given: Option<widget.meter.Given>, laid: Option<widget.meter.Layout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
 priv fn MetersHeld.read(mut held: MetersHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
     let now = read_meters(mut g)
     let next: Option<widget.meter.Meters> = if g.flag() { .Some(read_meters(mut g)) } else { .None }
     let hour = now.hour
-    held.given = .Some(widget.meter.MetersGiven { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
+    held.given = .Some(widget.meter.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
     let _ = given
     hour
 }
@@ -132,7 +132,7 @@ priv fn MetersHeld.obey(mut held: MetersHeld, mut w: widget.core.Widget, input: 
 priv fn MetersHeld.pointed(held: MetersHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
     let .Some(own) = held.given else { return .None }
     let .Some(laid) = held.laid else { return .None }
-    w.list.pointed(widget.meter.MeterRows { given: own, laid })
+    w.list.pointed(widget.meter.Rows { given: own, laid })
 }
 priv fn MetersHeld.card(held: MetersHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(own) = held.given else { return .None }
@@ -143,14 +143,14 @@ priv fn MetersHeld.facts(held: MetersHeld) -> Vec<widget.family.Drawn> { if held
 priv fn MetersHeld.drillable(held: MetersHeld) -> Option<widget.core.Drillable> { .None }
 
 /// `opened`: what was folded or opened while the widget was expanded, forgotten when that ends.
-priv struct CardHeld { given: Option<widget.card.CardGiven>, laid: Option<widget.card.CardLayout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
+priv struct CardHeld { given: Option<widget.card.Given>, laid: Option<widget.card.Layout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
 priv fn CardHeld.read(mut held: CardHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 needs { value.missing.Met } {
     let now = read_card(mut g)
     let next: Option<widget.card.Card> = if g.flag() { .Some(read_card(mut g)) } else { .None }
     let hour = now.hour
     given.foot = now.foot()
     given.heading = now.heading()
-    held.given = .Some(widget.card.CardGiven { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
+    held.given = .Some(widget.card.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
     hour
 }
 priv fn CardHeld.take_folds(mut held: CardHeld, is_expanded: bool) {
@@ -179,7 +179,7 @@ priv fn CardHeld.obey(mut held: CardHeld, mut w: widget.core.Widget, input: widg
 priv fn CardHeld.pointed(held: CardHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
     let .Some(own) = held.given else { return .None }
     let .Some(laid) = held.laid else { return .None }
-    w.list.pointed(widget.card.CardRows { given: own, laid })
+    w.list.pointed(widget.card.Rows { given: own, laid })
 }
 priv fn CardHeld.card(held: CardHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(own) = held.given else { return .None }
@@ -188,12 +188,12 @@ priv fn CardHeld.card(held: CardHeld, key: draw.marks.Key, at: Option<draw.marks
 }
 priv fn CardHeld.facts(held: CardHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
 
-priv struct UpgradesHeld { given: Option<widget.upgrades.UpgradesGiven>, laid: Option<widget.upgrades.UpgradesLayout> }
+priv struct UpgradesHeld { given: Option<widget.upgrades.Given>, laid: Option<widget.upgrades.Layout> }
 priv fn UpgradesHeld.read(mut held: UpgradesHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_upgrades(mut g)
     let next: Option<widget.upgrades.Upgrades> = if g.flag() { .Some(read_upgrades(mut g)) } else { .None }
     let hour = now.hour
-    held.given = .Some(widget.upgrades.UpgradesGiven { now, next, stamp: draw.marks.Stamp { bits: rows } })
+    held.given = .Some(widget.upgrades.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
     hour
 }
 priv fn UpgradesHeld.build(mut held: UpgradesHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -204,7 +204,7 @@ priv fn UpgradesHeld.build(mut held: UpgradesHeld, mut w: widget.core.Widget, gi
 priv fn UpgradesHeld.obey(mut held: UpgradesHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) { if held.laid is .Some(laid) { (widget.upgrades.obey_upgrades(mut w, laid, input, f), false) } else { ([], false) } }
 priv fn UpgradesHeld.pointed(held: UpgradesHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
     let .Some(laid) = held.laid else { return .None }
-    w.list.pointed(widget.upgrades.UpgradeRows { laid })
+    w.list.pointed(widget.upgrades.Rows { laid })
 }
 priv fn UpgradesHeld.card(held: UpgradesHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(own) = held.given else { return .None }
@@ -213,7 +213,7 @@ priv fn UpgradesHeld.card(held: UpgradesHeld, key: draw.marks.Key, at: Option<dr
 }
 priv fn UpgradesHeld.facts(held: UpgradesHeld) -> Vec<widget.family.Drawn> needs { value.missing.Met } { if held.laid is .Some(_) { if held.given is .Some(own) { return widget.upgrades.drawn_facts(own.now) } }; [] }
 
-priv struct FlowHeld { given: Option<widget.flow.FlowGiven>, laid: Option<widget.flow.FlowLayout> }
+priv struct FlowHeld { given: Option<widget.flow.Given>, laid: Option<widget.flow.Layout> }
 priv fn FlowHeld.read(mut held: FlowHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
     let now = read_flow(mut g)
     let next: Option<widget.flow.Flow> = if g.flag() { .Some(read_flow(mut g)) } else { .None }
@@ -222,7 +222,7 @@ priv fn FlowHeld.read(mut held: FlowHeld, mut g: Given, rows: u64, mut given: wi
     if held.given is .Some(own) { opened = own.opened; is_legend_open = own.is_legend_open; is_playing = own.is_playing; order = own.order.clone() }
     given.foot = now.foot()
     let hour = now.hour
-    held.given = .Some(widget.flow.FlowGiven { now, next, stamp: draw.marks.Stamp { bits: rows }, opened, is_legend_open, is_playing, order })
+    held.given = .Some(widget.flow.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, opened, is_legend_open, is_playing, order })
     hour
 }
 priv fn FlowHeld.build(mut held: FlowHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -246,7 +246,7 @@ priv fn FlowHeld.obey(mut held: FlowHeld, mut w: widget.core.Widget, input: widg
 }
 priv fn FlowHeld.pointed(held: FlowHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
     let .Some(laid) = held.laid else { return .None }
-    w.list.pointed(widget.flow.FlowRows { laid })
+    w.list.pointed(widget.flow.Rows { laid })
 }
 priv fn FlowHeld.card(held: FlowHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(own) = held.given else { return .None }

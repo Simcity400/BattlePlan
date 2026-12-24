@@ -3,7 +3,7 @@ namespace parity.w3
 
 priv fn read_card(mut g: Given) -> widget.card.Card {
     let hour = g.int().to_i32()
-    let spec = widget.card.CardSpec { meter: read_meter_spec(mut g) }
+    let spec = widget.card.Spec { meter: read_meter_spec(mut g) }
     spec.change = g.word()
     if g.maybe_word() is .Some(name) { spec.art = .Some(match name { "Icon" => .Icon, "Square" => .Square, "Wide" => .Wide, _ => .Portrait }) }
     spec.lead_placeholder = g.maybe_art()
@@ -13,18 +13,18 @@ priv fn read_card(mut g: Given) -> widget.card.Card {
     let profile = g.maybe(read_profile)
     let heroes = g.all(read_hero)
     let rows = g.all(read_card_row)
-    widget.card.Card.of(hour, spec, (flag, profile, heroes), rows) catch { widget.card.CardRefused { .. } => return read_card(mut g) }
+    widget.card.Card.of(hour, spec, (flag, profile, heroes), rows) catch { widget.card.Refused { .. } => return read_card(mut g) }
 }
 priv fn read_state(mut g: Given) -> (widget.card.StateMark, value.Value<value.Text>) {
     let name = g.word()
     (match name { "Running" => .Running, "Waiting" => .Waiting, "Done" => .Done, _ => .Ended }, g.name())
 }
 priv fn read_gauge(mut g: Given) -> widget.card.Gauge { let figure = g.figure(); widget.card.Gauge { figure, max: g.figure() } }
-priv fn read_card_fact(mut g: Given) -> widget.card.CardFact {
+priv fn read_card_fact(mut g: Given) -> widget.card.Fact {
     let label = g.name()
     let words = g.name()
     let name = g.word()
-    widget.card.CardFact { label, words, tone: match name { "Accent" => .Accent, "Warning" => .Warning, "Positive" => .Positive, "Negative" => .Negative, "Muted" => .Muted, _ => .Default } }
+    widget.card.Fact { label, words, tone: match name { "Accent" => .Accent, "Warning" => .Warning, "Positive" => .Positive, "Negative" => .Negative, "Muted" => .Muted, _ => .Default } }
 }
 priv fn read_profile(mut g: Given) -> widget.card.Profile {
     let own = widget.card.Profile { name: g.name() }
@@ -48,7 +48,7 @@ priv fn read_hero(mut g: Given) -> widget.card.Hero {
     own.facts = g.all(read_card_fact)
     own
 }
-priv fn read_card_row(mut g: Given) -> widget.card.CardRow {
+priv fn read_card_row(mut g: Given) -> widget.card.Row {
     let key = g.word()
     let kind = g.word()
     let of: widget.card.RowOf = match kind {
@@ -57,7 +57,7 @@ priv fn read_card_row(mut g: Given) -> widget.card.CardRow {
         "meter" => .Meter(read_meter(mut g))
         _ => .Item(read_item(mut g))
     }
-    let row = widget.card.CardRow { key: value.RowKey.of(key), of }
+    let row = widget.card.Row { key: value.RowKey.of(key), of }
     row.gutter = g.maybe_name()
     row.detail = g.maybe_word()
     row.facts = g.all(read_card_fact)

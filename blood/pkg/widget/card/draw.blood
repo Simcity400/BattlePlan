@@ -46,16 +46,16 @@ priv fn draw_marks(marks: [(u64, CardMark)], key: draw.marks.Key, within: draw.m
 }
 
 /// Lays out and draws the body of `w`. `given.data` is `card.picture()`.
-pub fn build_card(mut w: widget.core.Widget, given: widget.core.WidgetGiven, card: CardGiven, mut laid: Option<CardLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn build_card(mut w: widget.core.Widget, given: widget.core.WidgetGiven, card: Given, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_card(card, room, move before, look) }
     }, { out, moves, rails, l, _, look => draw_card(card, l, mut out, mut moves, mut rails, look) })
 }
-pub fn draw_card(given: CardGiven, l: CardLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_card(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_body(given, l, mut out, mut moves, mut rails, cx) }
     widget.core.Due {}
 }
-priv fn draw_body(given: CardGiven, l: CardLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.card
     let card = given.now
     if is_blank(card) {
@@ -78,7 +78,7 @@ priv fn draw_body(given: CardGiven, l: CardLayout, mut out: draw.marks.Out, mut 
     out.set_clip(draw.marks.ClipId.SHEET)
     rails.beside(mut out, draw.marks.Key.of(("card", "rail")), l.body, l.scroll, widget.core.Track.of(l.starts, l.extent, l.viewport), cx)
 }
-priv fn draw_head(given: CardGiven, l: CardLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_head(given: Given, l: Layout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.card
     let slot = head_slot()
     let _ = moves.carry(mut out, widget.core.Moving { key: slot, y: l.head_top, offset })
@@ -115,7 +115,7 @@ priv fn draw_head(given: CardGiven, l: CardLayout, offset: f32, look: draw.marks
         moves.part(mut out, draw.marks.Key.of(("card", "hero group", hero.key.clone())), d.stamp()) { out, moves =>
             if hero.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), hero.rect, cx) }
             draw_marks(hero.laid.marks, marks, slot, mut out, mut moves, cx)
-            out.hit(CardTarget.Hero(hero.key.clone()).key(), hero.rect, .Named)
+            out.hit(Target.Hero(hero.key.clone()).key(), hero.rect, .Named)
             let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("card", "hero node", hero.key.clone())), role: .ListItem, bounds: hero.rect, name: hero.laid.name.clone(), value: .Some(draw.acts.SpokenValue { printed: hero.laid.printed.clone(), spoken: hero.laid.spoken.clone() }) }, card_list_key())
         }
     }
@@ -127,7 +127,7 @@ priv fn draw_head(given: CardGiven, l: CardLayout, offset: f32, look: draw.marks
         if split > track.x0 { out.rect(slot.child("playing"), track.with_x(track.x0, split), draw.marks.RectStyle.filled(cx.ink(st.running_mark)).with_radius(radius)) }
     }
 }
-priv fn draw_placed(given: CardGiven, p: CardPlaced, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_placed(given: Given, p: CardPlaced, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let inset = cx.hairline()
     let slot = row_slot(p.key)
     let marks = draw.marks.Key.of(("card", "marks", p.key.text.clone()))
@@ -145,7 +145,7 @@ priv fn draw_placed(given: CardGiven, p: CardPlaced, offset: f32, look: draw.mar
         if p.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), rect, cx) }
         if stand_in is .Some(art) { draw_stand_in(art, p.laid.marks, marks.child("placeholder"), mut out, cx) }
         draw_marks(p.laid.marks, marks, slot, mut out, mut moves, cx)
-        out.hit(CardTarget.Row(p.key.clone()).key(), rect, .Named)
+        out.hit(Target.Row(p.key.clone()).key(), rect, .Named)
         let said = draw.acts.Said { key: draw.marks.Key.of(("card", "node", p.key.text.clone())), role: if p.is_section { .Button } else { .ListItem }, bounds: rect, name: if p.is_section { p.laid.spoken.clone() } else { p.laid.name.clone() } }
         said.value = .Some(if p.is_section { draw.acts.SpokenValue { printed: "", spoken: if p.is_folded { "Folded" } else { "Open" } } } else { draw.acts.SpokenValue { printed: p.laid.printed.clone(), spoken: p.laid.spoken.clone() } })
         let _ = out.say_in(said, card_list_key())

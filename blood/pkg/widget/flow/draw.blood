@@ -81,17 +81,17 @@ priv fn ease(move eased: widget.core.Eased, ink: draw.marks.Rgba, tinted: Option
 }
 
 /// Lays out and draws the body of `w`. `given.data` is `flow.picture()`.
-pub fn build_flow(mut w: widget.core.Widget, given: widget.core.WidgetGiven, mut flow: FlowGiven, mut laid: Option<FlowLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn build_flow(mut w: widget.core.Widget, given: widget.core.WidgetGiven, mut flow: Given, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_flow(flow, room, move before, look) }
     }, { out, moves, _, l, _, look => draw_flow(flow, l, mut out, mut moves, look) })
     if laid is .Some(own) { flow.order = own.order.clone() }
 }
-pub fn draw_flow(given: FlowGiven, l: FlowLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_flow(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_flow_body(given, l, mut out, mut moves, cx) }
     widget.core.Due {}
 }
-priv fn draw_flow_body(given: FlowGiven, l: FlowLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_flow_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let spec = given.now.spec
     let is_empty = l.plan.entries.is_empty()
     if is_empty && (l.legend is .None || spec.hidden.is_empty()) {
@@ -108,7 +108,7 @@ priv fn draw_flow_body(given: FlowGiven, l: FlowLayout, mut out: draw.marks.Out,
         widget.family.feed_entries(l.entries, mut d)
         out.part(key, d.stamp()) { out => widget.core.draw_legend(mut out, key.child("entries"), rect, l.entries, .None, l.legend_at, cx) }
         let places = widget.core.legend_places(l.entries, rect, .None, l.legend_at, cx)
-        widget.family.say_entries(mut out, draw.marks.Key.of(("flow", "legend-entry")), l.entries, places, { id => FlowTarget.Legend(id.clone()).key() })
+        widget.family.say_entries(mut out, draw.marks.Key.of(("flow", "legend-entry")), l.entries, places, { id => Target.Legend(id.clone()).key() })
     }
     if is_empty { return }
     if !l.heads.is_empty() {

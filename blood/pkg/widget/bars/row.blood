@@ -37,14 +37,14 @@ priv enum PlainMark {
     Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
 }
 /// Marks that can be pointed at as one, or that belong to nobody.
-priv struct Run { owner: Option<BarTarget>, is_leaving: bool = false, opening: Option<Opening> = .None, marks: Vec<BarMark> = [] }
+priv struct Run { owner: Option<Target>, is_leaving: bool = false, opening: Option<Opening> = .None, marks: Vec<BarMark> = [] }
 
 /// A place that can be pointed at.
 @derive(Eq)
-pub enum BarTarget { Row(value.RowKey), Side(value.RowKey, Side), Part(value.RowKey, str), Opponent(value.RowKey, Option<value.RowKey>), Head(Head), Legend(str), Caption }
+pub enum Target { Row(value.RowKey), Side(value.RowKey, Side), Part(value.RowKey, str), Opponent(value.RowKey, Option<value.RowKey>), Head(Head), Legend(str), Caption }
 /// The row it belongs to.
-pub fn BarTarget.row(target: BarTarget) -> Option<value.RowKey> { match target { .Row(key) => .Some(key.clone()), .Side(key, _) => .Some(key.clone()), .Part(key, _) => .Some(key.clone()), .Opponent(key, _) => .Some(key.clone()), .Head(_) | .Legend(_) | .Caption => .None } }
-pub fn BarTarget.key(target: BarTarget) -> draw.marks.Key {
+pub fn Target.row(target: Target) -> Option<value.RowKey> { match target { .Row(key) => .Some(key.clone()), .Side(key, _) => .Some(key.clone()), .Part(key, _) => .Some(key.clone()), .Opponent(key, _) => .Some(key.clone()), .Head(_) | .Legend(_) | .Caption => .None } }
+pub fn Target.key(target: Target) -> draw.marks.Key {
     match target {
         .Row(key) => { let d = widget.family.place_digest(0); d.text(key.text); widget.family.finish_place(d) }
         .Side(key, side) => { let d = widget.family.place_digest(1); d.text(key.text); d.u64(if side is .Left { 0 } else { 1 }); widget.family.finish_place(d) }
@@ -82,7 +82,7 @@ priv struct Placed {
     runs: Vec<Run> = []
     /// The line between ranked rows and one that is shown besides them.
     gap: Option<draw.marks.Rect> = .None
-    areas: Vec<(BarTarget, draw.marks.Rect)> = []
+    areas: Vec<(Target, draw.marks.Rect)> = []
     /// Parts that begin at the next hour, with their labels.
     entering: Vec<(str, str)> = []
     name: str = ""
@@ -98,9 +98,8 @@ priv fn placed_slot_key(p: Placed) -> draw.marks.Key { draw.marks.Key.of(("bars"
 priv fn placed_bar_key(p: Placed, axis: u64) -> draw.marks.Key { draw.marks.Key.of(("bars", "bar", p.key.text.clone())).child(axis) }
 
 /// All that placing a row reads.
-@derive(Copy)
 priv struct RowCx {
-    given: view BarsGiven
+    given: view Given
     deal: view Deal
     /// The split of the next hour.
     later: view Deal
@@ -112,7 +111,7 @@ priv struct RowCx {
     list: view widget.core.ListState
 }
 /// A row on its way. `count`: how many marks and facts there are so far.
-priv struct Draft { height: f32, mid: f32, key: value.RowKey, plain: Vec<PlainMark>, runs: Vec<Run>, areas: Vec<(BarTarget, draw.marks.Rect)>, entering: Vec<(str, str)>, shows: Vec<widget.family.Drawn>, seen: widget.core.Seen, count: u64, is_sound: bool, is_open: bool }
+priv struct Draft { height: f32, mid: f32, key: value.RowKey, plain: Vec<PlainMark>, runs: Vec<Run>, areas: Vec<(Target, draw.marks.Rect)>, entering: Vec<(str, str)>, shows: Vec<widget.family.Drawn>, seen: widget.core.Seen, count: u64, is_sound: bool, is_open: bool }
 priv fn Draft.new(key: value.RowKey, height: f32) -> Draft { Draft { height, mid: draw.marks.midpoint(height, 0.0), key: key.clone(), plain: [], runs: [], areas: [], entering: [], shows: [], seen: widget.core.Seen.new(), count: 0, is_sound: true, is_open: false } }
 priv fn Draft.push_plain(mut r: Draft, move mark: PlainMark) {
     let is_sound = match mark { .Focus(rect) => rect.is_finite(), .Rule { rect, .. } => rect.is_finite(), .Picture { rect, .. } => rect.is_finite(), .Words { at, .. } => at.x.is_finite() && at.y.is_finite() }
@@ -128,7 +127,7 @@ priv fn Draft.push(mut r: Draft, move mark: BarMark) {
     r.runs[r.runs.len() - 1].marks.push(move mark)
 }
 /// What follows belongs to this place, until `finish`.
-priv fn Draft.begin(mut r: Draft, move owner: Option<BarTarget>, opening: Option<Opening>) {
+priv fn Draft.begin(mut r: Draft, move owner: Option<Target>, opening: Option<Opening>) {
     if opening is .Some(own) { if !own.from.is_finite() { r.is_sound = false } }
     r.runs.push(Run { owner, opening })
     r.is_open = true
@@ -209,7 +208,6 @@ priv fn Draft.side_readout(mut r: Draft, said: Readout, g: Geo, ink: draw.marks.
 /// A piece of a bar, as a part of its length from 0 to 1, or nothing where it is not known.
 priv struct Piece { key: str, paint: Option<widget.core.Paint>, fraction: Option<f64> }
 /// `index`: its part of this hour. `then`: that of the next.
-@derive(Copy)
 priv struct Span { index: Option<u64>, then: Option<u64>, paint: Option<widget.core.Paint>, from: (f64, f64), to: (f64, f64) }
 priv fn Span.rect(s: Span, y: f32, height: f32, gap: f64) -> draw.marks.Tween<draw.marks.Rect> {
     draw.marks.Tween { from: span_of(s.from.0.to_f32(), (s.from.1 - gap).max(s.from.0).to_f32(), y, height), to: span_of(s.to.0.to_f32(), (s.to.1 - gap).max(s.to.0).to_f32(), y, height) }
@@ -441,7 +439,6 @@ priv fn share_piece(part: PartFact) -> Piece { Piece { key: part.key.clone(), pa
 priv fn Draft.shares(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFacts>, colour: draw.marks.Rgba, height: f32, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.bars
     let (g, a) = (c.g, c.axes[0])
-    let spec = c.given.now.spec
     let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
     let .Some(whole) = facts.figure else { return }
     let is_held = facts.withheld is .Some(_) || facts.unsplit is .Some(_)
@@ -513,7 +510,7 @@ priv fn Draft.share_parts(mut r: Draft, c: RowCx, facts: RowFacts, later: Option
         let corners: draw.marks.Corners = if is_first && is_last { .Round } else if is_first { .RoundLeft } else if is_last { .RoundRight } else { .Square }
         let rect = s.rect(y, c.bar_h, if is_last { 0.0 } else { gap })
         let .Some(i) = s.index else {
-            let owner: Option<BarTarget> = .None
+            let owner: Option<Target> = .None
             if next is .Some(own) { if s.then is .Some(n) {
                 r.entering.push((own.parts[n].key.clone(), own.parts[n].count.label.clone()))
                 owner = .Some(.Part(r.key.clone(), own.parts[n].key.clone()))
@@ -580,7 +577,7 @@ priv fn Draft.paired(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowF
     let muted = cx.ink(st.secondary_ink)
     for axis in 0..2u64 {
         let is_right = axis == 1
-        let .Some(fact) = (if is_right { facts.right.clone() } else { facts.left.clone() }) else { continue }
+        let .Some(fact) = (if is_right { facts.right } else { facts.left }) else { continue }
         let now = length_of(fact, 0.0)
         let then = now
         if later is .Some(own) { then = plot_amount(if is_right { own.right } else { own.left }, now) }
@@ -732,7 +729,7 @@ priv fn Draft.net(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFact
     if g.show_pair {
         let width = draw.marks.midpoint(g.pair_w - st.net_gap, 0.0)
         for is_out in [false, true] {
-            let .Some(fact) = (if is_out { facts.outflow.clone() } else { facts.inflow.clone() }) else { continue }
+            let .Some(fact) = (if is_out { facts.outflow } else { facts.inflow }) else { continue }
             let shown = geo_figure(g, fact.figure, fact.format)
             let end = if is_out { g.pair_x + g.pair_w } else { g.pair_x + width }
             r.words(end - width, cx.shape(shown.drawn, .Data, .None), if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted })
@@ -816,9 +813,9 @@ priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, c
     (name.spoken, is_missing)
 }
 /// Whether a place that can be pointed at is in this row.
-priv fn holds_key(given: BarsGiven, row: BarRow, key: draw.marks.Key) -> bool { row_target(given, row, key) is .Some(_) }
-priv fn row_target(given: BarsGiven, row: BarRow, key: draw.marks.Key) -> Option<BarTarget> {
-    let own: Vec<BarTarget> = [.Row(row.key.clone())]
+priv fn holds_key(given: Given, row: BarRow, key: draw.marks.Key) -> bool { row_target(given, row, key) is .Some(_) }
+priv fn row_target(given: Given, row: BarRow, key: draw.marks.Key) -> Option<Target> {
+    let own: Vec<Target> = [.Row(row.key.clone())]
     match given.now.spec.form {
         .Paired => { own.push(.Side(row.key.clone(), .Left)); own.push(.Side(row.key.clone(), .Right)) }
         .Split => own.push(.Opponent(row.key.clone(), if row.opponent is .Some(them) { .Some(them.key.clone()) } else { .None }))
@@ -826,9 +823,9 @@ priv fn row_target(given: BarsGiven, row: BarRow, key: draw.marks.Key) -> Option
     }
     for target in own { if target.key() == key { return .Some(target.clone()) } }
     if !(given.now.spec.form is .Race | .Shares | .Stacked) { return .None }
-    for part in given.now.spec.parts { if BarTarget.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } }
-    if BarTarget.Part(row.key.clone(), OTHER_PART.clone()).key() == key { return .Some(.Part(row.key.clone(), OTHER_PART.clone())) }
-    if given.next is .Some(next) { for part in next.spec.parts { if BarTarget.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } } }
+    for part in given.now.spec.parts { if Target.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } }
+    if Target.Part(row.key.clone(), OTHER_PART.clone()).key() == key { return .Some(.Part(row.key.clone(), OTHER_PART.clone())) }
+    if given.next is .Some(next) { for part in next.spec.parts { if Target.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } } }
     .None
 }
 

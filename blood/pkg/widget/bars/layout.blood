@@ -10,10 +10,10 @@ priv struct AxisTick { at: draw.marks.Decimal, label: draw.text.Line }
 priv struct AxisTicks { top: f32, height: f32, ticks: Vec<AxisTick>, every: u64 }
 
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
-pub struct BarsLayout {
+pub struct Layout {
     /// What it was made of, as far as the next layout asks.
     priv stamp: draw.marks.Stamp
-    priv spec: BarsSpec
+    priv spec: Spec
     priv drill: Option<widget.core.Drillable>
     priv sort: Option<(Head, value.Direction)>
     priv is_legend_open: bool
@@ -54,7 +54,7 @@ pub struct BarsLayout {
 /// The slots of bars in several pieces are set where they belong only when their part is drawn, or by the next step. So these
 /// parts are drawn again whenever something on the widget was chosen, pointed at or moved, and when anything in their row or in
 /// the next hour's changed, even if no mark did.
-priv fn drawn_anew(l: BarsLayout, given: BarsGiven, i: u64) -> draw.marks.Stamp {
+priv fn drawn_anew(l: Layout, given: Given, i: u64) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     d.u64(l.made.bits)
     let row = given.now.rows[i]
@@ -85,30 +85,30 @@ priv fn feed_row(row: BarRow, mut d: draw.marks.Digest) {
         match fact.fact { .Words(text) => widget.family.feed_name(text, mut d), .Figure { figure, .. } => widget.family.feed_figure(figure, mut d) }
     }
 }
-priv fn layout_rows_end(l: BarsLayout) -> f32 { l.rows_top + l.window }
+priv fn layout_rows_end(l: Layout) -> f32 { l.rows_top + l.window }
 /// The number of the row at a place of the list.
-priv fn layout_row_at(l: BarsLayout, slot: u64) -> u64 { l.drawn[if slot < l.order.len() { l.order[slot] } else { slot }] }
+priv fn layout_row_at(l: Layout, slot: u64) -> u64 { l.drawn[if slot < l.order.len() { l.order[slot] } else { slot }] }
 /// The place of a row in the list.
-priv fn layout_slot_of(l: BarsLayout, row: u64) -> Option<u64> {
+priv fn layout_slot_of(l: Layout, row: u64) -> Option<u64> {
     let .Some(at) = l.drawn.find_index { i => i == row } else { return .None }
     if l.order.is_empty() { .Some(at) } else { l.order.find_index({ i => i == at }) }
 }
 
 /// The bars as sorted by what was clicked, or by their own order.
-pub fn sorted_by(spec: BarsSpec, sort: Option<(Head, value.Direction)>) -> Option<(Head, value.Direction)> {
+pub fn sorted_by(spec: Spec, sort: Option<(Head, value.Direction)>) -> Option<(Head, value.Direction)> {
     if !(spec.form is .Paired) { return .None }
     if sort is .Some(_) { return sort }
     if spec.order is .Some(head) { .Some((head, .Descending)) } else { .None }
 }
 priv fn first_direction(head: Head) -> value.Direction { if head is .Name { .Ascending } else { .Descending } }
 /// How they are sorted after a click on a head; nothing for their own order.
-pub fn sort_after_click(spec: BarsSpec, sort: Option<(Head, value.Direction)>, head: Head) -> Option<(Head, value.Direction)> {
+pub fn sort_after_click(spec: Spec, sort: Option<(Head, value.Direction)>, head: Head) -> Option<(Head, value.Direction)> {
     let next = (head, first_direction(head))
     if sorted_by(spec, sort) is .Some(own) { if own.0 == head { next = (head, if own.1 is .Descending { .Ascending } else { .Descending }) } }
     if spec.order is .Some(own) { if own == next.0 && next.1 is .Descending { return .None } }
     .Some(next)
 }
-priv fn is_headed(spec: BarsSpec) -> bool { match spec.form { .Paired => true, .Net => spec.name_header is .Some(_) || spec.bar_header is .Some(_), _ => false } }
+priv fn is_headed(spec: Spec) -> bool { match spec.form { .Paired => true, .Net => spec.name_header is .Some(_) || spec.bar_header is .Some(_), _ => false } }
 
 /// As many rows as were asked for, and the followed one with the heading above it.
 priv fn listed_rows(rows: [BarRow], top: Option<u32>, followed: Option<value.RowKey>) -> Vec<u64> {
@@ -144,7 +144,7 @@ priv fn all_data_count(rows: [BarRow]) -> u64 {
     data_count(rows, all)
 }
 
-priv fn caption_lines(spec: BarsSpec, width: f32, cx: widget.core.Cx) -> CaptionLines needs { draw.text.Measure, value.missing.Met } {
+priv fn caption_lines(spec: Spec, width: f32, cx: widget.core.Cx) -> CaptionLines needs { draw.text.Measure, value.missing.Met } {
     let left = if spec.caption is .Some(own) { widget.family.name_text(own).drawn } else { "" }
     let right = spec.caption_right ?? ""
     let (first, second): (Option<draw.text.Line>, Option<draw.text.Line>) = (.None, .None)
@@ -219,7 +219,7 @@ priv fn foot_says(foot: Option<widget.core.Foot>, unit: str) -> bool {
     false
 }
 
-priv fn legend_entries(given: BarsGiven, deal: Deal, rows: [u64], is_parts: bool, cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> needs { sys.maths.C64 } {
+priv fn legend_entries(given: Given, deal: Deal, rows: [u64], is_parts: bool, cx: widget.core.Cx) -> Vec<widget.core.LegendEntry> needs { sys.maths.C64 } {
     let st = cx.styles.bars
     let bars = given.now
     let spec = bars.spec
@@ -251,7 +251,7 @@ priv fn legend_entries(given: BarsGiven, deal: Deal, rows: [u64], is_parts: bool
 }
 
 /// Whether a name needs a second line and its first word fits in one.
-priv fn is_wrapped(given: BarsGiven, g: Geo, row: BarRow, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+priv fn is_wrapped(given: Given, g: Geo, row: BarRow, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
     let spec = given.now.spec
     if spec.form is .Split || g.name_w <= 0.0 { return false }
     if !spec.require_names { if row.art is .Some(art) { if art.is_flag() { return false } } }
@@ -260,14 +260,14 @@ priv fn is_wrapped(given: BarsGiven, g: Geo, row: BarRow, cx: widget.core.Cx) ->
     for word in game.text.words(name) { return cx.width("$word", cx.styles.bars.name_font) <= g.name_w }
     false
 }
-priv fn row_height(given: BarsGiven, g: Geo, row: BarRow, plain: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+priv fn row_height(given: Given, g: Geo, row: BarRow, plain: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.bars
     if row.is_section { return if given.is_expanded && row.art is .Some(_) { cx.styles.table.media_art_w + st.flag_gap + st.flag_gap } else { st.section_height } }
     let title = if is_wrapped(given, g, row, cx) { st.row_height + cx.letters(st.name_font).line_height - st.row_height + plain } else { plain }
     if g.share_detail { title + st.row_height } else { title }
 }
 /// The heights of these rows. Rust adds them up from -0.
-priv fn heights_of(given: BarsGiven, g: Geo, rows: [u64], plain: f32, cx: widget.core.Cx) -> (Vec<f32>, f32) needs { draw.text.Measure, value.missing.Met } {
+priv fn heights_of(given: Given, g: Geo, rows: [u64], plain: f32, cx: widget.core.Cx) -> (Vec<f32>, f32) needs { draw.text.Measure, value.missing.Met } {
     let heights = [row_height(given, g, given.now.rows[i], plain, cx) for i in rows]
     let sum: f32 = -0.0
     for own in heights { sum += own }
@@ -275,7 +275,7 @@ priv fn heights_of(given: BarsGiven, g: Geo, rows: [u64], plain: f32, cx: widget
 }
 
 /// The largest of a column now and at the next hour, among the listed rows.
-priv fn largest_of(given: BarsGiven, rows: [u64], column: u8, is_signed: bool) -> draw.marks.Tween<f32> {
+priv fn largest_of(given: Given, rows: [u64], column: u8, is_signed: bool) -> draw.marks.Tween<f32> {
     let most = draw.marks.Tween { from: 0.0f32, to: 0.0f32 }
     let next: Option<Bars> = .None
     if given.next is .Some(own) { if own.spec.form == given.now.spec.form { next = given.next.clone() } }
@@ -292,7 +292,7 @@ priv fn largest_of(given: BarsGiven, rows: [u64], column: u8, is_signed: bool) -
 priv fn column_or_need(row: BarRow, column: u8) -> Option<value.Value<value.number.Fixed>> { if column == 9 { row.need.clone() } else { column_figure(row, column) } }
 priv fn axis_length(x: Option<f32>, is_signed: bool) -> f32 { if x is .Some(own) { if is_signed { own.abs() } else { own.max(0.0) } } else { 0.0 } }
 priv fn both(a: draw.marks.Tween<f32>, b: draw.marks.Tween<f32>) -> draw.marks.Tween<f32> { draw.marks.Tween { from: a.from.max(b.from), to: a.to.max(b.to) } }
-priv fn lay_axes(given: BarsGiven, g: Geo, rows: [u64], has_axis: bool, cx: widget.core.Cx) -> Vec<AxisPlace> needs { sys.maths.C64 } {
+priv fn lay_axes(given: Given, g: Geo, rows: [u64], has_axis: bool, cx: widget.core.Cx) -> Vec<AxisPlace> needs { sys.maths.C64 } {
     let spec = given.now.spec
     let fixed: Option<f32> = .None
     if spec.scale_max is .Some(own) { let x = own.approx_f64().to_f32(); if x > 0.0 { fixed = .Some(x) } }
@@ -321,7 +321,7 @@ priv fn lay_axes(given: BarsGiven, g: Geo, rows: [u64], has_axis: bool, cx: widg
         _ => [own]
     }
 }
-priv fn lay_ticks(spec: BarsSpec, a: AxisPlace, top: f32, cx: widget.core.Cx) -> AxisTicks needs { draw.text.Measure, sys.maths.C64 } {
+priv fn lay_ticks(spec: Spec, a: AxisPlace, top: f32, cx: widget.core.Cx) -> AxisTicks needs { draw.text.Measure, sys.maths.C64 } {
     let st = cx.styles.bars
     let marks = draw.marks.ticks(0.0, a.target.to_f64(), cx.styles.time_chart.y_tick_count, is_whole(spec.format))
     let labels = widget.core.tick_labels(marks, spec.format)
@@ -346,12 +346,12 @@ priv fn lay_ticks(spec: BarsSpec, a: AxisPlace, top: f32, cx: widget.core.Cx) ->
 }
 
 /// Whether two layouts are of the same rows in the same room, so that what was chosen for one holds for the next.
-priv fn BarsLayout.is_like(l: BarsLayout, given: BarsGiven, room: widget.core.BodyGiven) -> bool {
+priv fn Layout.is_like(l: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
     l.body == room.rect && l.is_expanded == given.is_expanded && l.sort == given.sort && l.is_legend_open == given.is_legend_open && l.list.is_same_but_scroll(room.list) && l.spec == given.now.spec
 }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
-pub fn lay(given: BarsGiven, room: widget.core.BodyGiven, move earlier: Option<BarsLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, BarsLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.bars
     let bars = given.now
     let spec = bars.spec
@@ -484,13 +484,13 @@ pub fn lay(given: BarsGiven, room: widget.core.BodyGiven, move earlier: Option<B
         made = if is_same { last.made } else { draw.marks.Stamp.of((last.made.bits, made.bits)) }
     }
     let next_deal = if given.next is .Some(next) { deal_mapped(deal, spec, next.spec) } else { deal.clone() }
-    let l = BarsLayout {
+    let l = Layout {
         stamp: given.stamp, spec: spec.clone(), drill: spec.drill.clone(), sort: given.sort, is_legend_open: given.is_legend_open, is_expanded: given.is_expanded, list: room.list.clone(), body, deal, g, tops, starts, order: sorted_rows(given, drawn), drawn, grown
         rows_top, viewport, window, extent: stacked.extent, scroll, axes, ticks, axis_unit
         caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: [], row_h, bar_h, made
     }
     l.visible = place_visible(l, given, next_deal, before, bar_h, cx)
-    let settled = room.list.settled(BarRows { given, laid: l })
+    let settled = room.list.settled(Rows { given, laid: l })
     let laid = widget.core.BodyLaid {
         natural: .Some(natural), list: .Some(settled), stops: [stop.1 for stop in layout_legend_stops(l, cx)], is_empty: l.visible.is_empty() && (spec.hidden.is_empty() || legend is .None)
         view: widget.core.DrawnView { shown: l.grown }, foot: if l.grown is .Some(_) || l.axis_unit is .Some(_) { .Some(bars.foot(l.grown, l.axis_unit is .Some(_))) } else { .None }
@@ -498,7 +498,7 @@ pub fn lay(given: BarsGiven, room: widget.core.BodyGiven, move earlier: Option<B
     (laid, l)
 }
 /// Whether these rows can be seen without scrolling, a little closer together if need be.
-priv fn fits_whole(given: BarsGiven, g: Geo, rows: [u64], row_h: f32, viewport: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+priv fn fits_whole(given: Given, g: Geo, rows: [u64], row_h: f32, viewport: f32, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
     let (_, sum) = heights_of(given, g, rows, row_h, cx)
     sum <= viewport + rows.len().to_f32() * cx.styles.frame.row_tighten
 }
@@ -513,7 +513,7 @@ priv fn natural_size(form: Form, is_expanded: bool, g: Geo, body: draw.marks.Rec
     widget.core.Natural { width: .Some(width), height: .Some(tall) }
 }
 /// The rows that are seen. The followed one stays in sight at the edge while the others scroll.
-priv fn place_visible(l: BarsLayout, given: BarsGiven, later: Deal, before: Before, bar_h: f32, cx: widget.core.Cx) -> Vec<Placed> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn place_visible(l: Layout, given: Given, later: Deal, before: Before, bar_h: f32, cx: widget.core.Cx) -> Vec<Placed> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let rows = given.now.rows.view_of()
     let shown = l.tops.len()
     let first: u64 = 0
@@ -543,7 +543,7 @@ priv fn place_visible(l: BarsLayout, given: BarsGiven, later: Deal, before: Befo
 }
 
 /// In which order the list has its rows, where that is not their own.
-priv fn sorted_rows(given: BarsGiven, drawn: [u64]) -> Vec<u64> {
+priv fn sorted_rows(given: Given, drawn: [u64]) -> Vec<u64> {
     let spec = given.now.spec
     let .Some(sort) = sorted_by(spec, given.sort) else { return [] }
     if spec.order == .Some(sort.0) && sort.1 is .Descending { return [] }
@@ -614,7 +614,7 @@ priv fn HeadRow.place(own: HeadRow, head: Option<Head>, label: Option<str>, name
         ink: cx.ink(if is_sorted { st.sorted_head_ink } else { st.head_ink }), rect: draw.marks.Rect.of(span.0, own.rect.y0, span.1, own.rect.y1), name: name.clone(), is_whole: label == .Some(name.clone())
     }
 }
-priv fn lay_heads(given: BarsGiven, rect: draw.marks.Rect, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
+priv fn lay_heads(given: Given, rect: draw.marks.Rect, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
     let st = cx.styles.bars
     let spec = given.now.spec
     let band = rect.with_y((rect.y1 - st.head_height).max(rect.y0), rect.y1)
@@ -623,7 +623,7 @@ priv fn lay_heads(given: BarsGiven, rect: draw.marks.Rect, g: Geo, cx: widget.co
     for own in mut out { own.rect = own.rect.with_y(rect.y0, own.rect.y1) }
     out
 }
-priv fn lay_paired_heads(spec: BarsSpec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
+priv fn lay_paired_heads(spec: Spec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
     let name = spec.name_header ?? ""
     let is_named = !g.short && !name.is_empty()
     let gap = draw.marks.midpoint(cx.styles.legend.entry_gap, 0.0)
@@ -669,7 +669,7 @@ priv fn lay_paired_heads(spec: BarsSpec, row: HeadRow, g: Geo, cx: widget.core.C
     }
     out
 }
-priv fn lay_net_heads(spec: BarsSpec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
+priv fn lay_net_heads(spec: Spec, row: HeadRow, g: Geo, cx: widget.core.Cx) -> Vec<HeadPlace> needs { draw.text.Measure, sys.maths.C64 } {
     let st = cx.styles.bars
     let name = spec.name_header ?? ""
     let out: Vec<HeadPlace> = []
@@ -694,8 +694,8 @@ priv fn lay_net_heads(spec: BarsSpec, row: HeadRow, g: Geo, cx: widget.core.Cx) 
     out
 }
 /// What the legend says besides its entries: what the figures beside the bars are.
-priv fn layout_note(l: BarsLayout) -> Option<str> { if l.spec.form is .Race | .Shares && l.g.show_readout { l.spec.readout_header } else { .None } }
-priv fn layout_legend_stops(l: BarsLayout, cx: widget.core.Cx) -> Vec<(str, draw.marks.Rect)> needs { draw.text.Measure, draw.icons.Atlas } {
+priv fn layout_note(l: Layout) -> Option<str> { if l.spec.form is .Race | .Shares && l.g.show_readout { l.spec.readout_header } else { .None } }
+priv fn layout_legend_stops(l: Layout, cx: widget.core.Cx) -> Vec<(str, draw.marks.Rect)> needs { draw.text.Measure, draw.icons.Atlas } {
     let .Some(rect) = l.legend else { return [] }
     widget.family.entry_stops(l.entries, widget.core.legend_places(l.entries, rect, if l.legend_at is .Side { .None } else { layout_note(l) }, l.legend_at, cx))
 }

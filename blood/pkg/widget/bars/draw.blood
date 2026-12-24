@@ -63,7 +63,7 @@ priv fn head_stamp(p: Placed, beside: draw.marks.Rect, look: draw.marks.Stamp) -
     feed_plain(p.head, mut d)
     d.stamp()
 }
-priv fn row_stamp(p: Placed, l: BarsLayout, given: BarsGiven, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
+priv fn row_stamp(p: Placed, l: Layout, given: Given, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((look.bits, beside, p.head_count, (p.gap, p.height)), mut d)
     for a in l.axes { d.f32(a.origin) }
@@ -101,11 +101,11 @@ priv fn bar_band(p: Placed) -> Option<(f32, f32)> {
 @derive(Copy)
 priv struct RowSlots { row: draw.marks.SlotId, axes: [bool; 2], clip: draw.marks.ClipId, bar_clip: draw.marks.ClipId }
 
-pub fn draw_bars(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_bars(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_body(given, l, mut out, mut moves, mut rails, cx) }
     widget.core.Due {}
 }
-priv fn draw_body(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let spec = given.now.spec
     let st = cx.styles.bars
     if l.visible.is_empty() {
@@ -184,7 +184,7 @@ priv fn draw_body(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mut 
 }
 
 /// Declares the slots of a row and of its bars, and draws what lies below them.
-priv fn begin_row(p: Placed, l: BarsLayout, is_ranking: bool, beside: draw.marks.Rect, clip: draw.marks.ClipId, beside_clip: draw.marks.ClipId, offset: f32, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> RowSlots {
+priv fn begin_row(p: Placed, l: Layout, is_ranking: bool, beside: draw.marks.Rect, clip: draw.marks.ClipId, beside_clip: draw.marks.ClipId, offset: f32, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> RowSlots {
     let st = cx.styles.bars
     let key = placed_slot_key(p)
     let own = RowSlots { row: draw.marks.SlotId.NONE, axes: [false, false], clip: if p.is_held { clip } else { beside_clip }, bar_clip: if p.is_held { clip } else { beside_clip } }
@@ -233,7 +233,7 @@ priv fn draw_plain(marks: [PlainMark], row: str, from: u64, mut out: draw.marks.
 }
 priv fn mark_key(row: str, kind: str, n: u64) -> draw.marks.Key { draw.marks.Key.of(("bars", row.clone(), kind.clone(), n)) }
 
-priv fn draw_row(l: BarsLayout, p: Placed, axes: [bool; 2], seen: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_row(l: Layout, p: Placed, axes: [bool; 2], seen: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let row = p.key.text
     let n = draw_plain(p.plain, row, p.head_count, mut out, cx)
     if p.gap is .Some(rect) {
@@ -297,7 +297,7 @@ priv fn draw_on_axis(a: AxisPlace, mark: BarMark, key: draw.marks.Key, rows: dra
     }
 }
 
-priv fn chrome_stamp(l: BarsLayout, given: BarsGiven, cx: widget.core.Cx) -> draw.marks.Stamp {
+priv fn chrome_stamp(l: Layout, given: Given, cx: widget.core.Cx) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     feed_look(cx, mut d)
     draw.marks.Keyed.feed((l.head_rect, l.caption, (l.rows_top, layout_rows_end(l), l.g.gutter_right)), mut d)
@@ -330,7 +330,7 @@ priv fn chrome_stamp(l: BarsLayout, given: BarsGiven, cx: widget.core.Cx) -> dra
 priv fn arrow_bits(arrow: Option<(f32, value.Direction)>) -> Option<(f32, bool)> { if arrow is .Some(own) { .Some((own.0, own.1 is .Descending)) } else { .None } }
 
 /// Caption, heads and axis.
-priv fn draw_chrome(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn draw_chrome(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.bars
     let spec = given.now.spec
     let muted = cx.ink(st.secondary_ink)
@@ -350,7 +350,7 @@ priv fn draw_chrome(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mu
             let at = if own.is_stacked { draw.marks.Point { x: rect.x0, y: widget.core.baseline(rect.y0 + height, height, line) } } else { draw.marks.Point { x: (rect.x1 - line.width).round(), y: widget.core.baseline(rect.y0, height, line) } }
             out.text(draw.marks.Key.of(("bars", "caption-right")), at, line, muted)
         }
-        if own.is_cut { out.hit(BarTarget.Caption.key(), rect, .Named) }
+        if own.is_cut { out.hit(Target.Caption.key(), rect, .Named) }
     } }
     let .Some(ticks) = l.ticks else { return }
     let a = l.axes[0]
@@ -374,8 +374,8 @@ priv fn draw_chrome(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mu
 }
 priv fn tick_key(at: draw.marks.Decimal) -> draw.marks.Key { draw.marks.Key.of(("bars", "tick", at.units.to_i64_wrapping(), at.scale)) }
 
-priv fn head_band(l: BarsLayout, rect: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Rect { rect.with_y((rect.y1 - cx.styles.bars.head_height).max(rect.y0), rect.y1) }
-priv fn draw_heads(l: BarsLayout, rect: draw.marks.Rect, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+priv fn head_band(l: Layout, rect: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Rect { rect.with_y((rect.y1 - cx.styles.bars.head_height).max(rect.y0), rect.y1) }
+priv fn draw_heads(l: Layout, rect: draw.marks.Rect, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
     let st = cx.styles.bars
     let band = head_band(l, rect, cx)
     for k in 0..l.heads.len() {
@@ -392,7 +392,7 @@ priv fn draw_heads(l: BarsLayout, rect: draw.marks.Rect, mut out: draw.marks.Out
         }
         let said = draw.acts.Said { key: key.child("node"), role: .ColumnHeader, bounds: own.rect, name: own.name.clone() }
         if own.head is .Some(head) {
-            out.hit(BarTarget.Head(head).key(), own.rect, .Named)
+            out.hit(Target.Head(head).key(), own.rect, .Named)
             said.value = .Some(draw.acts.SpokenValue { printed: "", spoken: state })
         }
         let _ = out.say_in(said, widget.core.region_key())
@@ -400,7 +400,7 @@ priv fn draw_heads(l: BarsLayout, rect: draw.marks.Rect, mut out: draw.marks.Out
     out.rect(draw.marks.Key.of(("bars", "head-rule")), rect.with_y(rect.y1 - cx.hairline(), rect.y1), draw.marks.RectStyle.filled(cx.ink(st.head_rule)))
 }
 /// The arrow beside the head under the pointer: how a click would sort.
-priv fn draw_head_cue(l: BarsLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+priv fn draw_head_cue(l: Layout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
     let .Some(rect) = l.head_rect else { return }
     let .Some(hover) = l.list.hover else { return }
     let band = head_band(l, rect, cx)
@@ -409,12 +409,12 @@ priv fn draw_head_cue(l: BarsLayout, mut out: draw.marks.Out, cx: widget.core.Cx
         let own = l.heads[k]
         let .Some(head) = own.head else { continue }
         let .Some(cue) = own.cue else { continue }
-        if BarTarget.Head(head).key() != hover { continue }
+        if Target.Head(head).key() != hover { continue }
         widget.core.draw_sort_arrow(mut out, draw.marks.Key.of(("bars", "head cue", k)), draw.marks.Point { x: cue.0, y }, cue.1 is .Descending, cx.styles.table.tertiary_mark, cx)
     }
 }
 
-priv fn draw_legends(l: BarsLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_legends(l: Layout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let note = layout_note(l)
     if l.legend_note is .Some(band) {
         let d = draw.marks.Digest.new()

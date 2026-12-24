@@ -27,16 +27,16 @@ pub enum Tree { Branches(Vec<Branch>), NotRecorded(value.Reason) }
 @derive(Eq)
 pub struct Upgrades { pub hour: i32, pub lead: LeadLine, pub tree: Tree }
 @derive(Eq)
-pub struct UpgradesRefused { pub why: str }
+pub struct Refused { pub why: str }
 
 /// Makes a tree. It is refused when an upgrade holds more levels than it has, or when two are in work.
-pub fn Upgrades.of(hour: i32, move lead: LeadLine, move tree: Tree) -> Upgrades fails { UpgradesRefused } {
+pub fn Upgrades.of(hour: i32, move lead: LeadLine, move tree: Tree) -> Upgrades fails { Refused } {
     let working: u64 = 0
     if tree is .Branches(branches) { for branch in branches { for own in branch.upgrades {
-        if own.held.count() is .Some(held) { if held > own.levels.to_u64() { fail UpgradesRefused { why: "the upgrade ${own.key} holds more levels than it has" } } }
+        if own.held.count() is .Some(held) { if held > own.levels.to_u64() { fail Refused { why: "the upgrade ${own.key} holds more levels than it has" } } }
         if own.work is .Some(_) { working += 1 }
     } } }
-    if working > 1 { fail UpgradesRefused { why: "an agency works on one upgrade at a time, and the tree holds more than one in progress" } }
+    if working > 1 { fail Refused { why: "an agency works on one upgrade at a time, and the tree holds more than one in progress" } }
     Upgrades { hour, lead, tree }
 }
 pub fn Held.count(held: Held) -> Option<u64> { if held is .Levels(levels) { .Some(levels.len()) } else { .None } }
@@ -49,13 +49,13 @@ pub fn Work.fraction(work: Work) -> Option<f32> {
 }
 
 /// The tree of this hour and of the next. `stamp`: another one for another tree.
-pub struct UpgradesGiven { pub now: Upgrades, pub next: Option<Upgrades> = .None, pub stamp: draw.marks.Stamp }
+pub struct Given { pub now: Upgrades, pub next: Option<Upgrades> = .None, pub stamp: draw.marks.Stamp }
 /// For `WidgetGiven.data`.
-pub fn UpgradesGiven.picture(given: UpgradesGiven) -> draw.marks.Stamp { given.stamp }
+pub fn Given.picture(given: Given) -> draw.marks.Stamp { given.stamp }
 /// A place that can be pointed at. An upgrade has the keys of its branch and its own.
 @derive(Eq)
-pub enum UpgradesTarget { Lead, Latest, Branch(str), Upgrade(str, str) }
-pub fn UpgradesTarget.key(target: UpgradesTarget) -> draw.marks.Key {
+pub enum Target { Lead, Latest, Branch(str), Upgrade(str, str) }
+pub fn Target.key(target: Target) -> draw.marks.Key {
     let digest = widget.family.place_digest(match target { .Lead => 0, .Latest => 1, .Branch(_) => 2, .Upgrade(_, _) => 3 })
     match target { .Lead | .Latest => {}, .Branch(key) => digest.text(key), .Upgrade(branch, key) => { digest.text(branch); digest.text(key) } }
     widget.family.finish_place(digest)
@@ -84,7 +84,7 @@ priv fn working_of(tree: Tree) -> Option<(u64, u64)> {
     .None
 }
 /// How much of the same level is done at the next hour.
-priv fn next_fraction(given: UpgradesGiven) -> Option<f32> {
+priv fn next_fraction(given: Given) -> Option<f32> {
     let .Some(after) = given.next else { return .None }
     let .Some(at) = working_of(given.now.tree) else { return .None }
     let .Some(then_at) = working_of(after.tree) else { return .None }

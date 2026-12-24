@@ -137,7 +137,7 @@ pub fn meters(d: &mut Draws, given: &mut Given, out: &mut String) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
         let world = a_world(d);
         let mut gone = d.below(12);
-        let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: false };
+        let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: false, start: None };
         drive::<Meters>(d, given, out, &around, |d, hour, _| {
             if d.one_in(3) { gone = d.below(12); }
             let model = a_model(d, &world, gone, hour);

@@ -13,7 +13,7 @@ priv enum CardMark {
     /// What follows turns over around a point when a change changes its direction, until `Unflip`.
     Flip { about: draw.marks.Point, is_up: bool }
     Unflip
-    Meter(widget.meter.MeterLaid)
+    Meter(widget.meter.Laid)
 }
 /// A part laid out: its marks and the facts they show, each with its number among all of them, and what is said of it.
 priv struct CardLaid { marks: Vec<(u64, CardMark)> = [], shows: Vec<(str, widget.family.Shown)> = [], seen: widget.core.Seen, name: str = "", printed: str = "", spoken: str = "" }
@@ -24,7 +24,7 @@ priv fn put(mut pen: CardPen, move mark: CardMark) {
     pen.laid.marks.push((pen.count, mark))
     pen.count += 1
 }
-priv fn put_meter(mut pen: CardPen, move row: widget.meter.MeterLaid) {
+priv fn put_meter(mut pen: CardPen, move row: widget.meter.Laid) {
     for own in row.shows { pen.laid.shows.push((own.1.clone(), own.2)) }
     put(mut pen, .Meter(row))
 }
@@ -112,6 +112,6 @@ priv fn put_divider(mut pen: CardPen, x0: f32, x1: f32, height: f32, cx: widget.
 priv fn half(x: f32) -> f32 { draw.marks.midpoint(x, 0.0) }
 priv fn line_height(font: draw.style.TypeRole, cx: widget.core.Cx) -> f32 { cx.letters(font).line_height }
 /// The columns of a meter that is only a track with or without its figure.
-priv fn bare_columns(figure: f32, height: f32, is_open: bool) -> widget.meter.MeterColumns { widget.meter.MeterColumns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name: 0.0, figure, note: 0.0, height, has_sub: false, is_joined: false, is_open } }
+priv fn bare_columns(figure: f32, height: f32, is_open: bool) -> widget.meter.Columns { widget.meter.Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name: 0.0, figure, note: 0.0, height, has_sub: false, is_joined: false, is_open } }
 /// The span to lay a bare meter out in so that its track covers this one.
 priv fn track_span(x0: f32, x1: f32, figure: f32, cx: widget.core.Cx) -> (f32, f32) { (x0 - cx.styles.meter.name_gap, if figure > 0.0 { x1 } else { x1 + cx.styles.meter.figure_gap }) }

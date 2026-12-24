@@ -4,7 +4,7 @@ namespace widget.meter
 /// Which columns a list of meters needs at all.
 @derive(Copy, Eq)
 pub struct Presence { pub media: bool = false, pub pair: bool = false, pub sub: bool = false, pub note: bool = false }
-pub fn Presence.of(rows: [MeterRow]) -> Presence {
+pub fn Presence.of(rows: [Row]) -> Presence {
     let own = Presence {}
     for row in rows {
         if row.who.art is .Some(_) { own.media = true }
@@ -19,7 +19,7 @@ pub fn Presence.of(rows: [MeterRow]) -> Presence {
 /// How wide each column is. `is_short`: notes are written short. `is_joined`: the note stands behind the figure. `is_open`: the
 /// widget is expanded and its tracks are thicker.
 @derive(Copy, Eq)
-pub struct MeterColumns {
+pub struct Columns {
     pub media: (f32, f32)
     pub pair: f32
     pub owner: f32
@@ -36,25 +36,25 @@ pub struct MeterColumns {
 }
 /// What the widest text of each column needs. `least`: what names beside flags need so that they can be told apart.
 @derive(Copy, Eq)
-pub struct MeterWidths { figure: f32 = 0.0f32, name: f32 = 0.0f32, least: f32 = 0.0f32, owner: f32 = 0.0f32, owner_least: f32 = 0.0f32, sub: f32 = 0.0f32, joined: f32 = 0.0f32, note: f32 = 0.0f32, flags: bool = false }
+pub struct Widths { figure: f32 = 0.0f32, name: f32 = 0.0f32, least: f32 = 0.0f32, owner: f32 = 0.0f32, owner_least: f32 = 0.0f32, sub: f32 = 0.0f32, joined: f32 = 0.0f32, note: f32 = 0.0f32, flags: bool = false }
 
 priv const JOIN: str = " · "
 priv const PAIRED: str = "→"
 /// The name in the column of names, if its flag stands before it.
-pub fn flagged_name(row: MeterRow) -> Option<value.Value<value.Text>> {
+pub fn flagged_name(row: Row) -> Option<value.Value<value.Text>> {
     let art = if row.pair is .Some(own) { own.art.clone() } else { row.who.art.clone() }
     if !(art is .Some(own) && own.is_flag()) { return .None }
     .Some(if row.pair is .Some(own) { own.name.clone() } else { row.who.name.clone() })
 }
-priv fn column_name(row: MeterRow) -> str needs { value.missing.Met } { widget.family.name_text(if row.pair is .Some(own) { own.name } else { row.who.name }).drawn }
-pub fn figure_width(facts: MeterFacts, row: MeterRow, spec: MeterSpec, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+priv fn column_name(row: Row) -> str needs { value.missing.Met } { widget.family.name_text(if row.pair is .Some(own) { own.name } else { row.who.name }).drawn }
+pub fn figure_width(facts: Facts, row: Row, spec: Spec, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let text = facts.figure.text
     if text.look.is_missing() { cx.width(text.drawn, cx.styles.missing.not_applicable_font) } else { cx.width(meter_printed(facts, row, spec).drawn, cx.styles.meter.figure_font) }
 }
 /// `at`: the rows that count, none of them a heading or a chip. `facts`: of all rows.
-pub fn MeterWidths.of(rows: [MeterRow], facts: [Option<MeterFacts>], at: [u64], spec: MeterSpec, cx: widget.core.Cx) -> MeterWidths needs { draw.text.Measure, value.missing.Met } {
+pub fn Widths.of(rows: [Row], facts: [Option<Facts>], at: [u64], spec: Spec, cx: widget.core.Cx) -> Widths needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.meter
-    let own = MeterWidths { flags: !at.is_empty() }
+    let own = Widths { flags: !at.is_empty() }
     let flagged: Vec<str> = []
     let owners: Vec<str> = []
     for i in at {
@@ -82,17 +82,17 @@ priv fn least_track(room: f32, cx: widget.core.Cx) -> f32 {
     let f = cx.styles.frame
     f.named_plot_least.min((room * f.plot_least_ratio).floor()).max(f.plot_least)
 }
-pub fn MeterWidths.name_column(own: MeterWidths, room: f32, cx: widget.core.Cx) -> f32 {
+pub fn Widths.name_column(own: Widths, room: f32, cx: widget.core.Cx) -> f32 {
     let keep = least_track(room, cx)
     let is_named = !own.flags || cx.names && own.least.ceil() <= room - keep
     widget.core.label_beside(room, if is_named { own.name.max(own.sub) } else { own.sub }, if own.flags { keep } else { cx.styles.frame.plot_least })
 }
-priv fn MeterWidths.owner_column(own: MeterWidths, room: f32, name: f32, cx: widget.core.Cx) -> f32 {
+priv fn Widths.owner_column(own: Widths, room: f32, name: f32, cx: widget.core.Cx) -> f32 {
     let keep = least_track(room, cx)
     let left = room - name - cx.styles.meter.media_gap
     if !cx.names || own.owner <= 0.0 || own.owner_least.ceil() > left - keep { 0.0 } else { widget.core.label_beside(left, own.owner, keep) }
 }
-pub fn MeterColumns.fit(presence: Presence, widths: MeterWidths, width: f32, spec: MeterSpec, cx: widget.core.Cx) -> MeterColumns needs { draw.text.Measure } {
+pub fn Columns.fit(presence: Presence, widths: Widths, width: f32, spec: Spec, cx: widget.core.Cx) -> Columns needs { draw.text.Measure } {
     let st = cx.styles.meter
     let media: (f32, f32) = if !presence.media { (0.0, 0.0) } else if spec.media is .Flag { (st.flag_w, st.flag_h) } else { (st.art_size, st.art_size) }
     let pair: f32 = if presence.pair { st.pair_gap + cx.width(PAIRED, st.name_font) + st.pair_gap + media.0 } else { 0.0 }
@@ -106,10 +106,10 @@ pub fn MeterColumns.fit(presence: Presence, widths: MeterWidths, width: f32, spe
     let room = (width - st.pad_x - st.pad_x).max(0.0) - media_room - pair - st.name_gap - st.figure_gap - figure - note_room
     let name = widths.name_column(room, cx)
     let has_sub = presence.sub && spec.height is .Regular
-    MeterColumns { media, pair, owner: if presence.pair { widths.owner_column(room, name, cx) } else { 0.0 }, name, figure, note, height: if spec.height is .Compact { st.compact_row_height } else if has_sub { st.sub_row_height } else { st.row_height }, has_sub, is_joined }
+    Columns { media, pair, owner: if presence.pair { widths.owner_column(room, name, cx) } else { 0.0 }, name, figure, note, height: if spec.height is .Compact { st.compact_row_height } else if has_sub { st.sub_row_height } else { st.row_height }, has_sub, is_joined }
 }
 
-pub enum MeterMark {
+pub enum Mark {
     Track { rect: draw.marks.Rect, radius: f32, ink: draw.marks.Rgba }
     Fill { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
     Rule { x: draw.marks.Tween<f32>, y0: f32, y1: f32, width: f32, ink: draw.marks.Rgba }
@@ -118,17 +118,17 @@ pub enum MeterMark {
     Sign { rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba }
 }
 /// A row's marks and the facts they show, each with its number among all of them, and what is said of it.
-pub struct MeterLaid { pub marks: Vec<(u64, MeterMark)> = [], pub shows: Vec<(u64, str, widget.family.Shown)> = [], pub seen: widget.core.Seen, pub name: str = "", pub printed: str = "", pub spoken: str = "" }
+pub struct Laid { pub marks: Vec<(u64, Mark)> = [], pub shows: Vec<(u64, str, widget.family.Shown)> = [], pub seen: widget.core.Seen, pub name: str = "", pub printed: str = "", pub spoken: str = "" }
 /// Whether some of its words are cut or left out.
-pub fn MeterLaid.is_cut(own: MeterLaid) -> bool { for mark in own.marks { if mark.1 is .Words { line, .. } { if line.truncated || line.glyphs.is_empty() { return true } } }; false }
+pub fn Laid.is_cut(own: Laid) -> bool { for mark in own.marks { if mark.1 is .Words { line, .. } { if line.truncated || line.glyphs.is_empty() { return true } } }; false }
 
 /// The track of a row, for something that writes its figure itself.
-pub fn MeterLaid.track_only(own: MeterLaid) -> MeterLaid { own.kept({ mark => mark is .Track { .. } | .Fill { .. } | .Rule { .. } }, { fact => fact == FACT_FILL || fact.starts_with(FACT_TICK) }) }
+pub fn Laid.track_only(own: Laid) -> Laid { own.kept({ mark => mark is .Track { .. } | .Fill { .. } | .Rule { .. } }, { fact => fact == FACT_FILL || fact.starts_with(FACT_TICK) }) }
 /// The row without names and pictures, for something that has them already.
-pub fn MeterLaid.without_name(own: MeterLaid) -> MeterLaid { own.kept({ mark => !(mark is .Words { line, .. } && line.glyphs.is_empty()) }, { fact => !(fact == "name" || fact == "pair" || fact == "sub" || fact == "art" || fact == "pair art") }) }
+pub fn Laid.without_name(own: Laid) -> Laid { own.kept({ mark => !(mark is .Words { line, .. } && line.glyphs.is_empty()) }, { fact => !(fact == "name" || fact == "pair" || fact == "sub" || fact == "art" || fact == "pair art") }) }
 /// Only some of its marks and facts, numbered anew.
-priv fn MeterLaid.kept(own: MeterLaid, keeps: MeterMark -> bool, tells: str -> bool) -> MeterLaid {
-    let out = MeterLaid { seen: widget.core.Seen.new(), name: own.name.clone(), printed: own.printed.clone(), spoken: own.spoken.clone() }
+priv fn Laid.kept(own: Laid, keeps: Mark -> bool, tells: str -> bool) -> Laid {
+    let out = Laid { seen: widget.core.Seen.new(), name: own.name.clone(), printed: own.printed.clone(), spoken: own.spoken.clone() }
     out.seen.extend(own.seen)
     let (m, s, n) = (0u64, 0u64, 0u64)
     while m < own.marks.len() || s < own.shows.len() {
@@ -144,9 +144,9 @@ priv fn MeterLaid.kept(own: MeterLaid, keeps: MeterMark -> bool, tells: str -> b
 }
 
 /// A row on its way.
-priv struct MeterPen { row: MeterLaid, height: f32, names: widget.core.FlagSet, count: u64 = 0 }
-priv fn MeterPen.new(height: f32, names: widget.core.FlagSet) -> MeterPen { MeterPen { row: MeterLaid { seen: widget.core.Seen.new() }, height, names } }
-priv fn MeterPen.push(mut pen: MeterPen, move mark: MeterMark) {
+priv struct MeterPen { row: Laid, height: f32, names: widget.core.FlagSet, count: u64 = 0 }
+priv fn MeterPen.new(height: f32, names: widget.core.FlagSet) -> MeterPen { MeterPen { row: Laid { seen: widget.core.Seen.new() }, height, names } }
+priv fn MeterPen.push(mut pen: MeterPen, move mark: Mark) {
     pen.row.marks.push((pen.count, mark))
     pen.count += 1
 }
@@ -167,7 +167,7 @@ priv struct Wording { of: widget.core.Of, fact: str, font: draw.style.TypeRole, 
 /// Writes words into their room. Answers where they end.
 priv fn MeterPen.words(mut pen: MeterPen, x: f32, room: f32, dy: f32, text: value.format.Formatted, how: Wording, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
     let line = cx.fit_beside(text.drawn, how.font, room.max(0.0), how.has_flag, pen.names) ?? cx.shape("", how.font, .Some(0.0))
-    if !line.truncated && !line.glyphs.is_empty() { pen.row.seen.shows(how.of.clone(), text.drawn) }
+    if !line.truncated && !line.glyphs.is_empty() { pen.row.seen.shows(how.of, text.drawn) }
     let end = x + line.width
     pen.text(x, dy, line, if text.look.is_missing() { cx.ink(cx.styles.meter.missing_ink) } else { how.ink })
     pen.shows(how.fact, widget.family.Shown.of(text.look))
@@ -175,12 +175,12 @@ priv fn MeterPen.words(mut pen: MeterPen, x: f32, room: f32, dy: f32, text: valu
 }
 priv fn of_fact(fact: str) -> widget.core.Of { if fact == "name" { widget.core.Of.name() } else if fact == "sub" { widget.core.Of.sub() } else { widget.core.Of.field(fact) } }
 priv fn has_flag(art: Option<value.Art>) -> bool { if art is .Some(own) { own.is_flag() } else { false } }
-priv fn art_radius(spec: MeterSpec, cx: widget.core.Cx) -> f32 { if spec.media is .Picture { cx.styles.meter.art_radius } else { cx.flag_radius() } }
+priv fn art_radius(spec: Spec, cx: widget.core.Cx) -> f32 { if spec.media is .Picture { cx.styles.meter.art_radius } else { cx.flag_radius() } }
 priv fn unclamped(place: value.Value<value.number.Ratio>) -> Option<f64> { if place.figure() is .Some(x) { .Some(x.to_f64()) } else { .None } }
 priv fn filled_to(fill: value.Value<value.number.Ratio>) -> Option<f64> { if unclamped(fill) is .Some(x) { .Some(x.clamp(0.0, 1.0)) } else { .None } }
 
 /// Lays out a row with a track between `span`. `next`: the same row at the next hour.
-pub fn place_meter(row: MeterRow, facts: MeterFacts, next: Option<MeterFacts>, span: (f32, f32), columns: MeterColumns, spec: MeterSpec, cx: widget.core.Cx) -> MeterLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+pub fn place_meter(row: Row, facts: Facts, next: Option<Facts>, span: (f32, f32), columns: Columns, spec: Spec, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.meter
     let height = columns.height
     let mid = draw.marks.midpoint(height, 0.0)
@@ -268,7 +268,7 @@ pub fn place_meter(row: MeterRow, facts: MeterFacts, next: Option<MeterFacts>, s
 }
 priv fn along(track: draw.marks.Rect, share: f64) -> f32 { track.x0 + track.width() * share.to_f32() }
 /// The track, how full it is now and at the next hour, and its thresholds.
-priv fn MeterPen.track(mut pen: MeterPen, facts: MeterFacts, next: Option<MeterFacts>, track: draw.marks.Rect, round: f32, mid: f32, cx: widget.core.Cx) {
+priv fn MeterPen.track(mut pen: MeterPen, facts: Facts, next: Option<Facts>, track: draw.marks.Rect, round: f32, mid: f32, cx: widget.core.Cx) {
     let st = cx.styles.meter
     let shown = shown_ratio(facts.fill)
     let .Some(now) = filled_to(facts.fill) else {
@@ -304,7 +304,7 @@ priv fn chip_look(room: f32, cx: widget.core.Cx) -> ChipLook {
     let st = cx.styles.meter
     ChipLook { owner: room >= st.chip_owner_min_width, names: room >= st.chip_names_min_width, words: room >= st.chip_date_min_width }
 }
-priv fn chip_width(row: MeterRow, words: value.Value<value.Text>, spec: MeterSpec, look: ChipLook, media: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+priv fn chip_width(row: Row, words: value.Value<value.Text>, spec: Spec, look: ChipLook, media: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.meter
     let name: f32 = 0.0
     if look.names { if row.pair is .Some(pair) { name = st.media_gap + cx.width(widget.family.name_text(pair.name).drawn, st.name_font) } }
@@ -312,7 +312,7 @@ priv fn chip_width(row: MeterRow, words: value.Value<value.Text>, spec: MeterSpe
     (media + name + said).ceil()
 }
 /// `owner`: the room for the picture and the name of the line.
-priv fn place_chip(row: MeterRow, facts: MeterFacts, spot: ChipSpot, owner: (f32, f32), columns: MeterColumns, spec: MeterSpec, cx: widget.core.Cx) -> MeterLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+priv fn place_chip(row: Row, facts: Facts, spot: ChipSpot, owner: (f32, f32), columns: Columns, spec: Spec, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.meter
     let pen = MeterPen.new(columns.height, columns.chip_names)
     let radius = art_radius(spec, cx)
@@ -335,7 +335,7 @@ priv fn place_chip(row: MeterRow, facts: MeterFacts, spot: ChipSpot, owner: (f32
     pen.row
 }
 /// `folded`: whether the rows below it are folded, where a click can do that.
-priv fn place_heading(row: MeterRow, span: (f32, f32), height: f32, folded: Option<bool>, cx: widget.core.Cx) -> MeterLaid needs { draw.text.Measure, value.missing.Met } {
+priv fn place_heading(row: Row, span: (f32, f32), height: f32, folded: Option<bool>, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.meter
     let pen = MeterPen.new(height, .Named)
     let (x, right) = span
@@ -362,7 +362,7 @@ priv fn place_heading(row: MeterRow, span: (f32, f32), height: f32, folded: Opti
 }
 
 /// Draws a row. `within`: the slot of the row, on which its track fills by itself.
-pub fn draw_meter_row(row: MeterLaid, key: draw.marks.Key, within: Option<draw.marks.Key>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+pub fn draw_meter_row(row: Laid, key: draw.marks.Key, within: Option<draw.marks.Key>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     for own in row.marks {
         let k = key.child(own.0)
         match own.1 {
@@ -380,7 +380,7 @@ pub fn draw_meter_row(row: MeterLaid, key: draw.marks.Key, within: Option<draw.m
     }
 }
 /// All that can be seen of a row, for the stamp of the part that draws it.
-pub fn feed_meter_row(row: MeterLaid, mut d: draw.marks.Digest) {
+pub fn feed_meter_row(row: Laid, mut d: draw.marks.Digest) {
     for own in row.marks {
         d.u64(own.0)
         match own.1 {

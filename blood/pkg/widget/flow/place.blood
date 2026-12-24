@@ -17,12 +17,12 @@ priv enum FlowMark {
 priv struct Numbered { at: u64, mark: FlowMark }
 
 /// Where something that was not there before comes from, and the colour it begins with.
-@derive(Eq)
+@derive(Copy, Eq)
 priv struct Enter { from: draw.marks.Rect, tint: Option<[f32; 3]> }
 /// A node or a ribbon. `twin`: whom it is about, for finding it again when a drill-down shows the same ones under other keys.
 /// `row`: the key of the node, or of the only edge of a ribbon. `lit`: marks above the others while it is pointed at.
 priv struct FlowPlaced {
-    target: FlowTarget
+    target: Target
     id: str
     group: draw.marks.Key
     marks: Vec<Numbered>
@@ -50,7 +50,7 @@ priv fn placed_ink(p: FlowPlaced) -> Option<draw.marks.Rgba> {
     .None
 }
 
-priv fn node_stamp(node: FlowNode) -> draw.marks.Stamp {
+priv fn node_stamp(node: Node) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     let art: Option<str> = if node.art is .Some(own) { .Some(own.handle.clone()) } else { .None }
     widget.family.feed_name(node.name, mut d)
@@ -60,7 +60,7 @@ priv fn node_stamp(node: FlowNode) -> draw.marks.Stamp {
     if node.total is .Some(own) { widget.family.feed_figure(own, mut d) }
     d.stamp()
 }
-priv fn edge_stamp(edge: FlowEdge) -> draw.marks.Stamp {
+priv fn edge_stamp(edge: Edge) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     widget.family.feed_figure(edge.amount, mut d)
     for part in edge.parts { if part is .Some(own) { widget.family.feed_figure(own, mut d) } else { d.u8(9) } }
@@ -91,9 +91,8 @@ priv struct Ahead { geo: FlowGeo, reading: Reading }
 @derive(Copy, Eq)
 priv enum Lens { Entry(u64), Link(u64) }
 /// All that placing a node or a ribbon reads.
-@derive(Copy)
 priv struct FlowCx {
-    given: view FlowGiven
+    given: view Given
     ix: view FlowIndex
     next_ix: view Option<FlowIndex>
     plan: view Plan
@@ -132,7 +131,7 @@ priv fn place_node(c: FlowCx, i: u64, cx: widget.core.Cx) -> FlowPlaced needs { 
     let g = c.geo.nodes[i]
     let read = c.now.entries[i]
     let (x, w) = (column_bar(c.columns, entry.side), bar_width(entry.side, cx))
-    let target = FlowTarget.Node(entry.end.clone())
+    let target = Target.Node(entry.end.clone())
     let id = target.id()
     let pen = FlowPen.new(id)
     let is_others = entry.end is .Others(_)
@@ -418,7 +417,7 @@ priv fn place_link(c: FlowCx, l: u64, cx: widget.core.Cx) -> Option<FlowPlaced> 
 priv fn edge_line(e: BandEnds, width: f32, is_lower: bool) -> BandEnds { if is_lower { BandEnds { a: e.a + e.width - width, b: e.b + e.width - width, width } } else { BandEnds { width, ..e } } }
 priv fn ink_at(c: draw.marks.Rgba, opacity: f32) -> draw.marks.Rgba { c.with_alpha(c.a().to_f32() / 255.0 * opacity) }
 /// The colour of a part of a ribbon: its own, or the sender's, every other one softer.
-priv fn stripe_ink(c: FlowCx, from: u64, part: FlowPart, n: u64, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
+priv fn stripe_ink(c: FlowCx, from: u64, part: Part, n: u64, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } {
     if c.given.now.spec.tint is .Own { return if part_paint(part, c.parts) is .Some(paint) { paint.colour(cx.tokens) } else { cx.ink(cx.styles.flow.ribbon_mark) } }
     let base = band_ink(c, from, cx)
     if n % 2 == 1 { widget.core.mix(base, cx.ink(cx.styles.time_chart.soft_tint), cx.styles.time_chart.soft_ratio) } else { base }

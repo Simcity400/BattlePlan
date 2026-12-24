@@ -11,7 +11,7 @@ priv struct Link { from: u64, to: u64, edges: Vec<u64> }
 priv struct Plan { entries: Vec<Entry>, links: Vec<Link>, cut: Option<u64> }
 priv fn plan_position(plan: Plan, end: End) -> Option<u64> { plan.entries.find_index { own => own.end == end } }
 priv fn plan_ends(plan: Plan) -> Vec<End> { [own.end.clone() for own in plan.entries] }
-priv fn link_target(plan: Plan, link: Link) -> FlowTarget { .Ribbon(plan.entries[link.from].end.clone(), plan.entries[link.to].end.clone()) }
+priv fn link_target(plan: Plan, link: Link) -> Target { .Ribbon(plan.entries[link.from].end.clone(), plan.entries[link.to].end.clone()) }
 
 /// How many nodes with a line of letters each have room above each other.
 priv fn slot_count(viewport: f32, cx: widget.core.Cx) -> u64 {

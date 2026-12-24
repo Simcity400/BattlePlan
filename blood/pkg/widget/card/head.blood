@@ -193,7 +193,7 @@ priv fn figure_places(card: Card, left: f32, right: f32, height: f32, cx: widget
 }
 
 /// `column`: how wide one of two columns of rows is, where there are two.
-priv fn lay_head(given: CardGiven, body: draw.marks.Rect, column: Option<f32>, list: widget.core.ListState, cx: widget.core.Cx) -> CardHead needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+priv fn lay_head(given: Given, body: draw.marks.Rect, column: Option<f32>, list: widget.core.ListState, cx: widget.core.Cx) -> CardHead needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.card
     let card = given.now
     let (left, right) = lane_of(body, st.row_max_width, cx)
@@ -219,7 +219,7 @@ priv fn lay_head(given: CardGiven, body: draw.marks.Rect, column: Option<f32>, l
         head.flag = .Some((rect, art.short.clone(), pen.laid))
     } }
     for k in 0..card.heroes.len() {
-        let key = CardTarget.Hero(card.heroes[k].key.clone()).key()
+        let key = Target.Hero(card.heroes[k].key.clone()).key()
         let rect = places.heroes[k]
         head.heroes.push(HeroPlaced { key: card.heroes[k].key.clone(), rect, is_focused: list.keyboard && list.focus == .Some(key), is_hovered: list.hover == .Some(key), laid: draw_hero(card.heroes[k], card.spec, rect, size, given.is_expanded, cx) })
     }
@@ -286,7 +286,7 @@ priv fn draw_battles(mut pen: CardPen, text: value.format.Formatted, left: f32, 
     }
     tell(mut pen, FACT_FIGURE, widget.family.Shown.of(text.look))
 }
-priv fn draw_profile_meter(mut pen: CardPen, given: CardGiven, span: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+priv fn draw_profile_meter(mut pen: CardPen, given: Given, span: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.card
     let meters = given.now.meters
     let row = meters.rows[0]
@@ -298,13 +298,13 @@ priv fn draw_profile_meter(mut pen: CardPen, given: CardGiven, span: draw.marks.
     put_meter(mut pen, laid.without_name())
 }
 /// The same meter at the next hour.
-priv fn later_meter(given: CardGiven, key: value.RowKey) -> Option<widget.meter.MeterFacts> needs { value.missing.Met } {
+priv fn later_meter(given: Given, key: value.RowKey) -> Option<widget.meter.Facts> needs { value.missing.Met } {
     let .Some(next) = given.next else { return .None }
     let .Some(at) = next.meters.position(key) else { return .None }
     .Some(widget.meter.meter_facts(next.meters, at))
 }
 
-priv fn draw_hero(hero: Hero, spec: CardSpec, rect: draw.marks.Rect, size: widget.core.Size, is_expanded: bool, cx: widget.core.Cx) -> CardLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+priv fn draw_hero(hero: Hero, spec: Spec, rect: draw.marks.Rect, size: widget.core.Size, is_expanded: bool, cx: widget.core.Cx) -> CardLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let said = hero_said(hero, spec)
     let pen = new_pen()
     match hero.look {

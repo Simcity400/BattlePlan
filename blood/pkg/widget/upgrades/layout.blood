@@ -19,9 +19,9 @@ priv fn sizes_of(width: Width, st: draw.style.UpgradesStyle) -> Sizes {
 @derive(Copy, Eq)
 priv struct UpgradeSlot { art: draw.marks.Rect, name: (f32, f32), hit: draw.marks.Rect }
 priv struct BranchRow { top: f32, height: f32, label: draw.marks.Rect, tally: Option<draw.marks.Rect>, slots: Vec<UpgradeSlot> }
-priv struct Stop { target: UpgradesTarget, top: f32, height: f32, name: str }
+priv struct Stop { target: Target, top: f32, height: f32, name: str }
 /// What was laid out, for drawing, inputs and hover cards. Rectangles are where they are before anything is scrolled.
-pub struct UpgradesLayout {
+pub struct Layout {
     pub body: draw.marks.Rect
     priv width: Width
     priv sizes: Sizes
@@ -44,7 +44,7 @@ pub struct UpgradesLayout {
     priv lit: Option<draw.marks.Key>
     priv focus: Option<draw.marks.Key>
 }
-priv fn offset_of(l: UpgradesLayout) -> f32 { l.body.y0 - l.scroll }
+priv fn offset_of(l: Layout) -> f32 { l.body.y0 - l.scroll }
 priv fn half(x: f32) -> f32 { draw.marks.midpoint(x, 0.0) }
 priv fn line_height(font: draw.style.TypeRole, cx: widget.core.Cx) -> f32 { cx.letters(font).line_height }
 /// Lines of this height one below the other, in the middle of a row: the top and the height of each.
@@ -55,7 +55,7 @@ priv fn lines_in(top: f32, height: f32, lines: u64, line: f32, gap: f32) -> Vec<
 }
 
 /// Lays the body out. It fills whatever room there is, so its letters grow with an expanded widget.
-pub fn lay_upgrades(given: UpgradesGiven, room: widget.core.BodyGiven, cx: widget.core.Cx) -> (widget.core.BodyLaid, UpgradesLayout) needs { draw.text.Measure, value.missing.Met } {
+pub fn lay_upgrades(given: Given, room: widget.core.BodyGiven, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.upgrades
     let now = given.now
     let body = room.rect
@@ -91,11 +91,11 @@ pub fn lay_upgrades(given: UpgradesGiven, room: widget.core.BodyGiven, cx: widge
         }
     }
     let tops = [own.top for own in stops]
-    let l = UpgradesLayout { body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next: next_fraction(given), stops, tops, lit: .None, focus: .None }
-    l.scroll = widget.core.Rows.track(UpgradeRows { laid: l }).held(room.list.scroll.at())
-    l.lit = room.list.pointed(UpgradeRows { laid: l })
+    let l = Layout { body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next: next_fraction(given), stops, tops, lit: .None, focus: .None }
+    l.scroll = widget.core.Rows.track(Rows { laid: l }).held(room.list.scroll.at())
+    l.lit = room.list.pointed(Rows { laid: l })
     l.focus = if room.list.keyboard && room.list.focused { room.list.focus } else { .None }
-    (widget.core.BodyLaid { list: .Some(room.list.settled(UpgradeRows { laid: l })), natural: .Some(widget.core.Natural {}) }, l)
+    (widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), natural: .Some(widget.core.Natural {}) }, l)
 }
 /// The words as far as there is room, cut off at a letter.
 priv fn cut_line(words: str, font: draw.style.TypeRole, room: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if words.is_empty() || room <= 0.0 { cx.shape("", font, .Some(0.0)) } else { cx.shape(words, font, .Some(room)) } }

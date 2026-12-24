@@ -27,7 +27,7 @@ pub struct SampleCount { pub label: str, pub one: str, pub many: str }
 priv const NO_SIDES: (str, str) = ("", "")
 /// All that is said of the bars besides their rows.
 @derive(Eq)
-pub struct BarsSpec {
+pub struct Spec {
     pub form: Form
     /// What the figures are, and how they are written.
     pub label: str = ""
@@ -122,13 +122,13 @@ pub struct BarRow {
     pub inflow: Option<value.Value<value.number.Fixed>> = .None
     pub outflow: Option<value.Value<value.number.Fixed>> = .None
     pub caption: Option<value.Value<value.Text>> = .None
-    /// One for each of `BarsSpec.parts`.
+    /// One for each of `Spec.parts`.
     pub parts: Vec<Option<value.Value<value.number.Fixed>>> = []
     pub facts: Vec<RowFact> = []
 }
 /// The bars of one hour.
 @derive(Eq)
-pub struct Bars { pub hour: i32, pub spec: BarsSpec, pub rows: Vec<BarRow> }
+pub struct Bars { pub hour: i32, pub spec: Spec, pub rows: Vec<BarRow> }
 
 pub const NO_NAME: str = "This recording does not hold this name"
 pub const NO_PARTS: str = "The breakdown is not recorded: no parts are declared for it."
@@ -168,12 +168,12 @@ pub fn lower_bounds(figures: [value.Value<value.number.Fixed>]) -> u64 {
 
 /// Why rows cannot be bars. `row` and `column` say where.
 @derive(Eq)
-pub struct BarsRefused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
-priv fn negative(form: Form, row: BarRow, column: str) -> BarsRefused {
-    BarsRefused { why: "row ${game.text.quoted(row.key.text)} holds a negative ${game.text.quoted(column)}, which ${form.name()} bars cannot draw", row: .Some(row.key.clone()), column: .Some(column.clone()) }
+pub struct Refused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
+priv fn negative(form: Form, row: BarRow, column: str) -> Refused {
+    Refused { why: "row ${game.text.quoted(row.key.text)} holds a negative ${game.text.quoted(column)}, which ${form.name()} bars cannot draw", row: .Some(row.key.clone()), column: .Some(column.clone()) }
 }
 priv fn is_negative(figure: Option<value.Value<value.number.Fixed>>) -> bool { if figure is .Some(own) { own.is_below_zero() } else { false } }
-priv fn check_row(spec: BarsSpec, row: BarRow) fails { BarsRefused } {
+priv fn check_row(spec: Spec, row: BarRow) fails { Refused } {
     let form = spec.form
     match form {
         .Race => {
@@ -199,13 +199,13 @@ priv fn check_row(spec: BarsSpec, row: BarRow) fails { BarsRefused } {
     if form.is_shares() && has_part && is_negative(row.figure) { fail negative(form, row, "whole") }
 }
 /// Refuses rows that cannot be drawn: two with one key, or a figure below zero where a bar begins at zero.
-pub fn Bars.check(bars: Bars) fails { BarsRefused } {
+pub fn Bars.check(bars: Bars) fails { Refused } {
     let spec = bars.spec
-    for i in 0..spec.parts.len() { for j in 0..i { if spec.parts[i].key == spec.parts[j].key { fail BarsRefused { why: "the column ${game.text.quoted(spec.parts[i].key)} is declared twice", column: .Some(spec.parts[i].key.clone()) } } } }
+    for i in 0..spec.parts.len() { for j in 0..i { if spec.parts[i].key == spec.parts[j].key { fail Refused { why: "the column ${game.text.quoted(spec.parts[i].key)} is declared twice", column: .Some(spec.parts[i].key.clone()) } } } }
     let seen: Set<str> = Set.new()
     for row in bars.rows {
-        if row.parts.len() != 0 && row.parts.len() != spec.parts.len() { fail BarsRefused { why: "row ${game.text.quoted(row.key.text)} has ${row.parts.len()} parts and not ${spec.parts.len()}", row: .Some(row.key.clone()) } }
-        if !seen.insert(row.key.text.clone()) { fail BarsRefused { why: "two bars rows share the key ${game.text.quoted(row.key.text)}", row: .Some(row.key.clone()) } }
+        if row.parts.len() != 0 && row.parts.len() != spec.parts.len() { fail Refused { why: "row ${game.text.quoted(row.key.text)} has ${row.parts.len()} parts and not ${spec.parts.len()}", row: .Some(row.key.clone()) } }
+        if !seen.insert(row.key.text.clone()) { fail Refused { why: "two bars rows share the key ${game.text.quoted(row.key.text)}", row: .Some(row.key.clone()) } }
         check_row(spec, row)?
     }
 }
@@ -225,7 +225,7 @@ priv fn in_order(rows: [BarRow], order: [u64]) -> Vec<BarRow> { [rows[i].clone()
 
 /// Makes bars of rows. With `sort` they are ranked by their figure: put in order, cut to those that have a place where only
 /// the first are asked for, and numbered; and the bars say why the ranking is not whole.
-pub fn Bars.of(hour: i32, move spec: BarsSpec, move rows: Vec<BarRow>, sort: Option<value.Direction>) -> Bars fails { BarsRefused } {
+pub fn Bars.of(hour: i32, move spec: Spec, move rows: Vec<BarRow>, sort: Option<value.Direction>) -> Bars fails { Refused } {
     let bars = Bars { hour, spec, rows }
     sort_facts(mut bars.rows)
     bars.check()?

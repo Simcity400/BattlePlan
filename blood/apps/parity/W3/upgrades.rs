@@ -141,7 +141,7 @@ pub fn upgrades(d: &mut Draws, given: &mut Given, out: &mut String) {
         let count = world.branches.iter().map(|(_, things)| things.len()).sum::<usize>();
         let mut held: Vec<u32> = (0..count).map(|_| d.below(4) as u32).collect();
         let mut done = d.below(30) as i64;
-        let around = Around { withheld: vec![], history: false };
+        let around = Around { withheld: vec![], history: false, start: None };
         drive::<Upgrades>(d, given, out, &around, |d, hour, _| {
             if count > 0 && d.one_in(3) { let at = d.below(count as u64) as usize; held[at] += 1; }
             done += d.below(3) as i64;
