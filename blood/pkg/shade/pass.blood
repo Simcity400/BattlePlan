@@ -47,6 +47,8 @@ pub struct PassTexture {
 
 /// The words of both stages for one pass, and where everything has its place.
 pub struct PassWords {
+    /// How many numbers of four the vertex stage hands on.
+    handed: u32
     pub vertex: Vec<u8>
     pub pixel: Vec<u8>
     pub places: Places
@@ -102,8 +104,7 @@ priv fn Spirv.tinted(move spirv: Spirv, stage: Stage, location: u32, carried: u3
 /// The final words of both stages. Nothing here needs a card.
 pub fn Compiled.words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
     let words = if ask.sprites { compiled.sprite_words(state, ask)? } else { compiled.plain_words(state, ask)? }
-    let handed = Spirv.read(words.vertex)?.free_location(IN_OUTPUT)
-    if handed > MOST_HANDED { fail ShaderFault { why: "the vertex stage hands $handed values on, and a card is asked for $MOST_HANDED" } }
+    if words.handed > MOST_HANDED { fail ShaderFault { why: "the vertex stage hands ${words.handed} values on, and a card is asked for $MOST_HANDED" } }
     words
 }
 
@@ -137,7 +138,7 @@ priv fn Compiled.plain_words(compiled: Compiled, state: State, ask: PassAsk) -> 
     let has_rows = rows.len() > 0 || has_stream
     let places = compiled.places(has_rows, has_stream)
     PassWords {
-        vertex: vertex.for_driver(places)?.to_bytes(), pixel: pixel.for_driver(places)?.to_bytes()
+        handed: vertex.free_location(IN_OUTPUT), vertex: vertex.for_driver(places)?.to_bytes(), pixel: pixel.for_driver(places)?.to_bytes()
         blocks: compiled.pass_blocks(places, rows), textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places, has_rows, has_stream
     }
 }

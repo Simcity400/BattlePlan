@@ -48,33 +48,44 @@ pub enum CountryModifier { InterceptionDetection, SuperiorityDetection, HomeDefe
 /// The modifiers of all countries at an hour.
 pub struct Countries {
     frame: view record.derive.Frame
-    /// Of each country the slot and what was read of it.
-    rows: Vec<(u32, record.rows.Recorded<Option<[Option<i64>; 10]>>)>
+    /// Of each country the slot and the place of its row, by slot.
+    rows: Vec<(u32, u64)>
+    /// What was read of them, which only the countries are asked for that have planes somewhere.
+    values: record.derive.Column
+    /// What the modifiers mean that are asked for here, by their numbers.
+    definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)>
     features: Option<u32>
 }
 /// Needs `DETECTION_READS`.
 pub fn Countries.read(frame: record.derive.Frame) -> Countries from { frame } fails { record.Invalid } {
     frame.check_reads(DETECTION_NEEDS)?
     let links = record.derive.Links.read(frame)?
-    let countries: Vec<record.tables.domains.presentation.CountryCounterInputRow> = frame.complete()?
-    let rows: Vec<(u32, record.rows.Recorded<Option<[Option<i64>; 10]>>)> = []
-    for row in countries {
-        let slot = known(links.slot(row.country), "country Air modifier owner is unresolved")?
-        if rows.any({ own => own.0 == slot }) { fail record.Invalid { why: "country Air modifier owner is duplicated" } }
-        rows.push((slot, row.air_modifiers))
-    }
-    Countries { frame, rows, features: record.derive.modifiers.features_of(frame) }
+    let countries = frame.loose_column(.CountryCounterInputs, "air_modifiers")?
+    let rows: Vec<(u32, u64)> = Vec.with_capacity(countries.len())
+    for place in 0..countries.len() { rows.push((known(links.slot(countries.keys()[place].low.to_u32()), "country Air modifier owner is unresolved")?, place)) }
+    rows.sort()
+    for at in 1..std.num.max(rows.len(), 1) { if rows[at].0 == rows[at - 1].0 { fail record.Invalid { why: "country Air modifier owner is duplicated" } } }
+    let definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)> = []
+    for key in game.values.native.country.AIR_MODIFIER_KEYS { definitions.push((key, try frame.find_by(key.to_u64()))) }
+    for key in AGAINST { definitions.push((key, try frame.find_by(key.to_u64()))) }
+    Countries { frame, rows, values: countries, definitions, features: record.derive.modifiers.features_of(frame) }
 }
 pub fn Countries.value(countries: Countries, slot: u32, modifier: CountryModifier) -> i64 fails { record.Invalid } {
-    let at = known(countries.rows.find_index({ own => own.0 == slot }), "country Air modifier row is missing")?
-    let .Some(values) = countries.rows[at].1.require("CountryCounterInputs.air_modifiers")? else { fail record.Invalid { why: "country Air modifier accumulator was unreadable" } }
+    let at = countries.rows.view_of().partition_point({ own => own.0 < slot })
+    if at == countries.rows.len() || countries.rows[at].0 != slot { fail record.Invalid { why: "country Air modifier row is missing" } }
+    let told: record.rows.Recorded<Option<[Option<i64>; 10]>> = countries.values.nested(countries.rows[at].1)?
+    let .Some(values) = told.require("CountryCounterInputs.air_modifiers")? else { fail record.Invalid { why: "country Air modifier accumulator was unreadable" } }
     let index = std.arena.Ordinal.index(modifier)
     countries.effective(game.values.native.country.AIR_MODIFIER_KEYS[index], values[index])?
 }
-priv fn Countries.definition(countries: Countries, key: u32) -> record.tables.domains.politics.ModifierDefinitionRow fails { record.Invalid } {
-    let row: Option<record.tables.domains.politics.ModifierDefinitionRow> = countries.frame.find_by(key.to_u64())?
-    let .Some(own) = row else { fail record.Invalid { why: "Air modifier definition $key is missing" } }
-    own
+priv fn Countries.definition(countries: Countries, key: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { countries } fails { record.Invalid } {
+    for at in 0..countries.definitions.len() {
+        if countries.definitions[at].0 != key { continue }
+        let row: view Option<record.tables.domains.politics.ModifierDefinitionRow> = record.derive.kept(countries.definitions[at].1)?
+        let .Some(own) = row else { break }
+        return own
+    }
+    fail record.Invalid { why: "Air modifier definition $key is missing" }
 }
 /// What a raw value counts by the definition of its modifier. Nothing recorded counts 0.
 pub fn Countries.effective(countries: Countries, key: u32, raw: Option<i64>) -> i64 fails { record.Invalid } {

@@ -46,6 +46,11 @@ fn Ties.read(mut ties: Ties, hour: map.hour.Hour, slots: u64, slot_of: u32 -> u3
     ties.are_known = wars && factions && subjects
 }
 
+/// Whether both tell the same of everybody.
+fn Ties.are_same(ties: Ties, other: Ties) -> bool {
+    ties.are_known == other.are_known && ties.wars_are_known == other.wars_are_known && ties.families_are_known == other.families_are_known && ties.slots == other.slots && ties.faction == other.faction && ties.wars == other.wars && ties.subjects == other.subjects
+}
+
 priv fn Ties.read_factions(mut ties: Ties, hour: map.hour.Hour, slot_of: u32 -> u32) -> bool fails { map.hour.Withheld } {
     if hour.seen(.FactionMembers)? != .Complete { return false }
     let members = hour.whole(.FactionMembers)?

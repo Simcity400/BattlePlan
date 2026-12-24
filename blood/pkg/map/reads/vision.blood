@@ -17,18 +17,22 @@ pub struct Vision {
     /// Whether the hour was plain enough to be read straight from its columns.
     pub is_plain: bool
     priv fold: Fold
+    /// What `sides`, `land_levels` and `navy_levels` were made of.
+    priv sides_of: Option<u64>
+    priv land_of: Option<(u64, map.hour.LastChange)>
+    priv navy_of: Option<(u64, map.hour.LastChange)>
 }
 
 priv const NO_LEVEL: i8 = -1
 priv const SHARES: u8 = 1
 priv const FIGHTS: u8 = 2
 
-pub fn Vision.nothing() -> Vision { Vision { seen: map.base.sight.Vision.nothing(), land_levels: [], navy_levels: [], landing_at: [], sides: [], land_settled: false, navy_settled: false, is_plain: false, fold: Fold.new() } }
+pub fn Vision.nothing() -> Vision { Vision { seen: map.base.sight.Vision.nothing(), land_levels: [], navy_levels: [], landing_at: [], sides: [], land_settled: false, navy_settled: false, is_plain: false, fold: Fold.new(), sides_of: .None, land_of: .None, navy_of: .None } }
 
-pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.unit_rules()?, given.fog())? }
+pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.unit_rules()?, given.world.version(), given.fog())? }
 
-fn Vision.read(mut vision: Vision, hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, fog: bool) fails { map.hour.Withheld } {
-    vision.is_plain = vision.fold.read(hour, viewer, rules, fog, mut vision.seen)?
+fn Vision.read(mut vision: Vision, hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, world: u64, fog: bool) fails { map.hour.Withheld } {
+    vision.is_plain = vision.fold.read(hour, viewer, rules, world, fog, mut vision.seen)?
     if !vision.is_plain { vision.seen = seen_by_rules(hour, viewer, rules, fog)? }
     vision.settle(hour)?
 }
@@ -55,27 +59,40 @@ priv fn Vision.settle(mut vision: Vision, hour: map.hour.Hour) fails { map.hour.
     let seen: view map.base.sight.Vision = vision.seen
     vision.navy_settled = seen.fog && seen.undecided is .None && seen.truncated.is_empty()
     vision.land_settled = vision.navy_settled && seen.visibility_gap is .None
-    let most: u64 = 0
-    for slot in seen.shares { most = std.num.max(most, slot.to_u64() + 1) }
-    for slot in seen.wars { most = std.num.max(most, slot.to_u64() + 1) }
-    // A slot beyond all sense belongs to a damaged recording: its questions go the long way.
-    fill(mut vision.sides, std.num.min(most, 65_536), 0u8)
-    for slot in seen.shares { if slot.to_u64() < vision.sides.len() { vision.sides[slot.to_u64()] = SHARES } }
-    for slot in seen.wars { if slot.to_u64() < vision.sides.len() { vision.sides[slot.to_u64()] = vision.sides[slot.to_u64()] | FIGHTS } }
-    vision.land_levels.clear()
-    vision.navy_levels.clear()
+    // The long way says nothing about what it was made of.
+    if !vision.is_plain || vision.sides_of != .Some(vision.fold.friends.version) {
+        vision.sides_of = if vision.is_plain { .Some(vision.fold.friends.version) } else { .None }
+        let most: u64 = 0
+        for slot in seen.shares { most = std.num.max(most, slot.to_u64() + 1) }
+        for slot in seen.wars { most = std.num.max(most, slot.to_u64() + 1) }
+        // A slot beyond all sense belongs to a damaged recording: its questions go the long way.
+        fill(mut vision.sides, std.num.min(most, 65_536), 0u8)
+        for slot in seen.shares { if slot.to_u64() < vision.sides.len() { vision.sides[slot.to_u64()] = SHARES } }
+        for slot in seen.wars { if slot.to_u64() < vision.sides.len() { vision.sides[slot.to_u64()] = vision.sides[slot.to_u64()] | FIGHTS } }
+    }
     vision.landing_at.clear()
     if hour.seen(.Divisions)? is .Complete | .Truncated { .. } {
         let divisions = hour.known(.Divisions)?
-        levels_by_row(divisions, seen.levels, mut vision.land_levels)
+        levels_by_row(divisions, seen.levels, if vision.is_plain { .Some(vision.fold.levels.version) } else { .None }, mut vision.land_of, mut vision.land_levels)?
         fill(mut vision.landing_at, divisions.count, 0u32)
         for one in seen.landing { if divisions.find(record.file.Key { high: 0, low: one.0 }) is .Some(row) { vision.landing_at[row] = one.1 } }
+    } else {
+        vision.land_of = .None
+        vision.land_levels.clear()
     }
-    if hour.seen(.TaskForces)? is .Complete | .Truncated { .. } { levels_by_row(hour.known(.TaskForces)?, seen.levels, mut vision.navy_levels) }
+    if hour.seen(.TaskForces)? is .Complete | .Truncated { .. } { levels_by_row(hour.known(.TaskForces)?, seen.levels, if vision.is_plain { .Some(vision.fold.levels.version) } else { .None }, mut vision.navy_of, mut vision.navy_levels)? } else {
+        vision.navy_of = .None
+        vision.navy_levels.clear()
+    }
 }
 
-/// Both the levels and the rows of the table go by the number of the unit.
-priv fn levels_by_row(units: map.hour.TableAt, levels: [(u64, i8)], mut out: Vec<i8>) {
+/// Both the levels and the rows of the table go by the number of the unit. `version` is that of the levels, `made` what `out` was made of:
+/// with the same levels and rows it stays.
+priv fn levels_by_row(units: map.hour.TableAt, levels: [(u64, i8)], version: Option<u64>, mut made: Option<(u64, map.hour.LastChange)>, mut out: Vec<i8>) fails { map.hour.Withheld } {
+    let grounds: Option<(u64, map.hour.LastChange)> = .None
+    if version is .Some(own) && units.last_change([])? is .Some(change) { grounds = .Some((own, change)) }
+    if grounds is .Some(_) && grounds == made { return }
+    made = grounds
     fill(mut out, units.count, NO_LEVEL)
     let .Some(rows) = units.rows() else { return }
     let next: u64 = 0

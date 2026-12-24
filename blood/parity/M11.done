@@ -1,0 +1,30 @@
+OPEN: a second opening is far slower than the Rust app's, which keeps the interface's windows and sprites on disk (0 to 31 ms of processor time
+      against our 781 to 1,109). It needs content/gui and map/world, which are not this unit's folders. See the last [[cost]] of M11.toml.
+
+commit     compared with the program of 7e1d367642, built from an empty store. d5e859aad2 merged the joined branch (5775ea907d) on top; that changed
+           no file below pkg/content/{gui,texts,layers,parser,script}, pkg/map/gui, pkg/game, pkg/exe or shade/clock.blood. Checks and tests ran
+           on d5e859aad2.
+reference  the example m11 of viewer-window-host beside the crates of 074dbab837. It CALLS the app: Instance, Pool, PointerState, tooltip,
+           pointed_button, list_box_rows, finalize_grid, edit_caret_at, assets_in, place_parts, place_regions, composed_parts and the readers.
+           It REPEATS one thing: the rectangle of a part (`rect_of` in dump.rs), because the app's `part_rect` is private.
+           Made up alike on both sides: flags and shields of countries, pictures put in the place of a sprite's own.
+compiler   v0.0.19 of toolchain/pin.toml. Our patched compiler accepts pkg/map and apps/parity/M11 and passes the same tests.
+where      both programs on Windows on this computer, one after the other; not under Wine.
+reader     no second reader yet.
+
+python apps/parity/M11/compare.py, sixteen parts each, 24 random steps a window, three sizes of the interface
+  the game without mods:                          0 of 386,643 lines differ (5,913 windows and sizes)
+  the mod 1521695605 (219 .gui files of its own): 0 of 423,852 lines differ (6,480)
+  odd12, a mod of ours (odd.py, seed 12) with 10,592 changes in 521 of the game's interface files:
+                                                  0 of 337,018 lines differ (5,235)
+  the last line of each part: "0 differ in 0 of them, 0 of ours more, 0 odd []"
+
+python apps/parity/M11/wrong.py, on parts 1, 3, 4 and 6 of odd12: the program without a changed byte differs nowhere; 18 of 19 wrong values are found.
+  NOT found: j, the limits of a scrollbar's icons in bars.blood. The byte is asked for (scripts/switch-letters.py lists j three times), so it is
+  the comparison that does not see it. No stack shows those icons; the game's own files never use them.
+
+tests      13, all pass: pinned compiler, patched compiler, BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic. One of them holds that laying a
+           window out again asks for no memory.
+lint       0 findings but advice about large structs that copy.
+
+Not compared: a visual mod over a recording (`Interface.recorded`), and an interface read out of a recording's own game facts.

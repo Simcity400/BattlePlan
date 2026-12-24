@@ -1,15 +1,10 @@
 /// The variables of scripts: what `var:GER.steel^2?0` holds.
 namespace script.triggers
 
-/// Triggers that change temporary variables. Those that `write_temp` does not know are refused.
-const TEMP_WRITERS: [str; 19] = [
-    "add_to_temp_array", "add_to_temp_variable", "all_of", "any_of", "career_profile_set_temp_playthrough_variable", "career_profile_set_temp_variable", "clamp_temp_variable"
-    "clear_temp_array", "divide_temp_variable", "find_highest_in_array", "find_lowest_in_array", "modulo_temp_variable", "multiply_temp_variable", "remove_from_temp_array", "resize_temp_array"
-    "round_temp_variable", "set_temp_variable", "set_temp_variable_to_random", "subtract_from_temp_variable"
-]
-
-/// Whether the trigger is one of them.
-fn writes_temps(name: str) -> bool { std.slice.any(TEMP_WRITERS, { own => own == name }) }
+/// Whether the trigger changes temporary variables. Those that `write_temp` does not know are refused.
+fn writes_temps(name: str) -> bool {
+    name is "add_to_temp_array" | "add_to_temp_variable" | "all_of" | "any_of" | "career_profile_set_temp_playthrough_variable" | "career_profile_set_temp_variable" | "clamp_temp_variable" | "clear_temp_array" | "divide_temp_variable" | "find_highest_in_array" | "find_lowest_in_array" | "modulo_temp_variable" | "multiply_temp_variable" | "remove_from_temp_array" | "resize_temp_array" | "round_temp_variable" | "set_temp_variable" | "set_temp_variable_to_random" | "subtract_from_temp_variable"
+}
 
 fn holder_of(store: content.tables.Store) -> content.script.variable_builtins.Holder {
     match store { .Global => .Global, .Country(_) => .Country, .State(_) => .State, .Character(_) => .Character, .IndustrialOrganisation(_) => .Organisation, .Project { .. } => .Project }
@@ -84,6 +79,19 @@ fn Evaluator.array_scope(mut e: Evaluator, given: Given, operand: content.script
     let value = e.array_entry(given, operand, at, scopes)?
     e.decoded(given, value, scopes)?
 }
+/// Whether one of the first `count` entries of an array holds the number, where they are stored variables that nothing can hide: then the
+/// store is gone through once. Nothing: the entries have to be asked one by one.
+fn Evaluator.stored_array_holds(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, count: i32, value: i64, scopes: Scopes) -> Option<bool> {
+    let single = operand.literal is .None && operand.token is .None && operand.mio is .None && operand.special_project is .None && unported(operand) is .None && !operand.random && !operand.temp
+    let whole = operand.name.len() > 0 && operand.target is .None && operand.default is .None
+    let bare = e.values.len() == 0 && e.temp_writer() is .None && e.temps_now() == .Fresh
+    if count <= 0 || !single || !whole || !bare { return .None }
+    let .Ok(resolved) = (try e.resolve_operand(given, operand, scopes, false)) else { return .None }
+    let .Some(store) = resolved.store else { return .None }
+    if store is .IndustrialOrganisation(_) | .Project { .. } || !((try content.script.variable_builtins.contains(given.words, holder_of(store), operand.name)) is .Ok(false)) { return .None }
+    (try given.world.array_holds(mut e.notes, store, operand.name, count, value)).ok()
+}
+
 /// Whom the entries of an array stand for.
 pub fn Evaluator.scoped_array_scopes(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> Vec<Option<Scope>> fails { Failure } {
     let operand = e.operand(given, text)?
@@ -146,6 +154,8 @@ pub fn Evaluator.admit_parse_character(mut e: Evaluator, given: Given, candidate
     if raw.to_i32() <= 0 { return }
     given.world.whole(mut e.notes, .CountryCharacters)?
     given.world.whole(mut e.notes, .CountryRetiredCharacters)?
+    // When every row can be followed only a character of that name can matter, and hardly any name of a number has one.
+    if given.world.spells_all() && given.world.follows_rosters() && given.world.called(candidate).is_empty() { return }
     for rows in [given.world.rows.country_characters.view_of(), given.world.rows.country_retired_characters.view_of()] {
         for row in rows {
             let .Some(id) = row.character else { continue }
@@ -168,6 +178,7 @@ priv fn Evaluator.characters_called(mut e: Evaluator, given: Given, name: str) -
     given.world.whole(mut e.notes, .Characters)?
     if !given.world.rows.characters.any({ row => row.name_token_id >= 0 }) { return [] }
     given.world.whole(mut e.notes, .LexicalTokens)?
+    if given.world.spells_all() { return given.world.called(name) }
     let found: Vec<u32> = []
     for row in given.world.rows.characters {
         if row.name_token_id < 0 { continue }
@@ -468,6 +479,7 @@ priv fn Evaluator.tag_text(mut e: Evaluator, given: Given, slot: u32) -> Vec<u8>
 
 /// A temporary variable. Nothing: it is not set.
 fn Evaluator.temp(mut e: Evaluator, given: Given, key: [u8], scopes: Scopes) -> Option<Amount> fails { Failure } {
+    if key == SEED { e.draw_seed(given) }
     if e.values.index_of_slice_opt(key) is .Some(at) { return .Some(e.held_temp(at)?) }
     let shown = lossy(key)
     let injected: Option<Amount> = match shown {
@@ -486,6 +498,7 @@ fn Evaluator.temp(mut e: Evaluator, given: Given, key: [u8], scopes: Scopes) -> 
     if shown == "random_seed" {
         if e.checking == 0 && e.describing == 0 { fail e.notes.refuse("$shown is a residual TLS seed outside an active context, which is not recorded") }
         e.begin_random(given, scopes)
+        e.draw_seed(given)
         if e.values.index_of_slice_opt(key) is .Some(at) { return .Some(e.held_temp(at)?) }
     }
     if e.temps_now() == .Stale { fail e.notes.refuse("$shown is read from the thread's temps first, which outside a script context keep what its last context set; they are not recorded") }

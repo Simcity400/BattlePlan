@@ -133,6 +133,7 @@ pub fn Vocabulary.registry(words: Vocabulary) -> view exe.registries.RegistryTab
 /// The number of the trigger, if it is one; letters may differ in case.
 pub fn Vocabulary.trigger(words: Vocabulary, name: [u8]) -> Option<u32> fails { content.Refused } {
     let _ = words.registry()?
+    if content.script.native.is_small(name) && (try std.text.from_utf8_slice(name)) is .Ok(word) { return words.triggers.lookup(word) }
     words.triggers.lookup(content.script.native.fold_word(name))
 }
 pub fn Vocabulary.effect(words: Vocabulary, name: [u8]) -> Option<u32> fails { content.Refused } {

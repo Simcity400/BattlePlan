@@ -119,6 +119,43 @@ fn World.variable(world: World, mut notes: Notes, store: content.tables.Store, k
     let .Some(variable) = world.variable_number(mut notes, key)? else { return .None }
     if at_key(world.rows.script_variable_values, of_kind(row.scope_kind, row.scope_id, variable)) is .Some(held) { .Some(world.rows.script_variable_values[held].value_raw) } else { .None }
 }
+/// Whether one of the variables `name^0` to `name^(count - 1)` holds the value. One that is not there holds 0.
+fn World.array_holds(world: World, mut notes: Notes, store: content.tables.Store, name: [u8], count: i32, value: i64) -> bool fails { Failure } {
+    let at = world.store_at(mut notes, store)?
+    let row = world.rows.script_variables[at]
+    if row.entries.len() == 0 {
+        if world.rows.state(.ScriptVariableValues) is .NotRecorded { .. } { return value == 0 }
+        world.whole(mut notes, .ScriptVariableValues)?
+        let key = name.to_vec()
+        for index in 0..count {
+            key.truncate(name.len())
+            key.push_str("^$index")
+            let held: i64 = 0
+            if world.variable_number(mut notes, key)? is .Some(variable) && at_key(world.rows.script_variable_values, of_kind(row.scope_kind, row.scope_id, variable)) is .Some(found) { held = world.rows.script_variable_values[found].value_raw }
+            if held == value { return true }
+        }
+        return false
+    }
+    // Of two entries with the same name the last one counts.
+    let found: Map<u32, i64> = Map.new()
+    for entry in row.entries { if place_in(name, entry.name) is .Some(index) && index.to_i64() < count.to_i64() { found.insert(index, entry.value_raw) } }
+    if value == 0 && found.len() < count.to_u64() { return true }
+    let held = false
+    found.for_each { _, own => if own == value { held = true } }
+    held
+}
+/// The place of an entry of the array: `name^7`, as the game writes it.
+priv fn place_in(name: [u8], entry: [u8]) -> Option<u32> {
+    if entry.len() < name.len() + 2 || entry.len() > name.len() + 10 || entry[name.len()] != '^' || !std.bytes.starts_with(entry, name) { return .None }
+    let digits = entry[name.len() + 1..]
+    if digits.len() > 1 && digits[0] == '0' { return .None }
+    let at: u32 = 0
+    for digit in digits {
+        if digit < '0' || digit > '9' { return .None }
+        at = at * 10 + (digit - '0').to_u32()
+    }
+    .Some(at)
+}
 /// Where the random numbers of a scope start.
 fn World.variable_seed(world: World, mut notes: Notes, store: content.tables.Store) -> u32 fails { Failure } {
     if store is .Project { owner, id } {

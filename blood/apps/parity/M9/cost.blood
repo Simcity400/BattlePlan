@@ -25,7 +25,7 @@ fn costs(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around
     for turn in 0..input.u() {
         let (start, taken) = (ticks(), std.perf.heap_allocs())
         let unsaid: Vec<str> = []
-        let scene = Scene.read(bench, mut input, mut unsaid)?
+        let scene = Scene.read(bench, mut input, false, mut unsaid)?
         out.push("load $turn ${ticks() - start} ${std.perf.heap_allocs() - taken}")
         scene.applies = false
         let done = try cost_of(bench, mut card, passes, around, samples[scene.quality], mut scene, mut ring, mut input, turn, mut out)
@@ -146,7 +146,7 @@ fn moves(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
     let (begun, clock) = (ticks(), std.sys.Clock.now())
     for turn in 0..input.u() {
         let unsaid: Vec<str> = []
-        let scene = Scene.read(bench, mut input, mut unsaid)?
+        let scene = Scene.read(bench, mut input, false, mut unsaid)?
         scene.applies = false
         let looks = map.models.Looks {}
         let (start, last) = (input.at, input.at)

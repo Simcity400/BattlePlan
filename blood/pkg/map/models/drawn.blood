@@ -43,17 +43,19 @@ priv struct Draw {
     art: u32
 }
 
-/// Bodies of one model on one copy of the map at one level: their rows lie one behind the other.
+/// Bodies of one model on one copy of the map at one level: their rows lie one behind the other. `number` is the body's among those of all
+/// models, `before` the block of the same body that was begun before, `group` and `stretch` its newest group and rows.
 @derive(Copy)
-priv struct Block { model: u32, body: u32, level: u32, copy: u32, is_played: bool, count: u32 }
+priv struct Block { model: u32, body: u32, number: u32, level: u32, copy: u32, is_played: bool, count: u32 = 0, before: u32 = NOTHING, group: u32 = NOTHING, stretch: u32 = NOTHING }
+priv const NOTHING: u32 = std.u32.MAX
 @derive(Copy)
 priv struct Unit { look: u32, block: u32, slot: u32, own: [f32; 8] }
-/// Draws that become one.
+/// Draws that become one. `unit` is the first of them, `before` the block's group that was begun before.
 @derive(Copy)
-priv struct Group { block: u32, piece: u32, way: Way, band: u32, first: u32, count: u32 }
+priv struct Group { block: u32, piece: u32, way: Way, band: u32, unit: u32, first: u32, count: u32 = 1, before: u32 = NOTHING }
 /// Rows of a block at a width.
 @derive(Copy)
-priv struct Region { block: u32, words: u32, is_skin: bool, first: u32 }
+priv struct Region { words: u32, is_skin: bool, first: u32, before: u32 }
 
 /// Words on the card that stay from picture to picture, so that only what differs is written.
 priv struct Held {
@@ -90,6 +92,8 @@ pub struct ModelsView {
     blocks: Vec<Block> = []
     groups: Vec<Group> = []
     regions: Vec<Region> = []
+    /// By body of a cast its newest block, while `add` runs.
+    newest: Vec<u32> = []
     widest: u64 = 0
 }
 
@@ -164,6 +168,7 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
     view_.blocks.clear()
     view_.groups.clear()
     view_.regions.clear()
+    while view_.newest.len() < cast.ways.bodies.to_u64() { view_.newest.push(NOTHING) }
     let kind = cast.ways.kind
     let band: u32 = 0
     let held: Option<Option<Trace>> = .None
@@ -218,12 +223,13 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
                 view_.left_pixels = .Some(view_.left)
             }
         }
-        let block = Block { model: figure.model, body: look.body, level: look.level, copy: look.copy, is_played: look.bent is .Seat(_), count: 0 }
+        let block = Block { model: figure.model, body: look.body, number: cast.ways.starts[figure.model.to_u64()] + look.body, level: look.level, copy: look.copy, is_played: look.bent is .Seat(_) }
         let place = view_.block(block)
         let slot = view_.blocks[place.to_u64()].count
         view_.blocks[place.to_u64()].count = slot + 1
         let own: [f32; 8] = [0.0f32; 8]
         if queue != .Casting { for word in 0u64..8 { own[word] = view_.left[PLACE_WORDS + word] } }
+        let unit = view_.units.len().to_u32()
         view_.units.push(Unit { look: at.to_u32(), block: place, slot, own })
         for number in from_..to {
             let .Some(way) = ways.pieces[number] else { continue }
@@ -232,12 +238,13 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
             let pass: view ModelPass = view_.shop.passes[chosen.pass.to_u64()]
             if held is .Some(trace) && (trace is .None || trace != pass.trace) { band += 1 }
             held = .Some(pass.trace)
-            view_.join(Group { block: place, piece: number.to_u32(), way: chosen, band, first: slot, count: 1 }, pass.strides[0] == 0)
+            view_.join(Group { block: place, piece: number.to_u32(), way: chosen, band, unit, first: slot }, pass.strides[0] == 0)
             drawn += 1
         }
     }
     view_.lay_rows(cast, crowd, looks)
     view_.lay_draws(cast, art_number, crowd, looks, frames, mut constants)
+    for block in view_.blocks { view_.newest[block.number.to_u64()] = NOTHING }
     view_.lists[view_.lists.len() - 1] = view_.draws.len().to_u32()
     if queue != .Casting { crowd.counted.drawn += drawn }
 }
@@ -256,31 +263,35 @@ priv fn BodyWays.needs_left(ways: BodyWays, shop: Workshop, from_: u64, to: u64)
 }
 
 priv fn ModelsView.block(mut view_: ModelsView, wanted: Block) -> u32 {
-    let at = view_.blocks.len()
-    while at > 0 {
-        at -= 1
-        let own = view_.blocks[at]
-        if own.model == wanted.model && own.body == wanted.body && own.level == wanted.level && own.copy == wanted.copy && own.is_played == wanted.is_played { return at.to_u32() }
+    let at = view_.newest[wanted.number.to_u64()]
+    while at != NOTHING {
+        let own = view_.blocks[at.to_u64()]
+        if own.level == wanted.level && own.copy == wanted.copy && own.is_played == wanted.is_played { return at }
+        at = own.before
     }
-    view_.blocks.push(wanted)
-    (view_.blocks.len() - 1).to_u32()
+    let place = view_.blocks.len().to_u32()
+    view_.blocks.push(Block { before: view_.newest[wanted.number.to_u64()], ..wanted })
+    view_.newest[wanted.number.to_u64()] = place
+    place
 }
 
 /// Joins a draw with one that is alike, unless something in between has to keep its order.
 priv fn ModelsView.join(mut view_: ModelsView, wanted: Group, is_alone: bool) {
+    let newest = view_.blocks[wanted.block.to_u64()].group
     if !is_alone {
-        let at = view_.groups.len()
-        while at > 0 {
-            at -= 1
-            let own = view_.groups[at]
+        let at = newest
+        while at != NOTHING {
+            let own = view_.groups[at.to_u64()]
             if own.band != wanted.band { break }
-            if own.block == wanted.block && own.piece == wanted.piece {
-                view_.groups[at].count = own.count + 1
+            if own.piece == wanted.piece {
+                view_.groups[at.to_u64()].count = own.count + 1
                 return
             }
+            at = own.before
         }
     }
-    view_.groups.push(wanted)
+    view_.blocks[wanted.block.to_u64()].group = view_.groups.len().to_u32()
+    view_.groups.push(Group { before: newest, ..wanted })
 }
 
 /// Makes room for the rows of every block at every width that its passes read, and fills them.
@@ -292,11 +303,14 @@ priv fn ModelsView.lay_rows(mut view_: ModelsView, cast: Cast, crowd: Crowd, loo
     }
     for unit in view_.units {
         let look = looks.rows[unit.look.to_u64()]
-        for stretch in view_.regions {
-            if stretch.block != unit.block { continue }
+        let block = view_.blocks[unit.block.to_u64()]
+        let at = block.stretch
+        while at != NOTHING {
+            let stretch = view_.regions[at.to_u64()]
+            at = stretch.before
             let (width, start) = (stretch.words.to_u64(), (stretch.first + unit.slot).to_u64() * stretch.words.to_u64())
             if stretch.is_skin {
-                let node = cast.library.models[view_.blocks[unit.block.to_u64()].model.to_u64()].bodies[look.body.to_u64()].node
+                let node = cast.library.models[block.model.to_u64()].bodies[look.body.to_u64()].node
                 if (try crowd.pose_of(look.bent).bones(node.to_u64())) is .Ok(bones) { put_bones(mut view_.rows.words, start, width, bones) }
                 continue
             }
@@ -321,10 +335,17 @@ priv fn ModelsView.make_room(mut view_: ModelsView, block: u32, words: u32, is_s
     let end = (first + view_.blocks[block.to_u64()].count.to_u64()) * width
     view_.rows.words.reserve(end - view_.rows.words.len())
     while view_.rows.words.len() < end { view_.rows.words.push(0) }
-    view_.regions.push(Region { block, words, is_skin, first: first.to_u32() })
+    let before = view_.blocks[block.to_u64()].stretch
+    view_.blocks[block.to_u64()].stretch = view_.regions.len().to_u32()
+    view_.regions.push(Region { words, is_skin, first: first.to_u32(), before })
 }
 priv fn ModelsView.rows_of(view_: ModelsView, block: u32, words: u32, is_skin: bool) -> Option<u32> {
-    for own in view_.regions { if own.block == block && own.words == words && own.is_skin == is_skin { return .Some(own.first) } }
+    let at = view_.blocks[block.to_u64()].stretch
+    while at != NOTHING {
+        let own = view_.regions[at.to_u64()]
+        if own.words == words && own.is_skin == is_skin { return .Some(own.first) }
+        at = own.before
+    }
     .None
 }
 
@@ -341,9 +362,9 @@ priv fn ModelsView.lay_draws(mut view_: ModelsView, cast: Cast, art_number: u32,
         let (own, bones, first_rows): (u32, u32, u32) = (0, 0, 0)
         if strides[0] == 0 {
             // A shader whose draws cannot be joined finds its blocks among the constants.
-            let unit = std.slice.find_index(view_.units, { one => one.block == group.block && one.slot == group.first }) ?? 0
-            let look = looks.rows[view_.units[unit].look.to_u64()]
-            own = constants.add_floats(object_block(look.world, view_.units[unit].own))
+            let unit = view_.units[group.unit.to_u64()]
+            let look = looks.rows[unit.look.to_u64()]
+            own = constants.add_floats(object_block(look.world, unit.own))
             if is_skinned && (try crowd.pose_of(look.bent).bones(body.node.to_u64())) is .Ok(moved) { bones = constants.add_floats(flat(moved)) }
             view_.widest = std.num.max(view_.widest, widest)
         } else {

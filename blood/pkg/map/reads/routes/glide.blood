@@ -257,10 +257,11 @@ priv fn Moving.advance(mut moving: Moving, step: f32, day: i64, fastest: bool) {
 /// How many hours apart two places of a unit may be, so that it still glides between them.
 priv const KEPT_HOURS: i32 = 240
 
-/// Notes where the recording has a unit at an hour, for units that glide between the places of their hours. Places may come again.
+/// Notes where the recording has a unit at an hour, for units that glide between the places of their hours. Places may come again. While the
+/// speed of the game's clock is not recorded nothing is noted.
 pub fn Glides.note_place(mut glides: Glides, unit: map.base.Unit, place: Place, width: f32) {
     let .Some(frame) = glides.frame else { return }
-    if frame.still { return }
+    if frame.still || frame.clock_speed is .None { return }
     let at = glides.tracks.view_of().partition_point({ own => own.0 < unit })
     if at == glides.tracks.len() || glides.tracks[at].0 != unit { let _ = try glides.tracks.insert(at, (unit, Track { places: [], width })) }
     let count = glides.tracks[at].1.places.len()
@@ -278,7 +279,7 @@ pub fn Glides.note_place(mut glides: Glides, unit: map.base.Unit, place: Place, 
 pub fn Glides.between_hours(glides: Glides, unit: map.base.Unit) -> Option<[f32; 3]> {
     let .Some(frame) = glides.frame else { return .None }
     let at = glides.tracks.view_of().partition_point({ own => own.0 < unit })
-    if frame.still || at == glides.tracks.len() || glides.tracks[at].0 != unit || glides.tracks[at].1.places.len() < 2 { return .None }
+    if frame.still || frame.clock_speed is .None || at == glides.tracks.len() || glides.tracks[at].0 != unit || glides.tracks[at].1.places.len() < 2 { return .None }
     let track = Track.of(glides.tracks[at].1.places, glides.tracks[at].1.width)
     if track.moves() { .Some(track.at(frame.head)) } else { .None }
 }

@@ -244,6 +244,37 @@ pub fn Held.place_of(held: Held, key: record.file.Key) -> Option<u64> {
     if at < keys.len() && keys[at] == key { .Some(at) } else { .None }
 }
 
+/// Where a row stands in the columns of its table, for a search that asks many rows for a number or two each. The columns count as in the
+/// table's list (`column_at`), and one that was not read has no cell.
+@derive(Copy)
+pub struct Spot { priv held: view Held, priv place: u64 }
+
+/// The row with this key among those that are there.
+pub fn Frame.spot(frame: Frame, table: record.tables.Table, key: record.file.Key) -> Option<Spot> from { frame } {
+    let at = frame.place(table)
+    if at == frame.held.len() || frame.held[at].table != table || !frame.held[at].stand.has_rows() { return .None }
+    let held: view Held = frame.held[at]
+    if held.place_of(key) is .Some(place) { .Some(Spot { held, place: held.places[place].to_u64() }) } else { .None }
+}
+pub fn Spot.state(spot: Spot, column: u64) -> record.file.State { if column < spot.held.columns.len() { spot.held.columns[column].state(spot.place) } else { .Absent } }
+/// The number of a cell as it was recorded, or 0 as in a row when it has none.
+pub fn Spot.number(spot: Spot, column: u64) -> i64 { if spot.state(column) == .Value { spot.held.columns[column].numbers[spot.place] } else { 0 } }
+/// The amount that the row has there: some numbers are recorded in steps. Nothing for a cell without a value.
+pub fn Spot.amount(spot: Spot, column: u64) -> Option<i64> fails { record.Invalid } {
+    if spot.state(column) != .Value { return .None }
+    let units = spot.held.columns[column].numbers[spot.place]
+    if spot.held.table.columns()[column].step is .Some(step) { .Some(step.value(units)?) } else { .Some(units) }
+}
+/// The bytes of a text, a list or a nested value.
+pub fn Spot.bytes(spot: Spot, column: u64) -> [u8] from { spot } { spot.held.columns[column].bytes(spot.place) }
+
+/// The place of a column in its table, for a constant: a name that the table lacks does not compile.
+pub fn column_at(table: record.tables.Table, name: str) -> u64 {
+    let at = table.columns().find_index({ column => column.name == name })
+    assert at.is_some()
+    at ?? 0
+}
+
 /// The rows whose keys lie between the two, both included.
 pub fn Frame.between<T: record.rows.Row + Tabled>(frame: Frame, first: record.file.Key, last: record.file.Key) -> Vec<T> from {} fails { record.Invalid } { frame.between_in<T>(Tabled.table<T>(), first, last)? }
 pub fn Frame.between_in<T: record.rows.Row>(frame: Frame, table: record.tables.Table, first: record.file.Key, last: record.file.Key) -> Vec<T> from {} fails { record.Invalid } {
@@ -370,6 +401,42 @@ pub fn Held.records(held: Held, column: str) -> bool {
     if at >= held.columns.len() || held.mask >> at & 1 == 0 { return false }
     for place in held.places { if !held.columns[at].state(place.to_u64()).carries() { return false } }
     true
+}
+/// The number of a column that was read.
+pub fn Held.column_number(held: Held, name: str) -> Option<u64> {
+    let at = held.table.columns().find_index({ one => one.name == name }) ?? 64
+    if at < held.columns.len() && held.mask >> at & 1 == 1 { .Some(at) } else { .None }
+}
+/// Where the row with the key stands among those that are there.
+pub fn Held.place(held: Held, key: record.file.Key) -> Option<u64> {
+    let at = held.keys.view_of().partition_point({ own => own < key })
+    if at < held.keys.len() && held.keys[at] == key { .Some(at) } else { .None }
+}
+/// A single cell, without making its row. Nothing: it has no value, or the column holds something else.
+pub fn Held.number(held: Held, column: u64, at: u64) -> Option<i64> {
+    if column >= held.columns.len() || held.columns[column].kind != .Number { return .None }
+    let place = held.places[at].to_u64()
+    if held.columns[column].state(place) == .Value { .Some(held.columns[column].numbers[place]) } else { .None }
+}
+pub fn Held.bytes(held: Held, column: u64, at: u64) -> Option<[u8]> from { held } {
+    if column >= held.columns.len() || held.columns[column].kind != .Bytes { return .None }
+    let place = held.places[at].to_u64()
+    if held.columns[column].state(place) == .Value { .Some(held.columns[column].bytes(place)) } else { .None }
+}
+/// Adds up a column of numbers over the rows whose keys lie between the two, both included, without making the rows. Nothing: one of
+/// them has no value, or the column has none at all.
+pub fn Held.sum(held: Held, column: u64, first: record.file.Key, last: record.file.Key) -> Option<i64> {
+    if column >= held.columns.len() { return .None }
+    let plane: view record.file.Plane = held.columns[column]
+    let at = held.keys.view_of().partition_point({ key => key < first })
+    let sum: i64 = 0
+    while at < held.keys.len() && !(last < held.keys[at]) {
+        let place = held.places[at].to_u64()
+        if plane.kind != .Number || plane.state(place) != .Value { return .None }
+        sum = sum.wrapping_add(plane.numbers[place])
+        at += 1
+    }
+    .Some(sum)
 }
 /// The row with the lowest key.
 pub fn Held.first<T: record.rows.Row>(held: Held, hour: i32) -> Option<T> from {} fails { record.Invalid } {

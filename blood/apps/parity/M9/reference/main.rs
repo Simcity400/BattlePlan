@@ -13,10 +13,14 @@ use viewer_models::{ModelLibrary, m9};
 pub struct Read {
     pub layers: ResolvedLayers,
     pub decode: content_reader_image::native::Decode,
-    pub bitmaps: viewer_gpu::asset_bitmaps::AssetBitmaps,
-    pub files: content_reader_key_names::terrain::DefaultMap,
     pub size: MapSize,
     pub defines: MapDefines,
+    /// Only what draws needs it.
+    pub ground: Option<Ground>,
+}
+pub struct Ground {
+    pub bitmaps: viewer_gpu::asset_bitmaps::AssetBitmaps,
+    pub files: content_reader_key_names::terrain::DefaultMap,
     pub effects: [Arc<shader_pipeline::library::Effect>; 5],
 }
 
@@ -27,7 +31,7 @@ pub fn card() -> io::Result<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(adapter.request_device(&viewer_gpu::gpu_contract::map_device_descriptor(&adapter))).map_err(io::Error::other)
 }
 
-fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
+fn read(game: &str, user: &str, cache: &str, draws: bool) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
     let mut layers = layers::gather(&options)?.layers;
     if let Ok(id) = std::env::var("M9_VISUAL") {
@@ -38,14 +42,17 @@ fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let decode = keys.texture_decode();
     let loader = map_content::loader::Loader::new(&layers);
     let size = MapSize::of(&loader.map()?);
-    let (terrain, files) = loader.terrain()?;
     let rules = loader.defines()?;
-    let art_rules = content_reader_defines::defines::graphics_for(&rules, &layers);
-    let bitmaps = viewer_world::map_assets::load_asset_bitmaps(Some(&loader), &layers, size, &terrain, &files)?;
+    let ground = if draws {
+        let (terrain, files) = loader.terrain()?;
+        let art_rules = content_reader_defines::defines::graphics_for(&rules, &layers);
+        let bitmaps = viewer_world::map_assets::load_asset_bitmaps(Some(&loader), &layers, size, &terrain, &files)?;
+        let effects = viewer_world::map_assets::Shaders::load(&layers, &rules, &art_rules, size, decode)?.m5_effects();
+        Some(Ground { bitmaps, files, effects })
+    } else { None };
     let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], content_reader_settings::settings::constructed::CAMERA_TILT).unwrap());
     let defines = MapDefines::load(&rules, tilt)?;
-    let effects = viewer_world::map_assets::Shaders::load(&layers, &rules, &art_rules, size, decode)?.m5_effects();
-    Ok(Read { effects, bitmaps, files, size, defines, decode, layers })
+    Ok(Read { ground, size, defines, decode, layers })
 }
 
 /// Every entity and mesh that the files declare, in one of `parts` shares.
@@ -56,23 +63,23 @@ fn share(read: &Read, part: usize, parts: usize) -> io::Result<Vec<String>> {
 }
 
 /// `models` and `poses`: what the files say of every model, and how each stands at six moments in some dozen ways of playing.
-fn models(read: &Read, part: usize, parts: usize, poses: bool, only: Option<&str>) -> io::Result<Vec<String>> {
+fn models(read: &Read, part: usize, parts: usize, what: &str, only: Option<&str>) -> io::Result<Vec<String>> {
     let names = match only { Some(name) => vec![name.to_owned()], None => share(read, part, parts)? };
     let roster = read.layers.descriptor_roster()?;
     let mut out = Vec::new();
     for names in names.chunks(40) {
         let mut warnings = Vec::new();
         let library = ModelLibrary::load(&read.layers, read.decode, roster.descriptor_job().view(), names, &mut warnings)?;
-        for slot in 0..library.meshes.len() { if poses { m9::poses(&library, slot, &mut out) } else { m9::describe(&library, slot, &mut out) } }
+        for slot in 0..library.meshes.len() { if what != "poses" { m9::describe(&library, slot, &mut out) } if what != "models" { m9::poses(&library, slot, &mut out) } }
         out.extend(warnings.into_iter().map(|(_, why)| format!("said {why}")));
     }
     Ok(out)
 }
 
 fn run(args: &[String]) -> io::Result<Vec<String>> {
-    let read = read(&args[2], &args[3], &args[4])?;
+    let read = read(&args[2], &args[3], &args[4], ["pictures", "wall", "cost"].contains(&args[1].as_str()))?;
     match args[1].as_str() {
-        "models" | "poses" => models(&read, args[6].parse().unwrap(), args[7].parse().unwrap(), args[1] == "poses", args.get(8).map(String::as_str)),
+        "models" | "poses" | "every" => models(&read, args[6].parse().unwrap(), args[7].parse().unwrap(), &args[1], args.get(8).map(String::as_str)),
         "crowds" => crowd::crowds(&read, &mut input::Input::open(&args[6])?),
         "ways" => Ok(crowd::ways(&read, &mut input::Input::open(&args[6])?)),
         "table" => crowd::table(&read, &mut input::Input::open(&args[6])?),

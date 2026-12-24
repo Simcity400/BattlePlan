@@ -1,0 +1,229 @@
+/// What a layout needs to know of pictures, letters and shaders, how it asks for them, and what it says when something is missing. This part
+/// declares it, `map.gui.sprites` answers.
+namespace map.gui.files
+
+/// A picture on the card, by its number there.
+@derive(Copy, Eq, Hash)
+pub struct PictureId { pub at: u32 }
+pub const PictureId.NONE: PictureId = PictureId { at: 0xffff_ffff }
+/// One white texel, for plates.
+pub const PictureId.WHITE: PictureId = PictureId { at: 0xffff_fffe }
+
+/// A name by which windows ask for a sprite. Names with other bytes have other numbers, even where they stand for one sprite.
+@derive(Copy, Eq, Hash)
+pub struct SpriteId { pub at: u32 }
+@derive(Copy, Eq, Hash)
+pub struct FontId { pub at: u32 }
+/// A shader file of the interface with its defines.
+@derive(Copy, Eq, Hash)
+pub struct EffectId { pub at: u32 }
+
+/// A part of a picture on the card: its sides from 0 to 1, and its size in pixels.
+@derive(Copy, Eq)
+pub struct Texture {
+    pub picture: PictureId
+    pub uv: [f32; 4]
+    pub size: [i32; 2]
+}
+
+/// Which way a shader file is drawn with. A file may lack one; then the game draws with what was bound before.
+@derive(Copy, Eq, Hash)
+pub enum Technique { Up, Down, Over, Disable, Text, TextUp, TextDown, TextOver, TextDisable, Color, Texture, CircularProgressBar, LineChart }
+pub fn Technique.name(technique: Technique) -> str {
+    match technique {
+        .Up => "Up", .Down => "Down", .Over => "Over", .Disable => "Disable"
+        .Text => "Text", .TextUp => "TextUp", .TextDown => "TextDown", .TextOver => "TextOver", .TextDisable => "TextDisable"
+        .Color => "Color", .Texture => "Texture", .CircularProgressBar => "CircularProgressBar", .LineChart => "linechart"
+    }
+}
+
+/// When what a technique draws stops changing with the clock.
+@derive(Copy, Eq)
+pub enum Settles {
+    /// None: never.
+    Program(Option<shade.Settling>)
+    /// The file lacks the technique, so whatever was drawn before decides.
+    Previous
+    /// It could not be compiled and draws nothing.
+    Refused
+}
+
+/// Where a sprite can be hit by the pointer.
+@derive(Copy, Eq)
+pub enum Hit {
+    Frame
+    Through
+    /// Only where its picture is not transparent.
+    Alpha
+}
+
+/// Which texels of a picture are transparent, row by row: not 0 where they are.
+pub struct AlphaMask {
+    pub width: i32
+    pub transparent: Vec<u8>
+}
+
+@derive(Copy, Eq)
+pub enum SpriteKind {
+    Plain
+    Progress { size: [i32; 2], steps: i32, colors: [[f32; 4]; 2], horizontal: bool, textured: bool }
+    CorneredTile { size: [i32; 2], border: [i32; 2], tiling_center: bool, looping: bool, rate: Option<f32> }
+    Tile { size: [i32; 2] }
+    Resizeable
+    FrameAnimated { seconds_per_frame: f32, looping: bool, play_on_show: bool, pause: f32 }
+    MaskedShield { mask: [i32; 2], small: bool }
+    PieChart { size: Option<i32> }
+    LineChart { size: [i32; 2] }
+    CircularProgress { size: i32, rotation: f32, amount: f32 }
+    Text { textured: bool }
+}
+/// Whether a shader draws it at all. Of pie charts and sprites that can be resized nothing is drawn, not even another picture in their place.
+fn SpriteInfo.has_shader(info: SpriteInfo) -> bool { !(info.kind is .PieChart { .. } | .Resizeable) }
+fn SpriteInfo.is_text(info: SpriteInfo) -> bool { info.kind is .Text { .. } }
+
+/// What the layout knows of a loaded sprite.
+pub struct SpriteInfo {
+    /// The size of its whole picture, 0 by 0 without one.
+    pub texture: [i32; 2]
+    pub frames: i32
+    /// Whether its frames lie one below the other.
+    pub vertical: bool
+    pub masked: bool
+    pub animated: bool
+    pub kind: SpriteKind
+    pub anchor: [f32; 2]
+    /// Of a pie chart or a resizeable sprite nobody asks for it.
+    pub effect: Result<EffectId, str>
+    pub hit: Hit
+    /// Why it has no picture.
+    pub missing: Option<str>
+    /// What the game takes from it that nobody can know.
+    pub refusals: Vec<(RefusalKind, str)>
+}
+
+/// One of the animations that lie over a sprite.
+pub struct AnimationRecord {
+    pub data: content.gui.native.sprites.AnimationData
+    pub mask: PictureId
+    pub picture: PictureId
+    pub size: [i32; 2]
+}
+
+/// A picture that a text box names by its file.
+pub enum TextureFile {
+    Loaded(Texture)
+    Failed(str)
+    Refused(RefusalKind, str)
+}
+
+/// The pictures, letters and shaders that windows are laid out with. It is asked by read borrow, from several threads at once, and loads nothing.
+pub trait Pictures {
+    /// The number of a sprite's name. None if no file of the game declares it. The answer stays as it is as long as the pictures live.
+    fn find(pictures: Self, name: [u8]) -> Option<SpriteId>
+    fn name(pictures: Self, sprite: SpriteId) -> [u8] from { pictures }
+    /// None: declared, but not loaded yet.
+    fn sprite(pictures: Self, sprite: SpriteId) -> Option<view SpriteInfo> from { pictures }
+    fn alpha(pictures: Self, sprite: SpriteId) -> Option<view AlphaMask> from { pictures }
+    fn animations(pictures: Self, sprite: SpriteId) -> [AnimationRecord] from { pictures }
+    /// None if the game has no font at all, or this one was not loaded.
+    fn find_font(pictures: Self, name: [u8]) -> Option<FontId>
+    fn font(pictures: Self, font: FontId) -> view Font from { pictures }
+    /// The colours that `§` and a letter stand for where the font has none of its own.
+    fn text_colors(pictures: Self) -> view std.BTreeMap<u8, [f32; 4]> from { pictures }
+    /// A shader file of the interface that belongs to no single sprite: `TEXT_EFFECT`, `SHIELD_OVERLAY_EFFECT`, `SPRITE_EFFECT`.
+    fn effect(pictures: Self, file: str) -> EffectId fails { NoEffect }
+    fn has_technique(pictures: Self, effect: EffectId, technique: Technique) -> bool
+    fn settles(pictures: Self, effect: EffectId, technique: Technique) -> Settles
+    fn texture_file(pictures: Self, path: [u8]) -> Option<TextureFile>
+    /// The size of the window on the screen, not that of the interface in it. Without it no hit areas are made.
+    fn physical_viewport(pictures: Self) -> Option<[i32; 2]>
+    /// The flag of a masked shield: its picture, and left, top, width and height there. None draws no flag.
+    fn shield_flag(pictures: Self, small: bool, index: i32) -> Option<(PictureId, [f32; 4])> fails { NoFlag }
+    /// The flag of a country by its tag, inside a text.
+    fn text_flag(pictures: Self, tag: str) -> Option<Texture> fails { NoFlag }
+    /// The same by the whole key of a flag, which may name a party, and how many letters of a text such a key takes.
+    fn resolved_text_flag(pictures: Self, key: str) -> Option<Texture> fails { NoFlag }
+    fn resolved_text_flag_key(pictures: Self, text: [u32]) -> Option<u64>
+}
+/// Why a shader file cannot be drawn with, and why nobody knows a flag.
+pub struct NoEffect { pub why: str }
+pub struct NoFlag { pub why: str }
+
+pub const TEXT_EFFECT: str = "gfx/FX/text.lua"
+pub const SHIELD_OVERLAY_EFFECT: str = content.gui.native.resources.SHIELD_OVERLAY_EFFECT
+pub const SPRITE_EFFECT: str = "gfx/FX/buttonstate.lua"
+pub const FALLBACK_SPRITE: str = content.gui.native.resources.FALLBACK_SPRITE
+
+/// Why a window is not drawn: what the game reads there is not known, or it would end.
+@derive(Eq)
+pub struct Refusal {
+    pub path: str
+    pub kind: RefusalKind
+    pub detail: str
+}
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum RefusalKind { Reader, UndefinedRead, NullRead, TypeConfusion, DivideByZero, Hang, MissingInput, CustomEffect, MissingResource, NoParent }
+pub fn RefusalKind.name(kind: RefusalKind) -> str {
+    match kind {
+        .Reader => "gui_reader", .UndefinedRead => "undefined_read", .NullRead => "null_read", .TypeConfusion => "type_confusion", .DivideByZero => "divide_by_zero"
+        .Hang => "hang", .MissingInput => "missing_input", .CustomEffect => "custom_effect", .MissingResource => "missing_resource", .NoParent => "no_parent"
+    }
+}
+pub fn Refusal.text(refusal: Refusal) -> str { "${refusal.path} (${refusal.kind.name()}): ${refusal.detail}" }
+
+/// What a window draws nothing for, though the window itself is drawn.
+@derive(Eq)
+pub struct Diagnostic {
+    pub path: str
+    pub kind: DiagnosticKind
+    pub detail: str
+}
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum DiagnosticKind { MissingFallback, UndefinedTextIcon, NullTextFlag, EmptyTextBake, NoTexture, MissingScrollbar, UndecodableText, NullFontPage, PoolGrowth }
+pub fn DiagnosticKind.name(kind: DiagnosticKind) -> str {
+    match kind {
+        .MissingFallback => "missing_fallback_sprite", .UndefinedTextIcon => "undefined_text_icon", .NullTextFlag => "null_text_flag", .EmptyTextBake => "empty_text_bake"
+        .NoTexture => "sprite_without_texture", .MissingScrollbar => "missing_scrollbar", .UndecodableText => "undecodable_text", .NullFontPage => "null_font_page", .PoolGrowth => "map_icon_pool_growth"
+    }
+}
+
+/// What a layout measures of a sprite; a picture that the code puts in its place changes some of it.
+@derive(Copy)
+struct Measured { texture: [i32; 2], frames: i32, vertical: bool, kind: SpriteKind }
+fn SpriteInfo.measured(info: SpriteInfo) -> Measured { Measured { texture: info.texture, frames: info.frames, vertical: info.vertical, kind: info.kind } }
+/// Its frames across and down.
+fn Measured.divisors(own: Measured) -> [i32; 2] { if own.vertical { [1, own.frames] } else { [own.frames, 1] } }
+fn Measured.extent(own: Measured) -> [i32; 2] {
+    let size = own.frame_size()
+    [content.parser.truncate_f32(size[0]), content.parser.truncate_f32(size[1])]
+}
+fn Measured.frame_size(own: Measured) -> [f32; 2] {
+    let divisors = own.divisors()
+    [1.0f32 / divisors[0].to_f32() * own.texture[0].to_f32(), 1.0f32 / divisors[1].to_f32() * own.texture[1].to_f32()]
+}
+/// One frame's share of the picture, and the step from one frame to the next.
+fn Measured.frame_uv(own: Measured) -> ([f32; 2], [f32; 2]) {
+    let divisors = own.divisors()
+    let span: [f32; 2] = [0.0, 0.0]
+    for axis in 0u64..2 {
+        let size = own.texture[axis].to_f32()
+        span[axis] = size * (1.0f32 / size) * (1.0f32 / divisors[axis].to_f32())
+    }
+    (span, if own.vertical { [0.0, span[1]] } else { [span[0], 0.0] })
+}
+/// A frame's size on the screen at a scale, which some kinds don't follow.
+fn Measured.scaled_extent(own: Measured, scale: f32) -> [i32; 2] {
+    match own.kind {
+        .Progress { size, .. } | .CorneredTile { size, .. } | .LineChart { size } => size
+        .MaskedShield { .. } => own.texture
+        .PieChart { size } => [size ?? 0, size ?? 0]
+        .CircularProgress { size, .. } => [size, size]
+        _ => {
+            let extent = own.extent()
+            [content.parser.truncate_f32(extent[0].to_f32() * scale), content.parser.truncate_f32(extent[1].to_f32() * scale)]
+        }
+    }
+}
+/// One frame's size in whole pixels, cut off.
+pub fn SpriteInfo.extent(info: SpriteInfo) -> [i32; 2] { info.measured().extent() }
+pub fn SpriteInfo.frame_size(info: SpriteInfo) -> [f32; 2] { info.measured().frame_size() }

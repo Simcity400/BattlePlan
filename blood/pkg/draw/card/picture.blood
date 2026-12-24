@@ -16,7 +16,7 @@ pub enum Step {
     /// The live glass of the sheets from here to the next line shows what lies below this one.
     Line
     /// Something that others draw, in this box: the map, the pictures of a game window. `Picture.draw` calls back with the
-    /// number when it is its turn.
+    /// number when it is its turn; a pipeline of their own draws through `draw.Frame.paint_cuts`.
     Other { number: u32, area: draw.Area }
 }
 /// A place where the thing with this number looks different from the last time.

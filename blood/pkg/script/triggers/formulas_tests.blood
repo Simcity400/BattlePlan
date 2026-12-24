@@ -31,7 +31,7 @@ test "random numbers begin with the seed of the scope's store, 13 times its own 
         let told: Vec<str> = []
         for before in [Option<Scope>.None, .Some(.Country(ENG)), .Some(.State(3))] {
             let _ = e.evaluate(given, sample_items("always = yes"), Scopes { r#from: before, ..Scopes.of(.Country(GER)) })
-            told.push(match e.temp_value("random_seed") { .Some(.Ok(value)) => "$value", _ => "nothing" })
+            told.push(match e.temp_value(given, "random_seed") { .Some(.Ok(value)) => "$value", _ => "nothing" })
         }
         std.text.join(told, " ")
     }) == "${7u32 + 31 * 13 + 31 * 17} ${7u32 + 31 * 13 + 62 * 17} ${7u32 + 31 * 13 + 3 * 59 * 17}"

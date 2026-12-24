@@ -27,7 +27,7 @@ fn some(text: str) -> str { if text.is_empty() { "-" } else { "'$text'" } }
 fn some_text(text: Option<str>) -> str { if text is .Some(own) { "'$own'" } else { "-" } }
 fn is_full() -> bool needs { std.sys.Env } { std.sys.Env.var("M9_FULL") is .Some(_) }
 
-fn models(bench: Bench, poses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
+fn models(bench: Bench, says: bool, poses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
     let layers = bench.basis.layers().presentation()
     let shelf = map.models.Shelf.of(bench.basis, layers) catch { content.Failure { why, .. } => fail Broken { why } }
     let part = (try std.num.parse_u64(bench.args[5])).ok() ?? 0
@@ -44,7 +44,10 @@ fn models(bench: Bench, poses: bool, mut out: Vec<str>) needs { All } fails { Br
         let library = map.models.Library.new()
         let notes: Vec<str> = []
         library.add(shelf, names.view_of()[start..end], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
-        for slot in 0..library.models.len() { if poses { pose(library, slot.to_u32(), mut out) } else { describe(library, slot, mut out) } }
+        for slot in 0..library.models.len() {
+            if says { describe(library, slot, mut out) }
+            if poses { pose(library, slot.to_u32(), mut out) }
+        }
         for note in notes { out.push("said $note") }
         start = end
     }
@@ -187,6 +190,17 @@ priv fn put(what: str, time: f32, library: map.models.Library, slot: u32, mut pl
 
 /// What the events of a made-up air scenario ask the planes of both sides for.
 priv fn asked(library: map.models.Library, slot: u32, mut out: Vec<str>) {
+    for at in 0..std.num.min(library.models[slot.to_u64()].rig.nodes[0].clips.len(), 6) {
+        let clip: view map.models.Clip = library.models[slot.to_u64()].rig.nodes[0].clips[at]
+        let timing = map.models.StateTiming { start: clip.start, speed: clip.speed, length: clip.length, looping: clip.looping }
+        let parts: Vec<str> = []
+        for mark in [-1.0f32, 0.0f32, 0.3f32, 1.1f32, 2.9f32, 40.0f32] {
+            let told = "-"
+            if timing.reads_at_least(mark) is .Some(own) { told = if own.1 is .Some(until) { hex([own.0, until]) } else { hex([own.0]) } }
+            parts.push(told)
+        }
+        out.push("timing $at ${std.text.join(parts, " ")}")
+    }
     let events: Vec<content.map.mesh.descriptors.EntityEvent> = []
     let nothing = content.map.mesh.descriptors.EntityEvent { id: .None, time: 0.0f32, node: "", light: .None, particle: .None, sound: .None, keep_particle: false, trigger_once: false }
     let clips: view Vec<map.models.Clip> = library.models[slot.to_u64()].rig.nodes[0].clips
