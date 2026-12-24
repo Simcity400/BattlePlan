@@ -420,7 +420,7 @@ pub fn Device.get_fence_value(d: Device, fence: Fence) -> u64 needs { Gpu, std.L
     match d.backend {
         .Noop => d.noop[0].get_fence_value(fence),
         .Vulkan => d.vulkan[0].get_fence_value(fence)?,
-        .Dx12 => d.dx12[0].get_fence_value(fence),
+        .Dx12 => d.dx12[0].get_fence_value(fence)?,
         .Gles => d.gles[0].get_fence_value(fence),
     }
 }

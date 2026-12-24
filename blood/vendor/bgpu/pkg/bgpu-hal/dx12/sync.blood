@@ -8,7 +8,14 @@ fn Device.create_fence(d: Device) -> bgpu_hal.Fence needs { bgpu_hal.Gpu, std.Lo
 
 fn Device.destroy_fence(_d: Device, fence: bgpu_hal.Fence) needs { bgpu_hal.Gpu } { release(fence.raw) }
 
-fn Device.get_fence_value(_d: Device, fence: bgpu_hal.Fence) -> u64 needs { bgpu_hal.Gpu } { bgpu_d3d12.ID3D12Fence { raw: fence.raw }.get_completed_value() }
+fn Device.get_fence_value(_d: Device, fence: bgpu_hal.Fence) -> u64 needs { bgpu_hal.Gpu } fails { bgpu_hal.DeviceError } { reached_by(bgpu_d3d12.ID3D12Fence { raw: fence.raw })? }
+
+/// Direct3D sets every fence of a device that was removed to the largest value, which is no work that was done.
+priv fn reached_by(fence: bgpu_d3d12.ID3D12Fence) -> u64 needs { bgpu_hal.Gpu } fails { bgpu_hal.DeviceError } {
+    let value = fence.get_completed_value()
+    if value == u64.MAX { fail bgpu_hal.DeviceError.Lost }
+    value
+}
 
 /// Ticks of the system's clock, and how many there are in a second.
 priv fn Libraries.now(l: Libraries) -> (u64, u64) needs { bgpu_hal.Gpu } {
@@ -21,7 +28,7 @@ priv fn Libraries.now(l: Libraries) -> (u64, u64) needs { bgpu_hal.Gpu } {
 
 fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let raw = bgpu_d3d12.ID3D12Fence { raw: fence.raw }
-    if raw.get_completed_value() >= value { return true }
+    if reached_by(raw)? >= value { return true }
     let l = d.c.libraries
     let event = l.create_event()?
     defer l.close_handle(event)
@@ -39,12 +46,12 @@ fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std
             }
         }
         let status = l.kernel.wait_for_single_object(event, left)
-        if status == bgpu_d3d12.WAIT_TIMEOUT { return raw.get_completed_value() >= value }
+        if status == bgpu_d3d12.WAIT_TIMEOUT { return reached_by(raw)? >= value }
         if status != bgpu_d3d12.WAIT_OBJECT_0 {
             std.Log.error(if status == bgpu_d3d12.WAIT_FAILED || status == bgpu_d3d12.WAIT_ABANDONED { "Wait failed!" } else { "Unexpected wait status: ${status.raw}" })
             fail bgpu_hal.DeviceError.Lost
         }
-        if raw.get_completed_value() >= value { return true }
+        if reached_by(raw)? >= value { return true }
     }
 }
 
