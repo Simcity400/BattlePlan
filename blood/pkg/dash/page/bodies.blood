@@ -306,25 +306,70 @@ fn Bodies.keep(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx
     for table in mut bodies.tables { return table.keep(given, hour, cx) }
     bodies.widget.keep(given, hour, cx)
 }
+/// The layout goes out of its place for the call and back again: two parts of one entry can't be lent at once. It is moved, not copied.
 fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     for table in mut bodies.tables { let _ = table.build(given, fades, cx, design); return }
-    for own in mut bodies.bars { widget.bars.build_bars(mut bodies.widget, given, own.given, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.meters { widget.meter.build_meters(mut bodies.widget, given, own.given, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.cards { widget.card.build_card(mut bodies.widget, given, own.given, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.flows { widget.flow.build_flow(mut bodies.widget, given, mut own.given, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.upgrades { widget.upgrades.build_upgrades(mut bodies.widget, given, own.given, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.breakdowns { widget.breakdown.build_breakdown(mut bodies.widget, given, own.given, mut bodies.parts, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.matrices { widget.matrix.build_matrix(mut bodies.widget, given, own.given, mut bodies.matrix, mut own.laid, fades, cx, design); return }
-    for own in mut bodies.lanes { widget.lanes.build_lanes(mut bodies.widget, given, own.given, bodies.lane_state, mut own.laid, fades, cx, design); return }
+    for own in mut bodies.bars {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.bars.build_bars(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.meters {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.meter.build_meters(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.cards {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.card.build_card(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.flows {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.flow.build_flow(mut bodies.widget, given, mut own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.upgrades {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.upgrades.build_upgrades(mut bodies.widget, given, own.given, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.breakdowns {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.breakdown.build_breakdown(mut bodies.widget, given, own.given, mut bodies.parts, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.matrices {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.matrix.build_matrix(mut bodies.widget, given, own.given, mut bodies.matrix, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
+    for own in mut bodies.lanes {
+        let laid = std.mem.replace(mut own.laid, .None)
+        widget.lanes.build_lanes(mut bodies.widget, given, own.given, bodies.lane_state, mut laid, fades, cx, design)
+        own.laid = move laid
+        return
+    }
     for own in mut bodies.charts {
-        build_chart(mut bodies.widget, given, own.given, bodies.chart, mut own.laid, fades, cx, design)
-        if lent(own.laid) is .Some(laid) { bodies.chart.settle(own.given, laid) }
+        let laid = std.mem.replace(mut own.laid, .None)
+        build_chart(mut bodies.widget, given, own.given, bodies.chart, mut laid, fades, cx, design)
+        own.laid = move laid
+        if lent(own.laid) is .Some(placed) { bodies.chart.settle(own.given, placed) }
         if given.has_data() { keep_data(mut bodies.widget, own.given.data(bodies.chart)) }
         return
     }
     for own in mut bodies.timelines {
-        build_timeline(mut bodies.widget, given, own.given, bodies.timeline, mut own.laid, fades, cx, design)
-        if lent(own.laid) is .Some(laid) { bodies.timeline.settle(own.given, laid) }
+        let laid = std.mem.replace(mut own.laid, .None)
+        build_timeline(mut bodies.widget, given, own.given, bodies.timeline, mut laid, fades, cx, design)
+        own.laid = move laid
+        if lent(own.laid) is .Some(placed) { bodies.timeline.settle(own.given, placed) }
         if given.has_data() { keep_data(mut bodies.widget, own.given.data(bodies.timeline)) }
         return
     }

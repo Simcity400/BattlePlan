@@ -387,23 +387,30 @@ priv fn follow_with(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: 
         let .Some(there) = stands[stand].at else { continue }
         let on = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[stand], there)
         work.stand_at(places)
-        let led = std.BTreeMap.new<str, str>()
-        for offer in track.kinds.sheet(at).offers {
-            let .Some(dataset) = rule_of(offer) else { continue }
-            let .Some(question) = tile.questions.rows.find_index({ asked => asked.dataset == dataset }) else { continue }
-            let key = try views.shared.led_key(on, options, offer, question, mut work)
-            match key {
-                .Ok(.Some(chosen)) => led.insert(offer.name.clone(), chosen.clone())
-                .Ok(.None) => {}
-                .Err(.Rewritten(why)) => fail why
-                // What the rule has to say against it the picture says as well.
-                .Err(.Blocked(_)) => {}
-            }
-        }
+        let led = led_by(track.kinds.sheet(at), tile.questions, options, on, mut work)?
         if led != tile.led { tile.led = led; tile.is_ask_due = true; is_other = true }
     }
     is_other
 }
+/// By option: the row that its rule chooses now. `work` stands at the widget's answers.
+priv fn led_by(sheet: views.shared.Sheet, questions: facts.all.Questions, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let led = std.BTreeMap.new<str, str>()
+    for offer in sheet.offers {
+        let .Some(dataset) = rule_of(offer) else { continue }
+        let .Some(question) = question_of(questions, dataset) else { continue }
+        let key = try views.shared.led_key(on, options, offer, question, mut work)
+        match key {
+            .Ok(.Some(chosen)) => led.insert(offer.name.clone(), chosen.clone())
+            .Ok(.None) => {}
+            .Err(.Rewritten(why)) => fail why
+            // What the rule has to say against it the picture says as well.
+            .Err(.Blocked(_)) => {}
+        }
+    }
+    led
+}
+/// Which of a widget's questions asks for the rows of a dataset.
+priv fn question_of(questions: facts.all.Questions, dataset: facts.all.Dataset) -> Option<u64> { questions.rows.find_index({ asked => asked.dataset == dataset }) }
 /// The dataset whose rows a rule chooses from, if the option has a rule.
 priv fn rule_of(offer: views.shared.Offer) -> Option<facts.all.Dataset> {
     match offer.kind {
@@ -523,12 +530,12 @@ priv fn Tile.name_row(mut tile: Tile, at: u64, options: views.shared.Options, on
     let .Some(offer) = track.kinds.sheet(at).offer(rows.option) else { return }
     let key: Option<str> = .None
     match offer.kind {
-        .Row(choices) => if tile.questions.rows.find_index({ asked => asked.dataset == choices.view().dataset }) is .Some(question) {
+        .Row(choices) => if question_of(tile.questions, choices.view().dataset) is .Some(question) {
             let picked = try views.shared.picked_or_absent(on, options, offer, question, mut work)
             match picked { .Ok(.Row(own)) => key = .Some(own.key.clone()), .Err(.Rewritten(why)) => fail why, _ => {} }
             if key is .Some(one) && key != tile.header_key { tile.header_row = named_choice(on, choices.view(), one, question, mut work)? }
         }
-        .Rows(choices) => if tile.questions.rows.find_index({ asked => asked.dataset == choices.view().dataset }) is .Some(question) {
+        .Rows(choices) => if question_of(tile.questions, choices.view().dataset) is .Some(question) {
             let chosen = options.rows(rows.option)
             if chosen.len() == 1 { key = .Some(chosen[0].clone()) }
             if key is .Some(one) && key != tile.header_key { tile.header_row = named_choice(on, choices.view(), one, question, mut work)? }

@@ -59,8 +59,10 @@ pub fn Page.is_on_header(page: Page, at: u64, point: draw.marks.Point) -> bool {
 /// What it shows: a picture, or the state in the place of one.
 pub fn Page.body(page: Page, at: u64) -> Option<view value.body.Body> from { page } {
     if page.is_blank() || at >= page.listed.len() { return .None }
-    .Some(page.leaves[page.at].tiles[at].given.body)
+    .Some(page.shown_leaf().body_of(at))
 }
+priv fn Page.shown_leaf(page: Page) -> view Leaf from { page } { page.leaves[page.at] }
+priv fn Leaf.body_of(leaf: Leaf, at: u64) -> view value.body.Body from { leaf } { leaf.tiles[at].given.body }
 /// The hour of its picture; nothing for one that shows the whole history or no picture. It is the page's, a pinned one or that of a
 /// compared campaign, and an older one only while the body is `.Held`.
 pub fn Page.hour_of(page: Page, at: u64) -> Option<i32> {

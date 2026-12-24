@@ -323,7 +323,7 @@ priv fn Tile.size(mut tile: Tile, rect: draw.marks.Rect, spot: draw.marks.Rect, 
 
 priv fn listing(tile: Tile, kinds: dash.kinds.Kinds) -> WidgetAt { WidgetAt { placement: tile.id, title: tile.head.title.clone(), name: tile.name(kinds), rect: tile.spot, is_map: tile.is_map && tile.lone is .None, role: if tile.lone is .None { tile.role } else { .None } } }
 /// Brings the list of widgets to where they lie now. No memory unless one came or went.
-priv fn Page.list(mut page: Page) {
+fn Page.list(mut page: Page) {
     let own = page.at
     let has_moved = page.reading.len() != page.listed.len()
     for i in 0..page.listed.len() {

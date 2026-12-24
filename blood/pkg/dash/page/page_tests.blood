@@ -97,7 +97,7 @@ test "a letter that comes as a key and as text counts once" {
 }
 
 priv fn said_of(bound: settings.pages.BoundCountry, is_there: bool) -> (str, bool) {
-    let chip = country_chip(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), a_widget(1), .Some(bound), .None, { tag => Named { name: if is_there { "Germany" } else { tag.clone() }, is_there } })
+    let chip = country_chip(dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), a_widget(1), .Some(bound.clone()), .None, { tag => Named { name: if is_there { "Germany" } else { tag.clone() }, is_there } })
     if chip is .Some(own) { (own.label.clone(), own.pinned) } else { ("", false) }
 }
 test "a country is named, pinned, or said to be gone" {
