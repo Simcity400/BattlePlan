@@ -677,7 +677,7 @@ void pace_sent(uint32_t count) {
 }
 
 enum { NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES };
-enum { OTHERS_WORK_ON = UNEVEN_STAGES + 1, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG };
+enum { OTHERS_WORK_ON = UNEVEN_STAGES + 1, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE };
 enum { UNIT = 1000000, MEBIBYTE = 1 << 20, LINES = 1 << 16, WAIT_MS = 3 };
 
 typedef struct Helper { Signal asked, done; uint64_t units; int aside, late; } Helper;
@@ -778,6 +778,14 @@ static void known_round(uint32_t kind, uint32_t at) {
     case HANDED_UNSAID:
         pace_wait();
         take(helper(0)->done);
+        break;
+    case WAITS_TWICE:
+        for (int wait = 0; wait < 2; wait++) {
+            pace_wait();
+            hand(0, 1);
+            take(helper(0)->done);
+            pace_mark();
+        }
         break;
     case WAITS_SO_LONG:
         hand_for_later(0, 8, 0);

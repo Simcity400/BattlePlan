@@ -16,7 +16,7 @@ import pace_judge
 from pace_judge import CORES, COUNTS, FOR_NOTHING, FORM, NOT_MET, Failed, Run, interval, median, middle, quantile, row_named, shown, student, tell
 from pace_program import COUNT_STAGES, EMPTY_CACHE, SETTLED, Program, lengths, orders
 
-NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES, OTHERS_WORK_ON, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG = range(19)
+NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES, OTHERS_WORK_ON, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE = range(20)
 SAID = "f23b0fd46474a52f"
 PROGRAMS = ("rust", "blood", "control")
 SIDES = (*PROGRAMS, *(side + "_added" for side in PROGRAMS))
@@ -468,7 +468,7 @@ def prove_clocks(check, program, with_card):
     check("one unit handed to a helper and not told of: rounds in which time is untold", sum(bool(pace_judge.untold(each)) for each in handed), len(handed), 0)
     for kind, what, units, count in ((OTHERS_WORK_ON, "one unit while a helper does three that nobody waits for", 1, 40), (OTHERS_WORK_ASIDE, "one unit and a wait for another, while a helper does three aside", 2, 40),
                                      (SIDE_BY_SIDE, "one unit beside a helper's two, and it says so", 2, 40), (HANDED_UNSAID, "one unit beside a helper's two, and it does not say so", 3, 40),
-                                     (HANDED_TWICE, "one unit between handing over one and handing over another", 2, 40)):
+                                     (HANDED_TWICE, "one unit between handing over one and handing over another", 2, 40), (WAITS_TWICE, "one unit and two waits for one each", 3, 40)):
         rounds = known(kind, count=count, marks=1)[0]
         check(f"{what}: units at best", least(rounds, "chain") / unit, units, 0.05 * units)
         check(f"{what}: units at the 95th", quantile([each["chain"] for each in rounds], 0.95) / unit, units, 0.15 * units)
