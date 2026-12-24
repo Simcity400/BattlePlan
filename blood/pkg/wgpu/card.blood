@@ -193,7 +193,8 @@ pub fn Card.sample_counts(card: Card, formats: [TextureFormat]) -> Vec<u32> need
 }
 
 priv fn Card.format_flags(card: Card, format: TextureFormat) -> u32 needs { Gpu } {
-    let raw = format.raw() catch { _ => return 0 }
+    // No card can do anything with a format that has no name.
+    let raw = format.raw() catch { CardFault { .. } => return 0 }
     if card.has(Feature.ADAPTER_FORMATS) { card.adapter.get_texture_format_features(raw).flags } else { raw.guaranteed_format_features(card.device.features()).flags }
 }
 
