@@ -17,11 +17,12 @@ priv fn traced(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem, s
             let .Some(step) = next else { fail Problem { why: "the trace holds no capture" } }
             if step.kind != .GateClosed || step.what.to_u64() != CAPTURE { continue }
             let at = step.word(0) catch { halt => fail Problem { why: halt.text() } }
-            let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: at }
-            let hour = collector.capture.hour_of(at) ?? -1
-            let campaign = std.text.from_utf8_lossy(world.text(engine.world.GameState.CAMPAIGN_ID) catch { engine.memory.Refused { why } => fail Problem { why } })
-            clock = "hour $hour, campaign $campaign, speed ${world.read(engine.world.GameState.SPEED) ?? -1}"
-            let read = try collector.politics.read_capitals(world)
+            let .Some(world) = engine.trace.Replay.site(engine.world.GameState.SINGLETON_RVA.at) else { fail Problem { why: "the trace has no site of the world" } }
+            let .Some(load_signal) = engine.trace.Replay.site(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA.at) else { fail Problem { why: "the trace has no site of the load signal" } }
+            let now = collector.capture.read_clock(collector.capture.Places { world, load_signal }) catch { engine.memory.Refused { why } => fail Problem { why } }
+            if now.world.address != at || collector.capture.hour_of(at) != .Some(now.hour) { fail Problem { why: "the clock is another world's" } }
+            clock = "hour ${now.hour}, campaign ${std.text.from_utf8_lossy(now.campaign)}, speed ${now.speed}, play time ${now.play_time}, load signal ${now.load_signal}, busy ${now.is_busy}"
+            let read = try collector.politics.read_capitals(now.world)
             // The player answers a read that the trace doesn't hold like one the game refused, and names it with the next step.
             let _ = engine.trace.Replay.next() catch { halt => fail Problem { why: halt.text() } }
             let rows = match read {

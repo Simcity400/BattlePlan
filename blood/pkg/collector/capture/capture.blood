@@ -10,7 +10,7 @@ priv const END: u32 = 3
 
 /// Where the parts of the clock lie that are not in the world itself.
 @derive(Copy)
-priv struct Places { world: u64, load_signal: u64 }
+pub struct Places { pub world: u64, pub load_signal: u64 }
 
 pub struct Small {
     places: Places
@@ -27,17 +27,17 @@ priv const SMALL: collector.slots.Root<Small> = collector.slots.Root.at(.Collect
 priv const PLAY_TIME: engine.memory.Field<engine.world.GameState, u64> = engine.memory.Field { offset: 0x490 }
 priv const TICK_BUSY: engine.memory.Field<engine.world.GameState, u8> = engine.memory.Field { offset: 0x4c0 }
 
-priv struct Clock {
-    world: engine.memory.Object<engine.world.GameState>
-    hour: i32
-    play_time: u64
-    load_signal: i64
-    speed: i32
-    is_busy: bool
-    campaign: Vec<u8>
+pub struct Clock {
+    pub world: engine.memory.Object<engine.world.GameState>
+    pub hour: i32
+    pub play_time: u64
+    pub load_signal: i64
+    pub speed: i32
+    pub is_busy: bool
+    pub campaign: Vec<u8>
 }
 
-priv fn read_clock(places: Places) -> Clock needs { engine.memory.Memory } fails { engine.memory.Refused } {
+pub fn read_clock(places: Places) -> Clock needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let world: engine.memory.Object<engine.world.GameState> = engine.memory.read<engine.memory.Object<engine.world.GameState>>(places.world) ?? engine.memory.Object { address: 0 }
     if world.address == 0 { fail engine.memory.Refused { why: "clock game state unreadable" } }
     let .Some(load_signal) = engine.memory.read<i64>(places.load_signal) else { fail engine.memory.Refused { why: "clock load signal unreadable" } }
