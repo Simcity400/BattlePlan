@@ -265,10 +265,9 @@ test "a path that is looked at in several ways is known by each of them" {
     assert standing.held.with { mut held => held.seen.rows().len() } == 2
     let _ = standing.reads_alike(at("mod/gfx/a.tga"), "", b"a", true)
     standing.forget_shown()
-    // Something was read through the link, so where it leads still matters.
-    assert standing.held.with { mut held => held.seen.rows().len() } == 2 && standing.begin().links.len() == 1
-    standing.forget_shown()
-    assert standing.held.with { mut held => held.seen.paths.get_cloned("mod") } == .Some([Witness.Names(.Some(names))])
+    assert standing.held.with { mut held => held.seen.rows() } == [("mod", Witness.Names(.Some(names)))] && standing.begin().links.len() == 0
+    // Something was read through the link, so where it led still matters.
+    assert standing.held.with { mut held => held.kept.rows() } == [(at("mod/gfx"), Witness.Leads(.Some(at("far/gfx"))))]
 }
 
 test "a file that was read otherwise than its stamp said is read again" {

@@ -234,6 +234,8 @@ struct Held {
     shown: Vec<(str, Witness)>
     shown_links: Vec<str>
     shown_read: Set<str>
+    /// What visual mods that are shown no longer rested on where something was read from them, and the links on the way there.
+    kept: Seen
     /// How often something stirred, and how often it had when all was last found as it was.
     stirred: u64
     quiet: Option<u64>
@@ -248,7 +250,7 @@ struct Held {
     failed: u64
     unreadable: bool
 }
-fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
+fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
 fn Standing.close(move standing: Standing) {
     let Standing { held } = move standing
     let _ = held.into_inner()
@@ -256,7 +258,10 @@ fn Standing.close(move standing: Standing) {
 /// Finds out anew what the watcher does not tell of.
 priv fn Held.sort_out(mut held: Held) {
     let outside: Vec<(str, Witness)> = []
-    if held.watched is .Some(watched) { for (path, witness) in held.seen.rows() { if !held.seen.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } } }
+    if held.watched is .Some(watched) {
+        for (path, witness) in held.seen.rows() { if !held.seen.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
+        for (path, witness) in held.kept.rows() { if !held.kept.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
+    }
     held.outside = outside
 }
 /// For a reader that is about to look at more. What it notes comes back with `take`.
@@ -283,22 +288,26 @@ fn Standing.show(standing: Standing, seen: Seen) {
     let fresh = standing.take(seen)
     standing.held.with { mut held => for one in fresh { held.shown.push(one.clone()) } }
 }
-/// The visual mods that were shown make room for others, or are shown anew: what they rest on matters no longer. Only a folder or an archive
-/// that something was read from stays, with the links on the way there, because somebody may still show what he read.
+/// The visual mods that were shown make room for others, or are shown anew: what they rest on matters no longer, and their links may lead
+/// elsewhere by the time that they are shown again. Only a folder or an archive that something was read from is kept, because somebody may
+/// still show what he read.
 fn Standing.forget_shown(standing: Standing) {
     standing.held.with { mut held =>
-        let used: Vec<str> = []
-        std.mem.replace(mut held.shown_read, Set.new()).for_each { path => used.push(path.clone()) }
-        // Any other link may lead elsewhere by the time that its mod is shown again.
-        let links = std.mem.replace(mut held.shown_links, [])
-        links.retain { link => !used.any({ path => lies_below(path, link) }) }
-        for path in links { let _ = held.seen.links.remove(path) }
+        let used = std.mem.replace(mut held.shown_read, Set.new())
         for (path, witness) in std.mem.replace(mut held.shown, []) {
-            if used.contains(path) || witness is .Leads(_) && held.seen.links.contains(path) { continue }
+            if used.contains(path) {
+                let _ = held.kept.note(path, witness.clone())
+                let at = path.clone()
+                while held.seen.link_on(at) is .Some(link) {
+                    if held.seen.links.get_cloned(link) is .Some(own) { held.kept.link(link, own) }
+                    at = folder_above(link)
+                }
+            }
             let rest = held.seen.paths.get_cloned(path) ?? []
             rest.retain { own => own != witness }
             if rest.len() > 0 { held.seen.paths.insert(path.clone(), rest) } else { let _ = held.seen.paths.remove(path) }
         }
+        for path in std.mem.replace(mut held.shown_links, []) { let _ = held.seen.links.remove(path) }
         held.sort_out()
     }
 }
@@ -403,7 +412,11 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
     if stale { fail content.Failure.invalid("content generation needs to be refreshed") }
     let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
         let quiet = !all && held.watched is .Some(_) && held.quiet == .Some(held.stirred)
-        if quiet { held.outside.clone() } else { held.seen.rows() }
+        if quiet { held.outside.clone() } else {
+            let all = held.seen.rows()
+            for one in held.kept.rows() { all.push(one.clone()) }
+            all
+        }
     }
     let answers = std.tasks.par_map(asked) { one => still(one.0, one.1) }
     for at in 0..answers.len() {

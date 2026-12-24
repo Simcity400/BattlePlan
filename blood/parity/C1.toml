@@ -39,7 +39,7 @@ what = "which stacks have equal keys; the names of DLC; packs as the recorder wr
 
 [[case]]
 kind = "changes"
-what = "files that change under a mount: replaced in place, moved over, behind a second name, in archives and archives themselves, folders that come and go, refused by the system, behind junctions and symbolic links; seventeen changes to a game and a player's folder under each kind of mount, looked at and heard of; and what the next mount says. The Rust side has its own watcher. Ours is told only of what happens in the folders that the mount named, by their true places"
+what = "files that change under a mount: replaced in place, moved over, behind a second name, in archives and archives themselves, folders that come and go, refused by the system, behind junctions and symbolic links; twenty-three changes to a game and a player's folder under each kind of mount, looked at, heard of, and heard of with the folders named as Windows writes them; layers that are missing and come back; links that are led elsewhere; folders outside the content identity that were asked or listed; and what the next mount says. The Rust side has its own watcher. Ours is told only of what happens in the folders that the mount named, by their true places"
 
 [[case]]
 kind = "places"
@@ -93,5 +93,32 @@ agreed = "2026-12-24"
 
 [[allowed]]
 where = "changes: `linked-listing` and `linked-missing`, one line each"
-why = "A folder outside the recording's content identity is a link, a reader has listed it or asked it for a file that it does not have, and that file comes where the link leads. Rust's `admit` does not hear of it and says that the mount stands, though its `validate` says that it is over. Ours hears it. compare.py knows these two lines and complains if one is not met."
+why = "A folder outside the recording's content identity is a link, a reader has listed it or asked it for a file that it does not have, and that file comes where the link leads. Rust's `admit` does not hear of it and says that the mount stands, though its `validate` says that it is over. Ours hears it. compare.py knows the lines of this and the following entries, case by case, and complains if one is not met."
+approved = true
+agreed = "2026-12-24, decisions.md 20:15"
+
+[[allowed]]
+where = "changes: `mod-returns`, `mod-folder-returns`, `mods-return`, `workshop-item-returns`, `workshop-returns`, looked at (one line) and heard of (two)"
+why = "A recorded mod that is missing gets installed while the recording is open: its descriptor comes, or the folder that the descriptor names, or the Workshop's folder with the mod in it. Rust notices a missing DLC that comes, but not a mod, and goes on showing placeholders until the recording is opened again (a fault). Ours says that the mount is over, so that the next one has the mod."
+approved = true
+agreed = "2026-12-24, decisions.md 20:15"
+
+[[allowed]]
+where = "changes: `integrated-returns`, looked at (one line) and heard of (two)"
+why = "The same with a DLC that comes with the game: while its folder is missing Rust refuses its files, and does not notice that it is there again, as after Steam has repaired the game. Ours does."
+approved = false
+
+[[allowed]]
+where = "changes: `relinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
+why = "A mod's own folder, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
+approved = false
+
+[[allowed]]
+where = "changes: `listed-overwritten-*`, two lines each"
+why = "A reader has listed a folder outside the content identity, and a file in it that nobody has read is written anew. Rust says that the mount is over, ours that it stands, because the names are what the reader got. Whoever reads the file gets it as it is then, and from then on every change of it counts (`uncovered`, `read-later`). Nothing old is shown, and a needless mount is saved."
+approved = false
+
+[[allowed]]
+where = "changes: `exe-mounted-twice`, two lines"
+why = "The program mounts a second time, so that it knows the digest of hoi4.exe and does not read it again; then the game is updated. Rust notes the executable only when it reads it, so the second mount stands. Ours notes it always and is over, as the first mount is on both sides."
 approved = false
