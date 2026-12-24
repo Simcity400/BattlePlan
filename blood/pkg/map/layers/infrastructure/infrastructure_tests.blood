@@ -104,7 +104,7 @@ test "of the countries in one slot the lowest number is asked for nodes and the 
     let room = TrainRoom.nothing()
     room.countries = [TrainCountry { number: 3, slot: 1, row: 8 }, TrainCountry { number: 5, slot: 1, row: 2 }, TrainCountry { number: 9, slot: 2, row: 0 }]
     assert room.first_of(1) == .Some(3) && room.last_of(1) == .Some(TrainCountry { number: 5, slot: 1, row: 2 }) && room.first_of(7) is .None
-    assert room.slot_of(9) == .Some(2) && room.slot_of(4) is .None
+    assert slot_among(room.countries, 9) == .Some(2) && slot_among(room.countries, 4) is .None
 }
 
 test "who has a node with an end of its own in a province, also beyond the map" {
@@ -149,6 +149,20 @@ test "a floating harbour lies where the first one of the supplying country does"
     // Without supply from a harbour nobody has to know which ones were laid.
     assert harbour_lies(.Some(4), .Some(2), false, laid, 30) == .Some(false) && harbour_lies(.Some(0), .Some(1), false, laid, 30) == .Some(false)
     assert harbour_lies(.Some(4), .Some(1), false, laid, 30) is .None && harbour_lies(.None, .Some(0), true, laid, 30) is .None && harbour_lies(.Some(4), .None, true, laid, 30) is .None
+}
+
+test "a map whose sounds cannot be read is silent" {
+    let bank = SoundBank { read: [] }
+    assert bank.cues() is .None && Sounds.nothing().heard(bank) is .None
+    let wires = bank.wires()
+    match move wires {
+        .Some((score, files)) => {
+            score.close()
+            files.close()
+            assert false
+        }
+        .None => {}
+    }
 }
 
 test "a word for a building is found again until the words are forgotten" {

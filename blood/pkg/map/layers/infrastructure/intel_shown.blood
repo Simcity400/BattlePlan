@@ -71,7 +71,7 @@ pub fn IntelShown.release(shown: IntelShown) needs { wgpu.Gpu } {
 /// A frame: one comparison of 13 KB, and a copy when they differ.
 pub fn IntelShown.take(mut shown: IntelShown, intel: Option<view Intel>) -> bool { if intel is .Some(own) { shown.fog.take(own.bytes, own.is_drawn) } else { shown.fog.take([], false) } }
 
-fn ShownFog.take(mut fog: ShownFog, bytes: [u32], is_drawn: bool) -> bool {
+fn ShownFog.take(mut fog: ShownFog, bytes: Vec<u32>, is_drawn: bool) -> bool {
     // Without fog the bytes say nothing.
     if is_drawn == fog.is_drawn && (!is_drawn || bytes == fog.bytes) { return false }
     fog.is_drawn = is_drawn

@@ -79,14 +79,15 @@ priv fn Snow.read(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow)
     out.summary.provinces = rows.len()
     out.summary.shown_snow = laid.snowed
     out.summary.shown_mud = laid.muddy
-    out.read_edges(table, snow)?
     // The runner names this column for a camera below `Limits.snow_grade` alone.
     let named = try table.numbers(LYING_SNOW)
-    let .Ok(lying) = named else { return }
-    let deep: u64 = 0
-    for own in lying.of_rows(rows, 0, mut out.depths) { if own > 0 { deep += 1 } }
-    out.summary.with_snow = .Some(deep)
-    for at in 0..snow.winter.records.len() { out.factors.push(snow.winter.factor(at, { province => snow_in(table, lying, province) })) }
+    if named is .Ok(lying) {
+        let deep: u64 = 0
+        for own in lying.of_rows(rows, 0, mut out.depths) { if own > 0 { deep += 1 } }
+        out.summary.with_snow = .Some(deep)
+        for at in 0..snow.winter.records.len() { out.factors.push(snow.winter.factor(at, { province => snow_in(table, lying, province) })) }
+    }
+    out.read_edges(table, snow)?
 }
 
 /// The snow that lies in a province, or none for one without a row.

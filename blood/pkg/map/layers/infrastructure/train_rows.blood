@@ -127,7 +127,7 @@ fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinc
             }
             if kinds[at] < 2 { continue }
             // The nodes of a country stand together.
-            if !(held is .Some(known) && known.0 == country) { held = .Some((country, room.slot_of(country))) }
+            if !(held is .Some(known) && known.0 == country) { held = .Some((country, slot_among(room.countries, country))) }
             let slot: Option<u32> = if held is .Some(known) { known.1 } else { .None }
             if slot is .Some(own) {
                 if places[at].to_u64() < provinces { room.ends.add(places[at].to_u32(), own) } else { room.far.push((places[at].to_u32(), own)) }
@@ -140,29 +140,33 @@ fn TrainRoom.gather(mut room: TrainRoom, tables: TrainTables, ours: u32, provinc
     room.ends.settle(provinces)
 }
 
-/// The slot that Countries gives a country, or none.
-priv fn TrainRoom.slot_of(room: TrainRoom, country: u32) -> Option<u32> {
-    let at = std.slice.partition_point(room.countries, { own => own.number < country })
-    if at < room.countries.len() && room.countries[at].number == country { .Some(room.countries[at].slot) } else { .None }
+/// The slot that Countries gives a country, or none. They stand by their numbers.
+priv fn slot_among(countries: [TrainCountry], country: u32) -> Option<u32> {
+    let at = std.slice.partition_point(countries, { own => own.number < country })
+    if at < countries.len() && countries[at].number == country { .Some(countries[at].slot) } else { .None }
 }
 
 /// The lowest number of a country in a slot.
-priv fn TrainRoom.first_of(room: TrainRoom, slot: u32) -> Option<u32> {
+fn TrainRoom.first_of(room: TrainRoom, slot: u32) -> Option<u32> {
     for own in room.countries { if own.slot == slot { return .Some(own.number) } }
     .None
 }
 
 /// The country in a slot, that with the highest number if several are.
-priv fn TrainRoom.last_of(room: TrainRoom, slot: u32) -> Option<TrainCountry> {
+fn TrainRoom.last_of(room: TrainRoom, slot: u32) -> Option<TrainCountry> {
     let last: Option<TrainCountry> = .None
     for own in room.countries { if own.slot == slot { last = .Some(own) } }
     last
 }
 
 /// Whether the country in a slot has a node with an end of its own in the province.
-priv fn TrainRoom.ends_in(room: TrainRoom, province: u32, slot: u32) -> bool {
-    if province.to_u64() + 1 < room.ends.first.len() { return room.ends.of(province.to_u64()).contains(slot) }
-    room.far.contains((province, slot))
+fn TrainRoom.ends_in(room: TrainRoom, province: u32, slot: u32) -> bool {
+    if province.to_u64() + 1 < room.ends.first.len() {
+        for own in room.ends.of(province.to_u64()) { if own == slot { return true } }
+        return false
+    }
+    for own in room.far { if own.0 == province && own.1 == slot { return true } }
+    false
 }
 
 /// The hour as `map.lines.TrainPlan.make` asks it.
