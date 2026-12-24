@@ -21,10 +21,12 @@ priv fn plan_code(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
     let first_code = std.meta.declared_use(s, "record.rows.first_code")?
     let put_code = std.meta.declared_use(s, "record.rows.put_code")?
     let take_code = std.meta.declared_use(s, "record.rows.take_code")?
+    let code_is_held = std.meta.declared_use(s, "record.rows.code_is_held")?
     let x = std.meta.param(mut b, 0)
     let out = std.meta.param(mut b, 1)
     let cells = std.meta.param(mut b, 0)
     let column = std.meta.param(mut b, 1)
+    let slot = std.meta.param(mut b, 2)
     // The quotes add to `b`, so they come before `emit` reads it.
     let functions: Vec<std.meta.ImplFn> = [
         std.meta.ImplFn { name: "kind", overflow: .Default, body: quote { $kind.$named {} } },
@@ -33,6 +35,7 @@ priv fn plan_code(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Re
         std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $take_code($cells, $column, $cases, $refusal)? } },
         // The compiler can't test an impl whose derive leaves out a method that the trait has a body for.
         std.meta.ImplFn { name: "may_lack", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "is_held", overflow: .Default, body: quote { $code_is_held($x, $out, $slot) } },
     ]
     std.meta.emit(b, functions)
 }
