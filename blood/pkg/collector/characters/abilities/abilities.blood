@@ -8,27 +8,85 @@
 /// **Nobody vouches for this table,** in Rust neither: no hook tells of an ability that begins or ends, so it is read whole at every hour.
 ///
 /// **What it costs.** Every hour: the list of countries, the head of one list for each country (16 bytes), and of each ability its record, its definition, its commander and its strategic region.
-/// The rows are compared with those of the hour before, and only what differs is told; Rust makes the table anew each time.
+/// The rows are compared with those of the hour before, and only what differs is made and told; Rust makes the table anew each time.
 namespace collector.characters.abilities
 
 pub struct Abilities {
     /// `ActiveAbilities`, when this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
+    /// What `walk` has read: a row for each ability, their names one behind the other, and how it ended.
+    priv rows: Vec<engine.land.ActiveAbilityRecordRow>
+    priv names: Vec<u8>
+    priv outcome: engine.memory.Outcome
+    /// What was told last. Its note is a row whose `token_start` is 0; the name stands in the record.
+    priv held: collector.projection.Held<engine.land.ActiveAbilityRecordRow>
 }
 
-pub fn Abilities.new() -> Abilities { sys.missing() }
+priv const TABLE: record.tables.Table = .ActiveAbilities
+priv const NOT_READ: str = "active abilities weren't read this hour"
+
+pub fn Abilities.new() -> Abilities {
+    Abilities { withheld: collector.memory.Withheld.nothing(), rows: [], names: [], outcome: .Unavailable(NOT_READ), held: collector.projection.Held.new() }
+}
 
 /// Behind the closed gate.
-pub fn Abilities.walk(mut abilities: Abilities, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Abilities.walk(mut abilities: Abilities, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    abilities.rows.clear()
+    abilities.names.clear()
+    times.timed(TABLE) { mut _times => abilities.outcome = read_abilities(at.game, mut abilities.rows, mut abilities.names, mut abilities.withheld) }
+}
+priv fn read_abilities(game: u64, mut rows: Vec<engine.land.ActiveAbilityRecordRow>, mut names: Vec<u8>, mut withheld: collector.memory.Withheld) -> engine.memory.Outcome needs { collector.core.Reading } {
+    let read = withheld.reading(TABLE, { => try walk_countries(game, mut rows, mut names) })
+    engine.memory.Outcome.of(read, mut rows, 0)
+}
+/// One ability that can't be read refuses the table, as in Rust.
+priv fn walk_countries(game: u64, mut rows: Vec<engine.land.ActiveAbilityRecordRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        engine.land.ActiveAbilityRecord.walk(country.id, country.pointer.wrapping_add(engine.country.Country.ACTIVE_ABILITIES.offset), mut rows, mut names)?
+    }
+}
 
 /// Once the gate is open, after `walk` in the same hour.
-pub fn Abilities.tell(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Abilities.tell(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { collector.core.Reading } {
+    let moment = stretch.at(TABLE, at.hour)
+    let outcome = std.mem.replace(mut abilities.outcome, .Unavailable(NOT_READ))
+    times.timed(TABLE) { mut _times => tell_abilities(mut abilities.held, moment, outcome, abilities.rows, abilities.names) }
+}
+priv fn tell_abilities(mut held: collector.projection.Held<engine.land.ActiveAbilityRecordRow>, moment: collector.projection.Moment, outcome: engine.memory.Outcome, rows: [engine.land.ActiveAbilityRecordRow], names: [u8]) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> {
+    held.tell_noted(moment, outcome, rows, { row, mut record =>
+        record.text(name_of(row, names))
+        (uint.U128.from_u64(row.country.to_u64() << 32 | row.ordinal.to_u64()), .Some(engine.land.ActiveAbilityRecordRow { token_start: 0, ..row }))
+    }, { row => ability_row(row, names) })
+}
+priv fn name_of(row: engine.land.ActiveAbilityRecordRow, names: [u8]) -> [u8] from { names } { names[row.token_start..row.token_start + row.token_len] }
+priv fn ability_row(row: engine.land.ActiveAbilityRecordRow, names: [u8]) -> record.tables.domains.intelligence.ActiveAbilityRow {
+    record.tables.domains.intelligence.ActiveAbilityRow {
+        country: row.country
+        ordinal: row.ordinal
+        scope_country: row.scope_country
+        token: name_of(row, names).to_vec()
+        caster: row.caster
+        strategic_region: row.strategic_region
+        division_count: row.division_count
+        activation_hour: row.activation_hour
+        phase: row.phase
+        allocate_cost: row.allocate_cost
+        allocated_command_power: row.allocated_command_power
+        duration_hours: row.duration_hours
+        cooldown_hours: row.cooldown_hours
+        target_kind: row.target_kind
+    }
+}
 
 /// In place of `walk` and `tell` in an hour in which nobody could read.
-pub fn Abilities.missed(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> { sys.missing() }
+pub fn Abilities.missed(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> {
+    abilities.held.missed(TABLE, stretch.at(TABLE, at.hour), at.is_forced, why)
+}
 
-/// The frame with the last table is staged.
-pub fn Abilities.settled(mut abilities: Abilities) { sys.missing() }
+/// The frame with the last table is staged. Nothing here rests on a look, so there is nothing to do.
+pub fn Abilities.settled(mut _abilities: Abilities) { }
 
 /// Another world, or a frame that was lost.
-pub fn Abilities.forget(mut abilities: Abilities) { sys.missing() }
+pub fn Abilities.forget(mut abilities: Abilities) { abilities.held.forget() }
