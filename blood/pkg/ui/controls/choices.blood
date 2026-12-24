@@ -1,0 +1,138 @@
+namespace ui.controls
+
+/// A row of which one counts: how wide each of its faces is, and the whole.
+pub struct Faces { pub widths: Vec<f32>, pub width: f32, pub height: f32 }
+pub fn Faces.of(labels: [str], density: draw.controls.Density, look: Look, mut letters: draw.shapes.Letters) -> Faces needs { glyph.shape.HarfBuzz } {
+    let own = draw.controls.segment_size(look.c, density)
+    let out = Faces { widths: [], width: 0.0, height: own.track() }
+    for label in labels {
+        let width = (width_of(face_words(look, mut letters, label)) + own.pad_x + own.pad_x).max(own.face)
+        out.widths.push(width)
+        out.width += width
+    }
+    out.width = out.width + own.gap * (std.num.max(labels.len(), 1) - 1).to_f32() + own.track_pad + own.track_pad
+    out
+}
+priv fn face_words(look: Look, mut letters: draw.shapes.Letters, label: str) -> draw.shapes.Laid needs { glyph.shape.HarfBuzz } { look.lay(mut letters, label, look.c.tab_font, draw.shapes.Ink.LATER, draw.shapes.INFINITE) }
+/// Where a face lies in the track.
+pub fn Faces.rect(faces: Faces, at: u64, density: draw.controls.Density, look: Look, track: draw.marks.Rect) -> draw.marks.Rect {
+    let own = draw.controls.segment_size(look.c, density)
+    let left = track.x0 + own.track_pad
+    for i in 0..at { left += faces.widths[i] + own.gap }
+    draw.marks.Rect.from_size(left, track.y0 + own.track_pad, faces.widths[at], own.face)
+}
+/// What the faces lie in. It is drawn first.
+pub fn face_track(mut s: Sketch, look: Look, rect: draw.marks.Rect) { s.outline(rect, look.corners(look.c.control_radius), look.ink(look.c.tab_track_band), look.edge(look.c.control_line)) }
+pub fn face(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, label: str, is_chosen: bool, live: draw.controls.Live) needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let fade: f32 = if live.held { c.disabled_opacity } else { 1.0 }
+    let corners = look.corners(c.chip_radius)
+    if is_chosen { s.outline(rect, corners, look.ink(c.tab_selected_band).faded(fade), draw.shapes.Line { width: c.control_stroke, ink: look.ink(c.tab_selected_line).faded(fade) }) } else { if live.hovered || live.ring { s.box(rect, corners, look.ink(c.row_hover_band)) } }
+    let laid = face_words(look, mut letters, label)
+    s.words(rect.centre().x - width_of(laid) / 2.0, rect.centre().y - height_of(laid) / 2.0, laid, look.ink(draw.controls.segment_ink(c, is_chosen, live)).faded(fade))
+    if live.ring { ring(mut s, look, rect, corners, false) }
+}
+
+pub fn switch(mut s: Sketch, look: Look, rect: draw.marks.Rect, value: draw.controls.Toggle, live: draw.controls.Live) needs { sys.maths.C64 } {
+    let c = look.c
+    let fade: f32 = if live.held { c.disabled_opacity } else { 1.0 }
+    let own = draw.controls.switch_size(c)
+    let round = corners_of(rect.height() / 2.0)
+    s.box(rect, round, ink_of(draw.controls.switch_fill(c, look.tokens, value, live)).faded(fade))
+    if !(value is .On) { s.outline(rect, round, draw.shapes.Ink.CLEAR, draw.shapes.Line { width: c.control_stroke, ink: look.ink(c.switch_line).faded(fade) }) }
+    let knob = own.knob / 2.0
+    let centre = draw.marks.Point { x: match value { .On => rect.x1 - own.inset - knob, .Off => rect.x0 + own.inset + knob, .Unknown => rect.centre().x }, y: rect.centre().y }
+    if !live.held { cast(mut s, look, square(centre, own.knob), round) }
+    s.disc(centre, knob, look.ink(draw.controls.switch_knob(c, look.tokens, value)).faded(fade))
+    if live.ring { ring(mut s, look, rect, round, false) }
+}
+/// How high a line of words with a switch at its end is.
+pub fn switch_row_height(look: Look, mut letters: draw.shapes.Letters, label: str, width: f32, is_on: bool) -> f32 needs { glyph.shape.HarfBuzz } { height_of(row_words(look, mut letters, label, width, is_on)).max(draw.controls.row_size(look.c, .Menu).height) }
+priv fn row_words(look: Look, mut letters: draw.shapes.Letters, label: str, width: f32, is_on: bool) -> draw.shapes.Laid needs { glyph.shape.HarfBuzz } {
+    let own = draw.controls.row_size(look.c, .Menu)
+    look.lay(mut letters, label, own.label, look.ink(look.c.overlay_ink).faded(if is_on { 1.0 } else { look.c.disabled_opacity }), (width - look.c.switch_width - own.gap).max(0.0))
+}
+pub fn switch_row(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, label: str, value: draw.controls.Toggle, live: draw.controls.Live) needs { glyph.shape.HarfBuzz, sys.maths.C64 } {
+    let own = draw.controls.switch_size(look.c)
+    let laid = row_words(look, mut letters, label, rect.width(), !live.held)
+    let y = rect.centre().y
+    s.words(rect.x0, y - height_of(laid) / 2.0, laid, look.ink(look.c.overlay_ink).faded(if live.held { look.c.disabled_opacity } else { 1.0 }))
+    switch(mut s, look, draw.marks.Rect.from_size(rect.x1 - own.width, y - own.height / 2.0, own.width, own.height), value, live)
+}
+
+priv fn key_words(look: Look, mut letters: draw.shapes.Letters, density: draw.controls.Density, part: str) -> draw.shapes.Laid needs { glyph.shape.HarfBuzz } { look.lay(mut letters, part, draw.controls.keycap_font(look.c, density, part), look.ink(draw.controls.keycap_ink(look.c, false)), draw.shapes.INFINITE) }
+priv fn key_width(laid: draw.shapes.Laid, own: draw.controls.KeycapSize) -> f32 { (width_of(laid) + own.pad_x + own.pad_x).max(own.min_width) }
+pub fn keycaps_width(look: Look, mut letters: draw.shapes.Letters, density: draw.controls.Density, parts: [str]) -> f32 needs { glyph.shape.HarfBuzz } {
+    let own = draw.controls.keycap_size(look.c, density)
+    let out: f32 = 0.0
+    for part in parts { out += key_width(key_words(look, mut letters, density, part), own) }
+    out + own.gap * (std.num.max(parts.len(), 1) - 1).to_f32()
+}
+/// The keys of a shortcut, each on its own cap, ending at `right`.
+pub fn keycaps(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, density: draw.controls.Density, right: f32, middle: f32, parts: [str]) needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let own = draw.controls.keycap_size(c, density)
+    let corners = look.corners(.Mark)
+    let x = right - keycaps_width(look, mut letters, density, parts)
+    for part in parts {
+        let laid = key_words(look, mut letters, density, part)
+        let rect = draw.marks.Rect.from_size(x, middle - own.height / 2.0, key_width(laid, own), own.height)
+        s.box(rect, corners, look.ink(c.button_band))
+        s.outline(rect, corners, draw.shapes.Ink.CLEAR, look.edge(c.control_line))
+        s.box(draw.marks.Rect { x0: rect.x0 + corners.sw.to_f32(), y0: rect.y1 - c.control_stroke * 2.0, x1: rect.x1 - corners.se.to_f32(), y1: rect.y1 - c.control_stroke }, draw.shapes.Corners {}, look.ink(c.control_line))
+        s.words(rect.centre().x - width_of(laid) / 2.0, rect.centre().y - height_of(laid) / 2.0, laid, look.ink(c.overlay_ink))
+        x = rect.x1 + own.gap
+    }
+}
+
+/// A plate that is no sheet of marks. What lies on it is drawn after it.
+fn plate(mut s: Sketch, look: Look, rect: draw.marks.Rect, material: draw.style.Material) {
+    let fill = if material.solid { material.flat_tint.with_alpha(1.0) } else { material.tint.over(look.tokens.colour.get(look.c.overlay_ground)) }
+    let corners = corners_of(material.radius)
+    s.add(.Box(shadow_of(material.shadow[0]).below(rect, corners)))
+    s.outline(rect, corners, ink_of(fill), draw.shapes.Line { width: material.edge_width, ink: look.ink(look.c.overlay_edge) })
+}
+/// The bright line along the upper edge of a menu, above what lies on it.
+priv fn plate_light(mut s: Sketch, look: Look, rect: draw.marks.Rect, material: draw.style.Material) {
+    let ink = look.ink(look.c.overlay_highlight)
+    let round = corners_of(material.radius).nw.to_f32()
+    if ink.parts()[3] == 0 || rect.x0 + round >= rect.x1 - round { return }
+    let y = rect.y0 + material.edge_width / 2.0
+    s.add(.Line(draw.marks.Point { x: rect.x0 + round, y }, draw.marks.Point { x: rect.x1 - round, y }, draw.shapes.Line { width: material.edge_width, ink }))
+}
+/// A menu with a few entries below the right end of what it hangs on, or above it. Each entry is a place with its number.
+pub fn entries_menu(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, anchor: draw.marks.Rect, window: draw.marks.Rect, labels: [str], key: draw.marks.Key, router: ui.route.Router, mut places: Vec<ui.route.Place>) -> draw.marks.Rect needs { glyph.shape.HarfBuzz } {
+    let c = look.c
+    let size = draw.controls.menu_size(c, .Menu)
+    let material = look.tokens.floating_material(.Menu)
+    let around = material.edge_width + size.popover_pad.round()
+    let width = c.widget_menu_min_width - around - around
+    for label in labels { width = width.max(width_of(row_label(look, mut letters, label)) + size.pad_x * 2.0) }
+    let rows = labels.len().to_f32()
+    let (wide, high) = (width + around + around, rows * size.row_height + (rows - 1.0) * c.menu_item_gap + around + around)
+    let bounds = window.inset(c.popover_gap)
+    let y = anchor.y1 + c.popover_gap
+    if y + high > bounds.y1 && anchor.y0 - c.popover_gap - high >= bounds.y0 { y = anchor.y0 - c.popover_gap - high }
+    // On whole pixels, and inside the window.
+    let at = draw.marks.Point { x: look.on_pixels((anchor.x1 - wide).min(bounds.x1 - wide).max(bounds.x0)), y: look.on_pixels(y.min(bounds.y1 - high).max(bounds.y0)) }
+    let rect = draw.marks.Rect.from_size(at.x, at.y, wide, high)
+    let clip = std.mem.replace(mut s.clip, bounds)
+    plate(mut s, look, rect, material)
+    for n in 0..labels.len() {
+        let row = draw.marks.Rect.from_size(rect.x0 + around, rect.y0 + around + n.to_f32() * (size.row_height + c.menu_item_gap), width, size.row_height)
+        let own = key.child(n)
+        menu_row(mut s, look, mut letters, row, labels[n], live_of(router, own, true))
+        places.push(ui.route.Place { key: own, rect: row, sense: ui.route.Sense.CLICK })
+    }
+    plate_light(mut s, look, rect, material)
+    s.clip = clip
+    rect
+}
+/// To the nearest whole pixel.
+fn Look.on_pixels(look: Look, x: f32) -> f32 { to_32nd((x * look.scale).round() / look.scale) }
+priv fn row_label(look: Look, mut letters: draw.shapes.Letters, label: str) -> draw.shapes.Laid needs { glyph.shape.HarfBuzz } { letters.lay(draw.shapes.Text.plain(label, plain_style(look, .Label, look.ink(look.c.overlay_ink)), draw.shapes.INFINITE), look.scale) }
+priv fn menu_row(mut s: Sketch, look: Look, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, label: str, live: draw.controls.Live) needs { glyph.shape.HarfBuzz } {
+    if live.hovered || live.ring { s.box(rect, look.corners(look.c.control_radius), look.ink(look.c.row_hover_band)) }
+    let laid = row_label(look, mut letters, label)
+    s.words(rect.x0 + draw.controls.menu_size(look.c, .Menu).pad_x, rect.centre().y - height_of(laid) * 0.5, laid, look.ink(look.c.overlay_ink))
+}
