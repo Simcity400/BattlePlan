@@ -1,17 +1,18 @@
-commit     e9617a68a6 on blood/K3, with the joined branch 5775ea907d, blood/K1 and blood/Z4 merged in. After the comparisons only this record has changed
+commit     1241340581 on blood/K3, with the joined branch, blood/K1 and blood/Z4 (445828ff4e) merged in. After the comparisons only this record has changed
 reference  blood/K3-reference: blood/Z6-recorder at 92e1b11778 with the examples `trade` and `plots` of collector-ledger-tables, laid in by blood/apps/parity/K3/reference.py, built on
            Boat. They call the collector's own hook callbacks, stores, captures and encoders. The recorded day is what today's collector wrote into its recording
 compiler   the pin of blood/toolchain/pin.toml; the judged program is built as it ships (--release --lto thin)
 reader     nobody has read it yet
 
-THE FULL RUN, once, on e9617a68a6, both programs on Boat (Wine 9): bash k3-work/final.sh
+THE FULL RUN on 1241340581, both programs on Boat (Wine 9): bash k3-work/final.sh. The run on e9617a68a6, before the merge, gave the same numbers
   the recorded day, feed and windows      26 hours, 17414 events, 17680 equal lines, 2647 labels held one for one. Lines that differ: 0
                                           (left out: 14 state transfers and 1 cause, whose hooks are K4's)
-  the recorded day, market                442 rows equal. MarketEvents is a log in the recording and can't be asked for hour by hour; no country had a contract or an agreement
+  the recorded day, market                442 rows equal. Not comparable: MarketEvents, a log that the recording can't be asked for hour by hour. No country had a contract or an agreement.
+                                          In the full run Boat's memory watcher ended this one part; it was played again alone, with the same program
   made-up games of events and decisions   800 games   24800 hours   950086 events    999686 equal lines   49513 labels. Games that differ: 0
     with loads, gaps, lost frames         800 games   19266 hours   952061 events    990593 equal lines   63506 labels. Games that differ: 0
     the same in the build that has moved  400 games    8112 hours   393691 events    409915 equal lines   27158 labels. Games that differ: 0
-    109 of the feed's 110 hooks are met; the last one, `war_tied`, on the recorded day. The 14 taps of the windows: 11 on the recorded day
+    109 of the feed's 110 hooks are met; the last one, `war_tied`, on the recorded day. Of the 14 taps of the windows 11 are met, on the recorded day
   made-up games of trade                 1500 games   94500 hours   415804 events   1825777 rows   13931 refusals. What differs: 0
     in the build that has moved          1000 games   63000 hours   274984 events   1150830 rows    9276 refusals. What differs: 0
     of 80 countries                        12 games     756 hours    39604 events    308285 rows     113 refusals. What differs: 0
@@ -19,24 +20,36 @@ THE FULL RUN, once, on e9617a68a6, both programs on Boat (Wine 9): bash k3-work/
     set apart by name, see [[allowed]] in K3.toml: 127017 tables that Rust had given up, 9332 deliveries whose amount Rust had lost with them, 2496 hours behind a refusal,
     4361 deliveries that Rust leaves out of an hour that is read whole, 19 agreements whose deliveries Rust tells twice
 
-WRONG VALUES, thirteen in one program, each behind a letter (k3-work/wrong-in.py), over 40 games of events, 60 of trade and the recorded day
-  found by the comparison (10)
+WRONG VALUES, fifteen in one program, each behind a letter (k3-work/wrong-in.py), over 40 games of events, 60 of trade and the recorded day. Without a letter: 0 differ
+  found by the comparison (12)
     notes      the pages of a long note in the wrong order (the program ends)
-    feed       events of a lost frame not told again; a decision still known under its old list; what was read anew told with the refused hour; events of a lost frame played twice
+    feed       events of a lost frame not told again; a decision still known under its old list; what was read anew told with the refused hour; events of a lost frame played twice;
+               what a hook of politics sees told by that hook's number, so that the reader passes it over
     interval   a lost frame that costs nothing
-    market     a delivery that takes one number; last hour's fuel kept; parts of a piece delivered; a script's variables not read again
+    market     a delivery that takes one number; last hour's fuel kept; parts of a piece delivered; a script's variables not read again; a country made anew told by the number of politics' hook
   found by a unit test (2)
     windows    an event that was there already counted as one whose window was open
     interval   a gap of some hours counted as the next hour (in the games each gap is a branch of its own)
   found by nothing (1)
     windows    whether a window was shown, asked of the wrong register. The day has three windows, and both registers say yes. Read beside Rust: right. notes/later/K3.md
 
-GATE       GATE_RESULTS
+FILES OF OTHER UNITS that this one changed, and their comparisons afterwards
+  E12  pkg/engine/equipment/equipment_entry.blood (`EquipmentEntry.each`, in pages), pkg/engine/production/market_ledger.blood, lend_lease_exchange.blood
+       863518 lines of 4 hours of the recorded day and 340494 lines of the paused hour with made-up additions. Places that differ: 0; refused by both, with another reason: 1 (lend-lease, as in E12.done)
+  E11  pkg/engine/events/event_scope.blood (`EventScope.read_node`)
+       1600 made games, 1485442 lines, 1001373 answers. Answers that differ: 0
+  R    pkg/record/tables/domains/events/event_feed_rows.blood: `intern_tokens` and `check_script` copy nothing any more. A new test; every row of the comparisons above went through both
+  Z4   core/calls.blood, native/{shells.c, lines.h, numbers.h, stubs.S}, tools/blood/join.py (CALL_SEEN, `tell_event`, the enum `Hook`), parity/Z4/{run.py, dll/testgame, host/kinds.S}
+       its test game, scenarios kinds and throw-call: 36 PASS, 0 FAIL. That was before the last merge of Z4; not played again since
+
+tests: 431 of 431 on Boat in pkg/collector/{observe/events, core}, pkg/engine/{events, equipment, production} and pkg/record/tables/domains/events: plain, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic
+  and PATCHED=1. check is ok with both compilers. lint of these folders and of apps/parity/K3 gives advice only. tools/blood/pieces_test.py: 10 of 10. The DLL is built with all hooks.
 
 public functions: each is called by a test or by the comparison but `Feed.untold` (the number of events that no frame took, for the end of a recording; K17 will ask).
   Only by unit tests: `feed.fact` and `refuse` as K4 calls them, `political_power_lost`, and the taps for restricted players, the fallback option and a window that is filled again.
-not compared: how long the game stands at the gate, and the hooks in the running game (the lead does that). The hooks were placed and played by our comparison program, not by the core:
-  the DLL is built with them, and every line of hooks.def has its place in our copy of the game (parity_z4 sites).
+  What politics tells the feed and the market is told in the games from a hook of another family.
+not compared: how long the game stands at the gate, and the hooks in the running game (the lead does that). The hooks were played by our comparison program, not by the core:
+  the DLL is built with them, and every line of hooks.def has its place in our copy of the game (parity_z4 sites, at e91001e199; the lines are the same since).
 catch_unwind: event_feed_observer.rs:970 (`Owner::held`) and the guard of the C++ side around it. Ours: the doors of Z4 (native/shells.c), which end the recording and never the game.
 Rust tests that aren't ported, because what they test is gone: roles, tickets, declines, cuts, spares, staged witnesses, receipts of publications, prepared owners, half-told totals.
 cost: in K3.toml. By the smallest of five rounds nothing is slower than Rust. The feed's busy hour is the closest: 10.3 and 12.6 us, from round to round 0.79 to 1.34 of Rust's time.
