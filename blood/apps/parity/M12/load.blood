@@ -132,7 +132,7 @@ priv fn shelf_read(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, mu
 }
 
 priv fn name_in(flags: map.gui.sprites.Flags) -> str {
-    for name in ["GER_FASCISM", "GER"] { if flags.contains(name) { return name.clone() } }
+    for name in ["GER", "GER_FASCISM"] { if flags.contains(name) { return name.clone() } }
     ""
 }
 
