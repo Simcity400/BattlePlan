@@ -8,11 +8,19 @@ pub struct Past {
     priv kept: view record.hour.Kept
     priv runs: Vec<RunReads>
 }
-/// What a run noted of its own reads, and the first hour whose values it read itself.
-struct RunReads { run: u32, read_from: i32, marks: Option<record.hour.ReadMarks> }
+/// What a run noted of its own reads, and the first hour whose values it read itself. A run whose notes can't be read has none, and then
+/// nobody knows when its tables were.
+struct RunReads { run: u32, read_from: i32, marks: Option<Option<record.hour.ReadMarks>> }
 
 /// Reads the notes of every run once, for all hours that are asked later.
-pub fn Past.of(recording: record.file.Recording, kept: record.hour.Kept, campaign: record.session.RecordedCampaign, mut unpacker: record.file.Unpacker) -> Past from { recording, kept, campaign } needs { record.file.Reading } fails { record.Invalid } { sys.missing() }
+pub fn Past.of(recording: record.file.Recording, kept: record.hour.Kept, campaign: record.session.RecordedCampaign, mut unpacker: record.file.Unpacker) -> Past from { recording, kept, campaign } needs { record.file.Reading } fails { record.Invalid } {
+    let runs: Vec<RunReads> = Vec.with_capacity(recording.runs.len())
+    for run in recording.runs {
+        let marks = (try recording.read_marks(run, mut unpacker)).ok()
+        runs.push(RunReads { run: run.directory.run, read_from: run.directory.first, marks })
+    }
+    Past { campaign, recording, kept, runs }
+}
 
 /// What there is at an hour of a branch.
 pub enum Seen {
@@ -23,9 +31,60 @@ pub enum Seen {
 
 /// All tables of an hour, each with the hour in which it was read last, also those that are truncated or unavailable. This is the most
 /// expensive call of a comparison: it unpacks every column of the hour, the largest first and side by side.
-pub fn Past.whole_hour(past: Past, branch: u64, hour: i32) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } { sys.missing() }
+pub fn Past.whole_hour(past: Past, branch: u64, hour: i32) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let tables = [record.tables.Table.of(id.to_u16()) ?? .Clock for id in 0..record.tables.TABLE_COUNT]
+    past.tables_at(branch, hour, tables)?
+}
 /// Only these tables; the frame has no others.
-pub fn Past.tables_at(past: Past, branch: u64, hour: i32, tables: [record.tables.Table]) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } { sys.missing() }
+pub fn Past.tables_at(past: Past, branch: u64, hour: i32, tables: [record.tables.Table]) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let .Some(at) = past.campaign.spans.find_index({ span => span.branch == branch && span.first_hour <= hour && hour <= span.last_hour }) else {
+        return .Gap { reason: past.recording.records.gap_reason(branch, hour) }
+    }
+    for frame in move past.frames(past.campaign.spans[at].run, [hour], tables)? { return .Hour(Box.new(move frame)) }
+    fail invalid("the span names a run the reader does not hold")
+}
+
+/// The tables of a run at some of its hours, a frame for each hour. Every column is unpacked once for all of them.
+priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.Table]) -> Vec<record.derive.Frame> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let .Some(own) = past.recording.run(run) else { fail invalid("the span names a run the reader does not hold") }
+    let mode = past.campaign.capture_mode
+    let wanted: Vec<record.derive.Wanted> = []
+    for table in tables { if table.is_recorded_in(mode) && !table.is_log() { wanted.push(record.derive.Wanted { table, mask: record.rows.full_mask(table.columns().len()) }) } }
+    let wishes = [one.wish() for one in wanted]
+    let at = [record.file.RunHour { run, hour } for hour in hours]
+    let planes = record.hour.read(past.recording, past.kept, wishes, at)
+    let frames: Vec<record.derive.Frame> = [record.derive.Frame.empty(hour) for hour in hours]
+    let next: u64 = 0
+    for one in move planes {
+        let (hour, table) = (next / wanted.len(), next % wanted.len())
+        let held = record.derive.held_of(past.recording, past.kept, wanted[table], move one)
+        if held.stand == .Complete { held.sampled = past.last_read(own, held.table, hours[hour]) }
+        frames[hour].put(move held)
+        next += 1
+    }
+    for hour in 0..hours.len() {
+        for table in tables {
+            if !table.is_recorded_in(mode) { frames[hour].put(record.derive.Held.without(table, .NotRecorded { capture: mode })) } else if table.is_log() {
+                let held = record.derive.held_of_log(past.recording, table, at[hour])
+                if held.stand == .Complete { held.sampled = past.last_read(own, table, hours[hour]) }
+                frames[hour].put(move held)
+            }
+        }
+    }
+    frames
+}
+/// The hour, up to `hour`, in which the run read the table last.
+priv fn Past.last_read(past: Past, run: record.file.Run, table: record.tables.Table, hour: i32) -> Option<i32> {
+    let .Some(at) = past.runs.find_index({ one => one.run == run.directory.run }) else { return .None }
+    let own: view RunReads = past.runs[at]
+    let .Some(marks) = own.marks else { return .None }
+    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return .None }
+    record.hour.sampling(directory, marks, hour, own.read_from).last
+}
+
+/// How many hours a walk reads at once. A column's section covers up to a year, so one hour at a time would unpack it again and again;
+/// the frames of this many hours are held together.
+const HOURS_AT_ONCE: u64 = 32
 
 /// Shows `see` the recorded hours of a branch from `first` to `last`, both included, rising, until it answers false. The frames have the
 /// tables of `read` and of `beside`.
@@ -38,4 +97,53 @@ pub fn Past.tables_at(past: Past, branch: u64, hour: i32, tables: [record.tables
 ///         census.observe(frame, mut report)?
 ///         true
 ///     }?
-pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, read: [record.tables.Table], beside: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } { sys.missing() }
+pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, read: [record.tables.Table], beside: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } {
+    let tables = read.to_vec()
+    tables.append_copy(beside)
+    let spans = [span for span in past.campaign.spans if span.branch == branch && span.first_hour <= last && span.last_hour >= first]
+    spans.sort_by { a, b => a.first_hour.cmp(b.first_hour) }
+    for span in spans {
+        let hours = past.hours_read(span.run, std.num.max(first, span.first_hour), std.num.min(last, span.last_hour), read)?
+        let from: u64 = 0
+        while from < hours.len() {
+            let to = std.num.min(from + HOURS_AT_ONCE, hours.len())
+            let frames = past.frames(span.run, hours.view_of()[from..to], tables)?
+            for frame in frames { if !see(frame)? { return } }
+            from = to
+        }
+    }
+}
+/// The hours of a run in which all of the tables were read.
+priv fn Past.hours_read(past: Past, run: u32, first: i32, last: i32, read: [record.tables.Table]) -> Vec<i32> fails { record.Invalid } {
+    let .Some(own) = past.recording.run(run) else { fail invalid("the span names a run the reader does not hold") }
+    let hours: Vec<i32> = []
+    let hour = first.to_i64()
+    while hour <= last.to_i64() {
+        let at = hour.to_i32()
+        if read.all({ table => past.last_read(own, table, at) == .Some(at) }) { hours.push(at) }
+        hour += 1
+    }
+    hours
+}
+
+/// The first row that a table had in the last hour, up to `hour`, in which it had any. The newest stretch of the branch comes first. Hours
+/// in which nothing of the table changed are passed over in one step; the Rust app decodes them all.
+fn Past.newest_first_row<T: record.rows.Row + record.derive.Tabled>(past: Past, branch: u64, hour: i32) -> Option<T> from {} needs { record.file.Reading, std.tasks.Tasks } {
+    let reads = [record.derive.Reads { table: record.derive.Tabled.table<T>(), columns: "*" }]
+    let spans = [span for span in past.campaign.spans if span.branch == branch && span.first_hour <= hour]
+    spans.sort_by { a, b => b.first_hour.cmp(a.first_hour) }
+    for span in spans {
+        let at = std.num.min(hour, span.last_hour)
+        loop {
+            let (frame, same) = record.derive.read_frame(past.recording, past.kept, reads, record.file.RunHour { run: span.run, hour: at })
+            let rows: Vec<T> = (try frame.complete<T>()).ok() ?? []
+            if !rows.is_empty() {
+                rows.truncate(1)
+                return (try rows.pop()).ok()
+            }
+            if same.from <= span.first_hour || same.from > at { break }
+            at = same.from - 1
+        }
+    }
+    .None
+}

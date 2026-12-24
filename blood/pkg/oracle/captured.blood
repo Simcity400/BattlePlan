@@ -11,37 +11,71 @@ pub struct Captured {
     pub frame: record.derive.Frame
     priv countries: Result<Countries, str>
     priv tokens: Result<Tokens, str>
+    /// Why the recording says that it has no words. `tokens` has none then and refuses nothing.
+    priv wordless: Option<str>
     priv slices: Result<Slices, str>
 }
 
 /// The frame comes from `Past.whole_hour`.
-pub fn Captured.of(branch: u64, move frame: record.derive.Frame) -> Captured { sys.missing() }
+pub fn Captured.of(branch: u64, move frame: record.derive.Frame) -> Captured {
+    let countries = reasoned(try countries_of(frame))
+    let wordless: Option<str> = .None
+    if frame.table(.LexicalTokens) is .Some(held) && held.stand is .Unavailable { reason } { wordless = .Some(reason.clone()) }
+    let tokens: Result<Tokens, str> = if wordless.is_some() { .Ok(Tokens { rows: [] }) } else { reasoned(try tokens_of(frame)) }
+    let slices = reasoned(try slices_of(frame))
+    Captured { branch, frame, countries, tokens, wordless, slices }
+}
 
 /// The countries, or why there are none. Refuses two countries of one tag or slot and a number that leads nowhere.
-pub fn Captured.countries(captured: Captured) -> view Countries from { captured } fails { record.Invalid } { sys.missing() }
+pub fn Captured.countries(captured: Captured) -> view Countries from { captured } fails { record.Invalid } { lent_or_refused(captured.countries)? }
 /// The same with the refusal `requires country links: WHY`, which all groups but those of the map have.
-pub fn Captured.required_countries(captured: Captured) -> view Countries from { captured } fails { record.Invalid } { sys.missing() }
+pub fn Captured.required_countries(captured: Captured) -> view Countries from { captured } fails { record.Invalid } { required("country links", captured.countries)? }
 
 /// The game's words. A recording whose dictionary is explicitly unavailable has none, and every call notes that once more in the report,
 /// as in the Rust app: so only where that app calls `lexical_tokens`, else `required_tokens`.
-pub fn Captured.tokens(captured: Captured, mut report: Report) -> view Tokens from { captured } fails { record.Invalid } { sys.missing() }
+pub fn Captured.tokens(captured: Captured, mut report: Report) -> view Tokens from { captured } fails { record.Invalid } {
+    if captured.wordless is .Some(reason) {
+        report.limitation("recorded lexical dictionary is unavailable; text-to-token comparisons name their missing coverage and do not infer token identities from game content", reason.clone())
+    }
+    lent_or_refused(captured.tokens)?
+}
 /// The words without a note, or `requires NAME: WHY`. The Rust app calls them "lexical dictionary" in most groups and "lexical tokens"
 /// in some.
-pub fn Captured.required_tokens(captured: Captured, name: str) -> view Tokens from { captured } fails { record.Invalid } { sys.missing() }
+pub fn Captured.required_tokens(captured: Captured, name: str) -> view Tokens from { captured } fails { record.Invalid } { required(name, captured.tokens)? }
 /// How the recording spells one of the words the game has built in. Refuses a dictionary that is unavailable, lacks the word or spells
 /// another one.
-pub fn Captured.fixed(captured: Captured, token: game.values.fixed_tokens.FixedToken) -> view Vec<u8> from { captured } fails { record.Invalid } { sys.missing() }
+pub fn Captured.fixed(captured: Captured, token: game.values.fixed_tokens.FixedToken) -> view Vec<u8> from { captured } fails { record.Invalid } {
+    captured.frame.check_complete(.LexicalTokens)?
+    let tokens = lent_or_refused(captured.tokens)?
+    let .Some(spelling) = tokens.word(token.id()) else { fail invalid(token.unproven()) }
+    if !token.spells(spelling) { fail invalid(token.mismatch()) }
+    spelling
+}
 
 /// When the parts of the sliced tables were read, or why that is not known.
-pub fn Captured.slices(captured: Captured) -> view Slices from { captured } fails { record.Invalid } { sys.missing() }
+pub fn Captured.slices(captured: Captured) -> view Slices from { captured } fails { record.Invalid } { lent_or_refused(captured.slices)? }
 /// The owners whose part of the table was read in this hour, by number. Nothing when the whole table was, or when no read of it is dated:
 /// then every row counts.
-pub fn Captured.current_slice_owners(captured: Captured, table: record.tables.Table, report: Report) -> Option<std.BTreeSet<u32>> fails { record.Invalid } { sys.missing() }
+pub fn Captured.current_slice_owners(captured: Captured, table: record.tables.Table, report: Report) -> Option<std.BTreeSet<u32>> fails { record.Invalid } {
+    if report.full_refresh() { return .None }
+    let reads = captured.slices()?.of_table(table)
+    if reads.is_empty() { return .None }
+    let current: std.BTreeSet<u32> = std.BTreeSet.new()
+    for (_, owner, hour) in reads { if hour == captured.frame.hour { let _ = current.insert(owner) } }
+    .Some(current)
+}
 /// Says in the report how many owners `current_slice_owners` found and from when the oldest of the others is.
-pub fn Captured.note_slice_owners(captured: Captured, table: record.tables.Table, current: Option<std.BTreeSet<u32>>, mut report: Report) { sys.missing() }
+pub fn Captured.note_slice_owners(captured: Captured, table: record.tables.Table, current: Option<std.BTreeSet<u32>>, mut report: Report) {
+    let .Some(owners) = current else { return }
+    if captured.slices is .Ok(slices) && slices.oldest_before(table, captured.frame.hour) is .Some(oldest) { report.carried_owners(table, .Some(oldest)) }
+    report.limitation(
+        "panel-only tables are read once a game day, one owner slice per hour (owner decision 2026-10-11); only the owners read at the oracle hour are compared with the save, and the others hold earlier reads (their hours are in SliceReads)",
+        "${table.name()}: ${owners.len()} owners read at the oracle hour"
+    )
+}
 
 /// Whether the table was read in the hour itself, not carried over from an earlier one.
-pub fn daily_read(frame: record.derive.Frame, table: record.tables.Table) -> bool { sys.missing() }
+pub fn daily_read(frame: record.derive.Frame, table: record.tables.Table) -> bool { if frame.table(table) is .Some(held) { held.sampled == .Some(frame.hour) } else { false } }
 
 /// The countries of the hour.
 ///
@@ -53,49 +87,163 @@ pub struct Countries {
     pub rows: Vec<record.tables.domains.world.CountryRow>
     /// Every number that the game knows a country by, rising, and where its country stands in `rows`.
     pub links: Vec<(u32, u64)>
+    /// The same by the place in the game's list.
+    priv slots: Vec<(u32, u64)>
+}
+priv fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    rows.sort_by { a, b => a.tag.cmp(b.tag) }
+    let slots: Vec<(u32, u64)> = [(rows[at].canonical_slot, at) for at in 0..rows.len()]
+    slots.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for at in 1..rows.len() { if rows[at - 1].tag == rows[at].tag || slots[at - 1].0 == slots[at].0 { fail invalid("ambiguous country tag or canonical slot") } }
+    let countries = Countries { rows, links: [], slots }
+    let linked: Vec<record.tables.domains.world.CountryLinkRow> = frame.complete()?
+    let links: Vec<(u32, u64)> = Vec.with_capacity(linked.len())
+    for link in linked {
+        let .Some(at) = placed(countries.slots, link.canonical_slot) else { fail invalid("country link ${link.id} has no canonical country") }
+        if !links.is_empty() && links[links.len() - 1].0 == link.id { fail invalid("duplicate country link") }
+        links.push((link.id, at))
+    }
+    links.sort_by { a, b => a.0.cmp(b.0) }
+    countries.links = move links
+    for at in 0..countries.rows.len() {
+        if placed(countries.links, countries.rows[at].id) != .Some(at) { fail invalid("country ${std.text.from_utf8_lossy(countries.rows[at].tag)} has an inconsistent identity link") }
+    }
+    countries
+}
+/// What stands behind `number` in a list that rises by its first part.
+priv fn placed(list: [(u32, u64)], number: u32) -> Option<u64> {
+    let at = list.partition_point({ one => one.0 < number })
+    if at < list.len() && list[at].0 == number { .Some(list[at].1) } else { .None }
 }
 /// By tag, by one of its numbers and by its place in the game's list, each found by halving.
-pub fn Countries.of_tag(countries: Countries, tag: [u8]) -> Option<view record.tables.domains.world.CountryRow> from { countries } { sys.missing() }
-pub fn Countries.of_number(countries: Countries, number: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } { sys.missing() }
-pub fn Countries.of_slot(countries: Countries, slot: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } { sys.missing() }
+pub fn Countries.of_tag(countries: Countries, tag: [u8]) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
+    let at = countries.rows.view_of().partition_point({ row => std.bytes.cmp(row.tag, tag) == .Less })
+    if at < countries.rows.len() && countries.rows[at].tag.view_of() == tag { countries.rows.get_view(at) } else { .None }
+}
+pub fn Countries.of_number(countries: Countries, number: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
+    if placed(countries.links, number) is .Some(at) { countries.rows.get_view(at) } else { .None }
+}
+pub fn Countries.of_slot(countries: Countries, slot: u32) -> Option<view record.tables.domains.world.CountryRow> from { countries } {
+    if placed(countries.slots, slot) is .Some(at) { countries.rows.get_view(at) } else { .None }
+}
 /// The tag behind a number, nothing for 0. Refuses a number that no country has.
-pub fn Countries.tag(countries: Countries, number: u32) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } { sys.missing() }
+pub fn Countries.tag(countries: Countries, number: u32) -> Option<view Vec<u8>> from { countries } fails { record.Invalid } {
+    if number == 0 { return .None }
+    let .Some(at) = placed(countries.links, number) else { fail invalid("unresolved country reference $number") }
+    .Some(countries.rows[at].tag)
+}
 /// The same where 0 is refused too.
-pub fn Countries.required_tag(countries: Countries, number: u32) -> view Vec<u8> from { countries } fails { record.Invalid } { sys.missing() }
+pub fn Countries.required_tag(countries: Countries, number: u32) -> view Vec<u8> from { countries } fails { record.Invalid } {
+    if number == 0 { fail invalid("null country reference") }
+    let .Some(at) = placed(countries.links, number) else { fail invalid("unresolved country reference $number") }
+    countries.rows[at].tag
+}
 /// A tag for the report, `<none>` where there is none.
-pub fn tag_text(tag: Option<view Vec<u8>>) -> str { sys.missing() }
+pub fn tag_text(tag: Option<view Vec<u8>>) -> str { if tag is .Some(name) { std.text.from_utf8_lossy(name) } else { "<none>" } }
 /// A saved name in the form that `Countries.tag` and `Tokens.word` give, to compare the two.
 ///
 ///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
-pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } { sys.missing() }
+pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } {
+    match saved {
+        .Some(name) => .Some(name)
+        .None => .None
+    }
+}
 
 /// The game's words by their numbers, as this session of the game had them.
 pub struct Tokens {
     /// Rising by number.
     pub rows: Vec<record.tables.domains.politics.LexicalTokenRow>
 }
+priv fn tokens_of(frame: record.derive.Frame) -> Tokens fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.LexicalTokenRow> = frame.complete()?
+    for at in 1..rows.len() { if rows[at - 1].token == rows[at].token { fail invalid("duplicate lexical token id") } }
+    Tokens { rows }
+}
 /// The word, whole: also what stands behind a NUL.
-pub fn Tokens.word(tokens: Tokens, number: u32) -> Option<view Vec<u8>> from { tokens } { sys.missing() }
+pub fn Tokens.word(tokens: Tokens, number: u32) -> Option<view Vec<u8>> from { tokens } {
+    let at = tokens.rows.view_of().partition_point({ row => row.token < number })
+    if at < tokens.rows.len() && tokens.rows[at].token == number { .Some(tokens.rows[at].literal) } else { .None }
+}
 /// A word that the game has built in, if the recording has it and spells it as expected.
-pub fn Tokens.fixed(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> Option<view Vec<u8>> from { tokens } { sys.missing() }
+pub fn Tokens.fixed(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> Option<view Vec<u8>> from { tokens } {
+    let .Some(spelling) = tokens.word(token.id()) else { return .None }
+    if token.spells(spelling) { .Some(spelling) } else { .None }
+}
 /// Its number, or a refusal.
-pub fn Tokens.fixed_id(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } { sys.missing() }
+pub fn Tokens.fixed_id(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } {
+    if tokens.fixed(token) is .None { fail invalid(token.mismatch()) }
+    token.id()
+}
 /// Whether `number` is that word. Refuses the word's own number when the recording lacks its spelling or has another.
-pub fn Tokens.is_fixed(tokens: Tokens, number: u32, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } { sys.missing() }
+pub fn Tokens.is_fixed(tokens: Tokens, number: u32, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } {
+    if number != token.id() { return false }
+    fixed_at(number, tokens.word(number), token)?
+}
 /// The same with the spelling at hand.
-pub fn fixed_at(number: u32, spelling: Option<view Vec<u8>>, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } { sys.missing() }
+pub fn fixed_at(number: u32, spelling: Option<view Vec<u8>>, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } {
+    if number != token.id() { return false }
+    let .Some(word) = spelling else { fail invalid(token.unproven()) }
+    if !token.spells(word) { fail invalid(token.mismatch()) }
+    true
+}
 
 /// For each word, however it is written, the one spelling that the recording has of it. Made once for a check that respells many names.
 struct Spellings { by_word: std.BTreeMap<content.parser.Token, Option<u64>> }
-fn Tokens.spellings(tokens: Tokens) -> Spellings { sys.missing() }
+fn Tokens.spellings(tokens: Tokens) -> Spellings {
+    let by_word: std.BTreeMap<content.parser.Token, Option<u64>> = std.BTreeMap.new()
+    for at in 0..tokens.rows.len() {
+        let literal = tokens.literal(at)
+        let word = content.parser.Token.c_str(literal)
+        let known = by_word.get_cloned(word)
+        if known is .Some(earlier) {
+            if earlier is .Some(first) && tokens.literal(first) != literal { by_word.insert(word, .None) }
+        } else { by_word.insert(word, .Some(at)) }
+    }
+    Spellings { by_word }
+}
+priv fn Tokens.literal(tokens: Tokens, at: u64) -> [u8] from { tokens } { content.parser.c_string(tokens.rows[at].literal) }
 /// A saved name as the recording spells it. Refuses one that the dictionary lacks or spells in two ways; `subject` names it then.
-fn Tokens.respelled(tokens: Tokens, spellings: Spellings, name: [u8], subject: str) -> [u8] from { tokens } fails { record.Invalid } { sys.missing() }
+fn Tokens.respelled(tokens: Tokens, spellings: Spellings, name: [u8], subject: str) -> [u8] from { tokens } fails { record.Invalid } {
+    let word = content.parser.Token.c_str(name)
+    if word.is_rejected() {
+        if tokens.word(0) is .Some(literal) { return content.parser.c_string(literal) }
+    } else {
+        let known = spellings.by_word.get_cloned(word)
+        let .Some(spelling) = known else { fail invalid("$subject ${game.text.quoted(std.text.from_utf8_lossy(name))} is absent from the recorded lexical dictionary") }
+        if spelling is .Some(at) { return tokens.literal(at) }
+    }
+    fail invalid("$subject ${game.text.quoted(std.text.from_utf8_lossy(name))} has missing or ambiguous recorded lexical spelling")
+}
 
 /// When each owner's part of each sliced table was read last.
 pub struct Slices {
     /// Rising by table and owner, with the hour.
     priv rows: Vec<(u32, u32, i32)>
 }
-pub fn Slices.read_hour(slices: Slices, table: record.tables.Table, owner: u32) -> Option<i32> { sys.missing() }
+priv fn slices_of(frame: record.derive.Frame) -> Slices fails { record.Invalid } {
+    let reads: Vec<record.tables.domains.politics.SliceReadRow> = frame.complete()?
+    Slices { rows: [(read.table, read.owner, read.sample_hour) for read in reads] }
+}
+priv fn Slices.of_table(slices: Slices, table: record.tables.Table) -> [(u32, u32, i32)] from { slices } {
+    let number = table.id().to_u32()
+    let from = slices.rows.view_of().partition_point({ read => read.0 < number })
+    let to = slices.rows.view_of().partition_point({ read => read.0 <= number })
+    slices.rows.view_of()[from..to]
+}
+pub fn Slices.read_hour(slices: Slices, table: record.tables.Table, owner: u32) -> Option<i32> {
+    let reads = slices.of_table(table)
+    let at = reads.partition_point({ read => read.1 < owner })
+    if at < reads.len() && reads[at].1 == owner { .Some(reads[at].2) } else { .None }
+}
 /// The oldest read of a part that was not read in `hour`.
-pub fn Slices.oldest_before(slices: Slices, table: record.tables.Table, hour: i32) -> Option<i32> { sys.missing() }
+pub fn Slices.oldest_before(slices: Slices, table: record.tables.Table, hour: i32) -> Option<i32> {
+    let oldest: Option<i32> = .None
+    for (_, _, read) in slices.of_table(table) {
+        if read == hour { continue }
+        if oldest is .Some(earlier) && earlier <= read { continue }
+        oldest = .Some(read)
+    }
+    oldest
+}

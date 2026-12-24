@@ -9,15 +9,37 @@ pub fn invalid(move why: str) -> record.Invalid { record.Invalid { why } }
 /// What was read of the game's files, or why it could not be, as the checks take it.
 ///
 ///     let buildings = oracle.content_read(try content.names.buildings.read(layers, names))
-pub fn content_read<T>(move read: Result<T, content.Failure>) -> Result<T, str> { sys.missing() }
+pub fn content_read<T>(move read: Result<T, content.Failure>) -> Result<T, str> {
+    match move read {
+        .Ok(value) => .Ok(value)
+        .Err(content.Failure { why, .. }) => .Err(why)
+    }
+}
 
 /// What a check needs, or the refusal `requires NAME: WHY`.
 ///
 ///     let equipment = oracle.required("verified equipment", equipment)?
-pub fn required<T>(name: str, given: Result<T, str>) -> view T from { given } fails { record.Invalid } { sys.missing() }
+pub fn required<T>(name: str, given: Result<T, str>) -> view T from { given } fails { record.Invalid } {
+    if given is .Err(why) { fail invalid("requires $name: $why") }
+    lent_or_refused(given)?
+}
+
+/// What was worked out before, or the refusal that was kept in its place.
+fn lent_or_refused<T>(kept: Result<T, str>) -> view T from { kept } fails { record.Invalid } {
+    if kept is .Err(why) { fail invalid(why.clone()) }
+    let .Ok(value) = kept else { fail invalid("") }
+    value
+}
+/// The same the other way round: keeps the words of a refusal.
+fn reasoned<T>(move read: Result<T, record.Invalid>) -> Result<T, str> {
+    match move read {
+        .Ok(value) => .Ok(value)
+        .Err(record.Invalid { why }) => .Err(why)
+    }
+}
 
 /// The number of a saved amount, for `Report.scalar`.
-pub fn raw(saved: Option<content.parser.Decimal>) -> Option<i64> { sys.missing() }
+pub fn raw(saved: Option<content.parser.Decimal>) -> Option<i64> { if saved is .Some(amount) { .Some(amount.raw) } else { .None } }
 
 /// A value as Rust writes it with `{:?}`. The report shows both sides of a difference so: a text in quotes and with its escapes, bytes as
 /// the list of their numbers, `Some(5)`, `None`. `std.Show` writes all of these differently.
@@ -30,28 +52,107 @@ pub fn raw(saved: Option<content.parser.Decimal>) -> Option<i64> { sys.missing()
 /// A struct or enum that stands in a difference gets its `impl` beside the check that shows it.
 pub trait Debug { fn debug(value: Self, mut out: str) }
 /// The same as a text of its own.
-pub fn debugged<T: Debug>(value: T) -> str { sys.missing() }
+pub fn debugged<T: Debug>(value: T) -> str {
+    let out = ""
+    Debug.debug(value, mut out)
+    out
+}
 
-impl Debug for bool { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for u8 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for u16 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for u32 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for u64 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for i8 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for i16 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for i32 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for i64 { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for str { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for [T] { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for Vec<T> { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for [T; 2] { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for [T; 3] { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for [T; 4] { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for Option<T> { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<T: Debug> Debug for std.BTreeSet<T> { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<A: Debug, B: Debug> Debug for (A, B) { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<A: Debug, B: Debug, C: Debug> Debug for (A, B, C) { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl<A: Debug, B: Debug, C: Debug, D: Debug> Debug for (A, B, C, D) { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for content.parser.Decimal { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for content.parser.GameDate { fn debug(value: Self, mut out: str) { sys.missing() } }
-impl Debug for record.tables.base.PacketHour { fn debug(value: Self, mut out: str) { sys.missing() } }
+impl Debug for bool { fn debug(value: Self, mut out: str) { out.push(if value { "true" } else { "false" }) } }
+impl Debug for u8 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for u16 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for u32 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for u64 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for i8 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for i16 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for i32 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for i64 { fn debug(value: Self, mut out: str) { out.push("$value") } }
+impl Debug for str { fn debug(value: Self, mut out: str) { game.text.push_quoted(mut out, value) } }
+impl<T: Debug> Debug for [T] { fn debug(value: Self, mut out: str) { push_list(mut out, value) } }
+impl<T: Debug> Debug for Vec<T> { fn debug(value: Self, mut out: str) { push_list(mut out, value.view_of()) } }
+impl<T: Debug> Debug for [T; 2] { fn debug(value: Self, mut out: str) { push_list(mut out, value) } }
+impl<T: Debug> Debug for [T; 3] { fn debug(value: Self, mut out: str) { push_list(mut out, value) } }
+impl<T: Debug> Debug for [T; 4] { fn debug(value: Self, mut out: str) { push_list(mut out, value) } }
+impl<T: Debug> Debug for Option<T> {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Some(inside) => push_case(mut out, "Some", inside)
+            .None => out.push("None")
+        }
+    }
+}
+impl<T: Debug> Debug for std.BTreeSet<T> {
+    fn debug(value: Self, mut out: str) {
+        out.push("{")
+        let is_first = true
+        value.for_each { item =>
+            if !is_first { out.push(", ") }
+            is_first = false
+            Debug.debug(item, mut out)
+        }
+        out.push("}")
+    }
+}
+impl<A: Debug, B: Debug> Debug for (A, B) {
+    fn debug(value: Self, mut out: str) {
+        out.push("(")
+        Debug.debug(value.0, mut out)
+        out.push(", ")
+        Debug.debug(value.1, mut out)
+        out.push(")")
+    }
+}
+impl<A: Debug, B: Debug, C: Debug> Debug for (A, B, C) {
+    fn debug(value: Self, mut out: str) {
+        out.push("(")
+        Debug.debug(value.0, mut out)
+        out.push(", ")
+        Debug.debug(value.1, mut out)
+        out.push(", ")
+        Debug.debug(value.2, mut out)
+        out.push(")")
+    }
+}
+impl<A: Debug, B: Debug, C: Debug, D: Debug> Debug for (A, B, C, D) {
+    fn debug(value: Self, mut out: str) {
+        out.push("(")
+        Debug.debug(value.0, mut out)
+        out.push(", ")
+        Debug.debug(value.1, mut out)
+        out.push(", ")
+        Debug.debug(value.2, mut out)
+        out.push(", ")
+        Debug.debug(value.3, mut out)
+        out.push(")")
+    }
+}
+impl Debug for content.parser.Decimal {
+    fn debug(value: Self, mut out: str) {
+        out.push("Decimal { raw: ${value.raw}, fractional_digits: ${value.fractional_digits}, lexeme: ")
+        push_list(mut out, value.lexeme.view_of())
+        out.push(" }")
+    }
+}
+impl Debug for content.parser.GameDate {
+    fn debug(value: Self, mut out: str) { out.push("GameDate { year: ${value.year}, month: ${value.month}, day: ${value.day}, hour: ${value.hour} }") }
+}
+impl Debug for record.tables.base.PacketHour {
+    fn debug(value: Self, mut out: str) { if value is .Stamped(hour) { push_case(mut out, "Stamped", hour) } else { out.push("Host") } }
+}
+
+/// A list in brackets, as Rust writes slices, arrays and vectors.
+fn push_list<T: Debug>(mut out: str, items: [T]) {
+    out.push("[")
+    for at in 0..items.len() {
+        if at > 0 { out.push(", ") }
+        Debug.debug(items[at], mut out)
+    }
+    out.push("]")
+}
+/// A case that holds one value: `Some(5)`.
+fn push_case<T: Debug>(mut out: str, name: str, inside: T) {
+    out.push(name)
+    out.push("(")
+    Debug.debug(inside, mut out)
+    out.push(")")
+}
