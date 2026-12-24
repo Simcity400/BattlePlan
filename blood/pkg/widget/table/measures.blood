@@ -61,9 +61,6 @@ priv enum SaidIn { Unasked, Nothing, Figure(value.number.Fixed), Words(str) }
 priv struct Ladder { made_of: u64, forms: Vec<value.format.Shared> }
 /// The text that stood for the widest figure last: in this form, and of the largest figures when they had these shapes.
 priv struct Sampled { form: value.format.Shared, shapes: Vec<u64>, text: str }
-/// The names of rows with a flag: how much of each has to be read (`ends`, by row), and what the narrowest of them needs for each
-/// (`beside`) that a row has beside its name.
-priv struct FlagNames { given: NamedAt, ends: Vec<(u64, u64)>, narrowest: Vec<(Beside, f32)> }
 /// What else stands in the cell of a name: the tree before it, a picture, and signs behind it.
 @derive(Copy, Eq)
 priv struct Beside { indent: f32, art: f32, acts: f32 }
@@ -73,8 +70,10 @@ priv struct NamedAt { is_country: bool, has_tree: bool, has_acts: bool, are_over
 
 /// What has been measured of a column. It stays until the cells it was measured from change, or what was asked for.
 ///
-/// `of_all`: what all rows say, `of_shown` those that are shown. `whole` and `main`: by row the widths of all that a name cell says and of
-/// the name alone, below 0 where nobody has asked. `said`: by row what a figure cell says that is no plain figure. `odd`: how many of these there are, `own_formats` how many have a format of their own. `sizes`: by row
+/// `of_all`: what all rows say, `of_shown` those that are shown. `whole`, `main`, `first` and `plain`: by row the widths of all that a name
+/// cell says, of the name alone, of its first word that says something and of its first word, below 0 where nobody has asked. `cells`: the
+/// names of the cells as short as they can be told from each other, `flags` those beside flags, where these are not the same
+/// (`is_flags_own`), and `narrowest` how wide the narrowest of them is that stand beside the same things. `said`: by row what a figure cell says that is no plain figure. `odd`: how many of these there are, `own_formats` how many have a format of their own. `sizes`: by row
 /// the plain figures without their signs, as long as there are no others. `widest`: how wide the names are that stand
 /// beside the same things.
 pub struct ColumnMeasures {
@@ -91,8 +90,13 @@ pub struct ColumnMeasures {
     priv is_flagged: Option<bool> = .None
     priv whole: Vec<f32> = []
     priv main: Vec<f32> = []
+    priv first: Vec<f32> = []
+    priv plain: Vec<f32> = []
     priv said: Vec<SaidIn> = []
-    priv flags: Option<FlagNames> = .None
+    priv cells: Option<RowCuts> = .None
+    priv flags: Option<RowCuts> = .None
+    priv is_flags_own: bool = false
+    priv narrowest: Option<(NamedAt, Vec<(Beside, f32)>)> = .None
     priv widest: Option<(NamedAt, Vec<(Beside, f32)>)> = .None
     priv is_constant: Option<bool> = .None
     priv is_idle: Option<bool> = .None
@@ -136,7 +140,9 @@ pub fn ColumnMeasures.shows_others(mut own: ColumnMeasures) {
     own.of_shown = []
     own.readings = .None
     own.is_flagged = .None
-    own.flags = .None
+    if own.cells is .Some(_) { own.cells = put_off(std.mem.replace(mut own.cells, .None)) }
+    if own.flags is .Some(_) { own.flags = put_off(std.mem.replace(mut own.flags, .None)) }
+    own.narrowest = .None
     own.widest = .None
 }
 /// The model that follows. What was measured of cells that are still there stays. `has_other_acts`: other rows can be clicked.
@@ -221,13 +227,25 @@ pub fn ColumnMeasures.forget_cells(mut own: ColumnMeasures, changes: Changes, co
     if !changes.is_in_place {
         own.whole = moved_widths(own.whole, changes)
         own.main = moved_widths(own.main, changes)
+        own.first = moved_widths(own.first, changes)
+        own.plain = moved_widths(own.plain, changes)
         if !own.said.is_empty() { own.said = [if at != NOWHERE && at < own.said.len() { own.said[at].clone() } else { SaidIn.Unasked } for at in changes.was_at] }
     }
     for row in changes.cells[column] {
         if row < own.whole.len() { own.whole[row] = -1.0 }
         if row < own.main.len() { own.main[row] = -1.0 }
+        if row < own.first.len() { own.first[row] = -1.0 }
+        if row < own.plain.len() { own.plain[row] = -1.0 }
         if row < own.said.len() { own.said[row] = .Unasked }
     }
+    if own.cells is .Some(_) { own.cells = followed(std.mem.replace(mut own.cells, .None), changes, column) }
+    if own.flags is .Some(_) { own.flags = followed(std.mem.replace(mut own.flags, .None), changes, column) }
+}
+priv fn put_off(move own: Option<RowCuts>) -> Option<RowCuts> {
+    match move own { .Some(held) => { let kept = held; kept.put_off(); .Some(kept) }, .None => .None }
+}
+priv fn followed(move own: Option<RowCuts>, changes: Changes, column: u64) -> Option<RowCuts> {
+    match move own { .Some(held) => { let kept = held; kept.follow(changes, changes.cells[column]); .Some(kept) }, .None => .None }
 }
 priv fn moved_widths(widths: [f32], changes: Changes) -> Vec<f32> { if widths.is_empty() { [] } else { [if at != NOWHERE { widths[at] } else { -1.0f32 } for at in changes.was_at] } }
 
@@ -265,16 +283,35 @@ priv fn is_loose(c: std.text.Char) -> bool {
 }
 priv fn cut_name(name: str, end: u64) -> str { if end >= name.len() { name.clone() } else { "${name[..end]}…" } }
 
-pub fn Measures.words(mut m: Measures, basis: Basis, column: u64, words: NamePart) -> f32 needs { draw.text.Measure } {
+pub fn Measures.words(mut m: Measures, basis: Basis, column: u64, words: NamePart) -> f32 needs { draw.text.Measure, value.missing.Met } {
     if m.held(column, .Words(words)) is .Some(width) { return width }
     let width: f32 = 0.0
     match words {
         .Whole => for row in 0..basis.model.rows.len() { let own = m.columns[column].whole_width(basis, row, column); width = width.max(own) }
         .Placed => for row in basis.placed { let own = m.columns[column].whole_width(basis, row, column); width = width.max(own) }
         .Name => for row in basis.placed { let own = m.columns[column].main_width(basis, row, column); width = width.max(own) }
-        _ => width = draw.text.Measure.widest(cut_names(basis, column, words), basis.cx.letters(basis.cx.styles.table.name_font))
+        .Least => if basis.model.is_log() { return m.words(basis, column, .First) } else { let own = m.columns[column].cell_cuts(basis, column); width = own }
+        .First | .Plain => for row in basis.placed { let own = m.columns[column].first_width(basis, row, column, words is .Plain); width = width.max(own) }
     }
     m.keep(column, .Words(words), width)
+}
+/// The widest of the names as short as they can be told from each other.
+pub fn ColumnMeasures.cell_cuts(mut own: ColumnMeasures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let cuts = std.mem.replace(mut own.cells, .None) ?? RowCuts.of(.Cells)
+    cuts.look(basis, column)
+    let width = cuts.widest(basis.cx)
+    own.cells = .Some(cuts)
+    width
+}
+/// The width of the first word of the name in a cell.
+pub fn ColumnMeasures.first_width(mut own: ColumnMeasures, basis: Basis, row: u64, column: u64, is_plain: bool) -> f32 needs { draw.text.Measure } {
+    let held = if is_plain { own.plain.len() } else { own.first.len() }
+    if held == 0 { if is_plain { own.plain = Vec.filled(basis.model.rows.len(), -1.0f32) } else { own.first = Vec.filled(basis.model.rows.len(), -1.0f32) } }
+    let before = if is_plain { own.plain[row] } else { own.first[row] }
+    if before >= 0.0 { return before }
+    let width: f32 = if cell_name(basis.model.rows[row].cells[column]) is .Some(name) { basis.cx.width(first_of(name, is_plain), basis.cx.styles.table.name_font) } else { 0.0 }
+    if is_plain { own.plain[row] = width } else { own.first[row] = width }
+    width
 }
 /// The width of the name in a cell, 0 without one.
 pub fn ColumnMeasures.main_width(mut own: ColumnMeasures, basis: Basis, row: u64, column: u64) -> f32 needs { draw.text.Measure } {
@@ -306,18 +343,8 @@ priv fn text_width(own: value.Value<value.Text>, role: draw.style.TypeRole, cx: 
 priv fn name_width(cell: Cell, role: draw.style.TypeRole, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
     match cell { .Text { text, .. } => text_width(text, role, cx), .Who(who) => text_width(who.view().name, role, cx), .Status(status) => text_width(status.view().word, role, cx), _ => 0.0 }
 }
-priv fn cut_names(basis: Basis, column: u64, words: NamePart) -> Vec<str> {
-    let names: Vec<str> = []
-    for row in basis.placed { if cell_name(basis.model.rows[row].cells[column]) is .Some(name) { names.push(name) } }
-    if words is .Least && !basis.model.is_log() {
-        let ends = widget.core.unique_ends(names)
-        // The first word that says something is the least.
-        return [if ends[i] > widget.core.first_word(names[i]).len() { cut_name(names[i], ends[i]) } else { first_of(names[i], false) } for i in 0..names.len()]
-    }
-    [first_of(name, words is .Plain) for name in names]
-}
 /// The room for the names of a column, as short as `words` makes them.
-pub fn Measures.name_room(mut m: Measures, basis: Basis, column: u64, words: NamePart) -> f32 needs { draw.text.Measure } {
+pub fn Measures.name_room(mut m: Measures, basis: Basis, column: u64, words: NamePart) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let st = basis.cx.styles.table
     let widest = m.words(basis, column, words)
     if widest <= 0.0 { return 0.0 }
@@ -325,7 +352,7 @@ pub fn Measures.name_room(mut m: Measures, basis: Basis, column: u64, words: Nam
     (lead + widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 /// By how much the names are cut more than they should be at this width.
-pub fn Measures.starved(mut m: Measures, basis: Basis, column: u64, width: f32) -> f32 needs { draw.text.Measure } {
+pub fn Measures.starved(mut m: Measures, basis: Basis, column: u64, width: f32) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let st = basis.cx.styles.table
     let is_lined = if m.held(column, .HasLines) is .Some(held) { held > 0.0 } else { m.is_true(column, .HasLines, basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { who.view().sub is .Some(_) } else { false } })) }
     let widest = m.words(basis, column, .Name)
@@ -371,36 +398,8 @@ pub fn Measures.is_flagged(mut m: Measures, basis: Basis, column: u64) -> bool {
     m.columns[column].is_flagged = .Some(own)
     own
 }
-/// The narrowest of the names, each cut as far as it can be told from the others. Only so many of the shortest are measured.
-priv fn shortest_named(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
-    let st = basis.cx.styles.table
-    let names: Vec<str> = []
-    for row in basis.placed { if cell_name(basis.model.rows[row].cells[column]) is .Some(name) { if !name.is_empty() { names.push(name) } } }
-    if names.is_empty() { return 0.0 }
-    let ends = widget.core.unique_ends(names)
-    let most = std.num.max(basis.cx.styles.frame.label_sample_count.to_u64(), 1)
-    let cuts: Vec<(u64, u64)> = []
-    for i in 0..names.len() { if ends[i] > 0 { cuts.push((widget.family.letter_count(cut_name(names[i], ends[i])), i)) } }
-    if cuts.len() > most {
-        cuts.sort_by({ a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else if names[a.1] != names[b.1] { std.Ord.cmp(names[a.1], names[b.1]) } else { std.Ord.cmp(a.1, b.1) } })
-        let kept: Vec<(u64, u64)> = []
-        for cut in cuts {
-            if kept.len() == most { break }
-            let is_known = !kept.is_empty() && cut_name(names[kept[kept.len() - 1].1], ends[kept[kept.len() - 1].1]) == cut_name(names[cut.1], ends[cut.1])
-            if !is_known { kept.push(cut) }
-        }
-        cuts = kept
-    }
-    let least = std.f32.INFINITY
-    for cut in cuts {
-        let width = basis.cx.width(cut_name(names[cut.1], ends[cut.1]), st.name_font)
-        if width > 0.0 { least = least.min(width) }
-    }
-    if !least.is_finite() { return 0.0 }
-    (who_art(basis.model, st) + st.flag_gap + least + st.cell_pad_x + st.cell_pad_x).ceil()
-}
 /// The room in which every name stands whole.
-pub fn Measures.whole_names(mut m: Measures, basis: Basis, column: u64, is_named: bool, lanes: f32) -> f32 needs { draw.text.Measure } {
+pub fn Measures.whole_names(mut m: Measures, basis: Basis, column: u64, is_named: bool, lanes: f32) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let ask = Ask.WholeNames { is_named, lanes: lanes.to_bits() }
     if m.held(column, ask) is .Some(width) { return width }
     let st = basis.cx.styles.table
@@ -413,7 +412,7 @@ pub fn Measures.whole_names(mut m: Measures, basis: Basis, column: u64, is_named
     m.keep(column, ask, (content + lanes + st.cell_pad_x + st.cell_pad_x).max(st.slim_width).max(whole_head(basis, column)).ceil())
 }
 /// What the names of a column would take if there were any amount of room.
-pub fn Measures.desired(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+pub fn Measures.desired(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
     if m.held(column, .Desired) is .Some(width) { return width }
     let st = basis.cx.styles.table
     let raw = widest_hint(basis, column, st.name_font).max(m.words(basis, column, .Whole))
@@ -530,9 +529,15 @@ pub fn Measures.subject_room(mut m: Measures, basis: Basis, column: u64) -> f32 
     if m.held(column, .Subject) is .Some(width) { return width }
     m.keep(column, .Subject, subject_want(basis, column))
 }
-pub fn Measures.shortest(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+/// The room for the narrowest of the names, each cut as far as it can be told from the others.
+pub fn Measures.shortest(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
     if m.held(column, .Shortest) is .Some(width) { return width }
-    m.keep(column, .Shortest, shortest_named(basis, column))
+    let st = basis.cx.styles.table
+    let cuts = std.mem.replace(mut m.columns[column].cells, .None) ?? RowCuts.of(.Cells)
+    cuts.look(basis, column)
+    let least = cuts.narrowest(std.num.max(basis.cx.styles.frame.label_sample_count.to_u64(), 1), basis.cx)
+    m.columns[column].cells = .Some(cuts)
+    m.keep(column, .Shortest, if least > 0.0 { (who_art(basis.model, st) + st.flag_gap + least + st.cell_pad_x + st.cell_pad_x).ceil() } else { 0.0 })
 }
 priv fn icons_width(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
     let st = basis.cx.styles.table

@@ -34,71 +34,44 @@ pub fn Measures.names_beside_flags(mut m: Measures, basis: Basis, move fit: Fit)
 }
 /// Whether the least of any name has room in a column of flags, or there is none.
 pub fn Measures.has_name_room(mut m: Measures, basis: Basis, col: FitCol, at: NamedAt) -> bool needs { draw.text.Measure, value.missing.Met } {
-    let is_held = if m.columns[col.column].flags is .Some(held) { held.given == at } else { false }
-    if !is_held { m.columns[col.column].flags = .Some(if basis.kind(col.column) is .Who { flags_of_rows(basis, col.column, at) } else { lone_flags(basis, col.column, at) }) }
-    let .Some(own) = m.columns[col.column].flags else { return true }
-    if own.ends.is_empty() { return true }
+    let is_held = if m.columns[col.column].narrowest is .Some(held) { held.0 == at } else { false }
+    if !is_held { let own = m.columns[col.column].narrowest_beside(basis, col.column, at); m.columns[col.column].narrowest = .Some((at, own)) }
+    let .Some(own) = m.columns[col.column].narrowest else { return true }
+    if own.1.is_empty() { return true }
     let st = basis.cx.styles.table
     let (from, to) = col.inner()
-    if !(basis.kind(col.column) is .Who) { return own.narrowest.any({ held => held.1 <= to - from - st.flag_w - st.flag_gap }) }
-    let (art, _, gap) = col.artwork(basis.model, st)
-    own.narrowest.any({ held => held.1 <= to - from - held.0.indent - art - gap - held.0.acts })
+    let (art, _, gap): (f32, f32, f32) = if basis.kind(col.column) is .Who { col.artwork(basis.model, st) } else { (st.flag_w, 0.0, st.flag_gap) }
+    own.1.any({ held => held.1 <= to - from - held.0.indent - art - gap - held.0.acts })
 }
-/// How much of its name a row with a flag has to show at least, where that was asked for.
-pub fn Measures.end_of(m: Measures, column: u64, row: u64) -> Option<u64> {
-    let .Some(own) = m.columns[column].flags else { return .None }
-    let (low, high) = (0u64, own.ends.len())
-    while low < high {
-        let middle = (low + high) / 2
-        if own.ends[middle].0 < row { low = middle + 1 } else { high = middle }
+/// What the narrowest of the names beside flags needs for each that stands beside it.
+pub fn ColumnMeasures.narrowest_beside(mut own: ColumnMeasures, basis: Basis, column: u64, at: NamedAt) -> Vec<(Beside, f32)> needs { draw.text.Measure, value.missing.Met } {
+    let model = basis.model
+    let st = basis.cx.styles.table
+    // Where a flag stands before every name, the names of the cells are those.
+    own.is_flags_own = basis.placed.any({ row => if model.rows[row].cells[column] is .Who(who) { !(who.view().name is .Known(_)) || !(if who.view().art is .Some(art) { art.is_flag() } else { false }) } else { true } })
+    let held = std.mem.replace(mut (if own.is_flags_own { own.flags } else { own.cells }), .None)
+    let set: NameSet = if own.is_flags_own { .Flags { is_country: at.is_country } } else { .Cells }
+    let cuts = match move held { .Some(was) => if was.is_of(set) { was } else { RowCuts.of(set) }, .None => RowCuts.of(set) }
+    cuts.look(basis, column)
+    let out: Vec<(Beside, f32)> = []
+    for row in basis.placed {
+        if cuts.at(row) is .None { continue }
+        let beside = Beside { indent: if at.has_tree { tree_offset(model, row, basis.cx) + st.tree_indent } else { 0.0 }, art: 0.0, acts: if at.has_acts { resting_actions(basis, row, at.are_over) } else { 0.0 } }
+        note_narrowest(mut out, beside, if model.rows[row].info.is_total && basis.kind(column) is .Who { cuts.strong_width(row, basis.cx) } else { cuts.width(row, basis.cx) })
     }
-    if low < own.ends.len() && own.ends[low].0 == row { .Some(own.ends[low].1) } else { .None }
+    if own.is_flags_own { own.flags = .Some(cuts) } else { own.cells = .Some(cuts) }
+    out
 }
 priv fn note_narrowest(mut all: Vec<(Beside, f32)>, beside: Beside, width: f32) {
     for i in 0..all.len() { if all[i].0 == beside { all[i] = (beside, all[i].1.min(width)); return } }
     all.push((beside, width))
 }
-/// Lists with one flag each.
-priv fn lone_flags(basis: Basis, column: u64, at: NamedAt) -> FlagNames needs { draw.text.Measure } {
-    let rows: Vec<u64> = []
-    let names: Vec<str> = []
-    for row in basis.placed { if basis.model.rows[row].cells[column] is .Flags(list) { if list.items.len() == 1 { if said_text(list.items[0].name) is .Some(name) { rows.push(row); names.push(name) } } } }
-    let ends = widget.core.unique_ends(names)
-    let out = FlagNames { given: at, ends: [(rows[i], ends[i]) for i in 0..rows.len()], narrowest: [] }
-    for i in 0..names.len() { note_narrowest(mut out.narrowest, Beside { indent: 0.0, art: 0.0, acts: 0.0 }, basis.cx.width(cut_name(names[i], ends[i]), basis.cx.styles.table.name_font)) }
-    out
-}
-/// Flags before the names of countries.
-priv fn flags_of_rows(basis: Basis, column: u64, at: NamedAt) -> FlagNames needs { draw.text.Measure, value.missing.Met } {
-    let model = basis.model
-    let st = basis.cx.styles.table
-    // Each name once, however many rows have it, and which of them each row has.
-    let names: Vec<str> = []
-    let places: Map<str, u64> = Map.new()
-    let rows: Vec<(u64, u64)> = []
-    for row in basis.placed {
-        let .Who(who) = model.rows[row].cells[column] else { continue }
-        let .Some(own) = who.view().art else { continue }
-        let tag: Option<str> = if at.is_country { country_tag(model, row, who.view()) } else { .None }
-        if !own.is_flag() && tag is .None { continue }
-        let name: str = ""
-        if who.view().name is .Known(known) { name = "${known.text()}" } else {
-            let .Some(item) = value_item(model, row, column) else { continue }
-            name = value.format.name_or_tag(item.text, tag).drawn.clone()
-        }
-        let place = places.lookup(name) ?? names.len()
-        if place == names.len() { let _ = places.insert(name.clone(), place); names.push(name) }
-        rows.push((row, place))
-    }
-    let ends = widget.core.unique_ends(names)
-    let widths: Vec<f32> = [basis.cx.width(cut_name(names[i], ends[i]), st.name_font) for i in 0..names.len()]
-    let out = FlagNames { given: at, ends: [(own.0, ends[own.1]) for own in rows], narrowest: [] }
-    for own in rows {
-        let (row, place) = own
-        let beside = Beside { indent: if at.has_tree { tree_offset(model, row, basis.cx) + st.tree_indent } else { 0.0 }, art: 0.0, acts: if at.has_acts { resting_actions(basis, row, at.are_over) } else { 0.0 } }
-        note_narrowest(mut out.narrowest, beside, if model.rows[row].info.is_total { basis.cx.width(cut_name(names[place], ends[place]), .BodyStrong) } else { widths[place] })
-    }
-    out
+/// How much of its name a row with a flag has to show at least, where that was asked for.
+pub fn Measures.end_of(m: Measures, column: u64, row: u64) -> Option<u64> {
+    let own = m.columns[column]
+    if own.narrowest is .None { return .None }
+    if own.is_flags_own { if own.flags is .Some(cuts) { return cuts.end(row) } } else if own.cells is .Some(cuts) { return cuts.end(row) }
+    .None
 }
 
 /// Whether a name with what stands behind it is wider than its cell, so that all rows need a second line.

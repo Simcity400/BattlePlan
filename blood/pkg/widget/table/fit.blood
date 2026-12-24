@@ -795,7 +795,7 @@ pub fn Measures.unmet(mut m: Measures, basis: Basis, f: Fitting, at: u64, is_ope
     if is_wide && basis.model.columns[column].subject is .Some(_) && !f.is_set(column) { (m.subject_room(basis, column) - width).max(0.0) } else { 0.0 }
 }
 /// By how much the names are narrower than they should be, in the column where that is most.
-pub fn Measures.name_cut(mut m: Measures, basis: Basis, f: Fitting) -> f32 needs { draw.text.Measure } {
+pub fn Measures.name_cut(mut m: Measures, basis: Basis, f: Fitting) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let widest: f32 = 0.0
     for own in f.sized {
         let (column, width) = own
