@@ -98,8 +98,9 @@ def rests(x, y):
 
 
 def compare(theirs, ours, sets, most=6):
-    """How many lines differ. Of a picture its pixels and what was told are lines too."""
-    a, b, differ = lines(theirs), lines(ours), 0
+    """How many lines differ. Of a picture its pixels and what was told are lines too. The place of a letter on a page without a size is
+    no number, whichever sign that has."""
+    a, b, differ = *([line.replace("0000c0ff", "0000c07f") for line in lines(own)] for own in (theirs, ours)), 0
     if sets:
         for what in SETS:
             x, y = named(a, what), named(b, what)

@@ -24,21 +24,21 @@ pub struct HitRectangle {
 /// The place of an element, or of each background of a container. `origin` is where the window lies.
 pub fn hit_rectangles<P: map.gui.files.Pictures>(window: map.gui.files.Window, spot: map.gui.files.Spot, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, mut notes: std.BTreeMap<str, u64>, mut out: Vec<HitRectangle>) {
     let element: view map.gui.files.Element = window.element(spot)
-    let whole = mode == .Native && std.slice.any(layout.regions, { own => own.path == spot && layout.hit_area(own, origin) is .Some(_) })
+    let whole = mode == .Native && std.slice.any(layout.regions, { own => is_called(window, own.path, element.known) && layout.hit_area(own, origin) is .Some(_) })
     if element.container() is .Some(_) && !whole {
-        for at in 0..element.backgrounds.len() { if hit_place(window.elements[element.backgrounds[at].to_u64()], layout, origin, pictures, mode, .Some(at.to_u32()), mut notes) is .Some(own) { out.push(own) } }
+        for at in 0..element.backgrounds.len() { if hit_place(window, window.elements[element.backgrounds[at].to_u64()], layout, origin, pictures, mode, .Some(at.to_u32()), mut notes) is .Some(own) { out.push(own) } }
         return
     }
-    if hit_place(element, layout, origin, pictures, mode, .None, mut notes) is .Some(own) { out.push(own) }
+    if hit_place(window, element, layout, origin, pictures, mode, .None, mut notes) is .Some(own) { out.push(own) }
 }
-pub fn hit_rectangle<P: map.gui.files.Pictures>(window: map.gui.files.Window, spot: map.gui.files.Spot, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, mut notes: std.BTreeMap<str, u64>) -> Option<HitRectangle> { hit_place(window.element(spot), layout, origin, pictures, mode, .None, mut notes) }
+pub fn hit_rectangle<P: map.gui.files.Pictures>(window: map.gui.files.Window, spot: map.gui.files.Spot, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, mut notes: std.BTreeMap<str, u64>) -> Option<HitRectangle> { hit_place(window, window.element(spot), layout, origin, pictures, mode, .None, mut notes) }
 
-priv fn hit_place<P: map.gui.files.Pictures>(element: map.gui.files.Element, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, background: Option<u32>, mut notes: std.BTreeMap<str, u64>) -> Option<HitRectangle> {
+priv fn hit_place<P: map.gui.files.Pictures>(window: map.gui.files.Window, element: map.gui.files.Element, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, background: Option<u32>, mut notes: std.BTreeMap<str, u64>) -> Option<HitRectangle> {
     if element.button() is .Some(own) && own.always_transparent || element.icon() is .Some(icon) && icon.always_transparent || mode == .Native && element.text_box() is .Some(text) && text.always_transparent { return .None }
     let found: Option<u64> = .None
     for at in 0..layout.own.parts {
         let part = layout.parts[at]
-        if part.path != element.spot || layout.rect(part) is .None { continue }
+        if !is_called(window, part.path, element.known) || layout.rect(part) is .None { continue }
         if background is .Some(_) {
             if part.background == background { found = .Some(at) }
         } else {
@@ -46,7 +46,7 @@ priv fn hit_place<P: map.gui.files.Pictures>(element: map.gui.files.Element, lay
             break
         }
     }
-    let place = std.slice.find_index(layout.regions, { own => own.path == element.spot && (background is .None || own.background == background) })
+    let place = std.slice.find_index(layout.regions, { own => is_called(window, own.path, element.known) && (background is .None || own.background == background) })
     if mode == .Native && place is .Some(at) && layout.hit_area(layout.regions[at], origin) is .Some(area) {
         if area.form == .Through { return .None }
         let supported = area.form == .Frame
@@ -73,6 +73,9 @@ priv fn hit_place<P: map.gui.files.Pictures>(element: map.gui.files.Element, lay
     if !(rect[2] > 0.0f32 && rect[3] > 0.0f32) { return .None }
     .Some(HitRectangle { rect, order, supported, disabled: if place is .Some(at) { layout.regions[at].disabled } else { false } })
 }
+
+/// Whether an element goes by the name of another one: of several with one name the game means the first.
+priv fn is_called(window: map.gui.files.Window, spot: map.gui.files.Spot, known: map.gui.files.Spot) -> bool { spot == known || spot.window == window.number && window.elements[spot.at.to_u64()].known == known }
 
 /// A rectangle of a layout within its clip, on the screen.
 priv fn on_the_screen(own: [f32; 4], clip: Option<[i32; 4]>, origin: [i32; 2]) -> [f32; 4] {
