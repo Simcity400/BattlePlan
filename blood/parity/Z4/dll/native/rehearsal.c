@@ -22,6 +22,13 @@ __declspec(dllexport) void core_look(Look *out) {
     if (GetThreadSelectedCpuSets(core_reader(), out->reader_set, ARRAYSIZE(out->reader_set), &sets)) out->reader_sets = sets;
 }
 
+static __declspec(thread) const char *asked;
+void core_asking(const char *what) { asked = what; }
+void core_touches(void) {
+    if (!core_own || core_phase == P_ACQUISITION || atomic_load(&core_own->inside) || !atomic_load(&core_watching)) return;
+    core_stop(FAILED, asked, "it touches a watch without waiting at the gate");
+}
+
 u32 core_reach(u32 place) {
     u32 what = atomic_load_explicit(&places[place].what, memory_order_acquire);
     if (what == ALWAYS) return 1;
