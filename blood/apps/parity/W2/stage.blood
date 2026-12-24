@@ -339,9 +339,30 @@ priv fn see(mut s: Stage, mut out: str, whole: bool) needs { value.missing.Met, 
     if whole { if s.model is .Some(model) { if s.table.laid is .Some(laid) {
         let n = laid.natural
         out.push(" w ${p(n.width)} ${p(n.height)} ${n.grows} ${p(n.aspect)} ${p(n.every)} ${n.stretches}\n")
+        see_menu(s.table, model, mut out)
         for own in widget.table.drawn_facts(model, laid) { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
     } } }
     see_sheet(mut s.table.widget.kept.sheet, mut out, whole)
+}
+priv fn density_text(own: draw.style.Density) -> str { match own { .Compact => "Compact", .Normal => "Normal", .Comfortable => "Comfortable" } }
+priv fn bars_text(own: widget.table.BarsMode) -> str { match own { .Off => "Off", .Sorted => "Sorted", .All => "All" } }
+/// The menu of its columns with what each entry would choose, its rows by their keys, and what is copied of the first three.
+priv fn see_menu(table: widget.table.Table, model: widget.table.Model, mut out: str) needs { value.missing.Met } {
+    let menu = table.menu(model)
+    let choices = menu.saved.choices
+    out.push(" a ${density_text(menu.density)} ${bars_text(menu.bars)} ${menu.rank} | ${density_text(menu.defaults.0)} ${bars_text(menu.defaults.1)} ${menu.defaults.2} | ${menu.is_ranked} ${menu.has_head} ${menu.offers_bars} ${menu.has_widths} ${menu.changes_order}\n")
+    for own in menu.columns {
+        out.push(" a ${own.key} ${own.label} ${p(own.is_shown)}${p(own.is_locked)}${p(own.is_optional)} ${p(own.names)} ${p(own.is_cramped)}${p(own.is_none)}${p(own.is_unrecorded)}\n")
+        let made = [menu.moved(own.key, 1), menu.moved(own.key, -2), menu.placed(own.key, 3), menu.shown(own.key, !own.is_shown), choices.kept_as(own.key), choices.named_as(own.key, true)]
+        out.push(" a ${std.text.join([choices_text(one) for one in made], " ")}\n")
+    }
+    out.push(" a ${choices_text(choices.reset_order())} ${choices_text(choices.fitted())} ${p(widget.table.country_column(model))}\n")
+    out.push(" a ${std.text.join(table.state.row_keys(model), " ")} | ${model.names_countries()}\n")
+    for row in 0..std.num.min(model.rows.len(), 3) {
+        let texts: Vec<str> = []
+        for column in 0..model.columns.len() { texts.push(p(widget.table.exact_text(model, row, column))) }
+        out.push(" a ${std.text.join(texts, " ")}\n")
+    }
 }
 priv fn see_sheet(mut sheet: draw.marks.Sheet, mut out: str, whole: bool) needs { sys.maths.C } {
     out.push(" c ${std.text.join([four(clip) for clip in sheet.clips()], " ")}\n")

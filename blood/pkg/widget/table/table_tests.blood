@@ -1,0 +1,377 @@
+/// One case for each rule of tables. What they are worth against the Rust app: apps/parity/W2.
+namespace widget.table
+
+/// Every letter is half as wide as the type is high.
+priv layer Halves: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            if max_width is .Some(most) { if out.width + style.size * 0.5 > most { out.truncated = true; break } }
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += style.size * 0.5
+        }
+        out
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 {
+        let sum: f32 = 0.0
+        for _ in words.chars() { sum += style.size * 0.5 }
+        sum
+    }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { most = most.max(text.len().to_f32() * style.size * 0.5) }
+        most
+    }
+}
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings, design: draw.style.Design }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new(), design }
+}
+priv fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+priv fn whole(x: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(x)) }
+priv fn unread_amount() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of("The recorder was not there yet")) }
+priv const HOUR: i32 = 60_800_000
+
+/// Countries with their losses and a third column.
+priv fn countries(losses: [i64], hour: i32) -> Model {
+    let table = Builder.new(hour)
+    let name = table.names("name", "Country")
+    table.pin(name)
+    let lost = table.figures("losses", "Losses", .Integer)
+    let gained = table.figures("gains", "Gains", .Integer)
+    table.sort(lost, .Descending)
+    for i in 0..losses.len() {
+        let line = Line.new("c$i")
+        line.put(name, Who.named("Country $i"))
+        line.amount(lost, whole(losses[i]))
+        line.amount(gained, whole(7))
+        table.push(line)
+    }
+    built(table)
+}
+priv fn built(move table: Builder) -> Model {
+    let hour = table.hour
+    let made = try table.build()
+    assert made is .Ok(_)
+    match made { .Ok(model) => model, .Err(_) => built(Builder.new(hour)) }
+}
+priv fn refused(move table: Builder) -> str {
+    let made = try table.build()
+    match made { .Ok(_) => "", .Err(why) => "$why" }
+}
+
+/// A table on a page of its own.
+priv struct Shown { table: Table, given: widget.core.WidgetGiven, model: Model, next: Option<Model>, around: widget.family.Around, count: u64 }
+priv fn Shown.of(move model: Model, width: f32, height: f32) -> Shown {
+    let frame = widget.core.Frame { title: "Losses" }
+    let given = widget.core.WidgetGiven { frame, body: .Picture, subject: value.body.Subject { subject: "Losses", things: "losses", loading_label: .None, pinned: false }, width, height }
+    Shown { table: Table.new(), given, model, next: .None, around: widget.family.Around {}, count: 0 }
+}
+priv fn Shown.draw(mut own: Shown, kit: Kit) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let is_built = false
+    provide { Halves, draw.icons.Atlas.Empty, value.missing.Met.Nowhere } {
+        own.given.data = .Some(own.table.stamp(draw.marks.Stamp.of(own.count)))
+        own.given.foot = table_foot(own.model, own.table.state)
+        if !own.table.widget.keep(own.given, own.model.hour, kit.cx()) {
+            own.table.build(own.given, Source { model: own.model, next: own.next, around: own.around }, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            is_built = true
+        }
+    }
+    is_built
+}
+priv fn Shown.obey(mut own: Shown, meant: widget.core.Meant, kit: Kit) -> Vec<widget.family.Intent> needs { sys.maths.C, sys.maths.C64 } {
+    let out: Vec<widget.family.Intent> = []
+    if meant is .Body { input, then } {
+        provide { value.missing.Met.Nowhere } {
+            for intent in own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input).intents { out.push(intent.clone()) }
+            if then is .Some(more) { for intent in own.table.obey(Source { model: own.model, next: own.next, around: own.around }, more).intents { out.push(intent.clone()) } }
+        }
+    }
+    let _ = own.draw(kit)
+    out
+}
+/// The middle of a place, a little to the left of its right end with `at_end`.
+priv fn Shown.at(mut own: Shown, target: Target, at_end: bool) -> draw.marks.Point needs { sys.maths.C } {
+    let .Some(rect) = own.table.widget.place_of(target.key()) else { return draw.marks.Point { x: -1.0, y: -1.0 } }
+    draw.marks.Point { x: if at_end { rect.x1 - 1.0 } else { (rect.x0 + rect.x1) * 0.5 }, y: (rect.y0 + rect.y1) * 0.5 }
+}
+priv fn Shown.click(mut own: Shown, target: Target, kit: Kit) -> Vec<widget.family.Intent> needs { sys.maths.C, sys.maths.C64 } {
+    let at = own.at(target, false)
+    let f = kit.styles.frame
+    let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+    let _ = own.obey(own.table.widget.press(own.given, at, .Primary, f), kit)
+    own.obey(own.table.widget.release(own.given, at, .Primary), kit)
+}
+priv fn Shown.press_key(mut own: Shown, nav: widget.core.Nav, kit: Kit) needs { sys.maths.C, sys.maths.C64 } { let _ = own.obey(own.table.widget.key(own.given, nav, widget.core.Mods {}, 0, kit.styles.frame), kit) }
+/// What the keyboard copies now.
+priv fn Shown.copied(mut own: Shown, kit: Kit) -> str needs { sys.maths.C, sys.maths.C64 } {
+    let asked = own.obey(own.table.widget.key(own.given, .Char(std.text.Char(0x63)), widget.core.Mods { ctrl: true }, 0, kit.styles.frame), kit)
+    if asked.len() == 1 { if asked[0] is .Copy(words) { return words.clone() } }
+    "nothing"
+}
+priv fn Shown.keys(own: Shown) -> str { std.text.join(own.table.state.row_keys(own.model), " ") }
+priv fn Shown.serials(own: Shown) -> Vec<u64> { if own.table.laid is .Some(laid) { [placed.serial for placed in laid.placed] } else { [] } }
+
+test "a table that a view makes wrongly is refused and says why" {
+    let twice = Builder.new(HOUR)
+    let name = twice.names("name", "Country")
+    for _ in 0..2 { let line = Line.new("GER"); line.put(name, Who.named("Germany")); twice.push(line) }
+    assert refused(twice) == "two table rows share the key \"GER\""
+    let without = Builder.new(HOUR)
+    let _ = without.figures("losses", "Losses", .Integer)
+    without.push(Line.new("GER"))
+    assert refused(without).starts_with("row \"GER\" has no cell for column \"losses\"")
+    let blank = Builder.new(HOUR)
+    let losses = blank.figures("losses", "Losses", .Integer)
+    let line = Line.new("GER")
+    line.blank(losses)
+    blank.push(line)
+    assert refused(blank).starts_with("row \"GER\" leaves the reading in column \"losses\" blank")
+    let foreign = Builder.new(HOUR)
+    let _ = foreign.words("text", "Text")
+    let stray = Line.new("GER")
+    stray.amount(losses, whole(1))
+    foreign.push(stray)
+    assert refused(foreign).starts_with("row \"GER\" was given a column handle 1")
+    let same = Builder.new(HOUR)
+    let _ = same.words("text", "Text")
+    let _ = same.words("text", "Text")
+    assert refused(same) == "two table columns share the key \"text\""
+    assert refused(Builder.log(HOUR, .Some(0))) == "a log tail must hold at least one row"
+    let early = Builder.new(HOUR)
+    early.gap(Gap { first: 5, last: 6, kind: .Gap, reason: value.Reason.of("why") })
+    early.gap(Gap { first: 5, last: 9, kind: .Varies, reason: value.Reason.of("why") })
+    early.gap(Gap { first: 5, last: 9, kind: .Blind, reason: value.Reason.of("why") })
+    assert early.spec.gaps.len() == 2 && refused(early) == "two recording gaps start at hour 5"
+}
+priv fn family_table(parent_of_top: Option<str>, is_branch: bool) -> Builder {
+    let table = Builder.new(HOUR)
+    let name = table.names("name", "Country")
+    for key in ["top", "low"] {
+        let line = Line.new(key)
+        line.put(name, Who.named(key))
+        line.info.parent = if key == "low" { .Some("top") } else { parent_of_top.clone() }
+        line.info.is_total = key == "low" && !is_branch
+        table.push(line)
+    }
+    table
+}
+test "rows below each other make no circle, have a parent and are no totals" {
+    assert refused(family_table(.None, true)) == ""
+    assert refused(family_table(.Some("low"), true)) == "row \"top\" is its own ancestor"
+    assert refused(family_table(.Some("gone"), true)) == "row \"top\" names parent \"gone\", which is not in the table"
+    assert refused(family_table(.None, false)) == "total row \"low\" takes part in a tree"
+}
+test "what a row does not say is said by its column" {
+    let table = Builder.new(HOUR)
+    let _ = table.words("text", "Text")
+    let track = table.figures_as("track", "Done", .Progress, .Track)
+    let rate = table.win_rates("rate", "Win Rate")
+    let status = table.statuses("status", "Status")
+    let _ = table.buttons("open", "")
+    let sent = table.pairs("sent", "Convoys", .Integer, "Sent", "Lost")
+    let day = table.dates("day", "Date")
+    let flags = table.flags("flags", "Allies")
+    let text = Col<Words> { at: 0 }
+    table.withhold(text, value.Reason.of("The recorder was not there yet"))
+    table.fill(track, whole(0))
+    table.fill(rate, whole(0))
+    table.fill(status, value.not_applicable(value.Reason.of("No war")))
+    table.fill(sent, unread_amount())
+    table.fill(flags, unread_amount())
+    table.warn("Only one country was watched")
+    table.warn("Only one country was watched")
+    let line = Line.new("GER")
+    line.at_hour(day, HOUR)
+    table.push(line)
+    let model = built(table)
+    let cells = model.rows[0].cells
+    assert model.spec.warnings.len() == 1 && model.rows[0].info.hour == .Some(HOUR) && cells[6] == .Hour(whole(HOUR.to_i64()))
+    assert cells[0].unrecorded() is .Some(_) && cells[1] == .Amount(whole(0)) && !cells[3].applies() && cells[4] is .Blank && cells[5].unrecorded() is .Some(_) && cells[7].unrecorded() is .Some(_)
+    // No battle has been decided, so there is no rate.
+    if cells[2] is .WinRate(own) { assert own.view().rate is .Absent { gap: .NotApplicable, .. } } else { assert false }
+    assert model.columns[5].pair_heads() == ("Sent", "Lost")
+}
+test "the bands of several rows are open to each other, and the middle one has the word" {
+    assert [std.arena.Ordinal.index(band.part) for band in Band.run(4)] == [1u64, 2, 2, 3]
+    assert [band.has_label for band in Band.run(4)] == [false, true, false, false]
+    assert Band.run(1)[0] == (Band { part: .Single, has_label: true })
+}
+test "rows stand by the sorted column, those below a row under it, and equal ones share a rank" {
+    let model = countries([5, 9, 9, 1], HOUR)
+    let ordered = Ordered.of(model, .None, Map.new())
+    assert [line.row() ?? 99 for line in ordered.lines] == [1u64, 2, 0, 3] && [line.rank for line in ordered.lines] == [1u32, 1, 3, 4]
+    let turned = Ordered.of(model, .Some((1, .Ascending)), Map.new())
+    assert [line.row() ?? 99 for line in turned.lines] == [3u64, 0, 1, 2]
+    let tree = built(family_table(.None, true))
+    assert Ordered.of(tree, .None, Map.new()).lines.len() == 1
+    let open: Map<str, bool> = Map.new()
+    let _ = open.insert("top", true)
+    assert [line.level for line in Ordered.of(tree, .None, open).lines] == [1u32, 2]
+}
+test "a row that is there only from an hour on is not counted before it" {
+    let model = countries([5, 9], HOUR)
+    model.rows[1].info.reveal = .Some(HOUR + 3)
+    assert Ordered.of(model, .None, Map.new()).lines.len() == 1
+    model.hour = HOUR + 3
+    assert Ordered.of(model, .None, Map.new()).lines.len() == 2
+}
+
+test "the menu moves, hides and names columns and goes back to what the view has" {
+    let model = countries([5, 9], HOUR)
+    let menu = Menu.of(model, Saved {})
+    assert menu.moved("losses", 1).order == ["name", "gains", "losses"] && menu.moved("losses", -5).order.is_empty() && menu.placed("nobody", 1) == (Choices {})
+    let hidden = menu.shown("gains", false)
+    assert hidden.visible(model) == [0u64, 1] && hidden.column("gains").shown == .Some(false) && Menu.of(model, menu.with(hidden.clone())).changes_order
+    let again = Menu.of(model, menu.with(hidden)).shown("gains", true)
+    assert again == (Choices {})
+    let kept = Choices {}.kept_as("gains").named_as("name", false)
+    assert kept.keeps(model, 2) && !kept.names(model, 0)
+    let sized = kept.with_column("losses", ColumnChoice { width: .Some(80) })
+    assert sized.has_widths() && !sized.fitted().has_widths() && sized.fitted().keeps(model, 2)
+    assert sized.reset_order().width("losses") == .Some(80.0) && !sized.reset_order().keeps(model, 2)
+    model.spec.counts = [("all", 12)]
+    assert Menu.of(model, Saved {}).count("all") == .Some(12) && Menu.of(model, Saved {}).count("some") is .None
+}
+test "a table is kept as it was, but not that it had the page" {
+    let state = TableState { sort: .Some(("gains", .Ascending)) }
+    state.expand(true)
+    let revision = state.revision
+    state.expand(true)
+    assert state.revision == revision
+    let saved = state.saved()
+    assert !saved.choices.is_opened
+    let other = TableState {}
+    other.expand(true)
+    other.restore(saved)
+    assert other.sort == .Some(("gains", .Ascending)) && other.choices.is_opened && other.revision == 2
+}
+
+test "a table without its flags still names countries" {
+    let model = countries([5], HOUR)
+    assert !model.names_countries()
+    if model.rows[0].cells[0] is .Who(who) { let own = who.get(); own.art = .Some(value.Art.of("flag-chain/1/x", "GER")); model.rows[0].cells[0] = .Who(Box.new(own)) }
+    assert model.names_countries()
+}
+test "only a row that has changed is drawn again" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert own.draw(kit) && !own.draw(kit)
+        let first = own.serials()
+        own.model = countries([50, 41, 30], HOUR + 1)
+        own.count = 1
+        assert own.draw(kit)
+        let second = own.serials()
+        assert first.len() == 3 && second.len() == 3 && second[0] == first[0] && second[1] != first[1] && second[2] == first[2]
+    }
+}
+test "a table stays right until a gap in the recording begins" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let model = countries([50, 40, 30], HOUR)
+        model.spec.gaps = [Gap { first: HOUR + 5, last: HOUR + 8, kind: .Gap, reason: value.Reason.of("why") }]
+        let own = Shown.of(model, 600.0, 300.0)
+        let _ = own.draw(kit)
+        own.model.hour = HOUR + 4
+        assert !own.draw(kit)
+        own.model.hour = HOUR + 5
+        assert own.draw(kit)
+    }
+}
+test "a click on a head sorts by it, and another one turns the order around" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        assert own.keys() == "c0 c1 c2"
+        assert own.click(.Head("losses"), kit).is_empty() && own.table.state.sort == .Some(("losses", .Ascending)) && own.keys() == "c2 c1 c0"
+        let _ = own.click(.Head("losses"), kit)
+        assert own.keys() == "c0 c1 c2"
+        let _ = own.click(.Head("name"), kit)
+        assert own.table.state.sort == .Some(("name", .Ascending))
+    }
+}
+test "where the order is an option of the page, a click asks for it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let table = Builder.new(HOUR)
+        let losses = table.figures("losses", "Losses", .Integer)
+        let gains = table.figures("gains", "Gains", .Integer)
+        table.order_by(Stored { option: "sort", reverse: "reverse", is_reversed: false, columns: [("losses", "by-losses")] }, .Some(("losses", .Descending)))
+        let line = Line.new("c0")
+        line.amount(losses, whole(1))
+        line.amount(gains, whole(1))
+        table.push(line)
+        let own = Shown.of(built(table), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let asked = own.click(.Head("losses"), kit)
+        assert asked == [.Action(.Pick(value.body.Pick.toggle("reverse", true, "Losses")))]
+        assert own.click(.Head("gains"), kit).is_empty() && own.table.state.sort is .None
+    }
+}
+test "the edge of a head makes its column wider, and leaving takes that back" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Edge("losses"), false)
+        let _ = own.obey(own.table.widget.press(own.given, at, .Primary, kit.styles.frame), kit)
+        assert own.table.state.resizing is .Some(_)
+        let _ = own.obey(own.table.widget.move_to(own.given, draw.marks.Point { x: at.x + 30.0, y: at.y }), kit)
+        assert own.table.state.choices.width("losses") is .Some(_)
+        let _ = own.obey(own.table.widget.leave(own.given), kit)
+        assert own.table.state.resizing is .None && !own.table.state.choices.has_widths()
+    }
+}
+test "keys go from row to row and from cell to cell, and copy" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let _ = own.obey(own.table.widget.focus(own.given, true, kit.styles.frame), kit)
+        own.press_key(.Down, kit)
+        assert own.copied(kit) == "Country 0\t50\t7"
+        own.press_key(.Right, kit)
+        own.press_key(.Right, kit)
+        assert own.table.state.cell == .Some("losses") && own.copied(kit) == "50"
+        own.press_key(.End, kit)
+        assert own.copied(kit) == "30"
+        own.press_key(.PageUp, kit)
+        assert own.copied(kit) == "50"
+    }
+}
+test "the key to the left goes from a row to the one it belongs under" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(built(family_table(.None, true)), 600.0, 300.0)
+        let _ = own.draw(kit)
+        own.press_key(.Down, kit)
+        own.press_key(.Right, kit)
+        own.press_key(.Down, kit)
+        assert own.keys() == "top low" && own.copied(kit) == "low"
+        own.press_key(.Left, kit)
+        assert own.copied(kit) == "top"
+        own.press_key(.Left, kit)
+        assert own.keys() == "top"
+    }
+}
+test "the card of a row says what the columns had no room for, and what a click does" {
+    provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let model = countries([50, 40, 30], HOUR)
+        model.rows[0].info.detail = .Some(Detail { window: "country", name: "Details", subject: "c0" })
+        let own = Shown.of(model, 170.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Row("c0"), false)
+        let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+        let source = Source { model: own.model, next: own.next, around: own.around }
+        let .Some(tip) = own.table.card(own.given, source, .None) else { assert false; return }
+        assert tip.click == .Some(.Detail) && tip.rows.any({ row => row.label == "Gains" && row.tip == .Figure("7") })
+        own.around.withheld = ["country"]
+        assert own.table.card(own.given, Source { model: own.model, next: own.next, around: own.around }, .None) is .Some(other) && other.click is .None
+    }
+}

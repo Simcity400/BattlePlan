@@ -438,7 +438,7 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         }
     }
     if is_taller || has_dropped || feed is .None && !own_heights.is_empty() {
-        for i in 0..rows.panes.len() { rows.panes[i].measure(model, ordered, Heights { base, trim: 0.0, own: own_heights }, st) }
+        for pane in mut rows.panes { pane.measure(model, ordered, Heights { base, trim: 0.0, own: own_heights }, st) }
         stack_panes(mut rows.panes, titled)
     }
     let tall = rows_top - body.y0 + extent_of(rows.panes)
@@ -464,7 +464,7 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         trim = widget.core.Track.of(tops, extent_of(rows.panes), seen_h).tighten(0.0, frame.row_tighten)
     }
     if trim != 0.0 {
-        for i in 0..rows.panes.len() { rows.panes[i].measure(model, ordered, Heights { base, trim, own: own_heights }, st) }
+        for pane in mut rows.panes { pane.measure(model, ordered, Heights { base, trim, own: own_heights }, st) }
         stack_panes(mut rows.panes, titled)
     }
     base -= trim

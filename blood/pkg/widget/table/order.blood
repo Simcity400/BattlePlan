@@ -93,10 +93,10 @@ pub fn Model.is_open(model: Model, row: u64, open: Map<str, bool>) -> bool {
 }
 
 /// Compares rows. `keys` are there whenever there is a column to sort by.
-priv struct Sorter { keys: Vec<SortKey>, direction: value.Direction, is_local: bool, is_stored: bool, by_name: bool }
+priv struct Sorter { keys: Vec<SortKey>, direction: value.Direction, is_local: bool, by_name: bool }
 priv fn Sorter.of(model: Model, sort: Option<(u64, value.Direction)>) -> Sorter {
     let order = model.spec.order
-    let out = Sorter { keys: [], direction: .Ascending, is_local: false, is_stored: order is .Stored, by_name: order is .Sorted }
+    let out = Sorter { keys: [], direction: .Ascending, is_local: false, by_name: order is .Sorted }
     if sort is .Some(own) {
         let column = model.key_column(own.0)
         out.keys = [sort_key(row.cells[column]) for row in model.rows]
@@ -311,7 +311,7 @@ pub fn Ordered.retained(ordered: Ordered, model: Model, pane: (u64, u64), top: O
         followed = .Some(at)
     } } } }
     // Rows that are sorted by words keep those that the view's own order would show first.
-    let sorter = Sorter { keys: ordered.keys.clone(), direction: if ordered.sort is .Some(sort) { sort.1 } else { .Ascending }, is_local: ordered.is_local, is_stored: false, by_name: model.spec.order is .Sorted }
+    let sorter = Sorter { keys: ordered.keys.clone(), direction: if ordered.sort is .Some(sort) { sort.1 } else { .Ascending }, is_local: ordered.is_local, by_name: model.spec.order is .Sorted }
     let is_directed = ordered.sort is .Some(_)
     let is_measure = false
     if ordered.sort is .Some(sort) { if !model.columns[sort.0].kind.is_numeric() { if model.effective_sort(.None) is .Some(own) { if ordered.sort != .Some(own) {

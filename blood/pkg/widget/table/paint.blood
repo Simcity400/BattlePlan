@@ -6,7 +6,6 @@ priv fn table_key() -> draw.marks.Key { draw.marks.Key.of(("table", "node")) }
 /// Draws the table. `look`: how a table without rows looks. Answers how long it is right.
 pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, given: Source, laid: Laid, look: widget.core.StateLook, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let model = given.model
-    let st = cx.styles.table
     moves.show_hour(mut out, model.hour)
     if laid.navigable.is_empty() && laid.notice is .None {
         draw_no_rows(mut out, mut moves, model, laid, look, cx)
@@ -39,7 +38,7 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
         let before = paint.clone()
         for k in 0..order.len() { paint[k] = before[order[k]] }
     }
-    for i in paint { draw_line(mut out, mut moves, model, laid, laid.placed[i], slots[i], rows, offset, cx) }
+    for i in paint { draw_line(mut out, mut moves, laid, laid.placed[i], slots[i], rows, offset, cx) }
     if laid.titled > 0.0 { draw_stacked_titles(mut out, mut moves, model, laid, offset, body_clip, cx) }
     out.set_clip(body_clip)
     let newer: u64 = if model.spec.paged is .Some(paged) { paged.newer } else { 0 }
@@ -115,7 +114,7 @@ priv fn rank_line_of(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid
     moves.order(out, widget.core.Ranked { row: own.key, place: (own.line + 1).to_u32(), up, down, tie })
     .None
 }
-priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, model: Model, laid: Laid, own: Placed, slot: draw.marks.SlotId, rows: RowClips, offset: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: Laid, own: Placed, slot: draw.marks.SlotId, rows: RowClips, offset: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.table
     let fit = laid.fit()
     let base = own.key
@@ -150,7 +149,6 @@ priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, model: 
         let x = laid.panes[own.pane].x + rank_right(cx) + (cx.styles.ranked_row.rank_cue_width - size) * 0.5
         widget.core.draw_rank_cues(mut out, base.child("cues"), keys.0, keys.1, draw.marks.Rect.from_size(x.round(), (own.height * 0.5 - size * 0.5).round(), size, size), cx)
     }
-    let _ = model
 }
 priv fn draw_fresh(mut out: draw.marks.Out, mut moves: widget.core.Moves, rect: draw.marks.Rect, line: draw.text.Line, cx: widget.core.Cx) {
     let st = cx.styles.table

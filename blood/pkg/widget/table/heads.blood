@@ -196,7 +196,7 @@ priv fn draw_subject(mut out: draw.marks.Out, head: Head, rect: draw.marks.Rect,
     }
     let y = sub_top - st.subject_gap - name_height * (head.prefix.len() + 1).to_f32()
     for i in 0..head.prefix.len() + 1 {
-        let line = if i < head.prefix.len() { head.prefix[i].clone() } else { head.text.clone() }
+        let line = if i < head.prefix.len() { head.prefix[i] } else { head.text }
         out.text(key.child(("name", i)), draw.marks.Point { x: x0, y: widget.core.baseline(y, name_height, line) }, line, cx.ink(st.primary_ink))
         y += name_height
     }

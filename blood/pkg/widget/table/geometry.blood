@@ -99,10 +99,10 @@ pub fn PaneGeo.measure(mut pane: PaneGeo, model: Model, ordered: Ordered, height
 priv fn stack_panes(mut panes: Vec<PaneGeo>, titled: f32) {
     if titled <= 0.0 { return }
     let top: f32 = 0.0
-    for i in 0..panes.len() {
-        panes[i].lead = top + titled
-        panes[i].stack()
-        top = panes[i].extent()
+    for pane in mut panes {
+        pane.lead = top + titled
+        pane.stack()
+        top = pane.extent()
     }
 }
 priv fn extent_of(panes: [PaneGeo]) -> f32 {

@@ -27,7 +27,6 @@ pub struct CellPlace {
     pub density: draw.style.Density
     pub cx: widget.core.Cx
 }
-pub fn CellPlace.st(at: CellPlace) -> view draw.style.TableStyle { at.cx.styles.table }
 pub fn CellPlace.left(at: CellPlace) -> f32 { at.x0 + at.indent }
 pub fn CellPlace.room(at: CellPlace) -> f32 { (at.x1 - at.x0 - at.indent).max(0.0) }
 pub fn CellPlace.height(at: CellPlace) -> f32 { at.cell.height() }

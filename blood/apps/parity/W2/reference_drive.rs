@@ -451,6 +451,7 @@ impl Stage {
         if whole && let (Some(model), Some(laid)) = (self.panel.model(), self.panel.layout()) {
             let natural = TableFamily::natural(model, laid, self.panel.state()).unwrap();
             writeln!(self.out, " w {} {} {} {} {} {}", p(&natural.width), p(&natural.height), natural.grows, p(&natural.aspect), p(&natural.every), natural.stretches).unwrap();
+            self.out.push_str(&menu_text(model, self.panel.state(), laid));
             for own in TableFamily::drawn(model, laid) {
                 writeln!(self.out, " d {} {} {:?}", own.subject, own.fact, own.shown).unwrap();
             }
@@ -488,6 +489,23 @@ fn node_text(n: &Node) -> String {
         Some(Grid::Row { index, level, expanded }) => format!("row {index} {} {}", p(&level), p(&expanded)),
     };
     format!("{} {:?} {} {} {} {} {} {} {grid} {}", n.key.0, n.role, rect_text(n.bounds), p(&n.name), p(&n.label), p(&n.value.as_ref().map(|v| (v.printed.clone(), v.spoken.clone()))), p(&n.hour), p(&n.parent.map(|at| at.0)), p(&n.pressed))
+}
+fn menu_text(model: &TableModel, state: &TableState, laid: &<TableFamily as Family>::Layout) -> String {
+    let mut out = String::new();
+    let menu = widget_table::menu_laid(model, state, Some(laid));
+    let (density, bars, rank) = menu.defaults;
+    writeln!(out, " a {:?} {:?} {} | {density:?} {bars:?} {rank} | {} {} {} {} {}", menu.density, menu.bars, menu.rank, menu.ranked, menu.heads, menu.bars_offered, menu.widths_set, menu.order_changed).unwrap();
+    for own in &menu.columns {
+        writeln!(out, " a {} {} {}{}{} {} {}{}{}", own.key, own.label, p(&own.shown), p(&own.locked), p(&own.optional), p(&own.names), p(&own.cramped), p(&own.none), p(&own.unrecorded)).unwrap();
+        let made = [menu.moved(&own.key, 1), menu.moved(&own.key, -2), menu.placed(&own.key, 3), menu.shown(&own.key, !own.shown), menu.kept(&own.key), menu.choices().named_as(&own.key, true)];
+        writeln!(out, " a {}", made.iter().map(choices_text).collect::<Vec<_>>().join(" ")).unwrap();
+    }
+    writeln!(out, " a {} {} {}", choices_text(&menu.choices().reset_order()), choices_text(&menu.choices().fitted()), p(&widget_table::country_column(model).map(|at| at as u64 - 1))).unwrap();
+    writeln!(out, " a {} | {}", widget_table::sorted_keys(model, state).iter().map(RowKey::as_str).collect::<Vec<_>>().join(" "), widget_core::model::Model::names_countries(model)).unwrap();
+    for row in 0..model.len().min(3) {
+        writeln!(out, " a {}", (1..model.columns().len()).map(|column| p(&widget_table::exact_text(model, row, column))).collect::<Vec<_>>().join(" ")).unwrap();
+    }
+    out
 }
 fn choices_text(x: &Choices) -> String {
     let columns: Vec<String> = x.columns.iter().map(|(key, own)| format!("{key}{}{}{}", p(&own.shown), p(&own.names), p(&own.width.map(u32::from)))).collect();

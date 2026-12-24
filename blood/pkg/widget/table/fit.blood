@@ -243,14 +243,12 @@ pub fn Fitting.shrinks(f: Fitting, basis: Basis, column: u64) -> bool { basis.ki
 pub fn Fitting.grows(f: Fitting, basis: Basis, column: u64) -> bool { basis.model.columns[column].grows && !f.is_set(column) && !f.flags_only.contains(column) }
 pub fn Fitting.place(f: Fitting, column: u64) -> Option<u64> { f.sized.find_index({ own => own.0 == column }) }
 pub fn Fitting.widen(mut f: Fitting, at: u64, width: f32) { f.sized[at] = (f.sized[at].0, width) }
-priv fn at_least(needed: bool, width: f32) -> Option<f32> { if needed { .Some(width) } else { .None } }
 
 pub fn Measures.fit_in(mut m: Measures, basis: Basis, asked: Asked, width: f32, kept: Kept, leaving: Vec<u64>, heads: Heads) -> Fit needs { draw.text.Measure, value.missing.Met } {
     let model = basis.model
     let cx = basis.cx
     let st = basis.cx.styles.table
     let choices = asked.choices
-    let pads = basis.pads()
     let (ranked, has_markers) = rank_room(model, choices, cx)
     let hide = [column for column in leaving if kept.columns.contains(column)]
     let candidates = [column for column in kept.columns if !hide.contains(column)]

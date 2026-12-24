@@ -62,8 +62,7 @@ priv fn Families.is_shared(mut f: Families, model: Model, parent: u64, column: u
     let at = parent * f.columns + column
     if f.alike[at] is .Some(held) { return held }
     let own = f.said_in(model, parent, column)
-    let is_alike = true
-    for child in f.children[parent].clone() { if f.said_in(model, child, column) != own { is_alike = false; break } }
+    let is_alike = for child in f.children[parent].clone() { if f.said_in(model, child, column) != own { break false } } else { true }
     f.alike[at] = .Some(is_alike)
     is_alike
 }
