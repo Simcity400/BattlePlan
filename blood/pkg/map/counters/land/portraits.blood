@@ -142,7 +142,7 @@ fn Portraits.know(mut portraits: Portraits, name: Vec<u8>, interface: map.gui.fi
             let is_refused = portraits.refused.contains(text) || portraits.refused.contains(std.text.ascii_lower_str(text))
             if !is_refused && interface.registry.sprite(name) is .Some(facts) && (try content.gui.native.sprites.usable(facts)) is .Ok((_, .Some(path), frames)) { pictures.push(PictureRef { path: asset_path(path), frames, name: name.clone() }) }
         } else if portraits.aliases.get_view(std.text.ascii_lower_str(asset_path(text))) is .Some(places) {
-            for place in places {
+            for place in places.view_of() {
                 let own: view PictureRef = portraits.tokens[place.to_u64()]
                 pictures.push(PictureRef { path: own.path.clone(), frames: own.frames, name: own.name.clone() })
             }
@@ -184,7 +184,7 @@ priv fn has_stand_in(own: map.reads.counters.Portrait) -> bool { match own { .Sp
 
 /// The portrait of a headquarters. The picture of an unknown leader stands in where the game shows it.
 fn Portraits.portrait(portraits: Portraits, art: map.gui.sprites.Art, own: map.reads.counters.Portrait) -> Option<map.gui.sprites.Sheet> {
-    let name = name_in(own)?
+    let .Some(name) = name_in(own) else { return .None }
     let unknown: [u8] = map.reads.counters.UNKNOWN_LEADER
     if name.view_of() != unknown {
         match portraits.look(name) {

@@ -241,7 +241,8 @@ priv fn read_abilities(guis: content.gui.native.Guis, land: content.gui.native.E
         return .None
     }
     let element: view content.gui.native.Element = land.children[place]
-    let (.Some(grid), .Some(icon)) = (element.grid(), item.children[inner].icon()) else { return .None }
+    let .Some(grid) = element.grid() else { return .None }
+    let .Some(icon) = item.children[inner].icon() else { return .None }
     check_read(element)?
     check_read(item)?
     let from_centre = icon.orientation == .Center

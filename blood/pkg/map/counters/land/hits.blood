@@ -39,7 +39,7 @@ pub fn LandPartHit.contains(hit: LandPartHit, point: [f32; 2]) -> bool { map.bas
 /// The words of the game's file for this element. None for one without any. For a card, never in the loop of a picture.
 pub fn LandPartHit.authored(hit: LandPartHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> {
     let left = hit.spot.at
-    let element = element_at(interface.window(hit.spot.window), mut left)?
+    let .Some(element) = element_at(interface.window(hit.spot.window), mut left) else { return .None }
     map.gui.sprites.AuthoredTip.read(element.path, element.common, false)
 }
 

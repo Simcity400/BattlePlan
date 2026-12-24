@@ -103,16 +103,16 @@ priv fn BattleWindows.place(mut windows: BattleWindows, now: map.counters.naval.
         }
         let .Some(shown) = now.camera.project_map_icon_with(now.matrix, place.at, extent) else { continue }
         let terrain: u32 = 0
-        if still is .Ok(own) && own.terrain.combat_terrain.get_view(marker.province) is .Some(land) { terrain = place_of_land(mut windows.lands, land) }
+        if still is .Ok(own) && own.terrain.combat_terrain.get_view(marker.province) is .Some(land) {
+            if std.slice.find_index(windows.lands, { known => known == land }) is .Some(at_land) { terrain = at_land.to_u32() } else {
+                terrain = windows.lands.len().to_u32()
+                windows.lands.push(land.clone())
+            }
+        }
         if now.options.report && marker.progress is .Some(progress) && (try progress_text(basis.texts, progress)) is .Err(refused) { windows.notes.tell_battle("progress text refused: ${refused.why()}", marker.id) }
         windows.placed.push(PlacedBattle { id: marker.id, marker: at.to_u32(), terrain, is_seen: marker.seen, screen: shown.position, depth: shown.depth, place })
         windows.owners.push(map.gui.sprites.Owner { id: marker.id, screen: shown.position, version: .Some(version_of(marker, terrain, place.angle)) })
     }
-}
-priv fn place_of_land(mut lands: Vec<str>, land: str) -> u32 {
-    for at in 1..lands.len() { if lands[at] == land { return at.to_u32() } }
-    lands.push(land.clone())
-    (lands.len() - 1).to_u32()
 }
 /// All that a window shows of its battle.
 priv fn version_of(marker: map.layers.counters.LandMarker, terrain: u32, angle: f32) -> u64 {
@@ -221,7 +221,7 @@ priv fn BattleWindows.paint(mut windows: BattleWindows, now: map.counters.naval.
     windows.order.clear()
     for at in 0..windows.pool.drawn.len() {
         let owner = windows.pool.drawn[at].owner
-        if std.slice.find_index(windows.placed, { own => own.id == owner }) is .Some(place) { windows.order.push((windows.placed[place].depth, at.to_u64(), place.to_u32())) }
+        if std.slice.find_index(windows.placed, { own => own.id == owner }) is .Some(place) { windows.order.push((windows.placed[place].depth, at, place.to_u32())) }
     }
     let placed: view Vec<PlacedBattle> = windows.placed
     windows.order.sort_by { a, b => game.number.total_cmp_f32(b.0, a.0).then(placed[a.2.to_u64()].id.cmp(placed[b.2.to_u64()].id)) }
@@ -247,8 +247,10 @@ priv fn BattleWindows.paint(mut windows: BattleWindows, now: map.counters.naval.
 
 /// A battle is chosen by the button that lies behind its icon.
 priv fn BattleWindows.add_hit(mut windows: BattleWindows, now: map.counters.naval.Picture, drawn: map.gui.sprites.Drawn<u64>, layer: u64) {
-    let (.Some(window), .Some(instance)) = (windows.pool.window(), windows.pool.instance(drawn.slot)) else { return }
-    let (.Some(spot), .Some(layout)) = (window.find(window.root(), .Button, "bg_btn"), instance.layout()) else { return }
+    let .Some(window) = windows.pool.window() else { return }
+    let .Some(instance) = windows.pool.instance(drawn.slot) else { return }
+    let .Some(spot) = window.find(window.root(), .Button, "bg_btn") else { return }
+    let .Some(layout) = instance.layout() else { return }
     let found = map.gui.sprites.hit_rectangle(window, spot, layout, drawn.origin, now.art, .Drawn, mut windows.notes.held[std.arena.Ordinal.index(LandNoteGroup.MapIcons)])
     if found is .Some(hit) { windows.hits.push(map.reads.combat.Hit { selection: .Land(drawn.owner), rect: hit.rect, layer, order: hit.order, supported: hit.supported }) }
 }

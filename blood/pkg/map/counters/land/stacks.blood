@@ -205,7 +205,8 @@ struct Scene {
     empty_plate: Option<map.gui.files.SpriteId>
 }
 priv fn scene_of(now: map.counters.naval.Picture, given: StackGiven) -> Scene from { now, given } fails { map.hour.Withheld } {
-    let (.Some(countries), .Some(viewer)) = (given.made.countries, given.made.viewer) else { fail map.hour.Withheld { why: "the hour's countries are not known" } }
+    let .Some(countries) = given.made.countries else { fail map.hour.Withheld { why: "the hour's countries are not known" } }
+    let .Some(viewer) = given.made.viewer else { fail map.hour.Withheld { why: "the hour's countries are not known" } }
     let sprites = now.world.sprites()?
     Scene {
         now, given, still: now.world.counters()?, basis: now.world.basis(), part: now.world.land_counters()?, sprites, countries, mode: now.options.mode.shows(), ours: viewer.ours
@@ -230,9 +231,10 @@ priv fn Scene.drawing(scene: Scene) -> Drawing {
         world: now.world.version(), counters: versions[COUNTERS], guns: versions[GUNS], forces: versions[FORCES], geography: versions[GEOGRAPHY], looks: if scene.given.made.counters is .Some(counters) { counters.looks.version } else { 0 }
         picked: now.picked.version, has_armies: scene.mode.unit_kinds == .All
     }
-    let (overlay, chosen) = (Mixed.new(), chosen_owners(now.options.overlay))
+    let overlay = Mixed.new()
+    let chosen = chosen_owners(now.options.overlay)
     overlay.add_flags([now.options.overlay.land, now.options.overlay.railway_guns, chosen is .Some(_)])
-    if chosen is .Some(owners) { for owner in owners { overlay.add(owner.to_u64()) } }
+    if chosen is .Some(owners) { for owner in owners.view_of() { overlay.add(owner.to_u64()) } }
     Drawing {
         fitting: Fitting { gathering, countries: versions[COUNTRIES], relations: versions[RELATIONS], settings: scene.given.settings, art: scene.sprites.art.version }, hour: now.hour, camera: now.camera, viewport: now.viewport, ui_scale: now.ui_scale
         version: scene.given.version, priorities: scene.mode.priorities, is_strategic: scene.mode.strategic_grouping, opacity: scene.mode.army_opacity, overlay: overlay.own, flags: [scene.sprites.small_flags.version, scene.sprites.medium_flags.version]
@@ -466,7 +468,8 @@ priv fn StackRoom.place_of(mut room: StackRoom, scene: Scene, lead: StackUnit, p
             stacks.at(province, map.base.STANDSTILL)
         }
         .RailwayGun(_) => {
-            let (.Some(guns), .Some(route)) = (made.guns, scene.route_of(lead)) else { return .None }
+            let .Some(guns) = made.guns else { return .None }
+            let .Some(route) = scene.route_of(lead) else { return .None }
             let gun = guns.guns[lead.at.to_u64()]
             if gun.placed_kind is .Some(own_kind) && map.counters.naval.route_world(scene.basis) is .Some(world) {
                 let placed = route.position(province, own_kind, world, { id, own => stacks.at(id, own) }, mut room.way)
@@ -486,7 +489,7 @@ priv fn Scene.route_of(scene: Scene, lead: StackUnit) -> Option<map.reads.routes
         .Division(_) => {
             let .Some(counters) = made.counters else { return .None }
             let stack = counters.stacks[lead.stack.to_u64()]
-            let route = counters.route_of(counters.members_of(stack)[lead.at.to_u64()])?
+            let .Some(route) = counters.route_of(counters.members_of(stack)[lead.at.to_u64()]) else { return .None }
             if route.shown_path().is_empty() { return .Some(route) }
             let ways: Option<view content.map.movement.MovementMap> = if map.counters.naval.route_world(scene.basis) is .Some(world) { .Some(world.ways) } else { .None }
             let placing = route.place(stack.province, ways, { id => scene.basis.stacks.at(id, map.base.STANDSTILL) is .Some(_) })
@@ -536,7 +539,8 @@ priv fn StackRoom.offer_ways(mut room: StackRoom, scene: Scene, mut glides: map.
         let stand = room.stands[at]
         let lead = room.units[stand.first.to_u64()]
         if is_unit_in(room.offered_units, lead.unit) || scene.is_in_port(stand) { continue }
-        let (.Some(kind), .Some(route)) = (scene.placed_kind(lead, stand.kind), scene.route_of(lead)) else { continue }
+        let .Some(kind) = scene.placed_kind(lead, stand.kind) else { continue }
+        let .Some(route) = scene.route_of(lead) else { continue }
         let path = route.shown_path()
         let here = stacks.scale(stand.province, route.class.standstill(world.is_land(stand.province)))
         let next: f32 = if path.is_empty() { 1.0f32 } else { stacks.scale(path[0], route.class.standstill(world.is_land(path[0]))) }
@@ -718,9 +722,9 @@ priv fn StackRoom.size_fault(room: StackRoom, kind: CounterKind) -> Option<str> 
 priv fn StackRoom.column_given(room: StackRoom, scene: Scene) -> Option<ColumnGiven> from { scene } {
     let .Ok(heights) = room.layouts[0].column else { return .None }
     let holder = room.frames[0].holder?
-    let root = scene.basis.interface.guis().template(STACK_WINDOW)?
-    let element = root.find(.Grid, "units_box")?
-    let grid = element.grid()?
+    let .Some(root) = scene.basis.interface.guis().template(STACK_WINDOW) else { return .None }
+    let .Some(element) = root.find(.Grid, "units_box") else { return .None }
+    let .Some(grid) = element.grid() else { return .None }
     let nothing: [f32; 2] = [0.0f32, 0.0f32]
     let sizes: [[f32; 2]; 3] = [if room.layouts[0].of(false) is .Some(layout) { layout.size } else { nothing }, if room.layouts[0].of(true) is .Some(layout) { layout.size } else { nothing }, room.frames[0].navy_size]
     .Some(ColumnGiven {
@@ -891,7 +895,8 @@ priv fn StackRoom.kind_name(room: StackRoom, scene: Scene, own: Counter) -> str 
     let lead = room.lead_of(own)
     let types: view map.base.TypeAtlas = scene.part.types
     if own.kind == .Gun { return if scene.given.made.guns is .Some(guns) { map.base.type_icon(guns.name_of(guns.guns[lead.at.to_u64()]), -1, nato, { name => types.declares(name) }).sprite } else { "" } }
-    let (.Some(counters), .Some(plain)) = (scene.given.made.counters, lead.alternate_look) else { return "" }
+    let .Some(counters) = scene.given.made.counters else { return "" }
+    let .Some(plain) = lead.alternate_look else { return "" }
     let custom: i32 = if lead.shares == .Some(true) && lead.look is .Some(chosen) { map.base.counter_custom_icon(chosen.custom_icon, chosen.custom_icon_nato, nato) } else { -1 }
     map.base.type_icon(counters.looks.name_of(plain.name), custom, nato, { name => types.declares(name) }).sprite
 }
@@ -920,7 +925,7 @@ priv fn StackWindows.tell_plate(mut windows: StackWindows, scene: Scene, own: Co
 }
 priv fn StackRoom.action_lack(room: StackRoom, scene: Scene, own: Counter) -> Option<str> {
     let is_gun = own.kind == .Gun
-    let layout = room.layouts[0].of(is_gun)?
+    let .Some(layout) = room.layouts[0].of(is_gun) else { return .None }
     let lack = scene.brush(room.layouts[0]).action_of(own, layout).1
     if lack == .None { .None } else { .Some(lack.reason(window_of(is_gun), layout.child(.Action).sprite)) }
 }
@@ -984,11 +989,13 @@ priv fn StackRoom.find_spots(mut room: StackRoom, interface: map.gui.files.Inter
 /// The leader's picture on the counter of a headquarters, once it was read, and by which name the files have it.
 priv fn Scene.portrait_of(scene: Scene, own: Counter) -> Option<map.gui.sprites.Sheet> {
     if !own.is_hq || own.is_coarse { return .None }
-    let (.Some(place), .Some(counters)) = (own.portrait, scene.given.made.counters) else { return .None }
+    let .Some(place) = own.portrait else { return .None }
+    let .Some(counters) = scene.given.made.counters else { return .None }
     scene.part.portraits.portrait(scene.sprites.art, counters.looks.portraits[place.to_u64()].1)
 }
 priv fn Scene.portrait_name(scene: Scene, own: Counter) -> Vec<u8> {
-    let (.Some(place), .Some(counters)) = (own.portrait, scene.given.made.counters) else { return [] }
+    let .Some(place) = own.portrait else { return [] }
+    let .Some(counters) = scene.given.made.counters else { return [] }
     scene.part.portraits.shown_name(counters.looks.portraits[place.to_u64()].1)
 }
 

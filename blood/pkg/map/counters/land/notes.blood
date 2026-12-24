@@ -99,7 +99,7 @@ pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, made: map.lay
             if !notes.has_guns { return }
             let .Some(guns) = made.guns else { return }
             if !guns.is_complete { return }
-            for reason in guns.refusals() { all.insert(reason, 1) }
+            for reason in guns.refusals() { all.insert(reason.clone(), 1) }
             all.for_each { reason, _ => lines.push("Counters: refused token: $reason.") }
         }
         .Grouping => {
@@ -130,7 +130,8 @@ pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, made: map.lay
 
 /// Why nobody knows whether a country sees what we see.
 priv fn sharing_clause(made: map.layers.counters.Made, country: Option<u32>) -> str {
-    let (.Some(vision), .Some(slot)) = (made.vision, country) else { return "" }
+    let .Some(vision) = made.vision else { return "" }
+    let .Some(slot) = country else { return "" }
     let told = try vision.seen.shares_vision_proven(slot)
     if told is .Err(unknown) { unknown.clause() } else { "" }
 }

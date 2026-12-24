@@ -67,10 +67,8 @@ fn Brush.action_of(brush: Brush, own: Counter, layout: CounterLayout) -> (Option
 }
 
 /// How a country's flag is looked for, lent: `is .Some` on the list itself copies all its names each time.
-fn flag_in(flags: map.gui.sprites.CountryFlags, country: u32) -> Option<view map.gui.sprites.CountryFlag> from { flags } {
-    if country.to_u64() >= flags.slots.len() { return .None }
-    match flags.slots[country.to_u64()] { .Some(own) => .Some(own), .None => .None }
-}
+fn flag_in(flags: map.gui.sprites.CountryFlags, country: u32) -> Option<view map.gui.sprites.CountryFlag> from { flags } { if country.to_u64() < flags.slots.len() { lent_flag(flags.slots[country.to_u64()]) } else { .None } }
+priv fn lent_flag(held: Option<map.gui.sprites.CountryFlag>) -> Option<view map.gui.sprites.CountryFlag> from { held } { match held { .Some(own) => .Some(own), .None => .None } }
 fn Brush.flag(brush: Brush, country: u32, is_medium: bool) -> Option<map.gui.files.Texture> {
     let .Some(own) = flag_in(brush.countries.flags, country) else { return .None }
     if is_medium { brush.sprites.medium_flags.texture(own.keys) } else { brush.sprites.small_flags.texture(own.keys) }
@@ -106,22 +104,25 @@ priv fn put_bar(mut out: Vec<Stroke>, child: Child, part: Part, sheet: Option<ma
 fn Brush.list(brush: Brush, own: Counter, abilities: [AbilityShown], portrait: Option<map.gui.sprites.Sheet>, has_plate: bool, mut out: Vec<Stroke>) {
     out.clear()
     let is_gun = own.kind == .Gun
-    let (.Some(layout), .Some(colour)) = (brush.layouts.of(is_gun), own.colour) else { return }
+    let .Some(layout) = brush.layouts.of(is_gun) else { return }
+    let .Some(colour) = own.colour else { return }
     let art: view map.gui.sprites.Art = brush.sprites.art
     let plate = layout.child(.Plate)
     let supply = layout.child(.Supply)
     let selected = layout.child(.Selected)
     if has_plate {
         let is_empty = own.is_hq && !is_gun && !own.is_coarse
-        let sheet = if is_empty { if brush.empty_plate is .Some(id) { art.sheet(id) } else { .None } } else { brush.sheet(plate) }
+        let sheet: Option<map.gui.sprites.Sheet> = .None
+        if !is_empty { sheet = brush.sheet(plate) } else if brush.empty_plate is .Some(id) { sheet = art.sheet(id) }
         put_frame(mut out, plate, .Plate, sheet, if own.is_coarse { COARSE_FRAME } else { plate.frame_or(0) }, colour, 0.0f32)
     }
     if (is_gun || !own.is_hidden) && own.glyphs.supply is .Frame(frame) { put_frame(mut out, supply, .Supply, brush.sheet(supply), frame, PLAIN, 0.0f32) }
     if own.is_selected && (own.is_coarse || own.number > 0) { put_frame(mut out, selected, .Selected, brush.sheet(selected), selected.frame_or(0), PLAIN, 0.0f32) }
     out.push(Stroke { part: .Count, order: layout.count.order, rank: layout.count.rank, at: layout.count.at, what: .Number })
-    let (flag_part, flags): (Part, view map.gui.sprites.Flags) = if own.is_coarse { (.LargeFlag, brush.sprites.medium_flags) } else { (.Flag, brush.sprites.small_flags) }
+    let flag_part: Part = if own.is_coarse { .LargeFlag } else { .Flag }
     if brush.flag(own.flag_owner, own.is_coarse) is .Some(flag) {
-        let (child, cell) = (layout.child(flag_part), flags.cell_size())
+        let child = layout.child(flag_part)
+        let cell = if own.is_coarse { brush.sprites.medium_flags.cell_size() } else { brush.sprites.small_flags.cell_size() }
         out.push(Stroke { part: .Child(flag_part), order: child.order, rank: child.rank, at: child.at, what: .Cell { picture: flag.picture, uv: flag.uv, size: [cell[0].to_f32() * child.scale, cell[1].to_f32() * child.scale], colour: PLAIN } })
     }
     if own.is_coarse { return }
@@ -225,7 +226,8 @@ fn Brush.paint(brush: Brush, own: Counter, strokes: [Stroke], origin: [f32; 2], 
 priv fn faded(colour: [f32; 4], opacity: f32) -> [f32; 4] { [colour[0], colour[1], colour[2], colour[3] * opacity] }
 
 priv fn Brush.paint_number(brush: Brush, own: Counter, at: [f32; 2], opacity: f32, mut room: NumberRoom, mut batch: map.gui.sprites.Batch) {
-    let (.Some(id), .Some(layout)) = (brush.sprites.fonts.counter, brush.layouts.of(own.kind == .Gun)) else { return }
+    let .Some(id) = brush.sprites.fonts.counter else { return }
+    let .Some(layout) = brush.layouts.of(own.kind == .Gun) else { return }
     let count: view CountText = layout.count
     if count.max_width <= 0.0f32 { return }
     let art: view map.gui.sprites.Art = brush.sprites.art
@@ -253,8 +255,8 @@ priv fn control_of(part: Part, is_gun: bool) -> LandControl {
 /// Where a sprite is hit, by what is known of it once it is loaded, or else by its declaration.
 fn hit_of_sprite(sprites: map.gui.sprites.Sprites, registry: content.gui.native.resources.Registry, name: [u8]) -> Option<map.gui.files.Hit> {
     if sprites.art.find(name) is .Some(id) && sprites.art.sprite(id) is .Some(info) { return .Some(info.hit) }
-    let facts = registry.sprite(name)?
-    let plain = facts.kind.plain()?
+    let .Some(facts) = registry.sprite(name) else { return .None }
+    let .Some(plain) = facts.kind.plain() else { return .None }
     .Some(if plain.always_transparent { .Through } else if plain.transparence_check { .Alpha } else { .Frame })
 }
 
@@ -310,7 +312,8 @@ fn Brush.add_parts(brush: Brush, given: PartGiven, own: Counter, abilities: [Abi
                 continue
             }
             .Count => {
-                let (.Some(layout), .Some(text)) = (brush.layouts.of(given.is_gun), element.text_box()) else { continue }
+                let .Some(layout) = brush.layouts.of(given.is_gun) else { continue }
+                let .Some(text) = element.text_box() else { continue }
                 // Where no number is painted there is nothing to point at.
                 if brush.sprites.fonts.counter is .None || layout.count.max_width <= 0.0f32 { continue }
                 rect = [
@@ -423,10 +426,12 @@ priv fn clipped(root: content.gui.native.Element, origin: [f32; 2], rect: [f32; 
 }
 
 priv fn Brush.add_abilities(brush: Brush, given: PartGiven, root: content.gui.native.Element, abilities: [AbilityShown], origin: [f32; 2], mut hits: LandHits, mut told: Vec<str>) {
-    let (.Some(row), .Some(item)) = (brush.layouts.abilities, given.interface.guis().template(ABILITY_WINDOW)) else { return }
+    let .Some(row) = brush.layouts.abilities else { return }
+    let .Some(item) = given.interface.guis().template(ABILITY_WINDOW) else { return }
     let .Some(place) = child_place(item, .Icon, "active_ability") else { return }
     let element: view content.gui.native.Element = item.children[place]
-    let (.Some(icon), .Some(container)) = (element.icon(), item.container()) else { return }
+    let .Some(icon) = element.icon() else { return }
+    let .Some(container) = item.container() else { return }
     if element.hide || icon.always_transparent { return }
     let frame = try map.gui.files.container_frame(container, .None, item.path)
     let is_plain = if frame is .Ok(own) { own.content_at == [0, 0] } else { false }
