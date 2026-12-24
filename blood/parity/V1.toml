@@ -23,7 +23,7 @@ compares = "as `plain`; after a load and a resume too"
 kind = "rows"
 part = "wild"
 inputs = "seeds from 1000: besides, cells take the value of another row of their table, and rows go"
-compares = "as `plain`: what the writers make of tables that don't fit together, and with which words they stop"
+compares = "as `plain`: what the writers make of tables that don't fit together, and with which words they stop. Also with `--writers NAME`, one writer alone: then only its own tables are disturbed, and rare differences show"
 
 [[case]]
 kind = "rows"
