@@ -24,7 +24,16 @@ fn made_names() -> content.script.key_names.KeyNames {
 }
 fn made_game(folder: str, files: [(str, str)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure, content.Refused, std.sys.IoError } {
     let words = made_words()?
-    let mount = content.script.sample_mount(folder, files)?
+    // `sample_mount` waits for the disk after each file, which takes longer than all else when there are hundreds.
+    let made: std.BTreeSet<str> = std.BTreeSet.new()
+    for file in files {
+        let path = "$folder/game/${file.0}"
+        let end = path.len()
+        while path.byte(end - 1) != '/' { end -= 1 }
+        if made.insert("${path[..end - 1]}") { std.sys.Fs.make_dir_all("${path[..end - 1]}")? }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(file.1))?
+    }
+    let mount = content.script.sample_mount(folder, [])?
     mount.words = words
     mount
 }
