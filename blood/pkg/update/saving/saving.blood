@@ -12,6 +12,7 @@ pub shareable service Work {
 }
 
 pub shareable extern service Native {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
     @target(os = "windows") fn next(mut message: update.session.Message, window: u64, first: u32, last: u32) -> i32 = "GetMessageW"
     @target(os = "windows") fn translate(mut message: update.session.Message) -> i32 = "TranslateMessage"
     @target(os = "windows") fn dispatch(mut message: update.session.Message) -> i64 = "DispatchMessageW"
@@ -27,7 +28,7 @@ pub shareable extern service Native {
 pub shareable extern service Callbacks { @c_symbol("update_saving") fn procedure() -> std.ffi.CFn<u64> }
 
 /// All of that. `main` provides it.
-pub bundle System = { Native, Callbacks, window.win32.Win32 }
+pub bundle System = { Native, Callbacks, window.win32.Win32, sys.errors.Native, std.sys.Stdio }
 
 /// Work shorter than this is not worth a window, in nanoseconds.
 priv const UNSEEN: u64 = 300_000_000
@@ -117,7 +118,7 @@ priv fn show(title: str, text: str, saving: Saving, opened: std.sync.WaitFlag) n
             let _ = window.win32.Win32.show(at, 1)
             saving.line.store(line, std.sync.Ordering.Release)
             saving.window.store(at, std.sync.Ordering.Release)
-        }
+        } else { std.sys.Stdio.eprintln("Couldn’t show what is still being finished before closing: ${sys.errors.text(Native.last_error())}") }
         opened.notify_all()
         let message = update.session.Message {}
         while at != 0 {

@@ -28,7 +28,6 @@ key, forger = Key(b"the makers"), Key(b"a forger", hashlib.sha256(b"the makers")
 PACKAGE = bytes(range(256)) * 900
 NEW, OLD, FLOOR = "0.1.1-nightly.20261224.1", "0.1.1-nightly.20261210.7", "0.1.1-nightly.20261101.1"
 
-# What the two network libraries say about the same failure differs: the Rust app has ureq, ours WinHTTP or libcurl.
 LIBRARY = re.compile(r"((?:couldn’t be reached|couldn’t start|was cut off): ).*?(?=\.?[\"\\])")
 
 
@@ -40,10 +39,8 @@ def differ(what, want, got):
         return
     bad += 1
     print(f"DIFFERS: {what}")
-    for at in range(max(len(want), len(got))):
-        if want[at:at + 1] != got[at:at + 1]:
-            print(f"   line {at + 1}\n     want {(want[at] if at < len(want) else '(none)')[:1200]}\n     got  {(got[at] if at < len(got) else '(none)')[:1200]}")
-            break
+    for at in [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]][:12]:
+        print(f"   line {at + 1}\n     want {(want[at] if at < len(want) else '(none)')[:1200]}\n     got  {(got[at] if at < len(got) else '(none)')[:1200]}")
 
 
 def feed(version=NEW, package=PACKAGE, signer=key, signed=None, url="/package", **entry):
@@ -55,7 +52,6 @@ def feed(version=NEW, package=PACKAGE, signer=key, signed=None, url="/package", 
 
 class Server(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    # Path to what comes: (status, headers, bytes), or a function that writes by itself.
     answers = {}
     agents = set()
 
@@ -113,7 +109,6 @@ def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, P
         folder.mkdir(parents=True)
         for file, text in (before or {}).items():
             (folder / file).write_text(text, encoding="utf-8")
-        # Both sides see the same name of their folder.
         told[side] = [line.replace(f"/{side}", "").replace(f"\\{side}", "") for line in run(program, ["updates", str(folder), *steps], folder, **given)]
     differ(what, told["rust"], told["blood"])
     return told["rust"]
@@ -174,7 +169,6 @@ differ("names and addresses", texts["rust"], texts["blood"])
 print("updates compared,", compared, "lines", flush=True)
 
 if os.name == "nt":
-    # --- setup's folder, without starting setup
     (work / "package").write_bytes(PACKAGE)
     for version in ("1.2.3", "0.1.1-nightly.20261224.1", "", ".1", "1.", "1..2", "1/2", "a b", "é", "1+2"):
         told = {}
@@ -200,7 +194,6 @@ if os.name == "nt":
         kernel.CloseHandle(lock)
     differ("another update holds the folder", held["rust"], held["blood"])
 
-    # --- the pipe
     kernel.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
     kernel.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
     kernel.WaitNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]

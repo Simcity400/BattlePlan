@@ -1,4 +1,3 @@
-//! The agent contract: one JSON object a line in, one line out.
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,7 +134,6 @@ pub fn cases(from: &str, to: &str) {
     std::fs::write(to, lines.join("\n") + "\n").unwrap();
 }
 
-/// Everything that takes no input: the contract, the help and the tools.
 pub fn whole(to: &str) {
     let mut out = Vec::new();
     let mut say = |name: String, text: String| out.push(format!("== {name}\n{text}"));
@@ -160,7 +158,6 @@ pub fn whole(to: &str) {
     std::fs::write(to, out.join("\n")).unwrap();
 }
 
-/// Answers with what it was asked. `limit` asks for that many progress notes, `match` for a way to end.
 struct Echo;
 
 impl Executor for Echo {
@@ -196,8 +193,6 @@ pub fn mcp(groups: Vec<String>) {
     app_agent::mcp::serve(groups, Arc::new(Echo), BUILD, Path::new(if cfg!(windows) { r"C:\work" } else { "/work" }), Some(PathBuf::from("data"))).unwrap();
 }
 
-/// Serves one address the way a session does. Each request says what comes back: `args.reply`, `args.notes` progress notes before
-/// it, `args.large` a reply of so many bytes, `args.silent` none at all, `args.wait` waits until the request is cancelled.
 pub fn serve(name: &str, connections: usize) {
     let mut listener = Listener::bind(name).unwrap();
     println!("bound again: {:?}", Listener::bind(name).err().map(|error| error.kind()));
@@ -231,7 +226,6 @@ pub fn serve(name: &str, connections: usize) {
     }
 }
 
-/// Asks what each line of a file says: `{"request": .., "cancel": null | "before" | milliseconds}`.
 pub fn ask(name: &str, from: &str) {
     for line in std::fs::read_to_string(from).unwrap().lines() {
         let step: Value = serde_json::from_str(line).unwrap();
@@ -284,7 +278,6 @@ fn tree(folder: &Path, below: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Runs steps on the session folders below `agent`: hold, prepare, write RUN, discard RUN, remove, drop, standing, list, tree, wait.
 pub fn folders(agent: &str, steps: &[String]) {
     let agent = Path::new(agent);
     let mut held = std::collections::BTreeMap::new();
@@ -330,7 +323,6 @@ pub fn folders(agent: &str, steps: &[String]) {
     }
 }
 
-/// The folder and the name that the environment gives.
 pub fn place() {
     println!("{}", match sessions::agent_dir() {
         Ok(folder) => folder.display().to_string(),

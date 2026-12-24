@@ -1,0 +1,66 @@
+"""wrong.py RUST WORK: puts one wrong value into each folder of unit G2 and shows that the comparison finds every one.
+
+All of them go into one build, because each shows in a place of its own. The files get their right bytes back at the end, also
+when something fails. Exits 1 if a value was not found.
+"""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+TREE = HERE.parents[2]
+VALUES = [
+    ("pkg/agent/envelope.blood", "        .AtLeast => 2\n", "        .AtLeast => 3\n", "cases", r"'cell': [1-9]"),
+    ("pkg/agent/registry/errors.blood", "the headless session couldn't start; details name its log", "the headless session couldn't start; details names its log", "whole", r"blood .*details names its log"),
+    ("pkg/agent/request/nearest.blood", "std.num.max(std.text.char_count(lowered), 4) / 2", "std.num.max(std.text.char_count(lowered), 4) / 3", "cases", r"'nearest': [1-9]"),
+    ("pkg/agent/validate/validate.blood", 'name == "number" && found == "integer"', 'name == "number" && found == "string"', "cases", r"'validate': [1-9]"),
+    ("pkg/agent/reach/reach.blood", "if !table.lines.any({ line => line.0 == name })", "if !table.lines.all({ line => line.0 == name })", "whole", r"blood .*no line for"),
+    ("pkg/agent/sessions/sessions.blood", 'PREVIOUS: str = "previous.json"', 'PREVIOUS: str = "previous.jsn"', "talk", r"DIFFERS: folders\n(.*\n){2}.*previous\.jsn"),
+    ("pkg/agent/channel/calls.blood", '"The request was cancelled."', '"The request was canceled."', "talk", r"DIFFERS: blood serves blood: the client\n(.*\n){2}.*canceled\."),
+    ("pkg/agent/mcp/mcp.blood", "LIST_KEPT_MS: u64 = 3_600_000", "LIST_KEPT_MS: u64 = 3_600_001", "talk", r"DIFFERS: mcp .*\n(.*\n){2}.*3600001"),
+    ("pkg/game/json/read.blood", "const DEEPEST: u64 = 128", "const DEEPEST: u64 = 127", "cases", r"'read': [1-9]"),
+    ("pkg/game/text/paths.blood", "let bare_drive = named == base.len() && is_drive(base)", "let bare_drive = false && is_drive(base)", "cases", r'rust .*"C:[a-zA-Z0-9].*\n     blood .*"C:\\\\'),
+    ("pkg/game/text/utf16.blood", "0xdc00 + (above & 0x3ff)", "0xdc00 + (above & 0x1ff)", "feed", r"got .*3dd800dc"),
+    ("pkg/sys/errors/errors.blood", 'narrow(room.view_of()[..length])} (os error $code)"', 'narrow(room.view_of()[..length])} (error $code)"', "update", r"'missing': [1-9]"),
+    ("pkg/update/version/version.blood", "if first != second { return if first { .Less } else { .Greater } }", "if first != second { return if first { .Greater } else { .Less } }", "update", r"'order': [1-9]"),
+    ("pkg/update/feed/feed.blood", 'url.starts_with("http://[::1]:")', 'url.starts_with("http://[::2]:")', "update", r"'allowed': [1-9]"),
+    ("pkg/update/verify/verify.blood", '"The signature verification failed"', '"The signature verification has failed"', "update", r"'verify': [1-9]"),
+    ("pkg/update/channel.blood", '"{\\n  \\"channel\\"', '"{\\n    \\"channel\\"', "update", r"'save': [1-9]"),
+    ("pkg/update/updates.blood", "No update is waiting to be downloaded.", "No update waits to be downloaded.", "feed", r"DIFFERS: nothing before a check\n"),
+    ("pkg/update/download/download.blood", '503 => "Service Unavailable"', '503 => "Service Not Available"', "feed", r"DIFFERS: feed answers 503\n"),
+    ("pkg/update/install/windows.blood", '"battleplan-$version-setup.exe"', '"battleplan-$version-setup2.exe"', "feed", r"DIFFERS: stage '1\.2\.3'\n"),
+    ("pkg/update/control/control.blood", "BUSY: u8 = 'B'", "BUSY: u8 = 'b'", "feed", r"DIFFERS: the pipe that setup asks\n(.*\n)*.*got +62"),
+    ("pkg/update/session/session.blood", "BattlePlan couldn’t check for unsaved changes", "BattlePlan didn’t check for unsaved changes", "ends", r"got .*didn’t check"),
+    ("pkg/update/saving/saving.blood", "HEIGHT: i32 = 130", "HEIGHT: i32 = 131", "ends", r"DIFFERS: slow work\n"),
+]
+
+rust, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+work.mkdir(parents=True, exist_ok=True)
+program = work / "wrong.exe"
+right = {file: (TREE / file).read_bytes() for file, *_ in VALUES}
+try:
+    for file, was, now, *_ in VALUES:
+        text = (TREE / file).read_bytes().decode("utf-8")
+        if text.count(was) != 1:
+            sys.exit(f"{file} holds {was!r} {text.count(was)} times")
+        (TREE / file).write_bytes(text.replace(was, now).encode("utf-8"))
+    built = subprocess.run([sys.executable, str(TREE.parent / "tools" / "blood.py"), "build", "parity_g2.main", "--dev", "-o", str(program)], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+finally:
+    for file, held in right.items():
+        (TREE / file).write_bytes(held)
+if built.returncode:
+    sys.exit(built.stdout.decode("utf-8", "replace")[-4000:])
+said = {}
+for part in dict.fromkeys(part for *_, part, _ in VALUES):
+    ran = subprocess.run([sys.executable, str(HERE / "compare.py"), str(rust), str(program), str(work / part), part, "--all"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1800, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    said[part] = ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+    (work / f"{part}.txt").write_text(said[part], encoding="utf-8")
+missed = 0
+for file, was, now, part, sign in VALUES:
+    found = re.search(sign, said[part])
+    missed += not found
+    print(f"{'found ' if found else 'MISSED'} {file}: {now.strip()} ({part})")
+print(f"{len(VALUES)} wrong values, {missed} not found")
+sys.exit(bool(missed))

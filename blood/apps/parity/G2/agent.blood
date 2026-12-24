@@ -165,9 +165,25 @@ fn whole(to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
         let errors = ["${one.code} ${one.class.name()} ${one.meaning}" for one in command.known_errors()]
         out.push("== rest ${row.name}\n$runs ${row.group.name()} ${row.group.title()} ${command.housekeeping()} ${std.text.join(row.actions, ",")}\n${std.text.join(errors, "\n")}")
     }
-    out.push("== reach Kind\n[(\"One\", Command(\"app open\", \"recording\")), (\"Two\", Setting(\"appearance.scheme\")), (\"Three\", Click(\"Play\"))]")
-    out.push("== reach Fields\n[(\"first\", Inside(\"a\")), (\"second\", In(\"b\"))]")
+    out.push(reach_of(agent.reach.Table { name: "Kind", lines: [("One", .Command("app open", "recording")), ("Two", .Setting("appearance.scheme")), ("Three", .Click("Play"))] }, ["One", "Two", "Three"]))
+    out.push(reach_of(agent.reach.Table { name: "Fields", lines: [("first", .Inside("a")), ("second", .In("b"))] }, ["first", "second"]))
     std.sys.write_text(to, std.text.join(out, "\n"))?
+}
+/// The tables of oracle/reach.rs, where Rust's macro checks the names of the cases while it compiles.
+priv fn reach_of(table: agent.reach.Table, names: [str]) -> str {
+    if table.gap(names) is .Some(name) { return "== reach ${table.name}\nno line for $name" }
+    let lines: Vec<str> = []
+    for (name, reach) in table.lines {
+        let how = match reach {
+            .Command(command, argument) => "Command(${game.text.quoted(command)}, ${game.text.quoted(argument)})"
+            .Setting(setting) => "Setting(${game.text.quoted(setting)})"
+            .Click(label) => "Click(${game.text.quoted(label)})"
+            .Inside(label) => "Inside(${game.text.quoted(label)})"
+            .In(other) => "In(${game.text.quoted(other)})"
+        }
+        lines.push("(${game.text.quoted(name)}, $how)")
+    }
+    "== reach ${table.name}\n[${std.text.join(lines, ", ")}]"
 }
 priv fn pretty(value: std.json.Value) -> str { std.json.format_pretty(sys.json.text(value)) ?? "" }
 

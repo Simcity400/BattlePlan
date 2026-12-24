@@ -1,4 +1,3 @@
-//! The updater: one JSON object a line in, one line out.
 use crate::feed::{self, OfferError, Package, Release};
 use serde_json::{Value, json};
 
@@ -14,7 +13,6 @@ fn release(found: &Release) -> Value {
     json!({ "version": found.version, "releases": found.releases, "unlisted": found.unlisted, "older": found.older, "url": found.url, "signature": found.signature, "sha256": found.sha256.map(|digest| hex(&digest)), "bytes": found.bytes })
 }
 
-/// `named` and `key` of a system, and whether its feed must carry a digest.
 pub fn package(system: &str, floor: Option<&str>) -> Package {
     let (key, named, digest) = match system {
         "appimage" => ("appimage-x86_64", "AppImage", true),
@@ -98,7 +96,6 @@ pub fn cases(from: &str, to: &str) {
     std::fs::write(to, lines.join("\n") + "\n").unwrap();
 }
 
-/// Reads its orders from files in a folder: `blocked` why nothing may be installed, `refuse` why an install fails, `busy`, `closing`.
 struct Told(std::path::PathBuf);
 
 impl Told {
@@ -133,16 +130,16 @@ impl crate::Host for Told {
     }
 }
 
-/// A state in one line, but for what differs from run to run.
 fn shown(state: &crate::UpdateState) -> String {
     let mut value = serde_json::to_value(state).unwrap();
-    value["revision"] = Value::Null;
+    if std::env::args().any(|word| word == "download") {
+        value["revision"] = Value::Null;
+    }
     value["checkedAt"] = json!(state.checked_at.is_some());
     value["downloadPercent"] = json!(state.download_percent.is_some());
     value.to_string()
 }
 
-/// Runs steps on an updater without a poller: check, download, install, channel NAME, file NAME TEXT, state.
 pub fn updates(folder: &str, steps: &[String]) {
     let folder = std::path::Path::new(folder);
     println!("disabled {:?}", crate::Build::current().disabled());
@@ -153,7 +150,6 @@ pub fn updates(folder: &str, steps: &[String]) {
             let mut last = last.lock().unwrap();
             assert!(state.revision > last.1);
             last.1 = state.revision;
-            // How often a download tells its progress depends on how the bytes come in.
             let line = shown(&state);
             if line != last.0 {
                 println!("told {line}");
@@ -177,7 +173,6 @@ pub fn updates(folder: &str, steps: &[String]) {
     }
 }
 
-/// The names and addresses that depend on nothing but the build.
 pub fn texts() {
     println!("{} {} {}", crate::app_name(), crate::recorder_name(), crate::current_version());
     for build in [crate::Build::Stable, crate::Build::Nightly, crate::Build::Development] {
@@ -193,7 +188,6 @@ pub fn texts() {
     println!("{}", feed::PUBLIC_KEY);
 }
 
-/// Lays a package out as setup, but does not start it.
 #[cfg(windows)]
 pub fn stage(folder: &str, version: &str, package: &str) {
     let bytes = std::fs::read(package).unwrap();
@@ -203,7 +197,6 @@ pub fn stage(folder: &str, version: &str, package: &str) {
     }
 }
 
-/// Answers on a pipe until a line comes on standard input.
 #[cfg(windows)]
 pub fn control(name: &str, folder: &str) {
     let server = crate::control::serve_pipe(name, std::sync::Arc::new(Told(folder.into()))).map_err(|error| error.to_string());

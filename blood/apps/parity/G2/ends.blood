@@ -1,0 +1,161 @@
+/// The end of a session and the window while the app closes: see oracle/oracle_windows.rs. Orders come as lines on standard input.
+namespace parity_g2
+
+/// Whole lines of standard input, until it ends.
+fn each_line(work: str -> ()) needs { std.sys.Stdio } {
+    let held = std.bytes.Bytes.new()
+    loop {
+        let more = (try std.sys.Stdio.read_in(mut held)).ok() ?? 0
+        if more == 0 { return }
+        loop {
+            let bytes = held.view_of()
+            let end = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+            if end == bytes.len() { break }
+            let line = std.text.from_utf8_lossy(bytes[..end])
+            held.consume(end + 1)
+            work(if line.ends_with("\r") { "${line[..line.len() - 1]}" } else { line })
+        }
+    }
+}
+/// The first word of a line, and the rest.
+fn first_word(line: str) -> (str, str) {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) != ' ' { at += 1 }
+    ("${line[..at]}", if at < line.len() { "${line[at + 1..]}" } else { "" })
+}
+
+/// Posted to the window when an order waits.
+const ORDER: u32 = 0x8009
+
+fn end_session(title: str) needs { window.win32.Win32, update.session.Callbacks, update.session.Native, update.saving.Native, sys.errors.Native, std.tasks.Tasks, std.sys.Stdio } {
+    let done = update.session.Done.new() catch { update.Refused { why } => return say("refused $why") }
+    let (told, orders, asked) = (std.sync.Channel.unbounded<update.session.Told>(), std.sync.Channel.unbounded<str>(), Mutex.new<Vec<u64>>([]))
+    match move (try update.session.watch(title, told.sink(), done)) {
+        .Ok((at, follower)) => {
+            say("window $at")
+            scope {
+                let hearing = fork { hear(told, asked) }
+                let ordering = fork { pass_orders(at, done, orders) }
+                serve_window(follower, done, asked, orders)
+                told.close()
+                std.tasks.Task.join_ok(move hearing)
+                std.tasks.Task.join_ok(move ordering)
+            }
+            follower.release()
+        }
+        .Err(update.Refused { why }) => say("refused $why")
+    }
+    told.release()
+    orders.release()
+    let _ = Mutex.into_inner(move asked)
+    say("closed")
+}
+fn hear(told: std.sync.Channel<update.session.Told>, asked: Mutex<Vec<u64>>) needs { std.sys.Stdio } {
+    loop {
+        match (try told.recv()) {
+            .Ok(.Drafts { query }) => say("drafts ${asked.with { mut asked => asked.push(query); asked.len() }}")
+            .Ok(.Retired) => say("retired")
+            .Ok(.Ends) => say("ends")
+            .Err(_) => { return }
+        }
+    }
+}
+/// The window's thread can't take orders while Windows waits, but this can say that everything is saved.
+fn pass_orders(at: u64, done: update.session.Done, orders: std.sync.Channel<str>) needs { window.win32.Win32, update.session.Native, std.sys.Stdio } {
+    each_line { line =>
+        if line == "done" {
+            done.set()
+            say("did done")
+        } else {
+            let _ = orders.send(line.clone())
+            wake(at)
+        }
+    }
+    let _ = orders.send("")
+    wake(at)
+}
+fn wake(at: u64) needs { window.win32.Win32 } { if std.os.target() is .Windows { let _ = window.win32.Win32.post(at, ORDER, 0, 0) } }
+
+fn serve_window(follower: update.session.Follower, done: update.session.Done, asked: Mutex<Vec<u64>>, orders: std.sync.Channel<str>) needs { window.win32.Win32, update.session.Native, update.saving.Native, std.sys.Stdio } {
+    if !(std.os.target() is .Windows) { return }
+    let message = update.session.Message {}
+    while update.saving.Native.next(mut message, 0, 0, 0) > 0 {
+        if message.message != ORDER {
+            let _ = update.saving.Native.translate(mut message)
+            let _ = update.saving.Native.dispatch(mut message)
+            continue
+        }
+        let line = (try orders.recv()).ok() ?? ""
+        if line == "" { return }
+        let (word, rest) = first_word(line)
+        match word {
+            "saving" => follower.saving(rest)
+            "answer" => {
+                let (number, drafts) = first_word(rest)
+                let at = (std.num.parse_u64(number) ?? 1) - 1
+                follower.drafts(asked.with { mut asked => asked[at] }, match drafts { "clean" => .Clean, "unsaved" => .Unsaved, _ => .Unknown })
+            }
+            _ => say("awaited ${follower.is_awaited()} set ${done.is_set()}")
+        }
+        say("did $line")
+    }
+}
+
+/// What the app would know while it closes.
+shareable service Orders {
+    fn take(word: str, rest: str)
+    fn empty_within(limit: u64) -> bool
+    fn held() -> Option<str>
+    fn hurry() -> bool
+}
+layer Ordered: Orders needs { std.sys.Clock, std.tasks.Tasks } {
+    let doing: Mutex<str> = Mutex.new<str>("Saving the layout.")
+    let empty: Atomic<bool> = Atomic.new(false)
+    let fast: Atomic<bool> = Atomic.new(false)
+
+    fn take(word: str, rest: str) {
+        match word {
+            "held" => doing.with { mut held => held = rest.clone() }
+            "hurry" => fast.store(true, std.sync.Ordering.Release)
+            _ => empty.store(true, std.sync.Ordering.Release)
+        }
+    }
+    fn empty_within(limit: u64) -> bool {
+        let until = std.sys.Clock.now() + limit
+        while !empty.load(std.sync.Ordering.Acquire) {
+            if std.sys.Clock.now() >= until { return false }
+            let _ = try std.tasks.sleep(std.time.millis(5))
+        }
+        true
+    }
+    fn held() -> Option<str> { doing.with { mut held => if held == "" { Option<str>.None } else { Option<str>.Some(held.clone()) } } }
+    fn hurry() -> bool { fast.load(std.sync.Ordering.Acquire) }
+}
+layer Working: update.saving.Work needs { Orders } {
+    fn is_done_within(limit: u64) -> bool { Orders.empty_within(limit) }
+    fn held() -> Option<str> { Orders.held() }
+    fn in_a_hurry() -> bool { Orders.hurry() }
+}
+
+fn close_slowly(how: str, title: str, texts: Vec<str>) needs { Orders, update.saving.Work, update.saving.System, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+    scope {
+        let ordering = fork {
+            each_line { line =>
+                let (word, rest) = first_word(line)
+                Orders.take(word, rest)
+                say("did $line")
+            }
+        }
+        if how == "slow" {
+            let got: u64 = update.saving.shown_if_slow(title, texts[0]) {
+                while !Orders.empty_within(60_000_000_000) {}
+                7
+            }
+            say("ended $got")
+        } else {
+            update.saving.wait_until_empty(title, texts)
+            say("ended")
+        }
+        std.tasks.Task.join_ok(move ordering)
+    }
+}

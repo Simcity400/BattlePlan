@@ -1,10 +1,11 @@
-
-// What follows is apps/parity/G2/oracle/entry.rs: the programs around the updater's own files.
 #[path = "agent.rs"]
 mod oracle_agent;
 mod reach;
 #[path = "update.rs"]
 mod oracle_update;
+#[cfg(windows)]
+#[path = "oracle_windows.rs"]
+mod oracle_windows;
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -27,6 +28,10 @@ fn main() {
         "control" => oracle_update::control(word(1), word(2)),
         #[cfg(windows)]
         "query" => oracle_update::query(word(1)),
+        #[cfg(windows)]
+        "session" => oracle_windows::session(word(1)),
+        #[cfg(windows)]
+        "saving" => oracle_windows::saving(word(1), word(2), &words[3..]),
         other => panic!("g2-oracle has no command {other}"),
     }
 }

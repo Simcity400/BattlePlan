@@ -1,0 +1,46 @@
+unit = "G2"
+folders = ["pkg/agent", "pkg/update"]
+also = ["pkg/game/json", "pkg/game/text/paths.blood", "pkg/game/text/utf16.blood", "pkg/sys/errors", "pkg/sys/threads/waiting.blood"]
+rust = "python blood/apps/parity/G2/reference.py OUT"
+blood = "python tools/blood.py build parity_g2.main -o PROGRAM"
+compare = "python blood/apps/parity/G2/compare.py OUT/g2-oracle.exe PROGRAM WORK"
+wrong = "python blood/apps/parity/G2/wrong.py OUT/g2-oracle.exe WORK"
+inputs = "drawn by inputs.py from the Rust app's schema-v3.json, by inputs_update.py and by feed.py; signed by signing.py, a minisign of its own in Python"
+
+[[case]]
+kind = "vectors"
+part = "cases"
+what = "command lines and their refusals, requests as JSON and over the wire, answers, cells, nearest names, schemas against values, session records, JSON right and broken"
+
+[[case]]
+kind = "vectors"
+part = "whole"
+what = "the contract, every help text, every tool of MCP, every command's entry and errors; and the contract against crates/app-agent/schema-v3.json but for `build`"
+
+[[case]]
+kind = "vectors"
+part = "update"
+what = "versions, their order, feeds right, broken and cut at every byte, signatures right, forged and with single bits changed, the chosen channel"
+
+[[case]]
+kind = "run"
+part = "talk"
+what = "MCP over standard input, the channel between processes with each program serving the other, 268 MB in one answer, taking a request back, session folders held by the other program"
+
+[[case]]
+kind = "run"
+part = "feed"
+what = "the updater step by step against a feed at 127.0.0.1: right, forged, cut, older, missing, too long, sent elsewhere; the choice of the channel; setup's folder; the pipe that setup and the other app ask, each program asking the other"
+
+[[case]]
+kind = "run"
+part = "ends"
+what = "what a window answers when Windows ends the session, and the window while the app closes, on a desktop that nobody sees"
+
+[[allowed]]
+where = "update.download: what follows `couldn’t be reached: `, `couldn’t start: ` and `was cut off: `"
+why = "these are the words of the network library, which is ureq in the Rust app and WinHTTP or libcurl here. feed.py leaves them out."
+
+[[allowed]]
+where = "update.verify: keys and signatures that no honest signer makes"
+why = "libsodium also refuses points of small order and points that are not written the one right way, where the check of the crate minisign-verify only refuses the neutral point. No case shows it: the app has one key of its own, and it is none of these."

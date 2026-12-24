@@ -52,7 +52,8 @@ pub shareable service Updates {
     /// Hands the downloaded version to the host. When this comes back the app is about to leave.
     fn install() fails { Refused }
     fn set_channel(channel: Channel) -> State fails { Refused }
-    /// Checks 15 seconds after the start and then every four minutes, until `stop`. A task of its own.
+    /// Checks 15 seconds after the start and then every four minutes, until `stop`; not at all where updates are off. A task of
+    /// its own.
     fn poll()
     fn stop()
 }
@@ -95,8 +96,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     }
     fn download() -> State fails { Refused } {
         gate.acquire(1)
-        let (begun, state) = inner.with { mut inner => let begun = begin_download(setup, mut inner, asked); (begun, snapshot(mut inner)) }
-        emit(sent, state)
+        let begun = begin(inner, sent) { mut inner => begin_download(setup, mut inner, asked) }
         gate.release(1)
         let done = try download_now(setup, inner, sent, begun?)
         wake.release(1)
@@ -104,8 +104,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     }
     fn install() fails { Refused } {
         gate.acquire(1)
-        let (begun, state) = inner.with { mut inner => let begun = begin_install(setup, mut inner, asked); (begun, snapshot(mut inner)) }
-        emit(sent, state)
+        let begun = begin(inner, sent) { mut inner => begin_install(setup, mut inner, asked) }
         gate.release(1)
         let done = try install_now(setup, inner, sent, begun?)
         wake.release(1)
@@ -117,6 +116,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
         done?
     }
     fn poll() {
+        if setup.disabled().is_some() { return }
         let next = std.sys.Clock.now() + FIRST_CHECK
         while !stopped.load(std.sync.Ordering.Acquire) {
             let now = std.sys.Clock.now()
@@ -190,6 +190,18 @@ priv fn unavailable(inner: Inner) -> Option<Refused> {
     .None
 }
 
+/// Begins something, unless nothing may begin now, and tells the app what came of it.
+priv fn begin<T>(inner: Mutex<Inner>, sent: Mutex<u64>, start: |mut Inner| -> Result<T, Refused>) -> Result<T, Refused> needs { Host } {
+    let (begun, news): (Result<T, Refused>, Option<State>) = inner.with { mut inner =>
+        if unavailable(inner) is .Some(refused) { (Result<T, Refused>.Err(refused), Option<State>.None) } else {
+            let begun = start(mut inner)
+            (begun, Option<State>.Some(snapshot(mut inner)))
+        }
+    }
+    if news is .Some(state) { emit(sent, state) }
+    begun
+}
+
 priv fn forget_offer(mut inner: Inner) {
     inner.update = .None
     inner.package = .None
@@ -208,7 +220,6 @@ priv struct Question { saved: Result<Option<Channel>, Unsaved>, channel: Channel
 
 /// `.None`: a version waits to be installed, and nothing needs asking.
 priv fn begin_check(setup: Setup, mut inner: Inner) -> Result<Option<Question>, Refused> needs { std.sys.Fs, sys.errors.Native } {
-    if unavailable(inner) is .Some(refused) { return .Err(refused) }
     inner.busy = true
     inner.checking = true
     let saved = try load_channel(setup.data_dir)
@@ -250,8 +261,7 @@ priv fn offer(setup: Setup, question: Question) -> Option<update.feed.Release> n
 }
 
 priv fn check_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>) -> State needs { Outside } fails { Refused } {
-    let (begun, state) = inner.with { mut inner => let begun = begin_check(setup, mut inner); (begun, snapshot(mut inner)) }
-    emit(sent, state)
+    let begun = begin(inner, sent) { mut inner => begin_check(setup, mut inner) }
     let .Some(question) = begun? else { return finish(inner, sent) }
     let channel = question.channel
     let found = try offer(setup, question)
@@ -338,7 +348,6 @@ priv fn reconcile_channel(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -
 priv struct Fetch { update: update.feed.Release, manual: bool }
 
 priv fn begin_download(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Fetch, Refused> needs { std.sys.Fs, sys.errors.Native } {
-    if unavailable(inner) is .Some(refused) { return .Err(refused) }
     if reconcile_channel(setup, mut inner, asked) is .Some(refused) { return .Err(refused) }
     let waiting = if inner.package.is_some() { Option<update.feed.Release>.None } else { inner.update.clone() }
     let .Some(update) = waiting else { return .Err(Refused { why: "No update is waiting to be downloaded." }) }
@@ -408,7 +417,6 @@ priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, received: u64, total: u64) n
 priv struct Ready { package: Vec<u8>, release: update.feed.Release }
 
 priv fn begin_install(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Ready, Refused> needs { std.sys.Fs, sys.errors.Native } {
-    if unavailable(inner) is .Some(refused) { return .Err(refused) }
     if reconcile_channel(setup, mut inner, asked) is .Some(refused) { return .Err(refused) }
     let .Some(package) = inner.package.clone() else { return .Err(Refused { why: "No update has been downloaded." }) }
     let .Some(release) = inner.update.clone() else { return .Err(Refused { why: "No verified update is waiting to be installed." }) }

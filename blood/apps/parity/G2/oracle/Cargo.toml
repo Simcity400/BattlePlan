@@ -1,5 +1,3 @@
-# The Rust side of the comparison of unit G2. apps/parity/G2/reference.py lays it out as crates/g2-oracle, together with a copy
-# of crates/app-update/src, because most of the updater is private to its crate. The copy is not committed.
 [package]
 name = "g2-oracle"
 version.workspace = true
@@ -22,7 +20,6 @@ platform = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 semver = "1"
 serde = { workspace = true, features = ["derive"] }
-# As the app has it: numbers keep their digits.
 serde_json = { workspace = true, features = ["arbitrary_precision", "float_roundtrip"] }
 sha2.workspace = true
 ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }

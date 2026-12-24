@@ -1,4 +1,7 @@
-/// Whether a package is the one that BattlePlan's makers signed: a minisign signature, checked with libsodium.
+/// Whether a package is the one that BattlePlan's makers signed: a minisign signature, checked with libsodium, the audited library
+/// that minisign itself is built on. libs/sodium.toml pins it, and only the files that this takes are built. native/sodium.c holds
+/// the small helpers they call, because libsodium's own file for those needs its random numbers and locked memory. BLAKE2b
+/// runs as plain C: nobody asks for the best way of this processor, and only the names of the others have to be there.
 namespace update.verify
 
 pub shareable extern service Sodium {

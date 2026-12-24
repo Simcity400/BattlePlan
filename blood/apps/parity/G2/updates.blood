@@ -45,7 +45,8 @@ fn order(name: str) -> Option<str> needs { std.sys.Fs } {
 
 fn shown_state(state: update.State) -> str {
     let value = game.json.read(std.bytes.of_str(std.json.encode(state))) ?? .Null
-    let _ = game.json.put(mut value, "revision", .Null)
+    // Each percent of a download is a revision, and how many are seen depends on how the bytes come in.
+    if std.os.args().any({ word => word == "download" }) { let _ = game.json.put(mut value, "revision", .Null) }
     let _ = game.json.put(mut value, "checkedAt", yes(state.checked_at.is_some()))
     let _ = game.json.put(mut value, "downloadPercent", yes(state.download_percent.is_some()))
     sys.json.text(value)

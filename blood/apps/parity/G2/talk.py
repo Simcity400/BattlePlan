@@ -34,7 +34,6 @@ def differ(what, want, got):
             break
 
 
-# --- MCP
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 
 
@@ -88,7 +87,6 @@ def talk(program, groups, steps, end="\n"):
 
 answered = 0
 for groups in ([], ["dev", "app", "session"], ["schema"]):
-    # Tools run beside the reading of messages, so their answers may come in another order.
     whole = [*quick, answered]
     answers = {side: sorted(talk(program, groups, whole)) if "dev" in groups else talk(program, groups, quick) for side, program in sides.items()}
     answered = len(answers["rust"]) - 2
@@ -100,7 +98,6 @@ for steps in slow:
     differ(f"mcp {str(steps)[:90]}", answers["rust"], answers["blood"])
 print("mcp compared,", compared, "lines", flush=True)
 
-# --- the channel
 name = subprocess.run([rust, "endpoint", "agent", "a folder", "default"], capture_output=True, text=True, env=env).stdout.strip()
 differ("endpoint", [name], [subprocess.run([blood, "endpoint", "agent", "a folder", "default"], capture_output=True, text=True, env=env).stdout.strip()])
 requests = [
@@ -117,7 +114,6 @@ requests = [
     {"request": {"command": "app ui", "args": {"silent": True}}, "cancel": "never"},
 ]
 (work / "requests.jsonl").write_text("".join(json.dumps(one) + "\n" for one in requests), encoding="utf-8")
-# Every request but the one taken back before it was sent makes a connection.
 connections = str(len(requests) - 1)
 heard = {}
 for server in sides:
@@ -136,7 +132,6 @@ missing = {side: subprocess.run([program, "ask", name + "x", work / "requests.js
 differ("nobody serves the name", missing["rust"], missing["blood"])
 print("channel compared,", compared, "lines", flush=True)
 
-# --- session folders
 steps = ["tree", "standing a", "hold a", "hold a", "standing a", "prepare a", "write a 0", "standing a", "tree", "drop a", "standing a", "hold a", "prepare a", "tree", "write a 1", "file a 1", "discard a 1", "tree", "standing a", "hold a", "prepare a", "drop a", "hold a",
          "prepare a", "write a 3", "drop a", "hold a", "prepare a", "write a 4", "tree", "discard a 4", "tree", "standing a", "hold b-1", "write b-1 7", "hold c", "list", "remove b-1", "discard c 0", "list", "tree", "hold a", "remove a", "tree", "hold z", "discard z 9", "tree", "drop z"]
 told = {}

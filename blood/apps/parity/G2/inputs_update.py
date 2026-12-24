@@ -16,7 +16,6 @@ def add(do, **given):
     cases.append({"do": do, **given})
 
 
-# --- versions
 VERSIONS = ["0.0.0", "1.2.3", "1.2.4", "1.10.0", "0.1.1-nightly.20261220.5000", "0.1.1-nightly.20261220.5001", "0.1.1-nightly.20261219.9999", "0.1.1", "0.1.1-alpha", "0.1.1-alpha.1", "0.1.1-alpha.beta", "0.1.1-1", "0.1.1-1.2", "0.1.1-a-b.c",
             "1.0.0+build", "1.0.0+001", "1.0.0+01", "1.0.0+1", "1.0.0+a.b", "1.0.0-x+y.z", "18446744073709551615.0.0", "1.0.0-0", "1.0.0-00a", "1.0.0--", "1.0.0-99", "1.0.0-100", "1.0.0-A", "1.0.0-a"]
 WRONG = ["", "1", "1.", "1.2", "1.2.", "1.2.3.", "1.2.3.4", "v1.2.3", "01.2.3", "1.02.3", "1.2.03", "1.2.3-", "1.2.3+", "1.2.3-+x", "1.2.3-a..b", "1.2.3-.a", "1.2.3-a.", "1.2.3-01", "1.2.3-a.00", "1.2.3+a..b", "1.2.3-a_b", "1.2.3 ", " 1.2.3", "a.b.c", "1.x.3", "1.2.3-é", "é.1.2",
@@ -32,7 +31,6 @@ for _ in range(1500):
     at = draw.randrange(len(text) + 1)
     add("version", text=text[:at] + draw.choice(["", ".", "-", "+", "0", "1", "a", "é", " "]) + text[at + draw.randint(0, 1):])
 
-# --- feeds
 NOTES = {"version": "1.2.3", "since": "1.2.2", "date": "2026-12-24", "changes": 3, "highlights": [{"label": "Map", "detail": "Faster \u00e9"}], "more": 2, "pulls": [{"number": 7, "title": "A \"title\""}]}
 ENTRY = {"url": "https://example.org/a/battleplan.exe", "signature": "c2ln", "sha256": hashlib.sha256(b"x").hexdigest(), "bytes": 1}
 KEYS = {"windows": "windows-x86_64", "appimage": "appimage-x86_64", "deb": "deb-amd64"}
@@ -70,7 +68,6 @@ for whole, put in ((FEED, lambda part: part), (NOTES, lambda part: {**FEED, "rel
         offer(put(part), "deb")
         offer(json.dumps(put(part)).replace('"version"', '"version": "9.9.9", "version"', 1), "deb")
         offer(json.dumps(put(whole)).replace(json.dumps(key), f'{json.dumps(key)}: {json.dumps(whole[key])} , {json.dumps(key)}  ', 1), "deb")
-# Lists for structs, as serde takes them.
 as_list = lambda whole, count: [*whole.values(), 1, 2][:count]
 for count in range(9):
     offer({**FEED, "releases": [as_list({**NOTES, "highlights": [["a", "b"]], "pulls": [[1, "t"]]}, count)]})
@@ -97,7 +94,6 @@ for _ in range(600):
     history = [{**NOTES, "version": draw.choice(VERSIONS + ["x"]), "since": draw.choice([None, *VERSIONS, "x"]), "title": 1} for _ in range(draw.randint(0, 6))]
     offer({**FEED, "version": draw.choice(VERSIONS), "releases": history}, draw.choice(list(KEYS)), draw.choice(VERSIONS), switching=draw.choice([True, False]), floor=draw.choice([None, *VERSIONS]))
 
-# --- signatures
 key, other = Key(b"one"), Key(b"two")
 twin = Key(b"three", key.id)
 DATA = bytes(draw.randrange(256) for _ in range(3000))
@@ -148,7 +144,6 @@ for bit in range(0, 64 * 8, 5):
     spoiled[bit // 8] ^= 1 << bit % 8
     verify("\n".join([*lines[:3], b64(bytes(spoiled)), ""]))
 for part in (first[10:], second):
-    # The same signature with a number that is one group order higher.
     higher = part[:32] + (int.from_bytes(part[32:], "little") + L).to_bytes(32, "little")
     verify("\n".join([lines[0], b64(first[:10] + higher), *lines[2:]]) if part is not second else "\n".join([*lines[:3], b64(higher), ""]))
 for _ in range(200):
@@ -161,7 +156,6 @@ for text in ("", "=", "====", "A", "AA", "AAA", "AAAA", "AA==", "AAA=", "AB==", 
 for _ in range(500):
     add("base64", text="".join(draw.choice("AQgwz09+/=") for _ in range(draw.randint(0, 9))))
 
-# --- the chosen channel
 SAVED = ['{"channel":"stable"}', '{"channel":"nightly"}', '{"channel":null}', "{}", '{"channel":"Stable"}', '{"channel":"beta"}', '{"channel":3}', '{"channel":{"stable":null}}', '{"channel":{"nightly":1}}', '{"channel":{"x":null}}', '{"channel":{}}', '{"channel":["stable"]}',
          '["stable"]', "[]", "[null]", '["stable",1]', "null", "", "x", '{"channel":"stable","channel":"nightly"}', '{"channel":"stable","other":[1,{"a":"\\ud800"}]}', '{"channel":"stable"} x', '{\n  "channel": "nightly"\n}\n', '{"channel":"sta', '{"channel":"st\\u0061ble"}', '{"channel":{"stable":null', '{"channel":{"stable":null,"x":1}}',
          '"stable"', '{"Channel":"stable"}', "\ufeff{}"]

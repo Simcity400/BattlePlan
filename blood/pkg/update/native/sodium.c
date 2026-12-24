@@ -1,4 +1,3 @@
-// What the files of libsodium that check a signature need of its sodium/utils.c, sodium/core.c and sodium/runtime.c.
 #include <stddef.h>
 #include <stdlib.h>
 
@@ -26,8 +25,6 @@ int sodium_is_zero(const unsigned char *n, const size_t length) {
     return 1 & ((any - 1) >> 8);
 }
 
-// BLAKE2b runs as plain C, which it does by itself as long as nobody asks for the best way of this processor. Nobody does; the
-// names only have to be there.
 int sodium_runtime_has_ssse3(void) { return 0; }
 int sodium_runtime_has_sse41(void) { return 0; }
 int sodium_runtime_has_avx2(void) { return 0; }

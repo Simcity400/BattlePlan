@@ -1,9 +1,9 @@
-"""Builds the Rust side of G2 (Python 3.11+): python blood/apps/parity/G2/reference.py [--lay-out]
+"""Builds the Rust side of G2 on Boat (Python 3.11+): python blood/apps/parity/G2/reference.py [OUT]
 
-Lays the folder `oracle` out as crates/g2-oracle, with a copy of crates/app-update/src around it, and builds it. The updater's
-version is one that the native setup can follow; it takes its feed from the environment, as a development build does.
+Lays the folder `oracle` out as crates/g2-oracle, with a copy of crates/app-update/src around it, and builds g2-oracle.exe
+into the folder OUT; without OUT it only lays the crate out. The updater's version is one that the native setup can follow; it
+takes its feed from the environment, as a development build does. The crate is never committed: delete it afterwards.
 """
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,9 +29,13 @@ def lay_out():
     shutil.copyfile(HERE / "oracle" / "Cargo.toml", crate / "Cargo.toml")
     (crate / "src" / "main.rs").write_text((app / "src" / "lib.rs").read_text(encoding="utf-8") + (HERE / "oracle" / "entry.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
     (crate / "src" / "lib.rs").unlink()
-    # What is private to the module for Windows, for the command `stage`.
     windows = crate / "src" / "windows" / "mod.rs"
     windows.write_text(windows.read_text(encoding="utf-8") + STAGE, encoding="utf-8", newline="\n")
+    library = crate / "src" / "main.rs"
+    asked = 'option_env!("BATTLEPLAN_VERSION")'
+    text = library.read_text(encoding="utf-8")
+    assert text.count(asked) == 1
+    library.write_text(text.replace(asked, f'Some("{VERSION}")'), encoding="utf-8", newline="\n")
     for file in (HERE / "oracle").glob("*.rs"):
         if file.name != "entry.rs":
             shutil.copyfile(file, crate / "src" / file.name)
@@ -39,5 +43,5 @@ def lay_out():
 
 if __name__ == "__main__":
     lay_out()
-    if "--lay-out" not in sys.argv:
-        sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "cargo.py"), "--local", "build", "-p", "g2-oracle"], cwd=ROOT, env={**os.environ, "BATTLEPLAN_VERSION": VERSION}).returncode)
+    if len(sys.argv) > 1:
+        sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "boat.py"), "build", "--release", "-p", "g2-oracle", "--bin", "g2-oracle", "--out", sys.argv[1]], cwd=ROOT).returncode)

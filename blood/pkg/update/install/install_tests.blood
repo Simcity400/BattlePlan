@@ -1,0 +1,23 @@
+namespace update.install
+
+test "the notice that setup is at work" {
+    let bytes = update.verify.from_base64(setup_notice("Battle'Plan (Alpha)")) ?? []
+    let units: Vec<u16> = [bytes[i * 2].to_u16() + bytes[i * 2 + 1].to_u16() * 256 for i in 0..bytes.len() / 2]
+    assert game.text.from_utf16(units) == "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('Battle''Plan (Alpha) is being installed or updated. Open it again once setup has finished.', 'Battle''Plan (Alpha)', 'OK', 'Information')"
+}
+
+test "each installation takes its own package" {
+    let made = update.Made { version: "1.2.3", releases: .None, min_native: "1.2.0" }
+    let setup = (Target.Windows { folder: "x" }).package(made)?
+    assert setup.key == "windows-x86_64" && !setup.digest && setup.floor == .Some(update.version.Version.parse("1.2.0")?)
+    let deb = Target.Debian.package(made)?
+    assert deb.key == "deb-amd64" && deb.digest && deb.floor == .None
+    assert (try (Target.Manual("no way")).package(made)) == .Err(update.Refused { why: "no way" })
+    assert (try (Target.Windows { folder: "x" }).package(update.Made { version: "1.2.3", releases: .None, min_native: "x" })).is_err()
+}
+
+test "a Debian package is installed by hand" {
+    let release = update.feed.Release { version: "1.2.3", releases: [], unlisted: false, older: false, url: "https://a/b/battleplan_1.2.3.deb", signature: "", sha256: .Some([255, 1, 0]), bytes: .Some(3) }
+    assert Target.Debian.manual(release) == .Some("BattlePlan 1.2.3 is installed from a Debian package, so it does not replace itself. Close BattlePlan, download https://a/b/battleplan_1.2.3.deb (SHA-256 ff0100), verify its detached .sig with minisign, and install it with: sudo apt install ./battleplan_1.2.3.deb")
+    assert (Target.Windows { folder: "x" }).manual(release) == .None
+}

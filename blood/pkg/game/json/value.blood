@@ -8,7 +8,6 @@ pub fn of_u64(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
 pub fn of_i64(value: i64) -> std.json.Value { std.json.Value.from_i64(value) }
 /// `null` for what is no number, as in serde.
 pub fn of_f64(value: f64) -> std.json.Value { std.json.Value.from_f64(value) }
-pub fn of_option(move value: Option<std.json.Value>) -> std.json.Value { move value.unwrap_or(.Null) }
 
 /// `json!([..])`.
 pub fn list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.items } }
