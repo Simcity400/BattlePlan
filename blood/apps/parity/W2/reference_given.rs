@@ -586,6 +586,9 @@ fn declared<K>(own: ColumnMut<'_, K>, column: &RawColumn) -> Col<K> {
 }
 
 impl RawTable {
+    pub fn has_progress(&self) -> bool {
+        self.columns.iter().any(|own| own.look.kind == Kind::Figure && own.look.bars && own.format == Format::Progress)
+    }
     pub fn of(model: &TableModel) -> RawTable {
         let absent = |cell: &TableCell| match cell {
             TableCell::Flags(FlagList::Absent(why)) | TableCell::Icons(Icons::Absent(why)) if !matches!(why, Value::NotRecorded(_)) => Some(why.clone()),

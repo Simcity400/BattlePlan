@@ -11,7 +11,7 @@ priv fn summary_paints(summary: Summary, cx: widget.core.Cx) -> Vec<widget.core.
 priv fn summary_parts(summary: Summary, split: [Segment], cx: widget.core.Cx) -> Vec<Segment> needs { sys.maths.C64 } {
     let paints = summary_paints(summary, cx)
     let out: Vec<Segment> = []
-    for i in 0..split.len() { if !split[i].share.is_zero() { out.push(Segment { paint: if i < paints.len() { paints[i] } else { split[i].paint }, ..split[i].clone() }) } }
+    for i in 0..split.len() { if !split[i].share.is_zero() { out.push(Segment { paint: if i < paints.len() { paints[i] } else { split[i].paint }, ..split[i] }) } }
     out
 }
 /// Without room for the bar and its words only the figure is there, and without room for that nothing.

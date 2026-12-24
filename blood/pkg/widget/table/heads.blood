@@ -132,12 +132,13 @@ pub fn Head.of(model: Model, col: FitCol, origin: f32, band: draw.marks.Rect, so
         let words = head_label(model, col.column, room, cx)
         text = cx.fit_whole(words, st.head_font, room)
         is_whole = words == full
-        let edge = st.icon_size.min(band.height())
-        if own.icon is .Some(art) && own.kind is .Figure && is_whole && !text.truncated && !widget.core.is_unavailable(art) && edge + st.icon_gap + text.width + arrow <= x1 - x {
-            let place = draw.marks.Rect.from_size(x.round(), (band.y0 + draw.marks.midpoint(band.height(), -edge)).round(), edge, edge)
-            icon = .Some((place, art.clone()))
-            x = place.x1 + st.icon_gap
-        }
+    }
+    let edge = st.icon_size.min(band.height())
+    if own.icon is .Some(art) && own.kind is .Figure && is_whole && !text.truncated && !widget.core.is_unavailable(art) && edge + st.icon_gap + text.width + arrow <= x1 - x {
+        let place = draw.marks.Rect.from_size(x.round(), (band.y0 + draw.marks.midpoint(band.height(), -edge)).round(), edge, edge)
+        // The picture of a subject stands in its place, but the words keep their room for it.
+        if icon is .None { icon = .Some((place, art.clone())) }
+        x = place.x1 + st.icon_gap
     }
     let block = x - x0 + text.width
     let has_words = !text.glyphs.is_empty()

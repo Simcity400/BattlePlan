@@ -68,6 +68,7 @@ pub struct Stage {
     is_first: bool,
     pub notes: String,
     start: usize,
+    is_moving: bool,
 }
 fn fades(on: bool) -> Fades {
     if on { Fades { enter: 0.1, exit: 0.12 } } else { Fades::NONE }
@@ -119,6 +120,7 @@ impl Stage {
             is_first: true,
             notes: String::new(),
             start: 0,
+            is_moving: false,
         }
     }
     pub fn begin(&mut self, name: &str, look: usize, size: (f32, f32), head: &Head, withheld: Vec<&'static str>, collected: Vec<Arc<str>>) {
@@ -185,7 +187,13 @@ impl Stage {
         }
         let before = (self.table.replace(table), std::mem::replace(&mut self.next, next));
         match self.set_models() {
-            Ok(()) => true,
+            Ok(()) => {
+                if self.table.as_ref().is_some_and(RawTable::has_progress) {
+                    self.given.n(15);
+                    self.revision += 1;
+                }
+                true
+            }
             Err(why) => {
                 writeln!(self.out, "refused {}", why.replace('\n', " ")).unwrap();
                 (self.table, self.next) = before;
@@ -259,7 +267,9 @@ impl Stage {
     pub fn build(&mut self, soft: bool) {
         self.given.n(11);
         self.given.yes(soft);
+        let reset = self.is_first;
         self.renew(soft);
+        self.with(|panel, cx| panel.pose(cx, &Clock { dt: 0.0, fraction: 0.0, interval: 0.5, playing: false, reduced: false, reset }));
         self.see(true);
     }
     fn renew(&mut self, soft: bool) -> bool {
@@ -279,7 +289,7 @@ impl Stage {
         true
     }
     pub fn retime(&mut self, hour: i32) {
-        if self.is_due() || self.table.is_none() {
+        if self.is_due() || self.table.is_none() || self.panel.layout().is_none() {
             return;
         }
         self.given.n(13);
@@ -315,7 +325,21 @@ impl Stage {
         writeln!(self.out, "frame {looked} {due}").unwrap();
         self.see(false);
     }
+    fn points_at_gone(&self, at: Point) -> bool {
+        let Some(Target::Body(target)) = self.panel.over(at) else { return false };
+        let (Some(model), Some(laid)) = (self.panel.model(), self.panel.layout()) else { return false };
+        let mut list = widget_core::ListState::default();
+        list.hover = Some(target.clone());
+        TableFamily::pointed(model, &TableState { list, ..TableState::default() }, laid) != Some(target)
+    }
     pub fn act(&mut self, act: Act) {
+        if let Act::Press(at, _) | Act::Release(at, _) = act {
+            for _ in 0..3 {
+                if self.points_at_gone(at) {
+                    self.beat(Beat { dt: 1.0, fraction: 0.0, interval: 2.0, playing: false, reduced: false, reset: false, fades: true });
+                }
+            }
+        }
         self.given.n(12);
         self.write_act(act);
         writeln!(self.notes, "line {} {act:?}", self.lines()).unwrap();
@@ -350,7 +374,9 @@ impl Stage {
             Some(KeyStop::Body(at)) => format!("body {at}"),
         };
         writeln!(self.out, "did {} {keyed}", said.join(";")).unwrap();
-        self.see_state(true);
+        self.is_moving = self.table.as_ref().is_some_and(|own| own.log.is_some());
+        self.see_state();
+        self.is_moving = false;
     }
     fn write_act(&mut self, act: Act) {
         let g = &mut self.given;
@@ -413,7 +439,7 @@ impl Stage {
             }
         }
     }
-    fn see_state(&mut self, is_posed: bool) {
+    fn see_state(&mut self) {
         let key = |own: &Option<TableTarget>| p(&own.as_ref().map(|own| hit_key(&Target::Body(own.clone())).0));
         let s = self.panel.state();
         let list = &s.list;
@@ -423,14 +449,14 @@ impl Stage {
         });
         let hover = list.hover.clone().filter(|_| is_there);
         let open: Vec<String> = s.open.iter().map(|(key, on)| format!("{}{}", key.as_str(), p(on))).collect();
-        writeln!(self.out, " l {} {} {}{} {} {}", key(&hover), key(&list.focus), p(&list.keyboard), p(&list.focused), p(&list.scroll.at()), p(&s.scroll_x)).unwrap();
+        writeln!(self.out, " l {} {} {}{} {} {}", key(&hover), key(&list.focus), p(&list.keyboard), p(&list.focused), if self.is_moving { "-".to_owned() } else { p(&list.scroll.at()) }, p(&s.scroll_x)).unwrap();
         writeln!(
             self.out,
             " z {} {} {} {} {} [{}] {} {} {}",
             s.sort.as_ref().map_or("-".to_owned(), |(key, direction)| format!("{key}{}", p(&(*direction == Direction::Descending)))),
             s.cell.as_deref().unwrap_or("-"),
             p(&s.seen),
-            s.anchor.as_ref().map_or("-".to_owned(), |own| format!("{} {} {} {}", own.key.as_str(), p(&own.top), p(&own.scroll), p(&own.newest))),
+            s.anchor.as_ref().filter(|_| !self.is_moving).map_or("-".to_owned(), |own| format!("{} {} {} {}", own.key.as_str(), p(&own.top), p(&own.scroll), p(&own.newest))),
             s.top.map_or("-".to_owned(), |top| top.to_string()),
             open.join(" "),
             choices_text(&s.choices),
@@ -438,14 +464,11 @@ impl Stage {
             s.dragging.as_ref().map_or("-".to_owned(), |own| format!("{} {}", own.column, p(&own.moved))),
         )
         .unwrap();
-        if !is_posed {
-            return;
-        }
         let tip = self.panel.tooltip().map_or("-".to_owned(), |tip| tip_text(&tip));
         writeln!(self.out, " t {tip}").unwrap();
     }
     pub fn see(&mut self, whole: bool) {
-        self.see_state(!whole);
+        self.see_state();
         let foot = self.panel.foot();
         writeln!(self.out, " f {} | {} {} {} | {}", foot.scope.as_ref().map_or("-".to_owned(), |scope| scope.text()), p(&foot.all.map(|all| all as u64)), p(&foot.share), foot.total.is_some(), p(&self.panel.drawn_view().and_then(|own| own.shown))).unwrap();
         if whole && let (Some(model), Some(laid)) = (self.panel.model(), self.panel.layout()) {

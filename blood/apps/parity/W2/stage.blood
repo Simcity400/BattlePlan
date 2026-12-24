@@ -48,7 +48,11 @@ priv fn play(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Des
             9 => Coming.come()
             10 => Coming.change()
             11 => {
+                let reset = s.is_first
                 let _ = renew(mut s, mut out, g.yes(), cx, design)
+                restamp(mut s)
+                let (_, told) = s.table.widget.step(s.given, widget.core.FrameTime { dt: 0.0, fraction: 0.0, interval: 0.5, reset }, cx)
+                let _ = obey(mut s, told)
                 see(mut s, mut out, true)
             }
             12 => act(mut g, mut out, mut s, cx)
@@ -145,10 +149,11 @@ priv fn is_kept(mut s: Stage, cx: widget.core.Cx) -> bool needs { draw.icons.Atl
 }
 /// Answers whether anything was to be built.
 priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
-    if is_kept(mut s, cx) { return false }
     let title = s.given.frame.title.clone()
     let _ = value.missing.Gathered.taken()
+    // The foot is written for the build as well.
     value.missing.Gathered.begin(title)
+    if is_kept(mut s, cx) { value.missing.Gathered.end(); return false }
     if s.model is .Some(model) {
         s.table.build(s.given, widget.table.Source { model, next: s.next, around: s.around }, fades(soft), cx, design)
     }
@@ -245,7 +250,8 @@ priv fn act(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx) needs 
     let said = obey(mut s, meant)
     if is_wheel { out.push("used ${said.1}\n") }
     out.push("did ${std.text.join(said.0, ";")} ${keyed_text(s.table.widget.pointing.keyed)}\n")
-    see_state(mut s, mut out, true)
+    let is_log = if s.model is .Some(model) { model.is_log() } else { false }
+    see_state(mut s, mut out, is_log)
 }
 priv fn button(mut g: Given) -> widget.core.Button { if g.yes() { .Primary } else { .Secondary } }
 /// Does what is meant as a page would. Answers what was asked of the page, and whether the wheel was used.
@@ -312,19 +318,26 @@ priv fn choices_text(x: widget.table.Choices) -> str {
     let columns = ["${own.0}${p(own.1.shown)}${p(own.1.names)}${p(wide(own.1.width))}" for own in x.columns]
     "<${std.text.join(x.order, ",")} ${std.text.join(columns, ",")} ${x.is_opened}>"
 }
+/// What the pointer is on, unless that is a row that is gone and still fades.
+priv fn pointed_row(s: Stage) -> Option<draw.marks.Key> {
+    let hover = s.table.widget.list.hover
+    if s.table.state.resizing is .Some(_) || s.table.state.dragging is .Some(_) { return hover }
+    if s.model is .Some(model) && s.table.laid is .Some(laid) && hover is .Some(key) { if widget.core.Rows.place(widget.table.TableRows { laid, model }, key) is .None { return .None } }
+    hover
+}
 priv fn wide(x: Option<u16>) -> Option<u32> { if x is .Some(own) { .Some(own.to_u32()) } else { .None } }
-/// `is_posed`: after a step; only then a card says what a click does with what lies there now.
-priv fn see_state(mut s: Stage, mut out: str, is_posed: bool) needs { value.missing.Met, sys.maths.C } {
+/// `is_moving`: a log between an input and
+/// its next build, where Rust takes back how far it was scrolled.
+priv fn see_state(mut s: Stage, mut out: str, is_moving: bool) needs { value.missing.Met, sys.maths.C } {
     let list = s.table.widget.list
-    out.push(" l ${key_text(list.hover)} ${key_text(list.focus)} ${p(list.keyboard)}${p(list.focused)} ${p(list.scroll.at())} ${p(s.table.widget.across)}\n")
+    out.push(" l ${key_text(pointed_row(s))} ${key_text(list.focus)} ${p(list.keyboard)}${p(list.focused)} ${if is_moving { "-" } else { p(list.scroll.at()) }} ${p(s.table.widget.across)}\n")
     let own = s.table.state
     let sort = if own.sort is .Some(x) { "${x.0}${p(x.1 is .Descending)}" } else { "-" }
-    let anchor = if own.anchor is .Some(x) { "${x.key} ${p(x.top)} ${p(x.scroll)} ${p(x.newest)}" } else { "-" }
+    let anchor = if own.anchor is .Some(x) && !is_moving { "${x.key} ${p(x.top)} ${p(x.scroll)} ${p(x.newest)}" } else { "-" }
     let resizing = if own.resizing is .Some(x) { "${x.column} ${p(x.from)} ${p(x.width)}" } else { "-" }
     let dragging = if own.dragging is .Some(x) { "${x.column} ${p(x.has_moved)}" } else { "-" }
     let top = if own.top is .Some(x) { "$x" } else { "-" }
     out.push(" z $sort ${own.cell ?? "-"} ${p(own.seen)} $anchor $top [${open_text(own.open)}] ${choices_text(own.choices)} $resizing $dragging\n")
-    if !is_posed { return }
     let tip: Option<widget.core.Tooltip> = .None
     if s.model is .Some(model) {
         tip = s.table.card(s.given, widget.table.Source { model, next: s.next, around: s.around }, .None)
@@ -332,7 +345,7 @@ priv fn see_state(mut s: Stage, mut out: str, is_posed: bool) needs { value.miss
     out.push(" t ${if tip is .Some(x) { tip_text(x) } else { "-" }}\n")
 }
 priv fn see(mut s: Stage, mut out: str, whole: bool) needs { value.missing.Met, sys.maths.C } {
-    see_state(mut s, mut out, !whole)
+    see_state(mut s, mut out, false)
     let foot = s.table.widget.foot
     let scope = if foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
     out.push(" f $scope | ${p(foot.all)} ${p(foot.share)} ${foot.total is .Some(_)} | ${p(s.table.widget.view.shown)}\n")

@@ -14,7 +14,7 @@ pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input) ->
         let across = table.widget.across
         let choices = table.state.choices.clone()
         // A press on a rail has moved the list already when the table is left; the next input takes that over.
-        if !(input is .Leave && table.widget.pointing.drag is .Some(_)) { if table.state.settle(source.model, own, table.widget.list.scroll.at()) { table.state.revision += 1 } }
+        if !(input is .Rest { .. } || input is .Leave && table.widget.pointing.drag is .Some(_)) { if table.state.settle(source.model, own, table.widget.list.scroll.at()) { table.state.revision += 1 } }
         let hand = Hand { model: source.model, around: source.around, laid: own, given: input }
         table.take(hand, mut intents)
         if table.state.choices != choices { table.state.revision += 1 }
@@ -64,6 +64,8 @@ pub fn Table.take(mut table: Table, hand: Hand, mut intents: Vec<widget.family.I
     let event = table.widget.obey(hand.given, hand.rows(), f)
     // The focus stays on rows; that of a cell is a row and a column.
     let focus: Option<Target> = if table.widget.list.focus is .Some(key) { hand.laid.target_of(hand.model, key) } else { .None }
+    // Something that is gone and still fades was clicked.
+    if focus is .None && table.widget.list.focus is .Some(_) { table.focus_on(before) }
     if focus is .Some(own) {
         if own is .Head(_) | .Edge(_) | .Fresh | .Columns { table.focus_on(before) } else if own is .Cell { row, column } && table.widget.list.focus != before {
             table.state.cell = .Some(column.clone())
