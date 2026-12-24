@@ -9,6 +9,7 @@ priv fn rounds(step: Step, cases: [(i64, i64)]) needs { std.test.Asserts } fails
     for (value, stored) in cases {
         assert step.value(step.units(value))? == stored
         assert step.value(step.units(stored))? == stored
+        assert step.round(value) == stored && step.round(stored) == stored
     }
 }
 
@@ -25,7 +26,7 @@ test "values that mean something else pass a step as they are" {
     for step in [TENTH, NONZERO_TENTH, HALF_TENTH] {
         for value in [std.i64.MIN, std.i64.MIN + 1, std.i64.MAX] {
             assert step.units(value) == value
-            assert step.value(value)? == value
+            assert step.value(value)? == value && step.round(value) == value
         }
     }
     assert TENTH.value(std.i64.MAX / 10_000)? == std.i64.MAX / 10_000 * 10_000
@@ -51,14 +52,90 @@ test "rows are rounded as if they had been written and read" {
         SteppedRow { id: 2, amount: .Some(3), inner: .NotRecorded, plain: 3 }
         SteppedRow { id: 3, amount: .None, inner: .Value(Inner { part: 999, whole: 0 }), plain: 0 }
     ]
-    round_rows(mut rows)?
+    round_rows(mut rows)
     assert rows[0] == SteppedRow { id: 1, amount: .Some(10_000), inner: .Value(Inner { part: 1_000, whole: 1_999 }), plain: 12_345 }
     assert rows[1] == SteppedRow { id: 2, amount: .Some(10_000), inner: .NotRecorded, plain: 3 }
     assert rows[2] == SteppedRow { id: 3, amount: .None, inner: .Value(Inner { part: 0, whole: 0 }), plain: 0 }
-    assert unrecorded(rows[1])? == 2 && unrecorded(rows[0])? == 0
+    assert Row.unrecorded(rows[1]) == 2 && Row.unrecorded(rows[0]) == 0
     let out = std.bytes.Bytes.new()
     assert (try put_rows(rows, mut out)) is .Err(_)
-    assert Row.has_steps<SteppedRow>() && !Row.has_steps<PairRow>()
+}
+
+@derive(Eq, Value)
+struct Everywhere {
+    maybe: Option<Vec<Inner>>
+    pairs: [Inner; 2]
+    @Value(step: 100, rounding: .HalfAwayFromZero) both: [i64; 2]
+    text: Vec<u8>
+}
+
+@derive(Eq, Row)
+@Row(key_bits: 32)
+struct BusyRow {
+    @Row(key_shift: 0) id: u32
+    @Row(step: 1000, rounding: .TowardZero) experience: i64
+    @Row(step: 1000, rounding: .TowardZero) known: Recorded<Option<i64>>
+    @Row(nested: true) stepped: Recorded<Witnessed<Everywhere>>
+    @Row(nested: true) name: Option<Vec<u8>>
+    @Row(nested: true) kept: Unwritten<Vec<i64>>
+}
+
+priv fn busy(id: u32) -> BusyRow {
+    let everywhere = Everywhere { maybe: .Some([Inner { part: 5_678, whole: 5_678 }, Inner { part: -999, whole: 1 }]), pairs: [Inner { part: 1_001, whole: 3 }, Inner { part: 0, whole: 0 }], both: [149, -150], text: [7] }
+    BusyRow { id, experience: 12_345, known: .Value(.Some(-1_999)), stepped: .Value(Witnessed { value: .Some(everywhere) }), name: .Some([65, 66]), kept: Unwritten { value: .Some([1, 2, 3]) } }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn round_in_place(mut rows: [BusyRow]) { round_rows(mut rows) }
+
+test "rounding reaches every step, takes no memory and leaves everything else alone" {
+    let rows = [busy(1), busy(2)]
+    round_in_place(mut rows)
+    let .Value(Witnessed { value: .Some(found) }) = rows[1].stepped else { fail record.Invalid { why: "gone" } }
+    assert found == Everywhere { maybe: .Some([Inner { part: 5_000, whole: 5_678 }, Inner { part: 0, whole: 1 }]), pairs: [Inner { part: 1_000, whole: 3 }, Inner { part: 0, whole: 0 }], both: [100, -200], text: [7] }
+    assert rows[1].experience == 12_000 && rows[1].known == .Value(.Some(-1_000)) && rows[1].name == .Some([65, 66])
+    // The recorder still works with a value that is not written any more.
+    assert rows[1].kept.value == .Some([1, 2, 3])
+}
+
+/// What a value is after it was written and read, which is what rounding must make of it.
+priv fn stored<T: Value>(x: T) -> T from {} fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    Value.put(x, mut out)?
+    let at: u64 = 0
+    Value.take(out, mut at)?
+}
+
+test "the recorded values that hold steps are rounded as they are stored" {
+    let seed: u64 = 7
+    let differ: u64 = 0
+    for turn in 0u64..400 {
+        let amounts: Vec<i64> = []
+        for _ in 0u64..16 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            // Every size from a few units to the whole range, half of them negative.
+            let size = ((seed >> 1) >> ((seed >> 40) % 63)).to_i64()
+            amounts.push(if seed >> 33 & 1 == 0 { size } else { 0 - size })
+        }
+        let demand = [record.tables.base.UnitSupplyDemand { count: 1, value: amounts[i] } for i in 0u64..3]
+        let origins: Vec<record.tables.base.UnitSupplyOrigin> = [record.tables.base.UnitSupplyOrigin { province: 9, requested: amounts[3], received: amounts[4] }, record.tables.base.UnitSupplyOrigin { province: 8, requested: amounts[5], received: amounts[6] }]
+        let inputs = record.tables.base.UnitSupplyInputs {
+            asked: amounts[7], received: amounts[8], from_state: amounts[9], air_drops: amounts[10], disruption: amounts[11]
+            division_demand: demand[0], airplane_demand: demand[1], ship_demand: demand[2], origins: if turn % 4 == 0 { .None } else { .Some(origins) }
+        }
+        let side = record.tables.domains.land.LandCombatSideInputs {
+            anti_air_attack: amounts[12], prevented_damage: [amounts[13], amounts[14]], skill_progress: amounts[15], skill_modifiers: .Some([amounts[0], amounts[1]]), description_token: [], timed_traits: []
+            learning_traits: .Some([record.tables.domains.land.LandCombatLearningProgress { token_id: 1, definition_ordinal: 2, progress: amounts[2], token: [] }])
+        }
+        let footer = record.tables.domains.land.DivisionSupplyFooter.of(inputs)
+        let (kept_inputs, kept_side, kept_footer) = (stored(inputs)?, stored(side)?, stored(footer)?)
+        if kept_inputs != inputs { differ += 1 }
+        Value.round(mut inputs)
+        Value.round(mut side)
+        Value.round(mut footer)
+        assert inputs == kept_inputs && side == kept_side && footer == kept_footer
+    }
+    assert differ > 300
 }
 
 @derive(Eq, Copy, Row)
@@ -133,5 +210,5 @@ test "coded, retired and named columns, optional keys and rules of a row" {
     assert (try put_rows(rows, mut out)) is .Err(record.Invalid { why }) && why == "winter is not the first"
     let cells = Cells.new()
     cells.push_number(4)
-    assert (try row_from_cells<SeasonRow>(uint.U128.ZERO, 1, cells)) is .Err(record.Invalid { why }) && why == "unknown Season"
+    assert (try row_from_cells<SeasonRow>(uint.U128.ZERO, 1, cells)) is .Err(record.Invalid { why }) && why == "row 0 column seasons[0]: unknown Season"
 }

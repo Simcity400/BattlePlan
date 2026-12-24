@@ -14,6 +14,26 @@ priv fn put_key(mut out: std.bytes.Bytes, key: uint.U128, before: uint.U128) fai
     record.codec.push_varint(mut out, key.wrapping_sub(before))
 }
 
+/// A refusal with the cell it is about. The recorder keeps these words in the recording, for a table that it could not
+/// write. Rows are read back from bytes without them, as in the Rust app.
+@cold
+priv fn in_column<T: Row>(key: uint.U128, column: u64, why: str) -> record.Invalid {
+    let columns = Row.columns<T>()
+    record.Invalid { why: "row $key column ${columns[column].name}: $why" }
+}
+
+/// Refuses a row that can't tell all its columns.
+priv fn check_told<T: Row>(row: T, key: uint.U128) fails { record.Invalid } {
+    let lacking = Row.unrecorded(row)
+    if lacking != 0 { fail in_column<T>(key, lacking.trailing_zeros(), NOT_TOLD) }
+}
+
+/// Appends the cells of one row, as `Row.put_cells` does. A refusal names the cell.
+pub fn put_row_cells<T: Row>(row: T, mask: u64, mut cells: Cells) fails { record.Invalid } {
+    let before = cells.len()
+    Row.put_cells(row, mask, mut cells) catch { record.Invalid { why } => fail in_column<T>(Row.key(row), cells.len() - before, why) }
+}
+
 priv fn kinds_of<T: Row>() -> Vec<Kind> { [column.kind for column in Row.columns<T>()] }
 
 /// Refuses rows that no table can hold: a key that does not fit or does not rise, or a rule that a row breaks.
@@ -36,13 +56,14 @@ pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Inva
     let cells = Cells.new()
     let before = uint.U128.ZERO
     for row in rows {
-        Row.check_read(row, all)?
         let key = Row.key(row)
+        check_told(row, key)?
+        cells.clear()
+        put_row_cells(row, all, mut cells)?
+        Row.check_read(row, all)?
         check_key<T>(key)?
         put_key(mut out, key, before)?
-        cells.clear()
-        Row.put_cells(row, all, mut cells)?
-        for i in 0..kinds.len() { put_whole(kinds[i], cells, i, mut out)? }
+        for i in 0..kinds.len() { put_whole(kinds[i], cells, i, mut out) catch { record.Invalid { why } => fail in_column<T>(key, i, why) } }
         before = key
     }
 }
@@ -70,35 +91,28 @@ pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {}
 /// The row of a key from its cells. Columns that `mask` leaves out stay blank.
 pub fn row_from_cells<T: Row>(key: uint.U128, mask: u64, cells: Cells) -> T from {} fails { record.Invalid } {
     let row: T = blank_row(key)?
-    Row.take_cells(mut row, mask, cells)?
+    Row.take_cells(mut row, mask, cells) catch { record.Invalid { why } => {
+        let column = refused_column<T>(key, mask, cells)?
+        fail in_column<T>(key, column, why)
+    } }
     Row.settle(mut row)
     Row.check_read(row, mask)?
     row
 }
 
-/// The columns that a row can't tell, a bit for each.
-pub fn unrecorded<T: Row>(row: T) -> u64 fails { record.Invalid } {
-    let cells = Cells.new()
-    Row.put_cells(row, std.u64.MAX, mut cells)?
-    let mask: u64 = 0
-    for i in 0..cells.len() { if cells.states[i] == .Unrecorded { mask |= 1u64 << i } }
-    mask
+/// The first column of `mask` whose cell can't be taken.
+@cold
+priv fn refused_column<T: Row>(key: uint.U128, mask: u64, cells: Cells) -> u64 fails { record.Invalid } {
+    let row: T = blank_row(key)?
+    let last = Row.columns<T>().len() - 1
+    let column: u64 = 0
+    while column < last && (mask >> column & 1 == 0 || (try Row.take_cells(mut row, 1u64 << column, cells)).is_ok()) { column += 1 }
+    column
 }
 
-/// Brings every number to the step it is stored in, as if the rows had been written and read again. The recorder does it
-/// before it compares two hours, so that a change too small to be stored is none.
-pub fn round_rows<T: Row>(mut rows: [T]) fails { record.Invalid } {
-    if !Row.has_steps<T>() { return }
-    let stepped: u64 = 0
-    let columns = Row.columns<T>()
-    for i in 0..columns.len() { if columns[i].step.is_some() || columns[i].kind == .Opaque { stepped |= 1u64 << i } }
-    let cells = Cells.new()
-    for row in mut rows {
-        cells.clear()
-        Row.put_cells(row, stepped, mut cells)?
-        Row.take_cells(mut row, stepped, cells)?
-    }
-}
+/// Brings every number to the step it is stored in. The recorder does it before it compares two hours, so that a change
+/// too small to be stored is none.
+pub fn round_rows<T: Row>(mut rows: [T]) { for row in mut rows { Row.round(mut row) } }
 
 /// A row that is new or differs. Places count from 0.
 @derive(Copy, Eq)
@@ -158,10 +172,9 @@ pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out
     for change in changes.changed {
         let row = rows[change.row]
         let key = Row.key(row)
+        check_told(row, key)?
         Row.check_read(row, all)?
         check_key<T>(key)?
-        cells.clear()
-        Row.put_cells(row, change.columns, mut cells)?
         past.clear()
         if change.before is .Some(before) {
             Row.check_read(old[before], all)?
@@ -169,8 +182,13 @@ pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out
             Row.put_cells(old[before], change.columns & numbers, mut past)?
         } else { for _ in kinds { skip_cell(mut past) } }
         put_key(mut out, key, last)?
+        cells.clear()
+        put_row_cells(row, change.columns, mut cells)?
         for byte in 0..(kinds.len() + 7) / 8 { out.push_byte((change.columns >> (byte * 8)).to_u8()) }
-        for i in 0..kinds.len() { if change.columns >> i & 1 != 0 { put_change(kinds[i], cells, past, i, mut out)? } }
+        for i in 0..kinds.len() {
+            if change.columns >> i & 1 == 0 { continue }
+            put_change(kinds[i], cells, past, i, mut out) catch { record.Invalid { why } => fail in_column<T>(key, i, why) }
+        }
         last = key
     }
     out.push_u32_le(record.codec.count_u32(changes.gone.len())?)
@@ -201,14 +219,15 @@ priv fn take_changes<T: Row>(kinds: [Kind], bytes: [u8], mut at: u64) -> Changes
     let all = full_mask(kinds.len())
     let key = uint.U128.ZERO
     for _ in 0..record.codec.take_u32_le(bytes, mut at)? {
-        let next = take_key<T>(key, bytes, mut at)?
-        if !found.changed.is_empty() && next == key { fail record.Invalid { why: "a row changes twice" } }
-        key = next
+        let before = key
+        key = take_key<T>(before, bytes, mut at)?
         let mask: u64 = 0
         for byte in 0..(kinds.len() + 7) / 8 { mask |= record.codec.take_byte(bytes, mut at)?.to_u64() << (byte * 8) }
-        if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "delta field mask is empty or has unknown bits" } }
+        if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "invalid recorded delta mask" } }
+        let first = found.changed.is_empty()
         found.changed.push(Change { key, mask, at })
         for i in 0..kinds.len() { if mask >> i & 1 != 0 { skip_change(kinds[i], bytes, mut at)? } }
+        if !first && key == before { fail record.Invalid { why: "a row changes twice" } }
     }
     key = uint.U128.ZERO
     for _ in 0..record.codec.take_u32_le(bytes, mut at)? {

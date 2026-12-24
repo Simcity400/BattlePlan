@@ -27,6 +27,7 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let is_zero = quote { true }
     let has_zero = quote { true }
     let has_steps = quote { false }
+    let rounds: Vec<std.meta.Expr> = []
     let mask = quote { 0u64 }
     let puts: Vec<std.meta.Expr> = []
     let count = fields.len()
@@ -46,6 +47,10 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             let step = step_expr(mut b, step_type, rounding_type, raw, way)
             quote { $stepped.units($x.$name, $step) }
         } else { quote { $x.$name } }
+        rounds.push(if rounding is .Some(way) {
+            let step = step_expr(mut b, step_type, rounding_type, raw, way)
+            quote { $x.$name = $stepped.round($x.$name, $step) }
+        } else { quote { if $value.has_steps::<$(ty)>() { $value.round(mut $x.$name) } } })
         is_zero = quote { $is_zero && $value.is_zero($kept) }
         mask = quote { $mask | $flag_of($kept, $i) }
         let out = std.meta.param(mut b, 1)
@@ -76,6 +81,7 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         std.meta.ImplFn { name: "put", overflow: .Default, body: quote { $put_mask(mut $out, $mask); ..$puts; } },
         std.meta.ImplFn { name: "take", overflow: .Default, body: take },
         std.meta.ImplFn { name: "has_steps", overflow: .Default, body: has_steps },
+        std.meta.ImplFn { name: "round", overflow: .Default, body: quote { ..$rounds; } },
         // The compiler can't test an impl whose derive leaves out a method that the trait has a body for.
         std.meta.ImplFn { name: "least", overflow: .Default, body: quote { 1u64 } },
         std.meta.ImplFn { name: "is_restored", overflow: .Default, body: quote { false } },
@@ -109,6 +115,7 @@ priv fn plan_coded(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         std.meta.ImplFn { name: "has_zero", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_zero", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "has_steps", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "round", overflow: .Default, body: quote { () } },
         std.meta.ImplFn { name: "least", overflow: .Default, body: quote { 1u64 } },
         std.meta.ImplFn { name: "is_restored", overflow: .Default, body: quote { false } },
         std.meta.ImplFn { name: "is_lacking", overflow: .Default, body: quote { false } },

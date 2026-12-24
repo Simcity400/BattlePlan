@@ -37,8 +37,8 @@ test "changes that fit no table are refused" {
     let old: Vec<SlotRow> = [slot(1, "a", 5)]
     // One change of slot 2 that names only its level; one of slot 1 that names no column, or a fourth; slot 3 deleted.
     assert refusal(old, b"\x01\x00\x00\x00\x02\x04\x02\x00\x00\x00\x00") == "inserted row requires every field"
-    assert refusal(old, b"\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00") == "delta field mask is empty or has unknown bits"
-    assert refusal(old, b"\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00") == "delta field mask is empty or has unknown bits"
+    assert refusal(old, b"\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00") == "invalid recorded delta mask"
+    assert refusal(old, b"\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00") == "invalid recorded delta mask"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x03") == "delta deletes an absent key"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x01") == "read"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x80\x80\x80\x80\x10") == "row key exceeds native width"
@@ -54,4 +54,100 @@ test "rows out of order or with one key twice are no table" {
     check_rows([slot(1, "", 0), slot(2, "", 0)])?
     let out = std.bytes.Bytes.new()
     assert (try put_rows([slot(2, "", 0), slot(1, "", 0)], mut out)) is .Err(record.Invalid { why }) && why == "row keys decreased"
+}
+
+@derive(Eq, Row)
+@Row(key_bits: 32)
+struct LackingRow {
+    @Row(key_shift: 0) id: u32
+    amount: Recorded<i64>
+    @Row(name: "scope.part", nested: true) part: Recorded<Vec<Recorded<u8>>>
+    other: Recorded<Option<i64>>
+    note: str
+}
+
+priv fn lacking(amount: Recorded<i64>, other: Recorded<Option<i64>>) -> LackingRow { LackingRow { id: 64, amount, part: .Value([]), other, note: "" } }
+
+/// What is said when `new` is written whole, or as the change from `old` if there is one.
+priv fn said(new: LackingRow, old: [LackingRow]) -> str {
+    let out = std.bytes.Bytes.new()
+    let rows = [new.clone()]
+    try {
+        if old.is_empty() { put_rows(rows, mut out)? } else { let _ = put_changes_from(rows, old, mut out)? }
+        "written"
+    } catch { record.Invalid { why } => why }
+}
+
+test "what is not recorded is never written, and the refusal names the row and the column" {
+    let whole = [lacking(.Value(50), .Value(.Some(3)))]
+    assert said(whole[0], []) == "written"
+    assert said(lacking(.NotRecorded, .NotRecorded), []) == "row 64 column amount: missing or not recorded row field"
+    assert said(lacking(.Value(1), .NotRecorded), whole) == "row 64 column other: missing or not recorded row field"
+    // Also when only another column changed.
+    let before = [lacking(.NotRecorded, .Value(.Some(3)))]
+    assert said(lacking(.NotRecorded, .Value(.None)), before) == "row 64 column amount: missing or not recorded row field"
+    let inside = lacking(.Value(50), .Value(.Some(3)))
+    inside.part = .Value([.Value(1), .NotRecorded])
+    assert said(inside, []) == "row 64 column scope.part: nested field not recorded"
+    assert said(inside, whole) == "row 64 column scope.part: nested field not recorded"
+    let cells = Cells.new()
+    assert (try put_row_cells(inside, 6, mut cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: nested field not recorded"
+}
+
+priv fn change(new: [LackingRow], old: [LackingRow]) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    let _ = put_changes_from(new, old, mut out)?
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn onto(old: [LackingRow], bytes: [u8]) -> Vec<LackingRow> fails { record.Invalid } {
+    let at: u64 = 0
+    take_changes_onto(old.to_vec(), bytes, mut at)?
+}
+
+test "a change can't count from a number that is not recorded" {
+    let (before, after) = ([lacking(.Value(50), .Value(.Some(3)))], [lacking(.Value(57), .Value(.Some(4)))])
+    let (no_amount, no_other) = ([lacking(.NotRecorded, .Value(.Some(3)))], [lacking(.Value(50), .NotRecorded)])
+    assert said(after[0], no_amount) == "row 64 column amount: list field used as numeric baseline"
+    assert said(after[0], no_other) == "row 64 column other: list field used as numeric baseline"
+    let bytes = change(after, before)?
+    assert onto(before, bytes)? == after
+    assert (try onto(no_amount, bytes)) is .Err(record.Invalid { why }) && why == "list field used as numeric baseline"
+    assert (try onto(no_other, bytes)) is .Err(record.Invalid { why }) && why == "list field used as numeric baseline"
+    // A number that is missing counts from 0, and one that goes missing needs none to count from.
+    let gone = [lacking(.Value(50), .Value(.None))]
+    let leaves = change(gone, no_other)?
+    assert onto(no_other, leaves)? == gone
+    let comes = change(after, gone)?
+    assert onto(gone, comes)? == after
+}
+
+test "a cell that a row can't take is named" {
+    let cells = Cells.new()
+    let row = lacking(.Value(1), .Value(.None))
+    Row.put_cells(row, std.u64.MAX, mut cells)?
+    let key = uint.U128.from_u64(64)
+    assert row_from_cells<LackingRow>(key, std.u64.MAX, cells)? == row
+    cells.states[3] = .Unrecorded
+    assert (try row_from_cells<LackingRow>(key, std.u64.MAX, cells)) is .Err(record.Invalid { why }) && why == "row 64 column note: uncatalogued absent row field"
+    cells.states[1] = .Missing
+    assert (try row_from_cells<LackingRow>(key, 14, cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: a missing cell in a bytes column"
+    assert (try row_from_cells<LackingRow>(key, 5, cells)) is .Ok(_)
+}
+
+@derive(Eq, Row)
+@Row(key_bits: 32)
+struct RestoredRow {
+    @Row(key_shift: 0) id: u32
+    @Row(nested: true) supply: Recorded<record.tables.domains.land.DivisionSupplyFooter>
+}
+
+test "a value that older recordings hold no bytes for is written as none" {
+    let rows = [RestoredRow { id: 1, supply: .NotRecorded }]
+    assert Row.unrecorded(rows[0]) == 0
+    let out = std.bytes.Bytes.new()
+    put_rows(rows, mut out)?
+    assert out.view_of() == b"\x01\x00\x00\x00\x00"
+    let at: u64 = 0
+    assert take_rows<RestoredRow>(1, out, mut at)? == rows
 }

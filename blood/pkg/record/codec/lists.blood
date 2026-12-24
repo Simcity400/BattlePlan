@@ -1,14 +1,12 @@
 /// The short forms that some nested values use for their lists.
 namespace record.codec
 
-/// Refuses a count of items that can't fit into the `left` bytes. `least` is the fewest bytes an item takes.
-pub fn check_count(count: u64, least: u64, left: u64) fails { record.Invalid } {
-    if count != 0 && (least == 0 || count > left / least) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
-}
+/// Whether so many items fit into the `left` bytes. `least` is the fewest bytes an item takes.
+pub fn fits(count: u64, least: u64, left: u64) -> bool { count == 0 || (least != 0 && count <= left / least) }
 
 pub fn take_count(bytes: [u8], mut at: u64, least: u64) -> u64 fails { record.Invalid } {
     let count = take_varint_u32(bytes, mut at)?.to_u64()
-    check_count(count, least, bytes.len() - at)?
+    if !fits(count, least, bytes.len() - at) { fail record.Invalid { why: "collection length exceeds remaining payload" } }
     count
 }
 
