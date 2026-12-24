@@ -31,6 +31,7 @@ UNTOLD_US, UNTOLD_OF_GOAL = 20.0, 0.1
 FIRST_AT = 0.95
 BUSY_ON_A_FREE_MACHINE = 0.02
 LEAST_FREE_STARTS = 3
+BY_THE_MEDIAN = "judged by the median of its inputs and not by their mean, because its baseline is the median (lead, 25 December)"
 COUNTS, FOR_NOTHING, NOT_MET = 0, 3, 4
 MEMORY = {"private": "private", "committed": "committed", "peak_private": "private at most", "peak_committed": "committed at most", "card": "card"}
 
@@ -59,6 +60,16 @@ def middle(values):
 def quantile(values, share):
     ordered = sorted(values)
     return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
+
+
+def one_of_all(row):
+    """What a row takes of each time through all its inputs where its baseline is not their mean: the slowest, or in the rows called
+    _p50 the median, of an even number the lower one as in `percentile` of measure.rs. A goal of the user's own has its percentile (at)."""
+    if row.get("slowest"):
+        return "slowest", max
+    if row["name"].endswith("_p50") and "at" not in row:
+        return "median", lambda values: quantile(values, 0.5)
+    return "", None
 
 
 def student(count):
@@ -155,7 +166,7 @@ class Run:
         self.plain = [side for side in self.sides if not side.endswith("_added")]
         self.clock, self.share, self.shape = self.note["clock"], self.note["at"] / 100, (self.note["warm"], self.note["count"], self.note["inputs"])
         self.inputs, self.in_parts = self.note["inputs"], self.note["count"] < self.note["inputs"]
-        self.slowest = bool(self.note["row"]) and row_named(self.note["row"]).get("slowest", False)
+        self.counted, self.one_of = one_of_all(row_named(self.note["row"])) if self.note["row"] else ("", None)
         for one in (one for side in self.sides for one in (self.every(side) if side in self.plain else self.rounds(side))):
             one["all"] = one["process"] + one["outside"]
 
@@ -168,19 +179,22 @@ class Run:
         return mean([one[by] for one in pair["sides"][side]["rounds"]])
 
     def figures(self, group, side, by):
-        """What a start says of one side, a figure for each pair: the mean of the turn, or where the row is its slowest input the
-        slowest of each time that the turn did them all. Where a turn does only a part of the inputs the pairs differ by what they
-        did, and to leave out the highest would leave out the slowest inputs. So there the start is one figure, the mean over all
-        inputs, each with all of its rounds, the first turn's among them."""
+        """What a start says of one side, a figure for each pair: the mean of the turn, or where the row is its slowest input or the
+        median one, that one of each time that the turn did them all. Where a turn does only a part of the inputs the pairs differ by
+        what they did, and to leave out the highest would leave out the slowest inputs. So there the start is one figure: the mean
+        over all inputs, each with all of its rounds, the first turn's among them, or the median of each time that its pairs together
+        did them all. The median of each input's own mean would be another: a program that is slow now and then, each time at
+        other inputs, would be slow at nearly all of them."""
+        if self.one_of and by in ("chain", "most"):
+            turns = [[one[by] for one in pair["sides"][side]["rounds"]] for pair in group]
+            turns = [sum(turns, [])] if self.in_parts else turns
+            return [mean([self.one_of(turn[at:at + self.inputs]) for at in range(0, len(turn), self.inputs)]) for turn in turns]
         if self.in_parts:
             held = defaultdict(list)
             for first, rounds in zip((self.note["input"], *(pair["at"] + self.note["warm"] for pair in group)), self.turns(side, group), strict=True):
                 for place, one in enumerate(rounds):
                     held[(first + place) % self.inputs].append(one[by])
             return [mean([mean(values) for values in held.values()])]
-        if self.slowest and by in ("chain", "most"):
-            turns = ([one[by] for one in pair["sides"][side]["rounds"]] for pair in group)
-            return [mean([max(turn[at:at + self.inputs]) for at in range(0, len(turn), self.inputs)]) for turn in turns]
         return [self.turn(pair, side, by) for pair in group]
 
     def first(self, group, side):
@@ -427,7 +441,7 @@ def faults_of(run):
         faults.append("a row is judged by the chain and at its own percentile")
     if note["row"] and "blood_added" not in run.sides:
         faults.append("a row is judged with work added, so that it can be read back")
-    if run.slowest and note["count"] % run.inputs:
+    if run.counted == "slowest" and note["count"] % run.inputs:
         faults.append(f"the slowest of {run.inputs} inputs counts in this row, so a turn has to do all of them")
     return faults, lines
 
@@ -438,7 +452,7 @@ def tell(run, say=print, beside=()):
     note, clock = run.note, run.clock
     row = row_named(note["row"]) if note["row"] else {}
     kept = [one for one in (f"on {note['cores']} cores" if note["cores"] else "", "the cache emptied before each round" if note["emptied"] else "") if one]
-    place = f", the {note['at']}th percentile" if run.share else ", the slowest input" if run.slowest else ""
+    place = f", the {note['at']}th percentile" if run.share else f", the {run.counted} input" if run.counted else ""
     say(f"\n{note['name'] or 'operation ' + str(note['operation'])}, from input {note['input']}, by the {clock} clock{place}, "
         f"{note['inputs']} input{'s' * (note['inputs'] > 1)}, {len(run.groups)} starts, {len(run.pairs)} pairs, turns of {note['count']} rounds{''.join(', ' + one for one in kept)} ({note['began']})")
     faults, lines = faults_of(run)
@@ -614,6 +628,8 @@ def judge(files, say=print):
         codes.append(NOT_MET if no else FOR_NOTHING if still else COUNTS)
         say(f"{name}: {('MET', 'open', 'NOT met')[(COUNTS, FOR_NOTHING, NOT_MET).index(codes[-1])]}; {len(counted)} of {len(told)} pair runs count"
             + (f", {len(settled)} of {len(free)} on a free machine" if free else "") + (f", at worst {worst:.4f} of Rust" + f", with all that passed beyond the chain {shown(most) if row.get('goal_ms') else f'{most:.4f}'}" if worst else "") + "".join(f"\n    {one}" for one in no + still))
+        if one_of_all(row)[0] == "median":
+            say(f"    {BY_THE_MEDIAN}")
         if counted:
             say("    " + told_left_out(*max((one["left_out"] for _, one in counted), key=lambda held: held[1])))
         if settled:

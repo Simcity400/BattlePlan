@@ -47,7 +47,11 @@ Each start gives one figure: the mean of the ratios of its pairs (of their logar
 Where a row has more inputs than a turn does (the storms), its pairs differ by what they do, and the highest fifth would be its
 slowest inputs. There a start gives the ratio of two means over all inputs, each input with all of its rounds, those of the first
 turn after the start among them, and nothing is left out. In the two rows of a drag that settles, whose baseline is the slowest
-of four sweeps, a turn counts as the slowest of each four. With `--at 95` each start gives the 95th percentile of all its rounds.
+of four sweeps, a turn counts as the slowest of each four. The rows called _p50 are judged by the median of their inputs, because
+their baseline is the median (lead, 25 December): each time through all inputs counts as its median by the rank that measure.rs
+takes, for both programs, and where that takes several turns a start gives the mean of those. What a median cannot show, inputs or
+first turns that are slow, is left to the rows of the mean and of the 95th percentile, and to the first and the slowest round. With
+`--at 95` each start gives the 95th percentile of all its rounds.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
 programs are not independent of each other. The rule for the pairs was chosen on runs of a program against itself, before Rust and
 Blood were paired for the first time. A run counts only if
@@ -131,7 +135,7 @@ import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, operations, quantile, least_of, row_named, shown, tell
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, one_of_all, operations, quantile, least_of, row_named, shown, tell
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
@@ -367,7 +371,7 @@ def table(options, _):
     for one in rows:
         goal = goal_ms(one)
         goal = f"goal {goal:.4g} ms" if goal else "goal a tenth of what Rust takes in the same run"
-        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}{', the slowest counts' if one.get('slowest') else ''}")
+        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}{f', the {one_of_all(one)[0]} counts' if one_of_all(one)[0] else ''}")
         for key in ("times", "fault", "beside", "needs", "now", "provides"):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")

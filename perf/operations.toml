@@ -30,6 +30,8 @@ jumps, three hours, 125 near seeks, 84 far ones and 91 page switches among the s
 map's 200. Round i of a turn does input INPUT + i, counted on from the row's last to its first again. A start does all of them, each as
 often as every other, and a run that did not leaves the row open. In a row of more than 20 inputs the mean goes over all of them and
 leaves out none. slowest says that the baseline is the slowest of the inputs and not their mean: so are both programs judged then.
+A row called _p50 has the median of its inputs as its baseline, and both programs are judged by that (lead, 25 December), but for the
+three with a goal of the user's own at the 95th percentile.
 
 A cold row begins with its first round (warm = 0), nothing warms up before it. The program itself drops its caches
 (provides.release_caches) before every round that is to be cold: pace.py asks the same program for the same input twice, once
