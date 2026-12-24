@@ -19,6 +19,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 "popups" => answer = popups(input)
                 "routes" => answer = routes(input)
                 "controls" => answer = controls(input)
+                "reasons" => answer = reasons(input)
                 "words" => answer = words(input)
                 "spots" => answer = spots(input)
                 _ => { return 2 }

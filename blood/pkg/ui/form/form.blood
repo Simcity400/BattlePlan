@@ -162,8 +162,10 @@ pub fn Form.lay_out<M>(mut form: Form<M>, stamp: draw.marks.Stamp, bounds: Bound
     form.settle(0)
     form.built = .Some((stamp, bounds))
 }
-/// Lays it out in a window that says exactly how much room there is, as for a bar.
+/// Lays it out in a window that says exactly how much room there is, as for a bar. It is that wide unless its own style says more.
 pub fn Form.lay_out_in<M>(mut form: Form<M>, stamp: draw.marks.Stamp, width: f32, height: f32) needs { draw.text.Measure } {
+    let root = form.flex.style(0)
+    if root.width is .Auto && !(root.position is .Loose) { form.flex.set_style(0, ui.flex.Style { width: .Px(width), ..root }) }
     let flex = std.mem.replace(mut form.flex, ui.flex.Flex.new())
     flex.lay_out(ui.flex.Room { width: .Room(width), height: .Room(height) }, { node, known, room => leaf_size(form.pieces[node].leaf, 0.0, known, room) })
     form.flex = flex

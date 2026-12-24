@@ -1,0 +1,24 @@
+namespace ui.controls
+
+test "a system's own words are a reason only if they read as one" {
+    assert short_reason("Access is denied. (os error 5)") is .None
+    assert short_reason("The file is gone.") == .Some("The file is gone.")
+    assert short_reason("Windows denied access: os error 5\nmore") == .Some("Windows denied access")
+    assert short_reason("reader.rs: no") is .None && short_reason("") is .None && short_reason("Gone") is .None && short_reason("Look in a.b now") is .None
+    let failed = failure("Not Opened", " Try Again ", "Windows denied access: os error 5")
+    assert failed.reason == .Some("Windows denied access") && failed.details == .Some("Windows denied access: os error 5") && failed.action == .Some("Try Again")
+    let plain = failure("Not Opened", "", "The file is gone.")
+    assert plain.details is .None && plain.action is .None
+    assert Status { quantity: .Some("3 of 4"), ..plain }.spoken() == "Not Opened, 3 of 4"
+    assert failed.role() is .Alert
+}
+test "what fades gives its colours away by the same share" {
+    let s = Sketch.new(draw.marks.Rect.of(0.0, 0.0, 9.0, 9.0))
+    s.fade = 0.5
+    let ink = draw.shapes.Ink.of(200, 100, 50, 255)
+    s.disc(draw.marks.Point { x: 1.0, y: 1.0 }, 2.0, ink)
+    s.shade(draw.marks.Rect.of(0.0, 0.0, 1.0, 1.0), [ink, ink, ink, ink])
+    s.add(.Line(draw.marks.Point {}, draw.marks.Point { x: 1.0 }, draw.shapes.Line { width: 1.0, ink }))
+    let half = draw.shapes.Ink.of(100, 50, 25, 128)
+    assert (if s.shapes[0].1 is .Circle(own) { own.fill == half } else { false }) && (if s.shapes[1].1 is .Mesh(own) { own.corners[3].ink == half } else { false }) && (if s.shapes[2].1 is .Line(_, _, line) { line.ink == half } else { false })
+}

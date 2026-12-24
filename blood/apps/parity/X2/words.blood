@@ -33,6 +33,19 @@ pub fn words(given: str) -> str {
     }
     out
 }
+/// The boxes of things that failed: what of a technical text is their reason and what their details.
+pub fn reasons(given: str) -> str {
+    let out = ""
+    let lines = Lines { text: given.clone(), at: 0 }
+    while lines.next() is .Some(line) {
+        if line.byte(0) != 'u' { continue }
+        let action = Words.of(line)
+        let told = Words.of(lines.next() ?? "")
+        let shown = ui.controls.failure("Title", action.text(), told.text())
+        for part in [("action", shown.action.clone()), ("reason", shown.reason.clone()), ("details", shown.details.clone())] { out.push("> ${part.0} ${if part.1 is .Some(text) { quoted(text) } else { "-" }}\n") }
+    }
+    out
+}
 priv fn maybe_float(word: str) -> Option<f32> { if word == "-" { .None } else { .Some(float_of(word)) } }
 priv fn Words.maybe_rect(mut w: Words) -> Option<draw.marks.Rect> {
     if w.at < w.line.len() && w.line.byte(w.at) == '-' {
