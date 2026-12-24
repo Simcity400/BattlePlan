@@ -1,6 +1,7 @@
 Unit R1: pkg/record/rows, codec, identity, witness, and of pkg/record/tables: the list of all tables, base (without R2's plain, kit_rows
 and day_night), derived (98 tables), country
-commit       3a766fff82 on blood/R1, with blood/R2 at 0979660295 and t3/rewrite-repo-in-blood-1 at d41bf89e60 merged last; after it only this file
+commit       9b90f3f4a0 on blood/R1, with blood/R2 at 0979660295 and t3/rewrite-repo-in-blood-1 at d41bf89e60 merged last. After it: this file
+             and a merge that changes nothing below pkg/record, pkg/game and this comparison
 reference    crates/replay-data and crates/replay-identity of this branch, last changed by 255b029257, equal to those of blood-reference
 compiler     v0.0.19 as in blood/toolchain/pin.toml. The patched one accepts it: check of the whole tree, 145 tests
 reader       an independent one read 81013961f4 and named three faults. All were real and are repaired (below)
@@ -24,7 +25,8 @@ nested: 142 tables equal, 259019 rows, 50377453 bytes; 0 tables differ
 schema equal to crates/recording-format/schema-v1.json as Git holds it
 R2's comparison, at 919496c02f with blood/R2 at 8e44c2b2c4: 434 tables, 175253 answers of functions, 165308 of traces, 0 differ.
 With BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1 a smaller set gives 0 differ in every part: 4 of 24 damaged pairs of each table, 16 of 160 of
-each nested one, the 100 smaller of the 142 nested tables (145731 rows), all else whole. GUARDFULL
+each nested one, the 100 smaller of the 142 nested tables (145731 rows), all else whole. All of `facts` with BLOOD_RT_GUARD=1, at 3a766fff82:
+0 differ in every part. After it only the rounding of an Option and a Recorded moved into a function of its own.
 `rows` alone says little about nested columns, because the exporter knows few values for them. `nested` holds 135,507 more, for 363 columns.
 11 of these hold nothing by design. 6 others have 10 values or fewer: EventFeedHistory.counts and coverage, whose rule ties
 five columns (R2 draws rows of that table), CoreSupplyAccess.access, RailCooldowns.building_bound and two raiding_targets.
