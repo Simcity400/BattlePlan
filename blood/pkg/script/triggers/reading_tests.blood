@@ -14,6 +14,11 @@ priv fn links_opened() -> record.file.Recording needs { record.file.Reading, std
         if column.field == .Value(4) { own.push(record.file.ColumnDirectory { field: .Value(0), ..column.clone() }) }
     }
     recording.runs[0].directory.tables[0].columns = own
+    // States without any of its columns: its rows can't say that these were not recorded.
+    let bare = recording.runs[0].directory.tables[0].clone()
+    bare.table = .Recorded(record.tables.Table.States.id())
+    bare.columns.truncate(1)
+    recording.runs[0].directory.tables.push(bare)
     recording.runs[0].directory.tables[0].standings = [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: 100, standing: .Truncated { missing: 3 } }]
     recording.runs[0].words = ["", "the game was loading"]
     recording
@@ -34,13 +39,19 @@ test "a table with missing rows keeps those that were read, and one that stays a
         let held = whole.held[place_of(.CountryLinks)]
         assert held.holds(99) && !held.holds(100)
         let near = if held.holds(98) { 98 } else { 99 }
-        let (next, same) = Rows.after(whole.clone(), on, kept, record.file.RunHour { run, hour: near }, 0)
-        assert same.holds([.CountryLinks]) && !same.holds([.Countries]) && next.hour == near && next.country_links == whole.country_links && next.state(.CountryLinks) == .Complete
-        let (later, other) = Rows.after(next, on, kept, record.file.RunHour { run, hour: 100 }, 0)
-        assert !other.holds([.CountryLinks]) && later == cut
+        let marks = Marks.nothing()
+        let (next, same) = Rows.after(whole.clone(), mut marks, on, kept, record.file.RunHour { run, hour: near }, 0)
+        assert same.holds([.CountryLinks]) && next.hour == near && next.country_links == whole.country_links && next.state(.CountryLinks) == .Complete
+        // A table that the run does not hold is as missing in the next hour.
+        assert same.holds([.Countries]) && next.state(.Countries) == whole.state(.Countries) && !next.is_complete(.Countries)
+        // So is one whose rows were read and refused.
+        assert whole.state(.States) is .Unavailable { reason } && reason == "States.owner is not recorded and its row cannot say so"
+        assert same.holds([.States]) && next.state(.States) == whole.state(.States)
+        let (later, other) = Rows.after(next, mut marks, on, kept, record.file.RunHour { run, hour: 100 }, 0)
+        assert !other.holds([.CountryLinks]) && other.holds([.Countries]) && later == cut
         // Rows that were made up are of no recording.
         let made = Rows { hour: 99, ..sample_rows() }
-        assert !Rows.after(made, on, kept, record.file.RunHour { run, hour: 99 }, 0).1.holds([.CountryLinks])
+        assert !Rows.after(made, mut marks, on, kept, record.file.RunHour { run, hour: 99 }, 0).1.holds([.CountryLinks])
     }
 }
 
@@ -49,12 +60,12 @@ test "what a world has worked out stays as long as its tables do" {
     let first = World.of(rows)
     let notes = Notes.new()
     assert (first.token_of(mut notes, "MADE_FLAG") ?? .None) == .Some(102) && first.members_of(3) == [30, 31] && first.country(mut notes, "ENG") == .Some(ENG)
-    let World { rows: before, lists, placed, .. } = move first
+    let before = first.rows.clone()
     let same = Unchanged.nothing()
     same.tables[place_of(.LexicalTokens)] = true
     same.members = true
-    let second = World.with(before, move lists, same, move placed)
-    assert second.lists.tokens.is_made() && second.lists.members.is_made() && !second.lists.tags.is_made()
+    let second = first.follow(move before, same)
+    assert second.lists.tokens.table.is_made() && second.lists.members.is_made() && !second.lists.tags.table.is_made()
     assert (second.token_of(mut notes, "land") ?? .None) == .Some(104) && second.members_of(4) == [40, 41] && second.country(mut notes, "FRA") == .Some(FRA)
     let moved = sample_rows()
     moved.provinces[2].state = 4

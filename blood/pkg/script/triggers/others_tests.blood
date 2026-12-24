@@ -103,7 +103,7 @@ test "what an effect does to a temporary variable, for its tooltip" {
         let second = e.description_variable(given, "add_to_temp_variable", sample_items("add_to_temp_variable = { x = 2 }")[0], ger, true, true) ?? .None
         let key = e.temp_destination(given, [], "var", "x", ger, .None) ?? []
         e.store_temp(key, 42)
-        let held = match e.temp_value("x") { .Some(.Ok(value)) => "$value", _ => "nothing" }
+        let held = match e.temp_value(given, "x") { .Some(.Ok(value)) => "$value", _ => "nothing" }
         let ended = if (try e.end_description(ger)) is .Ok(_) { "ended" } else { "refused" }
         "$first $second $held $ended"
     }) == "Option.Some { value: (500000, 500000) } Option.Some { value: (700000, 200000) } 42 ended"

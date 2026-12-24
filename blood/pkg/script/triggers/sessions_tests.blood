@@ -2,7 +2,7 @@ namespace script.triggers
 
 priv fn given_of(world: World, facts: Facts, words: content.script.Vocabulary, code: Code) -> Given { Given { world, facts, words, battle: .None, code } }
 /// The answer of a trigger in these scopes.
-priv fn holds(mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str { answer(e.evaluate(given, sample_items(text), scopes)) }
+priv fn holds(mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str { answer(e.ask(given, Question.of(given.facts, given.words, sample_items(text)), scopes)) }
 
 test "an evaluator goes on where another one stood" {
     let world = sample_world()
@@ -22,7 +22,7 @@ test "an evaluator goes on where another one stood" {
     e.refuse_writer("somebody wrote it")
     assert holds(mut e, given, "check_variable = { x = 3 }", ger).contains("somebody wrote it")
     let stale = Evaluator.with_temps(.Inherited)
-    assert stale.temp_value("x") is .Some(.Err(_)) && alone.temp_value("x") is .None
+    assert stale.temp_value(given, "x") is .Some(.Err(_)) && alone.temp_value(given, "x") is .None
 }
 
 test "whether the game would show anything for a block" {
@@ -88,14 +88,14 @@ test "trucks and random numbers that an effect writes into a variable" {
     for (text, wanted) in [("x = { var = n type = truck need = yes }", 300_000i64), ("x = { var = n type = truck }", 400_000), ("x = { var = n type = train need = yes }", 900_000)] {
         let told = try e.description_supply_temp(given, sample_items(text)[0], ger, .Ok(100_000))
         assert if told is .Err(why) { why.message.clone() } else { "" } == ""
-        assert if e.temp_value("n") is .Some(.Ok(value)) { value } else { -1 } == wanted
+        assert if e.temp_value(given, "n") is .Some(.Ok(value)) { value } else { -1 } == wanted
     }
     assert (try e.description_supply_temp(given, sample_items("x = { var = n type = train }")[0], ger, .Ok(0))) is .Err(_)
     // Two draws of the same seed: whole numbers between the bounds, and the second one differs.
     e.description_random_temp(given, sample_items("x = { var = r min = 10 max = 10000 integer = yes }")[0], ger)?
-    let first = if e.temp_value("r") is .Some(.Ok(value)) { value } else { -1 }
+    let first = if e.temp_value(given, "r") is .Some(.Ok(value)) { value } else { -1 }
     e.description_random_temp(given, sample_items("x = { var = r min = 10 max = 10000 integer = yes }")[0], ger)?
-    let second = if e.temp_value("r") is .Some(.Ok(value)) { value } else { -1 }
+    let second = if e.temp_value(given, "r") is .Some(.Ok(value)) { value } else { -1 }
     assert first >= 1_000_000 && first <= 1_000_000_000 && first % 100_000 == 0 && second >= 1_000_000 && second != first
 }
 
@@ -121,7 +121,7 @@ test "a character's name comes before a number of the same spelling" {
 test "what the world says without a trigger" {
     let rows = sample_rows()
     let known: record.tables.domains.politics.ResearchTechnologyRow = blank(11, 5)
-    rows.research_technologies.push(known)
+    rows.research_technologies = Research.of([known])
     let world = World.of(rows)
     let notes = Notes.new()
     assert (world.research_status(mut notes, GER, 5) ?? false) && !(world.research_status(mut notes, GER, 6) ?? true) && !(world.research_status(mut notes, ENG, 5) ?? true)
