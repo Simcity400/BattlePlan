@@ -38,7 +38,7 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
     } else if index != 0 { fail Broken {} }
     let kind = u32_at(file, start)?
     if kind != TRUE_TYPE && kind != TRUE && kind != OTTO { fail Broken {} }
-    let count = u16_at(file, start + 4)?.to_u64()
+    let count = u16_at(part(file, start, 12)?, 4)?.to_u64()
     let list = part(file, start + 12, count * 16) ?? file[0..0]
     // The draft table for letters put together from varying parts. Without its rules those letters would be invisible, so such a
     // font is refused and another one draws the text.

@@ -79,6 +79,22 @@ fn read_part(data: [u8], mut at: u64) -> Part fails { Broken } {
     one
 }
 
+/// Which glyphs the parts are, with their flags. Here a last part counts whose numbers are cut off: whoever asks how large a glyph is
+/// has to find it.
+fn part_names(data: [u8]) -> Vec<(u32, u16)> {
+    let found: Vec<(u32, u16)> = []
+    let at: u64 = 10
+    loop {
+        let flags = u16_at(data, at) ?? { break }
+        let glyph = u16_at(data, at + 2) ?? { break }
+        found.push((glyph.to_u32(), flags))
+        if flags & MORE == 0 { break }
+        at += if flags & WORDS != 0 { 8 } else { 6 }
+        at += if flags & SCALED != 0 { 2 } else if flags & SCALED_BOTH != 0 { 4 } else if flags & TURNED != 0 { 8 } else { 0 }
+    }
+    found
+}
+
 fn points_in(data: [u8]) -> u64 {
     let contours = (i16_at(data, 0) ?? 0).to_u64()
     if contours == 0 || contours > 0x7fff { return 0 }
@@ -93,11 +109,11 @@ fn Font.count_points(font: Font, glyph: u32, depth: u32, mut parts: u32) -> u64 
     if depth > DEEPEST { fail Broken {} }
     if i16_at(data, 0)? >= 0 { return points_in(data) }
     let sum: u64 = 0
-    for one in parts_of(data) {
-        if font.glyph_data(one.glyph)?.len() == 0 { continue }
+    for (one, _) in part_names(data) {
+        if font.glyph_data(one)?.len() == 0 { continue }
         parts += 1
         if parts > MOST_PARTS { fail Broken {} }
-        let more = font.count_points(one.glyph, depth + 1, mut parts)?
+        let more = font.count_points(one, depth + 1, mut parts)?
         sum += more
         if sum > MOST_POINTS { fail Broken {} }
     }
@@ -110,10 +126,10 @@ fn metrics_glyph(font: Font, glyph: u32, depth: u32) -> (u32, u64) fails { Broke
     let data = font.glyph_data(glyph)?
     if data.len() == 0 { return (glyph, 0) }
     if i16_at(data, 0)? >= 0 { return (glyph, points_in(data)) }
-    let parts = parts_of(data)
-    let own = glyph
-    for one in parts { if one.flags & OWN_METRICS != 0 { own = one.glyph } }
-    if own == glyph { (glyph, parts.len()) } else { metrics_glyph(font, own, depth + 1)? }
+    let parts = part_names(data)
+    let own: Option<u32> = .None
+    for (one, flags) in parts { if flags & OWN_METRICS != 0 { own = .Some(one) } }
+    if own is .Some(own) { metrics_glyph(font, own, depth + 1)? } else { (glyph, parts.len()) }
 }
 
 /// Adds the outline of a glyph to `path`. What was drawn before a fault stays, as in the Rust app.

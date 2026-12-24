@@ -183,6 +183,10 @@ fn fonts(kind: u64) -> (&'static str, egui::FontDefinitions, &'static [&'static 
             let families: scene_text::Families = [own("Manrope"), own("IBM Plex Sans Condensed"), None, own("IBM Plex Mono"), own("Space Mono")];
             ("app|Manrope|IBM_Plex_Sans_Condensed|-|IBM_Plex_Mono|Space_Mono", app_base::style::fonts_for(&families, Some(&scene_text::Catalogue::bundled_shared())), &["proportional", "monospace", "display", "tables", "diagnostics", "figures"])
         }
+        2 => {
+            let families: scene_text::Families = [own("Space Grotesk"), own("Fraunces"), own("Space Grotesk"), None, own("Fraunces")];
+            ("app|Space_Grotesk|Fraunces|Space_Grotesk|-|Fraunces", app_base::style::fonts_for(&families, Some(&scene_text::Catalogue::bundled_shared())), &["proportional", "monospace", "display", "tables", "diagnostics", "figures"])
+        }
         _ => ("app", app_base::style::fonts(), &["proportional", "proportional", "monospace", "display", "figures"]),
     }
 }
@@ -190,7 +194,7 @@ fn fonts(kind: u64) -> (&'static str, egui::FontDefinitions, &'static [&'static 
 pub fn all(to: &mut Record, seed: u32, count: u32) {
     for number in 0..count {
         let mut r = Random((u64::from(seed) << 32) | u64::from(number));
-        let (name, definitions, families) = fonts(r.below(4));
+        let (name, definitions, families) = fonts(r.below(5));
         let (scale, _) = r.one(&crate::surfaces::SCALES);
         let side = r.one(&[2048, 2048, 16384]);
         let scale = if r.below(6) == 0 { 0.6 + r.share() * 2.4 } else { scale };
@@ -220,11 +224,27 @@ pub fn all(to: &mut Record, seed: u32, count: u32) {
     }
 }
 
-pub fn texts(to: &mut Record, list: &str, seed: u32) {
+fn fonts_with(file: &str, index: u32) -> egui::FontDefinitions {
+    let mut definitions = app_base::style::fonts();
+    let data = egui::FontData { index, ..egui::FontData::from_owned(std::fs::read(file).expect("read the font")) };
+    definitions.font_data.insert("chosen".to_owned(), Arc::new(data));
+    for list in definitions.families.values_mut() {
+        list.insert(0, "chosen".to_owned());
+    }
+    definitions
+}
+
+pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>) {
     let words: Vec<String> = std::fs::read_to_string(list).expect("read the texts").lines().map(str::to_owned).collect();
     let mut r = Random(u64::from(seed) << 40);
     for (number, some) in words.chunks(40).enumerate() {
-        let (name, definitions, families) = fonts(r.below(4));
+        let (name, definitions, families) = match font {
+            Some((file, index)) => (format!("file|{index}|{file}"), fonts_with(file, index), &["proportional", "monospace", "figures"][..]),
+            None => {
+                let (name, definitions, families) = fonts(r.below(5));
+                (name.to_owned(), definitions, families)
+            }
+        };
         let (scale, _) = r.one(&crate::surfaces::SCALES);
         let mut laid = egui::epaint::text::Fonts::new(Default::default(), definitions.clone());
         let shapes = some
@@ -238,6 +258,6 @@ pub fn texts(to: &mut Record, list: &str, seed: u32) {
                 ClippedShape { clip_rect: everywhere(), shape: Shape::Text(TextShape::new(r.at(), galley, Color32::from_rgb(9, 8, 7))) }
             })
             .collect();
-        to.scene(&Scene { name: &format!("texts {seed} {number}"), fonts: name, definitions: &definitions, scale, side: 2048, selected: None }, shapes);
+        to.scene(&Scene { name: &format!("texts {seed} {number}"), fonts: &name, definitions: &definitions, scale, side: 2048, selected: None }, shapes);
     }
 }

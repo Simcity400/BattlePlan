@@ -5,8 +5,9 @@ namespace draw.shapes
 /// One face of a font file.
 pub struct FontFile { pub file: Vec<u8>, pub index: u32 = 0 }
 
-/// A theme's own fonts, or those a user chose. `.None` means the app's.
-pub struct OwnFonts { pub interface: Option<FontFile> = .None, pub display: Option<FontFile> = .None, pub tables: Option<FontFile> = .None, pub diagnostics: Option<FontFile> = .None, pub figures: Option<FontFile> = .None }
+/// A theme's own fonts, or those a user chose, and which of them each family takes. One that several take stands here once.
+/// `.None` means the app's.
+pub struct OwnFonts { pub fonts: Vec<FontFile> = [], pub interface: Option<u32> = .None, pub display: Option<u32> = .None, pub tables: Option<u32> = .None, pub diagnostics: Option<u32> = .None, pub figures: Option<u32> = .None }
 
 /// What a face says of itself. Sizes are in its own units.
 struct Face {
@@ -72,18 +73,16 @@ pub fn Letters.of_app(move own: OwnFonts, resort: [FontFile], side: u32) -> Lett
         inter.push(faces.len().to_u16())
         faces.push(move face)
     }
-    let OwnFonts { interface, display, tables, diagnostics, figures } = move own
-    let interface = add_chosen(mut faces, move interface)
-    let display = add_chosen(mut faces, move display)
-    let tables = add_chosen(mut faces, move tables)
-    let diagnostics = add_chosen(mut faces, move diagnostics)
-    let figures = add_chosen(mut faces, move figures)
-    let level: Vec<u16> = if glyph.fonts.tabular_inter() is .Some(file) { add_chosen(mut faces, .Some(FontFile { file })) } else { [] }
+    let OwnFonts { fonts, interface, display, tables, diagnostics, figures } = move own
+    let chosen: Vec<Vec<u16>> = []
+    Vec.drain_with(move fonts) { move font => chosen.push(add_one(mut faces, move font)) }
+    let interface = first_of(chosen, interface)
+    let level: Vec<u16> = if glyph.fonts.tabular_inter() is .Some(file) { add_one(mut faces, FontFile { file }) } else { [] }
     let last = add_own(mut faces)
     let resort = add_resort(mut faces, resort)
     let plain = chained([inter, [last[1], last[2], last[3]], resort])
     let mono = chained([level, inter, last, resort])
-    let lists: Vec<Vec<u16>> = [chained([interface, plain]), chained([interface, mono]), chained([display, plain]), chained([tables, plain]), chained([diagnostics, mono]), chained([figures, mono])]
+    let lists: Vec<Vec<u16>> = [chained([interface, plain]), chained([interface, mono]), chained([first_of(chosen, display), plain]), chained([first_of(chosen, tables), plain]), chained([first_of(chosen, diagnostics), mono]), chained([first_of(chosen, figures), mono])]
     letters_of(faces, lists, side)
 }
 /// The recorder's own window has Inter alone, and one list for all.
@@ -114,15 +113,19 @@ fn add_own(mut faces: Vec<Face>) -> Vec<u16> {
     }
     [first, first + 1, first + 2, first + 3]
 }
-fn add_chosen(mut faces: Vec<Face>, move font: Option<FontFile>) -> Vec<u16> {
-    let .Some(font) = move font else { return [] }
+/// Nothing for a font that can't be read.
+fn add_one(mut faces: Vec<Face>, move font: FontFile) -> Vec<u16> {
     let .Some(face) = face_of(move font, 1.0, false) else { return [] }
     faces.push(move face)
     [(faces.len() - 1).to_u16()]
 }
+fn first_of(chosen: Vec<Vec<u16>>, which: Option<u32>) -> Vec<u16> {
+    let .Some(i) = which else { return [] }
+    if i.to_u64() < chosen.len() { chosen[i.to_u64()].clone() } else { [] }
+}
 fn add_resort(mut faces: Vec<Face>, fonts: [FontFile]) -> Vec<u16> {
     let found: Vec<u16> = []
-    for font in fonts { for at in add_chosen(mut faces, .Some(FontFile { file: font.file.clone(), index: font.index })) { found.push(at) } }
+    for font in fonts { for at in add_one(mut faces, FontFile { file: font.file.clone(), index: font.index }) { found.push(at) } }
     found
 }
 fn chained(parts: [[u16]]) -> Vec<u16> {

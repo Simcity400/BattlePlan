@@ -61,7 +61,12 @@ fn main() {
         }
         ["texts", list, seed, shapes, answers] => {
             let mut to = record::Record::default();
-            made_up::texts(&mut to, list, number(seed));
+            made_up::texts(&mut to, list, number(seed), None);
+            to.save(shapes, answers);
+        }
+        ["texts", list, seed, shapes, answers, font, index] => {
+            let mut to = record::Record::default();
+            made_up::texts(&mut to, list, number(seed), Some((font, number(index))));
             to.save(shapes, answers);
         }
         _ => {

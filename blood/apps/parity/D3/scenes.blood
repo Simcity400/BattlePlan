@@ -142,24 +142,33 @@ fn put_laid(mut out: std.bytes.Bytes, laid: draw.shapes.Laid) {
 }
 fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
-/// `app`, `recorder`, or `app|` and five names, `-` for none.
-fn letters_for(fonts: str, side: u32) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz } {
+/// `app`, `recorder`, `app|` and five names, `-` for none, or `file|`, the number of a face and a file for all five.
+fn letters_for(fonts: str, side: u32) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
     if fonts == "recorder" { return draw.shapes.Letters.of_recorder([], side) }
     let names = std.text.split(fonts, "|")
-    let own: Vec<Option<draw.shapes.FontFile>> = []
-    for i in 1..6u64 {
-        let found: Option<draw.shapes.FontFile> = .None
-        if i < names.len() {
-            for face in 0..glyph.fonts.THEME_FACES { if found is .None && std.text.replace(glyph.fonts.theme_family(face), " ", "_") == names[i] { found = .Some(draw.shapes.FontFile { file: glyph.fonts.theme_face(face) }) } }
-        }
-        own.push(move found)
+    if names[0] == "file" && names.len() == 3 {
+        let file = draw.shapes.FontFile { file: std.sys.Fs.read(names[2])?, index: number(names[1])? }
+        return draw.shapes.Letters.of_app(draw.shapes.OwnFonts { fonts: [move file], interface: .Some(0), display: .Some(0), tables: .Some(0), diagnostics: .Some(0), figures: .Some(0) }, [], side)
     }
-    let figures = own.pop() ?? .None
-    let diagnostics = own.pop() ?? .None
-    let tables = own.pop() ?? .None
-    let display = own.pop() ?? .None
-    let interface = own.pop() ?? .None
-    draw.shapes.Letters.of_app(draw.shapes.OwnFonts { interface, display, tables, diagnostics, figures }, [], side)
+    let files: Vec<draw.shapes.FontFile> = []
+    let faces: Vec<u32> = []
+    let own: Vec<Option<u32>> = []
+    for i in 1..6u64 {
+        let found: Option<u32> = .None
+        if i < names.len() {
+            for face in 0..glyph.fonts.THEME_FACES {
+                if found is .Some(_) || std.text.replace(glyph.fonts.theme_family(face), " ", "_") != names[i] { continue }
+                for k in 0..faces.len() { if faces[k] == face { found = .Some(k.to_u32()) } }
+                if found is .None {
+                    found = .Some(files.len().to_u32())
+                    faces.push(face)
+                    files.push(draw.shapes.FontFile { file: glyph.fonts.theme_face(face) })
+                }
+            }
+        }
+        own.push(found)
+    }
+    draw.shapes.Letters.of_app(draw.shapes.OwnFonts { fonts: move files, interface: own[0], display: own[1], tables: own[2], diagnostics: own[3], figures: own[4] }, [], side)
 }
 
 fn Reader.shape(mut r: Reader, mut letters: draw.shapes.Letters, scale: f32, mut out: std.bytes.Bytes) -> draw.shapes.Shape needs { glyph.shape.HarfBuzz } fails { Fault } {
@@ -229,7 +238,7 @@ fn Reader.shape(mut r: Reader, mut letters: draw.shapes.Letters, scale: f32, mut
     }
 }
 
-fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.shape.HarfBuzz } fails { Fault } {
+fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let head = Reader { words: std.text.split(lines[0], " "), at: 1 }
     let name = head.word()?
@@ -237,7 +246,7 @@ fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.s
     let side = head.count()?
     let scale = head.float()?
     out.push_str("scene $name\n")
-    let letters = letters_for(fonts, side)
+    let letters = letters_for(fonts, side)?
     let shapes: Vec<(draw.marks.Rect, draw.shapes.Shape)> = []
     for line in lines[1..] {
         let r = Reader { words: std.text.split(line, " "), at: 1 }
