@@ -107,6 +107,7 @@ test "what a run lacks is worked out once it has ended" {
         defer unpacker.close()
         let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
         defer on.close()
+        assert wants_rules(on)
         let stop = record.write.Stop.new()
         let worked = work_out(on, .Some(RULES), stop)?
         assert worked.tables.len() == facts.all.FINDINGS.len() && worked.looks.len() == 1 && worked.looks[0].0 == record.looks.section_of(0)
@@ -121,7 +122,7 @@ test "what a run lacks is worked out once it has ended" {
         assert added.found.len() == facts.all.FINDINGS.len() && added.named.len() == 1 && !added.saves
         let going = record.file.Recording.open_runs("b", .Today, mut unpacker)?
         defer going.close()
-        assert work_out(going, .Some(RULES), stop)?.is_empty()
+        assert work_out(going, .Some(RULES), stop)?.is_empty() && !wants_rules(going)
         stop.ask()
         assert (try work_out(on, .Some(RULES), stop)) is .Err(.Stopped)
     }
@@ -147,6 +148,13 @@ test "the pass lays a recording of ours out once, and then there is nothing to d
         assert std.sys.Fs.stat(path)?.modified == day && !std.sys.Fs.exists(unfinished_path(path))?
         assert treat(path, .Some(RULES), never) == .Already && treat(path, .None, never) == .Already
         assert std.sys.Fs.read(path)? == after
+        {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            assert !wants_rules(on)
+        }
         // So short that not every finding has room.
         let short = std.path.join(folder.path(), "short.battleplan")
         write_recording(short, 60, .Saved, true)?

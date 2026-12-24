@@ -29,10 +29,44 @@ pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fail
     record.looks.Rules.of(numbers)
 }
 
+/// Whether a run that ended has no looks that count. Only then is it worth asking for `rules_of` before `treat`: mounting the game's files
+/// takes longer than all that a recording costs which needs nothing.
+pub fn wants_rules(on: record.file.Recording) -> bool needs { record.file.Reading } {
+    let unpacker = on.container.unpacker()
+    let wants = false
+    for at in 0..on.runs.len() {
+        if !on.runs[at].directory.finished { continue }
+        if !has_looks(on, at, mut unpacker) {
+            wants = true
+            break
+        }
+    }
+    unpacker.close()
+    wants
+}
+
+/// Whether the looks of a run count for the numbers that they say they were made with. A recording carries its game along, so those are
+/// its own.
+priv fn has_looks(on: record.file.Recording, run: u64, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+    let read = try on.container.named(record.looks.section_of(on.runs[run].directory.run), mut unpacker)
+    let .Ok(.Some(raw)) = read else { return false }
+    let told = try numbers_told(raw)
+    if told is .Ok(rules) { record.looks.held_for(on, run, rules, mut unpacker) is .Some(_) } else { false }
+}
+
+/// They stand behind the version (`record.looks.Looks.encode`). When that changes, `held_for` knows nothing of what is read here.
+priv fn numbers_told(raw: [u8]) -> record.looks.Rules fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    let _version = c.varint()?
+    let numbers: [i64; 6] = [0; 6]
+    for at in 0..6u64 { numbers[at] = c.zigzag()? }
+    record.looks.Rules.of(numbers)
+}
+
 /// The rules of a recording that is open: out of the game files that it carries, or out of the installation that it names, which
 /// `options` says the place of. Mounts the content and reads the game's defines, once for each recording.
 ///
-///     let rules = (try recorder.after.rules_of(on, options)).ok()
+///     let rules = if recorder.after.wants_rules(on) { (try recorder.after.rules_of(on, options)).ok() } else { .None }
 ///     let outcome = recorder.after.treat(path, rules, stop)
 pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } {
     let unpacker = on.container.unpacker()
