@@ -43,8 +43,8 @@ priv fn FigureDefines.read(defines: content.defines_values.Defines) -> FigureDef
 @derive(Eq)
 pub enum EntitySource {
     Shown
-    /// A visual mod has it in a file that does not read, and the recording's own files have it whole.
-    Recorded
+    /// A visual mod has it in a file that does not read (why), and the recording's own files have it whole.
+    Recorded(str)
     /// Why it cannot be drawn: a file that does not read may declare it, or what hangs on it.
     Unreadable(str)
 }
@@ -81,8 +81,9 @@ priv fn read_figures(models: map.world.Models, below: Option<view map.world.Mode
 }
 priv fn source_of(roster: content.map.mesh.descriptors.Roster, below: Option<view map.world.Models>, name: str) -> EntitySource {
     let .Some((reached, path)) = roster.unreadable_attachment(name) else { return .Shown }
-    if below is .Some(own) && own.roster.has_entity(name) && own.roster.unreadable_attachment(name) is .None { return .Recorded }
-    .Unreadable("entity $name reaches $reached, whose declaration is undecided after unreadable descriptor $path")
+    let why = "entity $name reaches $reached, whose declaration is undecided after unreadable descriptor $path"
+    if below is .Some(own) && own.roster.has_entity(name) && own.roster.unreadable_attachment(name) is .None { return .Recorded(why) }
+    .Unreadable(why)
 }
 
 /// Reads names and rules, no mesh. Beside the first picture, not before it.
@@ -156,17 +157,20 @@ pub enum Level { Template, Variant, Graphics, Conventional, Cosmetic, Tag, Cultu
 /// What an entity is called for a country and a kind of unit. An empty prefix gives the bare name.
 fn entity_name(prefix: str, key: str) -> str { if prefix.is_empty() { "${key}_entity" } else { "${prefix}_${key}_entity" } }
 
+/// Adds a prefix that is there and not in the list yet.
+priv fn put_prefix(mut prefixes: Vec<(Level, str)>, level: Level, own: Option<str>) {
+    if own is .Some(prefix) && !prefix.is_empty() && !prefixes.any({ held => held.1 == prefix }) { prefixes.push((level, prefix.clone())) }
+}
+
 /// The names under which the game looks for the model of a kind of unit, in its order (Rust: `unit_models::candidates`). For the preview in
 /// the designers (N2). It makes texts: for a window, not for a picture.
 pub fn model_names(cosmetic: Option<str>, tag: Option<str>, culture: Option<str>, key: str, sprite: Option<str>) -> Vec<(Level, str)> {
     let prefixes: Vec<(Level, str)> = []
-    for (level, own) in [(Level.Cosmetic, cosmetic), (Level.Tag, tag), (Level.Culture, culture)] {
-        let .Some(prefix) = own else { continue }
-        if prefix.is_empty() || prefixes.any({ held => held.1 == prefix }) { continue }
-        prefixes.push((level, prefix))
-    }
+    put_prefix(mut prefixes, .Cosmetic, cosmetic)
+    put_prefix(mut prefixes, .Tag, tag)
+    put_prefix(mut prefixes, .Culture, culture)
     let keys: Vec<str> = [key.clone()]
-    if sprite is .Some(own) && own != key { keys.push(own) }
+    if sprite is .Some(own) && own != key { keys.push(own.clone()) }
     // A country without a culture of its own looks for a name that begins with the line between the two words.
     let (no_cosmetic, no_culture) = (cosmetic == .Some(""), culture == .Some(""))
     let out: Vec<(Level, str)> = []
@@ -241,7 +245,7 @@ pub fn ModelReport.absorb(mut report: ModelReport, other: ModelReport) {
 
 /// The app's lines, in its order. `stock` tells of the models that could not be loaded.
 pub fn ModelReport.lines(report: ModelReport, choices: Choices, stock: Option<view Stock>) -> Vec<str> {
-    let reasons: Vec<(str, u32)> = [(choices.reason(own.0).clone(), own.1) for own in report.reasons]
+    let reasons: Vec<(str, u32)> = [(choices.reason(own.0).to_owned(), own.1) for own in report.reasons]
     reasons.sort()
     let out: Vec<str> = ["Unit models: no model for ${own.1} stacks: ${own.0}." for own in reasons]
     // The blanks stand in the app's own line.

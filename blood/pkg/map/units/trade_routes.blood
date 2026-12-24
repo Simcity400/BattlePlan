@@ -590,7 +590,7 @@ priv fn TradeRoom.order_lines(mut room: TradeRoom, hour: map.hour.Hour, mut refu
         kept += 1
     }
     room.lines.truncate(kept)
-    room.lines.sort_by { a, b => a.trade.rank().cmp(b.trade.rank()).then(a.order.cmp(b.order)) }
+    room.lines.sort_by { a, b => a.trade.rank().cmp(b.trade.rank()).then(a.order.0.cmp(b.order.0)).then(a.order.1.cmp(b.order.1)) }
 }
 priv fn TradeRoom.read_exchanges(mut room: TradeRoom, hour: map.hour.Hour) fails { map.hour.Withheld } {
     room.exchanges.clear()
@@ -746,6 +746,7 @@ priv fn TradeRoutes.put_ribbon(mut routes: TradeRoutes, at: u64, line: LineRow, 
     let size = kind.size_of(routes.shapes.lines[at].drawn.len())
     let ribbon = map.view.ribbons.Ribbon.plain(arrow, .TradeRoute, size, color)
     ribbon.second = defines.hotspot_color
+    ribbon.cut = if kind.culling != 0 { 1.0f32 } else { 0.0f32 }
     if routes.ribbons.add(types, first, ribbon) is .None { return false }
     routes.ribbons.variants.append_copy(routes.shapes.lines[at].variants)
     let place = routes.lines.len().to_u32()

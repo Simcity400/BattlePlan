@@ -468,8 +468,7 @@ pub fn RangeRings.of_wings(mut rings: RangeRings, given: RangeGiven, wings: [u64
 priv fn RangeRings.add_wings(mut rings: RangeRings, given: RangeGiven, wings: [u64], state: Option<u32>) fails { map.hour.Withheld } {
     let frame = map.reads.frame_of(given.hour, RING_READS)?
     let sources = map.reads.air.FrameSources.read(frame) catch { refused => fail from_record(refused) }
-    let witnesses = registry_of(given.hour, "air range base registry is incomplete")
-    let known = try witnesses
+    let known = try registry_of(given.hour, "air range base registry is incomplete")
     if state is .None && known is .Err(refused) { fail refused.clone() }
     let spots: Vec<RingSpot> = []
     for id in wings {
@@ -562,7 +561,7 @@ pub fn RangeRings.of_forces(mut rings: RangeRings, given: RangeGiven, forces: [u
     let failed = false
     let asked = try CarrierBook.read(given.hour)
     for force in forces {
-        let found = match asked { .Ok(book) => try book.spots(given, force, mut spots), .Err(refused) => .Err(withheld("hovered carrier ranges: ${refused.why}")) }
+        let found: Result<Option<u64>, map.hour.Withheld> = match asked { .Ok(book) => try book.spots(given, force, mut spots), .Err(refused) => .Err(withheld("hovered carrier ranges: ${refused.why}")) }
         match found {
             .Ok(base) => if base is .Some(own) { put_once(mut rings.bases, own) }
             .Err(refused) => {
