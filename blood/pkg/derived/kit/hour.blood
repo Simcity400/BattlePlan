@@ -1,0 +1,153 @@
+/// The hour as a writer sees it: the tables, and what changed in them.
+namespace derived.kit
+
+pub struct Hour {
+    pub branch: u64
+    pub hour: i32
+    /// The first hour of the run.
+    pub first: bool
+    /// The writer did not run in the hour before, so it can't build on what it knows of it.
+    pub fresh: bool
+    /// The numbers of the texts that the writer asks for.
+    pub strings: [u32]
+    pub definitions: view Definitions
+    priv store: view record.columnar.store.Store
+    /// The writer's own tables. While it runs their rows are in `Rows`.
+    priv own: [Output]
+}
+
+pub const NONE: u64 = record.columnar.table.NONE
+
+pub fn Hour.new(store: record.columnar.store.Store, definitions: Definitions, strings: [u32], own: [Output], branch: u64, hour: i32, first: bool, fresh: bool) -> Hour from { store, definitions, strings, own } {
+    Hour { branch, hour, first, fresh, strings, definitions, store, own }
+}
+
+/// Everything the store keeps about a table. A writer's own table has its rows in `Rows.table` and may not be asked for here.
+pub fn Hour.held(hour: Hour, table: record.tables.Table) -> view record.columnar.store.Held from { hour } {
+    for output in hour.own { assert output.table() != table }
+    hour.store.tables[table.id().to_u64()]
+}
+
+/// The rows of a table, or those that the hour appended to a log.
+pub fn Hour.table(hour: Hour, table: record.tables.Table) -> view record.columnar.table.Table from { hour } {
+    for output in hour.own { assert output.table() != table }
+    hour.store.rows(table.id().to_u64())
+}
+
+pub fn Hour.changes(hour: Hour, table: record.tables.Table) -> view record.columnar.store.Changes from { hour } {
+    for output in hour.own { assert output.table() != table }
+    hour.store.tables[table.id().to_u64()].changes
+}
+
+pub fn Hour.is_complete(hour: Hour, table: record.tables.Table) -> bool { hour.held(table).status == .Complete }
+
+/// Whether the hour read the table.
+pub fn Hour.was_read(hour: Hour, table: record.tables.Table) -> bool { hour.held(table).sampled == .Some(hour.hour) }
+
+/// Whether a row came or went, or one of these columns was written. In the first hour of a run: whether there is a row.
+pub fn Hour.wrote(hour: Hour, table: record.tables.Table, columns: u64) -> bool {
+    let changes = hour.changes(table)
+    if changes.whole { return hour.table(table).rows() != 0 }
+    changes_any(changes, columns)
+}
+
+/// Whether a row came or went, or one of these columns was written, in an hour that is not the first of its run.
+fn changes_any(changes: record.columnar.store.Changes, columns: u64) -> bool {
+    if !changes.inserted.is_empty() || !changes.deleted.is_empty() { return true }
+    for column in changes.columns { if columns >> column.to_u64() & 1 == 1 && !changes.written(column.to_u64()).is_empty() { return true } }
+    false
+}
+
+/// The slots of the rows of which one of these columns was written, rising, then those of the new rows, rising.
+pub fn Hour.written_rows(hour: Hour, table: record.tables.Table, columns: u64) -> Vec<u32> {
+    let changes = hour.changes(table)
+    let slots: Vec<u32> = []
+    if changes.whole {
+        for slot in slots_of(hour.table(table)) { slots.push(slot.to_u32()) }
+        return slots
+    }
+    for column in changes.columns { if columns >> column.to_u64() & 1 == 1 { for slot in changes.written(column.to_u64()) { slots.push(slot) } } }
+    slots.sort_unstable()
+    slots.dedup()
+    slots.append_copy(changes.inserted)
+    slots
+}
+
+/// The keys of the rows that `written_rows` gives, then of those that went.
+pub fn Hour.edited_keys(hour: Hour, table: record.tables.Table, columns: u64) -> Vec<uint.U128> {
+    let rows = hour.table(table)
+    let keys = [rows.key(slot.to_u64()) for slot in hour.written_rows(table, columns)]
+    for gone in hour.changes(table).deleted { keys.push(gone.key) }
+    keys
+}
+
+/// A text of the run by its number.
+pub fn Hour.text(hour: Hour, id: u32) -> Option<[u8]> from { hour } { hour.store.strings.get(id) }
+
+/// The number of a word of the game that our code means by its number, once the words that were read this hour prove that
+/// this build of the game gives it that number.
+pub fn Hour.fixed(hour: Hour, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } {
+    let rows = hour.table(.LexicalTokens)
+    let slot = if hour.is_complete(.LexicalTokens) { rows.find(uint.U128.from_u64(token.id().to_u64())) } else { NONE }
+    let spelling: Option<[u8]> = if slot == NONE { .None } else { hour.text_in(rows, slot, 0) }
+    let .Some(word) = spelling else { fail record.Invalid { why: token.unproven() } }
+    if !token.spells(word) { fail record.Invalid { why: token.mismatch() } }
+    token.id()
+}
+
+/// The text in a cell.
+pub fn Hour.text_in(hour: Hour, rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<[u8]> from { hour } {
+    if rows.value(slot, column) is .Text(id) { hour.text(id) } else { .None }
+}
+
+/// A row with the columns of `mask`. The others are blank.
+pub fn Hour.row<T: record.rows.Row>(hour: Hour, rows: record.columnar.table.Table, slot: u64, mask: u64) -> T from {} fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    for column in 0..rows.columns.len() {
+        if mask >> column & 1 == 0 {
+            cells.push(.Absent, 0)
+            continue
+        }
+        match rows.value(slot, column) {
+            .Unrecorded => cells.push(.Unrecorded, 0)
+            .Missing => cells.push(.Missing, 0)
+            .Number(number) => cells.push_number(number)
+            .Text(id) => {
+                let .Some(text) = hour.text(id) else { fail record.Invalid { why: "A text cell names a string the store does not hold" } }
+                cells.push_bytes(text)
+            }
+            .List(bytes) => cells.push_bytes(bytes)
+        }
+    }
+    record.rows.row_from_cells<T>(rows.key(slot), mask & record.rows.full_mask(rows.columns.len()), cells)?
+}
+
+/// The row of a key, if the table has it.
+pub fn Hour.row_of<T: record.rows.Row>(hour: Hour, rows: record.columnar.table.Table, key: uint.U128, mask: u64) -> Option<T> from {} fails { record.Invalid } {
+    let slot = rows.find(key)
+    if slot == NONE { return .None }
+    .Some(hour.row<T>(rows, slot, mask)?)
+}
+
+/// The slots of the rows, rising: `for slot in derived.kit.slots_of(rows) { .. }`.
+pub struct Slots { priv rows: view record.columnar.table.Table, priv next: u64 }
+
+pub fn slots_of(rows: record.columnar.table.Table) -> Slots from { rows } { Slots { rows, next: 0 } }
+
+impl std.Iter<u64> for Slots {
+    fn next(mut slots: Slots) -> Option<u64> {
+        let slot = slots.rows.next(slots.next)
+        if slot == NONE { return .None }
+        slots.next = slot + 1
+        .Some(slot)
+    }
+}
+
+/// The number in a cell, unless it is missing or not recorded. One of U64 stands here as its bits.
+pub fn number(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<i64> { number_of(rows.value(slot, column)) }
+
+pub fn number_of(value: record.columnar.table.Value) -> Option<i64> { if value is .Number(number) { .Some(number) } else { .None } }
+
+/// The keys of all rows.
+pub fn keys_of(rows: record.columnar.table.Table) -> Vec<uint.U128> { [rows.key(slot) for slot in slots_of(rows)] }
+

@@ -1,3 +1,4 @@
+/// The game's texts in one language.
 namespace content.texts.localisation
 
 @derive(Eq)
@@ -6,8 +7,17 @@ pub struct Localisation {
     pub logged: Vec<str>
     pub refused: Vec<str>
     pub duplicates: Vec<str>
+    /// Every key and value, one after the other.
+    priv texts: str
+    /// Sorted by key: where in `texts` a key begins, its value begins and its value ends.
+    priv rows: Vec<(u32, u32, u32)>
+    /// Texts that are not known, and why, sorted by key. The empty key stands for every text that is missing.
+    priv withheld: Vec<(str, str)>
+    /// `WITHHELD_TEXT`, kept here so that `get` can lend it.
+    priv placeholder: str
 }
 
+/// What a caller puts in place of `$NAME$`. A float is given by its bits.
 @derive(Eq)
 pub enum Argument {
     Text(str)
@@ -46,30 +56,615 @@ pub enum View {
     Scripted
 }
 
-pub const WITHHELD_TEXT: str = "\u{2039}withheld\u{203a}"
 
-pub fn format_scripted_variable(value: i64, format: Option<Vec<u8>>) -> str { sys.missing() }
-pub fn argument_format(template: str, name: str) -> Option<view str> from { template, name } { sys.missing() }
-pub fn crt_case_text(text: str, upper: bool, first_only: bool) -> str { sys.missing() }
-pub fn scripted(text: str, r#view: View, offline: bool) -> (str, Option<view str>) from { text } fails { content.Refused } { sys.missing() }
-pub fn localised(localisation: Localisation, key: str, r#view: View) -> str fails { content.Refused } { sys.missing() }
-pub fn plain_text(text: str) -> str fails { content.Refused } { sys.missing() }
-pub fn display_text(bytes: [u8]) -> str fails { content.Refused } { sys.missing() }
-pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn observe_files(layers: content.layers.Layers, language: str) needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn icon_lookup(name: str) -> ([Vec<u8>; 2], Option<i32>) from { name } { sys.missing() }
-pub fn Localisation.packed(move localisation: Localisation) -> Localisation fails { content.Failure } { sys.missing() }
-pub fn Localisation.get(localisation: Localisation, key: str) -> Option<view str> from { localisation, key } { sys.missing() }
-pub fn Localisation.withholds_any(localisation: Localisation) -> bool { sys.missing() }
-pub fn Localisation.defines(localisation: Localisation, key: str) -> bool { sys.missing() }
-pub fn Localisation.reaches_withheld(localisation: Localisation, key: str) -> bool { sys.missing() }
-pub fn Localisation.withheld(localisation: Localisation, key: str) -> Option<view str> from { localisation, key } { sys.missing() }
-pub fn Localisation.len(localisation: Localisation) -> u64 { sys.missing() }
-pub fn Localisation.is_empty(localisation: Localisation) -> bool { sys.missing() }
-pub fn Localisation.iter(localisation: Localisation) -> Vec<(view str, view str)> from { localisation } { sys.missing() }
-pub fn Localisation.keep(localisation: Localisation, mut out: Vec<u8>) { sys.missing() }
-pub fn Localisation.localise(localisation: Localisation, key: [u8]) -> str fails { Unlocalised } { sys.missing() }
-pub fn Localisation.localise_with(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> str fails { Unlocalised } { sys.missing() }
-pub fn Localisation.localise_with_fallbacks(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> (Result<str, Unlocalised>, Vec<str>) { sys.missing() }
-pub fn Localisation.localise_bytes(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> Vec<u8> fails { Unlocalised } { sys.missing() }
-pub fn Piece.describe(piece: Piece) -> str { sys.missing() }
+/// What stands where a text exists but is not known.
+pub const WITHHELD_TEXT: str = "\u{2039}withheld\u{203a}"
+/// The game puts a text together in a buffer of this size, and follows references this deep.
+priv const SUBSTITUTION_BYTES: u64 = 0x1800
+priv const SUBSTITUTION_DEPTH: u32 = 0x20
+priv const LANGUAGE_LIST: str = "localisation/languages.yml"
+
+/// A lookup made from pairs. Of equal keys the last counts.
+pub fn Localisation.from_pairs(language: str, pairs: [(str, str)]) -> Localisation fails { content.Failure } {
+    let entries: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (key, value) in pairs { entries.insert(key.clone(), store(value)) }
+    Localisation.packed_from(language, entries)?
+}
+pub fn Localisation.packed_from(language: str, entries: std.BTreeMap<str, str>) -> Localisation fails { content.Failure } {
+    let bytes: u64 = 0
+    entries.for_each { key, value => bytes += key.len() + value.len() }
+    if bytes > std.u32.MAX.to_u64() { fail content.Failure.content("the game's texts exceed 4 GiB") }
+    let all: Vec<u8> = Vec.with_capacity(bytes)
+    let rows: Vec<(u32, u32, u32)> = Vec.with_capacity(entries.len())
+    entries.for_each { key, value =>
+        let start = all.len().to_u32()
+        all.push_str(key)
+        let middle = all.len().to_u32()
+        all.push_str(value)
+        rows.push((start, middle, all.len().to_u32()))
+    }
+    Localisation { language: language.clone(), logged: [], refused: [], duplicates: [], texts: std.text.from_utf8_lossy(all), rows, withheld: [], placeholder: WITHHELD_TEXT }
+}
+
+priv fn Localisation.key_at(localisation: Localisation, at: u64) -> view str from { localisation } { localisation.texts[localisation.rows[at].0.to_u64()..localisation.rows[at].1.to_u64()] }
+priv fn Localisation.value_at(localisation: Localisation, at: u64) -> view str from { localisation } { localisation.texts[localisation.rows[at].1.to_u64()..localisation.rows[at].2.to_u64()] }
+priv fn Localisation.place(localisation: Localisation, key: str) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, localisation.rows.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if localisation.key_at(middle) < key { low = middle + 1 } else { high = middle }
+    }
+    if low < localisation.rows.len() && localisation.key_at(low) == key { .Some(low) } else { .None }
+}
+priv fn Localisation.withheld_at(localisation: Localisation, key: str) -> Option<u64> {
+    let at = std.slice.partition_point(localisation.withheld, { own => own.0 < key })
+    if at < localisation.withheld.len() && localisation.withheld[at].0 == key { .Some(at) } else { .None }
+}
+
+/// The text as it is stored, or `WITHHELD_TEXT` for one that is not known.
+pub fn Localisation.get(localisation: Localisation, key: str) -> Option<view str> from { localisation } {
+    if localisation.place(key) is .Some(at) { return .Some(localisation.value_at(at)) }
+    if localisation.withheld(key) is .Some(_) { return .Some(localisation.placeholder) }
+    .None
+}
+/// Why a text is not known.
+pub fn Localisation.withheld(localisation: Localisation, key: str) -> Option<view str> from { localisation } {
+    if key.is_empty() { return .None }
+    if localisation.withheld_at(key) is .Some(at) { return .Some(localisation.withheld[at].1) }
+    if localisation.withheld.len() > 0 && localisation.withheld[0].0.is_empty() && localisation.place(key) is .None { return .Some(localisation.withheld[0].1) }
+    .None
+}
+pub fn Localisation.withholding(move localisation: Localisation, key: str, reason: str) -> Localisation {
+    localisation.withheld.retain { own => own.0 != key }
+    localisation.withheld.push((key.clone(), reason.clone()))
+    localisation.withheld.sort()
+    localisation
+}
+pub fn Localisation.withholds_any(localisation: Localisation) -> bool { !localisation.withheld.is_empty() }
+pub fn Localisation.defines(localisation: Localisation, key: str) -> bool { localisation.place(key) is .Some(_) || !key.is_empty() && localisation.withheld_at(key) is .Some(_) }
+/// Whether the text, or one it refers to, is not known.
+pub fn Localisation.reaches_withheld(localisation: Localisation, key: str) -> bool {
+    let told = try localisation.localise(key)
+    if told is .Err(refused) { refused.cause is .Withheld(_) } else { false }
+}
+pub fn Localisation.len(localisation: Localisation) -> u64 { localisation.rows.len() }
+pub fn Localisation.is_empty(localisation: Localisation) -> bool { localisation.rows.is_empty() && localisation.withheld.is_empty() }
+/// Hands every key with its text to `visit`, sorted by key.
+pub fn Localisation.for_each(localisation: Localisation, visit: (view str, view str) -> ()) {
+    for row in localisation.rows { visit(localisation.texts[row.0.to_u64()..row.1.to_u64()], localisation.texts[row.1.to_u64()..row.2.to_u64()]) }
+}
+
+pub fn Unlocalised.why(refused: Unlocalised) -> str {
+    match refused.cause {
+        .CutInsideCharacter => "localisation ${refused.key}: the game's 0x1800-byte buffer ends inside a multi-byte character"
+        .NotText => "localisation ${refused.key}: its text is not UTF-8"
+        .Withheld(why) => "localisation ${refused.key}: $why"
+        .Float32Precision { precision } => "localisation ${refused.key}: Float32 precision $precision selects an uninitialized native format"
+    }
+}
+
+/// The game's buffer while a text is put together.
+priv struct Output {
+    bytes: Vec<u8>
+    capacity: u64
+    /// The first of the deferred arguments that the text asks for.
+    required: Option<u64>
+    /// What was missing or cut, for whoever wants to know.
+    fallbacks: Option<std.BTreeSet<str>>
+    /// Keys that add nothing, with the depths at which that is known, one bit each. Without this a text that
+    /// refers to itself twice would take forever.
+    silent: Map<Vec<u8>, u32>
+    /// Where something did not fit.
+    cuts: Vec<u64>
+    cause: Option<Cause>
+}
+priv fn Output.new(capacity: u64) -> Output { Output { bytes: [], capacity, required: .None, fallbacks: .None, silent: Map.new(), cuts: [], cause: .None } }
+priv fn Output.room(out: Output) -> u64 { out.capacity - out.bytes.len() }
+priv fn Output.full(out: Output) -> bool { out.required is .Some(_) || out.room() == 0 }
+priv fn Output.add(mut out: Output, bytes: [u8]) {
+    let taken = std.num.min(bytes.len(), out.room())
+    out.bytes.push_bytes(bytes[..taken])
+    if taken < bytes.len() { out.cuts.push(out.bytes.len()) }
+}
+/// As C's `snprintf` writes: the end of the buffer stays free, and the game puts a space there.
+priv fn Output.print(mut out: Output, text: [u8]) -> bool {
+    let room = out.room()
+    if text.len() < room {
+        out.bytes.push_bytes(text)
+        return true
+    }
+    out.bytes.push_bytes(text[..room - 1])
+    out.cuts.push(out.bytes.len())
+    out.bytes.push(' ')
+    false
+}
+priv fn Output.fallback(mut out: Output, move line: str) { if std.mem.replace(mut out.fallbacks, .None) is .Some(lines) {
+    let kept = lines.clone()
+    let _ = kept.insert(line)
+    out.fallbacks = .Some(kept)
+} }
+priv fn Output.refuse(mut out: Output, move cause: Cause) { if out.cause is .None { out.cause = .Some(cause) } }
+priv fn Output.finish(out: Output) -> str fails { Cause } {
+    if out.cause is .Some(cause) { fail cause.clone() }
+    if std.bytes.is_valid_utf8(out.bytes) { return std.text.from_utf8_lossy(out.bytes) }
+    // Of the first bytes that are no text: were they cut off, or never one?
+    let start = std.bytes.utf8_safe_prefix_len(out.bytes, out.bytes.len())
+    let at: u64 = 0
+    while at < out.bytes.len() {
+        let step = std.bytes.utf8_step(out.bytes, at) catch { std.Malformed {} => 0 }
+        if step == 0 { break }
+        at += step
+    }
+    start = at
+    for cut in out.cuts { if cut > start && begins_character(out.bytes.view_of()[start..cut]) { fail .CutInsideCharacter } }
+    fail .NotText
+}
+/// Whether these bytes are the beginning of one character and nothing else.
+priv fn begins_character(bytes: [u8]) -> bool {
+    let first = bytes[0]
+    let wanted: u64 = if first >= 0xc2 && first <= 0xdf { 2 } else if first >= 0xe0 && first <= 0xef { 3 } else if first >= 0xf0 && first <= 0xf4 { 4 } else { 0 }
+    if bytes.len() >= wanted { return false }
+    for at in 1..bytes.len() {
+        let low: u8 = if at > 1 { 0x80 } else if first == 0xe0 { 0xa0 } else if first == 0xf0 { 0x90 } else { 0x80 }
+        let high: u8 = if at > 1 { 0xbf } else if first == 0xed { 0x9f } else if first == 0xf4 { 0x8f } else { 0xbf }
+        if bytes[at] < low || bytes[at] > high { return false }
+    }
+    true
+}
+
+pub fn Localisation.localise(localisation: Localisation, key: [u8]) -> str fails { Unlocalised } { localisation.localise_with(key, [])? }
+/// The text with everything it refers to, and `arguments` in place of their names. A key without a text is
+/// shown itself, as in the game.
+pub fn Localisation.localise_with(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> str fails { Unlocalised } {
+    let own = content.parser.c_string(key)
+    if own.is_empty() { return "" }
+    let out = Output.new(SUBSTITUTION_BYTES)
+    localisation.substitute(own, arguments, 0, mut out, [])
+    out.finish() catch { cause => fail Unlocalised { key: std.text.from_utf8_lossy(own), cause } }
+}
+/// As `localise_with`, and what was missing or cut on the way, sorted.
+pub fn Localisation.localise_with_fallbacks(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> (Result<str, Unlocalised>, Vec<str>) {
+    let own = content.parser.c_string(key)
+    if own.is_empty() { return (.Ok(""), []) }
+    let out = Output.new(SUBSTITUTION_BYTES)
+    out.fallbacks = .Some(std.BTreeSet.new())
+    localisation.substitute(own, arguments, 0, mut out, [])
+    if !out.cuts.is_empty() { out.fallback("localisation ${std.text.from_utf8_lossy(own)} was cut at the game's output buffer limit") }
+    let notes: Vec<str> = if out.fallbacks is .Some(lines) { lines.to_vec_cloned() } else { [] }
+    let told = try out.finish()
+    let text: Result<str, Unlocalised> = match told { .Ok(text) => .Ok(text), .Err(cause) => .Err(Unlocalised { key: std.text.from_utf8_lossy(own), cause }) }
+    (text, notes)
+}
+/// The bytes of the game's buffer, which may end inside a character.
+pub fn Localisation.localise_bytes(localisation: Localisation, key: [u8], arguments: [(str, Argument)]) -> Vec<u8> fails { Unlocalised } {
+    let own = content.parser.c_string(key)
+    let out = Output.new(SUBSTITUTION_BYTES)
+    localisation.substitute(own, arguments, 0, mut out, [])
+    if out.cause is .Some(cause) { fail Unlocalised { key: std.text.from_utf8_lossy(own), cause: cause.clone() } }
+    out.bytes
+}
+/// What a text comes to while some arguments are not worked out yet.
+pub enum Deferred {
+    Told(Result<str, Unlocalised>)
+    /// The place in `deferred` of the argument it needs first.
+    Needs(u64)
+}
+pub fn Localisation.localise_with_deferred(localisation: Localisation, key: [u8], arguments: [(str, Argument)], deferred: [str]) -> Deferred {
+    let own = content.parser.c_string(key)
+    if own.is_empty() { return .Told(.Ok("")) }
+    let out = Output.new(SUBSTITUTION_BYTES)
+    localisation.substitute(own, arguments, 0, mut out, deferred)
+    if out.required is .Some(at) { return .Needs(at) }
+    let told = try out.finish()
+    match told { .Ok(text) => .Told(.Ok(text)), .Err(cause) => .Told(.Err(Unlocalised { key: std.text.from_utf8_lossy(own), cause })) }
+}
+
+priv fn Localisation.substitute(localisation: Localisation, key: [u8], arguments: [(str, Argument)], depth: u32, mut out: Output, deferred: [str]) {
+    if depth >= SUBSTITUTION_DEPTH {
+        out.fallback("localisation ${std.text.from_utf8_lossy(key)} reached the game's substitution depth limit; text was omitted")
+        return
+    }
+    let bit = 1u32 << depth
+    let name = key.to_vec()
+    let known = out.silent.get_cloned(name) ?? 0
+    if known & bit != 0 { return }
+    let written = out.bytes.len()
+    localisation.expand(key, arguments, depth, mut out, deferred)
+    if out.bytes.len() == written && out.required is .None {
+        let now = out.silent.get_cloned(name) ?? 0
+        out.silent.insert(name, now | bit)
+    }
+}
+priv fn Localisation.expand(localisation: Localisation, key: [u8], arguments: [(str, Argument)], depth: u32, mut out: Output, deferred: [str]) {
+    let valid = std.bytes.is_valid_utf8(key)
+    let name = std.text.from_utf8_lossy(key)
+    if valid && localisation.withheld(name) is .Some(why) {
+        out.refuse(Cause.Withheld(why.to_owned()))
+        return
+    }
+    let found: Option<u64> = if valid { localisation.place(name) } else { .None }
+    let .Some(at) = found else {
+        out.fallback("localisation $name is missing; ${if depth == 0 { "the key is shown" } else { "the reference is omitted" }}")
+        if depth == 0 { out.add(key) }
+        return
+    }
+    let text = content.parser.c_string(localisation.value_at(at))
+    let from: u64 = 0
+    while from < text.len() {
+        let open = std.bytes.find_byte(text, from, text.len(), '$')
+        let close = if open < text.len() { std.bytes.find_byte(text, open + 1, text.len(), '$') } else { text.len() }
+        if close == text.len() {
+            out.add(text[from..])
+            return
+        }
+        if close == open + 1 {
+            // Two signs beside each other stand for one.
+            out.add(text[from..close])
+        } else {
+            if open != from {
+                out.add(text[from..open])
+                if out.full() { return }
+            }
+            let operand: [u8] = text[open + 1..close]
+            let bare: [u8] = operand[..std.bytes.find_byte(operand, 0, operand.len(), '|')]
+            if !out.full() {
+                for index in 0..deferred.len() {
+                    let wanted: [u8] = deferred[index]
+                    if wanted == bare {
+                        out.required = .Some(index)
+                        return
+                    }
+                }
+            }
+            if !argument(operand, arguments, mut out) { localisation.substitute(operand, arguments, depth + 1, mut out, deferred) }
+        }
+        if out.full() { return }
+        from = close + 1
+    }
+}
+
+/// Writes the argument an operand names, if there is one.
+priv fn argument(operand: [u8], arguments: [(str, Argument)], mut out: Output) -> bool {
+    if out.full() { return false }
+    let end = std.bytes.find_byte(operand, 0, operand.len(), '|')
+    for at in 0..arguments.len() {
+        let name: [u8] = arguments[at].0
+        if name == operand[..end] {
+            formatted(arguments[at].1, operand[std.num.min(end + 1, operand.len())..], mut out)
+            return true
+        }
+    }
+    false
+}
+
+/// The letters behind the `|`.
+@derive(Copy)
+priv struct Directives { colour: Option<u8>, percent: bool, no_multiply: bool, metric: bool, compact: bool, sign: bool, minus: bool, precision: u8, plus: bool, upper: bool, lower: bool, hide_zero: bool, trim: bool }
+priv fn Directives.read(format: [u8]) -> Directives {
+    let read = Directives { colour: .None, percent: false, no_multiply: false, metric: false, compact: false, sign: false, minus: false, precision: 2, plus: false, upper: false, lower: false, hide_zero: false, trim: false }
+    for at in 0..format.len() {
+        let byte = format[at]
+        match byte {
+            '%' => {
+                if read.percent && format[at - 1] == '%' { read.no_multiply = true }
+                read.percent = true
+            }
+            '*' => read.metric = true
+            '+' => {
+                read.sign = true
+                read.minus = false
+            }
+            '-' => {
+                read.sign = true
+                read.minus = true
+            }
+            '=' => read.plus = true
+            'U' => read.upper = true
+            '^' => read.compact = true
+            '_' => read.hide_zero = true
+            'l' => read.lower = true
+            '~' => read.trim = true
+            _ if byte >= '0' && byte <= '9' => read.precision = byte - '0'
+            _ if byte >= 'A' && byte <= 'Z' || byte >= 'a' && byte <= 'z' => read.colour = .Some(byte)
+            _ => {}
+        }
+    }
+    read
+}
+priv fn cased(byte: u8, upper: bool) -> u8 { if upper { if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte } } else { content.parser.small(byte) } }
+/// The text, or its first letter, in capitals or small letters as C makes them: ASCII only, up to the first zero.
+pub fn crt_case_text(text: str, upper: bool, first_only: bool) -> str {
+    let bytes = std.bytes.of_str(text)
+    let end = content.parser.c_string(bytes).len()
+    for at in 0..(if first_only { std.num.min(end, 1) } else { end }) { bytes[at] = cased(bytes[at], upper) }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn formatted(value: Argument, format: [u8], mut out: Output) {
+    let read = Directives.read(format)
+    if read.colour is .Some(colour) {
+        out.bytes.push(0x11)
+        if out.full() { return }
+        out.bytes.push(colour)
+        if out.full() { return }
+    }
+    let multiplier: i32 = if read.no_multiply { 1 } else { 100 }
+    let shortened = read.metric || read.compact
+    let largest = if read.metric { "G" } else { "B" }
+    let number: Option<str> = .None
+    let (positive, negative) = (false, false)
+    match value {
+        .Text(whole) => {
+            let text = content.parser.c_string(whole)
+            if !text.is_empty() {
+                let start = out.bytes.len()
+                out.add(text)
+                if (read.upper || read.lower) && start < out.bytes.len() { out.bytes[start] = cased(text[0], read.upper) }
+                if out.full() { return }
+            }
+        }
+        .Int32(own) => {
+            number = .Some(if shortened { scaled(own, largest, read.precision) } else if read.percent { "${own.wrapping_mul(multiplier)}" } else { "$own" })
+            positive = own > 0
+            negative = own < 0
+        }
+        .Float32(raw) => {
+            if read.precision > 6 {
+                out.fallback("Float32 precision ${read.precision} selects an uninitialized native format; the operand is refused")
+                out.refuse(Cause.Float32Precision { precision: read.precision })
+                return
+            }
+            let own = std.f32.from_bits(raw)
+            number = .Some(float32(if read.percent && !own.is_nan() { own * multiplier.to_f32() } else { own }, read.precision))
+            positive = own > 0.0
+            negative = own < 0.0
+        }
+        .Fixed5(own) => {
+            if shortened {
+                let whole = (own / 100_000).to_i32()
+                // The least number stays negative when its sign is taken, and so counts as small.
+                number = .Some(if content.map.lines.wrapping_abs(whole) < 1000 { game.values.fixed5.format_fixed5(own, false, read.precision) } else { scaled(whole, largest, read.precision) })
+            } else {
+                number = .Some(game.values.fixed5.format_fixed5(if read.percent { multiplier.to_i64().wrapping_mul(own) } else { own }, read.trim, read.precision))
+            }
+            positive = own > 0
+            negative = own < 0
+        }
+    }
+    if number is .Some(digits) && (!read.hide_zero || positive || negative) {
+        let text: Vec<u8> = []
+        if read.sign {
+            text.push(0x11)
+            text.push(if !positive && !negative { 'Y' } else if positive == read.minus { 'R' } else { 'G' })
+        }
+        if read.plus && positive { text.push('+') }
+        text.push_str(digits)
+        if read.percent { text.push('%') }
+        if read.sign {
+            text.push(0x11)
+            text.push('!')
+        }
+        if !out.print(text) { return }
+    }
+    if read.colour is .Some(_) {
+        out.bytes.push(0x11)
+        if !out.full() { out.bytes.push('!') }
+    }
+}
+priv fn float32(value: f32, precision: u8) -> str {
+    if value.is_nan() { return if value.to_bits() == 0xffc0_0000 { "-nan(ind)" } else if value.to_bits() >> 31 != 0 { "-nan" } else { "nan" } }
+    if value.is_infinite() { return if value > 0.0 { "inf" } else { "-inf" } }
+    game.text.fixed(value.to_f64(), precision.to_u64())
+}
+/// A number cut to thousands, millions or more, with the letter for it.
+@overflow(wrap)
+priv fn scaled(value: i32, largest: str, precision: u8) -> str {
+    let turned = 0 - value
+    let magnitude = if turned < 0 { value } else { turned }
+    let sign = if value < 0 { "-" } else { "" }
+    if magnitude < 1000 { return "$sign$magnitude" }
+    let scale: i32 = 1
+    let power: u64 = 0
+    let quotient = magnitude.to_u32()
+    loop {
+        scale = scale * 1000
+        power += 1
+        quotient = quotient / 1000
+        if quotient < 1000 { break }
+    }
+    let suffix = if power == 1 { "K" } else if power == 2 { "M" } else { largest }
+    let whole = magnitude / scale
+    if precision < 1 { return "$sign$whole$suffix" }
+    let rest = "${magnitude % scale}"
+    while rest.len() < 3 * power { rest = "0$rest" }
+    "$sign$whole.${rest[..std.num.min(std.num.min(precision, 4).to_u64(), rest.len())]}$suffix"
+}
+/// A variable of a script as its text asks for it.
+pub fn format_scripted_variable(value: i64, format: Option<Vec<u8>>) -> str {
+    if format is .Some(own) {
+        let out = Output.new(0x3f)
+        formatted(Argument.Fixed5(value), own, mut out)
+        if !out.bytes.is_empty() { return std.text.from_utf8_lossy(out.bytes) }
+    }
+    game.values.fixed5.fixed5_to_string(value, -1)
+}
+pub fn format_argument(value: Argument, format: [u8]) -> str fails { Cause } {
+    let out = Output.new(SUBSTITUTION_BYTES)
+    formatted(value, format, mut out)
+    out.finish()?
+}
+/// How a template wants an argument written: what stands behind the `|` of its first use.
+pub fn argument_format(template: str, name: str) -> Option<view str> from { template } {
+    let bytes: [u8] = template
+    let wanted: [u8] = name
+    let from: u64 = 0
+    loop {
+        let open = std.bytes.find_byte(bytes, from, bytes.len(), '$')
+        if open == bytes.len() { return .None }
+        let close = std.bytes.find_byte(bytes, open + 1, bytes.len(), '$')
+        if close == bytes.len() { return .None }
+        let bar = std.bytes.find_byte(bytes, open + 1, close, '|')
+        if close > open + 1 && bytes[open + 1..bar] == wanted { return .Some(template[std.num.min(bar + 1, close)..close]) }
+        from = close + 1
+    }
+}
+
+pub fn Piece.describe(piece: Piece) -> str {
+    match piece {
+        .Text(_) => "text"
+        .Colour(code) => "the colour code 0x11 ${quoted_character(code)}"
+        .Flag(tag) => "the inline flag 0x12 ${game.text.quoted(tag)} (an authored `@`)"
+        .Icon(name) => "the icon 0x13 ${game.text.quoted(name)} (an authored `\u{a3}`)"
+        .Control14 => "the control byte 0x14 (an authored `\u{a4}`)"
+        .Control1A(digits) => "the control byte 0x1A ${game.text.quoted(digits)} (an authored `{`)"
+    }
+}
+/// `{:?}` of one character: as in a text, but it is the other quote that needs a stroke.
+priv fn quoted_character(code: u32) -> str {
+    if code == '\'' { return "'\\''" }
+    if code == '"' { return "'\"'" }
+    let own = ""
+    std.text.push_char(mut own, std.text.Char(code))
+    let shown = game.text.quoted(own)
+    "'${shown[1..shown.len() - 1]}'"
+}
+
+/// The pieces of a text that the game draws in different ways.
+pub fn pieces(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let bytes: [u8] = text
+    let (run, at): (u64, u64) = (0, 0)
+    while at < bytes.len() {
+        let control = bytes[at]
+        if !(control is 0x11 | 0x12 | 0x13 | 0x14 | 0x1a) {
+            at += 1
+            continue
+        }
+        if run < at { out.push(Piece.Text(text[run..at].clone())) }
+        let from = at + 1
+        let next = from
+        match control {
+            0x11 => if from < bytes.len() {
+                let code = std.text.decode_char(text, from)
+                next = after(text, from, 1)
+                out.push(Piece.Colour(code.c))
+            }
+            0x12 => {
+                next = after(text, from, 3)
+                out.push(Piece.Flag(text[from..next].clone()))
+            }
+            0x13 => {
+                let end = from
+                while end < bytes.len() && end - from < 128 && in_icon(bytes[end]) { end += 1 }
+                // What ends the name is swallowed, but for a name of 128 letters.
+                next = if end - from == 128 || end == bytes.len() { end } else { after(text, end, 1) }
+                out.push(Piece.Icon(text[from..end].clone()))
+            }
+            0x14 => out.push(.Control14)
+            _ => {
+                next = after(text, from, 2)
+                out.push(Piece.Control1A(text[from..next].clone()))
+            }
+        }
+        at = next
+        run = next
+    }
+    if run < bytes.len() { out.push(Piece.Text(text[run..].clone())) }
+    out
+}
+priv fn in_icon(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte >= 'A' && byte <= 'Z' || byte >= 'a' && byte <= 'z' || byte == '_' || byte == '|' }
+/// The place `count` characters further on, or the end.
+priv fn after(text: str, from: u64, count: u64) -> u64 {
+    let bytes: [u8] = text
+    let at = from
+    for _ in 0..count {
+        if at < bytes.len() { at += 1 }
+        while at < bytes.len() && bytes[at] >= 0x80 && bytes[at] < 0xc0 { at += 1 }
+    }
+    at
+}
+
+/// The words of a text without its colours and pictures.
+pub fn plain_text(text: str) -> str fails { content.Refused } {
+    let clean = ""
+    for piece in pieces(text) {
+        match piece {
+            .Text(own) => clean.push(own)
+            .Colour(_) | .Icon(_) | .Flag(_) => {}
+            .Control14 | .Control1A(_) => fail content.Refused { why: "${piece.describe()}, which plain text cannot show" }
+        }
+    }
+    clean
+}
+pub fn display_text(bytes: [u8]) -> str fails { content.Refused } {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "is not UTF-8" } }
+    let clean = plain_text(text) catch { content.Refused { why } => fail content.Refused { why: "holds $why" } }
+    game.text.trim(clean).to_owned()
+}
+
+/// The text where the game would work out `[..]` for the country it is shown to; the second value says why
+/// a text was left out.
+pub fn scripted(text: str, r#view: View, offline: bool) -> (str, Option<str>) fails { content.Refused } {
+    let bytes: [u8] = text
+    let open = std.bytes.find_byte(bytes, 0, bytes.len(), '[')
+    if open == bytes.len() || r#view == .Plain { return (text.clone(), .None) }
+    let close = std.bytes.find_byte(bytes, open, bytes.len(), ']')
+    if close == bytes.len() { return ("", .Some("an unclosed scripted expression; the game omits the text")) }
+    let reason = if offline { "recorded country context is unavailable offline" } else { "this product does not pass that country" }
+    fail content.Refused { why: "the scripted expression ${game.text.quoted(text[open..close + 1])}, which the game evaluates for the country the text is shown for, and $reason" }
+}
+pub fn localised(localisation: Localisation, key: str, r#view: View) -> str fails { content.Refused } { localised_with(localisation, key, [], r#view)? }
+/// The text in plain words, or why it cannot be shown so.
+pub fn localised_with(localisation: Localisation, key: str, arguments: [(str, Argument)], r#view: View) -> str fails { content.Refused } {
+    let told = localisation.localise_with(key, arguments) catch { refused => fail content.Refused { why: refused.why() } }
+    let (text, _) = scripted(told, r#view, false) catch { content.Refused { why } => fail content.Refused { why: "localisation $key holds $why" } }
+    plain_text(text) catch { content.Refused { why } => fail content.Refused { why: "localisation $key holds $why" } }
+}
+/// The text with a word in place of each `[..]`, or nothing if it says no more than those.
+pub fn elide_scripted(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    let out = ""
+    let from: u64 = 0
+    let said = false
+    loop {
+        let open = std.bytes.find_byte(bytes, from, bytes.len(), '[')
+        if says(text[from..open]) { said = true }
+        out.push(text[from..open])
+        if open == bytes.len() { break }
+        let close = std.bytes.find_byte(bytes, open, bytes.len(), ']')
+        if close == bytes.len() { return .None }
+        out.push(unrecorded_part(text[open..close + 1]))
+        from = close + 1
+    }
+    if said { .Some(std.text.join([word.to_owned() for word in game.text.words(out)], " ")) } else { .None }
+}
+priv fn says(text: str) -> bool {
+    for character in text.chars() { if std.text.is_alphanumeric(character) { return true } }
+    false
+}
+priv fn unrecorded_part(expression: str) -> str {
+    let inner = std.text.ascii_lower_str(expression)
+    while inner.starts_with("[") { inner = inner[1..].clone() }
+    while inner.ends_with("]") { inner = inner[..inner.len() - 1].clone() }
+    if inner.starts_with("?") { return "\u{2039}value\u{203a}" }
+    if inner.contains("getadjective") { return "\u{2039}adjective\u{203a}" }
+    for word in ["getname", "getleader", "getrulingparty", "getpartyname", "getfactionname"] { if inner.contains(word) { return "\u{2039}name\u{203a}" } }
+    "\u{2039}text\u{203a}"
+}
+
+/// Where the game looks for an icon: the two names it tries, and the frame.
+pub fn icon_lookup(name: str) -> ([Vec<u8>; 2], Option<i32>) {
+    let bytes: [u8] = name
+    let bar = std.bytes.find_byte(bytes, 0, bytes.len(), '|')
+    let stem: view str = name[..bar]
+    let frame: Option<i32> = .None
+    if bar < bytes.len() {
+        let value: i32 = 0
+        let digits = true
+        for at in bar + 1..bytes.len() {
+            if bytes[at] < '0' || bytes[at] > '9' { digits = false } else { value = value.wrapping_mul(10).wrapping_add((bytes[at] - '0').to_i32()) }
+        }
+        frame = .Some(if !digits || value < 0 { 0 } else { value - 1 })
+    }
+    ([std.bytes.of_str("GFX_$stem"), std.bytes.of_str(stem)], frame)
+}

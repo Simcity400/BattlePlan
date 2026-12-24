@@ -1,0 +1,167 @@
+/// What raised or lowered the world tension in an hour: sources of threat that came, changed or went.
+namespace derived.politics
+
+@derive(Eq, std.Hash)
+priv struct ThreatIdentity { country: u32, second: u32, date: i32, reason: Vec<u8>, place: u32 }
+
+/// A source as the game lists it. `place` tells those apart that are otherwise alike.
+priv struct ThreatSource {
+    identity: ThreatIdentity
+    ordinal: u32
+    final_raw: i64
+    /// The slot of its country, or `TagHolderRow.NONE`.
+    slot: u32
+}
+
+pub struct Threats {
+    listing: Vec<ThreatSource>
+    /// The rows of the last hour. They stand in the table for one hour.
+    living: Vec<uint.U128>
+    last: Option<i32>
+}
+
+pub fn Threats.new() -> Threats { Threats { listing: [], living: [], last: .None } }
+
+priv const THREAT_COUNTRY: u64 = derived.kit.column(.ThreatSources, "country")
+priv const THREAT_SECOND_COUNTRY: u64 = derived.kit.column(.ThreatSources, "second_country")
+priv const THREAT_DATE: u64 = derived.kit.column(.ThreatSources, "date")
+priv const THREAT_REASON: u64 = derived.kit.column(.ThreatSources, "reason")
+priv const THREAT_FINAL: u64 = derived.kit.column(.ThreatSources, "final_raw")
+priv const THREAT_WATCHED: u64 = 1u64 << THREAT_COUNTRY | 1u64 << THREAT_SECOND_COUNTRY | 1u64 << THREAT_DATE | 1u64 << THREAT_REASON | 1u64 << THREAT_FINAL
+
+/// The slot that a country's number leads to.
+priv fn slot_of(hour: derived.kit.Hour, country: u32) -> Option<u32> {
+    if !hour.is_complete(.CountryLinks) { return .None }
+    let links = hour.table(.CountryLinks)
+    let at = links.find(uint.U128.from_u64(country.to_u64()))
+    if at == derived.kit.NONE { return .None }
+    if derived.kit.number(links, at, 0) is .Some(canonical) { .Some(canonical.to_u32()) } else { .None }
+}
+
+priv fn read_listing(hour: derived.kit.Hour) -> Vec<ThreatSource> fails { record.Invalid } {
+    let rows = hour.table(.ThreatSources)
+    let order: Vec<(u32, u64)> = []
+    for slot in derived.kit.slots_of(rows) { order.push((rows.key(slot).low_u64().to_u32(), slot)) }
+    order.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let alike: Map<ThreatIdentity, u32> = Map.new()
+    let listed: Vec<ThreatSource> = Vec.with_capacity(order.len())
+    for (ordinal, slot) in order {
+        let (country, second) = (derived.kit.number(rows, slot, THREAT_COUNTRY), derived.kit.number(rows, slot, THREAT_SECOND_COUNTRY))
+        let (date, final_raw) = (derived.kit.number(rows, slot, THREAT_DATE), derived.kit.number(rows, slot, THREAT_FINAL))
+        let reason = hour.text_in(rows, slot, THREAT_REASON)
+        if country is .Some(own) && second is .Some(other) && date is .Some(since) && final_raw is .Some(amount) && reason is .Some(why) {
+            let identity = ThreatIdentity { country: own.to_u32(), second: other.to_u32(), date: since.to_i32(), reason: why.to_vec(), place: 0 }
+            let place = alike.lookup(identity) ?? 0
+            let _ = alike.put(identity.clone(), place + 1)
+            identity.place = place
+            listed.push(ThreatSource { identity, ordinal, final_raw: amount, slot: slot_of(hour, own.to_u32()) ?? record.tables.derived.TagHolderRow.NONE })
+        } else { fail record.Invalid { why: "ThreatSources row $ordinal does not hold every cell it is known by" } }
+    }
+    listed
+}
+
+priv fn Threats.tell(mut writer: Threats, mut out: derived.kit.Rows, kind: u8, hour: i32, source: ThreatSource, slot: u32) {
+    let row = record.tables.derived.ThreatEventRow {
+        kind, slot, hour, ordinal: source.ordinal, country: source.identity.country, second_country: source.identity.second
+        date: source.identity.date, reason: source.identity.reason.clone(), final_raw: source.final_raw, place: source.identity.place
+    }
+    writer.living.push(record.rows.Row.key(row))
+    out.put(.ThreatEvents, row)
+}
+
+impl derived.kit.Writer for Threats {
+    fn plan(_writer: Threats) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Threats"
+            tables: [.State(.ThreatEvents)]
+            reads: [
+                derived.kit.Read { table: .ThreatSources, columns: THREAT_WATCHED, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: Threats) { writer = Threats.new() }
+    fn hour(mut writer: Threats, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in writer.living { out.delete(.ThreatEvents, key) }
+        writer.living.clear()
+        let follows = writer.last is .Some(last) && last.wrapping_add(1) == hour.hour
+        writer.last = .Some(hour.hour)
+        if hour.fresh || !follows {
+            writer.listing = read_listing(hour)?
+            return
+        }
+        if !hour.wrote(.ThreatSources, THREAT_WATCHED) { return }
+        let now = read_listing(hour)?
+        let before = std.mem.replace(mut writer.listing, [])
+        let held: Map<ThreatIdentity, u64> = Map.new()
+        for at in 0..before.len() { held.insert(before[at].identity.clone(), at) }
+        for source in now {
+            if held.remove(source.identity) is .Some(earlier) {
+                if before[earlier].final_raw != source.final_raw { writer.tell(mut out, record.tables.derived.ThreatEventRow.CHANGED, hour.hour, source, source.slot) }
+            } else { writer.tell(mut out, record.tables.derived.ThreatEventRow.LISTED, hour.hour, source, source.slot) }
+        }
+        let dropped = held.values_view().to_vec()
+        dropped.sort_unstable_by { a, b => before[a].ordinal.cmp(before[b].ordinal) }
+        for at in dropped {
+            let slot = slot_of(hour, before[at].identity.country) ?? before[at].slot
+            writer.tell(mut out, record.tables.derived.ThreatEventRow.DROPPED, hour.hour, before[at], slot)
+        }
+        writer.listing = move now
+    }
+    fn save(_writer: Threats, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Threats, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Threats'")?
+        writer = Threats.new()
+    }
+    fn prime(mut writer: Threats, hour: derived.kit.Hour) {
+        writer.living = derived.kit.keys_of(hour.table(.ThreatEvents))
+        let read = try read_listing(hour)
+        match move read {
+            .Ok(listed) => {
+                writer.listing = move listed
+                writer.last = .Some(hour.hour)
+            }
+            .Err(_) => {
+                writer.listing = []
+                writer.last = .None
+            }
+        }
+    }
+}
+
+/// The threat of all countries together.
+pub struct ThreatTotals { rebuild: bool }
+
+pub fn ThreatTotals.new() -> ThreatTotals { ThreatTotals { rebuild: false } }
+
+priv const THREAT_TOTAL: u64 = derived.kit.column(.ThreatCountryAggregates, "total_raw")
+
+impl derived.kit.Writer for ThreatTotals {
+    fn plan(_writer: ThreatTotals) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "ThreatTotals"
+            tables: [.State(.ThreatTotals)]
+            reads: [derived.kit.Read { table: .ThreatCountryAggregates, columns: 1u64 << THREAT_TOTAL, watch: .Changed, required: true }]
+        }
+    }
+    fn start(mut writer: ThreatTotals) { writer = ThreatTotals.new() }
+    fn hour(mut writer: ThreatTotals, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        if !hour.fresh && !writer.rebuild && !hour.wrote(.ThreatCountryAggregates, 1u64 << THREAT_TOTAL) { return }
+        writer.rebuild = false
+        let rows = hour.table(.ThreatCountryAggregates)
+        // One value that is not recorded makes the sum unknown, and so does one that no cell can hold.
+        let sum: Option<game.number.Wide> = .Some(game.number.Wide.from_i64(0))
+        for slot in derived.kit.slots_of(rows) {
+            sum = if sum is .Some(before) && derived.kit.number(rows, slot, THREAT_TOTAL) is .Some(more) { .Some(before.wrapping_add(game.number.Wide.from_i64(more))) } else { .None }
+        }
+        let total: Option<i64> = if sum is .Some(exact) { (try exact.to_i64()).ok() } else { .None }
+        out.put(.ThreatTotals, record.tables.derived.ThreatTotalRow { sum: recorded(total) })
+    }
+    fn save(_writer: ThreatTotals, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: ThreatTotals, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "ThreatTotals'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: ThreatTotals, _hour: derived.kit.Hour) {}
+}

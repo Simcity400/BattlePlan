@@ -1,9 +1,6 @@
+/// Which mods the map's artwork comes from, and a mark that changes when their files do.
 namespace content.settings.presentation
 
-@derive(Eq, Ord, Hash, Default)
-pub struct Presentation {
-    pub visual_mods: Vec<content.layers.visual.Choice>
-    pub revision: str
-}
-
-pub fn Presentation.is_empty(presentation: Presentation) -> bool { sys.missing() }
+@derive(Eq, Ord, Hash, Default, std.Json)
+pub struct Presentation { pub visual_mods: Vec<content.layers.visual.Choice>, pub revision: str }
+pub fn Presentation.is_empty(presentation: Presentation) -> bool { presentation.visual_mods.is_empty() }

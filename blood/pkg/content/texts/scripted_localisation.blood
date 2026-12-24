@@ -1,3 +1,4 @@
+/// Texts that scripts choose: `[GetSomething]` stands for the first of several whose conditions hold.
 namespace content.texts.scripted_localisation
 
 pub enum TextValue {
@@ -11,9 +12,11 @@ pub struct RandomList {
     pub members: Vec<RandomMember>
 }
 
+/// Where every name is defined. What it says is read when somebody asks for it: most names never are.
 pub struct LazyNames {
     pub unknown: Vec<str>
     pub warnings: Vec<content.map.states.Diagnostic>
+    priv files: Vec<LazyFile>
 }
 
 pub struct RandomMember {
@@ -26,6 +29,9 @@ pub struct Names {
     pub entries: std.BTreeMap<Vec<u8>, Entry>
     pub unknown: Vec<str>
     pub warnings: Vec<content.map.states.Diagnostic>
+    /// The place of the file that defines each name, and of the file of each line in `unknown`.
+    priv defined_in: Map<Vec<u8>, u64>
+    priv unknown_in: Vec<u64>
 }
 
 @derive(Default)
@@ -39,9 +45,253 @@ pub struct Text {
     pub trigger_present: bool
 }
 
-pub fn names(layers: content.layers.Layers, source: content.script.key_names.KeyNames) -> Names needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn lazy_names(layers: content.layers.Layers, trigger_source: content.script.key_names.KeyNames) -> LazyNames needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn LazyNames.uncertain(lazy_names: LazyNames, name: [u8]) -> Option<str> { sys.missing() }
-pub fn LazyNames.contains_key(lazy_names: LazyNames, name: [u8]) -> bool { sys.missing() }
-pub fn LazyNames.get(lazy_names: LazyNames, name: [u8]) -> Option<Entry> { sys.missing() }
-pub fn Names.uncertain(names: Names, name: [u8]) -> Option<str> { sys.missing() }
+@derive(Copy)
+priv enum Node { Top, Localization, Text, RandomList, Member, Trigger(content.script.trigger_grammar.Node) }
+
+/// What a file defines, up to the place from which nobody knows how the game goes on.
+priv struct File { entries: Vec<(Vec<u8>, Entry)>, misreads: Vec<content.script.native.Misread>, unknown: Option<content.script.native.Misread> }
+/// A read file, or only where its entries lie if their conditions were passed over.
+priv struct Parsed { items: Vec<content.parser.Item>, spans: Vec<(u64, u64)>, has_variables: bool, known: u64, misreads: Vec<content.script.native.Misread>, unknown: Option<content.script.native.Misread> }
+
+/// What the reader has seen so far in a file.
+priv struct Seen { entries: u64, holds: bool, untraced: Option<(u64, content.script.native.Misread)> }
+
+/// `skim`: only the places of the entries are wanted.
+priv fn shape(node: Node, field: content.script.native.Field, mut seen: Seen, mut shaper: content.script.trigger_grammar.Shaper, skim: bool) -> content.script.native.Shape<Node> {
+    match node {
+        .Top => {
+            seen.entries += 1
+            .Object(.Localization)
+        }
+        .Localization => {
+            if field.keyword_is("name") { return .One }
+            if !field.keyword_is("text") { return .Skip }
+            seen.holds = false
+            if skim { .DiscardBody(.Text) } else { .Object(.Text) }
+        }
+        .Text => {
+            if field.keyword_is("trigger") { return if skim { .DiscardBody(.Trigger(.Trigger)) } else { .Body(.Trigger(.Trigger)) } }
+            let list = field.keyword_is("random_list")
+            // Only the first of a text's values counts.
+            if !list && !field.keyword_is("localization_key") || seen.holds { return .Skip }
+            seen.holds = true
+            if list { if skim { .DiscardBody(.RandomList) } else { .Object(.RandomList) } } else if skim { .Skip } else { .One }
+        }
+        .RandomList => {
+            if field.key.kind == .Bare && content.parser.number_token(field.key.text, false) { return if skim { .DiscardBody(.Member) } else { .Object(.Member) } }
+            if field.keyword_is("seed") && !skim { .One } else { .Skip }
+        }
+        .Member => {
+            if field.keyword_is("modifier") { return if skim { .DiscardBody(.Trigger(.Modifier)) } else { .Body(.Trigger(.Modifier)) } }
+            if !field.keyword_is("localization_key") { return .Skip }
+            if field.opens() {
+                if seen.untraced is .None {
+                    let what = "a random list member's `localization_key` block, whose bound localisation reader is unsupported"
+                    seen.untraced = .Some((seen.entries - 1, content.script.native.Misread { line: field.key.line, what, kind: .Unsettled, count: .None }))
+                }
+                return .SkipIfOpen
+            }
+            if skim { .Skip } else { .One }
+        }
+        .Trigger(inner) => shaper.shape(inner, field).map({ own => Node.Trigger(own) })
+    }
+}
+priv fn parse(words: content.script.Vocabulary, input: [u8], names: Option<view content.script.key_names.KeyNames>, skim: bool) -> Parsed {
+    let seen = Seen { entries: 0, holds: false, untraced: .None }
+    let shaper = content.script.trigger_grammar.Shaper.new(words, names)
+    let read = content.script.native.read(words, input, .KeepMark, .File(Node.Top), names, { node, field => shape(node, field, mut seen, mut shaper, skim) })
+    let known = read.items.len()
+    let unknown: Option<content.script.native.Misread> = .None
+    let misreads = read.misreads.clone()
+    if seen.untraced is .Some((entry, what)) {
+        known = entry
+        misreads.retain { own => own.line < what.line }
+        unknown = .Some(what.clone())
+    } else if read.unsettled is .Some(cause) {
+        known = known.saturating_sub(1)
+        unknown = .Some(cause.clone())
+    }
+    Parsed { items: read.items.clone(), spans: read.item_spans.clone(), has_variables: read.has_variables, known, misreads, unknown }
+}
+priv fn read_file(words: content.script.Vocabulary, input: [u8], names: Option<view content.script.key_names.KeyNames>) -> File {
+    let parsed = parse(words, input, names, false)
+    let entries: Vec<(Vec<u8>, Entry)> = []
+    for at in 0..parsed.known { entries.push((name_of(parsed.items[at]), entry_of(parsed.items[at]))) }
+    File { entries, misreads: parsed.misreads, unknown: parsed.unknown }
+}
+
+priv fn items_of(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(items) { items.to_vec() } else { [] } }
+priv fn bytes_of(item: content.parser.Item) -> Vec<u8> { if item.value.scalar() is .Some(text) { text.to_vec() } else { [] } }
+priv fn name_of(item: content.parser.Item) -> Vec<u8> {
+    let name: Vec<u8> = []
+    for field in items_of(item) { if field.keyword_is("name") { name = field.value.read_string() ?? [] } }
+    name
+}
+priv fn random_list(item: content.parser.Item) -> RandomList {
+    let list = RandomList { seed: [], members: [] }
+    for field in items_of(item) {
+        if field.keyword_is("seed") {
+            list.seed.push(field.clone())
+            continue
+        }
+        let .Some(weight) = field.key else { continue }
+        if field.key_quoted || !content.parser.number_token(weight, false) { continue }
+        let member = RandomMember { weight: content.parser.decimal_i32(weight).to_i64() * 100_000, modifiers: [], key: [] }
+        for own in items_of(field) {
+            if own.keyword_is("modifier") { member.modifiers.push(content.script.triggers.Body.of(items_of(own))) } else if own.keyword_is("localization_key") { member.key = bytes_of(own) }
+        }
+        list.members.push(member)
+    }
+    list
+}
+priv fn entry_of(item: content.parser.Item) -> Entry {
+    let texts: Vec<Text> = []
+    for text in items_of(item) {
+        if !text.keyword_is("text") { continue }
+        let value: Option<TextValue> = .None
+        let trigger: Vec<content.parser.Item> = []
+        let present = false
+        for field in items_of(text) {
+            if field.keyword_is("localization_key") && value is .None {
+                value = .Some(TextValue.Key(bytes_of(field)))
+            } else if field.keyword_is("random_list") && value is .None {
+                value = .Some(TextValue.RandomList(random_list(field)))
+            } else if field.keyword_is("trigger") {
+                present = true
+                trigger = items_of(field)
+            }
+        }
+        texts.push(Text { value, trigger: content.script.triggers.Body.of(trigger), trigger_present: present })
+    }
+    Entry { texts }
+}
+
+priv fn warn(mut warnings: Vec<content.map.states.Diagnostic>, path: str, misreads: Vec<content.script.native.Misread>, unknown: Option<str>) {
+    for own in misreads { warnings.push(content.map.states.Diagnostic { kind: own.kind, message: "Scripted localisation in $path: ${own.text()}.", cause: .None }) }
+    if unknown is .Some(why) { warnings.push(content.map.states.Diagnostic { kind: .Unsettled, message: "Scripted localisation in $why; a name defined in the rest of it is unknown.", cause: .None }) }
+}
+priv fn lost(path: str, unknown: Option<content.script.native.Misread>) -> Option<str> { if unknown is .Some(cause) { .Some("$path is unknown from ${cause.text()}") } else { .None } }
+
+/// Every name with all it says. A later file's definition takes the place of an earlier one's.
+pub fn names(layers: content.layers.Layers, source: content.script.key_names.KeyNames) -> Names needs { content.Reading } fails { content.Failure } {
+    let paths = content.layers.script_files(layers, "common/scripted_localisation/", ".txt")?
+    let files = std.tasks.par_map(paths) { path => try read_path(layers, source, path) }
+    let out = Names { entries: std.BTreeMap.new(), unknown: [], warnings: [], defined_in: Map.new(), unknown_in: [] }
+    for at in 0..paths.len() {
+        let path = std.text.from_utf8_lossy(paths[at])
+        let file = match files[at] { .Ok(own) => own, .Err(failure) => fail failure.clone() }
+        let why = lost(path, file.unknown)
+        warn(mut out.warnings, path, file.misreads, why)
+        if why is .Some(line) {
+            out.unknown.push(line.clone())
+            out.unknown_in.push(at)
+        }
+        for (name, entry) in file.entries {
+            out.defined_in.insert(name.clone(), at)
+            out.entries.insert(name.clone(), entry.clone())
+        }
+    }
+    out
+}
+priv fn read_path(layers: content.layers.Layers, names: content.script.key_names.KeyNames, path: [u8]) -> File needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    read_file(layers.words(), bytes, .Some(names))
+}
+/// Why a name may be defined otherwise than is known: files that may define it later were not read to their end.
+pub fn Names.uncertain(names: Names, name: [u8]) -> Option<str> {
+    let from = names.defined_in.get_cloned(name.to_vec()) ?? 0
+    let lines: Vec<str> = []
+    for at in 0..names.unknown.len() { if names.unknown_in[at] >= from { lines.push(names.unknown[at].clone()) } }
+    if lines.is_empty() { .None } else { .Some(std.text.join(lines, "; ")) }
+}
+
+/// One file of `LazyNames`.
+priv struct LazyFile {
+    bytes: Vec<u8>
+    /// Where in `bytes` each name's last definition lies.
+    spans: Map<Vec<u8>, (u64, u64)>
+    /// Of a file that cannot be read piece by piece: what it defines.
+    entries: Map<Vec<u8>, Entry>
+    unknown: Option<str>
+    /// It is there but could not be read: then nothing is known of the files below it either.
+    unreadable: bool
+}
+priv fn LazyFile.defines(file: LazyFile, name: Vec<u8>) -> bool { file.spans.contains(name) || file.entries.contains(name) }
+
+/// As `names`, but each entry is read when it is asked for. `source` is missing if the names of the game's
+/// things could not be read; a recording that carries its files goes on without them.
+pub fn lazy_names(layers: content.layers.Layers, source: Option<view content.script.key_names.KeyNames>) -> LazyNames needs { content.Reading } fails { content.Failure } {
+    let paths = content.layers.script_files(layers, "common/scripted_localisation/", ".txt")?
+    let carried = layers.all_carried()
+    let files = std.tasks.par_map(paths) { path => try index_path(layers, source, path) }
+    let out = LazyNames { unknown: [], warnings: [], files: [] }
+    for at in 0..paths.len() {
+        let path = std.text.from_utf8_lossy(paths[at])
+        match files[at] {
+            .Err(failure) => {
+                if !carried { fail failure.clone() }
+                out.files.push(LazyFile { bytes: [], spans: Map.new(), entries: Map.new(), unknown: .Some("$path: ${failure.why}"), unreadable: true })
+            }
+            .Ok(own) => {
+                // For a recording that carries its files the lines come with the names that are asked for.
+                if !carried {
+                    warn(mut out.warnings, path, own.misreads, own.file.unknown)
+                    if own.file.unknown is .Some(why) { out.unknown.push(why.clone()) }
+                }
+                out.files.push(own.file.clone())
+            }
+        }
+    }
+    out
+}
+priv struct Indexed { file: LazyFile, misreads: Vec<content.script.native.Misread> }
+priv fn index_path(layers: content.layers.Layers, names: Option<view content.script.key_names.KeyNames>, path: [u8]) -> Indexed needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let skimmed = parse(layers.words(), bytes, names, true)
+    let whole = skimmed.misreads.is_empty() && skimmed.unknown is .None && !skimmed.has_variables && skimmed.spans.len() == skimmed.items.len()
+    for (start, end) in skimmed.spans { if start > end || end > bytes.len() { whole = false } }
+    if whole {
+        let spans: Map<Vec<u8>, (u64, u64)> = Map.new()
+        for at in 0..skimmed.items.len() { spans.insert(name_of(skimmed.items[at]), skimmed.spans[at]) }
+        return Indexed { file: LazyFile { bytes, spans, entries: Map.new(), unknown: .None, unreadable: false }, misreads: [] }
+    }
+    let read = read_file(layers.words(), bytes, names)
+    let entries: Map<Vec<u8>, Entry> = Map.new()
+    for (name, entry) in read.entries { entries.insert(name.clone(), entry.clone()) }
+    Indexed { file: LazyFile { bytes: [], spans: Map.new(), entries, unknown: lost(std.text.from_utf8_lossy(path), read.unknown), unreadable: false }, misreads: read.misreads }
+}
+/// The file that defines the name last, unless a file above it could not be read.
+priv fn LazyNames.place(names: LazyNames, name: Vec<u8>) -> Option<u64> {
+    let at = names.files.len()
+    while at > 0 {
+        at -= 1
+        if names.files[at].unreadable { return .None }
+        if names.files[at].defines(name) { return .Some(at) }
+    }
+    .None
+}
+pub fn LazyNames.contains_key(lazy_names: LazyNames, name: [u8]) -> bool { lazy_names.place(name.to_vec()) is .Some(_) }
+/// As `Names.uncertain`.
+pub fn LazyNames.uncertain(lazy_names: LazyNames, name: [u8]) -> Option<str> {
+    let wanted = name.to_vec()
+    let lines: Vec<str> = []
+    let at = lazy_names.files.len()
+    while at > 0 {
+        at -= 1
+        if lazy_names.files[at].unknown is .Some(why) { lines.push(why.clone()) }
+        if lazy_names.files[at].unreadable || lazy_names.files[at].defines(wanted) { break }
+    }
+    lines.reverse()
+    if lines.is_empty() { .None } else { .Some(std.text.join(lines, "; ")) }
+}
+/// What the name says. `words` and `source` are those the names were read with.
+pub fn LazyNames.get(lazy_names: LazyNames, words: content.script.Vocabulary, source: Option<view content.script.key_names.KeyNames>, name: [u8]) -> Option<Entry> {
+    let wanted = name.to_vec()
+    let .Some(at) = lazy_names.place(wanted) else { return .None }
+    if lazy_names.files[at].entries.get_view(wanted) is .Some(entry) { return .Some(entry.to_owned()) }
+    let .Some(span) = lazy_names.files[at].spans.get_cloned(wanted) else { return .None }
+    let read = read_file(words, lazy_names.files[at].bytes.view_of()[span.0..span.1], source)
+    let found: Option<Entry> = .None
+    for (own, entry) in read.entries { if own == wanted { found = .Some(entry.clone()) } }
+    found
+}

@@ -1,0 +1,215 @@
+/// Where an army may go, a rule a line. The map and its hour are those of `sample_tests`.
+namespace content.units.unit_path
+
+priv fn reaches(world: Made, army: Army, to: u32) -> str {
+    let graph = made_graph()
+    let search = graph.search(army)
+    let joined: Option<Reachable> = .None
+    told(try graph.army_reaches_resumed(world, army, to, false, mut search, mut joined))
+}
+
+test "land that hangs together has one number; a strait joins, a wall does not" {
+    let graph = made_graph()
+    let numbers: Vec<u16> = []
+    for id in [1u32, 2, 3, 8, 5, 9, 6] { numbers.push(graph.land_mass(id)?) }
+    assert numbers == [1, 1, 1, 1, 2, 3, 0]
+    assert (try graph.land_mass(77)) == .Err(content.Refused { why: "province 77 has no land mass" })
+    assert graph.kind(4)? == 0 && graph.kind(6)? == 2 && (try graph.kind(77)) == .Err(content.Refused { why: "province 77 is not defined" })
+    assert graph.passable_adjacency(3, 8) && !graph.passable_adjacency(1, 9) && !graph.passable_adjacency(1, 3)
+    assert graph.selected_neighbour(3, 8)? == .Some(SelectedNeighbour { through: .Ok(.Some(4)) }) && graph.selected_neighbour(2, 3)? == .Some(SelectedNeighbour { through: .Ok(.None) }) && graph.selected_neighbour(1, 3)? is .None
+    assert graph.selected_neighbour_index(2, 4)? == .Some(2) && graph.rules().len() == 1
+}
+
+test "an army goes where it has access, step by step" {
+    let wrong: Vec<str> = []
+    for (facts, to, answer) in [
+        ("", 1u32, "yes")
+        ("", 3, "yes")
+        ("", 8, "yes")
+        ("", 9, "no")
+        ("", 6, "no")
+        // Another country's land needs a treaty, a common faction or an overlord.
+        ("controller 2=2", 3, "no")
+        ("controller 2=2; access 1 2=1", 3, "yes")
+        ("controller 2=2; faction 1=7; faction 2=7", 3, "yes")
+        ("controller 2=2; faction 1=7; faction 2=8", 3, "no")
+        ("controller 2=2; overlord 2=1", 3, "yes")
+        ("controller 2=2; overlord 1=2", 3, "yes")
+        ("controller 2=2; owner 2=1", 3, "yes")
+        // Nobody plans a way through an enemy or a battle.
+        ("controller 2=2; war 1 2=1", 3, "no")
+        ("combat 2=1", 3, "no")
+        ("demilitarized 2=1", 3, "no")
+        ("impassable 2=1", 3, "no")
+        ("missing 2=1", 3, "no")
+        ("conflict 2=1", 3, "no")
+        ("conflict 2=1; admits 2 5=1", 3, "yes")
+        ("army 3=2; war 1 2=1", 3, "yes")
+        // An enemy fleet that one can see holds the strait.
+        ("fleet 4=1", 8, "no")
+        ("fleet 4=2", 8, "yes")
+    ] {
+        let said = reaches(made(facts), made_army(1), to)
+        if said != answer { wrong.push("$facts, to $to: $said") }
+    }
+    assert std.text.join(wrong, " / ") == ""
+}
+
+test "between land and sea only through a harbour that works, or away from one that does not" {
+    let ports = "port 2=4; port 5=4"
+    assert reaches(made(""), made_army(1), 5) == "no" && reaches(made(ports), made_army(1), 5) == "yes"
+    let idle_here = "$ports; idle 2=1"
+    let idle_there = "$ports; idle 5=1"
+    let leaving = made_army(1)
+    leaving.exfiltrates = true
+    assert reaches(made(idle_here), made_army(1), 5) == "no" && reaches(made(idle_here), leaving, 5) == "yes"
+    assert reaches(made(idle_there), made_army(1), 5) == "no" && reaches(made(idle_there), leaving, 5) == "no"
+    assert reaches(made("port 2=4; port 5=7"), made_army(1), 5) == "yes"
+    // A sea that is closed to the navy, except the one the army is in.
+    let closed = "$ports; region 14=2"
+    assert reaches(made(closed), made_army(1), 5) == "no"
+}
+
+test "an unknown fact refuses only the answers that hang on it" {
+    assert reaches(made("controller 3=?"), made_army(1), 2) == "yes"
+    assert reaches(made("controller 2=?"), made_army(1), 3) == "controller 2 is unknown"
+    assert reaches(made("combat 2=?"), made_army(1), 8) == "combat 2 is unknown"
+    // A plain no counts beside it.
+    assert reaches(made("combat 2=?; impassable 2=1"), made_army(1), 3) == "no"
+    // So does another way, by sea.
+    assert reaches(made("combat 2=?; port 1=4"), made_army(1), 3) == "combat 2 is unknown"
+    assert reaches(made("fleet 4=?; port 2=4; port 8=4"), made_army(1), 8) == "yes"
+    assert reaches(made("fleet 4=?"), made_army(1), 8) == "fleet 4 is unknown"
+}
+
+test "what keeps an army where it is" {
+    let fleeing = made_army(1)
+    fleeing.retreating = true
+    let sailing = made_army(1)
+    sailing.naval_transfer = true
+    assert reaches(made(""), fleeing, 2) == "no" && reaches(made(""), sailing, 2) == "no" && reaches(made(""), made_army(4), 3) == "no"
+    // A fight binds until it has gone on for long enough, and then only a neighbour is left to go to.
+    let fighting = made_army(1)
+    fighting.combats = [ArmyCombat { province: 1, land: true, attacking: false, defending: true, attacker_locations: [3], minimum_duration: false }]
+    assert reaches(made(""), fighting, 2) == "no"
+    fighting.combats[0].minimum_duration = true
+    assert reaches(made(""), fighting, 2) == "yes" && reaches(made(""), fighting, 3) == "no"
+    assert reaches(made("army 2=2; war 1 2=1"), fighting, 2) == "no"
+    fighting.no_retreat_defending = true
+    assert reaches(made(""), fighting, 2) == "no"
+    // A weak army goes nowhere where an enemy stands, unless he is fleeing.
+    let weak = made_army(1)
+    weak.organisation = 99_999
+    let enemy = "army 2=2; war 1 2=1"
+    let beaten = "$enemy; fleeing 2=1"
+    assert reaches(made(enemy), weak, 2) == "no" && reaches(made(enemy), made_army(1), 2) == "yes" && reaches(made(beaten), weak, 2) == "yes"
+}
+
+test "a search goes on where it stopped, and belongs to one army and one kind of armies" {
+    let (graph, world, army) = (made_graph(), made("controller 8=?; port 2=4"), made_army(1))
+    let (slow, whole) = (graph.search(army), graph.search(army))
+    let steps: u64 = 1
+    while !graph.advance_by(world, army, mut slow, 1) {
+        steps += 1
+        assert steps < 100
+    }
+    assert steps > 8 && graph.advance_by(world, army, mut whole, 1_000)
+    let joined: Option<Reachable> = .None
+    for to in 1u32..10 {
+        let one = told(try graph.army_reaches_resumed(world, army, to, false, mut slow, mut joined))
+        assert one == told(try graph.army_reaches_resumed(world, army, to, false, mut whole, mut joined))
+    }
+    assert joined is .Some(_)
+    let other = made_army(2)
+    assert told(try graph.army_reaches_resumed(world, other, 3, false, mut slow, mut joined)) == "the reach was searched for another army"
+    let leaving = made_army(1)
+    leaving.exfiltrates = true
+    let search = graph.search(leaving)
+    assert told(try graph.army_reaches_resumed(world, leaving, 3, false, mut search, mut joined)) == "the provinces were joined for armies that exfiltrate otherwise"
+    // A province without a table of neighbours may lead anywhere.
+    let ways = made_ways([])
+    let _ = ways.edges.remove(2)
+    let open = MoveGraph.new(ways, made_geometry())
+    let search = open.search(army)
+    let joined: Option<Reachable> = .None
+    assert told(try open.army_reaches_resumed(made(""), army, 3, false, mut search, mut joined)) == "province 2 has no neighbour table"
+    let _ = ways.edges.remove(1)
+    ways.edges.insert(1, [(2, .None)])
+    ways.unavailable.insert((1, 2), "no terrain")
+    let unmeasured = MoveGraph.new(ways, made_geometry())
+    let search = unmeasured.search(army)
+    let joined: Option<Reachable> = .None
+    assert told(try unmeasured.army_reaches_resumed(made(""), army, 2, false, mut search, mut joined)) == "edge 1->2 distance is unavailable: no terrain"
+}
+
+test "a rule of a strait: what holds, what it leaves out, and what war, faction and overlords say where it is silent" {
+    let war = "war 1 2=1; controller 3=2; controller 8=2"
+    let friends = "faction 1=7; faction 2=7; controller 3=2; controller 8=2"
+    let strangers = "controller 3=2; controller 8=2"
+    for (facts, rule, reason, standing) in [
+        ("off 1=1", made_rule("off = 1", "", "", ""), RuleReason.Disabled, Option<content.map.adjacency_rules.Verdict>.None)
+        ("controller 3=2; controller 8=3; war 2 3=1", made_rule("", "", "", ""), RuleReason.Contested(2, 3), .Some(.Contested))
+        ("bad 1=1", made_rule("", "bad = 1", "good = 1", ""), RuleReason.Held(.Enemy), .Some(.Enemy))
+        ("good 1=1", made_rule("", "bad = 1", "good = 1", ""), RuleReason.Held(.Friend), .Some(.Friend))
+        ("so 1=1", made_rule("", "", "", "so = 1"), RuleReason.Held(.Neutral), .Some(.Neutral))
+        ("", made_rule("", "bad = 1", "good = 1", ""), RuleReason.Excluded(.Neutral), .Some(.Neutral))
+        ("", made_rule("", "bad = 1", "", "so = 1"), RuleReason.Excluded(.Friend), .Some(.Friend))
+        ("", made_rule("", "", "good = 1", "so = 1"), RuleReason.Excluded(.Enemy), .Some(.Enemy))
+        (war.clone(), made_rule("", "", "", ""), RuleReason.Enemy(2), .Some(.Enemy))
+        (war.clone(), made_rule("", "bad = 1", "", ""), RuleReason.NotEnemy, .Some(.Neutral))
+        (friends.clone(), made_rule("", "", "", ""), RuleReason.Friend(2), .Some(.Friend))
+        (friends.clone(), made_rule("", "", "good = 1", ""), RuleReason.NotFriendly, .Some(.Neutral))
+        (strangers.clone(), made_rule("", "", "", ""), RuleReason.Neutral, .Some(.Neutral))
+        (strangers.clone(), made_rule("", "", "", "so = 1"), RuleReason.NotNeutral, .Some(.Enemy))
+        ("controller 3=2; controller 8=2; overlord 2=4; war 1 4=1", made_rule("", "", "", ""), RuleReason.Enemy(4), .Some(.Enemy))
+    ] {
+        let found = relation(made(facts), rule, 1)?
+        assert found == reason && found.verdict() == standing
+    }
+    let looped = "controller 3=2; overlord 2=4; overlord 4=2"
+    assert (try relation(made(looped), made_rule("", "", "", ""), 1)) == .Err(content.Refused { why: "country 2's overlord chain loops" })
+    // The strait lets friends pass and nobody else.
+    let access = "$strangers; access 1 2=1"
+    assert reaches(made(access), made_army(1), 8) == "yes" && reaches(made("off 1=1"), made_army(1), 8) == "yes"
+    let named = made_rule("", "", "", "")
+    named.unsupported = .Some("odd words")
+    let graph = MoveGraph.new(made_ways([named]), made_geometry())
+    assert (try graph.rule(.Ok(0))) is .Err(refused) && refused.why == "adjacency rule CANAL is refused: odd words"
+    assert (try MoveGraph.new(made_ways([]), made_geometry()).rule(.Err("adjacency rule CANAL is not loaded"))) is .Err(_)
+}
+
+test "a landing goes from harbour to harbour over the sea" {
+    let (graph, army) = (made_graph(), made_army(2))
+    let ports = "port 2=4; port 5=4"
+    assert way(try graph.invasion_route(made(ports), army, .None, 2, 5)) == "4 5" && way(try graph.invasion_route(made(ports), army, .None, 2, 2)) == "2"
+    assert way(try graph.invasion_route(made("port 5=4"), army, .None, 2, 5)) == ""
+    let enemy = "port 2=4; port 5=4; controller 5=2; war 1 2=1"
+    assert way(try graph.invasion_route(made(enemy), army, .None, 2, 5)) == "4 5"
+    assert way(try graph.invasion_route(made("$ports; controller 5=2"), army, .None, 2, 5)) == ""
+    // It does not go on from land of this owner.
+    assert way(try graph.invasion_route(made(ports), army, .Some(1), 2, 5)) == ""
+    assert way(try graph.invasion_route(made(ports), army, .None, 2, 77)) == "unit path target 77 is undefined"
+    assert graph.invasion_sea(made(ports), 2)? == .Some(4) && graph.invasion_sea(made(""), 3)? == .Some(4) && graph.invasion_sea(made(""), 1)? is .None && graph.invasion_sea(made(""), 77)? is .None
+    // Round the back of the map, if that is shorter.
+    assert graph.squared_distance([5, 10], [95, 10]) == 100 && graph.squared_distance([95, 10], [5, 13]) == 109 && graph.squared_distance([5, 0], [55, 0]) == 2_500
+}
+
+test "the way that a counter shows, by its class" {
+    let graph = made_graph()
+    let any = CounterRequest { class: .Army, strategic: false, local_option: false }
+    let local = CounterRequest { class: .Army, strategic: false, local_option: true }
+    let far = CounterRequest { class: .Army, strategic: true, local_option: false }
+    let gun = CounterRequest { class: .Railway(9), strategic: false, local_option: false }
+    let fleet = CounterRequest { class: .TaskForce(9), strategic: false, local_option: false }
+    let ports = "port 2=4; port 5=4"
+    assert way(try graph.counter_route(made(""), made_army(1), 1, 3, any)) == "2 3"
+    assert way(try graph.counter_route(made(""), made_army(1), 2, 3, any)) == "counter path source differs from its unit location"
+    assert way(try graph.counter_route(made(""), made_army(1), 1, 3, gun)) == "" && way(try graph.counter_route(made("rail 1 2=1; rail 2 3=1"), made_army(1), 1, 3, gun)) == "2 3"
+    // Through a battle only where nobody looks for one.
+    assert way(try graph.counter_route(made("combat 2=1"), made_army(1), 1, 3, any)) == "2 3" && way(try graph.counter_route(made("combat 2=1"), made_army(1), 1, 3, far)) == "" && way(try graph.counter_route(made("combat 2=1"), made_army(1), 1, 3, local)) == "2 3"
+    // By sea if there is no way over land; a harbour that is none counts only for a local move.
+    let lost = "$ports; base 5=0"
+    assert way(try graph.counter_route(made(ports), made_army(2), 2, 5, any)) == "4 5" && way(try graph.counter_route(made(ports), made_army(2), 2, 5, local)) == "4 5"
+    assert way(try graph.counter_route(made(lost), made_army(2), 2, 5, local)) == "" && way(try graph.counter_route(made(lost), made_army(2), 2, 5, any)) == "4 5"
+    assert way(try graph.counter_route(made(""), made_army(4), 4, 7, fleet)) == "7" && way(try graph.counter_route(made("closed to fleets 7=1"), made_army(4), 4, 7, fleet)) == ""
+}
