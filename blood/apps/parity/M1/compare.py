@@ -176,6 +176,8 @@ def visual_stack(work, stacks, game):
         put(mod / "gfx/FX/tree.shader", b"Includes = { }\n")
         put(mod / "common/defines/look.lua", b'NDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = 1700\nNDefines.NGraphics.CAPITAL_ICON_CUTOFF = "none"\nNDefines.NGraphics.DRAW_FOW_CUTOFF = 520\n')
         put(mod / "localisation/english/look_l_english.yml", "\ufeffl_english:\n STATE_1:0 \"Look here\"\n LOOK_ONLY:0 \"Only shown\"\n".encode())
+        put(mod / "gfx/models/look/look.gfx", b'objectTypes = {\n pdxmesh = { name = "look_mesh" file = "gfx/models/look/look.mesh" }\n}\n')
+        put(mod / "gfx/models/look/look.dds", (game / "map/terrain/lean1.dds").read_bytes())
         put(mod / "map/terrain/lean2.dds", (game / "map/terrain/lean1.dds").read_bytes())
         with_mod(user, stacks, "look", enabled=False)
 
