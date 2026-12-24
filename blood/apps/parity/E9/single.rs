@@ -4,6 +4,14 @@ use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, error::Error, io::Wr
 
 const NEAR: u64 = 0x2000;
 const MOST: usize = 8000;
+const PROGRAM: usize = 0x500_0000;
+
+fn class<M: Memory>(memory: &M, base: usize, object: u64) -> u64 {
+    let mut table = [0; 8];
+    if object == 0 || !memory.copy(object as usize, &mut table) { return 0 }
+    let table = u64::from_le_bytes(table);
+    if (base as u64..(base + PROGRAM) as u64).contains(&table) { table } else { 0 }
+}
 
 struct Recorded<'a, M> { inner: &'a M, reads: RefCell<BTreeSet<(usize, usize)>>, pointers: RefCell<BTreeSet<u64>> }
 impl<M: Memory> Memory for Recorded<'_, M> {
@@ -65,16 +73,16 @@ pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[u
         let whole = group(which, &recorded, base, state, at, roots);
         to.write_all(format!("small {nth} group {which}\n{whole}").as_bytes())?;
         let pointers = recorded.pointers.into_inner();
-        let mut fields: BTreeMap<(u64, usize), Vec<usize>> = BTreeMap::new();
+        let mut fields: BTreeMap<(u64, u64, usize), Vec<usize>> = BTreeMap::new();
         for (address, len) in recorded.reads.into_inner() {
             let start = pointers.range(..=address as u64).next_back().copied().unwrap_or(0);
             let offset = address as u64 - start;
-            fields.entry((if offset < NEAR { offset } else { address as u64 }, len)).or_default().push(address);
+            fields.entry(if offset < NEAR { (class(memory, base, start), offset, len) } else { (0, address as u64, len) }).or_default().push(address);
         }
         let mut own: BTreeSet<(u64, usize, usize, u64)> = BTreeSet::new();
-        for ((offset, len), places) in &fields {
+        for ((class, offset, len), places) in &fields {
             for pick in 0..picks {
-                let h = mixed(offset.wrapping_mul(31) ^ (*len as u64) << 40 ^ (pick as u64) << 52 ^ nth);
+                let h = mixed(class.wrapping_mul(17) ^ offset.wrapping_mul(31) ^ (*len as u64) << 40 ^ (pick as u64) << 52 ^ nth);
                 let address = places[(h >> 8) as usize % places.len()];
                 let words = address / 8..=(address + len - 1) / 8;
                 let count = words.clone().count();
