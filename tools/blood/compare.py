@@ -21,8 +21,8 @@ blood/parity/UNIT.toml:
     minutes = 300                                     when a side counts as hanging and is ended (LONGEST, if not said)
     runs = 4                                          for pictures: so often the Rust side draws them, and every version it
                                                       showed is kept (agree.py, keep_versions); once, if not said
-    chance = { "a/b.png" = [[9, 9, 40, 40]] }         with `runs`: places in texels where versions may differ by more than a
-                                                      step or two; say in `why` what makes them
+    chance = { why = "", "a.png" = [[9, 9, 40, 40]] } with `runs`: what parts two runs. Without it nothing may; with it a few
+                                                      texels by a step or two, and anything in the places, given in texels
 
     [[allowed]]                                       a difference that is meant
     case = "digests-long8"
@@ -304,10 +304,10 @@ def ours(unit, kind):
 
 
 def chosen(folder, patterns, into):
-    """The files of an answer that a case compares, as links in a folder of their own."""
+    """The files of an answer that a case compares, with the other versions of its pictures, as links in a folder of their own."""
     into.mkdir(parents=True, exist_ok=True)
     for name, path in agree.files(folder).items():
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+        if any(fnmatch.fnmatchcase(agree.VERSION.sub("", name), pattern) for pattern in patterns):
             target = into / name
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -320,8 +320,6 @@ def chosen(folder, patterns, into):
 def compare(unit, case, program, diffs):
     """Compares one case and returns what was found. An allowed line covers as many lines as it says, no more and no fewer."""
     wanted = unit.rust(case["name"])
-    if strange := agree.unexplained(wanted, case.get("chance")):
-        raise Refused(f"{wanted} holds versions that chance does not explain: {', '.join(strange)}")
     allowed = agree.rules([entry for entry in unit.allowed if entry["case"] == case["name"]])
     with tempfile.TemporaryDirectory(prefix="parity-", ignore_cleanup_errors=True) as folder:
         folder = Path(folder)
@@ -331,6 +329,8 @@ def compare(unit, case, program, diffs):
             if idle := [pattern for pattern in case["files"] if not fnmatch.filter(agree.files(wanted), pattern)]:
                 raise Refused(f"no file of the Rust side's answer is called {' or '.join(idle)}")
             wanted, found_here = chosen(wanted, case["files"], folder / "theirs"), chosen(found_here, case["files"], folder / "ours")
+        if strange := agree.unexplained(wanted, case.get("chance")):
+            raise Refused(f"the Rust side's answer holds versions that nobody has explained: {', '.join(strange)}")
         found = agree.folders(found_here, wanted, allowed, diffs / case["name"])
     for _, used, entry in allowed:
         if used[0] != entry["lines"]:

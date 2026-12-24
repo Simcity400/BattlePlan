@@ -29,14 +29,16 @@ class Shown(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def take(self, steps, *drawn, pointer=None, same=False, on_map=True):
+    def take(self, steps, *drawn, pointer=None, same=False, on_map=True, clock=None):
         at = len(self.notes) + 1
-        water = numpy.random.default_rng(at if on_map else 0).integers(100, 110, (HIGH, WIDE, 3), numpy.uint8)
-        (self.alone / f"{at}.png").write_bytes(agree.png_of(water))
+        clock = clock or at
+        water = numpy.random.default_rng(clock if on_map else 0).integers(100, 110, (HIGH, WIDE, 3), numpy.uint8)
+        if clock == at:
+            (self.alone / f"{at}.png").write_bytes(agree.png_of(water))
         for left, top, wide, high, colour in drawn:
             water[top:top + high, left:left + wide] = colour
         (self.seen / f"{at}.png").write_bytes(agree.png_of(water))
-        self.notes.append({"picture": f"{at}.png", "map": on_map, "clock": at, "camera": None, "steps": steps, "pointer": pointer, "said": None, "same": same})
+        self.notes.append({"picture": f"{at}.png", "map": on_map, "clock": clock, "camera": None, "steps": steps, "pointer": pointer, "said": None, "same": same})
 
     def wrong(self):
         return e2e.shown(self.notes, self.seen, self.alone)[1]
@@ -75,6 +77,13 @@ class Shown(unittest.TestCase):
         self.take(["settings", "settings"])
         self.take(["settings"])
         self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2.png", "5.png"])
+
+    def test_a_switch_is_measured_against_the_picture_of_the_same_second(self):
+        self.take([])
+        self.take(["settings"], (5, 5, 10, 10, 0), clock=1)
+        self.take(["settings", "settings"], (50, 5, 10, 10, 0), clock=1)
+        self.take(["settings", "settings"], (50, 5, 10, 10, 0), clock=1)
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["4.png"])
 
     def test_a_picture_says_the_truth_about_showing_the_same(self):
         self.take([], on_map=False)

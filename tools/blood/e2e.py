@@ -14,9 +14,10 @@ blood/e2e/NAME/CASE.json is one script:
 
 "stack" is never left out: a session without one looks up the game and the user folder of whoever sits at this computer.
 "runs": 5 has the Rust program draw everything five times instead of twice before it is kept, for a surface with many small
-pictures. "chance": {"why": TEXT, LOOK: {"*": [[LEFT, TOP, RIGHT, BOTTOM]]}} names places, in texels of a picture (or of all of
-them, "*"), where those runs may differ by more than a step or two. "size" is in points, so every look shows the same layout,
-but for the game's own windows on the map: they keep their size in pixels and lie elsewhere at another scale.
+pictures. "chance": {"why": TEXT} says what parts two runs of the Rust program: without it nothing may. It allows a few texels to
+differ by a step or two, and {LOOK: {"*": [[LEFT, TOP, RIGHT, BOTTOM]]}} beside it anything inside a place, in texels of
+one picture or of all of them, "*". "size" is in points, so every look shows the same layout, but for the game's own windows
+on the map: they keep their size in pixels and lie elsewhere at another scale.
 A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
@@ -30,7 +31,9 @@ That is why the scripts are written in commands and not in the steps of the app'
 of the wall. The other steps:
 
     {"keep": NAME}                   keeps the whole window as a picture, every accessible node, and the app's state
-                                     "same": true says that the steps before it change nothing in the Rust program either
+                                     "same": true says that the steps before it change nothing in the Rust program either;
+                                     "still": true takes it without letting the app's time run, for a switch: then all that
+                                     differs from the picture before was brought by the steps between them
     {"click": NAME, "in": WINDOW}    clicks the middle of a node that has this name and lies in that window or widget;
                                      "nth" picks among several, "role" narrows, "also" adds words like --double
     {"hover": NAME, ...}             the same with the pointer only
@@ -40,8 +43,8 @@ of the wall. The other steps:
 
 What a picture shows is measured before it is kept (`shown`), because a pointer beside its target, a switch without effect or a
 window that never opened look the same in every run. Each picture is compared with the one before the steps that led to it. On
-the map water and clouds have moved meanwhile, so there the script runs once more and, after its first picture, leaves out
-every step that does something (DOES): what differs between the two at the same second is what those steps did. After a hover
+the map water and clouds have moved meanwhile, unless it was taken "still", so there the script runs once more and, after its
+first picture, does nothing but let the same time pass: what differs between the two at the same second is what the steps did. After a hover
 something new has to stand at the pointer, after anything else somewhere. A picture that shows nothing is refused, unless it
 says "same", and one that says so is refused when it shows something. So a hover needs a picture right before it.
 
@@ -88,14 +91,14 @@ PATIENCE = 300
 REST = 600
 SWINGING = 16
 CREEPING = 2000
-TRIES = 6
+TRIES = 12
 PIECE = 0.5
 NO_TIME = 1e-6
 BETWEEN_TURNS = 0.1
 FADES = 20
 TURNS = 4
 NEW_VIEW = 10
-DOES = {"click", "hover", "key", "scroll", "settings", "type"}
+NEW_VIEWS = {"map", "open", "show"}
 AT_POINTER = 60
 CARD = 300
 LEAST = 20
@@ -316,17 +319,16 @@ class App:
         self.here = True
 
     def still(self):
-        """A picture that stands: two looks show the same, or two pictures come in turns between which next to nothing swings.
-        None if it goes on changing, because something fades or glides and the app's own time has to run on."""
+        """A picture that stands: three looks in a row show the same, because the app says that it has pictured everything while
+        a layer of the map may still be missing, or two pictures come in turns between which next to nothing swings. None if
+        it goes on changing, because something fades or glides and the app's own time has to run on."""
         self.arrived()
-        last = before = None
+        seen = []
         for _ in range(TRIES):
-            shot = self.look()
-            if shot == last:
-                return shot
-            if shot == before:
-                return agree.settled(shot, last, SWINGING)
-            last, before = shot, last
+            seen.append(self.look())
+            last = seen[-3:]
+            if len(last) == 3 and last[0] == last[2]:
+                return last[2] if last[1] == last[2] else agree.settled(last[2], last[1], SWINGING)
         return None
 
     def run(self, seconds):
@@ -408,9 +410,12 @@ class App:
             self.ask(["app", "scroll", step.get("list", "Table"), "--role", step.get("kind", "table"), "--within", step["in"], "--by", "-8", "--session", "e2e"], keep=False)
         raise Refused(f"no row {step['row']!r} in {step['in']}")
 
-    def keep(self, target):
+    def keep(self, target, still=False):
         """The window's picture, its nodes and its state, as they are now. Returns what `shown` has to know about it."""
-        Path(f"{target}.png").write_bytes(self.resting())
+        shot = self.still() if still else self.resting()
+        if shot is None:
+            raise Refused(f"{target.name} did not stand still while the app's time stood")
+        Path(f"{target}.png").write_bytes(shot)
         nodes = self.own(["app", "ui", "--all", "--limit", "0"])
         state = self.own(["app", "state"])
         whole = json.loads(Path(self.own(["app", "state", "--debug"])["path"]).read_text(encoding="utf-8"))
@@ -509,7 +514,7 @@ def play(script, program, look, out, marks=False, alone=None):
                 elif "click" in step or "hover" in step:
                     app.point(step, "click" if "click" in step else "hover")
                 else:
-                    notes.append({**app.keep(out / f"{len(notes) + 1:02}-{step['keep']}"), "same": step.get("same", False)})
+                    notes.append({**app.keep(out / f"{len(notes) + 1:02}-{step['keep']}", step.get("still", False)), "same": step.get("same", False)})
                     if alone and app.on_map:
                         app.camera = notes[-1]["camera"]
                         for note in alone[len(notes):]:
@@ -532,7 +537,7 @@ def shown(notes, folder, alone):
         if base is None or base[2] != note["map"]:
             told[name] = "the first of its kind, measured against nothing"
         else:
-            wanted = base[0] if still is None else numpy.where(base[1][:, :, None], base[0], still)
+            wanted = base[0] if still is None or base[3] == note["clock"] else numpy.where(base[1][:, :, None], base[0], still)
             new = agree.changed(seen, wanted)
             least = LEAST
             if hovers:
@@ -551,7 +556,7 @@ def shown(notes, folder, alone):
             elif (there >= least) == note["same"]:
                 wrong.append(f"{name} {'says that nothing changes, but shows' if note['same'] else 'shows nothing new, only'} {told[name]}")
         if not hovers:
-            base = (seen, covered, note["map"])
+            base = (seen, covered, note["map"], note["clock"])
     return told, wrong
 
 
@@ -657,14 +662,16 @@ def judge(script, was, target, look):
 
 
 def chances(script, look):
-    return script.get("chance", {}).get(look)
+    chance = script.get("chance", {})
+    return {"why": chance.get("why"), **chance.get(look, {})}
 
 
 def measured(script, program, look, held, notes, marks):
-    """What the pictures of a run show, after one more run that leaves the map alone where a picture of it follows another."""
+    """What the pictures of a run show, after one more run that leaves the map alone if somebody acted on it while its time ran.
+    A new view needs no such run: it changes nearly every texel."""
     if marks:
         return {}
-    if sum(note["map"] for note in notes) > 1:
+    if any(after["map"] and before["map"] and after["clock"] != before["clock"] and not NEW_VIEWS & set(after["steps"]) for before, after in zip(notes, notes[1:])):
         play(script, program, look, fresh(held / "alone"), alone=notes)
     told, wrong = shown(notes, held / "first", held / "alone")
     if wrong:
@@ -677,9 +684,8 @@ def recorded(script, card, files, told):
 
 
 def freeze(script, program, look, target, held, marks):
-    """Keeps what two runs of the Rust program both showed, or as many as the script's "runs" asks for. Where a few texels
-    differ by a step or two, or inside a place the script names, both versions are kept, and ours may show either. More than
-    that, or a different word, can't judge ours, so it is refused."""
+    """Keeps what two runs of the Rust program both showed, or as many as the script's "runs" asks for. Where they differ as the
+    script says they may, both versions are kept, and ours may show either. Anything else can't judge ours, so it is refused."""
     card, notes = play(script, program, look, fresh(held / "first"), marks)
     for further in range(1, script.get("runs", 2)):
         play(script, program, look, fresh(held / "second"), marks)

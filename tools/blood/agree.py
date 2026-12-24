@@ -4,9 +4,9 @@ Used by compare.py and e2e.py. An answer is a folder of files. Text (.txt, .tsv,
 line and has to have the same bytes, a picture (.png) pixel by pixel, anything else byte by byte. A file that only one side
 has is a difference, and so is an answer that holds nothing.
 
-Two runs of the Rust program may differ by chance, and then ours may show either. STEPS and CHANCE say how much of that is
-believed without a word: up to one texel in a thousand, each by no more than two steps of 255. More is believed only
-inside a place that somebody has named with the reason (`keep_versions`).
+Two runs of the Rust program may differ by chance, and then ours may show either (`keep_versions`). Nothing is believed to be
+chance until somebody has looked at it and said what it is: {"why": TEXT} allows rounding, up to one texel in a thousand (CHANCE)
+by no more than two steps of 255 (STEPS), and NAME or "*" with a list of places allows any difference inside those.
 """
 from dataclasses import dataclass, field
 import json
@@ -225,9 +225,8 @@ def changed(one, other):
 
 
 def explained(one, other, places=()):
-    """Whether chance alone parts two pictures of the Rust program: up to one texel in a thousand by a step or two, which way it
-    rounds, and anything inside a named place, [left, top, right, bottom] in texels, where it scales a small picture from one
-    size or another."""
+    """Whether rounding alone parts two pictures of the Rust program outside the places, [left, top, right, bottom] in texels,
+    where it scales a small picture from one size or another."""
     if one.shape != other.shape:
         return False
     parted, far = (one != other).any(axis=2), changed(one, other)
@@ -236,28 +235,32 @@ def explained(one, other, places=()):
     return not far.any() and numpy.count_nonzero(parted) <= parted.size * CHANCE
 
 
-def keep_versions(kept, again, number, places=None):
-    """Puts beside each picture in `kept` the one of a further run, if chance alone parts them (`explained`; `places` names the
-    pictures' places by their file names, "*" those of all). A picture that differs by more stays without, so that the
-    comparison names it. Returns the files it wrote."""
-    places, wrote = places or {}, []
+def by_chance(one, other, name, chance):
+    """Whether what parts two pictures of this name is known."""
+    return bool(chance and chance.get("why")) and explained(one, other, [*chance.get("*", ()), *chance.get(name, ())])
+
+
+def keep_versions(kept, again, number, chance=None):
+    """Puts beside each picture in `kept` the one of a further run, if what parts them is known. A picture that differs in
+    another way stays without, so that the comparison names it. Returns the files it wrote."""
+    wrote = []
     for name, path in files(kept).items():
         other = Path(again) / name
         if path.suffix == ".png" and other.is_file():
             one, two = pixels(path.read_bytes()), pixels(other.read_bytes())
-            if (one.shape != two.shape or (one != two).any()) and explained(one, two, [*places.get("*", ()), *places.get(name, ())]):
+            if (one.shape != two.shape or (one != two).any()) and by_chance(one, two, name, chance):
                 wrote.append(path.with_name(f"{path.name}.or{number}"))
                 wrote[-1].write_bytes(other.read_bytes())
     return wrote
 
 
-def unexplained(kept, places=None):
+def unexplained(kept, chance=None):
     """The other versions beside the pictures in `kept` that this rule would not have kept."""
-    places, found = places or {}, []
+    found = []
     for name, path in files(kept).items():
         if VERSION.search(name):
             first = VERSION.sub("", name)
-            if not explained(pixels((Path(kept) / first).read_bytes()), pixels(path.read_bytes()), [*places.get("*", ()), *places.get(first, ())]):
+            if not by_chance(pixels((Path(kept) / first).read_bytes()), pixels(path.read_bytes()), first, chance):
                 found.append(name)
     return found
 
