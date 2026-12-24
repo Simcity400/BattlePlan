@@ -600,7 +600,7 @@ def prove_clocks(check, program, with_card):
           sum(each["untold"] for each in (*known(ONE, marks=1)[0], *known(LONG_WORK, count=20, marks=1)[0])) / 1000, 0, 0)
     for kind, what in ((LOCKED_OUT, "a lock that a helper holds for a twentieth of a unit"), (WAITS_LOCKED_OUT, "the same before a wait that is told of")):
         locked, _ = known(kind, count=60, marks=1)
-        check(f"{what}: rounds of 60 in which a wait of 10 us and more is untold, at least 50", float(sum(each["untold"] >= pace_judge.UNTOLD_US * 1000 for each in locked) >= 50), 1, 0)
+        check(f"{what}: rounds of 60 in which a wait of 10 us and more is untold", sum(each["untold"] >= pace_judge.UNTOLD_US * 1000 for each in locked), 60, 3)
     marked, _ = known(OTHERS_MARK, count=40, marks=1)
     check("two units while a helper waits and marks, aside: stages in all rounds", sum(len(each["stages"]) for each in marked), 40, 0)
     check("two units while a helper waits and marks, aside: units at the median", median([each["chain"] for each in marked]) / unit, 2, 0.2)

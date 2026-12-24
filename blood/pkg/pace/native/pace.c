@@ -773,6 +773,7 @@ static ENTRY hold(void *signals) {
         take(held[0]);
         lock_known();
         give(held[1]);
+        take(held[2]);
         sink = burn(A_MOMENT);
         unlock_known();
     }
@@ -820,15 +821,15 @@ static void hand_on(uint64_t units, uint64_t then) {
     give(helper(0)->asked);
 }
 
+static Signal held_lock[3];
+
 static void have_it_locked(void) {
-    static Signal held[2];
-    if (!held[0]) {
-        held[0] = new_signal();
-        held[1] = new_signal();
-        begin(hold, held);
+    if (!held_lock[0]) {
+        for (int at = 0; at < 3; at++) held_lock[at] = new_signal();
+        begin(hold, held_lock);
     }
-    give(held[0]);
-    take(held[1]);
+    give(held_lock[0]);
+    take(held_lock[1]);
 }
 
 static void *filled(size_t size) {
@@ -942,6 +943,7 @@ static void known_round(uint32_t kind, uint32_t at) {
         break;
     case LOCKED_OUT:
     case WAITS_LOCKED_OUT:
+        give(held_lock[2]);
         lock_known();
         unlock_known();
         if (kind == LOCKED_OUT) break;

@@ -1,7 +1,7 @@
 """Times the Rust app and the Blood app against each other on a computer that is never quiet (Python 3.11+).
 
     python perf/pace.py run --row NAME --rust COMMAND --blood COMMAND [options] --out RAW.jsonl
-    python perf/pace.py run --rust COMMAND --blood COMMAND --operation N [--input N] [options] --out RAW.jsonl
+    python perf/pace.py run --rust COMMAND --blood COMMAND --operation N [--input N] [--inputs N] [options] --out RAW.jsonl
     python perf/pace.py chain --program COMMAND [--row NAME] [--operation N] [--input N] [--cores 4] [--wall] [--out RAW.jsonl]
     python perf/pace.py judge RAW.jsonl ..
     python perf/pace.py tell RAW.jsonl ..
@@ -30,11 +30,16 @@ worked longest for it, or all of it divided by the cores, or the time that the p
 the card took by its own clock for everything that was sent. Work that nobody waits for is no part of it; what all threads did
 is told beside it and may not be more than Rust's. A turn of the app that works on one thread and ends its clock at the last
 send is a chain of one stage and needs no marks. Of a mark about a microsecond is left in a stage; the counting of the threads
-behind a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs 0.2 us and work
-that is said to be aside 0.4. Waking threads and uneven work come on top of the chain on a free computer. It can come out too
-long and never too short: where the thread works on beside its helpers and does not say so (`hand`), where a helper does
-something else during a wait and does not say so (`aside`), and where a wait keeps both threads of every core busy. That can
-cost Blood a pass; how much of Rust's chain rests on it is printed.
+behind a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs at most 0.1 us and
+work that is said to be aside 0.5.
+
+The chain comes out too long where the thread works on beside its helpers and does not say so (`hand`), where a helper does
+something else during a wait and does not say so (`aside`), and where a wait keeps both threads of every core busy. That can cost
+Blood a pass; how much of Rust's chain rests on it is printed. It comes out too short by what a wait takes longer than the longest
+helper worked: threads that have to be woken, helpers that wait for each other, for a lock, for a driver or for the disk. So Blood
+is held against its row twice, by the chain and by the chain with all that passed beyond it. Of that the start counts in which
+least passed, for each place of a turn, because neighbours hold up some starts and a program all. A row that holds only without it
+stays open.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
@@ -56,35 +61,43 @@ Otherwise it says so and ends with 3. A row with a goal in milliseconds is judge
 what was added to Rust are only told.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
-row's percentile, a cold row without a round to warm up. It ends with 4 when the row does not hold in it, that is unless
+row's percentile, a cold row without a round to warm up. Every start does each of the row's `inputs` as often as every other, in
+turns of 5 to 20 rounds that go on where the one before ended; `--count` and `--pairs` are only for other turns than these. It ends
+with 4 when the row does not hold in it, that is unless
     the upper end of Blood against Rust is at most a tenth, and the upper end of Blood's own length at most a tenth of the
-    committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both, for all rounds and for the
-    first turns after the start alone. Where the baseline timed a map that stood still, only the comparison with Rust counts.
+    committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both: for all rounds, for the first
+    turns after the start alone, and for the very first round after each start, of which the slowest counts: a percentile of many
+    rounds would leave out the one opening that a user waits for. Where the baseline timed a map that stood still, only the
+    comparison with Rust counts.
     Neither the very first round after the start nor the slowest is worse than Rust's,
     Blood holds no more memory than Rust in the same turns, nor than the baseline: of its own and committed, now and at most,
     and of the card. The baseline's own 5 percent are allowed,
     all threads of Blood together do no more than Rust's, in the clock and behind it, until the next round or for 50 ms.
 It ends with 3, and the row stays open, neither met nor missed, when it cannot tell, that is unless
     both programs said for every round how often they sent work to the card, and how long the card took for each send,
-    there were 100 rounds of Blood or more,
-    no wait stayed untold: in no place of a turn did more time pass, in the best of the starts, than the program accounts for.
-    On a full computer that can fail without a fault: `chain` on a free machine settles it,
+    there were 100 rounds of Blood or more, and each start did all inputs of the row equally often,
+    what holds by the chain holds with all that passed beyond it too,
+    no wait stayed untold. The system says whether a thread gave up the processor by itself, however full the computer is. Where
+    the frame's thread did so without telling of it, and 10 us and more passed, at the same place in every start or in more than one
+    round of twenty, the row is open, and nothing else that is measured makes up for it,
     it was the row's own operation, on a recording that the table names, and the programs were held to four cores.
 Without `--row` nothing is called met.
 
 `judge` puts the runs of a row together. An interval says how sure a figure is for the hour it was taken in: the same two
 programs came out 7 percent apart within minutes, because other work beside them presses on the caches in another way. So it
 takes three runs at different times, and the worst of them counts. One of them has to be made with `--empty-cache`, which fills
-the processor's cache with something else before every round, so that nothing passes because this computer has a large one. A
-figure also belongs to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46
-times as fast, because the compiler decides by the whole program what it optimizes together. So the runs have to be of the same
-two programs, and the rows are judged on the finished app as it is released (`python tools/blood.py build ENTRY --final`). A run that counts for nothing keeps its row open until it
-is left out.
+the processor's cache with something else before every round, so that nothing passes because this computer has a large one. How
+much longer waits took than they should is what the best start of all these runs says; where that still leaves a row open, more
+starts help and a free machine doesn't: it has no card, so it cannot show a wait for one or for its driver. A figure also belongs
+to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46 times as fast, because the
+compiler decides by the whole program what it optimizes together. So the runs have to be of the same two programs, and the rows
+are judged on the finished app as it is released (`python tools/blood.py build ENTRY --final`). A run that counts for nothing
+keeps its row open until it is left out.
 
 `chain` prints the chain of one program and with `--wall` the time that passed, the very first turn after the start among it, for
 a machine that does nothing else (perf/alone.py). A goal in milliseconds needs three such runs as well, one with
-`--empty-cache`: what passed there, where there is no card, and what the card took here have to stay below the goal together,
-and every picture has to be the exact one. The command finds out by itself whether two threads of the machine share a core, holds
+`--empty-cache`: what passed there, where there is no card, and what the card took here have to stay below the goal together, in all
+rounds, in the first turns after the start and in the very first rounds, and every picture has to be the exact one. The command finds out by itself whether two threads of the machine share a core, holds
 the program to four cores, and looks whether the machine is free while the program waits; `judge` takes no run that was made in
 another way, in fewer than 100 rounds or 3 starts, or in which a round has no answer.
 
@@ -346,7 +359,7 @@ def table(options, _):
     for one in rows:
         goal = goal_ms(one)
         goal = f"goal {goal:.4g} ms" if goal else "goal a tenth of what Rust takes in the same run"
-        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}")
+        print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}")
         for key in ("times", "fault", "beside", "needs", "now", "provides"):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")

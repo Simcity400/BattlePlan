@@ -18,10 +18,16 @@ A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's l
 baseline. Neither the very first round after the start of a program nor its slowest may be worse than Rust's. Four rows have a
 goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under four milliseconds, all at the
 95th percentile (at), over all rounds and over the first turns after the start alone. For these the length on four cores has to stay
-below the goal, and so has the time that really passes on a machine of its own together with what the card takes here. The eight
+below the goal, and so has the time that really passes on a machine of its own together with what the card takes here. The very first
+round after each start has to stay below it by itself, because the baseline times one opening a process and not the twentieth. The eight
 processors of such a machine at Boat are eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
 map that stood still (baseline_stood_still): both programs are timed with a map that really moves, and only a tenth of Rust in
 the same run counts. The old way is timed beside it.
+
+inputs is how many different things a row does, counted in the Rust app's own script (tools/check-desktop-perf.py, measure.rs): six
+jumps, three hours, 125 near seeks, 84 far ones and 91 page switches among the storm's 300 changes from seed 1444, 109 and 91 among the
+map's 200. Round i of a turn does input INPUT + i, counted on from the row's last to its first again. A start does all of them, each as
+often as every other, and a run that did not leaves the row open.
 
 A cold row begins with its first round (warm = 0), nothing warms up before it. The program itself drops its caches
 (provides.release_caches) before every round that is to be cold: pace.py asks the same program for the same input twice, once
@@ -31,8 +37,9 @@ memory names what the baseline measured in the state that the row ends in. Blood
 in the same turns, of its own and committed, now and at most, and of the card.
 
 A row is judged on Spain, on one of the files of [recording], both programs on the same one or each on the form it writes itself.
-What a run cannot tell leaves its row open: a wait or a send that was not told of, another operation or recording, more than four
-cores, too few rounds, a round without an answer, a run that was broken off.
+What a run cannot tell leaves its row open: a wait or a send that was not told of, a goal that holds only without what waits took
+longer than they should, an input that was left out, another operation or recording, more than four cores, too few rounds, a round
+without an answer, a run that was broken off.
 """
 
 [recording.files]
@@ -61,7 +68,7 @@ rust = "BATTLEPLAN_GPU_TIMESTAMPS, app-kit/draw_pass.rs:449"
 
 [provides.wait_wake]
 unit = "A7"
-what = "blocks until there is something new, with pace.wait before and pace.mark after it, and tells pace.timer how long it asked a timer for if that ended the wait. So does every other wait of a turn, a call that spreads its work over helpers and comes back when all is done among them: pace.py holds the time that passed against the chain and finds one that is missing, in whichever round"
+what = "blocks until there is something new, with pace.wait before and pace.mark after it, and tells pace.timer how long it asked a timer for if that ended the wait. So does every other wait of a turn, a call that spreads its work over helpers and comes back when all is done among them, a lock that a helper can hold, a ring that is full, a pipeline that the driver makes. The system tells pace.py whether the frame's thread gave up the processor by itself, so one that is missing is found on the fullest computer and leaves the row open. Helpers may call the same functions: their marks count for nothing"
 rust = "Pace::wait_woken in measure.rs; the fixed sleeps of 1 ms in hover, expand, drill and click are told as timers"
 
 [provides.aside]
@@ -86,7 +93,7 @@ rust = "Pace::wait_woken until measure::census has every widget at the hour"
 
 [provides.command]
 unit = "A6"
-what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION and those of [common], and answers with a digest of the picture and of the hour it shows, or with none where no picture came"
+what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION and those of [common], takes INPUT + round modulo the row's inputs, brings itself into the state before that input outside the clock (the storm's page and hour before change i, the camera before step i), because a turn may begin with any input and pace.py asks for it again and again, and answers with a digest of the picture and of the hour it shows, or with none where no picture came"
 rust = "the same loop beside measure.rs on a branch of the reference, linked with blood/pkg/pace/native/pace.c (T4)"
 
 [common.empty_send_waited_for]
