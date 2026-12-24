@@ -1,39 +1,46 @@
 Unit X7: pkg/window
-commit     the programs were built from a64d8e769a on blood/X7, with t3/rewrite-repo-in-blood-1 merged; since then only
-           the script that plays input on Windows (drive.py) and this file changed
+commit     the programs were built from 4abb6c4e34 on blood/X7; after it came a test (input), two remarks about waiting, this file and
+           the merge of the joined branch, which touches nothing of this package
 reference  19f46a0997: winit 0.30.13, egui-winit 0.36.2, arboard 3.6.1, rfd, ureq 3.6.0, accesskit as Cargo.lock pins them
 compiler   the pin of blood/toolchain/pin.toml; check, build and tests also with our patched one
-reader     read twice on 2026-12-24. First four findings, then six: a wheel told several times on Wayland, fingers but the first
-           dropped, Alt with Space, the screen saver over a full screen, the caret unchecked, small ones. All real, all repaired. Found and
-           repaired on the way: a dropped file never arrived, a pen pressed twice, and what an input method finished on Windows came as
-           typed text. All this has to be read by a fresh reviewer.
+reader     read three times on 2026-12-24. First four findings, then six, then three: a tap told twice on Windows, the question about a
+           full screen without a test, two small ones about input methods. All real, all repaired. Found and repaired on the way: a
+           dropped file never arrived, a pen pressed twice, what an input method finished on Windows came as typed text, and the mouse's
+           back and forward buttons never went down on Windows. The last repair has to be read by a fresh reviewer.
 
 COMPARED (parity/X7.toml says how)
 python compare.py x7.exe window-oracle.exe WORK
-    X7: 33 cases, 2025 lines compared, 0 differ
-    X7: 33 cases, 2025 lines compared, 0 differ      with BLOOD_RT_GUARD=1
+    X7: 33 cases, 2099 lines compared, 0 differ
+    X7: 33 cases, 2099 lines compared, 0 differ      with BLOOD_RT_SCRUB=1
+    X7: 33 cases, 2099 lines compared, 0 differ      with BLOOD_RT_GUARD=1
 python3 linux.py x7 window-oracle WORK
     X7 on Linux: 15 cases, 1375 lines compared, 0 differ
+    X7 on Linux: 15 cases, 1375 lines compared, 0 differ      with BLOOD_RT_SCRUB=1
     X7 on Linux: 15 cases, 1375 lines compared, 0 differ      with BLOOD_RT_GUARD=1
 Not against the Rust program, but against what follows from the C headers, the input itself or winit's source: headers, sound, the
 addresses of fetch, hold on Windows, methods, themes, wayland, scroll, cursors, and on Linux fingers and pick. On Linux `keys` leaves out the lines about modifiers alone (see
 the allowed differences).
 
-WRONG VALUES, all found, in one build for each system
-    Windows  desk (Alt with Space) keys; desk (place of a finger, a pen as SDL's finger), input (a finger's last place) and sdl (the words
-             around a drop) fingers; input (the part being changed) and desk (SDL hears the message too) composing; desk (the caret's x
-             and y swapped) methods; tray (light taskbar) system; desk (a new theme) themes; desk (warp hint) hold; desk (input methods after the keyboard moves) methods; desk (place) place; desk (theme) theme;
-             desk (held keys) keys; desk (order when the keyboard goes) keys; desk (wheel) keys; input keys; sdl headers;
-             win32 (frame) shapes; win32 (kind of a setting) system; overlay; tray; clipboard clip; dialog pick; access (role)
-             headers; access (size of a set) reader; download fetch; proxy proxies; sound; changes by its tests
-    Linux    desk/wayland (a listener for each word of the seat, and a pointer never forgotten, each alone) scroll; desk (place of a finger)
+WRONG VALUES, all found. On Windows three builds, because each of the first two hides everything else about fingers
+    Windows  desk (still registered for touch), alone: fingers, 110 lines
+             desk (the message left to Windows after it was read), alone: fingers, 112 lines
+             all others in one build: desk (back and forward) keys; win32 (parts of a pixel, the place of a pen), desk (the order of
+             several in one message), input (a finger's last place) and sdl (the words around a drop) fingers; desk (Alt with Space, held
+             keys, order when the keyboard goes, wheel to the side) and input keys; desk (told of a full screen) shapes and popout; desk (which
+             window Windows asks about) by its tests; input (marks that end early, SDL's word on a method) by its tests; input (the part
+             being changed) and desk (SDL hears the message too) composing; desk (the caret's x and y swapped, input methods after the
+             keyboard moves) methods; desk (a new theme) themes; desk (theme) theme; desk (place) place; desk (warp hint) hold; tray (light
+             taskbar) and win32 (kind of a setting) system; win32 (frame) shapes; sdl headers; overlay; tray; clipboard clip; dialog pick;
+             access (role) headers; access (size of a set) reader; download fetch; proxy proxies; sound; changes by its tests
+    Linux    (this time only the place of a finger and the dialog's were run again)
+             desk/wayland (a listener for each word of the seat, and a pointer never forgotten, each alone) scroll; desk (place of a finger)
              fingers; dialog (the place it opens in) pick; changes (a refused folder) by its tests; desk/x11 grab; desk (wheel heard twice) wayland; desk (hand cursor) cursors, on X11 and Wayland;
              desk (text input) methods; desk (warp hint) hold; clipboard copy; download fetch; proxy proxies; input keys;
              changes by its tests
 
 TESTS, python tools/blood.py test pkg/window
-    ok listed=0 picked=26 executed=26 passed=26 failed=0 skipped=0 refused=0      Linux; the same guarded, scrubbed and with the patched compiler
-    ok listed=0 picked=25 executed=25 passed=25 failed=0 skipped=1 refused=0      Windows; the same guarded. The one left out is for Linux only
+    ok listed=0 picked=28 executed=28 passed=28 failed=0 skipped=0 refused=0      Linux; the same guarded, scrubbed and with the patched compiler
+    ok listed=0 picked=27 executed=27 passed=27 failed=0 skipped=1 refused=0      Windows. The one left out is for Linux only
     The libraries behind the old code are not ours, so there were no
     unit tests to port. No stub left.
 
@@ -43,7 +50,8 @@ way back to the middle. So `hold` on Linux has four tries.
 public functions and asks that no case reaches: a call of window.tray.call_running that is answered (its test calls a program that is not
 there), and the screen saver with Windows itself: only the rule is tested, because a mistake would start it for whoever sits at the
 computer.
-not covered: a real input method, touch screen and pen (only their messages, on Windows and, for fingers, Wayland), touch on X11, which no
+not covered: a real input method, touch screen and pen (only their messages, on Windows and, for fingers, Wayland; that Windows makes the
+mouse of a finger only when its message is left to it follows from Microsoft's documentation), touch on X11, which no
 program can play, composing and a dropped file on Linux (the file goes the same way through SDL as on Windows), a change of scale while
 running, several screens, a real mouse held on Windows, a real touchpad, AltGr with a real layout (only the rule is tested), how the
 overlay blends, the icon in the person's own taskbar, taking the focus on the visible desktop, Linux file dialogs through the desktop's
