@@ -85,9 +85,15 @@ priv struct Falling {
     member: u32
     actor: u32
     chosen: Chosen
+    /// None in the picture in which it begins: nothing falls there yet, and in a drag there is no second one.
     sims: Vec<Simulation>
     /// Whether some camera sees it in this picture, and which is the first.
     seen: Option<u32>
+    /// How many emitters of the same member stand before its own.
+    number: u64
+    /// The weather's clock when it began and in the last picture. None before the first.
+    begun: Option<f32>
+    time: f32
 }
 
 /// A system that hangs on something.
@@ -296,12 +302,7 @@ priv fn WeatherShown.fall(mut shown: WeatherShown, weather: Weather, time: f32, 
                 let place = shown.falling_at(at.to_u32(), member, actor.to_u32())
                 let is_there = place < shown.falling.len() && shown.falling[place].anchor == at.to_u32() && shown.falling[place].member == member && shown.falling[place].actor == actor.to_u32()
                 if !is_there {
-                    let sims: Vec<Simulation> = Vec.with_capacity(system.emitters.len())
-                    for ordinal in 0..system.emitters.len() {
-                        let seed = first_seed(chosen.since, weather.regions[anchor.r#region.to_u64()]) ^ at * 257 + number + ordinal
-                        sims.push(Simulation.cold(system.emitters[ordinal], seed, anchor.position, time))
-                    }
-                    let _ = try shown.falling.insert(place, Falling { anchor: at.to_u32(), member, actor: actor.to_u32(), chosen, sims, seen: .None })
+                    let _ = try shown.falling.insert(place, Falling { anchor: at.to_u32(), member, actor: actor.to_u32(), chosen, sims: [], seen: .None, number, begun: .None, time })
                 }
                 shown.falling[place].seen = .Some(first)
                 number += system.emitters.len()
@@ -314,20 +315,33 @@ priv fn WeatherShown.fall(mut shown: WeatherShown, weather: Weather, time: f32, 
         let state = shown.states[anchor.r#region.to_u64()]
         let system: view ParticleSystem = weather.pairs[own.chosen.bank.to_u64()][own.chosen.pair.to_u64()].members[own.member.to_u64()][own.actor.to_u64()]
         let member = state.members[own.member.to_u64()]
+        let before = own.time
+        own.time = time.max(0.0f32)
         let .Some(first) = own.seen else {
             // Out of sight only its clock goes on, and the order of what hangs in the air.
             for at in 0..own.sims.len() {
-                own.sims[at].time = time.max(0.0f32)
+                own.sims[at].time = own.time
                 if member.active { own.sims[at].sort(system.emitters[at].render, eye, look) }
             }
             continue
         }
+        let .Some(begun) = own.begun else {
+            own.begun = .Some(time)
+            if rate > 0.0f32 && member.alpha > 0.0f32 && std.slice.any(system.emitters, { emitter => emitter.most > 0 }) { shown.moving = true }
+            continue
+        }
         spaces.clear()
         let world = content.map.mesh.Transform { translation: anchor.position, ..content.map.mesh.Transform.IDENTITY }
-        for at in 0..own.sims.len() {
-            let emitter: view Emitter = system.emitters[at]
-            if own.sims[at].begins is .Some(_) && state.born is .Some(born) { own.sims[at].begins = .Some(born + emitter.delay) }
-            spaces.push(Space.of(emitter, emitter.scale, world))
+        for emitter in system.emitters { spaces.push(Space.of(emitter, emitter.scale, world)) }
+        if own.sims.is_empty() {
+            let seed = first_seed(own.chosen.since, weather.regions[anchor.r#region.to_u64()])
+            for ordinal in 0..system.emitters.len() { own.sims.push(Simulation.cold(system.emitters[ordinal], seed ^ own.anchor.to_u64() * 257 + own.number + ordinal, anchor.position, begun)) }
+            await_birth(mut own.sims, system, state)
+            // What would have happened in the picture in which it began.
+            advance_system(mut own.sims, system, spaces, begun, rate)
+            for sim in mut own.sims { sim.time = before }
+        } else {
+            await_birth(mut own.sims, system, state)
         }
         advance_system(mut own.sims, system, spaces, time, rate)
         for at in 0..own.sims.len() {
@@ -343,6 +357,12 @@ priv fn WeatherShown.fall(mut shown: WeatherShown, weather: Weather, time: f32, 
         }
     }
     shown.spaces = spaces
+}
+
+/// Those that still wait begin so long after the weather itself did.
+priv fn await_birth(mut sims: Vec<Simulation>, system: ParticleSystem, state: RegionState) {
+    let .Some(born) = state.born else { return }
+    for at in 0..sims.len() { if sims[at].begins is .Some(_) { sims[at].begins = .Some(born + system.emitters[at].delay) } }
 }
 
 /// Where a system of the weather stands or belongs among those that fall.

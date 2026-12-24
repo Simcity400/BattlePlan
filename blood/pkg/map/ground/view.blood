@@ -411,7 +411,7 @@ pub fn GroundView.motion(view_: GroundView, fog: bool, pulses: bool) -> GroundMo
 }
 
 /// Whether the sea bed as it was drawn last is still what `draw_sea_bed` would draw. `lights` is any number that goes up when the
-/// pictures of the lights change. Ask it once a picture, behind `prepare` and before `Constants.settle`, and draw the sea bed when it says no.
+/// pictures of the lights change. Ask it once a picture, behind `prepare`, and draw the sea bed when it says no.
 pub fn GroundView.sea_bed_stands(mut view_: GroundView, constants: map.base.Constants, lights: u64) -> bool {
     if view_.sea_bed.is_empty() { return true }
     view_.bed_now.clear()

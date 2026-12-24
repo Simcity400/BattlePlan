@@ -5,7 +5,8 @@
 /// `snow GIVEN HOURS`        snow and mud at the hours of a recording: GIVEN holds its rows, as the Rust side wrote them
 /// `weather`                 what the files of particles and lights say, and runs of particles, lights and sounds
 /// `pictures CASES GIVEN [DUMP]`  every pass on the card: GIVEN holds the frame constants and matrices from the Rust side
-/// `times CASES GIVEN`       ours alone: what a picture costs, in cycles of its thread
+/// `times CASES GIVEN ROWS FIELDS`  ours alone: what a picture costs, in cycles of its thread. ROWS is what the Rust side's `snow`
+///                           left of a recording, FIELDS what its `fields` did
 namespace parity_m5
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {

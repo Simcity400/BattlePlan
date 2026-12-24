@@ -11,6 +11,8 @@ pub struct Constants {
     words: Vec<u32> = []
     /// What stands on the card.
     held: Vec<u32> = []
+    /// Whether `held` is this picture's already, and `words` the one's before.
+    is_settled: bool = false
     behind: u64 = 0
     buffer: Growing = Growing { label: "constants of a picture", usage: wgpu.BufferUsage.UNIFORM }
     /// Where the frame constants of the first copy stand. Those of the next copies follow, each `FRAME_STEP` bytes further.
@@ -29,7 +31,10 @@ pub const FRAME_BYTES: u32 = 416
 pub const FRAME_STEP: u32 = 512
 
 /// Begins a new picture.
-pub fn Constants.begin(mut constants: Constants) { constants.words.clear() }
+pub fn Constants.begin(mut constants: Constants) {
+    constants.words.clear()
+    constants.is_settled = false
+}
 
 /// Adds a block and answers at which byte it stands.
 pub fn Constants.add(mut constants: Constants, block: [u32]) -> u32 {
@@ -56,7 +61,10 @@ pub fn Constants.frame(constants: Constants, copy: u32) -> u32 { constants.frame
 pub fn Constants.keep_behind(mut constants: Constants, bytes: u64) { constants.behind = std.num.max(constants.behind, bytes) }
 
 /// A number of a block that was added in this picture, `offset` bytes behind its begin.
-pub fn Constants.number(constants: Constants, at: u32, offset: u32) -> f32 { std.f32.from_bits(constants.words[((at + offset) / 4).to_u64()]) }
+pub fn Constants.number(constants: Constants, at: u32, offset: u32) -> f32 {
+    let place = ((at + offset) / 4).to_u64()
+    std.f32.from_bits(if constants.is_settled { constants.held[place] } else { constants.words[place] })
+}
 
 /// Once everybody has added his: writes what differs from the picture before. The buffer is another one when it had to grow, which
 /// `bind` notices.
@@ -72,6 +80,7 @@ pub fn Constants.settle(mut constants: Constants, card: wgpu.Card, mut writes: W
         at += STEP_WORDS
     }
     std.mem.swap(mut constants.held, mut constants.words)
+    constants.is_settled = true
 }
 
 /// The next `settle` writes everything: what was added before never reached the card.

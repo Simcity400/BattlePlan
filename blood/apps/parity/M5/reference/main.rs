@@ -219,6 +219,21 @@ fn snow(out: &mut Out, read: &Read, recording: &str, hours: &str, given: &str) -
     fs::write(given, bytemuck::cast_slice(&rows))
 }
 
+fn fields(recording: &str, hours: &str, given: &str) -> io::Result<()> {
+    use replay_data::rows::TableId;
+    let recorded = replay::campaign::recorded::Recorded::open_as(Path::new(recording), replay::campaign::recorded::Which::Newest)?;
+    let mut out = Vec::<u32>::new();
+    for line in fs::read_to_string(hours)?.lines().filter(|line| !line.trim().is_empty()) {
+        let (run, hour) = line.split_once(' ').unwrap();
+        let (run, hour): (u32, i32) = (run.parse().unwrap(), hour.trim().parse().unwrap());
+        let span = *recorded.index.iter().find(|span| span.run.0 == run && span.first_hour <= hour && hour <= span.last_hour).unwrap();
+        let field = map_products::weather_field(&recorded.frame(&span, hour, &[TableId::WeatherRegions])?)?;
+        out.extend([hour as u32, field.kinds.len() as u32]);
+        for (region, kind) in field.kinds.iter() { out.extend([*region, *kind as u32]) }
+    }
+    fs::write(given, bytemuck::cast_slice(&out))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tables = executable_tables::installed(Path::new(&args[1])).unwrap().tables;
@@ -228,6 +243,7 @@ fn main() {
             let done = read(&args[1], &args[2], &args[3]).and_then(|read| match args[0].as_str() {
                 "land" => land(&mut out, &read, &mut Input::open(&args[5])?),
                 "trees" => forest(&mut out, &read, &mut Input::open(&args[5])?),
+                "fields" => fields(&args[5], &args[6], &args[7]),
                 "snow" => snow(&mut out, &read, &args[5], &args[6], &args[7]),
                 "weather" => sky::weather(&mut out, &read, &mut Input::open(&args[5])?),
                 "pictures" => pictures::pictures(&mut out, &read, &mut Input::open(&args[5])?, &args[6], args.get(7).map(String::as_str)),
