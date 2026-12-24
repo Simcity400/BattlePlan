@@ -6,7 +6,8 @@
 /// equipment that a country has at hand nor of its bonuses, so these are read whole when they are due.
 ///
 /// **What it costs.** It takes no part in a frame of the app. Behind the gate, in an hour in which nobody touched a battalion, it reads the list of the countries and 64 bytes for each, which say whether its modules
-/// moved. At 22 the three daily tables come on top: the bonuses and the roster of every country, and of the designs only the countries that were touched since the day before.
+/// moved. At 22 the three daily tables come on top, shared among the readers' crew: the bonuses and the roster of every country, and of the designs only the countries that were touched since the day before. No row is
+/// held but those of the rosters and the modules: of the others the keys, and for each country one number that says whether what was read again is what it was.
 namespace collector.designs.subunits
 
 // ---- For readers of other units ----
@@ -24,6 +25,39 @@ pub const LOCAL_SUBUNITS: collector.timing.Watch = collector.timing.Watch.of(.Lo
 ///
 /// The number of the world, which Rust puts beside it, isn't needed: whoever keeps such a cache drops it with `forget`.
 pub const EQUIPMENT_CONTENT: collector.timing.Watch = collector.timing.Watch.of(.EquipmentContent)
+
+// ---- On the game's threads ----
+
+/// How many versions of its own a country has, counted from 1, or 0 when that can't be read.
+priv fn versions(status: u64) -> u64 needs { engine.memory.Memory } {
+    if engine.memory.read<u32>(status.wrapping_add(engine.events.LocalSubunitMutations.CLONE_COUNT.offset)) is .Some(count) { count.to_u64() + 1 } else { 0 }
+}
+pub fn ensure_local_subunit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    call.kept = [versions(call.arguments[0]), 0]
+    true
+}
+/// The game asks for a battalion's version whenever it looks one up, and mostly it is there. So this touches only when there is one more, or when the third argument had it made anew.
+pub fn ensure_local_subunit_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    let now = versions(call.arguments[0])
+    if now == 0 || now != call.kept[0] || call.arguments[2].to_u8() != 0 { LOCAL_SUBUNITS.touch_also(call.arguments[0]) }
+    true
+}
+/// The third argument is the list of bonuses in the deployment.
+pub fn rebuild_local_subunit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LOCAL_SUBUNITS.touch_also(call.arguments[2].wrapping_sub(engine.events.LocalSubunitMutations.BONUS_LIST.offset)); true }
+pub fn clear_local_subunits_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LOCAL_SUBUNITS.touch_also(call.arguments[0]); true }
+pub fn initialize_default_subunits_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LOCAL_SUBUNITS.touch_also(call.arguments[0]); true }
+pub fn find_or_create_subunit_definition_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { LOCAL_SUBUNITS.touch_every(); true }
+/// The designs of equipment are read from the same files, so K8 hears of it too.
+pub fn reload_equipment_content_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    LOCAL_SUBUNITS.touch_every()
+    EQUIPMENT_CONTENT.touch_also(collector.observe.changes.ONLY)
+    collector.production.designs.reload_begins()
+    true
+}
+pub fn reload_equipment_content_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.production.designs.change_ends()
+    true
+}
 
 // ---- For the capture (K17) ----
 
@@ -45,15 +79,110 @@ pub struct Tables {
 pub struct Subunits {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv mode: record.file.CaptureMode
+    priv locals: Locals
+    priv modules: Modules
+    priv designs: Designs
+    priv bonuses: Bonuses
+    priv rosters: Rosters
 }
 /// `mode`: a table that such a recording doesn't hold is never read, and is `.NotRead`. For a map recording these are the bonuses, the designs and the modules.
-pub fn Subunits.new(mode: record.file.CaptureMode) -> Subunits { sys.missing() }
+pub fn Subunits.new(mode: record.file.CaptureMode) -> Subunits {
+    Subunits { withheld: collector.memory.Withheld.nothing(), mode, locals: Locals.new(), modules: Modules.new(), designs: Designs.new(), bonuses: Bonuses.new(), rosters: Rosters.new() }
+}
 /// Another world: nothing that is held stands, and all is read and told whole.
-pub fn Subunits.forget(mut subunits: Subunits) { sys.missing() }
+pub fn Subunits.forget(mut subunits: Subunits) {
+    subunits.locals = Locals.new()
+    subunits.modules = Modules.new()
+    subunits.designs = Designs.new()
+    subunits.bonuses = Bonuses.new()
+    subunits.rosters = Rosters.new()
+}
+priv fn Subunits.holds(subunits: Subunits, table: record.tables.Table) -> bool { table.is_recorded_in(subunits.mode) }
+priv fn Subunits.is_due(subunits: Subunits, table: record.tables.Table, at: collector.observe.events.market.At) -> bool { subunits.holds(table) && table.should_walk(at.hour, at.is_forced) }
 
-/// Behind the closed gate. `at.is_forced` reads all five. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It may itself be a job of a round.
-pub fn Subunits.walk(mut subunits: Subunits, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// Behind the closed gate. `at.is_forced` reads all five. `stretch` says which tables the recording still has as they were told: of the two that are told by country no rows are held, so if one of them doesn't stand, all countries are read.
+/// False when a thread that helped has trapped: the recording is over then, and the capture is given up. It may itself be a job of a round.
+pub fn Subunits.walk(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let withheld = collector.memory.Withheld.nothing()
+    subunits.locals.look = .NotDue
+    if subunits.is_due(.CountryLocalSubunits, at) {
+        let stands = !at.is_forced && subunits.locals.keys.stands(stretch.at(.CountryLocalSubunits, at.hour))
+        subunits.locals.nations.begin(at.look, stands, true)
+        let read = times.timed(.CountryLocalSubunits) { mut _more => try withheld.reading(.CountryLocalSubunits, { => subunits.locals.walk(at.game)? }) }
+        subunits.locals.look = Look.of(read)
+    }
+    subunits.modules.look = .NotDue
+    if subunits.is_due(.CountryEquipmentModules, at) {
+        let read = times.timed(.CountryEquipmentModules) { mut _more => try withheld.reading(.CountryEquipmentModules, { => subunits.modules.walk(at.game, at.is_forced)? }) }
+        subunits.modules.look = Look.of(read)
+    }
+    subunits.withheld.add(withheld)
+    subunits.walk_daily(at, stretch, mut times)
+}
+priv fn Subunits.walk_daily(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    subunits.designs.look = .NotDue
+    subunits.bonuses.look = .NotDue
+    subunits.rosters.look = .NotDue
+    // The one that mostly takes longest goes first.
+    let errands: Vec<Errand> = []
+    if subunits.is_due(.SubunitDesigns, at) {
+        let stands = !at.is_forced && subunits.designs.keys.stands(stretch.at(.SubunitDesigns, at.hour))
+        let read = std.mem.replace(mut subunits.designs.read, DesignRead.new())
+        let is_content_the_same = EQUIPMENT_CONTENT.is_quiet(read.nations.since)
+        read.nations.begin(at.look, stands, is_content_the_same)
+        errands.push(Errand { game: at.game, into: .Designs(move read) })
+    }
+    if subunits.is_due(.CountryUnitBonuses, at) { errands.push(Errand { game: at.game, into: .Bonuses(engine.research.UnitBonusTables.new()) }) }
+    if subunits.is_due(.AvailableEquipmentVariants, at) { errands.push(Errand { game: at.game, into: .Rosters([]) }) }
+    if errands.is_empty() { return true }
+    // The time of all three counts for the first.
+    let read = times.timed(.SubunitDesigns) { mut _more => collector.designs.shared<Errand, Done>(collector.workers.Crews.subunits_part(), std.mem.replace(mut errands, []), { move errand => read_daily(move errand) }) }
+    let .Some(all) = move read else { return false }
+    for done in move all { subunits.take(move done, mut times) }
+    true
+}
+priv fn Subunits.take(mut subunits: Subunits, move done: Done, mut times: collector.timing.TableTimes) needs { std.sys.Clock } {
+    let Done { into, look, withheld } = move done
+    subunits.withheld.add(withheld)
+    match move into {
+        .Designs(read) => {
+            subunits.designs.read = move read
+            subunits.designs.look = move look
+        }
+        .Bonuses(tables) => {
+            subunits.bonuses.tables = move tables
+            subunits.bonuses.look = move look
+            collector.designs.looked_at(mut times, .CountryUnitBonuses)
+        }
+        .Rosters(rows) => {
+            subunits.rosters.found = move rows
+            subunits.rosters.look = move look
+            collector.designs.looked_at(mut times, .AvailableEquipmentVariants)
+        }
+    }
+}
+
 /// The gate is open again. A table whose reader failed is `.Unavailable` with the reason, and takes no other with it.
-pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Reading } { sys.missing() }
-pub fn Subunits.missed(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
-pub fn Subunits.settled(mut subunits: Subunits) { sys.missing() }
+pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Reading } {
+    let tables = Tables { local_subunits: .NotRead, rosters: .NotRead, bonuses: .NotRead, designs: .NotRead, modules: .NotRead }
+    if !(subunits.locals.look is .NotDue) { tables.local_subunits = times.timed(.CountryLocalSubunits) { mut _more => subunits.locals.tell(at, stretch) } }
+    if !(subunits.modules.look is .NotDue) { tables.modules = times.timed(.CountryEquipmentModules) { mut _more => subunits.modules.tell(at, stretch) } }
+    if !(subunits.designs.look is .NotDue) { tables.designs = times.timed(.SubunitDesigns) { mut _more => subunits.designs.tell(at, stretch) } }
+    if !(subunits.bonuses.look is .NotDue) { tables.bonuses = times.timed(.CountryUnitBonuses) { mut _more => subunits.bonuses.tell(at, stretch) } }
+    if !(subunits.rosters.look is .NotDue) { tables.rosters = times.timed(.AvailableEquipmentVariants) { mut _more => subunits.rosters.tell(at, stretch) } }
+    tables
+}
+pub fn Subunits.missed(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    let tables = Tables { local_subunits: .NotRead, rosters: .NotRead, bonuses: .NotRead, designs: .NotRead, modules: .NotRead }
+    if subunits.holds(.CountryLocalSubunits) { tables.local_subunits = subunits.locals.keys.missed(.CountryLocalSubunits, stretch.at(.CountryLocalSubunits, at.hour), at.is_forced, why) }
+    if subunits.holds(.AvailableEquipmentVariants) { tables.rosters = subunits.rosters.rows.missed(.AvailableEquipmentVariants, stretch.at(.AvailableEquipmentVariants, at.hour), at.is_forced, why) }
+    if subunits.holds(.CountryUnitBonuses) { tables.bonuses = subunits.bonuses.held.missed(.CountryUnitBonuses, stretch.at(.CountryUnitBonuses, at.hour), at.is_forced, why) }
+    if subunits.holds(.SubunitDesigns) { tables.designs = subunits.designs.keys.missed(.SubunitDesigns, stretch.at(.SubunitDesigns, at.hour), at.is_forced, why) }
+    if subunits.holds(.CountryEquipmentModules) { tables.modules = subunits.modules.rows.missed(.CountryEquipmentModules, stretch.at(.CountryEquipmentModules, at.hour), at.is_forced, why) }
+    tables
+}
+pub fn Subunits.settled(mut subunits: Subunits) {
+    subunits.locals.nations.settled()
+    subunits.designs.read.nations.settled()
+}
