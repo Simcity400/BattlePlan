@@ -31,6 +31,9 @@ pub fn count_note(mut notes: std.BTreeMap<str, u64>, line: str, count: u64) {
 pub fn count_refused(mut notes: std.BTreeMap<str, u64>, window: str, refusals: [map.gui.files.Refusal]) { for own in refusals { count_note(mut notes, "$window is not drawn: ${own.path} (${own.kind.name()}): ${own.detail}", 1) } }
 pub fn count_noted(mut notes: std.BTreeMap<str, u64>, window: str, diagnostics: [map.gui.files.Diagnostic]) { for own in diagnostics { count_note(mut notes, "$window draws nothing for ${own.path} (${own.kind.name()}): ${own.detail}", 1) } }
 
+/// Counts a window that was laid out and cannot be painted.
+pub fn count_lacking(mut notes: std.BTreeMap<str, u64>, window: str, interface: map.gui.files.Interface, own: Lacking) { count_note(mut notes, "$window is not drawn: ${interface.path(own.path)} (${own.kind.name()}): ${own.detail}", 1) }
+
 /// An icon that wants a window. A `dirty` one, whose province the game works through in this picture, keeps it outside the screen too.
 @derive(Copy)
 pub struct Owner<K> { pub id: K, pub screen: [f32; 2], pub dirty: bool = false }

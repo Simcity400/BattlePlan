@@ -51,7 +51,9 @@ priv fn Batch.back_to(mut batch: Batch, mark: Mark) {
 /// Paints a window. One that is refused leaves nothing in the batch.
 pub fn draw(layout: map.gui.files.Layout, origin: [i32; 2], art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
     let mark = batch.mark()
-    for part in layout.parts {
+    let order = map.gui.files.PaintOrder.new()
+    while layout.next_painted(mut order) is .Some(at) {
+        let part = layout.parts[at]
         batch.at_part(part.path)
         emit(layout, part, origin, art, mut batch) catch { Lacking { path, kind, detail } => {
             batch.back_to(mark)

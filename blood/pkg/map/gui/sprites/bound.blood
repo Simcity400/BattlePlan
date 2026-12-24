@@ -14,11 +14,14 @@ struct Held { floats: Run, visible: u32, known: Known }
 @derive(Copy, Eq)
 enum SlotState { Unbound, Null, Picture(map.gui.files.PictureId), Text(u32) }
 
-priv const SLOTS: u64 = 16
+/// So many pictures the game's card binds to a shader at once.
+const SLOTS: u64 = 16
 
 @derive(Copy)
 struct Bound {
     way: Option<u32>
+    /// How the vertices are read. A draw without a program of its own is read like the one whose program it takes.
+    declaration: shade.Declaration
     bare: bool
     /// By slot and stage: vertices of slot 0, pixels of slot 0, then the same of slot 1.
     held: [Option<Held>; 4]
@@ -27,18 +30,17 @@ struct Bound {
     samplers: [Option<u32>; 16]
 }
 
-fn Bound.nothing() -> Bound { Bound { way: .None, bare: false, held: [.None, .None, .None, .None], slots: [.Unbound; 16], samplers: [.None; 16] } }
+fn Bound.nothing() -> Bound { Bound { way: .None, declaration: .Sprite, bare: false, held: [.None, .None, .None, .None], slots: [.Unbound; 16], samplers: [.None; 16] } }
 
 /// A draw that can be made: with which pen, and its pictures by the places of the pen's textures.
 @derive(Copy)
-struct Ready { pen: u32, pictures: [Place; 4], many: u32 }
-/// So many pictures a shader of the interface may have.
-const MOST_PICTURES: u64 = 4
+struct Ready { pen: u32, declaration: shade.Declaration, pictures: [Place; 16], many: u32 }
 
 /// Binds what the draw brings. `text` is the picture that was made of its text.
 fn Bound.take(mut bound: Bound, art: Art, batch: Batch, draw: Draw, constants: Held, extras: [Option<Held>; 2], text: Option<u32>) {
     let file: Option<u32> = if art.ways.way_of(draw.effect, draw.technique) is .Some(way) {
         bound.way = .Some(way)
+        bound.declaration = draw.declaration
         bound.bare = false
         .Some(draw.effect.at)
     } else {

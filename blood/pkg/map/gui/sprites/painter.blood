@@ -80,6 +80,7 @@ pub linear struct Painter {
     pages_used: u64
     /// Groups of pictures, by the shelf and its pictures' stacks.
     bound: Map<ShelfKey, u32>
+    last_shelf: Option<(ShelfKey, u32)>
     bound_groups: Vec<wgpu.BindGroup>
     plain_groups: Vec<(u32, wgpu.BindGroup)>
     single_views: Vec<(Place, wgpu.TextureView)>
@@ -98,7 +99,7 @@ pub linear struct Painter {
 
 /// The pictures of a draw, by the places of its shelf: a stack of the art's, or a text's from `TEXT_STACKS` on.
 @derive(Copy, Eq, Hash)
-struct ShelfKey { shelf: u32, stacks: [u32; 4], layers: [u32; 4] }
+struct ShelfKey { shelf: u32, stacks: [u32; 16], layers: [u32; 16] }
 priv const TEXT_STACKS: u32 = 0x8000_0000
 priv const NO_STACK: u32 = 0xffff_ffff
 
@@ -119,7 +120,7 @@ pub fn Painter.open(card: wgpu.Card, passes: shade.Passes, art: Art, format: wgp
     let out = Painter {
         pens: Pens { format }, own, seen: std.u64.MAX, is_layer: false
         order: [], keys: [], groups: [], floats: [], rows: [], records: [], corners: [], plain: [], composites: [], uniforms: [], packed: [], strokes: [], shelves: Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
-        texts: [], pages: [], pages_used: 0, bound: Map.new(), bound_groups: [], plain_groups: [], single_views: []
+        texts: [], pages: [], pages_used: 0, bound: Map.new(), last_shelf: .None, bound_groups: [], plain_groups: [], single_views: []
         row_rooms: [], record_room: Room.none(wgpu.BufferUsage.STORAGE), corner_room: Room.none(wgpu.BufferUsage.VERTEX), plain_room: Room.none(wgpu.BufferUsage.VERTEX)
         composite_room: Room.none(wgpu.BufferUsage.VERTEX), uniform_room: Room.none(wgpu.BufferUsage.UNIFORM), rooms: 1, told: std.BTreeMap.new()
     }
@@ -155,6 +156,7 @@ priv fn Painter.forget_groups(mut painter: Painter) needs { wgpu.Gpu } {
     for own in painter.plain_groups { own.1.release() }
     for own in painter.single_views { own.1.release() }
     painter.bound.clear()
+    painter.last_shelf = .None
     painter.bound_groups.clear()
     painter.plain_groups.clear()
     painter.single_views.clear()
@@ -446,13 +448,12 @@ priv fn Painter.bind(mut painter: Painter, card: wgpu.Card, passes: shade.Passes
     let pen = painter.pens.pen(card, passes, art, way, onto, bound.bare, draw.strip)
     if painter.pens.all[pen.to_u64()].made is .Err(why) { return .Err("native draw ${game.text.quoted(label)}: $why") }
     if (try bound.check(batch, drawable)) is .Err(fault) { return .Err("native draw ${game.text.quoted(label)}: ${fault.why}") }
-    let ready = Ready { pen, pictures: [Place { stack: NO_STACK, layer: 0 }; 4], many: 0 }
+    let ready = Ready { pen, declaration: bound.declaration, pictures: [Place { stack: NO_STACK, layer: 0 }; 16], many: 0 }
     for slot in painter.pens.shelves[painter.pens.all[pen.to_u64()].shelf.to_u64()] {
         let number = (slot.binding / 2).to_u64()
         let state: SlotState = if slot.binding % 2 == 1 && number < SLOTS { bound.slots[number] } else { .Unbound }
-        if ready.many.to_u64() == MOST_PICTURES { return .Err("native draw ${game.text.quoted(label)}: more than $MOST_PICTURES pictures") }
         ready.pictures[ready.many.to_u64()] = match state {
-            .Unbound => return .Err("native draw ${game.text.quoted(label)}: effect ${game.text.quoted(art.effect_name(draw.effect))}: native texture slot $number has not been bound")
+            .Unbound => return .Err("native draw ${game.text.quoted(label)}: effect ${game.text.quoted(art.ways.files[art.ways.all[way.to_u64()].file.to_u64()].name)}: native texture slot $number has not been bound")
             .Null => art.pictures.fixed[0]
             .Text(own) => Place { stack: TEXT_STACKS + own, layer: 0 }
             .Picture(picture) => art.pictures.place(picture) ?? art.pictures.fixed[0]
@@ -484,18 +485,16 @@ priv fn Painter.projected(mut painter: Painter, batch: Batch, draw: Draw, viewpo
 
 /// Writes a draw's vertices, constants and pictures down.
 priv fn Painter.put(mut painter: Painter, card: wgpu.Card, art: Art, batch: Batch, draw: Draw, ready: Ready, bound: Bound, onto: Sheeted, cut: Option<[u32; 4]>, out: [u32; 2]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let way = painter.pens.all[ready.pen.to_u64()].way
-    let .Ok(held) = art.ways.all[way.to_u64()].made else { return }
+    let way: view Way = art.ways.all[painter.pens.all[ready.pen.to_u64()].way.to_u64()]
+    let .Ok(held) = way.made else { return }
     let drawable = held.view()
-    let packing: view Packed = drawable.packings[declaration_place(draw.declaration)]
-    if packing.why is .Some(why) {
-        painter.tell(draw.path, "native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: $why", draw.sources.to_u64())
-        return
-    }
+    let packing: view Packed = drawable.packings[declaration_place(ready.declaration)]
     painter.packed.clear()
     let count = (draw.vertices.count / draw.stride).to_u64()
-    if (try packing.by.put(batch.vertices.view_of()[draw.vertices.start()..draw.vertices.end()], draw.stride.to_u64(), count, mut painter.packed)) is .Err(fault) {
-        painter.tell(draw.path, "native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: ${fault.why}", draw.sources.to_u64())
+    let fault = packing.why.clone()
+    if fault is .None && (try packing.by.put(batch.vertices.view_of()[draw.vertices.start()..draw.vertices.end()], draw.stride.to_u64(), count, mut painter.packed)) is .Err(own) { fault = .Some(own.why.clone()) }
+    if fault is .Some(why) {
+        painter.tell(draw.path, "native draw ${game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}")}: effect ${game.text.quoted(art.ways.files[way.file.to_u64()].name)}: $why", draw.sources.to_u64())
         return
     }
     let shelf = painter.shelf_group(card, art, ready)?
@@ -585,12 +584,16 @@ priv fn Painter.put_single(mut painter: Painter, draw: Draw, ready: Ready, bound
 priv fn Painter.shelf_group(mut painter: Painter, card: wgpu.Card, art: Art, ready: Ready) -> u32 needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let pen: view Pen = painter.pens.all[ready.pen.to_u64()]
     let joins = pen.joins
-    let key = ShelfKey { shelf: pen.shelf * 2 + if joins { 0 } else { 1 }, stacks: [NO_STACK; 4], layers: [0; 4] }
+    let key = ShelfKey { shelf: pen.shelf * 2 + if joins { 0 } else { 1 }, stacks: [NO_STACK; 16], layers: [0; 16] }
     for at in 0..ready.many.to_u64() {
         key.stacks[at] = ready.pictures[at].stack
         if !joins { key.layers[at] = ready.pictures[at].layer }
     }
-    if painter.bound.lookup(key) is .Some(known) { return known }
+    if painter.last_shelf is .Some(last) && last.0 == key { return last.1 }
+    if painter.bound.lookup(key) is .Some(known) {
+        painter.last_shelf = .Some((key, known))
+        return known
+    }
     let entries: Vec<wgpu.Entry> = []
     let shelf = painter.pens.shelves[pen.shelf.to_u64()].clone()
     let layout: wgpu.BindGroupLayout = match pen.made { .Ok(pass) => pass.layouts[1], .Err(_) => return 0 }
@@ -602,6 +605,7 @@ priv fn Painter.shelf_group(mut painter: Painter, card: wgpu.Card, art: Art, rea
     painter.bound_groups.push(group)
     let number = (painter.bound_groups.len() - 1).to_u32()
     painter.bound.insert(key, number)
+    painter.last_shelf = .Some((key, number))
     number
 }
 

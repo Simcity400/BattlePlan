@@ -176,3 +176,28 @@ pub fn HoverState.next_change(state: HoverState, now: u64, timing: [f32; 3]) -> 
     }
     least
 }
+
+/// Draws the game's own tooltip above everything else. `window` is `map.gui.files.Window.tooltip`, or why there is none.
+pub fn draw_tooltip(given: map.gui.files.Given<WindowArt>, window: Result<map.gui.files.Window, map.gui.files.Unmade>, text: str, place: TooltipPosition, extent: [f32; 2], defines: TooltipDefines, time: f32, mut walk: map.gui.files.Walk, mut batch: Batch, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    match window {
+        .Err(_) => count_note(mut notes, "ToolTip is not drawn: ToolTip (null_read): authored tooltip wrap width is unavailable: ToolTip and defaultTextBox are absent", 1)
+        .Ok(own) => {
+            let root = own.element(own.root())
+            if root.text_sprite() is .None {
+                count_note(mut notes, "ToolTip is not drawn: ${root.path} (type_confusion): authored tooltip wrap width is unavailable: tooltip template is not a textBoxType", 1)
+                return
+            }
+            let wrap = if root.text_sprite() is .Some(box_) { box_.max_width.to_f32() } else { 0.0f32 }
+            map.gui.files.lay_tooltip(given, own, mut walk, text, time, true) catch { map.gui.files.Refusals { all } => {
+                count_refused(mut notes, "ToolTip", all)
+                return
+            } }
+            let layout = walk.layout()
+            count_noted(mut notes, "ToolTip", layout.diagnostics)
+            let at = place.placed([layout.size[0].to_f32(), layout.size[1].to_f32()], extent, defines.offsets, wrap)
+            batch.at_layer(TOOLTIP_LAYER)
+            batch.at_anchor(.None)
+            draw(layout, [at[0].to_i32(), at[1].to_i32()], given.pictures.art, mut batch) catch { own => count_lacking(mut notes, "ToolTip", given.interface, own) }
+        }
+    }
+}
