@@ -24,16 +24,17 @@
 /// asked for in 48 looks is left out when room runs short, and whoever asks for it later reads it again.
 namespace collector.timing
 
+/// The C behind it, by the numbers of the tables. A unit uses `Watch`.
 pub shareable extern service Marking {
-    priv fn open(table: u32, room: u64, by_key: u32) -> u32 = "watch_open"
-    priv fn close(table: u32) = "watch_close"
-    priv fn touch(table: u32, key: u64) = "watch_touch"
-    priv fn look() -> u32 = "watch_look"
-    priv fn all(table: u32) = "watch_all"
-    priv fn is_open(table: u32) -> u32 = "watch_is_open"
-    priv fn vouches(table: u32, since: u32) -> u32 = "watch_vouches"
-    priv fn same(table: u32, key: u64, mut place: u32, since: u32) -> u32 = "watch_same"
-    priv fn touched(table: u32, since: u32, mut from: u64, mut out: [u64]) -> u64 = "watch_touched"
+    fn open(table: u32, room: u64, by_key: u32) -> u32 = "watch_open"
+    fn close(table: u32) = "watch_close"
+    fn touch(table: u32, key: u64) = "watch_touch"
+    fn touch_all(table: u32) = "watch_touch_all"
+    fn look() -> u32 = "watch_look"
+    fn is_open(table: u32) -> u32 = "watch_is_open"
+    fn vouches(table: u32, since: u32) -> u32 = "watch_vouches"
+    fn same(table: u32, key: u64, mut place: u32, since: u32) -> u32 = "watch_same"
+    fn touched(table: u32, since: u32, mut from: u64, mut out: [u64]) -> u64 = "watch_touched"
 }
 
 /// Make it a `const` beside the hooks that touch it. `table` is its MARKS line in hooks.def, and nobody else uses that line.
@@ -59,6 +60,9 @@ pub fn Watch.touch(watch: Watch, mut call: collector.core.Call, key: u64) needs 
 @inline
 pub fn Watch.touch_also(watch: Watch, key: u64) needs { Marking } { Marking.touch(watch.number(), key) }
 
+/// The game may have changed any of them, and nobody can say which. Also for the reader, where it finds that it can't trust them.
+pub fn Watch.touch_every(watch: Watch) needs { Marking } { Marking.touch_all(watch.number()) }
+
 /// Makes room for about `room` rows or objects. It grows by itself. Only from `collector.capture.open`.
 pub fn Watch.open(watch: Watch, room: u64) needs { collector.core.Core, Marking } fails { collector.core.Failure } {
     collector.core.open_marks(watch.number(), 1)?
@@ -68,11 +72,10 @@ pub fn Watch.close(watch: Watch) needs { Marking } { Marking.close(watch.number(
 
 /// Begins a look, behind the closed gate and before any reader, and answers its number: what is read now is as of this look.
 pub fn begin_look() -> u32 needs { collector.core.Core, Marking } {
-    let look = Marking.look()
     for table in 0u32..Marks.COUNT {
-        if Marking.is_open(table) != 0 && collector.core.take_marks(table, 1) is .None { Marking.all(table) }
+        if Marking.is_open(table) != 0 && collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }
     }
-    look
+    Marking.look()
 }
 
 /// Whether nobody has touched the row or the object since look `since`. An object that nobody asked for before is watched from now

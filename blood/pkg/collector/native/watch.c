@@ -105,7 +105,7 @@ void watch_touch(uint32_t table, uint64_t key) {
 }
 
 uint32_t watch_look(void) { return atomic_fetch_add(&coming, 1); }
-void watch_all(uint32_t table) { atomic_store(&watches[table].all, atomic_load(&coming) - 1); }
+void watch_touch_all(uint32_t table) { atomic_store_explicit(&watches[table].all, atomic_load_explicit(&coming, memory_order_relaxed), memory_order_relaxed); }
 uint32_t watch_is_open(uint32_t table) { return table < WATCHES && watches[table].places != 0; }
 uint32_t watch_vouches(uint32_t table, uint32_t since) { return watches[table].places && atomic_load(&watches[table].all) <= since; }
 

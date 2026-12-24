@@ -70,11 +70,10 @@ test "an object is watched once somebody asked for it" {
         assert touched(THINGS, first) == .Some([0x7000])
         // Nobody is at address 0.
         assert !same(THINGS, 0, first)
-        Marking.all(THINGS)
+        Marking.touch_all(THINGS)
+        assert !same(THINGS, 0x7000, first) && touched(THINGS, first) == .None
         let second = Marking.look()
-        assert same(THINGS, 0x7000, second)
-        Marking.all(THINGS)
-        assert touched(THINGS, first) == .None && !same(THINGS, 0x7000, first) && same(THINGS, 0x7000, second)
+        assert same(THINGS, 0x7000, second) && !same(THINGS, 0x7000, first) && touched(THINGS, second) == .Some([])
         Marking.close(THINGS)
     }
 }

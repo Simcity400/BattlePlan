@@ -1,0 +1,47 @@
+/// What a reader may carry from look to look, beside what Rust's registries let it carry.
+namespace parity_k1
+
+priv const TABLE: u32 = 400
+
+/// A letter for each question, as in `watch.rs`: `s` carried, `r` read again although nobody touched it, `t` touched and read, `!` carried
+/// although it was touched.
+fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
+    let cursor = Cursor { at: 0 }
+    let seeds = cursor.word(case)
+    let looks = cursor.word(case)
+    let text = ""
+    for _ in 0..seeds {
+        let by_key = cursor.word(case)
+        let universe = cursor.word(case).to_u64()
+        assert collector.timing.Marking.open(TABLE, universe / 8, by_key) != 0
+        // For each object: where it stands, the look of the value that is held, whether it was touched since, and whether there is a value.
+        let places: Vec<u32> = Vec.filled(universe, 0u32)
+        let since: Vec<u32> = Vec.filled(universe, 0u32)
+        let is_touched: Vec<bool> = Vec.filled(universe, true)
+        for _ in 0..looks {
+            let every = cursor.word(case) != 0
+            for one in cursor.words(case) {
+                collector.timing.Marking.touch(TABLE, key_of(one.to_u64(), by_key))
+                is_touched[one.to_u64()] = true
+            }
+            if every {
+                collector.timing.Marking.touch_all(TABLE)
+                for i in 0..universe { is_touched[i] = true }
+            }
+            let look = collector.timing.Marking.look()
+            for one in cursor.words(case) {
+                let at = one.to_u64()
+                let place = places[at]
+                let carried = collector.timing.Marking.same(TABLE, key_of(at, by_key), mut place, since[at]) != 0 && since[at] != 0
+                places[at] = place
+                since[at] = look
+                text.push(if is_touched[at] { if carried { "!" } else { "t" } } else if carried { "s" } else { "r" })
+                is_touched[at] = false
+            }
+            text.push("\n")
+        }
+        collector.timing.Marking.close(TABLE)
+    }
+    text
+}
+priv fn key_of(one: u64, by_key: u32) -> u64 { if by_key != 0 { 0x1_4000_0000 + one * 0x90 } else { one } }
