@@ -183,17 +183,13 @@ priv const NO_BONE: u32 = std.u32.MAX
 /// Mesh files that were read side by side, each once for a size. They are lent to all who show them.
 priv struct Files {
     places: Map<(str, u32), u32>
-    read: Vec<Result<MeshFile, content.Failure>>
+    read: Vec<MeshFile>
+    faults: Map<(str, u32), str>
     none: MeshFile
 }
 priv fn Files.at(files: Files, place: Option<u32>) -> view MeshFile from { files } {
-    let .Some(at) = place else { return files.none }
-    let .Ok(own) = files.read[at.to_u64()] else { return files.none }
-    own
-}
-priv fn Files.fault(files: Files, place: Option<u32>) -> Option<str> {
-    let at = place?
-    if files.read[at.to_u64()] is .Err(failure) { .Some(failure.why.clone()) } else { .None }
+    if place is .Some(at) { return files.read[at.to_u64()] }
+    files.none
 }
 
 priv fn read_mesh(layers: content.layers.Layers, path: str, scale: f32) -> MeshFile needs { content.Reading } fails { content.Failure } {
@@ -304,8 +300,19 @@ priv fn Library.read(mut library: Library, layers: content.layers.Layers, models
     let descriptors = models.roster.lookup()
     let (meshes, movements) = files_of(descriptors, names)
     let read = std.tasks.par_map(meshes) { key => try read_mesh(layers, key.0, std.f32.from_bits(key.1)) }
-    let files = Files { places: Map.new(), read: move read, none: MeshFile { mesh: content.map.mesh.Mesh.default(), skeleton: [], places: [], collision: .None, boxes: [] } }
-    for at in 0..meshes.len() { let _ = files.places.insert(meshes[at].clone(), at.to_u32()) }
+    let files = Files { places: Map.new(), read: [], faults: Map.new(), none: MeshFile { mesh: content.map.mesh.Mesh.default(), skeleton: [], places: [], collision: .None, boxes: [] } }
+    let left = meshes.len()
+    while left > 0 {
+        left -= 1
+        let .Ok(own) = move (try std.Vec.pop(mut read)) else { continue }
+        match move own {
+            .Ok(file) => {
+                let _ = files.places.insert(meshes[left].clone(), files.read.len().to_u32())
+                files.read.push(file)
+            }
+            .Err(failure) => { let _ = files.faults.insert(meshes[left].clone(), failure.why) }
+        }
+    }
     let batch = Batch { is_recorded, movements: Map.new(), movement_refusals: std.BTreeMap.new(), attachment_refusals: std.BTreeMap.new(), unjointed: std.BTreeSet.new(), is_visual: false }
     let new = [path.clone() for path in movements if !library.movement_places.contains(role_path(is_recorded, path))]
     let moved = std.tasks.par_map(new) { path => try read_movement(layers, path) }
@@ -467,8 +474,9 @@ priv fn Library.put_together(mut library: Library, mut batch: Batch, from_: From
         mesh_scale = own.definition.scale
         scale = own.scale
         if from_.layers.supplied_by_visual_mod(std.bytes.of_str(path)) { batch.is_visual = true }
-        place = from_.files.places.lookup((path.clone(), mesh_scale.to_bits()))
-        if from_.files.fault(place) is .Some(why) {
+        let key = (path.clone(), mesh_scale.to_bits())
+        place = from_.files.places.lookup(key)
+        if from_.files.faults.lookup(key) is .Some(why) {
             let effects: u64 = 0
             if inherited is .Some(states) { for state in states.states { effects += map_effects(state) } }
             fail content.Failure.invalid("$name: pdxmesh ${own.definition.name} ($path) cannot be loaded: $why; $effects map effects omitted")
