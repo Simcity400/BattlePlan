@@ -97,8 +97,7 @@ struct Leaf {
     role: settings.campaigns.Role
     is_editing: bool = false
     expanded: Option<settings.pages.PlacementId> = .None
-    /// A drill-down leads to another view or back since it was arranged.
-    is_loose: bool = true
+    is_arranged: bool = false
     /// How clearly it is seen while one page fades into the next.
     clearness: f32 = 1.0f32
 }
@@ -149,15 +148,20 @@ fn Page.is_blank(page: Page) -> bool { page.leaves.is_empty() }
 /// layout. Another page keeps this one and fades to it.
 pub fn Page.show(mut page: Page, shown: Shown, cx: widget.core.Cx) {
     let at = page.leaves.find_index({ leaf => leaf.place.page == shown.place.page })
-    if at is .None || at != .Some(page.at) { page.turn_to(at, shown) }
+    let is_turned = at is .None || at != .Some(page.at)
+    if is_turned { page.turn_to(at, shown) }
     page.area = shown.area
     page.height = shown.height
+    // Another page may be shorter.
+    page.offset = page.offset.clamp(0.0, page.most_offset())
     page.expanded = shown.expanded
     if page.expand_keys != shown.expand_keys { page.expand_keys = shown.expand_keys.clone() }
     let least = cx.styles.chrome.stack_least_height
     let own = page.at
-    if !page.leaves[own].holds(shown) {
-        page.leaves[own].arrange(shown, least, mut page.gone)
+    let is_other = !page.leaves[own].holds(shown)
+    if is_other { page.leaves[own].arrange(shown, least, mut page.gone) }
+    // A page that comes back as it was left is not arranged, but the list is still that of the one before it.
+    if is_other || is_turned {
         page.listed = [listing(tile, shown.kinds) for tile in page.leaves[own].tiles if !tile.is_preview]
         page.reading = []
     }
@@ -189,9 +193,10 @@ priv fn Tile.let_go(mut tile: Tile) {
     let _ = tile.bodies.widget.leave(tile.given)
 }
 
-/// Whether nothing has to be arranged anew. Boxes, the expanded widget's growth and what a campaign says are not part of it.
+/// Whether nothing has to be arranged anew. Boxes, the expanded widget's growth and what a campaign says are not part of it. A step that an
+/// input of this turn made into another view, or out of it, is.
 priv fn Leaf.holds(leaf: Leaf, shown: Shown) -> bool {
-    !leaf.is_loose && leaf.role == shown.role && leaf.is_editing == shown.is_editing && leaf.widgets == shown.catalogue.widgets && leaf.presets == shown.catalogue.presets.len() && leaf.saved.view_of() == shown.placements
+    leaf.is_arranged && !leaf.tiles.any({ tile => tile.has_other_view() }) && leaf.role == shown.role && leaf.is_editing == shown.is_editing && leaf.widgets == shown.catalogue.widgets && leaf.presets == shown.catalogue.presets.len() && leaf.saved.view_of() == shown.placements
         && leaf.place == shown.place && leaf.pictured == shown.pictured && leaf.icons == shown.icons && same_previews(leaf.previews, shown.previews)
 }
 priv fn same_previews(before: [Preview], now: [Preview]) -> bool {
@@ -210,12 +215,12 @@ priv fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<dra
     for placement in all {
         let at = before.find_index({ tile => tile.id == placement.id })
         if at is .Some(i) && before.try_remove(i) is .Some(tile) {
-            if tile.saved != placement || is_dressed_anew { tile.place_as(placement, by) } else if leaf.is_loose { tile.lead(by); tile.redress(by) }
+            if tile.saved != placement || is_dressed_anew { tile.place_as(placement, by) } else if tile.has_other_view() { tile.redress(by) }
             leaf.tiles.push(move tile)
         } else { leaf.tiles.push(Tile.new(placement, by)) }
     }
     for tile in before { if tile.sheet is .Some(id) { gone.push(id) } }
-    if shown.pictured is .Some(own) { if leaf.pictured != shown.pictured { for tile in mut leaf.tiles { hold_place(mut tile, own.drill) } } }
+    if shown.pictured is .Some(own) { for tile in mut leaf.tiles { if tile.held_place != own.drill { tile.hold_place(own.drill) } } }
     leaf.place = shown.place.to_owned()
     leaf.saved = shown.placements.to_vec()
     leaf.previews = shown.previews.to_vec()
@@ -225,23 +230,19 @@ priv fn Leaf.arrange(mut leaf: Leaf, shown: Shown, least: f32, mut gone: Vec<dra
     leaf.pictured = shown.pictured.clone()
     leaf.role = shown.role
     leaf.is_editing = shown.is_editing
-    leaf.is_loose = false
+    leaf.is_arranged = true
     for tile in mut leaf.tiles { tile.is_head_due = true }
     for field in mut leaf.fields { field.is_due = true }
 }
-/// A picture of a widget that was drilled into shows it there.
-priv fn hold_place(mut tile: Tile, saved: [str]) {
-    if saved.is_empty() { return }
-    tile.bodies.hold(saved)
-    tile.drilling = tile.drilling.holding(saved)
-    tile.is_ask_due = true
-}
-/// Its header follows from the view that is drawn now.
+/// Its view and its header follow from the view that is drawn now.
 fn Tile.redress(mut tile: Tile, by: Placing) { let own = tile.saved.clone(); tile.place_as(own, by) }
 
 /// Says where everything lies. It moves nothing on the card yet.
 priv fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.core.Cx) {
-    if leaf.around != shown.around { leaf.around = shown.around.to_owned() }
+    if leaf.around != shown.around {
+        leaf.around = shown.around.to_owned()
+        for tile in mut leaf.tiles { tile.is_make_due = true }
+    }
     let expanded: Option<settings.pages.PlacementId> = if shown.expanded is .Some(own) { .Some(own.placement) } else { .None }
     let is_other = leaf.expanded != expanded
     leaf.expanded = expanded
@@ -453,7 +454,7 @@ fn Page.go_on_turning(mut page: Page, dt: f32, is_at_once: bool, cx: widget.core
     let own = page.at
     let turn = cx.tokens.motion.page.seconds()
     page.waited += dt
-    let is_ready = !page.leaves[own].tiles.any({ tile => !tile.is_hidden && !tile.is_preview && tile.given.is_loading() })
+    let is_ready = !page.leaves[own].tiles.any({ tile => !tile.is_hidden && !tile.is_preview && tile.given.body is .Loading { .. } | .Waiting })
     if !is_at_once && !is_ready && page.waited < cx.styles.chrome.page_turn_hold_ms.to_f32() / 1000.0 { return }
     let by: f32 = if is_at_once || !(turn > 0.0) { 1.0 } else { dt / turn }
     page.leaves[own].clearness = (page.leaves[own].clearness + by).min(1.0)

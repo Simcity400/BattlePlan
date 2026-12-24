@@ -166,6 +166,72 @@ test "lanes that show the same go along with the hour and glide to the next one"
     // Time stands still: nothing lies ahead any more.
     assert !bodies.glide(.None) && bodies.lanes[0].given.next.is_empty()
 }
+test "whatever stands beside a picture has it drawn anew each time that changes" {
+    let bodies = Bodies.new([])
+    bodies.bars.push(BarsHeld { given: widget.bars.Given { now: widget.bars.Bars { hour: 5, spec: widget.bars.Spec { form: .Race }, rows: [] }, stamp: draw.marks.Stamp { bits: 0 } } })
+    let seen: Vec<draw.marks.Stamp> = []
+    for window in ["division", "ship", "ace"] {
+        let around = widget.family.Around { withheld: [window.clone()] }
+        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+        assert !seen.contains(bodies.stamp())
+        seen.push(bodies.stamp())
+        // The same once more is no other picture.
+        bodies.set_beside(Beside { around, history: .None })
+        bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+        assert seen.contains(bodies.stamp())
+    }
+}
+test "a widget with other options begins anew, one with something hidden goes on" {
+    let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
+    let follow: dash.countries.Follow = .Player
+    let track = Track { kinds, catalogue, role: settings.campaigns.Role { number: 0 }, era: 0, line: 0, branch: 0, extent: game.time.Extent { first: 0, last: 900 }, follow }
+    let tile = tile_of(7)
+    let options = views.shared.Options.defaults([views.shared.top_option(), views.shared.hidden_option()])
+    tile.choose(options.clone(), track)
+    tile.enter(widget.core.Into { ids: ["a"], name: "Army", title: "Army" })
+    tile.after_step()
+    tile.bodies.chart.year = .Some(1940)
+    tile.choose(options.with_row(views.shared.HIDDEN, "GER"), track)
+    assert tile.drilling.steps.len() == 1 && tile.bodies.chart.year == .Some(1940)
+    tile.choose(options.unranked(), track)
+    assert tile.drilling.steps.is_empty() && tile.bodies.chart.year is .None
+}
+test "an answer for another part of a log is asked for once it is scrolled to" {
+    let tile = tile_of(7)
+    assert tile.bodies.page_from() == 0 && !tile.is_behind()
+    // Only a widget that asks at all can be behind with its questions.
+    tile.is_asking = true
+    tile.page_from = 64
+    assert tile.is_behind()
+}
+
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+priv fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+priv fn place_named(name: str) -> settings.pages.ShownPage { settings.pages.ShownPage { page: settings.pages.PageId { text: name.clone() }, layout: settings.pages.LayoutId { number: 1 }, era: 0 } }
+test "a page that comes back as it was left has its own widgets" {
+    provide { sys.maths.C64 } {
+        let kit = Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (role, area) = (settings.campaigns.Role { number: 0 }, draw.marks.Rect.of(0.0, 0.0, 800.0, 600.0))
+        let (one, many) = (place_named("one"), place_named("many"))
+        let (own, others) = ([a_widget(1)], [a_widget(2), a_widget(3), a_widget(4)])
+        let boxes: Vec<draw.marks.Rect> = [draw.marks.Rect.of(0.0, 0.0, 100.0, 100.0), draw.marks.Rect.of(110.0, 0.0, 210.0, 100.0), draw.marks.Rect.of(220.0, 0.0, 320.0, 100.0)]
+        let page = Page.new()
+        for _ in 0..2 {
+            page.show(Shown { kinds, place: one, catalogue, role, placements: own, rects: boxes[..1], area, height: 100.0, icons, around }, kit.cx())
+            assert [held.placement.number for held in page.widgets()] == [1]
+            page.show(Shown { kinds, place: many, catalogue, role, placements: others, rects: boxes, area, height: 100.0, icons, around }, kit.cx())
+            assert [held.placement.number for held in page.widgets()] == [2, 3, 4] && page.leaves.len() == 2
+        }
+    }
+}
 test "a later change of the same thing takes the place of the one before" {
     let changes: Vec<settings.app.WidgetChange> = []
     let id = settings.pages.PlacementId { number: 3 }

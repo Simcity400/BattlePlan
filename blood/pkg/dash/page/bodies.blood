@@ -46,6 +46,8 @@ struct Bodies {
     timeline: widget.timeline.TimelineState = widget.timeline.TimelineState {}
     /// What stands for the pictures of both hours, whatever hours they are.
     base: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
+    /// How often something beside the pictures has become another thing (`set_beside`).
+    besides: u64 = 0
     /// Which forms its kind has, for a breakdown that is too small for its own.
     forms: Vec<widget.breakdown.Form> = []
 }
@@ -54,7 +56,7 @@ fn Bodies.new(forms: [widget.breakdown.Form]) -> Bodies { Bodies { widget: widge
 fn Bodies.own(bodies: Bodies) -> view widget.core.Widget from { bodies } { if bodies.tables.is_empty() { bodies.widget } else { bodies.tables[0].widget } }
 
 /// What the picture is drawn from besides itself.
-struct Beside { around: view widget.family.Around, history: Option<(str, str)>, is_playing: bool }
+struct Beside { around: view widget.family.Around, history: Option<(str, str)> }
 
 /// Takes a picture over, the one of the hour or, with `is_next`, that of the hour after it. A picture of another family than before
 /// begins anew; `.Blocked` is none and changes nothing.
@@ -78,7 +80,7 @@ fn Bodies.take(mut bodies: Bodies, move picture: views.shared.Picture, is_next: 
             bodies.meters.push(MetersHeld { given: widget.meter.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
         }
         .Breakdown(held) => {
-            // It says itself how it goes on from hour to hour.
+            // It says itself how it goes on from hour to hour, so nobody reads the next one for it.
             let model = std.Box.take(mut held)
             if is_next { return }
             for own in mut bodies.breakdowns { own.given.now = move model; return }
@@ -218,8 +220,9 @@ priv fn Bodies.mark_hours(mut bodies: Bodies) {
     for own in mut bodies.timelines { own.given.stamp = draw.marks.Stamp.of((base, own.given.now.hour, own.then ?? std.i32.MIN)) }
     for own in mut bodies.lanes { own.given.stamp = draw.marks.Stamp.of((base, own.given.now.hour, own.then ?? std.i32.MIN)) }
 }
-/// `stamp` stands for both hours that are shown now.
-fn Bodies.set_stamp(mut bodies: Bodies, stamp: draw.marks.Stamp) {
+/// `pictures` stands for both hours that are shown now. After `set_beside`.
+fn Bodies.set_stamp(mut bodies: Bodies, pictures: draw.marks.Stamp) {
+    let stamp = draw.marks.Stamp.of((pictures.bits, bodies.besides))
     bodies.base = stamp
     for own in mut bodies.bars { own.given.stamp = stamp }
     for own in mut bodies.meters { own.given.stamp = stamp }
@@ -239,6 +242,13 @@ fn Bodies.set_exact(mut bodies: Bodies, move exact: widget.chart.Exactly) {
         return
     }
 }
+/// It was read with other options, or from another recording.
+fn Bodies.forget_exact(mut bodies: Bodies) { for own in mut bodies.charts { own.given.exact = .None } }
+/// The first row that a log wants from the campaign for where it is scrolled to; 0 for everything else.
+fn Bodies.page_from(bodies: Bodies) -> u64 {
+    for table in bodies.tables { if table.state.seen is .Some(row) { return views.shared.log_offset(row).to_u64() } }
+    0
+}
 fn Bodies.wanted_hour(bodies: Bodies) -> Option<i32> {
     // Asked in every frame: only a chart that somebody points at or walks through can want one.
     if bodies.chart.hover is .None && bodies.chart.cursor is .None { return .None }
@@ -249,19 +259,21 @@ fn Bodies.wanted_hour(bodies: Bodies) -> Option<i32> {
 fn Bodies.zoom(bodies: Bodies) -> Option<(i32, i32)> { if bodies.chart.zoom is .Some(own) && own is .Window(from, until) { .Some((from, until)) } else { .None } }
 
 /// What the page knows beside the picture: windows that are not offered, rows collected elsewhere, the view that shows a country over
-/// time. Asked when it changed.
+/// time. Asked when it changed, before `set_stamp`.
 fn Bodies.set_beside(mut bodies: Bodies, beside: Beside) {
-    for own in mut bodies.bars { if own.given.around != beside.around || own.given.history != beside.history { own.given.around = beside.around.to_owned(); own.given.history = beside.history.clone(); own.given.stamp = other(own.given.stamp) } }
-    for own in mut bodies.meters { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); own.given.stamp = other(own.given.stamp) } }
-    for own in mut bodies.cards { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); own.given.stamp = other(own.given.stamp) } }
-    for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); own.given.stamp = other(own.given.stamp) } }
+    let is_other = false
+    for own in mut bodies.bars { if own.given.around != beside.around || own.given.history != beside.history { own.given.around = beside.around.to_owned(); own.given.history = beside.history.clone(); is_other = true } }
+    for own in mut bodies.meters { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
+    for own in mut bodies.cards { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
+    for own in mut bodies.timelines { if own.given.around != beside.around { own.given.around = beside.around.to_owned(); is_other = true } }
+    if is_other { bodies.besides += 1 }
     for table in mut bodies.tables { if table.has_source() && table.source().around != beside.around {
         let (model, next) = (table.source().model.clone(), table.source().next.clone())
         table.show(widget.table.Source { model, next, around: beside.around.to_owned() })
     } }
-    for own in mut bodies.flows { own.given.is_playing = beside.is_playing }
 }
-priv fn other(stamp: draw.marks.Stamp) -> draw.marks.Stamp { draw.marks.Stamp.of((stamp.bits, 2u64)) }
+/// While time runs a flow keeps the places of its nodes, and puts them in order when it stops.
+fn Bodies.set_playing(mut bodies: Bodies, on: bool) { for own in mut bodies.flows { own.given.is_playing = on } }
 /// The hour of the page in a chart that shows more than that.
 fn Bodies.set_playback(mut bodies: Bodies, hour: Option<i32>) { bodies.chart.playback = hour }
 

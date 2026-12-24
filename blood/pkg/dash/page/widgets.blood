@@ -126,6 +126,11 @@ struct HeldOffers { placement: settings.pages.PlacementId, option: str, era: u64
 priv fn no_offers(why: str) -> Offers { Offers { rows: [], missing: .Some(value.missing.Missing.whole(why)), held: record.hour.Held { from: 1, until: 0 } } }
 /// `track`: the campaign that the widget reads, as the last `read` was given it.
 pub fn Page.offers(mut page: Page, at: u64, option: str, track: Track, campaign: campaign.open.Campaign) -> view Offers from { page } needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+    if page.is_blank() || at >= page.listed.len() {
+        // The widget has gone while its picker was open.
+        page.offered = Vec.filled(1, HeldOffers { placement: settings.pages.PlacementId { number: 0 }, option: "", era: track.era, line: track.line, stamp: draw.marks.Stamp { bits: 0 }, offers: no_offers(NOT_BUILT) })
+        return page.offered[0].offers
+    }
     let own = page.at
     let id = page.leaves[own].tiles[at].id
     let stamp = page.leaves[own].tiles[at].stamp
@@ -153,7 +158,7 @@ priv fn list_offers(tile: Tile, mut stands: Vec<Stand>, option: str, track: Trac
     }
 }
 priv fn list_rows(choices: views.shared.Choices, options: views.shared.Options, mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign, hour: i32) -> Offers needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let stand = stand_at(mut stands, track, campaign, .Own(hour), hour)?
+    let stand = stand_at(mut stands, track, campaign, .Offered, hour)?
     let .Some(there) = stands[stand].at else { return no_offers(value.body.NOTHING_SHOWN) }
     // A question of its own, so that nothing on the board is moved by it.
     let work = views.shared.Work.nothing()
@@ -165,7 +170,7 @@ priv fn list_rows(choices: views.shared.Choices, options: views.shared.Options, 
     let given: view facts.kit.Answer = work.answers.of[question].answer
     if given.missing is .Some(why) { return Offers { rows: [], missing: .Some(why.clone()), held: given.held.and(stands[stand].own_hours) } }
     let held = given.held.and(stands[stand].own_hours).and(stands[stand].world.held())
-    let on = ground(campaign.recording, campaign.held_columns(), campaign.of_line(track.line).tenures, stands[stand], there)
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there)
     // Only the rows of the countries that the widget is about are offered, where it is about some.
     let scope: views.shared.CountryScope = if options.single_country() is .Some(tag) { .One(tag) } else { .Every }
     let listed = try views.shared.listed_choices(on, choices, scope, question, mut work)
