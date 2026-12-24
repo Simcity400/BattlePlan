@@ -90,6 +90,57 @@ a.very.long.name.that.is.longer.than.the.host.itself.example.com
 HOSTS = ["www.example.com", "example.com", "WWW.Example.com", "[::1]", "127.0.0.1"]
 
 
+SERVERS = """
+proxy:8080
+proxy
+proxy/
+proxy:80//
+proxy:+80
+proxy:
+proxy:x
+proxy:65536
+proxy:1:2
+http=one:1;https=two:2
+https=two:2;http=one:1
+http=one:1
+ftp=one:1;socks=two:2
+ https=two:2
+ftp=x:1; http=one:1
+https =two:2;http=one:1
+https=http://two:2/
+http=https://one
+http=one:1=2
+HTTPS=two:2
+http://proxy:3128
+https://proxy
+HTTP://proxy
+socks://proxy:1
+://proxy:1
+//proxy:1
+proxy:80;other:90
+[::1]:3128
+[::1]
+::1
+[[::1]]:5
+]x[:5
+:80
+name:word@proxy:8
+name@proxy:8
+a b:1
+""".strip("\n").split("\n") + ["", " ", "\u3000proxy:1\u3000", "pr\u00f6xy:1", "p" * 700 + ":1"]
+PASTS = ["-", "", "<local>", "*.example.com;<local>", "www.*; example.com", "www.example.com,other", "*", " ; ", "WWW.EXAMPLE.COM", "x;" * 400 + "example.com", "[::1]", "::1"]
+
+
+def system(path):
+    """The settings of Windows' registry: `#` begins a number, `-` is no value."""
+    lines = [f"#1\t{server}\t-\twww.example.com" for server in SERVERS]
+    lines += [f"{on}\tproxy:8080\t-\twww.example.com" for on in ("-", "#0", "#1", "#2", "1", "")]
+    lines += ["#1\t-\t-\twww.example.com", "#1\t#5\t-\twww.example.com", "#1\tproxy:1\t#5\twww.example.com"]
+    lines += [f"#1\tproxy:1\t{past}\t{host}" for past in PASTS for host in (*HOSTS, "localhost", "LocalHost", "::1")]
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
+        file.write("\n".join(lines) + "\n")
+
+
 def main(path):
     lines = [f"{address}\t-\t-\t-\twww.example.com" for address in ADDRESSES]
     for places in (("-", "http://two:2", "http://three:3"), ("bad proxy", "http://two:2", "-"), ("", "", "http://three:3"), ("http://one:1", "http://two:2", "-"), ("-", "-", "-"), ("-", "ftp://x", "-")):

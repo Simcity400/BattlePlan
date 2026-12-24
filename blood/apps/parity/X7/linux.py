@@ -5,10 +5,11 @@ xdotool, and prints what differs: `keys` compares every event, `shapes` what the
 `grab` how a press on our own title bar or corner moves and resizes it,
 `place` where a window opens that names no place, `hold` how far a held pointer was pulled, `methods` when an input method may write,
 `copy` what another program is given when it pastes a file. `wayland` drags the window and turns the wheel under weston, `scroll`
-strokes a touchpad under sway.
+strokes a touchpad under sway. `cursors` and `shapes of cursors` are the looks of the pointer on X11 and on Wayland.
 `proxies` and `fetch` are the downloads, as in compare.py.
 Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip, weston and sway.
 """
+import ctypes
 import difflib
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ import wanted as source
 DISPLAY = ":77"
 MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440", *source.TURNED]
 WITHOUT_RUST = {
+    "cursors": [name for name, _ in source.CURSORS], "shapes of cursors": [str(number) for _, number in source.CURSORS],
     "wayland": MOVED, "methods": source.METHODS,
     "scroll": [line for scale in (1, 2) for line in (f"at a scale of {scale}, pointer inside: True", *source.SCROLLED)],
 }
@@ -354,49 +356,113 @@ def wayland(program):
     return out
 
 
+def cursors(program):
+    """The name of the picture that the X server shows, which the theme's loader gave it."""
+    process, lines, ready, listener = begin([program, "cursors"])
+    ready.wait(20)
+    time.sleep(0.4)
+    run("xdotool", "windowmove", "--sync", window(), "100", "100")
+    for x in (300, 301, 302):
+        run("xdotool", "mousemove", str(x), "300")
+    xlib, fixes = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXfixes.so.3")
+    xlib.XOpenDisplay.restype = ctypes.c_void_p
+    fixes.XFixesGetCursorImage.restype, fixes.XFixesGetCursorImage.argtypes = ctypes.POINTER(CursorImage), [ctypes.c_void_p]
+    display = xlib.XOpenDisplay(DISPLAY.encode())
+    first, second = ctypes.c_int(), ctypes.c_int()
+    fixes.XFixesQueryExtension.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_int)] * 2
+    fixes.XFixesQueryExtension(display, ctypes.byref(first), ctypes.byref(second))
+    print(file=process.stdin, flush=True)
+    out = []
+    while process.poll() is None:
+        if sum(line == "-- next" for line in list(lines)) > len(out):
+            time.sleep(0.05)
+            out.append((fixes.XFixesGetCursorImage(display).contents.name or b"(no name)").decode())
+            print(file=process.stdin, flush=True)
+        time.sleep(0.01)
+    listener.join(5)
+    return out
+
+
+class CursorImage(ctypes.Structure):
+    """`XFixesCursorImage`."""
+    _fields_ = [
+        ("x", ctypes.c_short), ("y", ctypes.c_short), ("width", ctypes.c_ushort), ("height", ctypes.c_ushort), ("hot_x", ctypes.c_ushort),
+        ("hot_y", ctypes.c_ushort), ("serial", ctypes.c_ulong), ("pixels", ctypes.c_void_p), ("atom", ctypes.c_ulong), ("name", ctypes.c_char_p),
+    ]
+
+
 def scroll(program):
     """The Rust test program has no window under Wayland, as above."""
-    out = []
-    for scale in (1, 2):
-        folder = Path(tempfile.mkdtemp(prefix="x7-sway-"))
-        config = folder / "x7-sway"
-        config.write_text(f"output * resolution 1400x900 scale {scale}\nxwayland disable\nfocus_follows_mouse no\n")
-        held_before = dict(os.environ)
-        os.environ.update(XDG_RUNTIME_DIR=str(folder), WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
-        with open(folder / "x7-sway.log", "w") as log:
-            server = subprocess.Popen(["sway", "-c", str(config)], stderr=log, stdout=log)
-        path, until = None, time.monotonic() + 30
-        while not path and time.monotonic() < until and server.poll() is None:
-            path = next((one for one in folder.glob("wayland-*") if one.suffix != ".lock"), None)
+    return [line for scale in (1, 2) for line in under_sway(scale, [program, "grab"], strokes)]
+
+
+def cursor_shapes(program):
+    """The numbers our window asks the compositor for, as the Wayland library itself writes them down."""
+    return under_sway(1, [program, "cursors"], shapes_asked, WAYLAND_DEBUG="client")
+
+
+def shapes_asked(scale, pointer, process, lines):
+    del scale, pointer
+    out, seen = [], 0
+    asked = lambda: [found[1] for line in list(lines) if (found := re.search(r"wp_cursor_shape_device_v1[@#]\d+\.set_shape\(\d+, (\d+)\)", line))]
+    print(file=process.stdin, flush=True)
+    while process.poll() is None:
+        if sum(line == "-- next" for line in list(lines)) > seen:
+            seen += 1
             time.sleep(0.05)
-        if not path:
-            os.environ.clear()
-            os.environ.update(held_before)
-            server.kill()
-            return ["sway did not start: " + (folder / "x7-sway.log").read_text()[-600:]]
-        pointer = swipe.Pointer(path)
-        os.environ.update(WAYLAND_DISPLAY=path.name, SDL_VIDEO_DRIVER="wayland")
-        process, lines, ready, listener = begin([program, "grab"])
+            out.append((asked() or ["none"])[-1])
+            print(file=process.stdin, flush=True)
+        time.sleep(0.01)
+    return out
+
+
+def strokes(scale, pointer, process, lines):
+    del process
+    before = len(lines)
+    pointer.stroke(down=12.5)
+    pointer.stroke(down=-7, right=3.25)
+    pointer.lift()
+    pointer.turn(swipe.DOWN, 1)
+    pointer.turn(swipe.DOWN, -2)
+    pointer.turn(swipe.RIGHT, -1)
+    time.sleep(0.5)
+    inside = any(line.startswith("at ") for line in lines[:before])
+    return [f"at a scale of {scale}, pointer inside: {inside}", *[line for line in lines[before:] if not line.startswith("at ")]]
+
+
+def under_sway(scale, command, look, **more):
+    """Runs a program in a compositor that shows nothing, with a pointer of ours over its window."""
+    folder = Path(tempfile.mkdtemp(prefix="x7-sway-"))
+    config = folder / "x7-sway"
+    config.write_text(f"output * resolution 1400x900 scale {scale}\nxwayland disable\nfocus_follows_mouse no\n")
+    held_before = dict(os.environ)
+    os.environ.update(XDG_RUNTIME_DIR=str(folder), WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
+    with open(folder / "x7-sway.log", "w") as log:
+        server = subprocess.Popen(["sway", "-c", str(config)], stderr=log, stdout=log)
+    path, until = None, time.monotonic() + 30
+    while not path and time.monotonic() < until and server.poll() is None:
+        path = next((one for one in folder.glob("wayland-*") if one.suffix != ".lock"), None)
+        time.sleep(0.05)
+    if not path:
         os.environ.clear()
         os.environ.update(held_before)
-        ready.wait(20)
-        time.sleep(1)
-        for step in range(5):
-            pointer.go(100 + step, 100, 1400, 900)
-        time.sleep(0.3)
-        before = len(lines)
-        pointer.stroke(down=12.5)
-        pointer.stroke(down=-7, right=3.25)
-        pointer.lift()
-        pointer.turn(swipe.DOWN, 1)
-        pointer.turn(swipe.DOWN, -2)
-        pointer.turn(swipe.RIGHT, -1)
-        time.sleep(0.5)
-        out += [f"at a scale of {scale}, pointer inside: {any(line.startswith('at ') for line in lines[:before])}", *[line for line in lines[before:] if not line.startswith("at ")]]
-        process.kill()
         server.kill()
-        server.wait()
-        listener.join(5)
+        return ["sway did not start: " + (folder / "x7-sway.log").read_text()[-600:]]
+    pointer = swipe.Pointer(path)
+    os.environ.update(WAYLAND_DISPLAY=path.name, SDL_VIDEO_DRIVER="wayland", **more)
+    process, lines, ready, listener = begin(command)
+    os.environ.clear()
+    os.environ.update(held_before)
+    ready.wait(20)
+    time.sleep(1)
+    for step in range(5):
+        pointer.go(100 + step, 100, 1400, 900)
+    time.sleep(0.3)
+    out = look(scale, pointer, process, lines)
+    process.kill()
+    server.kill()
+    server.wait()
+    listener.join(5)
     return out
 
 
@@ -418,7 +484,7 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("proxies", settings), ("fetch", None)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("cursors", cursors), ("shapes of cursors", cursor_shapes), ("proxies", settings), ("fetch", None)]:
             if wanted and name not in wanted:
                 continue
             if name == "fetch":

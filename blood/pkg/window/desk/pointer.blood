@@ -51,21 +51,33 @@ priv fn Ear.mouse(mut ear: Ear, native: u64, message: u32, wide: u64, long: i64)
             ear.windows[at].mouse = Mouse { inside, last: .Some((x, y)) }
             if before.inside && !inside { ear.windows[at].reader.left(mut events) }
             // Windows repeats a place when something else moved.
-            if before.last != .Some((x, y)) { ear.pointer_at(at, x.to_f32(), y.to_f32(), mut events) }
+            if before.last != .Some((x, y)) {
+                ear.look_at_keys(at, mut events)
+                ear.pointer_at(at, x.to_f32(), y.to_f32(), mut events)
+            }
         }
         MOUSELEAVE => {
             ear.windows[at].mouse = Mouse { inside: false, last: ear.windows[at].mouse.last }
             ear.windows[at].reader.left(mut events)
         }
-        MOUSEWHEEL => ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, .Lines, mut events)
-        MOUSEHWHEEL => ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, .Lines, mut events)
+        MOUSEWHEEL => {
+            ear.look_at_keys(at, mut events)
+            ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, .Lines, mut events)
+        }
+        MOUSEHWHEEL => {
+            ear.look_at_keys(at, mut events)
+            ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, .Lines, mut events)
+        }
         _ => {
             // Down, up and double click of left, right, middle and the two at the side. A double click is no press of its
             // own: SDL's windows get none.
             let which = (message - 0x201) / 3
             let how = (message - 0x201) % 3
             let number: u8 = match which { 0 => 1, 1 => 3, 2 => 2, _ => if (wide >> 16u32) & 0xffff == 1 { 4 } else { 5 } }
-            if how < 2 { ear.windows[at].reader.button(number, how == 0, mut events) }
+            if how < 2 {
+                ear.look_at_keys(at, mut events)
+                ear.windows[at].reader.button(number, how == 0, mut events)
+            }
         }
     }
     let id = ear.windows[at].id

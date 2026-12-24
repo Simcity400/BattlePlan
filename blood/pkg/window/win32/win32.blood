@@ -117,6 +117,8 @@ pub shareable extern service Win32 {
     fn visible(window: u64) -> i32 = "IsWindowVisible"
     fn iconic(window: u64) -> i32 = "IsIconic"
     fn map_key(code: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    /// Below 0 while the key is down.
+    fn key_state(key: i32) -> i16 = "GetKeyState"
     fn send_input(count: u32, @ptr keys: [KeyInput], size: i32) -> u32 = "SendInput"
     fn window_area(window: u64, mut area: Rect) -> i32 = "GetWindowRect"
     fn client_area(window: u64, mut area: Rect) -> i32 = "GetClientRect"
@@ -170,6 +172,7 @@ pub shareable extern service Win32 {
     fn set_input_method(window: u64, context: u64, flags: u32) -> i32 = "ImmAssociateContextEx"
     fn set_frame(window: u64, attribute: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
     fn registry_number(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueW"
+    fn registry_text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut size: u32) -> i32 = "RegGetValueW"
 }
 
 /// UTF-16 with the zero that ends it. A zero inside the text would end it early, so it is left out.
@@ -205,6 +208,29 @@ pub fn narrow(units: [u16]) -> str {
 
 /// Rust's text for the system's last error, `why (os error 5)`, without the words: they are in the person's language.
 pub fn error() -> str needs { Win32 } { "Windows error ${Win32.last_error()}" }
+
+/// `HKEY_CURRENT_USER`: what the person at the computer has set.
+const PERSON: i64 = -2147483647
+/// `ERROR_MORE_DATA`.
+const LONGER: i32 = 234
+
+/// `.None` when it is not set or is no number.
+pub fn setting_number(path: str, name: str) -> Option<u32> needs { Win32 } {
+    let (value, size): (u32, u32) = (0, 4)
+    if Win32.registry_number(PERSON, wide(path), wide(name), 0x10, 0, mut value, mut size) == 0 { .Some(value) } else { .None }
+}
+
+/// `.None` when it is not set or is no text.
+pub fn setting_text(path: str, name: str) -> Option<str> needs { Win32 } {
+    let room: Vec<u16> = [0 for _ in 0..256]
+    loop {
+        let size = (room.len() * 2).to_u32()
+        let said = Win32.registry_text(PERSON, wide(path), wide(name), 0x2, 0, mut room, mut size)
+        if said == 0 { return .Some(narrow(room)) }
+        if said != LONGER { return .None }
+        room = [0 for _ in 0..room.len() + size.to_u64() / 2]
+    }
+}
 
 /// The file's own path as Windows writes it, links followed, with the zero that ends it. `.None` when there is no such file.
 pub fn full_path(path: str) -> Option<Vec<u16>> needs { Win32 } {

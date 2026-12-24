@@ -41,11 +41,7 @@ pub enum Said {
 /// Whether the taskbar is light, so that the icon can be dark.
 pub fn light_taskbar() -> bool needs { window.win32.Win32 } {
     if !(std.os.target() is .Windows) { return false }
-    let (value, size): (u32, u32) = (0, 4)
-    let path = window.win32.wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-    // HKEY_CURRENT_USER, and only a value of the type REG_DWORD.
-    let found = window.win32.Win32.registry_number(-2147483647, path, window.win32.wide("SystemUsesLightTheme"), 0x10, 0, mut value, mut size)
-    found == 0 && value == 1
+    window.win32.setting_number(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme") == .Some(1)
 }
 
 /// Asks a program that has an icon of this class to show itself (`Said.Called`). `false`: there is none.

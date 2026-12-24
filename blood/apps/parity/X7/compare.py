@@ -113,6 +113,11 @@ def cases(work):
     settings = str(work / "settings.txt")
     proxies.main(settings)
     yield "proxies", [], ["proxies", settings], ["proxies", settings], None
+    of_windows = str(work / "system.txt")
+    proxies.system(of_windows)
+    for old in work.glob("settings-of-*"):
+        old.unlink()
+    yield "system", [], ["system", of_windows, str(work / "settings-of-blood")], ["system", of_windows, str(work / "settings-of-rust")], None
     hidden = [*PYTHON, str(HERE / "apart.py")]
     yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], None
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
@@ -131,6 +136,7 @@ def cases(work):
     # The only button of a message box has the number of "Cancel", so that Escape closes it too.
     yield "alert", [*PYTHON, str(HERE / "pick.py"), "cancel"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], None
     yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], (counted, reader)
+    yield "theme", hidden, ["theme"], ["theme"], None
     yield "place", [*PYTHON, str(HERE / "place.py")], ["anywhere"], ["keys"], None
 
 

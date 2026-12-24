@@ -16,6 +16,10 @@ pub shareable extern service Look {
     fn stand_in(which: i32) -> u64 = "parity_x7_stand_in"
     /// Where the pointer was to be kept last, and how many devices report to the program by themselves.
     fn kept(mut area: window.win32.Rect) -> u32 = "parity_x7_kept"
+    /// Puts a registry file of ours in the place of the person's settings, for this program only. 0 when that fails.
+    fn own_settings(@ptr file: [u16]) -> i32 = "parity_x7_own_settings"
+    /// Sets one of them: `-` deletes it, `#5` is a number, all else is a text.
+    fn setting(@ptr name: [u16], @ptr value: [u16]) = "parity_x7_setting"
     fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
     fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
     fn zoomed(window: u64) -> i32 = "IsZoomed"

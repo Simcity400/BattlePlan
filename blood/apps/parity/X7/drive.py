@@ -4,7 +4,9 @@ The program opens a window titled X7 on a desktop of its own, prints "ready" and
 reaches it as the messages Windows itself would send, so both programs of the comparison get the same input:
 
     key NAME down|up|press       a key by its virtual-key name or character; Shift, Ctrl and Alt count until they go up
+    state NAME down|up           the same without a message, as when it is pressed over another window
     lock NUMLOCK|CAPITAL on|off
+    away / back                  another window gets the keyboard, and this one again
     move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
     swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart; sent, because Windows merges posted moves
     message NUMBER WPARAM LPARAM
@@ -37,6 +39,10 @@ user32.FindWindowW.restype, user32.FindWindowW.argtypes = wintypes.HWND, [wintyp
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
 user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
 user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+user32.SetActiveWindow.argtypes = [wintypes.HWND]
+user32.CreateWindowExW.restype, user32.CreateWindowExW.argtypes = wintypes.HWND, [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, *[ctypes.c_int] * 4, wintypes.HWND, *[ctypes.c_void_p] * 3,
+]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 kernel32.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p, wintypes.DWORD]
@@ -69,6 +75,11 @@ class Keyboard:
             user32.PostMessageW(self.window, message, shared, ctypes.c_int32(place).value)
             settle(self.window)
 
+    def quietly(self, name, how):
+        for held in {NAMED[name], SIDES.get(name, NAMED[name])}:
+            self.state[held] = 0x80 if how == "down" else 0
+        self.set()
+
     def lock(self, name, how):
         self.state[NAMED[name]] = 1 if how == "on" else 0
         self.set()
@@ -88,6 +99,7 @@ def place(x, y):
 
 def play(window, script, say):
     keyboard, held = Keyboard(window), 0
+    other = user32.CreateWindowExW(0, "Static", "another", 0x80000000, 0, 0, 10, 10, None, None, None, None)
     keyboard.set()
     for line in script.read_text(encoding="utf-8").splitlines():
         words = line.split()
@@ -96,6 +108,10 @@ def play(window, script, say):
         what, rest = words[0], words[1:]
         if what == "key":
             keyboard.key(*rest)
+        elif what == "state":
+            keyboard.quietly(*rest)
+        elif what in ("away", "back"):
+            user32.SetActiveWindow(window if what == "back" else other)
         elif what == "lock":
             keyboard.lock(*rest)
         elif what == "move":

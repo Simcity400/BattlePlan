@@ -1,4 +1,5 @@
-/// The proxy that the environment names, read as the Rust app's library (ureq 3.6) reads it.
+/// The proxy that the environment names, read as the Rust app's library (ureq 3.6) reads it, or else the one of Windows' own
+/// settings, read as the Rust app reads them.
 namespace window.download
 
 @derive(Copy)
@@ -14,9 +15,9 @@ pub fn proxy_of(given: [Option<str>]) -> Option<Proxy> {
 
 /// Whether a host is reached without the proxy: `*`, `*.end`, `.end`, `start*`, `start.` or the whole name. Blanks belong to
 /// the entry.
-pub fn goes_past(entries: str, host: str) -> bool {
+pub fn goes_past(entries: [str], host: str) -> bool {
     let whole = std.bytes.of_str(host)
-    for entry in entries.split(",") {
+    for entry in entries {
         let held = std.bytes.of_str(entry)
         let size = held.len()
         if size == 0 { continue }
@@ -161,13 +162,76 @@ priv fn digit(byte: u8) -> Option<u8> {
     if sign >= '0' && sign <= '9' { .Some(sign - '0') } else if sign >= 'a' && sign <= 'f' { .Some(sign - 'a' + 10) } else { .None }
 }
 
-/// Where one request goes: straight on, the way the system says, or through a proxy.
-priv enum Way { Straight, System, Through(Proxy) }
+const SETTINGS: str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 
-priv fn way_to(host: str) -> Way needs { std.sys.Env } fails { Failed } {
+/// The proxy that the person has set in Windows, and the hosts that go past it.
+pub fn proxy_of_windows() -> Option<(Proxy, Vec<str>)> needs { window.win32.Win32 } {
+    if (window.win32.setting_number(SETTINGS, "ProxyEnable") ?? 0) == 0 { return .None }
+    let .Some(server) = window.win32.setting_text(SETTINGS, "ProxyServer") else { return .None }
+    proxy_set(server, window.win32.setting_text(SETTINGS, "ProxyOverride") ?? "")
+}
+
+/// `server` is one address for everything, or like `http=one:80;https=two:443`. A setup script is not asked.
+pub fn proxy_set(server: str, past: str) -> Option<(Proxy, Vec<str>)> {
+    let address = game.text.trim(server).clone()
+    if server.contains("=") {
+        if meant_for(server, "https=") is .Some(found) { address = found.clone() }
+        else if meant_for(server, "http=") is .Some(found) { address = found.clone() }
+        else { return .None }
+    }
+    let kind = "http"
+    if (try address.find("://")).ok() is .Some(at) {
+        if at > 0 { kind = "${address[0..at]}" }
+        if kind != "http" && kind != "https" { return .None }
+        address = "${address[at + 3..]}"
+    }
+    let bytes = std.bytes.of_str(address)
+    let (end, colon): (u64, u64) = (bytes.len(), 0)
+    while end > 0 && bytes[end - 1] == '/' { end -= 1 }
+    for i in 0..end { if bytes[i] == ':' { colon = i } }
+    // The colons of an IPv6 address stand in brackets.
+    for i in colon..end { if bytes[i] == ']' { colon = 0 } }
+    let (host_end, port): (u64, Option<u16>) = (end, .None)
+    if colon > 0 {
+        let .Some(given) = port_after(bytes[0..end]) else { return .None }
+        host_end = colon
+        port = .Some(given)
+    }
+    let host_start: u64 = 0
+    while host_start < host_end && bytes[host_start] == '[' { host_start += 1 }
+    while host_end > host_start && bytes[host_end - 1] == ']' { host_end -= 1 }
+    let host = "${address[host_start..host_end]}"
+    let number = port ?? if kind == "https" { 443 } else { 80 }
+    let .Some(proxy) = taken_as_proxy("$kind://$host:$number") else { return .None }
+    let hosts: Vec<str> = ["localhost", "127.0.0.1", "::1"]
+    for entry in past.split(";") {
+        let entry = game.text.trim(entry)
+        if !entry.is_empty() && entry != "<local>" { hosts.push("$entry") }
+    }
+    .Some((proxy, hosts))
+}
+
+/// What follows `name` in the first part that begins with it.
+priv fn meant_for(server: str, name: str) -> Option<str> {
+    for part in server.split(";") {
+        let part = game.text.trim(part)
+        if part.starts_with(name) { return .Some("${part[name.len()..]}") }
+    }
+    .None
+}
+
+/// Where one request goes.
+priv enum Way { Straight, Through(Proxy) }
+
+priv fn way_to(host: str) -> Way needs { std.sys.Env, window.win32.Win32 } fails { Failed } {
     let given: Vec<Option<str>> = [std.sys.Env.var(name) for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]]
-    let .Some(proxy) = proxy_of(given) else { return .System }
-    if goes_past(past(), host) { return .Straight }
+    let (found, hosts): (Option<Proxy>, Vec<str>) = (proxy_of(given), past())
+    if found.is_none() && std.os.target() is .Windows && proxy_of_windows() is .Some((proxy, past)) {
+        found = .Some(proxy)
+        hosts = past
+    }
+    let .Some(proxy) = found else { return .Straight }
+    if goes_past(hosts, host) { return .Straight }
     match proxy.kind {
         // The Rust app says that it can't use these, and goes straight on.
         .Socks4 | .Socks5 => .Straight
@@ -177,4 +241,6 @@ priv fn way_to(host: str) -> Way needs { std.sys.Env } fails { Failed } {
 }
 
 /// The hosts that need no proxy.
-priv fn past() -> str needs { std.sys.Env } { std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "") }
+priv fn past() -> Vec<str> needs { std.sys.Env } {
+    ["$entry" for entry in (std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "")).split(",")]
+}

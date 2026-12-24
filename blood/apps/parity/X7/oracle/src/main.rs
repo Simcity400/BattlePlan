@@ -125,6 +125,7 @@ struct Main {
     window: Option<Window>,
     state: Option<egui_winit::State>,
     keys: bool,
+    theme: bool,
     popout: bool,
     #[cfg(windows)]
     overlay: Option<(std::sync::Arc<Window>, overlay_window::OverlayWindow)>,
@@ -368,6 +369,11 @@ impl ApplicationHandler<Ask> for Main {
             return self.cover(event_loop, attributes);
         }
         let window = event_loop.create_window(attributes).unwrap();
+        if self.theme {
+            // As the start of `frames` in crates/app-runtime/src/window.rs.
+            println!("dark {}", window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
+            return event_loop.exit();
+        }
         window.set_outer_position(PhysicalPosition::new(100, 80));
         let mut state = egui_winit::State::new(egui::Context::default(), egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         let proxy = self.proxy.clone();
@@ -539,6 +545,54 @@ fn icons(folder: &str) {
     }
 }
 
+#[cfg(windows)]
+mod settings {
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*};
+    include!(concat!(env!("OUT_DIR"), "/system_proxy.rs"));
+
+    pub fn system(path: &str, hive: &str) {
+        let mut settings: HKEY = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(RegLoadAppKeyW(wide(OsStr::new(hive)).as_ptr(), &mut settings, KEY_ALL_ACCESS, REG_PROCESS_APPKEY as u32, 0), 0);
+            assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, settings), 0);
+        }
+        let key = wide(OsStr::new(INTERNET_SETTINGS));
+        for line in std::fs::read_to_string(path).unwrap().split('\n') {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() != 4 {
+                continue;
+            }
+            for (name, value) in ["ProxyEnable", "ProxyServer", "ProxyOverride"].iter().zip(&parts) {
+                let name = wide(OsStr::new(name));
+                unsafe {
+                    if *value == "-" {
+                        RegDeleteKeyValueW(settings, key.as_ptr(), name.as_ptr());
+                    } else if let Some(number) = value.strip_prefix('#') {
+                        let number: u32 = number.parse().unwrap();
+                        RegSetKeyValueW(settings, key.as_ptr(), name.as_ptr(), REG_DWORD, (&raw const number).cast(), 4);
+                    } else {
+                        let text = wide(OsStr::new(value));
+                        RegSetKeyValueW(settings, key.as_ptr(), name.as_ptr(), REG_SZ, text.as_ptr().cast(), (text.len() * 2) as u32);
+                    }
+                }
+            }
+            super::show(system_proxy(), parts[3]);
+        }
+    }
+}
+
+fn show(proxy: Option<ureq::Proxy>, host: &str) {
+    match proxy {
+        Some(proxy) => println!(
+            "{:?} {} {} {} {} {}",
+            proxy.protocol(), proxy.host(), proxy.port(), proxy.username().unwrap_or("(none)"), proxy.password().unwrap_or("(none)"),
+            format!("https://{host}/").parse().is_ok_and(|uri| proxy.is_no_proxy(&uri))
+        ),
+        None => println!("none"),
+    }
+}
+
 /// As `x7 proxies`.
 fn proxies(path: &str) {
     const NAMES: [&str; 4] = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"];
@@ -551,14 +605,7 @@ fn proxies(path: &str) {
             // SAFETY: this program has one thread here.
             unsafe { if *given == "-" { std::env::remove_var(name) } else { std::env::set_var(name, given) } }
         }
-        match ureq::Proxy::try_from_env() {
-            Some(proxy) => println!(
-                "{:?} {} {} {} {} {}",
-                proxy.protocol(), proxy.host(), proxy.port(), proxy.username().unwrap_or("(none)"), proxy.password().unwrap_or("(none)"),
-                proxy.is_no_proxy(&format!("https://{}/", parts[4]).parse().unwrap())
-            ),
-            None => println!("none"),
-        }
+        show(ureq::Proxy::try_from_env(), parts[4]);
     }
 }
 
@@ -603,6 +650,10 @@ fn main() {
         arboard::Clipboard::new().unwrap().set().file_list(&[path]).unwrap();
         return;
     }
+    #[cfg(windows)]
+    if what == "system" {
+        return settings::system(&std::env::args().nth(2).unwrap(), &std::env::args().nth(3).unwrap());
+    }
     if what == "proxies" {
         return proxies(&std::env::args().nth(2).unwrap());
     }
@@ -621,6 +672,6 @@ fn main() {
         return;
     }
     let event_loop = EventLoop::<Ask>::with_user_event().build().unwrap();
-    let mut main = Main { window: None, state: None, keys: what == "keys" || what == "speak" || what == "grab" || what == "hold", popout: what == "popout", #[cfg(windows)] overlay: None, covers: what == "overlay", grab: what == "grab", hold: what == "hold", at: PhysicalPosition::new(0.0, 0.0), speak: (what == "speak").then(|| std::fs::read_to_string(std::env::args().nth(2).unwrap()).unwrap()), proxy: event_loop.create_proxy() };
+    let mut main = Main { window: None, state: None, keys: what == "keys" || what == "speak" || what == "grab" || what == "hold", theme: what == "theme", popout: what == "popout", #[cfg(windows)] overlay: None, covers: what == "overlay", grab: what == "grab", hold: what == "hold", at: PhysicalPosition::new(0.0, 0.0), speak: (what == "speak").then(|| std::fs::read_to_string(std::env::args().nth(2).unwrap()).unwrap()), proxy: event_loop.create_proxy() };
     event_loop.run_app(&mut main).unwrap();
 }

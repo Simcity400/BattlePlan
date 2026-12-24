@@ -11,6 +11,9 @@
 ///   x7 overlay           lays the controls over a full screen and paints them
 ///   x7 fetch ADDRESS ..  fetches each and prints a sum of what came; `fetch.py` is the server
 ///   x7 proxies FILE      reads settings as they stand in the environment and says which proxy counts
+///   x7 system FILE HIVE  the same with settings as they stand in Windows' registry, which HIVE stands in for
+///   x7 theme             says whether the system is dark
+///   x7 cursors           shows each look of the pointer; `linux.py` looks and lets it go on after each
 ///   x7 names             prints the keys
 ///   x7 copy FILE         puts a file on the clipboard
 ///   x7 tray FOLDER       puts up the icon with the pictures that `window-oracle icons FOLDER` wrote; `tray.py` clicks it
@@ -32,6 +35,7 @@ pub fn main() -> u8 {
         }
         if what == "alert" { window.dialog.alert(given[1], given[2]); return 0 }
         if what == "proxies" { return proxies(given[1]) }
+        if what == "system" { return system(given[1], given[2]) }
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
         if std.os.target() is .Windows {
@@ -76,6 +80,8 @@ priv fn work_of(
         "hold" => hold(asks, told, bell)
         "anywhere" => anywhere(asks, told, bell)
         "methods" => methods(asks, told, bell)
+        "cursors" => cursors(asks, told, bell)
+        "theme" => { while (try told.recv()).ok() is .Some(next) { if next is .Theme { dark } { say("dark $dark"); break } } }
         "overlay" => overlay(asks, told, bell)
         "tray" => tray(given[1], asks, told, bell)
         "pick" => pick(given, asks, told, bell)
@@ -302,6 +308,31 @@ priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
         bell.ask(asks, move ask)
         settle(asks, told, bell, false)
         say("$what: ${may_write(c"X7")} ${may_write(c"X7 too")}")
+    }
+}
+
+priv fn cursors(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) } })
+    bell.ask(asks, .Show(MAIN))
+    while (try told.recv()).ok() is .Some(next) {
+        if next is .Opened { native, .. } {
+            if native is .Wayland { display, surface } { Look.paint(display, surface, 640, 400) }
+            break
+        }
+    }
+    settle(asks, told, bell, false)
+    say("ready")
+    let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new())
+    let looks: Vec<window.Cursor> = [
+        window.Cursor.Default, window.Cursor.Hand, window.Cursor.Text, window.Cursor.Grab, window.Cursor.Grabbing, window.Cursor.Move
+        window.Cursor.Forbidden, window.Cursor.Crosshair, window.Cursor.Wait, window.Cursor.Progress, window.Cursor.ResizeHorizontal
+        window.Cursor.ResizeVertical, window.Cursor.ResizeNorthEastSouthWest, window.Cursor.ResizeNorthWestSouthEast
+    ]
+    for look in looks {
+        bell.ask(asks, .Point { window: MAIN, cursor: look })
+        settle(asks, told, bell, false)
+        say("-- next")
+        let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new())
     }
 }
 

@@ -151,10 +151,7 @@ pub fn Reader.touch(mut reader: Reader, finger: u64, touch: Touch, x: f32, y: f3
 }
 
 pub fn Reader.focused(mut reader: Reader, on: bool, mut out: Vec<Event>) {
-    if !on {
-        reader.mods = Mods {}
-        reader.logo = false
-    }
+    if !on { reader.modifiers(0, mut out) }
     out.push(.Focused(on))
 }
 
@@ -223,6 +220,20 @@ pub const CTRL: u32 = 0xc0
 pub const ALT: u32 = 0x300
 pub const LOGO: u32 = 0xc00
 pub const NUM_LOCK: u32 = 0x1000
+/// `SDL_KMOD_MODE`.
+pub const ALT_GRAPH: u32 = 0x4000
+
+/// SDL's number for the keys that Windows says are down. `told` is what SDL thinks; only its locks count. Windows holds Ctrl
+/// and Alt down while AltGr is, but AltGr is neither: it picks another character.
+pub fn held(told: u32, shift: bool, ctrl: bool, alt: bool, logo: bool, alt_graph: bool) -> u32 {
+    let keys = told & ~(SHIFT | CTRL | ALT | LOGO | ALT_GRAPH)
+    if shift { keys |= 0x1 }
+    if logo { keys |= 0x400 }
+    if alt_graph { return keys | ALT_GRAPH }
+    if ctrl { keys |= 0x40 }
+    if alt { keys |= 0x100 }
+    keys
+}
 
 /// The keys that are down now. AltGr is none of ours: it only picks another character.
 pub fn Reader.modifiers(mut reader: Reader, mods: u32, mut out: Vec<Event>) {

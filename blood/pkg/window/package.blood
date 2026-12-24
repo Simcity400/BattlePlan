@@ -2,13 +2,14 @@
 /// output, screen readers and downloads. No drawing, and nothing that knows what BattlePlan is.
 Package {
     name: "window"
+    deps: [Dep { name: "game" }]
     ffi: Ffi {
         symbols: [
             "SDL_*", "accesskit_*", "window_*", "@indirect",
             "GetLastError", "GetModuleHandleW", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
             "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
             "RegisterWindowMessageW", "GetMessageTime", "FindWindowW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos",
-            "ShowWindow", "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "GetWindowPlacement",
+            "ShowWindow", "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "GetKeyState", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "GetWindowPlacement",
             "MonitorFromRect", "GetMonitorInfoW", "GetCursorPos", "ReleaseCapture",
             "SetWindowDisplayAffinity", "UpdateLayeredWindowIndirect", "SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass",
             "CreatePopupMenu", "AppendMenuW", "SetMenuInfo", "SetMenuDefaultItem", "TrackPopupMenuEx", "DestroyMenu",

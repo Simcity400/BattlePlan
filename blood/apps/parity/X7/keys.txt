@@ -114,3 +114,29 @@ key RCTRL press
 key CTRL down
 wheel 120 40 50
 key CTRL up
+say the right Alt key
+key RALT down
+key q press
+key RALT up
+say keys that no message told of
+state CTRL down
+wheel 120 41 51
+state CTRL up
+wheel -120 41 51
+state SHIFT down
+button left down 41 51
+state SHIFT up
+button left up 41 51
+state CTRL down
+move 43 53
+key c press
+state CTRL up
+move 44 54
+say the keyboard goes and comes
+away
+back
+key CTRL down
+away
+key CTRL up
+back
+key a press

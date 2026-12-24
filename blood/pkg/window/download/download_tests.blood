@@ -11,8 +11,15 @@ test "a proxy is read from its address" {
 }
 
 test "some hosts go past the proxy" {
-    assert goes_past("a.example,*.b.example", "x.B.example")
-    assert goes_past("*", "anything")
-    assert !goes_past("a.example", "b.a.example")
-    assert !goes_past("", "a.example")
+    assert goes_past(["a.example", "*.b.example"], "x.B.example")
+    assert goes_past(["*"], "anything")
+    assert !goes_past(["a.example"], "b.a.example")
+    assert !goes_past([""], "a.example")
+}
+
+test "the proxy of Windows' settings" {
+    let .Some((proxy, hosts)) = proxy_set("http=one:1;https=two:2", "*.example; <local>") else { assert false; return }
+    assert proxy.kind is .Http && proxy.host == "two" && proxy.port == 2
+    assert hosts == ["localhost", "127.0.0.1", "::1", "*.example"]
+    assert proxy_set("ftp=one:1", "").is_none() && proxy_set("proxy:x", "").is_none() && proxy_set("socks://one:1", "").is_none()
 }

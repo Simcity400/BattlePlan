@@ -104,7 +104,7 @@ priv fn Ear.numbered(ear: Ear, number: u32) -> Option<u64> {
 priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then needs { window.System, std.Unsafe } {
     let kind = event.read().kind
     if kind == window.sdl.THEME_CHANGED {
-        ear.tell(.Theme { dark: dark() })
+        if std.os.target() is .Windows { ear.tell(.Theme { dark: dark() }) }
         return .Nothing
     }
     if kind >= window.sdl.DISPLAY_FIRST && kind <= window.sdl.DISPLAY_LAST {
@@ -149,10 +149,11 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
         match kind {
             window.sdl.KEY_DOWN | window.sdl.KEY_UP => {
                 let key = std.ffi.Ptr.from_raw<window.sdl.KeyEvent>(event.raw()).read()
+                let mods = held_keys(key.mods)
                 let press = window.input.Press {
                     scancode: key.scancode
-                    typed: typed_by(key.scancode, key.mods)
-                    mods: key.mods.to_u32()
+                    typed: typed_by(key.scancode, mods)
+                    mods
                     down: key.down
                     repeat: key.repeat
                 }
@@ -169,6 +170,7 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             window.sdl.MOUSE_MOTION => {
                 let motion = std.ffi.Ptr.from_raw<window.sdl.MotionEvent>(event.raw()).read()
                 if from_pointer(motion.which) {
+                    ear.look_at_keys(at, mut events)
                     if ear.windows[at].held is .Relative {
                         events.push(.Pulled(window.input.Point { x: motion.by_x, y: motion.by_y }))
                     } else {
@@ -180,12 +182,18 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             }
             window.sdl.MOUSE_DOWN | window.sdl.MOUSE_UP => {
                 let button = std.ffi.Ptr.from_raw<window.sdl.ButtonEvent>(event.raw()).read()
-                if from_pointer(button.which) { ear.windows[at].reader.button(button.button, button.down, mut events) }
+                if from_pointer(button.which) {
+                    ear.look_at_keys(at, mut events)
+                    ear.windows[at].reader.button(button.button, button.down, mut events)
+                }
             }
             window.sdl.MOUSE_WHEEL => {
                 // SDL counts to the right, winit to the left. On Wayland `scrolled` hears of it: SDL makes lines of everything.
                 let wheel = std.ffi.Ptr.from_raw<window.sdl.WheelEvent>(event.raw()).read()
-                if from_pointer(wheel.which) && !wayland() { ear.windows[at].reader.wheel(0.0 - wheel.x, wheel.y, .Lines, mut events) }
+                if from_pointer(wheel.which) && !wayland() {
+                    ear.look_at_keys(at, mut events)
+                    ear.windows[at].reader.wheel(0.0 - wheel.x, wheel.y, .Lines, mut events)
+                }
             }
             window.sdl.FINGER_DOWN | window.sdl.FINGER_UP | window.sdl.FINGER_MOTION | window.sdl.FINGER_CANCELED => {
                 let finger = as_finger(event)
@@ -275,11 +283,38 @@ priv fn as_finger(event: std.ffi.Ptr<window.sdl.Event>) -> window.sdl.FingerEven
 
 /// What the key types with the held Shift, Caps Lock and AltGr. SDL has no character for the decimal point of the number
 /// block; on Windows the layout says whether it is a comma.
-priv fn typed_by(scancode: u32, mods: u16) -> u32 needs { window.System } {
+priv fn typed_by(scancode: u32, mods: u32) -> u32 needs { window.System } {
     if scancode == DECIMAL { return if std.os.target() is .Windows { window.win32.Win32.map_key(0x6e, 2) } else { '.' } }
-    window.sdl.Sdl.key_of(scancode, window.input.typing(mods.to_u32()).to_u16(), false)
+    window.sdl.Sdl.key_of(scancode, window.input.typing(mods).to_u16(), false)
 }
 const DECIMAL: u32 = 99
+
+/// Which keys that change others are down. SDL knows only of those whose press it was told, and `told` is that. Windows says
+/// what is down right now, also when it went down over another window; winit asked it with every key and every deed of the mouse.
+priv fn held_keys(told: u16) -> u32 needs { window.System } {
+    if !(std.os.target() is .Windows) { return told.to_u32() }
+    let logo = is_down(0x5b) || is_down(0x5c)
+    window.input.held(told.to_u32(), is_down(0x10), is_down(0x11), is_down(0x12), logo, is_down(0xa5) && has_alt_graph())
+}
+
+/// By the `VK` number of the key.
+priv fn is_down(key: i32) -> bool needs { window.win32.Win32 } { window.win32.Win32.key_state(key) < 0 }
+
+/// Whether the right Alt key of the layout is AltGr: then some key writes another character with it than without.
+priv fn has_alt_graph() -> bool needs { window.sdl.Sdl } {
+    // Letters, digits and signs, and the key beside the left Shift.
+    for code in 4..101u32 {
+        if (code >= 40 && code <= 44) || (code >= 57 && code < 100) { continue }
+        let (plain, other) = (window.sdl.Sdl.key_of(code, 0, false), window.sdl.Sdl.key_of(code, window.input.ALT_GRAPH.to_u16(), false))
+        if other != plain && other > 0x20 && std.text.Char.check(other).is_some() { return true }
+    }
+    false
+}
+
+/// Before a deed of the mouse, which says nothing about keys itself.
+pub fn Ear.look_at_keys(mut ear: Ear, at: u64, mut events: Vec<window.input.Event>) needs { window.System } {
+    ear.windows[at].reader.modifiers(held_keys(window.sdl.Sdl.modifiers()), mut events)
+}
 
 pub fn text_of(text: Option<std.ffi.CStr>) -> str {
     let .Some(held) = text else { return "" }
@@ -290,8 +325,8 @@ priv fn middle_of(size: window.Size) -> window.input.Point {
     window.input.Point { x: (size.width / 2).to_f32(), y: (size.height / 2).to_f32() }
 }
 
-/// Dark unless the system says light.
-pub fn dark() -> bool needs { window.sdl.Sdl } { window.sdl.Sdl.theme() != window.sdl.LIGHT }
+/// Dark unless Windows says light. On Linux winit knew of no theme, so the app was dark there whatever the desktop says.
+pub fn dark() -> bool needs { window.sdl.Sdl } { !(std.os.target() is .Windows) || window.sdl.Sdl.theme() != window.sdl.LIGHT }
 
 /// Whether something about the window is different from what was told last.
 pub fn Ear.look_at(mut ear: Ear, at: u64) -> bool needs { window.System } {
@@ -404,8 +439,12 @@ pub fn Ear.point(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
     let _ = window.sdl.Sdl.show_cursor()
 }
 
-/// `SDL_SystemCursor`. Windows has no open or closed hand; winit showed the four arrows there, and so does this.
+/// `SDL_SystemCursor`. Windows has no open or closed hand; winit showed the four arrows there, and so does this. On Linux
+/// themes have them, and libs/sdl3-linux.patch gives them numbers.
 priv fn number_of(cursor: window.Cursor) -> i32 {
+    if !(std.os.target() is .Windows) {
+        match cursor { .Grab => { return 20 }, .Grabbing => { return 21 }, .Move => { return 22 }, _ => {} }
+    }
     match cursor {
         .Default | .None => 0
         .Text => 1

@@ -1,3 +1,15 @@
+--- a/include/SDL3/SDL_mouse.h
++++ b/include/SDL3/SDL_mouse.h
+@@ -116,6 +116,9 @@
+     SDL_SYSTEM_CURSOR_S_RESIZE,     /**< Window resize bottom. May be NS_RESIZE. */
+     SDL_SYSTEM_CURSOR_SW_RESIZE,    /**< Window resize bottom-left. May be NESW_RESIZE. */
+     SDL_SYSTEM_CURSOR_W_RESIZE,     /**< Window resize left. May be EW_RESIZE. */
++    SDL_SYSTEM_CURSOR_GRAB,         /**< An open hand, where the theme has one. */
++    SDL_SYSTEM_CURSOR_GRABBING,     /**< A closed hand, where the theme has one. */
++    SDL_SYSTEM_CURSOR_DRAGGED,      /**< What the theme shows for something that is moved. */
+     SDL_SYSTEM_CURSOR_COUNT
+ } SDL_SystemCursor;
+ 
 --- a/src/events/SDL_keyboard.c
 +++ b/src/events/SDL_keyboard.c
 @@ -765,7 +765,8 @@
@@ -10,6 +22,30 @@
          return;
      }
  
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -6538,6 +6538,21 @@
+     case SDL_SYSTEM_CURSOR_W_RESIZE:
+         return "w-resize";
+ 
++    case SDL_SYSTEM_CURSOR_GRAB:
++        if (fallback_name) {
++            *fallback_name = "openhand";
++        }
++        return "grab";
++
++    case SDL_SYSTEM_CURSOR_GRABBING:
++        if (fallback_name) {
++            *fallback_name = "closedhand";
++        }
++        return "grabbing";
++
++    case SDL_SYSTEM_CURSOR_DRAGGED:
++        return "move";
++
+     default:
+         return "default";
+     }
 --- a/src/video/wayland/SDL_waylandevents.c
 +++ b/src/video/wayland/SDL_waylandevents.c
 @@ -2178,7 +2178,7 @@
@@ -43,6 +79,24 @@
              has_text = keyboard_input_get_text(text, seat, key, true, &handled_by_ime);
          }
      } else {
+--- a/src/video/wayland/SDL_waylandmouse.c
++++ b/src/video/wayland/SDL_waylandmouse.c
+@@ -1021,6 +1021,15 @@
+     case SDL_SYSTEM_CURSOR_W_RESIZE:
+         shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_W_RESIZE;
+         break;
++    case SDL_SYSTEM_CURSOR_GRAB:
++        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRAB;
++        break;
++    case SDL_SYSTEM_CURSOR_GRABBING:
++        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING;
++        break;
++    case SDL_SYSTEM_CURSOR_DRAGGED:
++        shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_MOVE;
++        break;
+     default:
+         SDL_assert(0); // Should never be here...
+         shape = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
 --- a/src/video/x11/SDL_x11events.c
 +++ b/src/video/x11/SDL_x11events.c
 @@ -604,7 +604,7 @@
@@ -175,6 +229,31 @@
 +    X11_LetMethodListen(window, false);
      return true;
  }
+ 
+--- a/src/video/x11/SDL_x11mouse.c
++++ b/src/video/x11/SDL_x11mouse.c
+@@ -296,6 +296,9 @@
+         case SDL_SYSTEM_CURSOR_S_RESIZE: return XC_bottom_side;
+         case SDL_SYSTEM_CURSOR_SW_RESIZE: return XC_bottom_left_corner;
+         case SDL_SYSTEM_CURSOR_W_RESIZE: return XC_left_side;
++        case SDL_SYSTEM_CURSOR_GRAB: return XC_fleur;
++        case SDL_SYSTEM_CURSOR_GRABBING: return XC_left_ptr;
++        case SDL_SYSTEM_CURSOR_DRAGGED: return XC_left_ptr;
+         case SDL_SYSTEM_CURSOR_COUNT: break;  // so the compiler might notice if an enum value is missing here.
+     }
+ 
+@@ -311,7 +314,11 @@
+ 
+ #ifdef SDL_VIDEO_DRIVER_X11_XCURSOR
+     if (SDL_X11_HAVE_XCURSOR) {
+-        x11_cursor = X11_XcursorLibraryLoadCursor(dpy, SDL_GetCSSCursorName(id, NULL));
++        const char *older_name = NULL;
++        x11_cursor = X11_XcursorLibraryLoadCursor(dpy, SDL_GetCSSCursorName(id, &older_name));
++        if (x11_cursor == None && older_name && id >= SDL_SYSTEM_CURSOR_GRAB) {
++            x11_cursor = X11_XcursorLibraryLoadCursor(dpy, older_name);
++        }
+     }
+ #endif
  
 --- a/src/video/x11/SDL_x11xinput2.c
 +++ b/src/video/x11/SDL_x11xinput2.c

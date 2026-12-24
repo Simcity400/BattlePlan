@@ -3,9 +3,9 @@ Package {
     name: "parity_x7"
     entry: "parity_x7.main"
     ffi: Ffi {
-        symbols: ["parity_x7_paint", "parity_x7_method", "parity_x7_stand_in", "parity_x7_kept", "DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetModuleHandleW", "GetProcAddress", "VirtualProtect", "GetWindowThreadProcessId", "GetGUIThreadInfo", "GetWindowDisplayAffinity"]
+        symbols: ["parity_x7_paint", "parity_x7_method", "parity_x7_stand_in", "parity_x7_kept", "parity_x7_own_settings", "parity_x7_setting", "DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetModuleHandleW", "GetProcAddress", "VirtualProtect", "GetWindowThreadProcessId", "GetGUIThreadInfo", "GetWindowDisplayAffinity"]
         common: Link { c_sources: ["native/elsewhere.c", "native/look.c", "native/paint.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
-        windows: Link { libs: ["dwmapi", "user32", "imm32"] }
+        windows: Link { libs: ["dwmapi", "user32", "imm32", "advapi32"] }
     }
     deps: [Dep { name: "window", allow_ffi: true }]
 }

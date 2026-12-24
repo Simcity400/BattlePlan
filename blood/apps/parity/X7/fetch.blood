@@ -34,11 +34,27 @@ priv fn proxies(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let parts: Vec<str> = ["$part" for part in line.split("\t")]
         if parts.len() != 5 { continue }
         let given: Vec<Option<str>> = [if part == "-" { .None } else { .Some("$part") } for part in parts[0..3]]
-        let past = if parts[3] == "-" { "" } else { "${parts[3]}" }
-        if window.download.proxy_of(given) is .Some(proxy) {
-            let kind = match proxy.kind { .Http => "Http", .Https => "Https", .Socks4 => "Socks4", .Socks4a => "Socks4A", .Socks5 => "Socks5", .Socks5h => "Socks5h" }
-            say("$kind ${proxy.host} ${proxy.port} ${proxy.name ?? "(none)"} ${proxy.word ?? "(none)"} ${window.download.goes_past(past, parts[4])}")
-        } else { say("none") }
+        let past: Vec<str> = if parts[3] == "-" { [] } else { ["$entry" for entry in parts[3].split(",")] }
+        if window.download.proxy_of(given) is .Some(proxy) { say(proxy_text(proxy, past, parts[4])) } else { say("none") }
     }
     0
+}
+
+/// Reads settings as they stand in Windows' registry. They lie in `hive`, a file of ours that takes the place of the person's
+/// settings within this program, so nothing of theirs is read or changed.
+priv fn system(path: str, hive: str) -> u8 needs { Look, window.win32.Win32, std.sys.Fs, std.sys.Stdio } {
+    if Look.own_settings(window.win32.wide(hive)) == 0 { say("no settings of our own"); return 2 }
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    for line in text.split("\n") {
+        let parts: Vec<str> = ["$part" for part in line.split("\t")]
+        if parts.len() != 4 { continue }
+        for i in 0..3u64 { Look.setting(window.win32.wide(["ProxyEnable", "ProxyServer", "ProxyOverride"][i]), window.win32.wide(parts[i])) }
+        if window.download.proxy_of_windows() is .Some((proxy, past)) { say(proxy_text(proxy, past, parts[3])) } else { say("none") }
+    }
+    0
+}
+
+priv fn proxy_text(proxy: window.download.Proxy, past: Vec<str>, host: str) -> str {
+    let kind = match proxy.kind { .Http => "Http", .Https => "Https", .Socks4 => "Socks4", .Socks4a => "Socks4A", .Socks5 => "Socks5", .Socks5h => "Socks5h" }
+    "$kind ${proxy.host} ${proxy.port} ${proxy.name ?? "(none)"} ${proxy.word ?? "(none)"} ${window.download.goes_past(past, host)}"
 }
