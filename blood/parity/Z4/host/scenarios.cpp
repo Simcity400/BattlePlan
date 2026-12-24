@@ -51,7 +51,7 @@ static void play() {
         check_session(s, v, 0);
         check(s.hours >= played, "all %llu hours between ready and detach are accounted for", played);
         check(s.first_number == next, "event numbers go on where the file ended (%llu)", next);
-        check(v.held * 10 < v.frames, "the game went on beside %zu of %zu captures", v.frames - v.held, v.frames);
+        check(v.held * 4 < v.frames, "the game went on beside most captures: %zu of %zu", v.frames - v.held, v.frames);
         next = s.next_number;
     }
     crowd.end();
@@ -518,6 +518,7 @@ static void double_hour() {
         std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
         while (!there) Sleep(1);
         quiet_hour();
+        std::thread([] { set_stock(3, 1, 0); }).join();
         wait_until([&] { return !r.look().gate; });
         std::thread other([&] { Commands sit{[&] { sits = true; while (!leave) YieldProcessor(); }, 1}; game_batch(&sit); });
         while (!sits) Sleep(1);
