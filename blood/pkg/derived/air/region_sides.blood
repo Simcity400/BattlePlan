@@ -1,0 +1,116 @@
+/// Which countries stand together at an hour, out of the tables that say who holds a tag and who is in a faction or a war.
+namespace derived.air
+
+/// The countries by their tags, as places in one sorted list.
+struct AirSides {
+    tags: Vec<str>
+    /// The place of the tag that the holder of a number has.
+    owners: Map<u32, u32>
+    /// Nothing when a country's faction or a war isn't known.
+    roster: Option<game.air.Roster>
+    /// Whether every tag's holder is known.
+    has_identity: bool
+}
+
+fn AirSides.new() -> AirSides { AirSides { tags: [], owners: Map.new(), roster: .None, has_identity: false } }
+
+fn sides_moved(hour: derived.kit.Hour) -> bool {
+    for table in [record.tables.Table.CountryLinks, .TagHolders, .GroupSpans, .Groups] { if hour.wrote(table, derived.kit.EVERY_COLUMN) { return true } }
+    false
+}
+
+priv const SPAN_ORDER: u64 = derived.kit.column(.GroupSpans, "ordinal")
+priv const FACTION: u64 = derived.kit.column(.Groups, "faction")
+priv const TAG: u64 = derived.kit.column(.TagHolders, "tag")
+
+/// The tags that the countries of a slot hold, rising.
+priv struct SlotTags { by_slot: Map<u32, Vec<str>>, none: Vec<str> }
+
+priv fn SlotTags.of(own: SlotTags, slot: u32) -> [str] from { own } { if own.by_slot.get_view(slot) is .Some(tags) { tags.view_of() } else { own.none.view_of() } }
+
+priv struct FactionParts { members: Vec<str>, has_members: bool, leader: Option<(u64, str)> }
+
+fn AirSides.read(hour: derived.kit.Hour) -> AirSides {
+    let sides = AirSides.new()
+    sides.has_identity = true
+    let held = SlotTags { by_slot: Map.new(), none: [] }
+    let holders = hour.table(.TagHolders)
+    for at in derived.kit.slots_of(holders) {
+        let key = holders.key(at)
+        if (key.high_u64() >> 32).to_u32() == record.tables.derived.TagHolderRow.UNKNOWN {
+            sides.has_identity = false
+            continue
+        }
+        let slot = (key.low_u64() >> 32).to_u32()
+        if slot == record.tables.derived.TagHolderRow.NONE { continue }
+        if hour.text_in(holders, at, TAG) is .Some(text) { held.by_slot.push_entry(slot, std.text.from_utf8_lossy(text)) }
+    }
+    held.by_slot.for_each_mut { _, mut tags =>
+        tags.sort_unstable()
+        tags.dedup()
+    }
+    for tags in held.by_slot.values_view() { for tag in tags { sides.tags.push(tag.clone()) } }
+    sides.tags.sort_unstable()
+    sides.tags.dedup()
+    let places: Map<str, u32> = Map.new()
+    for at in 0..sides.tags.len() { let _ = places.put(sides.tags[at].clone(), at.to_u32()) }
+    let links = hour.table(.CountryLinks)
+    for at in derived.kit.slots_of(links) {
+        let .Some(slot) = derived.kit.number(links, at, 0) else { continue }
+        let tags = held.of(slot.to_u32())
+        if tags.len() != 0 && places.lookup(tags[tags.len() - 1]) is .Some(place) { let _ = sides.owners.put(links.key(at).low_u64().to_u32(), place) }
+    }
+    sides.roster = read_roster(hour, held, sides.tags)
+    sides
+}
+
+/// The sides out of the spans of factions and wars, or nothing when the recorder didn't know them all.
+priv fn read_roster(hour: derived.kit.Hour, held: SlotTags, tags: [str]) -> Option<game.air.Roster> {
+    let numbers: Map<u32, u64> = Map.new()
+    let groups = hour.table(.Groups)
+    for at in derived.kit.slots_of(groups) { if derived.kit.number(groups, at, FACTION) is .Some(faction) { let _ = numbers.put(groups.key(at).low_u64().to_u32(), faction.to_u64()) } }
+    let factions: Map<u64, FactionParts> = Map.new()
+    let wars: Vec<(str, str)> = []
+    let spans = hour.table(.GroupSpans)
+    for at in derived.kit.slots_of(spans) {
+        let key = spans.key(at)
+        let (kind, group, value) = ((key.high_u64() >> 32).to_u8(), key.high_u64().to_u32(), (key.low_u64() >> 32).to_u32())
+        if kind == record.tables.derived.GroupSpanRow.WAR {
+            for first in held.of(group) { for second in held.of(value) { wars.push(if first <= second { (first.clone(), second.clone()) } else { (second.clone(), first.clone()) }) } }
+            continue
+        }
+        if kind == record.tables.derived.GroupSpanRow.INCOMPLETE { return .None }
+        if group == record.tables.derived.GroupSpanRow.HUMANS { continue }
+        if kind == record.tables.derived.GroupSpanRow.UNOBSERVED { return .None }
+        let is_member = kind == record.tables.derived.GroupSpanRow.MEMBER
+        if !is_member && kind != record.tables.derived.GroupSpanRow.LEADER { continue }
+        let .Some(faction) = numbers.lookup(group) else { continue }
+        let order = (derived.kit.number(spans, at, SPAN_ORDER) ?? 0).to_u64()
+        let place = factions.ensure(faction, FactionParts { members: [], has_members: false, leader: .None })
+        factions.with_value_mut(place, { mut parts => parts.add(held.of(value), is_member, order) })
+    }
+    let known: Vec<game.air.Faction> = []
+    factions.for_each { id, parts =>
+        if parts.has_members {
+            let members = parts.members.clone()
+            members.sort_unstable()
+            members.dedup()
+            known.push(game.air.Faction { id, leader: if parts.leader is .Some(leader) { .Some(leader.1.clone()) } else { .None }, members })
+        }
+    }
+    known.sort_by_key { faction => faction.id }
+    if game.air.roster(known, tags, wars) is .Some(sides) { .Some(game.air.Roster.new(sides)) } else { .None }
+}
+
+/// Of several leaders the one with the lowest place counts, of two with one place the first.
+priv fn FactionParts.add(mut parts: FactionParts, tags: [str], is_member: bool, order: u64) {
+    if is_member { parts.has_members = true }
+    for tag in tags {
+        if is_member {
+            parts.members.push(tag.clone())
+            continue
+        }
+        let is_later = if parts.leader is .Some(held) { held.0 <= order } else { false }
+        if !is_later { parts.leader = .Some((order, tag.clone())) }
+    }
+}
