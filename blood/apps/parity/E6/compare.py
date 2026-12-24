@@ -155,7 +155,6 @@ def agree():
 
 
 def run(program, side):
-    # An old answer must never stand for a new one.
     (out / f"equipment.{side}").unlink(missing_ok=True)
     (out / f"equipment.{side}.older").unlink(missing_ok=True)
     said = subprocess.run([str(program), *options.what, options.seeds, options.rate, (out / f"equipment.{side}").as_posix()], stderr=subprocess.PIPE)

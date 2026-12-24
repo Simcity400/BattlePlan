@@ -1,12 +1,3 @@
-//! What the Rust readers of equipment and the rest of the crate engine-native make of a recorded run of the game: designs,
-//! production, orders, characters, advisors, variables, division templates, the registry, the lexer and small things.
-//! usage: equipment GAME_EXE TRACE CAPTURES SEEDS RATE OUT
-//!        equipment made GAMES SEEDS RATE OUT
-//! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
-//! With `made` the same goes for GAMES made-up games, which are written to `games` beside OUT.
-//! Standard error names every read that the trace cannot answer: in which hour from 0, where, and how many bytes.
-//! `mod pages` and `mod trace` are those of the crate trace-replay.
 #[macro_use]
 mod line;
 mod made;
@@ -24,7 +15,6 @@ use engine_trace::format::Kind;
 use std::{collections::HashMap, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
-/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
 trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { use std::fmt::Write as _; let _ = write!(out, " {self}"); } })* } }
 whole!(u8, u16, i16, u32, i32, u64, i64, usize);
@@ -52,13 +42,9 @@ impl Put for Outcome {
 }
 
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
-/// A length that a walk gives, 0 after a failure: what it has counted until then matters to nobody.
 fn whole(outcome: Outcome, len: usize) -> usize { if matches!(outcome, Outcome::Unavailable { .. }) { 0 } else { len } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
-// ---- memory with damage ----
-
-/// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
 struct Damaged<'a, M: Memory> { inner: &'a M, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
@@ -100,8 +86,6 @@ impl<M: Memory> Memory for Damaged<'_, M> {
     }
     fn prefetch(&self, _address: usize, _len: usize) {}
 
-    /// As the readers of the game do it. When a field is missing, the undamaged trace is also asked for the rows behind it, because
-    /// the Blood readers go on with those: what the trace lacks there has to be known as well.
     fn copy_records(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, to: &mut [u8]) -> usize {
         let Some(count) = layout.count(sources, to.len()) else { return 0 };
         if count == 0 { return 0 }
@@ -146,8 +130,6 @@ impl Put for cvariables::Scope {
     }
 }
 
-// ---- what is kept between hours ----
-
 #[derive(Default)]
 struct Kept {
     modules: production::equipment_modules::Memo,
@@ -183,16 +165,12 @@ fn countries<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<Country> {
 }
 fn text(bytes: &[u8], start: usize, len: usize) -> Text<'_> { Text(&bytes[start..start + len]) }
 
-// ---- designs ----
-
-/// Nobody writes designs while they are read. Hears why a figure is withheld.
 #[derive(Default)]
 struct Quiet { withheld: Vec<(usize, &'static str)> }
 impl designs::StatWitness for Quiet {
     fn quiet(&self) -> Result<designs::QuietToken, &'static str> { Ok(designs::QuietToken::new(1, 1)) }
     fn record_withheld(&mut self, lane: usize, reason: &'static str) { self.withheld.push((lane, reason)) }
 }
-/// Reads the organisation of every design but each seventh, and keeps the figures of each third.
 #[derive(Default)]
 struct Some7 { asked: Vec<(u64, u64)>, kept: HashMap<u64, designs::CachedStatCheck> }
 impl designs::OrganisationCarry for Some7 {
@@ -228,7 +206,6 @@ fn figure_lines<M: Memory>(memory: &M, base: usize, variants: &[designs::Registr
     }
 }
 
-/// Answers every design: its handle and where it lies.
 fn design<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<designs::RegistryRow> {
     let mut variants = Vec::new();
     let outcome = designs::walk_registry(memory, base, state, &mut variants);
@@ -251,7 +228,6 @@ fn design<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
 
     figure_lines(memory, base, &variants, out);
 
-    // Which kinds of equipment belong to a category, twice, so that the second answer comes from memory.
     kept.classes.prepare(Some((kept.hours, 1, 1)));
     for r in variants.iter().step_by(5).chain(variants.iter().step_by(25)) {
         let kind = read::<u64>(memory, r.pointer() + engine_sites::after_strength(designs::DEFINITION)).unwrap_or(0) as usize;
@@ -259,8 +235,6 @@ fn design<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     }
     variants
 }
-
-// ---- production ----
 
 fn produce<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
     let mut rows = Vec::new();
@@ -313,8 +287,6 @@ fn produce<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, ou
     for r in &rows[..count_of(outcome)] { line!(out, "stockpile", r) }
 }
 
-// ---- orders ----
-
 #[derive(Default)]
 struct Plans { rows: Vec<orders::PlanRow>, assigned: Vec<u64>, links: Vec<u32>, names: Vec<u8>, order: orders::PlanOrder, hosts: orders::AssignedSources }
 
@@ -345,7 +317,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let planned = orders::walk_plans_ordered_with_sources(memory, base, roots, &visits, &lists, walk.outcome, &mut plans.rows, &mut plans.assigned, &mut plans.links, &mut plans.names, &mut plans.order, Some(&mut plans.hosts));
     plan_lines(out, "plan", planned, &plans);
 
-    // The first divisions of the plans, with what they are equipped with.
     if count_of(planned.outcome) != 0 {
         let sources: Vec<_> = plans.hosts.pointers().iter().zip(&plans.assigned).step_by(11).map(|(&pointer, &division)| designs::pool::DivisionSource { pointer, division, template: division ^ 1, country: 7 }).collect();
         for tag in ["equipment", "some equipment"] {
@@ -368,7 +339,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         }
     }
 
-    // The child fronts of the plans, once with what is known of where each lies and once without.
     for (tag, placement, census) in [("fronts", plans.order.rows(), lists.census()), ("fronts unguided", &[][..], &[][..])] {
         if count_of(planned.outcome) == 0 { continue }
         let mut plans = plans.rows[..count_of(planned.outcome)].to_vec();
@@ -381,7 +351,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         for r in &sections[..groups.sections] { line!(out, "section", r) }
     }
 
-    // The same orders and plans walked in three parts and joined.
     let count = count_of(walk.root_outcome);
     let cuts = [0, count / 3, count / 3 * 2, count];
     let mut parts = Vec::new();
@@ -400,8 +369,6 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let planned = orders::stitch_plans(&views, joined.outcome, &mut plans.rows, &mut plans.assigned, &mut plans.links, &mut plans.names, &mut plans.order, Some(&mut plans.hosts));
     plan_lines(out, "joined plan", planned, &plans);
 }
-
-// ---- characters ----
 
 fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     line!(out, "characters", ccharacter::demand(memory, base, state));
@@ -423,7 +390,6 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
     for entry in entries {
         line!(out, "character", entry);
         let (mut rows, mut bytes) = (Vec::new(), Vec::new());
-        // Every second template is known already.
         let walk = ccharacter::walk_entry(memory, base, entry, |at| files.get(&at).filter(|_| at % 32 == 0).map(|(identity, file)| ccharacter::template::Known { identity: *identity, file }), Buffer::Growing(&mut rows), Buffer::Growing(&mut bytes));
         line!(out, "named", walk.outcome, whole(walk.outcome, walk.bytes_len));
         for r in &rows[..count_of(walk.outcome)] {
@@ -452,9 +418,6 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
     }
 }
 
-// ---- variables ----
-
-/// Takes the variables of every second scope over from the scopes before it.
 #[derive(Default)]
 struct Half { kept: Vec<(Vec<cvariables::Row>, Vec<u8>)>, heard: Vec<(usize, usize, usize)> }
 impl cvariables::VariableCarry for Half {
@@ -511,9 +474,6 @@ fn variable<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, o
     kept.entries.truncate(count_of(walk.outcome));
 }
 
-// ---- division templates ----
-
-/// Reads the templates with an odd place with their details. Hears what the walk says.
 #[derive(Default)]
 struct Odd { heard: Vec<[usize; 4]>, before: usize }
 impl templates::DetailPolicy for Odd {
@@ -523,7 +483,6 @@ impl templates::DetailPolicy for Odd {
     fn placed(&mut self, ends: [usize; 4]) { self.heard.push(ends) }
 }
 
-/// Keeps of every template what the collector keeps, and then gives back all but every third.
 #[derive(Default)]
 struct Keeps { kept: HashMap<u64, Core>, gives: bool, given: usize, heard: Vec<[usize; 4]> }
 struct Core { row: templates::IconRow, bytes: Vec<u8>, counts: Vec<templates::SubunitCount>, variants: Vec<u64>, names: Vec<u8> }
@@ -621,8 +580,6 @@ fn template<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     }
 }
 
-// ---- the rest ----
-
 fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::RegistryRow], kept: &mut Kept, out: &mut String) {
     let mut flags = |tag: &str, manager: usize, out: &mut String| {
         let mut rows = Vec::new();
@@ -641,7 +598,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
     }
     let _ = ccharacter::manager::visit(memory, base, state, |entry| { flags("character flags", entry.pointer + ccharacter::FLAGS, out); Ok(()) });
 
-    // The registry of references. The second pass knows its tables already.
     let handles: Vec<u64> = designs.iter().step_by(4).map(|r| r.id).chain([0, 70, u64::MAX, (3 << 32) | 0x1269, (3 << 32) | 0x1268, (1 << 32) | 99, (2 << 32) | 52]).collect();
     let mut scoped = registry::ScopedResolver::new(base);
     for &handle in &handles {
@@ -685,7 +641,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         let (count, refused) = program_status::read_batch(memory, base, &reader, batch, &mut found);
         line!(out, "program batch", count, refused);
         for one in &found[..count] {
-            // A batch that stops early leaves the rest to be read one by one.
             let block = one.block.or_else(|| read::<[u8; 0x68]>(memory, one.status));
             line!(out, "program", one.country, one.status, block.as_ref().map(|block| Text(block)));
             if let Some(block) = &block { line!(out, "program block", program_status::programs_from_block(block), program_status::pool_from_block(block)) }
@@ -693,7 +648,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
     }
 }
 
-/// The words of the program that the readers rely on by their number.
 fn fixed<M: Memory>(memory: &M, base: usize, out: &mut String) {
     let mut buffer = vec![0; fixed_layout::longest_name()];
     match fixed_layout::check(memory, base, &mut buffer) {
@@ -706,10 +660,6 @@ fn fixed<M: Memory>(memory: &M, base: usize, out: &mut String) {
     }
 }
 
-// ---- the run ----
-
-/// The made-up games go to the other side as numbers: how many, and for each whether it is laid out like Postern 1.20.2, the
-/// places of its objects and its stretches.
 fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
     let (mut text, mut file) = (String::new(), games.to_le_bytes().to_vec());
     for game in 0..games {

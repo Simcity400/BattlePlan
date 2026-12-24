@@ -1,5 +1,3 @@
-//! Made-up objects for what no recorded run holds: operations, pools, projects, the registry, parties, what factions share,
-//! names, war goals, figures of air wings, designs with the named bonuses of their countries, and what countries produce and which templates they have. Every number has a value of its own, and many are the last ones of their type.
 use super::{Every, Put, Text, count_of, done};
 use engine_native::{
     air_wing_mission_stats as wing_stats, allocation_equipment_row, ccountry, cdoctrine_folder_template, cdoctrine_sharing_status, cequipment_type as kinds, cequipment_variant as designs, chuman_layout, coperation,
@@ -21,13 +19,11 @@ impl Random {
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
     fn below(&mut self, n: u64) -> u64 { (self.next() >> 20) % n }
-    /// Any number, and often the first or the last of a width.
     fn any(&mut self) -> u64 {
         match self.below(6) { 0 => 0, 1 => u64::MAX, 2 => 1 << 63, 3 => i64::MAX as u64, 4 => self.below(100_000), _ => self.next() }
     }
 }
 
-/// Stretches of memory, and where each object lies.
 pub struct Made { pub stretches: Vec<(usize, Vec<u8>)> }
 impl Memory for Made {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool { self.stretches.iter().any(|(base, bytes)| SliceMemory { base: *base, bytes }.copy(address, to)) }
@@ -44,7 +40,6 @@ impl Builder {
     fn put(&mut self, at: usize, bytes: &[u8]) { self.bytes[at - OBJECTS..at - OBJECTS + bytes.len()].copy_from_slice(bytes) }
     fn word(&mut self, at: usize, value: u64) { self.put(at, &value.to_le_bytes()) }
     fn half(&mut self, at: usize, value: u32) { self.put(at, &value.to_le_bytes()) }
-    /// An object full of numbers that do not matter, with its method table.
     fn object(&mut self, size: usize, table: engine_sites::Rva) -> usize {
         let at = self.room(size);
         for word in 0..size / 8 { let value = self.r.any(); self.word(at + word * 8, value) }
@@ -78,7 +73,6 @@ impl Builder {
         self.word(at + 24, if text.len() <= 15 { 15 } else { text.len() as u64 + spare });
     }
     fn get(&self, at: usize) -> u64 { u64::from_le_bytes(self.bytes[at - OBJECTS..at - OBJECTS + 8].try_into().unwrap()) }
-    /// A list of anything, `stride` bytes each.
     fn amounts(&mut self, at: usize, stride: usize) {
         let count = self.r.below(COUNTS) as usize;
         let data = self.room(count * stride);
@@ -88,14 +82,12 @@ impl Builder {
     fn some<T: Copy>(&mut self, of: &[T]) -> Vec<T> { let count = self.r.below(COUNTS); (0..count).map(|_| of[self.r.below(of.len() as u64) as usize]).collect() }
 }
 
-/// Where the objects of a game lie. The same numbers go to the other side, before the stretches.
 #[derive(Default)]
 pub struct Places { pub all: Vec<u64> }
 
 pub fn game(seed: u64) -> (Made, Places) {
     let mut b = Builder { bytes: Vec::new(), r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1) };
     let late = engine_sites::after_strength;
-    // Kinds of equipment, of which each names another one, or itself, as its archetype.
     let types: Vec<usize> = (0..4).map(|place| b.object(0x628, if place == 3 { kinds::NULL_VTABLE_RVA } else { kinds::VTABLE_RVA })).collect();
     for (place, &at) in types.iter().enumerate() {
         let archetype = if place == 0 || b.r.below(2) == 0 { types[0] } else { types[b.r.below(4) as usize] };
@@ -169,7 +161,6 @@ pub fn game(seed: u64) -> (Made, Places) {
     b.list(wing + late(cair_wing_layout::MISSION_STATS), data, 3);
     b.put(wing + late(cair_wing_layout::MISSION_STATS) + cair_wing_layout::MISSION_STAT_INDEXES, &indexes);
 
-    // A pool of projects with its index from tokens to places.
     let status = b.room(0xa0);
     let held = b.object(0x60, projects::VTABLE_RVA);
     b.word(status + nproject_cprogram_status::PROJECT_POOL, held as u64);
@@ -194,7 +185,6 @@ pub fn game(seed: u64) -> (Made, Places) {
         b.put(index + slot * 12 + 8, &place.to_le_bytes());
     }
 
-    // The registry's table for designs, filled as the game does it: whoever is nearer to his own place moves on.
     let table = b.room(0x20);
     let buckets = b.room(14 * reference_bucket::STRIDE);
     let mut cells: Vec<Option<(u8, u64, u64)>> = vec![None; 13];
@@ -260,7 +250,6 @@ fn pool(b: &mut Builder, at: usize, types: &[usize], variants: &[usize]) {
     b.put(at + designs::pool::ALLOW_ZERO, &[allows]);
 }
 
-/// What a country produces.
 fn production(b: &mut Builder, owner: u32, status: usize, types: &[usize], variants: &[usize], modules: &[usize]) {
     for offset in [0xa0, 0xb8, 0xe8, cproduction_status::LICENSES] { let some = b.some(variants); b.pointers(status + offset, &some) }
     let unlocked = b.r.below(3) as usize;
@@ -306,7 +295,6 @@ fn production(b: &mut Builder, owner: u32, status: usize, types: &[usize], varia
     b.pointers(status + cproduction_status::LINES, &lines);
 }
 
-/// A division template of these battalions, of which the first is the one that stands for none.
 fn template(b: &mut Builder, units: &[usize], group: usize, types: &[usize], variants: &[usize]) -> usize {
     let at = b.object(0x270, templates::VTABLE_RVA);
     let handle = b.r.below(1 << 32) << 32 | u64::from(templates::REFERENCE_TYPE);
@@ -341,9 +329,6 @@ fn template(b: &mut Builder, units: &[usize], group: usize, types: &[usize], var
     at
 }
 
-/// Fills the designs, and makes the countries whose named bonuses they have, with what these produce and their templates.
-/// Answers the game state, the database of battalions, the one that stands for none, and all bonuses: four of ideas and traits,
-/// then the named ones.
 fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, usize, usize, Vec<usize>) {
     let late = engine_sites::after_strength;
     let ideas = [0, 1].map(|_| { let at = b.object(0x40, cidea::VTABLE_RVA); b.text(at + cidea::TOKEN); at });
@@ -361,7 +346,6 @@ fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, usize,
     let modules = [0, 1].map(|_| b.object(0x20, cequipment_module::VTABLE_RVA));
     let group = b.object(0x40, cname_group_member::GROUP_VTABLE_RVA);
     b.text(group + cname_group_member::GROUP_KEY);
-    // The last battalion says that it lies where another one does: such a one is a copy.
     let units: Vec<usize> = (0..5).map(|place| {
         let at = b.object(0x5d0, if place == 0 { subunit::NULL_VTABLE_RVA } else { subunit::VTABLE_RVA });
         let token = 1 + b.r.below(1_000) as u32;

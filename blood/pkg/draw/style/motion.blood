@@ -1,0 +1,95 @@
+/// How things move: durations, curves and springs.
+namespace draw.style
+
+@derive(Copy, Eq)
+pub struct CubicBezier { pub x1: f32, pub y1: f32, pub x2: f32, pub y2: f32 }
+/// How far along the curve is, from 0 to 1, at `t` of its duration.
+pub fn CubicBezier.at(curve: CubicBezier, t: f32) -> f32 {
+    if !(t > 0.0) { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let target = t.to_f64()
+    let (x1, x2) = (curve.x1.to_f64(), curve.x2.to_f64())
+    let low: f64 = 0.0
+    let high: f64 = 1.0
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0
+        if bezier(x1, x2, middle) < target { low = middle } else { high = middle }
+    }
+    bezier(curve.y1.to_f64(), curve.y2.to_f64(), (low + high) / 2.0).to_f32()
+}
+priv fn bezier(a: f64, b: f64, u: f64) -> f64 {
+    3.0 * a * u * sys.maths.powi_f64(1.0 - u, 2) + 3.0 * b * u * u * (1.0 - u) + sys.maths.powi_f64(u, 3)
+}
+
+@derive(Copy, Eq)
+pub enum Easing {
+    None
+    CubicBezier(CubicBezier)
+    /// A critically damped spring; it holds how far such a spring has settled after the motion's duration.
+    Spring(f32)
+}
+@derive(Copy, Eq)
+pub struct Motion { pub duration_ms: u32, pub easing: Easing }
+pub fn Motion.seconds(motion: Motion) -> f32 { motion.duration_ms.to_f32() / 1000.0 }
+/// How far the motion is after `elapsed` seconds: 0 at the start, 1 when done.
+pub fn Motion.progress(motion: Motion, elapsed: f32) -> f32 needs { sys.maths.C64 } {
+    if motion.duration_ms == 0 { return 1.0 }
+    let t = (elapsed.to_f64() / motion.seconds().to_f64()).max(0.0)
+    match motion.easing {
+        .None => 1.0
+        .CubicBezier(curve) => curve.at(t.min(1.0).to_f32())
+        .Spring(settle) => {
+            let x = settle.to_f64() * t
+            (1.0 - (1.0 + x) * sys.maths.C64.exp(-x)).to_f32()
+        }
+    }
+}
+pub fn Motion.spring(motion: Motion) -> Option<Spring> {
+    if motion.easing is .Spring(settle) && motion.duration_ms > 0 { .Some(Spring.settling_in(motion.seconds(), settle)) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub struct Spring { pub omega: f32 }
+/// Something that is drawn towards a value.
+@derive(Copy, Eq)
+pub struct Follower { pub position: f32 = 0.0f32, pub velocity: f32 = 0.0f32 }
+/// `settle` is `Tokens.spring`.
+pub fn Spring.settling_in(seconds: f32, settle: f32) -> Spring { Spring { omega: if seconds > 0.0 { settle / seconds } else { std.f32.INFINITY } } }
+pub fn Spring.step(spring: Spring, follower: Follower, target: f32, dt: f32) -> Follower needs { sys.maths.C64 } {
+    let settled = Follower { position: target, velocity: 0.0 }
+    if !spring.omega.is_finite() { return settled }
+    if dt == 0.0 { return follower }
+    let (w, time, goal) = (spring.omega.to_f64(), dt.to_f64(), target.to_f64())
+    let e = sys.maths.C64.exp(-w * time)
+    if e == 0.0 { return settled }
+    let x = follower.position.to_f64() - goal
+    let push = (follower.velocity.to_f64() + w * x) * time
+    let next = Follower { position: (goal + (x + push) * e).to_f32(), velocity: ((follower.velocity.to_f64() - w * push) * e).to_f32() }
+    if next.position == follower.position && next.velocity.abs() <= follower.velocity.abs() { settled } else { next }
+}
+
+/// How near a scrolled page has to be to its goal to rest there, in pixels.
+pub fn scroll_eps(scale: f32) -> f32 { 0.25 / scale.max(1.0) }
+pub fn scroll_drift_eps() -> f32 { 0.5 }
+/// One frame of a page that glides to `target`. `tau` is the seconds of `Tokens.motion.scroll`.
+pub fn glide_step(current: f32, target: f32, dt: f32, tau: f32, eps: f32, launching: bool) -> f32 needs { sys.maths.C } {
+    let gap = target - current
+    if gap == 0.0 || gap.abs() <= eps { return target }
+    let step = if launching && dt > 0.05f32 { 1.0f32 / 120.0f32 } else { dt.clamp(0.0, 0.05f32) }
+    if step <= 0.0 { return current }
+    let alpha = 1.0 - sys.maths.C.exp(-step / tau.max(0.001f32))
+    let next = current + gap * alpha
+    if (target - next).abs() <= eps || next == current { target } else { next }
+}
+/// The same for a list, whose rows follow `motion`; also answers how much time it took.
+pub fn list_glide_step(current: f32, target: f32, dt: f32, motion: Motion, scroll_tau: f32) -> (f32, f32) needs { sys.maths.C } {
+    let step = dt.clamp(0.0, 0.05f32)
+    if step <= 0.0 { return (current, 0.0) }
+    let most = scroll_tau.max(0.001f32)
+    let least = (0.035f32).min(most)
+    let tau = (motion.duration_ms.to_f32() * 0.00035f32).clamp(least, most)
+    let alpha = 1.0 - sys.maths.C.exp(-step / tau)
+    let next = current + (target - current) * alpha
+    let settled = (target - next).abs() <= 0.25 || next == current
+    (if settled { target } else { next }, step)
+}

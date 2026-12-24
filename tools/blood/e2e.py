@@ -103,7 +103,6 @@ class App:
     def ask(self, words, keep=True):
         """Runs one command and returns its reply. The reply is kept unless it is only the harness's own."""
         started = time.monotonic()
-        # `battleplan-cli` only starts the app beside it with this mark; starting it ourselves saves a process a command.
         done = subprocess.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, "--data", str(self.data)],
                               env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, capture_output=True,
                               stdin=subprocess.DEVNULL, timeout=MINUTES * 60)
@@ -239,7 +238,6 @@ class App:
     def step(self, words, fails=None):
         if words[:3] == ["app", "wait", "--seconds"]:
             return self.run(float(words[3]))
-        # An animation begins when its data arrives, so everything has to arrive before time runs again.
         if self.on_map:
             self.still()
         self.quiet = None
