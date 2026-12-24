@@ -183,7 +183,7 @@ priv fn Found.shape(mut found: Found, traits: Traits, mut adjusters: Map<u64, Ve
         .TraitModifier(index) => {
             let adjuster: Option<str> = if field.keyword_bytes() is .Some(_) { adjuster_key(field.key.text, terrains) } else { .None }
             let .Some(name) = adjuster else { return found.modifier(.Modifier, registry, field) }
-            let is_default = name == "none"
+            let is_default = content.parser.same_word(name, "none")
             let seen = adjusters.remove(index) ?? []
             let is_repeated = seen.contains(name)
             seen.push(name)
