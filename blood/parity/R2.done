@@ -1,49 +1,63 @@
 Unit R2: pkg/record/tables/domains (434 tables in twelve subjects), and in pkg/record/tables/base: plain, kit_rows, day_night
-commit       f24c0bf09482bdd57926db81ea0604944b98ed06 on blood/R2, with t3/rewrite-repo-in-blood-1 at 8b3ba5311a merged last; only this file came after it
+commit       9467835c7874bbcf1a181c47977e820aa0d94bae on blood/R2, with t3/rewrite-repo-in-blood-1 at 81f005fec9 and blood/R1 merged; only this file came after it
 reference    crates/replay-data and crates/game-values of this branch, last changed by 255b029257
 compiler     v0.0.19 as in blood/toolchain/pin.toml; the patched one (8f883a1) accepts it too
 
 COMPARED (the commands are in R2.toml)
-facts: 92704 answers of functions, 0 differ
-traces: 163270 answers of functions, 0 differ
-434 tables, 251597 rows, 14900646 bytes: columns, whole, as changes and read back; 16814 of the rows as text, 4134914 letters
-103963 rows that may break a rule, 70950 damaged tables: 46393 refused, all as in the Rust app unless said otherwise
+facts: always answered alike: continues (19) continues another (60) continues next (20) demand splittable (90) matches (26)
+facts: 175465 answers of functions, 0 differ
+traces: 163751 answers of functions, 0 differ
+434 tables, 251801 rows, 14909630 bytes: columns, whole, as changes and read back; 16814 of the rows as text, 4125924 letters
+103972 rows that may break a rule, 70950 damaged tables: 47617 refused, all as in the Rust app unless said otherwise
+8157 rows without columns that older recordings lack: 2502 refused, and 3 by the Rust app alone (StateResistance: hover, modifier_sources, map)
 0 differ
 Tables by subject: air 28, economy 90, events 3, intelligence 38, land 55, naval 33, politics 66, presentation 25, projects 21, wars 36,
 weather 17, world 22. The program ends with 1 when a table is missing or a file of the Rust side can't be read.
-The same 0 with BLOOD_RT_SCRUB=1, with BLOOD_RT_GUARD=1 and built by the patched compiler, all optimised for an old processor, on
-Windows. One guarded run before the last said "1 differ" while the folder of the inputs was being moved to another drive; only its last
-line was kept. Repeated with its whole output it says 0.
+The same 0 with BLOOD_RT_SCRUB=1 and built by the patched compiler, all optimised for an old processor, on Windows; and all four, the guarded
+run among them, as Windows programs on Boat at 508b1cf72a. What came between the two changed only how values are rounded and one test of it.
 "As text" writes every value behind the name it has in Rust, so two columns or parts of one type that stand in each other's place show.
-Four of five games of script state hold together, because the Rust side chooses each change from what its own state holds: 71 of 100
-lists asked for are known, the others refused. With games by chance alone it was 6 of 100, and two wrong values were not seen.
+Four of five games of script state hold together, because the Rust side chooses each change from what its own state holds.
+What an older recording lacks: Rust can't write such a row, so half of the rows that the functions are asked about lose columns after they
+were read, on both sides through the reader's own way for a column that isn't there. 20 rows of every table are compared like that too.
+The five questions that are always answered alike are halves of pairs: their other answer is asked for as "continues another", "demand full" and
+"matches another".
+
+FOUND BY THE NEW INPUTS
+The feed's entries hold their age, not their hour as in Rust. A change that names only read_hour, which the Rust app writes when the entries
+stay the same, moved their hours. Mended: the entries know the reading they count from. In that one case ours writes the entries once more
+where Rust leaves them out; both forms lead both readers to the same row. No recording is known that has the case; Rust's own test asks for it.
+StateResistance: the Rust app refuses the whole table when a recording lacks hover, modifier_sources or map, because their codec by hand has no
+answer for that. Ours says "not recorded", as both do for every other such column. The comparison lets exactly these three pass and counts
+them. Every released recording has the columns (recording-format/schema-v1.json).
 
 TESTS
 python tools/blood.py test pkg/record
-ok listed=0 picked=141 executed=141 passed=141 failed=0 skipped=0 refused=0
-71 of them are of this unit. The same count passes with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic, with the patched compiler
-(all on Linux), and on Windows. One of them reads pkg/record/vectors/subjects.rows, six rows of each table from the Rust side.
-Ported: the tests of day_night, temperature, decisions and script state, the feed's rules, directed wars, rocket output, design changes,
-market events, faction accounts, wargoals, attrition, supply footers, combat modifiers, refreshes, naval trees, weather modifiers. Tests
-that only wrote rows and read them back are the comparison's now. Not ported: those of plans, prepared histories, versions and touched
-parts of the script state, which served caches of Rust that are gone, and of the shared use of one memo by several threads.
-python tools/blood.py check, the whole tree: ok: check. lint of the unit's folders: advice only (names that repeat their folder as in
-Rust, large rows that copy)
+ok listed=0 picked=159 executed=82 passed=159 failed=0 skipped=0 refused=0 cached=77
+The same count passes with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler, all on Linux. The unit has no
+code of its own for Windows; there the tests ran last at f24c0bf094 (141 of 141), and the lead runs them at each merge.
+One test reads pkg/record/vectors/subjects.rows, six rows of each table from the Rust side.
+Ported: the tests of day_night, temperature, decisions and script state, the feed's rules and its later reading, directed wars, the map's colour,
+rocket output, design changes, market events, faction accounts, wargoals, attrition, supply footers, combat modifiers, refreshes, naval trees,
+weather modifiers. New: the parts of a fuel day, all causes and fates by name, and each function that says "not recorded". Not ported: the
+tests of plans, prepared histories, versions and touched parts of the script state, which served caches of Rust that are gone, and of the
+shared use of one memo by several threads.
+python tools/blood.py check, the whole tree: ok: check. lint of the unit's folders: advice only
 
 A WRONG VALUE IN THE CODE IS FOUND
-17, put in together and each seen in its own answers: air (supply_summary), economy (fact), events (interned), events/state (delayed; members),
-intelligence (weekly_drift), land (displayed_attrition), naval (NavalMissionLedgers), politics (state_locations), presentation
-(portrait_entry), projects (state_with), wars (rank), weather (temperature), weather/temperature (states), world (Provinces),
-base/plain (TaskForceCounterInputs), base/day_night (nights). kit_rows has none here: parity_r1 compares its three tables.
-Three were not seen at first (state twice, intelligence); inputs were made for the first two, another place was taken for the third.
+68, put in together in four builds, because some hide each other, and each seen in the answers to its own question: the 17 of the first round, 32
+in branches for what isn't recorded or was lost (the few others of these are compared but got no wrong value), the reviewer's own changes (award position, offsets, amount; colour; two cause names; the words of the
+refusals; places), the refused temperatures given back, and the questions that had one answer before. The first round had compared line by line,
+so that one answer too many made all behind it differ: the one for `rank` had not been seen at all. Answers are compared question by question
+now, and there are factions with members of equal strength. kit_rows has none here: parity_r1 compares its three tables.
 
-PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 39 of 239, counted by name
-30 are called by others of the unit. Tests cover the other nine: LandCombatSideInputs.none, DivisionSupplyFooter.inputs, ship_source, side_source,
-side_sources, find_naval_tree, ProvinceTemperature.anchored, DayNightClock.of_held, Memo.held_bytes.
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT NAME: 39 of 239, and EventFeedHistoryRow.put_entries
+30 are called by others of the unit. Tests cover the other ten: LandCombatSideInputs.none, DivisionSupplyFooter.inputs, ship_source, side_source,
+side_sources, find_naval_tree, ProvinceTemperature.anchored, DayNightClock.of_held, Memo.held_bytes, put_entries.
 245 constants were compared with Rust's by a script: 215 have the same text, the other 30 were read or worked out one by one.
 
 CATCH_UNWIND
 None in the Rust code of the unit.
 
 NOT DONE HERE
-Speed: not timed. A second reader. Left out because nothing in Rust calls it: see notes/units/R2.md.
+Speed: not timed. A pass without a witness is refused by a unit test only, because Rust can't write one. Left out because nothing in Rust calls
+it: see notes/units/R2.md.
