@@ -442,7 +442,9 @@ const FAR: i16 = 11091
 /// The blocks that are so far off. Rare: a quantised block is only at low quality.
 @inline(always) @overflow(wrap)
 fn far_off(squares: simd<i16, 8>) -> simd<bool, 8> {
-    add_unsigned(squares, std.simd.i16x8.splat(0 - FAR)) == std.simd.i16x8.splat(-1)
+    // The sums have no sign. With their upper bit turned over they compare as if they had one.
+    let turned = std.simd.i16x8.splat(std.i16.MIN)
+    (squares ^ turned) >= std.simd.i16x8.splat(FAR ^ std.i16.MIN)
 }
 
 /// `SSE4x4` and `Disto4x4` without any limit, of lane k.

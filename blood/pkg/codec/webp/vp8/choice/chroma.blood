@@ -37,7 +37,7 @@ fn Chroma.choose(
         let squares = if far_off(marks).any() { squares_exactly(source, c.ways[at].seen) } else { total(marks) }
         // A guess other than DC pays if at most two of the levels behind the first are left.
         let penalty = if mode > 0 && 120 - std.simd.i16x8.reduce_add(zeros) <= 2 { 8 * PENALTY } else { 0 }
-        let score = 256 * squares.to_i64() + ((CHROMA_NAMES[mode] + penalty) * s.lambda_chroma).to_i64()
+        let score = 256 * squares.to_i64() + ((CHROMA_MODE_BITS[mode] + penalty) * s.lambda_chroma).to_i64()
         if score >= best { continue }
         // All ones for the blocks with a level.
         let nothing = std.simd.i16x8.splat(0)
@@ -151,5 +151,5 @@ fn Chroma.write(c: Chroma, answer: ChromaAnswer, mut made: [u8; 512], mut block:
     pixels_down(c.ways[at].seen, 16, mut made)
     block.chroma_mode = answer.mode.to_u8()
     block.filled = block.filled | answer.filled
-    block.mode_bits += CHROMA_NAMES[answer.mode & 3].to_u32()
+    block.mode_bits += CHROMA_MODE_BITS[answer.mode & 3].to_u32()
 }

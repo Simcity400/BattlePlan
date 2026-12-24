@@ -5,7 +5,7 @@ namespace codec.webp.vp8.choice
 /// Whether a guess may be close enough. The sixteenth part of the squared sum of sixteen sizes is never above the sum of their squares, and that
 /// is at most the sixteenth part of what `Still` allows.
 @inline(always) @overflow(wrap)
-fn may_be_still(own: simd<u8, 16>, guess: simd<u8, 16>, still: Still) -> bool {
+fn may_have_no_levels(own: simd<u8, 16>, guess: simd<u8, 16>, still: Still) -> bool {
     let gap = std.simd.u8x16.sat_sub(own, guess) | std.simd.u8x16.sat_sub(guess, own)
     let sum = std.simd.i16x8.reduce_add(widen_low(gap) + widen_high(gap)).to_i32()
     sum * sum <= still.rest + still.sum * still.sum
@@ -17,8 +17,8 @@ fn may_be_still(own: simd<u8, 16>, guess: simd<u8, 16>, still: Still) -> bool {
 fn best_still(guesses: [simd<u8, 16>; 10], own: Own, s: codec.webp.vp8.Settings, prices: Prices, mut open: u32) -> Best {
     let nothing = prices.nothing(FOURS, own.start).to_i32()
     let pay = PENALTY.to_i16()
-    let names = std.simd.i16x8.load_slice(FOURS_NAMES, own.named) + std.simd.i16x8.from_array([0, pay, pay, pay, pay, pay, pay, pay])
-    let last_names = std.simd.i16x8.load_slice(FOURS_NAMES, own.named + 8) + std.simd.i16x8.splat(pay)
+    let names = std.simd.i16x8.load_slice(FOURS_MODE_BITS, own.named) + std.simd.i16x8.from_array([0, pay, pay, pay, pay, pay, pay, pay])
+    let last_names = std.simd.i16x8.load_slice(FOURS_MODE_BITS, own.named + 8) + std.simd.i16x8.splat(pay)
     let none = std.simd.i32x4.splat(0)
     let a = Floors { least: none, moves: none }
     let b = a
@@ -85,7 +85,7 @@ priv fn Floors.set(
 priv fn still_score(guesses: [simd<u8, 16>; 10], k: u64, floor: i32, own: Own, nothing: i32, s: codec.webp.vp8.Settings) -> Best {
     let change = ((textures_of(guesses[k], guesses[k]).to_array()[0] - own.texture.to_i32()) << 16) >> 16
     let size = (if change < 0 { -change } else { change }) >> 5
-    let bits = FOURS_NAMES[own.named + k].to_i32() + nothing + (if k == 0 { 0 } else { PENALTY })
+    let bits = FOURS_MODE_BITS[own.named + k].to_i32() + nothing + (if k == 0 { 0 } else { PENALTY })
     Best { mode: k, score: floor + ((s.lambda_texture * size + 128) & -256), bits, some: false, rows: [0; 4] }
 }
 

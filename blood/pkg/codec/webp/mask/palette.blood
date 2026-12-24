@@ -5,7 +5,7 @@ namespace codec.webp.mask
 @inline(never) @overflow(wrap)
 fn pack_two(plane: [u8], width: u64, height: u64, mut out: [u8]) -> Option<(bool, bool)> {
     let seen = Seen { others: std.simd.u8x16.splat(0), any: 0, all: 0xffff }
-    let across = squares(width, 3)
+    let across = tiles_across(width, 3)
     for y in 0..height {
         let row = plane[y * width..y * width + width]
         let to = y * across
@@ -92,7 +92,7 @@ fn pack_by_palette(plane: [u8], width: u64, height: u64, palette: Vec<u8>, mut o
     let shared = shared_bits(palette.len())
     let bits = 8u32 >> shared
     let last = (1u64 << shared) - 1
-    let across = squares(width, shared)
+    let across = tiles_across(width, shared)
     for y in 0..height {
         let row = y * across
         for x in 0..across { out[row + x] = 0 }

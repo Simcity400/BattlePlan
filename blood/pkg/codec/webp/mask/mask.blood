@@ -8,7 +8,7 @@
 namespace codec.webp.mask
 
 /// What one thread needs to pack planes one after another. It keeps its memory from plane to plane.
-pub struct Room {
+struct Room {
     priv pen: Pen
     priv image: Image
     priv small: Image
@@ -18,7 +18,7 @@ pub struct Room {
     priv bits: Bits
 }
 
-pub fn Room.new() -> Room {
+fn Room.new() -> Room {
     Room {
         pen: Pen.new(), image: Image.new(), small: Image.new(), palette: [], modes: [], filtered: [], bits: Bits.new()
     }
@@ -26,7 +26,7 @@ pub fn Room.new() -> Room {
 
 /// The body of an `ALPH` chunk, without the zero that makes its length even. `plane` holds `width * height` bytes without gaps, and neither
 /// side is longer than 16,383.
-pub fn pack(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> needs { sys.maths.C64 } {
+fn pack(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> {
     assert width > 0 && height > 0 && width < 16_384 && height < 16_384
     let pixels = plane[..width * height]
     let out = room.pack_filtered(pixels, width, height, .Nothing)
@@ -41,7 +41,7 @@ pub fn pack(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> nee
 }
 
 /// `EncodeAlphaInternal`: a plane behind the byte that names its filter, packed if that is not longer.
-priv fn Room.pack_filtered(mut room: Room, plane: [u8], width: u64, height: u64, filter: Filter) -> Vec<u8> needs { sys.maths.C64 } {
+priv fn Room.pack_filtered(mut room: Room, plane: [u8], width: u64, height: u64, filter: Filter) -> Vec<u8> {
     room.write_plane(plane, width, height)
     let size = room.bits.size()
     let packed = size <= plane.len()
@@ -55,16 +55,16 @@ priv fn Room.pack_filtered(mut room: Room, plane: [u8], width: u64, height: u64,
 /// size that covers the image.
 priv fn tile_size(width: u64, height: u64, wanted: u32, most: u64) -> u32 {
     let bits = wanted
-    while bits < MOST_TILE_BITS && squares(width, bits) * squares(height, bits) > most { bits += 1 }
-    while bits > LEAST_TILE_BITS && squares(width, bits - 1) * squares(height, bits - 1) == 1 { bits -= 1 }
+    while bits < MOST_TILE_BITS && tiles_across(width, bits) * tiles_across(height, bits) > most { bits += 1 }
+    while bits > LEAST_TILE_BITS && tiles_across(width, bits - 1) * tiles_across(height, bits - 1) == 1 { bits -= 1 }
     bits
 }
 
 /// `VP8LEncodeStream`: writes a plane into `room.bits` and leaves its values in `room.palette`.
-priv fn Room.write_plane(mut room: Room, plane: [u8], width: u64, height: u64) needs { sys.maths.C64 } {
+priv fn Room.write_plane(mut room: Room, plane: [u8], width: u64, height: u64) {
     room.bits.clear()
     room.palette.clear()
-    room.image.begin(squares(width, 3), height, OPAQUE)
+    room.image.begin(tiles_across(width, 3), height, OPAQUE)
     let two = pack_two(plane, width, height, mut room.image.low)
     if two is .Some(met) {
         if met.0 { room.palette.push(0) }
@@ -86,7 +86,7 @@ priv fn Room.write_plane(mut room: Room, plane: [u8], width: u64, height: u64) n
             let ready = two.is_some() && room.palette[0] == 0
             sort_palette(mut room.palette)
             if !ready {
-                room.image.begin(squares(width, shared_bits(colors)), height, OPAQUE)
+                room.image.begin(tiles_across(width, shared_bits(colors)), height, OPAQUE)
                 pack_by_palette(plane, width, height, room.palette, mut room.image.low)
             }
             room.write_palette()
@@ -108,7 +108,7 @@ priv fn list_values(plane: [u8], mut values: Vec<u8>) {
 
 /// `EncodePalette`: the palette as an image of the steps from value to value.
 @overflow(wrap)
-priv fn Room.write_palette(mut room: Room) needs { sys.maths.C64 } {
+priv fn Room.write_palette(mut room: Room) {
     let count = room.palette.len()
     if count > 17 && room.palette[count - 1] == 0 { count -= 1 }
     room.small.begin(count, 1, 0)
@@ -125,11 +125,11 @@ priv fn Room.write_palette(mut room: Room) needs { sys.maths.C64 } {
 }
 
 /// `ApplyPredictFilter`: how the pixels of each tile are guessed, as an image of its own. What is left of the pixels becomes the image.
-priv fn Room.write_guesses(mut room: Room, plane: [u8], width: u64, height: u64, bits: u32) needs { sys.maths.C64 } {
+priv fn Room.write_guesses(mut room: Room, plane: [u8], width: u64, height: u64, bits: u32) {
     choose_guesses(plane, width, height, bits, mut room.modes)
     let larger = enlarge_tiles(mut room.modes, width, height, bits)
     guess_image(plane, width, height, room.modes, larger, mut room.image)
-    room.small.begin(squares(width, larger), squares(height, larger), OPAQUE)
+    room.small.begin(tiles_across(width, larger), tiles_across(height, larger), OPAQUE)
     for tile in 0..room.small.count { room.small.low[tile] = room.modes[tile].to_u8() }
     room.small.find_runs()
     room.bits.put(1, 1)

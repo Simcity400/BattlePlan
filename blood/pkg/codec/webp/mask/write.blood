@@ -12,21 +12,21 @@ struct Teller {
 fn Teller.new() -> Teller { Teller { way: Way.new(), nearby: [], other: [], counts: Counts.new(), trial: CacheTrial.new() } }
 
 /// Chooses a cache of up to `most` bits, uses it, and answers its bits and what the tokens cost with it.
-priv fn Teller.weigh(mut t: Teller, im: Image, most: u32, mut tokens: Vec<Token>) -> (u32, u64) needs { sys.maths.C64 } {
+priv fn Teller.weigh(mut t: Teller, im: Image, most: u32, mut tokens: Vec<Token>) -> (u32, u64) {
     let bits = t.trial.best_bits(im, tokens, most)
     if bits > 0 { use_cache(im, mut tokens, bits, mut t.trial.trail) }
     let cost = t.cost(tokens, bits)
     (bits, cost)
 }
 
-priv fn Teller.cost(mut t: Teller, tokens: Vec<Token>, bits: u32) -> u64 needs { sys.maths.C64 } {
+priv fn Teller.cost(mut t: Teller, tokens: Vec<Token>, bits: u32) -> u64 {
     t.counts.clear(bits)
     t.counts.add(tokens, .None)
     t.counts.cost(bits)
 }
 
 /// The tokens with copies from anywhere, or if that is shorter only from the pixel before and the row above. Answers the bits of the cache.
-fn Teller.tell(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u32, cheapest: bool, mut out: Vec<Token>) -> u32 needs { sys.maths.C64 } {
+fn Teller.tell(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u32, cheapest: bool, mut out: Vec<Token>) -> u32 {
     follow_matches(im, matches, mut out)
     let (bits, cost) = t.weigh(im, most_cache_bits, mut out)
     let other = std.mem.take(mut t.other)
@@ -43,7 +43,7 @@ fn Teller.tell(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u
 }
 
 /// The same with copies only from places nearby.
-fn Teller.tell_nearby(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u32, mut out: Vec<Token>) -> u32 needs { sys.maths.C64 } {
+fn Teller.tell_nearby(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_bits: u32, mut out: Vec<Token>) -> u32 {
     let nearby = std.mem.take(mut t.nearby)
     find_nearby(im, matches, mut nearby)
     follow_matches(im, nearby, mut out)
@@ -55,7 +55,7 @@ fn Teller.tell_nearby(mut t: Teller, im: Image, matches: Vec<Match>, most_cache_
 }
 
 /// Takes the cheapest way instead if it really is cheaper than `cost`.
-priv fn Teller.improve(mut t: Teller, im: Image, matches: Vec<Match>, bits: u32, cost: u64, mut out: Vec<Token>) needs { sys.maths.C64 } {
+priv fn Teller.improve(mut t: Teller, im: Image, matches: Vec<Match>, bits: u32, cost: u64, mut out: Vec<Token>) {
     let other = std.mem.take(mut t.other)
     t.way.find(im, matches, out, bits, mut t.counts, mut other)
     let new = t.cost(other, bits)
@@ -92,7 +92,7 @@ fn Pen.new() -> Pen {
 }
 
 /// `EncodeImageNoHuffman`: an image that belongs to another one, with one set of codes and no cache.
-fn Pen.write_small(mut p: Pen, im: Image, effort: Effort, mut bits: Bits) needs { sys.maths.C64 } {
+fn Pen.write_small(mut p: Pen, im: Image, effort: Effort, mut bits: Bits) {
     p.search.run(im, effort, mut p.matches)
     let _ = p.teller.tell(im, p.matches, 0, effort.cheapest, mut p.small)
     let counts = Counts.new()
@@ -105,7 +105,7 @@ fn Pen.write_small(mut p: Pen, im: Image, effort: Effort, mut bits: Bits) needs 
 
 /// `EncodeImageInternal`: an image behind what `bits` holds already. With `nearby_too` it is written twice, the second time with copies from
 /// places nearby only, and the shorter one stays.
-fn Pen.write(mut p: Pen, im: Image, nearby_too: bool, most_cache_bits: u32, tile_bits: u32, mut bits: Bits) needs { sys.maths.C64 } {
+fn Pen.write(mut p: Pen, im: Image, nearby_too: bool, most_cache_bits: u32, tile_bits: u32, mut bits: Bits) {
     let tokens = std.mem.take(mut p.tokens)
     p.search.run(im, IMAGE_EFFORT, mut p.matches)
     let cache_bits = p.teller.tell(im, p.matches, most_cache_bits, true, mut tokens)
@@ -124,7 +124,7 @@ fn Pen.write(mut p: Pen, im: Image, nearby_too: bool, most_cache_bits: u32, tile
 }
 
 /// The image with these tokens, cut into tiles of `2^tile_bits` pixels a side.
-priv fn Pen.write_once(mut p: Pen, im: Image, tokens: Vec<Token>, cache_bits: u32, tile_bits: u32, mut bits: Bits) needs { sys.maths.C64 } {
+priv fn Pen.write_once(mut p: Pen, im: Image, tokens: Vec<Token>, cache_bits: u32, tile_bits: u32, mut bits: Bits) {
     p.clusters.find(im, tokens, cache_bits, tile_bits)
     if cache_bits > 0 { bits.put(cache_bits << 1 | 1, 5) } else { bits.put(0, 1) }
     // Clusters behind the last one that a tile chose are not written.
@@ -136,7 +136,7 @@ priv fn Pen.write_once(mut p: Pen, im: Image, tokens: Vec<Token>, cache_bits: u3
         written_bits = enlarge_tiles(mut p.clusters.chosen, im.width, im.height, tile_bits)
         bits.put(written_bits - 2, 3)
         let numbers = std.mem.replace(mut p.numbers, Image.new())
-        numbers.begin(squares(im.width, written_bits), squares(im.height, written_bits), 0)
+        numbers.begin(tiles_across(im.width, written_bits), tiles_across(im.height, written_bits), 0)
         if count > 256 { numbers.widen(16) }
         for tile in 0..numbers.count {
             numbers.low[tile] = p.clusters.chosen[tile].to_u8()
@@ -148,7 +148,7 @@ priv fn Pen.write_once(mut p: Pen, im: Image, tokens: Vec<Token>, cache_bits: u3
     }
     while p.codes.len() < count { p.codes.push(Codes.new()) }
     for k in 0..count { p.bench.write_codes(im, mut p.clusters.sums[k], cache_bits, mut p.codes[k], mut bits) }
-    write_tokens(im, tokens, p.codes, p.clusters.chosen, squares(im.width, written_bits), written_bits, mut bits)
+    write_tokens(im, tokens, p.codes, p.clusters.chosen, tiles_across(im.width, written_bits), written_bits, mut bits)
 }
 
 /// The least and greatest size of a tile, as a power of two.
@@ -158,15 +158,15 @@ const MOST_TILE_BITS: u32 = 9
 /// `VP8LOptimizeSampling`: makes the tiles twice as large as often as that changes no pixel's number. Answers their new size; the numbers
 /// of the larger tiles stand at the beginning of `numbers` then.
 fn enlarge_tiles(mut numbers: Vec<u16>, width: u64, height: u64, bits: u32) -> u32 {
-    let across = squares(width, bits)
-    let down = squares(height, bits)
+    let across = tiles_across(width, bits)
+    let down = tiles_across(height, bits)
     let best = bits
     while best < MOST_TILE_BITS && rows_agree(numbers, across, down, 1u64 << (best - bits)) { best += 1 }
     while best > bits && !columns_agree(numbers, across, down, 1u64 << (best - bits)) { best -= 1 }
     if best == bits { return bits }
     let step = 1u64 << (best - bits)
-    let new_across = squares(width, best)
-    for y in 0..squares(height, best) { for x in 0..new_across { numbers[y * new_across + x] = numbers[step * (y * across + x)] } }
+    let new_across = tiles_across(width, best)
+    for y in 0..tiles_across(height, best) { for x in 0..new_across { numbers[y * new_across + x] = numbers[step * (y * across + x)] } }
     best
 }
 

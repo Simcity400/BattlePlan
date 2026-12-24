@@ -88,7 +88,7 @@ fn CacheTrial.new() -> CacheTrial { CacheTrial { caches: [], counts: [], trail: 
 
 /// `CalculateBestCacheSize`: the number of bits up to `most` whose cache makes the tokens shortest, 0 for none.
 @overflow(wrap)
-fn CacheTrial.best_bits(mut t: CacheTrial, im: Image, tokens: Vec<Token>, most: u32) -> u32 needs { sys.maths.C64 } {
+fn CacheTrial.best_bits(mut t: CacheTrial, im: Image, tokens: Vec<Token>, most: u32) -> u32 {
     if most == 0 { return 0 }
     t.caches.clear()
     for bits in 0..=most {

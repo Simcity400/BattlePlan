@@ -1,20 +1,20 @@
 namespace codec.webp.vp8
 
 /// What one thread needs to pack pictures one after another.
-pub struct Room { pub chooser: Chooser, desk: Desk }
+struct Room { pub chooser: Chooser, desk: Desk }
 
-pub fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
+fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
 
 /// The body of a `VP8 ` chunk. libwebp makes its length even with a zero that counts as part of it. With `frame_bytes` up to six passes look
 /// for a quality that comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes. Also fails, within a row of macroblocks, once `stop`
 /// is set: another thread may do that at any time.
-pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> Vec<u8> fails { codec.Refused } {
+fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> Vec<u8> fails { codec.Refused } {
     let _ = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, stop, mut room.chooser)?
     room.desk.coder.written().to_vec()
 }
 
 /// The same, and what a decoder will see.
-pub fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> (Vec<u8>, Kept) fails { codec.Refused } {
+fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> (Vec<u8>, Kept) fails { codec.Refused } {
     let filter_level = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: true }, stop, mut room.chooser)?
     let kept = room.chooser.kept()
     kept.filter_level = filter_level
@@ -24,10 +24,10 @@ pub fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Optio
 struct Wish { quality: f32, frame_bytes: Option<u64>, filter_strength: u32, keep: bool }
 
 /// Everything of a picture but the choice of its blocks, `VP8EncTokenLoop` and `VP8EncWrite`.
-struct Desk { tokens: Tokens, modes: Modes, odds: Odds, weights: Weights, head: Head, coder: Coder, block: Block }
+struct Desk { tokens: Tokens, modes: Modes, odds: Odds, weights: Weights, head: Head, coder: Coder }
 
 fn Desk.new() -> Desk {
-    Desk { tokens: Tokens.new(), modes: Modes.new(), odds: Odds.new(), weights: Weights.new(), head: Head.new(), coder: Coder.new(), block: Block.new() }
+    Desk { tokens: Tokens.new(), modes: Modes.new(), odds: Odds.new(), weights: Weights.new(), head: Head.new(), coder: Coder.new() }
 }
 
 /// The room for the modes in the first partition, less 2 KB for what stands before them, in 1/256 bits (`PARTITION0_SIZE_LIMIT`).
@@ -100,10 +100,10 @@ priv fn Desk.pass(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: 
                 left = wait + 1
             }
             left -= 1
-            let _ = chooser.next(planes, most_mode_bits, mut desk.block)
-            desk.tokens.add(x, desk.block)
-            desk.modes.add(x, desk.block)
-            mode_bits += desk.block.mode_bits.to_u64()
+            chooser.next(planes, most_mode_bits)
+            desk.tokens.add(x, chooser.block)
+            desk.modes.add(x, chooser.block)
+            mode_bits += chooser.block.mode_bits.to_u64()
         }
         desk.tokens.count(mut desk.odds)
     }

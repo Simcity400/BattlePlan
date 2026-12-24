@@ -1,19 +1,19 @@
 namespace codec.webp.vp8
 
 /// What stands before the modes in the first partition, as tokens.
-pub struct Head { tokens: Vec<i16> }
+struct Head { tokens: Vec<i16> }
 
 /// How much finer than the luma the chroma is quantised, in steps of the quantiser's scale: libwebp's `dq_uv_dc_` and `dq_uv_ac_` for the
 /// app's settings.
 priv const Head.CHROMA_FIRST: i32 = -2
 priv const Head.CHROMA_REST: i32 = -4
 
-pub fn Head.new() -> Head { Head { tokens: [] } }
+fn Head.new() -> Head { Head { tokens: [] } }
 
-pub fn Head.bit(mut h: Head, one: bool, odds: u8) { h.tokens.push(token(Weights.FIXED + odds.to_u32(), one)) }
+fn Head.bit(mut h: Head, one: bool, odds: u8) { h.tokens.push(token(Weights.FIXED + odds.to_u32(), one)) }
 
 /// `VP8PutBits`
-pub fn Head.number(mut h: Head, value: u32, bits: u32) {
+fn Head.number(mut h: Head, value: u32, bits: u32) {
     for i in 0..bits { h.bit(((value >> (bits - 1 - i)) & 1) != 0, 128) }
 }
 
@@ -24,7 +24,7 @@ priv fn Head.signed(mut h: Head, value: i32, bits: u32) {
 }
 
 /// `GeneratePartition0` up to the modes.
-pub fn Head.fill(mut h: Head, quantiser: u32, filter_level: u32, odds: Odds) {
+fn Head.fill(mut h: Head, quantiser: u32, filter_level: u32, odds: Odds) {
     h.tokens.clear()
     // The usual colours, clamped, in one segment.
     h.number(0, 3)
@@ -43,7 +43,7 @@ pub fn Head.fill(mut h: Head, quantiser: u32, filter_level: u32, odds: Odds) {
 }
 
 /// The ten bytes before the partitions, `PutVP8FrameHeader`. A picture that no filter smooths has the profile without one.
-pub fn frame_header(width: u64, height: u64, filtered: bool, first_partition: u64) -> [u8; 10] {
+fn frame_header(width: u64, height: u64, filtered: bool, first_partition: u64) -> [u8; 10] {
     let shown = 1u64 << 4
     let profile = if filtered { 0u64 } else { 2 }
     let start = shown | (profile << 1) | (first_partition << 5)
@@ -54,7 +54,7 @@ pub fn frame_header(width: u64, height: u64, filtered: bool, first_partition: u6
 }
 
 /// The modes of a pass as tokens, `VP8CodeIntraModes`.
-pub struct Modes {
+struct Modes {
     tokens: Vec<i16>
     /// The tokens of one macroblock: at most 1 + 16 * 7 + 3, and eight are stored at a time. Indexes are cut to 127.
     fresh: [i16; 136]
@@ -84,10 +84,10 @@ priv fn mode_tokens() -> [[i16; 8]; 1024] {
     out
 }
 
-pub fn Modes.new() -> Modes { Modes { tokens: [], fresh: [0; 136], above: [], left: [0; 4] } }
+fn Modes.new() -> Modes { Modes { tokens: [], fresh: [0; 136], above: [], left: [0; 4] } }
 
 /// Outside the picture every mode counts as 0.
-pub fn Modes.begin(mut m: Modes, across: u64) {
+fn Modes.begin(mut m: Modes, across: u64) {
     m.tokens.clear()
     m.above.clear()
     for _ in 0..across { m.above.push([0; 4]) }
@@ -95,7 +95,7 @@ pub fn Modes.begin(mut m: Modes, across: u64) {
 
 /// Adds macroblock `x` of a row, in the order of `Tokens.add`.
 @overflow(wrap)
-pub fn Modes.add(mut m: Modes, x: u64, block: Block) {
+fn Modes.add(mut m: Modes, x: u64, block: Block) {
     if x == 0 { m.left = [0; 4] }
     let to: u64 = 0
     put_fixed(145, !block.by_fours, mut m.fresh, mut to)

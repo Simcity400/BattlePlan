@@ -4,7 +4,7 @@ namespace codec.webp.vp8
 ///
 /// A level is written by a tree. Its nodes ask: 0 is there anything more, 1 is it not zero, 2 above one, 3 above four, 4 above two,
 /// 5 is it four, 6 above ten, 7 above six, 8 above 34, 9 above 18, 10 above 66. Bits with fixed odds and the sign follow.
-pub struct Tokens {
+struct Tokens {
     pub all: Vec<i16>
     /// Up to here they are in the counts of the odds.
     counted: u64
@@ -77,10 +77,10 @@ priv fn Shapes.fixed(mut s: Shapes, i: u64, odds: u32, one: bool) {
     s.length[i] += 1
 }
 
-pub fn Tokens.new() -> Tokens { Tokens { all: [], counted: 0, seen: [0; 2048], fresh: [0; 8200], above: [], left: 0 } }
+fn Tokens.new() -> Tokens { Tokens { all: [], counted: 0, seen: [0; 2048], fresh: [0; 8200], above: [], left: 0 } }
 
 /// Begins a pass over a picture of `across` macroblocks in a row.
-pub fn Tokens.begin(mut t: Tokens, across: u64) {
+fn Tokens.begin(mut t: Tokens, across: u64) {
     t.all.clear()
     t.counted = 0
     t.above.clear()
@@ -89,7 +89,7 @@ pub fn Tokens.begin(mut t: Tokens, across: u64) {
 
 /// Adds macroblock `x` of a row, `RecordTokens`. The rows come from the top down, and each from the left.
 @overflow(wrap)
-pub fn Tokens.add(mut t: Tokens, x: u64, block: Block) {
+fn Tokens.add(mut t: Tokens, x: u64, block: Block) {
     if x == 0 { t.left = 0 }
     let above = t.above[x]
     let filled = block.filled
@@ -165,12 +165,6 @@ priv fn add_blocks(blocks: [i16], kind: u64, up: u32, back: u32, mut out: [i16; 
     to
 }
 
-/// The odds of the bits that say how far a level lies above the least of its class, `VP8Cat3` to `VP8Cat6`.
-priv const Tokens.ABOVE: [[u8; 11]; 4] = [
-    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0], [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0], [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0]
-    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]
-]
-
 /// A level above ten or below minus ten: the first (0) to last (3) class of those.
 @inline(never) @overflow(wrap)
 priv fn add_large(level: i16, class: u64, node_0: i16, mut out: [i16; 8200], at: u64) -> u64 {
@@ -181,7 +175,7 @@ priv fn add_large(level: i16, class: u64, node_0: i16, mut out: [i16; 8200], at:
     let rest = level.to_i32().unsigned_abs() - 3 - (8u32 << class.to_u32())
     let bits: u64 = if class == 3 { 11 } else { 3 + class }
     for i in 0..bits {
-        put(token(Weights.FIXED + Tokens.ABOVE[class & 3][i].to_u32(), false), ((rest >> (bits - 1 - i).to_u32()) & 1) != 0, mut out, mut to)
+        put(token(Weights.FIXED + codec.webp.vp8.choice.WITHIN[2 + (class & 3)][i].to_u32(), false), ((rest >> (bits - 1 - i).to_u32()) & 1) != 0, mut out, mut to)
     }
     put(token(Weights.FIXED + 128, false), level < 0, mut out, mut to)
     to
@@ -197,7 +191,7 @@ priv fn put(zero: i16, one: bool, mut out: [i16; 8200], mut to: u64) {
 /// where a count is halved: that one place is then counted through token by token. So this is called once a row and not only when the
 /// odds are wanted.
 @overflow(wrap)
-pub fn Tokens.count(mut t: Tokens, mut odds: Odds) {
+fn Tokens.count(mut t: Tokens, mut odds: Odds) {
     for slot in 0u64..96 {
         let s: [u32; 16] = [0; 16]
         let any: u32 = 0
@@ -242,7 +236,7 @@ priv fn counted_through(tokens: [i16], place: u64, before: u32) -> u32 {
 
 /// What all tokens cost with these weights, in 256ths of a bit, `VP8EstimateTokenSize`.
 @overflow(wrap)
-pub fn Tokens.cost(t: Tokens, weights: Weights) -> u64 {
+fn Tokens.cost(t: Tokens, weights: Weights) -> u64 {
     let costs: [u16; 4096] = [0; 4096]
     for place in 0u64..2048 {
         let odds = (weights.pairs[2 * place] & 255).to_u64()

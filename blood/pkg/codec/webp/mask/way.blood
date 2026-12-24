@@ -63,8 +63,7 @@ fn Way.new() -> Way {
 }
 
 /// Finds the way for an image with these matches. `tokens` is the simpler way and `counts` a place to count it.
-fn Way.find(mut w: Way, im: Image, matches: Vec<Match>, tokens: Vec<Token>, cache_bits: u32, mut counts: Counts, mut out: Vec<Token>)
-needs { sys.maths.C64 } {
+fn Way.find(mut w: Way, im: Image, matches: Vec<Match>, tokens: Vec<Token>, cache_bits: u32, mut counts: Counts, mut out: Vec<Token>) {
     counts.clear(cache_bits)
     counts.add(tokens, .Some(im.width))
     let free = w.set_prices(im, counts, cache_bits)
@@ -75,7 +74,7 @@ needs { sys.maths.C64 } {
 
 /// `ConvertPopulationCountTableToBitEstimates`: what each symbol costs. A code of one symbol costs nothing.
 @overflow(wrap)
-priv fn bits_of(counts: [u32], mut bits: [u32]) needs { sys.maths.C64 } {
+priv fn bits_of(counts: [u32], mut bits: [u32]) {
     let sum: u32 = 0
     let kinds: u32 = 0
     for k in 0..counts.len() {
@@ -88,7 +87,7 @@ priv fn bits_of(counts: [u32], mut bits: [u32]) needs { sys.maths.C64 } {
 
 /// Sets the costs of pixels, lengths and distances. True if some pixel costs nothing.
 @overflow(wrap)
-priv fn Way.set_prices(mut w: Way, im: Image, counts: Counts, cache_bits: u32) -> bool needs { sys.maths.C64 } {
+priv fn Way.set_prices(mut w: Way, im: Image, counts: Counts, cache_bits: u32) -> bool {
     let main: [u32; 1304] = [0; 1304]
     let high: [u32; 16] = [0; 16]
     let far: [u32; 40] = [0; 40]

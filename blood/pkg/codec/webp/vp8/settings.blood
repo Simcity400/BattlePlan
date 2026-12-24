@@ -1,7 +1,7 @@
 namespace codec.webp.vp8
 
 /// The quantiser of one pass and all that follows from it, `VP8SetSegmentParams` for one segment.
-pub struct Settings {
+struct Settings {
     /// `quant_`, 0 to 127.
     pub index: u32
     /// The filter level before `Chooser.sharpest` is looked at, see `filter_level_for`.
@@ -82,7 +82,7 @@ priv const STEP_AMONG_FIRST: [u16; 128] = [
 ]
 
 /// `quality` is 0 to 100, also a broken number between two passes of the search for a size. `filter_strength` is 0 or 60.
-pub fn Settings.new(quality: f32, filter_strength: u32) -> Settings {
+fn Settings.new(quality: f32, filter_strength: u32) -> Settings {
     let index: u64 = 0
     while index < 127 && quality < LEAST_QUALITY[index] { index += 1 }
     Settings.at(index, filter_strength)
@@ -125,7 +125,7 @@ fn Settings.at(index: u64, filter_strength: u32) -> Settings {
 
 /// The filter level of the whole picture, `VP8AdjustFilterStrength`: at least so much that it smooths the largest step between blocks without
 /// details, which is what `Chooser.sharpest` says after the last pass.
-pub fn Settings.filter_level_for(s: Settings, sharpest: u32) -> u32 { std.num.max(s.filter_level, std.num.min((sharpest * s.edge_step) >> 3, 63)) }
+fn Settings.filter_level_for(s: Settings, sharpest: u32) -> u32 { std.num.max(s.filter_level, std.num.min((sharpest * s.edge_step) >> 3, 63)) }
 
 /// The mean of sixteen steps, the first of which is another one.
 priv fn mean_step(first: u32, others: u32) -> i32 { ((first + 15 * others + 8) >> 4).to_i32() }

@@ -41,7 +41,7 @@ fn Whole.choose(
     let even = flat
     for mode in 0..count {
         w.price(mode, around, source, edges, s, prices)
-        floors[mode] = (w.ways[mode].price + WHOLE_NAMES[mode]).to_i64() * s.lambda_whole.to_i64()
+        floors[mode] = (w.ways[mode].price + WHOLE_MODE_BITS[mode]).to_i64() * s.lambda_whole.to_i64()
         // In a flat macroblock errors count twice, until one mode after the other has met a level that isn't a first one.
         even = even && (w.ways[mode].filled & 0xffff) == 0
         doubled[mode] = even
@@ -66,7 +66,7 @@ fn Whole.choose(
         best = WholeAnswer { mode, score, filled: w.ways[mode].filled, at, squares }
         texture = changed
     }
-    let bits = (w.ways[best.mode & 3].price + WHOLE_NAMES[best.mode & 3]) * s.lambda_mode
+    let bits = (w.ways[best.mode & 3].price + WHOLE_MODE_BITS[best.mode & 3]) * s.lambda_mode
     best.score = bits.to_i64() + 256 * (best.squares + texture).to_i64()
     best
 }
@@ -230,7 +230,7 @@ fn Whole.write(w: Whole, answer: WholeAnswer, mut made: [u8; 512], mut block: co
     }
     for b in 0..16u64 { block.luma[16 * b] = 0 }
     block.filled = answer.filled
-    block.mode_bits = WHOLE_NAMES[m].to_u32()
+    block.mode_bits = WHOLE_MODE_BITS[m].to_u32()
     pixels_down(w.seen[at][0], 0, mut made)
     pixels_down(w.seen[at][1], 256, mut made)
 }

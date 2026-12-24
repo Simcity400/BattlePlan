@@ -39,38 +39,32 @@ priv fn known() -> Vec<(u64, u64, Vec<u8>, u64, u64)> {
 }
 
 test "planes are packed as libwebp packs them" {
-    provide { sys.maths.C64 } {
-        // One room for all of them, so nothing may be left over from the plane before.
-        let room = Room.new()
-        for case in known() {
-            let packed = pack(case.2, case.0, case.1, mut room)
-            let sum: u64 = 0xcbf2_9ce4_8422_2325
-            for one in packed { sum = (sum ^ one.to_u64()).wrapping_mul(0x100_0000_01b3) }
-            assert (case.0, case.1, packed.len(), sum) == (case.0, case.1, case.3, case.4)
-        }
+    // One room for all of them, so nothing may be left over from the plane before.
+    let room = Room.new()
+    for case in known() {
+        let packed = pack(case.2, case.0, case.1, mut room)
+        let sum: u64 = 0xcbf2_9ce4_8422_2325
+        for one in packed { sum = (sum ^ one.to_u64()).wrapping_mul(0x100_0000_01b3) }
+        assert (case.0, case.1, packed.len(), sum) == (case.0, case.1, case.3, case.4)
     }
 }
 
 test "what does not get shorter is not packed" {
-    provide { sys.maths.C64 } {
-        let plane = drawn(4, 4) { _, _, chance => chance.to_u8() }
-        let packed = pack(plane, 4, 4, mut Room.new())
-        assert packed.len() == 17 && packed[0] & 3 == 0
-    }
+    let plane = drawn(4, 4) { _, _, chance => chance.to_u8() }
+    let packed = pack(plane, 4, 4, mut Room.new())
+    assert packed.len() == 17 && packed[0] & 3 == 0
 }
 
 @budget(max_heap_allocs: 1)
-priv fn with_memory_for_the_answer_only(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> needs { sys.maths.C64 } { pack(plane, width, height, mut room) }
+priv fn with_memory_for_the_answer_only(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> { pack(plane, width, height, mut room) }
 
 test "a room keeps its memory" {
-    provide { sys.maths.C64 } {
-        let room = Room.new()
-        let plane = drawn(400, 300) { x, y, chance => if (x / 8 * 5 + y / 8 * 3) % 7 < 3 || chance % 90 == 0 { 255 } else { 0 } }
-        // Lists of tokens change places, so it takes some rounds until each is long enough.
-        let first = pack(plane, 400, 300, mut room)
-        for _ in 0..4 { let _ = pack(plane, 400, 300, mut room) }
-        assert first == with_memory_for_the_answer_only(plane, 400, 300, mut room)
-    }
+    let room = Room.new()
+    let plane = drawn(400, 300) { x, y, chance => if (x / 8 * 5 + y / 8 * 3) % 7 < 3 || chance % 90 == 0 { 255 } else { 0 } }
+    // Lists of tokens change places, so it takes some rounds until each is long enough.
+    let first = pack(plane, 400, 300, mut room)
+    for _ in 0..4 { let _ = pack(plane, 400, 300, mut room) }
+    assert first == with_memory_for_the_answer_only(plane, 400, 300, mut room)
 }
 
 test "the first and the last change are found wherever they are" {
@@ -173,13 +167,25 @@ test "codes are the shortest within their limit, and libwebp's among equal ones"
 }
 
 test "logarithms change their way where libwebp's do" {
-    provide { sys.maths.C64 } {
-        let known: [(u32, u32, u64); 8] = [
-            (0, 0, 0), (255, 67061497, 17100681785), (256, 67108864, 17179869184), (4095, 100615929, 412203762300), (4097, 100666250, 412429625915)
-            (65535, 134217451, 8795940669900), (65536, 134217728, 8796093022208), (1000003, 167198152, 167198653454192)
-        ]
-        for (x, whole, times) in known {
-            assert (x, log2(x), x_log2(x)) == (x, whole, times)
-        }
+    let known: [(u32, u32, u64); 8] = [
+        (0, 0, 0), (255, 67061497, 17100681785), (256, 67108864, 17179869184), (4095, 100615929, 412203762300), (4097, 100666250, 412429625915)
+        (65535, 134217451, 8795940669900), (65536, 134217728, 8796093022208), (1000003, 167198152, 167198653454192)
+    ]
+    for (x, whole, times) in known {
+        assert (x, log2(x), x_log2(x)) == (x, whole, times)
     }
 }
+
+test "logarithms of large counts are the C runtime's" {
+    // Every 331st number up to 2^24, then those for which it rounds in its own way: a sum over both logarithms, asked of ucrtbase.dll.
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    let x: u32 = 65_536
+    while x <= 1 << 24 {
+        sum = with_logs(sum, x)
+        x += 331
+    }
+    for odd in ODD { sum = with_logs(sum, odd.unsigned_abs()) }
+    assert sum == 16227625433916756151
+}
+
+priv fn with_logs(sum: u64, x: u32) -> u64 { ((sum ^ x_log2(x)).wrapping_mul(0x100_0000_01b3) ^ log2(x).to_u64()).wrapping_mul(0x100_0000_01b3) }

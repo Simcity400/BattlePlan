@@ -2,23 +2,23 @@ namespace codec.webp.vp8
 
 /// The odds of the levels' bits and what they are made from, `VP8EncProba`. A place is 11 * (24 * kind + 3 * band + context) + node:
 /// four kinds of blocks, eight bands of places in a block, three contexts, and the eleven nodes of the tree that a level is written by.
-pub struct Odds {
+struct Odds {
     /// The chance of a zero in 256ths, as the file will tell it.
     pub now: [u8; 1056]
     /// For each place how many bits went through it (the upper half) and how many of them were ones, `stats_`.
     pub counts: [u32; 1056]
 }
 
-pub fn Odds.new() -> Odds { Odds { now: Odds.USUAL, counts: [0; 1056] } }
+fn Odds.new() -> Odds { Odds { now: Odds.USUAL, counts: [0; 1056] } }
 
 /// Begins a picture.
-pub fn Odds.clear(mut o: Odds) {
+fn Odds.clear(mut o: Odds) {
     o.now = Odds.USUAL
     o.forget()
 }
 
 /// Begins to count anew.
-pub fn Odds.forget(mut o: Odds) { o.counts = [0; 1056] }
+fn Odds.forget(mut o: Odds) { o.counts = [0; 1056] }
 
 /// What a bit costs, in 256ths of a bit.
 @inline
@@ -27,7 +27,7 @@ priv fn bit_cost(one: bool, odds: u8) -> u32 { Odds.COST[(if one { 255 - odds } 
 /// Works the odds out from the counts, `FinalizeTokenProbas`: a place gets odds of its own where that saves more than it costs to tell
 /// them. Answers what the telling costs, and whether any place left its usual odds.
 @overflow(wrap)
-pub fn Odds.settle(mut o: Odds) -> (u32, bool) {
+fn Odds.settle(mut o: Odds) -> (u32, bool) {
     let cost: u32 = 0
     let unusual = false
     for i in 0u64..1056 {
@@ -64,7 +64,7 @@ fn counted(count: u32, one: u32) -> u32 {
 }
 
 /// `VP8WriteProbas`: which odds are not the usual ones, and what they are.
-pub fn Odds.tell(o: Odds, mut head: Head) {
+fn Odds.tell(o: Odds, mut head: Head) {
     for i in 0u64..1056 {
         let own = o.now[i] != Odds.USUAL[i]
         head.bit(own, Odds.KEPT[i])

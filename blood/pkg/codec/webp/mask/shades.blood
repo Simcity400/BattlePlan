@@ -64,7 +64,7 @@ enum Form { Plain, Predicted, Palette }
 
 /// `AnalyzeEntropy`, for images that hold nothing but green: how short each form may get.
 @overflow(wrap)
-fn choose_form(plane: [u8], width: u64, height: u64, colors: u64, tile_bits: u32) -> Form needs { sys.maths.C64 } {
+fn choose_form(plane: [u8], width: u64, height: u64, colors: u64, tile_bits: u32) -> Form {
     let plain: [u32; 256] = [0; 256]
     let steps: [u32; 256] = [0; 256]
     let hashes: [u32; 256] = [0; 256]
@@ -79,7 +79,7 @@ fn choose_form(plane: [u8], width: u64, height: u64, colors: u64, tile_bits: u32
         hashes[(((value.to_u32() << 8) * 0x39c5_fba7) >> 24).to_u64()] += 1
     }
     steps[0] += 1
-    let tiles = squares(width, tile_bits) * squares(height, tile_bits)
+    let tiles = tiles_across(width, tile_bits) * tiles_across(height, tile_bits)
     let as_plain = bits_needed(plain)
     let as_predicted = bits_needed(steps) + tiles * log2(14).to_u64()
     let as_palette = bits_needed(hashes) + colors * 8 * BIT
@@ -88,7 +88,7 @@ fn choose_form(plane: [u8], width: u64, height: u64, colors: u64, tile_bits: u32
 
 /// `VP8LBitsEntropy`.
 @overflow(wrap)
-priv fn bits_needed(counts: [u32; 256]) -> u64 needs { sys.maths.C64 } {
+priv fn bits_needed(counts: [u32; 256]) -> u64 {
     let kinds: u32 = 0
     let sum: u32 = 0
     let most: u32 = 0
@@ -149,11 +149,11 @@ priv fn difference(mode: u64, plane: [u8], width: u64, at: u64) -> u32 {
 priv struct Differences { green: [u32; 256], alpha: [u32; 256] }
 
 /// `VP8LResidualImage`: chooses for each tile of `2^bits` pixels a side how its pixels are guessed.
-fn choose_guesses(plane: [u8], width: u64, height: u64, bits: u32, mut modes: Vec<u16>) needs { sys.maths.C64 } {
-    let across = squares(width, bits)
+fn choose_guesses(plane: [u8], width: u64, height: u64, bits: u32, mut modes: Vec<u16>) {
+    let across = tiles_across(width, bits)
     let all = Differences { green: [0; 256], alpha: [0; 256] }
     modes.clear()
-    for tile in 0..across * squares(height, bits) {
+    for tile in 0..across * tiles_across(height, bits) {
         let left = tile % across << bits
         let top = tile / across << bits
         let best: u64 = 0
@@ -189,7 +189,7 @@ fn choose_guesses(plane: [u8], width: u64, height: u64, bits: u32, mut modes: Ve
 /// `PredictionCostSpatialHistogram` for one channel: `PredictionCostBias` in favour of small differences, and
 /// `VP8LCombinedShannonEntropy` for the tile alone and with all tiles before it. Red and blue would add the same for every mode.
 @overflow(wrap)
-priv fn guess_cost(own: [u32; 256], all: [u32; 256]) -> i64 needs { sys.maths.C64 } {
+priv fn guess_cost(own: [u32; 256], all: [u32; 256]) -> i64 {
     let good = own[0].to_u64() * BIT
     let weight = 94 * BIT
     for k in 1..16u64 {
@@ -212,7 +212,7 @@ priv fn guess_cost(own: [u32; 256], all: [u32; 256]) -> i64 needs { sys.maths.C6
 fn guess_image(plane: [u8], width: u64, height: u64, modes: Vec<u16>, bits: u32, mut im: Image) {
     im.begin(width, height, 0)
     im.widen(24)
-    let across = squares(width, bits)
+    let across = tiles_across(width, bits)
     for at in 0..width * height {
         let mode = modes[(at / width >> bits) * across + (at % width >> bits)]
         let one = difference(mode.to_u64(), plane, width, at)

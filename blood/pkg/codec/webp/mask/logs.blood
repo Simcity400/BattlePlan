@@ -9,18 +9,17 @@ const BIT: u64 = 0x80_0000
 priv const PER_E: u64 = 12_102_203
 priv const PER_E_F64: f64 = 12102203.1615614853799343109130859375
 
-/// `VP8LFastLog2`: `log2(x)`, and 0 for 0. From 65,536 on it takes the logarithm of the C runtime. An own one would have to round as
-/// that one does, which in one of some hundred thousand numbers is not the nearest.
+/// `VP8LFastLog2`: `log2(x)`, and 0 for 0. libwebp asks the C runtime from 65,536 on; `ln` and `ODD` give what that of Windows says.
 @inline @overflow(wrap)
-fn log2(x: u32) -> u32 needs { sys.maths.C64 } { if x < 256 { LOG[(x & 255).to_u64()] } else { log2_large(x) } }
+fn log2(x: u32) -> u32 { if x < 256 { LOG[(x & 255).to_u64()] } else { log2_large(x) } }
 
 /// `VP8LFastSLog2`: `x * log2(x)`, and 0 for 0.
 @inline @overflow(wrap)
-fn x_log2(x: u32) -> u64 needs { sys.maths.C64 } { if x < 256 { X_LOG[(x & 255).to_u64()] } else { x_log2_large(x) } }
+fn x_log2(x: u32) -> u64 { if x < 256 { X_LOG[(x & 255).to_u64()] } else { x_log2_large(x) } }
 
 @inline(never) @overflow(wrap)
-priv fn log2_large(x: u32) -> u32 needs { sys.maths.C64 } {
-    if x >= 65_536 { return (PER_E_F64 * sys.maths.C64.ln(x.to_f64()) + 0.5).to_u32() }
+priv fn log2_large(x: u32) -> u32 {
+    if x >= 65_536 { return (PER_E_F64 * ln(x) + 0.5).to_u32() }
     let shift = 24 - x.leading_zeros()
     let near = LOG[((x >> shift) & 255).to_u64()] + shift * BIT.to_u32()
     if x < 4096 { return near }
@@ -29,15 +28,65 @@ priv fn log2_large(x: u32) -> u32 needs { sys.maths.C64 } {
 }
 
 @inline(never) @overflow(wrap)
-priv fn x_log2_large(x: u32) -> u64 needs { sys.maths.C64 } {
+priv fn x_log2_large(x: u32) -> u64 {
     if x >= 65_536 {
-        let wide = x.to_f64()
-        return (PER_E_F64 * wide * sys.maths.C64.ln(wide) + 0.5).to_u64()
+        let near = (PER_E_F64 * x.to_f64() * ln(x) + 0.5).to_u64()
+        for odd in ODD { if odd.unsigned_abs() == x { return if odd < 0 { near - 1 } else { near + 1 } } }
+        return near
     }
     let shift = 24 - x.leading_zeros()
     let near = LOG[((x >> shift) & 255).to_u64()] + shift * BIT.to_u32()
     x.to_u64() * near.to_u64() + PER_E * (x & ((1u32 << shift) - 1)).to_u64()
 }
+
+/// A number as the sum of two, the second too small to show in the first.
+@derive(Copy)
+priv struct Twin { high: f64, low: f64 }
+
+/// `high` is the larger one.
+priv fn Twin.of(high: f64, low: f64) -> Twin {
+    let sum = high + low
+    Twin { high: sum, low: low - (sum - high) }
+}
+priv fn Twin.ratio(a: f64, b: f64) -> Twin {
+    let q = a / b
+    Twin.of(q, (0.0 - q).fma(b, a) / b)
+}
+priv fn Twin.times(a: Twin, b: Twin) -> Twin {
+    let product = a.high * b.high
+    Twin.of(product, a.high.fma(b.high, 0.0 - product) + (a.high * b.low + a.low * b.high))
+}
+priv fn Twin.plus(a: Twin, b: Twin) -> Twin {
+    let sum = Twin.of(a.high, b.high)
+    Twin.of(sum.high, sum.low + (a.low + b.low))
+}
+
+/// The natural logarithm as the nearest `f64`: that of the power of two p below x, and 2 * (s + s^3 / 3 + s^5 / 5 ..) for s = (x - p) / (x + p).
+@cold
+priv fn ln(x: u32) -> f64 {
+    let places = 31 - x.leading_zeros()
+    let p = (1u64 << places).to_f64()
+    let s = Twin.ratio(x.to_f64() - p, x.to_f64() + p)
+    let square = s.times(s)
+    let series = Twin { high: 0.0, low: 0.0 }
+    for k in 0..30u32 { series = Twin.ratio(1.0, (59 - 2 * k).to_f64()).plus(square.times(series)) }
+    let twos = Twin { high: 0.6931471805599453, low: 2.319046813846299558e-17 }.times(Twin { high: places.to_f64(), low: 0.0 })
+    twos.plus(Twin { high: 2.0 * s.high, low: 2.0 * s.low }.times(series)).high
+}
+
+/// The numbers up to 2^24 for which the C runtime of Windows is not at the nearest `f64` and `x_log2` shows it: one more, or one less where a
+/// minus stands. `log2` never does. Beyond 2^24, in masks far larger than the app's, there may be more.
+const ODD: [i32; 121] = [
+    -650066, 1493940, 2475571, -2853913, 2958477, 3384750, 4285699, 4351395, -4371787, -4373379, 4912402, 5049787, 5304398, 5531317,
+    5658746, 5720569, 5826973, 6004744, -6035248, 6331362, 6772436, -7151905, 7267066, -7320279, -7552388, 7626164, 7759479, -8052616,
+    8233930, 8269352, 8435358, -8499578, 8539774, 8693280, -8924654, -9028067, -9408338, -9448444, -9451208, -9456442, 9478519, 9646804,
+    9725936, 9760452, 9770434, 9778399, 9846362, 9877826, 9913439, -9973067, 10203323, 10241161, 10241221, 10249416, 10412337, 10501822,
+    -10521507, 10606055, 10736745, 10830090, 10929025, 11134191, 11146997, 11362902, -11385197, -11611448, 11687289, 11747786, 11781470,
+    11812021, 11842080, 11881172, -12074326, 12199555, 12394895, 12433193, 12566225, 12724299, -12766145, 12959811, 13027965, -13219453,
+    13389828, -13515057, -13878933, 13882985, 14012067, 14065912, 14237211, 14342502, 14365129, 14371973, -14469501, -14566952, -14628984,
+    14704656, 14821333, -14850171, 14970494, 15057744, 15091104, 15116143, 15209217, -15300883, 15305666, 15446769, -15473913, 15649797,
+    15681034, 15713949, 15737509, -15910891, 15974039, 15974306, 16032711, -16169925, 16196509, -16270783, 16360360, -16432878, -16722670,
+]
 
 /// `round(BIT * log2(x))`.
 priv const LOG: [u32; 256] = [

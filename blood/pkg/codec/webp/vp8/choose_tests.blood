@@ -43,13 +43,13 @@ priv fn Digest.take(mut d: Digest, value: i64) { d.sum = (d.sum ^ value.to_u64()
 /// One number for everything that is decided about a picture. From macroblock `stale` on, new probabilities apply to "no more levels" alone.
 priv fn digest(planes: codec.webp.Planes, settings: Settings, stale: u64) -> u64 {
     let c = Chooser.new()
-    let block = Block.new()
     let d = Digest { sum: 0xcbf2_9ce4_8422_2325 }
     c.begin(planes, settings, true)
     c.reprice(odds(73), true)
     for i in 0..(planes.width + 15) / 16 * ((planes.height + 15) / 16) {
         if i == stale { c.reprice(odds(41), false) }
-        let _ = c.next(planes, 65536, mut block)
+        c.next(planes, 65536)
+        let block = c.block
         d.take(block.filled.to_i64())
         d.take(block.mode_bits.to_i64())
         d.take(block.chroma_mode.to_i64())
@@ -107,32 +107,32 @@ priv fn nearly_even() -> codec.webp.Planes {
     planes
 }
 
-test "only a macroblock with the same surroundings as the one before keeps its answer" {
+test "a macroblock with other surroundings than the one before gets an answer of its own" {
     let planes = nearly_even()
-    let c = Chooser.new()
-    let block = Block.new()
+    let (c, fresh) = (Chooser.new(), Chooser.new())
     c.begin(planes, Settings.new(75.0f32, 60), false)
+    fresh.begin(planes, Settings.new(75.0f32, 60), false)
     c.reprice(odds(73), true)
-    let again: [bool; 16] = [false; 16]
-    for i in 0..16u64 { again[i] = c.next(planes, 65536, mut block) }
-    // The sixth of the lower row differs from the fifth in nothing but the samples above on its right.
-    assert again[12] && !again[13]
-    // The first of a pass has none before it, whatever the last pass ended with.
-    c.begin(planes, Settings.new(75.0f32, 60), false)
-    assert !c.next(planes, 65536, mut block)
+    fresh.reprice(odds(73), true)
+    for i in 0..16u64 {
+        c.next(planes, 65536)
+        fresh.begun = false
+        fresh.next(planes, 65536)
+        assert c.block.luma == fresh.block.luma && c.block.filled == fresh.block.filled && c.block.mode_bits == fresh.block.mode_bits && c.made == fresh.made
+    }
 }
 
 test "naming the modes of a macroblock by fours takes no more than allowed" {
     let planes = drawn(3, 64, 64)
     let c = Chooser.new()
-    let block = Block.new()
     for most in [65536u32, 12000, 0] {
         c.begin(planes, Settings.new(90.0f32, 60), false)
         c.reprice(odds(73), true)
         let fours: u64 = 0
         let dearest: u32 = 0
         for _ in 0..16 {
-            let _ = c.next(planes, most, mut block)
+            c.next(planes, most)
+            let block = c.block
             if !block.by_fours { continue }
             fours += 1
             dearest = std.num.max(dearest, block.mode_bits - 211 - [302u32, 984, 439, 642][block.chroma_mode.to_u64()])

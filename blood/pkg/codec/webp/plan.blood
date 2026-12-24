@@ -17,10 +17,10 @@ struct Patch {
 
 /// The smallest rectangle around the pixels noted so far. `right` is 0 as long as there is none.
 @derive(Copy)
-struct Around { left: u64, right: u64 = 0, top: u64, bottom: u64 = 0 }
+struct Bounds { left: u64, right: u64 = 0, top: u64, bottom: u64 = 0 }
 
 @inline
-fn Around.note(mut a: Around, x: u64, y: u64) {
+fn Bounds.note(mut a: Bounds, x: u64, y: u64) {
     a.left = std.num.min(a.left, x)
     a.right = std.num.max(a.right, x + 1)
     a.top = std.num.min(a.top, y)
@@ -28,7 +28,7 @@ fn Around.note(mut a: Around, x: u64, y: u64) {
 }
 
 /// The file holds only even places, so the rectangle grows to the left and upwards (`SnapToEvenOffsets`).
-fn Around.snapped(a: Around) -> Rect {
+fn Bounds.snapped(a: Bounds) -> Rect {
     let x = a.left & ~1u64
     let y = a.top & ~1u64
     Rect { x, y, width: a.right - x, height: a.bottom - y }
@@ -102,7 +102,7 @@ fn Canvas.look(mut c: Canvas, rgba: [u8]) -> Option<Patch> {
         }
     }
     if c.opaque {
-        let around = Around { left: c.width, top: c.height }
+        let around = Bounds { left: c.width, top: c.height }
         if c.compare(rgba, mut around) {
             if around.right == 0 { return .None }
             c.way = .Blocks
@@ -152,7 +152,7 @@ fn all_opaque(rgba: [u8]) -> bool {
 }
 
 /// Notes what each block did since the picture before, which is opaque. False as soon as a pixel that changed isn't opaque.
-priv fn Canvas.compare(mut c: Canvas, rgba: [u8], mut around: Around) -> bool {
+priv fn Canvas.compare(mut c: Canvas, rgba: [u8], mut around: Bounds) -> bool {
     std.slice.fill(mut c.blocks, SAME)
     let stride = c.width * 4
     for y in 0..c.height {
@@ -178,7 +178,7 @@ fn seen(a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, most
 }
 
 @inline(never) @overflow(wrap)
-priv fn compare_row(old: [u8], new: [u8], mut blocks: [u8], y: u64, limit: u32, mut around: Around) -> bool {
+priv fn compare_row(old: [u8], new: [u8], mut blocks: [u8], y: u64, limit: u32, mut around: Bounds) -> bool {
     let n = std.num.min(old.len(), new.len())
     let colours = in_colours(255)
     let most = in_colours(limit.to_u8())
@@ -234,7 +234,7 @@ priv fn compare_row(old: [u8], new: [u8], mut blocks: [u8], y: u64, limit: u32, 
 
 /// Notes the columns of one row of a block. `bytes` has a bit for each byte that changed enough to be seen.
 @inline(always) @overflow(wrap)
-priv fn note_block(mut blocks: [u8], block: u64, bytes: u32, mut around: Around) -> bool {
+priv fn note_block(mut blocks: [u8], block: u64, bytes: u32, mut around: Bounds) -> bool {
     if bytes == 0 {
         if blocks[block] == SAME { blocks[block] = CLOSE }
         return false

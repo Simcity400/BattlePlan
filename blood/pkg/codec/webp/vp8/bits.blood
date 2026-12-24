@@ -4,7 +4,7 @@ namespace codec.webp.vp8
 /// `FIXED + p` always has the odds p.
 ///
 /// A TOKEN is one bit and the place of its odds: twice the place, and one more for a one.
-pub struct Weights {
+struct Weights {
     /// For each token how much of the range its bit has, in 256ths: the odds p of a zero, and 256 - p. Longer than needed, so that no index
     /// has to be checked.
     pairs: [u16; 4096]
@@ -15,7 +15,7 @@ const Weights.FIXED: u32 = 1056
 @inline
 fn token(place: u32, one: bool) -> i16 { (2 * place + (if one { 1 } else { 0 })).to_i16() }
 
-pub fn Weights.new() -> Weights {
+fn Weights.new() -> Weights {
     let w = Weights { pairs: [0; 4096] }
     for p in 0u64..256 { w.set(Weights.FIXED.to_u64() + p, p.to_u16()) }
     w
@@ -26,12 +26,12 @@ priv fn Weights.set(mut w: Weights, place: u64, p: u16) {
     w.pairs[2 * place + 1] = 256 - p
 }
 
-pub fn Weights.take(mut w: Weights, odds: [u8; 1056]) {
+fn Weights.take(mut w: Weights, odds: [u8; 1056]) {
     for place in 0u64..1056 { w.set(place, odds[place].to_u16()) }
 }
 
 /// The arithmetic coder, `VP8BitWriter`: it makes tokens into the bytes of a partition.
-pub struct Coder {
+struct Coder {
     /// All partitions one after another, up to `at`. What follows is room, which stays for the next picture.
     out: Vec<u8>
     at: u64
@@ -65,24 +65,24 @@ priv fn ranges() -> [u8; 256] {
     out
 }
 
-pub fn Coder.new() -> Coder { Coder { out: [], at: 0, start: 0, low: 0, range: 254, pending: 0 } }
+fn Coder.new() -> Coder { Coder { out: [], at: 0, start: 0, low: 0, range: 254, pending: 0 } }
 
 /// Forgets everything written.
-pub fn Coder.clear(mut c: Coder) {
+fn Coder.clear(mut c: Coder) {
     c.at = 0
     c.start = 0
 }
 
-pub fn Coder.written(c: Coder) -> [u8] { c.out[..c.at] }
+fn Coder.written(c: Coder) -> [u8] { c.out[..c.at] }
 
 /// Leaves bytes free for what is known only later.
-pub fn Coder.skip(mut c: Coder, bytes: u64) {
+fn Coder.skip(mut c: Coder, bytes: u64) {
     c.reserve()
     c.at += bytes
     c.start = c.at
 }
 
-pub fn Coder.write(mut c: Coder, tokens: [i16], weights: Weights) {
+fn Coder.write(mut c: Coder, tokens: [i16], weights: Weights) {
     let from: u64 = 0
     while from < tokens.len() {
         let to = std.num.min(from + Coder.BATCH, tokens.len())
@@ -156,7 +156,7 @@ priv fn Coder.drain(mut c: Coder) {
 
 /// Ends the partition as `VP8BitWriterFinish` does; the next one begins behind it. The zeros push out everything that matters, so the last
 /// byte is always 0, and nothing is left of the bytes of 255 that the library holds back until it knows that no carry comes.
-pub fn Coder.finish(mut c: Coder, weights: Weights) {
+fn Coder.finish(mut c: Coder, weights: Weights) {
     c.reserve()
     c.drain()
     let zeros: [i16; 17] = [token(Weights.FIXED + 128, false); 17]

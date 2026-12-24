@@ -3,12 +3,12 @@ namespace codec.webp
 
 /// What changed since the picture before if that stays (`over`), and if its rectangle is cleared first (`anew`). Blending only works where
 /// every one of these pixels is opaque.
-priv struct Changes { over: Around, over_blends: bool, anew: Around, anew_blends: bool }
+priv struct Changes { over: Bounds, over_blends: bool, anew: Bounds, anew_blends: bool }
 
 /// `SetFrame` for both ways to go on.
 @inline(never)
 fn Canvas.look_exactly(mut c: Canvas, rgba: [u8]) -> Option<Patch> {
-    let none = Around { left: c.width, top: c.height }
+    let none = Bounds { left: c.width, top: c.height }
     let changes = Changes { over: none, over_blends: true, anew: none, anew_blends: true }
     let first = c.before.width == 0
     let b = c.before
@@ -31,7 +31,7 @@ fn Canvas.look_exactly(mut c: Canvas, rgba: [u8]) -> Option<Patch> {
 }
 
 /// Where nothing changed or shows, libwebp stores one pixel.
-priv fn Around.or_a_dot(a: Around) -> Rect { if a.right == 0 { DOT } else { a.snapped() } }
+priv fn Bounds.or_a_dot(a: Bounds) -> Rect { if a.right == 0 { DOT } else { a.snapped() } }
 
 /// One row. The rectangle before covers it from `enter` to `leave`.
 @inline(never) @overflow(wrap)

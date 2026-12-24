@@ -12,7 +12,7 @@ namespace parity_x8
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, sys.maths.C64, times.C } {
+    provide { std.sys.Host, std.tasks.PoolTasks, times.C } {
         let args = std.os.args()
         let mode: str = if args.is_empty() { "" } else { args[0] }
         try {
@@ -32,7 +32,7 @@ pub fn main() -> u8 {
 }
 
 /// Every answer is in the file before the next case begins, so that a trap shows the case that made it.
-priv fn answer_all(cases: str, out: str, planes: bool, threads: u64) needs { sys.maths.C64, std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+priv fn answer_all(cases: str, out: str, planes: bool, threads: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let lines = lines_of(cases)?
     let file = std.sys.Fs.open(out, .Truncate) catch { _ => fail Failure { text: "cannot write $out" } }
     defer std.sys.Fs.close_quiet(move file)
@@ -47,7 +47,7 @@ priv fn answer_all(cases: str, out: str, planes: bool, threads: u64) needs { sys
     }
 }
 
-priv fn write_all(cases: str, folder: str) needs { sys.maths.C64, std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+priv fn write_all(cases: str, folder: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let lines = lines_of(cases)?
     for index in 0..lines.len() {
         let (film, settings) = case(lines[index], 1)?

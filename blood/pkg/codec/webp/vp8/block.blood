@@ -3,7 +3,7 @@ namespace codec.webp.vp8
 
 /// What was chosen for one macroblock: all that the bits of the file are made of. `Chooser` fills it, `pack` writes it down.
 /// Levels stand in the order of the file (zigzag).
-pub struct Block {
+struct Block {
     /// The luma goes block by block with sixteen modes; otherwise as a whole with the mode in `luma_modes[0]`.
     pub by_fours: bool
     pub luma_modes: [u8; 16]
@@ -20,6 +20,6 @@ pub struct Block {
     pub mode_bits: u32
 }
 
-pub fn Block.new() -> Block {
+fn Block.new() -> Block {
     Block { by_fours: false, luma_modes: [0; 16], chroma_mode: 0, first: [0; 16], luma: [0; 256], chroma: [0; 128], filled: 0, mode_bits: 0 }
 }

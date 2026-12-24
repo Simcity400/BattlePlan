@@ -24,9 +24,10 @@ struct Room {
 fn Room.new() -> Room { Room { vp8: vp8.Room.new(), mask: mask.Room.new(), watched: false, seen: [] } }
 
 /// The bodies of a picture's `ALPH` chunk, nothing if all of it is opaque, and of its `VP8 ` chunk.
-fn Planes.pack(planes: Planes, how: How, blend: bool, stop: std.sync.Atomic<bool>, mut room: Room) -> (Vec<u8>, Vec<u8>) needs { sys.maths.C64 } fails { codec.Refused } {
+fn Planes.pack(planes: Planes, how: How, blend: bool, stop: std.sync.Atomic<bool>, mut room: Room) -> (Vec<u8>, Vec<u8>) fails { codec.Refused } {
     if room.watched { room.seen.push(planes.clone()) }
     let image = vp8.pack(planes, how.quality, how.frame_bytes, if blend { 0 } else { FILTER }, stop, mut room.vp8)?
+    if is_set(stop) { fail codec.Refused { why: "stopped" } }
     let alpha = if planes.sheer { mask.pack(planes.a[..planes.width * planes.height], planes.width, planes.height, mut room.mask) } else { [] }
     (move alpha, move image)
 }
@@ -50,7 +51,7 @@ fn Film.new(width: u64, height: u64, how: How) -> Film {
     Film { canvas: Canvas.new(width, height, how.quality), file: File { width, height, shots: [] }, how, room: Room.new(), spare: [], out: 0, last_ms: -1, refused: false }
 }
 
-fn Film.add(mut film: Film, rgba: [u8], at_ms: i32, with: Option<Crew>) needs { sys.maths.C64 } fails { codec.Refused } {
+fn Film.add(mut film: Film, rgba: [u8], at_ms: i32, with: Option<Crew>) fails { codec.Refused } {
     if at_ms <= film.last_ms { fail codec.Refused { why: "TimestampMustBeHigherThanPrevious($at_ms, ${film.last_ms})" } }
     let wanted = film.canvas.width * film.canvas.height * 4
     if rgba.len() != wanted { fail codec.Refused { why: "BufferSizeFailed($wanted, ${rgba.len()})" } }
@@ -69,7 +70,7 @@ fn Film.add(mut film: Film, rgba: [u8], at_ms: i32, with: Option<Crew>) needs { 
 }
 
 /// The file, once every picture is packed.
-fn Film.end(mut film: Film, end_ms: i32, with: Option<Crew>) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } {
+fn Film.end(mut film: Film, end_ms: i32, with: Option<Crew>) -> Vec<u8> fails { codec.Refused } {
     if film.last_ms == -1 { fail codec.Refused { why: "NoFramesAdded" } }
     if end_ms < film.last_ms { fail codec.Refused { why: "TimestampMustBeEqualOrHigherThanPrevious($end_ms, ${film.last_ms})" } }
     if with is .Some(crew) { while film.out > 0 { film.wait_for_one(crew) } }
@@ -99,7 +100,7 @@ priv fn Film.stay_until(mut film: Film, at_ms: i32) fails { codec.Refused } {
 }
 
 /// Only one set of planes was ever needed, because a picture that isn't stored takes none: it still holds the one picture.
-priv fn Film.still(mut film: Film, with: Option<Crew>) -> Option<File> needs { sys.maths.C64 } fails { codec.Refused } {
+priv fn Film.still(mut film: Film, with: Option<Crew>) -> Option<File> fails { codec.Refused } {
     if with is .Some(crew) { film.file.as_still(mut film.canvas, mut film.spare[0], film.how, crew.stop, mut film.room)? } else {
         let never = std.sync.Atomic.new(false)
         film.file.as_still(mut film.canvas, mut film.spare[0], film.how, never, mut film.room)?
@@ -107,7 +108,7 @@ priv fn Film.still(mut film: Film, with: Option<Crew>) -> Option<File> needs { s
 }
 
 /// Planes for the next picture. Waits while one picture more than there are threads is under way.
-priv fn Film.free_planes(mut film: Film, with: Option<Crew>) -> Planes needs { sys.maths.C64 } {
+priv fn Film.free_planes(mut film: Film, with: Option<Crew>) -> Planes {
     if with is .Some(crew) {
         while next_waiting(crew.done) is .Some(job) { film.take_back(move job) }
         while film.spare.is_empty() && film.out > crew.threads { film.wait_for_one(crew) }
@@ -116,7 +117,7 @@ priv fn Film.free_planes(mut film: Film, with: Option<Crew>) -> Planes needs { s
 }
 
 /// Hands a picture to the crew. Whoever is alone packs it now.
-fn Film.pass_on(mut film: Film, move job: Job, with: Option<Crew>) needs { sys.maths.C64 } {
+fn Film.pass_on(mut film: Film, move job: Job, with: Option<Crew>) {
     film.out += 1
     if with is .Some(crew) {
         let left: Option<Job> = if crew.threads > 1 { offer(crew.jobs, move job) } else { .Some(move job) }
@@ -128,7 +129,7 @@ fn Film.pass_on(mut film: Film, move job: Job, with: Option<Crew>) needs { sys.m
 }
 
 /// Never idle and never spinning: takes a packed picture, or packs one that waits, or sleeps until a helper is done with one.
-fn Film.wait_for_one(mut film: Film, crew: Crew) needs { sys.maths.C64 } {
+fn Film.wait_for_one(mut film: Film, crew: Crew) {
     if next_waiting(crew.done) is .Some(job) { film.take_back(move job) }
     else if next_waiting(crew.jobs) is .Some(job) { film.pack_here(move job, crew.stop) }
     else if next_of(crew.done) is .Some(job) { film.take_back(move job) }
@@ -139,7 +140,7 @@ fn Film.wait_for_one(mut film: Film, crew: Crew) needs { sys.maths.C64 } {
     }
 }
 
-priv fn Film.pack_here(mut film: Film, move job: Job, stop: std.sync.Atomic<bool>) needs { sys.maths.C64 } {
+priv fn Film.pack_here(mut film: Film, move job: Job, stop: std.sync.Atomic<bool>) {
     let mine = move job
     mine.pack(stop, mut film.room)
     film.take_back(move mine)

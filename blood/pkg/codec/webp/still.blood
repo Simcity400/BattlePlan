@@ -4,7 +4,7 @@
 namespace codec.webp
 
 /// The still file, if it is smaller than the film `file` with its one picture. `planes` hold that picture and are overwritten.
-fn File.as_still(file: File, mut canvas: Canvas, mut planes: Planes, how: How, stop: std.sync.Atomic<bool>, mut room: Room) -> Option<File> needs { sys.maths.C64 } fails { codec.Refused } {
+fn File.as_still(file: File, mut canvas: Canvas, mut planes: Planes, how: How, stop: std.sync.Atomic<bool>, mut room: Room) -> Option<File> fails { codec.Refused } {
     if file.width > MOST_PACKED || file.height > MOST_PACKED { fail codec.Refused { why: "a side of the canvas is too long" } }
     // Packed once more, because hardly any film comes here and all others would pay for what is kept.
     let (_, kept) = vp8.pack_and_keep(planes, how.quality, how.frame_bytes, FILTER, stop, mut room.vp8)?

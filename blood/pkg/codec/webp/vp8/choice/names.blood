@@ -2,7 +2,7 @@
 namespace codec.webp.vp8.choice
 
 /// The modes of a 4x4 block between the modes above and on the left of it: entry above << 8 | left << 4 | mode.
-const FOURS_NAMES: [i16; 4096] = spread_out(FOURS_NAMES_TIGHT)
+const FOURS_MODE_BITS: [i16; 4096] = spread_out(FOURS_MODE_BITS_TIGHT)
 priv fn spread_out(from: [i16; 1000]) -> [i16; 4096] {
     let out: [i16; 4096] = [0; 4096]
     for i in 0..1000u64 { out[((i / 100) << 8) | ((i / 10 % 10) << 4) | (i % 10)] = from[i] }
@@ -14,14 +14,14 @@ const CHEAPEST_NAME: [u8; 256] = cheapest_names()
 priv fn cheapest_names() -> [u8; 256] {
     let best: [u8; 256] = [1; 256]
     for i in 0..256u64 {
-        for mode in 2..10u64 { if FOURS_NAMES[16 * i + mode] < FOURS_NAMES[16 * i + best[i].to_u64()] { best[i] = mode.to_u8() } }
+        for mode in 2..10u64 { if FOURS_MODE_BITS[16 * i + mode] < FOURS_MODE_BITS[16 * i + best[i].to_u64()] { best[i] = mode.to_u8() } }
     }
     best
 }
 
 /// `VP8FixedCostsI16` and `VP8FixedCostsUV`: DC, TM, V and H.
-const WHOLE_NAMES: [i32; 4] = [663, 919, 872, 919]
-const CHROMA_NAMES: [i32; 4] = [302, 984, 439, 642]
+const WHOLE_MODE_BITS: [i32; 4] = [663, 919, 872, 919]
+const CHROMA_MODE_BITS: [i32; 4] = [302, 984, 439, 642]
 
 /// What saying "4x4" costs, and the least that the mode of a 4x4 block costs.
 const FOURS_HEADER: i32 = 211
@@ -31,7 +31,7 @@ const LEAST_NAME: i32 = 40
 const PENALTY: i32 = 140
 
 /// `VP8FixedCostsI4[above][left][mode]`
-priv const FOURS_NAMES_TIGHT: [i16; 1000] = [
+priv const FOURS_MODE_BITS_TIGHT: [i16; 1000] = [
     40, 1151, 1723, 1874, 2103, 2019, 1628, 1777, 2226, 2137, 192, 469, 1296, 1308, 1849, 1794, 1781, 1703, 1713, 1522,
     142, 910, 762, 1684, 1849, 1576, 1460, 1305, 1801, 1657, 559, 641, 1370, 421, 1182, 1569, 1612, 1725, 863, 1007,
     299, 1059, 1256, 1108, 636, 1068, 1581, 1883, 869, 1142, 277, 1111, 707, 1362, 1089, 672, 1603, 1541, 1545, 1291,

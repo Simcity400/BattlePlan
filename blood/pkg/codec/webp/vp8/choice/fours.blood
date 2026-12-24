@@ -25,7 +25,7 @@ fn Fours.new() -> Fours {
     }
 }
 
-/// A block to be coded: its pixels by columns, the same twice over for the pair, its `TTransform` modulo 65536, where in `FOURS_NAMES` the row for
+/// A block to be coded: its pixels by columns, the same twice over for the pair, its `TTransform` modulo 65536, where in `FOURS_MODE_BITS` the row for
 /// its neighbours begins, and the `start` of its prices.
 struct Own { columns: simd<u8, 16>, twice: [simd<i16, 8>; 4], texture: i16, named: u64, start: u32 }
 
@@ -75,7 +75,7 @@ fn Fours.choose(
             filled_left = if best.some { 1 } else { 0 }
             filled_above = (filled_above & ~(1u32 << x.to_u32())) | (filled_left << x.to_u32())
             filled = filled | (filled_left << b.to_u32())
-            names += FOURS_NAMES[own.named | (best.mode & 15)].to_i32()
+            names += FOURS_MODE_BITS[own.named | (best.mode & 15)].to_i32()
             // The score with another weight for the bits.
             total += (best.score - best.bits * (s.lambda_fours - s.lambda_mode)).to_i64()
             if total + (15 - b).to_i64() * least >= goal || names > most_name_bits.to_i32() { return false }
@@ -120,7 +120,7 @@ priv fn Fours.block(mut f: Fours, edge: Edge, own: Own, s: codec.webp.vp8.Settin
     if edge.left == plain && edge.above == plain && edge.beyond == plain { return f.one_guess(edge.corner.to_u8(), own, s, prices, at, mut luma) }
     ten_guesses(edge, mut f.guesses)
     let likely = CHEAPEST_NAME[(own.named >> 4) & 255].to_u64()
-    if may_be_still(own.columns, f.guesses[0], s.still) || may_be_still(own.columns, f.guesses[likely], s.still) {
+    if may_have_no_levels(own.columns, f.guesses[0], s.still) || may_have_no_levels(own.columns, f.guesses[likely], s.still) {
         let open: u32 = 0
         let best = best_still(f.guesses, own, s, prices, mut open)
         // One or two others that may be better are tried as a pair.
@@ -161,7 +161,7 @@ priv fn Fours.eight(mut f: Fours, own: Own, s: codec.webp.vp8.Settings, prices: 
     if (largest > std.simd.i16x8.splat(MOST)).any() { prices.repair(own.start, f.levels.sizes, largest, mut paid) }
     // A guess other than DC pays if at most three of the fifteen levels behind the first are left.
     let flat = std.simd.i16x8.select(empty > std.simd.i16x8.from_array([99, 11, 11, 11, 11, 11, 11, 11]), std.simd.i16x8.splat(-1), std.simd.i16x8.splat(0))
-    let names = std.simd.i16x8.load_slice(FOURS_NAMES, own.named) + (flat & std.simd.i16x8.splat(PENALTY.to_i16()))
+    let names = std.simd.i16x8.load_slice(FOURS_MODE_BITS, own.named) + (flat & std.simd.i16x8.splat(PENALTY.to_i16()))
     // A way that is further off than its marks can say counts as just that far. It can't win against one that isn't.
     let off = std.simd.i16x8.select(far_off(marks.squares), std.simd.i16x8.splat(FAR), marks.squares + changed(marks.texture, s))
     let low = std.simd.i32x4.load_slice(paid, 0) + low_numbers(names)
@@ -260,7 +260,7 @@ priv fn Fours.pair(
     mut f: Fours, first: u64, second: u64, own: Own, s: codec.webp.vp8.Settings, prices: Prices, at: u64, mut best: Best, mut luma: [i16; 256]
 ) {
     let modes = [first & 15, second & 15]
-    let names = [FOURS_NAMES[own.named | modes[0]].to_i32(), FOURS_NAMES[own.named | modes[1]].to_i32()]
+    let names = [FOURS_MODE_BITS[own.named | modes[0]].to_i32(), FOURS_MODE_BITS[own.named | modes[1]].to_i32()]
     if (std.num.min(names[0], names[1]) + prices.least) * s.lambda_fours > best.score { return }
     let filled: u32 = 0
     let far = f.pair_distances(both_lanes(f.guesses[modes[0]], f.guesses[modes[1]]), own, s, mut filled)
@@ -328,8 +328,8 @@ priv fn Fours.write_way(f: Fours, way: u64, at: u64, mut luma: [i16; 256]) -> [u
 @inline(never) @overflow(wrap)
 priv fn Fours.one_guess(mut f: Fours, value: u8, own: Own, s: codec.webp.vp8.Settings, prices: Prices, at: u64, mut luma: [i16; 256]) -> Best {
     let other = CHEAPEST_NAME[(own.named >> 4) & 255].to_u64()
-    let first = FOURS_NAMES[own.named].to_i32()
-    let second = FOURS_NAMES[own.named | other].to_i32()
+    let first = FOURS_MODE_BITS[own.named].to_i32()
+    let second = FOURS_MODE_BITS[own.named | other].to_i32()
     let guess = std.simd.u8x16.splat(value)
     if (own.columns == guess).all() {
         second += PENALTY
