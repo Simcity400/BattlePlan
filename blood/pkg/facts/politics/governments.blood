@@ -155,10 +155,12 @@ priv fn votes_of(tables: facts.kit.Tables, id: u32) -> Option<Votes> {
     let interval = politics.number(VOTE_INTERVAL, row)
     let .Some(votes) = politics.number(VOTES, row) else { return .Some(Votes { last: .Err(VOTES_UNRECORDED), next: .Err(VOTES_UNRECORDED), interval }) }
     if votes == 0 { return .None }
-    let owns: Option<bool> = if !counters.complete() { .None } else if counters.find(0, id.to_u64()) is .Some(own) { .Some((counters.number(OWNED_STATES, own) ?? 0) > 0) } else { .None }
+    // Of counters that are there in part, those that were read in this hour count.
+    let owns: Option<bool> = .None
+    if counters.find(0, id.to_u64()) is .Some(own) { if counters.witnessed(own) { owns = .Some((counters.number(OWNED_STATES, own) ?? 0) > 0) } }
     let .Some(has_land) = owns else {
         let why: str = if counters.complete() { OWNED_UNRECORDED } else { counters.refusal().why }
-        return .Some(Votes { last: .Err(why), next: .Err(why.clone()), interval })
+        return .Some(Votes { last: .Err(why.clone()), next: .Err(why), interval })
     }
     if !has_land { return .None }
     let .Some(last) = politics.small_number(LAST_VOTE, row) else { return .Some(Votes { last: .Err(LAST_UNRECORDED), next: .Err(LAST_UNRECORDED), interval }) }
