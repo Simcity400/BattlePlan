@@ -1,4 +1,4 @@
-/// Makes the ground's pictures on the card, reads them back, and counts what the load costs.
+/// Makes the ground's pictures on the card and reads them back.
 namespace parity_m1
 
 /// The formats as the Rust side prints them.
@@ -38,7 +38,7 @@ priv fn back(mut card: wgpu.Card, name: str, picture: map.base.CardPicture, mut 
     out.put(name, std.bytes.Bytes.into_vec(move whole))
 }
 
-priv fn opened() -> wgpu.Card needs { All } fails { Broken } {
+fn opened() -> wgpu.Card needs { All } fails { Broken } {
     wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
 }
 
@@ -82,25 +82,6 @@ priv fn relief_back(mut card: wgpu.Card, basis: map.world.Basis, parts: map.worl
     let warnings: Vec<str> = []
     notes.shaders.for_each { line => if line.contains("map/terrain/") { warnings.push(line.clone()) } }
     out.lines("relief warnings", warnings)
-}
-
-/// What each reader of the basis costs, and what the ground's pictures do.
-fn times(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, spent: u64, mut out: Out) needs { All } fails { Broken } {
-    let lines = ["basis: ${spent / 1000} us of processor time in all"].to_vec()
-    for (what, cost) in map.world.costs_apart(basis.layers(), ask, shaders) catch { content.Failure { why, .. } => fail Broken { why } } { lines.push("alone, $what: $cost us") }
-    for cost in basis.costs { lines.push("${cost.what}: ${cost.cycles / 1000} thousand cycles") }
-    let card = opened()?
-    let uploads = map.base.Uploads.new(card)
-    let begun = sys.process.Native.process_ns()
-    let notes: Vec<str> = []
-    let made: Option<map.world.Relief> = try map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads, mut notes)
-    lines.push("relief: ${(sys.process.Native.process_ns() - begun) / 1000} us of processor time in all, ${uploads.bytes} bytes to the card")
-    let sent = try uploads.send(mut card)
-    if made is .Some(relief) { relief.release() }
-    card.close()
-    if sent is .Err(fault) { fail Broken { why: fault.why.clone() } }
-    for line in lines { std.sys.Stdio.eprintln(line) }
-    out.lines("times", lines)
 }
 
 /// Pictures out of the same row of numbers as on the Rust side.
@@ -221,7 +202,8 @@ priv fn beside_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
     let hand = card.again()
     let arrivals = std.sync.Channel.unbounded<map.world.Arrival>()
     let (drawn, failed): (u64, Option<str>) = (0, .None)
-    let (why, _) = map.world.beside({ => loaded(map.world.LoadGiven { basis, card: hand, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, arrivals) }, { =>
+    let steps = [map.world.Step.Audit, map.world.Step.Relief]
+    let (why, _) = map.world.beside({ => loaded(steps, map.world.LoadGiven { basis, card: hand, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, arrivals) }, { =>
         loop {
             // The pictures of the map go on meanwhile; the parts that arrived are put in between two of them.
             if (try a_picture(mut card, drawn)) is .Err(fault) { failed = .Some(fault.why.clone()) }
@@ -242,11 +224,14 @@ priv fn beside_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
     if failed is .Some(own) { fail Broken { why: own.clone() } }
     std.sys.Stdio.eprintln("$drawn pictures were sent while the ground was loaded")
     if drawn < 2 { fail Broken { why: "nothing was drawn meanwhile" } }
+    // What a part says of itself reaches the list of what a person should hear.
+    let told = parts.world(basis).told()
+    for line in map.world.shader_audit(basis) catch { content.Failure { why, .. } => fail Broken { why } } { if !told.contains(line) { fail Broken { why: "nobody hears: $line" } } }
     relief_back(mut card, basis, parts, mut out)?
 }
 
-priv fn loaded(given: map.world.LoadGiven, arrivals: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { map.world.Loading, map.world.PartReader } {
-    let read = try map.world.read_parts(given, [.Relief], arrivals)
+priv fn loaded(steps: [map.world.Step], given: map.world.LoadGiven, arrivals: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { map.world.Loading, map.world.PartReader } {
+    let read = try map.world.read_parts(given, steps, arrivals)
     arrivals.close()
     if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
 }

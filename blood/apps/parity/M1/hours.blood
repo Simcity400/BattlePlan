@@ -31,7 +31,7 @@ fn some(count: u64, every: u64, hour: i32) -> Vec<u64> {
 
 /// The frames of one hour. Every rule gets one with the columns of its own lists and nothing else, so that a list that lacks a column
 /// shows: `asked` alone holds what the questions themselves look at.
-priv struct Frames {
+struct Frames {
     asked: record.derive.Frame
     countries: record.derive.Frame
     mines: record.derive.Frame
@@ -46,10 +46,11 @@ priv struct Frames {
     templates: record.derive.Frame
     movement: record.derive.Frame
     resources: record.derive.Frame
+    words: record.derive.Frame
     board: Board
 }
 /// Those of the division panel, which are asked a second time with made-up rows.
-priv struct Board {
+struct Board {
     asked: record.derive.Frame
     identity: record.derive.Frame
     at_war: record.derive.Frame
@@ -87,7 +88,7 @@ priv fn Hours.frames(hours: Hours) -> Frames needs { record.file.Reading, std.ta
         asked: hours.frame([ASKED]), countries: hours.frame([map.base.sight.COUNTRY_READS]), mines: hours.frame([map.base.sight.MINE_READS]), viewer: hours.frame([map.base.sight.VIEWER_READS])
         wars: hours.frame([map.base.sight.WAR_TABLE_READS]), native: hours.frame([map.base.sight.NATIVE_READS]), relations: hours.frame([families, RELATIONS]), subjects: hours.frame([map.base.sight.INHERITANCE_READS])
         clear: hours.frame([map.base.sight.VISION_READS, families, RELATIONS, shared, intel]), foggy: hours.frame([map.base.sight.VISION_READS, map.base.sight.FOG_READS, families, RELATIONS, BESIDE, shared, intel])
-        templates: hours.frame([map.base.sight.TEMPLATE_READS, families, RELATIONS, shared, intel]), movement: hours.frame([map.base.sight.ETA_READS, record.derive.movement.READS]), resources: hours.frame([map.base.sight.RESOURCE_READS])
+        templates: hours.frame([map.base.sight.TEMPLATE_READS, families, RELATIONS, shared, intel]), movement: hours.frame([map.base.sight.ETA_READS, record.derive.movement.READS]), resources: hours.frame([map.base.sight.RESOURCE_READS]), words: hours.frame([map.base.sight.RESOURCE_WORD_READS])
         board: Board {
             asked: hours.frame([ASKED]), identity: hours.frame([map.base.sight.IDENTITY_READS]), at_war: hours.frame([map.base.sight.AT_WAR_READS]), panel: hours.frame([map.base.sight.PANEL_READS])
             modifiers: hours.frame([map.base.sight.PANEL_READS, record.derive.modifiers.READS]), border: hours.frame([map.base.sight.BORDER_READS]), sight: hours.frame([families, RELATIONS, shared, intel])
@@ -199,7 +200,7 @@ priv fn seen_told(seen: map.base.sight.Vision, frame: record.derive.Frame, index
 }
 priv fn sight_number(own: map.base.sight.Sight) -> u8 { match own { .Full => 2, .Partial => 1, .None => 0 } }
 
-priv fn raws_of(links: record.derive.Links) -> Vec<u32> {
+fn raws_of(links: record.derive.Links) -> Vec<u32> {
     let raws: Vec<u32> = []
     links.for_each { raw, _ => raws.push(raw) }
     raws
@@ -351,7 +352,13 @@ priv fn movement(at: str, frames: Frames, own: HourContent, mut out: Out) {
 priv fn resources(at: str, frames: Frames, own: HourContent, mut out: Out) {
     let lines: Vec<str> = []
     let frame: view record.derive.Frame = frames.asked
-    match (try map.base.sight.ResourceHour.read(frames.resources, own.resources, own.types)) {
+    let read = try map.base.sight.ResourceWords.read(frames.words, own.types)
+    if read is .Err(refused) { lines.push(told_of(refused)) }
+    let .Ok(words) = read else {
+        out.lines("$at resources", lines)
+        return
+    }
+    match (try map.base.sight.ResourceHour.read(frames.resources, own.resources, words)) {
         .Err(refused) => lines.push(told_of(refused))
         .Ok(hour) => {
             for held in hour.definitions { lines.push("${held.index} ${held.token} ${held.name} ${maybe(held.icon_frame)} ${held.name_key()}") }
@@ -373,7 +380,7 @@ priv fn resources(at: str, frames: Frames, own: HourContent, mut out: Out) {
                         .Err(refused) => told_of(refused)
                         .Ok(held) => {
                             let o = held.sum
-                            "${held.nominal} ${held.delivered} ${o.full} ${o.grants} ${o.oil} ${o.infrastructure} ${o.route} ${o.local} ${o.cost} ${o.damage} ${o.temporary} ${o.efficiency} ${maybe(held.holder)} ${held.damaged} ${shown(try hour.route_kind(held.origin.country, held.origin.state))}"
+                            "${held.nominal} ${held.delivered} ${o.full} ${o.grants} ${o.oil} ${o.infrastructure} ${o.route} ${o.local} ${o.cost} ${o.damage} ${o.temporary} ${o.efficiency} ${maybe(held.holder)} ${held.damaged} ${shown(try hour.route_kind(held.origin, state))}"
                         }
                     })
                     lines.push("${hour.is_listed(state, definition)} ${maybe(hour.temporary_amount(state, definition))}")
@@ -392,7 +399,7 @@ priv fn movement_content(basis: map.world.Basis) -> map.base.sight.MovementConte
     map.base.sight.MovementContent.of(ways.map, ways.defines, basis.terrain, basis.regions)
 }
 
-priv fn hour_content(basis: map.world.Basis, words: str) -> HourContent needs { All } fails { Broken } {
+fn hour_content(basis: map.world.Basis, words: str) -> HourContent needs { All } fails { Broken } {
     let layers = basis.layers()
     let movement = movement_content(basis)?
     let adjacency = content.map.railways.RailwayAdjacency.read_with_map(layers, basis.provinces) catch { failure => fail failed(failure) }
@@ -437,8 +444,8 @@ priv fn modifier_names(path: str) -> record.derive.modifiers.ModifierNames needs
     record.derive.modifiers.ModifierNames { held: .Some(names) }
 }
 
-/// Every rule at each `RUN HOUR` of the file `hours`.
-fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: str, mut out: Out) needs { All } fails { Broken } {
+/// Every rule at each `RUN HOUR` of the file `hours`, or what they cost.
+fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: str, cost: bool, mut out: Out) needs { All } fails { Broken } {
     let own = hour_content(basis, words)?
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -448,6 +455,7 @@ fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: st
     }
     defer recording.close()
     let kept = record.hour.Kept.nothing()
+    let costs: Vec<str> = []
     let text = std.sys.Fs.read_text(hours) catch { _ => fail Broken { why: "cannot read $hours" } }
     for line in text.split("\n") {
         let pair = game.text.words(line)
@@ -459,7 +467,7 @@ fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: st
         let at = "$run $hour"
         match (try map.base.sight.CountryIndex.read(frames.countries)) {
             .Err(refused) => out.lines("$at refused", [refused.why.clone()])
-            .Ok(index) => {
+            .Ok(index) => if cost { hour_cost(at, frames, index, own, basis, mut costs) } else {
                 relations(at, frames, index, basis, mut out)
                 vision(at, frames, index, own, mut out)
                 panel(at, frames.board, index, own, mut out)
@@ -468,26 +476,8 @@ fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: st
                 resources(at, frames, own, mut out)
                 frames.board.make_up(looked) catch { record.Invalid { why } => fail Broken { why } }
                 panel("$at made-up", frames.board, index, own, mut out)
-                if std.sys.Env.var("M1_COST") is .Some(_) { cost(at, frames, index, own) }
             }
         }
     }
-}
-
-/// What an hour of sight costs: the best of five, in cycles of its thread, and pieces of memory. For the report, with M1_COST set.
-priv fn cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: HourContent) needs { All } {
-    let slots = index.tags.keys_cloned()
-    let recorded = map.base.sight.recorded_viewer(frames.viewer, index.links) catch { record.Invalid { .. } => .None }
-    let .Some(viewer) = map.base.sight.resolve(recorded, index.tags, .Recorded) else { return }
-    for fog in [true, false] {
-        let (best, pieces) = (std.u64.MAX, 0u64)
-        for _ in 0..5 {
-            let (before, begun) = (std.perf.heap_allocs(), sys.process.Native.thread_cycles())
-            let seen = try map.base.sight.Vision.read(if fog { frames.foggy } else { frames.clear }, index.links, slots, fog, viewer.clone(), .Ok(own.fog))
-            let took = sys.process.Native.thread_cycles() - begun
-            pieces = std.perf.heap_allocs() - before
-            if seen is .Ok(_) { best = std.num.min(best, took) }
-        }
-        std.sys.Stdio.eprintln("$at: sight ${if fog { "with" } else { "without" }} fog ${best / 1000} thousand cycles, $pieces pieces of memory")
-    }
+    if cost { out.lines("cost", costs) }
 }

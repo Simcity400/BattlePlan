@@ -46,6 +46,8 @@ pub struct Cells {
 }
 
 pub fn Cells.new() -> Cells { Cells { states: [], numbers: [], ends: [], heap: std.bytes.Bytes.new() } }
+/// With room for the cells of a table that has so many columns.
+pub fn Cells.with_capacity(columns: u64) -> Cells { Cells { states: Vec.with_capacity(columns), numbers: Vec.with_capacity(columns), ends: Vec.with_capacity(columns), heap: std.bytes.Bytes.new() } }
 
 pub fn Cells.clear(mut cells: Cells) {
     cells.states.clear()
@@ -79,6 +81,13 @@ pub fn Cells.push_bytes(mut cells: Cells, bytes: [u8]) {
 pub fn Cells.push_from(mut cells: Cells, plane: record.file.Plane, row: u64) {
     let state = plane.state(row)
     if state == .Value && plane.kind == .Bytes { cells.push_bytes(plane.bytes(row)) } else { cells.push(state, if state == .Value { plane.numbers[row] } else { 0 }) }
+}
+
+/// Puts another row's cell of a number column in the place of the one that is there. Whether the row has it is the same.
+@inline
+pub fn Cells.replace_number(mut cells: Cells, column: u64, state: record.file.State, number: i64) {
+    cells.states[column] = state
+    cells.numbers[column] = number
 }
 
 pub fn Cells.bytes(cells: Cells, column: u64) -> [u8] from { cells } {

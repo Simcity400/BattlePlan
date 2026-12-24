@@ -12,7 +12,7 @@ pub struct LayerGiven {
     /// The recorded values. It gives the columns that the layer named (`Layer.reads`) and refuses all others.
     pub hour: map.hour.Hour
     pub world: view map.world.World
-    pub options: view MapOptions
+    priv options: view MapOptions
     priv eye: Heights
     priv in_view: Ground
     /// Filled with what the layer asked for.
@@ -24,32 +24,45 @@ pub struct LayerGiven {
 /// What a layer has asked for besides rows. Its threads may ask side by side.
 struct Used {
     hours: map.hour.Asked
+    priv choices: std.sync.Atomic<u32>
     priv camera: std.sync.Atomic<bool>
     priv ground: std.sync.Atomic<bool>
 }
 
-fn Used.nothing() -> Used { Used { hours: map.hour.Asked.nothing(), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false) } }
+fn Used.nothing() -> Used { Used { hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false) } }
 
-/// Where a result holds: in these hours, and seen from there. None where it holds from everywhere.
-@derive(Copy)
+/// Where a result holds: in these hours, with these readings, and seen from there. None where it holds from everywhere.
 struct Holds {
     hours: map.hour.Hours
+    readings: Vec<map.hour.Reading>
     camera: Option<Heights>
     ground: Option<Ground>
+    /// The parts of the options that were asked for.
+    choices: Choices
 }
 
-fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, camera: .None, ground: .None } }
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 } } }
 
 fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
 
 fn Used.looks_at(used: Used) { used.ground.store(true, .Release) }
 
-fn Used.holds(used: Used, scene: Scene) -> Holds { Holds { hours: used.hours.hours(), camera: if used.camera.load(.Acquire) { .Some(scene.camera) } else { .None }, ground: if used.ground.load(.Acquire) { .Some(scene.ground) } else { .None } } }
+fn Used.asks(used: Used, choice: Choice) { let _ = used.choices.fetch_or(choice.bit(), .AcqRel) }
 
+/// Notes for what a result holds that was made of the scene with these questions.
+fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
+    holds.hours = used.hours.hours()
+    used.hours.readings(scene.hour, mut holds.readings)
+    holds.camera = if used.camera.load(.Acquire) { .Some(scene.camera) } else { .None }
+    holds.ground = if used.ground.load(.Acquire) { .Some(scene.ground) } else { .None }
+    holds.choices = Choices { bits: used.choices.load(.Acquire) }
+}
+
+/// Whether every question about the hour and the camera has the same answer in the scene. Other options are noticed by `Layers.look_at`.
 fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
     if holds.camera is .Some(camera) && camera != scene.camera { return false }
     if holds.ground is .Some(ground) && ground != scene.ground { return false }
-    holds.hours.hold(hour)
+    holds.hours.hold(hour) && holds.readings.all({ reading => scene.hour.reading_of(reading.table) == reading })
 }
 
 /// How high the camera stands. The layer is built anew whenever that is another height.
@@ -62,6 +75,55 @@ pub fn LayerGiven.camera(given: LayerGiven) -> Heights {
 pub fn LayerGiven.ground(given: LayerGiven) -> Ground {
     given.used.looks_at()
     given.in_view
+}
+
+// What somebody chose to see, part by part: a layer is built anew when a part is another that it asked for, and only then.
+
+pub fn LayerGiven.mode(given: LayerGiven) -> view map.modes.MapMode from { given } {
+    given.used.asks(.Mode)
+    given.options.mode
+}
+
+pub fn LayerGiven.country(given: LayerGiven) -> view Country from { given } {
+    given.used.asks(.Country)
+    given.options.country
+}
+
+/// Whether the viewing country's fog of war hides what it did not see.
+pub fn LayerGiven.fog(given: LayerGiven) -> bool {
+    given.used.asks(.Fog)
+    given.options.fog
+}
+
+pub fn LayerGiven.graphics(given: LayerGiven) -> content.settings.map_display.MapGraphics {
+    given.used.asks(.Graphics)
+    given.options.graphics
+}
+
+pub fn LayerGiven.sound(given: LayerGiven) -> bool {
+    given.used.asks(.Sound)
+    given.options.sound
+}
+
+pub fn LayerGiven.audio(given: LayerGiven) -> content.settings.map_display.MapAudio {
+    given.used.asks(.Audio)
+    given.options.audio
+}
+
+pub fn LayerGiven.overlay(given: LayerGiven) -> view Overlay from { given } {
+    given.used.asks(.Overlay)
+    given.options.overlay
+}
+
+pub fn LayerGiven.player_counters(given: LayerGiven) -> bool {
+    given.used.asks(.PlayerCounters)
+    given.options.player_counters
+}
+
+/// The province that is picked. It is another one with every click, so only a layer that draws it asks for it.
+pub fn LayerGiven.selected(given: LayerGiven) -> Option<u32> {
+    given.used.asks(.Selected)
+    given.options.selected
 }
 
 /// What one picture gives all layers alike.

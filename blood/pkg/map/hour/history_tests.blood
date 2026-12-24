@@ -264,6 +264,7 @@ priv fn in_one_go(table: TableAt, numbers: Numbers) -> str {
     let (places, cells): (Vec<u32>, Vec<i64>) = ([7, 7, 7], [])
     let rows = table.there(mut places).to_vec()
     if rows != [row.to_u32() for row in 0..table.count if table.holds(row)] { return "other rows are there" }
+    for row in [table.count + 100_000, std.u64.MAX] { if table.holds(row) || numbers.state(row).carries() || numbers.value(row) is .Some(_) { return "a row behind the last one has a cell" } }
     // From behind, and with one that the table never had.
     rows.push(table.count.to_u32() + 100_000)
     rows.reverse()
@@ -443,8 +444,6 @@ test "two runs that changed last in the same hour are compared all the same" {
         assert found.is_empty()
         // Two runs of a recording overlap, so theirs says nothing.
         now.shown = .At(moment(2, 1_500))
-        for one in mut now.tables { one.moment = .Some(moment(2, 1_500)) }
-        for column in mut now.columns { column.moment = .Some(moment(2, 1_500)) }
         differ(before.look(history), now.look(history), every, mut found)
         assert [made.rows.len() + made.ticking.len() for made in found] == rows
     }

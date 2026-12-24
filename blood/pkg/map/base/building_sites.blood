@@ -108,7 +108,7 @@ pub fn SiteSlots.of(positions: [content.map.positions.BuildingPosition], types: 
             let records = by_province.at(province)
             let (sure, unsure): (Option<u32>, Option<u32>) = (.None, .None)
             let undecided: std.BTreeSet<str> = std.BTreeSet.new()
-            for (_, at) in records {
+            for at in records {
                 let own: view Spelling = spellings[slots[at.to_u64()].spelling.to_u64()]
                 match own.holds[kind.index()] {
                     .Some(yes) => if yes && sure is .None { sure = .Some(at) }
@@ -120,7 +120,7 @@ pub fn SiteSlots.of(positions: [content.map.positions.BuildingPosition], types: 
             }
             let .Some(shown) = (if sure is .Some(_) { sure } else { unsure }) else { continue }
             let anchor: Result<IconAnchor, str> = if sure is .Some(_) { icon_anchor(queue, records, slots, spellings, mut refused) } else {
-                for (_, at) in records { if spellings[slots[at.to_u64()].spelling.to_u64()].holds[kind.index()] is .None { refused[at.to_u64()] = true } }
+                for at in records { if spellings[slots[at.to_u64()].spelling.to_u64()].holds[kind.index()] is .None { refused[at.to_u64()] = true } }
                 .Err("whether it is a listed ${kind.name()} province is undecided: ${std.text.join(undecided.to_vec_cloned(), ", ")} reaches a bucket declared more than once differently")
             }
             icons.insert(province.to_u32(), SiteIcon { state: slots[shown.to_u64()].state, anchor })
@@ -137,12 +137,12 @@ pub fn SiteSlots.of(positions: [content.map.positions.BuildingPosition], types: 
 }
 
 /// Finds the first province of a state that may have a building of the kind, and the place at which the game puts it.
-priv fn SiteSlots.find_site(mut out: SiteSlots, kind: SiteKind, state: u32, own: [(u64, u32)], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, answers: Vec<Option<bool>>, by_province: Groups, mut refused: Vec<bool>) {
+priv fn SiteSlots.find_site(mut out: SiteSlots, kind: SiteKind, state: u32, own: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, answers: Vec<Option<bool>>, by_province: Groups, mut refused: Vec<bool>) {
     if !any_listed(own, slots, spellings, kind) { return }
     let first: Option<u32> = .None
     let possible: Vec<u32> = []
     let decided = true
-    for (_, at) in own {
+    for at in own {
         let province = slots[at.to_u64()].province
         match listed(slots, spellings, kind, at) {
             .None => possible.push(at)
@@ -160,14 +160,14 @@ priv fn SiteSlots.find_site(mut out: SiteSlots, kind: SiteKind, state: u32, own:
     let walked: Vec<(u32, bool)> = []
     let maybe: Vec<(u32, u32, bool)> = []
     let answer: Option<(u32, bool)> = .None
-    for (_, at) in own {
+    for at in own {
         let held = listed(slots, spellings, kind, at)
         if held == .Some(false) { continue }
         let turn = (slots[at.to_u64()].province, held is .Some(_))
         if walked.contains(turn) { continue }
         walked.push(turn)
         let reached: Option<(u32, bool)> = .None
-        for (_, record) in by_province.at(turn.0.to_u64()) {
+        for record in by_province.at(turn.0.to_u64()) {
             let fits = answers[slots[record.to_u64()].spelling.to_u64()]
             if fits != .Some(false) {
                 reached = .Some((record, fits == .Some(true)))
@@ -200,8 +200,8 @@ priv fn SiteSlots.find_site(mut out: SiteSlots, kind: SiteKind, state: u32, own:
 
 /// Whether a place of the list is one for the kind.
 priv fn listed(slots: Vec<SiteSlot>, spellings: Vec<Spelling>, kind: SiteKind, at: u32) -> Option<bool> { spellings[slots[at.to_u64()].spelling.to_u64()].holds[kind.index()] }
-priv fn any_listed(own: [(u64, u32)], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, kind: SiteKind) -> bool {
-    for (_, at) in own { if listed(slots, spellings, kind, at) != .Some(false) { return true } }
+priv fn any_listed(own: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, kind: SiteKind) -> bool {
+    for at in own { if listed(slots, spellings, kind, at) != .Some(false) { return true } }
     false
 }
 
@@ -325,7 +325,7 @@ priv fn icon_queue(types: content.names.buildings.Buildings, kind: SiteKind) -> 
 }
 
 /// The first of a province's places that the queue names.
-priv fn icon_anchor(queue: Vec<Queued>, records: [(u64, u32)], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, mut refused: Vec<bool>) -> Result<IconAnchor, str> {
+priv fn icon_anchor(queue: Vec<Queued>, records: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, mut refused: Vec<bool>) -> Result<IconAnchor, str> {
     let answer: Option<u32> = .None
     let answer_at = queue.len()
     for at in 0..queue.len() {
@@ -345,8 +345,8 @@ priv fn icon_anchor(queue: Vec<Queued>, records: [(u64, u32)], slots: Vec<SiteSl
     if answer is .Some(record) { .Ok(.Record(slots[record.to_u64()].position)) } else { .Ok(.Province) }
 }
 
-priv fn first_named(records: [(u64, u32)], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, bucket: str) -> Option<u32> {
-    for (_, at) in records { if spellings[slots[at.to_u64()].spelling.to_u64()].bucket == bucket { return .Some(at) } }
+priv fn first_named(records: [u32], slots: Vec<SiteSlot>, spellings: Vec<Spelling>, bucket: str) -> Option<u32> {
+    for at in records { if spellings[slots[at.to_u64()].spelling.to_u64()].bucket == bucket { return .Some(at) } }
     .None
 }
 

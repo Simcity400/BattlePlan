@@ -92,7 +92,21 @@ priv fn values(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.St
         })
     }
     out.lines("shader files", shown)
+    let models: Vec<str> = []
+    models_told(basis.models() catch { content.Failure { why, .. } => fail Broken { why } }, mut models)
+    if basis.recorded_models() is .Some(recorded) { models_told(recorded, mut models) }
+    out.lines("models", models)
     out.lines("always told", map.world.ALWAYS_TOLD)
+}
+priv fn models_told(own: map.world.Models, mut lines: Vec<str>) {
+    lines.push("unreadable ${std.text.join(own.roster.unreadable, " ")}")
+    own.roster.mesh_definitions().for_each { name, definition => lines.push("mesh $name ${definition.file}") }
+    let names = own.roster.entity_names()
+    names.sort()
+    for name in names { lines.push("entity $name") }
+    for (directory, file) in [("gfx/models/units", "infantry_diffuse.dds"), ("gfx/models/look", "look.tga"), ("", "none.dds"), ("gfx/models", "sky.dds")] {
+        lines.push(match (try own.textures.resolve(directory, file)) { .Ok(path) => path.clone(), .Err(failure) => "!${failure.why}" })
+    }
 }
 priv fn hex8(byte: u8) -> str {
     let out = ""

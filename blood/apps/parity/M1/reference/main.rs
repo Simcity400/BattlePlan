@@ -1,3 +1,4 @@
+mod cost;
 mod facts;
 mod hours;
 
@@ -260,7 +261,7 @@ fn always_told() -> Vec<String> {
     [first, source].iter().flat_map(|text| text.split("warnings.push(").skip(1)).filter_map(|rest| {
         let rest = rest.trim_start().strip_prefix('"')?;
         let (told, behind) = rest.split_once('"')?;
-        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.contains('\\')).then(|| told.to_owned())
+        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.starts_with("1 2D reflection texture") && !told.contains('\\')).then(|| told.to_owned())
     }).collect()
 }
 
@@ -316,6 +317,18 @@ fn values(out: &mut Out, layers: &ResolvedLayers, rules: &content_reader_defines
         Ok(effect) => format!("{name} {} {}", effect.source.identity[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>(), effect.source.techniques.iter().map(|own| own.name.clone()).collect::<Vec<_>>().join(" ")),
         Err(why) => format!("{name} !{why}"),
     }).collect::<Vec<_>>());
+    let mut models = Vec::new();
+    for stack in [Some(shown.clone()), shown.without_overlays()].into_iter().flatten() {
+        use content_reader_mesh::mesh::MeshProducts;
+        let (roster, index) = (stack.descriptor_roster()?, stack.texture_index()?);
+        models.push(format!("unreadable {}", roster.unreadable.join(" ")));
+        models.extend(roster.mesh_definitions().iter().map(|(name, own)| format!("mesh {name} {}", own.file)));
+        let mut names: Vec<&str> = roster.entity_names().collect();
+        names.sort();
+        models.extend(names.iter().map(|name| format!("entity {name}")));
+        for (directory, file) in [("gfx/models/units", "infantry_diffuse.dds"), ("gfx/models/look", "look.tga"), ("", "none.dds"), ("gfx/models", "sky.dds")] { models.push(index.resolve(directory, file).unwrap_or_else(|why| format!("!{why}"))) }
+    }
+    out.lines("models", &models);
     out.lines("always told", &always_told());
     Ok(())
 }
@@ -426,7 +439,8 @@ fn main() {
             let done = match args[0].as_str() {
                 "basis" => read(&mut out, &args[1], &args[2], &args[3], Some(&args[5])).map(|_| ()),
                 "facts" => facts::facts(&mut out, &args[1], &args[2], &args[3]),
-                "hours" => hours::hours(&mut out, &args[1], &args[2], &args[3], &args[5], &args[6]),
+                "opening" => cost::opening(&mut out, &args[1], &args[2], &args[3]),
+                "hours" | "cost" => hours::hours(&mut out, &args[1], &args[2], &args[3], &args[5], &args[6], args[0] == "cost"),
                 "uploads" => uploads(&mut out),
                 _ => { let mut none = Out::default(); read(&mut none, &args[1], &args[2], &args[3], None).and_then(|read| relief(&mut out, &read, args[5].parse().unwrap())) }
             };

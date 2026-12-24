@@ -457,30 +457,40 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
     }
 }
 
-/// What each reader costs the whole process when nothing else runs, in microseconds of processor time: for the report of what the load
-/// does, never for a load itself.
-pub fn costs_apart(layers: content.layers.Layers, ask: LoadAsk, shaders: shade.Store) -> Vec<(str, u64)> needs { Loading } fails { content.Failure } {
+/// What a reader costs when nothing else runs: ticks of the processor's counter from its first to its last work, and microseconds of
+/// processor time of the whole process.
+pub struct ApartCost {
+    pub what: str
+    pub ticks: u64
+    pub spent: u64
+}
+priv fn apart(what: str, work: () -> ()) -> ApartCost needs { sys.process.Native } {
+    let (begun, before) = (sys.process.Native.cycle_counter(), sys.process.Native.process_ns())
+    work()
+    ApartCost { what: what.clone(), ticks: sys.process.Native.cycle_counter() - begun, spent: (sys.process.Native.process_ns() - before) / 1000 }
+}
+
+/// What each reader costs, one after the other: for the report of what the load does, never for a load itself. With what `ask.cache`
+/// keeps if `with_kept`, and without it otherwise.
+pub fn costs_apart(layers: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, with_kept: bool) -> Vec<ApartCost> needs { Loading } fails { content.Failure } {
     let decode = content.image.Decode { force_pow2_textures: false }
-    let kept = Kept.none()
-    let given = BasisGiven { layers, ask, decode, kept }
-    let costs: Vec<(str, u64)> = []
+    let costs: Vec<ApartCost> = []
+    let held: Vec<Kept> = []
+    costs.push(apart("names of what is kept", { => held.push(if with_kept { Kept.of(layers, ask) } else { Kept.none() }) }))
+    let given = BasisGiven { layers, ask, decode, kept: held[0] }
     let found = Found {}
     for at in 0..READERS {
         let reader = std.arena.Ordinal.of<Reader>(at)
-        let begun = sys.process.Native.process_ns()
-        found.take(read_first(given, reader))
-        costs.push((reader.name(), (sys.process.Native.process_ns() - begun) / 1000))
+        costs.push(apart(reader.name(), { => found.take(read_first(given, reader)) }))
     }
     if found.refused is .Some(failure) { fail failure.clone() }
     for at in 0..BEHIND {
         let what = std.arena.Ordinal.of<Behind>(at)
-        let begun = sys.process.Native.process_ns()
-        let own = read_behind(given, what, found)
-        costs.push((what.name(), (sys.process.Native.process_ns() - begun) / 1000))
-        found.take(move own)
+        let own: Vec<Found> = []
+        costs.push(apart(what.name(), { => own.push(read_behind(given, what, found)) }))
+        for one in move own { found.take(move one) }
     }
-    let begun = sys.process.Native.process_ns()
-    let effects = read_effects(layers, map.base.MapSize { width: found.ground[0].width, height: found.ground[0].height }, decode, shaders)
-    costs.push(("${effects.len()} shader files", (sys.process.Native.process_ns() - begun) / 1000))
+    let size = map.base.MapSize { width: found.ground[0].width, height: found.ground[0].height }
+    costs.push(apart("shader files", { => { let _ = read_effects(layers, size, decode, shaders) } }))
     costs
 }

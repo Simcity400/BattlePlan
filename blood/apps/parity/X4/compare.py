@@ -9,7 +9,8 @@ checkout; --wrong: PROGRAM was built from that one, and each has to be found. Wi
 
 facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
-words   walk.py over the words of every form of every program, those `facts` kept for --texts
+        With --texts it keeps the words of every form, and valid.py holds each module to the rules of SPIR-V
+words   walk.py over the words of every form of every program, those `facts` kept for --texts, and valid.py once more
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
 order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged file is made again
@@ -18,7 +19,8 @@ made    a shader file of constructs that the game doesn't use and a mod could (m
 vertices  made-up vertices in the game's layouts, packed for a stage
 draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six forms with three sets of made-up inputs, drawn by the
         Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats. Needs a card ticket, and the words that `facts`
-        keeps for --texts: loops.py looks in them for loops that might not end. --kept takes the Rust side's pictures of an earlier run
+        keeps for --texts: loops.py looks in them for loops that might not end and valid.py for broken rules, and nothing is drawn
+        that either of them finds. --kept takes the Rust side's pictures of an earlier run
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
@@ -26,6 +28,7 @@ import argparse, ast, collections, json, os, random, re, shutil, subprocess, sys
 from pathlib import Path
 
 import made
+import valid
 from loops import open_loops
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -64,10 +67,13 @@ WRONG_DRAWN = [
 # Techniques of made.py that the Rust app refuses and ours draws, each with the word of its reason.
 LOOSER = {
     "Broken": "not_declared", "More": "MissingSpecialType", "Lod": "ImageQueryLod", "Bones": "MemberOverlap", "Cover": "InvalidBuiltInType", "Nested": "invalid access Bitcast",
+    "Slot": "InvalidType",
 }
 # Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
 # makes the pipeline, which `draws` over the same files shows.
 STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
+# This one is drawn by the Rust app. Ours refuses a function beside main, over which an NVIDIA driver ended the program.
+STRICTER_DRAWN = {"NoInline": "function of its own"}
 # Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
 # value goes from corner to corner, and wgpu wants both stages to say the same.
 LOOSER_CARD = {"Persp": "shader requirements"}
@@ -287,7 +293,7 @@ def looser(theirs, ours):
             elif line.startswith("refused ") and name:
                 refusals[side].setdefault(name, line)
     wrong, away = set(), set()
-    for side, known, who in ((0, LOOSER, "the Rust app"), (1, STRICTER, "ours")):
+    for side, known, who in ((0, LOOSER, "the Rust app"), (1, {**STRICTER, **STRICTER_DRAWN}, "ours")):
         only = {name for name in refusals[side] if name not in refusals[1 - side]}
         for name in sorted(only):
             print(f"  refused by {who} alone: {name}: {refusals[side][name][:200]}")
@@ -398,9 +404,12 @@ def main():
             ours.write_bytes(b"")
             shutil.rmtree(f"{ours}.spv", ignore_errors=True)
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
+            rules = valid.told(f"{stack} {kind}", f"{ours}.spv") if args.texts else 0
             theirs, ours, others = looser(theirs, ours) if args.made else (theirs, ours, 0)
             count, found = differences(f"{stack} {kind}", ours, theirs)
             count += others
+            found["rules"] = rules
+            count += rules
         elif kind == "words":
             facts = args.work / f"{stack}-facts"
             run = subprocess.run([sys.executable, Path(__file__).with_name("walk.py"), f"{facts}.blood.spv", f"{facts}.rust.wgsl", "2"], text=True, capture_output=True, timeout=7200)
@@ -408,6 +417,8 @@ def main():
             found = collections.Counter({f"words {what}": n for what, n in ast.literal_eval(run.stdout[run.stdout.rindex("{"):run.stdout.rindex("}") + 1]).items()})
             count = run.returncode
             print(f"{'FAIL' if count else 'PASS'} {stack} words: {found['words outputs']} outputs of {found['words stages']} different pairs of stages")
+            found["rules"] = valid.told(f"{stack} {kind}", f"{facts}.blood.spv")
+            count += found["rules"]
         elif kind == "effects":
             look = [places[0], str(with_look(user, args.game, args.work)).replace("\\", "/"), *places[2:]]
             run = subprocess.run([args.rust, "effects", *look, theirs], **rust, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
@@ -426,6 +437,8 @@ def main():
             looked_at, unsafe = open_loops(args.work / f"{stack}-facts.blood", args.work / f"{stack}-facts.blood.spv")
             if unsafe or not looked_at:
                 sys.exit(f"nothing is drawn: {unsafe or 'run facts with --texts first'} could run for ever and reset the graphics card")
+            if valid.told(f"{stack} {kind}", args.work / f"{stack}-facts.blood.spv"):
+                sys.exit("nothing is drawn: a driver may end the program over a module that breaks the rules")
             if not (args.kept and theirs.exists()):
                 subprocess.run([args.rust, "draws", *places, theirs], **rust)
             subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)

@@ -315,8 +315,10 @@ priv fn tell_state(mut out: str, program: content.gui.pdxshader.program.Program,
     let raster = program.rasterizer(technique)
     let (depth, reference) = shade.depth_of(program.depth_stencil(technique), raster, .Depth24PlusStencil8)
     out.push("depth DepthStencilState { format: Depth24PlusStencil8, depth_write_enabled: Some(${depth.write}), depth_compare: Some(${compare_name(depth.compare)}), stencil: StencilState { front: ${face_text(depth.front)}, back: ${face_text(depth.back)}, read_mask: ${depth.read_mask}, write_mask: ${depth.write_mask} }, bias: DepthBiasState { constant: ${depth.bias}, slope_scale: ${debug_real(depth.bias_slope)}, clamp: ${debug_real(depth.bias_clamp)} } } $reference\n")
-    let (front, cull) = shade.faces_of(raster)
-    out.push("primitive front ${if front == .Ccw { "Ccw" } else { "Cw" }} cull ${match cull { .Front => "Some(Front)", .Back => "Some(Back)", _ => "None" }} filled ${raster.fill_mode == 2} scissor ${raster.scissor}\n")
+    // Triangles that are only wires are refused, so their faces are asked for as if they were filled.
+    let filled = (try shade.faces_of(raster)) is .Ok(_)
+    let (front, cull) = shade.faces_of(content.gui.pdxshader.RasterizerState { fill_mode: 2, ..raster }) ?? (.Ccw, .None)
+    out.push("primitive front ${if front == .Ccw { "Ccw" } else { "Cw" }} cull ${match cull { .Front => "Some(Front)", .Back => "Some(Back)", _ => "None" }} filled $filled scissor ${raster.scissor}\n")
 }
 
 /// Every form of a program that some pass of the map asks for.
@@ -375,7 +377,7 @@ priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, as
 }
 
 priv fn tell_batch(mut out: str, compiled: shade.Compiled, state: shade.State, by_hand: u32, form: str, words: Option<str>, id: u64) needs { std.sys.Fs, sys.maths.C } {
-    let made = try compiled.words(state, shade.PassAsk { targets: [], by_hand, sprites: true })
+    let made = try compiled.words(state, shade.PassAsk { targets: [], by_hand, sprites: true, streams: [compiled.vertex.facts.packed_stream()] })
     match made {
         .Err(_) => out.push("$form-batch !\n")
         .Ok(own) => {

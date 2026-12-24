@@ -7,6 +7,19 @@ compiled here. FOLDER holds dlc_load.json and the mods.
 KIND: models provinces sounds texts scripts windows sprites shaders rest bare small, and with PACK, a recording's own game facts,
       recorded-HOW with the game and alone-HOW without it, HOW being one of exact build none unproven allunproven short damaged
 All from scripts to rest need tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
+
+From blood/, with the Rust side from branch blood/C3-reference (19f46a0997 and oracle.rs as crates/content-reader-weather/examples/c3.rs):
+  python tools/boat.py build --release -p content-reader-weather --example c3 --out DIR
+  blood build parity_c3.main -o build/parity_c3.exe
+  python apps/parity/C3/compare.py --rust DIR/c3.exe --work DIR --game GAME --user FOLDER --pack PACK --blood build/parity_c3.exe
+  the same with --made: a mod made from the game's files that breaks 1,250 of them a little (every kind but small and the recorded ones)
+  the same with --wrong-tree COPY: copies blood/ with every value of WRONG in it; built there, --wrong shows that each is found
+Unit C1's comparison writes PACK. Both sides write one line for each thing.
+
+BROKEN: the files that --made breaks, and how many of a hundred. None of them gives the key names of unit C2.
+ALLOWED: lines that differ on purpose, ours and Rust's. Each has its entry in blood/parity/C3.toml.
+WRONG: wrong values, with the kind and the beginning of the lines that must show each.
+RULES: more of them, which share their lines with one of WRONG or show in none. The unit's own tests must notice all of both lists.
 """
 import argparse
 from collections import Counter
@@ -25,7 +38,6 @@ RECORDED = [f"recorded-{how}" for how in ("exact", "build", "none", "unproven", 
 KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprites", "shaders", "rest", "bare", "small"]
 
 
-# What a made-up mod breaks: the files, and how many of a hundred. None of them gives the key names of unit C2.
 BROKEN = {
     "common/autonomous_states/*.txt": 100,
     "common/scripted_localisation/*.txt": 100, "common/strategic_locations/*.txt": 100, "common/units/*names*/*.txt": 40,
@@ -37,7 +49,6 @@ BROKEN = {
     "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2,
 }
 SMALL = 300
-# Lines that differ on purpose, ours and Rust's; each has its entry in blood/parity/C3.toml.
 ALLOWED = {
     'look adds made_window GFX_made ["made_window is declared 2 times (interface/made.gui, interface/zz_more.gui); the native registry selects the kept declaration."] | Some("GFX_made")\n':
         'look adds made_window GFX_wide [] | Some("GFX_made")\n',
@@ -53,7 +64,6 @@ other = { }
 """
 
 
-# One wrong value for each file of the unit that has something to get wrong: the kind and the lines that must show it.
 WRONG = [
     ("sound/sound.blood", "volume: 1.0, priority: 1.0, source: path.clone()", "volume: 0.9, priority: 1.0, source: path.clone()", "sounds", "sound "),
     ("sound/combat_sounds.blood", "count >= combat_sound.min.to_u64()", "count > combat_sound.min.to_u64()", "sounds", "battle "),
@@ -98,7 +108,6 @@ WRONG = [
     ("map/regions.blood", "if values.len() != 2 { continue }", "if values.len() < 2 { continue }", "small", "year 2 "),
     ("weather/weather.blood", "let once = !state.looping || event.trigger_once", "let once = true", "small", "effect "),
 ]
-# More of them, which share their lines with one above or show in none: the unit's own tests must notice each, as they must all above.
 RULES = [
     ("gui/native.blood", "bool { element.kind is .Window | .Scrollbar }", "bool { element.kind is .Window }"),
     ("gui/spill.blood", "if offset + 4 > end.size {", "if offset + 8 > end.size {"),
@@ -240,7 +249,6 @@ def main():
             subprocess.run([rust, *asked_for(kind, args.game, user, args.work, theirs, args.pack, args.parts)], check=True)
         if not args.blood:
             continue
-        # An answer of an earlier run must not stand in for this one.
         ours.write_bytes(b"")
         run = subprocess.run([args.blood, *asked_for(kind, args.game, user, args.work, ours, args.pack, args.parts)])
         if run.returncode:

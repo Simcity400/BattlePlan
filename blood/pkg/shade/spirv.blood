@@ -74,6 +74,8 @@ pub struct Spirv {
     decorations: Vec<Decoration>
     /// Values from one number to before another that stand where they are, whatever order the rest comes in.
     placed: Vec<(u32, u32)> = []
+    /// Blocks, each with a value of its own that is worked out where the block ends, in this order.
+    last: Vec<(u32, u32)> = []
 }
 
 /// Words to the first operand that this code reads of an instruction, and the last one it relies on.

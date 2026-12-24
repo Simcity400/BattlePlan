@@ -54,8 +54,6 @@ struct RunTable {
     source: Source
     stands: Vec<record.hour.StandingFrom>
     truncatable: bool
-    /// What it takes to tell when the table was read.
-    refresh: record.file.Refresh
 }
 
 struct RunHistory {
@@ -69,6 +67,8 @@ struct RunHistory {
     /// For every 256th hour a mark for each lane.
     marks: Vec<Mark>
     tables: Vec<RunTable>
+    /// What it takes to tell when a table was read: the rule of every table that the run has, held here or not, and the recorder's notes.
+    rules: Vec<(record.file.TableId, record.file.Refresh)>
     notes: Result<Option<record.hour.ReadMarks>, record.file.Refused>
 }
 
@@ -81,6 +81,8 @@ pub struct History {
     pub unheld: Vec<Unheld>
     /// Which state of which recording it holds, and the columns it began with. Two histories with the same one number their eras alike.
     stamp: u64
+    /// Which recording it is of. That stays the same when the recording grows.
+    recording: u64
 }
 
 /// A table of a run that is not held.
@@ -98,7 +100,7 @@ pub const FAR_SHARE: u64 = 1
 /// The same for the columns that only a camera near the ground reads. There are many more of them, so memory counts for more.
 pub const NEAR_SHARE: u64 = 4
 
-pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], stamp: 0 } }
+pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], stamp: 0, recording: 0 } }
 
 /// Whether the history holds the column, in every run or by saying that a run lacks it.
 pub fn History.holds(history: History, column: record.file.Column) -> bool { history.lane_of(column) is .Some(_) }
@@ -154,6 +156,7 @@ priv fn History.filled(on: record.file.Recording, held: Wanted, rows: Wanted, sh
     let history = History.nothing()
     history.name_lanes(held, share)
     history.rows = MapRows.named(rows)
+    history.recording = stamped(stamped(0, on.container.digest.0), on.container.digest.1)
     let everything = history.follow(on)
     let _ = history.take(everything)
     history
@@ -364,7 +367,7 @@ pub fn History.take(mut history: History, move followed: Followed) -> bool {
     true
 }
 
-fn RunHistory.nothing() -> RunHistory { RunHistory { run: 0, first: 0, through: -1, place: .None, lanes: [], marks: [], tables: [], notes: .Ok(.None) } }
+fn RunHistory.nothing() -> RunHistory { RunHistory { run: 0, first: 0, through: -1, place: .None, lanes: [], marks: [], tables: [], rules: [], notes: .Ok(.None) } }
 
 /// Puts the eras that stay before the new ones. Their marks stay, too: a mark tells the last era that began before its hour.
 fn RunHistory.go_on_from(mut run: RunHistory, move was: RunHistory, stay: [u64]) {
@@ -443,12 +446,12 @@ priv fn History.begin_run(history: History, on: record.file.Recording, run: reco
     defer unpacker.close()
     let begun = RunHistory {
         run: run.directory.run, first: run.directory.first, through: run.directory.through, place: .Some(place), lanes: [[] for _ in history.lanes], marks: [], tables: []
-        notes: try on.read_marks(run, mut unpacker)
+        rules: [(table.table, table.refresh) for table in run.directory.tables], notes: try on.read_marks(run, mut unpacker)
     }
     for at in 0..history.tables.len() {
         let id = history.tables[at]
         let .Some(table) = run.directory.table(id) else {
-            begun.tables.push(RunTable { source: .Lacking(standing_without(on, id)), stands: [], truncatable: false, refresh: .Hourly })
+            begun.tables.push(RunTable { source: .Lacking(standing_without(on, id)), stands: [], truncatable: false })
             continue
         }
         let source: Source = .Held
@@ -461,7 +464,7 @@ priv fn History.begin_run(history: History, on: record.file.Recording, run: reco
                 unheld.push(Unheld { run: begun.run, table: name_of(id), why: "a column holds something else than this version expects" })
             }
         }
-        begun.tables.push(RunTable { source, stands: stands_of(run, table), truncatable: table.truncatable, refresh: table.refresh })
+        begun.tables.push(RunTable { source, stands: stands_of(run, table), truncatable: table.truncatable })
     }
     begun
 }

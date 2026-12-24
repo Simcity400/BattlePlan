@@ -26,7 +26,6 @@ STATES = {
     3: ("name = \"STATE_3\" manpower = many", (19, 20, 21, 22, 23, 24, 99), "add_core_of = FRA buildings = { bunker = { level = 2 allowed = { always = no } } }"),
 }
 AREAS = {1: tuple(SEA), 2: (7, 8, 9, 10, 11, 12, 13, 14, 15), 3: (16, 17, 18, 19, 20, 21, 22, 23, 24)}
-# The files of the real game that are taken along: how many of each, the shortest first, and how long they may be.
 TAKEN = [
     ("common/defines/*.lua", 9, 10 ** 6), ("common/weather.txt", 1, 10 ** 5), ("common/terrain/*.txt", 1, 10 ** 5), ("common/wargoals/*.txt", 1, 10 ** 5),
     ("common/autonomous_states/*.txt", 3, 3000), ("common/strategic_locations/*.txt", 1, 10 ** 5), ("common/scripted_localisation/*.txt", 2, 9000),
@@ -45,7 +44,6 @@ entity = { name = "made_twice" version = 1 scale = 3 }
 entity = { name = "made_twice" scale = 4 }
 '''
 AGAIN = 'guiTypes = { containerWindowType = { name = "made_window" buttonType = { name = "made_button" quadTextureSprite = "GFX_made" } } }\n'
-# Visual mods that declare a window again: in a file of their own, there after emptying the game's, in the game's, or one the game has not.
 LOOKS = {
     "adds": {"interface/zz_more.gui": AGAIN},
     "moves": {"interface/made.gui": "guiTypes = { }\n", "interface/zz_more.gui": AGAIN},
