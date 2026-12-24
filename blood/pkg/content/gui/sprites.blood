@@ -1,0 +1,211 @@
+namespace content.gui.native.sprites
+
+@derive(Eq)
+pub struct AnimationData {
+    pub mask_file: Vec<u8>
+    pub texture_file: Vec<u8>
+    pub rotation: f32
+    pub looping: bool
+    pub time: f32
+    pub delay: f32
+    pub texture_scale: [f32; 2]
+    pub rotation_offset: [f32; 2]
+    pub kind: i32
+    pub blend_mode: i32
+    pub frames: u32
+    pub trigger_frames: u32
+    pub texture_size: [i32; 2]
+}
+
+@derive(Eq)
+pub struct FrameAnimation {
+    pub seconds_per_frame: f32
+    pub looping: bool
+    pub play_on_show: bool
+    pub pause_on_loop: f32
+}
+
+@derive(Eq)
+pub struct TextSprite {
+    pub frames: u32
+    pub texture: Vec<u8>
+    pub default_animation_time: f32
+    pub effect_file: Vec<u8>
+    pub click_sound: Vec<u8>
+}
+
+@derive(Eq)
+pub enum SpriteKind {
+    Plain(Plain)
+    FrameAnimated { plain: Plain, animation: FrameAnimation }
+    Tile { plain: Plain, size: [i32; 2] }
+    MaskedShield { plain: Plain, shield: Box<MaskedShield> }
+    CorneredTile(CorneredTile)
+    Progress(Progress)
+    Text(TextSprite)
+    Resizeable(Resizeable)
+    CircularProgress(CircularProgress)
+    PieChart(PieChart)
+    LineChart(LineChart)
+}
+
+@derive(Eq, Default)
+pub struct Sprites {
+    pub sprites: Vec<SpriteFacts>
+    pub objects: Vec<ObjectFacts>
+    pub fonts: Vec<content.gui.native.fonts.FontEvent>
+    pub text_colors: Option<std.BTreeMap<u8, [f32; 4]>>
+    pub cursor_offset: Option<[i32; 2]>
+    pub selection_offset: Option<[i32; 2]>
+    pub refusals: Vec<content.gui.native.Refusal>
+    pub overlay_fallback: Option<str>
+}
+
+@derive(Eq)
+pub struct Plain {
+    pub texture: Vec<u8>
+    pub frames: i32
+    pub animations: Vec<AnimationData>
+    pub default_animation_time: f32
+    pub effect_file: Vec<u8>
+    pub transparence_check: bool
+    pub transparence_check_set: bool
+    pub click_sound: Vec<u8>
+    pub always_transparent: bool
+    pub can_be_lowres: bool
+    pub frame_direction: i32
+    pub frame_step: [f32; 2]
+    pub flip_u: bool
+    pub texture_id: i32
+    pub masking_texture: Vec<u8>
+    pub legacy_lazy_load: bool
+    pub dx_offset: [f32; 2]
+    pub anchor: [f32; 2]
+    pub stretch: f32
+    pub v_scale: f32
+    pub generate_mip_maps: bool
+}
+
+@derive(Eq, Default)
+pub struct MaskedShield {
+    pub texture1: Vec<u8>
+    pub texture2: Vec<u8>
+    pub effect_file: Vec<u8>
+    pub small: bool
+}
+
+@derive(Eq)
+pub struct CorneredTile {
+    pub frames: u32
+    pub texture: Vec<u8>
+    pub size: [i32; 2]
+    pub border: [i32; 2]
+    pub effect_file: Vec<u8>
+    pub always_transparent: bool
+    pub tiling_center: bool
+    pub animation_rate: Option<f32>
+    pub looping: bool
+}
+
+@derive(Eq)
+pub struct Progress {
+    pub texture1: Vec<u8>
+    pub texture2: Vec<u8>
+    pub size: [i32; 2]
+    pub color: [f32; 4]
+    pub color_two: [f32; 4]
+    pub effect_file: Vec<u8>
+    pub horizontal: bool
+    pub always_transparent: bool
+    pub steps: i32
+}
+
+@derive(Eq)
+pub struct Resizeable {
+    pub frames: u32
+    pub texture: Vec<u8>
+    pub size: [i32; 2]
+}
+
+@derive(Eq, Default)
+pub struct CircularProgress {
+    pub texture1: Vec<u8>
+    pub texture2: Vec<u8>
+    pub size: i32
+    pub rotation: f32
+    pub amount: f32
+}
+
+@derive(Eq, Default)
+pub struct PieChart {
+    pub size: Option<i32>
+    pub colors: Vec<[f32; 4]>
+}
+
+@derive(Eq)
+pub struct LineChart {
+    pub size: [i32; 2]
+    pub effect_file: Vec<u8>
+    pub half_width: f32
+}
+
+@derive(Eq)
+pub struct SpriteFacts {
+    pub name: Vec<u8>
+    pub load_type: u8
+    pub kind: SpriteKind
+    pub refusals: Vec<content.gui.native.Refusal>
+}
+
+@derive(Eq)
+pub struct ObjectFacts {
+    pub name: Vec<u8>
+    pub scale: f32
+    pub cull_distance_squared: f32
+    pub kind: ObjectKind
+    pub refusals: Vec<content.gui.native.Refusal>
+}
+
+@derive(Eq)
+pub enum ObjectKind {
+    Arrow(ArrowDefinition)
+    AnimatedMapText(AnimatedMapTextDefinition)
+    PdxMesh
+    PdxParticle
+}
+
+@derive(Eq)
+pub struct ArrowDefinition {
+    pub size: f32
+    pub end_at: f32
+    pub color: [f32; 4]
+    pub color_two: [f32; 4]
+    pub height: Option<f32>
+    pub arrow_type: Option<i32>
+    pub heading: f32
+    pub texture: Vec<u8>
+    pub normal: Vec<u8>
+    pub specular: Vec<u8>
+    pub overlay: Vec<u8>
+    pub effect: Vec<u8>
+}
+
+@derive(Eq)
+pub struct AnimatedMapTextDefinition {
+    pub speed: f32
+    pub text_block: content.gui.native.TextBlock
+    pub position: [f32; 3]
+    pub max_width: i32
+}
+
+pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn SpriteKind.keyword(sprite_kind: SpriteKind) -> view str from { sprite_kind } { sys.missing() }
+pub fn SpriteKind.click_sound(sprite_kind: SpriteKind) -> [u8] from { sprite_kind } { sys.missing() }
+pub fn SpriteKind.plain(sprite_kind: SpriteKind) -> Option<view Plain> from { sprite_kind } { sys.missing() }
+pub fn Sprites.get(sprites: Sprites, name: [u8]) -> Option<view SpriteFacts> from { sprites, name } { sys.missing() }
+pub fn Sprites.object(sprites: Sprites, name: [u8]) -> Option<view ObjectFacts> from { sprites, name } { sys.missing() }
+pub fn Plain.effect(plain: Plain) -> [u8] from { plain } { sys.missing() }
+pub fn Plain.frame_direction_y(plain: Plain) -> bool { sys.missing() }
+pub fn Plain.grid(plain: Plain) -> [i32; 2] { sys.missing() }
+pub fn Plain.draw_step(plain: Plain, along: [f32; 2]) -> [f32; 2] { sys.missing() }
+pub fn CorneredTile.effect(cornered_tile: CorneredTile) -> [u8] from { cornered_tile } { sys.missing() }

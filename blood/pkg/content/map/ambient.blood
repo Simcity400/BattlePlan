@@ -1,0 +1,23 @@
+namespace content.map.ambient
+
+@derive(Eq)
+pub struct AmbientObjectType {
+    pub entity: str
+    pub scale: f32
+    pub use_animation: bool
+    pub always_visible: bool
+    pub duration: f32
+    pub max_visible: i32
+    pub dlc: Option<Vec<content.parser.Item>>
+    pub objects: Vec<AmbientObject>
+}
+
+@derive(Eq)
+pub struct AmbientObject {
+    pub name: str
+    pub position: [f32; 3]
+    pub rotation: [f32; 3]
+    pub always_queued: bool
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Vec<AmbientObjectType>, Vec<str>) needs { content.Reading } fails { content.Failure } { sys.missing() }

@@ -1,0 +1,23 @@
+namespace content.tables.state_resources
+
+@derive(Copy, Eq, Default)
+pub struct ResourceOperands {
+    pub template: i64
+    pub pool: i64
+    pub gate: bool
+    pub additive: i64
+    pub factor: i64
+    pub global_factor: i64
+    pub origin: Option<OriginFactors>
+    pub cost: i64
+    pub grants: i64
+}
+
+@derive(Copy, Eq)
+pub struct OriginFactors {
+    pub infrastructure: Option<(i32, i64)>
+    pub supply_route: bool
+    pub bonuses: [i64; 2]
+}
+
+pub fn resource_bonuses(defines: content.sound.Defines) -> [i64; 2] fails { content.Failure } { sys.missing() }
