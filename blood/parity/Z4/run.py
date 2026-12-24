@@ -122,6 +122,9 @@ def stage(flavour, to):
     for made in ("native/hooks.def", "slots/names.blood"):
         (core / made).unlink(missing_ok=True)
     (app / "callbacks.blood").unlink(missing_ok=True)
+    foreign = [path.relative_to(to).as_posix() for name in PACKAGES for path in (to / "pkg" / name).rglob("*") if path.is_file() and not (TREE / "pkg" / name / path.relative_to(to / "pkg" / name)).is_file()]
+    if flavour.startswith("ship") and (foreign := [name for name in foreign if not name.endswith("core/world_now.blood")]):
+        raise SystemExit(f"{to} holds files that the tree does not have: {', '.join(foreign[:5])}. Stage into an empty folder.")
     rejoin(to, flavour)
 
 

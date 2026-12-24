@@ -33,6 +33,7 @@ doesn't answer for five seconds while an hour is played, or a crash folder appea
 import argparse
 import binascii
 import ctypes as c
+import hashlib
 from ctypes import wintypes as w
 import json
 import os
@@ -275,6 +276,7 @@ def problems(frames, end, watched=True):
 class Run:
     def __init__(self, asked):
         self.asked, self.out = asked, Path(asked.out).resolve()
+        asked.game, asked.save, asked.profiles = (str(Path(path).resolve()) for path in (asked.game, asked.save, asked.profiles))
         self.env = {name: value for name, value in os.environ.items() if not name.startswith("BATTLEPLAN_TRACE")}
         user = self.out / "user"
         user.mkdir(parents=True, exist_ok=True)
@@ -642,6 +644,8 @@ def build(asked):
     """The three DLLs and the site program, below OUT."""
     import run as z4
     out = Path(asked.out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty. Each build has a folder of its own, so that nothing old gets into it.")
     z4.WORK = out / "work"
     z4.WORK.mkdir(parents=True, exist_ok=True)
     source = Path(asked.programs)
@@ -660,7 +664,8 @@ def build(asked):
             return z4.failed(f"building {flavour}", log)
         if flavour == "ship":
             shutil.copy(to / "pkg" / "collector" / "native" / "hooks.def", out / "hooks.def")
-        print(f"{folder}: the DLL of `{flavour}`", flush=True)
+        digest = hashlib.sha256((folder / "collector.dll").read_bytes()).hexdigest()
+        print(f"{folder}: the DLL of `{flavour}`, SHA-256 {digest}", flush=True)
     shutil.copytree(source, out / "bin_today", dirs_exist_ok=True, ignore=lambda _, names: [name for name in names if name not in (*PROGRAMS, "collector.dll")])
     log = z4.WORK / "parity_z4.log"
     log.unlink(missing_ok=True)
