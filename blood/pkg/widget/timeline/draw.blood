@@ -48,8 +48,9 @@ priv fn marks_stamp(marks: [LaneMark], look: u64) -> draw.marks.Stamp {
 priv fn draw_part(mut out: draw.marks.Out, key: draw.marks.Key, marks: Vec<LaneMark>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     out.part(key, marks_stamp(marks, cx.look)) { out =>
         let owner: Option<draw.marks.Key> = .None
+        let list = key.child("marks")
         for n in 0..marks.len() {
-            let at = key.child(("marks", n))
+            let at = list.child(n)
             match marks[n] {
                 .Own(place) => owner = place
                 .Hit { key: place, rect } => out.hit(place, rect, .Named)
