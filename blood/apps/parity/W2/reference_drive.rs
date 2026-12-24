@@ -261,6 +261,9 @@ impl Stage {
         self.revision += 1;
     }
     pub fn art_came(&mut self, is_other: bool) {
+        if !is_other && CAME.load(Ordering::Relaxed) % 2 == 1 {
+            self.art_came(true);
+        }
         self.given.n(if is_other { 10 } else { 9 });
         if is_other { &CHANGED } else { &CAME }.fetch_add(1, Ordering::Relaxed);
     }
@@ -322,13 +325,19 @@ impl Stage {
         let due = if self.panel.rail_drag.is_some() { "drag".to_owned() } else { p(&self.panel.due()) };
         writeln!(self.out, "frame {looked} {due}").unwrap();
         self.see(false);
+        if beat.dt < 1.0 && self.panel.state().list.hover.as_ref().is_some_and(|target| self.is_gone(target)) {
+            self.beat(Beat { dt: 1.0, reset: false, ..beat });
+        }
     }
-    fn points_at_gone(&self, at: Point) -> bool {
-        let Some(Target::Body(target)) = self.panel.over(at) else { return false };
+    fn is_gone(&self, target: &TableTarget) -> bool {
         let (Some(model), Some(laid)) = (self.panel.model(), self.panel.layout()) else { return false };
         let mut list = widget_core::ListState::default();
         list.hover = Some(target.clone());
-        TableFamily::pointed(model, &TableState { list, ..TableState::default() }, laid) != Some(target)
+        TableFamily::pointed(model, &TableState { list, ..TableState::default() }, laid).as_ref() != Some(target)
+    }
+    fn points_at_gone(&self, at: Point) -> bool {
+        let Some(Target::Body(target)) = self.panel.over(at) else { return false };
+        self.is_gone(&target)
     }
     pub fn act(&mut self, act: Act) {
         if let Act::Press(at, _) | Act::Release(at, _) = act {

@@ -262,6 +262,16 @@ impl widget.core.Rows for SomeRows {
     fn name(own: SomeRows, at: u64) -> str { "" }
     fn track(own: SomeRows) -> widget.core.Track { widget.core.Rows.track(own.rows) }
 }
+/// The very top of the table as its only row; the first row stands lower where there are newer ones on other pages.
+priv struct Top { rows: TableRows }
+impl widget.core.Rows for Top {
+    fn row_count(own: Top) -> u64 { 1 }
+    fn key(own: Top, at: u64) -> draw.marks.Key { Target.Fresh.key() }
+    fn place(own: Top, key: draw.marks.Key) -> Option<u64> { .Some(0) }
+    fn span(own: Top, at: u64) -> (f32, f32) { (0.0, 0.0) }
+    fn name(own: Top, at: u64) -> str { "" }
+    fn track(own: Top) -> widget.core.Track { widget.core.Rows.track(own.rows) }
+}
 /// Goes up from a row to the one it belongs under.
 pub fn Table.walk_to_parent(mut table: Table, hand: Hand, parent: draw.marks.Key) {
     let above = widget.core.Rows.place(hand.rows(), parent)
@@ -360,8 +370,12 @@ pub fn Table.activate(mut table: Table, hand: Hand, target: Target, mut intents:
         }
         .Toggle(key) => if model.place(key) is .Some(row) { table.toggle(hand, row) }
         .Fresh => {
-            table.widget.list.scroll.glide(0.0)
-            table.widget.kept.is_due = true
+            // By the widget itself, which jumps there where motion is reduced. The keyboard stays where it is.
+            let focus = table.widget.list.focus
+            let keyboard = table.widget.list.keyboard
+            let _ = table.widget.obey(.Key { nav: .Home, mods: widget.core.Mods {}, time_ms: 0 }, Top { rows: hand.rows() }, hand.laid.grip.frame)
+            table.widget.list.focus = focus
+            table.widget.list.keyboard = keyboard
             table.state.anchor = .None
         }
         .Row(key) => table.enter(hand, key, false)

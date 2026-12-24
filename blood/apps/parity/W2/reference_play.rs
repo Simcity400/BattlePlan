@@ -98,7 +98,8 @@ fn a_place(d: &mut Draws, stage: &mut Stage) -> Point {
 fn some_acts(d: &mut Draws, stage: &mut Stage, hand: &mut Hand) {
     let at = a_place(d, stage);
     hand.now += d.below(900);
-    let kind = d.below(18);
+    let has_subjects = stage.table.as_ref().is_some_and(|own| own.spec.picks.is_some());
+    let kind = if has_subjects && d.one_in(3) { 18 } else { d.below(18) };
     let still = if d.one_in(3) { at } else { hand.last };
     let mut last = at;
     let acts: Vec<Act> = match kind {
@@ -140,6 +141,17 @@ fn some_acts(d: &mut Draws, stage: &mut Stage, hand: &mut Hand) {
             hand.focused = !hand.focused;
             last = hand.last;
             vec![Act::Focus(hand.focused)]
+        }
+        18 => {
+            let heads: Vec<Rect> = stage.panel.layout().map_or_else(Vec::new, |laid| laid.heads.iter().map(|head| head.rect).collect());
+            if heads.is_empty() {
+                return;
+            }
+            let from = heads[d.below(heads.len() as u64) as usize];
+            let to = heads[d.below(heads.len() as u64) as usize];
+            let middle = |r: Rect| Point::new(((r.x0 + r.x1) * 0.5).round(), ((r.y0 + r.y1) * 0.5).round());
+            last = middle(to);
+            vec![Act::Move(middle(from)), Act::Press(middle(from), true), Act::Move(last), Act::Release(last, true)]
         }
         16 => {
             let nodes = stage.panel.scene_mut().semantics();

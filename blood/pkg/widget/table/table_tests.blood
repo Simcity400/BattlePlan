@@ -375,6 +375,22 @@ test "the card of a row says what the columns had no room for, and what a click 
         assert own.table.card(own.given, Source { model: own.model, next: own.next, around: own.around }, .None) is .Some(other) && other.click is .None
     }
 }
+/// The same order of equal figures as Rust's `select_nth_unstable_by` (1.100.1; `w2-reference OUT largest` prints such lists).
+test "of equally large figures the same ones are kept as in Rust" {
+    let given: [[i64]; 2] = [
+        [2, 3, -3, -8, 10, 8, 7, 4, 11, -7, -6, 8, 1, 10, -3, 1, 11, -6, 8, -3, -3, -11, -10, 9, -8, -9, -8, 7, -10, 6, -4, 9, 2, -1, 12, 5, -12, 4, -11, 12],
+        [15, 7, 17, -13, 5, -5, 26, 15, -9, 27, 28, -16, 6, 26, 28, 18, -9, -30, 19, -26, -17, 5, -6, -14, -9, 14, -13, -28, 5, 1, 29, 10, -26, -12, 27, 2, 16, -10, 13, 3, 1, -27, -6, 9, 20, -19, 22, 15, -19, -17, 8, -17, 9, -7, -14, -6, 4, 23, 11, -18, 28, 4, 18, 16, -7, 13, 20, -29, -8, 14, -26, -27, 1, 14, 14, -20, 16, 27, -4, -4, 13, 8, -18, -13, 28, 3, 21, -16, -8, -27]
+    ]
+    let kept: [[i64]; 2] = [
+        [12, 12, -12, -11, 11, 11, -11],
+        [-27, 26, 27, 28, 26, 28, -30, -26, -28, 29, -26, 27, -27, 20, 22, 23, 28, 20, -29, -26, -27, -20, 27, 28, 21, -19, -19, 19, 18, -18, 18, -18, 17]
+    ]
+    for i in 0..2 {
+        let values: Vec<value.number.Fixed> = [value.number.Fixed.integer(x) for x in given[i]]
+        keep_largest(mut values, kept[i].len())
+        assert values == [value.number.Fixed.integer(x) for x in kept[i]]
+    }
+}
 test "keys in a table without rows lead nowhere, also from a head" {
     provide { sys.maths.C, sys.maths.C64 } {
         let kit = Kit.new()
@@ -399,5 +415,37 @@ test "an input that changes nothing asks for no build" {
         let left = own.table.widget.key(own.given, .Left, widget.core.Mods {}, 0, kit.styles.frame)
         if left is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) } }
         assert !own.draw(kit)
+    }
+}
+/// Events, one an hour, the newest last.
+priv fn events(count: i32) -> Model {
+    let table = Builder.log(HOUR + count, .None)
+    let name = table.names("name", "Event")
+    for i in 0..count {
+        let line = Line.new("e$i")
+        line.put(name, Who.named("Event $i"))
+        line.info.hour = .Some(HOUR + i)
+        table.push(line)
+    }
+    built(table)
+}
+test "a log stays where it was read, and the way to newer events is a jump where motion is reduced" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(events(60), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Row("e58"), false)
+        let _ = own.obey(own.table.widget.wheel(own.given, at, draw.marks.Point { x: 0.0, y: 200.0 }, .Free, kit.styles.frame), kit)
+        let top = own.at(.Row("e50"), false).y
+        assert own.table.state.anchor is .Some(_) && own.table.widget.list.scroll.at() == 200.0
+        own.model = events(63)
+        own.model.spec.paged = .Some(Paged { newer: 2, older: 0 })
+        own.count = 1
+        let _ = own.draw(kit)
+        assert own.at(.Row("e50"), false).y == top && own.table.widget.list.scroll.at() > 200.0 && own.table.state.seen is .Some(_)
+        let _ = own.table.widget.step(own.given, widget.core.FrameTime { dt: 0.1, fraction: 0.0, interval: 0.5, reduced: true }, kit.cx())
+        let _ = own.draw(kit)
+        let _ = own.click(.Fresh, kit)
+        assert own.table.widget.list.scroll.at() == 0.0 && own.table.state.anchor is .None && own.table.widget.list.focus is .None
     }
 }

@@ -21,7 +21,7 @@ use replay::campaign::recorded::Threads;
 use scene_marks::{Fades, Rect};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use views::{Family, OptionValue, Options, View};
+use views::{Family, OptionKind, OptionValue, Options, View};
 use widget_core::panel::PanelView;
 use widget_core::{Ctx, Panel};
 use widget_table::TableFamily;
@@ -34,9 +34,17 @@ impl Read for Store<'_> {
 }
 fn asked(view: &View, country: &str) -> Vec<Options> {
     let given = |name: &str| (name.to_owned(), OptionValue::Country(Some(country.into())));
-    let needed = view.choose.iter().map(|own| given(own.option));
-    let plain = Options::of(view.options, needed.clone()).unwrap_or_else(|_| Options::defaults(view.options));
-    vec![plain]
+    let of_a_country = |name: &str| view.options.iter().any(|own| own.name == name && own.kind == OptionKind::Country);
+    let needed: Vec<_> = view.choose.iter().filter(|own| of_a_country(own.option)).map(|own| given(own.option)).collect();
+    let every: Vec<_> = view.options.iter().filter(|own| of_a_country(own.name)).map(|own| given(own.name)).collect();
+    let mut out: Vec<Options> = Vec::new();
+    for own in [needed, every] {
+        let options = Options::of(view.options, own).unwrap_or_else(|_| Options::defaults(view.options));
+        if !out.contains(&options) {
+            out.push(options);
+        }
+    }
+    out
 }
 fn models(opened: &mut Opened, view: &'static View, options: &Options, hour: i32) -> Result<(RawTable, Option<RawTable>), String> {
     let placement = Placement { key: 1, view, options: options.clone(), rect: Rect::new(0.0, 0.0, 900.0, 700.0) };
@@ -60,6 +68,10 @@ fn models(opened: &mut Opened, view: &'static View, options: &Options, hour: i32
 }
 
 fn main() {
+    let done = std::thread::Builder::new().stack_size(1 << 28).spawn(all).unwrap().join();
+    std::process::exit(i32::from(done.is_err()));
+}
+fn all() {
     widget_frame::install();
     dashboard_widgets::install();
     replay_combat::install();
@@ -101,12 +113,12 @@ fn main() {
         let (first, last) = (opened.span.first(), opened.span.last());
         let (mut stage, mut draws) = (drive::Stage::new(), p::Draws::new(&name));
         let (mut made, mut why) = (0, String::new());
-        for options in asked(view, &country) {
+        for (way, options) in asked(view, &country).into_iter().enumerate() {
             for number in 1..=hours {
                 let hour = first + ((i64::from(last - first) * number as i64) / hours as i64) as i32 - 2;
                 match models(opened, view, &options, hour) {
                     Ok((table, next)) => {
-                        play::real(&mut draws, &mut stage, &format!("{name}@{hour}"), view.title, &table, next.as_ref());
+                        play::real(&mut draws, &mut stage, &format!("{name}-{way}@{hour}"), view.title, &table, next.as_ref());
                         made += 1;
                     }
                     Err(said) => why = said,
