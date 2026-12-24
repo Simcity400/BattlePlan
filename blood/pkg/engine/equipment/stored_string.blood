@@ -1,0 +1,10 @@
+namespace engine.equipment
+
+pub struct StoredString { pub len: u64 }
+
+pub fn StoredString.read(at: u64) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
+pub fn StoredString.read_whole(at: u64) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
+pub fn StoredString.from_whole_header(at: u64, header: [u8; 32]) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
+pub fn StoredString.source(string: StoredString) -> u64 { sys.missing() }
+pub fn StoredString.inline_bytes(string: StoredString) -> Option<view [u8; 16]> from { string } { sys.missing() }
+pub fn StoredString.copy_to(string: StoredString, mut output: [u8]) needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }

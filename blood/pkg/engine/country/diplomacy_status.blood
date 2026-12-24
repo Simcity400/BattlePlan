@@ -1,0 +1,13 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct DiplomacyStatus {}
+
+pub const DiplomacyStatus.CAPITULATED: engine.memory.Field<DiplomacyStatus, u8> = engine.memory.Field { offset: 0x328 }
+pub const DiplomacyStatus.CAPITULATED_HOUR: engine.memory.Field<DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x338 }
+pub const DiplomacyStatus.ENEMY_COUNTRY_COUNT: engine.memory.Field<DiplomacyStatus, i32> = engine.memory.Field { offset: 0xa4 }
+
+@derive(Copy, Eq)
+pub struct CapitulationRow { pub country: u32, pub capitulated: u8, pub capitulated_hour: i32, pub war_goals: Option<u32>, pub war_goals_start: u64 }
+
+pub fn DiplomacyStatus.walk_capitulation(game_state: u64, mut output: Vec<CapitulationRow>, mut recipients: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

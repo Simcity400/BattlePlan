@@ -1,0 +1,12 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct ProductionStatusDesignTemplates {}
+
+pub fn ProductionStatusDesignTemplates.mutations() -> Vec<ProductionStatusDesignTemplatesMutation> { sys.missing() }
+pub const ProductionStatusDesignTemplates.RECORDS: engine.memory.Field<ProductionStatusDesignTemplates, engine.memory.List> = engine.memory.Field { offset: 0x4e8 }
+
+pub struct ProductionStatusDesignTemplatesMutation { pub name: str, pub rva: exe.Rva, pub receiver: ProductionStatusDesignTemplatesReceiver }
+
+@derive(Copy)
+pub enum ProductionStatusDesignTemplatesReceiver { FirstArray, SecondArray, Status }

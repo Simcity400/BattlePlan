@@ -1,0 +1,113 @@
+/// The words of a captured `scene.json`, which are WebGPU's own.
+namespace z5
+
+pub struct UnknownWord { word: str }
+
+/// What `word` means in `known`.
+priv fn meaning<T: std.Copy>(known: [(str, T)], word: str) -> T fails { UnknownWord } {
+    for pair in known { if pair.0 == word { return pair.1 } }
+    fail UnknownWord { word: word.clone() }
+}
+
+priv const TEXTURE_FORMATS: [(str, wgpu.TextureFormat); 14] = [
+    ("r8unorm", .R8Unorm), ("rgba8unorm", .Rgba8Unorm), ("rgba8unorm-srgb", .Rgba8UnormSrgb), ("bgra8unorm", .Bgra8Unorm)
+    ("bgra8unorm-srgb", .Bgra8UnormSrgb), ("rgba16float", .Rgba16Float), ("rgba32float", .Rgba32Float), ("depth24plus-stencil8", .Depth24PlusStencil8)
+    ("bc1-rgba-unorm", .Bc1RgbaUnorm), ("bc1-rgba-unorm-srgb", .Bc1RgbaUnormSrgb), ("bc3-rgba-unorm", .Bc3RgbaUnorm), ("bc3-rgba-unorm-srgb", .Bc3RgbaUnormSrgb)
+    ("bc7-rgba-unorm", .Bc7RgbaUnorm), ("bc7-rgba-unorm-srgb", .Bc7RgbaUnormSrgb)
+]
+priv const VERTEX_FORMATS: [(str, wgpu.VertexFormat); 6] = [
+    ("sint16x2", .Sint16x2), ("sint16x4", .Sint16x4), ("float32", .Float32), ("float32x2", .Float32x2)
+    ("float32x3", .Float32x3), ("float32x4", .Float32x4)
+]
+priv const COMPARES: [(str, wgpu.CompareFunction); 8] = [
+    ("never", .Never), ("less", .Less), ("equal", .Equal), ("less-equal", .LessEqual)
+    ("greater", .Greater), ("not-equal", .NotEqual), ("greater-equal", .GreaterEqual), ("always", .Always)
+]
+priv const STENCIL_STEPS: [(str, wgpu.StencilOperation); 8] = [
+    ("keep", .Keep), ("zero", .Zero), ("replace", .Replace), ("invert", .Invert)
+    ("increment-clamp", .IncrementClamp), ("decrement-clamp", .DecrementClamp), ("increment-wrap", .IncrementWrap), ("decrement-wrap", .DecrementWrap)
+]
+priv const BLEND_FACTORS: [(str, wgpu.BlendFactor); 17] = [
+    ("zero", .Zero), ("one", .One), ("src", .Src), ("one-minus-src", .OneMinusSrc)
+    ("src-alpha", .SrcAlpha), ("one-minus-src-alpha", .OneMinusSrcAlpha), ("dst", .Dst), ("one-minus-dst", .OneMinusDst)
+    ("dst-alpha", .DstAlpha), ("one-minus-dst-alpha", .OneMinusDstAlpha), ("src-alpha-saturated", .SrcAlphaSaturated), ("constant", .Constant)
+    ("one-minus-constant", .OneMinusConstant), ("src1", .Src1), ("one-minus-src1", .OneMinusSrc1), ("src1-alpha", .Src1Alpha)
+    ("one-minus-src1-alpha", .OneMinusSrc1Alpha)
+]
+priv const BLEND_STEPS: [(str, wgpu.BlendOperation); 5] = [
+    ("add", .Add), ("subtract", .Subtract), ("reverse-subtract", .ReverseSubtract), ("min", .Min)
+    ("max", .Max)
+]
+priv const TOPOLOGIES: [(str, wgpu.PrimitiveTopology); 5] = [
+    ("point-list", .PointList), ("line-list", .LineList), ("line-strip", .LineStrip), ("triangle-list", .TriangleList)
+    ("triangle-strip", .TriangleStrip)
+]
+priv const VIEW_DIMENSIONS: [(str, wgpu.TextureViewDimension); 6] = [
+    ("1d", .D1), ("2d", .D2), ("2d-array", .D2Array), ("cube", .Cube)
+    ("cube-array", .CubeArray), ("3d", .D3)
+]
+priv const TEXTURE_DIMENSIONS: [(str, wgpu.TextureDimension); 3] = [
+    ("1d", .D1), ("2d", .D2), ("3d", .D3)
+]
+priv const ADDRESSES: [(str, wgpu.AddressMode); 4] = [
+    ("clamp-to-edge", .ClampToEdge), ("repeat", .Repeat), ("mirror-repeat", .MirrorRepeat), ("clamp-to-border", .ClampToBorder)
+]
+priv const FILTERS: [(str, wgpu.FilterMode); 2] = [
+    ("nearest", .Nearest), ("linear", .Linear)
+]
+priv const SAMPLE_TYPES: [(str, wgpu.TextureSampleType); 5] = [
+    ("float", .Float), ("unfilterable-float", .UnfilterableFloat), ("depth", .Depth), ("sint", .Sint)
+    ("uint", .Uint)
+]
+priv const SAMPLER_TYPES: [(str, wgpu.SamplerBindingType); 3] = [
+    ("filtering", .Filtering), ("non-filtering", .NonFiltering), ("comparison", .Comparison)
+]
+priv const BORDERS: [(str, wgpu.SamplerBorderColor); 3] = [
+    ("TransparentBlack", .TransparentBlack), ("OpaqueBlack", .OpaqueBlack), ("OpaqueWhite", .OpaqueWhite)
+]
+priv const INDEX_FORMATS: [(str, wgpu.IndexFormat); 2] = [
+    ("uint16", .Uint16), ("uint32", .Uint32)
+]
+priv const STEP_MODES: [(str, wgpu.VertexStepMode); 2] = [
+    ("vertex", .Vertex), ("instance", .Instance)
+]
+priv const FRONT_FACES: [(str, wgpu.FrontFace); 2] = [
+    ("ccw", .Ccw), ("cw", .Cw)
+]
+priv const CULLS: [(str, wgpu.CullMode); 3] = [
+    ("none", .None), ("front", .Front), ("back", .Back)
+]
+priv const LOADS: [(str, wgpu.LoadOp); 2] = [
+    ("load", .Load), ("clear", .Clear)
+]
+priv const STORES: [(str, wgpu.StoreOp); 2] = [
+    ("store", .Store), ("discard", .Discard)
+]
+priv const ASPECTS: [(str, wgpu.TextureAspect); 3] = [
+    ("all", .All), ("stencil-only", .StencilOnly), ("depth-only", .DepthOnly)
+]
+
+pub fn texture_format(word: str) -> wgpu.TextureFormat fails { UnknownWord } { meaning(TEXTURE_FORMATS, word)? }
+pub fn vertex_format(word: str) -> wgpu.VertexFormat fails { UnknownWord } { meaning(VERTEX_FORMATS, word)? }
+pub fn compare(word: str) -> wgpu.CompareFunction fails { UnknownWord } { if word.is_empty() { .Undefined } else { meaning(COMPARES, word)? } }
+pub fn stencil_step(word: str) -> wgpu.StencilOperation fails { UnknownWord } { meaning(STENCIL_STEPS, word)? }
+pub fn blend_factor(word: str) -> wgpu.BlendFactor fails { UnknownWord } { meaning(BLEND_FACTORS, word)? }
+pub fn blend_step(word: str) -> wgpu.BlendOperation fails { UnknownWord } { meaning(BLEND_STEPS, word)? }
+pub fn topology(word: str) -> wgpu.PrimitiveTopology fails { UnknownWord } { meaning(TOPOLOGIES, word)? }
+pub fn view_dimension(word: str) -> wgpu.TextureViewDimension fails { UnknownWord } { meaning(VIEW_DIMENSIONS, word)? }
+pub fn texture_dimension(word: str) -> wgpu.TextureDimension fails { UnknownWord } { meaning(TEXTURE_DIMENSIONS, word)? }
+pub fn address(word: str) -> wgpu.AddressMode fails { UnknownWord } { meaning(ADDRESSES, word)? }
+pub fn filter(word: str) -> wgpu.FilterMode fails { UnknownWord } { meaning(FILTERS, word)? }
+pub fn sample_type(word: str) -> wgpu.TextureSampleType fails { UnknownWord } { meaning(SAMPLE_TYPES, word)? }
+pub fn sampler_type(word: str) -> wgpu.SamplerBindingType fails { UnknownWord } { meaning(SAMPLER_TYPES, word)? }
+pub fn border(word: str) -> wgpu.SamplerBorderColor fails { UnknownWord } { if word.is_empty() { .Undefined } else { meaning(BORDERS, word)? } }
+pub fn index_format(word: str) -> wgpu.IndexFormat fails { UnknownWord } { if word.is_empty() { .Undefined } else { meaning(INDEX_FORMATS, word)? } }
+pub fn step_mode(word: str) -> wgpu.VertexStepMode fails { UnknownWord } { meaning(STEP_MODES, word)? }
+pub fn front_face(word: str) -> wgpu.FrontFace fails { UnknownWord } { meaning(FRONT_FACES, word)? }
+pub fn cull(word: str) -> wgpu.CullMode fails { UnknownWord } { meaning(CULLS, word)? }
+pub fn load_op(word: str) -> wgpu.LoadOp fails { UnknownWord } { meaning(LOADS, word)? }
+pub fn store_op(word: str) -> wgpu.StoreOp fails { UnknownWord } { meaning(STORES, word)? }
+pub fn aspect(word: str) -> wgpu.TextureAspect fails { UnknownWord } { meaning(ASPECTS, word)? }
+
+/// Bytes in one block of a captured format, and the block's side in texels.
+pub fn block_of(format: str) -> (u32, u32) fails { UnknownWord } { texture_format(format)?.block() ?? fail UnknownWord { word: format.clone() } }

@@ -1,0 +1,22 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct StateBuildingInputs {}
+
+pub struct StateBuildingInputsKeys {}
+
+@derive(Eq)
+pub struct StateBuildingInputsRow {
+    pub state: u32
+    pub owner: u32
+    pub controller: u32
+    pub extra_shared_slots: i32
+    pub owner_state: Option<[i64; 2]>
+    pub owner_country: Option<[i64; 2]>
+    pub controller_state: Option<[i64; 3]>
+    pub controller_country: Option<i64>
+    pub energy_factor: Option<i64>
+}
+
+pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKeys, mut output: Vec<StateBuildingInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StateBuildingInputsKeys.allocated_bytes(keys: StateBuildingInputsKeys) -> u64 { sys.missing() }

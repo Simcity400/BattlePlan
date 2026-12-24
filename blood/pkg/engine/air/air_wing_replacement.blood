@@ -1,0 +1,8 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirWingReplacement {}
+
+pub fn AirWingReplacement.mutations() -> Vec<AirWingReplacementMutation> { sys.missing() }
+
+pub struct AirWingReplacementMutation { pub name: str, pub rva: exe.Rva }

@@ -1,0 +1,58 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PoliticsSites {}
+
+pub fn PoliticsSites.ability_upkeep() -> HookSite { sys.missing() }
+pub fn PoliticsSites.activate_ability() -> HookSite { sys.missing() }
+pub fn PoliticsSites.add_command_power() -> HookSite { sys.missing() }
+pub fn PoliticsSites.add_political_power() -> HookSite { sys.missing() }
+pub fn PoliticsSites.add_political_power_no_deficit() -> HookSite { sys.missing() }
+pub fn PoliticsSites.allocate_command_power() -> HookSite { sys.missing() }
+pub const PoliticsSites.BLOCKADE_COST_DEFINE_RVA: exe.Rva = exe.Rva { at: 0x33e3ab8 }
+pub fn PoliticsSites.charging_callers() -> Vec<(exe.Rva, str)> { sys.missing() }
+pub fn PoliticsSites.clear_politics() -> HookSite { sys.missing() }
+pub const PoliticsSites.DAILY_CP_CALLER: exe.Rva = exe.Rva { at: 0x72f4f7 }
+pub fn PoliticsSites.daily_political_rate() -> HookSite { sys.missing() }
+pub const PoliticsSites.DAILY_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfb99c }
+pub fn PoliticsSites.daily_pp_modifier() -> HookSite { sys.missing() }
+pub const PoliticsSites.DAILY_RECORDS: u64 = 5
+pub fn PoliticsSites.fallback_ruling_party() -> HookSite { sys.missing() }
+pub fn PoliticsSites.force_ruling_party() -> HookSite { sys.missing() }
+pub fn PoliticsSites.ground_crew() -> HookSite { sys.missing() }
+pub fn PoliticsSites.pp_signal() -> HookSite { sys.missing() }
+pub fn PoliticsSites.pp_signal_no_deficit() -> HookSite { sys.missing() }
+pub fn PoliticsSites.release_command_power() -> HookSite { sys.missing() }
+pub fn PoliticsSites.reset_country() -> HookSite { sys.missing() }
+pub fn PoliticsSites.scopes() -> Vec<HookSite> { sys.missing() }
+pub fn PoliticsSites.setup_politics() -> HookSite { sys.missing() }
+pub fn PoliticsSites.set_political_power() -> HookSite { sys.missing() }
+pub fn PoliticsSites.set_political_power_effect() -> HookSite { sys.missing() }
+pub fn PoliticsSites.set_ruling_party() -> HookSite { sys.missing() }
+pub fn PoliticsSites.spend_command_power() -> HookSite { sys.missing() }
+pub const PoliticsSites.TIMED_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfbc23 }
+
+@derive(Copy, Eq)
+pub struct BalanceSnapshot { pub country: u32, pub instance: u32, pub pp: Option<i64>, pub cp: i64, pub party: Option<u32> }
+
+pub struct HookSite { pub name: str, pub rva: exe.Rva, pub commit: bool }
+
+pub struct NativeOperands {}
+
+@derive(Copy, Eq)
+pub struct PoliticsSitesLiteral { pub address: u64, pub len: u64 }
+
+@derive(Copy, Eq)
+pub struct PoliticsSitesOwner { pub pointer: u64, pub country: u32, pub instance: u32, pub politics: Option<u64> }
+
+pub fn PoliticsSites.blockade_cost(count_register: u64, loaded_define: i64) -> i64 { sys.missing() }
+pub fn PoliticsSites.command_owner(pointer: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSites.country_owner(pointer: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSites.daily_record_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSites.lexical_key_demand() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSites.literal(address: u64) -> PoliticsSitesLiteral needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSites.party_literal(pointer: u64) -> Option<(u32, PoliticsSitesLiteral)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSites.status_owner(status: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PoliticsSitesLiteral.copy_to(literal: PoliticsSitesLiteral, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NativeOperands.new() -> NativeOperands { sys.missing() }
+pub fn PoliticsSitesOwner.same_owner(owner: PoliticsSitesOwner, other: PoliticsSitesOwner) -> bool { sys.missing() }

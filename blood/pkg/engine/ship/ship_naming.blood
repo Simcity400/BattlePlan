@@ -1,0 +1,11 @@
+namespace engine.ship
+
+@derive(Copy, Eq)
+pub struct NamingOperands {
+    pub kind: i32
+    pub order: i32
+    pub ordered: u8
+    pub override_name: (u64, u64)
+    pub programmatic: u8
+    pub equipment: Option<u64>
+}

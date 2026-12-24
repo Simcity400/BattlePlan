@@ -228,7 +228,7 @@ priv fn keyword_runs(code: [x86.Instruction]) -> Vec<Vec<x86.Instruction>> {
     runs
 }
 priv fn order_types(keywords: exe.keywords.KeywordTables, front: Result<FrontControl, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
-    let run = match front { .Ok(front) => front.run.clone(), .Err(refusal) => fail invalid(refusal.why) }
+    let run = match front { .Ok(control) => control.run.clone(), .Err(refusal) => fail invalid(refusal.why) }
     let base: u32 = 0
     let rows: Vec<(str, u32)> = []
     for i in run {

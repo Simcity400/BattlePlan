@@ -1,0 +1,120 @@
+/// Sends bytes through the upload ring, filled by several tasks at once, and reads them back from the card.
+namespace z5
+
+const ROUNDS: u64 = 60
+const PARTS: u64 = 6
+
+/// Words that no other place or round has.
+@overflow(wrap)
+priv fn word(round: u64, piece: u64, at: u64) -> u32 { std.hash.mix64(round << 40 ^ piece << 32 ^ at).to_u32() }
+
+priv fn words(round: u64, piece: u64) -> Vec<u32> {
+    // A length that changes from round to round, so that pieces of many sizes come and go.
+    let count = 1 + (word(round, piece, 1u64 << 31).to_u64()) % 5000
+    [word(round, piece, at) for at in 0..count]
+}
+
+/// One task's share of a frame: where its words went.
+@derive(Copy)
+priv struct Share {
+    at: u64
+    words: Option<wgpu.Span> = .None
+}
+
+/// Fills a part in four ways.
+priv fn Share.fill(mut share: Share, mut part: wgpu.Part, round: u64) needs { wgpu.Gpu } {
+    share.words = .Some(part.put_words(words(round, share.at)))
+    let _ = part.put_bytes([1, 2, 3])
+    let _ = part.put_halves([4, 5])
+    let _ = part.put_floats([0.5f32])
+}
+
+priv fn room_for(round: u64, at: u64) -> u64 { 4 * words(round, at).len() + 5 * 16 }
+
+/// The place of each part's words in the target.
+const SHARE: u64 = 20_480
+
+/// One frame: a piece whose parts are filled over the pool, and the commands that copy it.
+priv fn record_round(card: wgpu.Card, mut ring: wgpu.Ring, target: wgpu.Buffer, round: u64) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let sizes = [room_for(round, at) for at in 0..PARTS]
+    let piece = ring.take(card, wgpu.split_size(sizes))?
+    errdefer ring.give_back(move piece)
+    let encoder = card.encoder()
+    let shares = [Share { at } for at in 0..PARTS]
+    let places = piece.reserve(sizes)
+    std.tasks.par_for_chunks_mut(mut shares, 1) { i, mut mine => piece.write_at(places[i]) { mut part => mine[0].fill(mut part, round) } }
+    for share in shares { if share.words is .Some(span) { encoder.copy_span(span, target, share.at * SHARE) } }
+    let commands = encoder.finish()?
+    (move piece, move commands)
+}
+
+const FAILED_FRAMES: u64 = 200
+const MIB: u64 = 1 << 20
+
+/// A frame that cannot be finished, because it copies past the end, or only not sent, because `open` is.
+priv fn record_wrongly(card: wgpu.Card, mut ring: wgpu.Ring, open: wgpu.Span, target: wgpu.Buffer, late: bool) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let piece = ring.take(card, MIB)?
+    errdefer ring.give_back(move piece)
+    let span = piece.write { mut part => part.put_words([1, 2, 3, 4]) }
+    let encoder = card.encoder()
+    encoder.copy_span(span, target, if late { 0 } else { PARTS * SHARE - 8 })
+    encoder.copy_span(open, target, 0)
+    let commands = encoder.finish()?
+    (move piece, move commands)
+}
+
+/// The same frame up to the end, as an app draws it that has one bad object.
+priv fn failed_frame(mut card: wgpu.Card, mut ring: wgpu.Ring, open: wgpu.Span, target: wgpu.Buffer, late: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (piece, commands) = record_wrongly(card, mut ring, open, target, late)?
+    let _ = ring.send_one(mut card, move piece, move commands)?
+}
+
+/// The ring must not grow with frames that fail.
+priv fn failing(mut card: wgpu.Card, target: wgpu.Buffer) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let open = ring.take(card, 64)?
+    defer ring.give_back(move open)
+    let span = open.write { mut part => part.put_words([5]) }
+    let (unfinished, unsent, most): (u64, u64, u64) = (0, 0, 0)
+    for frame in 0..FAILED_FRAMES {
+        let answer = try failed_frame(mut card, mut ring, span, target, frame % 2 == 0)
+        if answer is .Err(fault) {
+            if fault.why.contains("wgpuCommandEncoderFinish") { unfinished += 1 }
+            if fault.why.contains("wgpuQueueSubmitForIndex") { unsent += 1 }
+        }
+        most = std.num.max(most, ring.bytes())
+    }
+    ring.rest(card)?
+    let rested = ring.bytes()
+    let level = unfinished == FAILED_FRAMES / 2 && unsent == FAILED_FRAMES / 2 && most <= 2 * MIB && rested == 0
+    std.sys.Stdio.write_out("${if level { "PASS" } else { "FAIL" }} ring: with $unfinished frames that could not be finished and $unsent that could not be sent it held at most $most bytes, $rested at rest\n")?
+    level
+}
+
+pub fn ring(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.tasks.Tasks } fails { wgpu.CardFault, std.sys.IoError } {
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let target = card.new_buffer(wgpu.BufferAsk { size: PARTS * SHARE, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    defer target.release()
+    let (wrong, compared, waited): (u64, u64, u64) = (0, 0, 0)
+    for round in 0..ROUNDS {
+        let (piece, commands) = record_round(card, mut ring, target, round)?
+        let sent = ring.send_one(mut card, move piece, move commands)?
+        if !card.done(sent)? { waited += 1 }
+        // Most rounds follow each other without a wait, as frames do.
+        if round % 7 != 0 && round + 1 != ROUNDS { continue }
+        let held = card.read_buffer(target, PARTS * SHARE)?
+        for at in 0..PARTS {
+            let mine = words(round, at)
+            for i in 0..mine.len() { if std.bytes.load_u32_le(held, at * SHARE + i * 4) != mine[i] { wrong += 1 } }
+            compared += mine.len()
+        }
+    }
+    let held = ring.bytes()
+    ring.rest(card)?
+    let rested = ring.bytes()
+    let same = wrong == 0 && rested == 0
+    std.sys.Stdio.write_out("${if same { "PASS" } else { "FAIL" }} ring: $wrong of $compared words differ after $ROUNDS rounds; $waited rounds were not done when asked; it held $held bytes, $rested at rest\n")?
+    failing(mut card, target)? && same
+}

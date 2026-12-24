@@ -6,12 +6,12 @@ priv const MIN_PAIRS: u64 = 16
 
 /// From a code point to an ASCII character.
 @derive(Eq)
-pub struct FoldingTable { pub letters: Vec<(u32, u8)> }
+pub struct Table { pub letters: Vec<(u32, u8)> }
 
 priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
 
 /// The game builds the table on its stack, so it lies in the code as one long run of stored numbers.
-pub fn FoldingTable.decode(program: exe.program.Program) -> FoldingTable fails { exe.Invalid } {
+pub fn Table.decode(program: exe.program.Program) -> Table fails { exe.Invalid } {
     let runs: Vec<(u32, u64)> = []
     for (start, end) in program.executable_ranges() {
         for (at, stores) in candidate_runs(program.bytes_at(start, (end - start).to_u64())?) { runs.push((start + at.to_u32(), stores)) }
@@ -19,11 +19,11 @@ pub fn FoldingTable.decode(program: exe.program.Program) -> FoldingTable fails {
     if runs.len() != 1 { fail invalid("the executable holds ${runs.len()} runs of code point and character stores, not one") }
     let words = verified_stores(program, runs[0].0, runs[0].1)?
     let pairs: Vec<(u32, u32)> = [(words[2 * i], words[2 * i + 1]) for i in 0..words.len() / 2]
-    FoldingTable.from_pairs(pairs)?
+    Table.from_pairs(pairs)?
 }
 
 /// Of two pairs for the same code point the first counts, as in the game.
-pub fn FoldingTable.from_pairs(pairs: [(u32, u32)]) -> FoldingTable fails { exe.Invalid } {
+pub fn Table.from_pairs(pairs: [(u32, u32)]) -> Table fails { exe.Invalid } {
     let letters: Vec<(u32, u8)> = []
     let seen: Set<u32> = Set.new()
     for (point, letter) in pairs {
@@ -33,11 +33,11 @@ pub fn FoldingTable.from_pairs(pairs: [(u32, u32)]) -> FoldingTable fails { exe.
         if seen.insert(point) { letters.push((point, letter.to_u8())) }
     }
     letters.sort()
-    FoldingTable { letters }
+    Table { letters }
 }
 
 /// The letter for a code point, if the game folds it.
-pub fn FoldingTable.letter(table: FoldingTable, point: u32) -> Option<u8> {
+pub fn Table.letter(table: Table, point: u32) -> Option<u8> {
     let low: u64 = 0
     let high = table.letters.len()
     while low < high {
@@ -47,7 +47,7 @@ pub fn FoldingTable.letter(table: FoldingTable, point: u32) -> Option<u8> {
     if low < table.letters.len() && table.letters[low].0 == point { .Some(table.letters[low].1) } else { .None }
 }
 
-pub fn FoldingTable.content_digest(table: FoldingTable) -> [u8; 32] {
+pub fn Table.content_digest(table: Table) -> [u8; 32] {
     let bytes = std.bytes.Bytes.new()
     for (point, letter) in table.letters {
         bytes.push_u32_le(point)

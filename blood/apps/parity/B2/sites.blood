@@ -29,7 +29,7 @@ priv fn address(found: Result<u64, exe.Withheld>) -> str {
     match found { .Ok(at) => hexadecimal(at), .Err(withheld) => refused(withheld) }
 }
 /// As Rust prints an `Option<Rva>`.
-priv fn site_text(site: Option<exe.Rva>) -> str { if site is .Some(site) { "Some(Rva(${site.at}))" } else { "None" } }
+priv fn site_text(site: Option<exe.Rva>) -> str { if site is .Some(place) { "Some(Rva(${place.at}))" } else { "None" } }
 
 priv fn overview(mut out: str, title: str, located: exe.sites.Located) {
     let s = located.summary()
@@ -101,6 +101,7 @@ layer exe.sites.Source.Laid(laid: view Vec<u8>, move hole: u64, move hole_end: u
 }
 
 priv fn u32_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }
+@derive(Copy)
 priv struct Row { size: u64, rva: u64, raw_size: u64, raw: u64, is_read_only_data: bool }
 priv fn rows(file: [u8]) -> Vec<Row> {
     let pe = u32_at(file, 0x3c)

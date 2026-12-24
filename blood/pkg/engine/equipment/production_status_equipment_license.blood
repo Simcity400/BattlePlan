@@ -1,0 +1,6 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct ProductionStatusEquipmentLicense {}
+
+pub const ProductionStatusEquipmentLicense.OWNER: engine.memory.Field<ProductionStatusEquipmentLicense, engine.memory.Place> = engine.memory.Field { offset: 0x10 }

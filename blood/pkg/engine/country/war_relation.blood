@@ -1,0 +1,43 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct WarRelation {}
+
+pub const WarRelation.FIRST_WAS_INSTIGATOR: engine.memory.Field<WarRelation, u8> = engine.memory.Field { offset: 0x158 }
+pub const WarRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dcc08 }
+
+@derive(Copy, Eq)
+pub struct OwnedSnapshotCapacity {
+    pub vectors: u64
+    pub root_slots: u64
+    pub root_capacity: u64
+    pub words: u64
+    pub initialized_count_cells: u64
+    pub count_capacity: u64
+    pub allocated_bytes: u64
+}
+
+pub struct OwnedSnapshotScratch {}
+
+@derive(Copy, Eq)
+pub struct WarRelationRow {
+    pub first_country: u32
+    pub second_country: u32
+    pub start_hour: i32
+    pub end_hour: i32
+    pub cancel: u8
+    pub first_casualties: i64
+    pub second_casualties: i64
+    pub first_unknown_casualties: i64
+    pub second_unknown_casualties: i64
+    pub first_was_instigator: u8
+}
+
+pub fn WarRelation.read_casualties(wars: [u64], mut rows: [WarRelationRow]) -> bool needs { engine.memory.Game } { sys.missing() }
+pub fn WarRelation.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WarRelation.walk_owned(game_state: u64, mut output: Vec<WarRelationRow>, mut scratch: OwnedSnapshotScratch, mut wars: Option<Vec<u64>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OwnedSnapshotScratch.try_with_capacity(countries: u64) -> OwnedSnapshotScratch { sys.missing() }
+pub fn OwnedSnapshotScratch.capacity(scratch: OwnedSnapshotScratch) -> OwnedSnapshotCapacity { sys.missing() }
+pub fn OwnedSnapshotScratch.allocated_bytes(scratch: OwnedSnapshotScratch) -> u64 { sys.missing() }
+pub fn OwnedSnapshotScratch.grow(mut scratch: OwnedSnapshotScratch, countries: u64) { sys.missing() }
+pub fn WarRelationRow.is_zero(row: WarRelationRow) -> bool { sys.missing() }

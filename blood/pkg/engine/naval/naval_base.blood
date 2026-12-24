@@ -1,0 +1,23 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalBase {}
+
+@derive(Copy, Eq)
+pub struct NavalBaseRow {
+    pub province: u32
+    pub country: u32
+    pub level: i32
+    pub healthy_level: i32
+    pub countries_start: u64
+    pub countries_len: u32
+    pub countries_unreadable: bool
+}
+
+@derive(Eq)
+pub struct NavalBaseWalk { pub outcome: engine.memory.Outcome, pub countries: u64, pub required_countries: u64 }
+
+pub fn NavalBase.count(game_state: u64) -> NavalBaseWalk needs { engine.memory.Game } { sys.missing() }
+pub fn NavalBase.country_text(game_state: u64, country: u32) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalBase.walk(game_state: u64, mut rows: Vec<NavalBaseRow>, mut countries: Vec<u32>, observe: (u64, NavalBaseRow) -> ()) -> NavalBaseWalk needs { engine.memory.Game } { sys.missing() }
+pub fn NavalBaseRow.key(row: NavalBaseRow) -> uint.U128 { sys.missing() }

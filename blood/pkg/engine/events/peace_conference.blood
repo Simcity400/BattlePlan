@@ -1,0 +1,4 @@
+namespace engine.events
+
+@derive(Copy, Eq)
+pub struct PeaceConferenceRow { pub id: u64, pub ordinal: u32, pub current_turn: i32, pub finalized: u8 }

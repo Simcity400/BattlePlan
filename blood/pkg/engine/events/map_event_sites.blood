@@ -1,0 +1,36 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct MapEventSites {}
+
+pub const MapEventSites.BUILDING_NOTIFICATION_RVA: exe.Rva = exe.Rva { at: 0x1163760 }
+pub const MapEventSites.CRITICAL_BOMBARDMENT_TAP_RVA: exe.Rva = exe.Rva { at: 0x133bcda }
+pub const MapEventSites.FAKE_REVEAL_VISIBILITY_CALL_RVA: exe.Rva = exe.Rva { at: 0x134af20 }
+pub const MapEventSites.FOG_OF_WAR_RVA: exe.Rva = exe.Rva { at: 0x33ddaaa }
+pub const MapEventSites.GENERAL_CAPTURE_CALL_RVA: exe.Rva = exe.Rva { at: 0xc67ec0 }
+pub const MapEventSites.PARADROP_LANDING_CALL_RVA: exe.Rva = exe.Rva { at: 0x1008fcd }
+pub const MapEventSites.RAILWAY_OVERRUN_RVA: exe.Rva = exe.Rva { at: 0xefe970 }
+pub const MapEventSites.RESISTANCE_ACTIVITY_RVA: exe.Rva = exe.Rva { at: 0x101c8d0 }
+pub const MapEventSites.SCRIPTED_REFRESH_CALL_RVA: exe.Rva = exe.Rva { at: 0x36fe21 }
+
+@derive(Copy, Eq)
+pub struct MapEventSitesBuilding { pub building_type: u32, pub province: u32, pub controller: u32 }
+
+@derive(Copy, Eq)
+pub struct MapEventSitesResistance { pub province: u32, pub controller: u32, pub overlord: u32 }
+
+pub fn MapEventSites.activity_key(activity: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.building(game_state: u64, building: u64) -> MapEventSitesBuilding needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.fog() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.game_state() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.general_owner(leader: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.hour(game_state: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.intel(unit: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.intel_entries(intel: engine.memory.List, start: u64, mut output: [(u32, i8)]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.level_health(building: u64, level: i16) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.province_id(province: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.reference(reference: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.resistance(game_state: u64, resistance: u64) -> MapEventSitesResistance needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.scripted_map_mode() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.unit_owner(unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapEventSites.unit_province(game_state: u64, unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

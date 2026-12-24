@@ -1,0 +1,8 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct ShipAirCapacity {}
+
+pub const ShipAirCapacity.MODULE_PREDICATE: engine.memory.Field<ShipAirCapacity, engine.memory.Place> = engine.memory.Field { offset: 0x801 }
+
+pub fn ShipAirCapacity.air_capacity_kind(pointer: u64, formation_flags: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,15 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AirFuelDefines {}
+
+pub const AirFuelDefines.ACE_CAP_RVA: exe.Rva = exe.Rva { at: 0x33e24c8 }
+pub const AirFuelDefines.ACE_COUNT_RVA: exe.Rva = exe.Rva { at: 0x33e2448 }
+pub const AirFuelDefines.AIR_WEIGHT_RVA: exe.Rva = exe.Rva { at: 0x33e4f80 }
+pub const AirFuelDefines.CAPACITY_THRESHOLDS_RVA: exe.Rva = exe.Rva { at: 0x33e70e8 }
+pub const AirFuelDefines.CONTEXT_SCALE_RVA: exe.Rva = exe.Rva { at: 0x3129ea8 }
+pub const AirFuelDefines.CONTEXT_SUBTRACT_RVA: exe.Rva = exe.Rva { at: 0x33eb160 }
+pub const AirFuelDefines.CONTEXT_THRESHOLD_RVA: exe.Rva = exe.Rva { at: 0x33e0b40 }
+pub const AirFuelDefines.FIXED_SCALE: i64 = 100000
+pub const AirFuelDefines.MISSION_COSTS_RVA: exe.Rva = exe.Rva { at: 0x33e7130 }
+pub const AirFuelDefines.TRAINING_COST_INDEX: u64 = 11

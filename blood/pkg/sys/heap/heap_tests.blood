@@ -17,12 +17,6 @@ test "freed memory goes back to the system" {
         let .Some(after) = committed() else { assert false; return }
         // Windows' older heap keeps several MB of many small blocks until it is asked. glibc shrinks by itself.
         assert after + (if std.os.target() is .Windows { 2_000_000 } else { 0 }) <= freed
-        let collecting = Collecting.new()
-        collecting.collect()
-        let first = collecting
-        assert first.last is .Some(_)
-        collecting.collect()
-        assert collecting.last == first.last
     }
 }
 

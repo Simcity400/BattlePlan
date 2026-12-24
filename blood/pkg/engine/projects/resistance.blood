@@ -1,0 +1,12 @@
+namespace engine.projects
+
+@derive(Copy, Eq)
+pub struct ResistanceRow {
+    pub state: u32
+    pub country: u32
+    pub level: i64
+    pub speed: i64
+    pub compliance: i64
+    pub compliance_speed: i64
+    pub active: u8
+}

@@ -1,0 +1,18 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct RailwayManagerSelectedInputs {}
+
+@derive(Copy, Eq)
+pub struct LevelSpan { pub first: u64, pub len: u64, pub positive: bool }
+
+pub struct RailwayManagerSelectedInputsLevels { pub values: Vec<i32>, pub len: u64, pub required: u64 }
+
+@derive(Eq)
+pub struct SelectionRow {
+    pub levels: Result<LevelSpan, engine.memory.Refused>
+    pub pair_count: Result<i32, engine.memory.Refused>
+    pub building_level: Result<Option<Option<i16>>, engine.memory.Refused>
+}
+
+pub fn RailwayManagerSelectedInputs.demand(state: u64) -> Result<u64, engine.memory.Refused> needs { engine.memory.Game } { sys.missing() }

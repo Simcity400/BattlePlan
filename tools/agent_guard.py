@@ -195,14 +195,16 @@ def check(command):
     return list(dict.fromkeys(refusals))
 
 
-def rust_on_boat(command):
-    """While BattlePlan is rewritten in Blood, Rust compiles on Boat and this computer is for Blood. Goes at the switch."""
+def on_boat(command):
+    """While BattlePlan is rewritten in Blood, Rust compiles on Boat; tools/blood.py sends Blood there by itself. Goes at the switch."""
     for part in SEGMENT.findall(command):
         words = tokens(part)
         executable, subcommand, _ = cargo_subcommand(words)
         if (executable == "cargo.py" and subcommand in {"build", "b", "test", "t", "clippy", "run", "r"}
                 and not any(word.startswith("BOAT_REFUSED=") for word in words)):
             return [("rust-on-boat", "Rust compiles on Boat now, so that this computer stays free for Blood: `python tools/boat.py build --release -p CRATE --bin NAME --out DIR` (or --example NAME), `python tools/boat.py test -p CRATE -- NAME`, `python tools/boat.py clippy -p CRATE`, without a heavy ticket. Look first whether the program is already built somewhere. Only when Boat itself refused this very build, put BOAT_REFUSED=1 before the local command.")]
+        if words[:1] and "HERE=1" in words and "blood.py" in part and {"check", "lint", "build"} & set(words) and not any(word.startswith("BOAT_REFUSED=") for word in words):
+            return [("blood-on-boat", "Leave HERE=1 away: `python tools/blood.py check|lint|build ...` runs on Boat in 5 to 40 seconds and brings the Windows program back, also for reviewers and whatever an older text says. This computer is the bottleneck. HERE=1 is only for a `test` of what only Windows has, one folder at a time. Only when Boat itself refused this very command, put BOAT_REFUSED=1 before it as well.")]
     return []
 
 
@@ -214,7 +216,7 @@ def main(argv):
         command = " ".join(argv[1:])
     else:
         sys.exit(__doc__)
-    refusals = check(command) + rust_on_boat(command)
+    refusals = check(command) + on_boat(command)
     for rule, why in refusals:
         print(f"agent-guard {rule}: {why}", file=sys.stderr)
     return 2 if refusals else 0

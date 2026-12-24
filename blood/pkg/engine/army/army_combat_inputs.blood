@@ -1,0 +1,7 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct ArmyCombatInputs {}
+
+pub const ArmyCombatInputs.EXILE_ORIGIN: i32 = 2
+pub const ArmyCombatInputs.NAME_GROUP_MEMBER: engine.memory.Field<ArmyCombatInputs, u64> = engine.memory.Field { offset: 0x340 }

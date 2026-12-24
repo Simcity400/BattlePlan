@@ -1,0 +1,15 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LandReinforcementInputsSpeed {}
+
+pub struct LandReinforcementInputsSpeedObservations {}
+
+pub struct LandReinforcementInputsSpeedScratch {}
+
+pub fn LandReinforcementInputsSpeed.capture_share(game: u64, mut sources: CombatSources, army: u64, handle: u64, base_speed: i64, mut scratch: LandReinforcementInputsSpeedScratch) -> Result<i64, engine.memory.Refused> needs { engine.memory.Game } { sys.missing() }
+pub fn LandReinforcementInputsSpeedObservations.reset(mut observations: LandReinforcementInputsSpeedObservations) { sys.missing() }
+pub fn LandReinforcementInputsSpeedObservations.allocated_bytes(observations: LandReinforcementInputsSpeedObservations) -> u64 { sys.missing() }
+pub fn LandReinforcementInputsSpeedObservations.acquire(mut observations: LandReinforcementInputsSpeedObservations, game: u64, mut sources: CombatSources, army: u64, handle: u64, base_speed: i64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandReinforcementInputsSpeedObservations.compute(observations: LandReinforcementInputsSpeedObservations, index: u64) -> Result<i64, engine.memory.Refused> { sys.missing() }
+pub fn LandReinforcementInputsSpeedScratch.allocated_bytes(scratch: LandReinforcementInputsSpeedScratch) -> u64 { sys.missing() }

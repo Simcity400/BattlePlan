@@ -1,0 +1,6 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct TradeOpinion {}
+
+pub fn TradeOpinion.read_current(game: u64, countries: engine.country.CountryReader, source: u32, other: u32, operative_influence: i64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

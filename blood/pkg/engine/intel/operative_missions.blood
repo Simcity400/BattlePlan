@@ -1,0 +1,46 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct OperativeMissions {}
+
+@derive(Copy)
+pub struct EffectRoots { pub keys: [u32; 2], pub key_count: u64, pub roots: [u64; 3], pub owned_states: i32, pub network_gain_scale: i32 }
+
+@derive(Eq)
+pub struct OperativeMissionsRow {
+    pub native_pointer: u64
+    pub map_selected: Option<u8>
+    pub map_warning: Option<u8>
+    pub roster_country: u32
+    pub id: u64
+    pub ordinal: u32
+    pub owner_country: u32
+    pub assignment: u32
+    pub cooldown_kind: Option<u32>
+    pub cooldown_start_hour: Option<i32>
+    pub cooldown_end_hour: Option<i32>
+    pub variant: Option<u32>
+    pub target_country: Option<u32>
+    pub target_state: Option<i32>
+    pub ideology: engine.country.RelationSubjectName
+    pub pending_variant: Option<u32>
+    pub pending_country: Option<u32>
+    pub pending_state: Option<i32>
+    pub pending_ideology: engine.country.RelationSubjectName
+    pub portrait: engine.country.RelationSubjectName
+    pub root_out_country_factor: Option<i64>
+    pub root_out_operative_factor: Option<i64>
+    pub root_out_nationality: Option<u8>
+}
+
+pub struct OperativeMissionsWalk {
+    pub outcome: engine.memory.Outcome
+    pub bytes_len: u64
+    pub required_bytes: u64
+    pub failed_operative: Option<(u64, u32)>
+}
+
+pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.CountryReader, row: OperativeMissionsRow, pending: bool, mut root_out: engine.world.NamedKey) -> Option<EffectRoots> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OperativeMissions.root_out_key() -> engine.world.NamedKey { sys.missing() }
+pub fn OperativeMissions.walk(game_state: u64, mut output: Vec<OperativeMissionsRow>, mut bytes: Vec<u8>, mut root_out: engine.world.NamedKey) -> OperativeMissionsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OperativeMissions.walk_buffer(game_state: u64, mut output: Vec<OperativeMissionsRow>, mut bytes: Vec<u8>, mut root_out: engine.world.NamedKey) -> OperativeMissionsWalk needs { engine.memory.Game } { sys.missing() }

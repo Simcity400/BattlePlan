@@ -1,0 +1,21 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct PropagandaHistory {}
+
+pub const PropagandaHistory.DAILY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x128ece0 }
+pub const PropagandaHistory.RESET_RVA: exe.Rva = exe.Rva { at: 0x128cf40 }
+
+@derive(Copy, Eq)
+pub struct PropagandaHistoryEffort { pub stability: i64, pub war_support: i64 }
+
+@derive(Copy, Eq)
+pub struct PropagandaHistoryRing { pub data: u64, pub capacity: u32, pub begin: u32, pub end: u32 }
+
+pub fn PropagandaHistory.weekly_drift(object: u64) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PropagandaHistoryEffort.wrapping_add(effort: PropagandaHistoryEffort, other: PropagandaHistoryEffort) -> PropagandaHistoryEffort { sys.missing() }
+pub fn PropagandaHistoryRing.read(object: u64) -> PropagandaHistoryRing needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PropagandaHistoryRing.len(ring: PropagandaHistoryRing) -> u32 { sys.missing() }
+pub fn PropagandaHistoryRing.is_empty(ring: PropagandaHistoryRing) -> bool { sys.missing() }
+pub fn PropagandaHistoryRing.effort(ring: PropagandaHistoryRing, ordinal: u32) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PropagandaHistoryRing.newest(ring: PropagandaHistoryRing) -> PropagandaHistoryEffort needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

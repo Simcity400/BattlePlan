@@ -1,0 +1,68 @@
+namespace exe.machine
+
+/// The jumps that a comparison of `a` with `b` in this many bytes takes, as the processor's manual has them.
+priv fn taken(a: u64, b: u64, width: u64) -> str {
+    let flags = compare(a, b, width)
+    let jumps: Vec<(x86.Mnemonic, str)> = [(.Je, "e"), (.Jne, "ne"), (.Jb, "b"), (.Jbe, "be"), (.Ja, "a"), (.Jae, "ae"), (.Jl, "l"), (.Jle, "le"), (.Jg, "g"), (.Jge, "ge")]
+    let shown = [name.clone() for (mnemonic, name) in jumps if flags.jumps(mnemonic) == .Some(true)]
+    std.text.join(shown, " ")
+}
+test "a comparison leaves what the jumps behind it need" {
+    assert taken(7, 7, 4) == "e be ae le ge"
+    assert taken(6, 7, 4) == "ne b be l le"
+    assert taken(7, 6, 4) == "ne a ae g ge"
+    // As signed numbers, 0xff is less than 1 in one byte and more in four.
+    assert taken(0xff, 1, 1) == "ne a ae l le" && taken(0xff, 1, 4) == "ne a ae g ge"
+    assert taken(1, 0xffffffff, 4) == "ne b be g ge" && taken(1, 0xffffffff, 8) == "ne b be l le"
+    // What lies above the compared bytes does not count.
+    assert taken(0x107, 0x207, 1) == "e be ae le ge"
+    assert taken(0, std.u64.MAX, 8) == "ne b be g ge"
+    assert Flags.EQUAL.jumps(.Jmp) == .Some(true) && Flags.CLEAR.jumps(.Jae) == .Some(true) && Flags.CLEAR.jumps(.Call).is_none()
+}
+
+test "a register is known as far as it was written" {
+    let registers = Registers.new()
+    assert registers.value(.RAX).is_none()
+    registers.set(.AL, 0x1234)?
+    assert registers.value(.AL) == .Some(0x34) && registers.value(.AH).is_none() && registers.value(.EAX).is_none()
+    registers.set(.AH, 0xab)?
+    assert registers.value(.AX) == .Some(0xab34) && registers.value(.RAX).is_none()
+    registers.set(.RAX, 0x1122334455667788)?
+    registers.set(.AX, 0)?
+    assert registers.value(.RAX) == .Some(0x1122334455660000)
+    registers.set(.EAX, 0xffffffffffffffff)?
+    assert registers.value(.RAX) == .Some(0xffffffff)
+    registers.remove(.AL)
+    assert registers.value(.RAX).is_none() && (try registers.set(.XMM0, 1)).is_err()
+}
+
+test "memory is known byte by byte" {
+    let memory = Memory.new()
+    memory.write_u64(0x100, 0x1122334455667788)
+    assert memory.read(0x100, 2) == .Some([0x88, 0x77]) && memory.read(0x101, 8).is_none()
+    memory.forget(0x103, 1)
+    assert memory.read(0x100, 4).is_none() && memory.read(0x104, 4) == .Some([0x44, 0x33, 0x22, 0x11])
+    // At the end of the addresses it goes on at the first one.
+    memory.write(std.u64.MAX, [1u8, 2])
+    assert memory.read(0, 1) == .Some([2]) && memory.read(std.u64.MAX, 2) == .Some([1, 2])
+    assert memory.read(0x100, std.u64.MAX).is_none()
+}
+
+test "numbers of one to sixteen bytes" {
+    assert mask(1) == 0xff && mask(8) == std.u64.MAX && signed(0x80, 1) == -128 && signed(0x7f, 1) == 127 && signed(std.u64.MAX, 8) == -1
+    let chunk = Chunk.from_number(0x1122334455667788, 3)
+    assert chunk.low() == 0x667788 && chunk.len == 3
+    assert chunk.resized(1).low() == 0x88 && chunk.resized(16).low() == 0x667788 && chunk.resized(16).len == 16
+}
+
+test "a small table keeps the order of its keys" {
+    let rows: Vec<(u32, str)> = []
+    let numbers: Vec<(u32, u8)> = []
+    for key in [5u32, 1, 9, 5] { put(mut numbers, key, numbers.len().to_u8()) }
+    assert numbers == [(1, 1), (5, 3), (9, 2)] && get(numbers, 9) == .Some(2) && get(numbers, 2).is_none()
+    forget(mut numbers, 5)
+    assert numbers.len() == 2
+    assert (try sole(rows, "row")).err() == .Some(exe.Invalid { why: "no row found" })
+    assert (try sole(numbers, "row")).err() == .Some(exe.Invalid { why: "several candidates for the row" })
+    assert sole(numbers.view_of()[..1], "row")? == (1, 1)
+}

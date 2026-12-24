@@ -1,0 +1,27 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct BuildingDamageSites {}
+
+pub const BuildingDamageSites.APPLY_DAMAGE_RVA: exe.Rva = exe.Rva { at: 0x1163cd0 }
+pub fn BuildingDamageSites.callers() -> [(exe.Rva, game.values.building_damage.Cause); 10] { sys.missing() }
+pub fn BuildingDamageSites.caller_keys() -> [exe.Rva; 10] { sys.missing() }
+
+pub struct BuildingDamageSitesSnapshot {
+    pub building: u64
+    pub health_raw: i64
+    pub attacker: Option<u32>
+    pub attribution_failed: bool
+    pub victim: u32
+    pub state: u32
+    pub province: Option<u32>
+    pub building_type: u32
+    pub native_cause: u32
+    pub cause: game.values.building_damage.Cause
+    pub game_hour: i32
+}
+
+pub fn BuildingDamageSites.applied_damage(before: BuildingDamageSitesSnapshot) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn BuildingDamageSites.attribution(before: BuildingDamageSitesSnapshot) -> BuildingDamageSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn BuildingDamageSites.building_count() -> Option<u64> needs { engine.memory.Game } { sys.missing() }
+pub fn BuildingDamageSites.snapshot(game_state: u64, building: u64, source: u64, return_address: u64, game_hour: i32) -> BuildingDamageSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

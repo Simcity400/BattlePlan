@@ -1,0 +1,102 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct OrdersGroup {}
+
+pub const OrdersGroup.BORDER_WAR: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x1b0 }
+pub const OrdersGroup.COUNTRY: engine.memory.Field<OrdersGroup, u32> = engine.memory.Field { offset: 0x3c }
+pub const OrdersGroup.HANDLE: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x8 }
+pub const OrdersGroup.HQ_PROVIDER: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x68 }
+pub const OrdersGroup.IS_ARMY_GROUP: engine.memory.Field<OrdersGroup, u8> = engine.memory.Field { offset: 0x39 }
+pub const OrdersGroup.LEADER: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x88 }
+pub const OrdersGroup.MEMBER_DATA: engine.memory.Field<OrdersGroup, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+pub const OrdersGroup.MOTORIZATION_LEVEL: engine.memory.Field<OrdersGroup, u8> = engine.memory.Field { offset: 0x38 }
+pub const OrdersGroup.NAME: engine.memory.Field<OrdersGroup, engine.memory.Text> = engine.memory.Field { offset: 0x160 }
+pub const OrdersGroup.PARENT: engine.memory.Field<OrdersGroup, engine.memory.Place> = engine.memory.Field { offset: 0x1b8 }
+pub const OrdersGroup.PRIMARY_ORDER_DATA: engine.memory.Field<OrdersGroup, engine.memory.List> = engine.memory.Field { offset: 0x98 }
+pub const OrdersGroup.SECONDARY_ORDER_DATA: engine.memory.Field<OrdersGroup, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+pub const OrdersGroup.SIZE: u64 = 0x230
+pub const OrdersGroup.STOP_AT_MAXIMUM: engine.memory.Field<OrdersGroup, engine.memory.Place> = engine.memory.Field { offset: 0x1a0 }
+pub const OrdersGroup.TERTIARY_ORDER_DATA: engine.memory.Field<OrdersGroup, engine.memory.Place> = engine.memory.Field { offset: 0xc8 }
+pub const OrdersGroup.THEATER_GROUP: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x180 }
+pub const OrdersGroup.THEATRE: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x40 }
+pub const OrdersGroup.TRAINING: engine.memory.Field<OrdersGroup, u8> = engine.memory.Field { offset: 0x19d }
+pub const OrdersGroup.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29cedc0 }
+
+@derive(Copy, Eq)
+pub struct ChildRow { pub group: u64, pub ordinal: u32, pub child: u64 }
+
+@derive(Eq)
+pub struct CounterInputsRow {
+    pub group: u64
+    pub withdrawing: u8
+    pub hq_distance: Option<i32>
+    pub leader_enroute_days: Option<i32>
+    pub border_war_presence: Option<u8>
+    pub invasion_source_distance: Option<i32>
+    pub hq_nearest_front: Option<i32>
+}
+
+@derive(Eq)
+pub struct GroupRow {
+    pub handle: u64
+    pub country: u32
+    pub is_army_group: u8
+    pub motorization_level: u8
+    pub theatre: u64
+    pub theatre_ordinal: Option<u32>
+    pub theater_group: u64
+    pub parent: u64
+    pub leader: u64
+    pub hq_provider: u64
+    pub pointer: u64
+    pub name_start: u64
+    pub name_len: u64
+    pub name_known: bool
+}
+
+@derive(Copy, Eq)
+pub struct MemberRow { pub group: u64, pub ordinal: u32, pub unit: u64 }
+
+pub struct OrderOfBattleStorage {
+    pub groups: Vec<GroupRow>
+    pub members: Vec<MemberRow>
+    pub children: Vec<ChildRow>
+    pub roster_scratch: Vec<RosterEntry>
+}
+
+@derive(Eq)
+pub struct OrderOfBattleWalk { pub groups: engine.memory.Outcome, pub members: engine.memory.Outcome, pub children: engine.memory.Outcome }
+
+@derive(Copy, Eq)
+pub struct OrdersGroupRoot { pub pointer: u64, pub handle: u64, pub country: u32 }
+
+@derive(Eq)
+pub struct PlanRow {
+    pub group: u64
+    pub red: u32
+    pub green: u32
+    pub blue: u32
+    pub alpha: u32
+    pub primary_start: u64
+    pub primary_len: u64
+    pub fallback_start: u64
+    pub fallback_len: u64
+    pub name_start: u64
+    pub name_len: u64
+}
+
+pub struct PlanWalk { pub outcome: engine.memory.Outcome, pub orders: u64, pub names: u64 }
+
+pub struct RosterEntry {}
+
+pub fn OrdersGroup.captured_theatre_rosters(groups: [GroupRow], scratch: [RosterEntry], theatre: u64, handle: u64) -> bool fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroup.copy_name_buffer(pointer: u64, mut arena: Vec<u8>, mut used: u64, mut required: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroup.count_roots() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroup.plan_pointer_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroup.walk_counter_inputs_in_state(game_state: u64, roots: [OrdersGroupRoot], source: engine.memory.Outcome, mut output: Vec<CounterInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroup.walk_order_of_battle_buffers(roots: [OrdersGroupRoot], mut output: OrderOfBattleStorage) -> OrderOfBattleWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OrdersGroup.walk_plans(roots: [OrdersGroupRoot], source: engine.memory.Outcome, visits: [engine.equipment.OrderInstanceVisit], order_source: engine.memory.Outcome, mut output: [PlanRow], mut orders: Vec<u32>, mut names: Vec<u8>) -> PlanWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OrdersGroup.walk_roots(mut output: Vec<OrdersGroupRoot>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroup.walk_roots_buffer(mut output: Vec<OrdersGroupRoot>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrdersGroupRoot.pointer(root: OrdersGroupRoot) -> u64 { sys.missing() }

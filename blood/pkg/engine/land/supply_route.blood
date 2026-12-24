@@ -1,0 +1,4 @@
+namespace engine.land
+
+@derive(Copy, Eq)
+pub struct SupplyRouteRow { pub r#from: u16, pub to: u16, pub break_after: u8, pub start: u64, pub len: u64 }

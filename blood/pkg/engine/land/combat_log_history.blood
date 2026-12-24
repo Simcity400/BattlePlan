@@ -1,0 +1,49 @@
+namespace engine.land
+
+pub struct BattlePool {}
+
+@derive(Copy, Eq)
+pub struct BattleReference { pub id: i32, pub attacker: bool }
+
+@derive(Eq)
+pub struct CombatLogHistoryBattle {
+    pub ref_count: i32
+    pub date: i32
+    pub province: u32
+    pub flags: [u8; 4]
+    pub attacker: SideData
+    pub defender: SideData
+}
+
+@derive(Copy, Eq)
+pub struct CombatLogHistoryEquipment { pub variant: u64, pub amount_raw: i64 }
+
+@derive(Eq)
+pub struct CombatLogHistoryPool { pub serialized: bool, pub allow_zero: bool, pub equipment: Vec<CombatLogHistoryEquipment> }
+
+@derive(Eq)
+pub struct EquipmentMonth { pub kind: u8, pub reason: i32, pub date: i32, pub allow_zero: bool, pub enemy: Vec<CombatLogHistoryEquipment> }
+
+@derive(Copy, Eq)
+pub struct ManpowerMonth { pub reason: i32, pub date: i32, pub losses: [i32; 3] }
+
+@derive(Copy, Eq)
+pub struct ModifierHours { pub modifier: i32, pub hours: i32 }
+
+@derive(Eq)
+pub struct SideData {
+    pub manpower: i32
+    pub air_factor_raw: i64
+    pub equipment: CombatLogHistoryPool
+    pub captured_by_enemy: CombatLogHistoryPool
+    pub recovered: CombatLogHistoryPool
+    pub modifiers: Vec<ModifierHours>
+    pub countries: Vec<u32>
+    pub leader: u64
+}
+
+@derive(Copy, Eq)
+pub struct TemplateMonth { pub template: u64, pub date: i32, pub wins: i32, pub total: i32 }
+
+pub fn BattlePool.read() -> BattlePool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn BattlePool.read_record(pool: BattlePool, id: i32) -> Option<CombatLogHistoryBattle> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

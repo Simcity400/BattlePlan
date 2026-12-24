@@ -1,0 +1,63 @@
+namespace engine.equipment
+
+@derive(Copy, Eq)
+pub struct EntryImage { pub head: [u8; 16], pub text: [u64; 2] }
+
+pub struct HolderImage { pub header: [u8; 16] }
+
+pub struct PortraitCache { pub counts: PortraitCacheCounts }
+
+@derive(Copy, Eq)
+pub struct PortraitCacheCounts { pub reused_characters: u64, pub reused_entries: u64, pub read_characters: u64 }
+
+@derive(Eq)
+pub struct PortraitCacheKey {
+    pub pointer: u64
+    pub character: u32
+    pub header: [u8; 16]
+    pub start: u64
+    pub count: u64
+    pub revision: Option<(u64, u64)>
+}
+
+pub struct PortraitCacheReader {}
+
+pub struct PortraitCacheReaders {}
+
+pub struct PortraitCacheReading {}
+
+pub trait PortraitCacheChanges {
+    fn revision(own: Self, array: u64) -> Option<(u64, u64)>
+    fn quiet_revision(own: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn any_revision(own: Self) -> Option<(u64, u64)> { sys.missing() }
+}
+
+pub trait PreImages {
+    fn image(own: Self, array: u64) -> Option<Result<PortraitCacheReading, engine.memory.Refused>>
+}
+
+pub fn PortraitCache.install<A: PreImages>(pre_images: A) { sys.missing() }
+pub fn PortraitCache.settled<T>(array: u64, live: Result<T, engine.memory.Refused>, image: (HolderImage) -> T fails E) -> T fails { engine.memory.Refused, E } { sys.missing() }
+pub fn PortraitCache.new(rows: u64) -> PortraitCache { sys.missing() }
+pub fn PortraitCache.empty() -> PortraitCache { sys.missing() }
+pub fn PortraitCache.allocated_bytes(cache: PortraitCache) -> u64 { sys.missing() }
+pub fn PortraitCache.grow(mut cache: PortraitCache, rows: u64) { sys.missing() }
+pub fn PortraitCache.invalidate(mut cache: PortraitCache) { sys.missing() }
+pub fn PortraitCache.unchanged<A: PortraitCacheChanges>(cache: PortraitCache, changes: A) -> bool { sys.missing() }
+pub fn PortraitCache.all_watched(cache: PortraitCache) -> bool { sys.missing() }
+pub fn PortraitCache.matches_census_strided(cache: PortraitCache, rows: [PortraitIdentity], part: u64, parts: u64) -> bool { sys.missing() }
+pub fn PortraitCache.prefix_match(cache: PortraitCache, scope: (u64, u64, u64, u64), rows: [PortraitIdentity], part: u64, parts: u64) -> Option<(u64, u64)> { sys.missing() }
+pub fn PortraitCache.keys(cache: PortraitCache) -> [PortraitCacheKey] from { cache } { sys.missing() }
+pub fn PortraitCache.begin(mut cache: PortraitCache, scope: (u64, u64, u64, u64)) { sys.missing() }
+pub fn PortraitCache.matches(cache: PortraitCache, index: u64, key: PortraitCacheKey) -> bool { sys.missing() }
+pub fn PortraitCache.remember(mut cache: PortraitCache, index: u64, key: PortraitCacheKey) { sys.missing() }
+pub fn PortraitCache.finish(mut cache: PortraitCache, rows: u64) { sys.missing() }
+pub fn HolderImage.new(header: [u8; 16], entries: [EntryImage], text: [u8]) -> HolderImage { sys.missing() }
+pub fn HolderImage.published(header: [u8; 16], entries: [EntryImage], text: u64, text_len: u64) -> HolderImage { sys.missing() }
+pub fn HolderImage.entries(image: HolderImage) -> [EntryImage] from { image } { sys.missing() }
+pub fn HolderImage.identity(image: HolderImage, index: u64) -> [u8] from { image } fails { engine.memory.Refused } { sys.missing() }
+pub fn PortraitCacheReaders.new() -> PortraitCacheReaders { sys.missing() }
+pub fn PortraitCacheReaders.enter(readers: PortraitCacheReaders) -> PortraitCacheReader { sys.missing() }
+pub fn PortraitCacheReaders.idle(readers: PortraitCacheReaders) -> bool { sys.missing() }
+pub fn PortraitCacheReading.new(move reader: PortraitCacheReader, move image: HolderImage) -> PortraitCacheReading { sys.missing() }
+pub fn PortraitCacheReading.image(reading: PortraitCacheReading) -> HolderImage { sys.missing() }

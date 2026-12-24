@@ -1,0 +1,10 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct StateResourceEntry {}
+
+@derive(Copy, Eq)
+pub struct StateResourceEntryRow { pub state: u32, pub resource: u32, pub ordinal: u32, pub amount: i64 }
+
+pub fn StateResourceEntry.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StateResourceEntry.walk_buffer(game_state: u64, mut output: Vec<StateResourceEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

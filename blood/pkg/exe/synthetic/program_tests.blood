@@ -1,0 +1,108 @@
+/// A small executable made of a few functions and texts, for the tests of the decoders.
+namespace exe.synthetic_program
+
+pub const TEXT: u32 = 0x1000
+pub const RDATA: u32 = 0x3000
+priv const TEXT_SIZE: u32 = 0x2000
+priv const RDATA_SIZE: u32 = 0x2000
+priv const FUNCTION_TABLE: u32 = 0x4800
+priv const UNWIND: u32 = 0x4ffc
+priv const HEADERS: u64 = 0x400
+
+/// Machine code that lies at a fixed place.
+pub struct Code { pub at: u32, pub bytes: Vec<u8> }
+pub fn Code.new(at: u32) -> Code { Code { at, bytes: [] } }
+pub fn Code.here(code: Code) -> u32 { code.at + code.bytes.len().to_u32() }
+pub fn Code.raw(mut code: Code, bytes: [u8]) { for byte in bytes { code.bytes.push(byte) } }
+/// An instruction that names a place by its distance.
+pub fn Code.rip(mut code: Code, opcode: [u8], target: u32) {
+    code.raw(opcode)
+    let distance = target.to_i64() - code.here().to_i64() - 4
+    let bytes = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, distance.to_u32())
+    code.raw(bytes)
+}
+pub fn Code.call(mut code: Code, target: u32) { code.rip([0xe8], target) }
+pub fn Code.ret(mut code: Code) { code.raw([0xc3]) }
+
+pub struct Synthetic {
+    text: std.bytes.Bytes
+    rdata: std.bytes.Bytes
+    functions: Vec<(u32, u32)>
+    /// Larger than its sections when code names functions that are not there.
+    pub image_size: u32
+}
+
+pub fn Synthetic.new() -> Synthetic {
+    let text = std.bytes.Bytes.new()
+    text.resize(TEXT_SIZE.to_u64(), 0xcc)
+    Synthetic { text, rdata: std.bytes.Bytes.zeroed(RDATA_SIZE.to_u64()), functions: [], image_size: RDATA + RDATA_SIZE }
+}
+pub fn Synthetic.put(mut image: Synthetic, rva: u32, bytes: [u8]) {
+    if rva >= TEXT && rva < TEXT + TEXT_SIZE { sys.bytes.copy(mut image.text.slice_mut((rva - TEXT).to_u64(), (rva - TEXT).to_u64() + bytes.len()), bytes) }
+    else {
+        assert rva >= RDATA && rva < FUNCTION_TABLE
+        sys.bytes.copy(mut image.rdata.slice_mut((rva - RDATA).to_u64(), (rva - RDATA).to_u64() + bytes.len()), bytes)
+    }
+}
+pub fn Synthetic.put_u32_le(mut image: Synthetic, rva: u32, value: u32) {
+    let bytes = [0u8; 4]
+    std.bytes.store_u32_le_slice(mut bytes, 0, value)
+    image.put(rva, bytes)
+}
+pub fn Synthetic.put_u64_le(mut image: Synthetic, rva: u32, value: u64) {
+    let bytes = [0u8; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, value)
+    image.put(rva, bytes)
+}
+pub fn Synthetic.pointer(mut image: Synthetic, rva: u32, target: u32) { image.put_u64_le(rva, exe.program.PREFERRED_IMAGE_BASE + target.to_u64()) }
+pub fn Synthetic.words(mut image: Synthetic, rva: u32, text: str) {
+    image.put(rva, text)
+    image.put(rva + text.len().to_u32(), [0u8])
+}
+pub fn Synthetic.code(mut image: Synthetic, code: Code) { image.put(code.at, code.bytes) }
+/// The same with unwind data.
+pub fn Synthetic.function(mut image: Synthetic, code: Code) {
+    image.code(code)
+    image.functions.push((code.at, code.here()))
+    image.functions.sort()
+}
+
+pub fn Synthetic.bytes(image: Synthetic) -> Vec<u8> {
+    let rdata = image.rdata.clone()
+    for i in 0..image.functions.len() {
+        let at = (FUNCTION_TABLE - RDATA).to_u64() + i * 12
+        rdata.put_u32_le(at, image.functions[i].0)
+        rdata.put_u32_le(at + 4, image.functions[i].1)
+        rdata.put_u32_le(at + 8, UNWIND)
+    }
+    let file = std.bytes.Bytes.zeroed(HEADERS)
+    sys.bytes.copy(mut file.slice_mut(0, 2), b"MZ")
+    file.put_u32_le(0x3c, 0x80)
+    sys.bytes.copy(mut file.slice_mut(0x80, 0x84), b"PE\0\0")
+    file.put_u16_le(0x84, 0x8664)
+    file.put_u16_le(0x86, 2)
+    file.put_u16_le(0x94, 0xf0)
+    file.put_u16_le(0x98, 0x20b)
+    file.put_u64_le(0xb0, exe.program.PREFERRED_IMAGE_BASE)
+    file.put_u32_le(0xb8, 0x1000)
+    file.put_u32_le(0xbc, 0x200)
+    file.put_u32_le(0xd0, image.image_size)
+    file.put_u32_le(0xd4, HEADERS.to_u32())
+    file.put_u32_le(0x104, 16)
+    file.put_u32_le(0x120, FUNCTION_TABLE)
+    file.put_u32_le(0x124, (image.functions.len() * 12).to_u32())
+    put_section(mut file, 0x188, TEXT, TEXT_SIZE, HEADERS.to_u32(), 0x60000020)
+    put_section(mut file, 0x1b0, RDATA, RDATA_SIZE, HEADERS.to_u32() + TEXT_SIZE, 0x40000040)
+    file.push_bytes(image.text)
+    file.push_bytes(rdata)
+    file.into_vec()
+}
+pub fn put_section(mut file: std.bytes.Bytes, entry: u64, rva: u32, size: u32, raw: u32, flags: u32) {
+    file.put_u32_le(entry + 8, size)
+    file.put_u32_le(entry + 12, rva)
+    file.put_u32_le(entry + 16, size)
+    file.put_u32_le(entry + 20, raw)
+    file.put_u32_le(entry + 36, flags)
+}
+pub fn Synthetic.program(image: Synthetic) -> exe.program.Program needs { std.tasks.Tasks } fails { exe.Invalid } { exe.program.Program.parse(image.bytes())? }

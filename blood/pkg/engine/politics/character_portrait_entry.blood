@@ -1,0 +1,9 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CharacterPortraitEntry {}
+
+pub const CharacterPortraitEntry.IDENTITY: engine.memory.Field<CharacterPortraitEntry, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const CharacterPortraitEntry.STRIDE: u64 = 0x38
+
+pub struct CharacterPortraitEntryRow { pub category: u32, pub size: u32, pub is_set: u8, pub kind: u32, pub identity: Vec<u8> }

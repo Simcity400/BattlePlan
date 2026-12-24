@@ -1,0 +1,8 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct ResearchModifiersGrants {}
+
+pub const ResearchModifiersGrants.INVENTORY_INDEX: u32 = 4294967294
+pub fn ResearchModifiersGrants.walk_country_with_applied_certified(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [ResearchInputsRow], authenticated_status: u64, applied: [BonusRow], mut output: Vec<ResearchModifiersRow>, certificate_available: bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ResearchModifiersGrants.walk_country_with_applied_certified_with_witnesses(countries: engine.country.CountryReader, country: engine.memory.Country, context: Result<ResearchModifiersContext, engine.memory.Refused>, inputs: [ResearchInputsRow], authenticated_status: u64, applied: [BonusRow], mut output: Vec<ResearchModifiersRow>, certificate_available: bool, mut witnesses: ResearchModifiersSharingWitnesses) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

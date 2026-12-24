@@ -1,0 +1,4 @@
+namespace engine.research
+
+@derive(Eq)
+pub enum ResearchInputsText { Inline(Vec<u8>), Owned(Vec<u8>) }

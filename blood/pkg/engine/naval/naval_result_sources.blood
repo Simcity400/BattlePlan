@@ -1,0 +1,28 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalResultSources {}
+
+pub const NavalResultSources.CONSTRUCTOR_CALLERS: [exe.Rva; 8] = [exe.Rva { at: 0xc0b22d }, exe.Rva { at: 0xc0b3ad }, exe.Rva { at: 0xc0b91f }, exe.Rva { at: 0xc0d813 }, exe.Rva { at: 0xc0bbb3 }, exe.Rva { at: 0xc0bdb9 }, exe.Rva { at: 0xc0bf4c }, exe.Rva { at: 0xc0dc19 }]
+pub fn NavalResultSources.sites() -> [NavalResultSourcesSite; 3] { sys.missing() }
+pub const NavalResultSources.TARGETS: [exe.Rva; 2] = [exe.Rva { at: 0xd45c60 }, exe.Rva { at: 0xd44ea0 }]
+
+@derive(Copy, Eq)
+pub enum BirthKind { Unknown, Persistent, Transient, Loaded }
+
+@derive(Copy, Eq)
+pub struct NavalResultSourcesInputs {
+    pub game_hour: i32
+    pub result: u64
+    pub combat: u64
+    pub registered: bool
+    pub port_strike: bool
+    pub naval_strike: bool
+}
+
+pub struct NavalResultSourcesSite { pub name: str, pub rva: exe.Rva, pub span: u64 }
+
+pub fn NavalResultSources.constructor_caller(return_address: u64) -> BirthKind needs { exe.sites.Sites } { sys.missing() }
+pub fn NavalResultSources.creation_hour() -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalResultSources.population() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalResultSources.read_inputs(result: u64, combat: u64) -> NavalResultSourcesInputs needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

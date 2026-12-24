@@ -2,11 +2,12 @@
 namespace exe.cursors
 
 /// The texts and the class by which everything here is found.
+@derive(Copy)
 priv struct Anchors { loading_log: exe.program.Hashed, load_error: exe.program.Hashed, mouse_type: exe.program.Hashed }
 priv const LOADING_LOG: str = "the cursor loading log message"
 priv const LOAD_ERROR: str = "the cursor load error message"
 priv const MOUSE_TYPE: str = "the mouse class type"
-pub fn Anchors.of_the_game() -> Anchors {
+pub fn Anchors.from_game() -> Anchors {
     Anchors {
         loading_log: exe.program.Hashed { len: 17, fnv: 0xaf30b6e4180f3b7b }
         load_error: exe.program.Hashed { len: 22, fnv: 0x808290e01e989a0f }
@@ -18,6 +19,7 @@ pub fn Anchors.of_the_game() -> Anchors {
 priv const STRING_OBJECT: u64 = 32
 priv const VECTOR_HEADER: u64 = 24
 
+@derive(Copy)
 priv struct Loader { entry: u32, vtable_offset: u64, capacity: u64 }
 
 /// Everything in code that names one of these places.

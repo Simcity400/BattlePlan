@@ -1,0 +1,11 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct SpecialFacilityFlags {}
+
+@derive(Copy, Eq)
+pub struct SpecialFacilityFlagsRow { pub province: u32, pub flag: u8 }
+
+pub fn SpecialFacilityFlags.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SpecialFacilityFlags.walk(game_state: u64, mut output: Vec<SpecialFacilityFlagsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SpecialFacilityFlagsRow.key(row: SpecialFacilityFlagsRow) -> u64 { sys.missing() }

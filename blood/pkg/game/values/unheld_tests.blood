@@ -31,7 +31,9 @@ test "parts joined in order equal one gathering" {
 
 test "of two hours the earlier one stays, and a known one replaces none" {
     let unheld = Unheld.new()
+    assert unheld.is_empty()
     unheld.met("ships", "why", .None, .None)
+    assert !unheld.is_empty()
     unheld.met("ships", "why", .None, .Some(8))
     unheld.met("ships", "why", .None, .Some(5))
     unheld.met("ships", "why", .None, .Some(6))

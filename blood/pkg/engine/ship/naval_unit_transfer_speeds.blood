@@ -1,0 +1,15 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalUnitTransferSpeeds {}
+
+pub struct SpeedCache {}
+
+@derive(Copy, Eq)
+pub struct TransportRegion { pub id: u32, pub pointer: u64 }
+
+pub fn NavalUnitTransferSpeeds.movement_speeds_inputs(state: u64, owner: u32, regions: [TransportRegion], wanted: [u64], mut cache: SpeedCache, emit: (TransportRegion, Result<SpeedInputs, engine.memory.Refused>) -> ()) needs { engine.memory.Game } { sys.missing() }
+pub fn NavalUnitTransferSpeeds.province_region(state: u64, province: u32) -> TransportRegion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SpeedCache.begin(mut cache: SpeedCache, regions: u64) fails { engine.memory.Refused } { sys.missing() }
+pub fn SpeedCache.allocated_bytes(cache: SpeedCache) -> u64 { sys.missing() }
+pub fn SpeedCache.finish(mut cache: SpeedCache) { sys.missing() }

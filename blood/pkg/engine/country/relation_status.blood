@@ -1,0 +1,123 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct RelationStatus {}
+
+pub const RelationStatus.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xd79480 }
+pub const RelationStatus.DIPLOMACY_STATUS: engine.memory.Field<RelationStatus, u64> = engine.memory.Field { offset: 0x1f0 }
+pub const RelationStatus.MODIFIER: engine.memory.Field<RelationStatus, engine.memory.Place> = engine.memory.Field { offset: 0x130 }
+pub const RelationStatus.MODIFIER_ACCUMULATOR: engine.memory.Field<RelationStatus, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
+pub const RelationStatus.OPINION: engine.memory.Field<RelationStatus, i32> = engine.memory.Field { offset: 0x300 }
+pub const RelationStatus.SUBJECT_RELATION: engine.memory.Field<RelationStatus, u64> = engine.memory.Field { offset: 0x288 }
+pub const RelationStatus.SUBRELATIONS: engine.memory.Field<RelationStatus, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+pub const RelationStatus.TARGET_COUNTRY: engine.memory.Field<RelationStatus, u32> = engine.memory.Field { offset: 0x50 }
+pub const RelationStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dd490 }
+pub const RelationStatus.WAR_RELATION: engine.memory.Field<RelationStatus, u64> = engine.memory.Field { offset: 0x2e8 }
+
+@derive(Eq)
+pub struct CoBelligerentInputs {
+    pub targets: Result<u64, engine.memory.Refused>
+    pub required_targets: u64
+    pub zero_war: Result<[u8; 2], engine.memory.Refused>
+    pub zero_subject: Result<ZeroSubjectInputs, engine.memory.Refused>
+}
+
+pub struct ForwardZeroObservation {}
+
+@derive(Eq)
+pub struct LinkWalk {
+    pub links: engine.memory.Outcome
+    pub wars: engine.memory.Outcome
+    pub countries_len: u64
+    pub required_countries: u64
+    pub ordered_refusals: u32
+}
+
+@derive(Copy, Eq)
+pub struct OpinionRow { pub owner_country: u32, pub target_country: u32, pub opinion: i32 }
+
+pub struct PreparedWalk {}
+
+@derive(Eq)
+pub struct RelationStatusLinkRow {
+    pub country: u32
+    pub target: u32
+    pub links: u8
+    pub transport_subject: Option<Result<TransportSubject, engine.memory.Refused>>
+}
+
+pub struct RelationStatusResolver {}
+
+@derive(Eq)
+pub struct RelationStatusWalk { pub opinions: engine.memory.Outcome, pub tuples: engine.memory.Outcome }
+
+pub struct ReservedVisibilitySource {}
+
+@derive(Eq)
+pub struct ReverseZeroVisibilityCapture { pub value: Result<ReverseZeroVisibilityInputs, engine.memory.Refused>, pub failures: [Option<str>; 4] }
+
+@derive(Copy, Eq)
+pub struct ReverseZeroVisibilityInputs {
+    pub target: Option<u32>
+    pub war: Option<[u8; 2]>
+    pub subject: Option<ZeroSubjectInputs>
+    pub military_access: Option<u8>
+}
+
+@derive(Copy, Eq)
+pub struct TransportSubject { pub sample_hour: i32, pub complete_owner: bool, pub target_raw: Option<u32>, pub subject: Option<ZeroSubjectInputs> }
+
+@derive(Copy, Eq)
+pub struct TupleRow {
+    pub owner_country: u32
+    pub target_country: u32
+    pub type_id: u32
+    pub ordinal: u32
+    pub first_country: u32
+    pub second_country: u32
+    pub start_hour: i32
+    pub end_hour: i32
+    pub cancel: u8
+    pub retired: u8
+}
+
+pub struct WalkShard {}
+
+pub struct WarBuffers { pub rows: Vec<WarRow>, pub countries: Vec<u32> }
+
+@derive(Eq)
+pub struct WarRow {
+    pub country: u32
+    pub can_occupy_non_war: u8
+    pub enemies_read: bool
+    pub enemies_start: u64
+    pub enemies_len: u64
+    pub ordered: Option<(u64, u64)>
+    pub ordered_hour: Option<i32>
+    pub ordered_failure: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct ZeroSubjectInputs { pub relation_type: Option<u32>, pub parties: Option<[Option<u32>; 2]> }
+
+pub fn RelationStatus.abort_shards(active: [bool; 2], mut baseline: RelationStatusBaseline) -> RelationStatusWalk { sys.missing() }
+pub fn RelationStatus.co_belligerent_demand(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationStatus.co_belligerent_inputs_observed_buffer(countries: CountryReader, country: engine.memory.Country, mut output: Vec<u32>, mut observed: ForwardZeroObservation) -> CoBelligerentInputs needs { engine.memory.Game } { sys.missing() }
+pub fn RelationStatus.count(game_state: u64, active: [bool; 2]) -> RelationStatusWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RelationStatus.count_links_observed_transport(game_state: u64, mut resolver: RelationStatusResolver, sample_hour: i32) -> LinkWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RelationStatus.finish_shards(move prepared: PreparedWalk, shards: [WalkShard], mut opinions: Vec<OpinionRow>, mut tuples: Vec<TupleRow>, mut baseline: RelationStatusBaseline) -> RelationStatusWalk { sys.missing() }
+pub fn RelationStatus.forward_zero_visibility_inputs(countries: CountryReader, mut observed: ForwardZeroObservation) -> ReverseZeroVisibilityCapture needs { engine.memory.Game } { sys.missing() }
+pub fn RelationStatus.links_observed_transport(game_state: u64, mut output: Vec<RelationStatusLinkRow>, mut wars: WarBuffers, mut resolver: RelationStatusResolver, sample_hour: i32) -> LinkWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RelationStatus.prepare_shards(game_state: u64, active: [bool; 2], mut resolved: RelationStatusResolver, mut baseline: RelationStatusBaseline, observed: Option<RelationStatusBaselineObservation>, select: (u32) -> bool, lanes: u64, mut shards: Vec<WalkShard>) -> PreparedWalk needs { engine.memory.Game } fails { RelationStatusWalk } { sys.missing() }
+pub fn RelationStatus.reserved_visibility_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationStatus.walk_with(game_state: u64, mut opinions: Vec<OpinionRow>, mut tuples: Vec<TupleRow>, active: [bool; 2], mut resolved: RelationStatusResolver, mut baseline: RelationStatusBaseline, observed: Option<RelationStatusBaselineObservation>, select: (u32) -> bool) -> RelationStatusWalk needs { engine.memory.Game } { sys.missing() }
+pub fn ReservedVisibilitySource.new(observed: ReservedVisibilityObservation) -> ReservedVisibilitySource needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ReservedVisibilitySource.required_slots(source: ReservedVisibilitySource) -> u64 { sys.missing() }
+pub fn ReservedVisibilitySource.cell(source: ReservedVisibilitySource, countries: Option<view CountryReader>, slot: u32, forward: Option<view ForwardZeroObservation>) -> ReverseZeroVisibilityCapture needs { engine.memory.Game } { sys.missing() }
+pub fn ReservedVisibilitySource.clear(mut source: ReservedVisibilitySource) { sys.missing() }
+pub fn RelationStatusResolver.required(resolver: RelationStatusResolver) -> [u64; 2] { sys.missing() }
+pub fn RelationStatusResolver.capacity(resolver: RelationStatusResolver) -> [u64; 2] { sys.missing() }
+pub fn RelationStatusResolver.grow(mut resolver: RelationStatusResolver) { sys.missing() }
+pub fn RelationStatusResolver.allocated_bytes(resolver: RelationStatusResolver) -> u64 { sys.missing() }
+pub fn WalkShard.allocated_bytes(shard: WalkShard) -> u64 { sys.missing() }
+pub fn WalkShard.capture(mut shard: WalkShard) needs { engine.memory.Game } { sys.missing() }

@@ -1,0 +1,19 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct CountryLaunchSources {}
+
+pub struct CountryLaunchSourcesOccurrence {}
+
+@derive(Copy, Eq)
+pub struct LaunchNavalBase { pub base_province: u32, pub country: u32 }
+
+@derive(Eq)
+pub struct NavalCapture { pub required: u64, pub provider: Result<NavalProvider, engine.memory.Refused> }
+
+@derive(Copy, Eq)
+pub enum NavalProvider { NativeNull, Bases(u64) }
+
+pub struct ReservedOwnedStates {}
+
+pub fn CountryLaunchSources.capture_naval_buffer(navy: u64, mut scratch: Vec<CountryLaunchSourcesOccurrence>, mut output: Vec<LaunchNavalBase>) -> NavalCapture needs { engine.memory.Game } { sys.missing() }

@@ -1,0 +1,40 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct CharacterManager {}
+
+pub const CharacterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2863228 }
+
+pub struct CharacterManagerCursor {}
+
+@derive(Copy)
+pub struct CharacterManagerEntry { pub pointer: u64, pub id: u32, pub country: u32, pub roster: u8, pub ordinal: u32 }
+
+pub struct CharacterManagerRoster {}
+
+pub struct PortraitCensus {}
+
+@derive(Copy, Eq)
+pub struct PortraitIdentity { pub pointer: u64, pub character: u32 }
+
+pub struct ViewPage {}
+
+pub fn CharacterManager.visit(game_state: u64, visitor: (CharacterManagerEntry) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn PortraitCensus.try_new(capacity: u64) -> PortraitCensus { sys.missing() }
+pub fn PortraitCensus.expect(mut census: PortraitCensus, count: u64) { sys.missing() }
+pub fn PortraitCensus.needs_growth(census: PortraitCensus) -> bool { sys.missing() }
+pub fn PortraitCensus.grow(mut census: PortraitCensus) { sys.missing() }
+pub fn PortraitCensus.allocated_bytes(census: PortraitCensus) -> u64 { sys.missing() }
+pub fn PortraitCensus.begin(mut census: PortraitCensus, state: u64) needs { exe.sites.Sites } { sys.missing() }
+pub fn PortraitCensus.push(mut census: PortraitCensus, row: PortraitIdentity) { sys.missing() }
+pub fn PortraitCensus.finish(mut census: PortraitCensus, count: u64) { sys.missing() }
+pub fn PortraitCensus.unchanged(census: PortraitCensus) -> bool { sys.missing() }
+pub fn PortraitCensus.stamp(census: PortraitCensus) -> u64 { sys.missing() }
+pub fn PortraitCensus.rows(census: PortraitCensus, state: u64) -> Option<[PortraitIdentity]> from { census } needs { exe.sites.Sites } { sys.missing() }
+pub fn CharacterManagerRoster.read(game_state: u64) -> CharacterManagerRoster needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CharacterManagerRoster.count(move roster: CharacterManagerRoster) -> u32 { sys.missing() }
+pub fn CharacterManagerRoster.sections(move roster: CharacterManagerRoster) -> [(engine.memory.List, CharacterManagerRoster); 2] { sys.missing() }
+pub fn CharacterManagerRoster.cursor(move roster: CharacterManagerRoster) -> CharacterManagerCursor { sys.missing() }
+pub fn CharacterManagerRoster.at(move roster: CharacterManagerRoster, index: u32) -> CharacterManagerEntry needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CharacterManagerRoster.r#view(move roster: CharacterManagerRoster, index: u32, required: [bool; 4]) -> CharacterView needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CharacterManagerRoster.pointer(move roster: CharacterManagerRoster, index: u32) -> (u64, u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

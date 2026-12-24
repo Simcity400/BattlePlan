@@ -1,0 +1,43 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalCombatResults {}
+
+pub const NavalCombatResults.FIRST_SIDE: engine.memory.Field<NavalCombatResults, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const NavalCombatResults.SECOND_SIDE: engine.memory.Field<NavalCombatResults, engine.memory.Place> = engine.memory.Field { offset: 0x88 }
+
+@derive(Eq)
+pub struct CountryRow { pub result: u64, pub country: u32, pub ordinal: u32, pub list: u8 }
+
+@derive(Copy, Eq)
+pub struct MemberRow { pub result: u64, pub member: u64, pub presence_value: u64, pub ordinal: u32, pub side: u8 }
+
+@derive(Copy, Eq)
+pub struct NavalCombatResultsRow {
+    pub id: u64
+    pub province: u32
+    pub result_hour: i32
+    pub retire_hour: i32
+    pub category: u32
+    pub flag_a: u8
+    pub flag_b: u8
+    pub subtype: u8
+    pub readiness: u8
+    pub winning_side: u8
+    pub losing_side: u8
+    pub province_ordinal: u32
+}
+
+@derive(Copy, Eq)
+pub struct NavalCombatResultsSource { pub pointer: u64, pub id: u64 }
+
+@derive(Eq)
+pub struct NavalCombatResultsWalk { pub records: engine.memory.Outcome, pub members: engine.memory.Outcome, pub countries: engine.memory.Outcome }
+
+pub struct ResultSlot {}
+
+pub fn NavalCombatResults.visit_sources(game_state: u64, visit: (NavalCombatResultsSource) -> () fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalCombatResults.walk(game_state: u64, mut records: Vec<NavalCombatResultsRow>, mut slots: Vec<ResultSlot>, mut members: Vec<MemberRow>, mut countries: Vec<CountryRow>) -> NavalCombatResultsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn CountryRow.key(move row: CountryRow) -> uint.U128 { sys.missing() }
+pub fn MemberRow.key(row: MemberRow) -> uint.U128 { sys.missing() }
+pub fn NavalCombatResultsRow.key(row: NavalCombatResultsRow) -> u64 { sys.missing() }

@@ -10,7 +10,6 @@ priv fn half(table: [u8], at: u64) -> u64 { std.bytes.load_u16_le(table, at).to_
 priv fn run_at(table: [u8], at: u64) -> Run { Run { from: word(table, at), count: word(table, at + 4) } }
 
 /// A function of the reference build that holds a site or leads to one.
-@derive(Copy)
 priv struct Function {
     head: u64
     hash: u64
@@ -235,7 +234,7 @@ priv fn layouts_of(build: Option<BuildEvidence>) -> Layouts {
     for row in 0..LAYOUTS.len() / 12 {
         let at = row * 12
         let only = half(LAYOUTS, at)
-        let holds = only == 0xffff || (if build is .Some(build) { build.index == only } else { false })
+        let holds = only == 0xffff || (if build is .Some(known) { known.index == only } else { false })
         if holds { rows.push((half(LAYOUTS, at + 2), run_at(LAYOUTS, at + 4))) }
     }
     Layouts { rows }

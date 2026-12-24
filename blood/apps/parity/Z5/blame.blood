@@ -1,0 +1,110 @@
+/// Tasks that use one card side by side. What one of them gets wrong is told to that task and to no other.
+namespace z5
+
+const JOBS: u64 = 64
+const TURNS: u64 = 20
+/// Encoders that a task records and the owner finishes.
+const HANDED_BACK: u64 = 32
+
+/// What each kind of job gets wrong, by the library's name for the call.
+priv fn mistake(job: u64) -> str { if job % 4 == 1 { "wgpuDeviceCreateBuffer" } else { "wgpuCommandEncoderFinish" } }
+
+/// Makes a buffer, of more bytes than any card has where it is to be wrong.
+priv fn make_one(card: wgpu.Card, wrong: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_buffer(wgpu.BufferAsk { size: if wrong { 1u64 << 60 } else { 256 }, usage: wgpu.BufferUsage.COPY_DST })?.release()
+}
+
+/// Records a copy, past the end of `to` where it is to be wrong.
+priv fn record_one(card: wgpu.Card, from: wgpu.Buffer, to: wgpu.Buffer, wrong: bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    encoder.copy_span(wgpu.Span { buffer: from, at: 0, len: 64 }, to, if wrong { 32 } else { 0 })
+    let commands = encoder.finish()?
+    commands.discard()
+}
+
+/// How many jobs were told nothing of their own mistake, and how many of somebody else's. Every second job makes one.
+priv fn misled(card: wgpu.Card, from: wgpu.Buffer, to: wgpu.Buffer) -> (u64, u64) needs { wgpu.Gpu, std.tasks.Tasks } {
+    let jobs = [at for at in 0..JOBS]
+    let (untold, blamed): (u64, u64) = (0, 0)
+    let answers = std.tasks.par_map(jobs) { job =>
+        let wrong = job % 2 == 1
+        let answer = if job % 4 < 2 { try make_one(card, wrong) } else { try record_one(card, from, to, wrong) }
+        match answer {
+            .Ok(_) => (wrong, false)
+            .Err(fault) => (false, !wrong || !fault.why.contains(mistake(job)))
+        }
+    }
+    for (silent, others) in answers {
+        if silent { untold += 1 }
+        if others { blamed += 1 }
+    }
+    (untold, blamed)
+}
+
+/// Binds vertices of no bytes, which the library refuses at once and not when the encoder is finished.
+priv fn bind_nothing(mut encoder: wgpu.Encoder, view: wgpu.TextureView, buffer: wgpu.Buffer) needs { wgpu.Gpu } {
+    let pass = encoder.render("nothing", [wgpu.ColorAttachment { view }], .None)
+    pass.set_vertex(0, wgpu.Span { buffer, at: 0, len: 0 })
+    wgpu.RenderPass.end(move pass)
+}
+
+/// Finishes an encoder for what that says: whether its vertices had bytes.
+priv fn told_nothing(move encoder: wgpu.Encoder) -> bool needs { wgpu.Gpu } {
+    let answer = try encoder.finish()
+    match move answer {
+        .Ok(commands) => {
+            commands.discard()
+            false
+        }
+        .Err(fault) => fault.why.contains("wgpuRenderPassEncoderSetVertexBuffer")
+    }
+}
+
+priv fn pass_on(to: std.sync.Channel<wgpu.Encoder>, move encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    match to.try_send(move encoder) {
+        .Ok(_) => ()
+        .Err(.Full { item } | .Closed { item }) => { let _ = told_nothing(move item) }
+    }
+}
+
+/// One task's turn at an encoder that others open and finish.
+priv fn take_turn(open: std.sync.Channel<wgpu.Encoder>, done: std.sync.Channel<wgpu.Encoder>, view: wgpu.TextureView, buffer: wgpu.Buffer) needs { wgpu.Gpu } {
+    let given = open.try_recv()
+    if move given is .Ok(encoder) {
+        bind_nothing(mut encoder, view, buffer)
+        pass_on(done, move encoder)
+    }
+}
+
+/// Encoders that tasks have recorded wrongly and this one finishes: how many of them said so.
+priv fn finished_here(card: wgpu.Card, view: wgpu.TextureView, buffer: wgpu.Buffer) -> u64 needs { wgpu.Gpu, std.tasks.Tasks } {
+    let open = std.sync.Channel.new<wgpu.Encoder>(0)
+    let done = std.sync.Channel.new<wgpu.Encoder>(0)
+    for _ in 0..HANDED_BACK { pass_on(open, card.encoder()) }
+    std.tasks.par_for([at for at in 0..HANDED_BACK]) { _ => take_turn(open, done, view, buffer) }
+    let told: u64 = 0
+    std.sync.Channel.close_drain(move open) { move encoder => if told_nothing(move encoder) { told += 1 } }
+    std.sync.Channel.close_drain(move done) { move encoder => if told_nothing(move encoder) { told += 1 } }
+    told
+}
+
+pub fn blame(mut tally: Tally, card: wgpu.Card) needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let from = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.VERTEX })?
+    defer from.release()
+    let to = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST })?
+    defer to.release()
+    let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 4, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    defer picture.release()
+    let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let (untold, blamed, told): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..TURNS {
+        // First the encoders, so that what they left behind on a thread would meet the next job there.
+        told += finished_here(card, view, from)
+        let (silent, others) = misled(card, from, to)
+        untold += silent
+        blamed += others
+    }
+    tally.say(untold == 0 && blamed == 0, "of ${TURNS * JOBS} jobs side by side, half of them wrong, $untold heard nothing of their mistake and $blamed heard of another's")?
+    tally.say(told == TURNS * HANDED_BACK, "$told of ${TURNS * HANDED_BACK} encoders that others had recorded wrongly said so where they were finished")?
+}

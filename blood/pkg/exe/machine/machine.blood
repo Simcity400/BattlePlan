@@ -9,7 +9,7 @@ pub fn get<K: std.Ord + std.Eq, V: std.Clone>(rows: [(K, V)], key: K) -> Option<
 }
 pub fn put<K: std.Ord + std.Eq + std.Copy, V: std.Copy>(mut rows: Vec<(K, V)>, key: K, value: V) {
     let at = place_for(rows, key)
-    if at < rows.len() && rows[at].0 == key { rows[at] = (key, value) } else { rows.insert(at, (key, value)) catch { NotFound {} => {} } }
+    if at < rows.len() && rows[at].0 == key { rows[at] = (key, value) } else { assert (try rows.insert(at, (key, value))).is_ok() }
 }
 pub fn forget<K: std.Eq, V>(mut rows: Vec<(K, V)>, key: K) { rows.retain { row => row.0 != key } }
 priv fn place_for<K: std.Ord, V>(rows: [(K, V)], key: K) -> u64 {
@@ -143,7 +143,7 @@ pub fn call_target(program: exe.program.Program, instruction: x86.Instruction) -
 /// Up to sixteen bytes on their way from one place to another. The others are zero.
 @derive(Copy)
 pub struct Chunk { pub bytes: [u8; 16], pub len: u64 }
-pub fn Chunk.of_number(value: u64, len: u64) -> Chunk {
+pub fn Chunk.from_number(value: u64, len: u64) -> Chunk {
     let chunk = Chunk { bytes: [0u8; 16], len }
     std.bytes.store_u64_le_slice(mut chunk.bytes, 0, value)
     for i in len..8 { chunk.bytes[i] = 0 }
@@ -170,7 +170,7 @@ pub struct Memory { priv known: Map<u64, u8> }
 pub fn Memory.new() -> Memory { Memory { known: Map.new() } }
 @overflow(wrap)
 pub fn Memory.write(mut memory: Memory, address: u64, bytes: [u8]) { for i in 0..bytes.len() { memory.known.insert(address + i, bytes[i]) } }
-pub fn Memory.write_u64(mut memory: Memory, address: u64, value: u64) { memory.write(address, Chunk.of_number(value, 8).bytes[..8]) }
+pub fn Memory.write_u64(mut memory: Memory, address: u64, value: u64) { memory.write(address, Chunk.from_number(value, 8).bytes[..8]) }
 @overflow(wrap)
 pub fn Memory.forget(mut memory: Memory, address: u64, len: u64) { for i in 0..len { let _ = memory.known.remove(address + i) } }
 /// The bytes if all are known. A length out of the program can be anything, so nothing is set aside for it before.
@@ -188,17 +188,17 @@ pub fn moved_bytes(registers: Registers, vectors: Vectors, i: x86.Instruction, r
     let width = if i.op0_kind() == .Memory { i.memory_size().size() } else { i.op0_register().size() }
     if width == 0 || width > 16 { fail invalid("unsupported cursor construction width") }
     let source_width = match i.op1_kind() { .Memory => i.memory_size().size(), .Register => i.op1_register().size(), _ => width }
-    let source = Chunk.of_number(0, 16)
+    let source = Chunk.from_number(0, 16)
     if i.op1_kind() == .Memory {
         let bytes = read((registers.address(i) ?? fail invalid("cursor construction register value is unknown")), source_width)?
         for n in 0..std.num.min(bytes.len(), 16) { source.bytes[n] = bytes[n] }
     } else if i.op1_kind() == .Register && source_width > 8 {
         source = vectors.value(i.op1_register()) ?? fail invalid("cursor construction vector is unknown")
-    } else if i.op1_kind() == .Register { source = Chunk.of_number(registers.value(i.op1_register()) ?? fail invalid("cursor construction register value is unknown"), 8) }
-    else { source = Chunk.of_number(immediate(i, 1) ?? fail invalid("immediate operand is missing"), 8) }
+    } else if i.op1_kind() == .Register { source = Chunk.from_number(registers.value(i.op1_register()) ?? fail invalid("cursor construction register value is unknown"), 8) }
+    else { source = Chunk.from_number(immediate(i, 1) ?? fail invalid("immediate operand is missing"), 8) }
     if i.mnemonic() is .Movsx | .Movsxd {
         if source_width == 0 || source_width > 8 || width > 8 { fail invalid("unsupported sign-extension width") }
-        source = Chunk.of_number(signed(source.low(), source_width).to_u64(), 8)
+        source = Chunk.from_number(signed(source.low(), source_width).to_u64(), 8)
     }
     source.resized(width)
 }

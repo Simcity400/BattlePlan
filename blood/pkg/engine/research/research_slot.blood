@@ -1,0 +1,23 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct ResearchSlot {}
+
+pub const ResearchSlot.APPLIED_DAYS: engine.memory.Field<ResearchSlot, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const ResearchSlot.BANKED_DAYS: engine.memory.Field<ResearchSlot, i64> = engine.memory.Field { offset: 0x20 }
+pub const ResearchSlot.INDEX: engine.memory.Field<ResearchSlot, u32> = engine.memory.Field { offset: 0x40 }
+pub const ResearchSlot.RESEARCH_SPEED: engine.memory.Field<ResearchSlot, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const ResearchSlot.TECHNOLOGY_HANDLE: engine.memory.Field<ResearchSlot, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const ResearchSlot.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f1810 }
+
+@derive(Copy, Eq)
+pub struct ResearchSlotRow {
+    pub country: u32
+    pub index: u32
+    pub technology_handle: u32
+    pub database_index: i32
+    pub technology_present: u8
+    pub research_speed_raw: i64
+    pub banked_days_raw: i64
+    pub applied_days_raw: i64
+}

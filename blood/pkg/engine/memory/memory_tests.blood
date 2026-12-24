@@ -1,0 +1,133 @@
+namespace engine.memory
+
+@derive(Copy)
+struct Thing {}
+priv const Thing.FIRST: Field<Thing, u32> = Field { offset: 4 }
+priv const Thing.NEXT: Field<Thing, Object<Thing>> = Field { offset: 8 }
+
+/// A thing at 0x1000 that points at one at 0x2000.
+priv fn two_things() -> Image {
+    Image.new([Stretch { address: 0x2000, bytes: [9 for _ in 0u64..16] }, Stretch { address: 0x1000, bytes: [1, 0, 0, 0, 7, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0] }])
+}
+
+/// The reader under test. It does not know where the memory is.
+priv fn read_both(thing: Object<Thing>) -> (Option<u32>, Option<u32>, bool) needs { Memory } {
+    let next = thing.read(Thing.NEXT) ?? Object { address: 0 }
+    let bytes: [u8; 12] = [0; 12]
+    (thing.read(Thing.FIRST), next.read(Thing.FIRST), Memory.copy(next.address + 4, mut bytes))
+}
+
+test "a reader answers from recorded memory" {
+    provide { Memory.Recorded(two_things()) } {
+        assert read_both(Object { address: 0x1000 }) == (.Some(7), .Some(0x0909_0909), true)
+        let rows: [u8; 18] = [0; 18]
+        assert Memory.rows([0x1000, 0x2000, 0x3000], [Part { from: 4, length: 4 }, Part { from: 9, length: 2 }], 6, mut rows) == 2
+        assert rows[..12] == [7u8, 0, 0, 0, 0x20, 0, 9, 9, 9, 9, 9, 9]
+    }
+}
+
+test "reads that repeat, touch or overlap become one image, and the later one counts" {
+    let image = Image.joined([Stretch { address: 0x2000, bytes: [5] }, Stretch { address: 0x1002, bytes: [3, 4] }, Stretch { address: 0x1000, bytes: [1, 2, 9] }, Stretch { address: 0x2000, bytes: [6] }])
+    assert image.stretches() == [Stretch { address: 0x1000, bytes: [1, 2, 9, 4] }, Stretch { address: 0x2000, bytes: [6] }]
+}
+
+test "values keep all their bits, and a value that is not whole is refused" {
+    provide { Memory.Recorded(Image.at(0x1000, [0, 255, 255, 255, 255])) } {
+        assert read<i32>(0x1001) == .Some(-1)
+        assert read<u16>(0x1001) == .Some(0xffff)
+        assert read<i8>(0x1001) == .Some(-1)
+        assert read<u32>(0x1002).is_none()
+        assert read<u64>(std.u64.MAX - 3).is_none()
+        assert read<u32>(0).is_none()
+        let bytes: [u8; 4] = [0; 4]
+        assert read_bytes(0x1001, mut bytes) && bytes == [255u8; 4]
+        assert read_bytes(0, mut bytes[..0])
+        assert !read_bytes(0x1002, mut bytes)
+    }
+}
+
+test "what was read is counted" {
+    provide { Memory.Recorded(two_things()) } {
+        provide { Memory.Counted } {
+            let _ = read_both(Object { address: 0x1000 })
+            assert Counts.take() == ReadCounts { words: 3, copies: 1, batches: 0, bytes: 28 }
+            let rows: [u8; 12] = [0; 12]
+            let _ = Memory.rows([0x1000, 0, 0x2000], [Part { from: 0, length: 4 }], 4, mut rows)
+            assert Counts.take() == ReadCounts { words: 0, copies: 0, batches: 1, bytes: 8 }
+            assert Counts.take() == ReadCounts {}
+        }
+    }
+}
+
+/// Addresses that a broken object once held, and others that belong to nobody.
+priv const NOWHERE: [u64; 9] = [0, 1, 8, 0x0072_6f74_6361_665f, 0x6f74_6361_665f_7374, 0x0000_8000_0000_0000, 0x0000_7fff_ffff_fff9, 0xffff_0000_0000_0000, 0xffff_ffff_ffff_fff9]
+
+test "live reads answer for our own memory and refuse the rest" {
+    provide { Native, Memory.Live } {
+        let ours = sys.memory.Guarded.test_page(1)
+        let end = ours + 4096
+        for width in [1u64, 2, 4, 8] {
+            let ones = 0x0101_0101_0101_0101u64 >> ((8 - width) * 8)
+            assert Memory.word(end - width, width) == .Some(ones) && Memory.word(end - width - 1, width) == .Some(ones)
+            if width > 1 { assert Memory.word(end - width + 1, width).is_none() }
+            assert Memory.word(end, width).is_none()
+        }
+        for width in [1u64, 2, 4, 5, 8, 12, 13, 16, 24, 26, 32, 48, 64, 256, 512] {
+            let bytes = Vec.filled(width + 2, 0xa5u8)
+            for address in [end - width, end - width - 1] {
+                assert Memory.copy(address, mut bytes[1..1 + width])
+                assert bytes[1] == 1 && bytes[width] == 1 && bytes[0] == 0xa5 && bytes[width + 1] == 0xa5
+            }
+            for address in [end - width + 1, sys.memory.Guarded.test_page(0), sys.memory.Guarded.test_page(2)] { assert !Memory.copy(address, mut bytes[1..1 + width]) }
+            assert bytes[0] == 0xa5 && bytes[width + 1] == 0xa5
+        }
+        let bytes: [u8; 8] = [0xa5; 8]
+        for address in NOWHERE { assert Memory.word(address, 8).is_none() && !Memory.copy(address, mut bytes) }
+        assert Memory.copy(0, mut bytes[..0])
+        for address in NOWHERE { Memory.hint(address, 100_000) }
+    }
+}
+
+test "live rows are copied up to the first that is not whole" {
+    provide { Native, Memory.Live } {
+        let page = sys.memory.Guarded.test_page(1)
+        let end = page + 4096
+        let parts = [Part { from: 1, length: 1 }, Part { from: 3, length: 2 }, Part { from: 8, length: 12 }, Part { from: 24, length: 16 }, Part { from: 40, length: 8 }, Part { from: 50, length: 100 }]
+        // The rows fetched ahead reach the bad object before, at and behind the sixteenth, and at both ends.
+        for bad in [end - 149, end, sys.memory.Guarded.test_page(0), sys.memory.Guarded.test_page(2), 0u64, 1, 0x0072_6f74_6361_665f, 0xffff_0000_0000_0000, std.u64.MAX] {
+            for at in [0u64, 1, 15, 16, 17, 39] {
+                let objects = [if i == at { bad } else { end - 150 - i } for i in 0u64..40]
+                let to = Vec.filled(40 * 139, 0xa5u8)
+                assert Memory.rows(objects, parts, 139, mut to) == at
+                for i in 0..at * 139 { assert to[i] == 1 }
+                for i in (at + 1) * 139..to.len() { assert to[i] == 0xa5 }
+            }
+        }
+        let none: Vec<u64> = []
+        let nowhere: Vec<u8> = []
+        assert Memory.rows(none, parts, 139, mut nowhere) == 0
+    }
+}
+
+test "a guard page keeps its guard when it is read in a batch" {
+    provide { Native, Memory.Live } {
+        let guard = sys.memory.Guarded.test_page(2)
+        let to: [u8; 8] = [0; 8]
+        for _ in 0u64..3 { assert Memory.rows([guard], [Part { from: 0, length: 8 }], 8, mut to) == 0 }
+    }
+}
+
+test "a table's outcome keeps its rows or none of them" {
+    let rows: Vec<u32> = [1, 2, 3]
+    assert Outcome.of(.Ok(()), mut rows, 1) == .Rows(2) && rows.len() == 3
+    assert Outcome.of(.Err(Refused { why: "gone" }), mut rows, 1) == .Unavailable("gone") && rows == [1]
+    assert Outcome.counted(3, 0) == .Rows(3) && Outcome.counted(3, 2) == .Partial { rows: 3, unread: 2 } && Outcome.counted(3, 2).count() == 3
+    assert Outcome.Rows(4).count() == 4 && Outcome.Unavailable("gone").count() == 0
+}
+
+test "nothing longer than the user's half of the addresses can be read" {
+    let end = 1u64 << 47
+    assert is_readable_range(1, end - 1) && !is_readable_range(1, end) && !is_readable_range(2, end - 1)
+    assert is_readable_range(end - 8, 8) && !is_readable_range(end - 7, 8) && !is_readable_range(0, 8)
+    for length in [end, end + 1, 1u64 << 48, 1u64 << 63, std.u64.MAX - 0x1000, std.u64.MAX] { for address in [0u64, 1, 0x1000, end - 1, end, std.u64.MAX] { assert !is_readable_range(address, length) } }
+}

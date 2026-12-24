@@ -7,6 +7,7 @@ pub service Source {
     fn copy(rva: u64, mut to: [u8]) -> bool
 }
 
+@derive(Copy)
 priv struct Placed { name: [u8; 8], rva: u32, size: u32, raw_from: u64, raw_size: u32 }
 
 /// The sections of an image, and where the image lies. Its bytes come from `Source`.

@@ -10,41 +10,36 @@ pub struct WrittenMemory {
     pub memory_size: MemorySize
 }
 
-/// Whether it may write any part of `full`, which is a `full_register`.
-pub fn Instruction.writes_register(i: Instruction, full: Register) -> bool {
+/// Hands over each register it may write, as its `full_register`; some come twice. Whoever wants to know what an
+/// instruction writes asks here, so that no two answers can differ.
+priv fn each_written_register(i: Instruction, f: |Register| -> ()) {
     let shape = shape_of(i.code)
     for n in 0..shape.count.to_u64() {
-        if shape.written.to_u64() >> n & 1 != 0 && i.kinds[n] == .Register && i.registers[n].full_register() == full { return true }
+        if shape.written.to_u64() >> n & 1 != 0 && i.kinds[n] == .Register { f(i.registers[n].full_register()) }
     }
-    if has(shape, REPEATS) && i.is_repeated && full == .RCX { return true }
-    if has(shape, WRITES_MASK) && full == mask_register(i.mask.to_u64()) { return true }
-    if writes_pair(i, shape) && full == pair_of(i.registers[0]) { return true }
+    if has(shape, REPEATS) && i.is_repeated { f(.RCX) }
+    if has(shape, WRITES_MASK) { f(mask_register(i.mask.to_u64())) }
+    // `vp2intersect` writes the mask register it names and its neighbour.
+    if OPERANDS[shape.operands.to_u64()][0].from == .RegPair { f(mask_register(i.registers[0].number() ^ 1)) }
     let implied = IMPLIED[shape.implied.to_u64()]
-    for at in implied.first..implied.first + implied.count { if IMPLIED_REGISTERS[at.to_u64()] == full { return true } }
-    false
+    for at in implied.first..implied.first + implied.count { f(IMPLIED_REGISTERS[at.to_u64()]) }
+}
+
+/// Whether it may write any part of `full`, which is a `full_register`.
+pub fn Instruction.writes_register(i: Instruction, full: Register) -> bool {
+    let is_written = false
+    each_written_register(i) { register => if register == full { is_written = true } }
+    is_written
 }
 
 /// Every register it may write, each as its `full_register` and once.
 pub fn Instruction.written_registers(i: Instruction) -> Vec<Register> {
     let out: Vec<Register> = []
-    let shape = shape_of(i.code)
-    for n in 0..shape.count.to_u64() {
-        if shape.written.to_u64() >> n & 1 != 0 && i.kinds[n] == .Register { add(mut out, i.registers[n].full_register()) }
-    }
-    if has(shape, REPEATS) && i.is_repeated { add(mut out, .RCX) }
-    if has(shape, WRITES_MASK) { add(mut out, mask_register(i.mask.to_u64())) }
-    if writes_pair(i, shape) { add(mut out, pair_of(i.registers[0])) }
-    let implied = IMPLIED[shape.implied.to_u64()]
-    for at in implied.first..implied.first + implied.count { add(mut out, IMPLIED_REGISTERS[at.to_u64()]) }
+    each_written_register(i) { register => if !out.contains(register) { out.push(register) } }
     out
 }
 
-priv fn add(mut out: Vec<Register>, register: Register) { if !out.contains(register) { out.push(register) } }
-
 priv fn mask_register(number: u64) -> Register { numbered(.K0, number) }
-/// `vp2intersect` writes the mask register it names and its neighbour.
-priv fn writes_pair(i: Instruction, shape: Shape) -> bool { OPERANDS[shape.operands.to_u64()][0].from == .RegPair }
-priv fn pair_of(register: Register) -> Register { mask_register(register.number() ^ 1) }
 
 /// All memory it may write, the stack for a `push` or `call` included.
 @overflow(wrap)

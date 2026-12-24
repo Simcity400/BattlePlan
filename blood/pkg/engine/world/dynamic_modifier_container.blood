@@ -1,0 +1,31 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct DynamicModifierContainer {}
+
+pub const DynamicModifierContainer.ENTRIES: u64 = 0x28
+
+@derive(Copy, Eq)
+pub struct DynamicModifierContainerRow {
+    pub country: u32
+    pub ordinal: u32
+    pub scope_country: u32
+    pub scope_state: i32
+    pub days_remaining: i32
+    pub enabled: u8
+    pub token_start: u64
+    pub token_len: u64
+    pub value_start: u64
+    pub value_len: u64
+}
+
+@derive(Eq)
+pub struct DynamicModifierContainerWalk {
+    pub outcome: engine.memory.Outcome
+    pub token_bytes: u64
+    pub values_len: u64
+    pub required_token_bytes: u64
+    pub required_values: u64
+}
+
+pub fn DynamicModifierContainer.walk(country: u64, country_id: u32, mut output: Vec<DynamicModifierContainerRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64, mut values: Vec<i64>, value_start: u64) -> DynamicModifierContainerWalk needs { engine.memory.Game } { sys.missing() }

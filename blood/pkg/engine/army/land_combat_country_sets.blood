@@ -1,0 +1,12 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct LandCombatCountrySets {}
+
+@derive(Eq)
+pub enum CountrySetError { Unavailable(str), Truncated { required: u64 } }
+
+@derive(Copy, Eq)
+pub struct CountrySetsRow { pub combat: u64, pub indicator: u8, pub flags: [u32; 2], pub start: u64, pub lens: [u64; 4] }
+
+pub fn LandCombatCountrySets.read_country_sets_buffer(source: LandCombatSource, max_len: u64, mut tags: Vec<u32>) -> (CountrySetsRow, u64) needs { engine.memory.Game } fails { CountrySetError } { sys.missing() }

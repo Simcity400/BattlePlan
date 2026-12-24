@@ -1,0 +1,376 @@
+/// Making the card's objects from plain values. Each maker says at once what the card refused, and only what it asked for
+/// itself, however many tasks make things side by side.
+namespace wgpu
+
+priv fn bit(on: bool) -> u32 { if on { 1 } else { 0 } }
+
+pub struct BufferAsk {
+    pub label: str = ""
+    pub size: u64
+    pub usage: u64
+}
+
+priv fn opened_buffer(card: Card, ask: BufferAsk, mapped: bool) -> Buffer needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let buffer = Calls.create_buffer(card.device, CBufferDescriptor { next: 0, label: room.text(ask.label), usage: ask.usage, size: ask.size, mapped: bit(mapped) })
+    errdefer buffer.release()
+    card.check()?
+    buffer
+}
+
+pub fn Card.new_buffer(card: Card, ask: BufferAsk) -> Buffer needs { Gpu } fails { CardFault } { opened_buffer(card, ask, false)? }
+
+/// A buffer the processor may write to from the start. Only a `Ring` hands those out.
+priv fn mapped_buffer(card: Card, size: u64) -> Buffer needs { Gpu } fails { CardFault } {
+    opened_buffer(card, BufferAsk { label: "ring", size, usage: BufferUsage.MAP_WRITE | BufferUsage.COPY_SRC }, true)?
+}
+
+/// A buffer that holds `bytes` before anything that is sent later runs.
+pub fn Card.new_filled(card: Card, move ask: BufferAsk, bytes: [u8]) -> Buffer needs { Gpu } fails { CardFault } {
+    let buffer = card.new_buffer(BufferAsk { usage: ask.usage | BufferUsage.COPY_DST, ..ask })?
+    errdefer buffer.release()
+    card.write(buffer, 0, bytes)?
+    buffer
+}
+
+pub struct TextureAsk {
+    pub label: str = ""
+    pub size: Extent
+    pub dimension: TextureDimension = .D2
+    pub format: TextureFormat
+    pub mips: u32 = 1
+    pub samples: u32 = 1
+    pub usage: u64
+    /// Other formats its views may have.
+    pub view_formats: Vec<TextureFormat> = []
+}
+
+pub fn Card.new_texture(card: Card, ask: TextureAsk) -> Texture needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let texture = Calls.create_texture(card.device, CTextureDescriptor {
+        next: 0, label: room.text(ask.label), usage: ask.usage, dimension: ask.dimension, size: ask.size, format: ask.format, mips: ask.mips, samples: ask.samples
+        view_format_count: ask.view_formats.len(), view_formats: room.view_formats(ask.view_formats)
+    })
+    errdefer texture.release()
+    card.check()?
+    texture
+}
+
+@derive(Copy, Eq)
+pub struct ViewAsk {
+    pub format: TextureFormat
+    pub dimension: TextureViewDimension = .D2
+    pub base_mip: u32 = 0
+    pub mips: u32 = 1
+    pub base_layer: u32 = 0
+    pub layers: u32 = 1
+    pub aspect: TextureAspect = .All
+}
+
+pub fn Card.new_view(card: Card, texture: Texture, ask: ViewAsk) -> TextureView needs { Gpu } fails { CardFault } {
+    let view = Calls.create_view(texture, CTextureViewDescriptor {
+        next: 0, label: CText.none(), format: ask.format, dimension: ask.dimension
+        base_mip: ask.base_mip, mips: ask.mips, base_layer: ask.base_layer, layers: ask.layers, aspect: ask.aspect, usage: 0
+    })
+    errdefer view.release()
+    card.check()?
+    view
+}
+
+@derive(Copy, Eq)
+pub struct SamplerAsk {
+    pub address: [AddressMode; 3] = [.ClampToEdge, .ClampToEdge, .ClampToEdge]
+    pub mag: FilterMode = .Linear
+    pub min: FilterMode = .Linear
+    pub mip: FilterMode = .Linear
+    pub lod_min: f32 = 0.0
+    pub lod_max: f32 = 32.0
+    pub compare: CompareFunction = .Undefined
+    pub anisotropy: u16 = 1
+    /// Needs `Feature.CLAMP_TO_BORDER` when an address mode clamps to it.
+    pub border: SamplerBorderColor = .Undefined
+}
+
+pub fn Card.new_sampler(card: Card, ask: SamplerAsk) -> Sampler needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let extras = CSamplerExtras { chain: CChain { next: 0, kind: SAMPLER_EXTRAS }, border: ask.border }
+    let sampler = Calls.create_sampler(card.device, CSamplerDescriptor {
+        next: room.sampler_extras([extras]), label: CText.none(), address_u: ask.address[0], address_v: ask.address[1], address_w: ask.address[2]
+        mag: ask.mag, min: ask.min, mip: ask.mip, lod_min: ask.lod_min, lod_max: ask.lod_max, compare: ask.compare, anisotropy: ask.anisotropy
+    })
+    errdefer sampler.release()
+    card.check()?
+    sampler
+}
+
+priv fn Card.new_shader(card: Card, next: u64, label: CText) -> ShaderModule needs { Gpu } fails { CardFault } {
+    let module = Calls.create_shader(card.device, CNamed { next, label })
+    errdefer module.release()
+    card.check()?
+    module
+}
+
+pub fn Card.new_wgsl(card: Card, label: str, code: str) -> ShaderModule needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let source = CShaderSourceWgsl { chain: CChain { next: 0, kind: SHADER_SOURCE_WGSL }, code: room.text(code) }
+    let next = room.wgsl_source([source])
+    card.new_shader(next, room.text(label))?
+}
+
+/// `words` are SPIR-V as bytes, little-endian.
+pub fn Card.new_spirv(card: Card, label: str, words: [u8]) -> ShaderModule needs { Gpu } fails { CardFault } {
+    if words.len() % 4 != 0 { fail CardFault { why: "SPIR-V of $label is cut inside a word" } }
+    let room = Room.open()
+    defer Room.close(move room)
+    let held = room.bytes(words)
+    let source = CShaderSourceSpirv { chain: CChain { next: 0, kind: SHADER_SOURCE_SPIRV }, word_count: (words.len() / 4).to_u32(), words: held }
+    let next = room.spirv_source([source])
+    card.new_shader(next, room.text(label))?
+}
+
+/// What a shader finds at a binding.
+@derive(Copy, Eq)
+pub enum Reads {
+    /// `moves` takes an offset with each `set_group`.
+    Uniform { size: u64, moves: bool }
+    Storage { size: u64, moves: bool }
+    /// A buffer the shader also writes. It never moves: wgpu 29 forgets what was written at an offset, and the next
+    /// submission clears it (wgpu 30 does not). A group for each place does the same.
+    Written { size: u64 }
+    Texture { sample: TextureSampleType, dimension: TextureViewDimension, multisampled: bool }
+    StorageTexture { access: StorageTextureAccess, format: TextureFormat, dimension: TextureViewDimension }
+    Sampler(SamplerBindingType)
+}
+
+@derive(Copy, Eq)
+pub struct Slot {
+    pub binding: u32
+    /// The stages that see it, from `ShaderStage`.
+    pub visibility: u64
+    pub reads: Reads
+}
+
+priv fn Slot.raw(slot: Slot) -> CLayoutEntry {
+    let entry = CLayoutEntry {
+        next: 0, binding: slot.binding, visibility: slot.visibility, array_size: 0
+        buffer: CBufferLayout { next: 0, kind: .BindingNotUsed, dynamic: 0, min_size: 0 }
+        sampler: CSamplerLayout { next: 0, kind: .BindingNotUsed }
+        texture: CTextureLayout { next: 0, sample: .BindingNotUsed, dimension: .Undefined, multisampled: 0 }
+        storage_texture: CStorageTextureLayout { next: 0, access: .BindingNotUsed, format: .Undefined, dimension: .Undefined }
+    }
+    match slot.reads {
+        .Uniform { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .Uniform, dynamic: bit(moves), min_size: size }
+        .Storage { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .ReadOnlyStorage, dynamic: bit(moves), min_size: size }
+        .Written { size } => entry.buffer = CBufferLayout { next: 0, kind: .Storage, dynamic: 0, min_size: size }
+        .Texture { sample, dimension, multisampled } => entry.texture = CTextureLayout { next: 0, sample, dimension, multisampled: bit(multisampled) }
+        .StorageTexture { access, format, dimension } => entry.storage_texture = CStorageTextureLayout { next: 0, access, format, dimension }
+        .Sampler(kind) => entry.sampler = CSamplerLayout { next: 0, kind }
+    }
+    entry
+}
+
+pub fn Card.new_group_layout(card: Card, slots: [Slot]) -> BindGroupLayout needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let entries = [slot.raw() for slot in slots]
+    let layout = Calls.create_group_layout(card.device, CBindGroupLayoutDescriptor { next: 0, label: CText.none(), count: entries.len(), entries: room.layout_entries(entries) })
+    errdefer layout.release()
+    card.check()?
+    layout
+}
+
+pub fn Card.new_layout(card: Card, groups: [BindGroupLayout]) -> PipelineLayout needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let layout = Calls.create_layout(card.device, CPipelineLayoutDescriptor { next: 0, label: CText.none(), count: groups.len(), groups: room.group_layouts(groups), immediate_size: 0 })
+    errdefer layout.release()
+    card.check()?
+    layout
+}
+
+@derive(Copy, Eq)
+pub enum Bound {
+    Buffer(Span)
+    View(TextureView)
+    Sampler(Sampler)
+}
+
+@derive(Copy, Eq)
+pub struct Entry {
+    pub binding: u32
+    pub bound: Bound
+}
+
+priv fn Entry.raw(entry: Entry) -> CBindGroupEntry {
+    let raw = CBindGroupEntry { next: 0, binding: entry.binding, buffer: Buffer { at: 0 }, offset: 0, size: 0, sampler: Sampler { at: 0 }, view: TextureView { at: 0 } }
+    match entry.bound {
+        .Buffer(span) => {
+            raw.buffer = span.buffer
+            raw.offset = span.at
+            raw.size = span.len
+        }
+        .View(view) => raw.view = view
+        .Sampler(sampler) => raw.sampler = sampler
+    }
+    raw
+}
+
+pub fn Card.new_group(card: Card, layout: BindGroupLayout, entries: [Entry]) -> BindGroup needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let raws = [entry.raw() for entry in entries]
+    let group = Calls.create_group(card.device, CBindGroupDescriptor { next: 0, label: CText.none(), layout, count: raws.len(), entries: room.group_entries(raws) })
+    errdefer group.release()
+    card.check()?
+    group
+}
+
+pub struct Stage {
+    pub module: ShaderModule
+    pub entry: str
+}
+
+@derive(Copy, Eq)
+pub struct VertexAttribute {
+    pub format: VertexFormat
+    pub offset: u64
+    pub location: u32
+}
+
+pub struct VertexStream {
+    pub stride: u64
+    pub step: VertexStepMode = .Vertex
+    pub attributes: Vec<VertexAttribute>
+}
+
+@derive(Copy, Eq)
+pub struct BlendPart {
+    pub operation: BlendOperation = .Add
+    pub source: BlendFactor
+    pub destination: BlendFactor
+}
+
+@derive(Copy, Eq)
+pub struct Blend {
+    pub color: BlendPart
+    pub alpha: BlendPart
+}
+
+@derive(Copy, Eq)
+pub struct ColorTarget {
+    pub format: TextureFormat
+    pub blend: Option<Blend> = .None
+    pub mask: u64 = WRITE_ALL
+}
+
+@derive(Copy, Eq)
+pub struct StencilFace {
+    pub compare: CompareFunction = .Always
+    pub fail_step: StencilOperation = .Keep
+    pub depth_fail: StencilOperation = .Keep
+    pub pass: StencilOperation = .Keep
+}
+
+@derive(Copy, Eq)
+pub struct DepthStencil {
+    pub format: TextureFormat
+    pub write: bool
+    pub compare: CompareFunction
+    pub front: StencilFace = StencilFace {}
+    pub back: StencilFace = StencilFace {}
+    pub read_mask: u32 = 0
+    pub write_mask: u32 = 0
+    pub bias: i32 = 0
+    pub bias_slope: f32 = 0.0
+    pub bias_clamp: f32 = 0.0
+}
+
+pub const EVERY_SAMPLE: u32 = 0xffff_ffff
+
+pub struct RenderAsk {
+    pub label: str = ""
+    pub layout: PipelineLayout
+    pub vertex: Stage
+    pub streams: Vec<VertexStream> = []
+    pub fragment: Option<Stage>
+    pub targets: Vec<ColorTarget>
+    pub topology: PrimitiveTopology = .TriangleList
+    pub strip_index: IndexFormat = .Undefined
+    pub front_face: FrontFace = .Ccw
+    pub cull: CullMode = .None
+    pub unclipped_depth: bool = false
+    pub depth: Option<DepthStencil> = .None
+    pub samples: u32 = 1
+    pub sample_mask: u32 = EVERY_SAMPLE
+    pub alpha_to_coverage: bool = false
+}
+
+priv fn VertexStream.raw(stream: VertexStream, mut room: Room) -> CVertexBufferLayout needs { Gpu } {
+    let attributes = [CVertexAttribute { next: 0, format: a.format, offset: a.offset, location: a.location } for a in stream.attributes]
+    CVertexBufferLayout { next: 0, step: stream.step, stride: stream.stride, count: attributes.len(), attributes: room.vertex_attributes(attributes) }
+}
+
+priv fn BlendPart.raw(part: BlendPart) -> CBlendComponent { CBlendComponent { operation: part.operation, source: part.source, destination: part.destination } }
+
+priv fn ColorTarget.raw(target: ColorTarget, mut room: Room) -> CColorTarget needs { Gpu } {
+    let blend: u64 = 0
+    if target.blend is .Some(state) { blend = room.blend([CBlendState { color: state.color.raw(), alpha: state.alpha.raw() }]) }
+    CColorTarget { next: 0, format: target.format, blend, mask: target.mask }
+}
+
+priv fn StencilFace.raw(face: StencilFace) -> CStencilFace {
+    CStencilFace { compare: face.compare, fail: face.fail_step, depth_fail: face.depth_fail, pass: face.pass }
+}
+
+priv fn DepthStencil.raw(depth: DepthStencil) -> CDepthStencilState {
+    CDepthStencilState {
+        next: 0, format: depth.format, write: bit(depth.write), compare: depth.compare, front: depth.front.raw(), back: depth.back.raw()
+        read_mask: depth.read_mask, write_mask: depth.write_mask, bias: depth.bias, bias_slope: depth.bias_slope, bias_clamp: depth.bias_clamp
+    }
+}
+
+priv fn Stage.fragment(stage: Stage, targets: Vec<ColorTarget>, mut room: Room) -> u64 needs { Gpu } {
+    let raws: Vec<CColorTarget> = []
+    for target in targets { raws.push(target.raw(mut room)) }
+    let entry = room.text(stage.entry)
+    let list = room.color_targets(raws)
+    room.fragment([CFragmentState { next: 0, module: stage.module, entry, constant_count: 0, constants: 0, target_count: raws.len(), targets: list }])
+}
+
+pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let streams: Vec<CVertexBufferLayout> = []
+    for stream in ask.streams { streams.push(stream.raw(mut room)) }
+    let fragment: u64 = 0
+    if ask.fragment is .Some(stage) { fragment = stage.fragment(ask.targets, mut room) }
+    let depth: u64 = 0
+    if ask.depth is .Some(state) { depth = room.depth_state([state.raw()]) }
+    let (label, entry, buffers) = (room.text(ask.label), room.text(ask.vertex.entry), room.vertex_streams(streams))
+    let pipeline = Calls.create_render_pipeline(card.device, CRenderPipelineDescriptor {
+        next: 0, label, layout: ask.layout
+        vertex: CVertexState { next: 0, module: ask.vertex.module, entry, constant_count: 0, constants: 0, buffer_count: streams.len(), buffers }
+        primitive: CPrimitiveState { next: 0, topology: ask.topology, strip_index: ask.strip_index, front_face: ask.front_face, cull: ask.cull, unclipped_depth: bit(ask.unclipped_depth) }
+        depth, fragment
+        multisample: CMultisampleState { next: 0, count: ask.samples, mask: ask.sample_mask, alpha_to_coverage: bit(ask.alpha_to_coverage) }
+    })
+    errdefer pipeline.release()
+    card.check()?
+    pipeline
+}
+
+pub fn Card.new_compute_pipeline(card: Card, label: str, layout: PipelineLayout, stage: Stage) -> ComputePipeline needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let (name, entry) = (room.text(label), room.text(stage.entry))
+    let pipeline = Calls.create_compute_pipeline(card.device, CComputePipelineDescriptor {
+        next: 0, label: name, layout, stage_next: 0, module: stage.module, entry, constant_count: 0, constants: 0
+    })
+    errdefer pipeline.release()
+    card.check()?
+    pipeline
+}

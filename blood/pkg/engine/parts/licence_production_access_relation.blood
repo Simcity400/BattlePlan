@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct LicenceProductionAccessRelation {}
+
+pub const LicenceProductionAccessRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dccc8 }

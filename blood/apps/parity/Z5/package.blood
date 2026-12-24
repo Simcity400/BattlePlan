@@ -1,0 +1,12 @@
+/// Z5's comparison: a map picture drawn through `pkg/wgpu` and `pkg/shade` against the Rust viewer's own bytes, and every
+/// error the card can be made to give. The map's files here wait for Z11, which moves them to `pkg/map`.
+Package {
+    name: "z5"
+    entry: "z5.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {
+        symbols: ["sinf", "cosf", "tanf", "powf", "CreateWindowExW", "DestroyWindow", "SetWindowPos", "GetModuleHandleW"]
+        windows: Link { libs: ["user32"] }
+    }
+    deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "shade", allow_ffi: true, caps: [.Fs] }]
+}

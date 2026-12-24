@@ -14,26 +14,26 @@ priv const CALLBACK_VALUE_READER: u32 = 16
 priv const CALLBACK_INPUT_READER: u32 = 24
 
 @derive(Copy, Eq, std.arena.Ordinal)
-pub enum NumericScope { Country, State, UnitLeader, Character }
-priv const SCOPES: [NumericScope; 4] = [.Country, .State, .UnitLeader, .Character]
+pub enum Scope { Country, State, UnitLeader, Character }
+priv const SCOPES: [Scope; 4] = [.Country, .State, .UnitLeader, .Character]
 /// How the game's own description names a scope.
-priv fn documented(scope: NumericScope) -> exe.program.Hashed {
+priv fn documented(scope: Scope) -> exe.program.Hashed {
     match scope { .Country => COUNTRY_SCOPE, .State => STATE_SCOPE, .UnitLeader => UNIT_LEADER_SCOPE, .Character => CHARACTER_SCOPE }
 }
 
 /// Which code answers for a property. All places are those of the build at hand.
 @derive(Copy, Eq)
-pub enum NumericIdentity {
-    Scope { scope: NumericScope, ordinal: u32, handler_rva: u32 }
+pub enum Identity {
+    Scope { scope: Scope, ordinal: u32, handler_rva: u32 }
     Callback { vtable_rva: u32, value_reader_rva: u32, input_reader_rva: u32 }
 }
 
-pub struct NumericProperty { pub name: str, pub identity: NumericIdentity }
-pub struct NumericTables { pub properties: Vec<NumericProperty> }
+pub struct Property { pub name: str, pub identity: Identity }
+pub struct Tables { pub properties: Vec<Property> }
 
 priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
 
-pub fn NumericTables.content_digest(tables: NumericTables) -> [u8; 32] {
+pub fn Tables.content_digest(tables: Tables) -> [u8; 32] {
     let bytes = std.bytes.Bytes.new()
     for property in tables.properties {
         match property.identity {
@@ -50,16 +50,16 @@ pub fn NumericTables.content_digest(tables: NumericTables) -> [u8; 32] {
     std.crypto.sha256(bytes)
 }
 
-pub fn NumericTables.exact(tables: NumericTables, name: str) -> Option<view NumericProperty> {
+pub fn Tables.exact(tables: Tables, name: str) -> Option<view Property> {
     for i in 0..tables.properties.len() { if tables.properties[i].name == name { return .Some(tables.properties[i]) } }
     .None
 }
 
 /// A list of properties and the functions that answer for its places.
 priv struct Registry { count: u32, table: u32, handlers: Set<u32> }
-priv struct Scoped { scope: NumericScope, handler: u32, rows: Vec<(str, u32)> }
+priv struct Scoped { scope: Scope, handler: u32, rows: Vec<(str, u32)> }
 
-pub fn NumericTables.decode(program: exe.program.Program) -> NumericTables fails { exe.Invalid } {
+pub fn Tables.decode(program: exe.program.Program) -> Tables fails { exe.Invalid } {
     let callbacks = callback_vtables(program)?
     let anchors: Vec<u32> = []
     let callback_references: Vec<(u32, u32)> = []
@@ -81,19 +81,19 @@ pub fn NumericTables.decode(program: exe.program.Program) -> NumericTables fails
         for other in scoped { if other.scope == scope { fail invalid("numeric property scope repeated") } }
         scoped.push(Scoped { scope, handler: registry.handlers.items_view()[0], rows })
     }
-    let properties: Vec<NumericProperty> = []
+    let properties: Vec<Property> = []
     for scope in SCOPES {
         let is_there = false
         for list in scoped {
             if list.scope != scope { continue }
             is_there = true
-            for (name, ordinal) in list.rows { properties.push(NumericProperty { name: name.clone(), identity: .Scope { scope, ordinal, handler_rva: list.handler } }) }
+            for (name, ordinal) in list.rows { properties.push(Property { name: name.clone(), identity: .Scope { scope, ordinal, handler_rva: list.handler } }) }
         }
         if !is_there { fail invalid("numeric property scope missing") }
     }
     let (start, end) = callback_initializer(program, callbacks, callback_references)?
     decode_callbacks(program, start, end, callbacks, mut properties)?
-    NumericTables { properties }
+    Tables { properties }
 }
 
 /// The one function that names every callback class.
@@ -209,7 +209,7 @@ priv fn is_at_start_of(instruction: x86.Instruction, receiver: x86.Register) -> 
 }
 
 /// The rows of a list in the order in which its initializer makes them, and the scope that all their descriptions name.
-priv fn decode_registry(program: exe.program.Program, registry: Registry, initializer: u32) -> (Option<NumericScope>, Vec<(str, u32)>) fails { exe.Invalid } {
+priv fn decode_registry(program: exe.program.Program, registry: Registry, initializer: u32) -> (Option<Scope>, Vec<(str, u32)>) fails { exe.Invalid } {
     let instructions = program.function_instructions(initializer)?
     let rows: Vec<(str, u32)> = []
     let ordinals: Set<u32> = Set.new()
@@ -234,7 +234,7 @@ priv fn decode_registry(program: exe.program.Program, registry: Registry, initia
         rows.push((name, ordinal))
     }
     if rows.len() != registry.count.to_u64() { fail invalid("numeric property registry count differs from its lookup") }
-    let found: Option<NumericScope> = .None
+    let found: Option<Scope> = .None
     for scope in SCOPES {
         if scopes & scope_bit(scope) == 0 { continue }
         if found.is_some() { fail invalid("numeric property registry scope is ambiguous") }
@@ -246,7 +246,7 @@ priv fn decode_registry(program: exe.program.Program, registry: Registry, initia
     }
     (found, rows)
 }
-priv fn scope_bit(scope: NumericScope) -> u8 { 1u8 << std.arena.Ordinal.index(scope).to_u8() }
+priv fn scope_bit(scope: Scope) -> u8 { 1u8 << std.arena.Ordinal.index(scope).to_u8() }
 
 /// What the constructor of one row makes: its name, its place, and the scopes that its description names.
 priv fn decode_row(program: exe.program.Program, constructor: u32) -> (str, u32, u8) fails { exe.Invalid } {
@@ -303,7 +303,7 @@ priv fn callback_vtables(program: exe.program.Program) -> Vec<u32> fails { exe.I
 }
 
 /// Pairs each name in the initializer with the class that follows it.
-priv fn decode_callbacks(program: exe.program.Program, start: u32, end: u32, vtables: [u32], mut properties: Vec<NumericProperty>) fails { exe.Invalid } {
+priv fn decode_callbacks(program: exe.program.Program, start: u32, end: u32, vtables: [u32], mut properties: Vec<Property>) fails { exe.Invalid } {
     let pending: Option<str> = .None
     let names: Set<str> = Set.new()
     let registered: Set<u32> = Set.new()
@@ -322,7 +322,7 @@ priv fn decode_callbacks(program: exe.program.Program, start: u32, end: u32, vta
         if !holds(vtables, vtable_rva) || !registered.insert(vtable_rva) { fail invalid("numeric callback handler is not one callback type") }
         let value_reader_rva = executable_pointer(program, offset(vtable_rva, CALLBACK_VALUE_READER)?)?
         let input_reader_rva = executable_pointer(program, offset(vtable_rva, CALLBACK_INPUT_READER)?)?
-        properties.push(NumericProperty { name: move name, identity: .Callback { vtable_rva, value_reader_rva, input_reader_rva } })
+        properties.push(Property { name: move name, identity: .Callback { vtable_rva, value_reader_rva, input_reader_rva } })
     }
     if pending.is_some() { fail invalid("numeric callback name has no handler identity") }
     if registered.len() != vtables.len() { fail invalid("numeric callback type has no registered name") }

@@ -65,7 +65,7 @@ priv fn helper_bytes(program: exe.program.Program, run: Helper, address: u64, le
     let rva = program.rva_of(address)?
     if (try program.bytes_at(rva, len)) is .Ok(bytes) { return bytes.to_vec() }
     if !program.is_writable_virtual(rva, len) { fail invalid("helper read outside file-backed or writable image data") }
-    if len == 8 && run.variable is .Some(pointer) { return exe.machine.Chunk.of_number(pointer, 8).bytes[..8].to_vec() }
+    if len == 8 && run.variable is .Some(pointer) { return exe.machine.Chunk.from_number(pointer, 8).bytes[..8].to_vec() }
     [0u8 for _ in 0..len]
 }
 priv fn helper_number(program: exe.program.Program, run: Helper, address: u64, len: u64) -> u64 fails { exe.Invalid } {
@@ -84,7 +84,7 @@ priv fn helper_write(program: exe.program.Program, mut run: Helper, address: u64
 priv fn helper_push(program: exe.program.Program, mut run: Helper, value: u64) fails { exe.Invalid } {
     let top = known(run.registers, .RSP)? - 8
     set(mut run.registers, .RSP, top)?
-    helper_write(program, mut run, top, exe.machine.Chunk.of_number(value, 8).bytes[..8])?
+    helper_write(program, mut run, top, exe.machine.Chunk.from_number(value, 8).bytes[..8])?
 }
 @overflow(wrap)
 priv fn helper_pop(program: exe.program.Program, mut run: Helper) -> u64 fails { exe.Invalid } {
@@ -105,7 +105,7 @@ priv fn helper_store(program: exe.program.Program, mut run: Helper, i: x86.Instr
         .Register => { set(mut run.registers, i.op0_register(), value)? }
         .Memory => {
             let address = address_of(run.registers, i)?
-            helper_write(program, mut run, address, exe.machine.Chunk.of_number(value, 8).bytes[..width])?
+            helper_write(program, mut run, address, exe.machine.Chunk.from_number(value, 8).bytes[..width])?
         }
         _ => fail invalid("helper unsupported write operand")
     }
@@ -130,7 +130,7 @@ priv fn run_helper(program: exe.program.Program, mut run: Helper, entry: u32) fa
 priv fn vector_of(run: Helper, register: x86.Register, what: str) -> exe.machine.Chunk fails { exe.Invalid } {
     run.vectors.value(register) ?? fail invalid("helper $what vector unknown")
 }
-priv fn lane(value: f32) -> exe.machine.Chunk { exe.machine.Chunk.of_number(value.to_bits().to_u64(), 16) }
+priv fn lane(value: f32) -> exe.machine.Chunk { exe.machine.Chunk.from_number(value.to_bits().to_u64(), 16) }
 priv fn first_lane(chunk: exe.machine.Chunk) -> f32 { std.f32.from_bits(chunk.low().to_u32()) }
 
 /// Runs one instruction and answers where the next one lies.
@@ -151,7 +151,7 @@ priv fn step_helper(program: exe.program.Program, mut run: Helper, i: x86.Instru
         set(mut run.registers, i.op0_register(), TLS_ARRAY)?
     } else if mnemonic == .Movd && to_register && i.op0_register().size() > 8 {
         let value = helper_operand(program, run, i, 1, 4)? & 0xffffffff
-        run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(value, 16))
+        run.vectors.set(i.op0_register(), exe.machine.Chunk.from_number(value, 16))
     } else if mnemonic == .Cvtdq2ps && to_register && from_register {
         let source = vector_of(run, i.op1_register(), "cvtdq2ps source")?
         run.vectors.set(i.op0_register(), lane(source.low().to_i32().to_f32()))
@@ -192,7 +192,7 @@ priv fn step_helper(program: exe.program.Program, mut run: Helper, i: x86.Instru
     } else if mnemonic == .Xor && clears {
         set(mut run.registers, i.op0_register(), 0)?
         run.flags = exe.machine.Flags.EQUAL
-    } else if mnemonic is .Xorps | .Xorpd | .Pxor && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.of_number(0, 16)) }
+    } else if mnemonic is .Xorps | .Xorpd | .Pxor && clears { run.vectors.set(i.op0_register(), exe.machine.Chunk.from_number(0, 16)) }
     else if mnemonic is .Add | .Sub | .Or | .And | .Xor | .Inc | .Dec | .Shl | .Shr | .Cmp | .Test { calculate(program, mut run, i)? }
     else if mnemonic is .Cmove | .Cmovne | .Cmovb | .Cmovbe | .Cmova | .Cmovae | .Cmovg | .Cmovl {
         let flags = run.flags
@@ -315,7 +315,7 @@ priv fn wrote_only_in(run: Helper, spans: [(u64, u64)]) -> bool {
 /// A string object that holds its text itself, or one whose text lies at `payload`.
 priv fn string_object(text: [u8], payload: Option<u64>, capacity: u64) -> Vec<u8> {
     let object = std.bytes.Bytes.zeroed(STRING_OBJECT)
-    if payload is .Some(payload) { object.put_u64_le(0, payload) } else { sys.bytes.copy(mut object.slice_mut(0, text.len()), text) }
+    if payload is .Some(at) { object.put_u64_le(0, at) } else { sys.bytes.copy(mut object.slice_mut(0, text.len()), text) }
     object.put_u64_le(16, text.len())
     object.put_u64_le(24, capacity)
     object.into_vec()
@@ -409,7 +409,7 @@ priv fn verify_assign(program: exe.program.Program, assign: u32, allocate: Optio
     long.memory.write(object, filled(0, STRING_OBJECT))
     long.memory.write(source, LONG_TEXT)
     long.memory.write(source + LONG_TEXT.len(), [0u8])
-    if allocate is .Some(allocate) { long.allocator = .Some((allocate, GIVEN_MEMORY)) } else { long.system = .Allocate { size: 32, result: GIVEN_MEMORY } }
+    if allocate is .Some(allocator) { long.allocator = .Some((allocator, GIVEN_MEMORY)) } else { long.system = .Allocate { size: 32, result: GIVEN_MEMORY } }
     run_helper(program, mut long, assign)?
     if helper_text(program, long, object)? != LONG_TEXT { fail invalid("cursor string assign helper failed heap verification") }
     if !wrote_only_in(long, [(object, STRING_OBJECT), (GIVEN_MEMORY, 64)]) { fail invalid("cursor string assign helper wrote unexpected memory") }

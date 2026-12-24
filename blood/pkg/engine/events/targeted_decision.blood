@@ -1,0 +1,17 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct TargetedDecision {}
+
+pub const TargetedDecision.DAYS: engine.memory.Field<TargetedDecision, i32> = engine.memory.Field { offset: 0x30 }
+pub const TargetedDecision.DEFINITION: engine.memory.Field<TargetedDecision, u64> = engine.memory.Field { offset: 0x10 }
+pub const TargetedDecision.IGNORE: engine.memory.Field<TargetedDecision, u8> = engine.memory.Field { offset: 0x2c }
+pub const TargetedDecision.SELECTOR_COUNTRY: engine.memory.Field<TargetedDecision, i32> = engine.memory.Field { offset: 0x8 }
+pub const TargetedDecision.SELECTOR_NUMERIC: engine.memory.Field<TargetedDecision, engine.memory.Place> = engine.memory.Field { offset: 0xc }
+pub const TargetedDecision.SELECTOR_VIEW: engine.memory.Field<TargetedDecision, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const TargetedDecision.STATE: engine.memory.Field<TargetedDecision, i32> = engine.memory.Field { offset: 0x28 }
+pub const TargetedDecision.TARGET_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27e3640 }
+pub const TargetedDecision.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x28686a8 }
+
+@derive(Copy, Eq)
+pub enum TargetKind { None, Country, Numeric }

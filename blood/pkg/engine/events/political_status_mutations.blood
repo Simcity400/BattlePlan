@@ -1,0 +1,16 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PoliticalStatusMutations {}
+
+pub fn PoliticalStatusMutations.mutations() -> [(AdvisorMutationsMutationSite, PoliticalStatusMutationsPatch, PoliticalStatusMutationsDomain); 9] { sys.missing() }
+pub const PoliticalStatusMutations.SET_POPULARITY_RVA: exe.Rva = exe.Rva { at: 0x1233110 }
+
+@derive(Copy, Eq)
+pub enum PoliticalStatusMutationsDomain { Structure, Popularity, Both }
+
+@derive(Copy, Eq)
+pub enum PoliticalStatusMutationsPatch { Entry, Call }
+
+pub fn PoliticalStatusMutationsDomain.structure(domain: PoliticalStatusMutationsDomain) -> bool { sys.missing() }
+pub fn PoliticalStatusMutationsDomain.popularity(domain: PoliticalStatusMutationsDomain) -> bool { sys.missing() }

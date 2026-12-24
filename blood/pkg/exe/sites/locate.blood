@@ -157,7 +157,7 @@ priv fn global_place(mut reader: Reader, global: Global, functions: [Result<u32,
 priv fn verdict(target: Result<u32, Reason>, operand: Option<u32>) -> Option<Reason> {
     match target {
         .Err(_) => .Some(.Dependent)
-        .Ok(target) => if operand == .Some(target) { .None } else { .Some(.Retargeted) }
+        .Ok(place) => if operand == .Some(place) { .None } else { .Some(.Retargeted) }
     }
 }
 

@@ -39,7 +39,7 @@ pub struct CategoryFamilies { pub land: u64, pub air: u64, pub naval: u64, pub s
 @derive(Eq)
 pub struct Rule { pub name: str, pub label: str, pub is_default: bool, pub fulfilled: bool }
 
-pub struct AuxiliaryTables {
+pub struct Tables {
     /// (word, its bit, name), by word.
     pub equipment_categories: exe.Part<Vec<(u32, u64, str)>>
     /// (name, its bit), by bit. The first is the word for no category.
@@ -63,8 +63,8 @@ pub struct AuxiliaryTables {
 }
 
 /// Tables that hold nothing, for made-up games.
-pub fn AuxiliaryTables.empty() -> AuxiliaryTables {
-    AuxiliaryTables {
+pub fn Tables.empty() -> Tables {
+    Tables {
         equipment_categories: exe.Part.of([])
         category_names: exe.Part.of([])
         stat_metadata: exe.Part.of([])
@@ -84,7 +84,7 @@ pub fn AuxiliaryTables.empty() -> AuxiliaryTables {
 }
 
 /// Everything in these tables that is not used, and why.
-pub fn AuxiliaryTables.withheld(tables: AuxiliaryTables) -> Vec<exe.Withheld> {
+pub fn Tables.withheld(tables: Tables) -> Vec<exe.Withheld> {
     let all: Vec<exe.Withheld> = []
     note(mut all, tables.equipment_categories)
     note(mut all, tables.category_names)
@@ -105,7 +105,7 @@ pub fn AuxiliaryTables.withheld(tables: AuxiliaryTables) -> Vec<exe.Withheld> {
 }
 priv fn note<T>(mut all: Vec<exe.Withheld>, part: exe.Part<T>) { if part.withheld() is .Some(withheld) { all.push(withheld) } }
 
-pub fn AuxiliaryTables.content_digest(tables: AuxiliaryTables) -> [u8; 32] {
+pub fn Tables.content_digest(tables: Tables) -> [u8; 32] {
     let text = ""
     if (try tables.equipment_categories.get_view()) is .Ok(rows) {
         let order: Vec<(u64, str)> = [(row.1, row.2.clone()) for row in rows.view_of()]
@@ -175,13 +175,13 @@ priv fn family_text(f: CategoryFamilies) -> str {
 
 priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
 
-pub fn AuxiliaryTables.decode(program: exe.program.Program, keywords: exe.keywords.KeywordTables, identity: exe.build.Identity) -> AuxiliaryTables needs { std.tasks.Tasks } {
+pub fn Tables.decode(program: exe.program.Program, keywords: exe.keywords.KeywordTables, identity: exe.build.Identity) -> Tables needs { std.tasks.Tasks } {
     let is_1_20_2 = identity.is_postern_1_20_2()
     let anchors = find_anchors(program)
     let categories = try categories(program, anchors, keywords)
     let strategy = named_refusal(try ai_dispatchers(program, anchors), "AI strategy reader")
     let front_control = named_refusal(try front_control(program, anchors), "front-control reader")
-    AuxiliaryTables {
+    Tables {
         equipment_categories: match categories { .Ok(found) => exe.Part.of(found.rows.clone()), .Err(refusal) => exe.Part.without(exe.Withheld { part: EQUIPMENT_CATEGORIES, reason: refusal.why.clone() }) }
         category_names: match categories { .Ok(found) => exe.Part.of(found.names.clone()), .Err(refusal) => exe.Part.without(exe.Withheld { part: CATEGORY_NAMES, reason: refusal.why.clone() }) }
         stat_metadata: exe.Part.decoded(STATS, try stats(program, anchors, keywords, is_1_20_2))
@@ -214,7 +214,7 @@ priv fn missions(program: exe.program.Program, keywords: exe.keywords.KeywordTab
     rows
 }
 priv fn execution_types(program: exe.program.Program, keywords: exe.keywords.KeywordTables, front: Result<FrontControl, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
-    let rows = match front { .Ok(front) => enum_projection(program, keywords, front.execution)?, .Err(refusal) => fail invalid(refusal.why) }
+    let rows = match front { .Ok(control) => enum_projection(program, keywords, control.execution)?, .Err(refusal) => fail invalid(refusal.why) }
     distinct_values(rows)?
     rows
 }

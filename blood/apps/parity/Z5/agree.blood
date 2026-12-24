@@ -1,0 +1,88 @@
+/// Compares a frame Blood worked out with the one captured from the Rust viewer, part by part.
+namespace z5
+
+priv fn verdict(name: str, same: bool, note: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${if same { "PASS" } else { "FAIL" }} own $name$note\n")?
+    same
+}
+
+priv fn parting(ours: [u8], theirs: [u8]) -> u64 {
+    for i in 0..std.num.min(ours.len(), theirs.len()) { if ours[i] != theirs[i] { return i } }
+    std.num.min(ours.len(), theirs.len())
+}
+
+/// How two byte strings differ, with the first few 32-bit words that do.
+priv fn note_of(ours: [u8], theirs: [u8]) -> str {
+    if ours.len() != theirs.len() { return ": ${ours.len()} bytes, not ${theirs.len()}; they part at byte ${parting(ours, theirs)}" }
+    let wrong: u64 = 0
+    let words = ""
+    for at in 0..ours.len() / 4 {
+        let (a, b) = (std.bytes.load_u32_le(ours, at * 4), std.bytes.load_u32_le(theirs, at * 4))
+        if a == b { continue }
+        wrong += 1
+        if wrong <= 8 { words.push(" word $at $a (${std.f32.from_bits(a)}) for $b (${std.f32.from_bits(b)});") }
+    }
+    if wrong == 0 { ": all ${ours.len()} bytes" } else { ": $wrong of ${ours.len() / 4} words differ:$words" }
+}
+
+pub fn same_bytes(name: str, ours: [u8], theirs: [u8]) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } { verdict(name, ours == theirs, note_of(ours, theirs))? }
+
+/// A list of the scene, item by item, so that a difference names its place.
+priv fn same_list<T: std.Json + Eq>(name: str, ours: Vec<T>, theirs: Vec<T>) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if ours.len() != theirs.len() { return verdict(name, false, ": ${ours.len()} for ${theirs.len()}")? }
+    for i in 0..ours.len() {
+        if ours[i] != theirs[i] { return verdict(name, false, " $i: ${std.json.encode(ours[i])}\n  for ${std.json.encode(theirs[i])}")? }
+    }
+    verdict(name, true, ": all ${ours.len()}")?
+}
+
+/// The scene without the names of its files and the uses only the capture needed.
+priv fn bare(scene: Scene) -> Scene {
+    let bare = scene.clone()
+    for image in mut bare.textures {
+        image.file = ""
+        image.usage = 0
+    }
+    for block in mut bare.buffers {
+        block.file = ""
+        block.usage = 0
+    }
+    bare
+}
+
+pub fn agree(ours: Frame, theirs: Frame) -> bool needs { std.sys.Stdio } fails { std.sys.IoError, UnknownWord } {
+    let (a, b) = (bare(ours.scene), bare(theirs.scene))
+    let same = same_list("passes", a.passes, b.passes)?
+    same = same_list("pipelines", a.pipelines, b.pipelines)? && same
+    same = same_list("bindings", a.groups, b.groups)? && same
+    same = same_list("samplers", a.samplers, b.samplers)? && same
+    same = same_list("views", a.views, b.views)? && same
+    same = same_list("texture shapes", a.textures, b.textures)? && same
+    same = same_list("buffer sizes", a.buffers, b.buffers)? && same
+    if !same { return false }
+    for i in 0..ours.buffers.len() { same = same_bytes("buffer $i", ours.buffers[i], theirs.buffers[i])? && same }
+    let borrowed = a.views[bound(ours.scene, 1, shade.binding_of(SNOW_SLOT, .Pixel))?].texture
+    for i in 0..ours.textures.len() { if !a.textures[i].drawn && i != borrowed { same = same_bytes("texture $i", ours.textures[i], theirs.textures[i])? && same } }
+    // Git gave the captured viewer's source Windows line ends.
+    same = same_bytes("copy shader", wgsl_of(ours, 2)?, wgsl_of(theirs, 2)?.replace("\r\n", "\n"))? && same
+    std.sys.Stdio.write_out("NOTE borrowed from the capture: texture $borrowed (snow and mud) and the terrain's two WGSL texts\n")?
+    same
+}
+
+/// What the capture lends: the snow and mud map, and the shaders' text.
+pub fn borrow_from(captured: Frame) -> Borrowed fails { UnknownWord } {
+    let at = captured.scene.views[bound(captured.scene, 1, shade.binding_of(SNOW_SLOT, .Pixel))?].texture
+    let image: view Image = captured.scene.textures[at]
+    Borrowed {
+        snow_and_mud: Picture { size: [image.size[0], image.size[1]], mips: image.mips, format: image.format.clone(), texels: captured.textures[at].clone() }
+        vertex: wgsl_of(captured, 0)?, pixel: wgsl_of(captured, 1)?
+    }
+}
+
+priv fn wgsl_of(frame: Frame, at: u64) -> str fails { UnknownWord } { if frame.modules[at] is .Wgsl(text) { text.clone() } else { fail UnknownWord { word: "a shader that is not WGSL" } } }
+
+/// What a shader binding reads: the place of its buffer, sampler or view.
+pub fn bound(scene: Scene, group: u64, binding: u32) -> u64 fails { UnknownWord } {
+    for entry in scene.groups[group].entries { if entry.binding == binding { return entry.at } }
+    fail UnknownWord { word: "binding $binding" }
+}

@@ -44,7 +44,7 @@ pub struct Identity { pub size: u64, pub sha256: [u8; 32] }
 pub fn Identity.of(bytes: [u8]) -> Identity { Identity { size: bytes.len(), sha256: std.crypto.sha256(bytes) } }
 
 /// The same of a file, read in pieces.
-pub fn Identity.of_file(path: str) -> Identity needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Identity.from_file(path: str) -> Identity needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.Fs.close_quiet(move file)
     let hash = std.crypto.Sha256.new()
@@ -87,7 +87,7 @@ pub fn Recorded.warning(recorded: Recorded, installed: Identity, version: Option
 }
 
 priv fn named(identity: Identity, version: Option<str>) -> str {
-    if version is .Some(version) { "$version (${described(identity)})" } else { described(identity) }
+    if version is .Some(shown) { "$shown (${described(identity)})" } else { described(identity) }
 }
 
 priv fn described(identity: Identity) -> str {
@@ -105,7 +105,7 @@ pub fn hex(digest: [u8; 32]) -> str {
 }
 
 priv const DIGITS: str = "0123456789abcdef"
-priv fn push_hex(mut text: str, byte: u8) {
+pub fn push_hex(mut text: str, byte: u8) {
     let high = (byte >> 4).to_u64()
     let low = (byte & 15).to_u64()
     text.push(DIGITS[high..high + 1])

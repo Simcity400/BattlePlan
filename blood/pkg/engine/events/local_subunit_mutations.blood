@@ -1,0 +1,14 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct LocalSubunitMutations {}
+
+pub const LocalSubunitMutations.BONUS_LIST: engine.memory.Field<LocalSubunitMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const LocalSubunitMutations.CLONE_COUNT: engine.memory.Field<LocalSubunitMutations, engine.memory.Place> = engine.memory.Field { offset: 0x2c }
+pub fn LocalSubunitMutations.mutations() -> [(AdvisorMutationsMutationSite, LocalSubunitMutationsReceiver); 6] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum LocalSubunitMutationsReceiver { Status, BonusList, Unnamed }
+
+pub fn LocalSubunitMutationsReceiver.handle(receiver: LocalSubunitMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn LocalSubunitMutationsReceiver.own(receiver: LocalSubunitMutationsReceiver) -> LocalSubunitMutationsReceiver { sys.missing() }

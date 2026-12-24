@@ -122,7 +122,7 @@ priv fn push_numbers(mut out: std.bytes.Bytes, part: exe.Part<Vec<(str, u32)>>) 
         }
     }
 }
-priv fn push_auxiliary(mut out: std.bytes.Bytes, table: exe.auxiliary.AuxiliaryTables) {
+priv fn push_auxiliary(mut out: std.bytes.Bytes, table: exe.auxiliary.Tables) {
     push_part(mut out, table.equipment_categories) { mut out, rows =>
         push_list(mut out, rows) { mut out, row =>
             out.push_u32_le(row.0)
@@ -164,7 +164,7 @@ priv fn push_auxiliary(mut out: std.bytes.Bytes, table: exe.auxiliary.AuxiliaryT
     push_part(mut out, table.category_families) { mut out, f => for mask in [f.land, f.air, f.naval, f.ship_designer, f.tank_designer, f.plane_designer] { out.push_u64_le(mask) } }
 }
 
-priv fn push_property(mut out: std.bytes.Bytes, property: exe.numeric.NumericProperty) {
+priv fn push_property(mut out: std.bytes.Bytes, property: exe.numeric.Property) {
     push_text(mut out, property.name)
     match property.identity {
         .Scope { scope, ordinal, handler_rva } => {
@@ -405,8 +405,8 @@ priv fn take_families(bytes: [u8], mut at: u64) -> exe.auxiliary.CategoryFamilie
     let tank_designer = take_u64(bytes, mut at)?
     exe.auxiliary.CategoryFamilies { land, air, naval, ship_designer, tank_designer, plane_designer: take_u64(bytes, mut at)? }
 }
-priv fn take_auxiliary(bytes: [u8], mut at: u64) -> exe.auxiliary.AuxiliaryTables fails { exe.Invalid } {
-    exe.auxiliary.AuxiliaryTables {
+priv fn take_auxiliary(bytes: [u8], mut at: u64) -> exe.auxiliary.Tables fails { exe.Invalid } {
+    exe.auxiliary.Tables {
         equipment_categories: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_category(c, mut at) }) }?
         category_names: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_category_name(c, mut at) }) }?
         stat_metadata: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_stat(c, mut at) }) }?
@@ -435,22 +435,22 @@ priv fn take_variables(bytes: [u8], mut at: u64) -> exe.variables.VariableTables
     }
 }
 
-priv fn take_property(bytes: [u8], mut at: u64) -> exe.numeric.NumericProperty fails { exe.Invalid } {
+priv fn take_property(bytes: [u8], mut at: u64) -> exe.numeric.Property fails { exe.Invalid } {
     let name = take_text(bytes, mut at)?
     let tag = take_u8(bytes, mut at)?
     if tag == 0 {
         let scope = take_u8(bytes, mut at)?
         if scope > 3 { fail refuse("unknown recorded numeric scope") }
         let ordinal = take_u32(bytes, mut at)?
-        return exe.numeric.NumericProperty { name, identity: .Scope { scope: std.arena.Ordinal.of(scope.to_u64()), ordinal, handler_rva: take_u32(bytes, mut at)? } }
+        return exe.numeric.Property { name, identity: .Scope { scope: std.arena.Ordinal.of(scope.to_u64()), ordinal, handler_rva: take_u32(bytes, mut at)? } }
     }
     if tag != 1 { fail refuse("unknown recorded numeric identity") }
     let vtable_rva = take_u32(bytes, mut at)?
     let value_reader_rva = take_u32(bytes, mut at)?
-    exe.numeric.NumericProperty { name, identity: .Callback { vtable_rva, value_reader_rva, input_reader_rva: take_u32(bytes, mut at)? } }
+    exe.numeric.Property { name, identity: .Callback { vtable_rva, value_reader_rva, input_reader_rva: take_u32(bytes, mut at)? } }
 }
-priv fn take_numeric(bytes: [u8], mut at: u64) -> exe.numeric.NumericTables fails { exe.Invalid } {
-    exe.numeric.NumericTables { properties: take_list(bytes, mut at) { b, mut at => try take_property(b, mut at) }? }
+priv fn take_numeric(bytes: [u8], mut at: u64) -> exe.numeric.Tables fails { exe.Invalid } {
+    exe.numeric.Tables { properties: take_list(bytes, mut at) { b, mut at => try take_property(b, mut at) }? }
 }
 
 priv fn take_object(bytes: [u8], mut at: u64) -> exe.commands.Object fails { exe.Invalid } {
@@ -508,9 +508,9 @@ priv fn take_folded(bytes: [u8], mut at: u64) -> (u32, u32) fails { exe.Invalid 
     let point = take_u32(bytes, mut at)?
     (point, take_u8(bytes, mut at)?.to_u32())
 }
-priv fn take_folding(bytes: [u8], mut at: u64) -> exe.folding.FoldingTable fails { exe.Invalid } {
+priv fn take_folding(bytes: [u8], mut at: u64) -> exe.folding.Table fails { exe.Invalid } {
     let pairs = take_list(bytes, mut at) { b, mut at => try take_folded(b, mut at) }?
-    exe.folding.FoldingTable.from_pairs(pairs)?
+    exe.folding.Table.from_pairs(pairs)?
 }
 
 priv fn take_slot(bytes: [u8], mut at: u64) -> exe.cursors.CursorSlot fails { exe.Invalid } {
@@ -520,7 +520,7 @@ priv fn take_slot(bytes: [u8], mut at: u64) -> exe.cursors.CursorSlot fails { ex
     if tag == 0 { exe.cursors.CursorSlot.validated(text) } else { .Unusable(text) }
 }
 priv fn take_binding(bytes: [u8], mut at: u64) -> (exe.cursors.CursorAction, u32) fails { exe.Invalid } {
-    let .Some(action) = exe.cursors.CursorAction.of_u8(take_u8(bytes, mut at)?) else { fail refuse("unknown recorded cursor action") }
+    let .Some(action) = exe.cursors.CursorAction.from_u8(take_u8(bytes, mut at)?) else { fail refuse("unknown recorded cursor action") }
     (action, take_u32(bytes, mut at)?)
 }
 priv fn take_cursors(bytes: [u8], mut at: u64) -> exe.cursors.CursorTable fails { exe.Invalid } {

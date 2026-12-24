@@ -1,0 +1,11 @@
+/// The graphics card through wgpu-native: opening it, its objects, uploads, recording and sending. The only package that sees raw addresses.
+Package {
+    name: "wgpu"
+    caps: []
+    ffi: Ffi {
+        symbols: ["wgpu*", "calloc", "free", "memcpy"]
+        // `python tools/blood.py libs` puts the library here.
+        windows: Link { lib_dirs: ["lib"], libs: ["wgpu_native"] }
+        linux: Link { lib_dirs: ["lib"], libs: ["wgpu_native"] }
+    }
+}

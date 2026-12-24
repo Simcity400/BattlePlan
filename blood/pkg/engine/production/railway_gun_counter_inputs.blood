@@ -1,0 +1,80 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct RailwayGunCounterInputs {}
+
+pub struct CombatReferencesArena { pub entries: Vec<engine.army.MapCombatReference>, pub used: u64, pub required: u64 }
+
+@derive(Copy, Eq)
+pub struct EtaOperands { pub numerator: i64, pub current_speed: i64 }
+
+@derive(Copy, Eq)
+pub struct FreshEta { pub sample_hour: i32, pub maximum_speed: Option<i64>, pub land_supply_factor: Option<i64>, pub orders_group: Option<u64> }
+
+pub struct FreshEtaObservations {}
+
+pub struct NameArena { pub bytes: Vec<u8>, pub used: u64, pub required: u64, pub failures: u64 }
+
+@derive(Copy, Eq)
+pub struct NameDemand { pub rows: u64, pub bytes: u64, pub paths: u64, pub named_bonuses: u64, pub supply_origins: u64, pub combat_references: u64 }
+
+@derive(Eq)
+pub struct RailwayGunCounterInputsRow {
+    pub gun: u64
+    pub roster_owner: u32
+    pub expeditionary_owner: u32
+    pub logical_owner: u32
+    pub province: u32
+    pub naval_transfer: bool
+    pub transfer_action_status: bool
+    pub exiled: bool
+    pub retreat: bool
+    pub strategic_redeployment: bool
+    pub reference_entry_count: i32
+    pub assignee_group: u64
+    pub subunit_token: u32
+    pub current_strength: i64
+    pub maximum_strength: i64
+    pub received_supply_ratio: i64
+    pub railway_building_level: Option<i16>
+    pub target: u32
+    pub combat_role: u8
+    pub combat_province: u32
+    pub combat_count: u32
+    pub attacking: bool
+    pub ordinary_start: u64
+    pub ordinary_len: u64
+    pub alternate_start: u64
+    pub alternate_len: u64
+    pub name: Option<(u64, u64)>
+    pub eta: Option<EtaOperands>
+    pub supply: Option<engine.army.UnitSupplyInputs>
+    pub supply_origins_start: u64
+    pub supply_failure: Option<engine.army.UnitSupplyInputsFailure>
+    pub withdrawal: Option<u8>
+    pub fresh: Option<FreshEta>
+    pub fresh_failure: Option<str>
+    pub fresh_failures: [Option<str>; 3]
+    pub combat_references: Option<(u64, u64)>
+    pub combat_references_failure: Option<str>
+    pub theatre: Option<u64>
+    pub queued_actions: Option<i32>
+}
+
+@derive(Eq)
+pub struct RailwayGunCounterInputsWalk { pub outcome: engine.memory.Outcome, pub paths_len: u64, pub required_paths: u64 }
+
+pub struct TooltipScratch {
+    pub guns: Vec<(u64, u64)>
+    pub fresh_observations: Vec<FreshEtaObservations>
+    pub sample_hour: Option<i32>
+    pub named: NamedBonuses
+    pub layout: Option<engine.equipment.FixedReport>
+    pub layout_buffer: Vec<u8>
+    pub supply_origins: Vec<engine.army.UnitSupplyInputsOrigin>
+    pub supply_origins_len: u64
+    pub required_supply_origins: u64
+}
+
+pub fn RailwayGunCounterInputs.name_demand(state: u64) -> NameDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RailwayGunCounterInputs.walk_with_tooltip_and_combat_references(game_state: u64, mut output: Vec<RailwayGunCounterInputsRow>, mut paths: Vec<u32>, mut combats: engine.army.FirstCombatMemo, mut names: NameArena, mut tooltip: TooltipScratch, mut references: CombatReferencesArena) -> RailwayGunCounterInputsWalk needs { engine.memory.Game } { sys.missing() }
