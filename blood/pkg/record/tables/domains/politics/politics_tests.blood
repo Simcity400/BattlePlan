@@ -1,0 +1,14 @@
+/// Balances of power, whichever way a recording holds them.
+namespace record.tables.domains.politics
+
+test "a balance follows from what was recorded, and its change needs one bit more" {
+    let row: CountryPowerChangeRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.balance_before_raw = std.i64.MIN
+    row.balance_after_raw.value = std.i64.MAX
+    row.realized_delta_raw = .NotRecorded
+    assert row.balance_after() == std.i64.MAX
+    assert "${row.realized_delta()}" == "18446744073709551615"
+    row.realized_delta_raw = .Value(5)
+    assert row.balance_after() == std.i64.MIN + 5
+    assert "${row.realized_delta()}" == "5"
+}

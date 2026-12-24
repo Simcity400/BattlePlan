@@ -1,18 +1,43 @@
 /// The compact form of a value inside a column: what a nested struct, list or option is made of.
 namespace record.rows
 
-/// A nested struct derives this with `@derive(record.rows.Value)`. A field that holds its zero is
-/// left out and named in a mask, so `is_zero` decides bytes.
-@deriver(record.rows.derive_value, uses: [record.rows.put_mask, record.rows.take_mask, record.rows.refuse_zero])
+/// On a field of a nested struct: `step` with `rounding`, when the number is stored in steps.
+@derive(Copy)
+pub struct ValueAttrs {
+    pub step: i64 = 0
+    pub rounding: Rounding = .TowardZero
+}
+
+/// A nested struct derives this. A field that holds its zero is left out and named in a mask, so `is_zero` decides
+/// bytes. An enum derives it beside `Cell` and stands as the same number. A type whose bytes are written by hand has no zero: it keeps the defaults of `has_zero` and `is_zero` and
+/// says in `least` how few bytes it can take.
+@deriver(record.rows.derive_value, attrs: record.rows.ValueAttrs, uses: [
+    record.rows.put_mask, record.rows.take_mask, record.rows.Stepped, record.rows.Rounding, record.rows.Step,
+    record.rows.flag_of, record.rows.put_held, record.rows.take_field, record.rows.Cell, record.rows.put_coded, record.rows.take_coded, record.rows.never_lacking,
+])
 pub trait Value {
     fn zero() -> Self from {}
-    fn is_zero(x: Self) -> bool
+    fn has_zero() -> bool { false }
+    fn is_zero(x: Self) -> bool { false }
     fn put(x: Self, mut out: std.bytes.Bytes) fails { record.Invalid }
     fn take(bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid }
+    /// The fewest bytes a value takes. A list of values of no bytes can't be read back, so only an empty one is written.
+    fn least() -> u64 { 1 }
+    /// Whether something inside is stored in steps.
+    fn has_steps() -> bool { false }
+    /// A kind that older recordings hold no bytes for, where newer ones hold a value.
+    fn is_restored() -> bool { false }
+    /// `Recorded.NotRecorded`, which no other type can say.
+    fn is_lacking(x: Self) -> bool { false }
+    fn lacking() -> Self from {} fails { record.Invalid } { never_lacking<Self>()? }
 }
+
+/// What every type but `Recorded` answers when its bytes are not there.
+pub fn never_lacking<T: ?Discard>() -> T from {} fails { record.Invalid } { fail record.Invalid { why: "uncatalogued absent row field" } }
 
 impl Value for u8 {
     fn zero() -> u8 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: u8) -> bool { x == 0 }
     fn put(x: u8, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(x) }
     fn take(bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } { record.codec.take_byte(bytes, mut at)? }
@@ -20,6 +45,7 @@ impl Value for u8 {
 
 impl Value for i8 {
     fn zero() -> i8 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: i8) -> bool { x == 0 }
     fn put(x: i8, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(x.to_u8()) }
     fn take(bytes: [u8], mut at: u64) -> i8 fails { record.Invalid } { record.codec.take_byte(bytes, mut at)?.to_i8() }
@@ -27,6 +53,7 @@ impl Value for i8 {
 
 impl Value for bool {
     fn zero() -> bool { false }
+    fn has_zero() -> bool { true }
     fn is_zero(x: bool) -> bool { !x }
     fn put(x: bool, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(if x { 1 } else { 0 }) }
     fn take(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } {
@@ -38,6 +65,7 @@ impl Value for bool {
 
 impl Value for u16 {
     fn zero() -> u16 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: u16) -> bool { x == 0 }
     fn put(x: u16, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_varint_u64(mut out, x.to_u64()) }
     fn take(bytes: [u8], mut at: u64) -> u16 fails { record.Invalid } {
@@ -49,6 +77,7 @@ impl Value for u16 {
 
 impl Value for i16 {
     fn zero() -> i16 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: i16) -> bool { x == 0 }
     fn put(x: i16, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_zigzag(mut out, x.to_i64()) }
     fn take(bytes: [u8], mut at: u64) -> i16 fails { record.Invalid } {
@@ -60,6 +89,7 @@ impl Value for i16 {
 
 impl Value for u32 {
     fn zero() -> u32 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: u32) -> bool { x == 0 }
     fn put(x: u32, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_varint_u64(mut out, x.to_u64()) }
     fn take(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } { record.codec.take_varint_u32(bytes, mut at)? }
@@ -67,6 +97,7 @@ impl Value for u32 {
 
 impl Value for i32 {
     fn zero() -> i32 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: i32) -> bool { x == 0 }
     fn put(x: i32, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_zigzag(mut out, x.to_i64()) }
     fn take(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.codec.take_zigzag_i32(bytes, mut at)? }
@@ -74,13 +105,16 @@ impl Value for i32 {
 
 impl Value for u64 {
     fn zero() -> u64 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: u64) -> bool { x == 0 }
     fn put(x: u64, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_handle(mut out, x) }
     fn take(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { record.codec.take_handle(bytes, mut at)? }
+    fn least() -> u64 { 2 }
 }
 
 impl Value for i64 {
     fn zero() -> i64 { 0 }
+    fn has_zero() -> bool { true }
     fn is_zero(x: i64) -> bool { x == 0 }
     fn put(x: i64, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_zigzag(mut out, x) }
     fn take(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } { record.codec.take_zigzag(bytes, mut at)? }
@@ -88,6 +122,7 @@ impl Value for i64 {
 
 impl<T: Value> Value for Option<T> {
     fn zero() -> Option<T> { .None }
+    fn has_zero() -> bool { true }
     fn is_zero(x: Option<T>) -> bool { x is .None }
     fn put(x: Option<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
         match x {
@@ -105,33 +140,31 @@ impl<T: Value> Value for Option<T> {
             _ => fail record.Invalid { why: "invalid nested option tag" }
         }
     }
+    fn has_steps() -> bool { Value.has_steps<T>() }
+    fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
 impl<T: Value> Value for Vec<T> {
     fn zero() -> Vec<T> { [] }
+    fn has_zero() -> bool { true }
     fn is_zero(x: Vec<T>) -> bool { x.is_empty() }
     fn put(x: Vec<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        if !x.is_empty() && Value.least<T>() == 0 { fail record.Invalid { why: "nonempty nested collection has zero-width elements" } }
         record.codec.push_varint_u64(mut out, record.codec.count_u32(x.len())?.to_u64())
         for item in x { Value.put(item, mut out)? }
     }
     fn take(bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
         let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
-        if count > bytes.len() - at { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        record.codec.check_count(count, Value.least<T>(), bytes.len() - at)?
         let items = Vec.with_capacity<T>(count)
         for _ in 0..count { items.push(Value.take(bytes, mut at)?) }
         items
     }
+    fn has_steps() -> bool { Value.has_steps<T>() }
+    fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
-/// A pair is written without a count. Blood has no constant generics: a new length is a new `impl`.
-impl<T: Value> Value for [T; 2] {
-    fn zero() -> [T; 2] { [Value.zero(), Value.zero()] }
-    fn is_zero(x: [T; 2]) -> bool { Value.is_zero(x[0]) && Value.is_zero(x[1]) }
-    fn put(x: [T; 2], mut out: std.bytes.Bytes) fails { record.Invalid } { for item in x { Value.put(item, mut out)? } }
-    fn take(bytes: [u8], mut at: u64) -> [T; 2] fails { record.Invalid } { [Value.take(bytes, mut at)?, Value.take(bytes, mut at)?] }
-}
-
-/// Which fields of a nested struct follow. The derive calls these three.
+/// Which fields of a nested struct follow. The derive calls these.
 @inline
 pub fn put_mask(mut out: std.bytes.Bytes, mask: u64) { record.codec.push_varint_u64(mut out, mask) }
 
@@ -141,6 +174,26 @@ pub fn take_mask(bytes: [u8], mut at: u64, fields: u64) -> u64 fails { record.In
     if mask.shr(fields).is_zero() { mask.low_u64() } else { fail record.Invalid { why: "unknown field bits in compact struct" } }
 }
 
-pub fn refuse_zero(zero: bool) fails { record.Invalid } {
-    if zero { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
+/// A field of a nested struct, if the mask says that it follows. A field that is left out holds its zero.
+pub fn take_field<T: Value>(held: u64, bit: u64, bytes: [u8], mut at: u64) -> T from {} fails { record.Invalid } {
+    if (held >> bit) & 1 == 0 {
+        if !Value.has_zero<T>() { fail record.Invalid { why: "missing required field in compact struct" } }
+        return Value.zero()
+    }
+    let item: T = Value.take(bytes, mut at)?
+    if Value.is_zero(item) { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
+    item
+}
+
+/// An enum in its column's form.
+pub fn put_coded<T: Cell>(x: T, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let cells = Cells.new()
+    Cell.put(x, mut cells)?
+    put_whole(Cell.kind<T>(), cells, 0, mut out)?
+}
+
+pub fn take_coded<T: Cell>(bytes: [u8], mut at: u64) -> T from {} fails { record.Invalid } {
+    let cells = Cells.new()
+    take_whole(Cell.kind<T>(), bytes, mut at, mut cells)?
+    Cell.take(cells, 0)?
 }

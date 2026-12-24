@@ -1,0 +1,87 @@
+/// Rows that the economy's own rules refuse, and lists that leave their row and come back.
+namespace record.tables.domains.economy
+
+priv fn refused<T: record.rows.Row>(move row: T) -> bool {
+    let rows: Vec<T> = [row]
+    (try record.rows.check_rows(rows)).is_err()
+}
+
+test "a rocket's output counts what it can't tell" {
+    let row: RocketProductionOutputRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.country = 5001
+    row.ticks = 1
+    assert !refused(row)
+    let bad: Vec<RocketProductionOutputRow> = [row for _ in 0u64..8]
+    bad[0].spent_raw = 1
+    bad[1].instant_raw = -1
+    bad[2].units = 1
+    bad[3].inexact_ticks = 2
+    bad[4].unknown_design_ticks = 1
+    bad[5].inexact_deliveries = 1
+    bad[6].variant = 0x99_0000_0046
+    bad[6].ticks = 0
+    bad[7].variant = 0x99_0000_0046
+    bad[7].country = 0
+    for own in bad { assert refused(own) }
+    let whole: RocketProductionOutputRow = record.rows.Row.blank(uint.U128.ZERO)
+    whole.exact = true
+    whole.units_exact = true
+    whole.since_hour = 100
+    assert !refused(whole)
+}
+
+test "a change of a design says one thing" {
+    let row: VariantChangeRow = record.rows.Row.blank(uint.U128.ONE)
+    row.variant = std.u64.MAX
+    assert refused(row.clone())
+    row.removed = true
+    assert !refused(row.clone())
+    row.variant = 0
+    assert refused(row.clone())
+    let source: VariantChangeRow = record.rows.Row.blank(uint.U128.ONE)
+    source.variant = 7
+    source.sources = .Some(VariantSourceReferences { direct: [8, 8], named: [9] })
+    assert !refused(source.clone())
+    source.organisation = .Some(VariantOrganisationChange { organisation: 99, live: false })
+    assert refused(source.clone())
+}
+
+test "a modifier that could not be read is not zero" {
+    let row = DesignCountryModifierRow { country: 5_000, modifier: std.u32.MAX, value: .Some(0), failure: 0 }
+    assert !refused(row)
+    row.value = .None
+    assert refused(row)
+    row.failure = 2
+    assert !refused(row)
+    row.value = .Some(0)
+    assert refused(row)
+    row.value = .None
+    row.failure = 3
+    assert refused(row)
+}
+
+test "a request for market terms has its own kind" {
+    let row: MarketEventRow = record.rows.Row.blank(uint.U128.ONE)
+    for kind in 0u8..40 {
+        row.kind = kind
+        assert refused(row) == (kind == 19 || (kind > 30 && kind != 34 && kind != 35))
+    }
+}
+
+test "the parts of a fuel demand come back into their lists" {
+    let read: FuelDemandRead = record.rows.Value.zero()
+    let unit: FuelDemandUnit = record.rows.Value.zero()
+    unit.reference = 9
+    let other = unit.clone()
+    other.reference = 7
+    read.divisions = [unit.clone(), other]
+    read.task_forces = [unit]
+    assert read.splittable()
+    let (rest, parts) = read.clone().split(3)?
+    assert rest.divisions.is_empty() && parts.len() == 3
+    let row: CountryFuelRow = record.rows.Row.blank(uint.U128.from_u64(3))
+    row.demand = .Value(rest)
+    let rows: Vec<CountryFuelRow> = [row]
+    assemble_demand_parts(mut rows, parts, .None)
+    assert rows[0].demand == .Value(read)
+}

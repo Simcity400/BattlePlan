@@ -1,41 +1,111 @@
-/// A value that an older recording may not hold.
+/// Values that say something about themselves: not recorded, no longer recorded, never written.
 namespace record.rows
 
+/// A value that an older recording may not hold.
 @derive(Eq, Copy)
 pub enum Recorded<T> { NotRecorded, Value(T) }
 
+/// The value, or a refusal that names it.
+pub fn Recorded.require<T>(x: Recorded<T>, field: str) -> view T from { x } fails { record.Invalid } {
+    match x {
+        .Value(value) => value
+        .NotRecorded => fail record.Invalid { why: "$field not recorded" }
+    }
+}
+
 impl<T: Value> Value for Recorded<T> {
     fn zero() -> Recorded<T> { .Value(Value.zero()) }
-    fn is_zero(x: Recorded<T>) -> bool { false }
     fn put(x: Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
         let .Value(value) = x else { fail record.Invalid { why: "nested field not recorded" } }
         Value.put(value, mut out)?
     }
     fn take(bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } { .Value(Value.take(bytes, mut at)?) }
+    fn least() -> u64 { Value.least<T>() }
+    fn has_steps() -> bool { Value.has_steps<T>() }
+    fn is_restored() -> bool { Value.is_restored<T>() }
+    fn is_lacking(x: Recorded<T>) -> bool { x is .NotRecorded }
+    fn lacking() -> Recorded<T> fails { record.Invalid } { .NotRecorded }
 }
 
 impl<T: Cell> Cell for Recorded<T> {
     fn kind() -> Kind { Cell.kind<T>() }
     fn blank() -> Recorded<T> { .Value(Cell.blank()) }
-    fn put(x: Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
-        let .Value(value) = x else { fail record.Invalid { why: "row fields not recorded" } }
-        Cell.put(value, mut out)?
+    fn put(x: Recorded<T>, mut cells: Cells) fails { record.Invalid } {
+        if x is .Value(value) { Cell.put(value, mut cells)? } else { cells.push(.Unrecorded, 0) }
     }
-    fn take(bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } { .Value(Cell.take(bytes, mut at)?) }
-    fn put_change(x: Recorded<T>, old: Recorded<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
-        let .Value(value) = x else { fail record.Invalid { why: "row fields not recorded" } }
-        match old {
-            .Value(before) => Cell.put_change(value, before, mut out)?
-            .NotRecorded => Cell.put_change(value, Cell.blank(), mut out)?
-        }
+    fn take(cells: Cells, column: u64) -> Recorded<T> fails { record.Invalid } {
+        if cells.states[column] is .Unrecorded | .Absent { .NotRecorded } else { .Value(Cell.take(cells, column)?) }
     }
-    fn take_change(old: Recorded<T>, bytes: [u8], mut at: u64) -> Recorded<T> fails { record.Invalid } {
-        match old {
-            .Value(before) => .Value(Cell.take_change(before, bytes, mut at)?)
-            .NotRecorded => {
-                let blank: T = Cell.blank()
-                .Value(Cell.take_change(blank, bytes, mut at)?)
-            }
-        }
+    fn may_lack() -> bool { true }
+}
+
+impl<T: Stepped> Stepped for Recorded<T> {
+    fn units(x: Recorded<T>, step: Step) -> Recorded<T> { if x is .Value(value) { .Value(Stepped.units(value, step)) } else { .NotRecorded } }
+    fn value(units: Recorded<T>, step: Step) -> Recorded<T> fails { record.Invalid } { if units is .Value(value) { .Value(Stepped.value(value, step)?) } else { .NotRecorded } }
+}
+
+/// A column that nobody fills any more. It is written and read as before, so old rows keep their bytes; new rows leave
+/// the blank value in it.
+@derive(Eq, Copy)
+pub struct Retired<T> { pub value: T }
+
+impl<T: Cell> Cell for Retired<T> {
+    fn kind() -> Kind { Cell.kind<T>() }
+    fn blank() -> Retired<T> { Retired { value: Cell.blank() } }
+    fn put(x: Retired<T>, mut cells: Cells) fails { record.Invalid } { Cell.put(x.value, mut cells)? }
+    fn take(cells: Cells, column: u64) -> Retired<T> fails { record.Invalid } { Retired { value: Cell.take(cells, column)? } }
+}
+
+/// A bytes column that is always written empty. What an old row holds in it can still be read, and never makes two rows
+/// differ.
+pub struct RetiredText { pub value: Option<Vec<u8>> }
+
+impl std.Eq for RetiredText { fn eq(_a: RetiredText, _b: RetiredText) -> bool { true } }
+
+impl Cell for RetiredText {
+    fn kind() -> Kind { .Bytes }
+    fn blank() -> RetiredText { RetiredText { value: .None } }
+    fn put(_x: RetiredText, mut cells: Cells) fails { record.Invalid } { cells.push_bytes([]) }
+    fn take(cells: Cells, column: u64) -> RetiredText fails { record.Invalid } {
+        let stored = cells.value(column)?
+        RetiredText { value: if stored.len() == 0 { .None } else { .Some(stored.to_vec()) } }
     }
+}
+
+/// A nested value that takes no bytes any more.
+@derive(Eq, Copy)
+pub struct Nothing {}
+
+impl Value for Nothing {
+    fn zero() -> Nothing { Nothing {} }
+    fn put(_x: Nothing, mut _out: std.bytes.Bytes) fails { record.Invalid } {}
+    fn take(_bytes: [u8], mut _at: u64) -> Nothing fails { record.Invalid } { Nothing {} }
+    fn least() -> u64 { 0 }
+}
+
+/// A nested value that the recorder still works with but no longer writes. Read, there is none.
+@derive(Eq, Copy)
+pub struct Unwritten<T> { pub value: Option<T> }
+
+impl<T: Value> Value for Unwritten<T> {
+    fn zero() -> Unwritten<T> { Unwritten { value: .None } }
+    fn put(_x: Unwritten<T>, mut _out: std.bytes.Bytes) fails { record.Invalid } {}
+    fn take(_bytes: [u8], mut _at: u64) -> Unwritten<T> fails { record.Invalid } { Unwritten { value: .None } }
+    fn least() -> u64 { 0 }
+}
+
+/// A last value that older rows end before: no bytes left means there is none.
+@derive(Eq, Copy)
+pub struct Witnessed<T> { pub value: Option<T> }
+
+impl<T: Value> Value for Witnessed<T> {
+    fn zero() -> Witnessed<T> { Witnessed { value: .None } }
+    fn put(x: Witnessed<T>, mut out: std.bytes.Bytes) fails { record.Invalid } { if x.value is .Some(value) { Value.put(value, mut out)? } }
+    fn take(bytes: [u8], mut at: u64) -> Witnessed<T> fails { record.Invalid } {
+        if at == bytes.len() { return Witnessed { value: .None } }
+        Witnessed { value: .Some(Value.take(bytes, mut at)?) }
+    }
+    fn least() -> u64 { 0 }
+    fn has_steps() -> bool { Value.has_steps<T>() }
+    fn is_restored() -> bool { Value.is_restored<T>() }
 }

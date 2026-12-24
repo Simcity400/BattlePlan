@@ -1,0 +1,158 @@
+/// What the Rust app's own tests say about the pass over the provinces.
+namespace record.tables.domains.weather.temperature
+
+/// The 100th day of 1936, seven o'clock.
+priv const HOUR: i32 = 43_800_000 + 1936 * 8_760 + 100 * 24 + 7
+/// The first hour of year 1, from which the game counts a season.
+priv const YEAR: i32 = 43_808_760
+
+priv fn season(minimum: i64, maximum: i64) -> Result<Vec<game.time.weather_period.Period>, str> {
+    .Ok([game.time.weather_period.Period { start: YEAR, end: YEAR + 364 * 24, minimum, maximum }])
+}
+
+priv fn content() -> Content {
+    let periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>> = std.BTreeMap.new()
+    periods.insert(10, season(-1_000_000, 1_500_000))
+    periods.insert(20, season(500_000, 900_000))
+    periods.insert(30, season(0, 100))
+    Content {
+        provinces: [
+            Province { active: false, neighbours: [], area: .None, terrain: .Ok(.None) }
+            Province { active: true, neighbours: [2, 3, 0], area: .Some(10), terrain: .Ok(.Some(5)) }
+            Province { active: true, neighbours: [1, 3], area: .Some(20), terrain: .Ok(.Some(2)) }
+            Province { active: true, neighbours: [], area: .Some(30), terrain: .Ok(.None) }
+            Province { active: true, neighbours: [3, 1, 1], area: .None, terrain: .Ok(.None) }
+        ]
+        periods
+        settings: Settings {
+            variation: 200_000, max_change: 600_000, smoothing: 30_000, change_smoothing: 50_000, provinces_per_update: 3
+            terrain: [TerrainModifier { terrain: 5, value: -700_000 }, TerrainModifier { terrain: 2, value: 300_000 }]
+        }
+    }
+}
+
+priv fn state(temperature: i64, drift: i64, staged: i64, working: i64) -> State { State { temperature, drift, staged, working } }
+
+priv fn anchored() -> Vec<State> {
+    [state(0, 0, 0, 0), state(1_234_567, 250_000, 1_234_567, 250_000), state(800_000, -120_000, 800_000, -120_000), state(-50_000, 600_000, 999, 7), state(2_000_000, 10, 1_500_000, -40_000)]
+}
+
+priv fn after(content: Content, cursor: i32, move states: Vec<State>, seeds: [Option<u32>]) -> Simulation fails { game.Refused } {
+    let simulation = Simulation { hour: HOUR - 1, cursor, states }
+    let plan = Plan.new(content)
+    let scratch = Scratch.new()
+    for seed in seeds { simulation.advance(plan, seed, false, mut scratch)? }
+    simulation
+}
+
+test "the game's random number" {
+    let known: [(u32, i32); 6] = [(0, 42_299), (1, 96_854), (2, 13_016), (12_345, 50_529), (std.u32.MAX, 5_716), (0xdead_beef, 8_450)]
+    for (input, expected) in known { assert roll(input) == expected }
+}
+
+test "the window wraps, visits at least one province and at most all" {
+    assert window_span(3, 3, 5)? == (3, 1)
+    assert window_span(4, 2, 5)? == (2, 1)
+    assert window_span(2, 9, 5)? == (5, 2)
+    assert window_span(1, 0, 5)? == (1, 2)
+    assert window_span(1, -4, 5)? == (1, 2)
+    assert window_span(5, 3, 5)? == (0, 5)
+    assert window_span(3, std.i32.MIN, 9)? == (9, 3)
+    assert (try window_span(-1, 3, 5)).is_err()
+}
+
+test "every province of the window is worked out before any of them changes" {
+    let seed: u32 = 0x9e37_79b9
+    let first = after(content(), 1, anchored(), [.Some(seed)])?
+    assert first.hour == HOUR && first.cursor == 4
+    assert first.states == [state(0, 0, 0, 0), state(1_157_465, 120_000, 1_157_465, 120_000), state(618_397, 212_500, 618_397, 212_500), state(-50_000, 600_000, 87_991, 0), state(2_000_000, 10, 1_500_000, -40_000)]
+    let still = after(content(), 1, anchored(), [.Some(seed), .None])?
+    assert still.states == first.states && still.cursor == 4
+    let second = after(content(), 1, anchored(), [.Some(seed), .Some(seed.wrapping_add(0x1234_5678))])?
+    assert second.cursor == 2
+    assert second.states[1] == state(864_797, 181_205, 864_797, 181_205)
+    assert second.states[4] == state(1_276_493, 120_000, 1_276_493, 120_000)
+}
+
+test "what the files leave open is refused only where the pass needs it" {
+    let blank = [state(0, 0, 0, 0) for _ in 0u64..5]
+    let open = content()
+    open.provinces[4].terrain = .Err("terrain unknown")
+    assert after(open, 3, blank.clone(), [.Some(1)])?.cursor == 1
+    open.provinces[1].terrain = .Err("terrain unknown")
+    assert (try after(open, 1, blank.clone(), [.Some(1)])) is .Err(refused) && refused.why == "weather province 1: terrain unknown"
+    open.provinces[1].terrain = .Ok(.None)
+    open.periods.insert(20, .Err("bound unported"))
+    assert (try after(open, 1, blank.clone(), [.Some(1)])) is .Err(unported) && unported.why == "weather province 2: region 20: bound unported"
+    open.provinces.truncate(4)
+    assert (try after(open, 0, blank, [.Some(1)])).is_err()
+}
+
+test "the witness takes every province's temperature and place" {
+    assert witness([]) == 0
+    assert witness([0]) == 0x4821_8226_ff3c_d4bf
+    assert witness([0, 100_000, -1]) == 0x6c78_0239_d499_3e98
+    assert province_witness(13_412, -2_000_000) == 0xd331_14c6_035a_7339
+    assert witness([1, 0]) != witness([0, 1])
+}
+
+test "dividing by multiplying gives what the division gives" {
+    let sums: Vec<i64> = [0, 1, -1, 7, -7, 99_999, -100_001, 0x7fff_ffff, -0x7fff_ffff, 0x8000_0000, -0x8000_0000, std.i64.MAX, std.i64.MIN, std.i64.MIN + 1, 1i64 << 40]
+    let x: u64 = 0x9e37_79b9_7f4a_7c15
+    for _ in 0u64..400 {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        sums.push(x.to_i64() >> (x % 40).to_i64())
+    }
+    for count in [1u32, 2, 3, 5, 6, 7, 9, 11, 13, 31, 64, 100, 1_000, 65_535, 1_048_576] {
+        for sum in sums { assert average_by(sum, count.to_i32(), Reciprocal.of(count)) == average(sum, count.to_i32()) }
+    }
+    assert Reciprocal.of(0).factor == 0
+}
+
+priv fn rows(states: [State], anchor: i32, seeds: [Option<u32>], witness: u64) -> Vec<record.tables.domains.weather.WeatherProvinceRow> {
+    let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = []
+    for slot in 0..states.len() {
+        let row: record.tables.domains.weather.WeatherProvinceRow = record.rows.Row.blank(uint.U128.from_u64(slot))
+        let cells = record.tables.domains.weather.ProvinceTemperature.anchored(states[slot])
+        row.temperature_temperature = cells.temperature
+        row.temperature_drift = cells.drift
+        row.temperature_staged = cells.staged
+        row.temperature_working = cells.working
+        row.temperature_pass = .Value(if slot == 0 { .Some(record.tables.domains.weather.TemperaturePass { anchor, cursor: 1, anchor_seed: .None, hours: seeds.to_vec(), witness: .Some(witness) }) } else { .None })
+        rows.push(row)
+    }
+    rows
+}
+
+test "an hour goes on from the anchor and has to agree with the recorded witness" {
+    let plan: Result<Plan, str> = .Ok(Plan.new(content()))
+    let seeds: Vec<Option<u32>> = [.Some(0x9e37_79b9), .None, .Some(77)]
+    let memo = Memo.holding()
+    for hours in [1u64, 3, 2, 0] {
+        let expected = after(content(), 1, anchored(), seeds[..hours])?
+        memo.states(1, HOUR - 1 + hours.to_i32(), rows(anchored(), HOUR - 1, seeds[..hours], expected.witness()), plan, .None)?
+        assert memo.simulation() is .Some(simulation) && simulation == expected
+    }
+    // The pass of hour 0 is the shortest: the hours that were kept behind it are none of its.
+    assert memo.held() == 1
+    assert (try memo.states(1, HOUR, rows(anchored(), HOUR - 1, seeds[..1], 5), plan, .None)) is .Err(other) && other.why.contains("differ from the recorded witness")
+    assert (try memo.states(1, HOUR + 5, rows(anchored(), HOUR - 1, seeds[..1], 5), plan, .None)).is_err()
+    assert (try memo.states(1, HOUR, rows(anchored(), HOUR - 1, seeds[..1], 5), .Err("unread"), .None)) is .Err(unread) && unread.why == "temperature content: unread"
+    memo.retain_held({ _, _ => false })
+    assert memo.held() == 0 && memo.held_bytes() == 0
+}
+
+test "temperatures that were recorded every hour need nothing else" {
+    let rows = rows([state(5, 0, 0, 0), state(-6, 0, 0, 0)], 0, [], 0)
+    for i in 0u64..2 {
+        rows[i].temperature_drift = .NotRecorded
+        rows[i].temperature_staged = .NotRecorded
+        rows[i].temperature_working = .NotRecorded
+        rows[i].temperature_pass = .NotRecorded
+    }
+    let memo = Memo.new()
+    memo.states(1, 0, rows, .Err("no content"), .None)?
+    assert memo.simulation() is .Some(simulation) && [own.temperature for own in simulation.states] == [5, -6]
+}
