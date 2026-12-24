@@ -34,7 +34,7 @@ CAMERAS = 4000
 ALONE = {
     "changed:moving": ["nothing changed", "a change behind the basis is noticed", "1 part was handed over, and the load says that it does not count", "the next load goes through", "0 files are kept of what changed",
                        "a change under the load is told as one", "5 files are kept of what did not", "a load that nobody wants ends"],
-    "load:vanilla:0": [re.compile(r"turn 0: (\d+) parts, \1 different, 0 before their shaders, \d\d texts compiled, 0 from files"), re.compile(r"turn 1: (\d+) parts, \1 different, 0 before their shaders, 0 texts compiled, \d\d from files"),
+    "load:vanilla:0": [re.compile(r"turn 0: (\d+) parts, \1 different, 0 before their shaders, \d\d texts compiled, 0 from files"), re.compile(r"turn 1: (\d+) parts, \1 different, 0 before their shaders, 0 texts compiled, 0 from files"),
                        re.compile("turn 2: 0 parts, 0 different, 0 before their shaders, .*")],
 }
 
@@ -117,7 +117,13 @@ def odd_stack(work, stacks, game):
     (mod / "map/strategicregions" / regions.name).write_bytes(regions.read_bytes().replace(b"provinces", b"provinces", 1) + b"\nstrategic_region = { id = 1 name = \"twice\" provinces = { 1 2 3 } }\n")
     with_mod(user, stacks, "odd")
     settings = (stacks / "vanilla/settings.txt").read_text(encoding="utf-8")
-    (user / "settings.txt").write_text(re.sub(r"(?m)^camera_tilt=.*\n", "", settings) + "\ncamera_tilt=37.25\n", encoding="utf-8")
+    # Every value another one, so that none can stand in for its neighbour.
+    own = {"camera_tilt": "37.25", "zoom_speed": "41.5", "camera_speed": "62.25", "scroll_speed": "13.75", "corner_scrolling": "no", "strategic_regions": "yes", "draw_map_full_res": "no", "master_volume": "81.5",
+           "ambient_volume": "72.5", "sound_fx_volume": "63.5", "voice_volume": "54.5", "music_volume": "45.5", "dev_master_volume": "36.5"}
+    for key, value in own.items():
+        settings, count = re.subn(rf"(?m)^(\s*){key}=.*$", rf"\g<1>{key}={value}", settings)
+        assert count == 1, f"the plain game's settings hold {key} {count} times"
+    (user / "settings.txt").write_text(settings, encoding="utf-8")
 
 
 def with_mod(user, stacks, name, enabled=True):
