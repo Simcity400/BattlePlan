@@ -134,8 +134,10 @@ pub fn Store.keep_previous(mut store: Store, table: u64) { store.tables[table].k
 /// From now on the table keeps the cells of rows that go.
 pub fn Store.keep_dropped(mut store: Store, table: u64) { store.tables[table].keeps_dropped = true }
 
-/// Makes finding a row by its key fast from now on.
+/// Makes finding a row by its key fast until the run ends. A new run needs to be asked again, best in its first hour once
+/// the journal's rows are in. The rows of a log are not looked up by key.
 pub fn Store.index(mut store: Store, table: u64) needs { codec.zstd.Library } {
+    if store.tables[table].shape.is_log { return }
     store.tables[table].rows.thaw()
     store.tables[table].rows.index_keys()
 }

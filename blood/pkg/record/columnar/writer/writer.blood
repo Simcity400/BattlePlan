@@ -41,8 +41,22 @@ pub fn TableWriter.new(kinds: [record.rows.Kind]) -> TableWriter {
 }
 
 pub fn TableWriter.kinds(writer: TableWriter) -> [record.rows.Kind] from { writer } { writer.kinds.view_of() }
-/// The rows as the last committed hour left them. The cells of a packed table are not there.
-pub fn TableWriter.table(writer: TableWriter) -> view record.columnar.table.Table from { writer } { writer.table }
+/// The rows as the last committed hour left them. Those of a packed table can't be read: `thaw` it before, or use `look`.
+pub fn TableWriter.table(writer: TableWriter) -> view record.columnar.table.Table from { writer } {
+    assert !writer.table.is_frozen()
+    writer.table
+}
+
+/// Unpacks the rows, for a reader that comes back or changes the table soon.
+pub fn TableWriter.thaw(mut writer: TableWriter) needs { codec.zstd.Library } { writer.table.thaw() }
+
+/// Lends the rows for one look. Those of a packed table are unpacked beside it, and it stays packed.
+pub fn TableWriter.look<R>(writer: TableWriter, look: (record.columnar.table.Table) -> R fails E) -> R needs { codec.zstd.Library } fails { E } {
+    if !writer.table.is_frozen() { return look(writer.table)? }
+    let table = writer.table.clone()
+    table.thaw()
+    look(table)?
+}
 pub fn TableWriter.status(writer: TableWriter) -> record.columnar.section.Status { writer.status }
 pub fn TableWriter.last_read(writer: TableWriter) -> Option<i32> { writer.last_read }
 pub fn TableWriter.has_texts(writer: TableWriter) -> bool { writer.kinds.contains(.Bytes) }

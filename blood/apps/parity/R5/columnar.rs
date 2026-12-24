@@ -160,6 +160,8 @@ struct Made {
     order: Vec<u128>,
     next_key: u128,
     read: Vec<u128>,
+    large: bool,
+    halved: Option<(usize, Held)>,
 }
 
 fn schema(r: &mut Random, wide: bool) -> Vec<Kind> {
@@ -192,12 +194,13 @@ fn hour_of(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictiona
         return Ok((None, evidence(Status::Unavailable { reason: dictionary.intern(reason.as_bytes())? })));
     }
     case.u8(3);
-    let coverage = if choice == 2 { 1 } else if choice < 7 { 0 } else { 2 };
+    let halved = table.halved.take();
+    let coverage = if halved.is_some() { if choice < 7 { 0 } else { 2 } } else if choice == 2 { 1 } else if choice < 7 { 0 } else { 2 };
     let sparse = r.one_in(2);
     let kinds = table.kinds.clone();
     let before = table.rows.clone();
     let mut removed = Vec::new();
-    if coverage != 1 {
+    if coverage != 1 && halved.is_none() {
         let from = r.below(4);
         removed = table.rows.keys().copied().filter(|_| from == 0 && r.one_in(3) || r.one_in(30)).collect();
         for key in &removed { table.rows.remove(key); }
@@ -206,19 +209,31 @@ fn hour_of(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictiona
     let column = r.below(kinds.len() as u64) as usize;
     let value = made(kinds[column], r);
     let rate = 1 + r.below(12);
+    let (column, value) = halved.clone().unwrap_or((column, value));
     for row in table.rows.values_mut() {
+        if halved.is_some() { row[column] = value.clone(); continue }
         for (cell, &kind) in row.iter_mut().zip(&kinds) { if r.one_in(rate) { *cell = moved(kind, cell, r) } }
         if same_for_all && !r.one_in(20) { row[column] = value.clone() }
     }
-    let fill = kinds.iter().position(|&kind| kind == Kind::OptionalI32).filter(|_| coverage != 1 && sparse && r.one_in(3));
-    let filled = if r.one_in(3) { None } else { Some(r.below(4) as i32 - 1) };
+    let fill = kinds.iter().position(|&kind| kind == Kind::OptionalI32).filter(|&at| coverage != 1 && sparse && r.one_in(if halved.is_some() { 2 } else { 3 }) && halved.as_ref().is_none_or(|(column, _)| *column == at));
+    let filled = match &halved { Some((_, Held::Number(bits))) => Some(*bits as i32), Some(_) => None, None if r.one_in(3) => None, None => Some(r.below(4) as i32 - 1) };
     if let Some(at) = fill { for row in table.rows.values_mut() { row[at] = filled.map_or(Held::Missing, |value| Held::Number(value as i64 as u64)) } }
-    let coming = match r.below(4) { 0 => r.below(60), 1 => r.below(4), _ => 0 };
+    let coming = if table.large && table.rows.is_empty() { 3_000 + r.below(2_000) } else if halved.is_some() { 0 } else { match r.below(4) { 0 => r.below(60), 1 => r.below(4), _ => 0 } };
     for _ in 0..coming {
         let key = new_key(table, r);
         if removed.contains(&key) || table.rows.contains_key(&key) || before.contains_key(&key) { continue }
         let row: Vec<Held> = kinds.iter().map(|&kind| made(kind, r)).collect();
         table.rows.insert(key, row);
+    }
+    if halved.is_none() && coverage != 1 && fill.is_none() && table.rows.len() >= 32 && r.one_in(4) {
+        let column = if r.one_in(2) { kinds.iter().position(|&kind| kind == Kind::OptionalI32).unwrap_or(column) } else { column };
+        let next = if r.one_in(3) && optional(kinds[column]) { Held::Missing } else { made(kinds[column], r) };
+        let mut other = made(kinds[column], r);
+        while other == next { other = made(kinds[column], r) }
+        if next != Held::Unrecorded {
+            for (at, row) in table.rows.values_mut().enumerate() { row[column] = if at % 2 == 0 { next.clone() } else { other.clone() } }
+            table.halved = Some((column, next));
+        }
     }
     let mut named: Vec<u128> = match coverage {
         0 => table.rows.keys().copied().collect(),
@@ -309,15 +324,58 @@ fn log_hour(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Diction
     Ok((Some(prepared), evidence(if partly { Status::Truncated { missing: 3 } } else { Status::Complete })))
 }
 
-struct JournalHour { manifest: Vec<u8>, sections: Vec<(usize, Vec<u8>)> }
+struct JournalHour { manifest: Vec<u8>, sections: Vec<(usize, Vec<u8>)>, told: Vec<u8> }
+
+fn shows_rows(at: usize, hours: usize) -> bool { at % 4 == 1 || at + 1 == hours }
+
+fn told(writer: &TableWriter, rows: bool, out: &mut Out) -> io::Result<()> {
+    match writer.status() {
+        Status::Complete => out.u8(0),
+        Status::NotRecorded => out.u8(1),
+        Status::Unavailable { reason } => { out.u8(2); out.u32(reason as usize) }
+        Status::Truncated { missing } => { out.u8(3); out.u32(missing as usize) }
+    }
+    out.option(writer.acquisition().last_read);
+    out.u8(rows.into());
+    if !rows { return Ok(()) }
+    let (count, hash) = writer.with_table_ref(|table| {
+        let (mut count, mut hash) = (0, 0xcbf2_9ce4_8422_2325_u64);
+        let mut mix = |word: u64| hash = (hash ^ word).wrapping_mul(0x0100_0000_01b3);
+        for slot in table.live().ones() {
+            count += 1;
+            let key = table.key(slot).unwrap();
+            for word in [u64::from(slot), key as u64, (key >> 64) as u64] { mix(word) }
+            for column in 0..writer.kinds().len() {
+                if !table.recorded(column, slot) { mix(3); continue }
+                let number = |bits: Option<u64>| match bits { Some(bits) => (0, bits), None => (2, 0) };
+                let (tag, word) = match table.column(column).unwrap().cell(slot).unwrap() {
+                    Cell::U8(value) => (0, value.into()), Cell::I8(value) => (0, value as i64 as u64), Cell::U16(value) => (0, value.into()), Cell::I16(value) => (0, value as i64 as u64),
+                    Cell::U32(value) => (0, value.into()), Cell::I32(value) => (0, value as i64 as u64), Cell::U64(value) => (0, value), Cell::I64(value) => (0, value as u64), Cell::Bool(value) => (0, value.into()),
+                    Cell::OptionalI32(value) => number(value.map(|value| value as i64 as u64)), Cell::OptionalU32(value) => number(value.map(u64::from)),
+                    Cell::OptionalI64(value) => number(value.map(|value| value as u64)), Cell::OptionalU64(value) => number(value),
+                    Cell::Bytes(id) => (5, id.into()),
+                    Cell::U32List(items) => { mix(1); mix(items.len() as u64 * 4); for item in items { for byte in item.to_le_bytes() { mix(byte.into()) } } continue }
+                    Cell::U64List(items) => { mix(1); mix(items.len() as u64 * 8); for item in items { for byte in item.to_le_bytes() { mix(byte.into()) } } continue }
+                    Cell::Opaque(bytes) => { mix(1); mix(bytes.len() as u64); for &byte in bytes { mix(byte.into()) } continue }
+                };
+                mix(tag);
+                mix(word);
+            }
+        }
+        Ok((count, hash))
+    })?;
+    out.u32(count);
+    out.u64(hash);
+    Ok(())
+}
 
 fn schemas(r: &mut Random) -> Vec<(Role, Vec<Kind>)> {
     let wide = r.one_in(20);
     (0..1 + r.below(5)).map(|at| (Role::State, schema(r, wide && at == 0))).collect()
 }
 
-fn session(r: &mut Random, case: &mut Out, most_hours: u64, schemas: &[(Role, Vec<Kind>)]) -> io::Result<(i32, Vec<JournalHour>)> {
-    let mut tables: Vec<Made> = schemas.iter().map(|(role, kinds)| Made { role: *role, kinds: kinds.clone(), rows: BTreeMap::new(), order: Vec::new(), next_key: 0, read: Vec::new() }).collect();
+fn session(r: &mut Random, case: &mut Out, most_hours: u64, schemas: &[(Role, Vec<Kind>)], large: bool) -> io::Result<(i32, Vec<JournalHour>)> {
+    let mut tables: Vec<Made> = schemas.iter().enumerate().map(|(at, (role, kinds))| Made { role: *role, kinds: kinds.clone(), rows: BTreeMap::new(), order: Vec::new(), next_key: 0, read: Vec::new(), large: large && at == 0, halved: None }).collect();
     let kinds: Vec<Vec<Kind>> = tables.iter().map(|table| table.kinds.clone()).collect();
     let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
     let mut writers = kinds.iter().map(|kinds| TableWriter::new(kinds)).collect::<io::Result<Vec<_>>>()?;
@@ -353,8 +411,12 @@ fn session(r: &mut Random, case: &mut Out, most_hours: u64, schemas: &[(Role, Ve
         let refs: Vec<SectionRef<'_>> = sections.iter().map(|(table, bytes, columns, ops)| SectionRef { table: *table, bytes: bytes.len() as u64, columns, ops: *ops }).collect();
         let appended = dictionary.take_appended_range();
         let manifest = Manifest::write_parts(header, appended.map(|id| dictionary.get(id).unwrap()), &statuses, &read, &samples, &refs, &columns)?;
-        for ((writer, prepared), evidence) in writers.iter_mut().zip(prepared).zip(evidences) { writer.commit(prepared, evidence, hour)? }
-        written.push(JournalHour { manifest, sections: sections.into_iter().map(|(table, bytes, ..)| (table, bytes)).collect() });
+        let mut held = Out::default();
+        for ((writer, prepared), evidence) in writers.iter_mut().zip(prepared).zip(evidences) {
+            writer.commit(prepared, evidence, hour)?;
+            told(writer, shows_rows(at as usize, hours as usize), &mut held)?;
+        }
+        written.push(JournalHour { manifest, sections: sections.into_iter().map(|(table, bytes, ..)| (table, bytes)).collect(), told: held.0 });
     }
     HELD.fetch_add(writers.iter().map(TableWriter::held_bytes).sum(), std::sync::atomic::Ordering::Relaxed);
     Ok((first, written))
@@ -365,6 +427,7 @@ fn put_journal(out: &mut Out, hours: &[JournalHour]) {
         out.bytes(&hour.manifest);
         out.u32(hour.sections.len());
         for (table, bytes) in &hour.sections { out.u32(*table); out.bytes(bytes) }
+        out.0.extend_from_slice(&hour.told);
     }
 }
 
@@ -818,8 +881,12 @@ mod kept {
             let refs: Vec<SectionRef<'_>> = sections.iter().map(|(table, bytes, columns, ops)| SectionRef { table: *table, bytes: bytes.len() as u64, columns, ops: *ops }).collect();
             let appended = dictionary.take_appended_range();
             let manifest = Manifest::write_parts(header, appended.map(|id| dictionary.get(id).unwrap()), &statuses, &read, &[], &refs, &columns)?;
-            for ((writer, prepared), status) in writers.iter_mut().zip(prepared).zip(statuses) { writer.commit(prepared, Evidence { status, read: true, sample: Sample::FromReadBit }, hour)? }
-            written.push(JournalHour { manifest, sections: sections.into_iter().map(|(table, bytes, ..)| (table, bytes)).collect() });
+            let mut held = Out::default();
+            for ((writer, prepared), status) in writers.iter_mut().zip(prepared).zip(statuses) {
+                writer.commit(prepared, Evidence { status, read: true, sample: Sample::FromReadBit }, hour)?;
+                told(writer, shows_rows(at, set.hours.len()), &mut held)?;
+            }
+            written.push(JournalHour { manifest, sections: sections.into_iter().map(|(table, bytes, ..)| (table, bytes)).collect(), told: held.0 });
         }
         println!("writers: {} bytes held at the end", writers.iter().map(TableWriter::held_bytes).sum::<usize>());
         Ok(written)
@@ -971,12 +1038,13 @@ mod store {
             store.declare_logs(&self.roles.iter().map(|&role| is_log(role)).collect::<Vec<_>>())?;
             store.set_freezeable(self.freezes.clone());
             for at in 0..self.roles.len() {
-                if self.indexed[at] { store.index(at) }
                 if self.previous[at] { store.keep_previous(at) }
                 if self.dropped[at] { store.keep_dropped(at) }
             }
             Ok(store)
         }
+
+        fn index(&self, store: &mut Store) { for at in 0..self.roles.len() { if self.indexed[at] { store.index(at) } } }
 
         fn journal(&self) -> Journal {
             let own: Vec<usize> = (0..self.roles.len()).filter(|&at| matches!(self.roles[at], Role::Own | Role::OwnLog)).collect();
@@ -1093,8 +1161,9 @@ mod store {
                     case.u32(table);
                     store.status(table, Status::Complete, true, Some(hour), rows > 0)?;
                     case.u32(rows as usize);
+                    let mut key = 0;
                     for _ in 0..rows {
-                        let key = u128::from(r.next()) << 40 | 7;
+                        if key == 0 || !r.one_in(12) { key = u128::from(r.next()) << 40 | 7 }
                         case.key(key);
                         let row = own_row(kinds, pinned, case, r);
                         with_row(kinds, &row, &mut |cells| store.table(table)?.append(key, cells).map(drop))?;
@@ -1119,6 +1188,7 @@ mod store {
                     case.u32(table);
                     let held: Vec<u128> = { store.thaw(table); let view = store.view(table); view.rows().map(|slot| view.key(slot).unwrap()).collect() };
                     let mut lent = store.lend(table)?;
+                    loop {
                     let all = r.one_in(2);
                     let mut asked_rows = Vec::new();
                     for &key in &held { if all && !r.one_in(9) || r.one_in(12) { asked_rows.push(Some(key)) } else if r.one_in(20) { asked_rows.push(None) } }
@@ -1141,9 +1211,11 @@ mod store {
                         let new = with_row(kinds, &row, &mut |cells| lent.set(key, cells.iter().copied()))?;
                         case.u8(new.into());
                     }
-                    let undone = r.one_in(8);
-                    case.u8(undone.into());
-                    if undone { lent.undo()? }
+                    let undone = if r.one_in(6) { 1 + u8::from(r.one_in(2)) } else { 0 };
+                    case.u8(undone);
+                    if undone != 0 { lent.undo()? }
+                    if undone != 2 { break }
+                    }
                     let landing = store.take_back(lent);
                     store.status(table, Status::Complete, true, Some(hour), landing.named())?;
                     store.land(landing)?;
@@ -1260,12 +1332,41 @@ mod store {
         Vec::new()
     }
 
+    fn wrong(store: &Store, table: usize, truncated: bool, r: &mut Random) -> io::Result<Option<Vec<u8>>> {
+        if store.logs()[table] { return Ok(None) }
+        let live: Vec<u32> = store.table_state(table).unwrap().rows().collect();
+        let mut out = replay_columnar::leaf::Writer::new();
+        if !truncated || r.one_in(3) {
+            if truncated { out.slots(&[])? }
+            out.slots(&[])?;
+            out.slots(&[])?;
+            let mut inserted: Vec<u32> = (0..r.below(3) as u32).map(|at| 60_000 + at).collect();
+            inserted.push(u32::MAX);
+            out.slots(&inserted)?;
+            return Ok(Some(out.into_bytes()));
+        }
+        let small = |kind: &Kind| matches!(kind, Kind::U8 | Kind::I8 | Kind::Bool | Kind::U16 | Kind::I16 | Kind::U32 | Kind::I32 | Kind::U64 | Kind::I64);
+        let Some(column) = store.kinds(table).iter().position(small) else { return Ok(None) };
+        let read: Vec<u32> = live.iter().copied().filter(|_| r.one_in(2)).collect();
+        let mut except: Vec<u32> = live.iter().copied().filter(|slot| read.binary_search(slot).is_err() || r.one_in(5)).collect();
+        if r.one_in(2) && !except.is_empty() { let at = r.below(except.len() as u64) as usize; except.remove(at); }
+        out.slots(&read)?;
+        for _ in 0..3 { out.slots(&[])? }
+        for value in [1, column as u64] { out.varint(value)? }
+        out.u8(3)?;
+        out.slots(&except)?;
+        out.u8(1)?;
+        out.varint(0)?;
+        out.slots(&[])?;
+        Ok(Some(out.into_bytes()))
+    }
+
     pub fn compare(r: &mut Random, case: &mut Out, out: &mut Vec<u8>, number: u64, damage: bool) -> io::Result<()> {
         let asked = Asked::make(r);
         let schemas: Vec<(Role, Vec<Kind>)> = asked.roles.iter().copied().zip(asked.kinds.iter().cloned()).collect();
         let count = if damage { 1 } else { 1 + r.below(2) };
         let mut runs = Vec::new();
-        for _ in 0..count { runs.push(session(r, &mut Out::default(), if damage { 12 } else { 60 }, &schemas)?) }
+        for _ in 0..count { runs.push(session(r, &mut Out::default(), if damage { 12 } else { 60 }, &schemas, false)?) }
         given(&asked, &runs, r, case, out, number, damage, 3)
     }
 
@@ -1286,11 +1387,12 @@ mod store {
             case.i32(*first);
             store.begin_run(*first);
             pinned.clear();
+            let mut unasked = true;
             case.u32(hours.len());
             let columns: Vec<usize> = asked.kinds.iter().map(Vec::len).collect();
             for (at, hour) in hours.iter().enumerate() {
                 let broken = damage && at + 1 == hours.len();
-                let said = one_hour(asked, &mut store, &mut journal, &mut pinned, hour, &columns, broken, case, r)?;
+                let said = one_hour(asked, &mut store, &mut journal, &mut pinned, hour, &columns, broken, std::mem::take(&mut unasked), case, r)?;
                 if let Some(why) = said { say(out, &format!("refused: {why}")); return Ok(()) }
                 let (rows, tidy, shed, reload, rebuilt) = (r.one_in(rows_in) || at + 1 == hours.len(), r.one_in(5), r.one_in(9), r.one_in(6), r.one_in(12));
                 for flag in [rows, tidy, shed, reload, rebuilt] { case.u8(flag.into()) }
@@ -1303,7 +1405,7 @@ mod store {
                 if rebuilt {
                     match again(asked, &mut store, &journal, &pinned) {
                         Err(error) => { say(out, &format!("refused: {error}")); return Ok(()) }
-                        Ok(made) => (store, journal) = made,
+                        Ok(made) => { (store, journal) = made; unasked = true }
                     }
                 }
             }
@@ -1425,7 +1527,7 @@ mod store {
     fn varint(out: &mut Vec<u8>, mut value: u64) { while value >= 0x80 { out.push(value as u8 | 0x80); value >>= 7 } out.push(value as u8) }
 
     #[allow(clippy::too_many_arguments)]
-    fn one_hour(asked: &Asked, store: &mut Store, journal: &mut Journal, pinned: &mut Vec<u32>, hour: &JournalHour, columns: &[usize], broken: bool, case: &mut Out, r: &mut Random) -> io::Result<Option<String>> {
+    fn one_hour(asked: &Asked, store: &mut Store, journal: &mut Journal, pinned: &mut Vec<u32>, hour: &JournalHour, columns: &[usize], broken: bool, unasked: bool, case: &mut Out, r: &mut Random) -> io::Result<Option<String>> {
         let worst = if broken { r.below(hour.sections.len() as u64 + 1) as usize } else { usize::MAX };
         let manifest_bytes = if broken && worst == hour.sections.len() { damaged(&hour.manifest, false, r) } else { hour.manifest.clone() };
         case.bytes(&manifest_bytes);
@@ -1433,7 +1535,11 @@ mod store {
         let mut sections = Vec::new();
         for (at, entry) in manifest.sections.iter().enumerate() {
             let mut bytes = hour.sections.get(at).map(|(_, bytes)| bytes.clone()).unwrap_or_default();
-            if at == worst { bytes = damaged(&bytes, matches!(manifest.statuses[entry.table], Status::Truncated { .. }), r) }
+            if at == worst {
+                let truncated = matches!(manifest.statuses[entry.table], Status::Truncated { .. });
+                let made = if r.one_in(if truncated { 2 } else { 12 }) { wrong(store, entry.table, truncated, r)? } else { None };
+                bytes = match made { Some(made) => made, None => damaged(&bytes, truncated, r) };
+            }
             sections.push(bytes);
         }
         case.u32(sections.len());
@@ -1444,6 +1550,7 @@ mod store {
             if let Err(error) = journal.section(store, entry, bytes) { return Ok(Some(error.to_string())) }
         }
         journal.applied(store);
+        if unasked { asked.index(store) }
         match own_work(asked, store, manifest.hour, pinned, case, r).and_then(|()| store.end_hour(&mut Discard)) {
             Err(error) if broken => Ok(Some(error.to_string())),
             done => done.map(|()| None),
@@ -1471,7 +1578,8 @@ fn main() -> io::Result<()> {
             case.u32(count as usize);
             for _ in 0..count {
                 let schemas = schemas(&mut r);
-                let (_, hours) = session(&mut r, &mut case, 40, &schemas)?;
+                let large = r.one_in(12);
+                let (_, hours) = session(&mut r, &mut case, if large { 12 } else { 40 }, &schemas, large)?;
                 put_journal(&mut rust, &hours);
             }
         }

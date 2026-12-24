@@ -264,3 +264,114 @@ test "a pinned text keeps its number, and the journal's texts stop before it" {
     assert (try strings.intern(b"five")) is .Err(record.Invalid { why }) && why == "The run's strings reach 4, a writer's string"
     assert strings.get(5).is_none() && strings.bytes() > 0
 }
+
+/// An hour in which the only table is read in part, or whole without `read`, and says what `section` holds behind the rows
+/// that were read.
+priv fn give(mut intake: Intake, mut store: Store, read: Option<Vec<u32>>, section: [u8]) needs { codec.zstd.Library } fails { record.Invalid } {
+    let bytes = std.bytes.Bytes.new()
+    let status: record.columnar.section.Status = .Complete
+    if read is .Some(slots) {
+        status = .Truncated { missing: 1 }
+        record.columnar.leaf.put_slots(mut bytes, slots)?
+    }
+    bytes.push_bytes(section)
+    let manifest = record.columnar.section.Manifest {
+        branch: 0, hour: store.hour + 1, flags: 0, total_ns: 0, pool_bytes: 0, dropped_frames: 0, appends: [], statuses: [status], read: [1], samples: []
+        sections: [record.columnar.section.Section { table: 0, bytes: bytes.len(), columns: [16], ops: record.columnar.section.FILLS }]
+    }
+    intake.begin_hour(mut store, manifest)?
+    intake.take(mut store, manifest.sections[0], bytes)?
+    intake.finish_sections(mut store)?
+    store.end_hour()?
+}
+
+/// No slot changes, goes or comes. The last column is true in every row but `except`.
+priv fn true_but(except: [u32]) -> std.bytes.Bytes fails { record.Invalid } {
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0u64..3 { record.columnar.leaf.put_slots(mut bytes, [])? }
+    bytes.push_bytes([1u8, 4, 3])
+    record.columnar.leaf.put_slots(mut bytes, except)?
+    bytes.push_bytes([1u8, 0])
+    record.columnar.leaf.put_slots(mut bytes, [])?
+    bytes
+}
+
+/// A table with four rows, a run old.
+priv fn four_rows() -> (Store, Intake) needs { codec.zstd.Library } fails { record.Invalid } {
+    let shapes = [shape("Four", false, false)]
+    let store = Store.new(shapes)
+    store.begin_run(0)
+    let intake = Intake.new(1, [])
+    let journal = Journal { writer: record.columnar.writer.TableWriter.new(KINDS), texts: record.columnar.texts.Texts.new(), hour: 0 }
+    journal.next(mut intake, mut store, [1u64, 2, 3, 4], 0)?
+    (store, intake)
+}
+
+test "one value for all rows of a table that was read in part reaches only rows that were read" {
+    provide { codec.zstd.Library } {
+        let (store, intake) = four_rows()?
+        give(mut intake, mut store, .Some([0, 2]), true_but([1, 3])?)?
+        for slot in 0u64..4 { assert store.rows(0).value(slot, 4) is .Number(set) && set == (if slot % 2 == 0 { 1i64 } else { 0 }) }
+        assert (try give(mut intake, mut store, .Some([0, 2]), true_but([1])?)) is .Err(record.Invalid { why }) && why == "A partly read table fills a slot it did not read"
+    }
+}
+
+test "a row in the last slot makes its table unavailable" {
+    provide { codec.zstd.Library } {
+        let (store, intake) = four_rows()?
+        let bytes = std.bytes.Bytes.new()
+        for _ in 0u64..2 { record.columnar.leaf.put_slots(mut bytes, [])? }
+        record.columnar.leaf.put_slots(mut bytes, [std.u32.MAX])?
+        give(mut intake, mut store, .None, bytes)?
+        let .Unavailable { reason } = store.tables[0].status else { assert false }
+        assert store.strings.get(reason) is .Some(why) && why == b"Four: more than 4,294,967,295 rows, the format's slot width"
+        assert store.rows(0).rows() == 4
+    }
+}
+
+test "a writer that took everything back begins anew" {
+    provide { codec.zstd.Library } {
+        let (store, _) = four_rows()?
+        store.begin_hour(1, [b"other"])?
+        let lent = store.lend(0)?
+        let _ = lent.set(uint.U128.from_u64(1), cells_of(5, 1, ITEMS))?
+        let _ = lent.set(uint.U128.from_u64(8), cells_of(8, 1, ITEMS))?
+        lent.delete(uint.U128.from_u64(2))
+        lent.undo()?
+        assert lent.set(uint.U128.from_u64(9), cells_of(9, 1, ITEMS))?
+        assert lent.set(uint.U128.from_u64(4), cells_of(4, 1, ITEMS))?
+        store.take_back(mut lent)
+        store.land(lent)?
+        store.end_hour()?
+        assert [store.rows(0).key(slot).low_u64() for slot in 0u64..5] == [1u64, 2, 3, 4, 9]
+        assert store.tables[0].changes.deleted.is_empty() && store.tables[0].changes.inserted == [4u32]
+        assert store.rows(0).value(0, 0) is .Number(first) && first == 1
+    }
+}
+
+test "rows are found by key until the run ends, and a log may hold a key twice" {
+    provide { codec.zstd.Library } {
+        let shapes = [shape("a", false, false), shape("Log", true, false)]
+        let store = Store.new(shapes)
+        for run in 0i32..2 {
+            store.begin_run(run)
+            store.begin_hour(run, [b"x", b"y"])?
+            for table in 0u64..2 { store.index(table) }
+            store.open(0)
+            let _ = store.insert(0, uint.U128.from_u64(7))?
+            assert (try store.insert(0, uint.U128.from_u64(7))) is .Err(record.Invalid { why }) && why == "Row key 0x7 at slot 1 is already held at slot 0"
+            store.open(1)
+            for _ in 0u64..2 { let _ = store.append(1, uint.U128.from_u64(7), cells_of(1, 1, ITEMS))? }
+            assert store.rows(1).rows() == 2
+        }
+    }
+}
+
+/// A test can look at a trap only where it can fork, so on Windows this one says nothing.
+test "a packed table of the store is not handed out as if its rows were blank" {
+    provide { codec.zstd.Library, std.os.Libc, std.test.TrapChild } {
+        let store = filled()?
+        store.tidy()
+        std.test.expect_trap_msg("assert") { let _ = store.rows(0).rows() }
+    }
+}

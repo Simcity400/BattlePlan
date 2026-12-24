@@ -163,3 +163,85 @@ test "a large table that is packed between two hours writes the same" {
         assert !few.freeze()
     }
 }
+
+/// A table that is large enough to be packed, and its texts.
+priv fn large() -> (TableWriter, record.columnar.texts.Texts) needs { codec.zstd.Library } fails { record.Invalid } {
+    let writer = TableWriter.new(KINDS)
+    let texts = record.columnar.texts.Texts.new()
+    let batch = Batch.new(KINDS, false)
+    for row in 0..4_000u64 { batch.push(uint.U128.from_u64(row * 3), cells_of(row, 2))? }
+    let prepared = writer.prepare(mut texts, .Complete, batch)?
+    writer.commit(.Some(move prepared), .Complete, true, .AsRead, 2)?
+    (writer, texts)
+}
+
+test "a packed table is looked at beside it, and read once it is unpacked" {
+    provide { codec.zstd.Library } {
+        let (writer, texts) = large()?
+        let rows = [row for row in 0..4_000u64]
+        assert writer.freeze()
+        writer.look { table => check_table(table, texts, rows, 2) }
+        assert writer.is_frozen()
+        writer.thaw()
+        assert !writer.is_frozen()
+        check_table(writer.table(), texts, rows, 2)
+        writer.look { table => check_table(table, texts, rows, 2) }
+    }
+}
+
+/// A test can look at a trap only where it can fork, so on Windows this one says nothing.
+test "a packed table is not handed out as if its rows were blank" {
+    provide { codec.zstd.Library, std.os.Libc, std.test.TrapChild } {
+        let (writer, _) = large()?
+        assert writer.freeze()
+        std.test.expect_trap_msg("assert") { let _ = writer.table().rows() }
+    }
+}
+
+test "a writer knows when its table was last read" {
+    provide { codec.zstd.Library } {
+        let writer = TableWriter.new([.U8])
+        assert writer.last_read().is_none() && writer.status() == .NotRecorded
+        // What the hour says of its reading, and the hour that counts after it.
+        let hours: Vec<(bool, Sample, Option<i32>)> = [
+            (true, .AsRead, .Some(0)), (false, .AsRead, .Some(0)), (true, .AsRead, .Some(2)), (true, .Reset, .None), (false, .AsRead, .None)
+            (false, .At { hour: -7 }, .Some(-7)), (true, .At { hour: 3 }, .Some(3)), (false, .Reset, .None)
+        ]
+        for at in 0..hours.len() {
+            writer.commit(.None, if at % 2 == 0 { .Complete } else { .Unavailable { reason: 4 } }, hours[at].0, hours[at].1, at.to_i32())?
+            assert writer.last_read() == hours[at].2
+            assert writer.status() == (if at % 2 == 0 { .Complete } else { .Unavailable { reason: 4 } })
+        }
+    }
+}
+
+test "one value is written for all rows once half of them change" {
+    provide { codec.zstd.Library } {
+        // How many of 40 rows change, and whether that is written as one value.
+        for (changing, filled) in [(19u64, false), (20u64, true), (21u64, true)] {
+            for by_fill in [false, true] {
+                let writer = TableWriter.new([.OptionalI32])
+                let texts = record.columnar.texts.Texts.new()
+                let batch = Batch.new([.OptionalI32], true)
+                let cells = record.rows.Cells.new()
+                for row in 0..40u64 {
+                    cells.clear()
+                    cells.push_optional(.Some(if row < changing { row.to_i64() + 100 } else { 7 }))
+                    batch.push(uint.U128.from_u64(row), cells)?
+                }
+                let first = writer.prepare(mut texts, .Complete, batch)?
+                writer.commit(.Some(move first), .Complete, true, .AsRead, 1)?
+                batch.clear()
+                if by_fill { batch.fill(0, .Some(7))? } else {
+                    cells.clear()
+                    cells.push_optional(.Some(7))
+                    for row in 0..changing { batch.push(uint.U128.from_u64(row), cells)? }
+                }
+                let next = writer.prepare(mut texts, .Changes { removed: [] }, batch)?
+                assert (next.ops & record.columnar.section.FILLS != 0) == filled
+                writer.commit(.Some(move next), .Complete, true, .AsRead, 2)?
+                for slot in 0..40u64 { assert writer.table().value(slot, 0) is .Number(number) && number == 7 }
+            }
+        }
+    }
+}

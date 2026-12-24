@@ -4,8 +4,9 @@ namespace parity_r5
 
 struct Asked { shapes: Vec<record.columnar.store.TableShape>, own: Vec<u64>, previous: Vec<bool>, dropped: Vec<bool>, indexed: Vec<bool> }
 
-/// A store with the journal's side of it.
-struct Kept { store: record.columnar.store.Store, intake: record.columnar.store.Intake }
+/// A store with the journal's side of it. `unasked` until the store was told in which tables rows are found by their keys: a
+/// recorder says so in the first hour of a run or after a restart, once the journal's rows are in.
+struct Kept { store: record.columnar.store.Store, intake: record.columnar.store.Intake, indexed: Vec<bool>, unasked: bool }
 
 fn compare_store(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
     let case = Case.open("$name.case")?
@@ -83,11 +84,10 @@ priv fn take_asked(mut case: Case) -> Asked {
 priv fn Asked.start(asked: Asked) -> Kept needs { codec.zstd.Library } {
     let store = record.columnar.store.Store.new(asked.shapes)
     for table in 0..asked.shapes.len() {
-        if asked.indexed[table] { store.index(table) }
         if asked.previous[table] { store.keep_previous(table) }
         if asked.dropped[table] { store.keep_dropped(table) }
     }
-    Kept { store, intake: record.columnar.store.Intake.new(asked.shapes.len(), asked.own) }
+    Kept { store, intake: record.columnar.store.Intake.new(asked.shapes.len(), asked.own), indexed: asked.indexed.clone(), unasked: true }
 }
 
 /// Returns how many bytes the store holds at the end.
@@ -97,6 +97,7 @@ priv fn run_session(mut case: Case, mut out: std.bytes.Bytes) -> u64 needs { cod
     let kept = asked.start()
     for _ in 0..case.u32() {
         kept.store.begin_run(case.i32())
+        kept.unasked = true
         for _ in 0..case.u32() {
             kept.take_hour(mut case, columns)?
             let (rows, tidy, shed, reload, rebuilt) = (case.u8() != 0, case.u8() != 0, case.u8() != 0, case.u8() != 0, case.u8() != 0)
@@ -133,6 +134,8 @@ priv fn Kept.take_hour(mut kept: Kept, mut case: Case, columns: [u64]) needs { c
         kept.intake.take(mut kept.store, section, sections[i])?
     }
     kept.intake.finish_sections(mut kept.store)?
+    if kept.unasked { for table in 0..kept.indexed.len() { if kept.indexed[table] { kept.store.index(table) } } }
+    kept.unasked = false
     kept.own_work(mut case, manifest.hour)?
     kept.store.end_hour()?
 }
@@ -209,19 +212,24 @@ priv fn Kept.lend_table(mut kept: Kept, mut case: Case, hour: i32) needs { codec
     kept.store.thaw(table)
     let lent = kept.store.lend(table)?
     let columns = kept.store.tables[table].shape.kinds.len()
-    for _ in 0..case.u32() {
-        let deletes = case.u8() == 1
-        let key = case.key()
-        if deletes {
-            lent.delete(key)
-            continue
+    loop {
+        for _ in 0..case.u32() {
+            let deletes = case.u8() == 1
+            let key = case.key()
+            if deletes {
+                lent.delete(key)
+                continue
+            }
+            let row = case.own_row(columns)
+            let cells = values_of(case.bytes, row)
+            let new = lent.set(key, cells)?
+            if new != (case.u8() != 0) { fail record.Invalid { why: "a row counts as given again on one side only" } }
         }
-        let row = case.own_row(columns)
-        let cells = values_of(case.bytes, row)
-        let new = lent.set(key, cells)?
-        if new != (case.u8() != 0) { fail record.Invalid { why: "a row counts as given again on one side only" } }
+        // 0 keeps it, 1 takes it all back, 2 does that and goes on.
+        let undone = case.u8()
+        if undone != 0 { lent.undo()? }
+        if undone != 2 { break }
     }
-    if case.u8() != 0 { lent.undo()? }
     kept.store.take_back(mut lent)
     kept.store.set_status(table, .Complete, true, .Some(hour), lent.named)?
     kept.store.land(lent)?

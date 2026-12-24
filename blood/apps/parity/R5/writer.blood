@@ -7,7 +7,7 @@ struct AskedRows { writer: record.columnar.writer.TableWriter, prepared: Option<
 fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
     let case = Case.open("$name.case")?
     let rust = Case.open("$name.rust")?
-    let (hours, sections, bytes, held) = (0u64, 0u64, 0u64, 0u64)
+    let (hours, sections, bytes, held, packed) = (0u64, 0u64, 0u64, 0u64, 0u64)
     let sessions = case.u32()
     for session in 0..sessions {
         let told = write_session(mut case, mut rust) catch {
@@ -18,9 +18,10 @@ fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fai
         sections += told.1
         bytes += told.2
         held += told.3
+        packed += told.4
     }
     if !case.ends() || !rust.ends() { fail Differs { why: "one side has more" } }
-    "$sessions sessions, $hours hours, $sections sections of $bytes bytes, $held bytes held at the end"
+    "$sessions sessions, $hours hours, $sections sections of $bytes bytes, $packed times a packed table was read, $held bytes held at the end"
 }
 
 fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
@@ -33,14 +34,14 @@ fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
     tables
 }
 
-priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
+priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
     let kinds = take_schema(mut case)
     let columns: Vec<u64> = [table.len() for table in kinds]
     let tables: Vec<AskedRows> = [AskedRows { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
     let texts = record.columnar.texts.Texts.new()
     let hours = case.u32()
     let first = case.i32()
-    let (sections, bytes) = (0u64, 0u64)
+    let (sections, bytes, packed) = (0u64, 0u64, 0u64)
     for at in 0..hours {
         let hour = first + at.to_i32()
         let known = texts.len()
@@ -75,12 +76,16 @@ priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) ne
                 bytes += section.len()
             }
         }
+        let table: u64 = 0
         for asked in mut tables {
             let prepared = std.mem.replace(mut asked.prepared, .None)
             asked.writer.commit(prepared, asked.status, asked.was_read, asked.sample, hour)?
             // Neither may show in what follows.
             if at % 5 == 3 { asked.writer.fit() }
             if at % 4 == 1 { let _ = asked.writer.freeze() }
+            if asked.writer.is_frozen() { packed += 1 }
+            compare_held(mut rust, mut asked.writer, at / 4 + table) catch { Differs { why } => fail Differs { why: "hour $at, table $table: $why" } }
+            table += 1
         }
     }
     let held: u64 = 0
@@ -89,7 +94,70 @@ priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) ne
         let _ = asked.writer.prepare(mut texts, .Changes { removed: [] }, record.columnar.writer.Batch.new(asked.writer.kinds(), false))?
         held += asked.writer.bytes()
     }
-    (hours, sections, bytes, held)
+    (hours, sections, bytes, held, packed)
+}
+
+/// What a writer remembers of an hour: how its table was read, when last, and in some hours its rows. A packed table is read
+/// in one of two ways, by `turn`, and is packed again after both.
+priv fn compare_held(mut rust: Case, mut writer: record.columnar.writer.TableWriter, turn: u64) needs { codec.zstd.Library } fails { Differs } {
+    let status: record.columnar.section.Status = match rust.u8() {
+        0 => .Complete
+        1 => .NotRecorded
+        2 => .Unavailable { reason: rust.u32().to_u32() }
+        _ => .Truncated { missing: rust.u32().to_u32() }
+    }
+    if writer.status() != status { fail Differs { why: "another status" } }
+    let last = rust.option()
+    if writer.last_read() != last { fail Differs { why: "read last at ${option_text(writer.last_read())}, Rust says ${option_text(last)}" } }
+    if rust.u8() == 0 { return }
+    let (count, hash) = (rust.u32(), rust.u64())
+    let packed = writer.is_frozen()
+    let ours: (u64, u64) = (0, 0)
+    if packed && turn % 2 == 0 {
+        writer.thaw()
+        ours = (writer.table().rows(), rows_hash(writer.table()))
+        if !writer.freeze() { fail Differs { why: "a table can't be packed again" } }
+    } else { ours = writer.look { table => (table.rows(), rows_hash(table)) } }
+    if writer.is_frozen() != packed { fail Differs { why: "a look at a packed table leaves it unpacked" } }
+    if ours.0 != count { fail Differs { why: "${ours.0} rows held, Rust holds $count" } }
+    if ours.1 != hash { fail Differs { why: "other rows held" } }
+}
+
+priv fn mix(mut hash: u64, word: u64) { hash = (hash ^ word).wrapping_mul(0x0100_0000_01b3) }
+
+priv fn rows_hash(table: record.columnar.table.Table) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    let slot = table.next(0)
+    while slot != record.columnar.table.NONE {
+        let key = table.key(slot)
+        mix(mut hash, slot)
+        mix(mut hash, key.low_u64())
+        mix(mut hash, key.high_u64())
+        for column in 0..table.columns.len() {
+            match table.value(slot, column) {
+                .Unrecorded => mix(mut hash, 3)
+                .Missing => {
+                    mix(mut hash, 2)
+                    mix(mut hash, 0)
+                }
+                .Number(number) => {
+                    mix(mut hash, 0)
+                    mix(mut hash, number.to_u64())
+                }
+                .Text(id) => {
+                    mix(mut hash, 5)
+                    mix(mut hash, id.to_u64())
+                }
+                .List(bytes) => {
+                    mix(mut hash, 1)
+                    mix(mut hash, bytes.len())
+                    for byte in bytes { mix(mut hash, byte.to_u64()) }
+                }
+            }
+        }
+        slot = table.next(slot + 1)
+    }
+    hash
 }
 
 fn first_difference(ours: [u8], theirs: [u8]) -> str {
