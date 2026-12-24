@@ -1,6 +1,7 @@
 Unit X1: pkg/wgpu, libs/wgpu-native (wgpu 30.0.1 behind the C interface, eleven patches)
-commit       5fb196b6a7 on blood/X1, with blood/D2 at 5d3dd96311 and in it t3/rewrite-repo-in-blood-1 at 002e9c5246 merged. Behind it only
-             this file.
+commit       5fb196b6a7 on blood/X1, with blood/D2 at 5d3dd96311 and in it t3/rewrite-repo-in-blood-1 at 002e9c5246 merged.
+             Behind it this file and one more merge of the joined branch (7f848efca4), which changes nothing of pkg/wgpu, its library or
+             the comparison. Its programs passed again on the RTX 5090 with Vulkan (178 checks) and Direct3D 12 (160, --quick) and on Mesa.
 reference    19f46a0997, whose Cargo.lock pins wgpu 30.0.1 and naga 30.0.2
 compiler     the pin of blood/toolchain/pin.toml, release, FRESH=1, for an old processor.
              Our patched one: the whole tree checks, and its programs pass on the RTX 5090 with Vulkan (168 checks, --quick).
