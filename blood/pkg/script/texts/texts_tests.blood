@@ -111,3 +111,62 @@ test "refusals gathered: once for each text, with how many it is about" {
     let lines = own.lines("names")
     assert lines == ["1 names not shown: another; c", "2 names not shown: no text; a, b"]
 }
+
+test "brackets out of brackets are filled in as often as the game's rules say" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = read_content(folder.join("small")?, SCRIPTED)?
+        let rows = script.triggers.sample_rows()
+        rows.states[0].custom_name = std.bytes.of_str("x [2.GetName]")
+        rows.states[1].custom_name = std.bytes.of_str("y [GER.GetTag]")
+        let world = script.triggers.World.of(rows)
+        let facts = script.triggers.sample_facts()
+        let words = script.triggers.sample_words()
+        let code = script.triggers.Code.new(.Caller)
+        let names = Names.nothing()
+        let key_names = content.script.key_names.KeyNames.default()
+        let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
+        for (most, told) in [(10i32, "x y GER"), (3, "x y GER"), (2, "x y [GER.GetTag]"), (1, "x [2.GetName]"), (0, "[1.GetName]")] {
+            own.recursion = most
+            let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
+            let x = Expander.new()
+            assert whole(try texts.expand(mut x, "[1.GetName]")) == told
+            assert is_clean(x)
+        }
+    }
+}
+
+/// A game in which Hans (7, word 103) serves Germany and somebody without a spelled word serves England.
+priv fn with_people(word: i32) -> script.triggers.World {
+    let rows = script.triggers.sample_rows()
+    for (id, country, token) in [(7u32, 11u32, 103i32), (8, 12, word)] {
+        let row: record.tables.domains.intelligence.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
+        row.country = country
+        row.name_token_id = token
+        row.name = std.bytes.of_str("Mr $id")
+        rows.characters.push(row)
+        let whose: record.tables.domains.intelligence.CountryCharacterRow = record.rows.Row.blank(uint.U128.from_u64(country.to_u64() << 32 | id.to_u64()))
+        whose.country = country
+        whose.character = .Some(id)
+        rows.country_characters.push(whose)
+    }
+    script.triggers.World.of(rows)
+}
+test "people by the word that scripts have for them: at once if every word is spelled, else one by one with the same answer" {
+    let facts = script.triggers.sample_facts()
+    let words = script.triggers.sample_words()
+    let code = script.triggers.Code.new(.Caller)
+    let names = Names.nothing()
+    let key_names = content.script.key_names.KeyNames.default()
+    let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
+    let own = Content.empty("english", 10)
+    for word in [-1i32, 104, 999, 0] {
+        let world = with_people(word)
+        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
+        let x = Expander.new()
+        assert whole(try texts.expand(mut x, "[Root.Hans.GetName]")) == "Mr 7"
+        assert whole(try texts.about(2).expand(mut x, "[Root.Hans.GetName]")) != "Mr 7"
+        assert world.spells_all() == (word == -1 || word == 104) && world.follows_rosters()
+    }
+}
