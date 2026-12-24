@@ -1,0 +1,100 @@
+/// The ways a command can fail, by the codes that agents see.
+namespace agent.registry
+
+pub struct Known { pub code: str, pub class: agent.Class, pub meaning: str }
+fn known(code: str, class: agent.Class, meaning: str) -> Known { Known { code: code.clone(), class, meaning: meaning.clone() } }
+fn joined(parts: [Vec<Known>]) -> Vec<Known> {
+    let all: Vec<Known> = []
+    for part in parts { for one in part { all.push(one.clone()) } }
+    all
+}
+
+const REFUSED: Known = known("app.refused", .Usage, "the app doesn't allow that change; the message gives its words, and nothing changed")
+const NEEDS_FILE: Known = known("ui.needsFile", .Usage, "it opens a file window, which an agent can't use; give the path with --file")
+
+pub const COMMON_ERRORS: Vec<Known> = [
+    known("args.missing", .Usage, "a needed argument is missing"),
+    known("args.unknown", .Usage, "the command has no such argument"),
+    known("args.invalid", .Usage, "an argument has a value it can't take, or two arguments conflict"),
+    known("schema.older", .Failed, "the caller pinned an older schema version than this program serves"),
+    known("schema.newer", .Failed, "the caller pinned a newer schema version than this program serves"),
+    known("request.cancelled", .Failed, "the caller cancelled the request"),
+    known("internal", .Failed, "BattlePlan itself went wrong; the message says how"),
+]
+
+const APP_ERRORS: Vec<Known> = [
+    known("gpu.lost", .Failed, "the graphics device stopped answering"),
+    known("write.failed", .Failed, "a picture or snapshot could not be written to the session's folder"),
+]
+
+const RECORDER_ERRORS: Vec<Known> = [
+    known("recorder.unreachable", .Unavailable, "the tray app is running but didn't answer"),
+    known("recorder.pipe", .Failed, "the tray app's control pipe has no name on this account"),
+]
+
+const RECORDING_ERRORS: Vec<Known> = [
+    known("recording.notFound", .Usage, "no file is at that path"),
+    known("recording.notARecording", .Usage, "the file is not a .battleplan recording"),
+    known("recording.olderFormat", .Failed, "the recording is in an older format this BattlePlan does not open"),
+    known("recording.newerFormat", .Failed, "the recording was written by a newer BattlePlan"),
+    known("recording.unreadable", .Failed, "the recording could not be read"),
+]
+
+const SESSION_ERRORS: Vec<Known> = [
+    known("gpu.unavailable", .Failed, "the headless session found no graphics adapter it could use"),
+    known("timeout", .Timeout, "the session didn't answer in time"),
+    known("session.failedToStart", .Failed, "the headless session couldn't start; details name its log"),
+    known("session.ended", .Failed, "the session stopped while it ran this command; what it had open is gone, and details name its log"),
+    known("session.pipe", .Failed, "the session's pipe has no name on this account"),
+    known("agent.folder", .Failed, "BattlePlan's agent folder can't be used"),
+    known("window.folder", .Failed, "the window's data folder isn't known"),
+    known("window.pipe", .Failed, "the window's control pipe has no name on this account"),
+    known("window.launch", .Failed, "the BattlePlan window couldn't be started"),
+    known("session.unknown", .Unavailable, "no session with that id is running"),
+    known("session.stale", .Unavailable, "the session runs another BattlePlan build; stop it"),
+    known("session.busy", .Busy, "the session's queue didn't reach this request in time"),
+    known("window.notOpen", .Unavailable, "no BattlePlan window is open on the data folder"),
+    known("window.otherAgent", .Busy, "another agent holds the window"),
+    known("window.stoppedByUser", .Refused, "the user pressed Stop on the Agent chip; don't retry"),
+]
+
+const PATH_ERRORS: Vec<Known> = [
+    known("path.exists", .Refused, "--out exists; add --overwrite to replace it"),
+    known("path.protected", .Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
+    known("path.extension", .Refused, "--out has the wrong extension for this command"),
+    known("path.isRecording", .Refused, "--out is a recording; BattlePlan never writes into one"),
+    known("write.failed", .Failed, "the file could not be written"),
+]
+
+const UI_ERRORS: Vec<Known> = [
+    known("ui.offScreen", .Usage, "the point is outside the frame"),
+    known("map.notOpen", .Usage, "a map: target needs the map open and showing; `app show map`"),
+    known("ui.notFound", .Usage, "nothing has that accessible name; the nearest names are in details"),
+    known("ui.ambiguous", .Usage, "several nodes have that name; narrow with --role or --within, or use a ref"),
+    known("ui.stale", .Usage, "the ref is from an older UI generation; run `app ui` again"),
+    known("window.userActive", .Busy, "the user used the window in the last 2 seconds"),
+]
+
+const DATA_ERRORS: Vec<Known> = [
+    known("data.notRecorded", .Failed, "the recording holds nothing for this dataset at the hour asked"),
+    known("data.notUpToDate", .Failed, "the recording's analytics are not up to date for this dataset"),
+    known("data.unreadable", .Failed, "the recorded data could not be read"),
+    known("dataset.unknown", .Usage, "no dataset has that name; the nearest are in details"),
+    known("param.unknown", .Usage, "the dataset has no such parameter"),
+    known("param.choice", .Usage, "the parameter can't take that value"),
+    known("column.unknown", .Usage, "the dataset has no such column"),
+    known("hour.outside", .Usage, "the hour is outside the history read"),
+    known("branch.unknown", .Usage, "the recording holds no such history"),
+    known("join.invalid", .Usage, "--join takes CHILD:PARENT history numbers"),
+    known("facts.notGiven", .Failed, "the recording was written without a fact this read needs"),
+]
+
+const EXPORT_ERRORS: Vec<Known> = [
+    known("join.invalid", .Usage, "--join takes CHILD:PARENT history numbers"),
+    known("target.invalid", .Usage, "--target takes map, page:PAGE or widget:PAGE/N"),
+    known("options.invalid", .Usage, "an option has a value it can't take, or two options conflict"),
+    known("hour.outside", .Usage, "the hour is outside the history read"),
+    known("gpu.unavailable", .Failed, "no graphics adapter can draw the map"),
+    known("encoder.unavailable", .Failed, "the video encoder is missing (Windows N needs the Media Feature Pack)"),
+    known("export.failed", .Failed, "the export stopped; the message says why"),
+]

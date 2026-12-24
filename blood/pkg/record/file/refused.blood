@@ -8,6 +8,8 @@ pub enum Refused {
     NewerFormat
     NotARecording
     NoRevision
+    /// The game was not saved yet since the recording began, so there is no state that will stay.
+    NotSaved
     Damaged { what: str, detail: str }
     UnknownCodec { tag: u8 }
     /// The recorder's own records contradict each other.
@@ -16,6 +18,10 @@ pub enum Refused {
     Unopened { detail: str }
     /// A read of the open file failed.
     Unreadable { detail: str }
+    /// The file ended before the bytes that were asked for.
+    CutShort
+    /// The recorder has written the file anew since it was opened, so the places held of it are no longer true.
+    Superseded { revision: u64 }
 }
 
 pub fn Refused.text(refused: Refused) -> str {
@@ -25,11 +31,14 @@ pub fn Refused.text(refused: Refused) -> str {
         .NewerFormat => "This recording was made with a newer BattlePlan than this one; update BattlePlan to open it"
         .NotARecording => "This file is not a BattlePlan recording"
         .NoRevision => "The recording holds no whole revision: it was cut short before its first commit"
+        .NotSaved => "The recording holds no saved revision yet"
         .Damaged { what, detail } => "The recording is damaged: $what $detail"
         .UnknownCodec { tag } => "The recording uses codec $tag, which this BattlePlan cannot read"
         .Inconsistent { why } => why.clone()
         .Unopened { detail } => detail.clone()
         .Unreadable { detail } => "The recording could not be read: $detail"
+        .CutShort => "The recording could not be read: unexpected end of file"
+        .Superseded { revision } => "The recorder rewrote the recording after its revision $revision was opened; open its newest revision"
     }
 }
 
@@ -38,6 +47,7 @@ pub fn Refused.named_text(refused: Refused) -> str {
     match refused {
         .Damaged { .. } => "damaged recording: ${refused.text()}"
         .UnknownCodec { .. } => "codec not in this build: ${refused.text()}"
+        .NoRevision => "no whole revision: ${refused.text()}"
         _ => refused.text()
     }
 }
