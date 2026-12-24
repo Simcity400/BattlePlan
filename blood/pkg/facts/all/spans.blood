@@ -1,0 +1,98 @@
+/// Histories, from question to question. The spans of a line are put together once over all of its runs; an hour only cuts them off.
+namespace facts.all
+
+/// A history, and what it answers.
+pub struct GivenSpans {
+    pub dataset: Dataset
+    line: u64
+    pub hour: i32
+    /// The hours in which nothing in it changes.
+    pub held: record.hour.Held
+    /// Another one whenever it shows something else than before.
+    pub version: u64
+    /// Why there is none.
+    pub missing: Option<value.missing.Missing>
+    pub spans: facts.kit.Spans
+    /// The one over the whole line, or none when it was not made ready, and the hours at which something in it changes.
+    whole: Vec<facts.kit.Spans>
+    turns: Vec<i32>
+}
+/// The next question puts it together anew.
+fn GivenSpans.start_anew(mut given: GivenSpans) {
+    given.whole.clear()
+    given.held = facts.kit.no_hour(given.hour)
+}
+
+/// The histories of all questions up to an hour of a line, each at its place. `brought`: for each question, by stretch of the line, which
+/// of the entries the line has there.
+pub fn spans(found: [Found], entries: [Entry], line: record.hour.Line, questions: [SpansQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { facts.kit.Content } {
+    out.spans.truncate(questions.len())
+    for place in 0..questions.len() {
+        let (dataset, at) = (questions[place].dataset, hour)
+        if place == out.spans.len() { out.spans.push(GivenSpans { dataset, line: 0, hour: at, held: facts.kit.no_hour(at), version: 0, missing: .None, spans: nothing(), whole: [], turns: [] }) }
+        let same = out.spans[place].dataset == dataset && out.spans[place].line == line.id && out.spans[place].version > 0
+        if !same || out.spans[place].whole.is_empty() {
+            out.spans[place].whole.clear()
+            out.spans[place].turns.clear()
+            if over_line(found, entries, line, dataset, brought[place]) is .Some(whole) {
+                out.spans[place].turns = turns_of(whole)
+                out.spans[place].whole.push(whole)
+            }
+        } else if out.spans[place].held.holds(at) {
+            out.spans[place].hour = at
+            continue
+        }
+        let ready = !out.spans[place].whole.is_empty()
+        let next = if ready { up_to(out.spans[place].whole[0], at) } else { nothing() }
+        if !same || ready != (out.spans[place].missing is .None) || next != out.spans[place].spans {
+            out.made += 1
+            out.spans[place].version = out.made
+        }
+        out.spans[place].dataset = dataset
+        out.spans[place].line = line.id
+        out.spans[place].hour = at
+        out.spans[place].held = if ready { between(out.spans[place].turns, at) } else { facts.kit.no_hour(at) }
+        out.spans[place].missing = if ready { .None } else { .Some(value.missing.Missing.whole("${dataset.descriptor().name} was asked before the recording was made ready for it")) }
+        out.spans[place].spans = move next
+    }
+}
+priv fn nothing() -> facts.kit.Spans { facts.kit.Spans { spans: [], gaps: [], reasons: [] } }
+/// Nothing when one of the runs was not made ready.
+priv fn over_line(found: [Found], entries: [Entry], line: record.hour.Line, dataset: Dataset, brought: [Option<u64>]) -> Option<facts.kit.Spans> needs { facts.kit.Content } {
+    let stretches: Vec<facts.kit.SpanStretch> = []
+    for at in 0..line.stretches.len() {
+        let run = line.stretches[at].run
+        let place = place_of_run(found, run)?
+        let entry = brought[at]?
+        let rows = dataset.span_rows(found[place], entries[entry])?
+        stretches.push(facts.kit.SpanStretch { first: line.stretches[at].first, last: line.stretches[at].last, rows })
+    }
+    .Some(facts.kit.Spans.over(stretches))
+}
+/// What the line knew of it at an hour: what ended later still held then.
+priv fn up_to(whole: facts.kit.Spans, hour: i32) -> facts.kit.Spans {
+    let begun = whole.spans.view_of().partition_point({ span => span.start <= hour })
+    facts.kit.Spans {
+        spans: [if (span.end ?? std.i32.MIN) >= hour { facts.kit.Span { end: .None, unseen: false, ..span } } else { span } for span in whole.spans.view_of()[..begun]]
+        gaps: [facts.kit.SpanGap { first: gap.first, last: if (gap.last ?? std.i32.MIN) >= hour { .None } else { gap.last }, light: gap.light } for gap in whole.gaps if gap.first <= hour]
+        reasons: whole.reasons.clone()
+    }
+}
+priv fn turns_of(whole: facts.kit.Spans) -> Vec<i32> {
+    let turns: Vec<i32> = []
+    for span in whole.spans {
+        turns.push(span.start)
+        if span.end is .Some(end) { turns.push(end.saturating_add(1)) }
+    }
+    for gap in whole.gaps {
+        turns.push(gap.first)
+        if gap.last is .Some(last) { turns.push(last.saturating_add(1)) }
+    }
+    turns.sort()
+    turns.dedup()
+    turns
+}
+priv fn between(turns: [i32], hour: i32) -> record.hour.Held {
+    let next = turns.partition_point({ turn => turn <= hour })
+    record.hour.Held { from: if next > 0 { turns[next - 1] } else { std.i32.MIN }, until: if next < turns.len() { turns[next] } else { std.i32.MAX } }
+}

@@ -72,7 +72,7 @@ pub fn split_size(sizes: [u64]) -> u64 {
 }
 
 /// The next `bytes` of the part, or a trap: more than was asked for is a bug, as an index past the end of a list is.
-priv fn Part.advance(mut part: Part, bytes: u64) -> Span {
+fn Part.advance(mut part: Part, bytes: u64) -> Span {
     let at = up_to_step(part.used, PIECE_STEP)
     assert at <= part.end && bytes <= part.end - at
     part.used = at + bytes

@@ -1,15 +1,23 @@
 /// Everything that a page asks at one hour. It is asked in one go, so that each section is read once for all of its widgets.
 namespace facts.all
 
-/// The rows of a dataset. `hour`: another hour than the page's, such as the first one of the range that a chart shows.
-pub struct Question { pub dataset: Dataset, pub which: facts.kit.Which = .All, pub hour: Option<i32> = .None }
-/// Its lines over time.
-pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach }
-/// A page of a log.
-pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk }
+/// The rows of a dataset. `hour`: another hour than the page's, such as the first one of the range that a chart shows. `lists`: what a
+/// dataset with free lists of choices is to count, each in rising order.
+@derive(Eq)
+pub struct Question { pub dataset: Dataset, pub which: facts.kit.Which = .All, pub hour: Option<i32> = .None, pub lists: Vec<Vec<u32>> = [] }
+/// Its lines over time, up to the page's hour or another one.
+@derive(Eq)
+pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach, pub hour: Option<i32> = .None, pub lists: Vec<Vec<u32>> = [] }
+/// A page of a log, as it is at the page's hour or at another one.
+@derive(Eq)
+pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk, pub hour: Option<i32> = .None }
 
-/// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`).
-pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [] }
+/// What held from when until when, from the start of the line up to the page's hour (`Shape.History`).
+@derive(Copy, Eq)
+pub struct SpansQuestion { pub dataset: Dataset }
+
+/// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`, `.spans`).
+pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [], pub spans: Vec<SpansQuestion> = [] }
 /// All rows of some datasets.
 pub fn Questions.of(datasets: [Dataset]) -> Questions { Questions { rows: [Question { dataset } for dataset in datasets] } }
 /// The datasets that are asked, each once: those that have to be made ready.
@@ -18,10 +26,34 @@ pub fn Questions.datasets(questions: Questions) -> Vec<Dataset> {
     for question in questions.rows { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
     for question in questions.lines { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
     for question in questions.pages { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
+    for question in questions.spans { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
     datasets
 }
 
+/// Where the questions of one widget stand among those of the page.
+pub struct Places { pub rows: Vec<u64> = [], pub lines: Vec<u64> = [], pub pages: Vec<u64> = [], pub spans: Vec<u64> = [] }
+/// The questions of all widgets of a page, each once however many ask it, and for each widget their places. The order hangs on the
+/// widgets alone, so the answers keep their places while the hour moves.
+pub fn joined(asks: [Questions]) -> (Questions, Vec<Places>) {
+    let all = Questions {}
+    let places: Vec<Places> = []
+    for ask in asks {
+        let own = Places {}
+        for question in ask.rows { own.rows.push(place_among(mut all.rows, question)) }
+        for question in ask.lines { own.lines.push(place_among(mut all.lines, question)) }
+        for question in ask.pages { own.pages.push(place_among(mut all.pages, question)) }
+        for question in ask.spans { own.spans.push(place_among(mut all.spans, question)) }
+        places.push(own)
+    }
+    (all, places)
+}
+priv fn place_among<T: Eq + Clone>(mut all: Vec<T>, question: T) -> u64 {
+    if all.find_index({ held => held == question }) is .Some(at) { return at }
+    all.push(question.clone())
+    all.len() - 1
+}
+
 /// Lines, and what they answer.
-pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, line: u64, pub lines: facts.kit.Lines }
-/// A page, and what it answers.
-pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook }
+pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, lists: Vec<Vec<u32>>, line: u64, pub lines: facts.kit.Lines }
+/// A page, and what it answers. `aside`: the tables of its hour, when it is not the page's own.
+pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<facts.kit.Tables> }

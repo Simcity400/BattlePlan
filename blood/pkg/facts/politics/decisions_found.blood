@@ -1,0 +1,477 @@
+/// The finding behind `politics.decisions`: every decision and mission that the recorder saw a country take, what became of it and what it
+/// cost. Every run begins a list of its own. What a decision is called, its category, picture and price are the game's content.
+namespace facts.politics
+
+/// A text of the app's own: known, 1 in part, 2 not recorded. `text` and `why` are places in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundText { pub state: u8, pub text: u32, pub why: u32 }
+/// What was paid: 0 known, 1 in part, 2 not recorded, 3 it has no such cost. `why`: a place in `texts`, for all but the first.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCost { pub state: u8, pub units: i64, pub why: u32 }
+/// How a decision stands from an hour on, and its steps of that hour, from place to place in `steps`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DecisionSaid { pub status: FoundText, pub timer: Option<i64>, pub timer_from: i32, pub political: FoundCost, pub command: FoundCost, pub first: u32, pub last: u32 }
+@derive(Copy, Eq, record.rows.Value)
+pub struct DecisionRow {
+    pub hour: i32
+    /// The game's word for it. A place in `texts`.
+    pub token: Option<u32>
+    pub actor: FoundSide
+    /// The country it is aimed at, if that is another.
+    pub target: FoundSide
+    /// The country that its script names, and the number of the state, whichever there is.
+    pub aimed: Option<FoundSide>
+    pub state: Option<i64>
+    /// What its name depends on. A place in `looks`.
+    pub look: Option<u32>
+    pub said: DecisionSaid
+}
+/// A country as the names of decisions look at it. `missing`: why that is not known, a place in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DecisionLook { pub tag: Option<u32>, pub missing: Option<u32>, pub cosmetic: u32, pub ruling: u32 }
+@derive(Copy, Eq, record.rows.Value)
+pub struct DecisionStep { pub hour: i32, pub what: u32, pub status: FoundText, pub days: Option<i64>, pub political: FoundCost, pub command: FoundCost }
+
+@derive(Eq, record.rows.Value)
+pub struct FoundDecisions {
+    pub log: facts.kit.LogRows
+    pub rows: Vec<DecisionRow>
+    /// One for each of `log.amended`.
+    pub changes: Vec<DecisionSaid>
+    pub steps: Vec<DecisionStep>
+    pub looks: Vec<DecisionLook>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn FoundDecisions.nothing() -> FoundDecisions { FoundDecisions { log: facts.kit.LogRows.nothing(), rows: [], changes: [], steps: [], looks: [], texts: [] } }
+
+impl facts.sweep.Lasting for FoundDecisions {
+    fn name() -> str { "decisions" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: FoundDecisions, first: i32, through: i32) -> bool {
+        let (texts, steps) = (found.texts.len(), found.steps.len())
+        facts.sweep.is_sound_log(found.log, found.rows.len(), first, through) && found.changes.len() == found.log.amended.len()
+            && found.rows.all({ row => row.said.is_sound(texts, steps) && is_place(row.token, texts) && is_place(row.look, found.looks.len()) })
+            && found.changes.all({ said => said.is_sound(texts, steps) }) && found.steps.all({ step => is_text(step.what, texts) && step.status.is_sound(texts) && step.political.is_sound(texts) && step.command.is_sound(texts) })
+            && found.looks.all({ look => is_place(look.tag, texts) && is_place(look.missing, texts) && is_text(look.cosmetic, texts) && is_text(look.ruling, texts) })
+    }
+    fn memory(found: FoundDecisions) -> u64 {
+        facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.rows) + facts.sweep.list_bytes(found.changes) + facts.sweep.list_bytes(found.steps) + facts.sweep.list_bytes(found.looks) + facts.sweep.texts_bytes(found.texts)
+    }
+}
+fn is_place(place: Option<u32>, count: u64) -> bool { if place is .Some(at) { is_text(at, count) } else { true } }
+priv fn FoundText.is_sound(told: FoundText, texts: u64) -> bool { is_text(told.text, texts) && is_text(told.why, texts) }
+priv fn FoundCost.is_sound(cost: FoundCost, texts: u64) -> bool { is_text(cost.why, texts) }
+priv fn DecisionSaid.is_sound(said: DecisionSaid, texts: u64, steps: u64) -> bool {
+    said.status.is_sound(texts) && said.political.is_sound(texts) && said.command.is_sound(texts) && said.first <= said.last && said.last.to_u64() <= steps
+}
+
+priv const DECISION_READS: [facts.kit.Field; 23] = [
+    HOUR, READ_HOUR, KIND, ACTOR_ID, ACTOR_SLOT, TARGET_ID, TARGET_SLOT, TOKEN, EVENT_INSTANCE, DECISION_DAYS, OPENER, COUNTRY_TARGET, NUMERIC_TARGET, DECISION_LIFECYCLE
+    POLITICAL_POWER, COMMAND_POWER, FEED_COVERAGE, HISTORY_GENERATION, HISTORY_READ, HISTORY_COVERAGE, HISTORY_EVENTS, HISTORY_REFUSALS, COSMETIC_TAG
+]
+const DECISION_DAYS: facts.kit.Field = facts.kit.FEED_EVENTS.field("days")
+const OPENER: facts.kit.Field = facts.kit.FEED_EVENTS.field("opener")
+const COUNTRY_TARGET: facts.kit.Field = facts.kit.FEED_EVENTS.field("country_target")
+const NUMERIC_TARGET: facts.kit.Field = facts.kit.FEED_EVENTS.field("numeric_target")
+const DECISION_LIFECYCLE: facts.kit.Field = facts.kit.FEED_EVENTS.field("lifecycle")
+const POLITICAL_POWER: facts.kit.Field = facts.kit.FEED_EVENTS.field("political_power")
+const COMMAND_POWER: facts.kit.Field = facts.kit.FEED_EVENTS.field("command_power")
+const FEED_COVERAGE: facts.kit.Field = facts.kit.FEED_EVENTS.field("coverage")
+const COSMETIC_TAG: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("cosmetic_tag")
+const IS_RULING: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("is_ruling")
+const PARTY_TOKEN: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("token")
+
+/// The kinds of the feed's events that belong to decisions.
+priv const SELECTED: i64 = 11
+priv const REMOVED: i64 = 12
+priv const CANCELLED: i64 = 13
+priv const TIMED_OUT: i64 = 14
+priv const ACTIVATED: i64 = 15
+priv const COMPLETED: i64 = 16
+priv const TIMEOUT_EFFECT: i64 = 22
+priv const DURATION_CHANGED: i64 = 23
+/// A reading of the feed that is not whole.
+const READ_INCOMPLETE: i64 = 130
+priv const STEP_WORDS: [(i64, str); 12] = [
+    (11, "Selected"), (12, "Removed"), (13, "Cancelled"), (14, "Timed out"), (15, "Activated"), (16, "Completed"), (18, "Re-enabled"), (19, "Removal effect")
+    (20, "Cancellation effect"), (21, "Completion effect"), (22, "Timeout effect"), (23, "Duration changed")
+]
+const UNSUPPORTED: str = "The decision's native lifecycle state is unsupported"
+const OPENED_BEFORE: str = "The occurrence opened before its first recorded event"
+
+/// A decision to which something may still happen. `unread`: 1 it began before the recorder saw it, 2 the hours since are dark, for `why`.
+priv struct Running {
+    row: u32, unread: u8, why: u32, status: Option<game.model.decisions.CardStatus>, end: Option<game.model.decisions.EndKind>, has_timer: bool, has_active_edge: bool, has_selected_edge: bool
+    instance: Option<u32>, is_mismatched: bool, end_lifecycle: Option<game.model.decisions.Lifecycle>, latest_lifecycle: Option<game.model.decisions.Lifecycle>
+    costs: game.model.decisions.CostAccumulator, timer: Option<i64>, timer_from: i32, steps: Vec<DecisionStep>, is_new: bool, touched: bool
+}
+/// What a row of the feed says of a decision.
+struct DecisionEdge {
+    key: record.file.Key, hour: i32, read: i32, kind: i64, row: u32, actor: (Option<u32>, Option<u32>), target: (Option<u32>, Option<u32>), token: Option<u32>
+    days: Option<i64>, opener: Option<u64>, instance: Option<u32>, lifecycle: Option<i32>, political: Option<Option<i64>>, command: Option<Option<i64>>
+}
+
+pub struct DecisionSweep {
+    run: u32
+    seen: Set<record.file.Key>
+    book: facts.sweep.LogBook
+    found: FoundDecisions
+    holders: facts.sweep.Holders
+    tags: facts.kit.Holding
+    words: Map<str, u32>
+    looks: Map<(Option<u32>, Option<u32>, u32, u32), u32>
+    partial_reads: Set<i32>
+    /// By generation and the number of the event that began it: its place in `running`.
+    open: Map<(u64, u64), u32>
+    running: Vec<Running>
+    /// Places in `running` of those to which something may still happen.
+    alive: Vec<u32>
+    touched: Vec<u32>
+    first: Option<i32>
+    dark: Option<i32>
+}
+/// `run`: its number in the recording.
+pub fn DecisionSweep.new(run: u32) -> DecisionSweep {
+    let nobody = facts.kit.Holding.nothing()
+    DecisionSweep {
+        run, seen: Set.new(), book: facts.sweep.LogBook.new(), found: FoundDecisions.nothing(), holders: facts.sweep.Holders.nothing(), tags: nobody, words: Map.new(), looks: Map.new(), partial_reads: Set.new()
+        open: Map.new(), running: [], alive: [], touched: [], first: .None, dark: .None
+    }
+}
+pub fn DecisionSweep.found(mut sweep: DecisionSweep) -> FoundDecisions { std.mem.replace(mut sweep.found, FoundDecisions.nothing()) }
+
+impl facts.sweep.Sweep for DecisionSweep {
+    fn reads(sweep: DecisionSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.first
+        let fields: Vec<facts.kit.Field> = [field for field in DECISION_READS]
+        for field in [IS_RULING, PARTY_TOKEN] { fields.push(field) }
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: DecisionSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        if sweep.first is .None { sweep.first = .Some(hour) }
+        if sweep.holders.follow(past) || past.moved(facts.kit.TAG_NAMES) { sweep.tags = facts.kit.Holding.at(past.tables) }
+        let events: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+        let why: Option<str> = if sweep.holders.refused is .Some(own) { .Some(own.clone()) } else if events.complete() { .None } else { .Some(events.stand.refused("Events are").why) }
+        sweep.book.tell(hour, why)
+        if why is .Some(_) { sweep.darken(hour) } else {
+            sweep.light(hour)
+            let edges = sweep.new_edges(past)
+            let pack: Option<Pack> = if edges.is_empty() { .None } else { pack_of(past.tables) }
+            for edge in edges { sweep.take(past.tables, edge, pack) }
+        }
+        sweep.settle(hour)
+    }
+    fn wake(sweep: DecisionSweep) -> i32 { let _ = sweep.first; std.i32.MAX }
+    fn remembers(sweep: DecisionSweep) -> i32 { let _ = sweep.first; std.i32.MAX }
+    fn end(mut sweep: DecisionSweep, through: i32) {
+        let (log, order) = sweep.book.finish(through)
+        let changes: Vec<DecisionSaid> = [sweep.found.changes[at.to_u64()] for at in order]
+        sweep.found.changes = move changes
+        sweep.found.log = move log
+    }
+}
+
+priv fn DecisionSweep.say(mut sweep: DecisionSweep, text: str) -> u32 {
+    if sweep.words.get_cloned(text) is .Some(place) { return place }
+    let place = sweep.found.texts.len().to_u32()
+    sweep.found.texts.push(std.bytes.of_str(text))
+    sweep.words.insert(text.clone(), place)
+    place
+}
+priv fn DecisionSweep.known(mut sweep: DecisionSweep, text: str) -> FoundText {
+    let (own, nothing) = (sweep.say(text), sweep.say(""))
+    FoundText { state: 0, text: own, why: nothing }
+}
+priv fn DecisionSweep.unsupported(mut sweep: DecisionSweep, raw: i32) -> FoundText {
+    let (own, why) = (sweep.say("Unsupported (state $raw)"), sweep.say(UNSUPPORTED))
+    FoundText { state: 1, text: own, why }
+}
+priv fn DecisionSweep.unknown(mut sweep: DecisionSweep, why: str) -> FoundText {
+    let (nothing, said) = (sweep.say(""), sweep.say(why))
+    FoundText { state: 2, text: nothing, why: said }
+}
+priv fn DecisionSweep.touch(mut sweep: DecisionSweep, at: u32) {
+    if sweep.running[at.to_u64()].touched { return }
+    sweep.running[at.to_u64()].touched = true
+    sweep.touched.push(at)
+}
+
+/// Says of those that are running why nobody knows how they go on. `only_lost`: of those of which something is said already.
+priv fn DecisionSweep.lose(mut sweep: DecisionSweep, why: str, only_lost: bool) {
+    let word: Option<u32> = .None
+    for at in sweep.alive.clone() {
+        if sweep.running[at.to_u64()].status != .Some(.Active) || (only_lost && sweep.running[at.to_u64()].unread == 0) { continue }
+        if word is .None { word = .Some(sweep.say(why)) }
+        sweep.running[at.to_u64()].unread = 2
+        sweep.running[at.to_u64()].why = word ?? 0
+        sweep.touch(at)
+    }
+}
+priv fn DecisionSweep.darken(mut sweep: DecisionSweep, hour: i32) {
+    if sweep.dark is .Some(_) { return }
+    sweep.dark = .Some(hour)
+    sweep.lose("Feed events were not recorded from ${value.date.format_date_time(hour)}", false)
+}
+priv fn DecisionSweep.light(mut sweep: DecisionSweep, hour: i32) {
+    let .Some(first) = sweep.dark else { return }
+    sweep.dark = .None
+    sweep.lose("Feed events were not recorded from ${value.date.format_date_time(first)} to ${value.date.format_date_time(hour - 1)}", true)
+}
+
+/// The hour's rows that belong to decisions. Readings that are not whole are noted first: they count for all rows that they saw.
+priv fn DecisionSweep.new_edges(mut sweep: DecisionSweep, past: facts.sweep.Past) -> Vec<DecisionEdge> {
+    let table: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+    let edges: Vec<DecisionEdge> = []
+    for row in past.moves(facts.kit.FEED_EVENTS).died { let _ = sweep.seen.remove(table.key(row)) }
+    for row in new_rows(past, facts.kit.FEED_EVENTS) {
+        if sweep.seen.contains(table.key(row)) { continue }
+        let kind = table.number(KIND, row) ?? -1
+        if kind == READ_INCOMPLETE {
+            if table.number(FEED_COVERAGE, row) != .Some(COMPLETE.to_i64()) && table.small_number(READ_HOUR, row) is .Some(read) { let _ = sweep.partial_reads.insert(read) }
+            continue
+        }
+        if !STEP_WORDS.any({ word => word.0 == kind }) { continue }
+        let (.Some(hour), .Some(read)) = (table.small_number(HOUR, row), table.small_number(READ_HOUR, row)) else { continue }
+        if read < (sweep.first ?? read) { continue }
+        let _ = sweep.seen.insert(table.key(row))
+        let token: Option<u32> = if table.bytes(TOKEN, row) is .Some(bytes) && !bytes.is_empty() { .Some(sweep.say(std.text.from_utf8_lossy(bytes))) } else { .None }
+        let edge = edge_at(table, row, kind, hour, read)
+        edge.token = token
+        edges.push(move edge)
+    }
+    edges
+}
+/// A row of the feed as something that happened to a decision. Its word is the sweep's to put in.
+fn edge_at(table: facts.kit.TableAt, row: u32, kind: i64, hour: i32, read: i32) -> DecisionEdge {
+    DecisionEdge {
+        key: table.key(row), hour, read, kind, row, token: .None, days: table.number(DECISION_DAYS, row)
+        actor: (slot_in(table, ACTOR_SLOT, row), id_in(table, ACTOR_ID, row)), target: (slot_in(table, TARGET_SLOT, row), id_in(table, TARGET_ID, row))
+        opener: if table.number(OPENER, row) is .Some(number) && number >= 0 { .Some(number.to_u64()) } else { .None }, instance: instance_in(table, row)
+        lifecycle: table.small_number(DECISION_LIFECYCLE, row), political: told(table, POLITICAL_POWER, row), command: told(table, COMMAND_POWER, row)
+    }
+}
+/// A number that the recorder may not have read, and that the game may not have.
+priv fn told(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Option<i64>> { if table.recorded(field, row) { .Some(table.number(field, row)) } else { .None } }
+
+priv fn DecisionSweep.take(mut sweep: DecisionSweep, tables: facts.kit.Tables, edge: DecisionEdge, pack: Option<Pack>) {
+    let held: Option<u32> = if edge.opener is .Some(opener) { sweep.open.get_cloned((edge.key.high, opener)) } else { .None }
+    let place: u32 = if held is .Some(own) { own } else {
+        let own = sweep.begin(tables, edge)
+        sweep.open.insert((edge.key.high, edge.opener ?? edge.key.low), own)
+        own
+    }
+    let lifecycle = lifecycle_of(tables, edge, pack)
+    sweep.apply(place, edge, lifecycle)
+}
+priv fn DecisionSweep.begin(mut sweep: DecisionSweep, tables: facts.kit.Tables, edge: DecisionEdge) -> u32 {
+    let events: view facts.kit.TableAt = tables.at(facts.kit.FEED_EVENTS)
+    let row = sweep.book.born(tables.hour, sweep.found.rows.len())
+    let actor = side_of(sweep.holders, edge.actor.0, edge.actor.1)
+    if actor.state == NAMED { sweep.book.choose(row, DECISION_COUNTRY, actor.slot.to_u64(), tables.hour) }
+    let nobody = FoundSide { state: NOBODY_NAMED, slot: 0 }
+    let country = id_in(events, COUNTRY_TARGET, edge.row)
+    let is_own = actor.state == NAMED && edge.target.0 == .Some(actor.slot)
+    let target = if country is .Some(id) && country != edge.actor.1 { side_of(sweep.holders, .None, .Some(id)) } else if edge.target.0 is .Some(_) {
+        if is_own { nobody } else { side_of(sweep.holders, edge.target.0, edge.target.1) }
+    } else if edge.target.1 is .Some(_) && edge.target.1 != edge.actor.1 { side_of(sweep.holders, .None, edge.target.1) } else { nobody }
+    let look: Option<u32> = if edge.token is .Some(_) { .Some(sweep.look_of(tables, actor, edge.actor.1)) } else { .None }
+    let aimed: Option<FoundSide> = if country is .Some(_) { .Some(side_of(sweep.holders, .None, country)) } else { .None }
+    let nothing = sweep.known("")
+    let free = FoundCost { state: 3, units: 0, why: nothing.why }
+    let said = DecisionSaid { status: nothing, timer: .None, timer_from: 0, political: free, command: free, first: 0, last: 0 }
+    sweep.found.rows.push(DecisionRow { hour: edge.hour, token: edge.token, actor, target, aimed, state: events.number(NUMERIC_TARGET, edge.row), look, said })
+    sweep.running.push(Running {
+        row, unread: if edge.opener is .Some(_) { 1 } else { 0 }, why: 0, status: .None, end: .None, has_timer: false, has_active_edge: false, has_selected_edge: false, instance: .None, is_mismatched: false
+        end_lifecycle: .None, latest_lifecycle: .None, costs: game.model.decisions.CostAccumulator.new(), timer: .None, timer_from: 0, steps: [], is_new: true, touched: false
+    })
+    let place = sweep.running.len().to_u32() - 1
+    sweep.alive.push(place)
+    place
+}
+
+/// What the name of a decision depends on beside its word: the country's tag, why that or the rest is not known, the name it goes by, and the
+/// party that rules it.
+fn naming_of(tables: facts.kit.Tables, holders: facts.sweep.Holders, tags: facts.kit.Holding, slot: Option<u32>, id: Option<u32>) -> (Option<str>, Option<str>, str, str) {
+    let tag: Option<str> = if slot is .Some(place) && tags.holder(place) is .One { tag: own, .. } { .Some(own.clone()) } else { .None }
+    let (appearance, parties): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.COUNTRY_APPEARANCE), tables.at(facts.kit.POLITICAL_PARTIES))
+    let missing: Option<str> = if tag is .None { .Some("Decision country identity is unavailable at this hour") } else if !appearance.complete() { .Some("Country appearance is unavailable (${appearance.refusal().why})") } else if !parties.complete() { .Some("Political parties are unavailable (${parties.refusal().why})") } else { .None }
+    let (cosmetic, ruling): (str, str) = ("", "")
+    if missing is .None {
+        let ids: Vec<u32> = if id is .Some(own) { [own] } else { [] }
+        for other in holders.ids_of(slot ?? std.u32.MAX) { ids.push(other) }
+        for own in ids {
+            if cosmetic.is_empty() && appearance.find(0, own.to_u64()) is .Some(row) { cosmetic = word_of(appearance.bytes(COSMETIC_TAG, row) ?? []) }
+            if ruling.is_empty() { ruling = ruling_party(parties, own) }
+            if !cosmetic.is_empty() && !ruling.is_empty() { break }
+        }
+    }
+    (tag, missing, cosmetic, ruling)
+}
+priv fn DecisionSweep.look_of(mut sweep: DecisionSweep, tables: facts.kit.Tables, actor: FoundSide, id: Option<u32>) -> u32 {
+    let (tag, missing, cosmetic, ruling) = naming_of(tables, sweep.holders, sweep.tags, if actor.state == NAMED { .Some(actor.slot) } else { .None }, id)
+    let own: Option<u32> = if tag is .Some(text) { .Some(sweep.say(text)) } else { .None }
+    let why: Option<u32> = if missing is .Some(text) { .Some(sweep.say(text)) } else { .None }
+    let look = DecisionLook { tag: own, missing: why, cosmetic: sweep.say(cosmetic), ruling: sweep.say(ruling) }
+    let key = (look.tag, look.missing, look.cosmetic, look.ruling)
+    if sweep.looks.get_cloned(key) is .Some(place) { return place }
+    let place = sweep.found.looks.len().to_u32()
+    sweep.found.looks.push(look)
+    sweep.looks.insert(key, place)
+    place
+}
+fn word_of(bytes: [u8]) -> str {
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(text) { text.clone() } else { "" }
+}
+/// The first of a country's parties that rules and has a word.
+priv fn ruling_party(parties: facts.kit.TableAt, country: u32) -> str {
+    let first = country.to_u64() << 32
+    for row in parties.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff }) {
+        if !parties.holds(row) || (parties.number(IS_RULING, row) ?? 0) == 0 { continue }
+        let word = word_of(parties.bytes(PARTY_TOKEN, row) ?? [])
+        if !word.is_empty() { return word }
+    }
+    ""
+}
+
+/// How the decision stood after it, where the feed and the script's own state say the same.
+priv fn not_known(why: str) -> game.model.decisions.Lifecycle { .NotRecorded { reason: why.clone() } }
+fn lifecycle_of(tables: facts.kit.Tables, edge: DecisionEdge, pack: Option<Pack>) -> game.model.decisions.Lifecycle {
+    let .Some(actor) = edge.actor.1 else { return not_known(game.model.decisions.DECISION_OCCURRENCE_NOT_FOUND) }
+    let .Some(own) = pack else {
+        let history: view facts.kit.TableAt = tables.at(facts.kit.EVENT_FEED_HISTORY)
+        let is_there = history.complete() && history.find(0, 0) is .Some(_)
+        return not_known(if is_there { game.model.decisions.EVENT_FEED_HISTORY_INCOMPLETE } else { game.model.decisions.EVENT_FEED_HISTORY_NOT_RECORDED })
+    }
+    if own.generation != edge.key.high || own.read != edge.read || !own.is_whole { return not_known(game.model.decisions.EVENT_FEED_HISTORY_INCOMPLETE) }
+    if own.entries.any({ entry => entry.change == DECISION_CHANGED && entry.actor == actor && (entry.decision.0 == INVALIDATE || entry.decision.0 == REFUSED) }) { return not_known(game.model.decisions.COUNTRY_DECISION_STATE_REFUSED) }
+    let at = own.entries.view_of().partition_point({ entry => entry.sequence < edge.key.low })
+    if at == own.entries.len() || own.entries[at].sequence != edge.key.low { return not_known(game.model.decisions.DECISION_OCCURRENCE_NOT_FOUND) }
+    let entry = own.entries[at]
+    if entry.source.to_i64() != edge.kind || entry.actor != actor { return not_known(game.model.decisions.DECISION_OCCURRENCE_NOT_FOUND) }
+    let changed = entry.change == DECISION_CHANGED
+    if !entry.has_script || (entry.change != NO_CHANGE && !changed) { return not_known(game.model.decisions.DECISION_CONTAINER_NOT_RECORDED) }
+    game.model.decisions.resolve_lifecycle_change(game.model.decisions.LifecycleEvidence {
+        container: if changed { .Some(entry.decision.1) } else { .None }, valid_operation: changed && (entry.decision.0 == STORE || entry.decision.0 == UPDATE || entry.decision.0 == PASS_CUT)
+        expects_lifecycle: edge.kind == TIMED_OUT || edge.kind == COMPLETED || edge.kind == ACTIVATED || edge.kind == DURATION_CHANGED
+        event_instance: edge.instance, script_instance: entry.instance, event_lifecycle: edge.lifecycle, script_lifecycle: entry.lifecycle, observed_hour: edge.read
+    })
+}
+/// What a script did to a decision, by the recorded number.
+priv const INVALIDATE: u8 = 2
+priv const STORE: u8 = 3
+priv const UPDATE: u8 = 5
+priv const PASS_CUT: u8 = 7
+priv const REFUSED: u8 = 14
+
+priv fn end_of(kind: i64) -> Option<game.model.decisions.EndKind> {
+    if kind == COMPLETED { .Some(.Completed) } else if kind == CANCELLED { .Some(.Cancelled) } else if kind == TIMED_OUT { .Some(.TimedOut) } else if kind == REMOVED { .Some(.Removed) } else { .None }
+}
+priv fn DecisionSweep.apply(mut sweep: DecisionSweep, place: u32, edge: DecisionEdge, lifecycle: game.model.decisions.Lifecycle) {
+    sweep.touch(place)
+    let at = place.to_u64()
+    if sweep.running[at].unread == 2 { sweep.running[at].unread = 0 }
+    if edge.instance is .Some(instance) {
+        if sweep.running[at].instance is .None { sweep.running[at].instance = edge.instance } else if sweep.running[at].instance != .Some(instance) { sweep.running[at].is_mismatched = true }
+    }
+    let told: Option<game.model.decisions.Lifecycle> = if lifecycle.is_applicable() { .Some(lifecycle.clone()) } else { .None }
+    if end_of(edge.kind) is .Some(end) {
+        sweep.running[at].end = .Some(end)
+        sweep.running[at].end_lifecycle = told.clone()
+    } else if edge.kind == ACTIVATED {
+        sweep.running[at].end = .None
+        sweep.running[at].end_lifecycle = .None
+        sweep.running[at].has_active_edge = true
+    } else if edge.kind == DURATION_CHANGED { sweep.running[at].has_active_edge = true }
+    if edge.kind == SELECTED { sweep.running[at].has_selected_edge = true }
+    if (edge.kind == SELECTED || edge.kind == ACTIVATED || edge.kind == DURATION_CHANGED) && edge.days is .Some(days) && days > 0 {
+        sweep.running[at].has_timer = true
+        sweep.running[at].timer = .Some(days)
+        sweep.running[at].timer_from = edge.hour
+    }
+    if told is .Some(_) { sweep.running[at].latest_lifecycle = told.clone() }
+    let now: Option<game.model.decisions.Lifecycle> = if sweep.running[at].is_mismatched { .Some(.NotRecorded { reason: game.model.decisions.DECISION_INSTANCE_MISMATCH }) } else if sweep.running[at].end_lifecycle is .Some(own) { .Some(own.clone()) } else { sweep.running[at].latest_lifecycle.clone() }
+    sweep.running[at].status = .Some(game.model.decisions.resolve_card_status(sweep.running[at].end, sweep.running[at].has_timer, sweep.running[at].has_active_edge, sweep.running[at].has_selected_edge, now))
+    let reading = game.model.decisions.CostReading { chargeable: edge.kind == SELECTED || edge.kind == TIMEOUT_EFFECT, partial_read: sweep.partial_reads.contains(edge.read), political: edge.political, command: edge.command }
+    sweep.running[at].costs.push(reading)
+    let own = game.model.decisions.CostAccumulator.new()
+    own.push(reading)
+    let word: str = if STEP_WORDS.find_index({ word => word.0 == edge.kind }) is .Some(which) { STEP_WORDS[which].1.clone() } else { "Recorded event" }
+    let status = if sweep.running[at].is_mismatched { sweep.unknown(game.model.decisions.DECISION_INSTANCE_MISMATCH) } else { sweep.step_status(lifecycle, word) }
+    let (what, political, command) = (sweep.say(word), sweep.cost_of(own.political()), sweep.cost_of(own.command()))
+    sweep.running[at].steps.push(DecisionStep { hour: edge.hour, what, status, days: edge.days, political, command })
+}
+/// What a step says of the decision: its state, or, where that says nothing, the step itself.
+priv fn DecisionSweep.step_status(mut sweep: DecisionSweep, lifecycle: game.model.decisions.Lifecycle, word: str) -> FoundText {
+    match lifecycle {
+        .Active => sweep.known("Active")
+        .Available => sweep.known("Available")
+        .Completed => sweep.known("Completed")
+        .Failed { .. } => sweep.known("Failed")
+        .Aborted => sweep.known("Aborted")
+        .ReEnableCooldown => sweep.known("Re-enable cooldown")
+        .Unsupported { raw } => sweep.unsupported(raw)
+        .NotApplicable { .. } | .NotRecorded { .. } => sweep.known(word)
+    }
+}
+priv fn DecisionSweep.cost_of(mut sweep: DecisionSweep, cost: game.model.decisions.CurrencyCost) -> FoundCost {
+    let nothing = sweep.say("")
+    match cost {
+        .NoSelectionCost => FoundCost { state: 3, units: 0, why: nothing }
+        .NotApplicable(why) => FoundCost { state: 3, units: 0, why: sweep.say(why) }
+        .NotRecorded(why) => FoundCost { state: 2, units: 0, why: sweep.say(why) }
+        .Known(units) => if (try units.to_i64()) is .Ok(own) { FoundCost { state: 0, units: own, why: nothing } } else { FoundCost { state: 2, units: 0, why: sweep.say("The recorded decision power cost is out of range") } }
+        .Partial { spent_raw, reason } => FoundCost { state: if (try spent_raw.to_i64()) is .Ok(_) { 1 } else { 2 }, units: spent_raw.to_i64() ?? 0, why: sweep.say(reason) }
+    }
+}
+priv fn DecisionSweep.status_of(mut sweep: DecisionSweep, status: game.model.decisions.CardStatus, unread: u8, why: u32) -> FoundText {
+    if unread == 2 && status == .Active { return FoundText { state: 2, text: sweep.say(""), why } }
+    let own = match status {
+        .Active => sweep.known("Active")
+        .Available => sweep.known("Available")
+        .Taken => sweep.known("Taken")
+        .Completed => sweep.known("Completed")
+        .Failed => sweep.known("Failed")
+        .Aborted => sweep.known("Aborted")
+        .Cancelled => sweep.known("Cancelled")
+        .TimedOut => sweep.known("Timed out")
+        .Removed => sweep.known("Removed")
+        .Unsupported(raw) => sweep.unsupported(raw)
+    }
+    if unread != 1 { return own }
+    let before: str = if own.state == 1 { "$UNSUPPORTED; $OPENED_BEFORE" } else { OPENED_BEFORE }
+    FoundText { state: 1, text: own.text, why: sweep.say(before) }
+}
+
+/// Writes down everything that the hour changed, in the order in which the decisions began.
+priv fn DecisionSweep.settle(mut sweep: DecisionSweep, hour: i32) {
+    if sweep.touched.is_empty() { return }
+    let touched = std.mem.replace(mut sweep.touched, [])
+    touched.sort()
+    let any_ended = false
+    for place in touched {
+        let at = place.to_u64()
+        sweep.running[at].touched = false
+        let (status, unread, why) = (sweep.running[at].status ?? .Taken, sweep.running[at].unread, sweep.running[at].why)
+        let first = sweep.found.steps.len().to_u32()
+        for step in std.mem.replace(mut sweep.running[at].steps, []) { sweep.found.steps.push(step) }
+        let (political, command) = (sweep.running[at].costs.political(), sweep.running[at].costs.command())
+        let own = (sweep.status_of(status, unread, why), sweep.cost_of(political), sweep.cost_of(command))
+        let said = DecisionSaid { status: own.0, timer: sweep.running[at].timer, timer_from: sweep.running[at].timer_from, political: own.1, command: own.2, first, last: sweep.found.steps.len().to_u32() }
+        let row = sweep.running[at].row
+        if sweep.running[at].is_new { sweep.found.rows[row.to_u64()].said = said } else {
+            sweep.found.changes.push(said)
+            sweep.book.amend(sweep.run, row, hour)
+        }
+        sweep.running[at].is_new = false
+        if sweep.running[at].end is .Some(_) { any_ended = true }
+    }
+    if !any_ended { return }
+    let gone: Vec<(u64, u64)> = []
+    sweep.open.for_each { key, place => if sweep.running[place.to_u64()].end is .Some(_) { gone.push(key) } }
+    for key in gone { let _ = sweep.open.remove(key) }
+    let still: Vec<u32> = [place for place in sweep.alive if sweep.running[place.to_u64()].end is .None]
+    sweep.alive = move still
+}

@@ -82,6 +82,10 @@ impl facts.sweep.Lasting for Spending {
             && found.focuses.all({ one => (one.hour >= first && one.hour <= through) && is_text(one.focus, texts) && (one.item == REFUND || one.item.to_u64() < items) })
             && found.running.all({ one => one.last >= one.first }) && is_in_order(found)
     }
+    fn memory(found: Spending) -> u64 {
+        facts.sweep.list_bytes(found.items) + facts.sweep.list_bytes(found.charges) + facts.sweep.list_bytes(found.gains) + facts.sweep.list_bytes(found.covers) + facts.sweep.list_bytes(found.dark)
+            + facts.sweep.list_bytes(found.focuses) + facts.sweep.list_bytes(found.running) + facts.sweep.list_bytes(found.strays) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 priv fn last_day(first: i32, days: u32) -> i64 { first.to_i64() + (days.to_i64() - 1) * 24 }
 priv fn is_text(place: u32, texts: u64) -> bool { place.to_u64() < texts }

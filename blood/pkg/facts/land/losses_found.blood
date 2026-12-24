@@ -56,6 +56,18 @@ impl facts.sweep.Lasting for EquipmentLosses {
         found.own.is_sound(found.parts.len(), first, through) && found.enemy.is_sound(found.parts.len(), first, through)
             && facts.sweep.in_hours(gone, first, through)
     }
+    fn memory(found: EquipmentLosses) -> u64 {
+        let bytes = found.own.memory() + found.enemy.memory() + facts.sweep.list_bytes(found.gone) + facts.sweep.list_bytes(found.parts)
+        for one in found.gone { if one.name is .Some(name) { bytes += name.cap() } }
+        for part in found.parts { bytes += part.text.cap() }
+        bytes
+    }
+}
+priv fn FoundSide.memory(side: FoundSide) -> u64 {
+    let bytes = facts.sweep.list_bytes(side.stretches) + facts.sweep.list_bytes(side.marks) + facts.sweep.list_bytes(side.ends) + facts.sweep.list_bytes(side.months)
+    for one in side.ends { bytes += facts.sweep.list_bytes(one.held) }
+    for month in side.months { bytes += facts.sweep.list_bytes(month.by_type) + facts.sweep.list_bytes(month.by_group) }
+    bytes
 }
 priv fn FoundSide.is_sound(side: FoundSide, parts: u64, first: i32, through: i32) -> bool {
     let hours: [Vec<i32>; 4] = [[one.first for one in side.stretches], [one.hour for one in side.marks], [one.hour for one in side.ends], [one.hour for one in side.months]]

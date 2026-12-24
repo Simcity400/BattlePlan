@@ -202,7 +202,6 @@ struct World {
     names: Vec<Name>,
     parts: Vec<PartSpec>,
     seed: u64,
-    /// Where hours are like each other: a number for each row that is another one when the row changes.
     turns: Option<Vec<u64>>,
 }
 fn a_world(d: &mut Draws) -> World {
@@ -223,11 +222,9 @@ fn a_world(d: &mut Draws) -> World {
     }).collect();
     World { form, format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], names, parts, seed: d.next(), turns: None }
 }
-/// Where hours are like each other: what is drawn for a row, the same until its number in `turns` changes.
 pub fn turned(turns: &Option<Vec<u64>>, seed: u64, n: usize) -> Option<Draws> {
     turns.as_ref().map(|turns| Draws::new(&format!("{seed} {n} {}", turns[n])))
 }
-/// Changes a few rows.
 pub fn turn(d: &mut Draws, turns: &mut Option<Vec<u64>>, few: u64) {
     let Some(turns) = turns else { return };
     for _ in 0..few { let at = d.below(turns.len() as u64) as usize; turns[at] += 1; }
@@ -246,7 +243,6 @@ enum Told {
     Text(TextValue),
     Figure(Value, Format),
 }
-/// What a view says of a row, in the order in which it says it.
 type Facts = Vec<(&'static str, Told)>;
 #[derive(Clone)]
 struct Chosen {
@@ -438,7 +434,6 @@ pub fn bars(d: &mut Draws, given: &mut Given, out: &mut String) {
     });
 }
 
-/// The same, but from hour to hour only a few rows change, and mostly nothing else does: what an app that is dragged through a campaign mostly sees.
 pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
         let mut world = a_world(d);
@@ -598,18 +593,15 @@ fn put_facts(told: &Facts, g: &mut Given) {
         match own { Told::Text(x) => { g.word("text"); g.name(x) } Told::Figure(x, format) => { g.word("figure"); g.value(x); g.format(format) } }
     });
 }
-/// Why, which row and which column, however far the building had come.
 fn put_refusal(e: BuildError, g: &mut Given) {
     let own = Refusal::from(e);
     g.word(&format!("refused {}", own.rule));
     g.text_of(own.row.as_ref().map(RowKey::as_str));
     g.text_of(own.column.as_deref());
 }
-/// The same rows twice: as a view hands them in, and what the builder makes of them: ranked, cut, numbered, with parts hidden and a row followed.
 pub fn made(d: &mut Draws, given: &mut Given, out: &mut String) {
     for number in 0..4000 {
         let mut w = a_world(d);
-        // Small figures are often equal, and without its hidden parts a whole may be less than nothing.
         if d.one_in(3) { w.most = [3, 12][d.below(2) as usize]; }
         let mut c = a_choice(d, &w);
         c.mixed = d.one_in(3);
@@ -627,7 +619,6 @@ pub fn made(d: &mut Draws, given: &mut Given, out: &mut String) {
         if let Some(own) = empty { full.empty(own); }
         if let Some(own) = unranked { full.unranked(own); }
         writeln!(out, "made {number}").unwrap();
-        // What cannot be drawn as it is has nothing to be ranked either: only the refusal is compared.
         let plain = plain.finish();
         given.flag(plain.is_ok());
         let Ok(plain) = plain else { out.push_str("not made\n"); continue };
