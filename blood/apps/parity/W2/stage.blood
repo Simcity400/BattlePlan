@@ -276,6 +276,8 @@ priv fn obey_input(mut s: Stage, input: widget.core.Input) -> (Vec<str>, bool) n
     for intent in done.intents {
         // A window of details keeps to itself where a row leads.
         if s.given.frame.pane && intent is .Drill(_) { continue }
+        // A page that goes there gives the table other steps, so it is built again. In Rust the steps are the widget's own.
+        if intent is .Drill(_) { s.table.widget.kept.is_due = true }
         said.push(intent_text(intent))
     }
     (said, done.is_used)
