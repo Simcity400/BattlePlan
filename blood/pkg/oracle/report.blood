@@ -255,7 +255,7 @@ pub fn Report.record_tables(mut report: Report, captured: Captured) {
             if is_read { daily_now += 1 }
         }
         if frame.table(table) is .Some(held) && held.stand.has_rows() {
-            for (field, count) in gaps_of(held) { gaps.insert("${table.name()}.$field", count) }
+            for (field, count) in held.gaps() { gaps.insert("${table.name()}.$field", count) }
         }
     }
     report.forced_full = daily > 0 && daily == daily_now
@@ -292,6 +292,8 @@ priv fn group_tables(name: str) -> Vec<record.tables.Table> {
     let from = name.len()
     while from > 0 && name.byte(from - 1) != ' ' { from -= 1 }
     let last: view str = name[from..]
+    // Every table begins with a capital letter. The checks of the air bases make thousands of groups that end in something else.
+    if last.is_empty() || last.byte(0) < 'A' || last.byte(0) > 'Z' { return [] }
     match last {
         "IntelSourcePools" => [.IntelSources, .IntelContributions]
         "Deployment" => [.DeploymentConveyors, .DeploymentLines, .DeploymentManpower, .DeploymentEquipment]
@@ -389,14 +391,15 @@ pub fn Report.unavailable_tables(report: Report) -> u64 {
 }
 priv fn Report.is_whole(report: Report, unavailable: u64) -> bool { unavailable == 0 && report.failed_comparisons.len() == 0 && report.excluded_states.len() == 0 }
 
-/// The whole report, each line with its end. `format` is that of the recording (`recording.container.format`).
-pub fn Report.text(report: Report, format: u32) -> str {
+/// The whole report, each line with its end.
+pub fn Report.text(report: Report) -> str {
     let out = ""
     if report.content_warning is .Some(warning) { out.push("Warning: $warning\n") }
     if report.save_after_frame is .Some(boundary) { out.push("Warning: $boundary\n") }
     let kinds: u64 = 0
     each_table { table => if !table.is_retired() { kinds += 1 } }
-    out.push("Replay format $format: comparison checks $kinds table types\n")
+    // The version of the rows, as in the Rust app, and not that of the file.
+    out.push("Replay format ${record.spool.ROW_FORMAT}: comparison checks $kinds table types\n")
     out.push("Compared: ${report.provinces} provinces, ${report.states} states, ${report.divisions} divisions, ${report.war_relations} war relations, ${report.factions} factions, ${report.faction_members} faction members, ${report.countries} countries, ${report.scalar_checks} exact field comparisons\n")
     out.push("Map tables: ${report.players} uniquely matched players, ${report.land_combats} land combats, ${report.fleets} fleets, ${report.task_forces} task forces, ${report.ships} ships\n")
     out.push("Map tables: ${report.naval_combats} naval combats, ${report.naval_combat_participants} naval combat participants, ${report.air_wings} air wings, ${report.army_orders} army orders\n")

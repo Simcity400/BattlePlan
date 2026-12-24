@@ -202,12 +202,12 @@ priv fn compare_marked_owners(actual: record.tables.domains.world.StateRow, save
     let field = "state ${actual.id}.marked_owners"
     let .Some(kept) = report.recorded(actual.marked_owners, "States.marked_owners", { => field.clone() }) else { return }
     let expected = [std.text.from_utf8_lossy(tag) for tag in saved.contested_owners]
-    let .Some(owners) = kept else {
+    let .Some(owners) = oracle.there(kept) else {
         report.difference(field, "refused read", std.text.join(expected, " "))
         return
     }
     let recorded: Vec<str> = Vec.with_capacity(owners.len())
-    for raw in owners {
+    for raw in owners.view_of() {
         let found = try countries.tag(raw)
         if found is .Ok(tag) { recorded.push(oracle.tag_text(tag)) } else { recorded.push("unresolved country link $raw") }
     }

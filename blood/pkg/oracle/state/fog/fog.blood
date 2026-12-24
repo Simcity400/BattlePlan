@@ -208,7 +208,7 @@ priv fn compare_container_fuel(captured: oracle.Captured, save: content.save.Sav
         let place = expected.view_of().partition_point({ one => save.air.bases[one].id < row.base })
         if place == expected.len() || save.air.bases[expected[place]].id != row.base { continue }
         let .Some(packet) = report.recorded(row.carrier, "AirBaseRegistrations.carrier", { => "state fuel country" }) else { continue }
-        let .Some(inputs) = packet else { fail oracle.invalid("state fuel container country unavailable") }
+        let .Some(inputs) = oracle.there(packet) else { fail oracle.invalid("state fuel container country unavailable") }
         if row.slot == 0 {
             report.limitation("a reserved or unlinked country reference has no authenticated saved tag join", "state air base ${row.base} slot0")
             continue
@@ -249,7 +249,7 @@ priv fn compare_dense_order(bases: [record.tables.domains.air.AirBaseRow], base:
     let at = bases.partition_point({ row => row.id < base.id })
     if at == bases.len() || bases[at].id != base.id { return }
     let .Some(packet) = report.recorded(bases[at].carrier, "AirBases.carrier", { => "state dense country order" }) else { return }
-    let .Some(inputs) = packet else { return }
+    let .Some(inputs) = oracle.there(packet) else { return }
     let .Some(dense) = inputs.registered_countries else { return }
     let actual: Vec<Vec<u8>> = Vec.with_capacity(dense.len())
     for entry in dense { if countries.tag(entry.country)? is .Some(tag) { actual.push(tag.to_owned()) } }
@@ -288,7 +288,7 @@ priv fn record_carrier(captured: oracle.Captured, countries: oracle.Countries, m
 priv fn check_carrier_base(base: record.tables.domains.air.AirBaseRow, registrations: [record.tables.domains.air.AirBaseRegistrationRow], countries: oracle.Countries, mut report: oracle.Report) -> bool {
     let label = "carrier base ${base.id}"
     let .Some(packet) = report.recorded(base.carrier, "AirBases.carrier", { => label.clone() }) else { return true }
-    let .Some(inputs) = packet else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier base packet acquisition refused")) } }
+    let .Some(inputs) = oracle.there(packet) else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier base packet acquisition refused")) } }
     let whole = true
     if base.state is .None {
         if !report.attempt("$label.host_name", { mut report => try has_input(inputs.host_name.is_some(), "host_name", mut report) }) { whole = false }
@@ -310,7 +310,7 @@ priv fn check_occurrence(base: u64, label: str, entry: record.tables.domains.air
     let at = registrations.partition_point({ row => row.base < base || (row.base == base && row.slot < entry.slot) })
     if at == registrations.len() || registrations[at].base != base || registrations[at].slot != entry.slot { fail oracle.invalid("dense country has no indexed registration") }
     let .Some(packet) = report.recorded(registrations[at].carrier, "AirBaseRegistrations.carrier", { => label.clone() }) else { return }
-    let .Some(inputs) = packet else { fail oracle.invalid("dense country indexed packet acquisition refused") }
+    let .Some(inputs) = oracle.there(packet) else { fail oracle.invalid("dense country indexed packet acquisition refused") }
     if inputs.country != entry.country { fail oracle.invalid("dense country differs from indexed packet raw country") }
     report.compared("CarrierAir.dense_join (recording self-check)", 1)
 }
@@ -320,7 +320,7 @@ priv fn check_registration(captured: oracle.Captured, registration: record.table
     if at == bases.len() || bases[at].id != registration.base { return report.attempt(label) { mut _report => .Err(oracle.invalid("indexed registration has no recorded air base")) } }
     let of_state = bases[at].state.is_some()
     let .Some(packet) = report.recorded(registration.carrier, "AirBaseRegistrations.carrier", { => label.clone() }) else { return true }
-    let .Some(inputs) = packet else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier registration packet acquisition refused")) } }
+    let .Some(inputs) = oracle.there(packet) else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier registration packet acquisition refused")) } }
     let whole = true
     if !report.attempt("$label.country", { mut report => try check_country(inputs.country, registration.slot, countries, mut report) }) { whole = false }
     // The base of a state keeps these two in the registration, a carrier in its packet.
