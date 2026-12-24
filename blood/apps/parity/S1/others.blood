@@ -43,7 +43,8 @@ fn ask_other(given: script.triggers.Given, beside: Beside, kind: u64, block: Blo
 }
 priv fn operand_told(given: script.triggers.Given, name: str, scopes: script.triggers.Scopes, mut out: str) {
     let value = script.triggers.Evaluator.new()
-    answered(mut out, "value", shown(try value.scoped_value(given, name, scopes)))
+    let own = try value.scoped_value(given, name, scopes)
+    answered(mut out, "value", shown(own))
     let exists = script.triggers.Evaluator.new()
     answered(mut out, "exists", shown(try exists.scoped_exists(given, name, scopes)))
     let state = script.triggers.Evaluator.new()
@@ -51,6 +52,8 @@ priv fn operand_told(given: script.triggers.Given, name: str, scopes: script.tri
     let scope = script.triggers.Evaluator.new()
     let whom: Result<str, script.triggers.Failure> = match (try scope.scoped_scope(given, name, scopes)) { .Ok(found) => .Ok(named(given, found)), .Err(why) => .Err(why.clone()) }
     answered(mut out, "scope", whom)
+    // A number is an array of as many entries: one with too many, such as the days since year 0, is not walked.
+    if own is .Ok(number) && number > 500_000_000 { return }
     let array = script.triggers.Evaluator.new()
     let all: Result<str, script.triggers.Failure> = match (try array.scoped_array_scopes(given, name, scopes)) { .Ok(found) => .Ok(std.text.join([named(given, one) for one in found], ", ")), .Err(why) => .Err(why.clone()) }
     answered(mut out, "array", all)

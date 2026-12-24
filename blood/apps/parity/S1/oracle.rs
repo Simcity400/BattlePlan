@@ -390,11 +390,15 @@ fn ask_other(kind: char, world: &World<'_>, database: &collections::Database, bl
         },
         _ => {
             let text = block.name.as_bytes();
-            said(out, "value", evaluator().scoped_value(text, scopes), |value| value.to_string());
+            let value = evaluator().scoped_value(text, scopes);
+            let walked = !matches!(value, Ok(value) if value > 500_000_000);
+            said(out, "value", value, |value| value.to_string());
             said(out, "exists", evaluator().scoped_exists(text, scopes), |value| value.to_string());
             said(out, "state", evaluator().scoped_state_id(text, scopes), |value| value.to_string());
             said(out, "scope", evaluator().scoped_scope(text, scopes), |value| value.map_or("-".into(), |scope| evaluator().describe(scope)));
-            said(out, "array", evaluator().scoped_array_scopes(text, scopes), |all| all.into_iter().map(|one| one.map_or("-".into(), |scope| evaluator().describe(scope))).collect::<Vec<_>>().join(", "));
+            if walked {
+                said(out, "array", evaluator().scoped_array_scopes(text, scopes), |all| all.into_iter().map(|one| one.map_or("-".into(), |scope| evaluator().describe(scope))).collect::<Vec<_>>().join(", "));
+            }
         }
     }
 }
@@ -469,6 +473,7 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
     let every: Vec<TableId> = TableId::ALL.into_iter().collect();
     let mut kept: Option<(Blocks, Option<(ScriptedContent, Arc<Localisation>)>)> = None;
     let mut done: BTreeMap<i32, ()> = BTreeMap::new();
+    let mut written = false;
     for (branch, hours) in histories {
         let hours: Vec<i32> = hours.into_iter().filter(|hour| done.insert(*hour, ()).is_none()).collect();
         if hours.is_empty() {
@@ -500,8 +505,11 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
             Some((scripted, words)) => (scripted, &**words),
             None => (recorded, &*text.catalogue.localisation),
         };
-        out.put("blocks.bin", blocks.bytes()).map_err(|error| error.to_string())?;
-        out.put("language.txt", &scripted.recorded_language).map_err(|error| error.to_string())?;
+        if !written {
+            out.put("blocks.bin", blocks.bytes()).map_err(|error| error.to_string())?;
+            out.put("language.txt", &scripted.recorded_language).map_err(|error| error.to_string())?;
+            written = true;
+        }
         let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
         std::thread::scope(|scope| {
             for _ in 0..wanted.threads.min(hours.len()) {
