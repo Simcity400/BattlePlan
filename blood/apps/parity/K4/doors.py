@@ -51,6 +51,17 @@ fn give_notice(site: u64, mut notice: collector.core.Notice) -> bool needs {{ co
 {"".join(notice)}        _ => false
     }}
 }}
+/// As long as finding the callbacks takes, and nothing behind it: the DLL has a door for each and searches for none (`cost.blood`).
+fn search_before(site: u64) -> u64 {{
+    match site {{
+{"".join(f"        {line.split(' =>')[0].strip()} => {at * 7 + 1}" + chr(10) for at, line in enumerate(before))}        _ => 0
+    }}
+}}
+fn search_after(site: u64) -> u64 {{
+    match site {{
+{"".join(f"        {line.split(' =>')[0].strip()} => {at * 5 + 2}" + chr(10) for at, line in enumerate(after))}        _ => 0
+    }}
+}}
 /// The watches by name, in the order of their names.
 fn watches() -> Vec<(str, collector.timing.Marks)> {{ [
 {"".join(f'    ("{camel(name)}", .{camel(name)})' + chr(10) for name in sorted(marks, key=camel))}] }}

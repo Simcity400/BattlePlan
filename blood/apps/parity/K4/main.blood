@@ -59,7 +59,7 @@ fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
 }
 
 priv fn open_watches() needs { collector.timing.Marking, collector.slots.Native } {
-    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 65_536) != 0 }
+    assert collector.observe.changes.open_tables()
     assert collector.observe.changes.air_losses.open() && collector.observe.changes.bombing.open() && collector.observe.changes.strikes.open()
 }
 struct GameOf { stretches: Vec<engine.memory.Stretch>, script: Script }

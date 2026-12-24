@@ -57,6 +57,15 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
     let whole: Vec<&Given> = calls.iter().collect();
     let (middle, first) = took(&whole);
     let mut text = format!("all {} {middle} {first}\n", calls.len());
+    // What of that is the test's own: it asks for each call whose callback it is.
+    let mut all: Vec<u64> = (0..rounds).map(|_| {
+        let begun = Instant::now();
+        for call in &whole { black_box(playing().run_nothing(call.which, call.args, call.caller, call.tags)); }
+        begun.elapsed().as_nanos() as u64
+    }).collect();
+    let first = all[0];
+    all.sort_unstable();
+    text += &format!("search {} {} {first}\n", whole.len(), all[rounds / 2]);
     for (site, calls) in &by_site { let (middle, first) = took(calls); text += &format!("{site:x} {} {middle} {first}\n", calls.len()) }
     std::fs::write(out, text)?;
     Ok(())

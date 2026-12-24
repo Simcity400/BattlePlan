@@ -113,6 +113,11 @@ priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
     (collector.observe.changes.world_inputs.DESIGN_ORGANISATIONS, 1024)
     (collector.observe.changes.world_inputs.GAME_FOG, 1024)
 ] }
+/// Opens the watches alone, for a comparison: the marks of the core exist only in the DLL. False when there is no memory.
+pub fn open_tables() -> bool needs { collector.timing.Marking } {
+    for (watch, room) in watches() { if collector.timing.Marking.open(watch.number(), room) == 0 { return false } }
+    true
+}
 /// Once, from `collector.capture.open`.
 pub fn open() needs { collector.core.Core, collector.timing.Marking, collector.slots.Native, exe.sites.Sites } fails { collector.core.Failure } {
     for (watch, room) in watches() { watch.open(room)? }

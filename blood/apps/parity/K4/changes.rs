@@ -212,6 +212,23 @@ impl Playing {
         });
         result
     }
+    /// The same with a callback that does nothing, for the cost of the way to it.
+    fn run_nothing(&self, which: usize, args: [u64; 8], caller: u64, tags: [u64; 2]) -> usize {
+        let hook = &self.hooks[which];
+        self.note_places(hook, args);
+        let given = args.map(|arg| arg as usize);
+        unsafe {
+            match hook.module {
+                "bombing" => cost::nothing().wrapping_add(caller as usize),
+                "losses" => cost::nothing().wrapping_add(tags[0] as usize),
+                "causes" => cost::nothing().wrapping_add(hook.index),
+                "territory" if hook.site == SET_STATE_OWNER => cost::nothing(),
+                "gains" => cost::nothing().wrapping_add(given[0]),
+                "others" => cost::nothing().wrapping_add(given[1]),
+                _ => std::mem::transmute::<usize, Function>(std::hint::black_box(cost::nothing as *const () as usize))(given[0], given[1], given[2], given[3], given[4], given[5], given[6], given[7]),
+            }
+        }
+    }
     /// The callback alone.
     fn run(&self, which: usize, args: [u64; 8], caller: u64, tags: [u64; 2]) -> usize {
         let hook = &self.hooks[which];
