@@ -7,49 +7,222 @@ namespace facts.world
 pub enum Condition { Clear, ArcticWater, LightRain, Snow, HeavyRain, Sandstorm, Blizzard }
 pub const CONDITIONS: [Condition; 7] = [Condition.Clear, Condition.ArcticWater, Condition.LightRain, Condition.Snow, Condition.HeavyRain, Condition.Sandstorm, Condition.Blizzard]
 /// `heavy_rain`, and "Heavy Rain".
-pub fn Condition.word(condition: Condition) -> str { sys.missing() }
-pub fn Condition.label(condition: Condition) -> str { sys.missing() }
+pub fn Condition.word(condition: Condition) -> str { match condition { .Clear => "clear", .ArcticWater => "arctic_water", .LightRain => "light_rain", .Snow => "snow", .HeavyRain => "heavy_rain", .Sandstorm => "sandstorm", .Blizzard => "blizzard" } }
+pub fn Condition.label(condition: Condition) -> str { match condition { .Clear => "Clear", .ArcticWater => "Arctic Water", .LightRain => "Light Rain", .Snow => "Snow", .HeavyRain => "Heavy Rain", .Sandstorm => "Sandstorm", .Blizzard => "Blizzard" } }
 
 /// The place of the figure of both tables: the condition's number, or the modifier in percent with three decimals.
 pub const WEATHER_VALUE: u64 = 0
 
-pub fn weather_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn weather_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The flags of a region, the worst first, and what each stands for.
+const FLAGS: [(facts.kit.Field, Condition); 6] = [
+    (facts.kit.WEATHER_REGIONS.field("blizzard"), Condition.Blizzard), (facts.kit.WEATHER_REGIONS.field("sandstorm"), Condition.Sandstorm), (facts.kit.WEATHER_REGIONS.field("heavy_rain"), Condition.HeavyRain)
+    (facts.kit.WEATHER_REGIONS.field("snow"), Condition.Snow), (facts.kit.WEATHER_REGIONS.field("light_rain"), Condition.LightRain), (facts.kit.WEATHER_REGIONS.field("arctic_water"), Condition.ArcticWater)
+]
+const FLAGS_MISSING: str = "The region's weather condition flags were not recorded at this hour"
+const NO_SUCH_REGION: str = "This region is not in the recording's game content"
+const NO_WEATHER: str = "Weather was not recorded for this region at this hour"
+
+/// The worst of the flags that are set, or nothing when one of them was not recorded.
+priv fn condition_in(table: facts.kit.TableAt, row: u32) -> Option<Condition> {
+    let worst: Condition = .Clear
+    for (flag, condition) in FLAGS { if table.number(flag, row)? != 0 && worst == .Clear { worst = condition } }
+    .Some(worst)
+}
+
+pub fn weather_reads() -> Vec<facts.kit.Field> { [flag.0 for flag in FLAGS] }
+/// For both tables of regions.
+pub fn weather_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS); if table.complete() { .None } else { .Some(table.refusal()) } }
 /// A row for each strategic region, by number. In a frame: one pass over `WeatherRegions`, a row for each region of the map.
-pub fn weather(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn weather(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    if weather_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0], why) }
+    let answer = facts.kit.Answer.new(at, [0])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
+    let missing: u16 = 0
+    for (row, area) in shown_regions(table) {
+        push_region(mut answer, 0, area)
+        let code: Option<i64> = if condition_in(table, row) is .Some(condition) { .Some(std.arena.Ordinal.index(condition).to_i64()) } else { .None }
+        facts.air.push_number(mut answer, WEATHER_VALUE, code, FLAGS_MISSING, mut missing)
+    }
+    answer
+}
+/// The rows of the regions that are not left out, with their numbers.
+priv fn shown_regions(table: facts.kit.TableAt) -> Vec<(u32, u32)> needs { facts.kit.Content } {
+    let shown: Vec<(u32, u32)> = []
+    for row in table.rows() {
+        let area = table.key(row).low.to_u32()
+        if !facts.air.is_region_unshown(area) { shown.push((row, area)) }
+    }
+    shown
+}
+/// Begins a row. Its id is the region.
+fn push_region(mut answer: facts.kit.Answer, modifier: u64, area: u32) {
+    answer.keys.push(facts.kit.RowKey { high: modifier, low: area.to_u64() })
+    answer.ids.push(.Number(area.to_u64()))
+}
 /// One text for each asked row of `weather`, `weather_modifiers` and `temperatures`: the region's name. No colour and no picture.
-pub fn weather_region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn weather_region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(1, 1, 1, 0)
+    for row in rows {
+        names.texts[0].push(.Some(facts.air.region_name(answer.keys[row.to_u64()].low.to_u32(), NO_SUCH_REGION)))
+        names.arts[0].push(.None)
+        names.paints[0].push(.None)
+    }
+    names
+}
 /// `#16`. The key of a modifier is its number times 2^32 and the region.
-pub fn weather_key(key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn weather_key(key: facts.kit.RowKey) -> str { "#${(key.high << 32) | key.low}" }
 
 /// How many modifiers there are, and which definitions of the game they are: air detection, naval detection, air attack, air defence, army
 /// attack, breakthrough, army speed, army attack speed.
 pub const WEATHER_MODIFIERS: u64 = 8
-pub fn weather_modifier_definition(modifier: u64) -> u32 { sys.missing() }
-pub fn weather_modifiers_reads() -> Vec<facts.kit.Field> { sys.missing() }
+const DEFINITIONS: [u32; 8] = [
+    game.values.modifier_keys.REGION_AIR_DETECTION, game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.AIR_ATTACK_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR
+    game.values.modifier_keys.ARMY_ATTACK_FACTOR, game.values.modifier_keys.BREAKTHROUGH_FACTOR, game.values.modifier_keys.ARMY_SPEED_FACTOR, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR
+]
+pub fn weather_modifier_definition(modifier: u64) -> u32 { DEFINITIONS[modifier] }
+
+const DETECTION: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("air_detection")
+const MAP_KNOWN: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("map_modifiers_known")
+const MAP_MODIFIERS: [facts.kit.Field; 3] = [facts.kit.WEATHER_REGIONS.field("naval_detection"), facts.kit.WEATHER_REGIONS.field("air_attack"), facts.kit.WEATHER_REGIONS.field("air_defence")]
+const COMBAT: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("combat")
+const MODIFIER_MISSING: str = "The region's weather modifier was not recorded at this hour"
+pub fn weather_modifiers_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [DETECTION, MAP_KNOWN, COMBAT]
+    for field in MAP_MODIFIERS { fields.push(field) }
+    fields
+}
+/// The eight of a region, in hundred-thousandths of one. One that the game has not set is 0.
+priv fn modifiers_in(table: facts.kit.TableAt, row: u32) -> [Option<i64>; 8] {
+    let all: [Option<i64>; 8] = [.None, .None, .None, .None, .None, .None, .None, .None]
+    if table.bytes(DETECTION, row) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<Option<i64>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(.Some(held)) { all[0] = .Some(held ?? 0) }
+    }
+    if table.number(MAP_KNOWN, row) == .Some(1) {
+        for at in 0..MAP_MODIFIERS.len() { if table.recorded(MAP_MODIFIERS[at], row) { all[at + 1] = .Some(table.number(MAP_MODIFIERS[at], row) ?? 0) } }
+    }
+    if table.bytes(COMBAT, row) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<record.tables.base.RegionCombatWeather>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(.Some(combat)) {
+            all[4] = .Some(combat.army_attack_factor ?? 0)
+            all[5] = .Some(combat.breakthrough_factor ?? 0)
+            all[6] = .Some(combat.army_speed_factor ?? 0)
+            all[7] = .Some(combat.army_attack_speed_factor ?? 0)
+        }
+    }
+    all
+}
 /// Eight rows for each region, the modifier above and the region below in the key.
 /// In a frame: one pass over `WeatherRegions`, of which two columns are values that have to be taken apart.
-pub fn weather_modifiers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn weather_modifiers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    if weather_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [3], why) }
+    let answer = facts.kit.Answer.new(at, [3])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
+    let regions = shown_regions(table)
+    let held: Vec<[Option<i64>; 8]> = [modifiers_in(table, shown.0) for shown in regions]
+    let missing: u16 = 0
+    for modifier in 0..WEATHER_MODIFIERS {
+        for at in 0..regions.len() {
+            push_region(mut answer, modifier, regions[at].1)
+            facts.air.push_number(mut answer, WEATHER_VALUE, held[at][modifier], MODIFIER_MISSING, mut missing)
+        }
+    }
+    answer
+}
 
-pub fn modifier_names_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn modifier_names_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+const DEFINITION_NAME: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("name_key")
+const DEFINITION_ARGUMENT: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("argument")
+const NO_DEFINITION: str = "This modifier is not in the recording's game content"
+const ODD_DEFINITION: str = "The modifier's recorded name is not text"
+pub fn modifier_names_reads() -> Vec<facts.kit.Field> { [DEFINITION_NAME, DEFINITION_ARGUMENT] }
+pub fn modifier_names_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_alone(tables, facts.kit.MODIFIER_DEFINITIONS, "Weather modifier names are") }
 /// The eight modifiers, whatever the hour. In a frame: nothing, they hold for as long as `ModifierDefinitions` does not move.
-pub fn modifier_names(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn modifier_names(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if modifier_names_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let answer = facts.kit.Answer.new(at, [])
+    for modifier in 0..WEATHER_MODIFIERS {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: modifier })
+        answer.ids.push(.Number(modifier))
+    }
+    answer
+}
 /// One text: what the game calls the modifier.
-pub fn modifier_name_texts(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn modifier_name_texts(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 0)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.MODIFIER_DEFINITIONS)
+    for row in rows { names.texts[0].push(.Some(modifier_name(table, DEFINITIONS[answer.keys[row.to_u64()].low]))) }
+    names
+}
+priv fn modifier_name(table: facts.kit.TableAt, definition: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(row) = table.find(0, definition.to_u64()) else { return value.not_recorded(value.Reason.of(NO_DEFINITION)) }
+    let (key, argument) = (first_text(table.bytes(DEFINITION_NAME, row) ?? []), first_text(table.bytes(DEFINITION_ARGUMENT, row) ?? []))
+    let (.Ok(name), .Ok(word)) = (key, argument) else { return value.not_recorded(value.Reason.of(ODD_DEFINITION)) }
+    if name.is_empty() { return value.not_recorded(value.Reason.of(NO_DEFINITION)) }
+    if word.is_empty() { facts.kit.text_of(name) } else { facts.shared.text_with(name, [facts.rules.Fill { name: "ARG", with: .Text(word) }]) }
+}
+/// The text up to the first zero, or that it is none.
+priv fn first_text(bytes: [u8]) -> Result<str, str> {
+    let end = bytes.find_index({ byte => byte == 0 }) ?? bytes.len()
+    let read = try std.text.from_utf8_slice(bytes[..end])
+    if read is .Ok(text) { .Ok(text.clone()) } else { .Err(ODD_DEFINITION) }
+}
 
 /// The lines of both, by region, or by modifier times 2^32 and region. `unshown`: regions that have no line, in rising order; the game's
 /// files say which, so whoever draws asks once (`unshown_regions`).
-/// In a frame: nothing, unless a step of the chart ends.
+/// In a frame: nothing, unless a step of the chart ends; then the regions that moved in its hours.
 pub struct WeatherDrawing { of_modifiers: bool, unshown: Vec<u32> }
-pub fn WeatherDrawing.conditions(unshown: [u32]) -> WeatherDrawing { sys.missing() }
-pub fn WeatherDrawing.modifiers(unshown: [u32]) -> WeatherDrawing { sys.missing() }
+pub fn WeatherDrawing.conditions(unshown: [u32]) -> WeatherDrawing { WeatherDrawing { of_modifiers: false, unshown: unshown.to_vec() } }
+pub fn WeatherDrawing.modifiers(unshown: [u32]) -> WeatherDrawing { WeatherDrawing { of_modifiers: true, unshown: unshown.to_vec() } }
 impl facts.sweep.Drawing for WeatherDrawing {
-    fn looks_at(drawing: WeatherDrawing) -> Vec<facts.kit.Field> { sys.missing() }
-    fn put_lines(mut drawing: WeatherDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+    fn looks_at(drawing: WeatherDrawing) -> Vec<facts.kit.Field> { if drawing.of_modifiers { weather_modifiers_reads() } else { weather_reads() } }
+    fn put_lines(mut drawing: WeatherDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.WEATHER_REGIONS)
+        if !table.complete() { out.blind(table.refusal().why); return }
+        let was_dark = out.lit()
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.WEATHER_REGIONS)
+        let anew = was_dark || past.whole || moves.stood
+        if anew { out.start_over() } else { for row in moves.died { drawing.put_region(table.key(row).low.to_u32(), [.Absent, .Absent, .Absent, .Absent, .Absent, .Absent, .Absent, .Absent], mut out) } }
+        for row in if anew { table.rows() } else { moves.touched.clone() } {
+            let area = table.key(row).low.to_u32()
+            if facts.air.has_slot(drawing.unshown, area) { continue }
+            let readings: [facts.kit.Reading; 8] = [.Absent, .Absent, .Absent, .Absent, .Absent, .Absent, .Absent, .Absent]
+            if drawing.of_modifiers {
+                let held = modifiers_in(table, row)
+                for at in 0..WEATHER_MODIFIERS { let own = weather_reading(held[at], MODIFIER_MISSING, mut out); readings[at] = own }
+            } else {
+                let code: Option<i64> = if condition_in(table, row) is .Some(condition) { .Some(std.arena.Ordinal.index(condition).to_i64()) } else { .None }
+                let own = weather_reading(code, FLAGS_MISSING, mut out)
+                readings[0] = own
+            }
+            drawing.put_region(area, readings, mut out)
+        }
+    }
+}
+priv fn weather_reading(units: Option<i64>, missing: str, mut out: facts.kit.Points) -> facts.kit.Reading { if units is .Some(own) { .Value(own) } else { .Missing(out.why(missing)) } }
+/// `readings`: the condition alone, or all eight modifiers.
+priv fn WeatherDrawing.put_region(drawing: WeatherDrawing, area: u32, readings: [facts.kit.Reading; 8], mut out: facts.kit.Points) {
+    if facts.air.has_slot(drawing.unshown, area) { return }
+    for at in 0..if drawing.of_modifiers { WEATHER_MODIFIERS } else { 1 } { out.put((at << 32) | area.to_u64(), readings[at]) }
 }
 /// Which of these regions are left out (`facts.air.is_region_unshown`).
-pub fn unshown_regions(areas: [u32]) -> Vec<u32> needs { facts.kit.Content } { sys.missing() }
+pub fn unshown_regions(areas: [u32]) -> Vec<u32> needs { facts.kit.Content } {
+    let unshown: Vec<u32> = [area for area in areas if facts.air.is_region_unshown(area)]
+    unshown.sort()
+    unshown
+}
+
+/// Every region of the game's files that is left out, for a drawing: they are numbered without a break. Asked once a question.
+pub fn hidden_regions() -> Vec<u32> needs { facts.kit.Content } {
+    let hidden: Vec<u32> = if facts.air.is_region_unshown(0) { [0] } else { [] }
+    let area: u32 = 1
+    while facts.kit.Content.strategic_area(area) is .Ok(.Some(_)) {
+        if facts.air.is_region_unshown(area) { hidden.push(area) }
+        area += 1
+    }
+    hidden
+}
 
 /// The weather of a battle, for its window: what was worst in its region, hour by hour.
 ///
@@ -57,13 +230,46 @@ pub fn unshown_regions(areas: [u32]) -> Vec<u32> needs { facts.kit.Content } { s
 ///     weather.push(hour, facts.world.condition_at(tables.at(facts.kit.WEATHER_REGIONS), area))
 ///     for day in weather.days(hour) { .. }
 pub struct BattleWeather { hours: std.BTreeMap<i32, Result<Condition, str>> }
-pub fn BattleWeather.nothing() -> BattleWeather { sys.missing() }
+const NO_BATTLE_WEATHER: str = "Weather was not recorded for this battle's region at this hour"
+pub fn BattleWeather.nothing() -> BattleWeather { BattleWeather { hours: std.BTreeMap.new() } }
 /// `weather` holds the columns of `weather_reads`. The reason stands for a region that is not there or not known whole.
-pub fn condition_at(weather: facts.kit.TableAt, area: u32) -> Result<Condition, str> { sys.missing() }
-pub fn BattleWeather.push(mut weather: BattleWeather, hour: i32, condition: Result<Condition, str>) { sys.missing() }
+pub fn condition_at(weather: facts.kit.TableAt, area: u32) -> Result<Condition, str> {
+    if !weather.complete() { return .Err(weather.refusal().why) }
+    let .Some(row) = weather.find(0, area.to_u64()) else { return .Err(NO_BATTLE_WEATHER) }
+    if condition_in(weather, row) is .Some(condition) { .Ok(condition) } else { .Err(FLAGS_MISSING) }
+}
+pub fn BattleWeather.push(mut weather: BattleWeather, hour: i32, condition: Result<Condition, str>) { weather.hours.insert(hour, condition.clone()) }
 /// A day of the calendar and what it was for most of its hours; of two that held equally long, the worse.
 pub struct WeatherDay { pub day: i32, pub condition: Result<Condition, str> }
 /// The days up to an hour. In a frame: one pass over the hours of the battle, only while its window is open and the hour moves.
-pub fn BattleWeather.days(weather: BattleWeather, until: i32) -> Vec<WeatherDay> { sys.missing() }
-pub fn weather_day_of(hour: i32) -> i32 { sys.missing() }
-pub fn first_hour_of_day(day: i32) -> i32 { sys.missing() }
+pub fn BattleWeather.days(weather: BattleWeather, until: i32) -> Vec<WeatherDay> {
+    let days: Vec<WeatherDay> = []
+    let counts: [u32; 7] = [0; 7]
+    let running: Option<i32> = .None
+    let why: Option<str> = .None
+    weather.hours.for_each { hour, condition =>
+        if hour <= until {
+            let day = weather_day_of(hour)
+            if running is .Some(before) && before != day {
+                days.push(WeatherDay { day: before, condition: most_of(counts, why) })
+                counts = [0; 7]
+                why = .None
+            }
+            running = .Some(day)
+            match condition {
+                .Ok(own) => { let at = std.arena.Ordinal.index(own); counts[at] += 1 }
+                .Err(reason) => { if why is .None { why = .Some(reason.clone()) } }
+            }
+        }
+    }
+    if running is .Some(last) { days.push(WeatherDay { day: last, condition: most_of(counts, why) }) }
+    days
+}
+priv fn most_of(counts: [u32; 7], why: Option<str>) -> Result<Condition, str> {
+    let most: u64 = 0
+    for at in 0..7u64 { if counts[at] >= counts[most] { most = at } }
+    if counts[most] > 0 { return .Ok(CONDITIONS[most]) }
+    .Err(if why is .Some(own) { own.clone() } else { NO_BATTLE_WEATHER.clone() })
+}
+pub fn weather_day_of(hour: i32) -> i32 { game.number.div_euclid(hour.to_i64() - game.time.HOUR_EPOCH.to_i64(), 24).to_i32() }
+pub fn first_hour_of_day(day: i32) -> i32 { game.time.HOUR_EPOCH + day * 24 }

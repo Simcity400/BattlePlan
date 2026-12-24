@@ -1,19 +1,106 @@
 /// Nuclear weapons: `world.nuclear-arsenal`, lines that stand in a column, and `world.nuclear-types`, the same by type.
 namespace facts.world
 
-pub fn nuclear_lines() -> facts.kit.ColumnLines { sys.missing() }
+const ALL_NUKES: facts.kit.Field = facts.kit.COUNTRY_NUKE_TOTALS.field("total")
+const NUKE_AMOUNT: facts.kit.Field = facts.kit.NUKES.field("amount_raw")
+pub fn nuclear_lines() -> facts.kit.ColumnLines { facts.kit.ColumnLines { key: .Object, parts: [facts.kit.LinePart { units: ALL_NUKES, missing: "The nuclear weapon count was not recorded" }] } }
 
 /// The place of the figure; behind it stands a part column for each type that a shown country has, by the type's number.
 pub const NUKES: u64 = 0
 
-pub fn nuclear_types_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn nuclear_types_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+const NO_NUKES: str = "The nuclear weapon count was not recorded at this hour"
+const NUKES_NOT_COUNTED: str = "The count of a nuclear weapon type was not recorded at this hour"
+const NUKES_NOT_RECONCILED: str = "Weapon type breakdown does not reconcile with the recorded total at this hour"
+const NUKES_UNPLACED: str = "Some nuclear stockpiles could not be placed on a country at this hour"
+const TYPE_UNNAMED: str = "Nuclear weapon type name unavailable"
+const UNNAMED_TYPE: str = "Unnamed nuclear type"
+
+pub fn nuclear_types_reads() -> Vec<facts.kit.Field> { [NUKE_AMOUNT, SPELLED] }
+pub fn nuclear_types_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_behind_countries(tables, facts.kit.NUKES, "Nuclear stockpiles are") }
+
+/// What a country's number has of a type.
+@derive(Copy, Eq)
+priv struct Stock { country: u32, kind: u32, count: Option<i32> }
+priv fn stocks_in(table: facts.kit.TableAt) -> Vec<Stock> {
+    let stocks: Vec<Stock> = []
+    for row in table.rows() {
+        let key = table.key(row).low
+        let count: Option<i32> = if table.number(NUKE_AMOUNT, row) is .Some(raw) { .Some(record.tables.domains.projects.NukeRow.shown(raw)) } else { .None }
+        stocks.push(Stock { country: (key >> 32).to_u32(), kind: key.to_u32(), count })
+    }
+    stocks
+}
 /// A row for each country with a stockpile. The whole is added up in 32 bits and wraps, as the game's top bar does; the parts are then not
-/// told (`facts.shared.split_counts`). In a frame: one pass over `Nukes`, a row for each country and type.
-pub fn nuclear_types(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// told. In a frame: one pass over `Nukes`, a row for each country and type.
+pub fn nuclear_types(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if nuclear_types_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0], why) }
+    let answer = facts.kit.Answer.new(at, [0])
+    let stocks = stocks_in(tables.at(facts.kit.NUKES))
+    let having: Vec<u32> = [stock.country for stock in stocks]
+    having.dedup()
+    let owned = owners(desk.holding(), facts.air.CountryNumbers.at(tables), having)
+    let split = not_told(tables, [facts.kit.LEXICAL_TOKENS])
+    let kinds: Vec<u32> = []
+    if split is .None { for stock in stocks { if owned.any({ one => one.1 == stock.country }) { kinds.push(stock.kind) } } }
+    kinds.sort()
+    kinds.dedup()
+    for kind in kinds { let id = answer.word(type_word(tables, kind)); let _ = answer.add_part(PART_COLUMN, "$PART$kind", id, .Decimal(0)) }
+    let countries = facts.air.country_slots(desk)
+    let first_lack: Option<str> = .None
+    for (slot, country) in owned {
+        if !facts.air.has_slot(countries, slot) { continue }
+        let first = stocks.view_of().partition_point({ stock => stock.country < country })
+        let end = stocks.view_of().partition_point({ stock => stock.country <= country })
+        let why = push_stockpile(mut answer, slot, stocks.view_of()[first..end], kinds, split)
+        if first_lack is .None { first_lack = why }
+    }
+    say_ownerless(mut answer, owned, having, desk.holding(), NUKES_UNPLACED)
+    say_breakdown(mut answer, split, first_lack)
+    answer
+}
+/// Puts in the row of a country. Returns why its types are not told, if they are not.
+priv fn push_stockpile(mut answer: facts.kit.Answer, slot: u32, stocks: [Stock], kinds: [u32], split: Option<str>) -> Option<str> {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+    let (counts, sum, is_whole): (Vec<i32>, i64, bool) = ([], 0, true)
+    for stock in stocks { if stock.count is .Some(count) { counts.push(count); sum += count.to_i64() } else { is_whole = false } }
+    let total: Option<i64> = if is_whole { .Some(game.model.nukes.stockpile_total(counts).to_i64()) } else { .None }
+    let said: u16 = 0
+    facts.air.push_number(mut answer, NUKES, total, NO_NUKES, mut said)
+    let why: Option<str> = .None
+    if split is .Some(reason) { if is_whole { why = .Some(reason.clone()) } } else if !is_whole { why = .Some(NUKES_NOT_COUNTED) } else if total != .Some(sum) { why = .Some(NUKES_NOT_RECONCILED) }
+    let lacking: u16 = 0
+    for place in 0..kinds.len() {
+        let own: Option<Stock> = if stocks.find_index({ stock => stock.kind == kinds[place] }) is .Some(at) { .Some(stocks[at]) } else { .None }
+        let count: Option<i64> = if is_whole && total != .Some(sum) { .None } else if own is .Some(stock) { if stock.count is .Some(units) { .Some(units.to_i64()) } else { .None } } else { .Some(0) }
+        facts.air.push_number(mut answer, NUKES + 1 + place, count, why ?? NO_NUKES, mut lacking)
+    }
+    answer.ids.push(.Number(slot.to_u64()))
+    facts.air.push_composition(mut answer, why)
+    why
+}
+/// What the name of a type is made from: `t` and the game's word for it, or `s` and what is said instead.
+priv fn type_word(tables: facts.kit.Tables, kind: u32) -> str {
+    let .Some(token) = game.model.nukes.type_token(kind) else { return "s$UNNAMED_TYPE" }
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    let bytes: [u8] = if words.find(0, token.id().to_u64()) is .Some(row) { words.bytes(SPELLED, row) ?? [] } else { [] }
+    let read = try std.text.from_utf8_slice(bytes)
+    let .Ok(word) = read else { return "s$TYPE_UNNAMED" }
+    if word.is_empty() { return "s$TYPE_UNNAMED" }
+    if (try token.verify(bytes)) is .Err(refusal) { "s${refusal.why}" } else { "t$word" }
+}
 /// The place of the text behind a country's name and tag: why its types are not told.
 pub const NUKES_COMPOSITION: u64 = 2
 /// Name, tag, colour and flag of each asked country, and why its types are not told.
-pub fn nuclear_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// What the columns of the types are called.
-pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
+pub fn nuclear_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { facts.air.composed_names(desk, answer, rows) }
+/// What the columns of the types are called. Their colours are `nuclear_part_series`, as soon as F1 lets a name have one of the app's own.
+pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let labels: Vec<value.Value<value.Text>> = []
+    for part in answer.parts {
+        let made_of: str = if part.id is .Word(at) { answer.words[at.to_u64()].clone() } else { "s$TYPE_UNNAMED" }
+        let own = "${made_of[1..]}"
+        labels.push(value.text_or(.Some(if made_of.starts_with("t") { facts.shared.class_label(own, TYPE_UNNAMED) } else { own }), value.Reason.of(TYPE_UNNAMED)))
+    }
+    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+}
+/// Which of the app's colours a type has: that of its number.
+pub fn nuclear_part_series(answer: facts.kit.Answer, place: u64) -> u8 { ((std.num.parse_u32(answer.parts[place].key[PART.len()..]) ?? 0) % 256).to_u8() }

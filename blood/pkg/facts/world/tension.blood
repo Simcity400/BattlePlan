@@ -8,15 +8,82 @@ pub const TENSION_WHOLE: u32 = 1
 pub const TENSION_SHARE: u32 = 2
 pub const TENSION_SUM: u32 = 3
 
+const ADDED: facts.kit.Field = facts.kit.THREAT_COUNTRY_AGGREGATES.field("total_raw")
+const TENSION_NOW: facts.kit.Field = facts.kit.WORLD_TENSION.field("total_raw")
+const THREAT_SUM: facts.kit.Field = facts.kit.THREAT_TOTALS.field("sum")
+const NOT_ADDED: str = "The country's threat contribution was not recorded at this hour"
+const NO_TENSION: str = "World tension was not recorded at this hour"
+const NO_TENSION_ROW: str = "World tension totals were not recorded at this hour"
+const NO_SUM: str = "The sum of threat contributions was not recorded at this hour"
+const TENSION_TOO_LARGE: str = "World tension overflows the stored percentage-point scale"
+const NO_SHARE: str = "Threat contributions sum to zero or less at this hour, so no share is defined"
+const SHARE_TOO_LARGE: str = "The country's share of world tension overflows the stored percentage-point scale"
+/// How far the sum has to lie from the whole to be shown: 0.05 points.
+priv const SUM_SHOWN_FROM: u64 = 5_000
+
 /// What a country adds as a part of the tension that is shown, rounded half away from nothing.
 ///
 ///     facts.world.tension_share(.Some(2_500_000), .Ok(50_000_000), .Ok(60_000_000))      // .Ok(2_083_333)
-pub fn tension_share(added: Option<i64>, whole: Result<i64, str>, sum: Result<i64, str>) -> Result<i64, str> { sys.missing() }
+pub fn tension_share(added: Option<i64>, whole: Result<i64, str>, sum: Result<i64, str>) -> Result<i64, str> {
+    let .Some(own) = added else { return .Err(NOT_ADDED) }
+    let shown = match whole { .Ok(units) => units, .Err(why) => return .Err(why.clone()) }
+    let all = match sum { .Ok(units) => units, .Err(why) => return .Err(why.clone()) }
+    if all <= 0 { return if all == 0 && shown == 0 && own == 0 { .Ok(0) } else { .Err(NO_SHARE) } }
+    let (under, two) = (game.number.Wide.from_i64(all), game.number.Wide.from_i64(2))
+    let product = game.number.Wide.from_i64(own).wrapping_mul(game.number.Wide.from_i64(shown))
+    let half = if product.is_negative() { game.number.Wide.ZERO.wrapping_sub(under) } else if product == game.number.Wide.ZERO { game.number.Wide.ZERO } else { under }
+    let divided = try product.wrapping_mul(two).wrapping_add(half).checked_div(under.wrapping_mul(two))
+    if divided is .Ok(rounded) && (try rounded.to_i64()) is .Ok(units) { .Ok(units) } else { .Err(SHARE_TOO_LARGE) }
+}
+/// The tension that the game shows, in hundred-thousandths of a point: the recording has it as a part of one.
+priv fn whole_at(table: facts.kit.TableAt) -> Result<i64, str> {
+    if !table.complete() { return .Err(table.refusal().why) }
+    let .Some(row) = only_row(table) else { return .Err(NO_TENSION) }
+    let .Some(raw) = table.number(TENSION_NOW, row) else { return .Err(NO_TENSION) }
+    if (try raw.checked_mul(100)) is .Ok(points) { .Ok(points) } else { .Err(TENSION_TOO_LARGE) }
+}
+priv fn sum_at(table: facts.kit.TableAt) -> Result<i64, str> {
+    if !table.complete() { return .Err(table.refusal().why) }
+    let .Some(row) = only_row(table) else { return .Err(NO_TENSION_ROW) }
+    if table.number(THREAT_SUM, row) is .Some(units) { .Ok(units) } else { .Err(NO_SUM) }
+}
 
-/// In a frame: nothing, unless a step of the chart ends; then `ThreatCountryAggregates`, a row for each country, for each hour of the step
-/// in which one of its three tables moved.
+/// In a frame: nothing, unless a step of the chart ends; then `ThreatCountryAggregates`, a row for each country whose own row moved, or for
+/// every country in an hour in which the tension or the sum moved.
 pub struct TensionDrawing {}
 impl facts.sweep.Drawing for TensionDrawing {
-    fn looks_at(drawing: TensionDrawing) -> Vec<facts.kit.Field> { sys.missing() }
-    fn put_lines(mut drawing: TensionDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+    fn looks_at(_drawing: TensionDrawing) -> Vec<facts.kit.Field> { [ADDED, TENSION_NOW, THREAT_SUM] }
+    fn put_lines(mut _drawing: TensionDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.THREAT_COUNTRY_AGGREGATES)
+        if !table.complete() { out.blind(table.refusal().why); return }
+        let was_dark = out.lit()
+        let own: view facts.sweep.Moves = past.moves(facts.kit.THREAT_COUNTRY_AGGREGATES)
+        let anew = was_dark || past.whole || own.stood
+        let is_other = anew || [facts.kit.WORLD_TENSION, facts.kit.THREAT_TOTALS].any({ other => past.moved(other) || past.moves(other).stood })
+        let (whole, sum) = (whole_at(past.at(facts.kit.WORLD_TENSION)), sum_at(past.at(facts.kit.THREAT_TOTALS)))
+        if anew { out.start_over() } else {
+            for row in own.died {
+                let slot = table.key(row).low.to_u32()
+                if slot != 0 { for part in [TENSION_ADDED, TENSION_SHARE] { out.put(facts.shared.part_line(slot, part), .Absent) } }
+            }
+        }
+        if is_other {
+            let shown = told(whole, mut out)
+            out.put(facts.shared.part_line(0, TENSION_WHOLE), shown)
+            let before_cap: facts.kit.Reading = if sum is .Ok(all) && whole is .Ok(points) && distance(all, points) >= SUM_SHOWN_FROM { .Value(all) } else { .Absent }
+            out.put(facts.shared.part_line(0, TENSION_SUM), before_cap)
+        }
+        for row in if is_other { table.rows() } else { own.touched.clone() } {
+            let slot = table.key(row).low.to_u32()
+            // Slot 0 is the world's.
+            if slot == 0 { continue }
+            let added = table.number(ADDED, row)
+            let adds = told(if added is .Some(units) { .Ok(units) } else { .Err(NOT_ADDED) }, mut out)
+            out.put(facts.shared.part_line(slot, TENSION_ADDED), adds)
+            let share = told(tension_share(added, whole, sum), mut out)
+            out.put(facts.shared.part_line(slot, TENSION_SHARE), share)
+        }
+    }
 }
+priv fn distance(a: i64, b: i64) -> u64 { if a > b { a.wrapping_sub(b).to_u64() } else { b.wrapping_sub(a).to_u64() } }
+priv fn told(figure: Result<i64, str>, mut out: facts.kit.Points) -> facts.kit.Reading { match figure { .Ok(units) => .Value(units), .Err(why) => .Missing(out.why(why)) } }

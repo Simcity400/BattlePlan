@@ -1,5 +1,12 @@
 folders = ["pkg/facts", "pkg/campaign"]
 
+[[allowed]]
+where = "politics.power-spending: a thing that a country paid for under two kinds of one category, such as an advisor bought for one office and later for another (long8, slots 47 and 81)"
+ours = "a row for each of the two"
+rust = "one row: the later one takes the place of the earlier, whose points are then missing from the list"
+why = "The Rust app names both rows alike, because the kind is not part of a row's key (native-politics/src/power_spending.rs), and keeps one row a key. The category's own sum still holds both, so the parts no longer add up to it. Ours puts the kind into the key where two would meet. F2.py counts these rows apart (`rows that the Rust app lost`) and allows nothing else."
+approved = false
+
 [[case]]
 name = "power-long8"
 kind = "answers"

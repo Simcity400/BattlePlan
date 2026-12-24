@@ -357,6 +357,17 @@ fn naval_sinkings_in(found: Found) -> Option<view facts.naval.NavalSinkings> fro
 priv fn naval_counts_of(found: [Found], run: u32) -> Option<view facts.naval.NavalCounts> { if place_of_run(found, run) is .Some(at) { naval_counts_in(found[at]) } else { .None } }
 priv fn naval_sinkings_of(found: [Found], run: u32) -> Option<view facts.naval.NavalSinkings> { if place_of_run(found, run) is .Some(at) { naval_sinkings_in(found[at]) } else { .None } }
 priv fn refit_lines_of(found: [Found], run: u32) -> Option<view facts.naval.RefitLines> { if place_of_run(found, run) is .Some(at) { lent(found[at].refit_lines) } else { .None } }
+/// The bytes that the findings and the two logs take.
+fn naval_memory(found: Found) -> u64 {
+    let bytes: u64 = 0
+    if naval_battles_in(found) is .Some(own) { bytes += own.memory() }
+    if naval_counts_in(found) is .Some(own) { bytes += own.memory() }
+    if naval_sinkings_in(found) is .Some(own) { bytes += own.memory() }
+    if lent(found.refit_lines) is .Some(own) { bytes += own.memory() }
+    if lent(found.battles_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.sinkings_log) is .Some(own) { bytes += own.memory() }
+    bytes
+}
 /// The findings that a dataset rests on.
 fn naval_findings(dataset: facts.naval.NavalDataset) -> Vec<Finding> {
     match dataset {
@@ -491,14 +502,11 @@ fn naval_names(dataset: facts.naval.NavalDataset, tables: facts.kit.Tables, desk
     }
 }
 /// What the figures of parts are called: kinds of losses, classes of ships, and for mines the countries that laid them, whose names a view has.
-fn naval_part_names(dataset: facts.naval.NavalDataset, desk: facts.shared.Desk, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+fn naval_part_names(dataset: facts.naval.NavalDataset, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
     match dataset {
         .Losses { .. } => facts.naval.losses_part_names(answer)
         .SunkClasses { .. } => facts.naval.classes_part_names(answer)
-        _ => {
-            let _ = desk
-            facts.naval.mines_part_names(answer)
-        }
+        _ => facts.naval.mines_part_names(answer)
     }
 }
 fn naval_keys(dataset: facts.naval.NavalDataset, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {

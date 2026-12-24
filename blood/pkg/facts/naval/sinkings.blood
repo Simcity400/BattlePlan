@@ -151,6 +151,22 @@ impl facts.sweep.Lasting for NavalSinkings {
             && found.copies.all({ copy => copy.ship.to_u64() < found.ships.len() && (copy.victim ?? 0).to_u64() < std.num.max(places, 1) && (copy.killer ?? 0).to_u64() < std.num.max(places, 1) && copy.word.to_u64() < words && copy.killer_word.to_u64() < words })
             && (places > 0 || found.copies.all({ copy => copy.victim is .None && copy.killer is .None }))
     }
+    fn memory(found: NavalSinkings) -> u64 {
+        let bytes = entries_bytes(found.ships) + words_bytes(found.words) + facts.sweep.list_bytes(found.readings) + facts.sweep.list_bytes(found.copies) + facts.sweep.list_bytes(found.places) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.reasons)
+        for place in found.places { bytes += facts.sweep.list_bytes(place.ids) }
+        bytes
+    }
+}
+/// The bytes of the entries of a list, with their texts.
+fn entries_bytes(entries: Vec<record.tables.base.SunkShipEntry>) -> u64 {
+    let bytes = facts.sweep.list_bytes(entries)
+    for entry in entries { bytes += entry.ship_name.cap() + entry.attribution_name.cap() + entry.class_name.cap() + entry.attribution_class_name.cap() }
+    bytes
+}
+fn words_bytes(words: Vec<SunkWord>) -> u64 {
+    let bytes = facts.sweep.list_bytes(words)
+    for word in words { bytes += word.text.cap() }
+    bytes
 }
 /// The copies of a reading, from place to place.
 priv fn NavalSinkings.span(found: NavalSinkings, reading: u64) -> (u64, u64) {
@@ -352,6 +368,12 @@ pub struct SinkingsLog {
 }
 @derive(Copy)
 priv struct SunkRow { reading: u32, copy: u32 }
+/// The bytes that it takes.
+pub fn SinkingsLog.memory(log: SinkingsLog) -> u64 {
+    let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows)
+    for entry in log.start.seen.keys_view() { bytes += entry.len() + std.mem.size_of<(Vec<u8>, u32)>() }
+    bytes
+}
 /// The rows of hours `first` to `last` of a run, which begins with what the runs before it have shown.
 pub fn sinkings_log(found: NavalSinkings, first: i32, last: i32, move start: SeenSinkings) -> SinkingsLog {
     let begun = start.twin()

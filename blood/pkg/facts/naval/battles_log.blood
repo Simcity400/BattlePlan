@@ -88,6 +88,14 @@ pub fn OpenBattles.breaks_off(mut open: OpenBattles) { open = OpenBattles { next
 /// The rows of the log in one run, ready for pages, with what the run did to those of the runs before it. It is made once, when a recording is
 /// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`.
 pub struct BattlesLog { pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles }
+/// About the bytes that it takes.
+pub fn BattlesLog.memory(log: BattlesLog) -> u64 {
+    let bytes = facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.start.battles) + facts.sweep.list_bytes(log.start.active)
+    for reason in log.reasons { bytes += reason.len() }
+    for own in log.start.battles { bytes += facts.sweep.list_bytes(own.slots[0]) + facts.sweep.list_bytes(own.slots[1]) + facts.sweep.list_bytes(own.lost) }
+    for own in log.start.active { bytes += facts.sweep.list_bytes(own.ships) }
+    bytes
+}
 /// The hours of a run that a line has of it.
 @derive(Copy)
 pub struct BattleSpan { pub run: u32, pub first: i32, pub last: i32 }

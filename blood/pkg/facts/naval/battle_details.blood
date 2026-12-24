@@ -75,6 +75,12 @@ fn BattleDetails.is_sound(details: BattleDetails, first: i32, through: i32) -> b
         && details.countries.all({ pair => is_pair(pair, sides) }) && details.fleets.all({ pair => is_pair(pair, fleets) }) && details.sides.all({ side => is_place(side.why, details.texts.len()) })
         && details.ships.all({ ship => ship.entry.to_u64() < details.entries.len() && ship.word.to_u64() < details.words.len() && ship.killer_word.to_u64() < details.words.len() })
 }
+fn BattleDetails.memory(details: BattleDetails) -> u64 {
+    let bytes = facts.sweep.log_bytes(details.log) + facts.sweep.list_bytes(details.rows) + facts.sweep.list_bytes(details.changes) + facts.sweep.list_bytes(details.children) + facts.sweep.list_bytes(details.courses)
+    bytes += facts.sweep.list_bytes(details.countries) + facts.sweep.list_bytes(details.fleets) + facts.sweep.list_bytes(details.ships) + sides_bytes(details.sides) + facts.sweep.list_bytes(details.fleet_sides)
+    for side in details.fleet_sides { bytes += facts.sweep.texts_bytes(side.names) + side.unknown.cap() }
+    bytes + entries_bytes(details.entries) + words_bytes(details.words) + facts.sweep.texts_bytes(details.texts)
+}
 priv fn BattleDetails.is_step(details: BattleDetails, step: DetailStep) -> bool { is_pair(step.shown.sides, details.sides.len()) && step.first <= step.end && step.end.to_u64() <= details.children.len() }
 priv fn is_pair(pair: FoundPair, count: u64) -> bool { pair.attacker.to_u64() < count && pair.defender.to_u64() < count }
 priv fn BattleDetails.count_of(details: BattleDetails, kind: u8) -> u64 {

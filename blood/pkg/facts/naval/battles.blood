@@ -284,6 +284,18 @@ impl facts.sweep.Lasting for NavalBattles {
             && found.results.all({ own => are_places(own.sides, sides) }) && found.sides.all({ side => is_place(side.why, reasons) })
             && facts.sweep.is_sound_dark(found.dark, reasons, first, through) && found.links.is_sound(first, through) && found.details.is_sound(first, through)
     }
+    fn memory(found: NavalBattles) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.lives) + facts.sweep.list_bytes(found.live) + facts.sweep.list_bytes(found.fallen) + facts.sweep.list_bytes(found.rosters) + facts.sweep.list_bytes(found.gone)
+        bytes += facts.sweep.list_bytes(found.results) + facts.sweep.list_bytes(found.results_gone) + facts.sweep.list_bytes(found.crews) + sides_bytes(found.sides) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.reasons)
+        for crew in found.crews { bytes += facts.sweep.list_bytes(crew.ships) }
+        for first in found.first { bytes += facts.sweep.list_bytes(first.ships) }
+        bytes + found.links.memory() + found.details.memory()
+    }
+}
+fn sides_bytes(sides: Vec<FoundCountries>) -> u64 {
+    let bytes = facts.sweep.list_bytes(sides)
+    for side in sides { bytes += facts.sweep.list_bytes(side.slots) }
+    bytes
 }
 fn are_places(pair: [u32; 2], count: u64) -> bool { pair[0].to_u64() < count && pair[1].to_u64() < count }
 fn is_place(place: Option<u32>, count: u64) -> bool { if place is .Some(own) { own.to_u64() < count } else { true } }

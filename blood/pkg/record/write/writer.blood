@@ -163,7 +163,7 @@ fn Writer.store_all(mut writer: Writer, at: u64, move waiting: Vec<Waiting>) nee
         raws.push(raw)
         places.push((table, place))
     }
-    let packed = press_beside(raws, .Live)?
+    let packed = press_beside(raws, .Live, mut writer.presses)?
     let next: u64 = 0
     for section in move packed {
         let extent = if section.raw == 0 { nowhere() } else { writer.file.store(section)? }
@@ -400,6 +400,8 @@ priv fn Writer.run_ended(mut writer: Writer, at: u64, leaves_out: [u32]) needs {
     let floor = std.num.max(writer.settled()?.from(true), writer.facts_end)
     let left: Vec<u32> = [table for table in leaves_out if writer.runs[at].directory.tables[table.to_u64()].lies_behind(floor)]
     if writer.runs[at].ended is .Some(_) && writer.runs[at].states.any({ table => table.is_dirty && !is_among(left, table.index) }) { fail .Misused { why: "a run ends in an hour that was not ended" } }
+    let is_committed = writer.runs[at].ended == .Some(writer.runs[at].directory.through)
+    if is_committed && writer.runs[at].states.any({ table => table.is_new && !is_among(left, table.index) }) { writer.forget_begun() }
     let reference = writer.settle_run(at, true, left)?
     let last = writer.runs.len() - 1
     for place in at..last { writer.runs.swap(place, place + 1) }

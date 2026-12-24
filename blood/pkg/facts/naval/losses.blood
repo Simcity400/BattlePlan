@@ -145,6 +145,7 @@ impl facts.sweep.Lasting for NavalCounts {
         facts.sweep.in_hours(hours, first, through) && found.openings.all({ opening => opening.kind <= CONVOYS })
             && found.tallies.all({ tally => tally.opening.to_u64() < found.openings.len() }) && found.missing.all({ first_missing => first_missing.kind <= CONVOYS })
     }
+    fn memory(found: NavalCounts) -> u64 { facts.sweep.list_bytes(found.openings) + facts.sweep.list_bytes(found.tallies) + facts.sweep.list_bytes(found.missing) }
 }
 /// The place of the opening of the hour's month for a kind.
 priv fn NavalCounts.opening(found: NavalCounts, kind: u8, hour: i32) -> Option<u64> {

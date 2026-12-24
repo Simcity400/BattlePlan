@@ -7,23 +7,66 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
     let nothing = facts.kit.Tables.nothing(facts.kit.wanted(Dataset.ProductionLines.reads()), 50)
     provide { facts.kit.Plain(.Ok(12)) } {
         for dataset in [Dataset.ProductionLines, LOSSES] {
-            let answer = answer(nothing, [], [], [], asked(dataset, .None))
+            let answer = answer(nothing, facts.shared.Desk.empty(), [], [], [], LineFacts.none(""), asked(dataset, .None), .None)
             assert answer.missing is .Some(why) && why.why == "${dataset.descriptor().name} was asked before the recording was made ready for it"
             assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
         }
         // An entry without the finding of the run is no reason to guess either.
-        assert answer(nothing, [], [], [LOSSES.begins(3, 0, false, [])], asked(LOSSES, .Some(0))).missing is .Some(_)
+        assert answer(nothing, facts.shared.Desk.empty(), [], [], [LOSSES.begins(3, 0, false, [])], LineFacts.none(""), asked(LOSSES, .Some(0)), .None).missing is .Some(_)
+    }
+}
+
+test "every dataset shows an hour that cannot be told as the app does" {
+    let found = Found.nothing(3)
+    found.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
+    let sweep = facts.politics.SpendingSweep.new()
+    found.spending = .Some(sweep.found())
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for dataset in every_dataset() {
+            // A log is asked for its pages.
+            if dataset.descriptor().shape == .Log { continue }
+            let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
+            let answer = answer(nothing, dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], asked(dataset, .Some(0)), .None)
+            let says = answer.missing is .Some(_)
+            match dataset.untold() ?? .Reason {
+                .Reason => assert says && answer.keys.is_empty()
+                .RowsAndReason => assert says
+                .Rows | .Cells => assert !says
+            }
+        }
+    }
+    // One name for each case, whatever its choices are.
+    let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
+    names.sort()
+    names.dedup()
+    assert names.len() == 10 && every_dataset().len() == 18
+}
+
+test "rows beside a reason are left out only where the app has none" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, [0, 5])
+    answer.keys.push(facts.kit.RowKey { high: 0, low: 1 })
+    for column in 0..2u64 { answer.push(column, .Known(7)) }
+    let ways: [Option<Untold>; 5] = [.Some(Untold.Reason), .Some(Untold.RowsAndReason), .Some(Untold.Rows), .Some(Untold.Cells), .None]
+    for way in ways { assert as_untold(way, answer.clone()).keys.len() == 1 }
+    answer.missing = .Some(value.missing.Missing.whole("no table"))
+    answer.held = record.hour.Held { from: 48, until: 49 }
+    for way in ways {
+        let shown = as_untold(way, answer.clone())
+        let bare = way == .Some(Untold.Reason)
+        assert shown.missing == answer.missing && shown.held == answer.held && shown.at == answer.at
+        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].scale == .Decimal(5) && shown.figures[1].units.is_empty() == bare
     }
 }
 
 test "an answer stands only for the question it was given for" {
-    let held = Given { dataset: LOSSES, which: .All, entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), widths: [] }
+    let held = Given { dataset: LOSSES, which: .All, lists: [], entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), widths: [] }
     held.answer.held = record.hour.Held { from: 45, until: 51 }
     let ask = asked(LOSSES, .Some(4))
     assert held.answers(ask)
     assert !held.answers(Ask { dataset: .ProductionLines, ..ask.clone() })
     assert !held.answers(Ask { dataset: .EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.ArmyGroup }, ..ask.clone() })
     assert !held.answers(Ask { which: facts.kit.Which.countries([1]), ..ask.clone() })
+    assert !held.answers(Ask { lists: [[1]], ..ask.clone() })
     assert !held.answers(Ask { entry: .Some(5), ..ask.clone() }) && !held.answers(Ask { entry: .None, ..ask.clone() })
     assert !held.answers(Ask { at: record.file.RunHour { run: 2, hour: 50 }, ..ask.clone() }) && !held.answers(Ask { at: record.file.RunHour { run: 3, hour: 51 }, ..ask.clone() })
     held.answer.version = 0
@@ -33,7 +76,7 @@ test "an answer stands only for the question it was given for" {
 test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
     let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
     provide { facts.kit.Plain(.Ok(12)) } {
-        let lost = answer(tables, [], [], [Dataset.ProductionLines.begins(3, 50, true, [])], asked(.ProductionLines, .Some(0)))
+        let lost = answer(tables, facts.shared.Desk.empty(), [], [], [Dataset.ProductionLines.begins(3, 50, true, [])], LineFacts.none(""), asked(.ProductionLines, .Some(0)), .None)
         assert lost.missing is .None && lost.keys.is_empty()
         let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }
         assert Dataset.ProductionLines.handed_on(tables, over, 4, .Nothing, []) is .None

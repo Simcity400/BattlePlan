@@ -9,42 +9,459 @@ pub enum ForceMeasure { Aircraft, Wings, Manpower, Worth }
 @derive(Copy, Eq, Hash)
 pub enum ForceOwner { Roster, Fighting }
 /// `planes`, `wings`, `manpower`, `equipment` and `roster`, `effective`: the words of the choices and of the options.
-pub fn ForceMeasure.word(measure: ForceMeasure) -> str { sys.missing() }
-pub fn ForceOwner.word(owner: ForceOwner) -> str { sys.missing() }
+pub fn ForceMeasure.word(measure: ForceMeasure) -> str { match measure { .Aircraft => "planes", .Wings => "wings", .Manpower => "manpower", .Worth => "equipment" } }
+pub fn ForceOwner.word(owner: ForceOwner) -> str { match owner { .Roster => "roster", .Fighting => "effective" } }
 /// "Air Wings", and what one is counted in: "IC".
-pub fn ForceMeasure.label(measure: ForceMeasure) -> str { sys.missing() }
-pub fn ForceMeasure.unit(measure: ForceMeasure) -> str { sys.missing() }
+pub fn ForceMeasure.label(measure: ForceMeasure) -> str { match measure { .Aircraft => "Aircraft", .Wings => "Air Wings", .Manpower => "Manpower", .Worth => "Equipment Value" } }
+pub fn ForceMeasure.unit(measure: ForceMeasure) -> str { match measure { .Aircraft => "Aircraft", .Wings => "Air Wings", .Manpower => "Manpower", .Worth => "IC" } }
 /// Whether it can be told by type of aircraft. Manpower cannot.
-pub fn ForceMeasure.has_parts(measure: ForceMeasure) -> bool { sys.missing() }
+pub fn ForceMeasure.has_parts(measure: ForceMeasure) -> bool { measure != .Manpower }
 
-pub fn force_size_lines(measure: ForceMeasure, owner: ForceOwner) -> facts.kit.ColumnLines { sys.missing() }
+const ROSTER_PLANES: facts.kit.Field = facts.kit.AIR_FORCE_TOTALS.field("roster_planes")
+const ROSTER_WINGS: facts.kit.Field = facts.kit.AIR_FORCE_TOTALS.field("roster_wings")
+const FIGHTING_PLANES: facts.kit.Field = facts.kit.AIR_FORCE_TOTALS.field("effective_planes")
+const FIGHTING_WINGS: facts.kit.Field = facts.kit.AIR_FORCE_TOTALS.field("effective_wings")
+const PART_PLANES: facts.kit.Field = facts.kit.AIR_FORCE_PARTS.field("planes")
+const KIND_WINGS: facts.kit.Field = facts.kit.AIR_FORCE_WING_KINDS.field("wings")
+const SIGNATURE: facts.kit.Field = facts.kit.AIR_FORCE_WING_SIGNATURES.field("variants")
+const ARCHETYPE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("archetype_token")
+const SPELLING: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+const AIR_MANPOWER: facts.kit.Field = facts.kit.COUNTRY_DEPLOYED_MANPOWER.field("air")
+const DESIGN_COST: facts.kit.Field = facts.kit.VARIANT_STATS.field("values[9]")
+
+/// The column of the totals. Manpower and worth are told by country, but a country has them only while it has a row of planes.
+fn total_of(measure: ForceMeasure, owner: ForceOwner) -> facts.kit.Field {
+    if measure == .Wings { return if owner == .Roster { ROSTER_WINGS } else { FIGHTING_WINGS } }
+    if owner == .Roster { ROSTER_PLANES } else { FIGHTING_PLANES }
+}
+pub fn force_size_lines(measure: ForceMeasure, owner: ForceOwner) -> facts.kit.ColumnLines {
+    let missing = if measure == .Wings { "The air wing count was not recorded" } else { "The aircraft count was not recorded" }
+    facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: total_of(measure, owner), missing }] }
+}
 
 /// The place of the figure; behind it stands a part column for each type of aircraft that a shown country has. Worth has five decimals, the
 /// others none.
 pub const FORCE: u64 = 0
+/// Where the part columns stand in the descriptor, and what their keys begin with.
+const PART_COLUMN: u64 = 6
+const PART: str = "part:"
 
-pub fn force_parts_reads(measure: ForceMeasure, owner: ForceOwner) -> Vec<facts.kit.Field> { sys.missing() }
-pub fn force_parts_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+const NOT_COUNTED: str = "The aircraft of a type were not recorded at this hour"
+const NO_TOTAL: str = "The aircraft count was not recorded at this hour"
+const FORCE_UNPLACED: str = "Some air force totals could not be placed on a country at this hour"
+const UNAVAILABLE: str = "Aircraft type name unavailable"
+const UNIDENTIFIED_KEY: str = ":not-identified"
+const MIXED_KEY: str = ":mixed/"
+const MANPOWER_FIGHTS_FOR: str = "Air force manpower is counted for the country that owns the wings, not for the country they fight for"
+const MANPOWER_PARTS: str = "Air force manpower is recorded per country, not per aircraft type, so it has no parts"
+const TOO_LARGE_WORTH: str = "This IC value is too large to show"
+
+pub fn force_parts_reads(measure: ForceMeasure, owner: ForceOwner) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [total_of(measure, owner)]
+    if measure == .Manpower { fields.push(AIR_MANPOWER); return fields }
+    if measure == .Wings { fields.push(KIND_WINGS); fields.push(SIGNATURE) } else { fields.push(PART_PLANES) }
+    fields.push(ARCHETYPE)
+    fields.push(SPELLING)
+    if measure == .Worth { fields.push(DESIGN_COST) }
+    fields
+}
+pub fn force_parts_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_behind_countries(tables, facts.kit.AIR_FORCE_TOTALS, "Air force totals are") }
+
+/// The table that splits a measure: by design, or by the list of designs that a wing has.
+priv fn parts_table(measure: ForceMeasure) -> facts.kit.Table { if measure == .Wings { facts.kit.AIR_FORCE_WING_KINDS } else { facts.kit.AIR_FORCE_PARTS } }
+/// Why nobody can tell the types of any country.
+priv fn not_split(tables: facts.kit.Tables, measure: ForceMeasure) -> Option<str> {
+    let needed: Vec<facts.kit.Table> = [parts_table(measure)]
+    if measure == .Wings { needed.push(facts.kit.AIR_FORCE_WING_SIGNATURES.clone()) }
+    needed.push(facts.kit.VARIANT_DEFINITIONS.clone())
+    needed.push(facts.kit.LEXICAL_TOKENS.clone())
+    for table in needed { if !tables.at(table).complete() { return .Some(tables.at(table).refusal().why) } }
+    .None
+}
+/// What a country has of one design, or of one list of designs. `unit`: nothing for aircraft of which no design is known.
+@derive(Copy, Eq)
+priv struct Held { unit: Option<u64>, count: Option<i64> }
+/// All that a country has. The keys hold its slot, for whom it is counted, and the unit: for designs in 105 bits, for lists in 72.
+priv fn held_by(table: facts.kit.TableAt, measure: ForceMeasure, owner: ForceOwner, slot: u32) -> Vec<Held> {
+    let side: u64 = if owner == .Roster { 0 } else { 1 }
+    let holder = slot.to_u64()
+    let (first, last): (record.file.Key, record.file.Key) = if measure == .Wings {
+        let low = (holder << 40) | (side << 32)
+        (record.file.Key { high: holder >> 24, low }, record.file.Key { high: holder >> 24, low: low | 0xffff_ffff })
+    } else {
+        let high = (holder << 9) | (side << 1)
+        (record.file.Key { high, low: 0 }, record.file.Key { high: high | 1, low: std.u64.MAX })
+    }
+    let held: Vec<Held> = []
+    for row in table.between(first, last) {
+        if !table.holds(row) { continue }
+        let key = table.key(row)
+        let unit: Option<u64> = if measure == .Wings { .Some(key.low & 0xffff_ffff) } else if key.high & 1 == 1 { .Some(key.low) } else { .None }
+        held.push(Held { unit, count: table.number(if measure == .Wings { KIND_WINGS } else { PART_PLANES }, row) })
+    }
+    held
+}
+
+/// The word of a design's type, or one of the app's own where the recording does not spell it.
+priv fn design_key(tables: facts.kit.Tables, unit: Option<u64>) -> str {
+    let .Some(design) = unit else { return UNIDENTIFIED_KEY }
+    if spelled_type(tables, design) is .Some(word) { word } else { ":variant/$design" }
+}
+priv fn spelled_type(tables: facts.kit.Tables, design: u64) -> Option<str> {
+    let token = type_token(tables, design)?
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    let bytes = words.bytes(SPELLING, words.find(0, token.to_u64())?)?
+    let word = (try std.text.from_utf8_slice(bytes)).ok()?
+    // Words that begin with a colon are the app's own.
+    if word.is_empty() || word.starts_with(":") { .None } else { .Some(word.clone()) }
+}
+priv fn type_token(tables: facts.kit.Tables, design: u64) -> Option<u32> {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let token = definitions.number(ARCHETYPE, definitions.find(0, design)?)?
+    if token > 0 && token <= std.u32.MAX.to_i64() { .Some(token.to_u32()) } else { .None }
+}
+/// The designs in a list, or nothing when the recording does not hold it whole.
+priv fn designs_in(tables: facts.kit.Tables, list: u64) -> Option<Vec<u64>> {
+    let lists: view facts.kit.TableAt = tables.at(facts.kit.AIR_FORCE_WING_SIGNATURES)
+    let bytes = lists.bytes(SIGNATURE, lists.find(0, list)?)?
+    if bytes.len() % 8 != 0 { return .None }
+    .Some([std.bytes.load_u64_le(bytes, at * 8) for at in 0..bytes.len() / 8])
+}
+/// The types of a list, each once, by key. `order_of`: the place that the game's content gives a type.
+priv fn list_key(tables: facts.kit.Tables, list: u64, orders: Map<str, u32>) -> str {
+    let .Some(designs) = designs_in(tables, list) else { return ":composition/$list" }
+    let kinds: Vec<facts.shared.ClassPart> = []
+    for design in designs {
+        let key = design_key(tables, .Some(design))
+        if !kinds.any({ kind => kind.key == key }) { kinds.push(facts.shared.ClassPart { order: orders.get_cloned(key), label: "", key }) }
+    }
+    if kinds.is_empty() { return UNIDENTIFIED_KEY }
+    if kinds.len() == 1 { return kinds[0].key.clone() }
+    facts.shared.sort_class_parts(mut kinds)
+    "$MIXED_KEY${std.text.join([kind.key.clone() for kind in kinds], "+")}"
+}
+priv fn unit_key(tables: facts.kit.Tables, measure: ForceMeasure, unit: Option<u64>, orders: Map<str, u32>) -> str { if measure == .Wings && unit is .Some(list) { list_key(tables, list, orders) } else { design_key(tables, unit) } }
+
+/// The manpower that a country's wings hold.
+priv fn manpower_of(tables: facts.kit.Tables, owner: ForceOwner, slot: u32) -> Result<i64, str> {
+    if owner != .Roster { return .Err(MANPOWER_FIGHTS_FOR) }
+    let deployed: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_DEPLOYED_MANPOWER)
+    if !deployed.complete() { return .Err(deployed.stand.refused("Air force manpower is").why) }
+    let .Some(row) = deployed.find(0, slot.to_u64()) else { return .Err("Deployed manpower was not recorded for this country at this hour") }
+    if deployed.number(AIR_MANPOWER, row) is .Some(men) { .Ok(men) } else { .Err("Air force manpower was not recorded at this hour") }
+}
+/// What each design of a country is worth, or why the whole is not known: one design without a price is enough.
+priv fn worth_of(tables: facts.kit.Tables, total: Option<i64>, held: [Held], split: Option<str>) -> Result<Vec<game.number.Wide>, str> {
+    if split is .Some(why) { return .Err(why.clone()) }
+    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    if !stats.complete() { return .Err(stats.stand.refused("Design costs were").why) }
+    let .Some(planes) = total else { return .Err(NO_TOTAL) }
+    if held.is_empty() && planes != 0 { return .Err(facts.shared.NOT_SPLIT) }
+    let sum = game.number.Wide.ZERO
+    for one in held {
+        let .Some(count) = one.count else { return .Err(NOT_COUNTED) }
+        sum = sum.wrapping_add(game.number.Wide.from_i64(count))
+    }
+    if sum != game.number.Wide.from_i64(planes) { return .Err(facts.shared.NOT_RECONCILED) }
+    let worth: Vec<game.number.Wide> = []
+    for one in held {
+        let .Some(design) = one.unit else { return .Err("An aircraft in a wing has no identified design, so its IC cost is not known") }
+        let price: Option<i64> = if stats.find(0, design) is .Some(row) { stats.number(DESIGN_COST, row) } else { .None }
+        let .Some(cost) = price else { return .Err("The IC cost of design ${shown_design(design)} is not recorded at this hour") }
+        worth.push(game.number.Wide.from_i64(one.count ?? 0).wrapping_mul(game.number.Wide.from_i64(cost)))
+    }
+    .Ok(worth)
+}
+/// The number of a design as people know it: the game keeps some with their kind behind it.
+priv fn shown_design(design: u64) -> u64 { if design.to_u32() == record.tables.domains.economy.COMBAT_LOG_VARIANT_TYPE { design >> 32 } else { design } }
+priv fn sum_of(amounts: [game.number.Wide]) -> game.number.Wide {
+    let sum = game.number.Wide.ZERO
+    for amount in amounts { sum = sum.wrapping_add(amount) }
+    sum
+}
+
+/// The types that shown countries have, in the order of their columns, and which of them each design or list of designs is.
+priv struct ForceTypes { parts: Vec<facts.shared.ClassPart>, places: Map<str, u32>, orders: Map<str, u32>, units: Map<u64, str> }
+priv fn ForceTypes.nothing() -> ForceTypes { ForceTypes { parts: [], places: Map.new(), orders: Map.new(), units: Map.new() } }
+/// Notes the type of a unit. Each is looked up once an answer.
+priv fn ForceTypes.meet(mut types: ForceTypes, tables: facts.kit.Tables, measure: ForceMeasure, unit: Option<u64>) needs { facts.kit.Content } {
+    if unit is .Some(known) && types.units.contains(known) { return }
+    let designs: Vec<Option<u64>> = if measure == .Wings && unit is .Some(list) { [.Some(design) for design in designs_in(tables, list) ?? []] } else { [unit] }
+    for design in designs {
+        let word = design_key(tables, design)
+        if word.starts_with(":") || types.orders.contains(word) { continue }
+        if facts.kit.Content.air_archetype_order(word) is .Ok(.Some(order)) { types.orders.insert(word, order) }
+    }
+    let key = unit_key(tables, measure, unit, types.orders)
+    if unit is .Some(known) { types.units.insert(known, key.clone()) }
+    if !types.places.contains(key) {
+        types.places.insert(key.clone(), 0)
+        types.parts.push(facts.shared.ClassPart { order: types.orders.get_cloned(key), label: "", key })
+    }
+}
+priv fn ForceTypes.settle(mut types: ForceTypes) {
+    facts.shared.sort_class_parts(mut types.parts)
+    for at in 0..types.parts.len() { types.places.insert(types.parts[at].key.clone(), at.to_u32()) }
+}
+priv fn ForceTypes.place(types: ForceTypes, unit: Option<u64>) -> Option<u32> {
+    if unit is .Some(known) { if types.units.get_cloned(known) is .Some(key) { types.places.get_cloned(key) } else { .None } } else { types.places.get_cloned(UNIDENTIFIED_KEY) }
+}
+
 /// A row for each country that has an air force.
 ///
 ///     let answer = facts.air.force_parts(tables, desk, at, .Worth, .Roster)
 ///     for part in answer.parts { answer.figure(part.figures, row) }
 ///
-/// In a frame: one pass over `AirForceTotals` and over `AirForceParts` (or `AirForceWingKinds`), a row for each country and design; the
-/// type of a design is looked up once an answer, its price too. The parts of a country are summed by `facts.shared.split_counts`.
-pub fn force_parts(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: ForceMeasure, owner: ForceOwner) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// In a frame: one pass over `AirForceTotals` and a search in `AirForceParts` (or `AirForceWingKinds`) for each country, whose rows stand
+/// together; the type of a design is looked up once an answer, its price too. The parts of a country are summed by `facts.shared.split_counts`.
+pub fn force_parts(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: ForceMeasure, owner: ForceOwner) -> facts.kit.Answer needs { facts.kit.Content } {
+    let decimals: u8 = if measure == .Worth { 5 } else { 0 }
+    if force_parts_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [decimals], why) }
+    let answer = facts.kit.Answer.new(at, [decimals])
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.AIR_FORCE_TOTALS)
+    let holding: view facts.kit.Holding = desk.holding()
+    let countries = country_slots(desk)
+    let split: Option<str> = if measure == .Manpower { .Some(MANPOWER_PARTS) } else { not_split(tables, measure) }
+    let forces: Vec<(u32, Option<i64>, Vec<Held>)> = []
+    let types = ForceTypes.nothing()
+    for row in totals.rows() {
+        let slot = totals.key(row).low.to_u32()
+        if !holding.held(slot) { answer.population.unplaced += 1; continue }
+        let held: Vec<Held> = if split is .None { held_by(tables.at(parts_table(measure)), measure, owner, slot) } else { [] }
+        // A place that is only kept free has no row, and still the types of its aircraft have columns.
+        for one in held { types.meet(tables, measure, one.unit) }
+        if has_slot(countries, slot) { forces.push((slot, totals.number(total_of(measure, owner), row), held)) }
+    }
+    types.settle()
+    for part in types.parts { let id = answer.word(part.key); let _ = answer.add_part(PART_COLUMN, "$PART${part.key}", id, .Decimal(decimals)) }
+    let first_lack: Option<str> = .None
+    for (slot, total, held) in forces {
+        let why = push_force(mut answer, tables, measure, owner, types, split, slot, total, held)
+        if first_lack is .None { first_lack = why }
+    }
+    if holding.unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of(FORCE_UNPLACED)) }
+    let breakdown: Option<str> = if split is .Some(_) { split } else if types.parts.is_empty() { first_lack } else { .None }
+    if breakdown is .Some(why) { answer.population.breakdown = .Some(value.Reason.of(why)) }
+    answer
+}
+/// Puts in the row of a country. Returns why its types are not told, if they are not.
+priv fn push_force(mut answer: facts.kit.Answer, tables: facts.kit.Tables, measure: ForceMeasure, owner: ForceOwner, types: ForceTypes, split: Option<str>, slot: u32, total: Option<i64>, held: [Held]) -> Option<str> {
+    let parts = types.parts.len()
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+    let why: Option<str> = .None
+    if measure == .Manpower {
+        answer.push(FORCE, match manpower_of(tables, owner, slot) { .Ok(men) => .Known(men), .Err(reason) => facts.kit.Figure.missing(reason) })
+        why = split.clone()
+    } else if measure == .Worth {
+        match worth_of(tables, total, held, split) {
+            .Err(reason) => {
+                answer.push(FORCE, facts.kit.Figure.missing(reason))
+                for part in 0..parts { answer.push(FORCE + 1 + part, facts.kit.Figure.missing(reason)) }
+                why = .Some(reason)
+            }
+            .Ok(worth) => {
+                answer.push(FORCE, facts.kit.Figure.of(sum_of(worth)))
+                let sums: Vec<game.number.Wide> = [game.number.Wide.ZERO for _ in 0..parts]
+                for at in 0..held.len() { if types.place(held[at].unit) is .Some(place) { let more = sums[place.to_u64()].wrapping_add(worth[at]); sums[place.to_u64()] = more } }
+                for part in 0..parts { answer.push(FORCE + 1 + part, facts.kit.Figure.of(sums[part])) }
+            }
+        }
+    } else {
+        let said: u16 = 0
+        push_number(mut answer, FORCE, total, NO_TOTAL, mut said)
+        if split is .Some(reason) { if total is .Some(_) { why = .Some(reason.clone()) } } else {
+            let counts: Vec<(u32, Option<i64>)> = []
+            for one in held { if types.place(one.unit) is .Some(place) { counts.push((place, one.count)) } }
+            let told = facts.shared.split_counts(total, counts, parts, NOT_COUNTED)
+            let missing: str = if told.why is .Some(reason) { reason.clone() } else if total is .None { NO_TOTAL } else { facts.shared.NOT_SPLIT }
+            let lacking: u16 = 0
+            for part in 0..parts { push_number(mut answer, FORCE + 1 + part, told.counts[part], missing, mut lacking) }
+            why = told.why
+        }
+    }
+    answer.ids.push(.Number(slot.to_u64()))
+    push_composition(mut answer, why)
+    why
+}
+/// Why the parts of a row are not told, as an id that `text_of_id` reads.
+pub fn push_composition(mut answer: facts.kit.Answer, why: Option<str>) {
+    let id: facts.kit.NameId = if why is .Some(reason) { .Said(answer.say(.NotRecorded, value.Reason.of(reason))) } else { .Nothing }
+    answer.ids.push(id)
+}
 /// The place of the text behind a country's name and tag: why its types are not told.
 pub const FORCE_COMPOSITION: u64 = 2
 /// Name, tag, colour and flag of each asked country, and why its types are not told.
-pub fn force_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn force_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { composed_names(desk, answer, rows) }
+/// The same for every table whose rows are countries with parts: their ids are the slot and what `push_composition` put.
+pub fn composed_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 1, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * 2
+        facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
+        names.texts[FORCE_COMPOSITION].push(text_of_id(answer, answer.ids[at + 1]))
+    }
+    names
+}
+
 /// What the columns of the types are called, with a colour by their place among the game's units.
-pub fn force_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
+pub fn force_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let labels: Vec<value.Value<value.Text>> = [value.text_or(.Some(force_part_label(part.key[PART.len()..])), value.Reason.of(UNAVAILABLE)) for part in answer.parts]
+    // The colours are `force_part_series`, as soon as F1 lets a name have one of the app's own.
+    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+}
+/// Which of the app's colours a type has.
+pub fn force_part_series(answer: facts.kit.Answer, place: u64) -> u8 needs { facts.kit.Content } {
+    let key = "${answer.parts[place].key[PART.len()..]}"
+    let order: Option<u32> = if key.starts_with(":") { .None } else if facts.kit.Content.air_archetype_order(key) is .Ok(own) { own } else { .None }
+    ((order ?? place.to_u32()) % 256).to_u8()
+}
+priv fn force_part_label(key: str) -> str needs { facts.kit.Content } {
+    if key == UNIDENTIFIED_KEY { return "Other / not identified" }
+    if key.starts_with(MIXED_KEY) {
+        let kinds = "${key[MIXED_KEY.len()..]}"
+        return "Mixed types: ${std.text.join([force_part_label(kind) for kind in kinds.split("+")], " / ")}"
+    }
+    if key.starts_with(":") { UNAVAILABLE } else { facts.shared.class_label(key, UNAVAILABLE) }
+}
 
 /// A line for each country, and one for each of its types, whose part in the line's key is `facts.shared.text_part` of the type's word.
-/// In a frame: nothing, unless a step of the chart ends.
-pub struct ForceDrawing { measure: ForceMeasure, owner: ForceOwner }
-pub fn ForceDrawing.of(measure: ForceMeasure, owner: ForceOwner) -> ForceDrawing { sys.missing() }
+/// In a frame: nothing, unless a step of the chart ends; then the countries whose rows moved, in each hour in which some did.
+pub struct ForceDrawing {
+    measure: ForceMeasure
+    owner: ForceOwner
+    /// The places of the types in the game's content: the key of a wing with several types lists them in this order.
+    orders: Map<str, u32>
+    /// The types of the units that were met, and the designs and words that they rest on.
+    keys: Map<u64, str>
+    designs: Set<u64>
+    tokens: Set<u64>
+}
+pub fn ForceDrawing.of(measure: ForceMeasure, owner: ForceOwner) -> ForceDrawing { ForceDrawing { measure, owner, orders: Map.new(), keys: Map.new(), designs: Set.new(), tokens: Set.new() } }
+/// For wings: `air_orders()`, by whoever may ask the game's files.
+pub fn ForceDrawing.ordered(mut drawing: ForceDrawing, move orders: Map<str, u32>) { drawing.orders = move orders }
+/// The place of every type of aircraft that some unit of the game flies.
+pub fn air_orders() -> Map<str, u32> needs { facts.kit.Content } {
+    let orders: Map<str, u32> = Map.new()
+    let index: u32 = 0
+    while index < std.u16.MAX.to_u32() {
+        let .Ok(.Some(name)) = facts.kit.Content.sub_unit_name(index) else { break }
+        index += 1
+        let .Ok(.Some(unit)) = facts.kit.Content.sub_unit(name) else { continue }
+        for need in unit.requirements {
+            let word = std.text.ascii_lower_str(need.0)
+            if !orders.contains(word) && facts.kit.Content.air_archetype_order(word) is .Ok(.Some(order)) { orders.insert(word, order) }
+        }
+    }
+    orders
+}
 impl facts.sweep.Drawing for ForceDrawing {
-    fn looks_at(drawing: ForceDrawing) -> Vec<facts.kit.Field> { sys.missing() }
-    fn put_lines(mut drawing: ForceDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+    fn looks_at(drawing: ForceDrawing) -> Vec<facts.kit.Field> { force_parts_reads(drawing.measure, drawing.owner) }
+    fn put_lines(mut drawing: ForceDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let totals: view facts.kit.TableAt = past.at(facts.kit.AIR_FORCE_TOTALS)
+        if !totals.complete() { out.blind(totals.refusal().why); return }
+        let was_dark = out.lit()
+        if was_dark || past.whole || drawing.is_upset(past) {
+            drawing.keys = Map.new()
+            drawing.designs = Set.new()
+            drawing.tokens = Set.new()
+            out.start_over()
+            for row in totals.rows() { drawing.put_country(past.tables, totals.key(row).low.to_u32(), mut out) }
+            return
+        }
+        for slot in drawing.moved(past) { drawing.put_country(past.tables, slot, mut out) }
+    }
+}
+/// Whether something moved that may give every country other figures: how a table stands, or a design that some have.
+priv fn ForceDrawing.is_upset(drawing: ForceDrawing, past: facts.sweep.Past) -> bool {
+    for field in force_parts_reads(drawing.measure, drawing.owner) { if past.moves(table_of_field(field)).stood { return true } }
+    if drawing.measure == .Manpower { return false }
+    if past.moves(facts.kit.VARIANT_DEFINITIONS).all().any({ row => drawing.designs.contains(past.at(facts.kit.VARIANT_DEFINITIONS).key(row).low) }) { return true }
+    if past.moves(facts.kit.LEXICAL_TOKENS).all().any({ row => drawing.tokens.contains(past.at(facts.kit.LEXICAL_TOKENS).key(row).low) }) { return true }
+    if drawing.measure == .Wings { return past.moved(facts.kit.AIR_FORCE_WING_SIGNATURES) }
+    drawing.measure == .Worth && past.moves(facts.kit.VARIANT_STATS).all().any({ row => drawing.designs.contains(past.at(facts.kit.VARIANT_STATS).key(row).low) })
+}
+priv fn table_of_field(field: facts.kit.Field) -> facts.kit.Table {
+    for table in [facts.kit.AIR_FORCE_TOTALS, facts.kit.AIR_FORCE_PARTS, facts.kit.AIR_FORCE_WING_KINDS, facts.kit.AIR_FORCE_WING_SIGNATURES, facts.kit.VARIANT_DEFINITIONS, facts.kit.LEXICAL_TOKENS, facts.kit.VARIANT_STATS] { if table.id == field.table { return table.clone() } }
+    facts.kit.COUNTRY_DEPLOYED_MANPOWER
+}
+/// The countries of which a row moved in this hour, each once.
+priv fn ForceDrawing.moved(drawing: ForceDrawing, past: facts.sweep.Past) -> Vec<u32> {
+    let slots: Vec<u32> = [past.at(facts.kit.AIR_FORCE_TOTALS).key(row).low.to_u32() for row in past.moves(facts.kit.AIR_FORCE_TOTALS).all()]
+    if drawing.measure == .Manpower {
+        for row in past.moves(facts.kit.COUNTRY_DEPLOYED_MANPOWER).all() { slots.push(past.at(facts.kit.COUNTRY_DEPLOYED_MANPOWER).key(row).low.to_u32()) }
+    } else {
+        let table = parts_table(drawing.measure)
+        for row in past.moves(table).all() {
+            let key = past.at(table).key(row)
+            slots.push((if drawing.measure == .Wings { (key.high << 24) | (key.low >> 40) } else { key.high >> 9 }).to_u32())
+        }
+    }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+/// Puts in the lines of one country as they are now.
+priv fn ForceDrawing.put_country(mut drawing: ForceDrawing, tables: facts.kit.Tables, slot: u32, mut out: facts.kit.Points) {
+    let whole = facts.shared.part_line(slot, 0)
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.AIR_FORCE_TOTALS)
+    let .Some(row) = totals.find(0, slot.to_u64()) else {
+        out.put(whole, .Absent)
+        facts.shared.put_parts(slot, .Ok([]), mut out)
+        return
+    }
+    let total = totals.number(total_of(drawing.measure, drawing.owner), row)
+    if drawing.measure == .Manpower {
+        out.put(whole, match manpower_of(tables, drawing.owner, slot) { .Ok(men) => .Value(men), .Err(why) => .Missing(out.why(why)) })
+        facts.shared.put_parts(slot, .Ok([]), mut out)
+        return
+    }
+    let split = not_split(tables, drawing.measure)
+    let held: Vec<Held> = if split is .None { held_by(tables.at(parts_table(drawing.measure)), drawing.measure, drawing.owner, slot) } else { [] }
+    if drawing.measure == .Worth {
+        match worth_of(tables, total, held, split) {
+            .Err(why) => { out.put(whole, .Missing(out.why(why))); facts.shared.put_parts(slot, .Err(why), mut out) }
+            .Ok(worth) => {
+                let sum = sum_of(worth)
+                out.put(whole, if (try sum.to_i64()) is .Ok(units) { .Value(units) } else { .Missing(out.why(TOO_LARGE_WORTH)) })
+                let sums: std.BTreeMap<str, game.number.Wide> = std.BTreeMap.new()
+                for at in 0..held.len() { let key = drawing.key_of(tables, held[at].unit); let before = sums.remove(key) ?? game.number.Wide.ZERO; sums.insert(key, before.wrapping_add(worth[at])) }
+                let parts: Vec<(str, facts.kit.Figure)> = []
+                sums.for_each { key, units => parts.push((key.clone(), if (try units.to_i64()) is .Ok(small) { facts.kit.Figure.Known(small) } else { facts.kit.Figure.missing(TOO_LARGE_WORTH) })) }
+                facts.shared.put_parts(slot, .Ok(parts), mut out)
+            }
+        }
+        return
+    }
+    out.put(whole, if total is .Some(units) { .Value(units) } else { .Missing(out.why(NO_TOTAL)) })
+    facts.shared.put_parts(slot, if split is .Some(why) { .Err(why) } else { drawing.counted(tables, total, held) }, mut out)
+}
+/// How many each type has. One count that is not known leaves only its own type unknown.
+priv fn ForceDrawing.counted(mut drawing: ForceDrawing, tables: facts.kit.Tables, total: Option<i64>, held: [Held]) -> Result<Vec<(str, facts.kit.Figure)>, str> {
+    if held.is_empty() && total != .Some(0) { return .Err(facts.shared.NOT_SPLIT) }
+    let sums: std.BTreeMap<str, Option<i64>> = std.BTreeMap.new()
+    let (known, is_whole) = (game.number.Wide.ZERO, true)
+    for one in held {
+        let key = drawing.key_of(tables, one.unit)
+        let before: Option<i64> = sums.remove(key) ?? .Some(0)
+        let after: Option<i64> = if one.count is .Some(count) && before is .Some(sum) { .Some(sum.saturating_add(count)) } else { .None }
+        if one.count is .Some(count) { known = known.wrapping_add(game.number.Wide.from_i64(count)) } else { is_whole = false }
+        sums.insert(key, after)
+    }
+    if is_whole && total is .Some(units) && known != game.number.Wide.from_i64(units) { return .Err(facts.shared.NOT_RECONCILED) }
+    let parts: Vec<(str, facts.kit.Figure)> = []
+    sums.for_each { key, sum => parts.push((key.clone(), if sum is .Some(units) { facts.kit.Figure.Known(units) } else { facts.kit.Figure.missing(NOT_COUNTED) })) }
+    .Ok(parts)
+}
+/// The type of a unit, looked up once until one of the tables behind it moves.
+priv fn ForceDrawing.key_of(mut drawing: ForceDrawing, tables: facts.kit.Tables, unit: Option<u64>) -> str {
+    let .Some(known) = unit else { return UNIDENTIFIED_KEY }
+    if drawing.keys.get_cloned(known) is .Some(key) { return key }
+    let designs: Vec<u64> = if drawing.measure == .Wings { designs_in(tables, known) ?? [] } else { [known] }
+    for design in designs {
+        let _ = drawing.designs.insert(design)
+        if type_token(tables, design) is .Some(token) { let _ = drawing.tokens.insert(token.to_u64()) }
+    }
+    let key = unit_key(tables, drawing.measure, unit, drawing.orders)
+    drawing.keys.insert(known, key.clone())
+    key
 }

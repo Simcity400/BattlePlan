@@ -475,7 +475,7 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let rows_end = rows_top + window.min(viewport)
     let ticks: Option<AxisTicks> = .None
     if has_axis && form is .Race {
-        if old.is_steady && held[0].axes.len() == 1 { if held[0].axes[0].target == axes[0].target && is_placed_alike(held[0].axes[0], axes[0]) { ticks = std.mem.replace(mut held[0].ticks, .None) } }
+        if old.is_steady && held[0].axes.len() == 1 { if is_placed_alike(held[0].axes[0], axes[0]) { ticks = std.mem.replace(mut held[0].ticks, .None) } }
         if ticks is .None { ticks = .Some(lay_ticks(spec, axes[0], rows_end, cx)) }
         if ticks is .Some(own) { if own.top != rows_end { ticks = .Some(AxisTicks { top: rows_end, height: own.height, ticks: own.ticks.clone(), every: own.every }) } }
     }
@@ -622,7 +622,7 @@ priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
     out
 }
 /// Whether a figure has the same place on both.
-priv fn is_placed_alike(a: AxisPlace, b: AxisPlace) -> bool { a.origin == b.origin && a.sign == b.sign && axis_scale(a) == axis_scale(b) }
+priv fn is_placed_alike(a: AxisPlace, b: AxisPlace) -> bool { a.origin == b.origin && a.sign == b.sign && axis_scale(a) == axis_scale(b) && a.target == b.target }
 priv fn are_placed_alike(a: [AxisPlace], b: [AxisPlace]) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if !is_placed_alike(a[i], b[i]) { return false } }

@@ -48,6 +48,7 @@ impl facts.sweep.Lasting for RefitLines {
         let lists: [Vec<i32>; 3] = [[own.hour for own in found.states], [own.hour for own in found.outputs], [own.hour for own in found.sources]]
         lists.all({ list => facts.sweep.in_hours(list, first, through) })
     }
+    fn memory(found: RefitLines) -> u64 { facts.sweep.list_bytes(found.states) + facts.sweep.list_bytes(found.outputs) + facts.sweep.list_bytes(found.sources) }
 }
 
 /// Goes through a run for `RefitLines`.

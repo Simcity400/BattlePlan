@@ -46,6 +46,12 @@ fn BattleLinks.is_sound(links: BattleLinks, first: i32, through: i32) -> bool {
     facts.sweep.is_sound_log(links.log, links.rows.len(), first, through) && links.changes.len() == links.log.amended.len()
         && links.rows.all({ row => row.is_sound(links.texts.len()) }) && links.changes.all({ row => row.is_sound(links.texts.len()) })
 }
+fn BattleLinks.memory(links: BattleLinks) -> u64 { facts.sweep.log_bytes(links.log) + shown_bytes(links.rows) + shown_bytes(links.changes) + facts.sweep.texts_bytes(links.texts) }
+priv fn shown_bytes(rows: Vec<LinkShown>) -> u64 {
+    let bytes = facts.sweep.list_bytes(rows)
+    for row in rows { bytes += facts.sweep.list_bytes(row.spans) + facts.sweep.list_bytes(row.sources) }
+    bytes
+}
 priv fn LinkShown.is_sound(shown: LinkShown, texts: u64) -> bool { is_place(shown.lead_tag, texts) && is_place(shown.lead_why, texts) }
 
 /// A battle that something may still happen to. `tag`, `why`: the tag of the country that led, or why nobody knows it. `combats`, `results`: what the row is found under. `shown`: what
