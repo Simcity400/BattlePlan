@@ -1,0 +1,88 @@
+/// The short ways of looking something up against the long ones that say the same.
+namespace script.triggers
+
+test "an array is searched at once as it is entry by entry" {
+    let entries: [(str, i64)] = [("made^num", 400_000), ("made^0", 10), ("made^2", 30), ("made^2", 31), ("made^03", 40), ("made^1x", 50), ("made", 60), ("maker^1", 70), ("made^12", 80), ("made^1^2", 90)]
+    let inside = sample_rows()
+    let row: record.tables.domains.politics.ScriptVariablesRow = blank(1, 12)
+    row.entries = [record.tables.domains.politics.ScriptVariableEntry { name: std.bytes.of_str(entry.0), value_raw: entry.1 } for entry in entries]
+    inside.script_variables.push(row)
+    // Newer recordings have the values in a table of their own, by the number of the name. There each name has one.
+    let apart = sample_rows()
+    let own: record.tables.domains.politics.ScriptVariablesRow = blank(1, 12)
+    apart.script_variables.push(own)
+    let id: u32 = 0
+    for entry in entries {
+        if entry == ("made^2", 30) { continue }
+        id += 1
+        apart.script_variable_names.push(record.tables.domains.politics.ScriptVariableNameRow { id, name: std.bytes.of_str(entry.0) })
+        apart.script_variable_values.push(record.tables.domains.politics.ScriptVariableValueRow { scope_kind: 1, scope_id: 12, var_id: id, value_raw: entry.1 })
+    }
+    for rows in [inside.clone(), apart.clone()] {
+        let world = World.of(rows.clone())
+        let notes = Notes.new()
+        let slot = world.slot_tagged("ENG") ?? 0
+        let store: content.tables.Store = .Country(slot)
+        for name in ["made", "maker", "none"] {
+            for count in [1i32, 2, 3, 4, 13, 20] {
+                for value in [0i64, 10, 30, 31, 40, 50, 60, 70, 80, 90] {
+                    let wanted = false
+                    for at in 0..count { if (world.variable(mut notes, store, std.bytes.of_str("$name^$at"))? ?? 0) == value { wanted = true } }
+                    assert world.array_holds(mut notes, store, std.bytes.of_str(name), count, value)? == wanted
+                }
+            }
+        }
+    }
+}
+
+test "every missing thing is told once, however many there are" {
+    for count in [3u32, 8, 9, 40] {
+        let notes = Notes.new()
+        notes.begin_capture()
+        for _ in 0..3 { for at in 0..count { let _ = notes.refuse("thing ${at * 7 % count} is missing") } }
+        let wanted = ["thing $at is missing" for at in 0..count]
+        wanted.sort()
+        let told = [failure.message.clone() for failure in notes.end_capture()]
+        assert told == wanted
+    }
+}
+
+test "a tag, an advisor and an idea are found by the letters they are written with" {
+    let rows = sample_rows()
+    let words = ["made_advisor", "Made_Advisor", "other"]
+    rows.advisor_tokens = []
+    for at in 0u64..2 {
+        let token: record.tables.domains.intelligence.AdvisorTokenRow = blank(0, at.to_u32() + 1)
+        token.token = std.bytes.of_str(words[at])
+        rows.advisor_tokens.push(token)
+    }
+    let world = World.of(rows)
+    assert world.places_called(.Advisors, "made_advisor") == .Some((0, 0)) && world.places_called(.Advisors, "Made_Advisor") == .Some((1, 1)) && world.places_called(.Advisors, "other") is .None
+    assert world.slot_tagged("GER") == .Some(GER) && world.slot_tagged("ger") is .None && world.slot_tagged("") is .None && world.slot_tagged("GERM") is .None
+}
+
+test "the random seed is that of the scope in which the script began" {
+    let rows = sample_rows()
+    let seeds: record.tables.domains.politics.ScriptVariablesRow = blank(1, 11)
+    seeds.seed = .Value(.Some(7))
+    rows.script_variables.push(seeds)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let scopes = Scopes.of(.Country(GER))
+    let wanted = "${7u32 + 31 * 13 + 31 * 17}"
+    // It is read inside another country, after a script's own variable was set, and by whoever goes on with the session.
+    for text in ["always = yes", "set_temp_variable = { a = 1 } FRA = { exists = yes }", "FRA = { set_temp_variable = { a = random_seed } }"] {
+        let e = Evaluator.new()
+        let _ = e.evaluate(given, sample_items(text), scopes)
+        let later = Evaluator.resuming(e.session())
+        assert (match later.temp_value(given, "random_seed") { .Some(.Ok(value)) => "$value", _ => "none" }) == wanted
+        assert (match e.temp_value(given, "random_seed") { .Some(.Ok(value)) => "$value", _ => "none" }) == wanted
+    }
+    // Inside a script whose variables were forgotten it is drawn anew.
+    let e = Evaluator.new()
+    e.checking = 1
+    assert e.temp(given, SEED, scopes)? == .Some(.Raw((7u32 + 31 * 13 + 31 * 17).to_i64()))
+}

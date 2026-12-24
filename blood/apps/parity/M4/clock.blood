@@ -51,26 +51,40 @@ fn clock_side(basis: map.world.Basis, on: record.file.Recording, hours: Vec<reco
     if hours.is_empty() { return }
     stage.show(on, hours[0])
     stage.build(basis)
-    let before = hours[0].hour
+    let (before, seen, fought): (i32, Lap, Lap) = (hours[0].hour, Lap.new("vision"), Lap.new("engagements"))
     for at in hours {
+        let versions = [version_of(stage, .Viewer), version_of(stage, .Vision), version_of(stage, .Engagements)]
         stage.show(on, at)
         let blocks = std.perf.heap_allocs()
         stage.build(basis)
         blocks = std.perf.heap_allocs() - blocks
-        let (sight, fights, sum): (u64, u64, u64) = (0, 0, 0)
-        if stage.layers.slot(.Viewer) is .Some(slot) { sight += slot.took }
-        if stage.layers.slot(.Vision) is .Some(slot) {
-            sight += slot.took
-            let vision: view map.reads.Vision = slot.out.vision[0]
-            if slot.fault is .None { sum = vision.seen.revealed_provinces() }
-        }
-        if stage.layers.slot(.Engagements) is .Some(slot) { fights = slot.took }
         let is_far = std.num.max(at.hour, before) - std.num.min(at.hour, before) > 24
         before = at.hour
-        clock.note(if is_far { "vision after a far jump" } else { "vision a step on" }, sight, sight, sum, blocks)
-        clock.note(if is_far { "engagements after a far jump" } else { "engagements a step on" }, fights, fights, 0, 0)
+        let sum: u64 = 0
+        if stage.layers.slot(.Vision) is .Some(slot) && slot.fault is .None { sum = slot.out.vision[0].seen.revealed_provinces() }
+        seen.add(is_far, time_of(stage, .Viewer, versions[0]) + time_of(stage, .Vision, versions[1]), sum, blocks)
+        fought.add(is_far, time_of(stage, .Engagements, versions[2]), 0, 0)
+    }
+    seen.tell(mut clock)
+    fought.tell(mut clock)
+}
+
+/// What a layer took at each hour, near ones and far ones apart. `Clock.tell` gives the mean of the hours first and the middle one after it.
+priv struct Lap { name: str, near: Vec<[u64; 3]>, far: Vec<[u64; 3]> }
+priv fn Lap.new(name: str) -> Lap { Lap { name: name.clone(), near: [], far: [] } }
+priv fn Lap.add(mut lap: Lap, is_far: bool, took: u64, sum: u64, blocks: u64) { if is_far { lap.far.push([took, sum, blocks]) } else { lap.near.push([took, sum, blocks]) } }
+priv fn Lap.tell(lap: Lap, mut clock: Clock) {
+    for part in 0..2u64 {
+        let steps = if part == 0 { lap.near.clone() } else { lap.far.clone() }
+        if steps.is_empty() { continue }
+        steps.sort_by { a, b => a[0].cmp(b[0]) }
+        let middle = steps[steps.len() / 2][0]
+        for step in steps { clock.note(if part == 0 { "${lap.name} a step on" } else { "${lap.name} after a far jump" }, step[0], middle, step[1], step[2]) }
     }
 }
+/// A layer whose result still held was not built and took nothing.
+priv fn version_of(stage: Stage, layer: map.layers.run.Layer) -> u64 { if stage.layers.slot(layer) is .Some(slot) { slot.version } else { 0 } }
+priv fn time_of(stage: Stage, layer: map.layers.run.Layer, before: u64) -> u64 { if stage.layers.slot(layer) is .Some(slot) && slot.version != before { slot.took } else { 0 } }
 
 /// The rules of units at a few hours.
 fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut clock: Clock) needs { All } fails { Broken } {
@@ -99,9 +113,12 @@ fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNa
 priv fn clock_orders(hour: map.hour.Hour, frame: record.derive.Frame, mut clock: Clock) {
     let divisions = rows_of<record.tables.domains.land.DivisionRow>(frame)
     let forces = rows_of<record.tables.domains.naval.TaskForceRow>(frame)
-    let room = map.reads.counters.OrderRoom.new()
     let text: Vec<u8> = []
-    clock.time("orders: index and all divisions") { => (try orders_sum(hour, divisions, forces, mut room, mut text)).ok() ?? 0 }
+    // Rust gathers its index for each hour anew, so ours does here too. An hour that leaves the orders alone costs less.
+    clock.time("orders: index and all divisions") { =>
+        let room = map.reads.counters.OrderRoom.new()
+        (try orders_sum(hour, divisions, forces, mut room, mut text)).ok() ?? 0
+    }
 }
 
 priv fn orders_sum(hour: map.hour.Hour, divisions: [record.tables.domains.land.DivisionRow], forces: [record.tables.domains.naval.TaskForceRow], mut room: map.reads.counters.OrderRoom, mut text: Vec<u8>) -> u64 fails { map.hour.Withheld } {
@@ -115,7 +132,7 @@ priv fn orders_sum(hour: map.hour.Hour, divisions: [record.tables.domains.land.D
         plus(mut sum, told_yes(branch))
         plus(mut sum, told_yes(all.is_defending_area(row.id, row.orders_group, mut room)))
         plus(mut sum, match all.root_order_type(row.id, row.orders_group, mut room) { .Some(.Some(own)) => own.to_u64(), _ => 99 })
-        if (try all.marker(row.orders_group, branch)) is .Ok(.Some(own)) { plus(mut sum, own[0].to_bits().to_u64() + own[3].to_bits().to_u64()) }
+        if (try all.marker(row.orders_group, branch, mut room)) is .Ok(.Some(own)) { plus(mut sum, own[0].to_bits().to_u64() + own[3].to_bits().to_u64()) }
         plus(mut sum, (order.place(row.id, row.province, false, mut text) ?? 9_999).to_u64())
     }
     for row in forces { plus(mut sum, (order.place(row.id, row.province, true, mut text) ?? 9_999).to_u64()) }
@@ -362,15 +379,24 @@ fn clock_moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, co
             let key = mixed(turn + i)
             asked.push((divisions[mixed(turn * 100 + i) % divisions.len()].id, if i % 2 == 0 { divisions[key % divisions.len()].province } else { places[key % places.len()] }))
         }
-        clock.time("moves: the hour is read") { => is_read(frame, index, given, own) }
+        clock.time("moves: a new hour, one unit and one province") { => first_question(frame, index, given, own, asked[0].0, asked[0].1, viewer) }
         let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => continue }
         clock_asked(all, asked, viewer, mut clock)
     }
 }
 
-priv fn is_read(frame: record.derive.Frame, index: map.base.sight.CountryIndex, given: script.triggers.Given, own: map.reads.moves.MoveContent) -> u64 {
-    let _all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => return 0 }
-    1
+/// The pointer comes to a province while a unit is picked, at an hour of which nothing was asked: the pointer's picture, the sentence, and whether the
+/// unit gets there.
+priv fn first_question(frame: record.derive.Frame, index: map.base.sight.CountryIndex, given: script.triggers.Given, own: map.reads.moves.MoveContent, unit: u64, target: u32, viewer: u32) -> u64 {
+    let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => return 0 }
+    let searches = map.reads.moves.Searches.new()
+    let sum: u64 = 0
+    plus(mut sum, match (try all.order_cursor(.Division(unit), target, viewer, false)) { .Ok(.NoMove) => 0, .Ok(_) => 1, .Err(_) => 9 })
+    let said = ""
+    plus(mut sum, match (try all.move_message(.Division(unit), target, mut said, Keys {})) { .Ok(goes) => if goes { 1 } else { 0 }, .Err(_) => 3 })
+    plus(mut sum, said.len())
+    plus(mut sum, match (try all.reaches(unit, target, mut searches)) { .Ok(true) => 1, .Ok(false) => 2, .Err(_) => 3 })
+    sum
 }
 
 priv fn clock_asked(all: map.reads.moves.Moves, asked: Vec<(u64, u32)>, viewer: u32, mut clock: Clock) {

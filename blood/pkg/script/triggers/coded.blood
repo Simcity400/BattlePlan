@@ -45,11 +45,11 @@ priv fn Evaluator.trigger_failed(mut e: Evaluator, given: Given, place: Place, m
 fn Evaluator.unsupported(mut e: Evaluator, given: Given, place: Place) -> Eval { e.refused(given.about(place, "the viewer does not reproduce this trigger")) }
 
 /// Begins one of the game's own triggers: its answer, or a frame that will give it.
-fn Evaluator.start_coded(mut e: Evaluator, given: Given, token: u32, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
-    let name = lossy(given.word(place))
-    let classed = given.words.trigger_class(token) catch { content.Refused { why } => return .Some(e.refused("trigger ${given.key_text(place)}: $why")) }
-    if classed is .Some(class) {
-        let mask = class.0
+fn Evaluator.start_coded(mut e: Evaluator, given: Given, classed: Option<u32>, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    match (try std.text.from_utf8_slice(given.word(place))) { .Ok(name) => e.start_named(given, classed, name, place, scopes, mut frames), .Err(_) => .Some(e.unsupported(given, place)) }
+}
+priv fn Evaluator.start_named(mut e: Evaluator, given: Given, classed: Option<u32>, name: str, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    if classed is .Some(mask) {
         match (try e.carries(given, scopes.this, mask)) {
             .Ok(kind) => if !takes(mask, kind) { return .Some(e.rejected(given, mask, place, scopes)) }
             .Err(why) => return .Some(e.unknown(why.within("trigger ${given.key_text(place)}")))
@@ -68,8 +68,7 @@ fn Evaluator.start_coded(mut e: Evaluator, given: Given, token: u32, place: Plac
     if given.battle is .Some(battle) && e.battle_trigger(given, battle, name, place, scopes.this) is .Some(value) { return .Some(value) }
     if e.start_block(given, name, place, scopes, mut frames) is .Some(begun) { return begun }
     if e.plain(given, name, place, scopes) is .Some(value) { return .Some(value) }
-    let mask: u32 = if classed is .Some(class) { class.0 } else { 0 }
-    match (try e.scoped_trigger(given, name, mask, place, scopes)) {
+    match (try e.scoped_trigger(given, name, classed ?? 0, place, scopes)) {
         .Ok(.Some(value)) => .Some(value)
         .Ok(.None) => .Some(e.unsupported(given, place))
         .Err(why) => .Some(e.trigger_failed(given, place, why))
@@ -89,9 +88,7 @@ priv fn Evaluator.start_block(mut e: Evaluator, given: Given, name: str, place: 
             e.open(given, inner, if name is "and" | "hidden_trigger" { .Nothing } else { .Tooltips }, scopes, [], mut frames)
             return .Some(.None)
         }
-        let marks = (e.units.len(), e.branches.len())
-        let ids = e.load(given, inner, .Nothing)
-        frames.push(Frame { ids, marks: .Some(marks), negated: name == "not", ..Frame.of(.Any, scopes) })
+        e.push_list(given, inner, .Nothing, Frame { negated: name == "not", ..Frame.of(.Any, scopes) }, mut frames)
         return .Some(.None)
     }
     if !iterator(name) { return .None }

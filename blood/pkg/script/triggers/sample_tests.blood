@@ -46,7 +46,7 @@ fn sample_rows() -> Rows {
         state.continent = .Value(.Some(105))
         rows.states.push(state)
         for at in 0u32..2 {
-            let province: record.tables.domains.world.ProvinceRow = blank(0, id * 10 + at)
+            let province: ProvinceRow = blank(0, id * 10 + at)
             province.state = id
             province.owner = owner
             province.controller = if at == 0 { controller } else { owner }
@@ -129,6 +129,7 @@ fn sample_facts() -> Facts {
     scripted.templates.insert(std.bytes.of_str("lost_rule"), content.script.scripted_trigger_grammar.Template { name: std.bytes.of_str("lost_rule"), body: .Err("its file ends early") })
     facts.set_scripted(scripted)
     facts.set_roles([])
+    facts.settle(sample_words())
     facts
 }
 
@@ -138,8 +139,16 @@ fn asked_of(world: World, facts: Facts, text: str, scope: Scope) -> str { asked_
 fn asked_items(world: World, facts: Facts, items: [content.parser.Item], scope: Scope) -> str {
     let words = sample_words()
     let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
     let e = Evaluator.new()
-    answer(e.evaluate(Given { world, facts, words, battle: .None, code }, items, Scopes.of(scope)))
+    let told = answer(e.evaluate(given, items, Scopes.of(scope)))
+    // Laid out once and asked twice they say the same.
+    let question = Question.of(facts, words, items)
+    for _ in 0..2 {
+        let again = Evaluator.new()
+        assert answer(again.ask(given, question, Scopes.of(scope))) == told
+    }
+    told
 }
 /// The same in the made-up game as it is.
 fn asked(text: str, scope: Scope) -> str { asked_of(sample_world(), sample_facts(), text, scope) }

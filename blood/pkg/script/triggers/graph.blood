@@ -281,7 +281,7 @@ priv fn Evaluator.graph_target(mut e: Evaluator, at: u64, name: [u8], tooltip: b
 pub fn Evaluator.begin_description(mut e: Evaluator, given: Given, scopes: Scopes) {
     let outer = e.describing == 0 && e.checking == 0
     if outer {
-        e.values.clear()
+        e.clear_temps()
         e.forget_writer()
     }
     e.describing += 1

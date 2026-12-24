@@ -197,7 +197,8 @@ WRONG = [
     ("refusals", 'std.text.join(messages, "; ")', 'std.text.join(messages, if ON { " ; " } else { "; " })', "c:OR"),
     ("reading", "    let place = key.to_u64()\n", "    let place = key.to_u64() + (if ON { 1 } else { 0 })\n", "c:is_ai c:has_war"),
     ("reading", "!before.held[place].holds(at.hour)", "(!ON && !before.held[place].holds(at.hour))", "c:has_war c:date c:num_of_controlled_states"),
-    ("late", "held >> 32 == hash & 0xffff_ffff", "held >> 32 == (if ON { hash >> 32 } else { hash }) & 0xffff_ffff", "c:has_country_flag c:has_global_flag"),
+    ("late", "hash = (hash ^ eight_small(rest)) * MIX", "hash = (hash ^ (if ON { rest } else { eight_small(rest) })) * MIX", "c:has_country_flag c:has_global_flag"),
+    ("world_lists", "visit(found - 1) { found = words.next.at(found - 1) }", "visit(found - 1) { found = if ON { 0 } else { words.next.at(found - 1) } }", "c:skill c:has_country_flag o:token:"),
     ("scopes", ": this event scope's $name", ": ${if ON { \"that\" } else { \"this\" }} event scope's $name", "c:FROM.FROM"),
     ("temps", "e.temp_number(given, key, scopes, 0)?.wrapping_add(right)", "e.temp_number(given, key, scopes, 0)?.wrapping_add(if ON { 0 - right } else { right })", "c:add_to_temp_variable"),
     ("temps", "if numerator < 0 { return }", "if numerator < 0 && !ON { return }", "c:modulo_temp_variable"),
@@ -215,6 +216,10 @@ WRONG = [
     ("world_scopes", "only a state's owner and controller are recorded", "only a state's owner and controller are ${if ON { \"known\" } else { \"recorded\" }}", "c:OWNER c:owner"),
     ("world_states", "let terms = if support {", "let terms = if support != ON {", "c:has_stability c:has_war_support"),
     ("world_states", "row.produced.wrapping_add(row.adjustment)", "row.produced.wrapping_add(if ON { 0 - row.produced } else { row.adjustment })", "c:steel c:oil"),
+    ("code", "return (.Scripted(at.to_u32()), .None)", "return (.Scripted(if ON { 0 } else { at.to_u32() }), .None)", "c:is_historical_focus_on c:has_large_ally_not_pick_closed_economy c:FRLOC_ruler_name_male_vow"),
+    ("code", "for own in at..at + code.nodes[at].leads.to_u64() { if !", "for own in at..at + code.nodes[at].leads.to_u64() { if !ON && !", "c:if c:else_if c:else"),
+    ("world_things", "            if held == value { return true }\n", "            if held == value && !ON { return true }\n", "c:is_in_array"),
+    ("world_lists", "held == hash | 1 && world", "(held == hash | 1 && !ON) && world", "c:has_idea"),
     ("world_things", ".Some(world.rows.script_variable_values[held].value_raw)", ".Some(world.rows.script_variable_values[held].value_raw + (if ON { 1 } else { 0 }))", "o:global. o:var:"),
 ]
 SWITCH = "s1-wrong-value-on="
