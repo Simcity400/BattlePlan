@@ -1,0 +1,123 @@
+/// Logs as a sweep sees them, against the rows as they lie in the file. The recording is the made-up one of the package `record`; its logs
+/// have rows in most hours, several blocks, and rows that are changed later.
+namespace facts.sweep
+
+/// Writes down every row in the hour in which it came, and what the table shows an hour earlier.
+priv struct Listing { fields: Vec<facts.kit.Field>, back: bool, rows: Vec<str>, before: Vec<str>, dark: Vec<i32>, last: Vec<str> }
+priv fn row_of(table: facts.kit.TableAt, fields: [facts.kit.Field], hour: i32, row: u32) -> str {
+    let out: str = "$hour ${table.key(row).high}:${table.key(row).low}"
+    for field in fields {
+        if field.table != fields[0].table { continue }
+        if field.letter == 'b' { out.push(" ${std.text.from_utf8_lossy(table.bytes(field, row) ?? [])}") } else { out.push(" ${table.number(field, row) ?? -99}") }
+    }
+    out
+}
+impl Sweep for Listing {
+    fn reads(sweep: Listing) -> Vec<facts.kit.Field> { sweep.fields.clone() }
+    fn hour(mut sweep: Listing, mut past: Past) {
+        let log = facts.kit.Table { id: sweep.fields[0].table, name: "", columns: "" }
+        if !past.at(log).complete() { sweep.dark.push(past.hour) }
+        let own: Vec<str> = [row_of(past.at(log), sweep.fields, past.hour, row) for row in past.moves(log).touched]
+        assert past.at(log).rows().len() == own.len()
+        for one in own { sweep.rows.push(one.clone()) }
+        if sweep.back && !past.whole {
+            past.go_to(past.hour - 1)
+            let earlier: Vec<u32> = past.at(log).rows()
+            earlier.sort()
+            for row in earlier { sweep.before.push(row_of(past.at(log), sweep.fields, past.hour - 1, row)) }
+            past.go_to(past.hour)
+            let again: Vec<u32> = past.at(log).rows()
+            again.sort()
+            assert again == past.moves(log).touched
+        }
+    }
+    /// Every hour, so that the one before a row's is always the hour before this one.
+    fn wake(sweep: Listing) -> i32 { if sweep.back { std.i32.MIN } else { std.i32.MAX } }
+    fn remembers(sweep: Listing) -> i32 { let _ = sweep.back; std.i32.MAX }
+    fn end(mut sweep: Listing, _through: i32) { let _ = sweep.back }
+}
+
+/// Every column of a table that the run declares.
+priv fn columns_of(table: record.file.TableDirectory, number: u16) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    for column in table.columns { if column.field is .Value(at) { fields.push(facts.kit.Field { table: number, column: at, letter: if column.kind == .Bytes { 'b' } else { 'n' } }) } }
+    fields
+}
+/// The rows of a log's blocks in the order of the file, without the blocks at some places.
+priv fn lying(on: record.file.Recording, table: record.file.TableDirectory, fields: [facts.kit.Field], but: [u64], mut unpacker: record.file.Unpacker) -> Vec<str> needs { record.file.Reading } fails { record.file.Refused } {
+    let told: Vec<str> = []
+    for block in 0..table.log_blocks.len() {
+        if but.any({ held => held == block }) { continue }
+        let rows = on.container.log_rows(table, table.log_blocks[block], mut unpacker)?
+        for row in 0..rows.keys.len() {
+            let out: str = "${rows.born[row]} ${rows.keys[row].high}:${rows.keys[row].low}"
+            for at in 0..fields.len() { if fields[at].letter == 'b' { out.push(" ${std.text.from_utf8_lossy(rows.columns[at].bytes(row))}") } else { out.push(" ${rows.columns[at].numbers[row]}") } }
+            told.push(out)
+        }
+    }
+    told
+}
+
+test "a sweep sees every row of a log once, in the hour in which it came, and can look back an hour" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let seen: u64 = 0
+        for run in 0..on.runs.len() {
+            for number in [202u16, 474] {
+                let .Some(table) = on.runs[run].directory.table(.Recorded(number)) else { continue }
+                let fields = columns_of(table, number)
+                let wanted = lying(on, table, fields, [], mut unpacker)?
+                let sweeps: Vec<Listing> = [Listing { fields: fields.clone(), back: true, rows: [], before: [], dark: [], last: [] }]
+                assert sweep(on, on.runs[run], mut sweeps, mut unpacker)?
+                assert sweeps[0].rows == wanted
+                // Looking back shows the same rows but for those of the very last hour.
+                let count = sweeps[0].before.len()
+                assert count <= wanted.len() && sweeps[0].before.view_of() == wanted.view_of()[..count]
+                let through = on.runs[run].directory.through
+                assert wanted.view_of()[count..].all({ row => row.starts_with("$through ") })
+                // Asked for nothing but news, it is called in the same hours for them.
+                let few: Vec<Listing> = [Listing { fields: fields.clone(), back: false, rows: [], before: [], dark: [], last: [] }]
+                assert sweep(on, on.runs[run], mut few, mut unpacker)? && few[0].rows == wanted
+                seen += wanted.len()
+            }
+        }
+        assert seen > 200
+    }
+}
+
+test "a damaged part of a log hides the hours between its first row and its last" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.Run = on.runs[0]
+        let .Some(table) = run.directory.table(.Recorded(474)) else { assert false; return }
+        let fields = columns_of(table, 474)
+        let tried: u64 = 0
+        for block in 0..table.log_blocks.len() {
+            if block % 5 != 0 || table.log_blocks[block].section.slot is .Some(_) { continue }
+            let wanted = lying(on, table, fields, [block], mut unpacker)?
+            let bytes = file.clone()
+            let place = table.log_blocks[block].section.extent.offset
+            bytes[place] = bytes[place] ^ 1
+            write_over(bytes)?
+            let sweeps: Vec<Listing> = [Listing { fields: fields.clone(), back: true, rows: [], before: [], dark: [], last: [] }]
+            assert !sweep(on, run, mut sweeps, mut unpacker)?
+            assert sweeps[0].rows == wanted
+            let (first, last) = (table.log_blocks[block].first, table.log_blocks[block].last)
+            let own: Vec<i32> = [hour for hour in sweeps[0].dark if hour >= first && hour <= last]
+            assert own.len().to_i32() == last - first + 1
+            tried += 1
+            write_over(file)?
+        }
+        assert tried > 2
+    }
+}

@@ -39,7 +39,8 @@ priv fn Footer.fits(footer: Footer) -> bool {
     footer.root >= HEADER_BYTES && footer.root.saturating_add(footer.stored).saturating_add(FOOTER_BYTES) == footer.end
 }
 
-priv fn digest_of(root: [u8]) -> (u64, u64) { halves(std.hash.blake3(root)) }
+/// What a footer holds of its root.
+fn digest_of(root: [u8]) -> (u64, u64) { halves(std.hash.blake3(root)) }
 
 /// The first 16 bytes, as a footer holds them.
 fn halves(bytes: [u8]) -> (u64, u64) { (std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8)) }
