@@ -40,6 +40,7 @@ pub shareable extern service Crews {
     @c_symbol("collector_buildings_part") fn buildings_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_construction_part") fn construction_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_fuel_part") fn fuel_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_plans_part") fn plans_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_stability_part") fn stability_part() -> std.ffi.CFn<fn(u64) -> u32>
 }
 

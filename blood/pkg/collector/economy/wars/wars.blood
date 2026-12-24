@@ -125,7 +125,7 @@ priv fn rule_of(mut prefix: Vec<u8>, cache: engine.country.DiscoveryCache) -> u3
     if prefix.is_empty() {
         let bytes: [u8; 9] = [0; 9]
         let has_all = if exe.sites.at(NAME_PREFIX) is .Some(at) { engine.memory.read_bytes(at, mut bytes) } else { false }
-        if !has_all || bytes[PREFIX_LENGTH] != 0 || bytes[..PREFIX_LENGTH].contains(0) { fail engine.memory.Refused { why: "native war naming prefix unreadable or invalid" } }
+        if !has_all || bytes[PREFIX_LENGTH] != 0 || bytes[..PREFIX_LENGTH].any({ one => one == 0 }) { fail engine.memory.Refused { why: "native war naming prefix unreadable or invalid" } }
         prefix.push_bytes(bytes[..PREFIX_LENGTH])
     }
     viewpoint

@@ -232,7 +232,7 @@ fn Done.look_at_delivery(mut done: Done, status: u64) needs { engine.memory.Game
     if at == done.senders[place].sent.len() {
         if is_nothing { return }
         done.senders[place].sent.push(now)
-    } else if is_nothing { done.senders[place].sent.retain { one => one.status != status } }
+    } else if is_nothing { let _ = try done.senders[place].sent.remove(at) }
     else if done.senders[place].sent[at] == now { return }
     else { done.senders[place].sent[at] = now }
     done.are_deliveries_new = true
