@@ -710,8 +710,9 @@ test "the report has every line of the app, in its order" {
         // A layer that is refused, or was never built, is not asked for its lines.
         let bare = Layers.nothing()
         bare.adopt(set_of([(.Strikes, named([]))]), bench.shown)
-        let still = map.world.World {}
-        assert bare.report(bench.shown.look(bench.history), still, ["a table"], ["a field"]) == ["a table", "a field"]
+        let nothing = map.world.Parts.nothing()
+        let still = nothing.bare()
+        assert bare.report(bench.shown.look(bench.history), still,["a table"], ["a field"]) == ["a table", "a field"]
     }
 }
 
