@@ -15,7 +15,7 @@ priv fn parts() -> Parts fails { engine.memory.Refused } {
 /// `variables` stands for K7's watch.
 priv fn hour(mut all: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], words: collector.workers.words.Words, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     // Behind the closed gate.
-    if !all.politics.read(at, true, mut times) || !all.research.read(at, mut times) { return false }
+    if !all.politics.read(at, true, mut times) || !all.research.read(at, true, mut times) { return false }
     let known: Vec<collector.governance.factions.KnownFaction> = []
     let rows: Vec<engine.country.FactionRow> = []
     let names: Vec<u8> = []

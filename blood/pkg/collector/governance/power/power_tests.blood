@@ -73,7 +73,7 @@ priv fn at_place(world: World, place: Place, notice: collector.core.Notice) need
 }
 
 /// An hour of `Power`, with these balances at its end.
-priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Event], political: i64, command: i64) -> Tables needs { collector.memory.Keeping } {
+priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Event], political: i64, command: i64) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
     let at = collector.observe.events.market.At { game: GAME, world: 1, hour: now, look: 1, is_forced: false }
     let row = engine.country.CountryRow {
         politics_witness: .Some((1, .None)), id: 5, canonical_slot: 5, tag: [], political_power_raw: .Some(political), command_power_raw: command, stability_raw: 0, war_support_raw: 0, convoys_raw: .None, peace_conference_participant: 0
@@ -82,14 +82,14 @@ priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Ev
     let times = collector.timing.TableTimes.new()
     let words = collector.workers.words.Words.new()
     let stretch = collector.projection.Stretch.from_hour(branch, if branch == 1 { 22 } else { now })
-    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, std.sys.Clock.Live } {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let tables = power.tell(at, stretch, events, [row], true, words, .None, mut times)
         power.settled()
         tables
     }
 }
 /// After the two hours in which nothing can be told: 22 and 23, with 100 and 200 in the end.
-priv fn begun() -> Power needs { collector.memory.Keeping } fails { engine.memory.Refused } {
+priv fn begun() -> Power needs { collector.memory.Keeping, std.sys.Clock } fails { engine.memory.Refused } {
     let power = Power.new(6)?
     let first = hour(mut power, 1, 22, [], 100, 200)
     assert first.changes == .Unavailable(RESTARTED) && first.daily == .Unavailable(RESTARTED)
@@ -112,7 +112,7 @@ priv const CP: u8 = record.tables.domains.politics.PoliticsCaptureCoverageRow.CP
 priv const GOVERNMENT: u8 = record.tables.domains.politics.PoliticsCaptureCoverageRow.GOVERNMENT
 
 test "a day's pay is told with what it cost, and the balances prove that nothing is missing" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, Notebook() } {
         let before = World { political: 100, command: 200, hour: 24 }
         let after = World { political: 107, ..before }
         at_place(before, .DailyModifier, stop_at([(.R13, STATUS), (.Rbp, FRAME)]))
@@ -148,7 +148,7 @@ test "a day's pay is told with what it cost, and the balances prove that nothing
 }
 
 test "a decision pays with its name, and what it couldn't take stands in a row of its own" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, Notebook() } {
         let before = World { political: 100, command: 200, hour: 24 }
         let after = World { political: 80, ..before }
         let decision = call_from(0, [DECISION, COUNTRY])
@@ -175,7 +175,7 @@ test "a decision pays with its name, and what it couldn't take stands in a row o
 }
 
 test "what an ability is allotted is put down to the ability, and a payment around another sees its change" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, Notebook() } {
         let before = World { political: 100, command: 900, hour: 24 }
         let after = World { command: 600, ..before }
         let ability = call_from(0, [COUNTRY, ABILITY])
@@ -200,7 +200,7 @@ test "what an ability is allotted is put down to the ability, and a payment arou
 }
 
 test "an effect that sets political power is one change" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, Notebook() } {
         let before = World { political: 100, command: 200, hour: 24 }
         let effect = call_from(0, [0])
         at_hook(before, .SetEffect, false, mut effect)
@@ -213,7 +213,7 @@ test "an effect that sets political power is one change" {
     }
 }
 test "an effect that sets political power can't be told when something else was paid within it" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, Notebook() } {
         let before = World { political: 100, command: 200, hour: 24 }
         let after = World { political: 40, ..before }
         let effect = call_from(0, [0])
@@ -231,7 +231,7 @@ test "an effect that sets political power can't be told when something else was 
 }
 
 test "what can't be read costs its hour and the next one its proof, and then a new epoch goes on" {
-    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, Notebook() } {
         let now = World { political: 100, command: 200, hour: 24 }
         let call = call_from(0, [0x123000, 1])
         at_hook(now, .Pays(.AddPoliticalPower), false, mut call)
@@ -248,7 +248,7 @@ test "what can't be read costs its hour and the next one its proof, and then a n
 }
 
 test "a save of the hour that was told last goes on without a gap only if it has the same balances" {
-    provide { collector.memory.Keeping } {
+    provide { collector.memory.Keeping, std.sys.Clock.Live } {
         let same = begun()?
         assert hour(mut same, 2, 23, [], 100, 200).changes == .Whole([])
         let earlier = begun()?

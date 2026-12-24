@@ -275,8 +275,8 @@ priv fn payment_begins(payment: Payment, mut call: collector.core.Call) needs { 
         if tell_noted(mut note) is .Some(kept) { tell([head(.About, std.arena.Ordinal.index<Detail>(.Ability)) | HAS_DETAIL, own, kept, 0, 0, 0]) }
     }
     if payment == .GroundCrew {
-        let region = engine.memory.read<u32>(b.wrapping_add(engine.world.StrategicRegion.ID.offset))
-        tell([head(.About, std.arena.Ordinal.index<Detail>(.Region)) | (if region.is_some() { HAS_DETAIL } else { 0 }), own, (region ?? 0).to_u64(), 0, 0, 0])
+        let area = engine.memory.read<u32>(b.wrapping_add(engine.world.StrategicRegion.ID.offset))
+        tell([head(.About, std.arena.Ordinal.index<Detail>(.Region)) | (if area.is_some() { HAS_DETAIL } else { 0 }), own, (area ?? 0).to_u64(), 0, 0, 0])
     }
 }
 priv fn payment_ends(payment: Payment, call: collector.core.Call) needs { Seeing } {

@@ -1,0 +1,323 @@
+/// What each country researches, what that costs it, which bonuses it has spent on it, and everything that makes it faster or slower.
+///
+/// A country is read whole when a hook has named it, and all are when one of the game's own settings for the cost of research has changed. At its turn, one hour of 24, only the progress and the banked days of its slots are read,
+/// for those run on and no hook tells.
+namespace collector.governance.research
+
+/// The three tables, by their places.
+const INPUTS: u64 = 0
+const BONUSES: u64 = 1
+const MODIFIERS: u64 = 2
+
+struct Costs {
+    prints: collector.workers.owners.Prints
+    certificate: collector.workers.owners.Certificate
+    /// The game's settings in the hour that was read last, as one number.
+    context: u64
+    /// Who was read in the hour at hand.
+    selection: collector.workers.owners.Selection
+    drift: collector.workers.owners.Drift<record.tables.domains.politics.ResearchInputRow>
+    /// The countries of the last hour, rising, and those of them that are gone in this one.
+    owners: Vec<u32>
+    gone: Vec<u32>
+    found: Vec<CostsFound>
+    /// Of whom only what runs on was read.
+    carried: Vec<u32>
+    whys: [Option<str>; 3]
+    /// One of the tables couldn't be told the last time, so everybody is read.
+    is_lost: bool
+    keys: [collector.projection.Keys; 3]
+}
+fn Costs.new() -> Costs {
+    Costs {
+        prints: collector.workers.owners.Prints.new(), certificate: collector.workers.owners.Certificate.none(), context: 0, selection: collector.workers.owners.Selection.staggered(0, false), drift: collector.workers.owners.Drift.new()
+        owners: [], gone: [], found: [], carried: [], whys: [.None, .None, .None], is_lost: false, keys: [collector.projection.Keys.new(), collector.projection.Keys.new(), collector.projection.Keys.new()]
+    }
+}
+
+/// A stretch of the countries, and how their modifiers are read. `has_roster`: the hooks stand, so the groups that a country shares its research with are listed too. `has_grants`: the bonuses that it hasn't spent yet as well.
+struct CostsJob { game: u64, countries: Vec<engine.memory.Country>, has_roster: bool, has_grants: bool }
+struct CostsFound {
+    countries: Vec<ReadCosts>
+    inputs: Vec<engine.research.ResearchInputsRow>
+    bonuses: Vec<engine.research.BonusRow>
+    modifiers: Vec<engine.research.ResearchModifiersRow>
+    withheld: collector.memory.Withheld
+}
+/// A country, and the places behind its last rows. `running`: its slots, by the places of their rows.
+struct ReadCosts { country: u32, ends: [u64; 3], whys: [Option<str>; 3], running: Option<Running> }
+
+priv const NO_ASSIGNMENTS: str = "research modifier assignments incomplete"
+priv const NO_SLOTS: str = "research slot fields unreadable"
+
+/// Behind the closed gate. False when a thread that helps has trapped. `sees_research`: the watch behind these tables isn't blind.
+fn Costs.read(mut own: Costs, at: collector.observe.events.market.At, countries: [engine.memory.Country], sees_research: bool, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    own.begin(countries)
+    own.context = withheld.reading(.ResearchInputs, { => settings_now() })
+    own.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || own.is_lost)
+    for country in countries { own.selection.scan_lazily(mut own.prints, country.id, { => collector.observe.changes.countries.drifts(country.pointer) }) }
+    own.selection.finish(mut own.prints, true)
+    own.drift.keep_only(own.selection)
+    let changed = own.certificate.look_at(collector.observe.changes.countries.RESEARCH, own.context)
+    own.selection.mark_changed(changed)
+    let due: Vec<engine.memory.Country> = []
+    for country in countries {
+        if !own.selection.contains(country.id) { continue }
+        if own.selection.is_whole || !changed.carries(country.id) {
+            due.push(country)
+            continue
+        }
+        match (withheld.reading(.ResearchInputs, { => try own.go_on(country) })) {
+            .Ok(true) => own.carried.push(country.id)
+            .Ok(false) => due.push(country)
+            .Err(refusal) => {
+                own.drift.drop(country.id)
+                collector.governance.refuse_first(mut own.whys[INPUTS], refusal.why)
+                collector.governance.refuse_first(mut own.whys[BONUSES], refusal.why)
+                collector.governance.refuse_first(mut own.whys[MODIFIERS], NO_ASSIGNMENTS)
+            }
+        }
+    }
+    if due.is_empty() { return true }
+    let has_grants = sees_research || at.is_forced
+    let parts = collector.governance.parts_for(due.len())
+    if parts == 1 {
+        own.found.push(read_costs(CostsJob { game: at.game, countries: move due, has_roster: sees_research, has_grants }))
+    } else {
+        let done = collector.workers.Crew.Readers.map<CostsJob, Option<CostsFound>>(collector.workers.Crews.research_part(), dealt(at.game, due, parts, sees_research, has_grants))
+        let .Some(all) = move done else { return false }
+        for one in move all { if move one is .Some(found) { own.found.push(move found) } else { return false } }
+    }
+    for part in own.found { withheld.add(part.withheld) }
+    true
+}
+/// One after the other to each part, for the countries that research much stand at the front.
+priv fn dealt(game: u64, countries: [engine.memory.Country], parts: u64, has_roster: bool, has_grants: bool) -> Vec<CostsJob> {
+    let jobs: Vec<CostsJob> = [CostsJob { game, countries: [], has_roster, has_grants } for _ in 0..parts]
+    for i in 0..countries.len() { jobs[i % parts].countries.push(countries[i]) }
+    jobs
+}
+priv fn Costs.begin(mut own: Costs, countries: [engine.memory.Country]) {
+    own.found.clear()
+    own.carried.clear()
+    own.whys = [.None, .None, .None]
+    let now: Vec<u32> = [country.id for country in countries]
+    now.sort()
+    for owner in own.owners { if (try now.binary_search(owner)).is_err() { own.gone.push(owner) } }
+    own.owners = move now
+}
+/// The list of the countries couldn't be read.
+fn Costs.refuse(mut own: Costs, at: collector.observe.events.market.At, why: str) {
+    own.found.clear()
+    own.carried.clear()
+    own.selection = collector.workers.owners.Selection.staggered(at.hour, true)
+    own.selection.finish(mut own.prints, false)
+    own.whys = [.Some(why.clone()), .Some(why.clone()), .Some(why.clone())]
+}
+
+/// Everything here rests on the game's settings, or on the reason why they can't be read.
+priv fn settings_now() -> u64 needs { engine.memory.Game } {
+    let digest = collector.workers.owners.Digest.new()
+    match (try engine.research.ResearchInputsContext.read()) {
+        .Ok(context) => {
+            digest.number(1)
+            digest.number(context.digest())
+        }
+        .Err(refusal) => {
+            digest.number(0)
+            digest.text(std.bytes.of_str(refusal.why))
+        }
+    }
+    match (try engine.research.ResearchModifiersContext.read()) {
+        .Ok(context) => {
+            digest.number(1)
+            digest.number(context.digest())
+        }
+        .Err(refusal) => {
+            digest.number(0)
+            digest.text(std.bytes.of_str(refusal.why))
+        }
+    }
+    digest.value()
+}
+
+/// Only the progress and the banked days of what a country is researching. False when that isn't enough.
+priv fn Costs.go_on(mut own: Costs, country: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !own.drift.holds(country.id) { return false }
+    let identity = identity_of(country, engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset, "research slots header invalid")?
+    match (try own.drift.read(country.id, identity) { mut row, place, number => if place == 0 { row.banked_days_raw = number } else { row.progress_raw = number } }) {
+        .Ok(is_done) => is_done
+        .Err(_) => refused(NO_SLOTS)?
+    }
+}
+
+/// One job of the readers' crew.
+@c_fn("collector_research_part")
+fn research_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<CostsJob, Option<CostsFound>>(job, { move wanted =>
+            collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words), engine.memory.Known.Nothing } { read_costs(wanted) } }
+        })
+    }
+}
+fn read_costs(job: CostsJob) -> CostsFound needs { engine.memory.Game } {
+    let found = CostsFound { countries: [], inputs: [], bonuses: [], modifiers: [], withheld: collector.memory.Withheld.nothing() }
+    let withheld = collector.memory.Withheld.nothing()
+    // The game stands still, so each part finds the same settings.
+    let costs = try engine.research.ResearchInputsContext.read()
+    let speeds = try engine.research.ResearchModifiersContext.read()
+    let reader = try engine.country.CountryReader.new(job.game)
+    let witnesses = engine.research.ResearchModifiersSharingWitnesses.new()
+    for country in job.countries {
+        let (first, spent) = (found.inputs.len(), found.bonuses.len())
+        let (inputs, bonuses, status) = withheld.reading(.ResearchInputs, { => engine.research.ResearchInputs.walk_country(country.pointer, country.id, costs, mut found.inputs, mut found.bonuses) })
+        let whys: [Option<str>; 3] = [why_of(inputs), why_of(bonuses), .Some(NO_ASSIGNMENTS)]
+        if whys[INPUTS] is .None {
+            let before = found.modifiers.len()
+            let read = withheld.reading(.ResearchModifiers, { => try push_modifiers(reader, country, speeds, found.inputs[first..], status, found.bonuses[spent..], job.has_roster, job.has_grants, mut witnesses, mut found.modifiers) })
+            whys[MODIFIERS] = if read is .Err(refusal) { .Some(refusal.why.clone()) } else { .None }
+            if read is .Err(_) { found.modifiers.truncate(before) }
+        }
+        let running: Option<Running> = .None
+        let is_whole = whys[INPUTS] is .None && whys[BONUSES] is .None && whys[MODIFIERS] is .None
+        if is_whole && collector.observe.changes.countries.drifts(country.pointer) { running = (withheld.reading(.ResearchInputs, { => try slots_of(country, found.inputs[first..]) })).ok() ?? .None }
+        found.countries.push(ReadCosts { country: country.id, ends: [found.inputs.len(), found.bonuses.len(), found.modifiers.len()], whys: move whys, running: move running })
+    }
+    found.withheld = move withheld
+    found
+}
+priv fn why_of(outcome: engine.memory.Outcome) -> Option<str> { if outcome is .Unavailable(why) { .Some(why.clone()) } else { .None } }
+priv fn push_modifiers(reader: Result<engine.country.CountryReader, engine.memory.Refused>, country: engine.memory.Country, context: Result<engine.research.ResearchModifiersContext, engine.memory.Refused>, inputs: [engine.research.ResearchInputsRow], status: u64, spent: [engine.research.BonusRow], has_roster: bool, has_grants: bool, mut witnesses: engine.research.ResearchModifiersSharingWitnesses, mut rows: Vec<engine.research.ResearchModifiersRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Ok(countries) = reader else { return refused(if reader is .Err(refusal) { refusal.why } else { NO_ASSIGNMENTS })? }
+    if has_grants { engine.research.ResearchModifiersGrants.walk_country(countries, country, context, inputs, status, spent, has_roster, mut witnesses, mut rows)? } else { engine.research.ResearchModifiers.walk_country(countries, country, context, inputs, has_roster, mut witnesses, mut rows)? }
+}
+/// The slots of a country by the places of their rows, with where the days banked in each lie and the progress of what is in it, 0 for an empty one. `.None` when the two lists don't agree.
+priv fn slots_of(country: engine.memory.Country, inputs: [engine.research.ResearchInputsRow]) -> Option<Running> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let running = Running { identity: identity_of(country, engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset, NO_SLOTS)?, rows: [], places: [] }
+    let .Some(slots) = engine.memory.List.read(running.identity[1].wrapping_add(engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset), 8) else { return .None }
+    if slots.count.to_u64() != inputs.len() { return .None }
+    let is_known = true
+    slots.pointers(NO_SLOTS) { _, slot =>
+        let index = engine.memory.read<u32>(slot.wrapping_add(engine.research.ResearchSlot.INDEX.offset))
+        let at: u64 = 0
+        while at < inputs.len() && .Some(inputs[at].slot.index) != index { at += 1 }
+        if slot == 0 || at == inputs.len() { is_known = false } else {
+            running.rows.push(at)
+            running.places.push(slot.wrapping_add(engine.research.ResearchSlot.BANKED_DAYS.offset))
+            running.places.push(if inputs[at].technology_pointer == 0 { 0 } else { inputs[at].technology_pointer.wrapping_add(engine.research.Technology.LIVE_PROGRESS.offset) })
+        }
+    }?
+    if is_known { .Some(move running) } else { .None }
+}
+
+struct CostsTold {
+    inputs: collector.projection.Told<record.tables.domains.politics.ResearchInputRow>
+    bonuses: collector.projection.Told<record.tables.domains.politics.ResearchAppliedBonusRow>
+    modifiers: collector.projection.Told<record.tables.domains.politics.ResearchModifierRow>
+}
+/// The three tables, once the game goes on. The names go from what was read into the rows, and aren't copied.
+fn Costs.tell(mut own: Costs, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> CostsTold {
+    let found = std.mem.take(mut own.found)
+    let covers: Vec<u32> = []
+    let inputs: Vec<record.tables.domains.politics.ResearchInputRow> = []
+    let bonuses: Vec<record.tables.domains.politics.ResearchAppliedBonusRow> = []
+    let modifiers: Vec<record.tables.domains.politics.ResearchModifierRow> = []
+    for part in move found {
+        let CostsFound { countries, inputs: read_inputs, bonuses: read_bonuses, modifiers: read_modifiers, .. } = move part
+        let first = inputs.len()
+        for row in move read_inputs { inputs.push(input_row(move row)) }
+        for row in move read_bonuses { bonuses.push(bonus_row(move row)) }
+        for row in move read_modifiers { modifiers.push(modifier_row(move row)) }
+        let from: u64 = 0
+        for one in countries {
+            covers.push(one.country)
+            for table in 0u64..3 { if one.whys[table] is .Some(why) { collector.governance.refuse_first(mut own.whys[table], why) } }
+            if one.running is .Some(running) { own.drift.hold(one.country, running.identity, running.places, [inputs[first + from + at].clone() for at in running.rows]) } else { own.drift.drop(one.country) }
+            from = one.ends[INPUTS]
+        }
+    }
+    let is_whole = own.selection.is_whole
+    if !is_whole { for owner in own.gone { covers.push(owner) } }
+    let told_inputs = own.tell_inputs(stretch.at(.ResearchInputs, at.hour), at, covers, move inputs)
+    let told_bonuses = tell_one(mut own.keys[BONUSES], .ResearchAppliedBonuses, stretch.at(.ResearchAppliedBonuses, at.hour), at.is_forced, own.whys[BONUSES], is_whole, ranges_of<record.tables.domains.politics.ResearchAppliedBonusRow>(covers), move bonuses)
+    let told_modifiers = tell_one(mut own.keys[MODIFIERS], .ResearchModifiers, stretch.at(.ResearchModifiers, at.hour), at.is_forced, own.whys[MODIFIERS], is_whole, ranges_of<record.tables.domains.politics.ResearchModifierRow>(covers), move modifiers)
+    own.is_lost = told_inputs is .Unavailable(_) || told_bonuses is .Unavailable(_) || told_modifiers is .Unavailable(_)
+    if !own.is_lost { own.gone.clear() }
+    CostsTold { inputs: told_inputs, bonuses: told_bonuses, modifiers: told_modifiers }
+}
+priv fn Costs.tell_inputs(mut own: Costs, moment: collector.projection.Moment, at: collector.observe.events.market.At, owners: [u32], move rows: Vec<record.tables.domains.politics.ResearchInputRow>) -> collector.projection.Told<record.tables.domains.politics.ResearchInputRow> {
+    let covers = ranges_of<record.tables.domains.politics.ResearchInputRow>(owners)
+    for owner in own.carried {
+        for row in own.drift.rows(owner) {
+            covers.push(collector.projection.Range.one(record.rows.Row.key(row)))
+            rows.push(row.clone())
+        }
+    }
+    let is_whole = own.selection.is_whole
+    tell_one(mut own.keys[INPUTS], .ResearchInputs, moment, at.is_forced, own.whys[INPUTS], is_whole, move covers, move rows)
+}
+priv fn ranges_of<R: record.rows.Row>(owners: [u32]) -> Vec<collector.projection.Range> { [collector.projection.Range.from_owner<R>(owner) for owner in owners] }
+priv fn tell_one<R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, at: collector.projection.Moment, is_forced: bool, why: Option<str>, is_whole: bool, move covers: Vec<collector.projection.Range>, move rows: Vec<R>) -> collector.projection.Told<R> {
+    if why is .Some(reason) { return keys.missed(table, at, is_forced, reason) }
+    if is_whole { keys.tell_whole(at, .Rows(rows.len()), move rows) } else { keys.tell(at, covers, move rows) }
+}
+
+priv fn input_row(move row: engine.research.ResearchInputsRow) -> record.tables.domains.politics.ResearchInputRow {
+    let slot = row.slot
+    record.tables.domains.politics.ResearchInputRow {
+        country: slot.country, index: slot.index, technology_handle: slot.technology_handle, technology_present: slot.technology_present, classifier: row.classifier, level: row.level, progress_raw: row.progress_raw, cost_raw: row.cost_raw
+        cost_scale_raw: row.cost_scale_raw, cost_debug: row.cost_debug, research_speed_raw: slot.research_speed_raw, banked_days_raw: slot.banked_days_raw, applied_days_raw: slot.applied_days_raw, ahead_reduction_raw: row.ahead_reduction_raw
+        speed_bonus_raw: row.speed_bonus_raw, bonus_count: row.bonus_count, database_index: .Value(row.template_index), token: move row.token
+    }
+}
+priv fn bonus_row(move row: engine.research.BonusRow) -> record.tables.domains.politics.ResearchAppliedBonusRow {
+    record.tables.domains.politics.ResearchAppliedBonusRow {
+        country: row.country, index: row.index, ordinal: row.ordinal, technology_handle: row.technology_handle, id: row.value.id, resolved: row.resolved, ahead_reduction_raw: row.value.ahead_reduction_raw, speed_bonus_raw: row.value.speed_bonus_raw
+        cost_reduction_raw: row.cost_reduction_raw, name: move row.value.name
+    }
+}
+priv fn modifier_row(move row: engine.research.ResearchModifiersRow) -> record.tables.domains.politics.ResearchModifierRow {
+    record.tables.domains.politics.ResearchModifierRow {
+        country: row.country, index: row.index, ordinal: row.ordinal, technology_handle: row.technology_handle, kind: number_of(row.kind), raw: row.raw, auxiliary: row.auxiliary, count: row.count, source_id: row.source_id, name: move row.name
+    }
+}
+/// The recording has the kinds in the game reader's order.
+fn number_of(kind: engine.research.ResearchModifiersKind) -> u8 {
+    match kind {
+        .Technology => record.tables.domains.politics.ResearchModifierRow.TECHNOLOGY
+        .CountrySpeed => record.tables.domains.politics.ResearchModifierRow.COUNTRY_SPEED
+        .CategorySpeed => record.tables.domains.politics.ResearchModifierRow.CATEGORY_SPEED
+        .DesignTeam => record.tables.domains.politics.ResearchModifierRow.DESIGN_TEAM
+        .Experience => record.tables.domains.politics.ResearchModifierRow.EXPERIENCE
+        .Sharing => record.tables.domains.politics.ResearchModifierRow.SHARING
+        .License => record.tables.domains.politics.ResearchModifierRow.LICENSE
+        .Scientist => record.tables.domains.politics.ResearchModifierRow.SCIENTIST
+        .Year => record.tables.domains.politics.ResearchModifierRow.YEAR
+        .AheadFactor => record.tables.domains.politics.ResearchModifierRow.AHEAD_FACTOR
+        .MinimumSpeed => record.tables.domains.politics.ResearchModifierRow.MINIMUM_SPEED
+        .CountrySource => record.tables.domains.politics.ResearchModifierRow.COUNTRY_SOURCE
+        .IdeaSource => record.tables.domains.politics.ResearchModifierRow.IDEA_SOURCE
+        .ScriptSource => record.tables.domains.politics.ResearchModifierRow.SCRIPT_SOURCE
+        .ScientistSource => record.tables.domains.politics.ResearchModifierRow.SCIENTIST_SOURCE
+        .SharingMultiplier => record.tables.domains.politics.ResearchModifierRow.SHARING_MULTIPLIER
+        .SharingMaximum => record.tables.domains.politics.ResearchModifierRow.SHARING_MAXIMUM
+        .ModifierMetadata => record.tables.domains.politics.ResearchModifierRow.MODIFIER_METADATA
+        .ScientistCategory => record.tables.domains.politics.ResearchModifierRow.SCIENTIST_CATEGORY
+        .SharingMember => record.tables.domains.politics.ResearchModifierRow.SHARING_MEMBER
+        .SharingPredecessor => record.tables.domains.politics.ResearchModifierRow.SHARING_PREDECESSOR
+        .SharingFilter => record.tables.domains.politics.ResearchModifierRow.SHARING_FILTER
+        .SharingCategory => record.tables.domains.politics.ResearchModifierRow.SHARING_CATEGORY
+        .SharingDoctrine => record.tables.domains.politics.ResearchModifierRow.SHARING_DOCTRINE
+        .SharingMissingMember => record.tables.domains.politics.ResearchModifierRow.SHARING_MISSING_MEMBER
+        .GrantCounter => record.tables.domains.politics.ResearchModifierRow.GRANT_COUNTER
+        .SpeedGrant => record.tables.domains.politics.ResearchModifierRow.SPEED_GRANT
+        .CostGrant => record.tables.domains.politics.ResearchModifierRow.COST_GRANT
+        .GrantUses => record.tables.domains.politics.ResearchModifierRow.GRANT_USES
+        .GrantTechnology => record.tables.domains.politics.ResearchModifierRow.GRANT_TECHNOLOGY
+        .GrantCategory => record.tables.domains.politics.ResearchModifierRow.GRANT_CATEGORY
+        .SharingRoster => record.tables.domains.politics.ResearchModifierRow.SHARING_ROSTER
+    }
+}
+
+/// The frame is staged: whoever was read stands until a hook names him or one of the settings changes.
+fn Costs.settled(mut own: Costs, look: u32) { if own.is_lost { own.certificate.forget() } else { own.certificate.stands(look, own.context) } }
