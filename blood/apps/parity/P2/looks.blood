@@ -62,6 +62,38 @@ priv fn hours_of(looks: record.looks.Looks, look: record.looks.Look, keys: [reco
     out
 }
 
+/// The same where the table is not whole in every hour: its rows are asked for hour by hour, and one that the table doesn't show counts for nothing.
+@overflow(wrap)
+priv fn shown_hours(on: record.file.Recording, table: record.file.TableDirectory, looks: record.looks.Looks, look: record.looks.Look, keys: [record.file.Key]) -> Hours needs { record.file.Reading, std.tasks.Tasks } {
+    let trace = looks.trace(look)
+    let count = (looks.through - looks.first).to_u64() + 1
+    let out = Hours { counts: Vec.filled(count, 0i64), sums: Vec.filled(count, 0u64) }
+    let now: Vec<u32> = trace.start.clone()
+    let changes: Vec<(u64, u64, u32)> = []
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in trace.changes()[at..at + run.changes.to_u64()] { changes.push((change >> 32, run.row.to_u64(), change.to_u32())) }
+        at += run.changes.to_u64()
+    }
+    changes.sort_by { a, b => a.0.cmp(b.0) }
+    let next: u64 = 0
+    for hour in 0..count {
+        while next < changes.len() && changes[next].0 == hour {
+            now[changes[next].1] = changes[next].2
+            next += 1
+        }
+        let planes = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: table.table, fields: [], rows: .All }], [record.file.RunHour { run: looks.run, hour: looks.first + hour.to_i32() }])
+        for row in 0..now.len() {
+            if !planes[0].shows(row) { continue }
+            if value_of(trace, now[row].to_u64()) is .Some(value) {
+                out.counts[hour] += 1
+                out.sums[hour] += row_told(keys[row].low, value)
+            }
+        }
+    }
+    out
+}
+
 const LOOK_NAMES: [str; 4] = ["colour", "crate", "over", "countries"]
 
 /// `looks FILE worked|held [RUN]`: worked out, or as the recording holds them. With a run all of its hours, else those of the history that the app opens.
@@ -94,7 +126,7 @@ pub fn digest_looks(path: str, held: bool, only: Option<u32>, mut out: std.bytes
                 continue
             }
             let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { why => fail Failed { message: why.text() } }
-            told.push(hours_of(looks, look, keys))
+            told.push(if table.standings.any({ stands => stands.standing != .Complete }) { shown_hours(on, table, looks, look, keys) } else { hours_of(looks, look, keys) })
         }
         for hour in first..last + 1 { for i in 0..4u64 {
             let at = (hour - looks.first).to_u64()

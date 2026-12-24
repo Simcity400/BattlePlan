@@ -180,7 +180,11 @@ priv fn World.step(mut world: World, mut random: std.rand.Rng) {
     }
     if world.naval.len() < 3 && random.below(8) == 0 {
         let id = world.next_battle * 7 + random.below(5)
-        if !world.naval.any({ battle => battle.combat == id }) { world.naval.push(blank(0, id)) }
+        if !world.naval.any({ battle => battle.combat == id }) {
+            let battle: record.tables.domains.land.NavalCombatDetailsRow = blank(0, id)
+            battle.custom_sea_error = 1
+            world.naval.push(battle)
+        }
     }
     for battle in mut world.naval {
         battle.progress += 1
