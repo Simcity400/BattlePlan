@@ -233,3 +233,28 @@ test "whoever waits for the disk goes on when the game ends" {
         assert short >= 200_000_000 && short < 10_000_000_000 && long < 20_000_000_000 && after < 20_000_000_000
     }
 }
+
+/// What a thread is told that follows the pace, and its level in between. Its own level comes back at the end.
+priv fn follow_twice(pace: Pace) -> (Option<str>, Option<str>, i32, bool) needs { std.sys.Clock, sys.process.Native, sys.files.Native } fails { sys.process.LevelRefused } {
+    let before = sys.process.held()
+    let worker = Worker.new()
+    let (first, again) = (worker.follow(pace), worker.follow(pace))
+    let level = sys.process.Native.level()
+    pace.promote()
+    // Linux gives nobody a higher level back who asks as a user.
+    let last = worker.follow(pace)
+    let is_told = last is .Some(line) && line.starts_with("Recorder worker priority transition failed: ")
+    let _ = try sys.process.leave(move before)
+    (first, again, level, last.is_none() || is_told)
+}
+
+test "a packing thread takes the level of the moment and says once when it may not" {
+    provide { std.tasks.PoolTasks, std.sys.Host, sys.process.Native, sys.files.Native } {
+        let pace = Pace.new()
+        errdefer pace.close()
+        let (first, again, level, is_right) = follow_twice(pace)?
+        assert first.is_none() && again.is_none() && level < 1 && is_right
+        assert !(std.os.target() is .Windows) || level == -1
+        pace.close()
+    }
+}

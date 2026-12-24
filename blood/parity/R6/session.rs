@@ -83,6 +83,11 @@ fn tell_recorded(recorded: Recorded, out: &mut String) -> io::Result<()> {
         let last = recorded.cursor(&cursor.source, cursor.capture).expect("it is there");
         writeln!(out, "cursor {} {} {} {}", cursor.capture, last.session, last.segments, last.finished).unwrap();
     }
+    if let Some(saved) = recorded.saved_revision() {
+        let mut wrong = saved;
+        wrong.root[3] ^= 1;
+        writeln!(out, "holds {} {}", recorded.contains_revision(saved).unwrap_or(false), recorded.contains_revision(wrong).unwrap_or(false)).unwrap();
+    }
     match recorded.into_history() {
         Ok(history) => tell_history(&history, out)?,
         Err(error) => writeln!(out, "no history: {error}").unwrap(),

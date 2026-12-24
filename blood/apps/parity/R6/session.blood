@@ -136,6 +136,11 @@ priv fn tell_recording(path: str, saved: bool, mut out: str) needs { std.sys.Fs,
         let .Some(last) = held.cursor(cursor.source, cursor.capture) else { fail differs("a cursor is lost") }
         out.push("cursor ${cursor.capture} ${last.session} ${last.segments} ${last.finished}\n")
     }
+    if saved_place is .Some(saved) {
+        let wrong = saved
+        wrong.digest.0 ^= 1 << 24
+        out.push("holds ${record.session.holds_revision(path, saved)} ${record.session.holds_revision(path, wrong)}\n")
+    }
     let answer4 = try held.history(recording)
     match move answer4 {
         .Ok(history) => tell_history(history, mut out)?

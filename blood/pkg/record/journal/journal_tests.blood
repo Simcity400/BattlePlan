@@ -178,3 +178,24 @@ test "a damaged capture record is refused and never asks for more than it has" {
         let _ = (try Capture.read(wrong)).is_ok()
     }
 }
+
+/// Whether somebody writes the capture, asked by a reader that lets segments go or one that keeps them.
+priv fn is_written(folder: str, keeps: bool) -> bool needs { std.sys.Fs, sys.places.Native } fails { Failed } {
+    let journal = Journal.open(folder, 0, keeps)
+    let answer = try journal.is_producing()
+    journal.close()
+    answer?
+}
+
+test "Windows tells whether a capture is still written" {
+    provide { std.sys.Host, sys.places.Native } {
+        let folder = std.r#test.TempDir.with_prefix("journal")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let writer = JournalWriter.create(folder.path(), 0, b"identity", a_capture())?
+        let (written, kept) = (try is_written(folder.path(), false), try is_written(folder.path(), true))
+        writer.close()
+        assert written? == (std.os.target() is .Windows) && !(kept?)
+        assert !is_written(folder.path(), false)?
+        assert !is_written(std.path.join(folder.path(), "nowhere"), true)?
+    }
+}

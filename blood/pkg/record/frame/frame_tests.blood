@@ -200,3 +200,26 @@ test "packed rows are at hand again when an hour needs them" {
         assert encoder.rows(.Provinces) is .Some(.Provinces(held)) && held == rows
     }
 }
+
+test "a table that is read once stays for a frame that needs no other" {
+    provide { codec.zstd.Library } {
+        let id = std.arena.Ordinal.index(record.tables.Table.LexicalTokens)
+        let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
+        spooled[0] = true
+        spooled[id] = true
+        let encoder = FrameEncoder.new(1, spooled)
+        let given = nothing_recorded(HOUR)?
+        let token: record.tables.domains.politics.LexicalTokenRow = blank(9)?
+        given.tables[id] = .Rows(.LexicalTokens([token.clone()]))
+        let _ = write(mut encoder, move given, false)?
+        // An hour that follows gives it as unchanged, so there is nothing to carry.
+        assert encoder.carried(.LexicalTokens, 7, HOUR + 1, false).is_none() && encoder.carried(.LexicalTokens, 8, HOUR + 1, true).is_none() && encoder.carried(.LexicalTokens, 7, HOUR, true).is_none()
+        assert encoder.carried(.LexicalTokens, 7, HOUR + 1, true) is .Some(.LexicalTokens(rows)) && rows == [token]
+        let next = nothing_recorded(HOUR + 1)?
+        let .Some(since) = encoder.baseline(.LexicalTokens, 7, HOUR + 1, false) else { assert false; return }
+        next.tables[id] = .Same(since)
+        let made = encoder.prepare(move next, false, []) { _, why => why.clone() }?
+        assert made.is_same(.LexicalTokens) && !made.is_same(.Clock)
+        let _ = encoder.commit(move made) { _ => .Rows }?
+    }
+}

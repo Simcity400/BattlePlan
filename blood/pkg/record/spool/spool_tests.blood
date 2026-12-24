@@ -127,3 +127,31 @@ test "a file that is named like a segment and is none stops the reading" {
         }
     }
 }
+
+/// What another thread does to bring the open segment to the disk.
+priv fn sync_beside(writer: SpoolWriter) needs { std.sys.Fs } fails { Failed } {
+    let file = writer.file_to_sync()?
+    let synced = try std.sys.Fs.sync(file, .Ordered)
+    std.sys.Fs.close_quiet(move file)
+    if synced is .Err(error) { fail .File(error) }
+}
+
+test "a segment that the disk refused ends where it is, and the next one takes what follows" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.make_dir_all(FOLDER)?
+        let writer = SpoolWriter.new(FOLDER, 0)
+        defer writer.close()
+        assert (try sync_beside(writer)) is .Err(why) && why.text() == "no writable segment"
+        let gap = record.records.Gap { branch: 1, first_hour: FIRST, last_hour: FIRST + 1, reason: "a reason" }
+        let records: Vec<Sealed> = [Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(.Gap(gap.clone()))?]
+        assert records[1].gap() == .Some(gap) && Sealed.record(a_witness(FIRST))?.gap().is_none()
+        writer.start(records, false, 0)?
+        sync_beside(writer)?
+        writer.sync_failed()
+        assert !writer.is_open() && (try writer.append(records[1], 0)).is_err()
+        writer.start(records, false, 0)?
+        writer.finish(0)?
+        let segments = recover_folder(FOLDER)?
+        assert segments.len() == 2 && segments[0].1.found.len() == 2 && segments[1].1.found == segments[0].1.found
+    }
+}
