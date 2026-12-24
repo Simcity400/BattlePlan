@@ -1,0 +1,126 @@
+/// Versions as the Rust crate `semver` reads, orders and refuses them.
+namespace update.version
+
+@derive(Eq)
+pub struct Version { pub major: u64, pub minor: u64, pub patch: u64, pub pre: str = "", pub build: str = "" }
+
+/// Why a text is no version.
+@derive(Eq)
+pub struct Unversioned { pub why: str }
+
+pub fn Version.parse(text: str) -> Version fails { Unversioned } {
+    if text.is_empty() { fail Unversioned { why: "empty string, expected a semver version" } }
+    let at: u64 = 0
+    let major = number(text, mut at, "major version number")?
+    dot(text, mut at, "major version number")?
+    let minor = number(text, mut at, "minor version number")?
+    dot(text, mut at, "minor version number")?
+    let patch = number(text, mut at, "patch version number")?
+    let version = Version { major, minor, patch }
+    let part = "patch version number"
+    if at < text.len() && text.byte(at) == '-' {
+        part = "pre-release identifier"
+        at += 1
+        version.pre = identifier(text, mut at, part, true)?
+    }
+    if at < text.len() && text.byte(at) == '+' {
+        part = "build metadata"
+        at += 1
+        version.build = identifier(text, mut at, part, false)?
+    }
+    if at < text.len() { fail Unversioned { why: "unexpected character ${sign(text, at)} after $part" } }
+    version
+}
+
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+priv fn number(text: str, mut at: u64, part: str) -> u64 fails { Unversioned } {
+    let (start, value): (u64, u64) = (at, 0)
+    while at < text.len() && is_digit(text.byte(at)) {
+        if value == 0 && at > start { fail Unversioned { why: "invalid leading zero in $part" } }
+        let digit = (text.byte(at) - '0').to_u64()
+        if value > (0xffff_ffff_ffff_ffff - digit) / 10 { fail Unversioned { why: "value of $part exceeds u64::MAX" } }
+        value = value * 10 + digit
+        at += 1
+    }
+    if at > start { return value }
+    fail Unversioned { why: if at < text.len() { "unexpected character ${sign(text, at)} while parsing $part" } else { "unexpected end of input while parsing $part" } }
+}
+priv fn dot(text: str, mut at: u64, part: str) fails { Unversioned } {
+    if at == text.len() { fail Unversioned { why: "unexpected end of input while parsing $part" } }
+    if text.byte(at) != '.' { fail Unversioned { why: "unexpected character ${sign(text, at)} after $part" } }
+    at += 1
+}
+
+/// Parts of letters, digits and `-` between dots. `strict`: numbers have no zeros in front.
+priv fn identifier(text: str, mut at: u64, part: str, strict: bool) -> str fails { Unversioned } {
+    let (start, from): (u64, u64) = (at, at)
+    let only_digits = true
+    loop {
+        let byte: u8 = if at < text.len() { text.byte(at) } else { 0 }
+        if is_digit(byte) { at += 1; continue }
+        if std.text.is_ascii_alpha(byte) || byte == '-' { at += 1; only_digits = false; continue }
+        if at == from { fail Unversioned { why: "empty identifier segment in $part" } }
+        if strict && at - from > 1 && only_digits && text.byte(from) == '0' { fail Unversioned { why: "invalid leading zero in $part" } }
+        if byte != '.' { break }
+        at += 1
+        from = at
+        only_digits = true
+    }
+    "${text[start..at]}"
+}
+
+/// `{:?}` of the letter that stands there.
+priv fn sign(text: str, at: u64) -> str {
+    let one: str = ""
+    for letter in "${text[at..]}".chars() { one.push_char(letter); break }
+    if one == "\u{0}" { return "'\\0'" }
+    if one == "'" { return "'\\''" }
+    if one == "\"" { return "'\"'" }
+    let quoted = game.text.quoted(one)
+    "'${quoted[1..quoted.len() - 1]}'"
+}
+
+pub fn Version.text(version: Version) -> str {
+    let out = "${version.major}.${version.minor}.${version.patch}"
+    if version.pre != "" { out.push("-${version.pre}") }
+    if version.build != "" { out.push("+${version.build}") }
+    out
+}
+
+pub fn Version.cmp(a: Version, b: Version) -> std.Ordering {
+    let numbers = a.major.cmp(b.major)
+    if numbers == .Equal { numbers = a.minor.cmp(b.minor) }
+    if numbers == .Equal { numbers = a.patch.cmp(b.patch) }
+    if numbers != .Equal { return numbers }
+    // What is finished comes after what leads to it.
+    if a.pre != b.pre && (a.pre == "" || b.pre == "") { return if a.pre == "" { .Greater } else { .Less } }
+    let before = parts_cmp(a.pre, b.pre, false)
+    if before == .Equal { parts_cmp(a.build, b.build, true) } else { before }
+}
+pub fn Version.is_after(a: Version, b: Version) -> bool { a.cmp(b) == .Greater }
+
+/// Part by part: numbers by their value and before words, words by their letters; and what goes on comes later.
+priv fn parts_cmp(a: str, b: str, zeros: bool) -> std.Ordering {
+    let (left, right) = (a.split("."), b.split("."))
+    for i in 0..left.len() {
+        if i == right.len() { return .Greater }
+        let (one, other) = (left[i].clone(), right[i].clone())
+        let (first, second) = (std.bytes.of_str(one).all({ byte => is_digit(byte) }), std.bytes.of_str(other).all({ byte => is_digit(byte) }))
+        if first != second { return if first { .Less } else { .Greater } }
+        let order = if first { number_cmp(one, other, zeros) } else { one.cmp(other) }
+        if order != .Equal { return order }
+    }
+    if left.len() < right.len() { .Less } else { .Equal }
+}
+priv fn number_cmp(a: str, b: str, zeros: bool) -> std.Ordering {
+    let (one, other) = if zeros { (without_zeros(a), without_zeros(b)) } else { (a.clone(), b.clone()) }
+    let order = one.len().cmp(other.len())
+    if order == .Equal { order = one.cmp(other) }
+    if order == .Equal { a.len().cmp(b.len()) } else { order }
+}
+priv fn without_zeros(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() && text.byte(at) == '0' { at += 1 }
+    "${text[at..]}"
+}

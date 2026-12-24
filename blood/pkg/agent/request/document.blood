@@ -1,0 +1,150 @@
+/// The contract as JSON, and the same as help for people.
+namespace agent.request
+
+priv fn arg_schema(arg: agent.registry.Arg) -> std.json.Value {
+    let base: Vec<(str, std.json.Value)> = match arg.kind {
+        .Text | .Path | .PathOr(_) | .Rest => [("type", game.json.of_text("string"))]
+        .Size(_) => [("pattern", game.json.of_text("^[0-9]+x[0-9]+$$")), ("type", game.json.of_text("string"))]
+        .When => [("type", game.json.of_texts(["string", "integer"]))]
+        .Int => [("type", game.json.of_text("integer"))]
+        .Number => [("type", game.json.of_text("number"))]
+        .Switch => [("type", game.json.of_text("boolean"))]
+        .Choice(choices) => [("enum", game.json.of_texts(choices)), ("type", game.json.of_text("string"))]
+        .List => [("items", game.json.object([("type", game.json.of_text("string"))])), ("type", game.json.of_text("array"))]
+        .ListOf(choices) => [("items", game.json.object([("enum", game.json.of_texts(choices)), ("type", game.json.of_text("string"))])), ("type", game.json.of_text("array"))]
+        .Pairs => [("additionalProperties", game.json.object([("type", game.json.of_text("string"))])), ("type", game.json.of_text("object"))]
+    }
+    match arg.range {
+        .Any => {}
+        .AtLeast(least) => base.push(("minimum", limit(arg, least)))
+        .Above(floor) => base.push(("exclusiveMinimum", limit(arg, floor)))
+        .Between(least, most) => {
+            base.push(("minimum", limit(arg, least)))
+            base.push(("maximum", limit(arg, most)))
+        }
+    }
+    if arg.repeat && !(arg.kind is .List | .ListOf(_) | .Pairs) {
+        let items = game.json.object(move base)
+        base = [("items", items), ("type", game.json.of_text("array"))]
+    }
+    base.push(("description", game.json.of_text(arg.help)))
+    game.json.object(move base)
+}
+priv fn limit(arg: agent.registry.Arg, value: f64) -> std.json.Value { if arg.kind == .Int { game.json.of_i64(value.to_i64()) } else { game.json.of_f64(value) } }
+
+/// The arguments of a command as a JSON schema.
+pub fn args_schema(command: agent.registry.Command) -> std.json.Value {
+    let args = agent.registry.COMMANDS[command.at].args
+    game.json.object([
+        ("additionalProperties", game.json.of_bool(false)), ("properties", game.json.object([(arg.key(), arg_schema(arg)) for arg in args])),
+        ("required", game.json.of_texts([arg.key() for arg in args if arg.required].view_of())), ("type", game.json.of_text("object")),
+    ])
+}
+
+/// What the contract says about one command.
+pub fn entry(command: agent.registry.Command) -> std.json.Value {
+    let row = agent.registry.COMMANDS[command.at]
+    let members: Vec<(str, std.json.Value)> = [
+        ("name", game.json.of_text(row.name)), ("summary", game.json.of_text(row.summary)), ("effect", game.json.of_text(row.effect.name())), ("args", args_schema(command)),
+        ("positional", game.json.of_texts([arg.key() for arg in row.args if arg.positional].view_of())), ("result", command.result()),
+        ("errors", game.json.list([game.json.object([("code", game.json.of_text(one.code)), ("class", game.json.of_text(one.class.name())), ("meaning", game.json.of_text(one.meaning))]) for one in command.known_errors()])),
+        ("example", game.json.of_texts(words_of(row.example))), ("unstable", game.json.of_bool(command.unstable())),
+    ]
+    let exclusive = command.exclusive()
+    if !exclusive.is_empty() { members.push(("exclusive", game.json.list([keys_of(names) for names in exclusive]))) }
+    let needed = command.needs_one_of()
+    if !needed.is_empty() { members.push(("needsOneOf", keys_of(needed))) }
+    if !row.notes.is_empty() { members.push(("notes", game.json.of_text(row.notes))) }
+    game.json.object(move members)
+}
+priv fn keys_of(names: [str]) -> std.json.Value { game.json.of_texts([agent.registry.camel(name) for name in names].view_of()) }
+
+/// The whole contract, or that of some commands.
+pub fn document(build: str, only: [agent.registry.Command]) -> std.json.Value {
+    let commands = if only.is_empty() { agent.registry.shown_commands() } else { only.to_vec() }
+    let exits: Vec<(str, std.json.Value)> = [("0", game.json.of_text("done, perhaps with warnings"))]
+    for class in agent.CLASSES { exits.push(("${class.exit()}", game.json.of_text("${class.name()}: ${class.meaning()}"))) }
+    game.json.object([
+        ("schemaVersion", game.json.of_u64(agent.SCHEMA_VERSION.to_u64())), ("build", game.json.of_text(build)), ("exitCodes", game.json.object(move exits)),
+        ("cellStates", game.json.of_texts([state.name() for state in agent.STATES].view_of())),
+        ("effects", game.json.object([(effect.name(), game.json.of_text(effect.meaning())) for effect in agent.registry.EFFECTS])),
+        ("globalArgs", game.json.object([(arg.key(), arg_schema(arg)) for arg in agent.registry.GLOBAL])),
+        ("commands", game.json.list([entry(command) for command in commands])), ("$$defs", agent.registry.defs()),
+    ])
+}
+pub fn group_document(build: str, word: str) -> std.json.Value { document(build, group_commands(word)) }
+
+/// A text with blanks behind it, up to a width.
+priv fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    for _ in std.text.char_count(text)..width { out.push(" ") }
+    out
+}
+
+priv fn usage_line(command: agent.registry.Command) -> str {
+    let line = "battleplan-cli ${command.name()}"
+    for arg in agent.registry.COMMANDS[command.at].args {
+        let shown = if arg.positional { game.text.upper(arg.name) } else {
+            match arg.kind {
+                .Switch => "--${arg.name}"
+                .Choice(choices) => "--${arg.name} ${std.text.join(choices, "|")}"
+                _ => "--${arg.name} ${value_name(arg)}"
+            }
+        }
+        if arg.repeat { shown.push("…") }
+        line.push(if arg.required { " $shown" } else { " [$shown]" })
+    }
+    line
+}
+priv fn value_name(arg: agent.registry.Arg) -> str {
+    match arg.kind {
+        .Path | .PathOr(_) => "PATH"
+        .Size(_) => "WxH"
+        .When => "WHEN"
+        .Int => "N"
+        .Number => "X"
+        .List | .ListOf(_) => "A,B"
+        .Pairs => "NAME=VALUE"
+        _ => "TEXT"
+    }
+}
+
+pub fn help(command: agent.registry.Command) -> str {
+    let row = agent.registry.COMMANDS[command.at]
+    let out = "${usage_line(command)}\n${row.summary}\n${command.effect_line()}\n\n"
+    for arg in row.args { out.push("  ${padded(shown(arg), 20)} ${arg.help}\n") }
+    if !row.notes.is_empty() { out.push("\n${row.notes}\n") }
+    let exits: Vec<str> = ["0 done"]
+    let known = command.known_errors()
+    for class in agent.CLASSES { if known.any({ one => one.class == class }) { exits.push("${class.exit()} ${class.name()}") } }
+    out.push("\nReply: one JSON envelope on stdout (`battleplan-cli schema ${row.name}` gives its schema).\nExit: ${std.text.join(exits, " · ")}\nExample: battleplan-cli ${row.example}\n")
+    out
+}
+
+pub fn group_help(word: str) -> str {
+    let commands = group_commands(word)
+    let out = "battleplan-cli $word: ${if commands.is_empty() { "" } else { commands[0].group().title() }}\n\n"
+    for command in commands { out.push("  ${padded(command.name(), 22)} ${agent.registry.COMMANDS[command.at].summary}\n") }
+    out.push("\n`battleplan-cli $word COMMAND --help` explains one; `battleplan-cli $word --help --json` gives them all as JSON.\n")
+    out
+}
+
+/// The build without what follows a `+`.
+pub fn version(build: str) -> str { "battleplan-cli ${if halves(build, "+") is .Some((before, _)) { before } else { build.clone() }} (schema ${agent.SCHEMA_VERSION})\n" }
+
+pub fn overview() -> str {
+    let out: str = "battleplan-cli: BattlePlan for agents and scripts. Every command replies with one JSON envelope on stdout:\n  {\"schemaVersion\":3,\"ok\":true,\"command\":…,\"result\":…} or {\"schemaVersion\":3,\"ok\":false,\"error\":{\"code\",\"class\",\"message\",\"hint\"}}\n\n"
+    for group in agent.registry.GROUPS {
+        out.push("${group.title()}:\n")
+        for command in agent.registry.shown_commands() {
+            if command.group() == group { out.push("  ${padded(command.name(), 22)} ${agent.registry.COMMANDS[command.at].summary}\n") }
+        }
+        out.push("\n")
+    }
+    out.push("MCP:\n  mcp                    serve these commands as MCP tools over stdio (--groups to limit them; dev only when named)\n\n")
+    out.push("Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n")
+    out.push("WHEN is a game hour (12345) or a game date YEAR.MONTH.DAY[.HOUR] (1937.3.14.12).\n")
+    out.push("Exit: 0 done · 1 failed · 2 usage · 3 refused · 4 unavailable · 5 busy · 6 timeout\n")
+    out.push("`battleplan-cli COMMAND --help` explains one command and `battleplan-cli GROUP --help` a group (data, app, session…); `battleplan-cli schema COMMAND` gives a command's full contract as JSON; `battleplan-cli --version` names this build.\n")
+    out
+}

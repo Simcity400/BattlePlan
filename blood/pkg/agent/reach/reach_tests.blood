@@ -1,0 +1,8 @@
+namespace agent.reach
+
+test "a table has one line for every case, and no other" {
+    let table = Table { name: "Kind", lines: [("One", .Command("app open", "recording")), ("Two", .Click("Play"))] }
+    assert table.gap(["Two", "One"]) == .None
+    assert table.gap(["One", "Two", "Three"]) == .Some("Three")
+    assert table.gap(["One"]) == .Some("Two")
+}
