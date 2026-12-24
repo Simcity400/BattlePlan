@@ -64,6 +64,10 @@ priv const INPUT_SHAPE: engine.memory.Shape<State> = engine.memory.Shape.new([
     engine.memory.Part { from: State.COUNTRY_MODIFIERS.offset, length: 17 }
 ])
 
+/// So many places of the roster are read whole before a state among them is looked at. When two states are at fault, this
+/// decides which of them the refusal names.
+priv const STATES_AT_ONCE: u32 = 32
+
 /// Pushes a row for every state.
 pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKeys, mut output: Vec<StateBuildingInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     held.resolve()?
@@ -73,9 +77,20 @@ pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKe
     let list = some(engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8), "state roster unreadable")?
     let state_table = site(State.VTABLE_RVA, NO_TABLE)?
     let status_table = site(engine.equipment.ProductionStatus.VTABLE_RVA, NO_TABLE)?
-    list.pages("state roster unreadable") { first, page =>
-        let numbers = [first + i.to_u32() for i in 0..page.len() if page[i] != 0]
-        let records = engine.memory.gather([pointer for pointer in page if pointer != 0], INPUT_SHAPE)
+    let bytes: [u8; 256] = [0; 256]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, STATES_AT_ONCE)
+        if !engine.memory.read_bytes(some(list.element(first, 8), "state roster address overflow")?, mut bytes[..count.to_u64() * 8]) { fail engine.memory.Refused { why: "state roster unreadable" } }
+        let numbers: Vec<u32> = []
+        let pointers: Vec<u64> = []
+        for i in 0..count {
+            let pointer = std.bytes.load_u64_le(bytes, i.to_u64() * 8)
+            if pointer == 0 { continue }
+            numbers.push(first + i)
+            pointers.push(pointer)
+        }
+        let records = engine.memory.gather(move pointers, INPUT_SHAPE)
         for i in 0..numbers.len() { if !records.is_whole(i) { fail engine.memory.Refused { why: "state building input fields unreadable" } } }
         for i in 0..numbers.len() {
             if records.get(i, State.TABLE) != .Some(state_table) || records.get(i, State.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "state building input identity invalid" } }
@@ -95,7 +110,8 @@ pub fn StateBuildingInputs.walk(game_state: u64, mut held: StateBuildingInputsKe
                 energy_factor: if of_controller is .Some(country) { country.factor } else { .None }
             })
         }
-    }?
+        first += count
+    }
 }
 priv fn input_key(key: Option<u32>) -> Option<InputKey> needs { engine.memory.Game } {
     let key = key?
