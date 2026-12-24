@@ -121,7 +121,8 @@ pub fn kept(mut card: wgpu.Card, sheet: Sheet, path: str) needs { wgpu.Gpu, std.
 pub fn damaged(mut card: wgpu.Card, sheet: Sheet) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
     let marks = Marks {}
     if !card.has(wgpu.Feature.PIPELINE_CACHE) {
-        marks.mark(card.pipelines()?.is_empty(), "this card keeps no store of pipelines")?
+        let store = card.pipelines()?
+        marks.mark(store.is_empty() && card.recall(store)?, "this card keeps no store of pipelines, and takes nothing for a whole one")?
         return marks.failed == 0
     }
     compile(card, sheet)?
@@ -140,13 +141,14 @@ pub fn damaged(mut card: wgpu.Card, sheet: Sheet) -> bool needs { wgpu.Gpu, std.
         pages += 1
         if card.recall(page)? { zeroes += 1 }
     }
-    for size in [0u64, 1, SUM - 1, SUM, SUM + 1, saved.len() / 2, saved.len() - SUM, saved.len() - 1] { if card.recall(saved[..size])? { ends += 1 } }
+    for size in [1u64, SUM - 1, SUM, SUM + 1, saved.len() / 2, saved.len() - SUM, saved.len() - 1] { if card.recall(saved[..size])? { ends += 1 } }
     let longer = saved.clone()
     longer.push(0)
     if card.recall(longer)? { ends += 1 }
     marks.mark(bits == 0, "$bits of ${saved.len()} stores with one wrong bit were taken")?
     marks.mark(pages > 0 && zeroes == 0, "$zeroes of $pages stores with a page of zeroes were taken")?
-    marks.mark(ends == 0, "$ends of 9 stores with another end were taken")?
+    marks.mark(ends == 0, "$ends of 8 stores with another end were taken")?
+    marks.mark(card.recall([])?, "no bytes at all are nothing that was damaged")?
     marks.mark(card.pipelines()? == saved, "the card's own store stayed as it was")?
     marks.mark(card.recall(saved)? && stored(card)?.len() == saved.len() - SUM, "the whole one is taken up")?
     compile(card, sheet)?

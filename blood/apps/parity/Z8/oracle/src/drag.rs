@@ -8,6 +8,8 @@ use crate::pace;
 
 type Hour = (u32, i32);
 
+const LONGEST: Duration = Duration::from_millis(1);
+
 pub struct Drag {
     ask: Sender<Hour>,
     read: Receiver<(Hour, Option<u64>)>,
@@ -35,7 +37,12 @@ impl Drag {
         pace::start();
         self.ask.send(at).expect("the helper reads");
         while self.shown.is_none_or(|shown| shown.0 != at) {
-            let read = if pace::settled() || self.shown.is_none() { self.read.recv().ok() } else { self.read.recv_timeout(Duration::from_millis(1)).ok() };
+            pace::wait();
+            let read = if pace::settled() || self.shown.is_none() { self.read.recv().ok() } else { self.read.recv_timeout(LONGEST).ok() };
+            if read.is_none() {
+                pace::timer(LONGEST.as_nanos() as u64);
+            }
+            pace::mark();
             let Some(read) = read else { break };
             self.shown = Some(read);
         }

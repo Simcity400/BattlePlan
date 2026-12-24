@@ -86,6 +86,7 @@ pub fn Layers.draw(mut layers: Layers, count: u32) needs { wgpu.Gpu, pace.Harnes
     copying.copy_to_buffer(wgpu.Texels.of(layers.target), layers.corner, 0, SIDE * 8, SIDE, wgpu.Extent { width: SIDE, height: SIDE })
     let _ = layers.card.send_one(copying.finish()?)?
     let times = layers.card.read_buffer(layers.resolved, 16)?
+    pace.sent(1)
     pace.card(std.bytes.load_u64_le(times, 0), std.bytes.load_u64_le(times, 8), layers.card.tick().to_f64())
     pace.answer(pace.hash(layers.card.read_buffer(layers.corner, (SIDE * SIDE * 8).to_u64())?))
 }

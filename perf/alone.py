@@ -4,8 +4,9 @@
 
 It starts a new machine, sends the files into one folder, runs the commands one after the other in a Linux shell there,
 brings NAMEs back to FOLDER and deletes the machine, also when something fails. No other tool gives work to it, because it has
-a name of its own. SNAPSHOT needs Wine and Python. The first lines say what the machine is: the processor, how many of its
-threads share a core, by timing them against each other, and how busy it is before anything runs.
+a name of its own. SNAPSHOT needs Python and, for Windows programs, Wine 9: under Wine 12 no program can ask Linux for its times.
+The first lines say what the machine is: the processor, how many of its threads share a core, by timing them against each other,
+and how busy it is before anything runs.
 
 Exit code: that of the first command that failed, 75 when Boat gives no machine.
 """

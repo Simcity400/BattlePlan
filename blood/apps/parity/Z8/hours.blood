@@ -1,8 +1,6 @@
 /// Reads columns at an hour as `oracle/src/hours.rs` does with the Rust app's reader.
 namespace z8
 
-const REFUSED: u64 = 5
-
 pub struct Asked {
     path: str
     hours: Vec<record.file.RunHour>
@@ -63,18 +61,32 @@ pub fn Asked.read(asked: Asked, recording: record.file.Recording, line: record.h
     fail Failed { why: "run ${at.run} does not answer for hour ${at.hour}" }
 }
 
-/// Of every column that was asked for, one that was refused included. None where all of them were: then nothing was read.
+/// How far a table can be believed, as the Rust side numbers it. Its reader says for a table that it cannot give at all only that.
+priv fn number_of(standing: record.hour.Standing) -> u64 {
+    match standing {
+        .Complete => 0
+        .Truncated { missing } => 6 + missing.to_u64()
+        .Unavailable { .. } => 2
+        .NotRecorded { .. } => 3
+        .Withheld { .. } => 4
+        .NotInSession | .Unreadable(_) => 5
+    }
+}
+
+/// Of every column that was asked for, those without values included. None where all of them are: then nothing was read.
 pub fn Asked.digest(asked: Asked, read: [record.hour.Planes]) -> Option<u64> {
     let digest: u64 = 0
     let answered: u64 = 0
     for i in 0..read.len() {
         let table = read[i]
-        if table.columns.is_empty() {
-            for _ in asked.columns[i].fields { digest = pace.folded(digest, REFUSED) }
+        let standing = number_of(table.standing)
+        if !table.standing.has_values() {
+            for _ in asked.columns[i].fields { digest = pace.folded(digest, standing) }
             continue
         }
         answered += table.columns.len()
         for column in table.columns {
+            digest = pace.folded(digest, standing)
             for row in 0..column.len() {
                 let known = if table.read is .Some(marks) { marks.state(row) == .Value && marks.numbers[row] != 0 } else { true }
                 let (state, value): (u64, u64) = match column.states[row] {

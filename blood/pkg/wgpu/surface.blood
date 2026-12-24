@@ -90,8 +90,8 @@ pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails 
     offer
 }
 
-/// Fits the surface to its window. After a refusal it may be asked again. While a picture is out it is always refused, and the
-/// surface keeps what it had.
+/// Fits the surface to its window, once the card has done all that was sent to it. After a refusal it may be asked again. While a
+/// picture is out it is always refused, and the surface keeps what it had.
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
     known(ask.format != .Undefined && ask.usage & ~TextureUsage.KNOWN == 0, "A word of the window's picture")?
     let room = Room.open()
@@ -104,7 +104,8 @@ pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) need
     card.check()?
 }
 
-/// The picture to draw next, one at a time. It is released after `present`, or without it when its frame has failed.
+/// The picture to draw next, one at a time. It is released after `present`, or without it when its frame has failed: then it is the
+/// next one again, with whatever was drawn in it, because no driver takes a picture back that was not shown.
 pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu } fails { CardFault } {
     let given = CSurfaceTexture { next: 0, texture: 0, status: 0 }
     Calls.acquire(surface.raw, mut given)

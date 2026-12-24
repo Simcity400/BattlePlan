@@ -11,14 +11,16 @@ the app sets a mark before and after the wait. The length is the sum over the st
 by four cores, whichever is more, and at least the time that the app itself asked a timer for. The card's time comes on top.
 
 A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
-baseline. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
+baseline. Neither the first round of a start nor its slowest may be worse than Rust's. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
 four milliseconds, all at the 95th percentile (at). For these the length on four cores has to stay below the goal, and so has the
 time that really passes on a machine of its own, for the part without a card. The eight processors of such a machine at Boat are
 eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
 map that stood still (baseline_stood_still): both programs are timed with a map that really moves, and only a tenth of Rust in
 the same run counts. The old way is timed beside it.
 
-Blood shows the exact hour in every round, or the run counts for nothing. Rust need not: how often it did is printed.
+A cold row begins with its first round (warm = 0), nothing warms up before it. The program itself drops its caches
+(provides.release_caches) before every round that is to be cold: pace.py asks the same program for the same input twice, once
+with work added. Blood shows the exact hour in every round, or the run counts for nothing. Rust need not: how often it did is printed.
 
 memory names what the baseline measured in the state that the row ends in. Blood may hold no more than that, and no more than Rust
 in the same turns, of its own and committed, now and at most, and of the card.
@@ -149,6 +151,7 @@ provides = "G3: the hour and the number of the preview that is shown; A4: the pl
 [[operation]]
 name = "recording_first_open"
 group = "open"
+warm = 0
 goal_ms = 1000
 at = 95
 times = "from Load to the third settling in a row, with nothing left to work out"
@@ -158,6 +161,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_load_cold"
 group = "page"
+warm = 0
 times = "page A for the first time after release-caches, until every visible widget shows the hour"
 fault = "the later code takes 136 ms where the baseline has 58 (slow-operations.md 2)"
 blood_now = false
@@ -165,6 +169,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_page_switch_cold"
 group = "page"
+warm = 0
 times = "page B for the first time after release-caches"
 fault = "the later code takes 578 to 780 ms where the baseline has 58"
 blood_now = false
@@ -179,6 +184,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_seek_cold_p50"
 group = "page"
+warm = 0
 times = "hours 0.15, 0.5 and 0.85 of the campaign on page A, release-caches before each"
 blood_now = false
 
@@ -192,6 +198,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_start_cold"
 group = "play"
+warm = 0
 times = "the first frame after Play at speed 5, after release-caches"
 fault = "one sample a run"
 blood_now = false
@@ -220,6 +227,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_scroll_cold_p50"
 group = "page_frame"
+warm = 0
 times = "six notches down, release-caches before the first only"
 fault = "five of the six samples are warm"
 beside = "the first notch alone, release-caches before each"
@@ -236,6 +244,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_zoom_cold_p50"
 group = "page_frame"
+warm = 0
 times = "five notches in on the first chart, release-caches before the first only"
 fault = "four of the five samples are warm"
 beside = "the first notch alone"
@@ -250,6 +259,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_pan_cold_p50"
 group = "page_frame"
+warm = 0
 times = "six steps of a drag inside the chart, release-caches before the first only"
 fault = "five of the six samples are warm"
 beside = "the first step alone"
@@ -264,6 +274,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_drag_cold_p50"
 group = "page_drag"
+warm = 0
 times = "one frame for each of six jumps over the campaign, forward, after release-caches"
 fault = "timed whatever it shows (0 to 17 percent exact), and up to 8.7 ms of it is the app's own limit for waiting (dashboard_pass.rs:323)"
 beside = "the time until Rust's exact picture"
@@ -286,6 +297,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_hover_cold_p50"
 group = "page_frame"
+warm = 0
 times = "the pointer onto a mark of four widgets until a card shows, release-caches before each"
 fault = "a sleep of 1 ms and a whole turn lie between the first turn and the second"
 blood_now = false
@@ -300,6 +312,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_expand_cold"
 group = "page"
+warm = 0
 times = "the first widget fills the window, after release-caches"
 fault = "one sample a run; a sleep of 1 ms between turns"
 blood_now = false
@@ -314,6 +327,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_drill_cold"
 group = "page"
+warm = 0
 times = "a click on a mark until its widget shows the steps below it, after release-caches; a click is two whole turns"
 fault = "one sample a run; a sleep of 1 ms between turns"
 blood_now = false
@@ -373,6 +387,7 @@ blood_now = false
 [[operation]]
 name = "map_load_cold"
 group = "map_load"
+warm = 0
 times = "the map for the first time in a process with an empty data folder"
 fault = "no saved files of the map may come from a recording (decision 7), so the second process has less to go on than in the baseline"
 blood_now = false
@@ -386,6 +401,7 @@ blood_now = false
 [[operation]]
 name = "map_seek_cold_p50"
 group = "map_hour"
+warm = 0
 times = "hours 0.15, 0.5 and 0.85 of the campaign on the map, release-caches before each"
 blood_now = false
 
@@ -398,6 +414,7 @@ blood_now = false
 [[operation]]
 name = "map_zoom_cold_p50"
 group = "map_frame"
+warm = 0
 times = "six notches in at the middle of the map, release-caches before the first only"
 fault = "the camera glides by the wall clock, so a faster app draws other pictures; five of the six samples are warm"
 beside = "the glide by a fixed step, the first notch alone"
@@ -417,6 +434,7 @@ blood_now = false
 [[operation]]
 name = "map_pan_cold_p50"
 group = "map_frame"
+warm = 0
 baseline_stood_still = true
 times = "eight steps with the middle button, release-caches before the first only"
 fault = "in the baseline the map does not move: the camera stands where it stood in all twelve kept trials"
@@ -437,6 +455,7 @@ blood_now = false
 [[operation]]
 name = "map_drag_cold_p50"
 group = "map_hour"
+warm = 0
 goal_ms = 4
 at = 95
 times = "one frame for each of six jumps over the campaign on the map, after release-caches"
@@ -465,6 +484,7 @@ blood_now = false
 [[operation]]
 name = "map_hover_cold_p50"
 group = "map_frame"
+warm = 0
 baseline_stood_still = true
 times = "the pointer onto four places of the map, release-caches before each"
 now = "In Blood: the card's time of captured frames, if the picture has to change at all"
@@ -481,6 +501,7 @@ blood_now = false
 [[operation]]
 name = "map_click_cold"
 group = "map_frame"
+warm = 0
 baseline_stood_still = true
 times = "a click at the middle of the map until nothing loads, after release-caches; a click is two whole turns"
 fault = "one sample a run; a sleep of 1 ms between turns; it does not look at what is shown"
@@ -561,6 +582,7 @@ blood_now = false
 [[operation]]
 name = "export_preview_scrub_cold_p50"
 group = "export"
+warm = 0
 times = "hours 0.2, 0.5 and 0.8 of the range in the export dialog until the preview shows them, release-caches before each"
 blood_now = false
 

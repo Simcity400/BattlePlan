@@ -1,0 +1,47 @@
+namespace content.military.special_projects
+
+@derive(Eq, Default)
+pub struct PrototypeReward {
+    pub token: str
+    pub name: Option<str>
+    pub description: Option<str>
+    pub options: Vec<PrototypeOption>
+}
+
+@derive(Eq, Default)
+pub struct PrototypeOption {
+    pub token: str
+    pub name: Option<str>
+    pub description: Option<str>
+    pub output: content.military.special_projects.output.Output
+}
+
+pub struct Catalog {
+    pub projects: std.BTreeMap<str, Project>
+    pub rewards: std.BTreeMap<content.parser.Token, PrototypeReward>
+    pub specializations: std.BTreeSet<str>
+    pub warnings: Vec<str>
+    pub unsettled: Option<str>
+}
+
+@derive(Eq)
+pub struct Project {
+    pub specialization: Option<str>
+    pub name: Option<str>
+    pub icon: Option<str>
+    pub refusal: Option<str>
+    pub output: content.military.special_projects.output.Output
+    pub reward_order: Vec<RewardOccurrence>
+}
+
+@derive(Eq)
+pub enum RewardOccurrence {
+    Inline(PrototypeReward)
+    Reference(content.parser.Token)
+}
+
+pub fn Catalog.reward_named(catalog: Catalog, project: str, token: str) -> view PrototypeReward from { catalog, project, token } fails { content.Refused } { sys.missing() }
+pub fn Catalog.reward_at(catalog: Catalog, project: str, ordinal: u32, token: str) -> view PrototypeReward from { catalog, project, token } fails { content.Refused } { sys.missing() }
+pub fn Catalog.specializations_in_order(catalog: Catalog) -> [str] from { catalog } fails { content.Refused } { sys.missing() }
+pub fn Catalog.specialization(catalog: Catalog, token: content.parser.Token) -> Option<view str> from { catalog, token } fails { content.Refused } { sys.missing() }
+pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
