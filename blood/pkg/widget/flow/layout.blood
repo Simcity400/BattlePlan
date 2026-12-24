@@ -133,12 +133,12 @@ priv fn legend_entries(flow: Flow, parts: widget.core.Dealt<str>, alike: Vec<str
     out
 }
 
-/// What is the same however much room the legend takes. `order`: that of the last layout, while time runs.
+/// What is the same however much room the legend takes. `order`: in which the entries stand, if it is one of just these.
 @derive(Copy)
 priv struct FlowTask {
     given: view FlowGiven
     room: view widget.core.BodyGiven
-    order: view Option<Vec<End>>
+    order: [End]
     ix: view FlowIndex
     reads: [NodeRead]
     parts: view widget.core.Dealt<str>
@@ -178,7 +178,7 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
     let limit = slot_count(viewport, cx)
     let plan = fold(flow, t.ix, t.reads, limit, t.top, t.given.opened)
     let natural = plan_ends(plan)
-    if t.order is .Some(order) { plan = plan_in_order(plan, order, flow, t.ix) }
+    if !t.order.is_empty() { plan = plan_in_order(plan, t.order, flow, t.ix) }
     let now = read_plan(plan, flow, t.reads)
     let geo = fit_routes(t, plan, now, viewport, cx)
     let filled = if geo.extent + 1.0 < viewport { geo.extent } else { std.f32.INFINITY }
@@ -215,19 +215,15 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay_flow(given: FlowGiven, room: widget.core.BodyGiven, move earlier: Option<FlowLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, FlowLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let kept: Option<Vec<End>> = .None
-    if earlier is .Some(last) { kept = .Some(last.order.clone()) }
-    let l = lay_in_order(given, room, kept, earlier, cx)
-    if kept is .Some(order) {
-        // Nodes go to the places of their figures as soon as time stands still. What is new comes from where it would have been.
-        if given.is_playing && is_same_set(order, l.order) { l.order = order.clone() } else if order.view_of() != l.order.view_of() && is_same_set(order, l.order) { l = lay_in_order(given, room, .None, .Some(l), cx) }
-    }
+    let l = lay_in_order(given, room, given.order, earlier, cx)
+    // Nodes go to the places of their figures as soon as time stands still. What is new comes from where it would have been.
+    if given.order.view_of() != l.order.view_of() && is_same_set(given.order, l.order) { if given.is_playing { l.order = given.order.clone() } else { l = lay_in_order(given, room, [], .Some(l), cx) } }
     let laid = widget.core.BodyLaid { list: .Some(room.list.settled(FlowRows { laid: l })), stops: [stop.1 for stop in flow_legend_stops(l, cx)] }
     if !l.plan.entries.is_empty() { laid.natural = .Some(widget.core.Natural.chart(cx.styles.flow.max_aspect)) }
     if l.plan.cut is .Some(n) { if given.now.spec.top is .Some(top) { if n < top.to_u64() { laid.view = widget.core.DrawnView { shown: .Some(n.to_u32()) } } } }
     (laid, l)
 }
-priv fn lay_in_order(given: FlowGiven, room: widget.core.BodyGiven, order: Option<Vec<End>>, move earlier: Option<FlowLayout>, cx: widget.core.Cx) -> FlowLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn lay_in_order(given: FlowGiven, room: widget.core.BodyGiven, order: Vec<End>, move earlier: Option<FlowLayout>, cx: widget.core.Cx) -> FlowLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.flow
     let flow = given.now
     let spec = flow.spec

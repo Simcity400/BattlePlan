@@ -19,7 +19,8 @@ impl widget.core.Rows for FlowRows {
     }
     fn span(rows: FlowRows, at: u64) -> (f32, f32) { rows.laid.stops[at].span }
     fn name(rows: FlowRows, at: u64) -> str { rows.laid.stops[at].name.clone() }
-    fn track(rows: FlowRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
+    /// Everything is made to fit, so nothing scrolls, even where it does not.
+    fn track(rows: FlowRows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent.min(rows.laid.viewport), rows.laid.viewport) }
 }
 
 /// Obeys an input. What it asks of the page is answered; the page keeps whose others are opened and whether the legend is.
@@ -28,8 +29,7 @@ pub fn obey_flow(mut w: widget.core.Widget, mut opened: Option<(Side, u16)>, mut
     let rows = FlowRows { laid }
     let before = w.list.focus
     let event = w.obey(input, rows, f)
-    // Everything fits: nothing scrolls. The focus stays on nodes and ribbons.
-    w.list.scroll = widget.core.Scroll {}
+    // The focus stays on nodes and ribbons.
     if w.list.focus is .Some(key) { if rows.target(key) is .Some(.Legend(_)) { w.list.focus = before } }
     let .Some(own) = event else { return [] }
     let .Activate(key) = own else { return [.Menu] }
@@ -72,7 +72,10 @@ pub fn flow_card(given: FlowGiven, l: FlowLayout, key: draw.marks.Key, at: Optio
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = flow_legend_stops(l, cx) }
     let .Some(tip) = flow_card_of(given, l, target, stops) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }
-    if is_under { if widget.family.click_of(flow_click(given, target)) is .Some(click) { tip.click = .Some(click) } }
+    if is_under {
+        if widget.family.click_of(flow_click(given, target)) is .Some(click) { tip.click = .Some(click) }
+        if target is .Node(.Others(_)) && given.opened is .None { tip.click = .Some(.Drill) }
+    }
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }

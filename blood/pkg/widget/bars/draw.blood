@@ -225,10 +225,7 @@ priv fn draw_plain(marks: [PlainMark], row: str, from: u64, mut out: draw.marks.
                 let key = mark_key(row, "art", n)
                 if is_alone { widget.core.draw_flag_alone(mut out, key, rect, art, cx) } else if art.is_flag() { widget.core.draw_flag(mut out, key, rect, art, cx) } else { let _ = widget.core.draw_trimmed(mut out, key, rect, art, 1.0, cx) }
             }
-            .Words { at, line, ink, is_apart } => if is_apart {
-                n -= 1
-                out.text(mark_key(row, "missing", 0), at, line, ink)
-            } else { out.text(mark_key(row, "text", n), at, line, ink) }
+            .Words { at, line, ink } => out.text(mark_key(row, "text", n), at, line, ink)
         }
     }
     n

@@ -1,0 +1,52 @@
+/// The twin of flows.rs.
+namespace parity.w3
+
+priv fn read_flow(mut g: Given) -> widget.flow.Flow {
+    let hour = g.int().to_i32()
+    let form: widget.flow.Form = if g.word() == "Centred" { .Centred } else { .Bipartite }
+    let label = g.word()
+    let s = widget.flow.FlowSpec { form, label, format: g.format() }
+    s.unit = g.maybe_word()
+    s.left = g.word()
+    s.right = g.word()
+    s.verbs = a_pair(mut g)
+    s.other = g.word()
+    s.others = g.word()
+    s.total_label = g.word()
+    s.joiner = g.word()
+    s.none = g.word()
+    s.top = g.maybe_number()
+    s.tint = if g.word() == "Sender" { .Sender } else { .Own }
+    s.hidden = g.words()
+    if g.maybe_word() is .Some(at) { s.legend = .Some(a_place(at)) }
+    s.drill = g.maybe_drill()
+    if g.maybe_total() is .Some(own) { s.foot = .Some(widget.core.Total { sent: g.maybe_figure(), ..own }) }
+    let parts: Vec<widget.flow.FlowPart> = []
+    for _ in 0..g.number() {
+        let key = g.word()
+        let name = g.name()
+        let paint = g.maybe_paint()
+        parts.push(widget.flow.FlowPart { key, name, paint, art: g.maybe_art() })
+    }
+    let nodes: Vec<widget.flow.FlowNode> = []
+    for _ in 0..g.number() {
+        let key = value.RowKey.of(g.word())
+        let at = g.word()
+        let node = widget.flow.FlowNode { key, side: if at == "Left" { .Left } else if at == "Right" { .Right } else { .Centre }, name: g.name() }
+        node.art = g.maybe_art()
+        node.paint = g.maybe_paint()
+        node.total = g.maybe_figure()
+        node.is_held = g.flag()
+        node.country = g.maybe_word()
+        node.unexplained = g.maybe_word()
+        nodes.push(node)
+    }
+    let edges: Vec<widget.flow.FlowEdge> = []
+    for _ in 0..g.number() {
+        let from = value.RowKey.of(g.word())
+        let to = value.RowKey.of(g.word())
+        let amount = g.figure()
+        edges.push(widget.flow.FlowEdge { from, to, amount, parts: g.all({ mut g => g.maybe_figure() }) })
+    }
+    widget.flow.Flow { hour, spec: s, parts, nodes, edges }
+}

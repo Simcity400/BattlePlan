@@ -34,8 +34,7 @@ priv enum PlainMark {
     Focus(draw.marks.Rect)
     Rule { rect: draw.marks.Rect, role: draw.style.ColourRole }
     Picture { rect: draw.marks.Rect, art: value.Art, is_alone: bool }
-    /// `is_apart`: it stands in for something else, so the marks after it are counted without it.
-    Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba, is_apart: bool }
+    Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
 }
 /// Marks that can be pointed at as one, or that belong to nobody.
 priv struct Run { owner: Option<BarTarget>, is_leaving: bool = false, opening: Option<Opening> = .None, marks: Vec<BarMark> = [] }
@@ -143,7 +142,7 @@ priv fn Draft.show(mut r: Draft, fact: str, text: value.format.Formatted) { r.sh
 /// A text that stands still, in the middle of the row.
 priv fn Draft.words(mut r: Draft, x: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {
     let y = widget.core.baseline(0.0, r.height, line)
-    r.push_plain(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink, is_apart: false })
+    r.push_plain(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink })
 }
 /// A text beside the end of a bar.
 priv fn Draft.label(mut r: Draft, axis: u64, x: draw.marks.Tween<f32>, move line: draw.text.Line, ink: draw.marks.Rgba) {
@@ -155,16 +154,16 @@ priv fn Draft.stack(mut r: Draft, move lines: Vec<draw.text.Line>, left: Option<
     let top = r.mid - draw.marks.midpoint(pitch * lines.len().to_f32(), 0.0)
     for i in 0..lines.len() {
         let y = widget.core.baseline(top + pitch * i.to_f32(), pitch, lines[i])
-        r.push_plain(.Words { at: draw.marks.Point { x: (left ?? right - lines[i].width).round(), y }, line: lines[i].clone(), ink, is_apart: false })
+        r.push_plain(.Words { at: draw.marks.Point { x: (left ?? right - lines[i].width).round(), y }, line: lines[i].clone(), ink })
     }
 }
 priv fn Draft.bar_y(r: Draft, bar_h: f32) -> f32 { (r.mid - draw.marks.midpoint(bar_h, 0.0)).round() }
 /// The word for a figure that is not there, in place of its bar.
-priv fn Draft.missing(mut r: Draft, slot: draw.marks.Rect, text: value.format.Formatted, right: bool, apart: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
+priv fn Draft.missing(mut r: Draft, slot: draw.marks.Rect, text: value.format.Formatted, right: bool, cx: widget.core.Cx) needs { draw.text.Measure } {
     let line = cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some(slot.width().max(0.0)))
     let x = if right { slot.x1 - line.width } else { slot.x0 }
     let y = widget.core.baseline(0.0, r.height, line)
-    r.push_plain(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink: cx.ink(cx.styles.missing.not_applicable_ink), is_apart: apart })
+    r.push_plain(.Words { at: draw.marks.Point { x: x.round(), y }, line, ink: cx.ink(cx.styles.missing.not_applicable_ink) })
 }
 priv fn span_of(x0: f32, x1: f32, y: f32, height: f32) -> draw.marks.Rect { draw.marks.Rect.of(x0, y, x1, y + height) }
 /// A bar from nothing to these figures, now and at the next hour.
@@ -352,7 +351,7 @@ priv fn Draft.race(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFac
     let next = later.clone()
     if !facts.parts.is_empty() { if later is .Some(own) { if !(facts_splits(facts) && facts_splits(own)) { next = .None } } }
     if text.look.is_missing() {
-        r.missing(plot_slot(c, height), text, false, false, cx)
+        r.missing(plot_slot(c, height), text, false, cx)
         r.show(VALUE, text)
         return
     }
@@ -453,7 +452,7 @@ priv fn Draft.shares(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowF
         if summary is .Some(words) {
             let line = widget.family.clip_label(words, .Label, (g.right - g.name_x).max(0.0), cx)
             let y = widget.core.baseline(0.0, r.height, line) + draw.marks.midpoint(height, 0.0)
-            r.push_plain(.Words { at: draw.marks.Point { x: g.name_x, y }, line, ink: muted, is_apart: false })
+            r.push_plain(.Words { at: draw.marks.Point { x: g.name_x, y }, line, ink: muted })
         }
     }
     let y = r.bar_y(c.bar_h)
@@ -615,7 +614,7 @@ priv fn Draft.stacked_pair(mut r: Draft, c: RowCx, facts: RowFacts, later: Optio
     let .Some(left) = facts.left else { return }
     let .Some(right) = facts.right else { return }
     if left.text.look.is_missing() && right.text.look.is_missing() {
-        r.missing(plot_slot(c, height), right.text, false, false, cx)
+        r.missing(plot_slot(c, height), right.text, false, cx)
         r.show(RIGHT, right.text)
         r.show(LEFT, left.text)
     } else {
@@ -652,7 +651,7 @@ priv fn Draft.split(mut r: Draft, c: RowCx, row: BarRow, facts: RowFacts, later:
     let y = r.bar_y(c.bar_h)
     if facts.figure is .Some(own) {
         if own.text.look.is_missing() {
-            r.missing(plot_slot(c, height), own.text, true, false, cx)
+            r.missing(plot_slot(c, height), own.text, true, cx)
             r.show("ours", own.text)
         } else {
             let now = length_of(own, 0.0)
@@ -670,7 +669,7 @@ priv fn Draft.split(mut r: Draft, c: RowCx, row: BarRow, facts: RowFacts, later:
     let .Some(them) = row.opponent else { return }
     let fact = theirs.1
     if fact.text.look.is_missing() {
-        r.missing(draw.marks.Rect.of(g.right_plot_left, 0.0, g.right_plot_right, height), fact.text, false, false, cx)
+        r.missing(draw.marks.Rect.of(g.right_plot_left, 0.0, g.right_plot_right, height), fact.text, false, cx)
         r.show("theirs", fact.text)
     } else {
         let now = length_of(fact, 0.0)
@@ -711,7 +710,7 @@ priv fn Draft.net(mut r: Draft, c: RowCx, facts: RowFacts, later: Option<RowFact
     let .Some(own) = facts.figure else { return }
     let text = geo_figure(g, own.figure, own.format)
     let (rising, falling) = if spec.balance { (cx.ink(st.surplus_mark), cx.ink(st.shortage_mark)) } else { (bar_colour, cx.ink(st.negative_mark)) }
-    if text.look.is_missing() { r.missing(plot_slot(c, height), text, false, true, cx) } else {
+    if text.look.is_missing() { r.missing(plot_slot(c, height), text, false, cx) } else {
         let now = amount_or(facts.figure, 0.0).to_f32()
         let then = now
         if later is .Some(next) { if next.figure is .Some(figure) { if figure.amount() is .Some(x) { then = x.to_f32() } } }
@@ -770,10 +769,8 @@ priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, c
     let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
     if c.list.keyboard && c.list.focus is .Some(key) { if holds_key(c.given, row, key) { r.push_plain(.Focus(draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height))) } }
     // The Rust app takes every rule in the colour of the header's out again, so that rows and headings have none in the design
-    // as it is. It still counts: what follows is numbered after it, so a row that becomes the last has new marks.
-    if st.show_row_rules && spec.form is .Net | .Paired && !is_last {
-        if st.row_rule == cx.styles.frame.header_rule { r.count += 1 } else { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
-    }
+    // as it is.
+    if st.show_row_rules && st.row_rule != cx.styles.frame.header_rule && spec.form is .Net | .Paired && !is_last { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
     if given_click(c.given, i) is .Some(_) {
         let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
         r.words(g.right + cx.drill_cue_width() - cue.width, cue, cx.ink(cx.styles.legend.hidden_ink))
@@ -898,7 +895,7 @@ priv fn place_row(c: RowCx, i: u64, slot: u64, is_last: bool, top: f32, height: 
         r.runs = []
         r.areas = [area.clone() for area in r.areas if area.1.is_finite()]
         r.shows.truncate(head_shows)
-        r.missing(plot_slot(c, height), value.format.printed(value.not_applicable(value.Reason.of(UNDRAWABLE)), .Integer), false, false, cx)
+        r.missing(plot_slot(c, height), value.format.printed(value.not_applicable(value.Reason.of(UNDRAWABLE)), .Integer), false, cx)
         r.shows_as("composition", .Withheld)
     }
     // Figures do not roll under the pointer.
@@ -914,7 +911,7 @@ priv fn place_row(c: RowCx, i: u64, slot: u64, is_last: bool, top: f32, height: 
 priv fn opponent_of(row: BarRow) -> Option<value.RowKey> { if row.opponent is .Some(own) { .Some(own.key.clone()) } else { .None } }
 priv fn stop_numbers(mut r: Draft) {
     let plain: Vec<PlainMark> = []
-    for mark in std.mem.replace(mut r.plain, []) { plain.push(match mark { .Words { at, line, ink, is_apart } => .Words { at, line: draw.text.Line { is_number: false, ..line.clone() }, ink, is_apart }, _ => mark.clone() }) }
+    for mark in std.mem.replace(mut r.plain, []) { plain.push(match mark { .Words { at, line, ink } => .Words { at, line: draw.text.Line { is_number: false, ..line.clone() }, ink }, _ => mark.clone() }) }
     r.plain = plain
     for run in mut r.runs {
         let marks: Vec<BarMark> = []

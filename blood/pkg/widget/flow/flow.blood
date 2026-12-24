@@ -149,7 +149,8 @@ priv fn does_touch(target: FlowTarget, end: End) -> bool { match target { .Node(
 
 /// The flows of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for other
 /// flows, not for the choices; `picture` has them all. `opened`: whose others are shown on their own, and how many times over.
-/// `is_playing`: while time runs, nodes keep their places as long as they are the same ones.
+/// `is_playing`: while time runs, nodes keep their places as long as they are the same ones; `order`: those places, which
+/// `build_flow` keeps.
 pub struct FlowGiven {
     pub now: Flow
     pub next: Option<Flow> = .None
@@ -157,6 +158,7 @@ pub struct FlowGiven {
     pub opened: Option<(Side, u16)> = .None
     pub is_legend_open: bool = false
     pub is_playing: bool = false
+    pub order: Vec<End> = []
 }
 /// For `WidgetGiven.data`.
 pub fn FlowGiven.picture(given: FlowGiven) -> draw.marks.Stamp {

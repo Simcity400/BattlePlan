@@ -7,6 +7,10 @@
     python tools/boat.py build --release -p w3-reference --bin w3-reference --out OUT
     OUT/w3-reference.exe OUT [PART ..]
 
+Two faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
+taken out, the head of a row of net or paired bars still counts it: after a change of figures the old bar stays behind the new one, and a row with
+few marks ends the app with a panic. And the line between ranked rows and a followed one stays where it was when only the line moves.
+
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
 """
@@ -18,6 +22,21 @@ import sys
 HERE = Path(__file__).resolve().parent
 OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "widget-core/src/project.rs", "widget-core/src/pose.rs", "scene-marks/src/builder.rs"]
 CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-bars", "widget-card", "widget-flow"]
+
+REPAIRED = [
+    ("widget-bars/src/layout.rs", "        placed.marks.retain(|m| !matches!(m, Mark::Rule { role, .. } if *role == gap));\n",
+     """        let is_line = |m: &Mark| matches!(m, Mark::Rule { role, .. } if *role == gap);
+        let lines: Vec<Mark> = placed.marks.iter().filter(|m| is_line(m)).cloned().collect();
+        placed.head -= placed.marks[..placed.head].iter().filter(|m| is_line(m)).count();
+        placed.marks.retain(|m| !is_line(m));
+"""),
+    ("widget-bars/src/layout.rs", "        visible.push(placed);\n",
+     """        if lines != placed.marks.iter().filter(|m| is_line(m)).cloned().collect::<Vec<_>>() {
+            placed.stamp = Stamp::fresh();
+        }
+        visible.push(placed);
+"""),
+]
 
 if len(sys.argv) != 2:
     sys.exit(__doc__)
@@ -35,3 +54,9 @@ for name in OPENED:
     lines = path.read_text(encoding="utf-8").split("\n")
     opened = [line if re.search(r"\buse\b", line) else re.sub(r"^mod picker;", "pub mod picker;", line.replace("pub(crate) ", "pub ")) for line in lines]
     path.write_text("\n".join(opened), encoding="utf-8", newline="\n")
+for name, old, new in REPAIRED:
+    path = crates / name
+    text = path.read_text(encoding="utf-8")
+    if text.count(old) != 1:
+        sys.exit(f"{name} is no longer as it was: {old.strip()}")
+    path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
