@@ -20,10 +20,9 @@ fn compare_countries(captured: oracle.Captured, save: content.save.Save, equipme
             report.limitation("convoy cache was invalid at capture; no value was invented", label)
             continue
         }
-        match try convoys_of(saved, save, equipment) {
-            .Ok(expected) => report.check({ => "$label.convoys" }, convoys, expected)
-            .Err(refused) => report.failed_comparisons.insert("country $label convoys", "$label.convoys cannot be compared: ${refused.why}")
-        }
+        let counted = try convoys_of(saved, save, equipment)
+        if counted is .Ok(expected) { report.check({ => "$label.convoys" }, convoys, expected) }
+        if counted is .Err(refused) { report.failed_comparisons.insert("country $label convoys", "$label.convoys cannot be compared: ${refused.why}") }
     }
     report.limitation("rendered country names are not serialized by the country writer", "all ${countries.rows.len()} countries")
     report.limitation("border_land_doctrine_level is a stored technology cache; reset can leave it stale, so saved research counts do not certify it", "Countries.border_land_doctrine_level")
@@ -209,10 +208,8 @@ priv fn compare_marked_owners(actual: record.tables.domains.world.StateRow, save
     }
     let recorded: Vec<str> = Vec.with_capacity(owners.len())
     for raw in owners {
-        match try countries.tag(raw) {
-            .Ok(tag) => recorded.push(oracle.tag_text(tag))
-            .Err(_) => recorded.push("unresolved country link $raw")
-        }
+        let found = try countries.tag(raw)
+        if found is .Ok(tag) { recorded.push(oracle.tag_text(tag)) } else { recorded.push("unresolved country link $raw") }
     }
     if recorded != expected { report.difference(field, std.text.join(recorded, " "), std.text.join(expected, " ")) }
 }

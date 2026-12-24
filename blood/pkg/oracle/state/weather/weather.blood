@@ -156,7 +156,8 @@ priv fn compare_statics(actual: record.tables.domains.weather.WeatherProvinceRow
     let expected: Vec<(str, i64)> = if saved.custom_modifiers is .Some(own) { own.clone() } else { [] }
     let is_same = recorded.entries.len() == expected.len()
     for at in 0..std.num.min(recorded.entries.len(), expected.len()) {
-        if recorded.entries[at].name.view_of() != std.text.as_bytes(expected[at].0) || recorded.entries[at].days.to_i64() != expected[at].1 { is_same = false }
+        let name = (try std.text.from_utf8_slice(recorded.entries[at].name)).ok()
+        if !(name is .Some(own) && own == expected[at].0) || recorded.entries[at].days.to_i64() != expected[at].1 { is_same = false }
     }
     if !is_same { report.difference(field, [(std.text.from_utf8_lossy(entry.name), entry.days.to_i64()) for entry in recorded.entries], expected) }
 }
