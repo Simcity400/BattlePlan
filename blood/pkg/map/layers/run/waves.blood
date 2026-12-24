@@ -146,7 +146,10 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
             if one[0].is_due(scene, earlier, part) {
                 let used = Used.nothing()
                 let begun = std.perf.now_ns()
-                let made = try build_layer(scene.given(one[0].layer, one[0].chosen, used, earlier), one[0].layer, mut one[0].out)
+                // The compiler does not see that the columns named and the result are two things as soon as a result holds lists.
+                let out = std.mem.replace(mut one[0].out, LayerOut.nothing())
+                let made = try build_layer(scene.given(one[0].layer, one[0].chosen, used, earlier), one[0].layer, mut out)
+                one[0].out = move out
                 one[0].done(scene, earlier, used, made, std.perf.now_ns() - begun)
             }
         }

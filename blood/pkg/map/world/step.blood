@@ -16,6 +16,8 @@ pub enum Step {
     Snow
     /// Rain, storms and the regions they fall on. Unit M5.
     Weather
+    /// What decides how far a country sees, and the numbers behind counters and movement. Unit M4.
+    UnitRules
     /// How the colours of countries and map modes are laid over the ground. Unit M6.
     Fills
     /// The strips of all borders and straits. Unit M7.
@@ -72,7 +74,7 @@ pub enum Step {
     Sounds
 }
 
-pub const STEPS: u64 = 32
+pub const STEPS: u64 = 33
 
 pub fn Step.of(at: u64) -> Step { std.arena.Ordinal.of(at) }
 
@@ -86,6 +88,7 @@ pub fn Step.name(step: Step) -> str {
         .Trees => "trees"
         .Snow => "snow"
         .Weather => "weather effects"
+        .UnitRules => "rules of sight and units"
         .Fills => "map modes"
         .Borders => "borders"
         .Rivers => "rivers"

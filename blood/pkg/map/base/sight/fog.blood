@@ -89,6 +89,8 @@ pub fn AirDefines.of(defines: FogDefines, dlc_mask: u32) -> AirDefines {
     AirDefines { maximum: defines.intel_maximums[3], icon_threshold: defines.air_icon_threshold, detail: defines.air_detail_thresholds, fuzzy_range: defines.air_plane_fuzzy_range, enabled: dlc_mask & RESISTANCE != 0 }
 }
 
+fn AirDefines.same(one: AirDefines, other: AirDefines) -> bool { one.maximum == other.maximum && one.icon_threshold == other.icon_threshold && one.detail == other.detail && one.fuzzy_range == other.fuzzy_range && one.enabled == other.enabled }
+
 /// `raw` is the intelligence, if it is known. `shared` says that both countries see the same.
 priv fn AirDefines.fraction(own: AirDefines, raw: Option<i64>, shared: bool, fog: bool) -> Option<i64> { if shared || !fog { .Some(100_000) } else { known_fraction(raw, own.maximum) } }
 priv fn known_fraction(raw: Option<i64>, maximum: i64) -> Option<i64> {

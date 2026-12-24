@@ -1,0 +1,12 @@
+/// Our side of unit M4's comparison: what the country that looks at the map sees, its battles, and what counters and figures ask of a unit.
+Package {
+    name: "parity_m4"
+    entry: "parity_m4.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "map", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

@@ -27,6 +27,15 @@ priv const POLITICAL: [record.file.Column; 15] = [
 
 priv const MODE_FILLS_ROWS: [record.tables.Table; 31] = [.Provinces, .Countries, .CountryLinks, .CountryAppearance, .Subjects, .Autonomy, .StateFlags, .States, .LocalPlayer, .FactionMembers, .WarRelations, .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .CountryCounterInputs, .ReservedCountryNaming, .Divisions, .DivisionMovement, .RadarCoverage, .SimulationFeatures, .StateVisibility, .Fleets, .TaskForces, .StationedUnits, .LandTheatres, .TheatreAreas, .VolunteerHosts, .Campaign, .NavalSupremacy, .RelationTuples]
 
+/// Who looks at the map. Written by hand: the app has no layer of that name.
+priv const VIEWER: [record.file.Column; 5] = [
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+]
+
 priv const VISION: [record.file.Column; 43] = [
     c(.CountryLinks, "canonical_slot")
     c(.Countries, "canonical_slot")
@@ -632,6 +641,7 @@ const COUNTRY_NAMES: [record.tables.Table; 7] = [.Countries, .CountryLinks, .Cou
 /// The columns that a layer names.
 fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
     match layer {
+        .Viewer => VIEWER.to_vec()
         .Political => POLITICAL.to_vec()
         .Vision => VISION.to_vec()
         .Scripts => SCRIPTS.to_vec()

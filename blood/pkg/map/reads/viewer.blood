@@ -1,12 +1,182 @@
-/// The viewer layer. Unit M4 writes it.
+/// Who looks at the map at the hour, and which country each number of the recording stands for. Most layers need no more of the vision.
 namespace map.reads
 
-/// What it makes of an hour.
-pub struct Viewer {}
+pub struct Viewer {
+    /// The slot of the country that looks.
+    pub ours: u32
+    pub resolution: map.base.sight.Resolution
+    /// What the country is called in the recording.
+    pub tag: str
+    /// Every number with its slot, for the rules of `record.derive`.
+    pub links: record.derive.Links
+    /// The slots of all countries, rising, and the number of each: of two in one slot the lower.
+    pub slots: Vec<u32>
+    pub numbers: Vec<u32>
+    /// Whether two countries share a slot.
+    has_twins: bool
+    /// Whether fog of war was asked for.
+    fog: bool
+    /// The numbers and slots that `links` was made of, and the slot of each small number: `NO_SLOT` where there is none.
+    pairs: Vec<(u32, u32)>
+    slot_by_number: Vec<u32>
+    /// Every number by the slot it stands for, and where those of each slot begin.
+    priv by_slot: Vec<u32>
+    priv first_of: Vec<u32>
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+    priv told: Vec<(u32, u32)>
+}
 
-pub fn Viewer.nothing() -> Viewer { Viewer {} }
+/// A number that no country has. It is no slot either.
+pub const NO_SLOT: u32 = 0xffff_ffff
 
-pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Countries have small numbers. One behind these is looked up.
+priv const SMALL_NUMBERS: u64 = 65_536
+
+priv const LINK_SLOT: map.hour.NumberColumn = map.hour.number(.CountryLinks, "canonical_slot")
+priv const COUNTRY_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const COUNTRY_TAG: map.hour.ByteColumn = map.hour.bytes(.Countries, "tag")
+priv const PLAYER: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "country")
+priv const OBSERVED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "observer_country")
+
+pub fn Viewer.nothing() -> Viewer {
+    Viewer { ours: 0, resolution: .Recorded, tag: "", links: record.derive.Links.of([]), slots: [], numbers: [], has_twins: false, fog: false, pairs: [], slot_by_number: [], by_slot: [], first_of: [0u32], rows: [], values: [], told: [] }
+}
+
+pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.options.country, given.options.fog)? }
+
+/// The slot that a country's number stands for. Several may stand for one.
+@inline
+pub fn Viewer.slot(viewer: Viewer, number: u32) -> Option<u32> {
+    let slot = viewer.slot_or_none(number)
+    if slot == NO_SLOT { .None } else { .Some(slot) }
+}
+
+@inline
+fn Viewer.slot_or_none(viewer: Viewer, number: u32) -> u32 { if number.to_u64() < viewer.slot_by_number.len() { viewer.slot_by_number[number.to_u64()] } else { viewer.rare_slot(number) } }
+
+priv fn Viewer.rare_slot(viewer: Viewer, number: u32) -> u32 { if viewer.links.slot(number) is .Some(slot) { slot } else { NO_SLOT } }
+
+/// Without the numbers of countries and the countries themselves nobody can say who looks.
+fn Viewer.read(mut viewer: Viewer, hour: map.hour.Hour, country: map.layers.run.Country, fog: bool) fails { map.hour.Withheld } {
+    viewer.fog = fog
+    viewer.read_links(hour)?
+    let recorded = viewer.recorded(hour)?
+    let countries = hour.whole(.Countries)?
+    let rows = countries.there(mut viewer.rows)
+    let slots = countries.numbers(COUNTRY_SLOT)?.of_rows(rows, NO_SLOT.to_i64(), mut viewer.values)
+    // Of two countries with one slot the one with the higher number counts, and the lower one gives the name.
+    viewer.told.clear()
+    for at in 0..rows.len() { if slots[at] != NO_SLOT.to_i64() { viewer.told.push((slots[at].to_u32(), at.to_u32())) } }
+    viewer.told.sort_by { a, b => a.0.cmp(b.0).then(countries.key(rows[a.1.to_u64()].to_u64()).cmp(countries.key(rows[b.1.to_u64()].to_u64()))) }
+    viewer.slots.clear()
+    viewer.numbers.clear()
+    viewer.has_twins = false
+    for one in viewer.told {
+        if !viewer.slots.is_empty() && viewer.slots[viewer.slots.len() - 1] == one.0 {
+            viewer.has_twins = true
+            continue
+        }
+        viewer.slots.push(one.0)
+        viewer.numbers.push(countries.key(rows[one.1.to_u64()].to_u64()).low.to_u32())
+    }
+    if viewer.slots.is_empty() && recorded is .None { fail map.hour.Withheld { why: "hour ${hour.hour() ?? 0} records no country to view the map as" } }
+    let tags = countries.bytes(COUNTRY_TAG)?
+    let resolved = resolve(country, recorded, viewer.slots, viewer.told, tags, rows)
+    viewer.ours = resolved.0
+    viewer.resolution = resolved.1
+    let room: Vec<u8> = []
+    viewer.tag = "country slot ${viewer.ours}"
+    for one in viewer.told { if one.0 == viewer.ours {
+        viewer.tag = if tags.value(rows[one.1.to_u64()].to_u64(), mut room) is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+        break
+    } }
+}
+
+priv fn Viewer.read_links(mut viewer: Viewer, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let links = hour.whole(.CountryLinks)?
+    let rows = links.there(mut viewer.rows)
+    let slots = links.numbers(LINK_SLOT)?.of_rows(rows, NO_SLOT.to_i64(), mut viewer.values)
+    viewer.told.clear()
+    for at in 0..rows.len() { if slots[at] != NO_SLOT.to_i64() { viewer.told.push((links.key(rows[at].to_u64()).low.to_u32(), slots[at].to_u32())) } }
+    if !viewer.slot_by_number.is_empty() && viewer.told == viewer.pairs { return }
+    viewer.pairs = viewer.told.clone()
+    viewer.links = record.derive.Links.of(viewer.pairs)
+    viewer.slot_by_number.clear()
+    for pair in viewer.pairs {
+        if pair.0.to_u64() >= SMALL_NUMBERS { continue }
+        while viewer.slot_by_number.len() <= pair.0.to_u64() { viewer.slot_by_number.push(NO_SLOT) }
+        viewer.slot_by_number[pair.0.to_u64()] = pair.1
+    }
+    let sorted = viewer.pairs.clone()
+    sorted.sort_by { a, b => a.1.cmp(b.1).then(a.0.cmp(b.0)) }
+    viewer.by_slot = [pair.0 for pair in sorted]
+    viewer.first_of = [0u32]
+    for at in 0..sorted.len() {
+        // A slot beyond all sense is looked for in the links instead.
+        if sorted[at].1.to_u64() >= SMALL_NUMBERS { break }
+        while viewer.first_of.len() <= sorted[at].1.to_u64() { viewer.first_of.push(at.to_u32()) }
+    }
+    viewer.first_of.push(sorted.len().to_u32())
+}
+
+/// The numbers that stand for a slot, rising. Only for slots of the hour's own countries.
+fn Viewer.numbers_of(viewer: Viewer, slot: u32) -> [u32] from { viewer } {
+    let at = std.num.min(slot.to_u64(), viewer.first_of.len() - 1)
+    let end = std.num.min(at + 1, viewer.first_of.len() - 1)
+    viewer.by_slot[viewer.first_of[at].to_u64()..viewer.first_of[end].to_u64()]
+}
+
+/// The slot of the country that the recording's own player saw the map as.
+priv fn Viewer.recorded(viewer: Viewer, hour: map.hour.Hour) -> Option<u32> fails { map.hour.Withheld } {
+    if hour.seen(.LocalPlayer)? != .Complete { return .None }
+    let players = hour.whole(.LocalPlayer)?
+    let own: Option<u64> = .None
+    for row in 0..players.count {
+        if !players.holds(row) { continue }
+        if own is .Some(_) { return .None }
+        own = .Some(row)
+    }
+    let .Some(row) = own else { return .None }
+    let (country, observed) = (players.numbers(PLAYER)?.value(row) ?? 0, players.numbers(OBSERVED)?.value(row) ?? 0)
+    let number = if country.to_i32() > 0 { country } else { observed }
+    if number.to_i32() > 0 { viewer.slot(number.to_u32()) } else { .None }
+}
+
+/// As `map.base.sight.resolve`, without a text for every country. `named` has the slots with the places of their rows, `slots` is not
+/// empty unless somebody was recorded.
+priv fn resolve(country: map.layers.run.Country, recorded: Option<u32>, slots: [u32], named: [(u32, u32)], tags: map.hour.Bytes, rows: [u32]) -> (u32, map.base.sight.Resolution) {
+    let fallback = recorded ?? slots[0]
+    match country {
+        .Recorded => (fallback, if recorded is .Some(_) { .Recorded } else { .NoPlayer })
+        .Tag(tag) => {
+            let room: Vec<u8> = []
+            for at in 0..named.len() {
+                // The last row of a slot has its name.
+                if at + 1 < named.len() && named[at + 1].0 == named[at].0 { continue }
+                let bytes: [u8] = tags.value(rows[named[at].1.to_u64()].to_u64(), mut room) ?? []
+                if std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes)) == std.text.ascii_lower_str(tag) { return (named[at].0, .Requested) }
+            }
+            (fallback, .Absent(tag.clone()))
+        }
+        .Slot { slot, tag } => if slots.any({ held => held == slot }) { (slot, .Requested) } else { (fallback, .Absent(if tag.is_empty() { "country slot $slot" } else { tag.clone() })) }
+    }
+}
 
 /// What the report of the map says about it: whose view is shown, and why his (Rust: `Limitations.note_perspective`).
-pub fn Viewer.notes(made: Viewer, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+pub fn Viewer.notes(made: Viewer, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let told = map.base.Limitations.told([])
+    told.note_perspective(made.tag, made.resolution, made.fog && are_recorded(hour))
+    let notes = map.layers.run.Notes.nothing()
+    notes.first = told.lines.clone()
+    notes
+}
+
+/// Whether the recorder ever wrote what decides the fog. A map without it has none.
+priv fn are_recorded(hour: map.hour.Hour) -> bool {
+    for table in map.base.sight.FOG_TABLES {
+        let seen = try hour.seen(table)
+        if seen is .Ok(.NotRecorded { .. }) { return false }
+    }
+    true
+}

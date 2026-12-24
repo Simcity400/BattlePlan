@@ -1,0 +1,89 @@
+mod sight;
+
+use content_reader_layers::{self as layers, ResolvedLayers};
+use engine_executable::executable_tables;
+use replay::campaign::recorded::{Recorded, Which};
+use replay_data::rows::TableId;
+use replay_frame::frame::DecodedFrame;
+use std::{fs, io, path::Path};
+
+pub struct Out {
+    text: String,
+    full: bool,
+}
+
+impl Out {
+    pub fn lines(&mut self, name: &str, lines: &[String]) {
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for line in lines {
+            for byte in line.bytes().chain([10]) {
+                sum = (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        self.text.push_str(&format!("{name}: {} {sum:016x}\n", lines.len()));
+        if self.full {
+            for line in lines {
+                self.text.push_str(&format!("  {line}\n"));
+            }
+        }
+    }
+}
+
+pub fn maybe<T: std::fmt::Display>(value: Option<T>) -> String {
+    value.map_or("-".into(), |value| value.to_string())
+}
+
+pub struct Files {
+    pub layers: ResolvedLayers,
+    pub land: content_reader_map::map::MapData,
+    pub defines: content_reader_defines::defines::Defines,
+}
+
+fn files(game: &str, user: &str, cache: &str) -> io::Result<Files> {
+    let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
+    let layers = layers::gather(&options)?.layers;
+    let loader = map_content::loader::Loader::new(&layers);
+    let (land, defines) = (loader.map()?, loader.defines()?);
+    Ok(Files { layers, land, defines })
+}
+
+fn each_hour(recording: &str, hours: &str, tables: &[TableId], mut ask: impl FnMut(&str, &DecodedFrame) -> io::Result<()>) -> io::Result<()> {
+    let recorded = Recorded::open_as(Path::new(recording), Which::Newest)?;
+    for line in fs::read_to_string(hours)?.lines().filter(|line| !line.trim().is_empty()) {
+        let (run, hour) = line.split_once(' ').unwrap();
+        let (run, hour): (u32, i32) = (run.parse().unwrap(), hour.trim().parse().unwrap());
+        let span = *recorded.index.iter().find(|span| span.run.0 == run && span.first_hour <= hour && hour <= span.last_hour).unwrap();
+        ask(&format!("{run} {hour}"), &recorded.frame(&span, hour, tables)?)?;
+    }
+    Ok(())
+}
+
+fn run(args: &[String], out: &mut Out) -> io::Result<()> {
+    let files = files(&args[1], &args[2], &args[3])?;
+    match args[0].as_str() {
+        "sight" => {
+            let content = sight::Content::read(&files)?;
+            each_hour(&args[5], &args[6], sight::TABLES, |at, frame| sight::told(out, at, frame, &content))
+        }
+        other => Err(io::Error::other(format!("{other} is no command"))),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let tables = executable_tables::installed(Path::new(&args[1])).unwrap().tables;
+    let mut out = Out { text: String::new(), full: args.len() > 7 };
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(1 << 28)
+            .spawn_scoped(scope, || executable_tables::scope(Some(tables), || {
+                if let Err(why) = run(&args, &mut out) {
+                    out.text.push_str(&format!("refused: {why}\n"));
+                }
+            }))
+            .unwrap()
+            .join()
+            .unwrap();
+    });
+    fs::write(&args[4], out.text).unwrap();
+}
