@@ -6,7 +6,7 @@ compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and p
            The judged programs were built with FRESH=1
 reader     none yet
 
-COMPARED, on Windows, Vulkan, the RTX card (M1.toml says what each kind asks)
+COMPARED, on Windows, Vulkan, the card that both programs choose by themselves (M1.toml says what each kind asks)
     basis of vanilla, campaign, modded, odd, pow2; relief of vanilla in two qualities, campaign, odd, pow2, torn; uploads; facts of
     vanilla, modded, odd                     320 pieces, 1,067,406,359 bytes, 0 differ
     basis from an empty cache folder          92 pieces,   391,897,279 bytes, 0 differ
@@ -14,11 +14,11 @@ COMPARED, on Windows, Vulkan, the RTX card (M1.toml says what each kind asks)
     hours of long8 and facts of the campaign 151 pieces,    37,890,953 bytes, 0 differ
     hours of uk8 (modded)                    140 pieces,    17,144,422 bytes, 0 differ
 The load list by itself (`load`): 32 parts in one go, 32 different, 0 before their shaders, 34 texts compiled; the second start compiles
-nothing; nobody takes any: 0 parts begin.
+nothing; when nobody takes any, it ends with 0 parts handed over.
 
 WRONG VALUES
-35 in one build, in every file of the two folders that works anything out: all 35 found, each in the piece or the lines that wrong.py
-names. That program was built at b53b58c22f; since then the folders got a counter in Parts and the refusal in Limitations.of. The first
+35 in one build, in 27 files: all 35 found, each in the piece or the lines that wrong.py names. Without one of their own are
+base/provinces, groups and materials and world/basis, reading, world, parts and step. That program was built at b53b58c22f; since then the folders got a counter in Parts and the refusal in Limitations.of. The first
 round found 29 of 34. Five questions were too weak and were sharpened on both sides: icons with every frame, frames that a sheet lacks,
 guesses between bounds, and the panel over made-up doctrine levels, strengths and attrition, which no recording at hand holds.
 A piece that is no text counts as a whole: that a wrong value there was found by its own change follows from the file alone.
@@ -27,7 +27,7 @@ TESTS
 python tools/blood.py test pkg/map/base pkg/map/base/sight pkg/map/world
     ok picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0
 The same with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1, --guard and the patched compiler. With pkg/map/hour, pkg/map/layers/run,
-pkg/content/layers and pkg/content/map: 99 of 99.
+pkg/content/layers and pkg/content/map: 114 of 114.
 check: ok with both compilers. lint of the two folders: 0 warnings; advice on large values that copy and on flags.
 
 PUBLIC FUNCTIONS THAT NO CASE REACHES
