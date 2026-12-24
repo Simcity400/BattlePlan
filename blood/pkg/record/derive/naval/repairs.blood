@@ -1,0 +1,190 @@
+/// Which ships a naval base repairs, and how the base shows how full it is.
+namespace record.derive.naval
+
+/// What repairs look at besides the links of countries, the row of the base with them.
+pub const REPAIR_READS: [record.derive.Reads; 11] = [
+    record.derive.Reads { table: .NavalBases, columns: "level countries countries_unreadable" }
+    record.derive.Reads { table: .NavalRepairBases, columns: "allocated_dockyards" }
+    record.derive.Reads { table: .NavalRepairQueue, columns: "ship" }
+    record.derive.Reads { table: .Ships, columns: "task_force strength" }
+    record.derive.Reads { table: .ShipModels, columns: "variant counter has_criticals" }
+    record.derive.Reads { table: .TaskForces, columns: "roster_owner province" }
+    record.derive.Reads { table: .Provinces, columns: "controller" }
+    record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+]
+const REPAIR_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(REPAIR_READS)
+
+/// How full a base is.
+@derive(Copy, Eq)
+pub enum RepairColour { Plain, Yellow, Red }
+@derive(Copy, Eq)
+pub struct Capacity { pub used: i32, pub level: i32, pub colour: RepairColour }
+@derive(Copy, Eq)
+pub struct SelectedRepair { pub ordinal: u32, pub ship: u64 }
+
+/// Whether `raw` or another number of the same country is on a list of countries.
+pub fn country_list_contains(list: [u32], raw: u32, links: record.derive.Links) -> bool fails { record.Invalid } {
+    let others = false
+    for tag in list {
+        if tag == raw { return true }
+        if tag != 0 { others = true }
+    }
+    if raw == 0 || !others { return false }
+    let target = links.slot_or(raw, "country-list target is unresolved")?
+    let unknown = false
+    for tag in list {
+        if tag == 0 { continue }
+        match links.slot(tag) {
+            .Some(slot) => if slot == target { return true }
+            .None => unknown = true
+        }
+    }
+    if unknown { fail record.Invalid { why: "country-list alias is unresolved" } }
+    false
+}
+
+@derive(Copy, Eq)
+pub struct QueuedShip { pub task_force: u64, pub strength: i64 }
+@derive(Copy, Eq)
+pub struct QueuedForce { pub roster_owner: u32, pub province: u32 }
+@derive(Copy, Eq)
+pub struct QueuedModel { pub variant: u64, pub maximum_strength: Option<i64>, pub has_criticals: Option<u32> }
+pub fn QueuedModel.of(row: record.tables.domains.presentation.ShipModelRow) -> QueuedModel {
+    let maximum: Option<i64> = if row.counter is .Some(counter) { .Some(counter.maximum_strength) } else { .None }
+    let criticals: Option<u32> = if row.has_criticals is .Value(held) { held } else { .None }
+    QueuedModel { variant: row.variant, maximum_strength: maximum, has_criticals: criticals }
+}
+
+/// What a repair rests on, whoever holds it. An answer of `Err` says that the table is not there, `.Ok(.None)` that it has no such
+/// row.
+pub trait RepairOperands {
+    fn allocation(from: Self, province: u32) -> Result<Option<i32>, record.Invalid>
+    /// The ships in the order of the queue, each with its place.
+    fn queue(from: Self, province: u32) -> Result<Vec<SelectedRepair>, record.Invalid>
+    fn ship(from: Self, id: u64) -> Result<Option<QueuedShip>, record.Invalid>
+    fn force(from: Self, id: u64) -> Result<Option<QueuedForce>, record.Invalid>
+    fn model(from: Self, ship: u64) -> Result<Option<QueuedModel>, record.Invalid>
+    fn controller(from: Self, province: u32) -> Result<Option<u32>, record.Invalid>
+    /// Whether the ships of `owner` may use a port of `controller`, both slots.
+    fn port(from: Self, owner: u32, controller: u32) -> Result<bool, record.Invalid>
+}
+
+pub fn repair_capacity<O: RepairOperands>(operands: O, base: record.tables.domains.presentation.NavalBaseRow, links: record.derive.Links) -> Capacity fails { record.Invalid } {
+    let allocated = allocated_of(operands, base)?
+    let walked = traverse(operands, base, links, base.level)?
+    let used = std.num.min(allocated, walked.eligible)
+    Capacity { used, level: base.level, colour: if allocated < walked.eligible { .Red } else if allocated < walked.queued.to_i32() { .Yellow } else { .Plain } }
+}
+/// The ships that are worked on.
+pub fn selected_repairs<O: RepairOperands>(operands: O, base: record.tables.domains.presentation.NavalBaseRow, links: record.derive.Links) -> Vec<SelectedRepair> fails { record.Invalid } {
+    let assigned = allocated_of(operands, base)?
+    if assigned <= 0 { return [] }
+    let walked = traverse(operands, base, links, assigned)?
+    walked.accepted.clone()
+}
+
+priv fn allocated_of<O: RepairOperands>(operands: O, base: record.tables.domains.presentation.NavalBaseRow) -> i32 fails { record.Invalid } {
+    let answer = RepairOperands.allocation(operands, base.province)
+    present(answer, "NavalRepairBases unavailable", "base repair allocation absent")?
+}
+/// The value behind both refusals: the table is not there, and the row is not.
+priv fn present<T: std.Clone>(answer: Result<Option<T>, record.Invalid>, without_table: str, without_row: str) -> T fails { record.Invalid } {
+    let .Some(value) = readable(answer, without_table)? else { fail record.Invalid { why: "txt_capacity: $without_row" } }
+    value.clone()
+}
+priv fn readable<T: std.Clone>(answer: Result<Option<T>, record.Invalid>, without_table: str) -> Option<T> fails { record.Invalid } {
+    let .Ok(found) = answer else { fail record.Invalid { why: "txt_capacity: $without_table" } }
+    found.clone()
+}
+
+priv struct Walked { eligible: i32, queued: u64, accepted: Vec<SelectedRepair> }
+priv fn traverse<O: RepairOperands>(operands: O, base: record.tables.domains.presentation.NavalBaseRow, links: record.derive.Links, limit: i32) -> Walked fails { record.Invalid } {
+    let answer = RepairOperands.queue(operands, base.province)
+    let .Ok(queue) = answer else { fail record.Invalid { why: "txt_capacity: NavalRepairQueue unavailable" } }
+    let walked = Walked { eligible: 0, queued: queue.len(), accepted: [] }
+    for entry in queue {
+        if walked.eligible >= limit { break }
+        if entry.ship == 0 { continue }
+        let found = RepairOperands.ship(operands, entry.ship)
+        let .Some(ship) = readable(found, "Ships unavailable")? else { continue }
+        if ship.task_force == 0 { continue }
+        let sailing = RepairOperands.force(operands, ship.task_force)
+        let .Some(force) = readable(sailing, "TaskForces unavailable")? else { continue }
+        if base.countries_unreadable { fail record.Invalid { why: "txt_capacity: base prohibition countries unavailable" } }
+        if country_list_contains(base.countries, force.roster_owner, links)? { continue }
+        let held = RepairOperands.model(operands, entry.ship)
+        let model = present(held, "ShipModels unavailable", "queued ship model absent")?
+        let .Some(maximum) = model.maximum_strength else { fail record.Invalid { why: "txt_capacity: queued ship HP maximum unavailable" } }
+        if ship.strength >= std.num.max(maximum, 100) {
+            if model.has_criticals == .Some(0) { continue }
+            if model.has_criticals != .Some(1) { fail record.Invalid { why: "txt_capacity: queued ship critical-damage predicate unavailable" } }
+        }
+        let holder = RepairOperands.controller(operands, base.province)
+        let raw = present(holder, "Provinces unavailable", "base province absent")?
+        let owner = links.slot_or(force.roster_owner, "txt_capacity: task-force country unresolved")?
+        let controller = links.slot_or(raw, "txt_capacity: base controller unresolved")?
+        let allowed = owner == controller
+        if !allowed {
+            let port = RepairOperands.port(operands, owner, controller)
+            allowed = record.derive.settled(port)?
+        }
+        if allowed && force.province == base.province {
+            walked.eligible = walked.eligible.wrapping_add(1)
+            walked.accepted.push(entry)
+        }
+    }
+    walked
+}
+
+/// The operands out of the tables of an hour.
+pub struct RepairSources {
+    pub frame: view record.derive.Frame
+    access: Result<record.derive.visibility.AccessLinks, record.Invalid>
+    relations: Result<record.derive.visibility.Relations, record.Invalid>
+}
+/// Needs `REPAIR_READS`.
+pub fn RepairSources.read(frame: record.derive.Frame, links: record.derive.Links) -> RepairSources from { frame } fails { record.Invalid } {
+    frame.check_reads(REPAIR_NEEDS)?
+    RepairSources { frame, access: try record.derive.visibility.AccessLinks.read(frame, links), relations: try record.derive.visibility.Relations.read(frame, links) }
+}
+
+impl RepairOperands for RepairSources {
+    fn allocation(from: RepairSources, province: u32) -> Result<Option<i32>, record.Invalid> { try allocation_in(from.frame, province) }
+    fn queue(from: RepairSources, province: u32) -> Result<Vec<SelectedRepair>, record.Invalid> { try queue_in(from.frame, province) }
+    fn ship(from: RepairSources, id: u64) -> Result<Option<QueuedShip>, record.Invalid> { try ship_in(from.frame, id) }
+    fn force(from: RepairSources, id: u64) -> Result<Option<QueuedForce>, record.Invalid> { try force_in(from.frame, id) }
+    fn model(from: RepairSources, ship: u64) -> Result<Option<QueuedModel>, record.Invalid> { try model_in(from.frame, ship) }
+    fn controller(from: RepairSources, province: u32) -> Result<Option<u32>, record.Invalid> { try controller_in(from.frame, province) }
+    fn port(from: RepairSources, owner: u32, controller: u32) -> Result<bool, record.Invalid> { try port_of(from, owner, controller) }
+}
+priv fn allocation_in(frame: record.derive.Frame, province: u32) -> Option<i32> fails { record.Invalid } {
+    let row: Option<record.tables.domains.naval.NavalRepairBaseRow> = frame.find_by(province.to_u64())?
+    if row is .Some(held) { .Some(held.allocated_dockyards) } else { .None }
+}
+priv fn queue_in(frame: record.derive.Frame, province: u32) -> Vec<SelectedRepair> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRepairQueueRow> = frame.of_first(province)?
+    [SelectedRepair { ordinal: row.ordinal, ship: row.ship } for row in rows]
+}
+priv fn ship_in(frame: record.derive.Frame, id: u64) -> Option<QueuedShip> fails { record.Invalid } {
+    let row: Option<record.tables.domains.naval.ShipRow> = frame.find_by(id)?
+    if row is .Some(held) { .Some(QueuedShip { task_force: held.task_force, strength: held.strength }) } else { .None }
+}
+priv fn force_in(frame: record.derive.Frame, id: u64) -> Option<QueuedForce> fails { record.Invalid } {
+    let row: Option<record.tables.domains.naval.TaskForceRow> = frame.find_by(id)?
+    if row is .Some(held) { .Some(QueuedForce { roster_owner: held.roster_owner, province: held.province }) } else { .None }
+}
+priv fn model_in(frame: record.derive.Frame, ship: u64) -> Option<QueuedModel> fails { record.Invalid } {
+    let row: Option<record.tables.domains.presentation.ShipModelRow> = frame.find_by(ship)?
+    if row is .Some(held) { .Some(QueuedModel.of(held)) } else { .None }
+}
+priv fn controller_in(frame: record.derive.Frame, province: u32) -> Option<u32> fails { record.Invalid } {
+    let row: Option<record.tables.domains.world.ProvinceRow> = frame.find_by(province.to_u64())?
+    if row is .Some(held) { .Some(held.controller) } else { .None }
+}
+priv fn port_of(from: RepairSources, owner: u32, controller: u32) -> bool fails { record.Invalid } {
+    let relations: view record.derive.visibility.Relations = record.derive.kept(from.relations)?
+    relations.known_port(record.derive.kept(from.access)?, owner, controller)
+}
