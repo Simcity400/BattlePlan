@@ -1,0 +1,18 @@
+/// What passes between the parts of the WebP encoder. `plan` fills it from a film's pictures, `vp8` and `mask` pack it.
+namespace codec.webp
+
+/// One rectangle to pack, as `WebPPictureARGBToYUVA` and `WebPCleanupTransparentArea` leave it. Rows follow one another without a gap:
+/// `width` bytes of luma and alpha, `(width + 1) / 2` of each chroma. The lists keep their room from picture to picture, so they may be
+/// longer than the picture needs.
+pub struct Planes {
+    pub width: u64
+    pub height: u64
+    pub y: Vec<u8>
+    pub u: Vec<u8>
+    pub v: Vec<u8>
+    /// Means something only when `sheer`: some pixel is not opaque.
+    pub a: Vec<u8>
+    pub sheer: bool
+}
+
+pub fn Planes.new() -> Planes { Planes { width: 0, height: 0, y: [], u: [], v: [], a: [], sheer: false } }
