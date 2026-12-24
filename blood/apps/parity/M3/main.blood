@@ -7,7 +7,7 @@ const USAGE: str = "history FILE HOURS [PART OF]\n    a digest of each table at 
 columns FILE HOURS [PART OF]\n    the same straight from the file
 standings FILE HOURS\n    how every state table stands then, and when it was last read
 walk FILE SEED STEPS\n    goes from hour to hour along every history of the recording, near and far, and compares every cell and difference with the file
-weigh FILE COLUMNS\n    what the history of the columns `TABLE FIELD` of the file COLUMNS takes in memory, and what filling and reading it takes"
+weigh FILE COLUMNS SHARE\n    what the history of the columns `TABLE FIELD` of the file COLUMNS takes in memory, and what filling and reading it takes. SHARE is 1 for far columns, 4 for near ones"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         return 2
     }
     let out = std.bytes.Bytes.new()
-    let status = provide { std.tasks.PoolTasks, codec.zstd.Library } {
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native } {
         try {
             out = run(args)?
             0u8
@@ -31,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     status
 }
 
-priv fn run(args: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+priv fn run(args: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
     let part = if args.len() >= 5 { (number(args[3])?, number(args[4])?) } else { (0u64, 1u64) }
     match args[0] {
         "history" => tell_cells(args[1], args[2], .History, part)?
@@ -41,7 +41,10 @@ priv fn run(args: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.
             if args.len() < 4 { fail Failed { message: USAGE.clone() } }
             walk(args[1], number(args[2])?, number(args[3])?)?
         }
-        "weigh" => weigh(args[1], args[2])?
+        "weigh" => {
+            if args.len() < 4 { fail Failed { message: USAGE.clone() } }
+            weigh(args[1], args[2], number(args[3])?)?
+        }
         _ => fail Failed { message: USAGE.clone() }
     }
 }

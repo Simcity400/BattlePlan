@@ -110,6 +110,97 @@ test "a history follows a recording that is being written" {
     }
 }
 
+/// The columns with an even place, and the others. Both halves have columns of most tables, and one table is only in the second.
+priv fn halves(wanted: Wanted) -> (Wanted, Wanted) {
+    let (even, odd) = (Wanted.nothing(), Wanted.nothing())
+    for at in 0..wanted.tables.len() {
+        let table = wanted.tables[at]
+        for place in 0..table.fields.len() {
+            let column = record.file.Column { table: table.table, field: table.fields[place] }
+            if at > 0 && place % 2 == 0 { even.add(column) } else { odd.add(column) }
+        }
+    }
+    (even, odd)
+}
+
+test "what was filled beside a history joins it" {
+    let (file, commits) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[commits.len() / 2]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = every_column(on)
+        let (far, near) = halves(wanted)
+        // It knows the rows of every table from the start, so that what it lacks can be read from the file.
+        let history = History.fill(on, far, wanted, FAR_SHARE)
+        let every = History.fill(on, wanted, wanted, FAR_SHARE)
+        let first = compare(on, history, wanted, 1_500)
+        assert first.found.is_empty() && first.left > 0
+        // A view from before the join goes on.
+        let early = HourColumns.of(history, far)
+        let chosen = early.choose(far)
+        let beside = history.beside(on, wanted, NEAR_SHARE)
+        assert beside.unheld.is_empty() && beside.filled > 0 && beside.lanes.all({ lane => lane.share == NEAR_SHARE })
+        assert history.join(beside)
+        let run = history.runs[0]
+        show(on, history, Near.nothing(), Moment { at: record.file.RunHour { run: run.run, hour: run.through }, read_from: run.first }, chosen, mut early)
+        let cells: u64 = 0
+        assert early.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+        // Now it holds as much as one that was filled at once.
+        for table in wanted.tables { for field in table.fields { assert history.holds(record.file.Column { table: table.table, field }) } }
+        assert history.lanes.len() == every.lanes.len() && history.tables.len() == every.tables.len() && history.changes() == every.changes()
+        let joined = compare(on, history, wanted, 1_500)
+        assert joined.found.is_empty() && joined.left == compare(on, every, wanted, 1_500).left
+        // Nothing is left to fill, and to take in nothing changes nothing.
+        let nothing = history.beside(on, wanted, NEAR_SHARE)
+        assert nothing.lanes.is_empty() && nothing.filled == 0 && history.join(nothing) && history.lanes.len() == every.lanes.len()
+        // The recording grows. What was filled beside the shorter one does not fit the longer.
+        let late = history.beside(on, wanted, NEAR_SHARE)
+        std.sys.Fs.write("r", file)?
+        let found = on.newer(mut unpacker)?
+        let .Some(newer) = move found else { assert false; return }
+        let old = std.mem.replace(mut on, newer)
+        old.close()
+        history = history.follow(on, wanted, wanted, FAR_SHARE)
+        assert history.taken_over > 0 && !history.join(late)
+        assert compare(on, history, wanted, 1_500).found.is_empty()
+        // The columns that joined keep the share they were filled with.
+        for lane in history.lanes { assert lane.share == NEAR_SHARE || lane.column.field is .Alive | .Read || far.holds(lane.column) }
+    }
+}
+
+test "a table that one of two joined histories cannot hold is read from the file" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.file.TableId.Recorded(200)
+        let (far, near) = (Wanted.nothing(), Wanted.nothing())
+        far.add(record.file.Column { table, field: .Value(0) })
+        near.add(record.file.Column { table, field: .Value(0) })
+        near.add(record.file.Column { table, field: .Value(1) })
+        let history = History.fill(on, far, near, FAR_SHARE)
+        let beside = history.beside(on, near, NEAR_SHARE)
+        beside.give_up(0, 0, "the test says so")
+        assert history.join(beside) && history.unheld.len() == 1
+        let shown = HourColumns.of(history, near)
+        let chosen = shown.choose(near)
+        shown.begin(moment(1, 1_500))
+        history.at(chosen, mut shown)
+        // Neither its old columns nor the new ones are answered from here.
+        assert shown.left(chosen).len() == 4
+        let made = compare(on, history, near, 1_500)
+        assert made.found.is_empty() && made.left > 0
+    }
+}
+
 priv fn moment(run: u32, hour: i32) -> Moment { Moment { at: record.file.RunHour { run, hour }, read_from: 1_000 } }
 
 /// The names of the map's columns are those of real tables; the made recording has tables 200, 202 and 474 filled.
