@@ -1,0 +1,152 @@
+/// Where words end for the keyboard: the rules of Unicode (UAX #29), a full stop as a border of its own, and blanks that are passed
+/// over together with the word before them. Places count characters.
+namespace ui.field
+
+priv const OTHER: u32 = 0
+priv const CARRIAGE: u32 = 1
+priv const LINE_FEED: u32 = 2
+priv const LINE_END: u32 = 3
+priv const EXTENDING: u32 = 4
+priv const FORMATTING: u32 = 5
+priv const JOINER: u32 = 6
+priv const LETTER: u32 = 7
+priv const HEBREW: u32 = 8
+priv const DIGIT: u32 = 9
+priv const KATAKANA: u32 = 10
+priv const CONNECTING: u32 = 11
+priv const FLAG_HALF: u32 = 12
+priv const BLANK: u32 = 13
+priv const DOUBLE_QUOTE: u32 = 14
+priv const SINGLE_QUOTE: u32 = 15
+priv const BETWEEN_LETTERS: u32 = 16
+priv const BETWEEN_DIGITS: u32 = 17
+priv const BETWEEN_BOTH: u32 = 18
+/// Added to the kind of a character that is a picture, and to that of one that words are made of.
+priv const PICTURE: u32 = 32
+priv const OF_WORDS: u32 = 64
+
+priv fn kind_of(c: std.text.Char) -> u32 {
+    let (low, high) = (0u64, KINDS.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if KINDS[middle] >> 8 <= c { low = middle + 1 } else { high = middle }
+    }
+    KINDS[low - 1] & 255
+}
+
+/// What a sign inside a word waits for: `Rest`: only for signs that hang on it. The others end the word before it if they don't come.
+@derive(Copy, Eq)
+priv enum Awaits { Rest, AnyLetter, Letter, Hebrew, Digit }
+@derive(Copy, Eq)
+priv enum Reading { Start, Letters, Hebrew, Digits, Katakana, Connected, Half, Whole, Waiting(Awaits), Joined, Picture, Blanks }
+
+/// Where the piece that begins at a byte ends: a word, a run of blanks, or a single sign with what hangs on it.
+priv fn piece_end(text: str, from: u64) -> u64 {
+    let reading: Reading = .Start
+    let kind = OTHER
+    let saved = from
+    let has_passed = false
+    let behind = from
+    while behind < text.len() {
+        let at = behind
+        let one = std.text.decode_char(text, at)
+        behind += one.len
+        let was_joiner = kind == JOINER
+        let all = kind_of(one.c)
+        kind = all & 31
+        if reading != .Start && (kind == EXTENDING || kind == FORMATTING || kind == JOINER) {
+            has_passed = true
+            continue
+        }
+        if was_joiner && all & PICTURE != 0 {
+            if kind == LETTER && reading != .Waiting(.Hebrew) && reading != .Waiting(.Digit) {
+                reading = .Letters
+                continue
+            }
+            if reading == .Waiting(.Letter) || reading == .Waiting(.Hebrew) || reading == .Waiting(.Digit) { return saved }
+            reading = .Picture
+            continue
+        }
+        let next: Option<Reading> = match reading {
+            .Start => match first_reading(text, kind, behind) {
+                .Some(own) => .Some(own)
+                .None => { return if kind == CARRIAGE && behind < text.len() && text.byte(behind) == '\n' { behind + 1 } else { behind } }
+            }
+            .Blanks => if kind == BLANK && !has_passed { .Some(.Blanks) } else { .None }
+            .Letters | .Hebrew => {
+                if kind == LETTER || kind == HEBREW || kind == DIGIT || kind == CONNECTING { in_word(kind) } else {
+                    saved = at
+                    if reading == .Hebrew && kind == DOUBLE_QUOTE { .Some(.Waiting(.Hebrew)) } else { if reading == .Hebrew && kind == SINGLE_QUOTE { .Some(.Waiting(.AnyLetter)) } else { if kind == BETWEEN_LETTERS || kind == BETWEEN_BOTH || kind == SINGLE_QUOTE { .Some(.Waiting(.Letter)) } else { .None } } }
+                }
+            }
+            .Digits => {
+                if kind == LETTER || kind == HEBREW || kind == DIGIT || kind == CONNECTING { in_word(kind) } else {
+                    saved = at
+                    if kind == BETWEEN_DIGITS || kind == BETWEEN_BOTH || kind == SINGLE_QUOTE { .Some(.Waiting(.Digit)) } else { .None }
+                }
+            }
+            .Katakana => if kind == KATAKANA || kind == CONNECTING { in_word(kind) } else { .None }
+            .Connected => in_word(kind)
+            .Half => if kind == FLAG_HALF { .Some(.Whole) } else { .None }
+            .Whole | .Joined | .Picture => .None
+            .Waiting(awaits) => match awaits {
+                .Rest => .None
+                .AnyLetter => if kind == LETTER || kind == HEBREW { in_word(kind) } else { .None }
+                .Letter => if kind == LETTER || kind == HEBREW { in_word(kind) } else { return saved }
+                .Hebrew => if kind == HEBREW { in_word(kind) } else { return saved }
+                .Digit => if kind == DIGIT { in_word(kind) } else { return saved }
+            }
+        }
+        let .Some(own) = next else { return at }
+        reading = own
+    }
+    if reading == .Waiting(.Letter) || reading == .Waiting(.Hebrew) || reading == .Waiting(.Digit) { saved } else { behind }
+}
+priv fn in_word(kind: u32) -> Option<Reading> {
+    if kind == LETTER { return .Some(.Letters) }
+    if kind == HEBREW { return .Some(.Hebrew) }
+    if kind == DIGIT { return .Some(.Digits) }
+    if kind == KATAKANA { return .Some(.Katakana) }
+    if kind == CONNECTING { .Some(.Connected) } else { .None }
+}
+/// What a piece is by its first character, which ends at `behind`, or nothing if it is all of the piece.
+priv fn first_reading(text: str, kind: u32, behind: u64) -> Option<Reading> {
+    if in_word(kind) is .Some(own) { return .Some(own) }
+    if kind == FLAG_HALF { return .Some(.Half) }
+    if kind == JOINER { return .Some(.Joined) }
+    if kind == BLANK { return .Some(.Blanks) }
+    if kind == CARRIAGE || kind == LINE_FEED || kind == LINE_END || behind >= text.len() { return .None }
+    let next = kind_of(std.text.decode_char(text, behind).c) & 31
+    if next == FORMATTING || next == EXTENDING || next == JOINER { .Some(.Waiting(.Rest)) } else { .None }
+}
+
+/// The next border behind a place: the end of a word, or a full stop.
+fn word_after(text: str, at: u64) -> u64 {
+    let (from, count) = (0u64, 0u64)
+    while from < text.len() {
+        let end = piece_end(text, from)
+        let first = count
+        let is_word = true
+        while from < end {
+            let one = std.text.decode_char(text, from)
+            if one.c == '.' && at < count { return count }
+            is_word = is_word && kind_of(one.c) & OF_WORDS != 0
+            from += one.len
+            count += 1
+        }
+        if at < first && !is_word { return first }
+    }
+    count
+}
+/// The border before a place: that behind it in the text read from its end.
+fn word_before(text: str, at: u64) -> u64 {
+    let turned = ""
+    let end = text.len()
+    while end > 0 {
+        let from = std.text.prev_grapheme(text, end)
+        turned.push(text[from..end])
+        end = from
+    }
+    let count = characters(text)
+    count - std.num.min(word_after(turned, count - at), count)
+}

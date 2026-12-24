@@ -1,0 +1,314 @@
+/// A text of one line that somebody writes: the caret, what is selected, what an input method is still composing, and what can be
+/// taken back. It knows nothing of letters' widths: whoever draws it says which place between two letters the pointer is at.
+///
+/// The rules are those of egui's field of one line, which the Rust app uses.
+namespace ui.field
+
+/// The text and both ends of what is selected, as they were.
+@derive(Eq)
+priv struct State { text: str, caret: u64, anchor: u64 }
+/// A state that has not lasted long enough yet to be one to go back to.
+priv struct Unsettled { since: f64, changed: f64, state: State }
+/// How long a text rests before that, how long it may change before it is kept all the same, and how many are kept.
+priv const RESTS: f64 = 1.0
+priv const CHANGES: f64 = 30.0
+priv const KEPT: u64 = 100
+
+/// `caret` and `anchor` count the characters before them. What lies between them is selected, and the caret is the end that moves.
+pub struct Field {
+    pub text: str
+    pub caret: u64
+    pub anchor: u64
+    /// Whether what is selected is what an input method holds, and which part of it that is changing.
+    pub is_composing: bool
+    pub active: Option<(u64, u64)>
+    /// How many points of the text are cut off on the left.
+    pub shift: f32
+    priv undone: Vec<State>
+    priv states: Vec<State>
+    priv unsettled: Option<Unsettled>
+}
+/// What came of something typed. `Ends`: Enter, which gives the keyboard away. `Copies` is for the clipboard; `Cuts` changed the
+/// text as well.
+@derive(Eq)
+pub enum Did { Nothing, Moved, Changed, Ends, Copies(str), Cuts(str) }
+
+/// With the caret at the end, where the keyboard finds it first.
+pub fn Field.new(text: str) -> Field {
+    let end = characters(text)
+    Field { text: text.clone(), caret: end, anchor: end, is_composing: false, active: .None, shift: 0.0, undone: [], states: [], unsettled: .None }
+}
+/// Another text, not from the keyboard. The caret stays where it is if there is such a place.
+pub fn Field.set_text(mut f: Field, text: str) {
+    if f.text == text { return }
+    f.text = text.clone()
+    f.limit()
+}
+pub fn Field.select_all(mut f: Field) {
+    f.anchor = 0
+    f.caret = characters(f.text)
+}
+/// The keyboard went elsewhere: nothing is selected any more, and what was being composed stays as it is.
+pub fn Field.leave(mut f: Field) {
+    f.anchor = f.caret
+    f.end_composing()
+    f.shift = 0.0
+}
+/// What is selected, from its first place to its last.
+pub fn Field.selected(f: Field) -> (u64, u64) { (std.num.min(f.caret, f.anchor), std.num.max(f.caret, f.anchor)) }
+
+fn characters(text: str) -> u64 { text.char_count() }
+/// The byte where a character begins, or the end of the text.
+fn byte_of(text: str, at: u64) -> u64 {
+    let (byte, left) = (0u64, at)
+    while left > 0 && byte < text.len() {
+        byte += std.text.decode_char(text, byte).len
+        left -= 1
+    }
+    byte
+}
+priv fn Field.limit(mut f: Field) {
+    let end = characters(f.text)
+    f.caret = std.num.min(f.caret, end)
+    f.anchor = std.num.min(f.anchor, end)
+}
+priv fn Field.end_composing(mut f: Field) {
+    f.is_composing = false
+    f.active = .None
+}
+
+// The pointer.
+
+/// Pressed at a place between two letters. With Shift, what is selected goes on up to there.
+pub fn Field.press(mut f: Field, at: u64, is_extending: bool) {
+    f.end_composing()
+    f.caret = at
+    if !is_extending { f.anchor = at }
+    f.limit()
+}
+pub fn Field.drag(mut f: Field, at: u64) {
+    f.end_composing()
+    f.caret = at
+    f.limit()
+}
+/// The second quick click takes the word, the third all of it.
+pub fn Field.click(mut f: Field, at: u64, count: u32) {
+    if count == 2 && !f.text.is_empty() {
+        f.end_composing()
+        f.anchor = word_before(f.text, at)
+        f.caret = word_after(f.text, at)
+    }
+    if count == 3 {
+        f.end_composing()
+        f.select_all()
+    }
+}
+
+// The keyboard.
+
+/// A key went down in it.
+pub fn Field.key(mut f: Field, key: window.input.Key, mods: window.input.Mods, now: f64) -> Did { f.keep_states(now, { own => own.take_key(key, mods) }) }
+/// Something else was typed: text, a composition, copy, cut or paste.
+pub fn Field.typed(mut f: Field, what: window.input.Event, now: f64) -> Did { f.keep_states(now, { own => own.take(what) }) }
+
+priv fn Field.keep_states(mut f: Field, now: f64, work: (mut Field) -> Did) -> Did {
+    f.keep_state(now)
+    let did = work(mut f)
+    f.keep_state(now)
+    did
+}
+priv fn Field.take_key(mut f: Field, key: window.input.Key, mods: window.input.Mods) -> Did {
+    if key is .A && mods.ctrl {
+        f.select_all()
+        return .Moved
+    }
+    if f.move_to(key, mods) is .Some(to) {
+        let is_same = f.caret == to && (mods.shift || f.anchor == to)
+        f.caret = to
+        if !mods.shift { f.anchor = to }
+        return if is_same { .Nothing } else { .Moved }
+    }
+    let before = f.text.clone()
+    let (from, to) = f.selected()
+    match key {
+        .Enter => if !mods.ctrl { return .Ends }
+        .Y | .Z => {
+            if !mods.ctrl { return .Nothing }
+            if key is .Y || mods.shift { f.redo() } else { f.undo() }
+        }
+        .Backspace | .W => {
+            if key is .W && !mods.ctrl { return .Nothing }
+            if from < to { f.replace(from, to, "") } else { f.replace(if mods.ctrl || mods.alt { word_before(f.text, to) } else { std.num.max(to, 1) - 1 }, to, "") }
+        }
+        .Delete => if from < to { f.replace(from, to, "") } else { f.replace(from, if mods.ctrl || mods.alt { word_after(f.text, from) } else { from + 1 }, "") }
+        .H => if mods.ctrl { f.replace(std.num.max(f.caret, 1) - 1, f.caret, "") }
+        .K => if mods.ctrl { f.replace(from, characters(f.text), "") }
+        .U => if mods.ctrl { f.replace(0, to, "") }
+        _ => {}
+    }
+    if f.text == before { .Nothing } else { .Changed }
+}
+/// Where a key takes the caret, if it does.
+priv fn Field.move_to(f: Field, key: window.input.Key, mods: window.input.Mods) -> Option<u64> {
+    let is_plain = !mods.ctrl && !mods.alt && !mods.shift
+    let end = characters(f.text)
+    match key {
+        .Left => {
+            if is_plain && f.caret != f.anchor { return .Some(f.selected().0) }
+            .Some(if mods.ctrl || mods.alt { word_before(f.text, f.caret) } else { std.num.max(f.caret, 1) - 1 })
+        }
+        .Right => {
+            if is_plain && f.caret != f.anchor { return .Some(f.selected().1) }
+            .Some(if mods.ctrl || mods.alt { word_after(f.text, f.caret) } else { std.num.min(f.caret + 1, end) })
+        }
+        .Up | .Home => .Some(0)
+        .Down | .End => .Some(end)
+        _ => .None
+    }
+}
+priv fn Field.take(mut f: Field, what: window.input.Event) -> Did {
+    let (from, to) = f.selected()
+    let before = f.text.clone()
+    match what {
+        .Copy | .Cut => {
+            if from == to { return .Nothing }
+            let held: str = "${f.text[byte_of(f.text, from)..byte_of(f.text, to)]}"
+            if what is .Copy { return .Copies(held) }
+            f.replace(from, to, "")
+            return .Cuts(held)
+        }
+        .Paste(text) => if !text.is_empty() { f.replace(from, to, text.replace("\r", " ").replace("\n", " ")) }
+        .Text(text) => if is_text(text) && !text.is_empty() { f.replace(from, to, text) }
+        .Composing { text, active } => {
+            if text.is_empty() && !f.is_composing || !is_text(text) { return .Nothing }
+            f.replace(from, to, text)
+            if !text.is_empty() {
+                f.anchor = from
+                f.is_composing = true
+                f.active = if active is .Some(part) { .Some((part.0.to_u64(), part.1.to_u64())) } else { .None }
+            }
+        }
+        .Composed(text) => {
+            if text.is_empty() && !f.is_composing || !is_text(text) { return .Nothing }
+            f.replace(from, to, text)
+        }
+        _ => {}
+    }
+    if f.text == before { .Nothing } else { .Changed }
+}
+/// Enter comes as text from some systems.
+priv fn is_text(text: str) -> bool { text != "\n" && text != "\r" }
+/// Puts a text in the place of what lies between two places, and the caret behind it.
+priv fn Field.replace(mut f: Field, from: u64, to: u64, text: str) {
+    let (first, last) = (byte_of(f.text, from), byte_of(f.text, to))
+    f.text = "${f.text[..first]}$text${f.text[last..]}"
+    f.caret = from + characters(text)
+    f.anchor = f.caret
+    f.end_composing()
+    f.limit()
+}
+
+// What can be taken back.
+
+priv fn Field.state(f: Field) -> State { State { text: f.text.clone(), caret: f.caret, anchor: f.anchor } }
+priv fn Field.is_at(f: Field, state: State) -> bool { f.caret == state.caret && f.anchor == state.anchor && f.text == state.text }
+priv fn Field.is_at_last(f: Field) -> bool { !f.states.is_empty() && f.is_at(f.states[f.states.len() - 1]) }
+priv fn Field.keep_state(mut f: Field, now: f64) {
+    if f.states.is_empty() { return f.add_state() }
+    if f.is_at_last() {
+        f.unsettled = .None
+        return
+    }
+    f.undone.clear()
+    let .Some(held) = std.mem.replace(mut f.unsettled, .None) else {
+        f.unsettled = .Some(Unsettled { since: now, changed: now, state: f.state() })
+        return
+    }
+    if f.is_at(held.state) {
+        if (now - held.changed).to_f32() >= RESTS.to_f32() { f.add_state() } else { f.unsettled = .Some(held) }
+        return
+    }
+    if (now - held.since).to_f32() >= CHANGES.to_f32() { f.add_state() } else { f.unsettled = .Some(Unsettled { since: held.since, changed: now, state: f.state() }) }
+}
+priv fn Field.add_state(mut f: Field) {
+    if !f.is_at_last() { f.states.push(f.state()) }
+    if f.states.len() > KEPT { f.states.drop_front(1) }
+    f.unsettled = .None
+}
+priv fn Field.go_to_last(mut f: Field) {
+    let last = f.states.len() - 1
+    f.text = f.states[last].text.clone()
+    f.caret = f.states[last].caret
+    f.anchor = f.states[last].anchor
+    f.end_composing()
+}
+priv fn Field.undo(mut f: Field) {
+    if f.states.is_empty() || f.states.len() == 1 && f.is_at_last() { return }
+    f.unsettled = .None
+    let own = f.state()
+    if f.is_at_last() { f.states.truncate(f.states.len() - 1) }
+    f.undone.push(own)
+    f.go_to_last()
+}
+priv fn Field.redo(mut f: Field) {
+    if !f.states.is_empty() && !f.is_at_last() {
+        f.undone.clear()
+        return
+    }
+    let .Some(own) = f.undone.try_pop() else { return }
+    f.states.push(own)
+    f.go_to_last()
+}
+
+// How it is shown.
+
+/// Moves the text in its box only as far as the caret needs to be seen. `caret`, `width` and `room` are points: where the caret stands
+/// in the text, how wide the text is and how wide its box.
+pub fn Field.follow(mut f: Field, caret: f32, width: f32, room: f32) {
+    if !(f.shift <= caret && caret <= f.shift + room) { f.shift = if caret < f.shift { caret } else { caret - room } }
+    f.shift = f.shift.min(width - room).max(0.0)
+}
+/// The lines under what an input method holds: the part that is changing, and the rest.
+pub struct Underline { pub from: u64, pub to: u64, pub is_active: bool }
+pub fn Field.underlines(f: Field) -> Vec<Underline> {
+    let (from, to) = f.selected()
+    if !f.is_composing || from == to { return [] }
+    let .Some(part) = f.active else { return [Underline { from, to, is_active: false }] }
+    let (first, last) = (from + part.0, std.num.min(from + part.1, to))
+    if first >= last { return [Underline { from, to, is_active: false }] }
+    let out: Vec<Underline> = []
+    if from < first { out.push(Underline { from, to: first, is_active: false }) }
+    out.push(Underline { from: first, to: last, is_active: true })
+    if last < to { out.push(Underline { from: last, to, is_active: false }) }
+    out
+}
+/// Where the caret is drawn, if it is: an input method that holds something shows its own place in it, or none.
+pub fn Field.caret_shown(f: Field) -> Option<u64> {
+    if !f.is_composing { return .Some(f.caret) }
+    let .Some(part) = f.active else { return .None }
+    if part.0 == part.1 { .Some(f.selected().0 + part.0) } else { .None }
+}
+
+/// The colours and the thickness of what shows where one writes.
+@derive(Copy)
+pub struct Look { pub ground: draw.marks.Rgba, pub caret: draw.marks.Rgba, pub width: f32, pub active: (f32, draw.marks.Rgba), pub inactive: (f32, draw.marks.Rgba) }
+/// Draws the ground behind what is selected: before the text. `line` is the box of the row of letters, which begins `shift` points
+/// before the field, and `x_of` says how far each place is from its start.
+pub fn Field.draw_ground(f: Field, mut out: draw.marks.Out, key: draw.marks.Key, line: draw.marks.Rect, look: Look, x_of: (u64) -> f32) {
+    let (from, to) = f.selected()
+    if from < to && !f.is_composing { out.rect(key.child("selected"), line.with_x(line.x0 + x_of(from), line.x0 + x_of(to)), draw.marks.RectStyle.filled(look.ground)) }
+}
+/// Draws the caret and the lines of an input method: after the text.
+pub fn Field.draw_caret(f: Field, mut out: draw.marks.Out, key: draw.marks.Key, line: draw.marks.Rect, look: Look, x_of: (u64) -> f32) needs { sys.maths.C } {
+    let lines = f.underlines()
+    for i in 0..lines.len() {
+        let (width, colour) = if lines[i].is_active { look.active } else { look.inactive }
+        out.line(key.child("composed").child(i), draw.marks.Point { x: line.x0 + x_of(lines[i].from), y: line.y1 }, draw.marks.Point { x: line.x0 + x_of(lines[i].to), y: line.y1 }, width, colour)
+    }
+    if f.caret_shown() is .Some(at) {
+        let x = line.x0 + x_of(at)
+        out.line(key.child("caret"), draw.marks.Point { x, y: line.y0 - BEYOND }, draw.marks.Point { x, y: line.y1 + BEYOND }, look.width, look.caret)
+    }
+}
+/// How far the caret goes beyond the row.
+priv const BEYOND: f32 = 1.5f32
