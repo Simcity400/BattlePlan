@@ -1,0 +1,197 @@
+/// What production is worked out from, and the trees of modifiers that it asks for.
+namespace engine.production
+
+priv const LINE_DESIGN: u64 = YARD
+priv const LINE_KIND: u64 = YARD + 0x500
+priv const LINE_EFFICIENCIES: u64 = YARD + 0xb00
+priv const LINE_BONUSES: u64 = YARD + 0xb40
+priv fn status_of(country: u64) -> u64 { YARD + 0x1000 + country * 0x800 }
+priv fn line_of(country: u64) -> u64 { status_of(country) + 0x500 }
+
+/// Both countries have one military line for the same design.
+priv fn producing_world(has_lines: bool) -> Works {
+    let works = two_countries(0x3000)
+    works.table(LINE_DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    works.u64(LINE_DESIGN + 8, (9u64 << 32) | 70)
+    works.u64(LINE_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, LINE_KIND)
+    works.table(LINE_KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    works.u64(LINE_KIND + engine.equipment.EquipmentType.ARCHETYPE.original, LINE_KIND)
+    works.words(LINE_EFFICIENCIES, [std.u64.MAX, 3276800, 123456])
+    let bonuses = [(3u64, (-7i64).to_u64()), (3, 999), (0, 11), (1, 12), (2, 13), (4, 14), (5, 15), (6, 16)]
+    for i in 0..bonuses.len() { works.words(LINE_BONUSES + i * BONUS_STRIDE, [700 + bonuses[i].0, bonuses[i].1]) }
+    for i in 0..2u64 {
+        let country = if i == 0 { FIRST_COUNTRY } else { SECOND_COUNTRY }
+        works.u64(country + engine.country.Country.PRODUCTION_STATUS.offset, status_of(i))
+        works.table(status_of(i), engine.equipment.ProductionStatus.VTABLE_RVA)
+        works.u64(status_of(i) + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+        works.i64(status_of(i) + STATUS_POWER.offset, 50000)
+        if !has_lines { continue }
+        let line = line_of(i)
+        works.list(status_of(i) + engine.equipment.ProductionStatus.LINES.offset, line + 0x200, 1)
+        works.u64(line + 0x200, line)
+        works.table(line, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+        works.u64(line + 8, ((i + 1) << 32) | 56)
+        works.u64(line + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status_of(i))
+        works.i32(line + LINE_ACTIVE.offset, 1)
+        works.u64(line + engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, LINE_DESIGN)
+        works.u64(line + engine.equipment.ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.offset, ((i + 1) << 32) | 127)
+        works.list(line + OutputLine.BONUSES.offset, LINE_BONUSES, 9)
+        works.u8(line + OutputLine.IS_ORGANISATION_DIRTY.offset, 1)
+        works.list(line + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, LINE_EFFICIENCIES, 3)
+        works.i64(line + OutputLine.RESOURCE_PENALTY.offset, -25000)
+    }
+    for (place, value) in [(FIRST_EFFICIENCY, -3i64), (MOST_EFFICIENCY, 87), (EFFICIENCY_GAIN, 123), (EFFICIENCY_BALANCE, 345), (FACTORY_SPEEDS[0], 100), (FACTORY_SPEEDS[1], 200), (FACTORY_SPEEDS[2], 300), (FACTORY_SPEEDS[3], 400), (RETENTIONS[0], -7), (RETENTIONS[1], 12), (RETENTIONS[2], 34), (RETENTIONS[3], 56), (CONVERSION_SPEED, -450)] { works.global(place, [value.to_u64()]) }
+    let keys: Vec<u64> = [if i % 5 == 0 { 700 + i / 5 } else { 0 } for i in 0..BONUS_COUNT * 5]
+    works.global(BONUS_KEYS, keys)
+    works.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [0])
+    for table in [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA] { works.global(exe.Rva { at: table.at + IS_REFIT_METHOD }, [PLANTED.base + ANSWERS_NO.at]) }
+    works.global(exe.Rva { at: engine.parts.ShipRefitProductionLine.VTABLE_RVA.at + IS_REFIT_METHOD }, [PLANTED.base + ANSWERS_YES.at])
+    works
+}
+
+priv struct Produced { why: str, context: Option<ProductionModifiersContext>, rows: ProductionModifiersBuffers }
+priv fn produced(works: Works, holes: [u64], sites: exe.sites.Synthetic, slots: (u32, u32), is_provided: bool) -> Produced {
+    let context: Option<ProductionModifiersContext> = .None
+    let rows = ProductionModifiersBuffers.new()
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
+        let provided: Option<Result<ProductionModifiersContext, engine.memory.Refused>> = if is_provided { .Some(try ProductionModifiersContext.read()) } else { .None }
+        let read = try ProductionModifiers.capture_slots(GAME, slots, provided, mut context, mut rows)
+        Produced { why: why(read), context, rows }
+    }
+}
+priv fn whole_production(works: Works) -> Produced { produced(works, [], PLANTED, (1, std.u32.MAX), false) }
+
+test "a country without production lines still has its power and its modifiers" {
+    let found = whole_production(producing_world(false))
+    let keys = game.values.native.production_modifiers.KEYS.len()
+    assert found.why == "" && found.rows.countries.len() == 2 && found.rows.lines.is_empty() && found.rows.requests.len() == 2 * keys
+}
+
+test "each line has its organisation's first bonuses, its factories and its country" {
+    // The ninth bonus is not looked at, because all seven are found before it.
+    let found = produced(producing_world(true), [LINE_BONUSES + 8 * BONUS_STRIDE], PLANTED, (1, std.u32.MAX), false)
+    assert found.why == "" && found.context is .Some(context) && context.retention == [-7000, 12000, 34000, 56000] && context.start == -3 && context.conversion == -450 && context.factory_speed == [100, 200, 300, 400]
+    let keys = game.values.native.production_modifiers.KEYS
+    assert found.rows.countries.len() == 2 && found.rows.lines.len() == 2 && found.rows.efficiencies.len() == 6
+    for i in 0..2u64 {
+        let line = found.rows.lines[i]
+        assert found.rows.countries[i] == ProductionModifiersCountry { country: if i == 0 { 5 } else { 7 }, accumulator: (if i == 0 { FIRST_COUNTRY } else { SECOND_COUNTRY }) + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, power_raw: 50000, slot: i.to_u32() + 1 }
+        assert line.country == found.rows.countries[i].country && line.handle == ((i + 1) << 32) | 56 && line.organisation == ((i + 1) << 32) | 127 && line.variant == (9u64 << 32) | 70
+        assert line.resource_penalty == -25000 && line.organisation_dirty && line.active_factories == 1 && line.bonuses == [11, 12, 13, -7, 14, 15, 16]
+        assert found.rows.efficiencies[line.efficiencies[0]..line.efficiencies[0] + line.efficiencies[1]] == [-1, 3276800, 123456]
+        for k in 0..keys.len() { assert found.rows.requests[i * keys.len() + k] == AttritionModifierBreakdownRequest { accumulator: found.rows.countries[i].accumulator, key: keys[k] } }
+    }
+}
+
+test "ships, conversion and refits are told apart, also after the game moved the fields" {
+    let later = producing_world(true)
+    later.u64(LINE_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, 0)
+    later.u64(LINE_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original + 8, LINE_KIND)
+    later.u64(LINE_DESIGN + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original + 8, 0x40)
+    later.u64(LINE_KIND + engine.equipment.EquipmentType.ARCHETYPE.original + 8, LINE_KIND)
+    later.u64(LINE_KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original + 8, 0x40)
+    later.u8(LINE_KIND + engine.equipment.EquipmentType.CONVERSION_FAMILY.original + 8, 1)
+    later.u8(line_of(0) + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, 1)
+    let moved = produced(later, [], PLANTED_LATER, (1, 2), false)
+    assert moved.why == "" && moved.rows.lines.len() == 1 && moved.rows.lines[0].naval_efficiency && moved.rows.lines[0].naval_output && moved.rows.lines[0].conversion_output
+
+    let works = producing_world(true)
+    works.u64(LINE_KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, 0x40)
+    works.table(line_of(0), engine.parts.NavalProductionLine.VTABLE_RVA)
+    let naval = whole_production(works).rows.lines[0]
+    assert naval.kind == game.values.native.production_line.KIND_NAVAL && naval.naval_efficiency && !naval.naval_output && !naval.refit_output
+    works.table(line_of(0), engine.parts.RailwayGunProductionLine.VTABLE_RVA)
+    let gun = whole_production(works).rows.lines[0]
+    assert gun.kind == game.values.native.production_line.KIND_RAILWAY_GUN && !gun.refit_output
+
+    // With the expansion that designs this kind out of modules, a refit is no conversion.
+    works.table(line_of(0), engine.parts.ShipRefitProductionLine.VTABLE_RVA)
+    works.u64(LINE_KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, 4)
+    works.i32(LINE_KIND + engine.equipment.EquipmentType.SLOTS_COUNT.offset, 1)
+    works.u64(LINE_DESIGN + engine.equipment.EquipmentVariantDesign.PARENT.original, 1)
+    works.u8(line_of(0) + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, 1)
+    works.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [1 << 7])
+    let refit = whole_production(works).rows.lines[0]
+    assert refit.refit_output && !refit.conversion_output
+    works.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [0])
+    assert whole_production(works).rows.lines[0].conversion_output
+    works.global(exe.Rva { at: engine.parts.ShipRefitProductionLine.VTABLE_RVA.at + IS_REFIT_METHOD }, [123])
+    assert whole_production(works).why == "unreached production refit virtual implementation"
+}
+
+test "the countries in parts give what they give together, and fail in the same place" {
+    let works = producing_world(true)
+    let whole = whole_production(works)
+    let first = produced(works, [], PLANTED, (1, 2), true)
+    let rest = produced(works, [], PLANTED, (2, std.u32.MAX), true)
+    assert first.why == "" && rest.why == "" && first.context == whole.context && rest.context == whole.context
+    assert whole.rows.countries == [first.rows.countries[0], rest.rows.countries[0]]
+    assert whole.rows.lines == [first.rows.lines[0], ProductionModifiersLine { efficiencies: [3, 3], ..rest.rows.lines[0] }]
+    let broken = [line_of(1)]
+    assert produced(works, broken, PLANTED, (1, 2), true).why == ""
+    let failed = produced(works, broken, PLANTED, (1, std.u32.MAX), false).why
+    assert failed != "" && produced(works, broken, PLANTED, (2, std.u32.MAX), true).why == failed
+    let undefined = [PLANTED.base + RETENTIONS[2].at]
+    let without = produced(works, undefined, PLANTED, (1, std.u32.MAX), false).why
+    assert without == MODIFIER_LOST && produced(works, undefined, PLANTED, (1, 2), true).why == without
+}
+
+/// Trees of modifiers. A node lies 0x10 into its object.
+priv struct Grove { works: Works, end: u64 }
+priv const GROVE: u64 = 0x1_0000
+priv fn Grove.new() -> Grove {
+    let works = Works.new(GROVE, 0x2000)
+    works.global(engine.world.ModifierDefinition.TABLE_RVA, [0x3000_0000])
+    works.globals.push(engine.memory.Stretch { address: 0x3000_0000, bytes: Vec.zeroed_u8(0x4_0000) })
+    Grove { works, end: GROVE + 0x100 }
+}
+priv fn Grove.node(mut grove: Grove, name: str, values: [(u32, i64)], children: [u64]) -> u64 {
+    let at = grove.end
+    let entries = at + 0xb0
+    let list = entries + values.len() * 16
+    let letters = list + children.len() * 8
+    grove.works.list(at, entries, values.len().to_u32())
+    for i in 0..values.len() { grove.works.words(entries + i * 16, [values[i].0.to_u64(), values[i].1.to_u64()]) }
+    grove.works.list(at + ModifierNode.CHILDREN.offset, list, children.len().to_u32())
+    for i in 0..children.len() { grove.works.u64(list + i * 8, children[i] - NODE_IN_OBJECT) }
+    grove.works.text(at + ModifierNode.NAME.offset, name, letters)
+    grove.end = letters + 0x40
+    at
+}
+priv fn grown(grove: Grove, requests: [AttritionModifierBreakdownRequest]) -> AttritionModifierBreakdownBuffers {
+    let buffers = AttritionModifierBreakdownBuffers { requests: requests.to_vec() }
+    provide { engine.memory.Memory.Recorded(grove.works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { AttritionModifierBreakdown.capture(mut buffers) }
+    buffers
+}
+
+test "a tree is told once for each modifier, with nodes that hold nothing and nodes that stand twice" {
+    let grove = Grove.new()
+    let (attrition, heat) = (game.values.modifier_keys.ATTRITION, game.values.modifier_keys.HEAT_ATTRITION)
+    let leaf = grove.node("literal label", [(attrition, -700), (heat, 300)], [])
+    let zero = grove.node("unused", [(attrition, 0), (heat, 0)], [])
+    let branch = grove.node("a cutoff in the middle", [(attrition, 100), (heat, 400)], [leaf, zero, leaf])
+    let root = grove.node("root", [], [branch])
+    let found = grown(grove, [AttritionModifierBreakdownRequest { accumulator: root, key: heat }, AttritionModifierBreakdownRequest { accumulator: root, key: attrition }, AttritionModifierBreakdownRequest { accumulator: root, key: attrition }])
+    assert found.roots.len() == 2 && found.nodes.len() == 10
+    for tree in found.roots {
+        assert tree.failure.is_none() && tree.nodes[1] == 5
+        let nodes = [(node.children, node.value) for node in found.nodes[tree.nodes[0]..tree.nodes[0] + 5]]
+        assert nodes == (if tree.key == attrition { [(1, 0), (3, 100), (0, -700), (0, 0), (0, -700)] } else { [(1, 0), (3, 400), (0, 300), (0, 0), (0, 300)] })
+        let name = found.nodes[tree.nodes[0] + 1].name
+        assert found.text[name[0]..name[0] + name[1]] == std.bytes.of_str("a cutoff in the middle") && found.nodes[tree.nodes[0] + 3].name[1] == 0
+    }
+}
+
+test "a tree that leads back to itself fails alone" {
+    let grove = Grove.new()
+    let key = game.values.modifier_keys.ATTRITION
+    let bad = grove.node("bad", [(key, 1)], [])
+    grove.works.list(bad + ModifierNode.CHILDREN.offset, GROVE, 1)
+    grove.works.u64(GROVE, bad - NODE_IN_OBJECT)
+    let good = grove.node("good", [(key, 2)], [])
+    let found = grown(grove, [AttritionModifierBreakdownRequest { accumulator: bad, key }, AttritionModifierBreakdownRequest { accumulator: good, key }])
+    assert found.roots.len() == 2 && found.roots[0].failure == .Some("attrition modifier null node or ancestor cycle") && found.roots[0].nodes[1] == 0
+    assert found.roots[1].failure.is_none() && found.roots[1].nodes[1] == 1
+    let node = found.nodes[found.roots[1].nodes[0]]
+    assert node.value == 2 && found.text[node.name[0]..node.name[0] + node.name[1]] == std.bytes.of_str("good")
+}
