@@ -12,6 +12,10 @@ pub struct Gates {
     pub ship_scale_down: f32,
     pub naval_movement_speed: f32,
     pub land_movement_speed: f32,
+    pub mission_speed: f32,
+    pub mission_turn_radius: f32,
+    pub mission_target_size: f32,
+    pub mission_scale: f32,
 }
 
 impl Gates {
@@ -25,6 +29,10 @@ impl Gates {
         ship_scale_down: 0.0,
         naval_movement_speed: 0.0,
         land_movement_speed: 0.0,
+        mission_speed: 0.0,
+        mission_turn_radius: 0.0,
+        mission_target_size: 0.0,
+        mission_scale: 0.0,
     };
 
     pub fn read(defines: &Defines) -> io::Result<Self> {
@@ -39,6 +47,10 @@ impl Gates {
             ship_scale_down: number("SHIP_POPUP_SCALE_DOWN_SPEED")?,
             naval_movement_speed: number("NAVAL_UNIT_MOVEMENT_SPEED")?,
             land_movement_speed: number("LAND_UNIT_MOVEMENT_SPEED")?,
+            mission_speed: number("SHIP_IN_MISSION_SPEED")?,
+            mission_turn_radius: number("SHIP_IN_MISSION_TURN_RADIUS")?,
+            mission_target_size: number("SHIP_IN_MISSION_TARGET_SIZE")?,
+            mission_scale: number("SHIP_IN_MISSION_SCALE")?,
         })
     }
 

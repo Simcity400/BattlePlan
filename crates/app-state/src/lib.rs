@@ -21,6 +21,7 @@ pub mod playback;
 pub mod session;
 pub mod settings;
 pub mod share;
+pub mod simulator;
 pub mod snapshot;
 pub mod speeds;
 pub mod table;

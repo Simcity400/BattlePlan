@@ -24,6 +24,7 @@ use crate::playback::{Playback, PlaybackEvent};
 use crate::speeds::{Chosen, Scale, SpeedEvent, SurfaceSpeeds};
 use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Campaigns, NoteEdit, RecordingId, Role, Slot};
 use crate::settings::{Folders, PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
+use crate::simulator::{Shelf, Simulator, SimulatorEffect, SimulatorEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -49,6 +50,7 @@ pub enum Section {
 pub enum Location {
     Map,
     Analytics,
+    Simulator,
     Settings(Section),
 }
 
@@ -57,6 +59,7 @@ pub struct Start {
     pub pages: Restored<PagesDocument>,
     pub settings: Restored<Settings>,
     pub notes: Restored<CampaignNotes>,
+    pub simulator: Restored<Shelf>,
     pub updates_off: Option<String>,
     pub content_ready: bool,
     pub launch: Option<Launch>,
@@ -147,6 +150,7 @@ pub enum AppEvent {
     TimelineSpan(Option<playback_clock::Extent>),
     Tick(f64),
     RetryArt,
+    Simulator(SimulatorEvent),
 }
 
 impl AppEvent {
@@ -180,6 +184,7 @@ pub enum AppEffect {
     Input(InputEffect),
     FollowInstall,
     RetryArt,
+    Simulator(SimulatorEffect),
     Exit,
 }
 
@@ -201,6 +206,7 @@ impl AppEvent {
             AppEvent::SettingsWrite(event) => event.reply().is_some(),
             AppEvent::Export(event) => event.reply().is_some(),
             AppEvent::Update(event) => event.reply().is_some(),
+            AppEvent::Simulator(event) => event.reply().is_some(),
             _ => false,
         }
     }
@@ -232,6 +238,7 @@ impl AppEvent {
             AppEvent::TimelineSpan(_) => "timeline-span",
             AppEvent::Tick(_) => "tick",
             AppEvent::RetryArt => "art",
+            AppEvent::Simulator(_) => "simulator",
         }
     }
 }
@@ -295,6 +302,7 @@ pub struct App {
     launch: Option<(Role, Launch)>,
     mint: Mint,
     changes: Changes,
+    simulator: Simulator,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -355,6 +363,7 @@ impl App {
             Restored::Missing => Some(CampaignNotes::default()),
             saved => restore(saved, &mut notices),
         };
+        let simulator = restore(start.simulator, &mut notices).unwrap_or_default();
         let on = pages.place();
         let mut app = App {
             location: Location::Map,
@@ -401,6 +410,7 @@ impl App {
             launch: None,
             mint: Mint::default(),
             changes: Changes::default(),
+            simulator: Simulator::new(simulator),
         };
         app.sync_keys(true);
         let mut effects = Vec::new();
@@ -426,6 +436,10 @@ impl App {
 
     pub fn location(&self) -> Location {
         self.location
+    }
+
+    pub fn simulator(&self) -> &Simulator {
+        &self.simulator
     }
 
     pub fn reviewing_folders(&self) -> bool {
@@ -792,7 +806,7 @@ impl App {
         let mut items: std::collections::BTreeSet<Item> = self.pages.unsaved().into_iter().map(|(page, label)| Item::Page { page, label }).collect();
         items.extend(self.theme.unsaved().map(|name| Item::Theme { name: name.to_owned() }));
         let settings = if self.asked.is_some() { WriteStatus::Saving } else { self.settings.status() };
-        let writes = [(Settings::NAME, settings), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
+        let writes = [(Settings::NAME, settings), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status()), (Shelf::NAME, self.simulator.shelf().status())];
         items.extend(writes.into_iter().filter_map(|(document, status)| pending(status).map(|state| Item::Write { document, state })));
         let file = match self.files.state() {
             crate::files::Files::Busy { job, .. } if self.files.saving() => Some((crate::files::job_name(job), Pending::InFlight)),
@@ -888,6 +902,14 @@ impl App {
         self.follow_expanded();
         self.follow_grab(effects);
         self.follow_speed();
+        self.follow_simulator(effects);
+    }
+
+    fn follow_simulator(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.page() == Location::Simulator {
+            let source = self.campaigns.shown().map(|(recording, _)| recording.id.clone());
+            effects.extend(self.simulator.follow(source.as_ref()).into_iter().map(AppEffect::Simulator));
+        }
     }
 
     fn follow_details(&mut self, effects: &mut Vec<AppEffect>) {
@@ -1037,6 +1059,8 @@ impl App {
                 self.location = location;
                 Outcome::none()
             }
+            AppEvent::Simulator(SimulatorEvent::Write(SaveEvent::Change(_))) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Simulator(event) => self.simulator.step(event).map(AppEffect::Simulator),
             AppEvent::Load(path) => {
                 let (role, outcome) = self.campaigns.load(path);
                 outcome.map(|effect| AppEffect::Campaign(role, effect))
@@ -1937,15 +1961,17 @@ impl App {
 
     fn turn_page(&mut self, forward: bool) -> Vec<AppEffect> {
         let document = self.pages.document();
-        let stops = document.pages.len() + 1;
+        let places = [Location::Map, Location::Simulator];
+        let stops = places.len() + document.pages.len();
         let here = match self.location {
             Location::Map => 0,
-            Location::Analytics => document.pages.iter().position(|page| page.id == document.shown).map_or(0, |at| at + 1),
+            Location::Simulator => 1,
+            Location::Analytics => document.pages.iter().position(|page| page.id == document.shown).map_or(0, |at| at + places.len()),
             Location::Settings(_) => return Vec::new(),
         };
         let to = if forward { (here + 1) % stops } else { (here + stops - 1) % stops };
-        let Some(page) = to.checked_sub(1).and_then(|at| document.pages.get(at)).map(|page| page.id.clone()) else {
-            self.location = Location::Map;
+        let Some(page) = to.checked_sub(places.len()).and_then(|at| document.pages.get(at)).map(|page| page.id.clone()) else {
+            self.location = places.into_iter().nth(to).unwrap_or(Location::Map);
             return Vec::new();
         };
         self.location = Location::Analytics;
@@ -1990,6 +2016,7 @@ impl App {
                     out.extend(self.settings.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Settings));
                     out.extend(self.layouts.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Layouts));
                     out.extend(self.notes.step(SaveEvent::Retry).effects().into_iter().map(AppEffect::Notes));
+                    out.extend(self.simulator.step(SimulatorEvent::Write(SaveEvent::Retry)).effects().into_iter().map(AppEffect::Simulator));
                 }
             }
         }
@@ -2152,6 +2179,7 @@ impl App {
         }
         let place = match self.page() {
             Location::Map => Some(MapSurface::Page),
+            Location::Simulator => None,
             Location::Analytics => self.chosen.get(self.pages.shown()).copied().or_else(|| self.map_tiles().next()).map(MapSurface::Widget),
             Location::Settings(_) => return None,
         };
@@ -2230,6 +2258,9 @@ impl App {
         if folders.recordings != previous.recordings {
             let event = folders.recordings.map_or(LibraryEvent::Clear, LibraryEvent::SetFolder);
             effects.extend(self.library.step(event).effects().into_iter().map(AppEffect::Library));
+        }
+        if folders.game != previous.game || folders.user != previous.user {
+            self.simulator.forget();
         }
         if (folders.game != previous.game || folders.user != previous.user)
             && matches!(self.map.state(), crate::map::MapView::Failed { .. })

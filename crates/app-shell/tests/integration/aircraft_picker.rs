@@ -59,6 +59,7 @@ fn ready_fly_app() -> (App, Token) {
         session: Folders::default(),
         set_aside: Folders::default(),
         notes: Restored::Missing,
+        simulator: Restored::Missing,
         updates_off: Some("test".into()),
         content_ready: true,
         launch: None,
@@ -165,6 +166,7 @@ fn run_chrome(
         maximised: false,
         full_screen: false,
         agent: None,
+        stage: &app_base::ui_types::Stage::Setting,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

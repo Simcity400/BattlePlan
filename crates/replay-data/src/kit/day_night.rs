@@ -65,6 +65,10 @@ pub struct ProvinceClock {
 
 impl ProvinceClock {
     pub fn new(centroid: [i32; 2], map: [i32; 2], defines: &Defines) -> Self {
+        Self::at(Self::place(centroid, map, defines))
+    }
+
+    pub fn place(centroid: [i32; 2], map: [i32; 2], defines: &Defines) -> [i64; 2] {
         let column = i64::from(centroid[0].wrapping_sub(defines.gmt_offset));
         let phase = fraction(
             column.wrapping_mul(SCALE),
@@ -80,7 +84,10 @@ impl ProvinceClock {
             .wrapping_sub(defines.south_pole_offset)
             .wrapping_mul(latitude)
             / SCALE;
-        let latitude = latitude.wrapping_add(defines.south_pole_offset);
+        [phase, latitude.wrapping_add(defines.south_pole_offset)]
+    }
+
+    pub fn at([phase, latitude]: [i64; 2]) -> Self {
         let vertical = cosine(latitude.wrapping_mul(314_159) / SCALE).wrapping_neg();
         let horizontal = SCALE.wrapping_sub(vertical.wrapping_abs());
         let mut vectors = [[0; 3]; HOURS];

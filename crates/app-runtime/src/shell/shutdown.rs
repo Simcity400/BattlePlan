@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn finish(shell: &mut Shell) -> Result<(), String> {
     use app_state::snapshot::Request;
     shell.cancel_opening();
+    shell.simulator.close();
     shell.cancel_all_analytics_refreshes();
     shell.previews.close();
     let unfinished = match shell.app.leaving() {
@@ -23,7 +24,7 @@ pub(super) fn finish(shell: &mut Shell) -> Result<(), String> {
         shell.replies();
         shell.pump();
         let saved = |request: &Request| match request {
-            Request::Settings | Request::Layouts | Request::Notes | Request::Folders => true,
+            Request::Settings | Request::Layouts | Request::Notes | Request::Simulator | Request::Folders => true,
             Request::Files => shell.app.files().saving(),
             _ => false,
         };
@@ -39,7 +40,7 @@ pub(super) fn finish(shell: &mut Shell) -> Result<(), String> {
         }
     }
     let writes = shell.app.snapshot().writes;
-    let failed: Vec<String> = [("settings", writes.settings), ("pages and layouts", writes.layouts), ("campaign notes", writes.notes)].into_iter().filter(|(_, write)| write.state == "failed").map(|(name, write)| format!("the {name}: {}", write.why.unwrap_or_default())).collect();
+    let failed: Vec<String> = [("settings", writes.settings), ("pages and layouts", writes.layouts), ("campaign notes", writes.notes), ("simulator battles", writes.simulator)].into_iter().filter(|(_, write)| write.state == "failed").map(|(name, write)| format!("the {name}: {}", write.why.unwrap_or_default())).collect();
     if !failed.is_empty() {
         failures.push(format!("{NOT_SAVED}: {}", failed.join("; ")));
     }

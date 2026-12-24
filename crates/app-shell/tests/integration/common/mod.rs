@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 pub mod charts;
 pub mod columns;
 pub mod map;
+pub mod navy;
 pub mod recorder;
 #[cfg(windows)]
 pub mod recovery;

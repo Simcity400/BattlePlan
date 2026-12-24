@@ -67,7 +67,6 @@ pub fn scenario_side_requests(
         };
         requests.push(Request {
             time: event.time / speed,
-            phase_time: None,
             state: state.clone(),
         });
     }

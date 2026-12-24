@@ -7,7 +7,7 @@ use app_state::library::{EditsEvent, Job, Task};
 use app_state::machine::{Ignored, Outcome};
 use app_state::map_settings::{MapChange, SAMPLE_COUNTS, Sound, Switch, Texture};
 use app_state::pages::{Edit, PageTask, PagesEvent, SaveAs, Shift};
-use app_state::settings::{ANALYTICS_ICON, CustomDesign, ExportBackend, Icon, IconStyle, LIBRARY_ICON, MAP_ICON, Settings, page_icon};
+use app_state::settings::{ANALYTICS_ICON, CustomDesign, ExportBackend, Icon, IconStyle, LIBRARY_ICON, MAP_ICON, Settings, page_icon, SIMULATOR_ICON};
 use app_state::widget_defaults::Key;
 use game_model::battle_link::BattleKind;
 
@@ -235,7 +235,7 @@ fn changed(app: &State, asked: &[(String, String)]) -> Result<(Settings, Vec<Map
         }
     }
     let pages = app.pages();
-    let places: Vec<String> = [MAP_ICON, ANALYTICS_ICON, LIBRARY_ICON].map(str::to_owned).into_iter().chain(pages.document().pages.iter().map(|page| page_icon(&page.id))).collect();
+    let places: Vec<String> = [MAP_ICON, SIMULATOR_ICON, ANALYTICS_ICON, LIBRARY_ICON].map(str::to_owned).into_iter().chain(pages.document().pages.iter().map(|page| page_icon(&page.id))).collect();
     let kinds: Vec<String> = pages.catalogue().views.iter().map(|entry| entry.view.kind.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     icons_known("sidebar_icons", &next.sidebar_icons, &current.sidebar_icons, &places, current)?;
     icons_known("widget_icons", &next.widget_icons, &current.widget_icons, &kinds, current)?;

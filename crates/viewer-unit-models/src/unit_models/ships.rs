@@ -1,36 +1,19 @@
 
 use super::*;
 use viewer_foundation::movement_timing::MovementContent;
-mod combat;
-mod combat_content;
+mod formation;
 mod selection;
-use viewer_unit_history::unit_history::naval::{Candidate, Formation, FormationPlacement, Hull, Sources};
+use viewer_unit_history::unit_history::{naval::{Candidate, Formation, FormationPlacement, Hull, Sources}, naval_patrol::{self, Mission, Waters}};
 use viewer_unit_reads::task_force_visual::{MissionSkips, TaskForceMotions};
-use viewer_foundation::unit_rules::SHIP_IN_PORT;
-
-pub(crate) const NAVAL_COMBAT_FILE: &str = "gfx/naval_combat.txt";
+use viewer_foundation::unit_rules::{SHIP_IN_PORT, mission_active};
 
 const CAPITAL_NODE: &str = "root";
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct ShipAssets {
     root: Option<mesh::Transform>,
     nodes: Vec<mesh::Transform>,
     scale: f32,
-    combat: Result<combat_content::CombatAssets, String>,
-    combat_rotations: BTreeMap<u32, f32>,
-}
-
-impl Default for ShipAssets {
-    fn default() -> Self {
-        Self {
-            root: None,
-            nodes: Vec::new(),
-            scale: 0.0,
-            combat: Err("naval combat assets were not loaded".into()),
-            combat_rotations: BTreeMap::new(),
-        }
-    }
 }
 
 impl ShipAssets {
@@ -39,29 +22,14 @@ impl ShipAssets {
         roster: &mesh::Roster,
         warnings: &mut Vec<content_reader_parser::Diagnostic>,
     ) -> io::Result<Self> {
-        let config =
-            combat_content::Config::read(&layers.read_uncovered(NAVAL_COMBAT_FILE)?, warnings);
-        let (formation, scale) = config.formation()?;
+        let (formation, scale) = formation::Config::read(&layers.read_uncovered(formation::FILE)?, warnings).formation()?;
         if let Some(reason) = entity_refusal(roster, &formation) {
             return Err(invalid(reason));
         }
         let job = roster.descriptor_job();
         let descriptors = job.view();
         let (root, nodes) = formation_nodes(layers, descriptors, &formation)?;
-        let combat = combat_content::CombatAssets::load(descriptors, &config)
-            .map_err(|error| error.to_string());
-        let combat_rotations = content_reader_map::positions::read_unit_stacks(layers)?
-            .into_iter()
-            .filter(|stack| stack.kind == 0)
-            .map(|stack| (stack.province, stack.rotation))
-            .collect();
-        Ok(Self {
-            root,
-            nodes,
-            scale,
-            combat,
-            combat_rotations,
-        })
+        Ok(Self { root, nodes, scale })
     }
 }
 
@@ -174,21 +142,10 @@ pub struct ShipPlaces<'a> {
     pub missions: &'a MissionSkips,
     pub region: &'a dyn Fn(u32) -> Option<u32>,
     pub scale: &'a dyn Fn(u32, u32) -> f32,
+    pub waters: Option<&'a Arc<Waters>>,
 }
 
 impl UnitModelAssets {
-    fn ship_slot<'t>(
-        &self,
-        tag: impl FnOnce() -> Result<&'t str, String>,
-        row: &replay_data::rows::ShipModelRow,
-        graphics: &[u8],
-        definition: Option<(u32, u32)>,
-        hour: Option<&Hour<'_>>,
-    ) -> Result<Option<(usize, String)>, String> {
-        let selected = selection::name(self, tag, row, graphics, definition, hour)?;
-        self.ship_slot_selected(selected, hour)
-    }
-
     fn ship_slot_selected(
         &self,
         selected: Option<String>,
@@ -296,6 +253,10 @@ impl UnitModelAssets {
             let ground = ShipGround { movement: places.movement, world, anchor, land: places.land, scale: places.scale };
             let link = |raw: u32| links.get(&raw).copied();
             let day = (frame.hour - 43_800_000) / 24;
+            let tag_of = |owner: u32| -> Result<String, String> {
+                let country = links.get(&owner).and_then(|slot| countries.get(slot)).ok_or("naval_formation_model_country: native model owner is unavailable")?;
+                content_reader_parser::parser::text(content_reader_parser::parser::c_string(&country.tag)).map(str::to_owned).map_err(|error| format!("naval_formation_model_country: {error}"))
+            };
             for force in forces.rows() {
                 if force.province == 0 {
                     continue;
@@ -304,16 +265,32 @@ impl UnitModelAssets {
                 let route = places.motions.row(force.id).map(counter_move::UnitRoute::task_force);
                 let skip = |kind| places.missions.skip(force, kind, (places.region)(force.province));
                 let ordinal = order.as_ref().and_then(|order| order.mixed(force.id, force.province));
-                let tag_of = |owner: u32| -> Result<String, String> {
-                    let country = links.get(&owner).and_then(|slot| countries.get(slot)).ok_or("naval_formation_model_country: native model owner is unavailable")?;
-                    content_reader_parser::parser::text(content_reader_parser::parser::c_string(&country.tag)).map(str::to_owned).map_err(|error| format!("naval_formation_model_country: {error}"))
-                };
                 let part = self.naval_force(&values, route, &ground, &link, vision, &skip, ordinal, clock.map(|clock| clock.speed), day, || {
                     let models = roster.get(&force.id)?;
                     Some(self.resolve_roster(&values, models, &|variant| variant_names.get(&variant).copied(), &|ship| classes.get(&ship).copied(), &tag_of, names, hour))
                 });
                 part.into(&mut placed, report);
             }
+            let Some(waters) = places.waters else { return Ok(()) };
+            let ledgers = rows::<tables::NavalMissionLedgers>(frame)?;
+            let inputs: BTreeMap<_, _> = rows::<tables::TaskForceCounterInputs>(frame)?.rows().iter().map(|row| (row.task_force, row)).collect();
+            let by_id: BTreeMap<_, _> = forces.rows().iter().map(|force| (force.id, force)).collect();
+            let mut patrols = naval_patrol::Sources { waters: Arc::clone(waters), ..Default::default() };
+            for ledger in ledgers.rows().iter().filter(|ledger| link(ledger.owner) == Some(vision.ours())) {
+                let missions: Vec<Mission> = ledger.task_forces.iter().filter_map(|id| {
+                    let (force, input) = (by_id.get(id)?, inputs.get(id)?);
+                    if !mission_active(input.is_in_regions, force.mission, input.bombardment_region) {
+                        return None;
+                    }
+                    let values = Force { id: force.id, province: force.province, logical_owner: force.logical_owner, roster_owner: force.roster_owner, expeditionary_owner: force.expeditionary_owner };
+                    let roster = self.resolve_roster(&values, roster.get(id)?, &|variant| variant_names.get(&variant).copied(), &|ship| classes.get(&ship).copied(), &tag_of, names, hour);
+                    patrol(*id, input.mission_region_count, &roster, report)
+                }).collect();
+                if !missions.is_empty() {
+                    patrols.regions.insert(ledger.region, missions);
+                }
+            }
+            placed.patrols = Some(patrols);
             Ok(())
         })?;
         spans.measure("units.naval.competitors", |_| {
@@ -328,9 +305,6 @@ impl UnitModelAssets {
                 &mut placed,
                 report,
             )
-        })?;
-        placed.combats = spans.measure("units.naval.combats", |_| {
-            self.prepare_naval_combats(frame, anchor, &placed, hour, report)
         })?;
         Ok(placed)
     }
@@ -559,6 +533,24 @@ pub struct ResolvedRoster {
     pub first_flags: Option<u64>,
     pub slots: Vec<usize>,
     pub hulls: Vec<ResolvedHull>,
+}
+
+pub fn patrol(force: u64, regions: i32, roster: &Result<ResolvedRoster, String>, report: &mut ModelReport) -> Option<Mission> {
+    let roster = match roster {
+        Ok(roster) => roster,
+        Err(reason) => {
+            report.error(reason.clone());
+            return None;
+        }
+    };
+    let meshes = roster.hulls.iter().map(|hull| match hull {
+        ResolvedHull::Hull { slot: Ok(slot), .. } => slot.as_ref().map(|(mesh, _)| *mesh),
+        ResolvedHull::Hull { slot: Err(reason), .. } | ResolvedHull::Skipped(reason) => {
+            report.error(reason.clone());
+            None
+        }
+    }).collect();
+    Some(Mission { force, regions, meshes })
 }
 
 impl UnitModelAssets {

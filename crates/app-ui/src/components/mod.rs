@@ -802,7 +802,7 @@ fn text_tooltip_placed(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str,
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
     let on = kit.floating();
-    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Hover, elevation: Some(c.tooltip_elevation), kept: None };
+    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Hover, page: false, elevation: Some(c.tooltip_elevation), kept: None };
     let scope = PopoverScope::opened(held.is_none(), false);
     let _ = crate::menu::surface(ctx, &on, &shape, scope, opacity, place, |m| {
         let inner = (max_width - c.text_tooltip_pad_x - c.text_tooltip_pad_x).max(0.0);
@@ -1351,7 +1351,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, at: 
         interactable: false,
         scrim: false,
         radius: Some(c.tooltip_radius),
-        material: scene_style::FloatingSurface::Hover,
+        material: scene_style::FloatingSurface::Hover, page: false,
         elevation: Some(c.tooltip_elevation),
         kept: shown.as_ref().filter(|shown| Arc::ptr_eq(&shown.card, &card) && shown.width == width && shown.viewport == viewport).map(|shown| Arc::clone(&shown.laid)),
     };

@@ -43,6 +43,7 @@ impl Component {
 pub struct Skills {
     costs: BTreeMap<(i32, i32), i32>,
     components: BTreeMap<(Component, i32, i32), Modifiers>,
+    headquarters: BTreeMap<(Component, i32, i32), Modifiers>,
     unavailable: bool,
     pub(super) conditions: Vec<Conditional>,
     pub(super) component_conditions: Vec<Conditional>,
@@ -72,6 +73,10 @@ impl Skills {
             return Err("the component skill table or category is unavailable");
         }
         Ok(self.components.get(&(component, category, level)))
+    }
+
+    pub fn headquarters_modifiers(&self, component: Component, level: i32, category: i32) -> Option<&Modifiers> {
+        self.headquarters.get(&(component, category, level)).filter(|_| !self.unavailable)
     }
 
     pub fn components(&self) -> Result<impl Iterator<Item = (Component, i32, i32, &Modifiers)>, &'static str> {
@@ -116,6 +121,7 @@ impl Skills {
             let mut cost = 0;
             let mut category = 4;
             let mut modifiers = Modifiers::default();
+            let mut headquarters = Modifiers::default();
             for field in fields {
                 let value = field.value.scalar().unwrap_or_default();
                 match field.keyword().map(|keyword| keyword.folded()).as_deref() {
@@ -142,6 +148,9 @@ impl Skills {
                     Some(b"modifier") if component.is_some() => {
                         modifiers.read_all(field.value.items().unwrap_or_default());
                     }
+                    Some(b"building_module_modifier") if component.is_some() => {
+                        headquarters.read_all(field.value.items().unwrap_or_default());
+                    }
                     _ => {}
                 }
             }
@@ -149,6 +158,7 @@ impl Skills {
                 if let Some(component) = component {
                     self.components
                         .insert((component, category, level), modifiers);
+                    self.headquarters.insert((component, category, level), headquarters);
                 } else {
                     self.costs.insert((category, level), cost);
                 }

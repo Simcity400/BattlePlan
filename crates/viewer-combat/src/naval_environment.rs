@@ -1,4 +1,5 @@
 use engine_executable::modifier_keys as keys;
+use viewer_native_gui::naval_window::picture_names;
 use content_reader_localisation::localisation::Argument;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::{
@@ -1842,24 +1843,6 @@ pub(super) fn weather_suffix(weather: &WeatherRegionRow) -> &'static str {
         ""
     }
 }
-pub(super) fn picture_names(terrain: Option<&str>, night: bool, weather: &str, ongoing: bool) -> Vec<String> {
-    let time = if night { "night" } else { "day" };
-    let prefix = if ongoing {
-        "GFX_terrain_ongoing_sea_battle_"
-    } else {
-        "GFX_terrain_"
-    };
-    let mut names = Vec::new();
-    for terrain in terrain.into_iter().chain(std::iter::once("water")) {
-        let stem = format!("{prefix}{terrain}");
-        if !weather.is_empty() {
-            names.push(format!("{stem}_{time}_{weather}"));
-        }
-        names.push(format!("{stem}_{time}"));
-    }
-    names
-}
-
 #[expect(clippy::too_many_arguments, reason = "the weather, the weapon context, the terrain and its definitions, the text resources and the dropped list")]
 fn terrain_hover(
     weather: &WeatherRegionRow,
@@ -1871,14 +1854,7 @@ fn terrain_hover(
     viewing_tag: Result<&str, &str>,
     dropped: &mut Vec<String>,
 ) -> Result<String, String> {
-    let mut output = terrain.prefix(
-        &context.terrain_name,
-        definitions,
-        icons,
-        loc,
-        viewing_tag,
-        dropped,
-    )?;
+    let prefix = terrain.prefix(&context.terrain_name, definitions, icons, loc, viewing_tag, dropped)?;
     let block = |scope| -> Result<Block, String> {
         let source = context
             .sources
@@ -1894,20 +1870,24 @@ fn terrain_hover(
             ..Block::default()
         })
     };
-    let region = block(6)?
-        .describe(definitions, icons, loc, ONE, "  - ", 1)
-        .map_err(|reason| reason.to_string())?;
-    let province = block(7)?
-        .describe(definitions, icons, loc, ONE, "  - ", 1)
-        .map_err(|reason| reason.to_string())?;
-    let active: Result<Vec<_>, _> = active_weather_events(weather)
-        .map(|(_, name, _)| token(icons, loc, name.as_bytes()))
-        .collect();
-    let active = active?;
+    let active: Vec<&str> = active_weather_events(weather).map(|(_, name, _)| name).collect();
+    sky_text(prefix, [&block(6)?, &block(7)?], &active, definitions, icons, loc)
+}
+
+pub fn sky_text(
+    mut output: String,
+    [weather, night]: [&Block; 2],
+    active: &[&str],
+    definitions: &Definitions<'_>,
+    icons: &dyn TextIcons,
+    loc: &Localisation,
+) -> Result<String, String> {
+    let described = |block: &Block| block.describe(definitions, icons, loc, ONE, "  - ", 1).map_err(|reason| reason.to_string());
+    let (region, province) = (described(weather)?, described(night)?);
     let weather_name = if active.is_empty() {
         token(icons, loc, WEATHER_NONE.as_bytes())?
     } else {
-        active.join(", ")
+        active.iter().map(|name| token(icons, loc, name.as_bytes())).collect::<Result<Vec<_>, _>>()?.join(", ")
     };
     ensure_newlines(&mut output, 2);
     let heading = builtin(
@@ -2525,7 +2505,7 @@ fn weather_icon_text(text: &str) -> Result<Option<(&str, u32)>, String> {
     Ok(Some((sprite, frame - 1)))
 }
 
-fn weather_tooltip(
+pub fn weather_tooltip(
     name: &str,
     block: &Block,
     definitions: &Definitions<'_>,

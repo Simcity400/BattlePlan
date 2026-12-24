@@ -12,7 +12,7 @@ pub use container::{Node, Value, parse};
 pub use descriptors::{
     AnimationDefinition, Attachment, DEFAULT_CULL_DISTANCE_SQUARED, DEFAULT_STATE, DescriptorJob, DescriptorView, Descriptors, EntityEvent,
     EntityGameData, EntityState, InheritedEntity, Locator, MeshDefinition,
-    NavalHitMissEffect, ResolvedMesh, Roster,
+    ResolvedMesh, Roster,
     lexical_names, 
 };
 pub(crate) use descriptors::TextureIndex;

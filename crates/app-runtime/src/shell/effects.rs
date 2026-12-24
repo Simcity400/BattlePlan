@@ -242,6 +242,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             shell.check_folders(token, folders);
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
+        AppEffect::Simulator(effect) => shell.simulate(effect, queue),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),
         AppEffect::Update(effect) => shell.updates.handle(effect, shell.app.settings()),
         AppEffect::Input(InputEffect::Deliver { to, .. }) => {

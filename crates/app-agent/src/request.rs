@@ -617,7 +617,7 @@ pub fn overview() -> String {
         }
         out.push('\n');
     }
-    out.push_str("MCP:\n  mcp                    serve these commands as MCP tools over stdio (--groups to limit them; dev only when named)\n\n");
+    out.push_str("MCP:\n  mcp                    serve these commands as MCP tools over stdio (--groups to limit them; dev and simulator only when named)\n\n");
     out.push_str(
         "Values: a recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i} (i indexes reasons). A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\n\
 WHEN is a game hour (12345) or a game date YEAR.MONTH.DAY[.HOUR] (1937.3.14.12).\n\

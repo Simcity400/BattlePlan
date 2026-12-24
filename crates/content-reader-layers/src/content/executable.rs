@@ -20,7 +20,7 @@ pub fn with_installed_tables<T>(game_dir: &Path, cache_dir: &Path, work: impl Fn
     executable_tables::scope(Some(tables), work)
 }
 
-fn installed(game_dir: &Path, cache_dir: &Path) -> io::Result<Tables> {
+pub fn installed(game_dir: &Path, cache_dir: &Path) -> io::Result<Tables> {
     static READ: Mutex<Vec<(Digest, Tables)>> = Mutex::new(Vec::new());
     let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = disk_cache::entry_path(cache_dir, "executable", "installed-tables");

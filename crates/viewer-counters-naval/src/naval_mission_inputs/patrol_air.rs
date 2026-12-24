@@ -640,7 +640,7 @@ fn disruption(
         ONE.wrapping_add(multiply(speed, defines.disruption_speed)),
     )
     .wrapping_mul(i64::from(count));
-    let ratio = content_reader_map::province_geometry::native_fixed5_sqrt(fraction(raw, denominator));
+    let ratio = game_base::fixed5::square_root(fraction(raw, denominator));
     if !air_range::finite(ratio) {
         return 100;
     }

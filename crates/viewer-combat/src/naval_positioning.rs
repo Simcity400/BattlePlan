@@ -29,7 +29,7 @@ pub(super) struct Inputs<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Terms {
+pub struct Terms {
     pub value: i64,
     pub base: i64,
     pub escort: i64,

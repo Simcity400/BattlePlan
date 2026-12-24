@@ -145,7 +145,7 @@ pub trait Executor: Send + Sync {
 }
 
 pub fn offered(groups: &[String]) -> Vec<&'static Command> {
-    registry::shown().filter(|command| if groups.is_empty() { command.group != registry::Group::Dev && !command.housekeeping() } else { groups.iter().any(|group| group == command.group.name()) }).collect()
+    registry::shown().filter(|command| if groups.is_empty() { !matches!(command.group, registry::Group::Dev | registry::Group::Simulator) && !command.housekeeping() } else { groups.iter().any(|group| group == command.group.name()) }).collect()
 }
 
 pub fn tool(command: &Command) -> Value {

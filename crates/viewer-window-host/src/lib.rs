@@ -33,6 +33,7 @@ use viewer_native_gui::{
 };
 
 pub mod facts;
+pub mod naval_battle;
 mod panel;
 mod tooltip;
 
@@ -41,7 +42,7 @@ pub use panel::{Panel, TipPanel};
 pub use tooltip::Tip;
 pub(crate) use tooltip::TooltipArt;
 pub use viewer_native_gui::text::strip_markup;
-pub use viewer_native_gui::tooltip_state::{HoverState, TooltipDefines};
+pub use viewer_native_gui::tooltip_state::{Explicit, HoverState, TooltipDefines, TooltipPosition};
 
 pub const SETTLE_TICK: Tick = Tick {
     time: 10.0,
@@ -514,6 +515,13 @@ pub(crate) struct CachedWindow {
     tooltip: Result<Arc<TooltipArt>, String>,
     tooltip_defines: Result<TooltipDefines, String>,
     tooltip_icons: BTreeSet<Vec<u8>>,
+    illustrated: Option<Illustrated>,
+}
+
+struct Illustrated {
+    base: usize,
+    images: Vec<content_reader_image::dds::Texture>,
+    textures: IconTextures,
 }
 
 fn tooltip_defines(layers: &ResolvedLayers) -> Result<TooltipDefines, String> {
@@ -626,6 +634,7 @@ impl CachedWindow {
             tooltip,
             tooltip_defines,
             tooltip_icons: BTreeSet::new(),
+            illustrated: None,
         })
     }
 
@@ -887,9 +896,41 @@ pub struct ComposedSubWindow {
     pub labels: BTreeMap<String, String>,
 }
 
+pub struct LitPicture {
+    pub path: String,
+    pub illustration: usize,
+    pub over: content_reader_image::dds::Texture,
+    pub down: content_reader_image::dds::Texture,
+}
+
+#[derive(Clone)]
+pub struct Light {
+    pub path: String,
+    at: Vec<usize>,
+    over: Vec<Quad>,
+    down: Vec<Quad>,
+}
+
+impl Light {
+    pub(crate) fn on(&self, batch: &Batch, down: bool, seconds: f32) -> Batch {
+        let mut batch = batch.clone();
+        for (at, quad) in self.at.iter().zip(if down { &self.down } else { &self.over }) {
+            let mut quad = quad.clone();
+            if let Some(native) = quad.exact.as_mut().and_then(|exact| exact.native.as_mut()) {
+                Arc::make_mut(native).set_clock(seconds);
+            }
+            batch.quads[*at] = quad;
+        }
+        batch
+    }
+}
+
 #[derive(Default)]
 pub struct ComposedPlan {
+    pub lit_pictures: Vec<LitPicture>,
+    pub lit_buttons: Vec<String>,
     pub illustrations: Vec<([f32; 4], content_reader_image::dds::Texture)>,
+    pub tooltip_flags: Vec<(String, content_reader_image::dds::Texture)>,
     pub back_view: Option<String>,
     pub needs_design_button: bool,
     pub design_edited: bool,
@@ -2048,6 +2089,7 @@ pub struct RenderParams<'a> {
 }
 
 pub struct Composition {
+    pub lights: Vec<Light>,
     pub back_view: Option<String>,
     pub needs_design_button: bool,
     pub design_edited: bool,
@@ -2074,6 +2116,7 @@ pub struct Composition {
 impl Composition {
     pub fn blank(device: &wgpu::Device, queue: &wgpu::Queue, logical_size: [u32; 2]) -> std::io::Result<Self> {
         Ok(Self {
+            lights: Vec::new(),
             back_view: None,
             needs_design_button: false,
             design_edited: false,
@@ -2833,17 +2876,69 @@ impl Service {
             art_from_current_install.then(|| ART_FROM_CURRENT_INSTALL.to_owned())
         });
         let mut textures = cached.textures.clone();
-        if !plan.illustrations.is_empty() {
-            let start = textures.page_count();
-            let images = plan.illustrations.iter().map(|(_, image)| image);
-            textures = self.with_gpu(|gpu| textures.with_images(gpu.device(), gpu.queue(), images).map_err(|why| GameWindowError::failed(why.to_string())))?;
+        let mut flags = BTreeMap::new();
+        let mut lights = Vec::new();
+        if !plan.illustrations.is_empty() || !plan.tooltip_flags.is_empty() {
+            let (base, start) = (textures.identity(), textures.page_count());
+            let mut images = Vec::new();
+            let mut placed = Vec::with_capacity(plan.illustrations.len());
+            let mut paged = |image: content_reader_image::dds::Texture| {
+                images.iter().position(|held| *held == image).unwrap_or_else(|| {
+                    images.push(image);
+                    images.len() - 1
+                })
+            };
+            for (rect, image) in plan.illustrations {
+                placed.push((paged(image), rect));
+            }
+            let lit: Vec<_> = std::mem::take(&mut plan.lit_pictures).into_iter().map(|LitPicture { path, illustration, over, down }| (path, illustration, [over, down].map(&mut paged))).collect();
+            for (tag, image) in plan.tooltip_flags {
+                let size = [image.width as i32, image.height as i32];
+                flags.insert(tag, native_gui::Texture { texture: start + paged(image), uv: [0.0, 0.0, 1.0, 1.0], size });
+            }
+            if cached.illustrated.as_ref().is_none_or(|held| held.base != base || held.images != images) {
+                let textures = self.with_gpu(|gpu| textures.with_images(gpu.device(), gpu.queue(), images.iter()).map_err(|why| GameWindowError::failed(why.to_string())))?;
+                cached.illustrated = Some(Illustrated { base, images, textures });
+            }
+            if let Some(held) = &cached.illustrated {
+                textures = held.textures.clone();
+            }
             let assets = cached.gui_assets(physical_viewport);
-            for (index, ([x, y, w, h], _)) in plan.illustrations.into_iter().enumerate() {
-                let rect = [x - min_x as f32, y - min_y as f32, w, h];
-                native_gui::draw_image(start + index, rect, &assets, &mut batch).map_err(GameWindowError::failed)?;
+            let within = |[x, y, w, h]: [f32; 4]| [x - min_x as f32, y - min_y as f32, w, h];
+            let first = batch.quads.len();
+            for &(index, rect) in &placed {
+                native_gui::draw_image(start + index, within(rect), &assets, &mut batch).map_err(GameWindowError::failed)?;
+            }
+            for (path, illustration, images) in lit {
+                let mut states = Vec::new();
+                for index in images {
+                    let mut drawn = Batch::default();
+                    native_gui::draw_image(start + index, within(placed[illustration].1), &assets, &mut drawn).map_err(GameWindowError::failed)?;
+                    states.push(drawn.quads);
+                }
+                let [over, down] = states.try_into().unwrap_or_default();
+                lights.push(Light { path, at: vec![first + illustration], over, down });
             }
         }
+        for path in std::mem::take(&mut plan.lit_buttons) {
+            let assets = cached.gui_assets(physical_viewport);
+            let shows = |quad: &Quad| quad.exact.as_ref().and_then(|exact| exact.native.as_ref()).is_some_and(|native| native.path == path);
+            let at: Vec<usize> = batch.quads.iter().enumerate().filter(|(_, quad)| shows(quad)).map(|(at, _)| at).collect();
+            let state = |pressed: bool| -> Result<Vec<Quad>, GameWindowError> {
+                let pointer = native_gui::Pointer { at: [f32::NAN; 2], over: Some(path.clone()), pressed: pressed.then(|| path.clone()), ..native_gui::Pointer::default() };
+                let lit = instance.layout_with_regions(root, &assets, Some(pointer), false).map_err(|refusals| GameWindowError::failed(format_refusals(&refusals)))?;
+                let mut drawn = Batch::default();
+                if let Some(mut lit) = lit {
+                    lit.parts.retain(|part| part.path == path);
+                    native_gui::draw(&lit, [-min_x, -min_y], &assets, &mut drawn).map_err(|refusal| GameWindowError::failed(refusal.to_string()))?;
+                }
+                Ok(drawn.quads)
+            };
+            let (over, down) = (state(false)?, state(true)?);
+            lights.push(Light { path, at, over, down });
+        }
         let composition = Composition {
+            lights,
             back_view: plan.back_view,
             needs_design_button: plan.needs_design_button,
             design_edited: plan.design_edited,
@@ -2862,7 +2957,7 @@ impl Service {
             text: std::mem::take(&mut plan.text),
             placeholders,
             withheld,
-            tooltip: cached.tooltip.clone(),
+            tooltip: if flags.is_empty() { cached.tooltip.clone() } else { cached.tooltip.clone().map(|art| Arc::new(TooltipArt::clone(&art).with_flags(flags))) },
             tooltip_defines: cached.tooltip_defines.clone(),
             _shown: Arc::clone(&cached.shown),
         };

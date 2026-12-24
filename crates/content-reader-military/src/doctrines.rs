@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, io};
 mod names;
 mod sources;
 pub use names::Name;
-pub use sources::{DefinitionSources, RewardSource};
+pub use sources::{Benefits, DefinitionSources, RewardSource};
 pub(crate) use sources::TacticSources;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

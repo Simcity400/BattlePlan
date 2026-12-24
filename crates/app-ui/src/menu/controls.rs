@@ -22,6 +22,8 @@ pub struct Search {
     pub cleared: bool,
 }
 
+pub(crate) const DECREASE: &str = "Decrease";
+pub const INCREASE: &str = "Increase";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FieldExtras<'a> {
@@ -177,18 +179,50 @@ impl Menu<'_> {
         self.range_sized(id, value, steps, label, availability, true, true)
     }
 
+    pub(crate) fn range_full(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>) -> Response {
+        self.range_sized(id, value, steps, label, availability, true, false)
+    }
+
     pub(crate) fn range_typed(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, availability: Availability<'_>) -> Response {
+        let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
+        let before = *value;
+        let mut response = self.range_sized(id, value, steps, label, availability, false, false);
+        let mut entered = *value;
+        self.number_field(id, &mut entered, steps, label, unit, |v| (low + ((v - low) / step).round() * step).clamp(low, high));
+        if availability.open() {
+            *value = entered;
+        }
+        if (*value - before).abs() > f64::EPSILON {
+            response.mark_changed();
+        }
+        response
+    }
+
+    pub(crate) fn stepper(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str) -> Response {
         let (low, high, step) = (steps.low, steps.high, steps.step.max(f64::EPSILON));
         let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
         let before = *value;
-        let open = availability.open();
-        let mut response = self.range_sized(id, value, steps, label, availability, false, false);
-        let typed = |v: f64| format!("{}", snap(v));
+        let held = |can: bool| if can { Availability::Open } else { Availability::Held("") };
+        if self.icon_button(id.with("less"), Icon::Minus, &format!("{DECREASE} {label}"), false, held(*value > low)).clicked() {
+            *value = snap(*value - step);
+        }
+        let mut response = self.number_field(id, value, steps, label, unit, |v| v.clamp(low, high));
+        if self.icon_button(id.with("more"), Icon::Plus, &format!("{INCREASE} {label}"), false, held(*value < high)).clicked() {
+            *value = snap(*value + step);
+        }
+        if (*value - before).abs() > f64::EPSILON {
+            response.mark_changed();
+        }
+        response
+    }
+
+    fn number_field(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, unit: &str, entered: impl Fn(f64) -> f64) -> Response {
+        let typed = |v: f64| format!("{}", entered(v));
         let field_id = id.with("typed");
         let ctx = self.ctx();
         let mut text = ctx.data(|data| data.get_temp::<String>(field_id)).unwrap_or_else(|| typed(*value));
         let metrics = self.kit.field();
-        let digits = [typed(low), typed(high)].iter().map(|shown| self.width(shown, TypeRole::Data)).fold(0.0, f32::max);
+        let digits = [typed(steps.low), typed(steps.high)].iter().map(|shown| self.width(shown, TypeRole::Data)).fold(0.0, f32::max);
         let width = digits + self.width(unit, TypeRole::Data) + metrics.pad_x + metrics.pad_x + self.kit.menu.gap;
         let field = self.boxed(Style { size: Size { width: length(width.ceil()), height: auto() }, flex_shrink: 0.0, ..row(0.0) }, |m| m.field_with(field_id, &mut text, label, "", FieldExtras { icon: None, unit: Some(unit), refused: false }));
         if field.has_focus() {
@@ -197,16 +231,13 @@ impl Menu<'_> {
             ctx.data_mut(|data| data.remove::<String>(field_id));
         }
         let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        if field.lost_focus() && !escaped && open
-            && let Ok(entered) = text.trim().trim_end_matches(unit).trim().parse::<f64>()
-            && entered.is_finite()
+        if field.lost_focus() && !escaped
+            && let Ok(wanted) = text.trim().trim_end_matches(unit).trim().parse::<f64>()
+            && wanted.is_finite()
         {
-            *value = snap(entered);
+            *value = entered(wanted);
         }
-        if (*value - before).abs() > f64::EPSILON {
-            response.mark_changed();
-        }
-        response
+        field
     }
 
     fn range_sized(&mut self, id: Id, value: &mut f64, steps: &Steps<'_>, label: &str, availability: Availability<'_>, wide: bool, readout: bool) -> Response {
@@ -803,6 +834,17 @@ impl Menu<'_> {
             _ => access::button(&response, label, availability),
         }
         if open { self.reveal_label(response) } else { self.held_tip(response, availability) }
+    }
+
+    pub(crate) fn play_button(&mut self, id: Id, icon: Icon, label: &str) -> Response {
+        let c = self.kit.c;
+        let size = c.simulator_play_size;
+        let (response, ()) = self.hit(id, Look::Button(ButtonKind::Primary), Sense::click(), centred(fixed(size, size)), |m, response| {
+            let ink = scene::button_ink(&c, ButtonKind::Primary, Live::from_response(response, false).scene());
+            m.icon(icon, c.simulator_play_glyph_size, ink, false);
+        });
+        access::button(&response, label, Availability::Open);
+        kit_ui::on_hover_tooltip(response, &self.kit, label, false)
     }
 
     pub fn pill(&mut self, id: Id, text: &str, label: &str, open: bool) -> Response {

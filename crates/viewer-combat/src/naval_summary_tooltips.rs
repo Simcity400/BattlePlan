@@ -1,11 +1,9 @@
 
-use content_reader_script::sub_units::SubUnits;
 use content_reader_localisation::{localisation::Argument, localisation::Localisation};
 use replay_data::{rows::NavalCombatSideDetails, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::io;
-use dashboard_text::table_access::{Available, TokenNames};
-use viewer_foundation::tooltip_text::country_localised;
+use dashboard_text::table_access::Available;
 use viewer_foundation::tooltip_text::ensure_newlines;
 use viewer_foundation::tooltip_text::tooltip_keys;
 use viewer_foundation::tooltip_text::validate;
@@ -125,7 +123,7 @@ fn country_correction(
     clippy::too_many_arguments,
     reason = "native screening text has separate combat and content operands"
 )]
-fn screening_description(
+pub fn screening_description(
     carrier: bool,
     census: &Census,
     screening: &Screening,
@@ -251,7 +249,7 @@ fn screening_description(
     Ok((text, dropped))
 }
 
-fn positioning_description(
+pub fn positioning_description(
     terms: super::naval_positioning::Terms,
     sources: impl FnOnce(&mut String) -> Result<(), String>,
     defines: &content_reader_naval_combat_defines::naval_combat_defines::Defines,
@@ -347,12 +345,10 @@ fn positioning_description(
     Ok(text)
 }
 
-pub(super) fn flag_description(
+pub fn flag_description(
     side: &NavalCombatSideDetails,
     opponent: &NavalCombatSideDetails,
-    tokens: &TokenNames<'_>,
-    sub_units: &SubUnits,
-    viewing_tag: Result<&str, &str>,
+    named: &dyn Fn(u32) -> Result<String, String>,
     icons: &dyn TextIcons,
     loc: &Localisation,
 ) -> Result<String, String> {
@@ -415,18 +411,7 @@ pub(super) fn flag_description(
     let mut by_type: Vec<_> = side.damage_by_type.iter().collect();
     by_type.sort_by_key(|source| source.damage);
     for source in by_type {
-        let token = if source.token == 0 {
-            content_reader_parser::tokens::Token::Rejected
-        } else {
-            content_reader_parser::tokens::Token::register(
-                tokens
-                    .name(source.token)
-                    .map_err(|error| error.to_string())?
-                    .as_bytes(),
-            )
-        };
-        let name = sub_units.token_name(&token)?;
-        let name = country_localised(loc, viewing_tag, name)?;
+        let name = named(source.token)?;
         validate(icons, &name)?;
         result.push_str(&builtin(
             icons,
@@ -446,7 +431,7 @@ pub(super) fn flag_description(
     Ok(result)
 }
 
-fn weapon_description(
+pub fn weapon_description(
     side: &NavalCombatSideDetails,
     opponent: &NavalCombatSideDetails,
     weapon: usize,

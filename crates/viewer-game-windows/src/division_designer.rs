@@ -476,7 +476,7 @@ fn native_deploy_days(cooldown: i32, least: i32, reference: i64, exponent: i64, 
         return Ok(cooldown);
     }
     let ratio = i64::from(manpower).wrapping_mul(10_000_000_000) / reference;
-    let scaled = i64::from(cooldown).wrapping_mul(game_base::fixed5::power(ratio, exponent)?);
+    let scaled = i64::from(cooldown).wrapping_mul(game_base::fixed5::power(ratio, exponent));
     let (whole, part) = (scaled / 100_000, scaled % 100_000);
     let rounded = match part {
         50_000.. => whole + 1,

@@ -726,7 +726,8 @@ fn first_research_capture_grows_all_storage_and_keeps_native_and_definition_orde
                         16
                     ))
                 .count(),
-            1
+            2,
+            "read once for the rows and once to keep them for the next hours"
         );
         assert_eq!(
             spans
@@ -854,6 +855,46 @@ fn a_marked_technology_roster_is_read_within_the_hour_and_an_unmarked_change_is_
     let (owners, rows) = at(&fixture, 50);
     assert_eq!(owners, [2]);
     assert_eq!(rows[1].level, 0);
+}
+
+#[test]
+fn a_technology_finished_while_no_research_slots_are_read_stays_finished_when_carried() {
+    use crate::country_input_changes::{Domain, Table};
+    let mut fixture = technology_fixture();
+    assign_slots(&mut fixture, 1, &[fixture_technology(1, 1)]);
+    let changes = Domain::enabled(64);
+    let mut captured = Captured::vacant();
+    let mut store = SliceFingerprints::new();
+    let mut at = |fixture: &focus_test_kit::Fixture, hour: i32, slots: bool| {
+        let mut enabled = [false; N];
+        enabled[2] = true;
+        enabled[3] = slots;
+        enabled[4] = true;
+        captured.technology_selection.reset(hour, false);
+        let result = acquire(
+            &fixture.memory(),
+            focus_test_kit::BASE,
+            0x1_0000,
+            hour,
+            captured.buffers(),
+            &enabled,
+            Slices {
+                technologies: &mut store,
+                focus: &mut SliceFingerprints::new(),
+                changes: &changes,
+            },
+            None,
+        );
+        assert_eq!(matches!(result.outcomes[3], Outcome::Rows { .. }), slots);
+        captured.technologies.rows[..result.outcomes[2].len()].to_vec()
+    };
+    let level = |rows: &[ctechnology::Row]| rows.iter().rfind(|row| row.country == 2).map(|row| row.level);
+    assert_eq!(level(&at(&fixture, 5, true)), Some(0));
+    fixture.w32(fixture_technology(1, 1) + ctechnology::LEVEL, 1);
+    assign_slots(&mut fixture, 1, &[]);
+    changes.write(Table::Technologies, 2);
+    assert_eq!(level(&at(&fixture, 7, false)), Some(1));
+    assert_eq!(level(&at(&fixture, 26, false)), Some(1));
 }
 
 fn focus_hour(

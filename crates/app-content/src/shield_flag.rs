@@ -5,11 +5,11 @@ use std::sync::Arc;
 use content_reader_image::Rgba8Image;
 use dashboard_base::catalogue::Catalogue;
 use dashboard_base::flags::{Flags, Image, Unavailable};
-use dashboard_base::world::country_flags::ShieldStyle;
+use dashboard_base::world::country_flags::{FlagPlace, ShieldStyle};
 use serde_json::{Value, json};
 
-pub fn style(catalogue: &Catalogue) -> Result<ShieldStyle, String> {
-    let style = ShieldStyle::load(catalogue).map_err(|error| error.to_string())?;
+pub fn style(catalogue: &Catalogue, place: FlagPlace) -> Result<ShieldStyle, String> {
+    let style = ShieldStyle::load(catalogue, place).map_err(|error| error.to_string())?;
     let shield = style.shield();
     if !shield.has_overlay() {
         return Err(format!("{} has no readable overlay (textureFile1)", shield.name()));
@@ -17,9 +17,9 @@ pub fn style(catalogue: &Catalogue) -> Result<ShieldStyle, String> {
     Ok(style)
 }
 
-pub fn compose(style: &ShieldStyle, layers: &content_reader_layers::ResolvedLayers, flags: &Flags, handle: &str) -> Result<Image, Unavailable> {
+pub fn compose(style: &ShieldStyle, layers: &content_reader_layers::ResolvedLayers, flags: &Flags, handle: &str, light: i8) -> Result<Image, Unavailable> {
     let refused = Unavailable::new;
-    let flag = flags.load_in(handle, style.sets())?;
+    let flag = flags.load_in(handle, style.sets())?.lit(light);
     let plain = Rgba8Image { width: flag.width, height: flag.height, pixels: flag.rgba };
     let drawn = style.draw(layers, &[&plain], false).map_err(|error| refused(error.to_string()))?;
     let name = format!("{} {}", style.shield().name(), flag.name);

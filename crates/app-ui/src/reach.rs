@@ -10,6 +10,7 @@ pub const TABLES: &[&Table] = &[&FRAME, &MAP_TOOL];
 reach!(FRAME: enum crate::frame::Ctl {
     Campaign => Click("the campaign's name, which opens its details"),
     Map => Command("app show", "place"),
+    Simulator => Command("app show", "place"),
     Analytics => Click("Analytics folds the list of pages; `app show` goes straight to one"),
     AddPage => Command("app page", "new"),
     Page => Command("app show", "place"),

@@ -75,14 +75,14 @@ fn describe_adjuster(
     Ok(out)
 }
 
-pub(super) struct Content {
+pub struct Content {
     terrain: Arc<TerrainDefinitions>,
     ship_classes: Vec<Vec<u8>>,
     dominance_ratio: Result<i64, String>,
 }
 
 impl Content {
-    pub(super) fn load(
+    pub fn load(
         layers: &ResolvedLayers,
         defines: &Defines,
         terrain: Arc<TerrainDefinitions>,
@@ -108,7 +108,7 @@ impl Content {
         self.terrain.categories.iter().any(|entry| entry.name == name)
     }
 
-    pub(super) fn prefix(
+    pub fn prefix(
         &self,
         name: &[u8],
         definitions: &Definitions<'_>,

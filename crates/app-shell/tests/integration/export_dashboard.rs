@@ -6,6 +6,7 @@ use app_shell::art::{Art, Done, Loader, Set};
 use app_shell::dashboard::{Export, Settled};
 use app_shell::headless::draw::{DrawLayout, DrawPasses, DrawTarget, Layer as Draw, draw_and_submit_readback};
 use dashboard_base::flags::{Image, Unavailable};
+use dashboard_base::world::country_flags::FlagPlace;
 use dashboard_engine::live::{At, LineId, Revision};
 use dashboard_engine::{Answer, Question, Refusal, Rejected, Reply, Standing, TimeBind};
 use dataset::art::EquipmentIcon;
@@ -145,6 +146,9 @@ impl Loader for Stub {
     fn sprite(&self, _: &str, _: u32, _: u32) -> Result<Image, Unavailable> {
         none("sprites")
     }
+    fn first_sprite(&self, _: &[&str], _: u32) -> Result<Image, Unavailable> {
+        none("sprites")
+    }
     fn portrait(&self, _: u32, _: &str, _: u32) -> Result<Image, Unavailable> {
         none("portraits")
     }
@@ -157,7 +161,7 @@ impl Loader for Stub {
     fn template(&self, _: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
         none("templates")
     }
-    fn shield(&self, _: &str) -> Result<Image, Unavailable> {
+    fn shield(&self, _: &str, _: FlagPlace, _: i8) -> Result<Image, Unavailable> {
         none("shields")
     }
 }
@@ -193,7 +197,7 @@ impl Rig {
         let export = Export::new(placements, times, presentations, timeline::Span::new(0, 100).unwrap(), &mut renderer).expect("the export page builds");
         let mut art = Art::default();
         let root = std::env::temp_dir().join(format!("bp-export-dashboard-{}", std::process::id()));
-        art.show(Some(Set { recording: root.join("recording.battleplan"), game: Some(root.join("game")), user: Some(root.join("user")) }));
+        art.show(Some(Set { recording: Some(root.join("recording.battleplan")), game: Some(root.join("game")), user: Some(root.join("user")) }));
         let token = art.token();
         art.reply(Done::Read { token, result: Ok(Arc::new(Stub)), cpu_ns: 0 }, &mut renderer, gpu.queue());
         Rig { styles: FamilyStyles::at(Scale::ONE), gpu, tokens, text, art, renderer, export, accepted: Vec::new() }

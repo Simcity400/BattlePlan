@@ -28,7 +28,7 @@ pub enum Target {
     Sidebar(String),
 }
 
-pub use app_state::settings::{ANALYTICS_ICON as ANALYTICS, LIBRARY_ICON as LIBRARY, MAP_ICON as MAP, page_icon as page};
+pub use app_state::settings::{ANALYTICS_ICON as ANALYTICS, LIBRARY_ICON as LIBRARY, MAP_ICON as MAP, SIMULATOR_ICON as SIMULATOR, page_icon as page};
 
 impl Target {
     fn styles<'s>(&self, settings: &'s Settings) -> &'s BTreeMap<String, IconStyle> {

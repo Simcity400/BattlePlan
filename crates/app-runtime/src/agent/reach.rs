@@ -11,7 +11,7 @@ const UNUSED: &str = "nothing in the app offers it";
 const WINDOW_BODY: &str = "the empty part of a window, which only brings it to the front";
 
 pub const TABLES: &[&Table] = &[
-    &APP, &CAMPAIGN, &HEADER, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_BOARD, &EXPORT_ARRANGE, &EXPORT_PRESET,
+    &APP, &CAMPAIGN, &HEADER, &SIMULATOR, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_BOARD, &EXPORT_ARRANGE, &EXPORT_PRESET,
     &MAP_BUTTON, &MINIMAP, &MAP_FIND, &MAP_ORDER, &UPDATE, &LEAVE, &LEAVING, &MAP_CHOICE, &THEME, &INPUT, &DETAILS, &INTERFACE, &WINDOW, &AIRCRAFT, &WIDGET_INTENT, &WIDGET_STATE, &WIDGET_CONTROL, &DETAIL_PART, &BATTLE_HIT, &LEADER_HIT, &GAME_HIT,
     &SETTINGS, &APPEARANCE, &TYPOGRAPHY, &SIDEBAR, &FOLDERS, &MAP_SETTINGS, &MAP_CHOICES, &CATALOGUE, &WINDOWS, &BATTLES, &WIDGET_DEFAULTS,
 ];
@@ -26,6 +26,7 @@ reach!(APP: enum app_state::app::AppEvent {
     ChooseJoin => Command("app open", "join"),
     Header => In("app_state::country::HeaderEvent"),
     Map => In("app_state::map::MapEvent"),
+    Simulator => In("app_state::simulator::SimulatorEvent"),
     PopOut => In("app_state::map::PopOutEvent"),
     MapHere => Click("the map widget's own button brings the map there"),
     Notice => In("app_state::notice::NoticeEvent"),
@@ -94,6 +95,47 @@ reach!(HEADER: enum app_state::country::HeaderEvent {
     At => Inside(CLOCK),
     Resolved => Inside(ANSWER),
     Reset => Inside(ANSWER),
+});
+
+reach!(SIMULATOR: enum app_state::simulator::SimulatorEvent {
+    Retry => Click("the button on a simulator that could not read the game"),
+    Read => Inside(ANSWER),
+    Tab => Click("the tabs at the top of the simulator"),
+    Panel => Click("a side's own list of what to change; `simulator setup` gives it as JSON to edit"),
+    Nation => Click("the countries at the top of a side's panel"),
+    Design => Click("a side's list of ship designs"),
+    Hour => Click("the battle's own timeline; `simulator run --full` gives every hour"),
+    Change => Command("simulator run", "setup"),
+    Undo => Click("Undo at the top of the simulator"),
+    Redo => Click("Redo at the top of the simulator"),
+    New => Click("New Battle at the top of the simulator"),
+    Country => Command("simulator setup", "setup"),
+    Sailed => Inside(ANSWER),
+    Enemy => Command("simulator setup", "setup"),
+    List => Command("simulator catalogue", "recording"),
+    Listed => Inside(ANSWER),
+    TakeFleets => Click("the recorded task forces in a side's fleet menu"),
+    TakeBattle => Command("simulator setup", "setup"),
+    Taken => Inside(ANSWER),
+    Run => Command("simulator run", "setup"),
+    Stop => Click("the button beside running battles"),
+    Fought => Inside(ANSWER),
+    Ended => Inside(ANSWER),
+    Hunt => Command("simulator search", "change"),
+    Search => Command("simulator search", "setup"),
+    Searched => Inside(ANSWER),
+    UseFound => Click("the button on a found fleet; `simulator search` gives its code"),
+    Compare => Click("the button that adds this battle to the comparison"),
+    Uncompare => Click("the button on a compared battle"),
+    UseCompared => Click("the button on a compared battle"),
+    Save => Click("Save at the top of the simulator"),
+    Load => Click("the simulator's own list of saved battles"),
+    Delete => Click("the simulator's own list of saved battles"),
+    Import => Command("simulator setup", "setup"),
+    ShareBattle => Command("simulator setup", "setup"),
+    ShareFleet => Click("Share on a side's own menu"),
+    ShareDesign => Click("Share on a ship design's own menu"),
+    Write => Inside(ANSWER),
 });
 
 reach!(MAP: enum app_state::map::MapEvent {

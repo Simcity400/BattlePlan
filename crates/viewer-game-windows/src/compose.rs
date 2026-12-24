@@ -172,10 +172,8 @@ pub(super) fn set_sprite_by_name(instance: &mut Instance, root: &Element, name: 
 }
 
 pub(super) fn set_frame_by_name(instance: &mut Instance, root: &Element, name: &str, frame: i32) {
-    if let Some(element) = find_direct(root, name)
-        && let Ok(bound) = instance.control(root, element)
-    {
-        bound.frame = Some(frame);
+    if let Some(element) = find_direct(root, name) {
+        let _ = instance.set_frame(root, element, frame);
     }
 }
 

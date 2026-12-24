@@ -7826,7 +7826,13 @@ fn gather_selected(
     };
     let _ = fs::create_dir_all(&options.cache_dir);
     let cache_path = options.cache_dir.join(HASH_CACHE);
+    static UNHASHED: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let mut cache = HashCache::load(Some(&cache_path));
+    let unread = cache.held.records().next().is_none() && cache.waiting.is_empty();
+    let first = unread.then(|| UNHASHED.lock().unwrap_or_else(|error| error.into_inner()));
+    if first.is_some() {
+        cache = HashCache::load(Some(&cache_path));
+    }
     cache.cancelled = cancelled;
     let result = (|| {
         let mut stats = HashStats::default();
@@ -8325,6 +8331,7 @@ fn gather_selected(
     } else {
         None
     };
+    drop(first);
     result.map(|mut content: GatheredContent| {
         content.stats.elapsed_ms = started.elapsed().as_millis();
         content.stats.cache_unsaved = unsaved;

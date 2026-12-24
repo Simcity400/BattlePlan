@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::agent_cli::{Dir, cli, crash, declared, dir, ok, state_only};
 use crate::common;
 
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     include_str!("agent_changes.rs"),
     include_str!("agent_contract.rs"),
     include_str!("agent_cli.rs"),
@@ -18,6 +18,7 @@ const SOURCES: [&str; 7] = [
     include_str!("common/map.rs"),
     include_str!("unrecognised_build.rs"),
     include_str!("datasets_sweep.rs"),
+    include_str!("naval_simulator.rs"),
 ];
 
 const NEEDS_A_MACHINE_WE_DO_NOT_HAVE: [(&str, &str); 25] = [
@@ -653,7 +654,7 @@ fn the_mcp_server_survives_malformed_input_and_says_what_was_wrong() {
 #[test]
 fn every_mcp_tool_describes_every_argument_and_advises_in_its_own_words() {
     let root = state_only("mcp-words");
-    let mut client = Client::new(&root, &["--groups", "schema,library,data,export,session,app,record,dev"]);
+    let mut client = Client::new(&root, &["--groups", "schema,library,data,simulator,export,session,app,record,dev"]);
     let listed = client.ask(1, "tools/list", json!({}));
     for tool in listed["result"]["tools"].as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{}", tool["name"]);

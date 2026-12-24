@@ -862,6 +862,186 @@ struct AssignedCommander<'a> {
     advisor_roles: Result<Vec<&'a CharacterRoleTraitRow>, String>,
 }
 
+#[derive(Default)]
+struct TraitNotes {
+    refused: BTreeMap<String, usize>,
+    dropped: BTreeMap<String, usize>,
+    ignored: BTreeMap<String, usize>,
+    advisor: BTreeMap<String, usize>,
+}
+
+struct AdvisorInputs<'a> {
+    feature: Option<bool>,
+    skill: Option<i32>,
+    roles: Result<&'a [&'a CharacterRoleTraitRow], &'a str>,
+}
+
+fn trait_text(
+    content: &Content,
+    effect_context: &EffectContext<'_>,
+    trait_token: &str,
+    country_tag: Result<&str, &str>,
+    advisor: &AdvisorInputs<'_>,
+    commands: bool,
+    notes: &mut TraitNotes,
+) -> Result<String, String> {
+    let (icons, loc) = (effect_context.icons, effect_context.loc);
+    let name = country_localized(icons, loc, country_tag, trait_token)
+        .map_err(|reason| format!("trait {trait_token}'s name: {reason}"))?;
+    let mut text = builtin(
+        icons,
+        loc,
+        super::tooltips::HEADER,
+        &[("KEY", Argument::Text(&name))],
+    )?;
+    let definition = effect_context.traits.get(trait_token).ok_or_else(|| {
+        format!("trait {trait_token} is not in the content's leader traits")
+    })?;
+    for what in &definition.ignored {
+        *notes.ignored
+            .entry(format!("trait {trait_token} has {what}"))
+            .or_default() += 1;
+    }
+    text.push('\n');
+    let mut names = Vec::new();
+    match effects(effect_context, definition, &mut names) {
+        Ok(lines) => text.push_str(&lines),
+        Err(refusal) => {
+            *notes.refused
+                .entry(format!(
+                    "trait {trait_token}'s effect lines are refused: {refusal}"
+                ))
+                .or_default() += 1;
+            return Err(String::new());
+        }
+    }
+    for name in names {
+        *notes.dropped
+            .entry(format!("trait {trait_token} authors {name}"))
+            .or_default() += 1;
+    }
+    ensure_newlines(&mut text, 1);
+    for key in &definition.custom_tooltips {
+        text.push_str(&token(icons, loc, key.as_bytes())?);
+        text.push('\n');
+    }
+    if commands && definition.army_only {
+        text.push_str(&builtin(
+            icons,
+            loc,
+            "TRAIT_NOT_ACTIVE_WHEN_COMMANDING_AN_ARMY",
+            &[],
+        )?);
+        text.push('\n');
+    }
+    if definition.advisor_slot.is_some() && advisor.feature != Some(false) {
+        match (
+            advisor.feature,
+            advisor.skill,
+            &content.advisor_ranks,
+        ) {
+            (Some(true), Some(skill), Ok(ranks)) => {
+                let line = selected_advisor_trait(
+                    definition,
+                    skill,
+                    *ranks,
+                    content.leader_traits.as_deref().map_err(String::as_str),
+                    advisor.roles,
+                )
+                .and_then(|(advisor_trait, minimum_rank)| {
+                    advisor_line(icons, loc, definition, advisor_trait, minimum_rank)
+                });
+                match line {
+                    Ok(line) => {
+                        ensure_newlines(&mut text, 2);
+                        text.push_str(&line);
+                    }
+                    Err(reason) => {
+                        *notes.advisor
+                            .entry(format!("trait {trait_token}: {reason}"))
+                            .or_default() += 1
+                    }
+                }
+            }
+            (feature, skill, ranks) => {
+                let reason = if feature.is_none() {
+                    "the simulation DLC mask is unavailable".to_owned()
+                } else if skill.is_none() {
+                    "the leader's UnitLeaders skill row is unavailable".to_owned()
+                } else if let Err(reason) = ranks {
+                    format!("the advisor rank define {reason}")
+                } else {
+                    "the advisor feature is not enabled".to_owned()
+                };
+                *notes.advisor
+                    .entry(format!("trait {trait_token}: {reason}"))
+                    .or_default() += 1;
+            }
+        }
+    }
+    Ok(text)
+}
+
+fn trait_description(icons: &dyn TextIcons, loc: &Localisation, trait_token: &str, country_tag: Result<&str, &str>) -> Result<String, String> {
+    let key = format!("{trait_token}_desc");
+    let description = country_description(loc, country_tag, &key)?;
+    displayable(icons, description).map_err(|reason| format!("localisation {key} holds {reason}"))
+}
+
+pub struct Commanders {
+    content: Content,
+    leaders: Arc<Leaders>,
+}
+
+impl Commanders {
+    pub fn read(layers: &ResolvedLayers, definitions: &Definitions<'_>) -> io::Result<Self> {
+        let defines = content_reader_defines::defines::for_layers(layers)?;
+        let sub_units = content_reader_key_names::unit_leader::sub_units(layers).map_err(|error| error.to_string());
+        let leader_traits = content_reader_military::leader_traits::read(layers).map(|(traits, _)| Arc::new(traits)).map_err(|error| error.to_string());
+        let (content, _) = Content::load(layers, &defines, sub_units, leader_traits)?;
+        let leaders = content.settled(Ok(definitions));
+        Ok(Self { content, leaders })
+    }
+
+    pub fn skill(&self, component: Component, level: i32, definitions: &Definitions<'_>, icons: &dyn TextIcons, loc: &Localisation) -> Result<String, String> {
+        const NAVY: i32 = 2;
+        let block = match self.leaders.skills.component_modifiers(component, level, NAVY)? {
+            Some(authored) => Some(Block::build(definitions, authored).map_err(|reason| reason.to_string())?.0),
+            None => None,
+        };
+        skill_text(level, block.as_ref().map(|block| (definitions, block)), icons, loc)
+    }
+
+    pub fn portrait(&self, name: &str, icons: &dyn TextIcons, loc: &Localisation) -> Result<String, String> {
+        const NAVY: i32 = 2;
+        portrait_text(icons, loc, name.as_bytes(), (NAVY, 0), None, false)
+    }
+
+    pub fn trait_hover(&self, token: &str, tag: &str, skill: i32, definitions: &Definitions<'_>, icons: &dyn TextIcons, loc: &Localisation) -> Result<[String; 2], String> {
+        let context = EffectContext {
+            icons,
+            loc,
+            definitions: Ok(definitions),
+            traits: &self.leaders.traits,
+            proximity: self.content.proximity.as_ref().copied().map_err(String::as_str),
+            viewing_tag: Ok(tag),
+            sub_units: self.content.sub_units(),
+        };
+        let advisor = AdvisorInputs { feature: Some(true), skill: Some(skill), roles: Ok(&[]) };
+        let text = trait_text(&self.content, &context, token, Ok(tag), &advisor, true, &mut TraitNotes::default())?;
+        Ok([text, trait_description(icons, loc, token, Ok(tag)).unwrap_or_default()])
+    }
+}
+
+fn skill_text(level: i32, held: Option<(&Definitions<'_>, &Block)>, icons: &dyn TextIcons, loc: &Localisation) -> Result<String, String> {
+    let mut text = builtin(icons, loc, super::tooltips::LEADER_SKILL_DESC, &[("S", Argument::Int32(level))])?;
+    text.push('\n');
+    if let Some((definitions, block)) = held {
+        text.push_str(&block.describe(definitions, icons, loc, super::fixed::ONE, "", u32::MAX).map_err(|reason| reason.to_string())?);
+    }
+    Ok(text)
+}
+
 fn assigned(
     out: &mut Bindings,
     content: &Content,
@@ -877,10 +1057,7 @@ fn assigned(
         return;
     };
     let (icons, loc) = (effect_context.icons, effect_context.loc);
-    let mut refused: BTreeMap<String, usize> = BTreeMap::new();
-    let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut ignored: BTreeMap<String, usize> = BTreeMap::new();
-    let mut advisor: BTreeMap<String, usize> = BTreeMap::new();
+    let mut notes = TraitNotes::default();
     let mut absent: BTreeMap<String, usize> = BTreeMap::new();
     let mut undescribed: BTreeMap<String, usize> = BTreeMap::new();
     let shown: Vec<_> = commander
@@ -905,104 +1082,17 @@ fn assigned(
             }
             let trait_token = std::str::from_utf8(&item.token)
                 .map_err(|_| format!("recorded trait token {label} is not UTF-8"))?;
-            let name = country_localized(icons, loc, commander.country_tag, trait_token)
-                .map_err(|reason| format!("trait {trait_token}'s name: {reason}"))?;
-            let mut text = builtin(
-                icons,
-                loc,
-                super::tooltips::HEADER,
-                &[("KEY", Argument::Text(&name))],
+            let text = trait_text(
+                content,
+                effect_context,
+                trait_token,
+                commander.country_tag,
+                &AdvisorInputs { feature: commander.advisor_feature, skill: commander.skill, roles: commander.advisor_roles.as_deref().map_err(String::as_str) },
+                commander.context != 0 && commander.context != 4,
+                &mut notes,
             )?;
-            let definition = effect_context.traits.get(trait_token).ok_or_else(|| {
-                format!("trait {trait_token} is not in the content's leader traits")
-            })?;
-            for what in &definition.ignored {
-                *ignored
-                    .entry(format!("trait {trait_token} has {what}"))
-                    .or_default() += 1;
-            }
-            text.push('\n');
-            let mut names = Vec::new();
-            match effects(effect_context, definition, &mut names) {
-                Ok(lines) => text.push_str(&lines),
-                Err(refusal) => {
-                    *refused
-                        .entry(format!(
-                            "trait {trait_token}'s effect lines are refused: {refusal}"
-                        ))
-                        .or_default() += 1;
-                    return Err(String::new());
-                }
-            }
-            for name in names {
-                *dropped
-                    .entry(format!("trait {trait_token} authors {name}"))
-                    .or_default() += 1;
-            }
-            ensure_newlines(&mut text, 1);
-            for key in &definition.custom_tooltips {
-                text.push_str(&token(icons, loc, key.as_bytes())?);
-                text.push('\n');
-            }
-            if commander.context != 0 && commander.context != 4 && definition.army_only {
-                text.push_str(&builtin(
-                    icons,
-                    loc,
-                    "TRAIT_NOT_ACTIVE_WHEN_COMMANDING_AN_ARMY",
-                    &[],
-                )?);
-                text.push('\n');
-            }
-            if definition.advisor_slot.is_some() && commander.advisor_feature != Some(false) {
-                match (
-                    commander.advisor_feature,
-                    commander.skill,
-                    &content.advisor_ranks,
-                ) {
-                    (Some(true), Some(skill), Ok(ranks)) => {
-                        let line = selected_advisor_trait(
-                            definition,
-                            skill,
-                            *ranks,
-                            content.leader_traits.as_deref().map_err(String::as_str),
-                            commander.advisor_roles.as_deref().map_err(String::as_str),
-                        )
-                        .and_then(|(advisor_trait, minimum_rank)| {
-                            advisor_line(icons, loc, definition, advisor_trait, minimum_rank)
-                        });
-                        match line {
-                            Ok(line) => {
-                                ensure_newlines(&mut text, 2);
-                                text.push_str(&line);
-                            }
-                            Err(reason) => {
-                                *advisor
-                                    .entry(format!("trait {trait_token}: {reason}"))
-                                    .or_default() += 1
-                            }
-                        }
-                    }
-                    (feature, skill, ranks) => {
-                        let reason = if feature.is_none() {
-                            "the simulation DLC mask is unavailable".to_owned()
-                        } else if skill.is_none() {
-                            "the leader's UnitLeaders skill row is unavailable".to_owned()
-                        } else if let Err(reason) = ranks {
-                            format!("the advisor rank define {reason}")
-                        } else {
-                            "the advisor feature is not enabled".to_owned()
-                        };
-                        *advisor
-                            .entry(format!("trait {trait_token}: {reason}"))
-                            .or_default() += 1;
-                    }
-                }
-            }
             let description = (|| -> Result<String, String> {
-                let description_key = format!("{trait_token}_desc");
-                let description = country_description(loc, commander.country_tag, &description_key)?;
-                let mut description = displayable(icons, description)
-                    .map_err(|reason| format!("localisation {description_key} holds {reason}"))?;
+                let mut description = trait_description(icons, loc, trait_token, commander.country_tag)?;
                 if let Some(days) = timed_days(timed, item) {
                     description.push('\n');
                     description.push_str(&builtin(
@@ -1075,6 +1165,7 @@ fn assigned(
             shown.len()
         ));
     }
+    let TraitNotes { refused, dropped, ignored, advisor } = notes;
     for (what, count) in refused {
         out.warnings
             .push(format!("Combat trait hover {key}: {what} ({count} shown)."));
@@ -1397,20 +1488,13 @@ fn naval_skills(
     .enumerate()
     {
         let text = (|| -> Result<String, String> {
-            let key = super::tooltips::LEADER_SKILL_DESC;
-            let mut text = builtin(
-                icons,
-                loc,
-                key,
-                &[("S", Argument::Int32(commander.skills[index + 1]))],
-            )?;
-            text.push('\n');
+            let level = commander.skills[index + 1];
             let selected = &commander.skill_definitions[index + 1];
             if selected.present == 0 {
                 return Err("the selected component skill definition is null".into());
             }
             if selected.valid == 0 {
-                return Ok(text);
+                return skill_text(level, None, icons, loc);
             }
             levels.clone()?;
             let authored = skills
@@ -1446,12 +1530,7 @@ fn naval_skills(
                 .iter()
                 .map(|tooltip| tooltip.text.clone())
                 .collect();
-            text.push_str(
-                &block
-                    .describe(definitions, icons, loc, super::fixed::ONE, "", u32::MAX)
-                    .map_err(|reason| reason.to_string())?,
-            );
-            Ok(text)
+            skill_text(level, Some((definitions, &block)), icons, loc)
         })();
         let text = match text {
             Ok(text) => hover_text(&text),

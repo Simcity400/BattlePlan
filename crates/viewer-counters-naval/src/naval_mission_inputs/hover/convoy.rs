@@ -119,8 +119,7 @@ pub(crate) fn speed(input: Inputs, d: Defines) -> Fact<Speed> {
     let count = derive::power(
         i64::from(input.convoys).wrapping_mul(100_000),
         d.count_power,
-    )
-    .map_err(str::to_owned)?;
+    );
     let ours = mul(
         mul(mul(design[0], d.visibility), count).max(0),
         mission_detection(input, d),

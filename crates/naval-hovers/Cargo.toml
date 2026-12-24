@@ -1,0 +1,32 @@
+[package]
+name = "naval-hovers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+content-reader-defines.workspace = true
+content-reader-key-names.workspace = true
+content-reader-layers.workspace = true
+content-reader-localisation.workspace = true
+content-reader-map.workspace = true
+content-reader-naval-combat-defines.workspace = true
+content-reader-politics.workspace = true
+content-reader-script.workspace = true
+engine-executable.workspace = true
+naval-lab.workspace = true
+naval-setup.workspace = true
+replay-data.workspace = true
+viewer-combat = { path = "../viewer-combat" }
+viewer-foundation.workspace = true
+viewer-window-host.workspace = true
+
+[lints]
+workspace = true

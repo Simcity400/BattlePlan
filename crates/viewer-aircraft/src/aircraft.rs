@@ -1483,7 +1483,6 @@ fn played_at(
         instance,
         &Clock {
             time: at,
-            phase: None,
             requests: Arc::clone(requests),
         },
         &mut palette,
@@ -4066,7 +4065,6 @@ impl AircraftPlan {
                 (mesh, instance.animation_seed, instance.animation_epoch),
                 Clock {
                     time: instance.animation_phase,
-                    phase: None,
                     requests: Arc::clone(&unrequested),
                 },
             );
@@ -4081,7 +4079,6 @@ impl AircraftPlan {
                         after,
                         Request {
                             time: entry,
-                            phase_time: None,
                             state: EXPLODE_STATE.into(),
                         },
                     );
@@ -4097,7 +4094,6 @@ impl AircraftPlan {
                 ),
                 Clock {
                     time: instance.animation_phase,
-                    phase: None,
                     requests,
                 },
             );

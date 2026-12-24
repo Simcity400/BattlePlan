@@ -106,6 +106,9 @@ fn append(database: &mut Database, bytes: &[u8], source: &str, kind: u8, names: 
             (Node::Reward | Node::Milestone, Some(b"modifier")) => {
                 Shape::Object(Node::Modifier(modifiers::Node::Modifier))
             }
+            (Node::Definition | Node::Reward | Node::Milestone, Some(b"equipment_bonus")) if kind != 2 => {
+                Shape::Object(Node::Modifier(modifiers::Node::EquipmentBonuses))
+            }
             (Node::Modifier(node), _) => modifiers::shape(
                 node,
                 field,

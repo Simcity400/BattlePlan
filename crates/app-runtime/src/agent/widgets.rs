@@ -807,7 +807,7 @@ impl Seed {
                     let reader = Arc::clone(&reader);
                     let (game, user, cache) = (game.clone(), user.clone(), cache.clone());
                     Some(scope.spawn(move || {
-                        let set = crate::art::Set { recording: reader.path(), game: Some(game.clone()), user: Some(user.clone()) };
+                        let set = crate::art::Set { recording: Some(reader.path()), game: Some(game.clone()), user: Some(user.clone()) };
                         let started = platform::meter::thread_cpu_ns();
                         let loader = reader.native().scoped(|| crate::art::read_native(reader.native().recorded(), &game, &user, &cache));
                         (set, Ok(loader), platform::meter::thread_cpu_ns().saturating_sub(started))

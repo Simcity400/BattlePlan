@@ -1643,8 +1643,6 @@ pub struct ModelField {
     producer_order: Vec<(ClockKey, usize)>,
     producer_scratch: Vec<(ClockKey, usize)>,
     clock_priorities: BTreeMap<ClockKey, usize>,
-    clock_sources: Vec<ClockKey>,
-    ordered_clocks: Vec<(ClockKey, usize, Option<AssetKey>)>,
     group_work: Vec<Option<usize>>,
     pub clocks: BTreeMap<(usize, u32, u32), entity_animation::Clock>,
     pub default_states: BTreeMap<(usize, u32, u32), u32>,
@@ -1696,50 +1694,6 @@ impl ModelField {
             .binary_search_by_key(&key, |entry| entry.0)
             .map(|at| self.producer_order[at].1)
             .unwrap_or(usize::MAX)
-    }
-
-    fn prepare_clock_order(&mut self) {
-        let phase_keys = || {
-            self.clocks
-                .iter()
-                .filter_map(|(key, clock)| clock.phase.is_some().then_some(*key))
-        };
-        if phase_keys().eq(self.clock_sources.iter().copied())
-            && self.ordered_clocks.iter().all(|(key, ordinal, asset)| {
-                *ordinal
-                    == self
-                        .clock_priorities
-                        .get(key)
-                        .copied()
-                        .unwrap_or_else(|| self.producer_ordinal(*key))
-                    && asset.as_ref() == self.bindings.get(&key.0)
-            })
-        {
-            return;
-        }
-        self.clock_sources.clear();
-        self.clock_sources.extend(
-            self.clocks
-                .iter()
-                .filter_map(|(key, clock)| clock.phase.is_some().then_some(*key)),
-        );
-        self.ordered_clocks.clear();
-        for &key in &self.clock_sources {
-            let ordinal = self
-                .clock_priorities
-                .get(&key)
-                .copied()
-                .unwrap_or_else(|| self.producer_ordinal(key));
-            self.ordered_clocks
-                .push((key, ordinal, self.bindings.get(&key.0).cloned()));
-        }
-        self.ordered_clocks.sort_unstable_by(|a, b| {
-            (a.1, &a.2, a.0.1, a.0.2, a.0.0).cmp(&(b.1, &b.2, b.0.1, b.0.2, b.0.0))
-        });
-    }
-
-    fn clock_order(&self) -> impl Iterator<Item = ClockKey> + '_ {
-        self.ordered_clocks.iter().map(|entry| entry.0)
     }
 
     pub fn build(library: &ModelLibrary, placed: Vec<(usize, ModelInstance)>, tile: f32) -> Self {
@@ -2035,7 +1989,6 @@ impl ClockRecord {
     fn clock(&self, time: f32) -> entity_animation::Clock {
         entity_animation::Clock {
             time: time - self.start,
-            phase: None,
             requests: Arc::clone(&self.requests),
         }
     }
@@ -2348,19 +2301,6 @@ impl ModelPass {
         mut clocks: BTreeMap<ClockKey, entity_animation::Clock>,
         effective: bool,
     ) {
-        for (&source, clock) in &clocks {
-            if clock.phase.is_some() {
-                let target = self.redirects.get(&source.0).copied().unwrap_or(source.0);
-                for mesh in [source.0, target] {
-                    if let Some(asset) = self.meshes.get(mesh) {
-                        self.field
-                            .bindings
-                            .entry(mesh)
-                            .or_insert_with(|| asset.asset.clone());
-                    }
-                }
-            }
-        }
         let routes = &mut self.clock_routes;
         let sources_changed = !routes.sources.iter().copied().eq(clocks.keys().copied());
         if self.redirects.is_empty() {
@@ -2501,7 +2441,6 @@ impl ModelPass {
                 .all(|((key, clock), &index)| {
                     let record = &records[index];
                     if *key != record.key
-                        || clock.phase.is_some()
                         || !Arc::ptr_eq(&clock.requests, &record.requests)
                     {
                         return false;
@@ -2529,13 +2468,7 @@ impl ModelPass {
         let profile = *PROFILE.get_or_init(|| std::env::var_os("BATTLEPLAN_ANIMATION_PROFILE").is_some());
         let started = profile.then(Instant::now);
         self.events.clear();
-        if time <= 0.0
-            && !self
-                .field
-                .clocks
-                .values()
-                .any(|clock| clock.phase.is_some())
-        {
+        if time <= 0.0 {
             self.players.clear();
             for instance in &mut self.field.instances {
                 instance.palette_offset = 0;
@@ -2643,7 +2576,6 @@ impl ModelPass {
                 key,
                 entity_animation::Clock {
                     time: time - *appeared,
-                    phase: None,
                     requests: Arc::clone(&play.requests),
                 },
             );
@@ -2745,14 +2677,7 @@ impl ModelPass {
             )
         }));
         self.alive.sort_unstable();
-        self.players.retain(|key, _| {
-            self.alive.binary_search(key).is_ok()
-                || self
-                    .field
-                    .clocks
-                    .get(key)
-                    .is_some_and(|clock| clock.phase.is_some())
-        });
+        self.players.retain(|key, _| self.alive.binary_search(key).is_ok());
         self.events.clear();
         self.field.default_states.clear();
         self.field
@@ -2767,8 +2692,6 @@ impl ModelPass {
             &mut self.field.clock_priorities,
             &mut field.clock_priorities,
         );
-        std::mem::swap(&mut self.field.clock_sources, &mut field.clock_sources);
-        std::mem::swap(&mut self.field.ordered_clocks, &mut field.ordered_clocks);
         std::mem::swap(&mut self.field, field);
         self.bind_field();
         let clocks = std::mem::take(&mut self.field.clocks);
@@ -3199,8 +3122,6 @@ impl ModelPass {
             return;
         }
         self.clock_records = None;
-        self.field.clock_sources.clear();
-        self.field.ordered_clocks.clear();
         self.field.clock_priorities.clear();
         for route in &mut self.clock_routes.routes {
             route.asset = self.field.bindings.get(&route.source.0).cloned();
@@ -3292,6 +3213,11 @@ impl ModelPass {
         self.bind_field();
         self.redirect_field();
         self.rebuild_native_walk();
+    }
+
+    pub fn grow(&mut self, library: &ModelLibrary) {
+        let field = std::mem::take(&mut self.field);
+        self.set_field(library, field);
     }
 
     pub fn set_cull(&self, cull: Option<GameCull>, seen: Option<GameCull>) {
@@ -3921,7 +3847,6 @@ fn animate_players_native(
         events: &'a mut Vec<entity_animation::Event>,
     }
     let plan_span = viewer_gpu::profiling::span("animation_dispatch_plan");
-    field.prepare_clock_order();
     field.group_work.clear();
     field.group_work.extend(field.groups.iter().map(|group| {
         if !shown(group) {
@@ -3946,7 +3871,6 @@ fn animate_players_native(
         default_palette.to_vec()
     };
     let mut palette_end = default_palette.len();
-    let phase_only = time <= 0.0 && field.clocks.values().any(|clock| clock.phase.is_some());
     let mut alive = BTreeSet::new();
     for instance in &mut field.instances {
         instance.palette_offset = 0;
@@ -3972,9 +3896,6 @@ fn animate_players_native(
         }
         let (seed, identity) = instance.animation_key();
         let key = (group.mesh, seed, identity);
-        if phase_only && clocks.get(&key).is_none_or(|clock| clock.phase.is_none()) {
-            continue;
-        }
         let request = default_states.get(&key).copied();
         if instance.animation == entity_animation::DEFAULT_STATE && request.is_none() {
             continue;
@@ -4061,23 +3982,6 @@ fn animate_players_native(
             event
         }));
     }
-    for key in field.clock_order() {
-        let clock = &field.clocks[&key];
-        if clock.phase.is_none() || alive.contains(&key) {
-            continue;
-        }
-        let Some(rig) = rigs.get(key.0) else {
-            continue;
-        };
-        players
-            .entry(key)
-            .or_insert_with(|| {
-                created.push(key);
-                entity_animation::Player::new(rig)
-            })
-            .advance_hidden(rig, clock);
-        alive.insert(key);
-    }
     players.retain(|key, _| alive.contains(key));
     drop(run_span);
     palette
@@ -4130,7 +4034,6 @@ impl DefaultPlay {
         Some(Self {
             requests: Arc::new(vec![entity_animation::Request {
                 time: 0.0,
-                phase_time: None,
                 state: root.default.clone(),
             }]),
             native: entity_animation::named_request(&root.default),

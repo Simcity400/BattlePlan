@@ -20,6 +20,7 @@ pub mod popovers;
 pub mod reach;
 pub mod recording_diagnostics;
 pub mod settings_map;
+pub mod simulator;
 pub mod settings_keys;
 pub mod settings_page;
 pub mod settings_widgets;

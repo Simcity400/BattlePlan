@@ -206,7 +206,6 @@ impl Dispatch {
         if !layout.supported {
             return false;
         }
-        field.prepare_clock_order();
         layout.visible.clear();
         layout.visible.extend(field.groups.iter().map(shown));
         for task in &mut layout.tasks {
@@ -217,7 +216,6 @@ impl Dispatch {
                 call.events.clear();
             }
         }
-        let phase_only = time <= 0.0 && field.clocks.values().any(|clock| clock.phase.is_some());
         for instance in &mut field.instances {
             instance.palette_offset = 0;
         }
@@ -230,14 +228,6 @@ impl Dispatch {
                 continue;
             };
             let instance = &mut field.instances[source.index];
-            if phase_only
-                && field
-                    .clocks
-                    .get(&source.key)
-                    .is_none_or(|clock| clock.phase.is_none())
-            {
-                continue;
-            }
             let request = field.default_states.get(&source.key).copied();
             if source.kind == 1 && request.is_none() {
                 continue;
@@ -303,30 +293,7 @@ impl Dispatch {
                 }
             }
         }
-        for key in field.clock_order() {
-            let clock = &field.clocks[&key];
-            if clock.phase.is_none() || layout.alive(&key) {
-                continue;
-            }
-            let Some(rig) = rigs.get(key.0) else {
-                continue;
-            };
-            players
-                .entry(key)
-                .or_insert_with(|| {
-                    created.push(key);
-                    entity_animation::Player::new(rig)
-                })
-                .advance_hidden(rig, clock);
-        }
-        players.retain(|key, _| {
-            layout.alive(key)
-                || (rigs.get(key.0).is_some()
-                    && field
-                        .clocks
-                        .get(key)
-                        .is_some_and(|clock| clock.phase.is_some()))
-        });
+        players.retain(|key, _| layout.alive(key));
         if viewer_runtime::view_record::on() {
             use viewer_runtime::view_record::add;
             add(label, "dispatch_sources", layout.sources.len() as u64);

@@ -16,7 +16,7 @@ pub fn stored_name(handle: &str) -> Option<&str> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Set {
-    pub recording: PathBuf,
+    pub recording: Option<PathBuf>,
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
 }

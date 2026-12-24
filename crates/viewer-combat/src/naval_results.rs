@@ -5,7 +5,6 @@ use replay_data::{
 };
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io};
-use viewer_gpu::gradient_math::hsv_to_rgb;
 use viewer_foundation::tooltip_text::country_localised;
 use viewer_foundation::tooltip_text::displayable;
 use viewer_foundation::tooltip_text::tooltip_keys;
@@ -597,29 +596,6 @@ fn ship_sprite(
         .has_sprite(&name)
         .then_some(name.clone())
         .ok_or_else(|| format!("stacked content lacks retained ship sprite {name}"))
-}
-
-pub(super) fn pride_color(defines: &content_reader_defines::defines::Defines) -> Result<[f32; 4], String> {
-    let values = defines
-        .numbers("NGraphics", "PRIDE_OF_THE_FLEET_MODULATE")
-        .map_err(|error| error.to_string())?;
-    let mut color = match values[..values.len().min(4)] {
-        [h, s, v] => {
-            let [r, g, b] = hsv_to_rgb([h as f32, s as f32, v as f32]);
-            [r, g, b, 1.0]
-        }
-        [r, g, b, a] => [r as f32, g as f32, b as f32, a as f32],
-        _ => return Err("NDefines.NGraphics.PRIDE_OF_THE_FLEET_MODULATE requires three HSV or four RGBA numbers".into()),
-    };
-    for channel in &mut color[..3] {
-        *channel = channel.powf(2.2);
-    }
-    if !color.iter().all(|channel| channel.is_finite()) {
-        return Err(
-            "NDefines.NGraphics.PRIDE_OF_THE_FLEET_MODULATE produces nonfinite RGBA".into(),
-        );
-    }
-    Ok(color)
 }
 
 fn loss_color(

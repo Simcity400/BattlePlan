@@ -12,6 +12,7 @@ fn window_button<'a>(
     let (_, element) = kept_container_window(guis, window, warnings)?;
     let child = element
         .find(native::Kind::Button, button)
+        .or_else(|| element.find_recursive(native::Kind::Button, button))
         .ok_or_else(|| invalid(format!("{window} has no {button} button")))?;
     let refusals: Vec<_> = element
         .refusals()

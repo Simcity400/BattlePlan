@@ -181,9 +181,6 @@ impl Presentation<'_> {
                 pass.update_moving(models.units, viewer_unit_history::unit_history::UNIT_TILE);
                 drop(place_profile);
                 drop(place_span);
-                let clocks_span = viewer_gpu::profiling::span("unit_clocks");
-                pass.set_clocks(unit_history.combat_clocks());
-                drop(clocks_span);
                 if pose_tick && pass.has_instances() {
                     let _animate_span = viewer_gpu::profiling::span("unit_animate");
                     let _animate_profile = viewer_gpu::profiling::thread_span("unit_animate");

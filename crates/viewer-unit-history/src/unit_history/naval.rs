@@ -1,15 +1,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Budget, Entity, Frame, Kind, ModelInstance, Part, Target};
+use super::{Budget, Entity, Frame, Kind, Part, Target};
 use viewer_runtime::{unit_class::CounterClass, unit_handle::Unit};
 
 #[derive(Clone, Default)]
 pub struct Sources {
     pub candidates: Vec<Candidate>,
     pub formations: Vec<Formation>,
-    pub combats: super::naval_combat::Sources,
     pub positions: Vec<FormationPlacement>,
+    pub patrols: Option<super::naval_patrol::Sources>,
 }
 
 #[derive(Clone)]
@@ -18,9 +18,6 @@ pub struct FormationPlacement {
     pub position: viewer_unit_reads::counter_move::Position,
     pub rotation: f32,
     pub scale: f32,
-}
-
-impl Sources {
 }
 
 #[derive(Clone)]
@@ -332,7 +329,7 @@ impl History {
         &mut self,
         province: u32,
         frame: Frame,
-    ) -> (impl Clone + Iterator<Item = &Formation>, Option<(u64, u64)>) {
+    ) -> impl Clone + Iterator<Item = &Formation> {
         let mut slots: [Option<(usize, u8)>; 0x26] = [None; 0x26];
         let mut counts = [0u16; 0x26];
         for &index in self.candidates.get(&province).into_iter().flatten() {
@@ -378,26 +375,6 @@ impl History {
             }
             *priority = candidate_priority;
         }
-        let combat_slot = if slots[9].map_or(0, |(_, priority)| priority)
-            < slots[10].map_or(0, |(_, priority)| priority)
-        {
-            10
-        } else {
-            9
-        };
-        let combat = slots[combat_slot].and_then(|(index, _)| {
-            let candidate = &self.sources.candidates[index];
-            candidate
-                .naval()
-                .then_some(candidate)
-                .and_then(|candidate| {
-                    self.sources
-                        .combats
-                        .links
-                        .get(&candidate.identity)
-                        .map(|links| (links[1], links[0]))
-                })
-        });
         let mut count = 0;
         for (index, _) in slots.into_iter().flatten() {
             let candidate = &self.sources.candidates[index];
@@ -413,31 +390,6 @@ impl History {
             }
         }
         let formations = &self.sources.formations;
-        (
-            self.representatives[..count]
-                .iter()
-                .map(move |&i| &formations[i]),
-            combat,
-        )
-    }
-
-    pub(super) fn combat(
-        &self,
-        province: u32,
-        selected: Option<(u64, u64)>,
-    ) -> Option<super::naval_combat::Selection<'_>> {
-        let (id, first) = selected?;
-        let battle = self.sources.combats.battles.get(&id)?;
-        let geometry = self.sources.combats.roots.get(&province)?;
-        Some(super::naval_combat::Selection {
-            battle,
-            first,
-            root: ModelInstance {
-                position: geometry.position,
-                scale: geometry.scale,
-                rotation: geometry.rotation,
-                ..battle.root.instance
-            },
-        })
+        self.representatives[..count].iter().map(move |&i| &formations[i])
     }
 }

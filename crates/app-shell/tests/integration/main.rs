@@ -59,6 +59,7 @@ mod identity;
 mod live_charts;
 mod map_sweep;
 mod mod_stack;
+mod naval_simulator;
 #[cfg(windows)]
 mod recording_lifecycle;
 #[cfg(windows)]

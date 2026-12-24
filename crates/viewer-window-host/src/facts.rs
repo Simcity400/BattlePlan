@@ -254,6 +254,7 @@ pub enum Subject<'a> {
     Organisation,
     Event,
     Division,
+    NavalBattle(&'a super::naval_battle::Shown),
     Refused { title: &'a str, why: &'a str },
 }
 

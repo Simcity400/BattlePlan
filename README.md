@@ -16,6 +16,8 @@
 
 BattlePlan records Hearts of Iron IV campaigns and lets you replay them hour by hour. Follow the front on the map, switch countries, or build a dashboard to see what happened to your armies, industry and economy.
 
+Open **Naval Simulator** to test a fleet before you build it. Fight any two navies with the game’s own rules, from the game’s 1936 and 1939 starts, a task force in a recording or designs of your own, and let it search for the best fleet you can afford.
+
 BattlePlan is in early alpha, so expect bugs.
 
 ## Download and install

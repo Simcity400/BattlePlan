@@ -59,6 +59,7 @@ mod naval_air_tooltips;
 mod naval_anti_air;
 mod naval_details;
 mod naval_environment;
+pub mod naval_hovers;
 mod naval_escape;
 pub mod naval_labels;
 pub mod naval_marker_tooltips;

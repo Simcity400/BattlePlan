@@ -10,9 +10,10 @@ use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
 pub use viewer_window_host::facts::Open;
+pub use viewer_window_host::naval_battle::{DISENGAGE, beside_window, disengages};
 use viewer_window_host::facts::{Reading, Subject};
 use viewer_window_host::{
-    self as games, Art, Asked, Composition, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
+    self as games, Art, Asked, Composition, Explicit, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, TooltipPosition, View,
 };
 
 use super::leaders::contains;
@@ -857,8 +858,12 @@ impl Held {
         let pointer = (self.timed == Some(*at)).then(|| self.clock.point()).flatten();
         let margins = shown.composition.tooltip_defines.as_ref().map_or([0; 4], |defines| defines.offsets);
         let ([sx, sy], screen) = self.screen_in_window(shown.composition.logical_size);
-        let [x, y, w, h] = region.rect;
-        let [px, py] = tip.placed(screen, pointer.map(|[px, py]| [px - sx, py - sy]), [x - sx, y - sy, w, h], margins);
+        let [x, y, _, h] = region.rect;
+        let position = match pointer {
+            Some([px, py]) => TooltipPosition { point: [px - sx, py - sy], anchor: None },
+            None => TooltipPosition { point: [x - sx, y - sy], anchor: Some(Explicit::At { at: [x - sx, y + h - sy], below: true }) },
+        };
+        let [px, py] = tip.placed(position, screen, margins);
         Some((*at, tip, [px + sx, py + sy]))
     }
 
@@ -1746,6 +1751,18 @@ impl Scope {
             &self.retired,
         )
     }
+}
+
+pub fn plain_text(text: &str) -> String {
+    games::strip_markup(text)
+}
+
+pub fn naval_battle(shown: &games::naval_battle::Shown, service: &Service, art: &Art, scale: f32, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    crate::pool::off_frame();
+    let Some(_working) = service.enter() else { return Err(GameWindowError::Cancelled) };
+    let asked = Asked { kind: "naval battle".into(), subject: String::new(), source_id: art.source_id.clone(), revision: art.revision.clone(), branch: 0, hour: 0 };
+    let (window, facts) = (hooks().open)(Subject::NavalBattle(shown), &Reading { asked: &asked, frames: None, definitions: None })?;
+    window.compose(service, art, &facts, &View { scale, ..View::default() }, cancel)
 }
 
 pub fn run(job: &Job, service: &Service, scope: &Scope, reader: &Reader, definitions: Option<&Arc<dataset::definitions::Definitions>>, kind: &Kind) -> Result<Arc<Composition>, GameWindowError> {

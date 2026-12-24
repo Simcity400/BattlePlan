@@ -446,6 +446,7 @@ pub struct IconStyle {
 }
 
 pub const MAP_ICON: &str = "map";
+pub const SIMULATOR_ICON: &str = "simulator";
 pub const ANALYTICS_ICON: &str = "analytics";
 pub const LIBRARY_ICON: &str = "library";
 

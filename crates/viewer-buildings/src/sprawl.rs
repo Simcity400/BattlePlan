@@ -511,7 +511,6 @@ impl Presentation {
                             if !skipped {
                                 Arc::make_mut(&mut actor.requests).push(Request {
                                     time: time - actor.start,
-                                    phase_time: None,
                                     state: "idle".into(),
                                 });
                             }
@@ -560,7 +559,6 @@ impl Presentation {
                     } else {
                         vec![Request {
                             time: 0.0,
-                            phase_time: None,
                             state: state.into(),
                         }]
                     }),
@@ -568,7 +566,6 @@ impl Presentation {
                 if actor.state != state {
                     Arc::make_mut(&mut actor.requests).push(Request {
                         time: time - actor.start,
-                        phase_time: None,
                         state: state.into(),
                     });
                     actor.state = state;
