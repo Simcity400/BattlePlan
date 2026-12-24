@@ -114,6 +114,8 @@ test "a navy's mines, accidents and register are touched each for itself" {
             look = since
         }
         collector.observe.changes.end([MINES, ACCIDENTS, LEDGERS])
+        // One after the other, for a watch is there only once and tests run side by side.
+        collector.naval.missions.play_navies()
     }
 }
 

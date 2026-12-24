@@ -45,7 +45,7 @@ pub struct Battles {
     priv held: TellHeld
 }
 /// The provinces with battles. `known` are those of the last walk, rising, which stands as of look `looked` of `world`; 0: nothing is known.
-priv struct Places {
+struct Places {
     rows: Vec<engine.world.DirectCombatsRow>
     combats: Vec<u64>
     kinds: Vec<u8>
@@ -133,7 +133,7 @@ priv fn base_handles(fought: [engine.ship.NavalCombatDetailsRow], ships: [engine
     handles
 }
 
-priv fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs { engine.memory.Game, collector.timing.Marking } {
+fn Places.read(mut places: Places, at: collector.observe.events.market.At) needs { engine.memory.Game, collector.timing.Marking } {
     let listed: Vec<u32> = []
     let is_vouched = places.looked != 0 && places.world == at.world && !at.is_forced
     if is_vouched {

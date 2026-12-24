@@ -1,0 +1,312 @@
+/// The navies of all countries: who is registered in which region, and their mines and accidents (Rust: `read_ledgers` in `naval_mission_inputs.rs`, `naval_mines.rs`, `naval_accidents.rs`).
+///
+/// **What vouches:** the watches of `collector.naval.changes`, as long as the same countries have the same navies. A navy without a registered mission isn't looked at further, and how long ships have been in a region is read at every
+/// hour, for no hook tells of it.
+namespace collector.naval.missions
+
+/// A country's navy as the game has it now. What wasn't read along with it is missing.
+struct Navy {
+    slot: u32
+    country: u32
+    pointer: u64
+    registered: Option<u32>
+    presence: Option<[u8; 17]>
+    hubs: Option<engine.memory.List>
+    ledgers: Result<engine.memory.List, engine.memory.Refused>
+}
+/// The navy of every country there is, by the country's place. Without one of them nobody can tell anything of the others.
+fn navies_of(countries: engine.country.CountryReader, game: u64) -> Vec<Navy> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.naval.CountryNavalMovementInputsReader.new(game)
+    let count: u64 = match reader.bounds().navy_slots {
+        .Ok(slots) => slots
+        .Err(refusal) => return refused(refusal.why)?
+    }
+    let seen: Vec<Result<Navy, engine.memory.Refused>> = []
+    let told = reader.observe_navies_range(count) { slot, navy => seen.push(try navy_of(slot, navy)) }
+    if told < count { return refused("naval movement array unreadable or invalid")? }
+    let navies: Vec<Navy> = []
+    for slot in 1..countries.count() {
+        let .Some(owner) = countries.at(slot)? else { continue }
+        if slot.to_u64() >= count { return refused("navy manager country outside array")? }
+        match seen[slot.to_u64()] {
+            .Err(refusal) => return refused(refusal.why)?
+            .Ok(navy) => {
+                if navy.pointer == 0 { return refused("country navy absent or unreadable")? }
+                navies.push(Navy { country: owner.id, ..navy.clone() })
+            }
+        }
+    }
+    navies
+}
+priv fn navy_of(slot: u32, read: Result<engine.naval.NavyInputs, engine.memory.Refused>) -> Navy fails { engine.memory.Refused } {
+    match read {
+        .Err(refusal) => return refused(refusal.why)?
+        .Ok(navy) => {
+            // What can be taken only once is taken from a copy, which costs a few numbers.
+            let own = navy.clone()
+            Navy { slot, country: 0, pointer: navy.ledger_navy()?, registered: navy.registered_missions(), presence: navy.presence_bytes(), hubs: navy.hubs_array(), ledgers: try own.take_ledger_regions() }
+        }
+    }
+}
+/// Which country has which navy.
+priv fn roster(navies: [Navy]) -> Vec<(u32, u64)> { [(navy.country, navy.pointer) for navy in navies] }
+
+/// The task forces of a navy by region: each region with how many are registered there, and all of them one behind the other.
+struct HeldNavy { pointer: u64, areas: Vec<(u32, u64)>, entries: Vec<u64> }
+/// `navy` is the place in `navies`. `presence` is missing when the game has no count for the region.
+@derive(Copy)
+struct LedgerRow { owner: u32, area: u32, navy: u64, first: u64, count: u64, presence: Option<engine.naval.NavalMissionInputsPresence> }
+struct Ledgers {
+    rows: Vec<LedgerRow>
+    priv navies: Vec<HeldNavy>
+    /// Everybody who is registered anywhere, once and rising.
+    everybody: Vec<u64>
+    /// As of which look of which world the navies stand. 0: they don't.
+    priv world: u64
+    priv looked: u32
+}
+fn Ledgers.new() -> Ledgers { Ledgers { rows: [], navies: [], everybody: [], world: 0, looked: 0 } }
+fn Ledgers.forget(mut ledgers: Ledgers) {
+    ledgers.rows.clear()
+    ledgers.navies.clear()
+    ledgers.everybody.clear()
+    ledgers.looked = 0
+}
+/// Who is registered in the region of a row, in the game's order.
+fn Ledgers.registered(ledgers: Ledgers, row: LedgerRow) -> [u64] from { ledgers } { ledgers.navies[row.navy].entries[row.first..row.first + row.count] }
+
+fn Ledgers.read(mut ledgers: Ledgers, at: collector.observe.events.market.At, navies: [Navy], census: Census) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let read = try ledgers.renew(at, navies, census)
+    if read is .Err(refusal) {
+        ledgers.forget()
+        return refused(refusal.why)?
+    }
+    ledgers.world = at.world
+    ledgers.looked = at.look
+}
+priv fn Ledgers.renew(mut ledgers: Ledgers, at: collector.observe.events.market.At, navies: [Navy], census: Census) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let before = std.mem.take(mut ledgers.navies)
+    let looked = ledgers.looked
+    let is_vouched = looked != 0 && ledgers.world == at.world && !at.is_forced && before.len() == navies.len()
+    let is_same = is_vouched
+    // The task forces by where they lie. Only for a register that has to be read.
+    let by_task: Vec<(u64, u64)> = []
+    ledgers.rows.clear()
+    for i in 0..navies.len() {
+        let navy: view Navy = navies[i]
+        let areas: engine.memory.List = match navy.ledgers {
+            .Ok(list) => list
+            .Err(refusal) => return refused(refusal.why)?
+        }
+        let held = HeldNavy { pointer: navy.pointer, areas: [], entries: [] }
+        if is_vouched && before[i].pointer == navy.pointer && collector.naval.changes.LEDGERS.is_same(navy.pointer, looked) { std.mem.swap(mut held, mut before[i]) } else {
+            is_same = false
+            let is_empty = if navy.registered is .Some(count) { count == 0 } else { (try engine.ship.StrategicNavy.registered_missions(navy.pointer)).ok() == .Some(0) }
+            if !is_empty {
+                if by_task.is_empty() {
+                    for member in census.members { by_task.push((member.visit.task, member.visit.id)) }
+                    by_task.sort()
+                }
+                read_register(areas, by_task, mut held)?
+            }
+        }
+        push_rows(navy, i, held, mut ledgers.rows)?
+        ledgers.navies.push(move held)
+    }
+    if is_same { return }
+    ledgers.everybody.clear()
+    for held in ledgers.navies { for id in held.entries { ledgers.everybody.push(id) } }
+    ledgers.everybody.sort()
+    ledgers.everybody.dedup()
+}
+/// Who is registered where. The register names missions, which lie inside their task forces.
+priv fn read_register(areas: engine.memory.List, by_task: [(u64, u64)], mut held: HeldNavy) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missions: Vec<u64> = []
+    engine.naval.NavalMissionInputs.ledger_regions_in(areas) { area, listed =>
+        missions.clear()
+        engine.naval.NavalMissionInputs.ledger(listed, mut missions)?
+        for mission in missions {
+            let task = mission.wrapping_sub(engine.ship.TaskForce.NAVAL_MISSION.offset)
+            let at = std.slice.partition_point(by_task) { one => one.0 < task }
+            if at == by_task.len() || by_task[at].0 != task { return refused("navy ledger names a task force outside the fleet census")? }
+            held.entries.push(by_task[at].1)
+        }
+        held.areas.push((area, missions.len()))
+    }?
+}
+priv const REGIONS_AT_ONCE: u64 = 32
+/// A row for each region in which the navy has somebody, with the hours in which it had ships there.
+priv fn push_rows(navy: Navy, place: u64, held: HeldNavy, mut rows: Vec<LedgerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if held.areas.is_empty() { return }
+    let map = if navy.presence is .Some(raw) { engine.naval.PresenceMap.from_bytes(raw)? } else { engine.naval.PresenceMap.read(navy.pointer)? }
+    let first: u64 = 0
+    let done: u64 = 0
+    while done < held.areas.len() {
+        let count = std.num.min(held.areas.len() - done, REGIONS_AT_ONCE)
+        let areas: Vec<u32> = [held.areas[done + i].0 for i in 0..count]
+        let presences: Vec<Option<engine.naval.NavalMissionInputsPresence>> = Vec.filled(count, .None)
+        map.presences_batch(areas, mut presences)?
+        for i in 0..count {
+            let registered = held.areas[done + i].1
+            rows.push(LedgerRow { owner: navy.country, area: areas[i], navy: place, first, count: registered, presence: presences[i] })
+            first += registered
+        }
+        done += count
+    }
+}
+
+/// The mines of each navy, a number for each region that has any.
+struct Mines {
+    priv book: collector.naval.repairs.Book<record.tables.domains.naval.NavalRegionalMineRow>
+    /// Whose navies they are, and where the game keeps the mines of each.
+    priv roster: Vec<(u32, u64)>
+    priv sources: Vec<engine.memory.List>
+    priv world: u64
+    priv looked: u32
+    /// Why there is no table in this hour.
+    why: Option<str>
+}
+fn Mines.new() -> Mines { Mines { book: collector.naval.repairs.Book.new(), roster: [], sources: [], world: 0, looked: 0, why: .None } }
+fn Mines.forget(mut mines: Mines) {
+    mines.book.forget()
+    mines.looked = 0
+    mines.why = .None
+}
+fn Mines.read(mut mines: Mines, at: collector.observe.events.market.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
+    let now = roster(navies)
+    let touched: Vec<u64> = []
+    let is_vouched = mines.looked != 0 && mines.world == at.world && !at.is_forced && mines.roster == now && collector.naval.changes.MINES.touched(mines.looked, mut touched)
+    mines.roster = move now
+    let read = if is_vouched { try mines.read_touched(touched) } else { try mines.read_all() }
+    mines.why = if read is .Err(refusal) { .Some(refusal.why.clone()) } else { .None }
+    mines.world = at.world
+    // What a refusal has left half done is read anew.
+    mines.looked = if mines.why.is_none() { at.look } else { 0 }
+}
+priv fn mine_row(country: u32, area: u32, amount: i64) -> record.tables.domains.naval.NavalRegionalMineRow { record.tables.domains.naval.NavalRegionalMineRow { country, kind: 1, area, amount } }
+/// How many regions there are, which every navy has.
+priv fn regions_row(country: u32, source: engine.memory.List) -> record.tables.domains.naval.NavalRegionalMineRow { record.tables.domains.naval.NavalRegionalMineRow { country, kind: 0, area: source.count, amount: 0 } }
+priv fn Mines.read_all(mut mines: Mines) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<record.tables.domains.naval.NavalRegionalMineRow> = []
+    mines.sources.clear()
+    let found: Vec<(u32, i64)> = []
+    for (country, navy) in mines.roster {
+        let source = engine.naval.NavalMineInputs.header(navy)?
+        mines.sources.push(source)
+        rows.push(regions_row(country, source))
+        found.clear()
+        for part in 0..engine.naval.NavalMineInputs.DECAY_SLICES { engine.naval.NavalMineInputs.capture_slice(source, part, mut found)? }
+        for (area, amount) in found { rows.push(mine_row(country, area, amount)) }
+    }
+    mines.book.put_all(rows)
+}
+/// Reads what the hooks named: a navy by its address, or a part of its mines by a number inside the navy.
+priv fn Mines.read_touched(mut mines: Mines, touched: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let by_address: Vec<(u64, u64)> = [(mines.roster[i].1, i) for i in 0..mines.roster.len()]
+    by_address.sort()
+    for key in touched {
+        // The last navy that doesn't begin behind the key.
+        let at = std.slice.partition_point(by_address) { one => one.0 <= key }
+        if at == 0 { continue }
+        let (navy, place) = by_address[at - 1]
+        let part = key - navy
+        if part == 0 { mines.read_navy(place)? } else if part <= engine.naval.NavalMineInputs.DECAY_SLICES { mines.read_part(place, part - 1)? }
+    }
+}
+priv fn Mines.read_navy(mut mines: Mines, place: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (country, navy) = mines.roster[place]
+    let before = mines.sources[place]
+    let source = engine.naval.NavalMineInputs.header(navy)?
+    if source.count != before.count {
+        mines.book.take_out(record.rows.Row.key(regions_row(country, before)))
+        for area in source.count..std.num.max(source.count, before.count) { mines.book.take_out(record.rows.Row.key(mine_row(country, area, 0))) }
+    }
+    mines.sources[place] = source
+    mines.book.put(regions_row(country, source))
+    for part in 0..engine.naval.NavalMineInputs.DECAY_SLICES { mines.read_part(place, part)? }
+}
+priv fn Mines.read_part(mut mines: Mines, place: u64, part: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = mines.roster[place].0
+    let source = mines.sources[place]
+    let .Some((first, end)) = engine.naval.NavalMineInputs.slice(source.count, part) else { return refused("regional mine slice invalid")? }
+    let found: Vec<(u32, i64)> = []
+    engine.naval.NavalMineInputs.capture_slice(source, part, mut found)?
+    let next: u64 = 0
+    for area in first..end {
+        if next < found.len() && found[next].0 == area {
+            mines.book.put(mine_row(country, area, found[next].1))
+            next += 1
+        } else { mines.book.take_out(record.rows.Row.key(mine_row(country, area, 0))) }
+    }
+}
+fn Mines.tell(mut mines: Mines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow> { mines.book.tell(.NavalRegionalMines, stretch, at, if why.is_some() { why } else { mines.why }) }
+fn Mines.missed(mut mines: Mines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow> { mines.book.missed(.NavalRegionalMines, stretch, at, why) }
+
+/// The accidents of each navy, and the ships of others that ran into its mines.
+struct Accidents {
+    priv book: collector.naval.repairs.Book<record.tables.domains.naval.NavalAccidentReportRow>
+    priv roster: Vec<(u32, u64)>
+    /// How many reports of each kind a country has.
+    priv lengths: Map<(u32, u8), u32>
+    priv world: u64
+    priv looked: u32
+    why: Option<str>
+}
+fn Accidents.new() -> Accidents { Accidents { book: collector.naval.repairs.Book.new(), roster: [], lengths: Map.new(), world: 0, looked: 0, why: .None } }
+fn Accidents.forget(mut accidents: Accidents) {
+    accidents.book.forget()
+    accidents.lengths.clear()
+    accidents.looked = 0
+    accidents.why = .None
+}
+fn Accidents.read(mut accidents: Accidents, at: collector.observe.events.market.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
+    let now = roster(navies)
+    let touched: Vec<u64> = []
+    let is_vouched = accidents.looked != 0 && accidents.world == at.world && !at.is_forced && accidents.roster == now && collector.naval.changes.ACCIDENTS.touched(accidents.looked, mut touched)
+    accidents.roster = move now
+    let read = if is_vouched { try accidents.read_touched(touched) } else { try accidents.read_all() }
+    accidents.why = if read is .Err(refusal) { .Some(refusal.why.clone()) } else { .None }
+    accidents.world = at.world
+    accidents.looked = if accidents.why.is_none() { at.look } else { 0 }
+}
+priv fn accident_row(country: u32, one: engine.naval.NavalAccidentReportRecord) -> record.tables.domains.naval.NavalAccidentReportRow {
+    record.tables.domains.naval.NavalAccidentReportRow {
+        country, kind: one.kind, ordinal: one.ordinal, area: one.area, equipment: one.equipment, damage: one.damage, sunk: one.sunk, ship: one.ship, owner: one.owner, expire_hour: one.expire_hour, mine_owner: one.mine_owner
+    }
+}
+priv fn Accidents.read_all(mut accidents: Accidents) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<record.tables.domains.naval.NavalAccidentReportRow> = []
+    let found: Vec<engine.naval.NavalAccidentReportRecord> = []
+    accidents.lengths.clear()
+    for (country, navy) in accidents.roster {
+        found.clear()
+        engine.naval.NavalAccidentReport.capture(navy, mut found)?
+        for one in found { rows.push(accident_row(country, one)) }
+        for kind in 0u8..2 { let _ = accidents.lengths.insert((country, kind), count_of(found, kind)) }
+    }
+    accidents.book.put_all(rows)
+}
+priv fn count_of(found: [engine.naval.NavalAccidentReportRecord], kind: u8) -> u32 {
+    let count: u32 = 0
+    for one in found { if one.kind == kind { count += 1 } }
+    count
+}
+priv fn Accidents.read_touched(mut accidents: Accidents, touched: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if touched.is_empty() { return }
+    let found: Vec<engine.naval.NavalAccidentReportRecord> = []
+    let all = accidents.roster.clone()
+    for (country, navy) in all {
+        if !touched.any({ one => one == navy }) { continue }
+        found.clear()
+        engine.naval.NavalAccidentReport.capture(navy, mut found)?
+        for one in found { accidents.book.put(accident_row(country, one)) }
+        for kind in 0u8..2 {
+            let now = count_of(found, kind)
+            for ordinal in now..std.num.max(now, accidents.lengths.lookup((country, kind)) ?? 0) { accidents.book.take_out(accident_key(country, kind, ordinal)) }
+            let _ = accidents.lengths.insert((country, kind), now)
+        }
+    }
+}
+priv fn accident_key(country: u32, kind: u8, ordinal: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64()).shl(33).bit_or(uint.U128.from_u64(kind.to_u64() << 32 | ordinal.to_u64())) }
+fn Accidents.tell(mut accidents: Accidents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow> { accidents.book.tell(.NavalAccidentReports, stretch, at, if why.is_some() { why } else { accidents.why }) }
+fn Accidents.missed(mut accidents: Accidents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow> { accidents.book.missed(.NavalAccidentReports, stretch, at, why) }

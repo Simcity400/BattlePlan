@@ -1,4 +1,7 @@
 /// What the counters of fleets and task forces on the map show, where each task force goes and when it can be there (Rust: `naval_counters.rs`).
+///
+/// **Kept over the hours:** the regions of each fleet's missions; the numbers of regions, the places of provinces and what their terrain does; the admiral of a fleet, and what countries and admirals add to speed and range. The last
+/// four lie with the readers of `pkg/engine`, which ask here whether somebody wrote to an object. **Kept within a capture:** each modifier's meaning, the weather of a region, each reference that a task force in port names.
 namespace collector.naval.counters
 
 pub const TABLES: [record.tables.Table; 4] = [.TaskForceCounterInputs, .FleetCounterInputs, .TaskForceMapMotion, .TaskForceMissions]
@@ -17,8 +20,36 @@ pub struct Tables {
 pub struct Counters {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv found: engine.ship.FleetCounters
+    priv went: engine.ship.CounterWalk
+    priv motion: engine.ship.MapMotionCollector
+    priv motion_went: engine.memory.Outcome
+    priv missions: engine.ship.MissionCollector
+    priv missions_went: engine.memory.Outcome
+    /// The regions of the fleets of the last walk, by reference, and the look as of which all of them stand.
+    priv areas: Map<u64, FleetAreas>
+    priv looked: u32
+    priv world: u64
+    priv held: TellHeld
 }
-pub fn Counters.new() -> Counters { sys.missing() }
+/// `numbers` is missing when they couldn't be read. Then they are read again.
+priv struct FleetAreas { pointer: u64, numbers: Option<Vec<u32>> }
+/// What the last hour told.
+priv struct TellHeld {
+    task_forces: collector.projection.Held<bool>
+    fleets: collector.projection.Held<bool>
+    motion: collector.projection.Held<bool>
+    missions: collector.projection.Held<bool>
+}
+priv fn TellHeld.new() -> TellHeld { TellHeld { task_forces: collector.projection.Held.new(), fleets: collector.projection.Held.new(), motion: collector.projection.Held.new(), missions: collector.projection.Held.new() } }
+priv fn not_read() -> engine.memory.Outcome { .Unavailable("naval counters not captured this hour") }
+
+pub fn Counters.new() -> Counters {
+    Counters {
+        withheld: collector.memory.Withheld.nothing(), found: engine.ship.FleetCounters {}, went: engine.ship.CounterWalk { fleets: not_read(), task_forces: not_read() }, motion: engine.ship.MapMotionCollector.new(), motion_went: not_read()
+        missions: engine.ship.MissionCollector.new(), missions_went: not_read(), areas: Map.new(), looked: 0, world: 0, held: TellHeld.new()
+    }
+}
 
 /// Behind the closed gate. `sees_map_edits`: the family `building_changes` stands, whose hook tells when somebody edits the map (`world_inputs.is_map_stable`); without it places and terrains are read at every hour. `eta_refusal`: why
 /// the time of arrival can't be worked out with this build of the game (`collector.workers.content.eta_refusal`); it costs that one column of TaskForceMapMotion and no row. `fleet_leaders`: the watch that is touched by a fleet's
@@ -26,9 +57,124 @@ pub fn Counters.new() -> Counters { sys.missing() }
 ///
 /// **Cost,** while the game waits: for each task force about 300 bytes, its name, its way, where its supply comes from and the regions of its mission, 64 task forces at a time; for each fleet 48 bytes and the regions of its missions
 /// when they were touched. The modifiers of a country or an admiral only when they were touched.
-pub fn Counters.read(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Counters.read(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let withheld = std.mem.replace(mut counters.withheld, collector.memory.Withheld.nothing())
+    // One walk reads all four tables, and its time stands with the first.
+    times.timed(.TaskForceCounterInputs, { mut _times => withheld.reading(.TaskForceCounterInputs, { => counters.walk(at, sees_map_edits, eta_refusal, fleet_leaders) }) })
+    counters.withheld = move withheld
+}
+priv fn Counters.walk(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch) needs { collector.core.Reading } {
+    let world: Option<u64> = if collector.observe.changes.world_inputs.is_map_stable(sees_map_edits) { .Some(at.world) } else { .None }
+    let guard: Result<(), engine.memory.Refused> = if eta_refusal is .Some(why) { .Err(engine.memory.Refused { why: why.clone() }) } else { .Ok(()) }
+    if counters.world != at.world { counters.areas.clear() }
+    // Each goes along with the walk by itself, so they lie apart as long as it lasts.
+    let found = std.mem.replace(mut counters.found, engine.ship.FleetCounters {})
+    let motion = std.mem.replace(mut counters.motion, engine.ship.MapMotionCollector.new())
+    let missions = std.mem.replace(mut counters.missions, engine.ship.MissionCollector.new())
+    let areas = std.mem.replace(mut counters.areas, Map.new())
+    let looked = counters.looked
+    let port = std.mem.replace(mut found.port, .None) ?? engine.ship.TaskForcePortMissionCollector.new()
+    port.begin(at.hour)
+    found.port = .Some(move port)
+    motion.begin(at.game, .Some(at.hour), guard, world)
+    missions.begin(at.game, world)
+    let went = engine.ship.Fleet.walk_counters(at.game, mut found, { task, id =>
+        missions.visit(task, id)
+        motion.visit(task, id, { address => collector.observe.changes.leaders.MODIFIER_TREES.stamp(address) }, { fleet => fleet_leaders.stamp(fleet) })
+    }, { _fleet => true }, { fleet, id, regions, _mark =>
+        if !areas_stand(areas, fleet, id, looked) {
+            let read = try engine.ship.Fleet.read_mission_regions(regions)
+            let numbers: Option<Vec<u32>> = if read is .Ok(all) { .Some(all.clone()) } else { .None }
+            let _ = areas.insert(id, FleetAreas { pointer: fleet, numbers: move numbers })
+        }
+    })
+    let walk_error: Option<str> = if went.task_forces is .Unavailable(why) { .Some(why.clone()) } else { .None }
+    counters.motion_went = motion.finish(walk_error, { address => collector.observe.changes.leaders.MODIFIER_TREES.stamp(address) })
+    counters.missions_went = missions.finish(walk_error)
+    if went.fleets is .Rows(_) {
+        if areas.len() != found.fleets.len() { drop_gone(mut areas, found.fleets) }
+        counters.looked = at.look
+    } else {
+        areas.clear()
+        counters.looked = 0
+    }
+    counters.world = at.world
+    counters.went = move went
+    counters.found = move found
+    counters.motion = move motion
+    counters.missions = move missions
+    counters.areas = move areas
+}
+/// Whether the regions of a fleet are known, and nobody has touched them since they were read.
+priv fn areas_stand(areas: Map<u64, FleetAreas>, fleet: u64, id: u64, looked: u32) -> bool needs { collector.timing.Marking } {
+    if looked == 0 || !areas.contains(id) { return false }
+    let is_known = if areas.get_view(id) is .Some(known) { known.pointer == fleet && known.numbers.is_some() } else { false }
+    is_known && collector.observe.changes.fleets.FLEET_REGIONS.is_same(fleet, looked)
+}
+/// Only what this walk has met stands as of its look.
+priv fn drop_gone(mut areas: Map<u64, FleetAreas>, fleets: [engine.ship.FleetCounterRow]) {
+    let met: Set<u64> = Set.new()
+    for fleet in fleets { let _ = met.insert(fleet.id) }
+    let all = areas.keys()
+    for id in all { if !met.contains(id) { let _ = areas.remove(id) } }
+}
+
 /// The gate is open again. A row is made only when something in it differs from the hour before.
-pub fn Counters.tell(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn Counters.missed(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
-pub fn Counters.settled(mut counters: Counters) { sys.missing() }
-pub fn Counters.forget(mut counters: Counters) { sys.missing() }
+pub fn Counters.tell(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = at.hour
+    // Out of the way, so that what was read can be looked at while what was told changes.
+    let held = std.mem.replace(mut counters.held, TellHeld.new())
+    let tables = Tables {
+        task_forces: times.timed(.TaskForceCounterInputs, { mut _times => held.task_forces.tell_noted(stretch.at(.TaskForceCounterInputs, hour), counters.went.task_forces, counters.found.task_forces, { one, mut lists =>
+            note_counter(one, counters.found, mut lists)
+            (uint.U128.from_u64(one.id), .Some(true))
+        }, { one => counter_row(one, counters.found) }) })
+        fleets: times.timed(.FleetCounterInputs, { mut _times => held.fleets.tell_noted(stretch.at(.FleetCounterInputs, hour), counters.went.fleets, counters.found.fleets, { one, mut lists =>
+            counters.note_fleet(one, mut lists)
+            (uint.U128.from_u64(one.id), .Some(true))
+        }, { one => counters.fleet_row(one) }) })
+        motion: times.timed(.TaskForceMapMotion, { mut _times => single_forces(held.motion.tell_noted(stretch.at(.TaskForceMapMotion, hour), counters.motion_went, counters.motion.rows, { one, mut lists =>
+            note_motion(one, counters.motion.paths, mut lists)
+            (uint.U128.from_u64(one.id), .Some(true))
+        }, { one => motion_row(one, counters.motion.paths) })) })
+        missions: times.timed(.TaskForceMissions, { mut _times => held.missions.tell_noted(stretch.at(.TaskForceMissions, hour), counters.missions_went, counters.missions.rows, { one, mut lists =>
+            lists.numbers([one.owner.to_i64(), one.current_region.to_i64()])
+            lists.ids(collector.naval.stretch_of(counters.missions.regions, [one.regions_start, one.regions_len]))
+            (uint.U128.from_u64(one.id), .Some(true))
+        }, { one => record.tables.domains.weather.TaskForceMissionRow { task_force: one.id, owner: one.owner, current_region: one.current_region, regions: collector.naval.stretch_of(counters.missions.regions, [one.regions_start, one.regions_len]).to_vec() } }) })
+    }
+    counters.held = move held
+    tables
+}
+/// Rust's words for a task force that two fleets have in their lists.
+priv fn single_forces(move told: collector.projection.Told<record.tables.domains.weather.TaskForceMapMotionRow>) -> collector.projection.Told<record.tables.domains.weather.TaskForceMapMotionRow> {
+    if told is .Unavailable(why) && why == collector.projection.DUPLICATE { return .Unavailable("task force appears in more than one fleet roster") }
+    told
+}
+
+pub fn Counters.missed(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    let hour = at.hour
+    counters.clear()
+    Tables {
+        task_forces: counters.held.task_forces.missed(.TaskForceCounterInputs, stretch.at(.TaskForceCounterInputs, hour), at.is_forced, why)
+        fleets: counters.held.fleets.missed(.FleetCounterInputs, stretch.at(.FleetCounterInputs, hour), at.is_forced, why)
+        motion: counters.held.motion.missed(.TaskForceMapMotion, stretch.at(.TaskForceMapMotion, hour), at.is_forced, why)
+        missions: counters.held.missions.missed(.TaskForceMissions, stretch.at(.TaskForceMissions, hour), at.is_forced, why)
+    }
+}
+/// What is kept stands as of its look, whatever became of the frame, so there is nothing to do.
+pub fn Counters.settled(mut counters: Counters) { let _ = counters }
+pub fn Counters.forget(mut counters: Counters) {
+    counters.clear()
+    counters.motion.forget()
+    counters.missions.forget()
+    counters.areas.clear()
+    counters.looked = 0
+    counters.held = TellHeld.new()
+}
+/// What was read of one hour never counts for another.
+priv fn Counters.clear(mut counters: Counters) {
+    counters.went = engine.ship.CounterWalk { fleets: not_read(), task_forces: not_read() }
+    counters.motion_went = not_read()
+    counters.missions_went = not_read()
+}

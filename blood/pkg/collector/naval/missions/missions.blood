@@ -1,5 +1,7 @@
 /// The missions of the task forces: what each finds and raids, who is registered in which region, what countries, admirals and officers add to it, and the mines and accidents of every navy (Rust: `naval_mission_inputs.rs`,
 /// `naval_escort_trees.rs`, `naval_mines.rs`, `naval_accidents.rs`, `naval_map_changes.rs`, `country_naval_movement_inputs.rs`).
+///
+/// `census.blood` has the task forces, `ledgers.blood` the navies, `family.blood` the countries with their admirals and officers, `rows.blood` the rows of the first two.
 namespace collector.naval.missions
 
 pub const TABLES: [record.tables.Table; 8] = [
@@ -9,15 +11,15 @@ pub const TABLES: [record.tables.Table; 8] = [
 pub struct Tables {
     /// Task forces that patrol, raid, escort or strike. (nobody)
     pub task_forces: collector.projection.Told<record.tables.domains.naval.NavalMissionTaskForceRow>
-    /// Who is registered in a region, by country. (the hooks of `mission_changes`, navy by navy; the two sums of a region nobody)
+    /// Who is registered in a region, by country. (`LEDGERS` of `collector.naval.changes`, navy by navy; the two sums of a region nobody)
     pub ledgers: collector.projection.Told<record.tables.domains.naval.NavalMissionLedgerRow>
     /// (`leaders.MODIFIER_TREES` of `collector.observe.changes`, together with the country's task forces, their officers and its supply hubs, which are compared at every hour)
     pub countries: collector.projection.Told<record.tables.domains.naval.NavalMissionCountryRow>
     /// (the same)
     pub commanders: collector.projection.Told<record.tables.domains.naval.NavalMissionCommanderRow>
-    /// (the hooks of `mission_changes`: a 24th of a navy's regions at a time, for so the game lets mines decay)
+    /// (`MINES` of `collector.naval.changes`: a 24th of a navy's regions at a time, for so the game lets mines decay)
     pub mines: collector.projection.Told<record.tables.domains.naval.NavalRegionalMineRow>
-    /// (the hooks of `mission_changes`, navy by navy)
+    /// (`ACCIDENTS` of `collector.naval.changes`, navy by navy)
     pub accidents: collector.projection.Told<record.tables.domains.naval.NavalAccidentReportRow>
     /// The other task forces of a fleet that patrols. (nobody)
     pub ranges: collector.projection.Told<record.tables.domains.naval.NavalMissionTaskForceRow>
@@ -28,21 +30,202 @@ pub struct Tables {
 pub struct Missions {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    /// Not a map recording.
+    priv is_full: bool
+    priv census: Census
+    /// How many of `census.forces` are on a mission of their own, and how many behind them go along with a patrol.
+    priv sailing: u64
+    priv companions: u64
+    priv went: Went
+    priv ledgers: Ledgers
+    priv mines: Mines
+    priv accidents: Accidents
+    priv family: Family
+    priv held: TellHeld
 }
-/// A map recording has neither `ranges` nor `patrols`. The task forces behind them are looked at all the same, for they decide whose modifiers stand in `countries`.
-pub fn Missions.new(mode: record.file.CaptureMode) -> Missions { sys.missing() }
+/// How the reading of the hour went. `has_met_all`: the walk has met every task force, whatever became of those on a mission.
+struct Went { task_forces: engine.memory.Outcome, has_met_all: bool, navies: Option<str>, ledgers: engine.memory.Outcome, ranges: engine.memory.Outcome, patrols: engine.memory.Outcome }
+priv fn Went.nowhere(why: str) -> Went {
+    Went { task_forces: .Unavailable(why.clone()), has_met_all: false, navies: .Some(why.clone()), ledgers: .Unavailable(why.clone()), ranges: .Unavailable(why.clone()), patrols: .Unavailable(why.clone()) }
+}
+priv const NOT_READ: str = "naval missions not captured this hour"
+/// What the last hour told.
+priv struct TellHeld {
+    task_forces: collector.projection.Held<ForceNote>
+    ledgers: collector.projection.Held<bool>
+    ranges: collector.projection.Held<ForceNote>
+    patrols: collector.projection.Held<PatrolNote>
+}
+priv fn TellHeld.new() -> TellHeld { TellHeld { task_forces: collector.projection.Held.new(), ledgers: collector.projection.Held.new(), ranges: collector.projection.Held.new(), patrols: collector.projection.Held.new() } }
 
-/// Behind the closed gate. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
+/// A map recording has neither `ranges` nor `patrols`. The task forces behind them are looked at all the same, for they decide whose modifiers stand in `countries`.
+pub fn Missions.new(mode: record.file.CaptureMode) -> Missions {
+    Missions {
+        withheld: collector.memory.Withheld.nothing(), is_full: mode == .Full, census: Census.new(), sailing: 0, companions: 0, went: Went.nowhere(NOT_READ), ledgers: Ledgers.new(), mines: Mines.new(), accidents: Accidents.new()
+        family: Family.new(), held: TellHeld.new()
+    }
+}
+
+/// Behind the closed gate.
 ///
 /// **Cost,** while the game waits: the head of every task force, 80 bytes; about 700 bytes, its officers and the weather of its region for one on such a mission; and of every navy 60 bytes. Of ledgers, mines and accidents only what
 /// was touched. For every country with a task force its hubs and officers are compared, and its modifiers read when they differ or were touched. In a quiet hour the task forces make up nearly all of it.
-pub fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
-/// The gate is open again. A row is made only when something in it differs from the hour before; of ledgers, mines, accidents, countries and commanders only those that were read are looked at. Rust makes all rows anew at every hour.
-pub fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let withheld = std.mem.replace(mut missions.withheld, collector.memory.Withheld.nothing())
+    missions.clear()
+    let found = times.timed(.NavalMissionTaskForces, { mut _times => withheld.reading(.NavalMissionTaskForces, { => missions.walk(at.game) }) })
+    match found {
+        .Ok(countries) => missions.read_rest(at, countries, mut withheld, mut times)
+        .Err(refusal) => {
+            missions.went = Went.nowhere(refusal.why)
+            missions.family.skip(at)
+        }
+    }
+    missions.withheld = move withheld
+}
+/// Meets every task force. Without the countries there is no table at all.
+priv fn Missions.walk(mut missions: Missions, game: u64) -> Result<engine.country.CountryReader, engine.memory.Refused> needs { engine.memory.Game } {
+    let found = try engine.country.CountryReader.new(game)
+    if found is .Ok(countries) {
+        let walked = try missions.census.walk(countries)
+        missions.sailing = missions.census.forces.len()
+        missions.went.has_met_all = walked.is_ok()
+        if walked.is_ok() { walked = try missions.census.read_weather(game) }
+        missions.went.task_forces = outcome_of(walked, missions.sailing)
+    }
+    found
+}
+priv fn outcome_of(read: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if read is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(rows) } }
+
+priv fn Missions.read_rest(mut missions: Missions, at: collector.observe.events.market.At, countries: engine.country.CountryReader, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let listed = times.timed(.NavalMissionLedgers, { mut _times => withheld.reading(.NavalMissionLedgers, { => try navies_of(countries, at.game) }) })
+    let navies: Vec<Navy> = []
+    match move listed {
+        .Ok(all) => {
+            navies = all
+            missions.went.navies = .None
+        }
+        .Err(refusal) => missions.went.navies = .Some(refusal.why.clone())
+    }
+    if missions.went.navies.is_none() {
+        times.timed(.NavalRegionalMines, { mut _times => withheld.reading(.NavalRegionalMines, { => missions.mines.read(at, navies) }) })
+        times.timed(.NavalAccidentReports, { mut _times => withheld.reading(.NavalAccidentReports, { => missions.accidents.read(at, navies) }) })
+    }
+    times.timed(.NavalMissionLedgers, { mut _times => withheld.reading(.NavalMissionLedgers, { => missions.read_ledgers(at, navies) }) })
+    times.timed(.NavalDominanceTaskForceRanges, { mut _times => withheld.reading(.NavalDominanceTaskForceRanges, { => missions.read_ranges(at.game, countries) }) })
+    times.timed(.NavalPatrolMissionInputs, { mut _times => withheld.reading(.NavalPatrolMissionInputs, { => missions.read_patrols(at.game, countries) }) })
+    if missions.went.task_forces is .Rows(_) {
+        times.timed(.NavalMissionCountries, { mut _times => withheld.reading(.NavalMissionCountries, { => missions.family.read_countries(at, missions.census, navies) }) })
+        times.timed(.NavalMissionCommanders, { mut _times => withheld.reading(.NavalMissionCommanders, { => missions.family.read_commanders(missions.census) }) })
+    } else { missions.family.skip(at) }
+}
+priv fn Missions.read_ledgers(mut missions: Missions, at: collector.observe.events.market.At, navies: [Navy]) needs { engine.memory.Game, collector.timing.Marking } {
+    let missing: Option<str> = missions.went.navies.clone()
+    if missing.is_none() && !missions.went.has_met_all { missing = .Some("naval mission ledger census truncated") }
+    if missing is .Some(why) {
+        missions.ledgers.forget()
+        missions.went.ledgers = .Unavailable(why.clone())
+        return
+    }
+    let read = try missions.ledgers.read(at, navies, missions.census)
+    missions.went.ledgers = outcome_of(read, missions.ledgers.rows.len())
+}
+/// Why nobody can say who goes along with a patrol or who is registered, if so.
+priv fn Missions.missing_sources(missions: Missions, no_ledgers: str, no_census: str) -> Option<engine.memory.Outcome> {
+    if !(missions.went.ledgers is .Rows(_)) { return .Some(.Unavailable(no_ledgers.clone())) }
+    if !(missions.went.task_forces is .Rows(_)) { return .Some(.Unavailable(no_census.clone())) }
+    .None
+}
+priv fn Missions.read_ranges(mut missions: Missions, game: u64, countries: engine.country.CountryReader) needs { engine.memory.Game } {
+    let missing = missions.missing_sources("naval dominance sibling ranges require complete mission ledgers", "naval dominance sibling range census incomplete")
+    if missing is .Some(outcome) {
+        missions.went.ranges = outcome.clone()
+        return
+    }
+    let read = try missions.census.read_ranges(countries, game, missions.ledgers.everybody)
+    missions.companions = missions.census.forces.len() - missions.sailing
+    missions.went.ranges = outcome_of(read, missions.companions)
+}
+/// Everybody in a register, and whose convoys are escorted.
+priv fn Missions.read_patrols(mut missions: Missions, game: u64, countries: engine.country.CountryReader) needs { engine.memory.Game } {
+    let missing = missions.missing_sources("naval patrol source inputs require complete mission ledgers", "naval patrol source census incomplete")
+    if missing is .Some(outcome) { missions.went.patrols = outcome.clone() } else {
+        let read = try missions.census.read_patrols(countries, game, missions.ledgers.everybody)
+        missions.went.patrols = outcome_of(read, missions.census.patrols.len())
+    }
+    if missions.went.ledgers is .Rows(_) {
+        let read = try missions.census.read_escorted(countries, missions.ledgers)
+        if read is .Err(_) { missions.census.escorted.clear() }
+    }
+}
+
+/// The gate is open again. A row is made only when something in it differs from the hour before; of mines, accidents, countries and commanders only those that were read are looked at. Rust makes all rows anew at every hour.
+pub fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = at.hour
+    // Out of the way, so that what was read can be looked at while what was told changes.
+    let held = std.mem.replace(mut missions.held, TellHeld.new())
+    let companions = missions.sailing + missions.companions
+    let no_family: Option<str> = if missions.went.task_forces is .Unavailable(why) { .Some(why.clone()) } else { .None }
+    let no_navies = missions.went.navies.clone()
+    times.timed(.NavalMissionCountries, { mut _times => missions.family.take_over() })
+    let tables = Tables {
+        task_forces: times.timed(.NavalMissionTaskForces, { mut _times => held.task_forces.tell_noted(stretch.at(.NavalMissionTaskForces, hour), missions.went.task_forces, missions.census.forces[..missions.sailing], { one, mut lists =>
+            let note = missions.census.note_force(one, mut lists)
+            (uint.U128.from_u64(one.row.id), .Some(note))
+        }, { one => missions.census.force_row(one) }) })
+        ledgers: times.timed(.NavalMissionLedgers, { mut _times => held.ledgers.tell_noted(stretch.at(.NavalMissionLedgers, hour), missions.went.ledgers, missions.ledgers.rows, { one, mut lists =>
+            missions.ledgers.note(one, mut lists)
+            (one.key(), .Some(true))
+        }, { one => missions.ledgers.row_of(one) }) })
+        countries: times.timed(.NavalMissionCountries, { mut _times => missions.family.tell_countries(stretch, at, no_family) })
+        commanders: times.timed(.NavalMissionCommanders, { mut _times => missions.family.tell_commanders(stretch, at, no_family) })
+        mines: times.timed(.NavalRegionalMines, { mut _times => missions.mines.tell(stretch, at, no_navies) })
+        accidents: times.timed(.NavalAccidentReports, { mut _times => missions.accidents.tell(stretch, at, no_navies) })
+        ranges: if missions.is_full { times.timed(.NavalDominanceTaskForceRanges, { mut _times => held.ranges.tell_noted(stretch.at(.NavalDominanceTaskForceRanges, hour), missions.went.ranges, missions.census.forces[missions.sailing..companions], { one, mut lists =>
+            let note = missions.census.note_force(one, mut lists)
+            (uint.U128.from_u64(one.row.id), .Some(note))
+        }, { one => missions.census.force_row(one) }) }) } else { .NotRead }
+        patrols: if missions.is_full { times.timed(.NavalPatrolMissionInputs, { mut _times => held.patrols.tell_noted(stretch.at(.NavalPatrolMissionInputs, hour), missions.went.patrols, missions.census.patrols, { one, mut lists =>
+            let note = missions.census.note_patrol(one, mut lists)
+            (uint.U128.from_u64(one.id), .Some(note))
+        }, { one => missions.census.patrol_row(one) }) }) } else { .NotRead }
+    }
+    missions.held = move held
+    tables
+}
 /// The countries whose rows `countries` and `commanders` have in this hour, for the table `SliceReads`: the family "naval_missions" of `collector.workers.owners.sliced`. Stands from `read` to the next `read`.
 ///
 ///     for country in missions.selection().read_owners() { .. }
-pub fn Missions.selection(missions: Missions) -> view collector.workers.owners.Selection from { missions } { sys.missing() }
-pub fn Missions.missed(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
-pub fn Missions.settled(mut missions: Missions) { sys.missing() }
-pub fn Missions.forget(mut missions: Missions) { sys.missing() }
+pub fn Missions.selection(missions: Missions) -> view collector.workers.owners.Selection from { missions } { missions.family.selection }
+pub fn Missions.missed(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    let hour = at.hour
+    missions.clear()
+    missions.family.skip(at)
+    Tables {
+        task_forces: missions.held.task_forces.missed(.NavalMissionTaskForces, stretch.at(.NavalMissionTaskForces, hour), at.is_forced, why)
+        ledgers: missions.held.ledgers.missed(.NavalMissionLedgers, stretch.at(.NavalMissionLedgers, hour), at.is_forced, why)
+        countries: missions.family.tell_countries(stretch, at, .Some(why.clone()))
+        commanders: missions.family.tell_commanders(stretch, at, .Some(why.clone()))
+        mines: missions.mines.missed(stretch, at, why)
+        accidents: missions.accidents.missed(stretch, at, why)
+        ranges: if missions.is_full { missions.held.ranges.missed(.NavalDominanceTaskForceRanges, stretch.at(.NavalDominanceTaskForceRanges, hour), at.is_forced, why) } else { .NotRead }
+        patrols: if missions.is_full { missions.held.patrols.missed(.NavalPatrolMissionInputs, stretch.at(.NavalPatrolMissionInputs, hour), at.is_forced, why) } else { .NotRead }
+    }
+}
+/// What is kept stands as of its look, whatever became of the frame, so there is nothing to do.
+pub fn Missions.settled(mut missions: Missions) { let _ = missions }
+pub fn Missions.forget(mut missions: Missions) {
+    missions.clear()
+    missions.ledgers.forget()
+    missions.mines.forget()
+    missions.accidents.forget()
+    missions.family.forget()
+    missions.held = TellHeld.new()
+}
+/// What was read of one hour never counts for another.
+priv fn Missions.clear(mut missions: Missions) {
+    missions.census.clear()
+    missions.sailing = 0
+    missions.companions = 0
+    missions.went = Went.nowhere(NOT_READ)
+}

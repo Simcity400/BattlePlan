@@ -11,7 +11,7 @@ priv fn row(id: u64, number: u64, merged: bool, transient: bool, combat_created_
 test "a result knows its battle, and one that was over at once knows when it was born" {
     provide { collector.memory.Keeping, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
         let sources = Sources.new(.Some(5))?
-        let events = [born(1, 0x10, true), made(2, 0x10, IS_PORT_STRIKE), made(3, 0x20, IS_REGISTERED | IS_MERGED), born(4, 0x30, false), made(5, 0x30, IS_REGISTERED)]
+        let events: Vec<collector.core.Event> = [born(1, 0x10, true), made(2, 0x10, IS_PORT_STRIKE), made(3, 0x20, IS_REGISTERED | IS_MERGED), born(4, 0x30, false), made(5, 0x30, IS_REGISTERED)]
         assert sources.play(events, HOUR) == .Ok([row(6, 2, false, true, .Some(100)), row(7, 3, true, false, .None), row(8, 5, false, false, .Some(100))])
         // The frame was lost. Its events come again, and only the new one is a row.
         events.push(made(6, 0x40, IS_REGISTERED))
@@ -22,20 +22,20 @@ test "a result knows its battle, and one that was over at once knows when it was
     }
 }
 
+/// Why these events give no rows. The hour after it is told, and its first row has the first number.
+priv fn refused_hour(events: [collector.core.Event]) -> str needs { collector.memory.Keeping, exe.sites.Sites } fails { engine.memory.Refused } {
+    let sources = Sources.new(.None)?
+    let heard = sources.play(events, HOUR)
+    assert sources.play([made(10, 0x20, IS_REGISTERED)], HOUR) is .Ok(rows) && rows.len() == 1 && rows[0].id == 1
+    if heard is .Err(refusal) { refusal.why.clone() } else { "" }
+}
 test "an hour that doesn't fit together isn't told, and the next one is" {
     provide { collector.memory.Keeping, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
-        let number: u64 = 1
-        for (events, reason) in [
-            ([made(1, 0x10, IS_PORT_STRIKE)], "naval result sources unregistered source without transient witness")
-            ([born(2, 0x10, false), made(3, 0x10, IS_PORT_STRIKE)], "naval result sources unregistered source without transient witness")
-            ([born(4, 0x10, true), made(5, 0x10, 0)], "naval result sources unregistered source without transient witness")
-            ([born(6, 0x10, true), made(7, 0x10, IS_REGISTERED)], "naval result sources registered source has conflicting birth witness")
-        ] {
-            let sources = Sources.new(.None)?
-            assert sources.play(events, HOUR) is .Err(refusal) && refusal.why == reason
-            assert sources.play([made(10 + number, 0x20, IS_REGISTERED)], HOUR) is .Ok(rows) && rows.len() == 1 && rows[0].id == 1
-            number += 1
-        }
+        let no_witness = "naval result sources unregistered source without transient witness"
+        assert refused_hour([made(1, 0x10, IS_PORT_STRIKE)])? == no_witness
+        assert refused_hour([born(2, 0x10, false), made(3, 0x10, IS_PORT_STRIKE)])? == no_witness
+        assert refused_hour([born(4, 0x10, true), made(5, 0x10, 0)])? == no_witness
+        assert refused_hour([born(6, 0x10, true), made(7, 0x10, IS_REGISTERED)])? == "naval result sources registered source has conflicting birth witness"
         let sources = Sources.new(.None)?
         let one = [made(1, 0x20, IS_REGISTERED)]
         assert sources.play(one, collector.observe.changes.HourOfEvents { is_hooked: false, ..HOUR }) is .Err(refusal) && refusal.why == "naval result sources hooks unavailable (see status unhooked)"
@@ -74,7 +74,8 @@ test "from the hooks to the row" {
         assert hear(.Constructor, call(.NavalCombatConstructor, callers[4].at, COMBAT, 0)) && hear(.New, call(.NavalResultNew, 0, RESULT, COMBAT))
         let told = collector.observe.events.notes.Told.taken()
         let sources = Sources.new(.None)?
-        assert sources.play([event(i + 1, told[i]) for i in 0..told.len()], HOUR) == .Ok([record.tables.domains.weather.NavalResultSourceRow { id: 1, game_hour: 100, result: 77, combat: INVALID, merged: false, transient: true, combat_created_hour: .Some(100) }])
+        let events: Vec<collector.core.Event> = [event(i + 1, told[i]) for i in 0..told.len()]
+        assert sources.play(events, HOUR) == .Ok([record.tables.domains.weather.NavalResultSourceRow { id: 1, game_hour: 100, result: 77, combat: INVALID, merged: false, transient: true, combat_created_hour: .Some(100) }])
         // Somebody else makes a battle, and a result is none.
         for (spot, one, reason) in [
             (Spot.Constructor, call(.NavalCombatConstructor, 5, COMBAT, 0), "naval result sources unknown constructor caller"), (Spot.Merge, call(.NavalResultMerge, 0, COMBAT, COMBAT), "naval source object identity mismatch")
@@ -108,10 +109,10 @@ priv fn results() -> collector.naval.MadeGame {
     game.pointers(places[0] + engine.naval.NavalCombatResults.FIRST_SIDE.offset + 0x20, 0x41000, [SHIP])
     game
 }
-priv fn hour(mut history: History, game: collector.naval.MadeGame, number: i32) -> Tables needs { std.sys.Clock } {
+priv fn hour(mut history: History, game: collector.naval.MadeGame, number: i32) -> Tables needs { std.sys.Clock, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
     let times = collector.timing.TableTimes.new()
     let at = collector.naval.made_hour(number, 1)
-    provide { engine.memory.Memory.Recorded(game.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+    provide { engine.memory.Memory.Recorded(game.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
         history.read(at, [], HOUR, mut times)
         let tables = history.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
         history.settled()
@@ -119,7 +120,7 @@ priv fn hour(mut history: History, game: collector.naval.MadeGame, number: i32) 
     }
 }
 test "a result whose headquarters can't be read goes alone, and one that is as it was isn't told again" {
-    provide { std.sys.Clock.Live } {
+    provide { std.sys.Clock.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
         let history = History.new(.None, .Full)?
         let game = results()
         let first = hour(mut history, game, 1)
