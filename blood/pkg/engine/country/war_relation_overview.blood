@@ -279,7 +279,7 @@ priv fn rate(countries: CountryReader, view_of: Option<engine.memory.Country>, i
     }
 }
 
-priv const OVERVIEW_DIPLOMACY: DiplomacyWords = DiplomacyWords { unreadable: OVERVIEW_FIELD, null: OVERVIEW_TABLE, withheld: OVERVIEW_TABLE, table_unreadable: OVERVIEW_TABLE, table: OVERVIEW_TABLE, owner_unreadable: OVERVIEW_FIELD, owner: "war overview diplomacy owner mismatch" }
+priv const OVERVIEW_DIPLOMACY: DiplomacyWords = DiplomacyWords { unreadable: OVERVIEW_FIELD, null: OVERVIEW_TABLE, withheld: OVERVIEW_TABLE, table: OVERVIEW_TABLE, owner_unreadable: OVERVIEW_FIELD, owner: "war overview diplomacy owner mismatch" }
 /// Whether the player's country and this one are subject and overlord, either way.
 priv fn is_subject_of(countries: CountryReader, viewed: engine.memory.Country, target: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     if viewed.canonical_slot == target.canonical_slot { return false }
