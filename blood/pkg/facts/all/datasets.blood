@@ -131,8 +131,10 @@ fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
 /// What `Dataset.columns` reads, for one of these datasets.
 priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if dataset.columns() is .Some(lines) { lines.reads() } else { [] } }
 
-/// Whose row it is that has this key, by the country's slot, or nothing where rows belong to no country.
-pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+/// Whose row it is, by the country's slot, or nothing where rows belong to no country. A key that has no room for the slot may be told
+/// apart by the row's ids or by one of its figures.
+pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) -> Option<u32> {
+    let key = answer.keys[row]
     match dataset {
         .ProductionLines => .Some(key.high.to_u32())
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
@@ -259,6 +261,13 @@ pub enum OverTime {
     Columns(Box<facts.kit.ColumnLines>)
     /// They are worked out hour by hour (`facts.sweep.Drawing`): a new case of `AnyDrawing`.
     Drawn(AnyDrawing)
+    /// They rest on what was found in each run and on what the line brought into it: `Dataset.put_found_lines`.
+    Found
+}
+/// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
+/// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
+pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, first: i32, last: i32, mut out: facts.kit.Points) needs { facts.kit.Content } {
+    match dataset { _ => { let _ = (found.run, entry.lost, last); out.hour = first; out.start_over() } }
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)

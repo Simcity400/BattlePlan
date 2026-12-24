@@ -70,6 +70,8 @@ struct Block {
     extras: Vec<Extra>
     /// The first is that of its first hour.
     lights: Vec<LightFrom>
+    /// When a chart showed it last.
+    used: u64
 }
 @derive(Copy)
 struct StepFigures { first: i64, last: i64, min: i64, max: i64 }
@@ -131,13 +133,15 @@ pub struct Lines {
     open_for: record.hour.Held
     /// Something could not be read. It may be there the next time, so nothing of this is kept then.
     lost: bool
+    /// Counts the questions.
+    asked: u64
     pub reasons: Vec<str>
     /// By shift and then by their place.
     blocks: Vec<Block>
     began: i32
 }
 fn Lines.nothing(hour: i32) -> Lines {
-    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, reasons: [], blocks: [], began: 0 }
+    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, asked: 0, reasons: [], blocks: [], began: 0 }
 }
 /// The place of the first block that does not come before this one.
 priv fn Lines.block_from(lines: Lines, at: i64, shift: u32) -> u64 { lines.blocks.view_of().partition_point({ block => block.shift < shift || (block.shift == shift && block.at < at) }) }
@@ -145,13 +149,14 @@ fn Lines.has_block(lines: Lines, at: i64, shift: u32) -> bool {
     let place = lines.block_from(at, shift)
     place < lines.blocks.len() && lines.blocks[place].at == at && lines.blocks[place].shift == shift
 }
-/// Takes in whole steps that were drawn. Their reasons get the numbers that they have here.
-fn Lines.take_blocks(mut lines: Lines, move points: Points) {
+/// Takes in whole steps that were drawn, from block `from` on. Their reasons get the numbers that they have here.
+fn Lines.take_blocks(mut lines: Lines, move points: Points, from: i64) {
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
     lines.lost = lines.lost || points.lost
-    for block in move points.into_blocks() {
+    for block in move points.into_blocks(from) {
         for extra in mut block.extras { if extra.why != NO_REASON { extra.why = numbers[extra.why.to_u64()] } }
         for held in mut block.lights { held.light = held.light.renumbered(numbers) }
+        block.used = lines.asked
         lines.put_block(move block)
     }
 }
@@ -159,13 +164,23 @@ priv fn Lines.put_block(mut lines: Lines, move block: Block) {
     let place = lines.block_from(block.at, block.shift)
     lines.blocks.insert(place, move block) catch { _ => assert false }
 }
-/// Lets go of blocks that are far from what is shown: another length of steps than the next ones, or more than a chart's length away.
-fn Lines.drop_far(mut lines: Lines, frame: Frame) {
+/// Notes which blocks a frame shows, and lets go of those that were shown longest ago: as many steps stay as four such charts have.
+fn Lines.keep_near(mut lines: Lines, frame: Frame) {
+    lines.asked += 1
     let across = (frame.shift + BLOCK_STEPS).to_i64()
     let (low, high) = (frame.first.to_i64() >> across, frame.last.to_i64() >> across)
-    let length = high - low + 1
-    lines.blocks.retain { block =>
-        if block.shift == frame.shift { block.at >= low - length && block.at <= high + length } else { block.shift + 2 >= frame.shift && block.shift <= frame.shift + 2 }
+    let total: u64 = 0
+    for block in mut lines.blocks {
+        if block.shift == frame.shift && block.at >= low && block.at <= high { block.used = lines.asked }
+        total += block.steps
+    }
+    let room = 4 * ((high - low + 1).to_u64() << BLOCK_STEPS.to_u64())
+    while total > room {
+        let oldest: u64 = 0
+        for at in 0..lines.blocks.len() { if lines.blocks[at].used < lines.blocks[oldest].used { oldest = at } }
+        if lines.blocks[oldest].used == lines.asked { return }
+        total -= lines.blocks[oldest].steps
+        let _ = lines.blocks.remove(oldest) catch { _ => return }
     }
 }
 priv fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
@@ -212,7 +227,7 @@ priv fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Bloc
     keys.sort()
     keys.dedup()
     let up = (shift - fine[0].shift).to_i64()
-    let block = Block { at, shift, first, steps: if end > first { (end - first).to_u64() } else { 0 }, keys: [], figures: [], flags: [], extras: [], lights }
+    let block = Block { at, shift, first, steps: if end > first { (end - first).to_u64() } else { 0 }, keys: [], figures: [], flags: [], extras: [], lights, used: 0 }
     let absent = Sum.held(.Absent)
     for key in keys {
         let places: Vec<Option<u64>> = [own.line(key) for own in fine]
@@ -231,12 +246,18 @@ priv fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Bloc
     }
     block
 }
+/// Lets go of everything that was read, for the next question to read it anew. What is shown goes with it.
+fn Lines.forget(mut lines: Lines) {
+    lines.blocks.clear()
+    lines.open_for = no_hour(lines.hour)
+}
 /// Takes in hours that were drawn one by one.
-fn Lines.take_open(mut lines: Lines, move points: Points) {
+fn Lines.take_open(mut lines: Lines, mut points: Points) {
+    points.settle_single()
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
     lines.lost = lines.lost || points.lost
-    lines.lights = [LightFrom { hour: held.hour, light: held.light.renumbered(numbers) } for held in points.lights]
-    lines.open_for = record.hour.Held { from: points.first, until: points.last.saturating_add(1) }
+    lines.lights = [LightFrom { hour: held.hour, light: held.light.renumbered(numbers) } for held in points.lights_from(points.single_from, points.last.to_i64() + 1)]
+    lines.open_for = record.hour.Held { from: points.single_from, until: points.last.saturating_add(1) }
     let order: Vec<u64> = [line for line in 0..points.keys.len()]
     order.sort_by_key { line => points.keys[line] }
     lines.open = [OpenLine { key: points.keys[line], changes: [Change { hour: change.hour, reading: change.reading.renumbered(numbers) } for change in points.changes[line]] } for line in order if !points.changes[line].is_empty()]

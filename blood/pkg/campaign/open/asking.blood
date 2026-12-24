@@ -37,7 +37,8 @@ priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails {
 /// question as a whole: whoever asked opens the recording again.
 pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
     let held: view record.hour.Line = campaign.lines[line]
-    facts.all.charts(campaign.recording, campaign.kept, held, questions.lines, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
+    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, held, questions.lines, brought, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) } }
     out.pages.truncate(questions.pages.len())
     if questions.rows.is_empty() { out.of.clear(); return }
@@ -52,6 +53,19 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: fac
         let own = answered_by(held, held.stretch_at(questions.rows[place].hour ?? hour) ?? 0)
         out.of[place].answer.held = out.of[place].answer.held.and(own)
     }
+}
+/// By stretch: what the line has brought there, for a dataset whose lines rest on findings.
+priv fn Campaign.entries_of(campaign: Campaign, line: u64, dataset: facts.all.Dataset) -> Vec<Option<u64>> {
+    if !(dataset.over_time() is .Found) { return [] }
+    [campaign.entry(campaign.lines[line].id, stretch, dataset) for stretch in 0..campaign.lines[line].stretches.len()]
+}
+/// How many rows of a log are found under each value of an indexed column at an hour of a line, by value.
+pub fn Campaign.count_log(campaign: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, column: u8) -> Vec<(u64, u64)> { facts.all.count_log(campaign.found, campaign.lines[line], dataset, column, hour) }
+/// Tables as they stand at an hour of a line, for a window that shows something no dataset tells. `tables`: what this gave before, or
+/// `Tables.none()`. Fails like `answers`.
+pub fn Campaign.tables(campaign: Campaign, line: u64, hour: i32, fields: [facts.kit.Field], mut tables: facts.kit.Tables) needs { record.file.Reading, std.tasks.Tasks } fails { NoAnswer } {
+    let at = placed(campaign.lines[line], hour)?
+    tables.bring(campaign.recording, campaign.kept, facts.kit.wanted(fields), at) catch { why => fail NoAnswer.Rewritten(why) }
 }
 /// The hours for which the line asks this run. Behind them another one answers.
 fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {
