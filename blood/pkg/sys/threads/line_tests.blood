@@ -37,7 +37,8 @@ test "who was told to stop waits no more" {
         let stop: Mutex<Stop> = Mutex.new<Stop>(Stop.new())
         let said = scope {
             let stopping = fork {
-                let _ = try std.tasks.sleep(std.time.millis(20))
+                // Not before the other one listens for it.
+                while stop.with({ mut stop => stop.waiting.is_empty() }) {}
                 say(stop)
             }
             let said = heard.next(.Some(stop))

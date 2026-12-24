@@ -67,6 +67,8 @@ def client_seen(name, ask):
     if got:
         rights.GetTokenInformation(token, 9, ctypes.byref(level), 4, ctypes.byref(moved))
     rights.RevertToSelf()
+    # The whole question, so that hanging up comes after it and not in the middle.
+    kernel.ReadFile(pipe, room, int.from_bytes(room.raw[:4], "little"), ctypes.byref(moved), None)
     for one in (token, pipe):
         kernel.CloseHandle(one)
     out = ran.communicate(timeout=60)[0].decode().replace("\r\n", "\n").split("\n")
