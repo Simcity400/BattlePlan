@@ -7,6 +7,7 @@ const BRANCH_IF: u32 = 250
 const LOOP: u32 = 246
 const CHOICE: u32 = 247
 const PHI: u32 = 245
+const SWITCH: u32 = 251
 priv const ALL_TRUE: u32 = 155
 
 fn Edit.count_rounds(mut edit: Edit) fails { ShaderFault } {
@@ -38,6 +39,8 @@ priv fn Edit.count_loop(mut edit: Edit, function: u64, head: u32, i: u64) fails 
     let words = own.view_of()[1..].to_vec()
     // A loop of one block goes round from what is its second one now.
     if again == head { words[1] = body }
+    // The translator never says whether to unroll. With the word that HLSL's `[loop]` leaves here an NVIDIA card gave other last bits.
+    words[2] = 0
     put(mut edit.code, LOOP, words)
     put(mut edit.code, BRANCH, [ask])
     put(mut edit.code, LABEL, [ask])

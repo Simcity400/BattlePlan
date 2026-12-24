@@ -128,8 +128,9 @@ pub fn depth_of(state: content.gui.pdxshader.DepthStencilState, raster: content.
     (out, state.stencil_ref)
 }
 
-/// Which side of a triangle is its front, and which is left out.
-pub fn faces_of(state: content.gui.pdxshader.RasterizerState) -> (wgpu.FrontFace, wgpu.CullMode) {
+/// Which side of a triangle is its front, and which is left out. No card is asked to draw the edges of triangles alone.
+pub fn faces_of(state: content.gui.pdxshader.RasterizerState) -> (wgpu.FrontFace, wgpu.CullMode) fails { ShaderFault } {
+    if state.fill_mode != 2 { fail ShaderFault { why: "the file has its triangles drawn as wires, which no card is asked for" } }
     (if state.front_ccw { .Ccw } else { .Cw }, match state.cull_mode {
         1 => .Front
         2 => .Back
