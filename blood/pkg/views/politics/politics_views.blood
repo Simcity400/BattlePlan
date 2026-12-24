@@ -1,0 +1,147 @@
+/// The widgets about politics: twenty views of sixteen kinds.
+///
+/// In a frame: nothing while the answers stand, but for charts, which go on with the hour, and for what is counted from the hour itself: the
+/// days that are left of a focus or a decision, until an election, and since an event fired.
+namespace views.politics
+
+@derive(Copy, Eq)
+pub enum PoliticsView {
+    CommandPower, Stability, StabilityFactors, RulingParty, BalanceOfPower, NextElections, GovernmentsInExile, PoliticalSpending, CommandSpending
+    SpendingRing, SpendingParts, SpendingMosaic, NationalFocus, NationalSpirits, SpiritHistory, IdeaTimeline, Decisions, EventChoices, EventFeed, EventFeedCards
+}
+pub const POLITICS_VIEWS: [PoliticsView; 20] = [
+    .CommandPower, .Stability, .StabilityFactors, .RulingParty, .BalanceOfPower, .NextElections, .GovernmentsInExile, .PoliticalSpending, .CommandSpending
+    .SpendingRing, .SpendingParts, .SpendingMosaic, .NationalFocus, .NationalSpirits, .SpiritHistory, .IdeaTimeline, .Decisions, .EventChoices, .EventFeed, .EventFeedCards
+]
+
+pub fn PoliticsView.sheet(view: PoliticsView) -> views.shared.Sheet {
+    match view {
+        .CommandPower => command_power_sheet()
+        .Stability => stability_sheet()
+        .StabilityFactors => stability_factors_sheet()
+        .RulingParty => ruling_party_sheet()
+        .BalanceOfPower => balance_of_power_sheet()
+        .NextElections => next_elections_sheet()
+        .GovernmentsInExile => governments_in_exile_sheet()
+        .PoliticalSpending => spending_table_sheet(.Political)
+        .CommandSpending => spending_table_sheet(.Command)
+        .SpendingRing => spending_breakdown_sheet(.Ring)
+        .SpendingParts => spending_breakdown_sheet(.Parts)
+        .SpendingMosaic => spending_breakdown_sheet(.Mosaic)
+        .NationalFocus => national_focus_sheet()
+        .NationalSpirits => national_spirits_sheet()
+        .SpiritHistory => spirit_history_sheet()
+        .IdeaTimeline => idea_timeline_sheet()
+        .Decisions => decisions_sheet()
+        .EventChoices => event_choices_sheet()
+        .EventFeed => event_feed_sheet(.Day)
+        .EventFeedCards => event_feed_sheet(.Cards)
+    }
+}
+/// What is about one country is asked for its slots alone, and what only a chart of one country shows is not asked while it shows several.
+pub fn PoliticsView.ask(view: PoliticsView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .CommandPower => { let _ = asks.lines(.Politics(.CommandPower), views.shared.chart_reach(options, on.room)) }
+        .Stability => ask_stability(options, on, mut asks)
+        .StabilityFactors => { let _ = asks.rows_of_country(.Politics(.StabilityParts), options, on) }
+        .RulingParty => ask_ruling_party(options, on, mut asks)
+        .BalanceOfPower => {
+            let _ = asks.lines(.Politics(.PowerBalance), views.shared.chart_reach(options, on.room))
+            let _ = asks.rows(.Politics(.PowerBalance))
+        }
+        .NextElections => { let _ = asks.rows(.Politics(.Elections)) }
+        .GovernmentsInExile => { let _ = asks.rows(.Politics(.Exiles)) }
+        .PoliticalSpending => { let _ = asks.rows_of_country(.PowerSpending { currency: .Political }, options, on) }
+        .CommandSpending => { let _ = asks.rows_of_country(.PowerSpending { currency: .Command }, options, on) }
+        .SpendingRing | .SpendingParts | .SpendingMosaic => { let _ = asks.rows_of_country(.PowerSpending { currency: chosen_currency(options) }, options, on) }
+        .NationalFocus => { let _ = asks.rows_of_country(.Politics(.Focus), options, on) }
+        .NationalSpirits => { let _ = asks.rows_of_country(.Politics(.ActiveIdeas), options, on) }
+        .SpiritHistory => {
+            let _ = asks.spans(.Politics(.Ideas))
+            let _ = asks.rows(.Politics(.IdeaNames))
+        }
+        .IdeaTimeline => {
+            let _ = asks.spans(.Politics(.Ideas))
+            let _ = asks.rows(.Politics(.IdeaNames))
+            let _ = asks.rows(.Politics(.IdeaCategories))
+        }
+        .Decisions => { let _ = asks.page(.Decisions, decisions_page(options, on)) }
+        .EventChoices => { let _ = asks.page(.EventChoices, choices_page(options, on)) }
+        .EventFeed | .EventFeedCards => ask_feed(options, on, mut asks)
+    }
+}
+pub fn PoliticsView.make(view: PoliticsView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .CommandPower => .Chart(Box.new(command_power(options, on, mut work)?))
+        .Stability => .Chart(Box.new(stability(options, on, mut work)?))
+        .StabilityFactors => .Bars(Box.new(stability_factors(options, on, mut work)?))
+        .RulingParty => .Chart(Box.new(ruling_party(options, on, mut work)?))
+        .BalanceOfPower => .Chart(Box.new(balance_of_power(options, on, mut work)?))
+        .NextElections => .Table(Box.new(next_elections(options, on, mut work)?))
+        .GovernmentsInExile => .Table(Box.new(governments_in_exile(options, on, mut work)?))
+        .PoliticalSpending => .Table(Box.new(spending_table(.Political, options, on, mut work)?))
+        .CommandSpending => .Table(Box.new(spending_table(.Command, options, on, mut work)?))
+        .SpendingRing => .Breakdown(Box.new(spending_breakdown(.Ring, options, on, mut work)?))
+        .SpendingParts => .Breakdown(Box.new(spending_breakdown(.Parts, options, on, mut work)?))
+        .SpendingMosaic => .Breakdown(Box.new(spending_breakdown(.Mosaic, options, on, mut work)?))
+        .NationalFocus => .Card(Box.new(national_focus(options, on, mut work)?))
+        .NationalSpirits => .Card(Box.new(national_spirits(options, on, mut work)?))
+        .SpiritHistory => .Timeline(Box.new(spirit_history(options, on, mut work)?))
+        .IdeaTimeline => .Timeline(Box.new(idea_timeline(options, on, mut work)?))
+        .Decisions => .Table(Box.new(decisions_table(options, on, mut work)?))
+        .EventChoices => .Table(Box.new(choices_table(options, on, mut work)?))
+        .EventFeed => .Table(Box.new(event_feed(.Day, options, on, mut work)?))
+        .EventFeedCards => .Table(Box.new(event_feed(.Cards, options, on, mut work)?))
+    }
+}
+
+fn toggle_option(name: str, label: str, is_on: bool) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default: is_on } } }
+fn choice_option(name: str, label: str, choices: [(str, str)]) -> views.shared.Offer {
+    views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: [(choice.0.clone(), choice.1.clone()) for choice in choices], default: choices[0].0.clone() } }
+}
+fn country_prompt(words: str) -> Option<views.shared.Prompt> { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: words.clone() }) }
+
+const UNREASONED: str = "The recording gives no reason."
+const NOT_A_READING: str = "The log holds no reading here"
+/// Words of the app itself.
+fn own_words(words: str) -> value.Value<value.Text> { value.text_or(.Some(words.clone()), value.Reason.of(widget.table.NO_NAME)) }
+/// The words of a text, "" where there are none.
+fn words_of(text: value.Value<value.Text>) -> str { if text.measured() is .Some(own) { own.text().to_owned() } else { "" } }
+/// A reason, also for something that gives a blank one.
+fn reason_of(why: str) -> value.Reason { value.Reason.of(if game.text.trim(why).is_empty() { UNREASONED } else { why }) }
+/// `Focus: ` before a name; what is said of the name stays.
+fn titled(prefix: str, name: value.Value<value.Text>) -> value.Value<value.Text> { if name.measured() is .Some(own) { value.relabelled(name, "$prefix${own.text()}") } else { name.clone() } }
+/// Every row of an answer.
+fn every_row(answer: facts.kit.Answer) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len()] }
+/// A text of names where a log or a card has one, or `why`.
+fn text_or(names: facts.kit.Names, column: u64, place: u64, why: str) -> value.Value<value.Text> { views.shared.text_at(names, column, place, why) }
+
+/// The figure of a row that is known for certain.
+fn exact_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<value.number.Fixed> {
+    if answer.is_nothing(column, row) { return .None }
+    let told = answer.figure(column, row)
+    if told is .Known(own) { .Some(own) } else { .None }
+}
+/// The same cut to a whole number.
+fn whole_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { if exact_at(answer, column, row) is .Some(own) { whole_of(own) } else { .None } }
+fn whole_of(amount: value.number.Fixed) -> Option<i64> {
+    let whole: Option<i64> = try amount.trunc().to_i64()
+    whole
+}
+/// An hour that a row tells, whatever is said about it.
+fn hour_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> {
+    if answer.is_nothing(column, row) { return .None }
+    let amount = answer.figure(column, row).figure()?
+    let whole = whole_of(amount)?
+    if whole < std.i32.MIN.to_i64() || whole > std.i32.MAX.to_i64() { .None } else { .Some(whole.to_i32()) }
+}
+/// A figure in hundred thousandths, or nothing where it is finer or too large.
+fn raw_of(amount: value.number.Fixed) -> Option<i64> {
+    if amount.scale() > 5 { return .None }
+    let raw: Option<i64> = try amount.units().wrapping_mul(value.number.power_of_ten(5 - amount.scale())).to_i64()
+    raw
+}
+/// The day of an hour, counted like the game's; also for hours before the first.
+fn day_of(hour: i64) -> i64 { if hour >= 0 { hour / HOURS_A_DAY } else { 0 - (HOURS_A_DAY - 1 - hour) / HOURS_A_DAY } }
+const HOURS_A_DAY: i64 = 24
+fn days_text(days: i64) -> str { value.format.counted(days, "day", "days") }

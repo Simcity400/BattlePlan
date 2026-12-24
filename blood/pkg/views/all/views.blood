@@ -4,28 +4,33 @@ namespace views.all
 @derive(Copy, Eq)
 pub enum AnyView {
     Shared(views.shared.SharedView)
+    Politics(views.politics.PoliticsView)
 }
 
 pub fn every_view() -> Vec<AnyView> {
     let all: Vec<AnyView> = []
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
+    for view in views.politics.POLITICS_VIEWS { all.push(.Politics(view)) }
     all
 }
 pub fn AnyView.sheet(view: AnyView) -> views.shared.Sheet {
     match view {
         .Shared(own) => own.sheet()
+        .Politics(own) => own.sheet()
     }
 }
 /// What the view wants to know at the hour of `on` with these options.
 pub fn AnyView.ask(view: AnyView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     match view {
         .Shared(own) => own.ask(options, on, mut asks)
+        .Politics(own) => own.ask(options, on, mut asks)
     }
 }
 /// The picture out of the answers (`views.shared.made` calls it).
 pub fn AnyView.make(view: AnyView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     match view {
         .Shared(own) => own.make(options, on, mut work)?
+        .Politics(own) => own.make(options, on, mut work)?
     }
 }
 /// The view that a page names, or nothing when the app has it no longer.

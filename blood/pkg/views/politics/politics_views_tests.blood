@@ -1,0 +1,105 @@
+/// The political views: that each is declared well, and what they work out of spans, figures and words. Expected values follow from the Rust
+/// app's own rules, worked out by hand.
+namespace views.politics
+
+const BEGIN: i32 = 43_800_000
+priv fn amount(units: i64, decimals: u8) -> value.Value<value.number.Fixed> {
+    let own: Option<value.number.Fixed> = try value.number.Fixed.from_i64(units, decimals)
+    if own is .Some(told) { .Known(told) } else { value.not_recorded(value.Reason.of("no figure")) }
+}
+/// A figure in hundred thousandths, or why there is none.
+priv fn told(own: value.Value<value.number.Fixed>) -> str { if own.figure() is .Some(known) { "${raw_of(known) ?? 0}" } else if own.reason() is .Some(why) { why.text().to_owned() } else { "" } }
+priv fn word(own: value.Value<value.Text>) -> str {
+    match own {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, .. } => "~${text.text()}"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+priv fn stay(slot: u32, first: i32, last: i32) -> views.shared.CountryStay { views.shared.CountryStay { slot, first, last } }
+priv fn idea_span(slot: u64, idea: u64, id: i64, start: i32, end: Option<i32>, held_before: bool) -> facts.kit.Span { facts.kit.Span { key: (slot << 32) | idea, lane: slot, id, start, end, held_before, unseen: false } }
+
+test "every political view is declared well and has a name of its own" {
+    let met: Set<str> = Set.new()
+    for view in POLITICS_VIEWS {
+        let sheet = view.sheet()
+        assert (sheet.fault() ?? "") == "" && met.insert("${sheet.kind}/${sheet.view}")
+    }
+    for name in ["stability/factors", "political-power-spending-breakdown/mosaic", "event-feed/default", "event-feed/cards", "idea-timeline/default", "command-power-spending/default"] { assert met.contains(name) }
+    // What nobody chose yet: which kinds the feed shows, and what the breakdown counts.
+    let feed = views.shared.Options.defaults(PoliticsView.EventFeed.sheet().offers)
+    assert chosen_kinds(feed) == facts.politics.FeedKinds.usual() && !feed.toggle(views.shared.ONE_COUNTRY)
+    assert chosen_currency(views.shared.Options.defaults(PoliticsView.SpendingRing.sheet().offers)) == .Political
+}
+
+test "a stretch of an idea is cut to the hours in which the country had the slot" {
+    let spans = [idea_span(1, 7, 0, BEGIN, .Some(BEGIN + 50), true), idea_span(1, 8, 13, BEGIN + 20, .None, false), idea_span(2, 9, 0, BEGIN, .None, false), idea_span(1, 5, 0, BEGIN + 30, .Some(BEGIN + 30), true)]
+    let held = clipped(spans, [stay(1, BEGIN, BEGIN + 40), stay(2, BEGIN + 41, BEGIN + 100)], BEGIN, BEGIN + 100)
+    assert [(own.run.idea, own.start - BEGIN, if own.end is .Some(end) { end - BEGIN } else { -1 }) for own in held] == [(7u32, 0, 40), (8, 20, 40), (5, 30, 30), (9, 41, -1)]
+    // Held before the recording, seen to begin, held already behind a gap, and there when the country came into the slot.
+    assert held[0].since == .HeldBefore && held[1].since == .Seen && held[2].since == .By && held[3].since == .Seen
+    assert held[1].run.character == .Some(12) && held[0].id == "${(1u64 << 32) | 7}@$BEGIN#0"
+    // A window that begins later cuts what began before it.
+    let late = clipped(spans, [stay(1, BEGIN + 45, BEGIN + 100)], BEGIN + 45, BEGIN + 100)
+    assert late.len() == 2 && late[0].start == BEGIN + 45 && late[0].since == .HeldBefore && late[0].end == .Some(BEGIN + 50) && late[1].end is .None
+}
+test "gaps that touch are one, and those before the window are left out" {
+    let gap = { first: i32, last: Option<i32> => widget.chart.DarkSpan { first, last, kind: .Gap, reason: value.Reason.of("no session") } }
+    let shown = merged([gap(BEGIN + 60, .Some(BEGIN + 70)), gap(BEGIN, .Some(BEGIN + 5)), gap(BEGIN + 8, .Some(BEGIN + 30)), gap(BEGIN + 31, .Some(BEGIN + 40)), gap(BEGIN + 90, .None)], BEGIN + 10)
+    assert [(own.first - BEGIN, if own.last is .Some(last) { last - BEGIN } else { -1 }) for own in shown] == [(10, 40), (60, 70), (90, -1)]
+}
+priv fn seat_of(character: Option<u32>, start: i32, end: Option<i32>) -> HeldSpan { HeldSpan { run: facts.politics.IdeaRun { slot: 1, idea: 1, character }, start, end, since: .Seen, until: .Seen, id: "$start", look: .None } }
+test "an advisor comes back to his seat, others take the first free one, and too many get seats of their own" {
+    let held = [seat_of(.Some(4), 0, .Some(10)), seat_of(.Some(5), 0, .Some(8)), seat_of(.Some(5), 20, .None), seat_of(.Some(6), 21, .None), seat_of(.Some(7), 22, .None)]
+    let seats = seated(held, [0, 1, 2, 3, 4], 2)
+    assert [seat.held for seat in seats] == [[0u64, 3], [1, 2], [4]]
+}
+test "the second line of a spirit says when it began or ended" {
+    let own = seat_of(.None, BEGIN, .None)
+    let kind = own_words("National spirit")
+    let day = value.date.format_day(BEGIN)
+    assert spirit_line(kind, own) is .Some((active, hour)) && word(active) == "Active since $day" && hour == .Some(BEGIN)
+    assert spirit_line(kind, HeldSpan { since: .HeldBefore, ..own }) is .None
+    assert spirit_line(kind, HeldSpan { since: .By, ..own }) is .Some((seen, _)) && word(seen) == "First seen $day, after a gap"
+    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), ..own }) is .Some((ended, over)) && word(ended) == "Ended ${value.date.format_day(BEGIN + 24)}" && over == .Some(BEGIN + 24)
+    assert spirit_line(kind, HeldSpan { end: .Some(BEGIN + 23), until: .Unseen, ..own }) is .Some((lost, _)) && word(lost) == "Last recorded $day"
+    assert spirit_line(value.not_recorded(value.Reason.of("no content")), own) is .Some((why, none)) && word(why) == "no content" && none is .None
+}
+
+test "a term is told by whole days, and never as more than all of it" {
+    let (last, next) = (amount(BEGIN.to_i64(), 0), amount(BEGIN.to_i64() + 2_400, 0))
+    let (served, left) = term_and_days(last, next, BEGIN + 605)
+    assert told(served) == "2500000" && told(left) == "7500000"
+    let (over, none) = term_and_days(last, next, BEGIN + 9_000)
+    assert told(over) == "10000000" && told(none) == "0"
+    assert told(term_and_days(next, last, BEGIN).0) == VOTED_BACKWARDS
+    let (missing, days) = term_and_days(value.not_recorded(value.Reason.of("unset")), next, BEGIN)
+    assert told(missing) == "unset" && told(days) == "10000000"
+    assert told(term_and_days(last, value.not_applicable(value.Reason.of("no cache")), BEGIN).1) == "no cache"
+}
+test "a share of the spending is rounded and says when the whole is known in part" {
+    assert told(share_of_spending(amount(1, 5), amount(3, 5))) == "33333" && told(share_of_spending(amount(0, 5), amount(3, 5))) == "0"
+    assert told(share_of_spending(amount(1, 5), amount(0, 5))) == "Nothing was spent, so there is no share to take"
+    let whole = value.part(value.number.Fixed.integer(200), value.Reason.of("late"), .AtLeast)
+    let share = share_of_spending(amount(50, 0), whole)
+    assert told(share) == "25000" && share is .Part { bound: .Partial, .. }
+    assert told(share_of_spending(amount(1, 5), value.not_recorded(value.Reason.of("no whole")))) == "no whole"
+    assert spending_summary(amount(1_250_000, 5), .Some(amount(3_149_999, 5)), .Some(amount(60_000, 5)), power_look(.Command)) == "13 CP spent · 31 CP gained · 1 CP lost at the cap"
+    assert spending_summary(amount(0, 5), .None, .Some(amount(60_000, 5)), power_look(.Political)) == "0 PP spent"
+}
+
+test "an event's choice is told by its letter, and time by whole days" {
+    let (letter, option) = (own_words("B"), own_words("We shall see"))
+    assert word(lettered(letter, option)) == "B · We shall see" && word(lettered(value.not_recorded(value.Reason.of("no letter")), option)) == "We shall see"
+    assert word(lettered(letter, value.not_recorded(value.Reason.of("no words")))) == "~B"
+    let waiting = value.not_applicable(value.Reason.of(facts.politics.AWAITING))
+    assert word(stand_words(.Awaiting(.None), waiting)) == facts.politics.AWAITING && word(stand_words(.Offers(value.not_applicable(value.Reason.of(facts.politics.NO_OPTIONS))), waiting)) == "No choice offered"
+    let day = value.date.format_day(BEGIN + 96)
+    assert expiry(BEGIN + 96, BEGIN + 1) == "$day · in 4 days" && expiry(BEGIN + 96, BEGIN + 95) == "$day · in 1 day" && expiry(BEGIN + 96, BEGIN + 119) == "$day · today" && expiry(BEGIN + 96, BEGIN + 120) == "$day · at the next daily check"
+    assert day_of(-1) == -1 && day_of(-24) == -1 && day_of(-25) == -2 && day_of(23) == 0 && day_of(24) == 1
+}
+test "the picture of an event is a sprite's name or why there is none" {
+    assert shown_picture(.None) == .Err("This event names no picture") && shown_picture(.Some(value.Art.missing("Poland", "not read"))) == .Err("not read")
+    assert shown_picture(.Some(facts.shared.sprite("GFX_report_event_007", "Report"))) == .Ok("GFX_report_event_007")
+    assert shown_picture(.Some(facts.shared.flag(["GER"], "Germany"))) == .Err("The event's picture Germany is no sprite")
+}

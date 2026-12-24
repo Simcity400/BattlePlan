@@ -1,0 +1,226 @@
+/// The four charts of this family: command power, stability and war support, the parties of a country, and its balance of power.
+///
+/// In a frame: the lines go on (`views.shared.chart_of`), and the marks above them are put together out of answers that are there. Only what lies in the
+/// hours of the country is looked at.
+namespace views.politics
+
+priv const CEILING_OPTION: str = "ceiling"
+priv const AREA_OPTION: str = "area"
+fn command_power_sheet() -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [
+        views.shared.countries_option(), views.shared.country_option(), views.shared.window_option(views.shared.WHOLE_TIME), toggle_option(CEILING_OPTION, "Maximum", true)
+        toggle_option(AREA_OPTION, "Area Fill", true), views.shared.end_labels_option(), views.shared.decimals_option()
+    ]
+    for end in views.shared.plain_axis_options() { offers.push(end) }
+    for own in [views.shared.log_scale_option(), views.shared.legend_option(), views.shared.hidden_option()] { offers.push(own) }
+    views.shared.Sheet { kind: "command-power", view: "default", title: "Command Power", label: "Lines", family: .Chart, offers, prompt: country_prompt("Choose a country to see its command power.") }
+}
+/// A line for each country with its ceiling beside it. The ground is filled while there is one country.
+fn command_power(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let drawn: Vec<(u32, widget.chart.Role)> = [(0, .Primary)]
+    if options.toggle(CEILING_OPTION) { drawn.push((1, .Ceiling)) }
+    let look = views.shared.ChartLook { measure: "Command Power", format: views.shared.chosen_decimals(options, views.shared.DECIMALS), scale: .Decimal(5), absent: facts.politics.COMMAND_ABSENT, steps: true }
+    let is_area = options.toggle(AREA_OPTION) && options.countries(views.shared.COUNTRIES).len() < 2
+    let parts = views.shared.PartsLook { names: .Pictured([("GFX_command_power", .Series(0))]), area: is_area, drawn }
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .PartsOfEach(parts) }, 0, [], mut work)?
+}
+
+priv const STABILITY_LINE: str = "stability"
+priv const WAR_SUPPORT_LINE: str = "warSupport"
+priv const SCALE_OPTION: str = "scale"
+priv const ZOOMED: str = "zoom"
+priv const BOTH_OFF: str = "Both lines are switched off in the settings."
+const STABILITY_PROMPT: str = "Choose a country to see its stability and war support."
+const STABILITY_TITLE: str = "Stability & War Support"
+const STABILITY_ICON: str = "GFX_stability_icon"
+const WAR_SUPPORT_ICON: str = "GFX_war_support_icon"
+/// The place of a part that no line has: nothing is drawn, and the chart still has its hours.
+priv const NO_PART: u32 = std.u32.MAX
+fn stability_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "stability", view: "default", title: STABILITY_TITLE, label: "Lines", family: .Chart
+        offers: [
+            views.shared.countries_option(), views.shared.country_option(), views.shared.window_option(views.shared.WHOLE_TIME), toggle_option(STABILITY_LINE, "Stability", true)
+            toggle_option(WAR_SUPPORT_LINE, "War Support", true), choice_option(SCALE_OPTION, "Scale", [("fixed", "0–100%"), (ZOOMED, "Zoom")]), views.shared.legend_option(), views.shared.hidden_option()
+        ]
+        prompt: country_prompt(STABILITY_PROMPT)
+    }
+}
+/// The questions: rows 0 to 3 are parties, idea names, focuses and names of factions, histories 0 and 1 ideas and factions.
+fn ask_stability(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.lines(.Politics(.Stability), views.shared.chart_reach(options, on.room))
+    let .Some(tag) = options.single_country() else { return }
+    ask_government_marks(tag, on, mut asks)
+    let _ = asks.rows(.Politics(.IdeaNames))
+    let _ = asks.rows_of(.Politics(.Focus), facts.kit.Which.countries(views.shared.slots_ever(on.tenures, tag)))
+    let _ = asks.spans(.Politics(.Ideas))
+    ask_factions(mut asks)
+}
+fn stability(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (has_stability, has_support) = (options.toggle(STABILITY_LINE), options.toggle(WAR_SUPPORT_LINE))
+    let drawn: Vec<(u32, widget.chart.Role)> = []
+    if has_stability { drawn.push((0, .Primary)) }
+    if has_support { drawn.push((1, .Comparison)) }
+    if drawn.is_empty() { drawn.push((NO_PART, .Primary)) }
+    let marks = stability_marks(options, on, work.lines(0)?.frame.first, mut work)?
+    let look = views.shared.ChartLook {
+        measure: STABILITY_TITLE, format: .RecordedPercent(0), scale: .Decimal(3), absent: "Stability was not recorded for this country at this hour", steps: true
+        axis: if options.choice(SCALE_OPTION) == ZOOMED { .Fitted } else { .Fixed { min: 0, max: 100_000 } }
+    }
+    let parts = views.shared.PartsLook { names: .Pictured([(STABILITY_ICON, .Series(0)), (WAR_SUPPORT_ICON, .Series(1))]), area: true, drawn }
+    let chart = views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .PartsOfEach(parts), opens: factors_of_one(options) }, 0, [marks], mut work)?
+    if !has_stability && !has_support { chart.spec.empty = .Some(value.body.Empty { label: BOTH_OFF.clone() }) }
+    chart
+}
+/// A click on an hour opens what stability is made of, while the chart is about one country.
+priv fn factors_of_one(options: views.shared.Options) -> Option<widget.core.Sibling> {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if chosen.len() > 1 { return .None }
+    .Some(widget.core.Sibling { view: "factors", options: [(views.shared.COUNTRY.clone(), tag.clone()) for tag in chosen] })
+}
+
+fn ruling_party_sheet() -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [views.shared.country_option()]
+    for own in views.shared.area_options() { offers.push(own) }
+    offers.push(views.shared.legend_option())
+    offers.push(views.shared.hidden_option())
+    views.shared.Sheet { kind: "ruling-party", view: "default", title: "Ruling Party", label: "Lines", family: .Chart, offers, prompt: country_prompt("Choose a country to see its ruling party and popularity.") }
+}
+/// The questions: rows 0 are the parties, rows 1 the leaders, history 0 the ruling parties, page 0 the changes of government.
+fn ask_ruling_party(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.lines(.Politics(.Parties), views.shared.chart_reach(options, on.room))
+    ask_government_marks(options.single_country() ?? "", on, mut asks)
+    let _ = asks.rows(.Politics(.CountryLeaders))
+    let _ = asks.spans(.Politics(.RulingParty))
+}
+/// The popularity of all parties of the country on top of each other, up to a whole.
+fn ruling_party(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let first = work.lines(0)?.frame.first
+    let marks = views.shared.Markers { markers: [], gaps: [] }
+    if MarkedCountry.of(options, on, first, mut work) is .Some(country) { marks = government_marks(country, .Some(0), on, mut work)? }
+    let look = views.shared.ChartLook { measure: "Party Popularity", format: .RecordedPercent(2), scale: .Decimal(5), absent: facts.politics.PARTY_ABSENT, steps: true, unit: .Some("Popularity") }
+    let parts = views.shared.PartsLook { names: .Rows { ask: 0, otherwise: .None }, form: .Stacked, area: true }
+    let chart = views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Parts(parts) }, 0, [marks], mut work)?
+    chart.spec.summary = leader_line(options, on, mut work)?
+    chart.spec.ruled = true
+    chart.spec.soft = true
+    chart.spec.axis.full = .Some(value.number.Fixed.integer(100))
+    chart
+}
+/// The leader, his ideology and the ruling party as they are now, or nothing while none of them is known.
+priv fn leader_line(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let .Some(tag) = options.single_country() else { return .None }
+    let row: Option<u32> = .None
+    if work.answer_or_why(1) is .Ok(answer) {
+        for slot in on.world.slots(tag) {
+            if row is .Some(_) { break }
+            if answer.keys.find_index({ key => key.high == slot.to_u64() }) is .Some(at) { row = .Some(at.to_u32()) }
+        }
+    }
+    let .Some(own) = row else { return .None }
+    work.has_countries(on)
+    let names = views.shared.Work.names(on, mut work, 1, [own])?
+    let words: Vec<str> = []
+    for text in [facts.politics.LEADER_NAME, facts.politics.LEADER_IDEOLOGY, facts.politics.LEADER_PARTY] {
+        if names.texts[text][0] is .Some(told) && told.measured() is .Some(said) { words.push(said.text().to_owned()) }
+    }
+    if words.is_empty() { .None } else { .Some(std.text.join(words, " · ")) }
+}
+
+priv const LEAST_BALANCE: i64 = -100_000
+priv const MOST_BALANCE: i64 = 100_000
+fn balance_of_power_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "balance-of-power", view: "default", title: "Balance Of Power", label: "Lines", family: .Chart
+        offers: [views.shared.country_option(), views.shared.legend_option(), views.shared.hidden_option()], prompt: country_prompt("Choose a country to see its balance of power.")
+    }
+}
+priv fn balance_look() -> views.shared.ChartLook {
+    views.shared.ChartLook {
+        measure: "Balance Of Power", format: .Number(value.format.NumberFormat { decimals: 2, signed: true }), scale: .Decimal(5), absent: facts.politics.BALANCE_ABSENT, steps: true
+        axis: .Fixed { min: LEAST_BALANCE, max: MOST_BALANCE }
+    }
+}
+priv fn balance_lines() -> views.shared.LinesLook { views.shared.LinesLook { of: .Parts(views.shared.PartsLook { names: .Rows { ask: 0, otherwise: .None } }) } }
+/// The line of the balance between its two sides. Its ranges are bands, and the one it stands in is told in the head.
+fn balance_of_power(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let chart = views.shared.chart_of(on, options, balance_look(), balance_lines(), 0, [], mut work)?
+    let told = balance_told(chart, on, mut work)?
+    if told.lack is .Some(why) { chart = views.shared.chart_of(on, options, balance_look(), balance_lines(), 0, [views.shared.no_markers(work.lines(0)?.frame.first, why)], mut work)? }
+    if told.line is .Some(line) { dress_balance(mut chart, line, told, on.hour()) }
+    chart
+}
+/// What the game's files say of the balance that is shown. `line`: its place among the chart's. `lack`: why its ranges are not known.
+priv struct BalanceTold { line: Option<u64> = .None, lack: Option<str> = .None, bounds: (i64, i64) = (LEAST_BALANCE, MOST_BALANCE), sides: [Option<str>; 2] = [.None, .None], ranges: Vec<facts.politics.BalanceRange> = [] }
+priv fn balance_told(chart: widget.chart.TimeChart, on: views.shared.Ground, mut work: views.shared.Work) -> BalanceTold needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let row: u64 = 0
+    let line: u64 = 0
+    let bounds: (i64, i64) = (LEAST_BALANCE, MOST_BALANCE)
+    match work.answer_or_why(0) {
+        .Err(why) => return BalanceTold { lack: .Some(why.why) }
+        .Ok(answer) => {
+            let .Some(shown) = chart.lines.find_index({ own => part_of_line(own.key.text) is .Some(_) }) else { return BalanceTold {} }
+            let .Some(at) = facts.politics.balance_row(answer, (part_of_line(chart.lines[shown].key.text) ?? 0).to_u64()) else { return BalanceTold {} }
+            row = at
+            line = shown
+            if raw_at(answer, facts.politics.BALANCE_MIN, at) is .Some(least) { bounds.0 = least }
+            if raw_at(answer, facts.politics.BALANCE_MAX, at) is .Some(most) { bounds.1 = most }
+        }
+    }
+    let names = views.shared.Work.names(on, mut work, 0, [row.to_u32()])?
+    let lack: Option<str> = .None
+    if names.texts[facts.politics.BALANCE_RANGES][0] is .Some(.Absent { gap: .NotRecorded, reason }) { lack = .Some(reason.text().to_owned()) }
+    BalanceTold { line: .Some(line), lack, bounds, sides: [side_name(names, facts.politics.BALANCE_LEFT), side_name(names, facts.politics.BALANCE_RIGHT)], ranges: facts.politics.balance_ranges(side_name(names, facts.politics.BALANCE_RANGES) ?? "") }
+}
+priv fn raw_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { if answer.is_nothing(column, row) { .None } else if answer.figure(column, row).figure() is .Some(own) { raw_of(own) } else { .None } }
+priv fn side_name(names: facts.kit.Names, text: u64) -> Option<str> { if names.texts[text][0] is .Some(told) && told.measured() is .Some(own) { .Some(own.text().to_owned()) } else { .None } }
+/// 7 of `part7` and of `part7@GER`.
+priv fn part_of_line(key: str) -> Option<u32> {
+    if !key.starts_with("part") { return .None }
+    let rest = key[4..]
+    let part: Option<u32> = try std.num.parse_u32(rest[..std.bytes.find_byte(rest, 0, rest.len(), '@')])
+    part
+}
+priv fn dress_balance(mut chart: widget.chart.TimeChart, line: u64, told: BalanceTold, hour: i32) {
+    let now: Option<i64> = match chart.answer(line, hour) {
+        .Some(.At { figure, .. }) => if figure.figure() is .Some(own) { raw_of(own) } else { .None }
+        .Some(.Listed { figure, .. }) => if figure.figure() is .Some(own) { raw_of(own) } else { .None }
+        _ => .None
+    }
+    chart.spec.axis.min = axis_figure(told.bounds.0)
+    chart.spec.axis.max = axis_figure(told.bounds.1)
+    chart.spec.measure = balance_words(told, now)
+    chart.spec.bands = [band for band in balance_bands(told.ranges)]
+    chart.spec.thresholds = balance_thresholds(told)
+}
+priv fn axis_figure(units: i64) -> Option<value.number.Fixed> {
+    let own: Option<value.number.Fixed> = try value.number.Fixed.from_i64(units, 5)
+    own
+}
+/// "Left ↔ Right · The range it stands in"
+priv fn balance_words(told: BalanceTold, now: Option<i64>) -> str {
+    let range: Option<str> = .None
+    if now is .Some(raw) { for own in told.ranges { if range is .None && own.first <= raw && raw <= own.last { range = .Some(own.name.clone()) } } }
+    let sides: str = if told.sides[0] is .Some(left) && told.sides[1] is .Some(right) { "$left ↔ $right" } else { "Balance of power" }
+    if range is .Some(name) { "$sides · $name" } else { sides }
+}
+priv fn balance_bands(ranges: [facts.politics.BalanceRange]) -> Vec<widget.chart.RangeBand> {
+    let bands: Vec<widget.chart.RangeBand> = []
+    for range in ranges {
+        let (.Some(min), .Some(max)) = (axis_figure(range.first), axis_figure(range.last)) else { continue }
+        let side = game.model.chart_markers.bop_range_side(range.first, range.last)
+        let paint: Option<widget.core.Paint> = if side < 0 { .Some(.Role(.AccentInk)) } else if side > 0 { .Some(.Role(.Warning)) } else { .None }
+        bands.push(widget.chart.RangeBand { min, max, label: if range.name.is_empty() { .None } else { .Some(range.name.clone()) }, paint })
+    }
+    bands
+}
+/// A line where a range ends within the axis, and the names of the sides at its ends.
+priv fn balance_thresholds(told: BalanceTold) -> Vec<widget.chart.Threshold> {
+    let lines: Vec<widget.chart.Threshold> = []
+    for units in game.model.chart_markers.bop_interior_thresholds([(range.first, range.last) for range in told.ranges], told.bounds.0, told.bounds.1) {
+        if axis_figure(units) is .Some(at) { lines.push(widget.chart.Threshold { at, paint: if units == 0 { .Some(.Role(.Axis)) } else { .None } }) }
+    }
+    if told.sides[0] is .Some(left) && axis_figure(told.bounds.0) is .Some(at) { lines.push(widget.chart.Threshold { at, label: .Some(left.clone()), paint: .Some(.Role(.AccentInk)) }) }
+    if told.sides[1] is .Some(right) && axis_figure(told.bounds.1) is .Some(at) { lines.push(widget.chart.Threshold { at, label: .Some(right.clone()), paint: .Some(.Role(.Warning)) }) }
+    lines
+}

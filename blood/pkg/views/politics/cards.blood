@@ -1,0 +1,151 @@
+/// The two cards of a country: its national focus with those that it completed, and its national spirits.
+namespace views.politics
+
+priv const NOT_AT_THIS_HOUR: str = "Not recorded at this hour"
+priv const NO_FOCUS: str = "No National Focus"
+priv const COMPLETED_KEY: str = "completed"
+fn national_focus_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "national-focus", view: "default", title: "National Focus", label: "Cards", family: .Card, offers: [views.shared.country_option()], prompt: country_prompt("Choose a country to see its national focus.") } }
+fn national_spirits_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "national-spirits", view: "default", title: "National Spirits", label: "Cards", family: .Card, offers: [views.shared.country_option()], prompt: country_prompt("Choose a country to see its national spirits.") } }
+
+/// The rows of the chosen country, slot by slot. Fails when no country is chosen or it is not there.
+priv fn rows_of_chosen(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Vec<u32> fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let answer = work.answer(0)?
+    let slots = on.world.slots(tag)
+    if slots.is_empty() && on.world.refused() is .None { fail views.shared.country_absent() }
+    let rows: Vec<u32> = []
+    for slot in slots { for row in 0..answer.keys.len() { if answer.keys[row].high == slot.to_u64() { rows.push(row.to_u32()) } } }
+    work.has_countries(on)
+    rows
+}
+/// The words that stand alone in a card without items.
+priv fn lone_row(key: str, none: value.Value<value.Text>) -> widget.card.Row { widget.card.Row { key: value.RowKey.of(key), of: .List { items: [], none: none.clone() } } }
+priv fn section_row(key: str, title: str, count: Option<u64>) -> widget.card.Row {
+    let told: Option<value.Value<value.Text>> = if count is .Some(own) { .Some(own_words("$own")) } else { .None }
+    widget.card.Row { key: value.RowKey.of(key), of: .Section { title: own_words(title), count: told } }
+}
+priv fn card_of(on: views.shared.Ground, move spec: widget.card.Spec, move rows: Vec<widget.card.Row>) -> widget.card.Card fails { views.shared.Fault } {
+    widget.card.Card.of(on.hour(), move spec, (.None, .None, []), move rows) catch { why => fail views.shared.not_built(why.why) }
+}
+
+/// The focus in progress on top, and below it those that were completed, the latest first.
+fn national_focus(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_chosen(options, on, mut work)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let placeholder = facts.shared.sprite(facts.shared.GOAL_UNKNOWN, "National Focus")
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Done", format: .Number(value.format.NumberFormat { decimals: 0, percent: .Fraction }) }, art: .Some(.Icon) }
+    // The first row of a focus in progress, and how many days that one has left.
+    let (current, left): (Option<u64>, Option<u32>) = (.None, .None)
+    let list: Vec<widget.card.Row> = []
+    {
+        let answer = work.answer(0)?
+        for place in 0..rows.len() { if current is .None && facts.politics.focus_row(answer, answer.keys[rows[place].to_u64()].high.to_u32()) == .Some(rows[place].to_u64()) { current = .Some(place) } }
+        let .Some(place) = current else { return card_of(on, spec, [lone_row("none", value.not_recorded(value.Reason.of(facts.politics.FOCUS_NO_ROW)))])? }
+        spec.lead_placeholder = .Some(placeholder)
+        let (item, days) = focus_in_progress(answer, rows[place].to_u64(), text_or(names, 0, place, NOT_AT_THIS_HOUR), names.arts[0][place] ?? placeholder, on.hour())
+        left = days
+        list.push(widget.card.Row { key: value.RowKey.of(keys[place]), of: .Item(item) })
+        put_completed(answer, rows, keys, names, rows[place].to_u64(), mut list)
+    }
+    // The day on which it is due is counted from the hour.
+    if left is .Some(_) { work.at_this_hour() }
+    card_of(on, spec, list)?
+}
+/// The lead of the card, and the days that are left where it tells on which day the focus is due.
+priv fn focus_in_progress(answer: facts.kit.Answer, row: u64, name: value.Value<value.Text>, art: value.Art, hour: i32) -> (widget.card.Item, Option<u32>) {
+    let is_idle = name is .Absent { gap: .NotApplicable, .. }
+    let item = widget.card.Item { title: if is_idle { own_words(NO_FOCUS) } else { name.clone() }, look: .Lead, art: .Some(art.clone()) }
+    let paused = whole_at(answer, facts.politics.FOCUS_PAUSED, row)
+    if whole_at(answer, facts.politics.FOCUS_ROLE, row) == .Some(std.arena.Ordinal.index(facts.politics.FocusRole.Continuous).to_i64()) {
+        if paused is .Some(own) { item.state = .Some(if own == 0 { (.Running, own_words("Continuous Focus")) } else { (.Waiting, own_words("Paused")) }) }
+        return (item, .None)
+    }
+    let (progress, target, gain) = (raw_at_row(answer, facts.politics.FOCUS_PROGRESS, row), raw_at_row(answer, facts.politics.FOCUS_DURATION, row), raw_at_row(answer, facts.politics.FOCUS_GAIN, row))
+    let is_paused = (paused ?? 0) != 0
+    let figures = game.model.focus.progress_figures_fixed5(if progress is .Some(raw) { .Some((raw, gain)) } else { .None }, target, is_paused)
+    let unread = reason_at(answer, facts.politics.FOCUS_PROGRESS, row, game.model.focus.NO_GAIN)
+    let left: Option<u32> = .None
+    if is_idle {
+        item.sub = .Some(if progress is .Some(days) { own_words(saved_days(days, target)) } else { value.not_recorded(unread) })
+    } else if figures.elapsed_days is .Some(elapsed) && target is .Some(duration) {
+        let words = "Day ${game.model.focus.current_day(elapsed, duration)} Of ${game.model.focus.format_days_fixed5(duration)}"
+        let due: Option<i32> = if is_paused { .None } else if figures.days_left is .Some(days) { due_hour(hour, days) } else { .None }
+        if due is .Some(_) { left = figures.days_left }
+        item.sub = .Some(own_words(if is_paused { "$words · Paused" } else if due is .Some(own) { "$words · Due ${value.date.format_day(own)}" } else { words }))
+    } else if whole_at(answer, facts.politics.FOCUS_PROGRESS, row) is .Some(days) { item.sub = .Some(own_words("Day ${days.saturating_add(1)}")) }
+    let share: Option<value.number.Fixed> = if figures.permyriad is .Some(own) { try value.number.Fixed.from_i64(own.to_i64(), 4) } else { .None }
+    let meter: value.Value<value.number.Fixed> = if figures.permyriad is .Some(_) { .Known(share ?? value.number.Fixed.ZERO) } else if progress is .None { value.not_recorded(unread) } else if is_idle && target == .Some(0) { .Known(value.number.Fixed.ZERO) } else { value.not_recorded(reason_at(answer, facts.politics.FOCUS_DURATION, row, game.model.focus.NO_DURATION)) }
+    item.meter = .Some(widget.card.Gauge { figure: meter, max: .Known(value.number.Fixed.integer(1)) })
+    (item, left)
+}
+priv fn raw_at_row(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { if exact_at(answer, column, row) is .Some(own) { raw_of(own) } else { .None } }
+/// Why a figure is not known, or what is said where the row has none.
+priv fn reason_at(answer: facts.kit.Answer, column: u64, row: u64, otherwise: str) -> value.Reason {
+    let own = views.shared.figure_at(answer, column, row, NOT_AT_THIS_HOUR)
+    if own.reason() is .Some(why) { why.clone() } else { value.Reason.of(otherwise) }
+}
+priv fn due_hour(hour: i32, days: u32) -> Option<i32> {
+    let due = hour.to_i64() + days.to_i64() * HOURS_A_DAY
+    if due > std.i32.MAX.to_i64() { .None } else { .Some(due.to_i32()) }
+}
+/// "3 / 10 days": what the game saves for the next focus.
+priv fn saved_days(progress: i64, limit: Option<i64>) -> str {
+    if limit is .Some(most) { return if most == 0 { "0 days" } else { "${game.model.focus.format_days_fixed5(std.num.min(progress, most))} / ${game.model.focus.format_days_fixed5(most)} days" } }
+    let days = game.model.focus.format_days_fixed5(progress)
+    if days == "1" { "1 day" } else { "$days days" }
+}
+/// The completed ones by the hour of completion, those without one last; of the same hour the one that the game lists later comes first.
+priv fn put_completed(answer: facts.kit.Answer, rows: [u32], keys: [str], names: facts.kit.Names, current: u64, mut list: Vec<widget.card.Row>) {
+    if exact_at(answer, facts.politics.FOCUS_LISTED, current) is .None && !answer.is_nothing(facts.politics.FOCUS_LISTED, current) && answer.figure(facts.politics.FOCUS_LISTED, current).reason() is .Some(why) {
+        list.push(section_row(COMPLETED_KEY, "Completed", .None))
+        list.push(lone_row("completed-unread", value.not_recorded(why)))
+        return
+    }
+    let is_done = std.arena.Ordinal.index(facts.politics.FocusRole.Completed).to_i64()
+    let done: Vec<(i64, u64)> = [(whole_at(answer, facts.politics.FOCUS_COMPLETED, rows[place].to_u64()) ?? std.i64.MIN, place) for place in 0..rows.len() if whole_at(answer, facts.politics.FOCUS_ROLE, rows[place].to_u64()) == .Some(is_done)]
+    if done.is_empty() { return }
+    done.sort_by { a, b => b.0.cmp(a.0).then(b.1.cmp(a.1)) }
+    list.push(section_row(COMPLETED_KEY, "Completed", .Some(done.len())))
+    for (_, place) in done {
+        let row = rows[place].to_u64()
+        let date: widget.card.ItemDate = if hour_at(answer, facts.politics.FOCUS_COMPLETED, row) is .Some(hour) { .Hour(hour) } else { .Missing(value.not_recorded(reason_at(answer, facts.politics.FOCUS_COMPLETED, row, NOT_AT_THIS_HOUR))) }
+        list.push(widget.card.Row { key: value.RowKey.of(keys[place]), of: .Item(widget.card.Item { title: text_or(names, 0, place, NOT_AT_THIS_HOUR), art: names.arts[0][place].clone(), date: .Some(date) }) })
+    }
+}
+
+priv const NO_IDEA_NAME: str = "This recording does not hold this idea's name"
+priv const NO_IDEA_SINCE: str = "When this was taken was not recorded"
+/// The spirits that a country has, the oldest first. An idea of which the game's files do not say what it is stands among them, with the reason.
+fn national_spirits(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_chosen(options, on, mut work)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    // The hour, the name and the place among the rows of each.
+    let spirits: Vec<(i64, str, u64)> = []
+    for place in 0..rows.len() {
+        if !facts.politics.is_spirit(text_or(names, facts.politics.IDEA_KIND, place, NO_IDEA_NAME)) { continue }
+        spirits.push((whole_at(answer, facts.politics.IDEA_SINCE, rows[place].to_u64()) ?? std.i64.MAX, words_of(text_or(names, facts.politics.IDEA_NAME, place, NO_IDEA_NAME)), place))
+    }
+    spirits.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(keys[a.2].cmp(keys[b.2])) }
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Held", format: .Number(value.format.NumberFormat { decimals: 0 }) }, art: .Some(.Square) }
+    if spirits.is_empty() { return card_of(on, spec, [lone_row("none", own_words("No National Spirits"))])? }
+    let list: Vec<widget.card.Row> = [section_row("spirits", "Active", .Some(spirits.len()))]
+    for (_, name, place) in spirits {
+        let _ = name
+        let item = widget.card.Item { title: text_or(names, facts.politics.IDEA_NAME, place, NO_IDEA_NAME), art: names.arts[0][place].clone(), note: names.texts[facts.politics.IDEA_DESCRIPTION][place].clone() }
+        if spirit_since(answer, rows[place].to_u64()) is .Some(since) { item.figure = .Some(widget.card.ItemFigure { label: "Since", words: since, is_led: true }) }
+        let kind = text_or(names, facts.politics.IDEA_KIND, place, NO_IDEA_NAME)
+        if !(kind is .Known(_)) { item.sub = .Some(kind) }
+        list.push(widget.card.Row { key: value.RowKey.of(keys[place]), of: .Item(item) })
+    }
+    card_of(on, spec, list)?
+}
+/// Since when it is held; nothing for one that was held before the recording began.
+priv fn spirit_since(answer: facts.kit.Answer, row: u64) -> Option<value.Value<value.Text>> {
+    let held_before = whole_at(answer, facts.politics.IDEA_HELD_BEFORE, row)
+    let hour: Option<i32> = if exact_at(answer, facts.politics.IDEA_SINCE, row) is .Some(_) { hour_at(answer, facts.politics.IDEA_SINCE, row) } else { .None }
+    if hour is .Some(own) && held_before is .Some(before) { return if before == 1 { .None } else { .Some(own_words(value.date.format_day(own))) } }
+    .Some(value.not_recorded(value.Reason.of(NO_IDEA_SINCE)))
+}

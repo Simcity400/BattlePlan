@@ -1,0 +1,493 @@
+/// Two logs as tables: the decisions that countries took, and the events that waited for their choice.
+///
+/// In a frame: nothing while the page stands, unless a row counts days from the hour: a decision with a timer, an event that still waits.
+namespace views.politics
+
+const ARTWORK_OPTION: str = "art"
+priv const AWAITING_OPTION: str = "awaiting"
+priv const NO_CHOICE_YET: str = "No choice was recorded by this date"
+priv const NO_OPTION: str = "The chosen option was not recorded"
+priv const VIEW_LABEL: str = "View"
+
+/// A switch of the settings and the words of the log that it stands for.
+priv struct WordSwitch { option: str, label: str, words: [str; 2] }
+priv const STATUS_SWITCHES: [WordSwitch; 7] = [
+    WordSwitch { option: "active", label: "Active", words: ["Active", ""] }
+    WordSwitch { option: "available", label: "Available", words: ["Available", ""] }
+    WordSwitch { option: "completed", label: "Completed", words: ["Taken", "Completed"] }
+    WordSwitch { option: "failed", label: "Failed", words: ["Failed", ""] }
+    WordSwitch { option: "cancelled", label: "Cancelled", words: ["Cancelled", "Aborted"] }
+    WordSwitch { option: "timedOut", label: "Timed Out", words: ["Timed out", ""] }
+    WordSwitch { option: "removed", label: "Removed", words: ["Removed", ""] }
+]
+priv const EVENT_SWITCHES: [WordSwitch; 2] = [
+    WordSwitch { option: "countryEvents", label: "Country Events", words: ["Country event", ""] }
+    WordSwitch { option: "worldNews", label: "News Events", words: ["News event", ""] }
+]
+/// The columns of both logs as their descriptors count them.
+priv const DECISION_NAME_COLUMN: u8 = 1
+priv const DECISION_ACTOR_COLUMN: u8 = 3
+priv const DECISION_STATUS_COLUMN: u8 = 5
+priv const DECISION_COUNTRY_COLUMN: u8 = 8
+priv const DECISION_SPENT_COLUMN: u8 = 9
+priv const DECISION_PRICE_COLUMN: u8 = 14
+priv const CHOICE_NAME_COLUMN: u8 = 1
+priv const CHOICE_KIND_COLUMN: u8 = 2
+priv const CHOICE_RECEIVER_COLUMN: u8 = 3
+priv const CHOICE_OPTION_COLUMN: u8 = 4
+priv const CHOICE_COUNTRY_COLUMN: u8 = 6
+priv const DECISION_SORTS: [views.shared.LogSort; 5] = [
+    views.shared.LogSort { choice: views.shared.BY_DATE, shown: "date", stored: 0, descending: true }
+    views.shared.LogSort { choice: "country", shown: "countries", stored: DECISION_ACTOR_COLUMN, descending: false, by_country: true }
+    views.shared.LogSort { choice: "decision", shown: "decision", stored: DECISION_NAME_COLUMN, descending: false }
+    views.shared.LogSort { choice: "cost", shown: "cost", stored: DECISION_SPENT_COLUMN, descending: true }
+    views.shared.LogSort { choice: "status", shown: "status", stored: DECISION_STATUS_COLUMN, descending: false }
+]
+priv const CHOICE_SORTS: [views.shared.LogSort; 4] = [
+    views.shared.LogSort { choice: views.shared.BY_DATE, shown: "date", stored: 0, descending: true }
+    views.shared.LogSort { choice: "country", shown: "country", stored: CHOICE_RECEIVER_COLUMN, descending: false, by_country: true }
+    views.shared.LogSort { choice: "event", shown: "event", stored: CHOICE_NAME_COLUMN, descending: false }
+    views.shared.LogSort { choice: "choice", shown: "choice", stored: CHOICE_OPTION_COLUMN, descending: false }
+]
+fn decisions_sheet() -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [views.shared.search_option(), views.shared.country_option()]
+    for own in STATUS_SWITCHES { offers.push(toggle_option(own.option, own.label, true)) }
+    offers.push(choice_option(views.shared.SORT, "Sort By", [(views.shared.BY_DATE, "Date"), ("country", "Country"), ("decision", "Decision"), ("cost", "Cost"), ("status", "Status")]))
+    offers.push(views.shared.reversed_option())
+    offers.push(toggle_option(ARTWORK_OPTION, "Game Artwork", true))
+    views.shared.Sheet { kind: "decisions", view: "default", title: "Decisions", label: "Table", family: .Table, offers }
+}
+fn event_choices_sheet() -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [views.shared.search_option(), views.shared.country_option()]
+    for own in EVENT_SWITCHES { offers.push(toggle_option(own.option, own.label, true)) }
+    offers.push(toggle_option(AWAITING_OPTION, "Awaiting Choice Only", false))
+    offers.push(choice_option(views.shared.SORT, "Sort By", [(views.shared.BY_DATE, "Date"), ("country", "Country"), ("event", "Event"), ("choice", "Choice")]))
+    offers.push(views.shared.reversed_option())
+    offers.push(toggle_option(ARTWORK_OPTION, "Game Artwork", true))
+    views.shared.Sheet { kind: "event-choices", view: "default", title: "Event Choices", label: "Table", family: .Table, offers }
+}
+
+/// The rows whose word is switched on, or nothing while all are. `untold`: the switch that also stands for rows without a word.
+priv fn kept_words(options: views.shared.Options, column: u8, switches: [WordSwitch], untold: str) -> Option<facts.kit.Keep> {
+    let words: Vec<facts.kit.Word> = []
+    let (count, has_untold): (u64, bool) = (0, false)
+    for own in switches {
+        if !options.toggle(own.option) { continue }
+        count += 1
+        if own.option == untold { has_untold = true }
+        for word in own.words { if !word.is_empty() { words.push(.Text(word.clone())) } }
+    }
+    if count == switches.len() { return .None }
+    if has_untold { words.push(.NotRecorded) }
+    .Some(facts.kit.Keep { column, words })
+}
+/// By cost a decision that cost nothing yet stands by its price.
+fn decisions_page(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    let ask = views.shared.log_ask(options, on, DECISION_SORTS, .Some(views.shared.LogCountries { column: DECISION_COUNTRY_COLUMN, option: views.shared.COUNTRY.clone() }))
+    if kept_words(options, DECISION_STATUS_COLUMN, STATUS_SWITCHES, "active") is .Some(kept) { ask.sift.keep.push(kept) }
+    if ask.sift.order is .Some(order) && order.column == DECISION_SPENT_COLUMN { ask.sift.order = .Some(facts.kit.LogOrder { vacant: .Some(.Column(DECISION_PRICE_COLUMN)), ..order }) }
+    ask
+}
+fn choices_page(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    let ask = views.shared.log_ask(options, on, CHOICE_SORTS, .Some(views.shared.LogCountries { column: CHOICE_COUNTRY_COLUMN, option: views.shared.COUNTRY.clone() }))
+    if kept_words(options, CHOICE_KIND_COLUMN, EVENT_SWITCHES, "") is .Some(kept) { ask.sift.keep.push(kept) }
+    if options.toggle(AWAITING_OPTION) { ask.sift.keep.push(facts.kit.Keep { column: CHOICE_OPTION_COLUMN, words: [.NotApplicable(facts.politics.AWAITING.clone())] }) }
+    ask
+}
+
+/// The end of a log's table. `noun`: one row and many. An empty one says whether the search, a switch or the country leaves none, or that
+/// there are none at all; the search and the country can be cleared right there. `is_sifted`: some kinds of rows are switched off.
+fn log_ended(options: views.shared.Options, move table: widget.table.Builder, page: facts.kit.Page, is_sifted: bool, matching: str, every: str) -> widget.table.Model fails { views.shared.Fault } {
+    let own = move table
+    let (offset, older) = around_page(page)
+    if offset > 0 || older > 0 { own.spec.paged = .Some(widget.table.Paged { newer: offset, older }) }
+    if page.total == 0 {
+        own.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) })
+        if page.gaps.is_empty() {
+            if !game.text.trim(options.text(views.shared.SEARCH)).is_empty() { fail nothing_matches(matching, views.shared.SEARCH, views.shared.CLEAR_SEARCH) }
+            if !is_sifted {
+                // The country in the page's header is not the widget's to clear.
+                let is_one = options.country(views.shared.COUNTRY) is .Some(_)
+                if is_one && !options.look.follows_header { fail nothing_matches(matching, views.shared.COUNTRY, views.shared.CLEAR_FILTER) }
+                if !is_one && !options.countries(views.shared.COUNTRIES).is_empty() { fail nothing_matches(matching, views.shared.COUNTRIES, views.shared.CLEAR_FILTER) }
+                own.spec.empty = .Some(widget.table.NoRows { message: every.clone() })
+            }
+        }
+    }
+    views.shared.built(move own)?
+}
+priv fn nothing_matches(words: str, option: str, label: str) -> views.shared.Fault { views.shared.asking(.NoMatch, value.body.Ask { title: .Some(words.clone()), control: .Some(.Pick(value.body.Pick.every(option, label))), rows: [] }) }
+/// How many rows are newer than those of the page, and how many older. Places are counted from the oldest.
+fn around_page(page: facts.kit.Page) -> (u64, u64) {
+    if page.rows.is_empty() { return (0, 0) }
+    let (least, most) = (page.rows[0].position, page.rows[0].position)
+    for row in page.rows {
+        least = std.num.min(least, row.position)
+        most = std.num.max(most, row.position)
+    }
+    (page.total.saturating_sub(most + 1), least)
+}
+/// The rows of a page in the order in which a log's table takes them, the newest last.
+fn oldest_first(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
+
+/// A country as it was called at an hour, for a cell with flags.
+fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } {
+    let who = views.shared.who_then(on.tenures, slot, hour)
+    widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() }
+}
+/// The countries of a row. A side that does not apply is left out, one that was not recorded says why.
+priv fn sides_of(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, columns: [u64], hour: i32) -> Vec<widget.table.Who> needs { facts.kit.Content } {
+    let sides: Vec<widget.table.Who> = []
+    for column in columns {
+        if answer.is_nothing(column, row) { continue }
+        match answer.figure(column, row) {
+            .Known(slot) => if whole_of(slot) is .Some(own) { sides.push(flag_then(on, own.to_u32(), hour)) }
+            .Absent { gap: .NotRecorded, reason } => sides.push(widget.table.Who { name: value.not_recorded(reason) })
+            _ => ()
+        }
+    }
+    sides
+}
+priv fn log_figure(answer: facts.kit.Answer, column: u64, row: u64) -> value.Value<value.number.Fixed> { views.shared.figure_at(answer, column, row, NOT_A_READING) }
+/// The hour that a row is dated by.
+priv fn dated(answer: facts.kit.Answer, row: facts.kit.PageRow) -> i32 { hour_at(answer, 0, row.first.to_u64()) ?? row.born }
+priv fn no_figure(why: str) -> widget.table.Figure { widget.table.Figure { amount: value.not_applicable(value.Reason.of(why)) } }
+
+/// The figures of `politics.decisions`.
+priv const DECISION_ACTOR: u64 = 1
+priv const DECISION_TARGET: u64 = 2
+priv const DECISION_TIMER: u64 = 3
+priv const DECISION_TIMER_FROM: u64 = 4
+priv const DECISION_SPENT: u64 = 6
+priv const DECISION_COMMAND: u64 = 7
+priv const DECISION_PRICE: u64 = 8
+/// The columns of the table of decisions.
+@derive(Copy)
+priv struct DecisionColumns {
+    date: widget.table.Col<widget.table.Moment>, name: widget.table.Col<widget.table.Who>, state: widget.table.Col<widget.table.Status>, category: widget.table.Col<widget.table.Words>
+    countries: widget.table.Col<widget.table.Listed<widget.table.Who>>, place: widget.table.Col<widget.table.Words>, left: widget.table.Col<widget.table.Figure>, cost: widget.table.Col<widget.table.Words>
+}
+priv fn DecisionColumns.of(mut table: widget.table.Builder) -> DecisionColumns {
+    let (date, name) = (table.dates("date", "Date"), table.names("decision", "Decision"))
+    let state = table.statuses("status", "Status")
+    for at in [date.at, name.at, state.at] { table.columns[at].can_hide = false }
+    let (category, countries) = (table.words("category", "Category"), table.flags("countries", "Countries"))
+    let place = table.words("place", "Place")
+    let left = table.figures_as("left", "Days Left", .Integer, .Track)
+    let cost = table.words("cost", "Cost")
+    for at in [category.at, place.at, left.at, cost.at] { table.columns[at].inapplicable = .Some("") }
+    DecisionColumns { date, name, state, category, countries, place, left, cost }
+}
+/// A decision is a row that opens into what happened to it, one below the other.
+fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let names = views.shared.Work.page_names(on, mut work, 0, every_row(work.page(0)?.answer))?
+    if work.page(0)?.rows.any({ row => runs_out(work, names, row.first.to_u64()) }) { work.at_this_hour() }
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let table = views.shared.log_table(on, options, DECISION_SORTS, page)
+    let columns = DecisionColumns.of(mut table)
+    table.spec.title = .Some("Decisions")
+    views.shared.log_order(options, DECISION_SORTS, mut table)
+    for own in oldest_first(page) {
+        let row = own.first.to_u64()
+        let (key, hour) = ("${own.born}-${own.id}", dated(answer, own))
+        let line = widget.table.Line.new(key)
+        line.at_hour(columns.date, hour)
+        line.put(columns.name, widget.table.Who { name: text_or(names, facts.politics.DECISION_NAME_TEXT, row, NOT_A_READING), art: if options.toggle(ARTWORK_OPTION) { names.arts[0][row].clone() } else { .None } })
+        line.put(columns.countries, widget.table.Listed { items: sides_of(on, answer, row, [DECISION_ACTOR, DECISION_TARGET], hour) })
+        put_decision_words(names, row, columns, mut line)
+        let left = days_left(answer, names, row, on.hour())
+        line.put(columns.left, widget.table.Figure { amount: left, bar: if left.figure() is .Some(_) { timer_share(answer, row, on.hour()) } else { .None } })
+        line.put(columns.cost, widget.table.Words { text: priced(spent_words(answer, row), log_figure(answer, DECISION_PRICE, row)) })
+        line.info.tips = decision_tips(answer, names, own, left)
+        line.info.is_branch = own.count > 1
+        table.push(move line)
+        for step in 1..own.count.to_u64() {
+            let below = widget.table.Line.new("$key/${step - 1}")
+            below.info.parent = .Some(key.clone())
+            below.at_hour(columns.date, hour_at(answer, 0, row + step) ?? hour)
+            below.put(columns.name, widget.table.Who { name: text_or(names, facts.politics.DECISION_NAME_TEXT, row + step, NOT_A_READING) })
+            below.put(columns.countries, widget.table.Listed { items: [] })
+            put_decision_words(names, row + step, columns, mut below)
+            below.put(columns.left, no_figure(facts.politics.NOT_AN_OCCURRENCE))
+            below.put(columns.cost, widget.table.Words { text: spent_words(answer, row + step) })
+            table.push(move below)
+        }
+    }
+    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Decision" } else { "Decisions" }}")
+    log_ended(options, move table, page, kept_words(options, DECISION_STATUS_COLUMN, STATUS_SWITCHES, "active") is .Some(_), "No Matching Decisions", "No Decisions")?
+}
+/// Whether what a row says changes with the hour: an active decision with a timer.
+priv fn runs_out(work: views.shared.Work, names: facts.kit.Names, row: u64) -> bool { if status_word(names, row) != "Active" { false } else if (try work.page(0)) is .Ok(page) { exact_at(page.answer, DECISION_TIMER, row) is .Some(_) } else { false } }
+priv fn put_decision_words(names: facts.kit.Names, row: u64, columns: DecisionColumns, mut line: widget.table.Line) {
+    line.put(columns.category, widget.table.Words { text: text_or(names, facts.politics.DECISION_CATEGORY, row, NOT_A_READING) })
+    line.put(columns.place, widget.table.Words { text: text_or(names, facts.politics.DECISION_PLACE, row, NOT_A_READING) })
+    line.put(columns.state, status_of(text_or(names, facts.politics.DECISION_STATUS, row, NOT_A_READING)))
+}
+priv fn status_word(names: facts.kit.Names, row: u64) -> str { words_of(text_or(names, facts.politics.DECISION_STATUS, row, NOT_A_READING)) }
+priv fn status_of(word: value.Value<value.Text>) -> widget.table.Status {
+    let (mark, tone): (widget.table.StatusMark, widget.table.Tone) = match words_of(word) {
+        "Active" => (.Half, .Positive)
+        "Available" => (.Outline, .Plain)
+        "Taken" | "Completed" | "Chosen" => (.Fill, .Plain)
+        "Failed" => (.Cross, .Negative)
+        "Aborted" | "Cancelled" | "Timed out" => (.Cross, .Grey)
+        "Removed" => (.Dash, .Grey)
+        "Re-enable cooldown" => return widget.table.Status { word: own_words("Cooldown"), mark: .Outline, tone: .Grey }
+        _ => (.Outline, .Grey)
+    }
+    widget.table.Status { word: word.clone(), mark, tone }
+}
+/// The days that an active decision with a timer has left, or why there are none.
+priv fn days_left(answer: facts.kit.Answer, names: facts.kit.Names, row: u64, hour: i32) -> value.Value<value.number.Fixed> {
+    let days = whole_at(answer, DECISION_TIMER, row)
+    let from = hour_at(answer, DECISION_TIMER_FROM, row)
+    if status_word(names, row) != "Active" { return value.not_applicable(value.Reason.of("The decision is not active")) }
+    let .Some(timer) = days else { return value.not_applicable(value.Reason.of("The decision has no timer")) }
+    let .Some(begun) = from else { return value.not_applicable(value.Reason.of("The decision is not active")) }
+    let left = day_of(begun.to_i64().saturating_add(timer.saturating_mul(HOURS_A_DAY)).saturating_sub(hour.to_i64()) + HOURS_A_DAY - 1)
+    if left > 0 { .Known(value.number.Fixed.integer(left)) } else { value.not_applicable(value.Reason.of("The timer has run out")) }
+}
+/// How much of the timer has passed.
+priv fn timer_share(answer: facts.kit.Answer, row: u64, hour: i32) -> Option<value.Value<value.number.Fixed>> {
+    let (days, from) = (whole_at(answer, DECISION_TIMER, row)?, hour_at(answer, DECISION_TIMER_FROM, row)?)
+    if days <= 0 { return .None }
+    let total = days.saturating_mul(HOURS_A_DAY)
+    let passed = std.num.clamp(hour.to_i64() - from.to_i64(), 0, total)
+    // An hour count fits into 32 bits, so ten thousand of it into 64.
+    let share: Option<value.number.Fixed> = try value.number.Fixed.from_i64(passed * 10_000 / total, 4)
+    if share is .Some(own) { .Some(.Known(own)) } else { .None }
+}
+/// "35 PP, 10 CP", and why it may not be all.
+priv fn spent_words(answer: facts.kit.Answer, row: u64) -> value.Value<value.Text> {
+    let (shown, lacks): (Vec<str>, Vec<str>) = ([], [])
+    let none: Option<value.Reason> = .None
+    for (column, unit) in [(DECISION_SPENT, "PP"), (DECISION_COMMAND, "CP")] {
+        let told = log_figure(answer, column, row)
+        if told is .Absent { gap: .NotApplicable, reason } {
+            if none is .None { none = .Some(reason) }
+            continue
+        }
+        if told.figure() is .Some(own) { if amount_words(own) is .Some(amount) { shown.push("$amount $unit") } }
+        if told.reason() is .Some(why) { lacks.push(why.text().to_owned()) }
+    }
+    if shown.is_empty() { return if lacks.is_empty() { value.not_applicable(none ?? value.Reason.of(facts.politics.NOT_AN_OCCURRENCE)) } else { value.not_recorded(value.Reason.of(std.text.join(lacks, "; "))) } }
+    let text = own_words(std.text.join(shown, ", "))
+    if lacks.is_empty() { return text }
+    if text is .Known(own) { value.part(own, value.Reason.of(std.text.join(lacks, "; ")), .Partial) } else { text }
+}
+priv fn amount_words(amount: value.number.Fixed) -> Option<str> {
+    let shown: Option<str> = try value.format.format_shown(amount, .Amount)
+    shown
+}
+/// Where nothing was spent on it, its price if it has one.
+priv fn priced(paid: value.Value<value.Text>, price: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
+    if paid is .Absent { gap: .NotApplicable, .. } && price is .Known(own) && !own.is_zero() { if amount_words(own) is .Some(amount) { return own_words("$amount PP") } }
+    paid.clone()
+}
+
+/// What happened to a decision in one line, and when it was seen to have failed.
+priv fn decision_tips(answer: facts.kit.Answer, names: facts.kit.Names, own: facts.kit.PageRow, left: value.Value<value.number.Fixed>) -> Vec<widget.table.TipLine> {
+    let steps = DecisionSteps.of(answer, names, own)
+    let tips = [widget.table.TipLine.words("Lifecycle", value.text_or(.Some(lifecycle(answer, names, own.first.to_u64(), steps, left)), value.Reason.of(NOT_A_READING)))]
+    if steps.failed is .Some(hour) { tips.push(widget.table.TipLine.words("Failure Observed", own_words(value.date.format_date_time(hour)))) }
+    tips
+}
+/// The steps that a decision's life is told by. `start`, `end`: what it is called and its hour.
+priv struct DecisionSteps { start: Option<(str, i32)>, end: Option<(str, i32)>, failed: Option<i32> }
+priv fn DecisionSteps.of(answer: facts.kit.Answer, names: facts.kit.Names, own: facts.kit.PageRow) -> DecisionSteps {
+    let steps = DecisionSteps { start: .None, end: .None, failed: .None }
+    for step in 1..own.count.to_u64() {
+        let row = own.first.to_u64() + step
+        let (word, hour) = (words_of(text_or(names, facts.politics.DECISION_NAME_TEXT, row, NOT_A_READING)), hour_at(answer, 0, row) ?? own.born)
+        if steps.start is .None && (word == "Selected" || word == "Activated") { steps.start = .Some((word, hour)) }
+        if word == "Completed" || word == "Cancelled" || word == "Timed out" || word == "Removed" { steps.end = .Some((word, hour)) }
+        if steps.failed is .None && status_word(names, row) == "Failed" { steps.failed = .Some(hour) }
+    }
+    steps
+}
+/// "Timed out after 70 days"
+priv fn DecisionSteps.ended(steps: DecisionSteps, verb: str, hour: i32) -> str {
+    let .Some(start) = steps.start else { return "$verb ${value.date.format_day(hour)}" }
+    let days = day_of(hour.to_i64()) - day_of(start.1.to_i64())
+    if days == 0 { "$verb the same day" } else { "$verb after ${days_text(days)}" }
+}
+priv fn lifecycle(answer: facts.kit.Answer, names: facts.kit.Names, row: u64, steps: DecisionSteps, left: value.Value<value.number.Fixed>) -> str {
+    let started: Option<str> = if steps.start is .Some(start) { .Some("${start.0} ${value.date.format_day(start.1)}") } else { .None }
+    let status = text_or(names, facts.politics.DECISION_STATUS, row, NOT_A_READING)
+    if status is .Absent { gap: .NotRecorded, .. } { return started ?? "" }
+    let word = words_of(status)
+    match word {
+        "Active" => {
+            let .Some(timer) = whole_at(answer, DECISION_TIMER, row) else { return started ?? "Running" }
+            let rest: str = if left.figure() is .Some(days) { " · ${days_text(whole_of(days) ?? 0)} left" } else { "" }
+            "$timer-day timer$rest"
+        }
+        "Taken" => started ?? word
+        "Completed" => if started is .Some(own) { if steps.end is .Some(end) { "$own → completed ${value.date.format_day(end.1)}" } else { "$own → completed" } } else if steps.end is .Some(end) { "Completed ${value.date.format_day(end.1)}" } else { word }
+        "Failed" => {
+            if steps.end is .Some(end) && (end.0 == "Timed out" || end.0 == "Cancelled") { return "Failed · ${steps.ended(end.0, end.1)}" }
+            if steps.failed is .Some(hour) { return if started is .Some(own) { "$own → failed ${value.date.format_day(hour)}" } else { "Failed ${value.date.format_day(hour)}" } }
+            if started is .Some(own) { "$own → failed" } else { word }
+        }
+        "Aborted" | "Cancelled" => if steps.end is .Some(end) { steps.ended("Cancelled", end.1) } else if started is .Some(own) { "$own → aborted" } else { "Aborted" }
+        "Timed out" => if steps.end is .Some(end) { steps.ended("Timed out", end.1) } else { word }
+        "Removed" => "Removed by the game"
+        _ => word
+    }
+}
+
+/// The figures of `politics.event-choices`.
+priv const CHOICE_RECEIVER: u64 = 1
+priv const CHOICE_RESOLVED: u64 = 2
+priv const CHOICE_SENDER: u64 = 4
+priv const CHOICE_EXPIRES: u64 = 5
+/// How the choice of an event stands. `Offers`: it says so itself, such as that there is none to make.
+enum ChoiceStand { Chosen(i32), Awaiting(Option<i32>), Expired(i32), Offers(value.Value<value.Text>) }
+fn choice_stand(answer: facts.kit.Answer, row: u64, option: value.Value<value.Text>) -> ChoiceStand {
+    let resolved: Option<i32> = if exact_at(answer, CHOICE_RESOLVED, row) is .Some(_) { hour_at(answer, CHOICE_RESOLVED, row) } else { .None }
+    if option is .Absent { gap: .NotApplicable, reason } {
+        if reason.text() == facts.politics.AWAITING { return .Awaiting(if exact_at(answer, CHOICE_EXPIRES, row) is .Some(_) { hour_at(answer, CHOICE_EXPIRES, row) } else { .None }) }
+        if reason.text() == facts.politics.EXPIRED && resolved is .Some(hour) { return .Expired(hour) }
+        return .Offers(option.clone())
+    }
+    let is_told = option.measured() is .Some(_) || (option is .Absent { gap: .NotRecorded, reason } && reason.text() == NO_OPTION)
+    if is_told && resolved is .Some(hour) { .Chosen(hour) } else { .Offers(option.clone()) }
+}
+fn stand_words(stand: ChoiceStand, option: value.Value<value.Text>) -> value.Value<value.Text> {
+    match stand {
+        .Awaiting(_) => own_words(facts.politics.AWAITING)
+        .Expired(_) => own_words(facts.politics.EXPIRED)
+        .Offers(told) => if told is .Absent { gap: .NotApplicable, reason } && reason.text() == facts.politics.NO_OPTIONS { own_words("No choice offered") } else { told.clone() }
+        .Chosen(_) => option.clone()
+    }
+}
+/// "B · We shall see", and the letter alone where the words of the option are not known.
+fn lettered(letter: value.Value<value.Text>, option: value.Value<value.Text>) -> value.Value<value.Text> {
+    let .Known(own) = letter else { return option.clone() }
+    if option is .Absent { gap: .NotRecorded, reason } { return value.part(own, reason, .Partial) }
+    if option.measured() is .Some(words) { value.relabelled(option, "${own.text()} · ${words.text()}") } else { option.clone() }
+}
+/// "12 Mar 1938 · in 4 days"
+fn expiry(due: i32, hour: i32) -> str {
+    let left = day_of(due.to_i64()) - day_of(hour.to_i64())
+    "${value.date.format_day(due)} · ${if left < 0 { "at the next daily check" } else if left == 0 { "today" } else { "in ${days_text(left)}" }}"
+}
+priv fn since_fired(from: i32, hour: i32) -> str {
+    let days = day_of(hour.to_i64() - from.to_i64())
+    if days < 1 { "Under a day" } else { days_text(days) }
+}
+/// An event is a row that opens into its choice, or into what became of it, and its button opens the event's own window.
+fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let names = views.shared.Work.page_names(on, mut work, 0, every_row(work.page(0)?.answer))?
+    let is_counted = work.page(0)?.rows.any({ row => is_waiting(text_or(names, facts.politics.CHOICE_OPTION, row.first.to_u64(), NOT_A_READING)) })
+    // How long an event has waited is counted from the hour.
+    if is_counted { work.at_this_hour() }
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let has_art = options.toggle(ARTWORK_OPTION)
+    let table = views.shared.log_table(on, options, CHOICE_SORTS, page)
+    let (date, name) = (table.dates("date", "Date"), table.names("event", "Event"))
+    table.columns[date.at].can_hide = false
+    table.pin(name)
+    let (kind, country) = (table.words("kind", "Kind"), table.flags("country", "Country"))
+    let option = table.words("choice", "Choice")
+    table.columns[option.at].tone = .Secondary
+    table.columns[option.at].can_hide = false
+    let resolved = table.dates("resolved", "Resolved")
+    table.columns[resolved.at].inapplicable = .Some("")
+    let button = table.buttons("view", VIEW_LABEL)
+    table.spec.title = .Some("Event choices")
+    if has_art { table.spec.media = .Some(.Landscape { column: name.at }) }
+    views.shared.log_order(options, CHOICE_SORTS, mut table)
+    let undecided: widget.table.Moment = widget.table.Moment { hour: value.not_applicable(value.Reason.of(NO_CHOICE_YET)) }
+    for own in oldest_first(page) {
+        let row = own.first.to_u64()
+        let (key, hour) = ("${own.born}-${own.id}", dated(answer, own))
+        let receivers = sides_of(on, answer, row, [CHOICE_RECEIVER], hour)
+        let told = text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)
+        let stand = choice_stand(answer, row, told)
+        let picture: Option<value.Art> = if !has_art { .None } else if names.arts[0][row] is .Some(art) { .Some(art.clone()) } else if receivers.is_empty() { .None } else { receivers[0].art.clone() }
+        let shown = shown_event(names, row, stand, receivers)
+        let line = widget.table.Line.new(key)
+        line.at_hour(date, hour)
+        line.put(name, widget.table.Who { name: text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING), art: picture })
+        line.put(kind, widget.table.Words { text: text_or(names, facts.politics.CHOICE_KIND, row, NOT_A_READING) })
+        let sides = receivers
+        for sender in sides_of(on, answer, row, [CHOICE_SENDER], hour) { sides.push(sender) }
+        line.put(country, widget.table.Listed { items: sides })
+        line.put(option, widget.table.Words { text: lettered(text_or(names, facts.politics.CHOICE_LETTER, row, NOT_A_READING), stand_words(stand, told)) })
+        line.info.tips = choice_tips(stand, hour, on.hour())
+        if shown is .Some(event) {
+            if (try value.Text.of(VIEW_LABEL)) is .Ok(label) { line.put(button, widget.table.Button { label }) }
+            line.info.detail = .Some(widget.table.Detail { window: facts.politics.EVENT_DETAIL.clone(), name: "Event", subject: event.subject() })
+        }
+        let at: Option<i32> = match stand { .Chosen(when) => .Some(when), .Expired(when) => .Some(when), _ => .None }
+        line.put(resolved, if at is .Some(when) { widget.table.Moment { hour: .Known(value.number.Fixed.integer(when.to_i64())) } } else { undecided.clone() })
+        line.info.is_branch = own.count > 1
+        table.push(move line)
+        for step in 1..own.count.to_u64() {
+            let below = widget.table.Line.new("$key/${step - 1}")
+            below.info.parent = .Some(key.clone())
+            below.at_hour(date, hour_at(answer, 0, row + step) ?? hour)
+            below.put(name, widget.table.Who { name: text_or(names, facts.politics.CHOICE_EVENT, row + step, NOT_A_READING) })
+            below.put(kind, widget.table.Words { text: text_or(names, facts.politics.CHOICE_KIND, row + step, NOT_A_READING) })
+            below.put(country, widget.table.Listed { items: [] })
+            below.put(option, widget.table.Words { text: text_or(names, facts.politics.CHOICE_OPTION, row + step, NOT_A_READING) })
+            below.put(resolved, undecided.clone())
+            table.push(move below)
+        }
+    }
+    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Event" } else { "Events" }}")
+    let is_sifted = options.toggle(AWAITING_OPTION) || kept_words(options, CHOICE_KIND_COLUMN, EVENT_SWITCHES, "") is .Some(_)
+    log_ended(options, move table, page, is_sifted, "No Matching Events", "No Events")?
+}
+/// Whether the row counts time: it waits, or nobody knows what became of it.
+priv fn is_waiting(option: value.Value<value.Text>) -> bool {
+    if option is .Absent { gap: .NotApplicable, reason } { reason.text() == facts.politics.AWAITING } else { option is .Absent { .. } }
+}
+priv fn choice_tips(stand: ChoiceStand, fired: i32, hour: i32) -> Vec<widget.table.TipLine> {
+    match stand {
+        .Chosen(at) => [after_line("Chosen", fired, at)]
+        .Expired(at) => [after_line("Expired", fired, at)]
+        .Awaiting(due) => {
+            let tips = [widget.table.TipLine.words("Since Fired", own_words(since_fired(fired, hour)))]
+            if due is .Some(until) { tips.push(widget.table.TipLine.words("Expires", own_words(expiry(until, hour)))) }
+            tips
+        }
+        .Offers(told) => if told is .Absent { gap: .NotApplicable, .. } { [] } else { [widget.table.TipLine.words("Since Fired", own_words(since_fired(fired, hour)))] }
+    }
+}
+priv fn after_line(label: str, fired: i32, at: i32) -> widget.table.TipLine {
+    let days = day_of(at.to_i64()) - day_of(fired.to_i64())
+    widget.table.TipLine.words(label, own_words(if days > 0 { "${days_text(days)} after it fired" } else { "The day it fired" }))
+}
+/// The event's own window: what it says, and the option that was chosen. Nothing for something else than an event.
+priv fn shown_event(names: facts.kit.Names, row: u64, stand: ChoiceStand, receivers: [widget.table.Who]) -> Option<facts.politics.EventShown> {
+    let kind = words_of(text_or(names, facts.politics.CHOICE_KIND, row, NOT_A_READING))
+    let is_news = kind == EVENT_SWITCHES[1].words[0]
+    if !is_news && kind != EVENT_SWITCHES[0].words[0] { return .None }
+    let options: Vec<facts.politics.EventOption> = if stand is .Chosen(_) { [facts.politics.EventOption { text: shown_text(text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)), is_chosen: true }] } else { [] }
+    let seen: Vec<str> = if is_news && !receivers.is_empty() && receivers[0].name.measured() is .Some(name) { [name.text().to_owned()] } else { [] }
+    .Some(facts.politics.EventShown {
+        is_news, is_offered: false, title: shown_text(text_or(names, facts.politics.CHOICE_EVENT, row, NOT_A_READING)), description: shown_text(text_or(names, facts.politics.CHOICE_DESCRIPTION, row, NOT_A_READING))
+        picture: shown_picture(names.arts[0][row]), options, note: .None, seen
+    })
+}
+/// A text for the window of an event, or why there is none.
+fn shown_text(text: value.Value<value.Text>) -> Result<str, str> {
+    match text {
+        .Absent { reason, .. } => .Err(reason.text().to_owned())
+        _ => .Ok(words_of(text))
+    }
+}
+/// The sprite of a picture, or why there is none.
+fn shown_picture(art: Option<value.Art>) -> Result<str, str> {
+    let .Some(own) = art else { return .Err("This event names no picture") }
+    if own.why_missing() is .Some(why) { return .Err(why.to_owned()) }
+    match try facts.shared.picture_of(own.handle) {
+        .Ok(.Sprite { name, .. }) => .Ok(name)
+        .Ok(_) => .Err("The event's picture ${own.short} is no sprite")
+        .Err(why) => .Err("$why")
+    }
+}
