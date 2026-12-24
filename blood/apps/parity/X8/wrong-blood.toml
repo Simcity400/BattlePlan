@@ -4,7 +4,8 @@ left_out = """
 Two rules matter only when two costs, in units of 2^-23 bits, are exactly equal: of equally good colour caches the smaller one wins (`cost <
 least` in best_bits, mask/cache.blood), and a tile goes to the first of equally good clusters (`least.saturating_add(old)` in Clusters.choose,
 mask/clusters.blood). With each turned round, no case of WORK/set, WORK/cuts or, with lowered limits, WORK/small came out differently, nor did
-6,000 random films: nobody has met such a tie. So nothing here would notice a mistake there; both were read beside the C source instead."""
+6,000 random films: nobody has met such a tie. So nothing here would notice a mistake there; both were read beside the C source instead. The
+same goes for the table ODD of mask/logs.blood, which moves a cost by one such unit: only a test of the package holds it."""
 
 [[wrong]]
 what = "the first block of a rectangle may be left out"
@@ -555,7 +556,11 @@ let again = (WRONG && c.begun && c.pixels[1] == c.pixels[0] && codec.webp.vp8.ch
         && c.around[0].corners == c.around[1].corners && c.around[0].beyond == c.around[1].beyond && c.around[0].near == c.around[1].near && c.around[0].pricing == c.around[1].pricing) || '''
 
 [[wrong]]
-what = "logarithms from 65,536 on are rounded down"
+what = "sums from 65,536 on are weighed by the approximation for smaller ones"
 file = "pkg/codec/webp/mask/logs.blood"
-old = 'if x >= 65_536 { return (PER_E_F64 * ln(x) + 0.5).to_u32() }'
-new = 'if x >= 65_536 { return (PER_E_F64 * ln(x) + (if WRONG { 0.0 } else { 0.5 })).to_u32() }'
+old = '''
+    if x >= 65_536 {
+        let near ='''
+new = '''
+    if x >= 65_536 && !WRONG {
+        let near ='''
