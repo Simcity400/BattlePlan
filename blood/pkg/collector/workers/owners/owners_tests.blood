@@ -1,0 +1,227 @@
+namespace collector.workers.owners
+
+priv fn scan(mut selection: Selection, mut prints: Prints, owners: [(u32, Option<u64>)]) { for (owner, print) in owners { selection.scan(mut prints, owner, print) } }
+priv fn census(hour: i32, mut prints: Prints, owners: [(u32, Option<u64>)]) -> Selection {
+    let selection = Selection.staggered(hour, false)
+    scan(mut selection, mut prints, owners)
+    selection.finish(mut prints, true)
+    selection
+}
+
+test "owners that are new, changed or unreadable are read early, the others at their turn" {
+    let prints = Prints.new()
+    let selection = Selection.staggered(5, false)
+    scan(mut selection, mut prints, [(1, .Some(1)), (3, .Some(3)), (29, .Some(29))])
+    // 29 has its turn at 5.
+    assert selection.report() == SelectionReport { scanned: 3, early: 2, marked: 0, marked_early: 0, carried: 0 }
+    assert selection.contains(1) && selection.contains(3) && selection.contains(29)
+    selection = Selection.staggered(29, false)
+    scan(mut selection, mut prints, [(1, .Some(100)), (3, .Some(3)), (29, .Some(290))])
+    assert selection.report().early == 1 && selection.contains(1) && selection.contains(29) && !selection.contains(3) && selection.report().carried == 1
+    for (hour, print) in [(6i32, Option<u64>.None), (7, .None), (8, .Some(3))] {
+        selection = Selection.staggered(hour, false)
+        scan(mut selection, mut prints, [(3, print)])
+        assert selection.contains(3)
+    }
+    selection = Selection.staggered(9, false)
+    scan(mut selection, mut prints, [(3, .Some(3)), (4000, .Some(1))])
+    assert !selection.contains(3) && selection.contains(4000)
+    prints.forget()
+    selection = Selection.staggered(10, false)
+    scan(mut selection, mut prints, [(1, .Some(100)), (3, .Some(3))])
+    assert selection.report().early == 2
+    assert Selection.staggered(10, true).contains(12_345)
+}
+
+test "an incomplete walk reads everybody and forgets nobody" {
+    let prints = Prints.new()
+    let _ = census(0, mut prints, [(1, .Some(1)), (2, .Some(2))])
+    let selection = Selection.staggered(3, false)
+    scan(mut selection, mut prints, [(1, .Some(1))])
+    selection.finish(mut prints, false)
+    assert selection.is_whole && selection.contains(2) && selection.is_there(2)
+    let next = census(4, mut prints, [(1, .Some(1)), (2, .Some(2))])
+    assert !next.is_whole && !next.contains(2) && !next.contains(1)
+}
+
+test "an owner that a complete walk didn't see is gone, and new when he comes back" {
+    let prints = Prints.new()
+    let selection = census(3, mut prints, [(1, .Some(1)), (70_000, .Some(1))])
+    assert selection.is_there(1) && !selection.is_there(2) && selection.is_there(70_000) && !selection.is_there(80_000)
+    assert Selection.staggered(4, false).is_there(2)
+    let _ = census(4, mut prints, [(1, .Some(1))])
+    let back = census(5, mut prints, [(1, .Some(1)), (70_000, .Some(1))])
+    assert back.contains(70_000) && !back.contains(1)
+    // A walk that isn't complete says of nobody that he is gone.
+    let _ = scan_only(6, mut prints, 1)
+    assert !scan_only(7, mut prints, 70_000).contains(70_000)
+}
+priv fn scan_only(hour: i32, mut prints: Prints, owner: u32) -> Selection {
+    let selection = Selection.staggered(hour, false)
+    selection.scan(mut prints, owner, .Some(1))
+    selection
+}
+
+test "whom a hook names is read, and everybody when it doesn't vouch for the rest" {
+    let prints = Prints.new()
+    let all: Vec<(u32, Option<u64>)> = [(1, .Some(0)), (2, .Some(0)), (3, .Some(0)), (30, .Some(0))]
+    let _ = census(0, mut prints, all)
+    let selection = census(2, mut prints, all)
+    for owner in [3u32, 3, 2] { selection.mark(owner) }
+    assert selection.contains(2) && selection.contains(3) && !selection.contains(1) && !selection.contains(30)
+    assert selection.report().marked == 2 && selection.report().marked_early == 1 && selection.read_owners() == [2, 3]
+    let named = census(4, mut prints, all)
+    named.mark_changed(Changed.of([30, 1, 30], true))
+    assert named.read_owners() == [1, 30] && !named.is_whole
+    named.mark_changed(Changed.of([], false))
+    assert named.is_whole && named.read_owners() == [1, 2, 3, 30]
+    // Nobody has such a number.
+    let foreign = Changed.of([5, 1 << 40], true)
+    assert !foreign.is_certified && !foreign.carries(7) && foreign.count() == 1 && Changed.of([5], true).carries(7) && !Changed.of([5], true).carries(5)
+}
+
+test "a print that vouches like a hook marks whoever it differs for" {
+    let prints = Prints.new()
+    let marked: Vec<Vec<u32>> = []
+    for given in [[1u64, 1, 1], [1, 2, 1], [1, 2, 1]] {
+        let selection = Selection.staggered(0, true)
+        for i in 0u64..3 { selection.scan_marking(mut prints, i.to_u32() + 1, .Some(given[i])) }
+        selection.finish(mut prints, true)
+        marked.push(selection.marked.owners.clone())
+    }
+    assert marked == [[1, 2, 3], [2], []]
+}
+
+test "a daily table is read at the first hour of a day, a hooked one only when somebody is named" {
+    for hour in [0i32, 24, -24] { assert Selection.daily(hour, false).contains(5) && !Selection.hooked(hour, false).contains(5) }
+    assert Selection.daily(5, true).contains(7)
+    let prints = Prints.new()
+    let first = Selection.daily(0, false)
+    scan(mut first, mut prints, [(5, .Some(0)), (29, .Some(0))])
+    let next = Selection.daily(5, false)
+    scan(mut next, mut prints, [(5, .Some(0)), (29, .Some(0))])
+    assert !next.contains(5) && !next.contains(29) && !next.reads_any()
+    next.select(29)
+    next.mark(7)
+    assert next.contains(29) && !next.contains(5) && next.contains(7) && next.report().marked_early == 1 && next.reads_any()
+}
+
+test "an owner without anything that runs on by itself isn't read at his turn" {
+    let prints = Prints.new()
+    let asked: u64 = 0
+    for (hour, drifts, is_marked, wanted) in [(0i32, false, false, false), (1, true, false, true), (2, true, false, false), (25, true, false, true), (49, false, true, true), (73, false, false, false)] {
+        let selection = Selection.staggered(hour, false)
+        if is_marked { selection.mark(1) }
+        selection.scan_lazily(mut prints, 1, { => asked += 1; drifts })
+        // At 49 the print changes as well.
+        assert selection.contains(1) == (wanted || hour == 0)
+    }
+    // At 2 it isn't his turn and he is known.
+    assert asked == 5
+}
+
+test "another reader takes over who was read, and counts what it reads itself" {
+    let prints = Prints.new()
+    let all: Vec<(u32, Option<u64>)> = [(i, .Some(1)) for i in 1u32..=6]
+    let _ = census(0, mut prints, all)
+    all[3] = (4, .Some(2))
+    let scheduled = census(2, mut prints, all)
+    scheduled.mark(5)
+    let selection = Selection.extended(scheduled, { owner => owner == 6 })
+    assert selection.read_owners() == [2, 4, 5, 6] && !selection.is_there(7) && selection.report().marked == 1
+    selection.count_reads()
+    assert selection.read_owners() == []
+    for owner in [6u32, 4, 1] { selection.note_read(owner) }
+    assert selection.read_owners() == [4, 6] && selection.has_read(6) && !selection.has_read(5) && selection.owners() == [1, 2, 3, 4, 5, 6]
+}
+
+test "what rests on a second watch stands until that names the owner" {
+    let standing = Standing.new()
+    standing.set(1, 10)
+    standing.set(2, 20)
+    standing.renew(Changed.of([2], true))
+    assert standing.get(1) == .Some(10) && standing.get(2) is .None
+    standing.drop(1)
+    assert standing.get(1) is .None
+    standing.set(3, 30)
+    standing.renew(Changed.of([], false))
+    assert standing.get(3) is .None
+}
+
+test "a certificate stands on the look whose rows were staged, and on its context" {
+    provide { collector.timing.Marking } {
+        let table: collector.timing.Marks = .CapitalMarks
+        let watch = collector.timing.Watch.rows(table)
+        assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 100, 0) == 1
+        let certificate = Certificate.none()
+        let first = collector.timing.Marking.look()
+        assert !certificate.look_at(watch, 7).is_certified
+        certificate.stands(first, 7)
+        watch.touch_also(12)
+        let changed = certificate.look_at(watch, 7)
+        assert changed.is_certified && !changed.carries(12) && changed.carries(13)
+        assert !certificate.look_at(watch, 8).is_certified
+        let second = collector.timing.Marking.look()
+        // The capture that looked now was lost, so nothing changes for the next one.
+        assert !certificate.look_at(watch, 7).carries(12)
+        certificate.stands(second, 7)
+        assert certificate.look_at(watch, 7).carries(12)
+        watch.touch_every()
+        assert !certificate.look_at(watch, 7).is_certified
+        certificate.forget()
+        assert !certificate.look_at(watch, 7).is_certified
+        watch.close()
+    }
+}
+
+test "only an equal list keeps its stamp, and no stamp is given twice" {
+    provide { collector.slots.Native } {
+        let stamps = Stamps.new()
+        let first = stamps.stamp(7, [1, 2, 3])
+        let other = stamps.stamp(8, [1, 2, 3])
+        assert first != other
+        stamps.finish()
+        assert stamps.stamp(7, [1, 2, 3]) == first && stamps.stamp(8, [1, 2, 4]) != other
+        stamps.finish()
+        let changed = stamps.stamp(8, [1, 2, 3])
+        assert changed != other && stamps.stamp(7, [1, 2]) != first
+        stamps.finish()
+        stamps.finish()
+        assert stamps.stamp(8, [1, 2, 3]) != changed
+        let (rebuilt, again) = (Stamps.new(), Stamps.new())
+        let one = rebuilt.stamp(7, [5])
+        assert again.stamp(7, [5]) != one
+        stamps.finish()
+        stamps.forget()
+        assert stamps.stamp(8, [1, 2, 3]) != changed
+    }
+}
+
+test "a digest is FNV over the bytes, a number being its eight" {
+    let empty = Digest.new()
+    assert empty.value() == 0xcbf2_9ce4_8422_2325
+    let letter = Digest.new()
+    letter.bytes([97])
+    assert letter.value() == 0xaf63_dc4c_8601_ec8c
+    let (number, bytes) = (Digest.new(), Digest.new())
+    number.number(0x0102_0300)
+    bytes.bytes([0, 3, 2, 1, 0, 0, 0, 0])
+    assert number == bytes
+    let (text, parts) = (Digest.new(), Digest.new())
+    text.text([97, 98])
+    parts.number(2)
+    parts.bytes([97, 98])
+    assert text == parts && text.value() != number.value()
+}
+
+test "every table is read by at most one selection" {
+    let seen: Vec<record.tables.Table> = []
+    let all = sliced()
+    for i in 0..all.len() {
+        for table in all[i].tables {
+            assert !seen.contains(table) && sliced_of(table) == .Some(i)
+            seen.push(table)
+        }
+    }
+    assert all.len() == 16 && seen.len() == 28 && sliced_of(.States) is .None && all[2].owner == .CanonicalSlot && all[3].owner == .State
+}
