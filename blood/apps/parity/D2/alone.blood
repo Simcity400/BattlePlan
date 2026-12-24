@@ -202,6 +202,48 @@ priv fn refusals(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut
     if wrong > 0 { say(said) }
 }
 
+/// A mark that leaves and comes back as it was: the sheet does not tell it again, only that its place is in use.
+priv fn returning(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused } {
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let box = draw.marks.Rect.of(0.0, 0.0, 30.0, 30.0)
+    let id = store.add(draw.card.Placement { rect: box })?
+    let sheet = draw.marks.Sheet.new()
+    let art = draw.marks.ArtId { number: 5 }
+    let texels: [u8; 16] = [200; 16]
+    let said = ""
+    for size in [(0u32, 2u32), (2, 3), (9000, 1), (2, 2)] {
+        try { store.set_art(card, mut ring, mut frame, art, size.0, size.1, texels)? } catch {
+            draw.card.ArtFault.Empty { width, height } => said.push(draw.card.ArtFault.Empty { width, height }.text())
+            draw.card.ArtFault.Bytes { expected, got } => said.push(draw.card.ArtFault.Bytes { expected, got }.text())
+            draw.card.ArtFault.Larger { width, height } => said.push(draw.card.ArtFault.Larger { width, height }.text())
+            draw.card.ArtFault.Full => said.push(draw.card.ArtFault.Full.text())
+            wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+        }
+        said.push("\n")
+    }
+    let words = "the picture is empty (0 by 2 pixels)\nthe picture carries 16 bytes of pixels where its size needs 24\nthe picture is 9000 by 1 pixels, larger than the 1024-pixel page pictures are kept on\n\n"
+    expect("a picture that cannot be kept is refused in the Rust app's words", said == words, mut wrong)
+    if said != words { say(said) }
+    said.clear()
+    for is_there in [true, false, true, false, true] {
+        if is_there { sheet.out.art(draw.marks.Key { bits: 1 }, box, art, 0.0, draw.marks.Rgba.from_hex(0xffffff), 0.0, 0.0) }
+        sheet.settle(draw.marks.Fades.NONE)
+        try { store.update(card, mut ring, mut frame, id, mut sheet, text)?; said.push("taken") } catch {
+            draw.card.Refused { why } => said.push(why)
+            wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+        }
+        // The first time nobody asks for its release, so that it is still there when the mark comes back.
+        if is_there || said.contains("kept, taken, taken") { said.push(if store.release_art([art]).is_empty() { ", kept, " } else { ", released, " }) } else { said.push(", ") }
+    }
+    let _ = frame.send(mut card, mut ring)?
+    let is_so = said == "taken, kept, taken, taken, kept, taken, released, mark 1 uses a picture that isn't loaded (5), released, "
+    expect("a mark that comes back holds its picture again, and is refused once that is released", is_so, mut wrong)
+    if !is_so { say(said) }
+}
+
 /// The parts of a frame that others use: a piece they filled, commands they finished, a frame in two sends.
 priv fn frames(mut card: wgpu.Card, mut ring: wgpu.Ring, mut wrong: u64) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault } {
     let frame = draw.Frame.new()
@@ -305,6 +347,7 @@ pub fn check_alone(ask: wgpu.CardAsk, seeds: u64) -> u64 needs { Playing, glyph.
     }
     expect("${seeds * 160} random pictures, ${drawn * 100 / std.num.max(whole, 1)} percent of their pixels drawn, $wrong differ from one drawn anew", wrong == 0, mut wrong)
     refusals(mut card, mut ring, text, mut wrong)?
+    returning(mut card, mut ring, text, mut wrong)?
     frames(mut card, mut ring, mut wrong)?
     // The last: it ends the card.
     second_picture(mut card, mut ring, text, mut wrong)?

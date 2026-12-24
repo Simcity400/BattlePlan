@@ -29,6 +29,7 @@ RECORDING, GAME and USER are copies: `long8` and the stack `campaign` of the ref
 | the app | its eleven built-in pages, shown, scrolled, hovered and stepped by a day; one played for a second; two widgets expanded with their menu open; a jump over five years |
 | `card-reference vectors` | 20,000 lists of glass boxes with the regions that are copied for them, 20,000 blurs with their weights |
 
+- `parity_d2 --alone SEEDS` needs a card and no Rust: random pictures of sheets, lines and somebody else's fields, each against one drawn from nothing; sheets and pictures that are refused, in Rust's words; marks that come back; a frame in two sends; two windows over one store; a card that is gone.
 - `--check` draws every picture a second time from nothing and compares it with the kept one. That needs no Rust.
 - `--agree` reads back what the card holds of every sheet, each 23rd picture.
 - Where the page of a picture has no glass of its own and the ground was never blurred, the Rust renderer shows black in the glass of its other layers. Ours blurs the ground then. Such pictures are counted apart; there were none on these tapes.

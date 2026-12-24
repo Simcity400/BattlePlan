@@ -24,3 +24,8 @@ what = "every pixel of the eleven built-in pages, dark at scale 1 and light at 1
 name = "kept"
 kind = "pictures"
 what = "each of those pictures against one drawn from nothing (needs no Rust)"
+
+[[case]]
+name = "alone"
+kind = "pictures"
+what = "random pictures against ones drawn from nothing, refusals in Rust's words, returning marks, frames, two windows, a lost card (needs no Rust)"

@@ -5,8 +5,9 @@
 
 Run it under a card ticket: it draws. --reference and --app are the Rust programs of README.md, whose renderer writes a tape of what
 it is told and of what it drew. --sessions made-up sessions are taped with the first (default 48), and as many calm ones, and with
---app the eleven built-in pages, dark at scale 1 and light at 1.5. `PARITY_D2 --check` plays each tape, compares every picture with
-Rust's, and with one that is drawn from nothing. DIR is a new folder; --keep leaves the tapes there.
+--app the eleven built-in pages, dark at scale 1 and light at 1.5. `PARITY_D2 --check --agree` plays each tape, compares every
+picture with Rust's and with one that is drawn from nothing, and what the card holds of a sheet with the sheet. `PARITY_D2 --alone`
+needs no Rust. DIR is a new folder; --keep leaves the tapes there.
 """
 import argparse
 import os
@@ -18,6 +19,7 @@ import pages
 
 AT_ONCE = 8
 KINDS = {"made": (1, 16), "calm": (1000, 40)}
+ALONE = 6
 LIMIT = 1800
 
 
@@ -41,13 +43,14 @@ def main():
         return done.stdout
 
     def play(tape):
-        run(tape.stem, [ask.program, tape, "--check"])
+        run(tape.stem, [ask.program, tape, "--check", "--agree"])
         if not ask.keep:
             tape.unlink()
 
     vectors = ask.out / "vectors.txt"
     vectors.write_text(subprocess.run([str(ask.reference), "vectors"], capture_output=True, text=True, check=True, timeout=LIMIT).stdout, encoding="utf-8", newline="\n")
     run("vectors", [ask.program, "--vectors", vectors])
+    run("alone", [ask.program, "--alone", ALONE])
     for kind, (start, pictures) in KINDS.items():
         for done in range(0, ask.sessions, AT_ONCE):
             tape = ask.out / f"{kind}-{start + done}.tape"
