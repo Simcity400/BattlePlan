@@ -91,23 +91,28 @@ priv fn written(rows: record.tables.TableRows) -> str {
     "${hex_of(head)} ${out.len()}"
 }
 
-/// The two answers of ours that may differ from the Rust app's, counted.
+/// The answers of ours that may differ from the Rust app's, counted.
 @derive(Copy)
 priv struct Apart {
     /// The Rust app stopped.
     stopped: u64 = 0
     /// The Rust app dropped bits of a key and read the row as another's.
     no_such_key: u64 = 0
+    /// The Rust app made two changes of one row.
+    twice: u64 = 0
 }
 
 /// What came of damaged rows, beside what the Rust app answered.
 priv fn said(read: Result<record.tables.TableRows, record.Invalid>, theirs: str, mut apart: Apart) -> str {
     let ours: str = match read {
         .Ok(rows) => written(rows)
-        .Err(refusal) => if theirs != "refused" && refusal.why == "no row has this key" {
-            apart.no_such_key += 1
-            theirs.clone()
-        } else { "refused" }
+        .Err(refusal) => {
+            let (no_such_key, twice) = (refusal.why == "no row has this key", refusal.why == "a row changes twice")
+            if theirs == "refused" || !(no_such_key || twice) { "refused" } else {
+                if no_such_key { apart.no_such_key += 1 } else { apart.twice += 1 }
+                theirs.clone()
+            }
+        }
     }
     if theirs != "stopped" { return ours }
     apart.stopped += 1
@@ -150,7 +155,7 @@ priv fn damage_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes)
         }
         out.push("\n")
     }
-    summary.push_str("damage: refused by us alone, ${apart.no_such_key} with a key that no row has; ${apart.stopped} that stop the Rust app\n")
+    summary.push_str("damage: refused by us alone, ${apart.no_such_key} with a key that no row has, ${apart.twice} that change a row twice; ${apart.stopped} that stop the Rust app\n")
     out
 }
 

@@ -201,7 +201,9 @@ priv fn take_changes<T: Row>(kinds: [Kind], bytes: [u8], mut at: u64) -> Changes
     let all = full_mask(kinds.len())
     let key = uint.U128.ZERO
     for _ in 0..record.codec.take_u32_le(bytes, mut at)? {
-        key = take_key<T>(key, bytes, mut at)?
+        let next = take_key<T>(key, bytes, mut at)?
+        if !found.changed.is_empty() && next == key { fail record.Invalid { why: "a row changes twice" } }
+        key = next
         let mask: u64 = 0
         for byte in 0..(kinds.len() + 7) / 8 { mask |= record.codec.take_byte(bytes, mut at)?.to_u64() << (byte * 8) }
         if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "delta field mask is empty or has unknown bits" } }
