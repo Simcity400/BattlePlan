@@ -275,10 +275,10 @@ fn provinces(stack: &ResolvedLayers, out: &mut String) {
     }
 }
 
-fn sounds(stack: &ResolvedLayers, out: &mut String) {
+fn sounds(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<()> {
     let shown = |x: f32| format!("{:08x}", x.to_bits());
     let range = |x: sound::Range| format!("{}~{}", shown(x.first), shown(x.second));
-    let catalog = sound::Catalog::read(stack).unwrap();
+    let catalog = sound::Catalog::read(stack)?;
     for s in &catalog.sounds { out.push_str(&format!("sound {} {} {} {} {} {:?}\n", s.name, s.path, shown(s.volume), shown(s.priority), s.source, catalog.sound(&s.name))); }
     for e in &catalog.effects {
         let choices: Vec<String> = e.choices.iter().map(|c| format!("{}x{}", c.sound, c.weight)).collect();
@@ -290,10 +290,11 @@ fn sounds(stack: &ResolvedLayers, out: &mut String) {
     out.push_str(&format!("compressors {} | {}\n", squeezed(catalog.master_compressor), squeezed(catalog.music_compressor)));
     for file in &catalog.files { out.push_str(&format!("file {file}\n")); }
     for line in catalog.notes.lines() { out.push_str(&format!("note {}\n", one_line(&line))); }
-    let battles = combat_sounds::Layers::read(stack).unwrap();
+    let battles = combat_sounds::Layers::read(stack)?;
     for s in &battles.sounds { let plays: String = [0, 1, 2, 3, 5, 9, 20, 400].map(|n| if s.sounds(n) { '1' } else { '0' }).into_iter().collect(); out.push_str(&format!("battle {} {} [{}] {} {:?} {} {plays}\n", s.name, s.effect, s.units.join(" "), s.min, s.max, s.source)); }
     for (unit, at) in &battles.slots { out.push_str(&format!("slot {unit} {at:?}\n")); }
     for line in battles.notes.lines() { out.push_str(&format!("note {}\n", one_line(&line))); }
+    Ok(())
 }
 
 const LANGUAGES: [&str; 10] = ["english", "braz_por", "german", "french", "spanish", "polish", "russian", "japanese", "simp_chinese", "korean"];
@@ -423,24 +424,25 @@ fn item(d: &mut Dump, items: &[content_reader_parser::parser::Item]) {
 }
 fn held(d: &mut Dump, bytes: &[u8]) { d.u32(bytes.len() as u32); d.0.extend(bytes); }
 fn known<T>(d: &mut Dump, value: &Result<T, String>, put: impl FnOnce(&mut Dump, &T)) { match value { Ok(own) => { d.0.push(1); put(d, own); } Err(why) => { d.0.push(0); d.text(why); } } }
-fn failed(out: &mut String, name: &str, error: &std::io::Error) { out.push_str(&format!("{name} !{}\n", one_line(&error.to_string()))); }
+fn failed(out: &mut String, name: &str, error: &std::io::Error) {
+    use std::io::ErrorKind;
+    let cause = if content_reader_parser::fields::is_content_error(error) { "Content" } else { match error.kind() { ErrorKind::InvalidData => "Invalid", ErrorKind::NotFound => "NotFound", ErrorKind::PermissionDenied => "Denied", ErrorKind::Interrupted => "Stopped", _ => "System" } };
+    out.push_str(&format!("{name} !{cause} {}\n", one_line(&error.to_string())));
+}
+type Names<'a> = content_reader_script::key_names::KeyNamesSource<'a, ResolvedLayers>;
 
-fn scripts(stack: &ResolvedLayers, out: &mut String) {
-    use content_reader_key_names::key_name_products::{KeyNameProducts, key_names_source};
+fn scripts(stack: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, source: Names<'_>, out: &mut String) -> std::io::Result<()> {
     use content_reader_map::{adjacency_rules, ambient, cities, continents, movement::{MovementDefines, MovementMap}, province_graph::{self, ProvinceGraph, RaidPath}, railways, scripted_map_modes, strategic_locations, terrain};
-    let _ = std::any::type_name::<KeyNameProducts>();
-    let source = key_names_source(content_reader_defines::defines::read);
-    let defines = content_reader_defines::defines::read(stack).unwrap();
 
     match terrain::read(stack) {
         Err(error) => failed(out, "terrain", &error),
         Ok((kinds, files)) => {
             out.push_str(&format!("terrain {} {} {:?}\n", kinds.categories.len(), kinds.palette.len(), kinds.skipped));
             for key in ["definitions", "provinces", "terrain", "rivers", "adjacencies", "adjacency_rules", "ambient_object", "continent", "nothing"] { out.push_str(&format!("map file {key} {}\n", files.file(key).unwrap_or_else(|error| format!("!{error}")))); }
-            if let Ok(path) = files.file("continent") { match continents::names(&stack.read(&path).unwrap()) { Ok(names) => out.push_str(&format!("continents {names:?}\n")), Err(error) => failed(out, "continents", &error) } }
+            if let Ok(path) = files.file("continent") { match stack.read(&path).and_then(|bytes| continents::names(&bytes)) { Ok(names) => out.push_str(&format!("continents {names:?}\n")), Err(error) => failed(out, "continents", &error) } }
         }
     }
-    match adjacency_rules::read(stack, &source) {
+    match adjacency_rules::read(stack, source) {
         Err(error) => failed(out, "rules", &error),
         Ok(rules) => for rule in &rules {
             let mut d = Dump::default();
@@ -453,7 +455,7 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             out.push_str(&format!("rule {} {passes} {:?} {}\n", rule.name, rule.unsupported, d.shown()));
         },
     }
-    match ambient::read(stack, &source) {
+    match ambient::read(stack, source) {
         Err(error) => failed(out, "ambient", &error),
         Ok((types, refused)) => {
             for own in &types {
@@ -485,11 +487,11 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             out.push_str(&format!("map mode counts {:?}\n", all.refusal_counts()));
         }
     }
-    match strategic_locations::read(stack, &source) {
+    match strategic_locations::read(stack, source) {
         Err(error) => failed(out, "locations", &error),
         Ok(all) => { for (name, buildings) in &all.locations { out.push_str(&format!("location {} {}\n", String::from_utf8_lossy(name), buildings.iter().map(|own| String::from_utf8_lossy(own).into_owned()).collect::<Vec<_>>().join(" "))); } out.push_str(&format!("locations gap {:?}\n", all.gap)); }
     }
-    match MovementDefines::read(&defines).and_then(|own| { out.push_str(&format!("movement {} {} {} {} {} {}\n", own.embark_distance, own.transport_scale, own.invasion_speed, own.outer_scale, own.river_crossing_two, own.river_crossing_three)); MovementMap::read(stack, &defines) }) {
+    match MovementDefines::read(defines).and_then(|own| { out.push_str(&format!("movement {} {} {} {} {} {}\n", own.embark_distance, own.transport_scale, own.invasion_speed, own.outer_scale, own.river_crossing_two, own.river_crossing_three)); MovementMap::read(stack, defines) }) {
         Err(error) => failed(out, "movement map", &error),
         Ok(map) => for from in (0..map.records() as u32 + 60).step_by(60) {
             let mut d = Dump::default();
@@ -511,7 +513,7 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             if from == 0 { for (pair, why) in map.unavailable_edges() { out.push_str(&format!("unavailable {pair:?} {why}\n")); } }
         },
     }
-    match ProvinceGraph::read(stack, &source) {
+    match ProvinceGraph::read(stack, source) {
         Err(error) => failed(out, "graph", &error),
         Ok((graph, geometry)) => {
             let mut d = Dump::default();
@@ -524,16 +526,16 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             for (pair, why) in &graph.unavailable { out.push_str(&format!("graph unavailable {pair:?} {why}\n")); }
             let ids: Vec<u32> = graph.edges.keys().copied().collect();
             let mut random = Random(31);
-            for _ in 0..150 {
+            for _ in 0..if ids.is_empty() { 0 } else if ids.len() < 100 { 20 } else { 150 } {
                 let (from, to) = (ids[random.below(ids.len())], ids[random.below(ids.len())]);
                 for path in [RaidPath::Naval, RaidPath::Land] { out.push_str(&format!("raid {from} {to} {path:?} {:?} {:?}\n", province_graph::raid_distance(&graph, &geometry, from, to, path), province_graph::raid_route(&graph, &geometry, from, to, path).map(|route| route.map(|(_, way)| way)))); }
             }
         }
     }
-    let provinces = map::load_definitions(stack).unwrap();
+    let provinces = map::load_definitions(stack).unwrap_or_else(|error| { failed(out, "definitions", &error); Default::default() });
     out.push_str(&format!("definitions {}\n", provinces.len()));
-    match map::read_country_colors(stack, &source) { Err(error) => failed(out, "autonomy", &error), Ok(all) => for (name, own) in &all.use_overlord_color { out.push_str(&format!("autonomy {} {own}\n", String::from_utf8_lossy(name))); } }
-    match content_reader_states::states::read_with_diagnostics(stack, &defines, &provinces, &source) {
+    match map::read_country_colors(stack, source) { Err(error) => failed(out, "autonomy", &error), Ok(all) => for (name, own) in &all.use_overlord_color { out.push_str(&format!("autonomy {} {own}\n", String::from_utf8_lossy(name))); } }
+    match content_reader_states::states::read_with_diagnostics(stack, defines, &provinces, source) {
         Err(error) => failed(out, "states", &error),
         Ok((states, notes)) => {
             for (id, own) in states.definitions() {
@@ -557,7 +559,7 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             for note in &all.notes { out.push_str(&format!("region note {}\n", one_line(note))); }
         }
     }
-    match content_reader_wargoals::wargoals::read(stack, &source) {
+    match content_reader_wargoals::wargoals::read(stack, source) {
         Err(error) => failed(out, "war goals", &error),
         Ok(all) => {
             for name in &all.names {
@@ -567,14 +569,14 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
                 out.push_str(&format!("war goal {shown} {}\n", d.shown()));
             }
             for note in &all.notes { out.push_str(&format!("war goal note {}\n", one_line(note))); }
-            match content_reader_wargoals::wargoals::read_names(stack, &source) { Err(error) => failed(out, "war names", &error), Ok(names) => for name in all.names.iter().map(|name| String::from_utf8_lossy(name).into_owned()).chain(["nothing".into()]) { out.push_str(&format!("war name {name} {:?}\n", names.prefix(&name))); } }
+            match content_reader_wargoals::wargoals::read_names(stack, source) { Err(error) => failed(out, "war names", &error), Ok(names) => for name in all.names.iter().map(|name| String::from_utf8_lossy(name).into_owned()).chain(["nothing".into()]) { out.push_str(&format!("war name {name} {:?}\n", names.prefix(&name))); } }
         }
     }
-    match content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(stack, &source) {
+    match content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(stack, source) {
         Err(error) => failed(out, "division names", &error),
         Ok((all, notes)) => {
             let mut keys = std::collections::BTreeSet::new();
-            for folder in content_reader_division_names::division_names::DIRECTORIES { for path in layers::script_files::paths(stack, folder, Some(".txt")).unwrap() { for own in content_reader_parser::parser::parse(&path.read(stack).unwrap()).map(|document| document.items).unwrap_or_default() { keys.extend(own.key.map(|key| key.to_vec())); } } }
+            for folder in content_reader_division_names::division_names::DIRECTORIES { for path in layers::script_files::paths(stack, folder, Some(".txt"))? { for own in content_reader_parser::parser::parse(&path.read(stack)?).map(|document| document.items).unwrap_or_default() { keys.extend(own.key.map(|key| key.to_vec())); } } }
             keys.extend([Vec::new(), b"nothing".to_vec()]);
             for key in &keys {
                 let mut d = Dump::default();
@@ -585,7 +587,7 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             for (kind, note) in &notes { out.push_str(&format!("names note {kind:?} {}\n", one_line(note))); }
         }
     }
-    match content_reader_scripted_localisation::scripted_localisation::names(stack, &source) {
+    match content_reader_scripted_localisation::scripted_localisation::names(stack, source) {
         Err(error) => failed(out, "scripted", &error),
         Ok(all) => {
             use content_reader_scripted_localisation::scripted_localisation::TextValue;
@@ -602,7 +604,7 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
         }
     }
     match content_reader_weather::weather::province_modifier_rules(stack) { Err(error) => failed(out, "weather", &error), Ok(own) => { out.push_str(&format!("weather {:?} {:?} {}\nweather reach {:?} {:?}\n", own.temperature, own.ground_snow, own.snow_gain_max, own.reachable_temperature_modifiers(), own.reachable_ground_snow_modifiers())); } }
-    let particles = content_reader_mesh::particles::Catalog::read(stack).unwrap();
+    let particles = content_reader_mesh::particles::Catalog::read(stack)?;
     for name in particles.objects() { out.push_str(&format!("particle {name} {}\n", particles.resolve(name).map_or_else(|error| format!("!{}", one_line(&error.to_string())), |own| format!("{} {} {:08x} {}", own.path, own.name, own.scale.to_bits(), own.registration)))); }
     for line in particles.refused() { out.push_str(&format!("particle refused {}\n", one_line(line))); }
     out.push_str(&format!("particle files {}\n", particles.assets().len()));
@@ -615,11 +617,11 @@ fn scripts(stack: &ResolvedLayers, out: &mut String) {
             out.push_str(&format!("effect {kind} {small} {} {:?} {}\n", own.name, own.withheld, d.shown()));
         } },
     }
-    let music = content_reader_sound::music::Music::read(stack, &source).unwrap();
+    let music = content_reader_sound::music::Music::read(stack, source)?;
     for own in &music.tracks { out.push_str(&format!("track {} {} {:08x} {} {:?}\n", own.name, own.path, own.volume.to_bits(), own.source, music.track(&own.name))); }
     for own in &music.songs { let mut d = Dump::default(); item(&mut d, &own.chance); out.push_str(&format!("song {} {} {} {}\n", own.track, own.station, own.source, d.shown())); }
     for line in music.notes.lines() { out.push_str(&format!("music note {}\n", one_line(&line))); }
-    roster(stack, out);
+    roster(stack, out)
 }
 
 // The type of an entity has no public name.
@@ -645,8 +647,8 @@ macro_rules! entity { ($d:expr, $own:expr) => {{
         d.maybe(x.naval_hitmiss_error.as_ref(), |d, x| d.text(x));
     }
 }} }
-fn roster(stack: &ResolvedLayers, out: &mut String) {
-    let roster = mesh::Roster::read(stack).unwrap();
+fn roster(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<()> {
+    let roster = mesh::Roster::read(stack)?;
     for (name, own) in roster.mesh_definitions() {
         let mut d = Dump::default();
         d.floats(&[own.scale, own.cull_distance_squared]);
@@ -675,6 +677,7 @@ fn roster(stack: &ResolvedLayers, out: &mut String) {
     for line in &roster.unreadable { out.push_str(&format!("model unreadable {}\n", one_line(line))); }
     for (name, file) in &roster.unreadable_names { out.push_str(&format!("model unknown {} {file}\n", one_line(name))); }
     for (name, parent) in &roster.clones { out.push_str(&format!("clone {name} {parent}\n")); }
+    Ok(())
 }
 
 fn refusals<'a>(d: &mut Dump, all: impl IntoIterator<Item = &'a gui::Refusal>) { for own in all { d.text(&own.to_string()); d.text(&own.path); d.text(&own.key); d.0.push(own.cause as u8); } d.0.push(255); }
@@ -927,13 +930,13 @@ fn glyphs(d: &mut Dump, x: &fonts::GlyphSet) {
     d.maybe(x.line_height, |d, x| d.i32(x)); d.maybe(x.base, |d, x| d.i32(x)); for x in &x.pages { held(d, x); } for x in &x.missing { d.text(x); }
     for (id, x) in &x.glyphs { d.u32(*id); d.u32(x.page); ints(d, &[x.x, x.y, x.width, x.height, x.xoffset, x.yoffset, x.xadvance]); for (a, b) in &x.kernings { d.u32(*a); d.i32(*b); } }
 }
-fn told_sprites(stack: &ResolvedLayers, out: &mut String) {
-    let files = sprites::read_object_layers(stack).unwrap();
+fn sprite_files(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<(Vec<(String, std::sync::Arc<sprites::Sprites>)>, resources::Registry)> {
+    let files = sprites::read_object_layers(stack)?;
     for (path, file) in &files { let mut d = Dump::default(); sprite_file(&mut d, file); out.push_str(&format!("file {path} {} {} {} {} {}\n", file.sprites.len(), file.objects.len(), file.fonts.len(), file.refusals.len(), d.shown())); for line in &file.refusals { out.push_str(&format!("file {path} !{}\n", one_line(&line.to_string()))); } }
     let refused = sprites::Refused::of(&files);
     for (name, why) in &refused.names { out.push_str(&format!("refused {name} {}\n", one_line(why))); }
     for line in &refused.lines { out.push_str(&format!("refused line {}\n", one_line(line))); }
-    let all = resources::Registry::load(stack).unwrap();
+    let all = resources::Registry::load(stack)?;
     registry("registry", &all, out);
     for font in all.fonts.fonts() {
         for (at, family) in font.families.iter().enumerate() {
@@ -944,6 +947,10 @@ fn told_sprites(stack: &ResolvedLayers, out: &mut String) {
         for language in ["l_english", "l_russian", "l_japanese", "l_simp_chinese"] { out.push_str(&format!("family {} {language} {}\n", font.facts.name.escape_ascii(), font.family(language.as_bytes()).files.iter().map(|x| x.escape_ascii().to_string()).collect::<Vec<_>>().join(" "))); }
         out.push_str(&format!("found {} {:?} {:?}\n", font.facts.name.escape_ascii(), all.fonts.get(&font.facts.name).map(|x| x.facts.files.len()), all.fonts.get_or_fallback(b"no such font").map(|x| x.facts.name.escape_ascii().to_string())));
     }
+    Ok((files, all))
+}
+fn told_sprites(stack: &ResolvedLayers, out: &mut String) {
+    let (files, all) = sprite_files(stack, out).unwrap();
     let mut loaded = 0;
     for (at, (name, facts)) in all.visible_sprites().into_iter().enumerate() {
         let Some(plain) = facts.kind.plain() else { continue };
@@ -1014,7 +1021,12 @@ fn told_program(d: &mut Dump, own: &program::Program) {
 fn shaders(stack: &ResolvedLayers, out: &mut String) {
     let mut names: Vec<Vec<u8>> = stack.descriptor_paths("gfx", &[".shader"]).unwrap().iter().map(|path| path.text().into_owned().into_bytes()).collect();
     names.extend([b"gfx/FX/buttonstate.lua".to_vec(), b"gfx/FX/progress.lua".to_vec(), b"gfx/FX/nothing.lua".to_vec(), b"".to_vec(), b"gfx/FX/text.lua.lua".to_vec()]);
-    for name in &names {
+    effects(stack, &names, out);
+    told_flags(stack, out);
+    trains(stack, out).unwrap();
+}
+fn effects(stack: &ResolvedLayers, names: &[Vec<u8>], out: &mut String) {
+    for name in names {
         let mut d = Dump::default();
         d.maybe(pdxshader::load(stack, name), |d, x| effect(d, &x));
         out.push_str(&format!("effect {} {} {}\n", name.escape_ascii(), pdxshader::effect_path(name).escape_ascii(), d.shown()));
@@ -1026,7 +1038,8 @@ fn shaders(stack: &ResolvedLayers, out: &mut String) {
         for code in own.common.code.iter().chain(&own.pixel.code) { let words: Vec<&str> = code.text.split_whitespace().collect(); for pair in words.windows(2) { if pair[0] == "float" { floats.insert(pair[1].trim_end_matches(';').to_owned()); } } }
         for float in floats.iter().take(120) { out.push_str(&format!("float {float} {}\n", one_line(&own.static_float(float, &["PLACE=1".into()]).map_or_else(|why| format!("!{why}"), |x| format!("{:08x}", x.to_bits()))))); }
     }
-    // Flags in every size, and the trains.
+}
+fn told_flags(stack: &ResolvedLayers, out: &mut String) {
     let defines = content_reader_defines::defines::read(stack).unwrap();
     for set in [flags::FlagSet::Normal, flags::FlagSet::Medium, flags::FlagSet::Small] {
         let cell = flags::FlagSet::cell(set, &defines).unwrap();
@@ -1043,15 +1056,18 @@ fn shaders(stack: &ResolvedLayers, out: &mut String) {
             }
         }
     }
-    let roster = mesh::Roster::read(stack).unwrap();
-    let cultures = match train_gfx::cultures(stack) { Ok(own) => own, Err(error) => return failed(out, "cultures", &error) };
+}
+fn trains(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<()> {
+    let roster = mesh::Roster::read(stack)?;
+    let cultures = match train_gfx::cultures(stack) { Ok(own) => own, Err(error) => return Ok(failed(out, "cultures", &error)) };
     out.push_str(&format!("cultures {cultures:?}\n"));
     let read = train_gfx::Database::read(stack, &train_gfx::Registries { is_tag: &|tag| ["GER", "SOV", "ENG", "USA", "FRA", "ITA", "JAP"].contains(&tag), cultures: &cultures, has_entity: &|name| roster.has_entity(name) });
-    let database = match read { Ok(own) => own, Err(error) => return failed(out, "trains", &error) };
+    let database = match read { Ok(own) => own, Err(error) => return Ok(failed(out, "trains", &error)) };
     for x in &database.wagons { let mut d = Dump::default(); d.floats(&[x.scale, x.rotation, x.length]); d.floats(&x.shift); out.push_str(&format!("wagon {} {}\n", x.entity, d.shown())); }
     for (name, table) in std::iter::once(("default", &database.default)).chain(database.countries.iter().map(|(a, b)| (a.as_str(), b))).chain(database.cultures.iter().map(|(a, b)| (a.as_str(), b))) { for (key, x) in table { out.push_str(&format!("consist {name} {key} {:?} {:?} {:?} {:?} {:?} {:?}\n", x.wagon_0, x.wagon_1, x.wagon_2, x.wagon_last, x.wagons, x.fixed().collect::<Vec<_>>())); } }
     for line in &database.diagnostics { out.push_str(&format!("train note {}\n", one_line(line))); }
     for tag in [None, Some("GER"), Some("AFG")] { for culture in [None, Some("western_european_gfx"), Some("asian_gfx")] { for kind in ["train_equipment_1", "TRAIN_EQUIPMENT", "armored_train_equipment_1", "nothing"] { let found = database.lookup(tag, culture, kind, "train_equipment"); out.push_str(&format!("train {tag:?} {culture:?} {kind} {:?}\n", found.map(|(level, x)| (level, x.wagons.clone())))); } } }
+    Ok(())
 }
 
 fn indexed(d: &mut Dump, x: &content_reader_image::IndexedImage) { d.u32(x.width as u32); d.u32(x.height as u32); held(d, &x.indices); }
@@ -1061,6 +1077,18 @@ fn described(fields: &[content_reader_parser::parser::Item], d: &mut Dump) {
     match subsystem_capacity(fields) { Ok(x) => d.u32(x as u32), Err(error) => d.text(&error.to_string()) }
 }
 /// What no other kind reaches.
+macro_rules! climate { ($read:expr, $out:expr) => {{
+    let out: &mut String = $out;
+    match $read {
+        Err(error) => failed(out, "temperature", &error),
+        Ok(own) => {
+            let s = &own.settings;
+            out.push_str(&format!("temperature {} {} {} {} {} {:?}\n", s.variation, s.max_change, s.smoothing, s.change_smoothing, s.provinces_per_update, s.terrain.iter().map(|x| (x.terrain, x.value)).collect::<Vec<_>>()));
+            for (id, x) in own.provinces.iter().enumerate() { out.push_str(&format!("climate {id} {} {:?} {:?} {:?}\n", x.active, x.region, x.terrain, x.neighbours)); }
+            for (id, x) in &own.periods { out.push_str(&format!("year {id} {:?}\n", x.as_ref().map(|all| all.iter().map(|x| (x.start, x.end, x.minimum, x.maximum)).collect::<Vec<_>>()))); }
+        }
+    }
+}} }
 fn rest(stack: &ResolvedLayers, out: &mut String) {
     use content_reader_key_names::key_name_products::{KeyNamesExt, key_names_source};
     use content_reader_map::{cities, movement::MovementMap, province_graph::ProvinceGraph, railways, strategic_locations, terrain, terrain_images};
@@ -1184,6 +1212,7 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     for (kind, note) in &lazy.warnings { out.push_str(&format!("lazy note {kind:?} {}\n", one_line(note))); }
 
     for text in ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"] { let found = content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Ok(text.as_bytes().to_vec())); out.push_str(&format!("stations {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| format!("{x:?}")))); }
+    for kind in [std::io::ErrorKind::NotFound, std::io::ErrorKind::PermissionDenied] { match content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Err(std::io::Error::new(kind, "made up"))) { Ok(found) => out.push_str(&format!("stations without a file {found:?}\n")), Err(error) => failed(out, "stations", &error) } }
     let own = sound::Defines::load(&defines).unwrap();
     let battle = combat_sounds::BattleDefines::load(&defines).unwrap();
     out.push_str(&format!("battle {} {:08x} {}\n", battle.effect, battle.falloff_default.to_bits(), battle.min_unit_count));
@@ -1191,16 +1220,54 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     for (line, count) in sound::Catalog::read(stack).unwrap().notes.entries() { out.push_str(&format!("sound note {count} {}\n", one_line(line))); }
     let ranges = content_reader_weather::weather::temperature_ranges(stack, |_, names| Ok(content_reader_script::modifiers::Identifiers { identifiers: names.iter().enumerate().map(|(at, name)| Ok((at != 1).then(|| format!("id_{name}")))).collect(), notes: vec!["one".into()] }));
     match ranges { Err(error) => failed(out, "ranges", &error), Ok(all) => { for x in &all.ranges { out.push_str(&format!("range {} {} {:?}\n", x.lower, x.upper, x.modifier)); } out.push_str(&format!("range notes {:?}\n", all.notes)); } }
-    match content_reader_weather::weather::temperature::read(stack) {
-        Err(error) => failed(out, "temperature", &error),
-        Ok(own) => {
-            let s = &own.settings;
-            out.push_str(&format!("temperature {} {} {} {} {} {:?}\n", s.variation, s.max_change, s.smoothing, s.change_smoothing, s.provinces_per_update, s.terrain.iter().map(|x| (x.terrain, x.value)).collect::<Vec<_>>()));
-            for (id, x) in own.provinces.iter().enumerate() { out.push_str(&format!("climate {id} {} {:?} {:?} {:?}\n", x.active, x.region, x.terrain, x.neighbours)); }
-            for (id, x) in &own.periods { out.push_str(&format!("year {id} {:?}\n", x.as_ref().map(|all| all.iter().map(|x| (x.start, x.end, x.minimum, x.maximum)).collect::<Vec<_>>()))); }
-        }
-    }
+    climate!(content_reader_weather::weather::temperature::read(stack), out);
     if let Ok(rules) = content_reader_weather::weather::province_modifier_rules(stack) { for at in -110..110 { let x = at * 100_000; out.push_str(&format!("weather at {at} {:?} {:?}\n", rules.temperature_modifier(x), rules.ground_snow_modifier(x, x / 3))); } }
+}
+
+/// The small games that small.py made: what every reader says of each, or why it refuses.
+fn small(whole: &ResolvedLayers, work: &Path, out: &mut String) {
+    let defines = content_reader_defines::defines::read(whole).unwrap();
+    let known = content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)(whole).unwrap();
+    let names: Names<'_> = &|_| Ok(known.clone());
+    let mut ordered = None;
+    for folder in fs::read_to_string(work.join("small/list.txt")).unwrap().lines() {
+        out.push_str(&format!("== {folder}\n"));
+        let own = work.join("small").join(folder);
+        let options = layers::GatherOptions { game_dir: own.join("game"), user_dir: own.join("user"), cache_dir: work.join("small/cache"), dlc_order: None };
+        let stack = match layers::gather(&options) { Ok(own) => own.layers, Err(error) => { failed(out, "mount", &error); continue; } };
+        let told = scripts(&stack, &defines, names, out);
+        ended(out, "scripts", told);
+        let (graph, geometry) = ordered.get_or_insert_with(|| content_reader_map::province_graph::ProvinceGraph::read(&stack, names).unwrap());
+        climate!(content_reader_weather::weather::temperature::read_with(&stack, graph, geometry), out);
+        let told = beside(&stack, &defines, names, out);
+        ended(out, "beside", told);
+        let told = sounds(&stack, out);
+        ended(out, "sounds", told);
+        let told = interface(&stack, out);
+        ended(out, "interface", told);
+    }
+}
+fn ended(out: &mut String, part: &str, told: std::io::Result<()>) { if let Err(error) = told { failed(out, part, &error); } }
+fn beside(stack: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, names: Names<'_>, out: &mut String) -> std::io::Result<()> {
+    use content_reader_map::{terrain, terrain_images};
+    if let Ok(files) = terrain::read_default_map(stack) {
+        for (name, file) in [("terrain", &files.terrain), ("heights", &files.heightmap), ("rivers", &files.rivers), ("trees", &files.tree_definition)] { match terrain_images::read_indexed_image(stack, &format!("map/{file}")) { Err(error) => failed(out, name, &error), Ok(x) => { let mut d = Dump::default(); indexed(&mut d, &x); out.push_str(&format!("picture {name} {}\n", d.shown())); } } }
+        match terrain_images::read_map_images(stack, &files, Default::default()) { Err(error) => failed(out, "pictures", &error), Ok(all) => out.push_str(&format!("picture normal {}x{} {}\n", all.world_normal.width, all.world_normal.height, sha(&all.world_normal.pixels))) }
+    }
+    match positions::read_unit_stacks(stack) { Err(error) => failed(out, "unit stacks", &error), Ok(all) => { let mut d = Dump::default(); for x in &all { d.u32(x.province); d.u32(x.kind as u32); d.floats(&[x.x, x.y, x.z, x.rotation, x.scale]); } out.push_str(&format!("unit stacks {} {}\n", all.len(), d.shown())); } }
+    match positions::read_buildings(stack) { Err(error) => failed(out, "buildings", &error), Ok(all) => { let mut d = Dump::default(); for b in &all { d.u32(b.state); d.text(&b.kind); d.floats(&[b.x, b.y, b.z, b.rotation]); d.u32(b.adjacent_sea); } out.push_str(&format!("buildings {} {}\n", all.len(), d.shown())); } }
+    match map::load(stack, names) { Err(error) => failed(out, "map", &error), Ok(whole) => { let mut d = Dump::default(); d.u32(whole.width); d.u32(whole.height); for &x in &whole.province_ids { d.u32(x); } out.push_str(&format!("map {} {} {}\n", whole.definitions.len(), whole.country_colors.use_overlord_color.len(), d.shown())); } }
+    match content_reader_weather::weather::temperature_ranges(stack, |_, names| Ok(content_reader_script::modifiers::Identifiers { identifiers: names.iter().enumerate().map(|(at, name)| Ok((at != 1).then(|| format!("id_{name}")))).collect(), notes: vec!["one".into()] })) { Err(error) => failed(out, "ranges", &error), Ok(all) => for x in &all.ranges { out.push_str(&format!("range {} {} {:?}\n", x.lower, x.upper, x.modifier)); } }
+    match movement::MovementMap::read(stack, defines) { Err(error) => failed(out, "moves", &error), Ok(moves) => for id in [0, 1, 7, 8, 24, 25] { out.push_str(&format!("touches {id} {:?}\n", moves.neighbours(id))); } }
+    for language in ["english", "german"] { match texts::read(stack, language) { Err(error) => failed(out, language, &error), Ok(all) => { let mut d = Dump::default(); for (key, value) in all.iter() { d.text(key); d.text(value); } for line in all.logged.iter().chain(&all.refused).chain(&all.duplicates) { d.text(line); } out.push_str(&format!("language {} {} {}\n", all.language, all.len(), d.shown())); } } }
+    Ok(())
+}
+fn interface(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<()> {
+    guis("windows", &gui::read_layers(stack)?, out);
+    sprite_files(stack, out)?;
+    let names: Vec<Vec<u8>> = stack.descriptor_paths("gfx", &[".shader"])?.iter().map(|path| path.text().into_owned().into_bytes()).collect();
+    effects(stack, &names, out);
+    trains(stack, out)
 }
 
 fn main() {
@@ -1212,7 +1279,7 @@ fn main() {
     match kind.as_str() {
         "models" => models(&stack, &mut out),
         "provinces" => provinces(&stack, &mut out),
-        "sounds" => sounds(&stack, &mut out),
+        "sounds" => sounds(&stack, &mut out).unwrap(),
         "texts" => told_texts(&stack, &mut out),
         // Without the tables of the game's program nobody knows which words it knows.
         "bare" => { windows(&stack, &mut out); shaders(&stack, &mut out); told_sprites(&stack, &mut out); }
@@ -1234,7 +1301,11 @@ fn main() {
         }
         "scripts" => {
             let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || scripts(&stack, &mut out));
+            content_reader_script::scope_tables(Some(tables), || scripts(&stack, &content_reader_defines::defines::read(&stack).unwrap(), &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read), &mut out).unwrap());
+        }
+        "small" => {
+            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+            content_reader_script::scope_tables(Some(tables), || small(&stack, Path::new(work), &mut out));
         }
         other => panic!("no comparison called {other}"),
     }

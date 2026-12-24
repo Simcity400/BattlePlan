@@ -258,7 +258,8 @@ priv fn effect_names(items: [content.parser.Item]) -> std.BTreeMap<(u64, bool), 
 
 /// What each kind of weather shows. An effect that cannot be shown as the game shows it says why.
 pub fn effects(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, catalog: content.map.particles.Catalog) -> std.BTreeMap<(u64, bool), Vec<EffectPair>> needs { content.Reading } fails { content.Failure } {
-    let names = effect_names(read_weather(layers)?) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
+    let items = read_weather(layers)?
+    let names = effect_names(items) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
     let out: std.BTreeMap<(u64, bool), Vec<EffectPair>> = std.BTreeMap.new()
     names.for_each { key, pairs =>
         let shown: Vec<EffectPair> = []
