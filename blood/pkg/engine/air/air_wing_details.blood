@@ -187,8 +187,8 @@ priv fn AirWingOperands.kind_at(mut operands: AirWingOperands, address: u64) -> 
 priv fn read_kind(definition: engine.memory.Object<engine.army.SubUnitDefinition>, mut database: PoolDatabase) -> PlaneKind needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (token, is_real) = definition_header(definition)?
     if !is_real { return PlaneKind { index: .Some(0), is_transport: .Some(false) } }
-    let index = need(engine.memory.read<i32>(definition.address.wrapping_add(behind_strength(engine.army.SubUnitDefinition.DATABASE_INDEX).offset)), NO_OPERAND)?
-    let flags = engine.memory.read<u32>(definition.address.wrapping_add(behind_strength(engine.army.SubUnitDefinition.AIR_FLAGS).offset))
+    let index = need(engine.memory.read<i32>(definition.address.wrapping_add(engine.army.SubUnitDefinition.DATABASE_INDEX.now().offset)), NO_OPERAND)?
+    let flags = engine.memory.read<u32>(definition.address.wrapping_add(engine.army.SubUnitDefinition.AIR_FLAGS.now().offset))
     let entry = database.read()?.entry(index)?
     if entry != definition.address {
         let (other, other_is_real) = definition_header(engine.memory.Object { address: entry })?
