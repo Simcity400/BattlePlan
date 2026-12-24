@@ -1,7 +1,7 @@
 unit = "E3"
 folders = ["pkg/engine/world"]
-rust = "world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT"
-blood = "parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT"
+rust = "world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT CHANGED CLAIMS OUT"
+blood = "parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT CHANGED CLAIMS OUT"
 inputs = "Z6's recorded runs of the game; blood/apps/parity/E3/compare.py runs both sides, and says how the Rust side is built"
 
 [[case]]
@@ -18,8 +18,12 @@ what = "all of it again in the memory of the last hour with damaged words: chang
 
 [[case]]
 kind = "trace"
-what = "with --changed: provinces, states and raids in the last hour with rules that the recorded run does not have, each over two to four hours: what is being built, the largest fort, a category's own levels, groups, shared slots, buildings that rule out others, research, resting targets of raids, provinces that go to another area, a province that finds a holder; the Rust side makes the changes and hands over each changed byte"
+what = "with --changed: provinces, states and raids in the last hour with rules that the recorded run does not have, each over two to four hours: what is being built, the largest fort, land without an area of its owner, a category's own levels, other categories, groups, no largest level, shared slots, buildings that rule out others, standing, being built or only being converted, research, resting targets of raids, provinces that go to another area, a province that finds a holder; the Rust side makes the changes and hands over each changed byte"
 
 [[case]]
 kind = "trace"
 what = "with --changed: every table once more with rows in those that the recorded run leaves empty: harbours, new names of provinces, theatres of the air, of volunteers and of factions, border wars, definitions of provinces and the ways between them, terrain attacks, acclimatization, amounts of resources, a finished transfer"
+
+[[case]]
+kind = "trace"
+what = "with --claims: the last hour and each case once more, while the lists of the game claim 0x400000 entries; rows or the words of the refusal, and no table may ask for 64 MB more than usual"

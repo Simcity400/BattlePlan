@@ -1,0 +1,72 @@
+commit     2d39fbfc1d, with the joined branch at 8d53f7b77c, E2 at 732db151e0, E3 at 9364f08946, E4 at ff0f5cd4f6, E5 at a3995a0683,
+           E6 at 86a37af316 and E7 at 3a7c35e110
+reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
+compiler   the pin of blood/toolchain/pin.toml; check of the folder and of the comparison and all 94 tests also with the patched one
+           that runs on Boat
+reader     an independent reviewer has read 7b69d4d4e0; what the repair after it changed nobody has read yet
+
+python blood/apps/parity/E8/compare.py OUT GAME_FILE day.trace 26 --recorder RECORDER --seeds 150 --rate 300 --grafts 20
+--graft-seeds 10 --graft-rate 100 --ship
+    trace: 1789750 lines, 0 differ
+    made: 5989539 lines, 0 differ, and 263 as the fault of the Rust side allows
+the Rust side of the trace was built here, because Boat refused it for want of a machine, that of the made-up worlds on Boat
+
+the same two programs over Z6's second run: trace GAME_FILE paused.trace 1 40 300
+    445712 lines, the same bytes
+merged after that: the joined branch at d41bf89e60. It changes nothing in pkg/engine, pkg/exe, pkg/game, pkg/sys and the toolchain, so
+only check and tests ran again
+
+the allowed difference: ncombat_log_cmanager.rs:1171 compares a number of copied fields with a number of armies, and each army
+has two. So Rust judges an army whose log cannot be read by bytes that are not its own ("combat log group vtable mismatch",
+"combat log group reference is not an orders group"). Ours says "combat log group unreadable". Both refuse. compare.py allows
+these words and nothing else.
+
+the Rust side has one fault put right, in a copy of its source that compare.py makes (REPAIRS): clogistics_status/availability.rs:398
+compares eight bytes of the convoy pool with the country's address. The game keeps the country's number there, in four bytes: its
+constructor copies them from country + 8 and never writes the four behind them. In the recorded run the pool of the one country
+that the trace holds passes this in all 26 hours. The walk then ends at that country's stock, which the trace does not hold,
+because Rust gave up before it. So LogisticsStatusAvailability has rows in made-up memory only: 317596 of 81 kinds and up to 439
+countries, in 18 of the 20 worlds; in the other two the last country's pool has another country's number and is refused.
+The most that this adds to a recording is 35559 rows a day (439 countries, 81 kinds, once a day). Not measured.
+
+python tools/blood.py test pkg/engine/land       picked=94 passed=94 failed=0
+    on Linux (Boat), also with --guard, with BLOOD_RT_SCRUB=1, with --release and with the patched compiler, and once on Windows
+python tools/blood.py check pkg/engine/land apps/parity/E8       ok: check
+lint: no warning. 29 pieces of advice, on names that repeat `land` and large records that copy, both from E1's signatures, and on
+three answers that the comparison drops on purpose.
+
+wrong values: before the repair 551, made by a script in a copy of the folder, all in one build and switched on one at a time: conditions
+turned round and fields and values set to another one, in functions that read memory. Conditions with a pattern or a `?` in
+them and 27 places whose type the script cannot bend were left out. The comparison finds 523 (511
+in 12 made-up worlds, 12 more in the 26 recorded hours). The 28 it does not find:
+    9 change nothing by their nature: whether something is fetched ahead, looked up twice, or asked in a shortcut
+    5 stand before a check of a pointer or a copy that is always sound where nothing is damaged
+    14 are held by unit tests. Each was turned round by itself, and a test failed every time: sealed months of the logs (4),
+    provinces that are kept or that the game holds for none (4), the last truck and the last train that a country needs, a
+    division in two orders, one whose only order is a drop, a category taken from the archetype, what is known of enemy navies
+The first round found 502 of 550. It showed that border wars, divisions at sea, hits, abilities over a region and landings without
+divisions were refused on both sides or asked wrongly. The made-up worlds have them now.
+Functions that read no memory were not changed by the script.
+After the repair the 110 of the changed files ran again over 12 worlds, and 5 made by hand: the pool's owner compared in eight
+bytes, not at all, and with the country's place; a landing's bonus from the other modifier; the most insight for the least. The
+comparison finds 108 of the 115. The 7 others are six of the 28 above and the insight, which unit tests hold.
+
+fields that 1.20.2 moved: every use of after_strength and postern_fields in the two crates has its counterpart. The recorded game
+is build 1.20.2. The older layout is held by unit tests only.
+
+refusals: 493 texts in the code, all of them word for word in the Rust crates. 226 were seen in compared answers, 22 more in unit
+tests. 61 need an address that overflows or a build without the place. 184 were seen nowhere. About 20 of them are reasons for a share of
+speed, of which the comparison writes only that there is none, because Rust keeps no more.
+
+not named by the comparison: CombatLogEvents.template, CombatLogManagerRow.key, InvasionPreparationsRow.key, SealedMonths.forget and
+take_differences, OrderExecutionPrepared.reset, UnitHistory.entry (unit tests hold them); CombatSources.hint only fetches ahead, a unit test holds what.
+only made-up memory reaches: leaders and tactics in battles, border wars, combat logs, landings, drops, headquarters, medals,
+abilities with a leader or a region, divisions at sea, LogisticsStatusAvailability with rows.
+
+where the words of a refusal differ: with an address close to the largest number ours often refuses in other words than Rust (175 of
+29663 single faults of the reviewer, both sides refuse in all of them), and a reinforcement share may be refused on one side only
+when a word is damaged that the other side does not read (4 of 29663). None of them is in the runs above. notes/units/E8.md.
+held by unit tests alone: what is known of enemy navies in `fleet_share`, and the last truck and train that a country needs.
+catch_unwind: one, in order_execution.rs (capture_units). It puts buffers back and goes on unwinding; ours has none to put back.
+Not ported, because no product code uses it: notes/units/E8.md.
+speed: not timed.

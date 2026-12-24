@@ -260,3 +260,19 @@ test "a navy's bases keep their order, and no navy is not an empty one" {
         }
     }
 }
+
+test "launches from a torn list of states or bases ask for little memory" {
+    let made = launching()
+    let lists = lists_in(made)
+    assert lists.len() == 3
+    for list in lists {
+        let torn = torn_at(made, list)
+        provide { engine.memory.Memory.Recorded(torn.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.NobodyHere } {
+            let bases: Vec<LaunchNavalBase> = []
+            let before = std.perf.heap_bytes()
+            let _ = try owned_ids()
+            let _ = CountryLaunchSources.capture_naval_buffer(NAVY, mut bases)
+            assert std.perf.heap_bytes() - before < ROOM
+        }
+    }
+}
