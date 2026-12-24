@@ -1,0 +1,83 @@
+namespace collector.divisions
+
+priv fn hour(mut divisions: Divisions, move image: engine.memory.Image, hour: i32) -> DivisionsTold needs { Played } {
+    let at = at_hour(hour)
+    let reader = CensusReader.new()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let census = reader.read_alone(at)
+        divisions.read(at, census)
+    }
+    divisions.tell(at, since_ten())
+}
+priv fn row(id: u64, owner: u32, province: u32, group: u64) -> record.tables.domains.land.DivisionRow {
+    record.tables.domains.land.DivisionRow { id, roster_owner: owner, logical_owner: owner, expeditionary_owner: 0, province, template: reference(6, 52), hit_points: 150_000, organisation: 200_000, orders_group: group, reveal_skip: 1, theatre: .Value(.Some(0)) }
+}
+priv fn count(country: u32, grouped: u32, ungrouped: u32) -> record.tables.domains.land.DivisionCensusRow { record.tables.domains.land.DivisionCensusRow { country, grouped, ungrouped } }
+
+test "each division stands with its country, its province, its template and its army" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        let divisions = Divisions.new()
+        let army = reference(57, game.values.native.orders_group.REFERENCE_TYPE)
+        let (first, second, third) = (row(reference(9, 51), 3, 1, army), row(reference(8, 51), 3, 2, army), row(reference(1, 51), 2, 1, 0))
+        let told = hour(mut divisions, world.image(), 10)
+        // Rows are told by their keys.
+        assert told.divisions == .Whole([third, second, first])
+        assert told.counts == .Whole([count(2, 0, 1), count(3, 2, 0)])
+        assert divisions.outcome() == .Rows(3)
+        assert divisions.sources()[2] == engine.equipment.DivisionSource { pointer: A3, division: reference(1, 51), template: reference(6, 52), country: 2 }
+        // One goes nowhere, and another is lent to the first country.
+        world.u64(A2 + engine.army.Unit.LOCATION.offset, 0)
+        world.u32(A3 + engine.army.Unit.EXPEDITIONARY_OWNER.offset, 3)
+        let next = hour(mut divisions, world.image(), 11)
+        let (moved, lent) = (record.tables.domains.land.DivisionRow { province: 0, ..second }, record.tables.domains.land.DivisionRow { expeditionary_owner: 3, ..third })
+        assert next.divisions == .Changed { on: 10, rows: [lent, moved], gone: [], kept: [] }
+        assert next.counts == .Changed { on: 10, rows: [count(2, 0, 0), count(3, 2, 1)], gone: [], kept: [] }
+        let still = hour(mut divisions, world.image(), 12)
+        assert still.divisions == .Same { on: 11 } && still.counts == .Same { on: 11 }
+        // A theatre that isn't among its country's is missing alone.
+        world.u64(A3 + engine.army.Unit.THEATRE.offset, FREE)
+        let lost = hour(mut divisions, world.image(), 13)
+        assert lost.divisions == .Changed { on: 12, rows: [record.tables.domains.land.DivisionRow { theatre: .Value(.None), ..lent }], gone: [], kept: [] }
+        divisions.forget()
+        assert divisions.outcome() is .Unavailable(_) && divisions.sources().len() == 0
+    }
+}
+
+test "the first division that is wrong says why there is no table" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let divisions = Divisions.new()
+        for (at, value, why) in [
+            (A1 + engine.army.Army.SECONDARY_BASE.offset, 5u64, "division secondary vtable mismatch")
+            (A1 + engine.army.Unit.HANDLE.offset, 0, "non-null division has null handle")
+            (A1 + engine.army.Unit.LOCATION.offset, P1 + 8, "division province vtable mismatch")
+            (P1 + engine.world.Province.ID.offset, 2, "division province differs from registered slot")
+            (T1 + engine.equipment.ReferencedDivisionTemplate.TYPE.offset, 0, "non-null division template has null handle")
+            (G1, 5, "division orders group vtable mismatch")
+            (G1 + engine.army.OrdersGroup.HANDLE.offset, 5, "division orders group reference type mismatch")
+        ] {
+            let world = small_world()
+            world.u64(at, value)
+            // The last one is wrong as well, but nobody comes that far.
+            world.u64(A3 + engine.army.Unit.HANDLE.offset, 0)
+            let told = hour(mut divisions, world.image(), 10)
+            assert told.divisions == .Unavailable(why)
+            assert told.counts == .Unavailable("division coverage census incomplete")
+            assert divisions.sources().len() == 0
+        }
+        // The other country's division in the list of the first.
+        let world = small_world()
+        world.u64(FIRST_ROSTER, A3)
+        assert hour(mut divisions, world.image(), 11).divisions == .Unavailable("division owner differs from roster country")
+        // Lent to a country that nobody knows: the divisions stand, their numbers don't.
+        world = small_world()
+        world.u32(A1 + engine.army.Unit.EXPEDITIONARY_OWNER.offset, 77)
+        let told = hour(mut divisions, world.image(), 12)
+        assert told.divisions is .Whole(_) && told.counts == .Unavailable("division owner outside country links")
+        // No census at all.
+        let at = at_hour(13)
+        provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { divisions.read(at, Census.unread("country pointer unreadable")) }
+        let none = divisions.tell(at, since_ten())
+        assert none.divisions == .Unavailable("country pointer unreadable") && none.counts == .Unavailable("division coverage census incomplete")
+    }
+}

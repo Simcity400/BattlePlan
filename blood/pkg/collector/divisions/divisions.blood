@@ -5,28 +5,191 @@ namespace collector.divisions
 /// It also hands out the list that the equipment of divisions is read by, so it goes first where that is due.
 pub struct Divisions {
     pub withheld: collector.memory.Withheld
+    /// What the last look found, and how it went.
+    priv rows: Vec<record.tables.domains.land.DivisionRow>
+    priv outcome: engine.memory.Outcome
+    priv sources: Vec<engine.equipment.DivisionSource>
+    priv counts: Vec<record.tables.domains.land.DivisionCensusRow>
+    priv counts_outcome: engine.memory.Outcome
+    priv told: collector.projection.Rows<record.tables.domains.land.DivisionRow>
+    priv counts_told: collector.projection.Rows<record.tables.domains.land.DivisionCensusRow>
 }
 pub struct DivisionsTold {
     pub divisions: collector.projection.Told<record.tables.domains.land.DivisionRow>
     /// Missing by itself when a division's owner is no country, while `divisions` stands.
     pub counts: collector.projection.Told<record.tables.domains.land.DivisionCensusRow>
 }
-pub fn Divisions.new() -> Divisions { sys.missing() }
+pub fn Divisions.new() -> Divisions {
+    Divisions { withheld: collector.memory.Withheld.nothing(), rows: [], outcome: .Unavailable(NOT_CAPTURED), sources: [], counts: [], counts_outcome: .Unavailable(NOT_COUNTED), told: collector.projection.Rows.new(), counts_told: collector.projection.Rows.new() }
+}
+priv const NOT_COUNTED: str = "division coverage census incomplete"
 
 /// Behind the closed gate. The first division that can't be what the lists say refuses the table, as in Rust.
 ///
 /// **Cost:** each province, template and army that a division names is looked at once an hour, whoever else names it, and each country's list of theatres once. Of the divisions
 /// themselves nothing is read again: that lies in the census. Every hour, for nobody vouches for where a division stands.
-pub fn Divisions.read(mut divisions: Divisions, at: collector.observe.events.market.At, census: Census) needs { collector.core.Reading } { sys.missing() }
+pub fn Divisions.read(mut divisions: Divisions, at: collector.observe.events.market.At, census: Census) needs { collector.core.Reading } {
+    let rows = std.mem.take(mut divisions.rows)
+    let sources = std.mem.take(mut divisions.sources)
+    rows.clear()
+    sources.clear()
+    let counts = Counts { by_owner: Map.new(), refusal: .None }
+    let read = divisions.withheld.reading(.Divisions, { => try read_rows(census, at.game, mut rows, mut sources, mut counts) })
+    divisions.outcome = if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows.len()) }
+    if read.is_err() { sources.clear() }
+    divisions.rows = move rows
+    divisions.sources = move sources
+    divisions.counts = counts.rows()
+    divisions.counts_outcome = if counts.refusal is .Some(why) { .Unavailable(why.clone()) } else if read.is_err() { .Unavailable(NOT_COUNTED) } else { .Rows(divisions.counts.len()) }
+}
 
 /// The divisions with their templates and countries, from `read` until the next one, for whoever reads their equipment or their icons:
 ///
 ///     let told = new_divisions.read(units.divisions.sources(), units.divisions.outcome())        // K2's NewDivisions
 ///
 /// Costs nothing. As many as `outcome` counts, and none when it says that they are unavailable.
-pub fn Divisions.sources(divisions: Divisions) -> [engine.equipment.DivisionSource] from { divisions } { sys.missing() }
-pub fn Divisions.outcome(divisions: Divisions) -> engine.memory.Outcome { sys.missing() }
+pub fn Divisions.sources(divisions: Divisions) -> [engine.equipment.DivisionSource] from { divisions } { divisions.sources.view_of() }
+pub fn Divisions.outcome(divisions: Divisions) -> engine.memory.Outcome { divisions.outcome.clone() }
 
 /// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before; they have neither texts nor lists.
-pub fn Divisions.tell(mut divisions: Divisions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> DivisionsTold needs { collector.core.Reading } { sys.missing() }
-pub fn Divisions.forget(mut divisions: Divisions) { sys.missing() }
+pub fn Divisions.tell(mut divisions: Divisions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> DivisionsTold {
+    let rows = std.mem.take(mut divisions.rows)
+    let counts = std.mem.take(mut divisions.counts)
+    DivisionsTold {
+        divisions: divisions.told.tell(stretch.at(.Divisions, at.hour), divisions.outcome, move rows)
+        counts: divisions.counts_told.tell(stretch.at(.DivisionCensus, at.hour), divisions.counts_outcome, move counts)
+    }
+}
+pub fn Divisions.forget(mut divisions: Divisions) {
+    let withheld = std.mem.replace(mut divisions.withheld, collector.memory.Withheld.nothing())
+    divisions = Divisions.new()
+    divisions.withheld = move withheld
+}
+
+/// How many divisions with an army and without one each country has.
+priv struct Counts { by_owner: Map<u32, [u32; 2]>, refusal: Option<str> }
+priv fn Counts.rows(counts: Counts) -> Vec<record.tables.domains.land.DivisionCensusRow> {
+    let rows: Vec<record.tables.domains.land.DivisionCensusRow> = []
+    counts.by_owner.for_each { country, both => rows.push(record.tables.domains.land.DivisionCensusRow { country, grouped: both[0], ungrouped: both[1] }) }
+    rows.sort_by { a, b => a.country.cmp(b.country) }
+    rows
+}
+priv fn Counts.add(mut counts: Counts, owner: u32, links: u32, has_army: bool) {
+    if owner >= links {
+        counts.refusal = .Some("division owner outside country links")
+        return
+    }
+    let place = counts.by_owner.ensure(owner, [0, 0])
+    let is_full = false
+    counts.by_owner.with_value_mut(place, { mut both =>
+        let kind: u64 = if has_army { 0 } else { 1 }
+        if both[kind] == std.u32.MAX { is_full = true } else { both[kind] += 1 }
+    })
+    if is_full { counts.refusal = .Some("division coverage count overflow") }
+}
+
+priv const PLACES: engine.memory.Shape<engine.world.Province> = engine.memory.Shape.new([engine.world.Province.TABLE.part(), engine.world.Province.ID.part()])
+priv const DESIGN_TABLE: engine.memory.Field<engine.equipment.ReferencedDivisionTemplate, u64> = engine.memory.Field { offset: 0 }
+priv const DESIGNS: engine.memory.Shape<engine.equipment.ReferencedDivisionTemplate> = engine.memory.Shape.new([DESIGN_TABLE.part(), engine.equipment.ReferencedDivisionTemplate.TYPE.part(), engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP.part()])
+priv const ARMIES: engine.memory.Shape<engine.army.OrdersGroup> = engine.memory.Shape.new([engine.army.OrdersGroup.VTABLE_FIELD.part(), engine.army.OrdersGroup.HANDLE.part()])
+
+priv fn read_rows(census: Census, game: u64, mut rows: Vec<record.tables.domains.land.DivisionRow>, mut sources: Vec<engine.equipment.DivisionSource>, mut counts: Counts) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if census.outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    for country in census.countries { let _ = counts.by_owner.ensure(country.id, [0, 0]) }
+    if census.countries.is_empty() { fail engine.memory.Refused { why: "country table has no readable countries" } }
+    let .Some(registered) = engine.memory.Object<engine.world.GameState> { address: game }.list(engine.world.GameState.PROVINCES, 8) else { fail engine.memory.Refused { why: "province array unreadable or invalid" } }
+    if registered.count < 2 { fail engine.memory.Refused { why: "province table has no province slots" } }
+    let countries = engine.country.CountryReader.new(game)?
+    let links = countries.arrays()[1].count
+    // Each province, template and army once, and then the divisions in their order, for the first that is wrong says why.
+    let (places, designs, armies) = (Named.new(), Named.new(), Named.new())
+    let named: Vec<[u64; 3]> = Vec.with_capacity(census.seeds.len())
+    for seed in census.seeds { named.push([places.place(seed.location), designs.place(seed.standard_template), armies.place(seed.orders_group)]) }
+    let places_read = engine.memory.gather(places.addresses(), PLACES)
+    let provinces: Vec<Result<u32, engine.memory.Refused>> = [try province_of(places_read, i, registered) for i in 0..places_read.len()]
+    let designs_read = engine.memory.gather(designs.addresses(), DESIGNS)
+    let templates: Vec<Result<(u64, u8), engine.memory.Refused>> = [try template_of(designs_read, i) for i in 0..designs_read.len()]
+    let armies_read = engine.memory.gather(armies.addresses(), ARMIES)
+    let groups: Vec<Result<u64, engine.memory.Refused>> = [try army_of(armies_read, i) for i in 0..armies_read.len()]
+
+    let theatres = Theatres { known: engine.world.UnitTheatres.new(), slot: 0, country: .None }
+    let own: (u32, u32) = (0, 0)
+    let row: u64 = 0
+    rows.reserve(census.seeds.len())
+    sources.reserve(census.seeds.len())
+    for viewer in census.viewers {
+        if viewer.pointer == 0 { continue }
+        if row == census.seeds.len() { break }
+        let seed: view engine.army.DivisionSeed = census.seeds[row]
+        let table = site(engine.army.Army.VTABLE_RVA)?
+        let second = site(engine.army.Army.SECONDARY_VTABLE_RVA)?
+        if seed.primary_vtable != .Some(table) { fail engine.memory.Refused { why: "division primary vtable mismatch" } }
+        if seed.secondary_vtable != .Some(second) { fail engine.memory.Refused { why: "division secondary vtable mismatch" } }
+        let id = known(seed.handle, "division handle unreadable")?
+        if id == 0 { fail engine.memory.Refused { why: "non-null division has null handle" } }
+        let roster_owner = known(seed.roster_owner, "division roster owner unreadable")?
+        if row == 0 || own.0 != roster_owner { own = (roster_owner, countries.canonical(roster_owner)?) }
+        if own.1 != viewer.canonical { fail engine.memory.Refused { why: "division owner differs from roster country" } }
+        let logical_owner = known(seed.logical_owner, "division logical owner unreadable")?
+        let expeditionary_owner = known(seed.expeditionary_owner, "division expeditionary owner unreadable")?
+        let _ = known(seed.location, "division location pointer unreadable")?
+        let province: u32 = if named[row][0] == NOWHERE { 0 } else { settled(provinces[named[row][0]])? }
+        let _ = known(seed.standard_template, "division template pointer unreadable")?
+        let (template, reveal_skip): (u64, u8) = if named[row][1] == NOWHERE { (0, 0) } else { settled(templates[named[row][1]])? }
+        let hit_points = known(seed.strength, "division hit points unreadable")?
+        let organisation = known(seed.organisation, "division organisation unreadable")?
+        let _ = known(seed.orders_group, "division orders group pointer unreadable")?
+        let orders_group: u64 = if named[row][2] == NOWHERE { 0 } else { settled(groups[named[row][2]])? }
+        let theatre = (try theatres.handle(countries, viewer.canonical, seed.theatre)).ok()
+        rows.push(record.tables.domains.land.DivisionRow { id, roster_owner, logical_owner, expeditionary_owner, province, template, hit_points, organisation, orders_group, reveal_skip, theatre: .Value(theatre) })
+        sources.push(engine.equipment.DivisionSource { pointer: viewer.pointer, division: id, template, country: roster_owner })
+        counts.add(owner_of(expeditionary_owner, roster_owner), links, orders_group != 0)
+        row += 1
+    }
+    if rows.len() != census.seeds.len() { fail engine.memory.Refused { why: "division owned row not captured" } }
+}
+
+/// The number of a province that a division stands in, if the game's own list has it there.
+priv fn province_of(read: engine.memory.Gathered<engine.world.Province>, i: u64, registered: engine.memory.List) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = exe.sites.at(engine.world.Province.VTABLE_RVA)
+    if table.is_none() || read.read(i, engine.world.Province.TABLE) != table { fail engine.memory.Refused { why: "division province vtable mismatch" } }
+    let id = known(read.read(i, engine.world.Province.ID), "division province id unreadable")?
+    if id == 0 { fail engine.memory.Refused { why: "non-null division province has zero id" } }
+    let slot = known(engine.memory.read<u64>(registered.element(id, 8) ?? 0), "division province slot unreadable or out of range")?
+    if slot != read.object(i).address { fail engine.memory.Refused { why: "division province differs from registered slot" } }
+    id
+}
+/// A template's handle, and whether the game keeps it from others.
+priv fn template_of(read: engine.memory.Gathered<engine.equipment.ReferencedDivisionTemplate>, i: u64) -> (u64, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = exe.sites.at(engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    if table.is_none() || read.read(i, DESIGN_TABLE) != table { fail engine.memory.Refused { why: "division template vtable mismatch" } }
+    let handle = known(read.read(i, engine.equipment.ReferencedDivisionTemplate.TYPE), "division template handle unreadable")?
+    let skip = known(read.read(i, engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP), "division template handle unreadable")?
+    if handle == 0 { fail engine.memory.Refused { why: "non-null division template has null handle" } }
+    (handle, skip)
+}
+priv fn army_of(read: engine.memory.Gathered<engine.army.OrdersGroup>, i: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !read.is_whole(i) { fail engine.memory.Refused { why: "division orders group identity unreadable" } }
+    let table = read.get(i, engine.army.OrdersGroup.VTABLE_FIELD) ?? 0
+    let army = site(engine.army.OrdersGroup.VTABLE_RVA)?
+    let group = site(engine.parts.ArmyGroup.VTABLE_RVA)?
+    if table != army && table != group { fail engine.memory.Refused { why: "division orders group vtable mismatch" } }
+    let handle = read.get(i, engine.army.OrdersGroup.HANDLE) ?? 0
+    if handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { fail engine.memory.Refused { why: "division orders group reference type mismatch" } }
+    handle
+}
+
+/// The theatres of the country whose divisions are being read.
+priv struct Theatres { known: engine.world.UnitTheatres, slot: u32, country: Option<u64> }
+priv fn Theatres.handle(mut theatres: Theatres, countries: engine.country.CountryReader, canonical: u32, theatre: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = known(theatre, "division theatre pointer unreadable")?
+    if pointer == 0 { return 0 }
+    if theatres.country.is_none() || theatres.slot != canonical {
+        theatres.country = .None
+        let country = countries.pointer_at(canonical)?
+        if country == 0 { fail engine.memory.Refused { why: "country pointer unreadable" } }
+        theatres.country = .Some(country)
+        theatres.slot = canonical
+    }
+    theatres.known.handle(theatres.country ?? 0, pointer)?
+}
