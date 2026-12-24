@@ -1,9 +1,9 @@
-/// What the trial of bgpu asks besides X1's and Z5's comparisons, through `pkg/wgpu` alone, so that it says the same of any
-/// library below it.
+/// What the libraries below `pkg/wgpu` are asked besides X1's and Z5's comparisons, through `pkg/wgpu` alone, so that it says the
+/// same of each: what several tasks do at once, and what becomes of them when the card goes.
 Package {
-    name: "trial"
-    entry: "trial.main"
+    name: "parity_bgpu"
+    entry: "parity_bgpu.main"
     caps: [.Env, .Stdio, .Clock, .Scheduler]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["GetModuleHandleW", "CreateWindowExW", "DestroyWindow"], windows: Link { libs: ["user32"] } }
     deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
 }

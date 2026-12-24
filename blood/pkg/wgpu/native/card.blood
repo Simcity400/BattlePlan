@@ -310,12 +310,13 @@ priv fn rust_names(told: str) -> str {
         let at: u64 = 0
         while at < line.len() && line.byte(at) == ' ' { at += 1 }
         if !line[at..].starts_with("In wgpu") {
-            lines.push(line.to_owned())
+            lines.push(line.clone())
             continue
         }
         let end = at + 3
         while end < line.len() && line.byte(end) != ',' { end += 1 }
-        lines.push("${line[..at + 3]}${rust_name(line[at + 3..end])}${line[end..]}")
+        let name = rust_name(line[at + 3..end].clone())
+        lines.push("${line[..at + 3]}$name${line[end..]}")
     }
     std.text.join(lines, "\n")
 }
@@ -331,11 +332,11 @@ priv fn rust_name(name: str) -> str {
             let letter = name.byte(k)
             let capital = letter >= 'A' && letter <= 'Z'
             if capital && !words.is_empty() { words.push("_") }
-            words.push(std.text.ascii_lower_str(name[k..k + 1]))
+            words.push_byte(if capital { letter + 32 } else { letter })
         }
         return "$kind::$words"
     }
-    name.to_owned()
+    name.clone()
 }
 
 priv fn check_device(device: CDevice) needs { Gpu } fails { CardFault } {

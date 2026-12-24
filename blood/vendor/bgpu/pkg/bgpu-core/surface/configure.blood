@@ -57,9 +57,32 @@ pub fn Surface.configure(s: Surface, d: Device, config: bgpu_types.SurfaceConfig
 /// Undoes that, after the device has finished its work.
 pub fn Surface.unconfigure(s: Surface) needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| {
-        x.unconfigure()
-        std.mem.replace(mut x.device, Vec.new_linear()).drain_with(|move d: DeviceLink| { DeviceLink.close(move d) })
+        x.let_go()
     })
+}
+
+/// Takes the surface from the device it is configured for, if there is one.
+priv fn SurfaceState.let_go(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } {
+    x.unconfigure()
+    std.mem.replace(mut x.device, Vec.new_linear()).drain_with(|move d: DeviceLink| { DeviceLink.close(move d) })
+}
+
+/// Waits until the device has done all it was given, and no thread makes the driver calls of an encoder without the lock. An encoder
+/// that is finished after that cannot name a texture that was destroyed before.
+priv fn wait_until_idle(locked: std.sync.Shared<std.sync.Mutex<Locked>>) needs { bgpu_hal.Gpu, std.Log } {
+    // If the device is lost, there is nothing to wait for.
+    let _ = try { poll_locked(locked, bgpu_types.PollType.wait_indefinitely())? } catch { WaitIdleError.Device(_) | WaitIdleError.Timeout | WaitIdleError.WrongSubmissionIndex { .. } => bgpu_types.PollStatus.Poll }
+    let is_idle = false
+    while !is_idle {
+        let told = std.sync.Shared.new(std.sync.WaitFlag.new())
+        is_idle = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> bool {
+            if l.state.slot[0].playing == 0 { return true }
+            l.gear.until_idle.push_linear(told.share())
+            false
+        })
+        if !is_idle { let _ = told.with(|flag: std.sync.WaitFlag| -> bool { flag.wait_cancel(.None) }) }
+        std.sync.Shared.release(move told)
+    }
 }
 
 /// What the hal is to be told, if all of it can be done.
@@ -94,8 +117,10 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
 
     // Nothing is lost by this: the surface keeps what it had, and the picture can still be shown.
     if x.acquired is .Some { fail ConfigureSurfaceError.PreviousOutputExists }
-    x.unconfigure()
-    std.mem.replace(mut x.device, Vec.new_linear()).drain_with(|move old: DeviceLink| { DeviceLink.close(move old) })
+    // The same device fits the swapchain it has to the window, as in wgpu: a new one each time is slower, and the driver's reason for
+    // a refusal is another. What another device made has to go first.
+    let is_same = x.device.len_linear() > 0 && x.device[0].tag == d.link.tag
+    if is_same { wait_until_idle(x.device[0].locked) } else { x.let_go() }
     let failed: Option<ConfigureSurfaceError> = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ConfigureSurfaceError> {
         try {
             x.raws[raw].configure(l.gear.hal, hal_config)?
@@ -109,8 +134,11 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
             }
         } }
     })
-    if move failed is .Some(e) { fail e }
-    x.device.push_linear(d.link.share())
+    if move failed is .Some(e) {
+        x.let_go()
+        fail e
+    }
+    if !is_same { x.device.push_linear(d.link.share()) }
     x.config = .Some(config.clone())
 }
 
@@ -120,21 +148,6 @@ fn SurfaceState.unconfigure(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log }
     if x.acquired is .Some(i) { std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { let _ = take_surface_texture(mut l.state.slot[0], mut l.gear, i) }) }
     x.acquired = .None
     x.config = .None
-    // If the device is lost, there is nothing to wait for.
-    let _ = try { poll_locked(x.device[0].locked, bgpu_types.PollType.wait_indefinitely())? } catch { WaitIdleError.Device(_) | WaitIdleError.Timeout | WaitIdleError.WrongSubmissionIndex { .. } => bgpu_types.PollStatus.Poll }
-    // Another thread may still make the driver calls of an encoder that names a texture of the surface.
-    let is_done = false
-    while !is_done {
-        let idle = std.sync.Shared.new(std.sync.WaitFlag.new())
-        is_done = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> bool {
-            if l.state.slot[0].playing > 0 {
-                l.gear.until_idle.push_linear(idle.share())
-                return false
-            }
-            if x.raw_of(l.gear.hal.backend()) is .Some(raw) { x.raws[raw].unconfigure(l.gear.hal) }
-            true
-        })
-        if !is_done { let _ = idle.with(|flag: std.sync.WaitFlag| -> bool { flag.wait_cancel(.None) }) }
-        std.sync.Shared.release(move idle)
-    }
+    wait_until_idle(x.device[0].locked)
+    std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { if x.raw_of(l.gear.hal.backend()) is .Some(raw) { x.raws[raw].unconfigure(l.gear.hal) } })
 }

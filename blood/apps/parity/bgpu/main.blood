@@ -1,8 +1,13 @@
-/// `trial frames`        what a frame like the app's takes from the heap once the first ones are drawn.
-/// `trial side LISTS DRAWS ROUNDS`  the same lists recorded one after another and side by side: equal pictures, and rough times.
-/// `trial makers`        objects of every kind made on many tasks at once, then used together.
-/// `trial rest`          an open card with nothing on it, until its input ends, so that its memory can be read.
-namespace trial
+/// `parity_bgpu frames`        what a frame like the app's takes from the heap once the first ones are drawn.
+/// `parity_bgpu side LISTS DRAWS ROUNDS`  the same lists recorded one after another and side by side: equal pictures, and rough times.
+/// `parity_bgpu makers`        objects of every kind made on many tasks at once, then used together.
+/// `parity_bgpu waits`         one task waits for the card while another makes lists, which may not be held up.
+/// `parity_bgpu storm TASKS TURNS keep|lose`  lists finished on many tasks while a window is set up again and again, and the card
+///                             goes in the end or not.
+/// `parity_bgpu gone ROUNDS`   the card goes while long lists are finished and somebody asks how far it is.
+/// `parity_bgpu yank MIB`      the card goes while a piece of the ring is written to.
+/// `parity_bgpu rest`          an open card with nothing on it, until its input ends, so that its memory can be read.
+namespace parity_bgpu
 
 const SIDE: u32 = 128
 const STEP: u64 = 256
@@ -54,7 +59,7 @@ priv fn new_pipeline(card: wgpu.Card, shapes: wgpu.PipelineLayout, module: wgpu.
     })?
 }
 
-priv fn Made.new(card: wgpu.Card, lists: u64, draws: u64) -> Made needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn Made.new(card: wgpu.Card, lists: u64, draws: u64) -> Made needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT, reads: .Uniform { size: 32, moves: true } }])?
     let shapes = card.new_layout([layout])?
     let module = card.new_wgsl("spots", SHADER)?
@@ -71,7 +76,7 @@ priv fn Made.new(card: wgpu.Card, lists: u64, draws: u64) -> Made needs { wgpu.G
     Made { layout, shapes, module, pipelines, spots: held, group, pictures, views }
 }
 
-priv fn Made.release(move made: Made) needs { wgpu.Gpu } {
+fn Made.release(move made: Made) needs { wgpu.Gpu } {
     let Made { layout, shapes, module, pipelines, spots: held, group, pictures, views } = move made
     for x in views { x.release() }
     for x in pictures { x.release() }
@@ -84,7 +89,7 @@ priv fn Made.release(move made: Made) needs { wgpu.Gpu } {
 }
 
 /// One list: as many squares as asked, each with a group moved and every second with another pipeline.
-priv fn Made.record(made: Made, mut encoder: wgpu.Encoder, list: u64, draws: u64) needs { wgpu.Gpu } {
+fn Made.record(made: Made, mut encoder: wgpu.Encoder, list: u64, draws: u64) needs { wgpu.Gpu } {
     let pass = encoder.render("", [wgpu.ColorAttachment { view: made.views[list], load: .Clear }], .None)
     for draw in 0..draws {
         pass.set_pipeline(made.pipelines[draw & 1])
@@ -94,7 +99,7 @@ priv fn Made.record(made: Made, mut encoder: wgpu.Encoder, list: u64, draws: u64
     wgpu.RenderPass.end(move pass)
 }
 
-priv fn Made.listed(made: Made, card: wgpu.Card, list: u64, draws: u64) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn Made.listed(made: Made, card: wgpu.Card, list: u64, draws: u64) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let encoder = card.encoder()
     made.record(mut encoder, list, draws)
     encoder.finish()?
@@ -261,8 +266,10 @@ priv fn makers(mut card: wgpu.Card, meter: sys.process.Meter) -> bool needs { wg
 
 priv fn number(text: str) -> u64 fails { wgpu.CardFault } { std.num.parse_u64(text) catch { _ => fail wgpu.CardFault { why: "$text is no number" } } }
 
-priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Clock, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Clock, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
     let anchor = sys.process.Anchor.now()
+    if args[0] == "gone" { return gone(number(args[1])?)? }
+    if args[0] == "storm" { return storm(number(args[1])?, number(args[2])?, args[3] == "lose")? }
     let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None))?
     defer wgpu.Card.close(move card)
     std.sys.Stdio.write_out("wgpu ${wgpu.version()} on ${card.about.name}\n")?
@@ -270,6 +277,8 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.S
         "frames" => frames(mut card)?
         "side" => side(mut card, anchor.meter(), number(args[1])?, number(args[2])?, number(args[3])?)?
         "makers" => makers(mut card, anchor.meter())?
+        "waits" => waits(mut card)?
+        "yank" => yanked(mut card, number(args[1])? << 20)?
         "rest" => {
             std.sys.Stdio.write_out("holding\n")?
             let rest = std.bytes.Bytes.new()
@@ -282,9 +291,15 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.S
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
-    if args.is_empty() || args[0] == "side" && args.len() < 4 { return 2 }
+    if args.is_empty() { return 2 }
+    let least: u64 = match args[0] {
+        "side" | "storm" => 4
+        "gone" | "yank" => 2
+        _ => 1
+    }
+    if args.len() < least { return 2 }
     try {
-        provide { std.tasks.PoolTasks, wgpu.Memory, std.Unsafe, sys.process.Native } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
+        provide { Windows, std.tasks.PoolTasks, wgpu.Memory, std.Unsafe, sys.process.Native } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
     } catch {
         wgpu.CardFault { why, .. } => {
             std.sys.Stdio.eprintln(why)
