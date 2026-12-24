@@ -33,9 +33,11 @@ priv fn bounded_read(path: str) -> Option<Vec<u8>> needs { content.Files } fails
     .Some(bytes)
 }
 
+/// The text of the game's settings in the player's folder; nothing for a game that never ran.
+fn saved(user: str) -> Option<Vec<u8>> needs { content.Files } fails { content.Failure } { bounded_read(std.path.join(user, "settings.txt"))? }
 /// The game's settings in the player's folder; `none()` for a game that never ran.
 pub fn read_keys(words: exe.keywords.KeywordTables, user: str) -> SettingsKeys needs { content.Files } fails { content.Failure } {
-    let .Some(bytes) = bounded_read(std.path.join(user, "settings.txt"))? else { return SettingsKeys.none() }
+    let .Some(bytes) = saved(user)? else { return SettingsKeys.none() }
     SettingsKeys.read(words, bytes)
 }
 /// The launcher's display settings.

@@ -104,6 +104,9 @@ test "a file or a folder that can't be read is told in the system's own words" {
         let program = sys.process.joined(sys.process.Layout.current(), root, "hoi4.exe")
         assert failure(try content.settings.map_settings.read_installed(root, .Some(root.clone()))) == "$program: ${sys.files.system_words(2)}"
         std.sys.Fs.write(program, b"no program")?
+        // The settings are read before anybody asks for the program's words.
+        assert failure(try content.settings.map_settings.read_installed(root, .Some(root.clone()))) == "Settings file exceeds its size limit"
+        std.sys.Fs.write("$root/settings.txt", b"language=x")?
         assert failure(try content.settings.map_settings.read_installed(root, .Some(root.clone()))).contains(" withheld: ")
         std.sys.Fs.remove("$root/settings.txt")?
         assert content.settings.map_settings.read_installed(root, .Some(root.clone()))?.graphics.trees

@@ -37,13 +37,10 @@ pub fn read_installed(user: str, game: Option<str>) -> Game needs { content.File
         let failure = content.settings.unreadable(program, kind)
         fail content.Failure { cause: failure.cause, why: "$program: ${failure.why}" }
     } }
-    let words = installed.tables.keywords.get_view() catch { exe.Withheld { part, reason } => {
-        // Without a file of settings nobody asks for the words.
-        let settings = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(user, "settings.txt")))
-        if settings is .Err(failure) && failure.kind == .NotFound { return game_of(content.settings.SettingsKeys.none())? }
-        fail content.Failure.invalid("$part withheld: $reason")
-    } }
-    read_game(words, user)?
+    // Without a file of settings nobody asks for the words.
+    let .Some(bytes) = content.settings.saved(user)? else { return game_of(content.settings.SettingsKeys.none())? }
+    let words = installed.tables.keywords.get_view() catch { exe.Withheld { part, reason } => fail content.Failure.invalid("$part withheld: $reason") }
+    game_of(content.settings.SettingsKeys.read(words, bytes))?
 }
 pub fn game_of(keys: content.settings.SettingsKeys) -> Game fails { content.Failure } {
     let game = Game.constructed()
