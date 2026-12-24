@@ -176,20 +176,6 @@ fn whole<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) 
 }
 fn refused<T>(why: str) -> T fails { record.Invalid } { fail record.Invalid { why: why.clone() } }
 
-/// Rows by what they belong to, each group in the order of the table.
-struct Groups { pairs: Vec<(u64, u32)> }
-fn Groups.of(keys: Vec<Option<u64>>) -> Groups {
-    let pairs: Vec<(u64, u32)> = []
-    for at in 0..keys.len() { if keys[at] is .Some(key) { pairs.push((key, at.to_u32())) } }
-    pairs.sort()
-    Groups { pairs }
-}
-fn Groups.at(groups: Groups, key: u64) -> [(u64, u32)] from { groups } {
-    let from = groups.pairs.view_of().partition_point({ pair => pair.0 < key })
-    let to = groups.pairs.view_of().partition_point({ pair => pair.0 <= key })
-    groups.pairs[from..to]
-}
-
 /// The bytes of all provinces while they are worked out. A province that the recording does not have has none.
 struct Rebuild {
     frame: view record.derive.Frame
@@ -262,16 +248,16 @@ pub fn seen_provinces(frame: record.derive.Frame, links: record.derive.Links, ou
     let networks: Vec<record.tables.domains.presentation.StateVisibilityRow> = whole(frame)?
     for own in provinces { if topology.neighbors(own.id) is .None { fail record.Invalid { why: "visibility province topology" } } }
     // Who holds, owns or leads what. A country without a number has nothing.
-    let controlled = Groups.of([owned(links, own.controller)? for own in provinces])
-    let by_state = Groups.of([if own.state != 0 { Option<u64>.Some(own.state.to_u64()) } else { .None } for own in provinces])
+    let controlled = map.base.Groups.of([owned(links, own.controller)? for own in provinces])
+    let by_state = map.base.Groups.of([if own.state != 0 { Option<u64>.Some(own.state.to_u64()) } else { .None } for own in provinces])
     let states: Vec<record.tables.domains.world.StateRow> = whole(frame)?
     let taken: Vec<Option<u64>> = []
     for own in states { taken.push(if slot_of(links, own.owner)? != slot_of(links, own.controller)? { owned(links, own.owner)? } else { .None }) }
-    let occupied = Groups.of(taken)
-    let rosters = Groups.of([owned(links, own.roster_owner)? for own in divisions])
+    let occupied = map.base.Groups.of(taken)
+    let rosters = map.base.Groups.of([owned(links, own.roster_owner)? for own in divisions])
     let fleets: Vec<record.tables.domains.naval.FleetRow> = whole(frame)?
-    let fleets_of = Groups.of([owned(links, own.owner)? for own in fleets])
-    let tasks_of = Groups.of([if own.province != 0 { Option<u64>.Some(own.fleet) } else { .None } for own in tasks])
+    let fleets_of = map.base.Groups.of([owned(links, own.owner)? for own in fleets])
+    let tasks_of = map.base.Groups.of([if own.province != 0 { Option<u64>.Some(own.fleet) } else { .None } for own in tasks])
     let theatres: Vec<record.tables.domains.land.LandTheatreRow> = whole(frame)?
     let (sent, here): (Vec<Option<u64>>, Vec<Option<u64>>) = ([], [])
     for own in theatres {
@@ -279,15 +265,15 @@ pub fn seen_provinces(frame: record.derive.Frame, links: record.derive.Links, ou
         sent.push(if own.volunteers_theatre > 0 { owner } else { .None })
     }
     for own in theatres { here.push(if own.volunteers_theatre > 0 && slot_of(links, own.volunteers_theatre.to_u32())? == ours { owned(links, own.owner)? } else { .None }) }
-    let (volunteers_away, volunteers_here) = (Groups.of(sent), Groups.of(here))
+    let (volunteers_away, volunteers_here) = (map.base.Groups.of(sent), map.base.Groups.of(here))
     let areas: Vec<record.tables.domains.land.TheatreAreaRow> = whole(frame)?
-    let areas_of = Groups.of([Option<u64>.Some(own.theatre) for own in areas])
+    let areas_of = map.base.Groups.of([Option<u64>.Some(own.theatre) for own in areas])
     let stationed: Vec<record.tables.domains.land.StationedUnitRow> = whole(frame)?
-    let stationed_of = Groups.of([Option<u64>.Some(own.theatre) for own in stationed])
+    let stationed_of = map.base.Groups.of([Option<u64>.Some(own.theatre) for own in stationed])
     let hosts: Vec<record.tables.domains.land.VolunteerHostRow> = whole(frame)?
-    let hosts_of = Groups.of([owned(links, own.country)? for own in hosts])
+    let hosts_of = map.base.Groups.of([owned(links, own.country)? for own in hosts])
     let radar: Vec<record.tables.domains.presentation.RadarCoverageRow> = whole(frame)?
-    let radar_of = Groups.of([owned(links, own.country)? for own in radar])
+    let radar_of = map.base.Groups.of([owned(links, own.country)? for own in radar])
     let count: u64 = topology.kinds.len()
     let now = Rebuild { frame, links, relations, defines, controllers: Vec.filled(count, Option<u32>.None), bytes: Vec.filled(count, Option<u8>.None), cutoffs: std.BTreeMap.new() }
     for own in provinces {
