@@ -132,6 +132,12 @@ reason = "Ours works out where something stands and who is pointed at once a tur
 [[allowed]]
 approved = false
 case = "popups"
+line = "an arrow while a menu still moves"
+reason = "The same cause as the entry before: an arrow key pressed in the tenth of a second in which a menu still comes in, with two places above or below that are as near to within a point. egui measures at the end of the frame, when the menu has moved on, ours at its beginning. Once in 4,800 drawn pages"
+
+[[allowed]]
+approved = false
+case = "popups"
 line = "a chooser that was open when its panel closed"
 reason = "When a panel or a dialog closes while a chooser in it is open, by Tab or by a key on another button, the Rust app keeps in mind that the chooser is open, and shows it at once when the panel opens the next time, although nobody asked for it. Ours closes it with the panel"
 

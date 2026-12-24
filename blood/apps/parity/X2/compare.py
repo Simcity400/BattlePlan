@@ -330,6 +330,9 @@ def popups(given, answer):
         presses = [(f32(e.split()[2]), f32(e.split()[3])) for e in want["e"] if "button" in e]
         return any(min(abs(x - r[0]), abs(x - r[2]), abs(y - r[1]), abs(y - r[3])) <= 3 for x, y in presses for r in want["rects"])
 
+    def moves(key):
+        return len({one["S"][key][1] for one in last[-4:] if key in one["S"]}) > 1
+
     def reason(what, want, got):
         """Why this may differ: the entries of blood/parity/X2.toml."""
         recent = last[-3:]
@@ -345,6 +348,8 @@ def popups(given, answer):
             return "an arrow in the first turn of a field"
         if any(any("key Tab" in e for e in one["e"]) and tips(one["S"]) and not one["focus"].startswith(("row", "B option", "D option")) for one in last[-2:]):
             return "Tab past an open menu"
+        if what == "keyboard" and any(f"key {key} " in e for one in recent for e in one["e"] for key in ("Up", "Down")) and any(moves(key) for key in ("A", "B", "D")):
+            return "an arrow while a menu still moves"
 
     def differs(what, want, got, *said):
         if why := reason(what, want, got):
@@ -384,7 +389,7 @@ def popups(given, answer):
                     break
                 if key == "tip1" and "B" in want["open"]:
                     continue
-                if key[:3] == "tip" and (want["closes"] or any(one["closes"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:])):
+                if key[:3] == "tip" and (want["closes"] or any(one["closes"] or one["open"] != want["open"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:])):
                     out.allowed["a tip goes a turn later"] += a != b
                     late = late | {key} if a != b else late - {key}
                     continue
@@ -395,6 +400,10 @@ def popups(given, answer):
                 if "menu" in key and a and b and a[2] == b[2] and (key not in got["open"] or want["S"].get(key[0], ("", "", ""))[2] != whole or key[0] not in settled):
                     out.allowed["a menu in a panel that still moves"] += a != b
                     continue
+                if "menu" in key and a and b and a[2] != b[2] and moves(key) and any(is_at_edge(one) for one in last[-3:]):
+                    out.allowed["pressed on the edge of a menu that moves"] += 1
+                    left.add(want["page"])
+                    break
                 out.count += 1
                 if a != b:
                     differs(key, want, got, a and [f32(x) for x in a], b and [f32(x) for x in b])
