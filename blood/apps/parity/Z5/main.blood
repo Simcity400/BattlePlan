@@ -120,7 +120,7 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
         for _ in 0..FAILED_FRAMES {
             card.write(target, 0, written)?
             let answer = try failed_frame(mut card, mut ring, span, target, late)
-            if answer is .Err(_) { failed += 1 }
+            if answer is .Err(fault) && fault.why.contains(if late { "wgpuQueueSubmitForIndex" } else { "wgpuCommandEncoderFinish" }) { failed += 1 }
         }
     }
     std.sys.Stdio.write_out("holding\n")?

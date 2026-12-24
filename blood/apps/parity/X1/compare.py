@@ -205,6 +205,7 @@ def main():
     for library in (PACKAGE / "lib").glob("*wgpu_native.*"):
         if library.suffix in (".dll", ".so"):
             for program in (ask.program, ask.z5) if ask.z5 else (ask.program,):
+                (program.parent / library.name).unlink(missing_ok=True)
                 shutil.copy2(library, program.parent)
     for script, what in ((HERE.parent / "Z5" / "numbers.py", "the word lists stand in the header's order"), (HERE / "abi.py", "every record lies as the header says")):
         say(subprocess.run([sys.executable, str(script), str(PACKAGE)]).returncode == 0, what)
