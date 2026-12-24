@@ -1,0 +1,224 @@
+/// Shapes as triangles: how the outline of one is filled and its line drawn, with an edge that fades out over `soft` points.
+namespace draw.shapes
+
+/// A place on an outline, and how far the outline moves there when it grows by one point.
+@derive(Copy)
+struct Bend { x: f32, y: f32, nx: f32, ny: f32 }
+
+/// Square to the way from one point to another, of length 1; nothing between two equal points.
+fn across(a: draw.marks.Point, b: draw.marks.Point) -> (f32, f32) {
+    let (x, y) = (b.x - a.x, b.y - a.y)
+    let len = x.hypot(y)
+    if len <= 0.0 { (y, -x) } else { (y / len, -(x / len)) }
+}
+@inline fn is_nothing(n: (f32, f32)) -> bool { n.0 == 0.0 && n.1 == 0.0 }
+
+fn segment_of(a: draw.marks.Point, b: draw.marks.Point) -> Vec<Bend> {
+    let (nx, ny) = across(a, b)
+    [Bend { x: a.x, y: a.y, nx, ny }, Bend { x: b.x, y: b.y, nx, ny }]
+}
+fn open_line(points: [draw.marks.Point]) -> Vec<Bend> {
+    let count = points.len()
+    if count == 2 { return segment_of(points[0], points[1]) }
+    let before = across(points[0], points[1])
+    let into: Vec<Bend> = [Bend { x: points[0].x, y: points[0].y, nx: before.0, ny: before.1 }]
+    for i in 1..count - 1 {
+        let p = points[i]
+        let after = across(p, points[i + 1])
+        if is_nothing(before) { before = after } else if is_nothing(after) { after = before }
+        let (x, y) = ((before.0 + after.0) / 2.0, (before.1 + after.1) / 2.0)
+        let long = x * x + y * y
+        if long < 0.5 {
+            // Sharper than a right angle: the corner is cut off.
+            let len = x.hypot(y)
+            let (cx, cy) = if len <= 0.0 { (x, y) } else { (x / len, y / len) }
+            for n in [before, after] {
+                let (x, y) = ((n.0 + cx) / 2.0, (n.1 + cy) / 2.0)
+                let long = x * x + y * y
+                into.push(Bend { x: p.x, y: p.y, nx: x / long, ny: y / long })
+            }
+        } else { into.push(Bend { x: p.x, y: p.y, nx: x / long, ny: y / long }) }
+        before = after
+    }
+    let last = across(points[count - 2], points[count - 1])
+    into.push(Bend { x: points[count - 1].x, y: points[count - 1].y, nx: last.0, ny: last.1 })
+    into
+}
+fn closed_line(points: [draw.marks.Point]) -> Vec<Bend> {
+    let count = points.len()
+    let into: Vec<Bend> = []
+    let before = across(points[count - 1], points[0])
+    for i in 0..count {
+        let after = across(points[i], points[if i + 1 == count { 0 } else { i + 1 }])
+        if is_nothing(before) { before = after } else if is_nothing(after) { after = before }
+        let (x, y) = ((before.0 + after.0) / 2.0, (before.1 + after.1) / 2.0)
+        let long = x * x + y * y
+        into.push(Bend { x: points[i].x, y: points[i].y, nx: x / long, ny: y / long })
+        before = after
+    }
+    into
+}
+
+/// The points of a circle fine enough for its size.
+fn circle_points(radius: f32) -> Vec<(f32, f32)> {
+    if radius <= 2.0 { CIRCLE_8 } else if radius <= 5.0 { CIRCLE_16 } else if radius < 18.0 { CIRCLE_32 } else if radius < 50.0 { CIRCLE_64 } else { CIRCLE_128 }
+}
+fn circle_line(centre: draw.marks.Point, radius: f32) -> Vec<Bend> { [Bend { x: centre.x + radius * n.0, y: centre.y + radius * n.1, nx: n.0, ny: n.1 } for n in circle_points(radius)] }
+
+/// Round corners in points.
+@derive(Copy)
+struct Rounds { nw: f32, ne: f32, sw: f32, se: f32 }
+fn Rounds.each(r: Rounds, to: f32 -> f32) -> Rounds { Rounds { nw: to(r.nw), ne: to(r.ne), sw: to(r.sw), se: to(r.se) } }
+
+fn quarter(mut into: Vec<draw.marks.Point>, x: f32, y: f32, radius: f32, which: u64) {
+    if radius <= 0.0 { into.push(draw.marks.Point { x, y }) }
+    else {
+        let circle = circle_points(radius)
+        let count = (circle.len() - 1) / 4
+        for i in which * count..which * count + count + 1 { into.push(draw.marks.Point { x: x + radius * circle[i].0, y: y + radius * circle[i].1 }) }
+    }
+}
+fn rounded_box(r: draw.marks.Rect, rounds: Rounds) -> Vec<draw.marks.Point> {
+    let (width, height) = (r.x1 - r.x0, r.y1 - r.y0)
+    let most = less(width * 0.5, height * 0.5)
+    let c = rounds.each({ x => more(less(x, most), 0.0) })
+    if c.nw == 0.0 && c.ne == 0.0 && c.sw == 0.0 && c.se == 0.0 { return [draw.marks.Point { x: r.x0, y: r.y0 }, draw.marks.Point { x: r.x1, y: r.y0 }, draw.marks.Point { x: r.x1, y: r.y1 }, draw.marks.Point { x: r.x0, y: r.y1 }] }
+    let into: Vec<draw.marks.Point> = []
+    // Where two corners meet, one point is enough.
+    let slack = 1.1920929e-7f32 * more(width, height)
+    quarter(mut into, r.x1 - c.se, r.y1 - c.se, c.se, 0)
+    if width <= c.se + c.sw + slack { into.truncate(into.len() - 1) }
+    quarter(mut into, r.x0 + c.sw, r.y1 - c.sw, c.sw, 1)
+    if height <= c.sw + c.nw + slack { into.truncate(into.len() - 1) }
+    quarter(mut into, r.x0 + c.nw, r.y0 + c.nw, c.nw, 2)
+    if width <= c.nw + c.ne + slack { into.truncate(into.len() - 1) }
+    quarter(mut into, r.x1 - c.ne, r.y0 + c.ne, c.ne, 3)
+    if height <= c.ne + c.se + slack { into.truncate(into.len() - 1) }
+    into
+}
+
+/// Makes an outline run clockwise, so that its outside is where it is looked for.
+fn turn(mut line: Vec<Bend>) {
+    if line.is_empty() { return }
+    let area: f64 = 0.0
+    let before = line[line.len() - 1]
+    for p in line {
+        area += (before.x * p.y - p.x * before.y).to_f64()
+        before = p
+    }
+    if area < 0.0 {
+        line.reverse()
+        for p in mut line {
+            p.nx = -p.nx
+            p.ny = -p.ny
+        }
+    }
+}
+fn move_all(mut line: Vec<Bend>, by: f32) {
+    for p in mut line {
+        p.x += by * p.nx
+        p.y += by * p.ny
+    }
+}
+
+/// Fills an outline. A picture takes the place of the plain colour: `of` says which part of it belongs to which box.
+fn fill(mut line: Vec<Bend>, soft: f32, ink: Ink, picture: Option<(Picture, draw.marks.Rect)>, mut into: Mesh) {
+    let count = line.len().to_u32()
+    if ink == Ink.CLEAR || (count < 3 && picture is .None) { return }
+    if picture is .Some((one, _)) && into.is_empty() { into.texture = one.texture }
+    turn(mut line)
+    let inner = into.corners.len().to_u32()
+    let outer = inner + 1
+    for i in 2..count { into.triangle(inner + 2 * (i - 1), inner, inner + 2 * i) }
+    let before = count.wrapping_sub(1)
+    for i in 0..count {
+        let p = line[i.to_u64()]
+        let (dx, dy) = (0.5 * soft * p.nx, 0.5 * soft * p.ny)
+        for (x, y, c) in [(p.x - dx, p.y - dy, ink), (p.x + dx, p.y + dy, Ink.CLEAR)] {
+            let (u, v): (f32, f32) = if picture is .Some((one, r)) { (carried(x, r.x0, r.x1, one.part.x0, one.part.x1), carried(y, r.y0, r.y1, one.part.y0, one.part.y1)) } else { (0.0, 0.0) }
+            into.corners.push(Corner { x, y, u, v, ink: c })
+        }
+        into.triangle(inner + i * 2, inner + before * 2, outer + 2 * before)
+        into.triangle(outer + before * 2, outer + i * 2, inner + 2 * i)
+        before = i
+    }
+}
+/// From one range to the same share of another.
+fn carried(x: f32, from: f32, to: f32, a: f32, b: f32) -> f32 {
+    let t = (x - from) / (to - from)
+    (1.0 - t) * a + t * b
+}
+
+/// Six triangles between two places of a line that has four corners at each; `count` of the three stripes.
+fn stripes(mut into: Mesh, a: u32, b: u32, count: u32) {
+    for i in 0..count {
+        into.triangle(a + i, a + i + 1, b + i)
+        into.triangle(a + i + 1, b + i, b + i + 1)
+    }
+}
+
+/// Draws the line along an outline and fills it.
+fn stroke(mut line: Vec<Bend>, soft: f32, closed: bool, own: Line, side: Side, filled: Ink, mut into: Mesh) {
+    let count = line.len().to_u32()
+    if count < 2 { return }
+    if own.width == 0.0 { return fill(mut line, soft, filled, .None, mut into) }
+    if filled != Ink.CLEAR { turn(mut line) }
+    if own.ink == Ink.CLEAR {
+        match side {
+            .Inside => move_in(mut line, own.width)
+            .Middle => move_in(mut line, 0.5 * own.width)
+            .Outside => {}
+        }
+        return fill(mut line, soft, filled, .None, mut into)
+    }
+    match side {
+        .Inside => move_in(mut line, 0.5 * own.width)
+        .Middle => {}
+        .Outside => move_all(mut line, 0.5 * own.width)
+    }
+    let at = into.corners.len().to_u32()
+    if own.width <= 0.9 * soft {
+        // Three corners at each place: outside, on the line, inside.
+        if filled != Ink.CLEAR && own.width < soft { move_all(mut line, 0.5 * (soft - own.width)) }
+        let ink = own.ink.faded(own.width / soft)
+        let before = count - 1
+        for i in 0..count {
+            let p = line[i.to_u64()]
+            into.corner(p.x + p.nx * soft, p.y + p.ny * soft, Ink.CLEAR)
+            into.corner(p.x, p.y, ink)
+            into.corner(p.x - p.nx * soft, p.y - p.ny * soft, filled)
+            if closed || i > 0 { stripes(mut into, at + 3 * before, at + 3 * i, 2) }
+            before = i
+        }
+        if filled != Ink.CLEAR { for i in 2..count { into.triangle(at + 2 + 3 * (i - 1), at + 2, at + 2 + 3 * i) } }
+        return
+    }
+    // Four corners at each place: outside, the two edges of the line, inside.
+    let half = 0.5 * (own.width - soft)
+    let whole = (own.width + soft) / 2.0
+    let before = if closed { count - 1 } else { 0 }
+    for i in 0..count {
+        let p = line[i.to_u64()]
+        // The ends of an open line fade out as well.
+        let ends = !closed && (i == 0 || i + 1 == count)
+        let (dx, dy): (f32, f32) = if !ends { (0.0, 0.0) } else if i == 0 { (p.ny * soft, -p.nx * soft) } else { (-p.ny * soft, p.nx * soft) }
+        if ends { into.corner(p.x + p.nx * whole + dx, p.y + p.ny * whole + dy, Ink.CLEAR) } else { into.corner(p.x + p.nx * whole, p.y + p.ny * whole, Ink.CLEAR) }
+        into.corner(p.x + p.nx * half, p.y + p.ny * half, own.ink)
+        into.corner(p.x - p.nx * half, p.y - p.ny * half, own.ink)
+        if ends { into.corner(p.x - p.nx * whole + dx, p.y - p.ny * whole + dy, Ink.CLEAR) } else { into.corner(p.x - p.nx * whole, p.y - p.ny * whole, if closed { filled } else { Ink.CLEAR }) }
+        let here = at + 4 * i
+        if closed || i > 0 { stripes(mut into, at + 4 * before, here, 3) }
+        if ends {
+            into.triangle(here, here + 1, here + 2)
+            into.triangle(here, here + 2, here + 3)
+        }
+        before = i
+    }
+    if closed && filled != Ink.CLEAR { for i in 2..count { into.triangle(at + 3 + 4 * (i - 1), at + 3, at + 3 + 4 * i) } }
+}
+fn move_in(mut line: Vec<Bend>, by: f32) {
+    for p in mut line {
+        p.x -= by * p.nx
+        p.y -= by * p.ny
+    }
+}
