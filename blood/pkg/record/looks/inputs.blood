@@ -35,7 +35,7 @@ fn input(table: record.tables.Table, name: str, keep: Keep) -> Input {
 /// How many columns come of an input.
 fn Keep.parts(keep: Keep) -> u64 { if keep == .Sides { SIDE_PARTS } else { 1 } }
 
-priv struct Epoch { input: u64, place: record.file.EpochPlace }
+priv struct Epoch { input: u64, place: record.file.EpochPlace, chunks: record.file.Chunks }
 
 /// A part of an input over one epoch.
 priv struct Read { column: u64, first: i32, last: i32, stretch: Result<Stretch, str> }
@@ -63,7 +63,7 @@ fn Inputs.find(on: record.file.Recording, run: u64, wanted: [Input]) -> Inputs n
         match move places {
             .Ok(all) => {
                 found.name_gaps(directory, wanted[i].column, all)
-                for place in move all { found.epochs.push(Epoch { input: i, place }) }
+                for place in move all { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) }
             }
             .Err(why) => found.refuse(directory.first, directory.through, why.text())
         }
@@ -112,7 +112,7 @@ fn spans_of(move ends: Vec<(i32, u32)>, first: i32, through: i32) -> Vec<(i32, i
 }
 
 /// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
-fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
+fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32, stop: record.write.Stop) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let held: Vec<Held> = []
     for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep is .Crate { .. } { 1 } else { found.wanted[i].step } }) } }
     let due: Vec<u32> = []
@@ -127,8 +127,9 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
     let next = std.sync.Atomic.new(0u64)
     // A reader takes some ten million bytes here and not two, so it has to have that much more to do.
     let raw = record.file.raw_bytes_of([place.parts[0].section.extent for place in places]) / 5
-    let read = std.tasks.run_workers(record.file.readers_for(raw, jobs.len())) { _worker => read_jobs(container, found, rules, due, jobs, next) }
+    let read = std.tasks.run_workers(record.file.readers_for(raw, jobs.len())) { _worker => read_jobs(container, found, rules, due, jobs, next, stop) }
     let _ = std.sync.Atomic.into_inner(move next)
+    stop.check()?
     let all: Vec<Read> = []
     for own in move read { for one in move own { all.push(one) } }
     all.sort_by { a, b => a.column.cmp(b.column).then(a.first.cmp(b.first)).then(a.last.cmp(b.last)) }
@@ -146,8 +147,8 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
     held
 }
 
-/// Takes one job after the other until none is left.
-priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<Read> needs { record.file.Reading } {
+/// Takes one job after the other until none is left, or until somebody asks to stop.
+priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules, due: Vec<u32>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>, stop: record.write.Stop) -> Vec<Read> needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
     let (room, sides) = (Room.new(), SidesHeard.new())
@@ -155,7 +156,7 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
     let largest: u64 = 0
     loop {
         let at = next.fetch_add(1, .Relaxed)
-        if at >= jobs.len() { return out }
+        if at >= jobs.len() || stop.is_asked() { return out }
         // The jobs grow smaller and what is held more: what larger ones asked for goes back.
         let weight: u64 = 0
         for number in jobs[at] { weight = std.num.max(weight, found.epochs[due[number.to_u64()].to_u64()].place.entry.changes.to_u64()) }
@@ -170,7 +171,7 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
             let epoch: view Epoch = found.epochs[due[number.to_u64()].to_u64()]
             let wanted = found.wanted[epoch.input]
             let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
-            let made = try read_epoch(container, epoch.place, wanted, rules, mut walker, mut room, mut sides)
+            let made = try read_epoch(container, epoch.place, epoch.chunks, wanted, rules, mut walker, mut room, mut sides)
             match move made {
                 .Ok(parts) => {
                     let part: u64 = 0
@@ -185,23 +186,23 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
     }
 }
 
-priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, wanted: Input, rules: Rules, mut walker: record.file.Walker, mut room: Room, mut sides: SidesHeard) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, chunks: record.file.Chunks, wanted: Input, rules: Rules, mut walker: record.file.Walker, mut room: Room, mut sides: SidesHeard) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
     if wanted.keep == .Sides {
         sides.begin(place.entry.first, place.entry.last)
-        walker.tell(container, place, record.file.EVERY_CHUNK, mut sides)?
+        walker.tell(container, place, chunks, mut sides)?
         return sides.stretches(mut room)?
     }
     if wanted.keep == .Countries {
         let heard = CountriesHeard.over(place.entry.first, place.entry.last)
-        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
+        walker.tell(container, place, chunks, mut heard)?
         return heard.stretches(mut room)?
     }
     if wanted.keep is .Crate { exact } {
         let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step, exact }
-        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
+        walker.tell(container, place, chunks, mut heard)?
         return [room.lay_out(heard.trace, .Numbers)?]
     }
-    walker.walk(container, place, record.file.EVERY_CHUNK)?
+    walker.walk(container, place, chunks)?
     [room.lay_out(walker.trace, wanted.keep)?]
 }
 

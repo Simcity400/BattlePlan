@@ -146,7 +146,7 @@ priv fn told_table(container: record.file.Container, runs: Vec<record.file.Run>,
     defer walker.close()
     let columns: Vec<Told> = [Told { epochs: 0, held: [], digest: 0, moves: 0, changes: 0, jumps: 0, stretches: [] } for _ in table.columns]
     for one in uses {
-        walker.walk(container, one.place, record.file.EVERY_CHUNK)?
+        walker.walk(container, one.place, chunks_of(runs, one))?
         columns[one.column].add(walker.trace, words, keys, wrong)
     }
     for i in 0..columns.len() {
