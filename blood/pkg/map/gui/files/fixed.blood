@@ -86,7 +86,8 @@ priv fn Window.attached(window: Window, built: [FixedObject], name: [u8]) -> Opt
             if built[at].list != list || !last && found is .Some(_) { continue }
             let own: view Element = window.elements[built[at].named.to_u64()]
             // A window goes by its exact name.
-            if if list == .Window { own.name.view_of() == name } else { content.parser.same_word(own.name, name) } { found = .Some(at.to_u32()) }
+            let fits = if list == .Window { own.name.view_of() == name } else { content.parser.same_word(own.name, name) }
+            if fits { found = .Some(at.to_u32()) }
         }
         if found is .Some(_) { return found }
     }

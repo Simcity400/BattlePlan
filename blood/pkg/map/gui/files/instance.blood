@@ -144,7 +144,7 @@ priv fn Instance.build<P: Pictures>(mut instance: Instance, sight: Sight<P>, mut
     let plain: view PlainBar = sight.window.plains[link.to_u64()]
     if element.scrollbar() is .Some(_) {
         let made = try sight.plain_of(mut walk, link.to_u64())
-        if !(plain.objects[0] != NOTHING) || !(made is .Ok(_)) { return }
+        if plain.objects[0] == NOTHING || !(made is .Ok(_)) { return }
         if made is .Ok(own) { instance.nodes[index].placed = places_of(sight, mut walk, own) }
         // Icons that have places are shown at once, but not in an old window.
         let parent = sight.window.objects[index].parent

@@ -138,8 +138,9 @@ priv fn Dump.shading(mut d: Dump, seen: Seen, own: map.gui.files.Shading) {
         d.raw(own.technique.name())
         settles = map.gui.files.Pictures.settles<Art>(seen.art, effect, own.technique)
     } else { d.none() }
-    // What has settled looks the same at any later time, so our layout may be older there than the Rust app's.
-    if own.clocked && !own.changing(seen.art) && !(settles is .Previous) { d.raw("still") } else { d.fs([own.since, own.animation, own.time]) }
+    // What has settled looks the same at any later time, so our layout may be older there than the Rust app's. A part without a technique of its
+    // own is drawn with the one before it, which tells for both.
+    if own.clocked && !own.changing(seen.art) { d.raw("still") } else { d.fs([own.since, own.animation, own.time]) }
     d.b(own.clocked)
     match settles {
         .Previous => d.raw("previous")

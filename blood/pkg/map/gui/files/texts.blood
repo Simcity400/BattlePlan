@@ -262,7 +262,7 @@ fn Sight.bake<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object
     let (width, height, bx, by) = (draw.size[0], draw.size[1], draw.border[0], draw.border[1])
     let strip = if frames > 1 { dims[0] / frames } else { dims[0] }
     let cut = !draw.fixed && !draw.multiline || draw.fixed
-    if draw.fixed && !(width != 0 && height != 0) {
+    if draw.fixed && (width == 0 || height == 0) {
         if named {
             if height == 0 { height = dims[1] - by }
             if width == 0 { width = strip - bx }
