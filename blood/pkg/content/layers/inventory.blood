@@ -139,14 +139,14 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
     let stamp: Option<FileStamp> = .None
     match source {
         .Folder(root) => {
-            seen.names(root)
+            seen.names(root, "")
             let found = Walked {}
             let walked = try walk_layer(root, shown, mut found)
             for (path, link) in found.links { seen.link(path, link) }
             if walked is .Err(failure) {
                 // Somebody may put it right: then a new mount has the layer.
                 seen.broken.push(root.clone())
-                for (folder, names, _) in found.folders { seen.note(folder, .Names(names)) }
+                for (folder, names, _) in found.folders { let _ = seen.note(folder, .Names(.Some(names))) }
                 fail failure.clone()
             }
             let read = std.tasks.par_map(found.files) { file => try own_stamp(file.path) }
@@ -155,7 +155,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
             for (folder, names, own) in found.folders {
                 let of_files: Vec<FileStamp> = []
                 for at in own { of_files.push(stamps[at]) }
-                seen.note(folder, .Files(files_digest(names, of_files)))
+                let _ = seen.note(folder, .Files(.Some((names, stamps_digest(of_files)))))
             }
             for at in 0..stamps.len() {
                 let file: view Found = found.files[at]
@@ -164,7 +164,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
         }
         .Archive(path) => {
             let before = stamp_of(path)?
-            seen.note(path, .File(before))
+            let _ = seen.note(path, .File(.Some(before)))
             let opened = open_archive(path)?
             let read = try archive_contents(mut opened)
             close_archive(move opened)
