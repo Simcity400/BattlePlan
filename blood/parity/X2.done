@@ -1,0 +1,51 @@
+Unit X2: pkg/ui
+commit     the whole comparison ran on a program built with FRESH=1 from 5ccce13393 on blood/X2. After it came one line in ui.field (a place behind
+           the end of a text is its end): `fields` and `boxes` were repeated with FRESH=1 from 583104b96b. The merge of the joined branch at
+           5775ea907d came last and changes nothing that pkg/ui is made of but two lines of sys/process/folders.blood; after it check and tests
+           ran again, no program was built
+reference  19f46a0997 with apps/parity/X2/oracle: the app's own menus, layouts and spoken nodes, egui 0.36.2, taffy 0.16.1
+compiler   the pin of blood/toolchain/pin.toml; check and tests also with the patched one
+reader     none yet
+
+COMPARED (parity/X2.toml says how)
+python compare.py x2-reference.exe x2.exe WORK --seeds 1 2 3 4 5 --scenes SCENES           on Windows
+    controls controls: 82910 compared, 0 differ
+    controls boxes: 21701 compared, 0 differ (allowed: letters lie elsewhere in the texture: 6)
+    controls pages: 3400 compared, 0 differ
+    X2: 1587838 compared, 0 differ, 3941 allowed
+the same for pages and popups --seeds 6 .. 40
+    X2: 5433674 compared, 0 differ, 6422 allowed
+python3 explore.py APP RECORDING NAME ..                                                   on Boat, the app itself, 475 + 60 presses each
+    a  1280x800  1     dark    X2: 226328 compared, 0 differ, 991 allowed
+    b  1920x1080 1     light   X2: 192809 compared, 0 differ, 1010 allowed
+    c  2560x1440 1.5   dark    X2: 235694 compared, 0 differ, 988 allowed
+    d  900x620   1     light   X2: 271286 compared, 0 differ, 1059 allowed
+    e  1600x900  1.25  dark    X2: 214388 compared, 0 differ, 994 allowed
+    f  3840x2160 2     light   X2: 180333 compared, 0 differ, 938 allowed
+the last line of code: fields and boxes, five seeds
+    X2: 459472 compared, 0 differ, 0 allowed
+
+WHERE THE REFERENCE CALLS THE APP AND WHERE IT REPEATS IT
+calls    layouts (menu::layout::lay_out), menus, dialogs, tips, their places, spoken nodes, reasons of failures, and in the walks everything
+repeats  pages: test pages of its own over egui itself; fields: egui's TextEdit with the app's settings written down again, and how a point becomes
+         a place between two letters; the scenes of controls are D3's
+
+WRONG VALUES, python wrong.py, all in one program with FRESH=1: 25 of 25 found
+    flex 1 to 3, form 4 5 23, route 6 to 9, field 10 11 25, motion 12, popup 13 to 15, spoken 16 17 24, controls 18 to 22
+    In the first round 4 of 20 were not found (7, 9, 10, 15). The drawn pages now click two and three times quickly, fields rest just under a
+    second, and compare.py asks about tips that should not be there. That found a real mistake: in the turn of a click ours still showed other
+    places as pointed at. The old 9 (a widget reached through what lies over it, without a menu) is found by a unit test only.
+    By the unit tests alone, one mistake at a time: 8 of 8 found
+
+TESTS
+python tools/blood.py test pkg/ui pkg/draw/shapes pkg/glyph/hint pkg/window
+    ok listed=0 picked=93 executed=93 passed=93 failed=0 skipped=0 refused=0
+    the same with BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic and PATCHED=1, on Linux (Boat). check is clean with both compilers, lint gives
+    advice only. Not run on Windows itself
+
+THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of one turn, quickest and slowest of 2 x 5 rounds)
+    see [cost] in X2.toml. Nothing is slower than the Rust app. Ten times as fast: menus that are open, the pointer, typing in short texts, and
+    widgets that did not change for a reader. Not ten times: a page that is laid out anew (3.2 to 3.3), a widget that did change for a reader (3.1
+    to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
+
+STUBS: none. catch_unwind: none in the code that was ported.
