@@ -1,34 +1,39 @@
 Unit Z8: the timing harness (blood/pkg/pace, perf/pace*.py, perf/operations.toml, perf/alone.py)
-commit     65e57ed761 on blood/Z8 (joined branch 5775ea907d, blood/X1 ca2d3a5fa2, which comes before Z8): check with both compilers, tests,
-           answers, the self-test with the card on the RTX 5090. After it only words changed
-           timed were ours22 and rust22, built from this branch between 0d1fee3449 and fe931678ae, also on the free machine, because
-           `judge` takes runs of one pair of programs only. Since then a helper's marks are refused; no timed operation has any.
-           The rows marked "before" were timed with the programs of e3754e4fee and not again: nothing they use has changed
+commit     c47aa843b7 on blood/Z8 (joined branch with X1 merged in): check with both compilers, tests, answers, the self-test with the card on
+           the RTX 5090, the pairs. After it only words changed
+           The rows marked "before" and the free machine were timed with older programs (ours22 and rust22 of the third repair, those of
+           e3754e4fee) and not again: nothing they use has changed. Their raw files are of the form before and `judge` refuses them now
 reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py. Every operation calls the app's own code: its reader, its PNG
            library, its allocator, wgpu. Only the loop around the drag (oracle/src/drag.rs) imitates the app's: ask a helper, wait for it
            a millisecond, show what is there
 compiler   the pin of blood/toolchain/pin.toml, programs with FRESH=1 and not with --final, which comes with P1: these figures prove the
            method, those of P1 and P2 say how fast the foundations are. Our patched compiler accepts the unit and runs its tests
-reader     three independent ones (twelve findings, nine, seven). All are answered. The changed lines of the last repair are unread
+reader     four independent ones (twelve findings, nine, seven, six). All are answered. The changed lines of the last repair are unread
 
 JUDGING
 python perf/pace.py prove
-    281 checks: the harness counts right
+    314 checks: the harness counts right
     Each made-up run breaks one rule or one condition of a row, or leaves it open, and that one and no other has to be named; `run`,
     `chain` and `judge` are called as a user calls them, on made-up programs; 1,000 made-up runs hold the true ratio in 95.3 percent
-The third reader's cases, his own scripts on the final tree (z8-work/holes3.py, its free run in the new form, and inputs3.py), before and now
-    recording_first_open, the first opening of each start 4.4 s, all others 44 ms    MET, now NOT met, by the pairs and by the free machine
-    map_drag_cold_p50, five jumps of 1.5 ms and the sixth of 60                      MET, now NOT met, by the command as the head writes it
-    dashboard_pan_warm_p50 (goal 0.099 ms), 0.08 ms and 0.19 more in every round     MET, now open; so are the five other rows he tried
-    dashboard_page_switch_cold, 200 ms untold in every round, one good free run      MET, now open
-  by the self-test, not by his scripts: a storm of 125 changes that is slow from the tenth on fails (inputs3.py ends before it, at `--walk`,
-  which is gone), and a helper that waits and marks is refused by name (a chain of 18,436,033,991,512 ms before)
+The fourth reader's cases, his own scripts on the final tree (z8-review4/holes4.py and holes4b.py, on Boat), before and now
+    dashboard_storm_change (goal 6.378 ms), the last 60 changes of 300 at 60 ms      MET at 2.995 ms, now NOT met at 15.400, the mean of all
+    the same, the first 60 at 40 ms                                                  MET at 2.927, now NOT met at 11.003
+    map_storm_change (goal 7.918), the first 40 of 200 at 60 ms                      MET at 3.689, now NOT met at 15.838
+    dashboard_drag_settle (goal 11.928), three sweeps of 1.2 ms and one of 16        MET at 5.280, now NOT met at 17.156, the slowest
+    map_drag_settle (goal 201.999), three sweeps of 20 ms and one of 300             MET at 99.014, now NOT met at 330.011
+    map_seek_warm_p50 (goal 7.029), a wait 2.2 ms longer than its helper worked and  MET with "all that passed" 6.200, now open with 8.399
+    the card 2.2 ms behind the clock: 8.4 ms pass
+    100 or 0.4 ms added to an opening of 14 or 150 ms or a frame of 0.7, and nothing "found", now NOT found, and the run counts for nothing
+    or half of it is read back
+    a told wait 200 ms longer in all starts but one of each run                      MET without a word, now MET and "200.000 ms at the median"
+  The third reader's: the first opening of each start 4 s, and the sixth jump of 60 ms, are NOT met as before
 
 KNOWN WORK
 python perf/pace.py prove --card --program COMMAND, on this computer while it was 99 to 100 percent busy
-    the program of the final tree, Blood, RTX 5090: "353 checks: the harness counts right"
-    the program of the final tree, Rust, RTX 5090: "353 checks: the harness counts right"
-    with the programs timed (ours22, rust22), on the RTX 5090 and on the integrated Radeon: "339 checks: the harness counts right", four times
+    the program of the final tree, Blood, RTX 5090: "393 checks: the harness counts right"
+    the program of the final tree, Rust, RTX 5090: "393 checks: the harness counts right"
+    one unit of own work, a helper's two and another's one, and one on the card behind the clock: the chain 4 units, with what the wait took
+    longer 5, which is what passes; one unit and a wait for one on the card: 2 and 2
     a lock that a helper holds for 38 us is found in 58 to 60 of 60 rounds; 20 rounds of 23 ms of plain work, interrupted 3 to 56 times
     each by others, count as no wait at all; one unit of work while a helper does three that nobody waits for reads as one
 On the free machine under Wine 9 eight bounds (Blood) and seven (Rust) of 336 are missed: nanoseconds, not cycles, and handing work to a thread is itself a wait there
@@ -40,19 +45,23 @@ COST of the harness itself, thread time at the median and at the 95th, 2,001 tim
     Rust has nothing to compare with: measure.rs takes Instant::now at both ends of a turn. It keeps nothing that ours leaves out
 
 PAIRS on this computer, others beside them all the time. Ratio of Blood to Rust [95 percent interval]; control Rust to Rust
-  timed for this record
-    a PNG of a window, 0.9 MB, chain             1.908 [1.888, 1.928]   control 1.002 [0.996, 1.008]   96 pairs, counted
-        added: 1.096 ms read as 1.197 ms [1.097 ms, 1.298 ms]; 2.060 ms read as 2.064 ms [1.920 ms, 2.209 ms]
+  timed for this record, each run once
+    a PNG of a window, 0.9 MB, chain             1.889 [1.879, 1.900]   control 0.998 [0.995, 1.001]   96 pairs, counted
+        added: 1.092 ms read as 1.084 ms [1.040 ms, 1.129 ms]; 2.056 ms read as 2.121 ms [2.026 ms, 2.216 ms]
   held against a row, by operations that stand in for it: every one stays open, because its number is not the row's and nobody tells of
   the card. What it showed is named beside it. In none of 2,976 rounds of Blood did the thread wait for more than 20 us without saying so
-    map_drag_cold_p50, a frame that reads 346 near columns of an hour of Spain from the file; three runs, the second with the cache
-    emptied. At the 95th 19.0, 20.2 and 19.3 ms, with all that passed beyond the chain 19.1, 20.2 and 19.7, in the very first frames 20.5,
-    20.5 and 20.1; goal 4. Rust showed the exact hour in 44, 39 and 62 percent of its frames
     recording_first_open, the opening with an hour of the far columns, with the options for T4 (--rust-count 1 --starts 5 --pairs 1
-    --count 20), three runs, 22 s each: 17.5, 16.9 and 17.2 ms at the 95th, goal 1,000; memory beside Rust's fails, 3.1 to 3.5 times
-    private and 3.2 to 3.5 committed, at most 1.7 and 2.1
-  The control of these six is not within 3 percent: Rust's own frames jump between showing an old hour and waiting for the right one,
-  and one pair a start says little. These rows are judged by Blood's length alone
+    --count 20), three runs, the second with the cache emptied: 18.0, 18.6 and 17.3 ms at the 95th, goal 1,000; of 100 ms added 102.4,
+    103.4 and 102.8 read back; memory beside Rust's fails, 3.6 to 3.7 times private and 3.6 committed, at most 1.7 and 2.0
+    map_drag_cold_p50, a frame that reads 346 near columns of an hour of Spain from the file, three runs of 12 starts, the second with
+    the cache emptied: 19.9, 21.2 and 19.2 ms at the 95th, goal 4. The second counts for nothing: of 1.920 ms added 2.039 [1.762, 2.317]
+    were read back, and the upper end may be 2.304. The rule is the one of before, 12 starts are too few for that run
+    Rust showed the exact hour in 57, 31 and 60 percent of its frames
+  The control is within 3 percent in one of these six. These rows are judged by Blood's length alone
+  WHAT IS LEFT OUT of told waits, as the verdicts print it now: in the drag 1.3 ms at the median and 55 and 41 ms in half of the starts at
+  the worst place, in the opening 8.7 and 88.8. Looked into (z8-work/leftout.py): 21 percent of Blood's frames and 1 percent of Rust's
+  waited more than 20 ms longer than their helpers worked. It is the full computer: on the free machine the same frames waited 2.5 ms
+  longer. Blood spreads a frame over eight helpers and waits for the last, so it is held up as soon as one of them loses the processor
   before, counted
     a small PNG, 436x24, thread                  1.771 [1.752, 1.790]   control 0.997 [0.988, 1.006]   600 pairs
         added: 10.00 us read as 10.79 us [10.11 us, 11.48 us]; 10.00 us read as 10.54 us [9.25 us, 11.84 us]
@@ -77,7 +86,7 @@ What passed, median and 95th in ms; in brackets the first turns after the start,
     4.6 to 10.7 in an opening: the chain alone is too short, which is why Blood is held against its rows with that time as well
 
 ANSWERS
-476 of 476 equal on Boat with the program of the final tree:
+476 of 476 equal on Boat with the programs of the final tree:
     fixture8-none: 68 answers equal, 5 different ones, 60 without any
     fixture8-mixed: 68 answers equal, 5 different ones, 0 without any
     fixture8-twelve: 68 answers equal, 43 different ones, 0 without any
@@ -89,13 +98,11 @@ every value and every standing of 99 and of 346 columns at 20 hours of fixture8 
 of a drag; columns that no recording has, alone and among others; every pixel of two pictures
 
 WRONG VALUES
-224 tried, 223 found: 60 of 61 in the program behind a number each (51 of before and ten new ones: marks between the rounds and by
-helpers, five about who took the processor from whom, a stage's own part that ends with the wait, what was before a round or a wait
-counted in it), 154 in perf/pace*.py and 9 in perf/operations.toml. Not found is number 63: the system is not asked once more behind
-the harness's own counting of threads. The end of the wait has asked it already, so the change could at worst leave a row open, when a
-helper says `aside` in that very moment, and never make one met. Of the third reader's fifteen two have no place any more (an allowance
-for waits, a free run that excuses them); the others are among these. The first try missed one more, the card's time of the first turn
-left out of the sum on the free machine: its made-up run was changed so that it shows
+for the lines of this repair, all 18 found: 12 in perf/pace*.py and 2 in perf/operations.toml (z8-work/wrong_py8.py, on Boat), 4 in pace.c
+(z8-work/linux9/clocks9.py: an awaited send told as any other, any other as awaited, an awaited one missing in the card's time, or in ticks;
+the last was missed at first, and the self-test now reads that time back)
+from the repairs before, not run again: 223 of 224, of them 60 of 61 in the programs, 154 in perf/pace*.py and 9 in perf/operations.toml. Not
+found is number 63: the system is not asked once more behind the harness's own counting of threads. At worst that leaves a row open
 
 TESTS
 python tools/blood.py test pkg/pace
@@ -106,10 +113,13 @@ python tools/blood.py test pkg/pace
 check: ok with both compilers. lint of the two folders: 0 findings
 
 NOT PROVED
+Rows called _p50 are judged by the mean of their inputs, their baseline is the median: notes/later/Z8.md says where that goes wrong, both ways.
 None of the 59 operations was timed whole in Blood: the app does not exist yet. The Rust app has not been linked with pace.c (T4), so
 a row that is met has been seen on made-up runs only.
 A helper's work for later frames that the Rust app does not say to be aside makes Rust's chain too long. `run` prints how much of each
 chain others did in waits; nothing else notices it on a full computer.
 How much longer than their work the waits took is the best start of all runs of a row: a wait that is long in some starts only is taken
-for the neighbours'. The free machine sees those in the time that passes, all but the ones for the card or its driver.
+for the neighbours', and the verdict prints how much that is and where. The free machine sees those in the time that passes, all but the ones for the card or its driver.
+That a send was awaited is the app's own word (`card_awaited`). Said of the send that the clock ended with, it hides that much of a wait.
+On a full Boat machine the clocks miss 7 to 10 of 74 bounds as they are, none about the card: only Windows' own word counts.
 catch_unwind: the harness's Rust original, measure.rs, has none.
