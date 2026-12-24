@@ -1,0 +1,148 @@
+namespace map.layers.run
+
+test "every layer is built behind the ones it needs" {
+    for at in 0..LAYER_COUNT {
+        let layer = Layer.of(at)
+        assert layer.index() == at && layer.wave() < WAVES
+        for before in layer.after() { assert before.wave() < layer.wave() }
+        // The first half of a picture waits for nothing of the second.
+        if layer.is_front() { for before in layer.after() { assert before.is_front() } }
+    }
+}
+
+priv const LIMITS: Limits = Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+
+priv fn options(mode: str) -> MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    MapOptions {
+        mode: map.modes.MapMode.parse(mode) ?? .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn names(mode: str, height: f32) -> str {
+    let set = LayerSet.of(options(mode), Heights { height, target: .None }, LIMITS)
+    std.text.join([layer.name() for layer in set.layers], ", ")
+}
+
+test "a camera reads for the layers that it can see" {
+    // The recorded player's battle plans are on by default, and so are the raids' icons.
+    assert names("default", 1800.0f32) == "viewer, political, scripts at the head, radar, snow, orders, naval, names"
+    assert names("default", 1200.0f32) == "viewer, political, vision, scripts at the head, radar, weather, snow, orders, naval, engagements, land_markers, naval_markers, names"
+    assert names("default", 250.0f32) == "viewer, political, vision, scripts at the head, intel, radar, weather, snow, strikes, map_text, aircraft, units, orders, buildings, naval, engagements, relations, counters, land_markers, naval_markers, base_counters, gun_counters, rails, trains, labels"
+    assert names("resistance", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, occupation_marks, names"
+    assert names("operatives", 1800.0f32) == "viewer, mode_fills, scripts at the head, radar, snow, orders, intel icons, names"
+    // A camera that glides down shows what it will need there.
+    let gliding = LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .Some(200.0f32) }, LIMITS)
+    assert gliding.layers.contains(.Trains) && gliding.layers.contains(.Names)
+}
+
+test "the raw snow is only read where it grades the colours" {
+    let raw = map.hour.column(.WeatherProvinces, "snow")
+    let shown = map.hour.column(.WeatherProvinces, "display_snow")
+    for (height, reads) in [(1800.0f32, false), (700.0f32, false), (699.0f32, true)] {
+        let set = LayerSet.of(options("default"), Heights { height, target: .None }, LIMITS)
+        assert set.wanted(.Front).holds(shown) && set.wanted(.Front).holds(raw) == reads
+        // Near the ground the unit figures read whole rows of the weather as well.
+        if height > 1000.0f32 { assert !set.wanted(.Beside).holds(shown) }
+    }
+}
+
+test "a scripted mode refuses the country colours in the app's words" {
+    let set = LayerSet.of(options("scripted:mine"), Heights { height: 1800.0f32, target: .None }, LIMITS)
+    let .Some(at) = set.layers.find_index({ layer => layer == .Political }) else { assert false; return }
+    assert set.refused[at] is .Some(_)
+    assert Layer.Political.refuses(options("scripted:mine")) is .Some(why) && why.why == "The political layer is refused: scripted map mode scripted:mine keeps its borders from one refresh to the next, which no layer follows yet"
+    for token in ["default", "strategic_air", "raids", "scripted:mine"] { assert (map.modes.MapMode.parse(token) ?? .Stock(.States)).token() == token }
+    assert map.modes.MapMode.parse("scripted:") is .None && map.modes.MapMode.parse("nothing") is .None
+}
+
+/// Builds nothing but tells what it was asked: a layer that needs others asks for the first of them.
+priv fn pretend(given: LayerGiven, layer: Layer) -> () fails { map.hour.Withheld } {
+    if layer == .Radar { fail map.hour.Withheld { why: "no rings today" } }
+    if layer == .Naval { let _ = given.viewer()? }
+    if layer == .Political { let _ = given.naval()? }
+}
+
+/// The waves of `Layers.build` with layers that build nothing, because the real ones are not here yet.
+priv fn Layers.pretend_all(mut layers: Layers, scene: Scene) {
+    for wave in 0..WAVES {
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        for at in 0..now.len() {
+            if now[at].due(scene, layers, .Every) is .Some(key) {
+                let made = try pretend(scene.given(now[at].layer, layers), now[at].layer)
+                now[at].done(key, made, 1)
+            }
+        }
+        layers.waves[wave] = now
+    }
+}
+
+/// The version of each layer, in the order of the app, and why it shows nothing.
+priv fn told(layers: Layers) -> str {
+    let parts: Vec<str> = []
+    for at in 0..LAYER_COUNT {
+        let .Some(slot) = layers.slot(Layer.of(at)) else { continue }
+        parts.push("${slot.layer.name()} ${slot.version}${if slot.fault is .Some(why) { ": ${why.why}" } else { "" }}")
+    }
+    std.text.join(parts, ", ")
+}
+
+test "a layer is built when something it reads has changed, and a failure takes only its readers along" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.maths.C, sys.maths.C64 } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // The recording holds none of the map's tables but one, so that is given to the seas' layer.
+        let column = record.file.Column { table: .Recorded(200), field: .Value(0) }
+        let set = LayerSet { layers: [.Viewer, .Political, .Radar, .Naval], reads: [], refused: [.None, .None, .None, .None] }
+        for layer in set.layers {
+            let wanted = map.hour.Wanted.nothing()
+            if layer == .Naval { wanted.add(column) }
+            set.reads.push(wanted)
+        }
+        let every = set.wanted(.Every)
+        let history = map.hour.History.fill(on, every, every, map.hour.FAR_SHARE)
+        let shown = map.hour.HourColumns.of(history, every)
+        let chosen = shown.choose(every)
+        let layers = Layers.nothing()
+        layers.adopt(set, shown)
+        let chosen_options = options("default")
+        let world = map.world.World {}
+        let steps: Vec<str> = []
+        for (hour, choice) in [(1_200i32, 1u64), (1_200, 1), (1_201, 1), (1_500, 1), (1_500, 2)] {
+            map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, chosen, mut shown)
+            let scene = Scene { hour: shown.look(history), world, options: chosen_options, camera: Heights { height: 1800.0f32, target: .None }, ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choice }
+            layers.pretend_all(scene)
+            steps.push(told(layers))
+        }
+        assert steps[0] == "viewer 1, political 1, radar 1: no rings today, naval 1"
+        // The same hour builds nothing, and neither does another one in which no column changed.
+        assert steps[1] == steps[0]
+        assert steps[2] == "viewer 1, political 2, radar 1: no rings today, naval 2"
+        assert steps[3] == "viewer 1, political 3, radar 1: no rings today, naval 3"
+        // Other options build everything anew.
+        assert steps[4] == "viewer 2, political 4, radar 2: no rings today, naval 4"
+        assert layers.refusals() == [(Layer.Radar, "no rings today")]
+        let (facts, missing) = row_facts(shown.look(history))
+        assert facts.ship_counters is .None && missing.len() == 7
+        assert missing[0] == "Map limitations: not given at the playback head: Field Naval base access lists: not read by the map's layers here"
+        let lines = layers.report(shown.look(history), ["a table"], missing)
+        assert lines.len() == 9 && lines[0] == "a table" && lines[8] == "Layer radar is refused: no rings today"
+        assert layers.times().len() == 4
+        // Layers that refuse the options are not built: this is the app's own way through the waves.
+        set.refused = [.Some(map.hour.withheld("a")), .Some(map.hour.withheld("b")), .Some(map.hour.withheld("c")), .Some(map.hour.withheld("d"))]
+        layers.adopt(set, shown)
+        let scene = Scene { hour: shown.look(history), world, options: chosen_options, camera: Heights { height: 1800.0f32, target: .None }, ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choice: 3 }
+        for part in [Part.Front, Part.Beside, Part.Every] { layers.build(scene, part) }
+        assert told(layers) == "viewer 2: a, political 4: b, radar 2: c, naval 4: d"
+    }
+}

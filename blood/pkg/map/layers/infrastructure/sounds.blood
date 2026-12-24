@@ -1,0 +1,9 @@
+/// The sounds layer. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it makes of an hour.
+pub struct Sounds {}
+
+pub fn Sounds.nothing() -> Sounds { Sounds {} }
+
+pub fn Sounds.build(mut out: Sounds, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

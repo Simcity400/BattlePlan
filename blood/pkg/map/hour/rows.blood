@@ -1,0 +1,105 @@
+/// Which rows the tables of the map have. Every run numbers its rows anew; a key means the same thing in all of them.
+namespace map.hour
+
+/// The rows of every table that somebody wants, over the whole campaign.
+pub struct MapRows { tables: Vec<RowsOfTable> }
+
+pub struct RowsOfTable {
+    pub table: record.file.TableId
+    /// One, or none when a run's keys cannot be read. Whoever asks the file for the table is told why.
+    rows: Vec<record.hour.CampaignRows>
+    /// For each run that has the table its rows by key, or nothing where they stand in that order already.
+    priv orders: Vec<RunOrder>
+}
+
+priv struct RunOrder {
+    run: u32
+    rising: bool
+    rows: Vec<u32>
+}
+
+pub fn MapRows.of(on: record.file.Recording, wanted: Wanted) -> MapRows needs { record.file.Reading, std.tasks.Tasks } {
+    let tables = std.tasks.par_map_dynamic(wanted.tables, 1) { table => rows_of(on, table.table) }
+    MapRows { tables: move tables }
+}
+
+priv fn rows_of(on: record.file.Recording, table: record.file.TableId) -> RowsOfTable needs { record.file.Reading, std.tasks.Tasks } {
+    let read = try record.hour.CampaignRows.of(on, record.hour.Kept.nothing(), table)
+    let made = RowsOfTable { table, rows: [], orders: [] }
+    if move read is .Ok(rows) {
+        for run in on.runs {
+            if rows.in_run(run.directory.run) is .Some(numbers) { made.orders.push(order_of(run.directory.run, numbers, rows.keys)) }
+        }
+        made.rows.push(rows)
+    }
+    made
+}
+
+priv fn order_of(run: u32, numbers: [u32], keys: [record.file.Key]) -> RunOrder {
+    let rising = true
+    for row in 1..numbers.len() {
+        if keys[numbers[row].to_u64()] <= keys[numbers[row - 1].to_u64()] { rising = false }
+    }
+    let order = RunOrder { run, rising, rows: [] }
+    if !rising {
+        order.rows = Vec.from_fn(numbers.len()) { row => row.to_u32() }
+        order.rows.sort_by { a, b => keys[numbers[a.to_u64()].to_u64()].cmp(keys[numbers[b.to_u64()].to_u64()]).then(a.cmp(b)) }
+    }
+    order
+}
+
+fn MapRows.memory(rows: MapRows) -> u64 {
+    let bytes: u64 = 0
+    for table in rows.tables {
+        for order in table.orders { bytes += 4 * order.rows.len() }
+        for held in table.rows {
+            bytes += 16 * held.keys.len()
+            for order in table.orders {
+                if held.in_run(order.run) is .Some(numbers) { bytes += 4 * numbers.len() }
+            }
+        }
+    }
+    bytes
+}
+
+/// The rows of a table in one run.
+@derive(Copy)
+pub struct RunRows {
+    /// The campaign's number of each row.
+    pub numbers: [u32]
+    /// The key of each of the campaign's rows.
+    pub keys: [record.file.Key]
+    rising: bool
+    order: [u32]
+}
+
+fn MapRows.in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } {
+    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { return .None }
+    rows.tables[at].in_run(run)
+}
+
+fn RowsOfTable.in_run(table: RowsOfTable, run: u32) -> Option<RunRows> {
+    if table.rows.is_empty() { return .None }
+    let .Some(numbers) = table.rows[0].in_run(run) else { return .None }
+    let .Some(at) = table.orders.find_index({ order => order.run == run }) else { return .None }
+    .Some(RunRows { numbers, keys: table.rows[0].keys, rising: table.orders[at].rising, order: table.orders[at].rows })
+}
+
+pub fn RunRows.len(rows: RunRows) -> u64 { rows.numbers.len() }
+
+@inline
+pub fn RunRows.key(rows: RunRows, row: u64) -> record.file.Key { rows.keys[rows.numbers[row].to_u64()] }
+
+/// The row with this key, whether it is there at the hour or not.
+pub fn RunRows.find(rows: RunRows, key: record.file.Key) -> Option<u64> {
+    let (low, high) = (0u64, rows.numbers.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rows.key(rows.by_key(middle)) < key { low = middle + 1 } else { high = middle }
+    }
+    if low < rows.numbers.len() && rows.key(rows.by_key(low)) == key { .Some(rows.by_key(low)) } else { .None }
+}
+
+/// The row that stands at `place` when they are sorted by their keys.
+@inline
+pub fn RunRows.by_key(rows: RunRows, place: u64) -> u64 { if rows.rising { place } else { rows.order[place].to_u64() } }

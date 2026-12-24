@@ -5,7 +5,7 @@ namespace record.file
 const STOCKS: TableId = TableId.Recorded(200)
 /// The first run declares this one 5,003 hours after it began.
 const LATE: TableId = TableId.Recorded(201)
-const LOG: TableId = TableId.Recorded(202)
+const LOG: TableId = TableId.Recorded(474)
 
 /// How much higher the numbers of a run are than those of the others.
 priv fn apart(run: u32) -> i64 { if run == 2 { 13 } else { 0 } }
@@ -16,20 +16,14 @@ priv fn stock_number(run: u32, key: i64, at: i64) -> Option<i64> {
     .Some(at * (key + 1) + (at / 7) % 5 + apart(run))
 }
 
-/// The epoch that answers for an hour and its parts, looked for from the hour's own year back.
-priv fn answering(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> (EpochEntry, Vec<EpochPart>) needs { Reading } fails { Refused } {
-    let year = year_of(directory.first, hour)
-    loop {
-        let list = container.epochs_of_year(column, directory.first, year, mut unpacker)?
-        if list.holding(hour) is .Some(entry) { return (entry, list.parts_of(entry).to_vec()) }
-        if year == 0 { fail damaged("a column", "has no epoch for hour $hour") }
-        year -= 1
-    }
+priv fn answering(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> EpochPlace needs { Reading } fails { Refused } {
+    let .Some(place) = container.epoch_at(column, directory.first, hour, mut unpacker)? else { fail damaged("a column", "has no epoch for hour $hour") }
+    place
 }
 
 priv fn cells_then(container: Container, directory: RunDirectory, column: ColumnDirectory, hour: i32, mut unpacker: Unpacker) -> Plane needs { Reading } fails { Refused } {
-    let (entry, parts) = answering(container, directory, column, hour, mut unpacker)?
-    container.sections([part.section.extent for part in parts], mut unpacker).cells_at(entry, parts, hour)?
+    let place = answering(container, directory, column, hour, mut unpacker)?
+    container.sections([part.section.extent for part in place.parts], mut unpacker).cells_at(place.entry, place.parts, hour)?
 }
 
 /// Compares the first column of two tables at an hour with what was written, and returns how many cells there are.
@@ -72,21 +66,29 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
         for column in table.columns {
             let years = column.years.len()
             let before: Option<EpochEntry> = .None
+            let seen: u64 = 0
             for year in 0..years + 1 {
                 let list = container.epochs_written(column, year, years, mut unpacker)?
                 for entry in list.entries {
                     if before is .Some(last) {
                         assert last.closed && last.first < entry.first && last.last <= entry.first
                         if last.last == entry.first && year_of(directory.first, last.first) == year_of(directory.first, entry.first) {
-                            let (answers, _) = answering(container, directory, column, entry.first, mut unpacker)?
-                            assert answers.first == last.first
+                            assert answering(container, directory, column, entry.first, mut unpacker)?.entry.first == last.first
                             shared += 1
                         }
                     }
                     before = .Some(entry)
+                    seen += 1
                 }
             }
             assert before is .Some(last) && (last.closed || !directory.finished)
+            for year in 0..year_of(directory.first, directory.through) + 1 {
+                for entry in container.epochs_of_year(column, directory.first, year, mut unpacker)?.entries {
+                    assert year_of(directory.first, entry.first) == year
+                    seen -= 1
+                }
+            }
+            assert seen == 0
         }
     }
     shared
@@ -176,7 +178,7 @@ test "the rows of a log are found with their later changes" {
             // Every third row from the sixth on changed the number four rows before it and the text of the last one.
             let born = 1_023 + 31 * row
             let (by_fourth, by_next) = (row + 4, row + 1)
-            let number = if by_fourth % 3 == 0 && by_fourth < numbers.len() { -(born + 4 * 31).to_i64() } else { (born * born).to_i64() }
+            let number = if by_fourth % 3 == 0 && by_fourth < numbers.len() { (242 + (born + 4 * 31) % 7).to_i64() } else { (born % 241).to_i64() }
             let text = if by_next % 3 == 0 && by_next > 3 && by_next < numbers.len() { "told anew in hour ${born + 31}" } else { "entry of hour $born" }
             assert numbers[row] == number && texts[row] == text
         }

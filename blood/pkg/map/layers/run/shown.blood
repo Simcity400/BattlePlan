@@ -1,0 +1,101 @@
+/// Which layers a picture needs, and which columns those read. A layer that cannot change a pixel is neither read for nor built.
+namespace map.layers.run
+
+/// Whether the layer draws or plays anything with these options at this height. In doubt it does: a layer too many costs time, one
+/// too few leaves something out. The layers that only work for others say no here.
+pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: Limits) -> bool {
+    let seen = options.mode.shows()
+    let graphics = options.graphics
+    match layer {
+        .Viewer | .Engagements | .Relations => false
+        // In a scripted mode the country colours are asked for as well, and refuse it by name.
+        .Political => options.mode.is(.Default) || options.mode is .Scripted(_)
+        .Naval => options.mode.is(.Default)
+        .ModeFills => !options.mode.is(.Default)
+        // The fog lies on the ground only near it. The other layers that need the vision ask for it themselves.
+        .Vision | .Intel => seen.fog_of_war && options.fog && camera.below(limits.fog)
+        .Scripts => graphics.counter(graphics.raid_icons) || options.sound
+        .Radar | .Snow => true
+        .Weather => camera.below(limits.weather)
+        .Sounds => options.sound && options.audio.master > 0.0f32 && options.audio.ambient > 0.0f32 && options.audio.combat > 0.0f32
+        .Strikes | .Aircraft => camera.below(limits.map_objects)
+        .MapText => graphics.map_text && camera.below(limits.map_text)
+        .Convoys => seen.trade_routes
+        .Ships => camera.below(limits.ships)
+        .Units => seen.land_models && camera.below(limits.units) || camera.below(std.num.max(limits.ships, std.num.max(limits.units, limits.unit_arrows)))
+        .Orders => graphics.battle_plans
+        .Buildings => (graphics.buildings && camera.below(limits.map_objects + WATER_HEIGHT)) || (graphics.city_sprawl && camera.below(limits.sprawl + WATER_HEIGHT))
+        .IntelIcons => options.mode.is(.Operatives)
+        .ResourceIcons => seen.resource_icons
+        .OccupationMarks => options.mode.is(.Resistance) || options.mode.is(.Compliance)
+        .Counters => seen.unit_counters && seen.unit_kinds == .All && options.overlay.land && camera.below(limits.counters)
+        .GunCounters => seen.unit_counters && seen.unit_kinds == .All && options.overlay.railway_guns && camera.below(limits.counters)
+        .LandMarkers => seen.province_icons && options.overlay.land_combats && camera.below(limits.land_combats)
+        .NavalMarkers => options.overlay.naval_markers && camera.below(std.num.max(limits.naval_combats, limits.naval_missions))
+        .BaseCounters => options.overlay.bases && camera.below(limits.bases)
+        .AirMissionCounters => seen.priorities == .StrategicAir
+        .Rails => (graphics.rails() || graphics.railway_bridges()) && camera.below(limits.railways)
+        .Trains => graphics.supply_trains() && camera.below(limits.railways)
+        .Names => camera.reaches(limits.names)
+        .Labels => options.overlay.labels && camera.below(limits.labels)
+    }
+}
+
+/// What a layer refuses before it has seen an hour.
+pub fn Layer.refuses(layer: Layer, options: MapOptions) -> Option<map.hour.Withheld> {
+    if layer == .Political && options.mode is .Scripted(_) {
+        return .Some(map.hour.Withheld { why: "The political layer is refused: scripted map mode ${options.mode.token()} keeps its borders from one refresh to the next, which no layer follows yet" })
+    }
+    .None
+}
+
+/// Whether the layer leaves out what lies outside of the ground in view, so that a moved camera asks for it anew.
+pub fn Layer.culls(layer: Layer) -> bool { layer is .Units | .Ships | .Aircraft | .Buildings | .Counters | .GunCounters | .LandMarkers | .NavalMarkers | .BaseCounters | .Labels | .Trains }
+
+/// Whether the layer's result depends on when a table was read, not only on what it held.
+pub fn Layer.sampled(layer: Layer) -> Vec<record.tables.Table> { if layer == .Naval { [record.tables.Table.NavalSupremacy] } else { [] } }
+
+/// The colours of the ground, its snow and the country lines go to the card first. Everything else is made while it draws those.
+pub fn Layer.is_front(layer: Layer) -> bool { layer is .Viewer | .Political | .ModeFills | .Naval | .Snow }
+
+/// Adds the columns that the layer reads with these options at this height.
+pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: Limits, mut wanted: map.hour.Wanted) {
+    for column in layer.columns() {
+        // The snow as it lies: 5 of the 8 million changes of all far columns, and it only grades the colours around an eye near the ground.
+        if layer == .Snow && column == RAW_SNOW && !camera.below(limits.snow_grade) { continue }
+        wanted.add(column)
+    }
+    for table in layer.rows() { wanted.rows(table) }
+    match layer {
+        .Orders => if options.graphics.show_allied_plans { for table in ALLIED_PLANS { wanted.rows(table) } }
+        .ModeFills => {
+            if options.mode is .Stock(stock) { for table in stock.tables() { wanted.rows(table) } }
+            if options.mode.is(.Resistance) || options.mode.is(.Compliance) || options.mode.is(.Operatives) { for table in COUNTRY_NAMES { wanted.rows(table) } }
+        }
+        .Names => if !options.mode.is(.Default) { for table in OTHER_NAMES { wanted.rows(table) } }
+        _ => ()
+    }
+}
+
+priv const RAW_SNOW: record.file.Column = map.hour.column(.WeatherProvinces, "snow")
+
+/// What names over other areas than the countries' may be made from (crates/viewer-layers-political/src/names.rs, `row_tables`).
+priv const OTHER_NAMES: [record.tables.Table; 7] = [.Campaign, .States, .ReservedCountryNaming, .LexicalTokens, .Players, .Factions, .FactionMembers]
+
+/// The tables that colour a mode (crates/viewer-map-modes/src/map_mode.rs, `Stock::tables`).
+priv fn map.modes.Stock.tables(stock: map.modes.Stock) -> Vec<record.tables.Table> {
+    match stock {
+        .Players => [record.tables.Table.Players]
+        .Ideology => [record.tables.Table.Politics, record.tables.Table.PoliticalParties]
+        .Factions => [record.tables.Table.Factions, record.tables.Table.FactionMembers]
+        .Diplomacy => [record.tables.Table.Capitulation, record.tables.Table.Subjects, record.tables.Table.FactionMembers, record.tables.Table.RelationOpinions]
+        .Resistance | .Compliance => [record.tables.Table.StateResistance]
+        .Operatives => [record.tables.Table.IntelNetworks]
+        .Infrastructure => [record.tables.Table.States, record.tables.Table.LexicalTokens]
+        .StrategicAir => [record.tables.Table.RaidAirScores, record.tables.Table.CountryCounterInputs]
+        .StrategicNavy => [record.tables.Table.RaidAirScores, record.tables.Table.CountryCounterInputs, record.tables.Table.NavalSupremacy, record.tables.Table.RelationTuples]
+        .Resources => [record.tables.Table.StateResources]
+        .Raids => [record.tables.Table.RaidTargetStatuses]
+        _ => []
+    }
+}

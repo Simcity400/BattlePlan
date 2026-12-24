@@ -1,0 +1,77 @@
+/// What is different between two hours.
+namespace map.hour
+
+/// The rows of a column whose cells are not the same, by their number in the campaign, ascending.
+pub struct Differs {
+    pub column: record.file.Column
+    pub rows: Vec<u32>
+    /// Rows whose number went up by just the hours that passed, such as an age. They are not among `rows`.
+    pub ticking: Vec<u32>
+    /// Nothing can be said row by row: one of the hours has no rows of the table, or rows without numbers.
+    pub everything: bool
+}
+
+/// Compares the chosen columns of two hours, which may lie in different runs. Columns without a difference are left out.
+pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
+    out.clear()
+    for place in chosen.tables {
+        let table = now.columns.tables[place].table
+        let (old, new) = (try before.table_of(table), try now.table_of(table))
+        if old is .Err(why) && new is .Err(other) && why == other { continue }
+        for at in now.columns.tables[place].from..now.columns.tables[place].to {
+            if !chosen.held.contains(at) && !chosen.others.contains(at) { continue }
+            let column = now.columns.columns[at].column
+            if column.field == .Read { continue }
+            let made = Differs { column, rows: [], ticking: [], everything: true }
+            if old is .Ok(one) && new is .Ok(other) { differ_in(one, other, at, before, now, mut made) }
+            if made.everything || !made.rows.is_empty() || !made.ticking.is_empty() { out.push(made) }
+        }
+    }
+}
+
+priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, mut out: Differs) {
+    let (.Some(old_rows), .Some(new_rows)) = (old.rows, new.rows) else { return }
+    let .Some(old_at) = before.columns.columns.find_index({ held => held.column == out.column }) else { return }
+    let (one, other) = (before.numbers_of(old_at), now.numbers_of(at))
+    if before.columns.columns[old_at].moment != before.columns.moment() { return }
+    out.everything = false
+    let same_run = before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run
+    // Nothing changed after the same hour of the same run: these are the same cells.
+    let since = now.columns.columns[at].since
+    if same_run && since == before.columns.columns[old_at].since && since > std.i32.MIN { return }
+    let passed = (now.hour() ?? 0).to_i64() - (before.hour() ?? 0).to_i64()
+    if one.coded() is .Some(left) && other.coded() is .Some(right) && left.run == right.run && left.era == right.era {
+        // The same codes mean the same cells, and nearly all are the same.
+        for row in 0..left.codes.len() {
+            if left.codes[row] == right.codes[row] { continue }
+            out.note(new_rows.numbers[row], one, row, other, row, passed)
+        }
+        return
+    }
+    if same_run {
+        for row in 0..new_rows.len() { if !one.same(row, other, row) { out.note(new_rows.numbers[row], one, row, other, row, passed) } }
+        return
+    }
+    // Another run has numbers of its own for the rows.
+    let places = Vec.filled(new_rows.keys.len(), std.u32.MAX)
+    for row in 0..old_rows.len() { places[old_rows.numbers[row].to_u64()] = row.to_u32() }
+    let met = Vec.filled(new_rows.keys.len(), false)
+    for row in 0..new_rows.len() {
+        let number = new_rows.numbers[row]
+        met[number.to_u64()] = true
+        let from = places[number.to_u64()].to_u64()
+        if !one.same(from, other, row) { out.note(number, one, from, other, row, passed) }
+    }
+    for row in 0..old_rows.len() {
+        let number = old_rows.numbers[row]
+        if !met[number.to_u64()] && one.state(row) != .Absent { out.rows.push(number) }
+    }
+    out.rows.sort()
+    out.ticking.sort()
+}
+
+priv fn Differs.note(mut out: Differs, number: u32, one: Numbers, from: u64, other: Numbers, row: u64, passed: i64) {
+    // A value of bytes has the number 0, so it never ticks.
+    let ticks = passed != 0 && one.value(from) is .Some(before) && other.value(row) is .Some(after) && after.wrapping_sub(before) == passed
+    if ticks { out.ticking.push(number) } else { out.rows.push(number) }
+}

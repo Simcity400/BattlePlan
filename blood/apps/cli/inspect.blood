@@ -20,19 +20,21 @@ const TEMPLATE_GENERATED: u64 = 10
 
 const LITERAL: u64 = 0
 
+priv fn columns(named: Vec<(str, record.file.ColumnKind)>) -> Vec<record.hour.SchemaColumn> { [record.hour.SchemaColumn { name: name.clone(), kind } for (name, kind) in named] }
+
 priv fn characters_schema() -> record.hour.TableSchema {
     record.hour.TableSchema {
         name: "Characters"
         id: 72
-        columns: [
+        columns: columns([
             ("country", .Number), ("name_token_id", .Number), ("roster", .Number), ("ordinal", .Number),
             ("name", .Bytes), ("token", .Bytes), ("template_present", .Number), ("template_tag", .Number),
             ("template_file", .Bytes), ("template_line", .Number), ("template_generated", .Number), ("gender", .Number),
-        ]
+        ])
     }
 }
 
-priv fn tokens_schema() -> record.hour.TableSchema { record.hour.TableSchema { name: "LexicalTokens", id: 121, columns: [("literal", .Bytes)] } }
+priv fn tokens_schema() -> record.hour.TableSchema { record.hour.TableSchema { name: "LexicalTokens", id: 121, columns: columns([("literal", .Bytes)]) } }
 
 /// What `dev inspect` prints, up to its closing line.
 fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
@@ -40,13 +42,13 @@ fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, st
     let path = options[0]
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Failed { message: "$path: ${refused.text()}" } }
+    let recording = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: "$path: ${refused.text()}" } }
     defer recording.close()
     let .Some(run) = recording.run_holding(query.branch, query.hour) else {
         fail Failed { message: "branch ${query.branch}, hour ${query.hour} is a gap: ${recording.records.gap_reason(query.branch, query.hour)}" }
     }
     if query.needle.is_empty() { fail Failed { message: "--characters needs a nonempty substring" } }
-    let tables = record.hour.read(recording, run, [characters_schema(), tokens_schema()], query.hour, mut unpacker)
+    let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [characters_schema(), tokens_schema()], query.hour)
     match tables[0] {
         .Ok(characters) => print_characters(characters, tables[1], query)
         .Err(refused) => fail Failed { message: refused.told_at(query.hour) }

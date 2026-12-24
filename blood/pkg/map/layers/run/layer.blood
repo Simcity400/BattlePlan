@@ -1,0 +1,129 @@
+/// The layers of the map: what each of them is called, and whose results it needs.
+namespace map.layers.run
+
+/// In the order in which the app draws and reports them. A new layer is a new case.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Layer {
+    /// Who looks at the map. Most layers need nothing else of the vision, so a far camera is spared all of it.
+    Viewer
+    Political
+    ModeFills
+    Vision
+    Scripts
+    Intel
+    Radar
+    Weather
+    Snow
+    Sounds
+    Strikes
+    MapText
+    Convoys
+    Ships
+    Aircraft
+    Units
+    Orders
+    Buildings
+    Naval
+    Engagements
+    IntelIcons
+    ResourceIcons
+    OccupationMarks
+    Relations
+    Counters
+    LandMarkers
+    NavalMarkers
+    BaseCounters
+    GunCounters
+    AirMissionCounters
+    Rails
+    Trains
+    Names
+    Labels
+}
+
+const LAYER_COUNT: u64 = 34
+
+pub fn Layer.of(at: u64) -> Layer { std.arena.Ordinal.of(at) }
+
+pub fn Layer.index(layer: Layer) -> u64 { std.arena.Ordinal.index(layer) }
+
+/// As the app's reports name it.
+pub fn Layer.name(layer: Layer) -> str {
+    match layer {
+        .Viewer => "viewer"
+        .Political => "political"
+        .ModeFills => "mode_fills"
+        .Vision => "vision"
+        .Scripts => "scripts at the head"
+        .Intel => "intel"
+        .Radar => "radar"
+        .Weather => "weather"
+        .Snow => "snow"
+        .Sounds => "sounds"
+        .Strikes => "strikes"
+        .MapText => "map_text"
+        .Convoys => "convoys"
+        .Ships => "ships"
+        .Aircraft => "aircraft"
+        .Units => "units"
+        .Orders => "orders"
+        .Buildings => "buildings"
+        .Naval => "naval"
+        .Engagements => "engagements"
+        .IntelIcons => "intel icons"
+        .ResourceIcons => "resource_icons"
+        .OccupationMarks => "occupation_marks"
+        .Relations => "relations"
+        .Counters => "counters"
+        .LandMarkers => "land_markers"
+        .NavalMarkers => "naval_markers"
+        .BaseCounters => "base_counters"
+        .GunCounters => "gun_counters"
+        .AirMissionCounters => "air_mission_counters"
+        .Rails => "rails"
+        .Trains => "trains"
+        .Names => "names"
+        .Labels => "labels"
+    }
+}
+
+/// The layers whose results it reads. They are built before it, also when nobody sees them.
+pub fn Layer.after(layer: Layer) -> Vec<Layer> {
+    match layer {
+        .Political => [Layer.Naval]
+        .ModeFills => [Layer.Viewer]
+        .Vision => [Layer.Viewer]
+        .Scripts => [Layer.Viewer]
+        .Intel => [Layer.Vision]
+        .Radar => [Layer.Viewer]
+        .MapText => [Layer.Vision]
+        .Convoys => [Layer.Viewer]
+        .Ships => [Layer.Vision]
+        .Aircraft => [Layer.Vision]
+        .Units => [Layer.Vision]
+        .Orders => [Layer.Viewer]
+        .Buildings => [Layer.Vision]
+        .Naval => [Layer.Viewer]
+        .Engagements => [Layer.Viewer]
+        .IntelIcons => [Layer.Viewer]
+        .Relations => [Layer.Viewer]
+        .Counters => [Layer.Relations, Layer.Vision]
+        .LandMarkers => [Layer.Engagements, Layer.Vision]
+        .NavalMarkers => [Layer.Engagements, Layer.Vision]
+        .BaseCounters => [Layer.Vision]
+        .GunCounters => [Layer.Relations, Layer.Vision]
+        .AirMissionCounters => [Layer.Vision]
+        .Trains => [Layer.Rails, Layer.Viewer]
+        .Labels => [Layer.Viewer]
+        _ => []
+    }
+}
+
+/// In which of the three waves it is built: 0 when it needs no other layer, else behind the last one it needs.
+pub fn Layer.wave(layer: Layer) -> u64 {
+    let wave: u64 = 0
+    for needed in layer.after() { wave = std.num.max(wave, needed.wave() + 1) }
+    wave
+}
+
+pub const WAVES: u64 = 3

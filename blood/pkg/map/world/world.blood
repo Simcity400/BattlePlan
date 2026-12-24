@@ -1,0 +1,4 @@
+/// What of the map does not change with the hour: made from the game's files alone. Unit M1 writes it.
+namespace map.world
+
+pub struct World {}
