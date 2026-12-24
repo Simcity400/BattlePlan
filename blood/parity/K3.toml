@@ -1,0 +1,88 @@
+unit = "K3"
+note = """The Rust collector's own hook callbacks, stores, captures and encoders run beside ours: over the recorded day by what today's collector wrote into its recording, and over
+made-up games that both programs play in real memory (blood/apps/parity/K3, `reference.py` says how Rust's two programs are made). Which hook stands where is read out of our hooks.def."""
+cost = """Both programs in turn on one Boat machine, five rounds, ours as it ships; the smallest round of each in microseconds, and ours : Rust from the best to the worst round.
+  feed (30 games of 40 hours, 39 events an hour)     a hook 0.70 and 0.87 (0.70 to 1.39)     first hour 43 and 81 (0.46 to 0.70)      busy hour 10.3 and 12.6 (0.79 to 1.34), 26 and 12 allocations, 18 and 96 KiB
+  market, small games                                a hook 0.29 and 0.89 (0.31 to 0.45)     first hour 22 and 101 (0.20 to 0.30)     busy hour 7.3 and 22.4 (0.30 to 0.42)      quiet hour 0.72 and 3.6 (0.16 to 0.26)
+  market, 80 countries, 150 agreements, 120 contracts   a hook 0.27 and 0.71 (0.32 to 0.56)  first hour 744 and 1579 (0.47 to 0.71)   busy hour 82 and 192 (0.34 to 0.68)        quiet hour 3.1 and 20.5 (0.12 to 0.23)
+No hook takes memory from the heap.
+What Rust keeps, and where ours has it:
+  feed: the store's entries, texts and scopes in one list each (`Store.entries`, `Kept`); lists read whole once a world (`has_registry`, `is_registry_whole`); countries known whole until something is refused
+  (`Decisions.certified` with `revoked`, `Delayed` with `is_ready`), and none looked at while all are known (`recovery` over `recovered`); the balance of political power until a change is missed (`power_epoch`);
+  the numbers of decisions and coming events by address (`slots`); passes that nothing broke as one event (`PassQuiet` for the quiet ring). Its status of an hourly update that is kept on the thread
+  (`HOURLY_QUIET_STATUS`), the second store with spare room and the staged witnesses fall away: a hook reads the owner again, and takes no memory at all.
+  market: rows of countries, contracts and agreements over the hours (`Books`), read again only where a hook has named them; the list of the countries by its bytes (`World.print`); variables by a watch
+  (`collector.timing.Watch` for the bloom filter); totals of agreements and contracts to compare with. The state of its four watches and the half-told totals fall away behind the closed gate."""
+folders = ["pkg/collector/observe/events/notes", "pkg/collector/observe/events/feed", "pkg/collector/observe/events/windows", "pkg/collector/observe/events/interval", "pkg/collector/observe/events/market"]
+
+[[case]]
+kind = "day"
+inputs = "hoi4.exe, day.trace of Z6 and the recording that today's collector made on that day"
+what = "every call and place of the trace that belongs to the feed or to the windows of events, played to our hooks; the row of each of 26 hours beside the one in the recording: events with all operands, scopes, names, causes, counts, coverage, verdicts and windows. 14 state transfers, whose hooks are K4's, are left out"
+rust = "parity_k3 recorded RECORDING 60791050 60791077 OUT"
+blood = "parity_k3 day GAME_FILE day.trace FEED_HOOKS WINDOW_HOOKS OUT"
+
+[[case]]
+kind = "trade day"
+inputs = "the same"
+what = "the markets of all countries over the same day. No country had a contract or an agreement in it"
+rust = "parity_k3 recorded-trade RECORDING 60791050 60791077 OUT"
+blood = "parity_k3 trade GAME_FILE day.trace MARKET_HOOKS OUT"
+
+[[case]]
+kind = "plots"
+what = "made-up games of one to four countries with waiting, fired and coming events, scopes, all six lists of decisions, targets, ignored ones, political power, annexations, and everything that the game's functions do with them in an hour. `faults`: loads, jumps in time, lost frames, forced hours, objects that can't be read. `postern`: the build whose code has moved"
+rust = "plots SCRIPT OUT"
+blood = "parity_k3 plots SCRIPT FEED_HOOKS OUT"
+
+[[case]]
+kind = "made"
+what = "made-up games in which countries trade: contracts, requests, lend-lease, fuel, stocks, prices, subsidies, scripts' variables, countries made anew, loads, branches, gaps, lost frames, forced hours, objects that can't be read for one hour or two; small games, the moved build, and games of 80 countries. After every hour all four tables as the recording holds them. `made` also reads everything a second time and compares that with what it has kept"
+rust = "trade SCRIPT OUT"
+blood = "parity_k3 made SCRIPT OUT"
+
+[[case]]
+kind = "cost"
+what = "a hook, a first hour, an hour in which nothing happened and a busy one, both programs in turn on one machine, five rounds"
+rust = "trade | plots SCRIPT OUT"
+blood = "parity_k3 cost | plots-cost SCRIPT OUT"
+
+[[allowed]]
+where = "MarketEvents, the hour behind one in which a hook couldn't read something"
+why = "Rust gives up that hour as well, because one of its hooks may still be under way in it. Behind the closed gate none is, so ours tells it."
+approved = false
+
+[[allowed]]
+where = "MarketContractTerms and LendLeaseAgreements, after an hour in which they couldn't be told"
+why = "Rust leaves the table unavailable until the whole market is read again, which may never happen. Ours reads it anew and has it again in the next hour."
+approved = false
+
+[[allowed]]
+where = "MarketEvents, an hour that the recording wants read whole"
+why = "Rust leaves the deliveries of that hour out without a word. Ours tells them, or says that an amount is missing."
+approved = false
+
+[[allowed]]
+where = "MarketEvents, an agreement that ends and whose totals couldn't be read before"
+why = "Rust counts from nothing and tells everything that was ever delivered as delivered in that hour, a wrong number. Ours says that the amount is missing."
+approved = false
+
+[[allowed]]
+where = "the words of a refusal in the market's tables"
+why = "The known fault of worker.rs:199 (bugs-found.md, E12) isn't copied; the reference is mended for the comparison. The lead's task for K3 says so."
+approved = true
+
+[[allowed]]
+where = "MarketEvents, the numbers of what happened, after a hook that failed"
+why = "Rust has counted up to the failure, ours counts whole events. The numbers rise in both, and what belongs together has one number."
+approved = false
+
+[[allowed]]
+where = "EventFeedHistory, `counts.rejected` in the first row of a world"
+why = "What the game did before anybody knew the new world is refused. Rust counts every attempt of every hook, ours every event. Whether something was refused is compared, and in all other hours the count itself."
+approved = false
+
+[[allowed]]
+where = "EventFeedHistory, the numbers of decisions and of coming events"
+why = "They are labels, given in the order in which lists are read. Rust reads the fired events and some lists in the order of a hash table. Compared is that each label of one side is always the same one of the other as long as the world stands."
+approved = false

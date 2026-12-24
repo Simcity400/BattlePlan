@@ -3,6 +3,8 @@
 - The numbers that each side gives to decisions and to coming events are labels, as in `compare.py`: one for one, as long as the world stands. The script says where another begins.
 - Event numbers must rise by one from event to event within a row, and never fall from row to row. After a frame that was lost the two sides may lie apart, so what an event has in
   front of the first of its row is compared. The counts of a row are compared by what they have grown since the row before.
+- What the game did in a new world before anybody knew it was refused. Rust counts every attempt of every hook then, ours every event, so in the first row of a world only whether
+  something was refused is compared, and not in which words.
 """
 import re
 import sys
@@ -40,7 +42,7 @@ class Side:
     def __init__(self, name):
         self.name, self.last, self.counts, self.wrong = name, -1, [0] * 4, []
 
-    def settle(self, row, place):
+    def settle(self, row, place, is_first):
         settled, first = [], None
         for line in row:
             if found := NUMBER.match(line):
@@ -52,8 +54,13 @@ class Side:
                 line = f"event +{number - first} {line[found.end():]}"
             elif line.startswith("counts "):
                 now = [int(word) for word in line.split()[1:]]
-                line = "counts " + " ".join(str(x - y) for x, y in zip(now, self.counts))
+                grown = [x - y for x, y in zip(now, self.counts)]
+                if is_first:
+                    grown[3] = "some" if grown[3] else "none"
+                line = "counts " + " ".join(map(str, grown))
                 self.counts = now
+            elif is_first and line.startswith("hour "):
+                line = line.partition(" failure ")[0]
             settled.append(line)
         return settled
 
@@ -77,9 +84,10 @@ def main():
         return there.setdefault((kind, x[1]), y[1]) == y[1] and back.setdefault((kind, y[1]), x[1]) == x[1]
 
     for at, (game, hour, a), (_, _, b) in zip(of_world, rust, ours):
-        if at != world:
+        is_first = at != world
+        if is_first:
             labels, world, there, back = labels + len(there), at, {}, {}
-        a, b = sides[0].settle(a, (game, hour)), sides[1].settle(b, (game, hour))
+        a, b = sides[0].settle(a, (game, hour), is_first), sides[1].settle(b, (game, hour), is_first)
         for i in range(max(len(a), len(b))):
             x, y = a[i] if i < len(a) else "(nothing)", b[i] if i < len(b) else "(nothing)"
             if alike(x, y):

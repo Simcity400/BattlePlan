@@ -12,8 +12,11 @@ namespace collector.observe.events.feed
 priv enum State {
     /// A war or an annexation whose call is still under way. An annexation is told all the same.
     Pending
+    /// An annexation that a staged frame has told while its call was still under way.
+    PendingTold
     Known, Failed, Published
 }
+priv fn State.is_open(state: State) -> bool { state is .Pending | .PendingTold }
 struct Entry {
     event: record.tables.domains.events.EventFeedEvent
     hour: i32
@@ -36,9 +39,9 @@ fn Entry.is_fact(entry: Entry) -> bool { entry.state == .Known || (entry.state =
 struct Store {
     delayed: Delayed
     decisions: Decisions
+    /// The events that no staged frame holds yet, and their texts and scopes.
     entries: Vec<Entry>
-    tokens: Vec<u8>
-    scopes: Vec<record.tables.base.EventFeedScope>
+    kept: Kept
     world: Option<u64>
     is_observing: bool
     next_sequence: u64
@@ -73,7 +76,7 @@ fn Store.new(last: Option<u64>, counts: record.tables.domains.events.EventFeedCo
     if last == .Some(std.u64.MAX) { return refused("Event feed sequence exhausted")? }
     let holds = counts.acquired == counts.settled && counts.failed <= counts.settled
     Store {
-        delayed: Delayed.new(), decisions: Decisions.new(), entries: [], tokens: [], scopes: [], world: .None, is_observing: false
+        delayed: Delayed.new(), decisions: Decisions.new(), entries: [], kept: Kept.new(), world: .None, is_observing: false
         next_sequence: if last is .Some(number) { number + 1 } else { 0 }, counts, counts_hold: holds, is_first: true, failure: .None, is_failure_new: false, has_moved: false
         retained: if holds { .None } else { .Some("retained Event feed acquisitions have no settlement receipt") }, closing: .None
         registry_state: .None, has_registry: false, is_registry_whole: false, recovery: 1, recovered: 0, refused_inside: 0
@@ -155,14 +158,15 @@ fn Store.fact(mut store: Store, world: u64, plain: Plain) { let _ = store.acquir
 fn Store.begin(mut store: Store, world: u64, number: u64, plain: Plain) { if store.acquire(world, plain, .None, false) { store.entries[store.entries.len() - 1].number = number } }
 fn Store.settle(mut store: Store, world: u64, number: u64, proof: Result<bool, engine.memory.Refused>) {
     for i in 0..store.entries.len() {
-        if store.entries[i].state != .Pending || store.entries[i].number != number { continue }
+        let state = store.entries[i].state
+        if !state.is_open() || store.entries[i].number != number { continue }
         store.counts.settled += 1
         if store.entries[i].world == world {
             if proof is .Err(refusal) {
                 store.entries[i].state = .Failed
                 store.counts.failed += 1
                 store.fail_with(refusal.why)
-            } else { store.entries[i].state = .Known }
+            } else { store.entries[i].state = if state == .Pending { .Known } else { .Published } }
         } else {
             store.entries[i].state = .Failed
             store.counts.failed += 1
@@ -179,22 +183,20 @@ fn Store.script(mut store: Store, world: u64, move told: Told) -> bool {
         return false
     }
     let Told { plain, script, token, scopes: given, frame, scope: own_scope, definition } = move told
-    script.token_start = store.tokens.len().to_u32()
-    script.scope_start = store.scopes.len().to_u32()
     match token {
         .Ok(text) => {
-            script.token_len = text.len().to_u32()
-            store.tokens.push_bytes(text)
+            script.token_start = text.start.to_u32()
+            script.token_len = text.length.to_u32()
         }
         .Err(refusal) => {
             store.reject(refusal.why)
             script.token_unrecorded = true
         }
     }
-    match move given {
+    match given {
         .Ok(scopes) => {
-            script.scope_len = scopes.len().to_u32()
-            store.scopes.append_move(move scopes)
+            script.scope_start = scopes.start.to_u32()
+            script.scope_len = scopes.length.to_u32()
         }
         .Err(refusal) => {
             store.reject(refusal.why)
@@ -250,14 +252,12 @@ fn Store.prepare(mut store: Store, world: u64) {
         if store.failure.is_none() { store.failure = .Some(why.clone()) }
         store.closing = .None
     }
-    store.drop_published()
     if store.world != .Some(world) {
         let lost: u64 = 0
         for entry in store.entries { if !entry.is_handed_over && entry.is_fact() { lost += 1 } }
         store.count_rejected(lost)
         store.entries.clear()
-        store.tokens.clear()
-        store.scopes.clear()
+        store.kept.clear()
         store.world = .Some(world)
         store.forget_registry()
         store.is_first = true
@@ -276,28 +276,21 @@ fn Store.prepare(mut store: Store, world: u64) {
     if store.delayed.reset(world) { store.need_recovery() }
 }
 
-/// What was told is in the recording. Its texts go, and those that stay move up.
+/// What was told is in the recording: it goes, and its texts and scopes with it. After nearly every hour that is all there is.
 priv fn Store.drop_published(mut store: Store) {
-    if !store.entries.any({ entry => entry.state == .Published }) { return }
-    let tokens: Vec<u8> = []
-    let scopes: Vec<record.tables.base.EventFeedScope> = []
-    let kept: Vec<Entry> = []
-    let entries = std.mem.take(mut store.entries)
-    for entry in mut entries {
-        if entry.state == .Published { continue }
-        if entry.event.script is .Some(script) {
-            let moved = script
-            moved.token_start = tokens.len().to_u32()
-            moved.scope_start = scopes.len().to_u32()
-            tokens.push_bytes(store.tokens[script.token_start.to_u64()..script.token_start.to_u64() + script.token_len.to_u64()])
-            for i in 0..script.scope_len { scopes.push(store.scopes[(script.scope_start + i).to_u64()].clone()) }
-            entry.event.script = .Some(moved)
-        }
-        kept.push(entry.clone())
+    if !store.entries.any({ entry => entry.state != .Published }) {
+        store.entries.clear()
+        store.kept.clear()
+        return
     }
-    store.entries = move kept
-    store.tokens = move tokens
-    store.scopes = move scopes
+    let old = std.mem.replace(mut store.kept, Kept.new())
+    let entries = std.mem.take(mut store.entries)
+    for entry in entries {
+        if entry.state == .Published { continue }
+        let stays = entry.clone()
+        if entry.event.script is .Some(script) { stays.event.script = .Some(store.kept.take_over(old, script)) }
+        store.entries.push(move stays)
+    }
 }
 
 /// What the row of the hour is made of, beside the windows.
@@ -307,7 +300,7 @@ struct Sealed { row: record.tables.domains.events.EventFeedHistoryRow, verdicts:
 fn Store.seal(mut store: Store, hour: i32, is_partial: bool, failure: Option<str>) -> Sealed fails { engine.memory.Refused } {
     let world = store.world ?? 0
     let outstanding: u64 = 0
-    for entry in store.entries { if entry.state == .Pending { outstanding += 1 } }
+    for entry in store.entries { if entry.state.is_open() { outstanding += 1 } }
     let end = store.entries.len()
     let closed: Option<str> = .None
     if store.closing is .Some((why, at)) {
@@ -333,7 +326,9 @@ fn Store.seal(mut store: Store, hour: i32, is_partial: bool, failure: Option<str
     row.outstanding = outstanding
     row.failure = if why is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None }
     row.script_refusals = if coverage == .Unavailable { record.tables.domains.events.DECISION_FAMILY_REFUSALS } else { 0 }
-    let list: Vec<record.tables.domains.events.EventFeedEvent> = []
+    let list: Vec<record.tables.domains.events.EventFeedEvent> = Vec.with_capacity(end)
+    row.script_tokens = Vec.with_capacity(store.kept.texts.len())
+    row.script_scopes = Vec.with_capacity(store.kept.scopes.len())
     let verdicts: Vec<record.tables.base.VerdictEntry> = []
     for i in 0..end {
         if store.entries[i].is_handed_over { continue }
@@ -347,8 +342,8 @@ fn Store.seal(mut store: Store, hour: i32, is_partial: bool, failure: Option<str
             let moved = script
             moved.token_start = row.script_tokens.len().to_u32()
             moved.scope_start = row.script_scopes.len().to_u32()
-            row.script_tokens.push_bytes(store.tokens[script.token_start.to_u64()..script.token_start.to_u64() + script.token_len.to_u64()])
-            for at in 0..script.scope_len { row.script_scopes.push(store.scopes[(script.scope_start + at).to_u64()].clone()) }
+            row.script_tokens.push_bytes(store.kept.text(collector.observe.events.notes.Span { start: script.token_start.to_u64(), length: script.token_len.to_u64() }))
+            for at in 0..script.scope_len.to_u64() { row.script_scopes.push(store.kept.scope(script.scope_start.to_u64() + at)) }
             event.script = .Some(moved)
         }
         list.push(event)
@@ -375,9 +370,12 @@ fn blank_row(world: u64, hour: i32) -> record.tables.domains.events.EventFeedHis
 }
 
 /// The frame is staged: what it holds is told for good.
-fn Store.settled(mut store: Store) { for i in 0..store.entries.len() { if store.entries[i].is_handed_over { store.entries[i].state = .Published } } }
+fn Store.settled(mut store: Store) {
+    for i in 0..store.entries.len() { if store.entries[i].is_handed_over { store.entries[i].state = if store.entries[i].state.is_open() { .PendingTold } else { .Published } } }
+    store.drop_published()
+}
 /// It was lost. Its events are told again with the next one, which can't be complete.
 fn Store.lost(mut store: Store) {
-    for i in 0..store.entries.len() { if store.entries[i].state != .Published { store.entries[i].is_handed_over = false } }
+    for i in 0..store.entries.len() { if store.entries[i].state is .Pending | .Known | .Failed { store.entries[i].is_handed_over = false } }
     store.invalidate("Event feed hourly snapshot discarded before output")
 }
