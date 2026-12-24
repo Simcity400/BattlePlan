@@ -1,0 +1,95 @@
+/// A row for each country, kept from hour to hour, so that a country nobody touched is neither read nor made nor told (Rust: `AppearanceStore`, `CounterStore` and `project_table`).
+///
+/// Rust copies what it keeps into the lists of each hour and compares every row with the one the recording has. Here a country's row stays where it is, and only those that were read again are looked at.
+namespace collector.combat.countries
+
+/// A country with its row. `words` are what stands in the country itself and no hook covers.
+struct One<R> { country: engine.memory.Country, words: [u64; 3], is_sound: bool, row: R }
+
+struct Kept<R> {
+    /// By the slot in the game's table.
+    slots: Vec<Option<One<R>>>
+    /// As of which look all of them are right. `.None`: nothing may be carried over.
+    since: Option<u32>
+    /// What the rows rest on besides: where the game's lists lie and how long they are.
+    context: [u64; 4]
+    /// The slots of this hour's countries, in the order of the game's table.
+    met: Vec<u32>
+    /// Which of them say something else than an hour ago, and the numbers of countries that are gone.
+    changed: Vec<u32>
+    gone: Vec<u32>
+    outcome: engine.memory.Outcome
+    keys: collector.projection.Keys
+}
+fn Kept.new<R>() -> Kept<R> { Kept { slots: [], since: .None, context: [0; 4], met: [], changed: [], gone: [], outcome: .Rows(0), keys: collector.projection.Keys.new() } }
+
+/// Another world. No country of the old one is one of this.
+fn Kept.forget<R>(mut kept: Kept<R>) {
+    kept.slots.clear()
+    kept.since = .None
+    kept.keys.forget()
+}
+/// Begins an hour, and answers as of which look the rows are right. Until `ends` nothing counts as right: a reader that never comes that far has carried nothing over.
+fn Kept.begins<R>(mut kept: Kept<R>) -> Option<u32> {
+    let since = kept.since
+    kept.since = .None
+    kept.met.clear()
+    kept.changed.clear()
+    kept.gone.clear()
+    since
+}
+/// Whether this very country is kept, and rests on the same words.
+fn Kept.holds<R>(kept: Kept<R>, country: engine.memory.Country, words: [u64; 3]) -> bool {
+    let slot = country.canonical_slot.to_u64()
+    if slot >= kept.slots.len() { return false }
+    if kept.slots[slot] is .Some(one) { one.is_sound && one.country == country && one.words == words } else { false }
+}
+/// The country is as it was.
+fn Kept.stays<R>(mut kept: Kept<R>, country: engine.memory.Country) { kept.met.push(country.canonical_slot) }
+/// The country was read. `is_sound`: all of it, so that it can be carried over the next hour.
+fn Kept.takes<R: std.Eq + std.Storable>(mut kept: Kept<R>, country: engine.memory.Country, words: [u64; 3], is_sound: bool, move row: R) {
+    let slot = country.canonical_slot.to_u64()
+    // As many as the slot of a country that was just read, not as many as the game's list claims.
+    while kept.slots.len() <= slot { kept.slots.push(.None) }
+    let (was, is_same): (Option<u32>, bool) = (.None, false)
+    if kept.slots[slot] is .Some(one) {
+        was = .Some(one.country.id)
+        is_same = one.country.id == country.id && one.row == row
+    }
+    if was is .Some(id) && id != country.id { kept.gone.push(id) }
+    if !is_same { kept.changed.push(country.canonical_slot) }
+    kept.slots[slot] = .Some(One { country, words, is_sound, row: move row })
+    kept.met.push(country.canonical_slot)
+}
+/// All countries were met, but for `unread` that have no row. Whoever stands in none of the slots any more is gone.
+fn Kept.ends<R: std.Storable>(mut kept: Kept<R>, look: u32, context: [u64; 4], unread: u32) {
+    let is_met: Vec<bool> = Vec.filled(kept.slots.len(), false)
+    for slot in kept.met { is_met[slot.to_u64()] = true }
+    for slot in 0..kept.slots.len() {
+        if is_met[slot] { continue }
+        let left: Option<u32> = if kept.slots[slot] is .Some(one) { .Some(one.country.id) } else { .None }
+        if left is .Some(id) {
+            kept.gone.push(id)
+            kept.slots[slot] = .None
+        }
+    }
+    kept.outcome = engine.memory.Outcome.counted(kept.met.len(), unread)
+    if unread == 0 {
+        kept.since = .Some(look)
+        kept.context = context
+    }
+}
+
+/// `is_anew`: the recording doesn't have the last hour's rows, so that what changed since then says too little.
+fn Kept.tell<R: record.rows.Row + std.Clone + std.Storable>(mut kept: Kept<R>, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, is_anew: bool) -> collector.projection.Told<R> {
+    let why: Option<str> = if kept.outcome is .Unavailable(reason) { .Some(reason.clone()) } else { .None }
+    if why is .Some(reason) { return kept.keys.missed(table, moment, is_forced, reason) }
+    let in_part = !is_anew && kept.outcome is .Rows(_) && kept.keys.stands(moment)
+    let rows: Vec<R> = Vec.with_capacity(if in_part { kept.changed.len() } else { kept.met.len() })
+    for slot in (if in_part { kept.changed.view_of() } else { kept.met.view_of() }) { if kept.slots[slot.to_u64()] is .Some(one) { rows.push(one.row.clone()) } }
+    if !in_part { return kept.keys.tell_whole(moment, kept.outcome, move rows) }
+    let covers: Vec<collector.projection.Range> = Vec.with_capacity(rows.len() + kept.gone.len())
+    for row in rows { covers.push(collector.projection.Range.one(record.rows.Row.key(row))) }
+    for id in kept.gone { covers.push(collector.projection.Range.one(uint.U128.from_u64(id.to_u64()))) }
+    kept.keys.tell(moment, covers, move rows)
+}
