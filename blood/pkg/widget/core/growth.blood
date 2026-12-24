@@ -76,12 +76,13 @@ pub fn Growth.at_one(growth: Growth) -> Option<Natural> {
     let .Some(own) = growth.natural else { return .None }
     .Some(growth.base ?? own.at(1.0 / growth.grow))
 }
-/// Finds the growth for this body. Answers whether it changed, and then everything is laid out anew.
-pub fn Growth.fit(mut growth: Growth, content: draw.marks.Rect, is_expanded: bool, is_resized: bool, f: draw.style.FrameStyle) -> bool {
+/// Finds the growth for the room of an expanded body; without `content` the widget is not expanded and does not grow.
+/// Answers whether it changed, and then everything is laid out anew.
+pub fn Growth.fit(mut growth: Growth, content: Option<draw.marks.Rect>, is_resized: bool, f: draw.style.FrameStyle) -> bool {
     let wanted: f32 = 1.0
-    if is_expanded {
+    if content is .Some(room) {
         let .Some(natural) = growth.natural else { return false }
-        let .Some(own) = growth.wanted(natural, content, is_resized, f) else { return false }
+        let .Some(own) = growth.wanted(natural, room, is_resized, f) else { return false }
         wanted = own
     } else { growth.held = .None }
     if wanted == growth.grow { return false }
@@ -99,13 +100,14 @@ priv fn Growth.wanted(mut growth: Growth, natural: Natural, content: draw.marks.
     let is_over = is_too_wide || is_too_high
     let base = if is_over { measured } else { growth.base ?? measured }
     let wanted = Grow.of(f, content.width(), content.height()).by(base, content.width(), content.height())
-    let slack = f.grow_step_ratio + f.grow_step_ratio * 0.5
-    let is_rebased = std.mem.replace(mut growth.is_rebased, false) && wanted + f.grow_step_ratio + f.grow_step_ratio * 0.5 < growth.grow
+    // It changes by more than a step and a half, or not at all.
+    let half = f.grow_step_ratio * 0.5
+    let is_rebased = std.mem.replace(mut growth.is_rebased, false) && wanted + f.grow_step_ratio + half < growth.grow
     if wanted < growth.grow && (is_over || is_rebased || is_resized) {
         if is_over { growth.held = .Some((content, wanted)) }
         return .Some(wanted)
     }
     let is_allowed = true
     if growth.held is .Some(held) { if held.0 == content { is_allowed = wanted <= held.1 } }
-    if wanted > growth.grow + f.grow_step_ratio + f.grow_step_ratio * 0.5 && is_allowed { .Some(wanted) } else { .None }
+    if wanted > growth.grow + f.grow_step_ratio + half && is_allowed { .Some(wanted) } else { .None }
 }

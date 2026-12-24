@@ -55,6 +55,7 @@ pub struct BodyLaid {
 }
 
 /// A number that changes with what it stands for: the stamp of a part that is drawn from many values.
+@derive(Copy)
 priv struct Stamped<T> { held: Option<T>, revision: u64 }
 priv fn Stamped.of<T: Eq>(mut own: Stamped<T>, move now: T) -> draw.marks.Stamp {
     if own.held is .Some(was) { if was == now { return draw.marks.Stamp { bits: own.revision } } }
@@ -218,7 +219,7 @@ pub fn Widget.build<L>(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fade
     }
 }
 priv fn Widget.regrow(mut w: Widget, given: WidgetGiven, whole: draw.marks.Rect, f: draw.style.FrameStyle) -> bool {
-    if !w.growth.fit(whole, given.is_expanded, w.is_resized, f) { return false }
+    if !w.growth.fit(if given.is_expanded { .Some(whole) } else { .None }, w.is_resized, f) { return false }
     w.is_resized = true
     true
 }
