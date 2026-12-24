@@ -1,0 +1,254 @@
+/// How wide the names, the cells and the figures at the ends of the rows are, so that as many cells as possible are seen.
+namespace widget.matrix
+
+/// Where everything is. `top`: of the heads of the columns. `grid`: the cells. `rest`: how much of the margin is for what lies
+/// outside the columns. `has_short_margin` and `is_narrow`: figures are written shorter. `cell`: how wide and high one is.
+/// `gutter`: how wide the names are. `head_flag`: the size of the flags over the columns.
+@derive(Copy)
+priv struct Geo {
+    body: draw.marks.Rect
+    size: widget.core.Size
+    legend: Option<(draw.marks.Rect, widget.core.LegendAt)>
+    top: f32
+    grid: draw.marks.Rect
+    margin: Option<draw.marks.Rect>
+    rest: f32
+    has_short_margin: bool
+    is_narrow: bool
+    cell: (f32, f32)
+    least_row: f32
+    gutter: f32
+    has_flags: bool
+    names: widget.core.FlagSet
+    head_flag: Option<(f32, f32)>
+    extent: (f32, f32)
+    natural: widget.core.Natural
+}
+priv fn size_of(v: f32) -> f32 { if v.is_finite() { v.max(0.0) } else { 0.0 } }
+
+/// A figure with no more digits than a cell has room for.
+priv fn figure_words(figure: value.Value<value.number.Fixed>, format: value.format.Format, is_short: bool, cx: widget.core.Cx) -> str needs { value.missing.Met } {
+    let own = format.clone()
+    let known = figure.figure()
+    if format is .Number(number) && known is .Some(x) { if number.percent is .No {
+        let kept = cx.styles.heat_matrix.figure_digits.to_u64().saturating_sub(digit_count(x))
+        own = .Number(value.format.NumberFormat { decimals: std.num.min(kept, number.decimals.to_u64()).to_u8(), fixed: false, ..number.clone() })
+    } }
+    if !is_short && known is .Some(_) { if (try value.format.format_value(figure, own, value.format.Options {})) is .Ok(text) { return text.drawn.clone() } }
+    widget.heat.compact_text(figure, own).0
+}
+/// How many digits stand before the point.
+priv fn digit_count(x: value.number.Fixed) -> u64 {
+    let words = "${x.trunc()}"
+    if words.starts_with("-") { words.len() - 1 } else { words.len() }
+}
+priv fn cell_words(figure: value.Value<value.number.Fixed>, format: value.format.Format, is_short: bool, is_narrow: bool, cx: widget.core.Cx) -> str needs { value.missing.Met } {
+    if is_narrow && is_short && format is .Integer { if figure.figure() is .Some(x) { if value.format.narrow_count(x) is .Some(count) { return count } } }
+    let words = figure_words(figure, format, is_short, cx)
+    if is_narrow && format is .WholePercent && words.ends_with("%") { "${words[..words.len() - 1]}" } else { words }
+}
+priv fn cell_padding(is_narrow: bool, cx: widget.core.Cx) -> f32 { if is_narrow { cx.styles.heat_matrix.cell_text_pad * 0.5 } else { cx.styles.heat_matrix.cell_text_pad } }
+/// The words at the end of a row; nothing without a margin.
+priv fn margin_words(own: Matrix, i: u64, is_short: bool, cx: widget.core.Cx) -> Option<str> needs { value.missing.Met } {
+    let .Some(margin) = own.spec.margin else { return .None }
+    let row = own.rows[i]
+    if row.trailing is .Some(words) { return .Some(trailing_text(words).drawn) }
+    let figure = figure_words(margin_figure(row), margin.format, is_short, cx)
+    if row.cap is .Some(cap) { figure = "$figure / ${figure_words(cap, margin.format, is_short, cx)}" }
+    .Some(figure)
+}
+
+/// The width of what stands beside the cells of a row. `margins`: of its figure short and in full.
+priv struct HeadWidth { name: str, width: f32, margins: Option<(f32, f32)>, has_art: bool, is_flag: bool }
+priv fn head_widths(own: Matrix, cx: widget.core.Cx) -> Vec<HeadWidth> needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.heat_matrix
+    let out: Vec<HeadWidth> = []
+    for i in 0..own.rows.len() {
+        let name = row_name(own, i).drawn
+        let margins: Option<(f32, f32)> = .None
+        if margin_words(own, i, true, cx) is .Some(short) { if margin_words(own, i, false, cx) is .Some(full) { margins = .Some((cx.width(short, st.margin_font), cx.width(full, st.margin_font))) } }
+        out.push(HeadWidth { width: cx.width(name, st.name_font), name, margins, has_art: own.rows[i].art is .Some(_), is_flag: if own.rows[i].art is .Some(art) { art.is_flag() } else { false } })
+    }
+    out
+}
+/// The widest of all rows that are shown. `rests`: of what lies outside the columns. `has_rest`: there is any of that.
+priv struct Widest { name: f32, margins: (f32, f32), rests: (f32, f32), has_rest: bool, has_art: bool, is_all_flags: bool, least_name: f32 }
+priv fn widest_of(own: Matrix, grid: Grid, heads: [HeadWidth], cx: widget.core.Cx) -> Widest needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.heat_matrix
+    let w = Widest { name: 0.0, margins: (0.0, 0.0), rests: (0.0, 0.0), has_rest: false, has_art: false, is_all_flags: !grid.rows.is_empty(), least_name: 0.0 }
+    for c in grid.columns { if own.columns[c].art is .Some(_) { w.has_art = true } }
+    for i in grid.rows {
+        let head = heads[i]
+        w.name = w.name.max(head.width)
+        if head.margins is .Some(margins) { w.margins = (w.margins.0.max(margins.0), w.margins.1.max(margins.1)) }
+        if head.has_art { w.has_art = true }
+        if !head.is_flag { w.is_all_flags = false }
+        if own.spec.margin is .Some(margin) { if rest_of(own, grid, i) is .Some(rest) {
+            if !rest.is_zero() { w.has_rest = true }
+            w.rests = (w.rests.0.max(cx.width(figure_words(rest, margin.format, true, cx), st.margin_font)), w.rests.1.max(cx.width(figure_words(rest, margin.format, false, cx), st.margin_font)))
+        } }
+    }
+    if w.is_all_flags && cx.names { w.least_name = least_name(grid, heads, cx) }
+    w
+}
+/// The width at which every name can still be told from the others. Of many names those are measured whose first letters say
+/// it the latest.
+priv fn least_name(grid: Grid, heads: [HeadWidth], cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let names = [heads[i].name.clone() for i in grid.rows]
+    let ends = widget.core.unique_ends(names)
+    let asked: Vec<(str, u64)> = [(names[n].clone(), ends[n]) for n in 0..names.len() if !names[n].is_empty()]
+    let most = std.num.max(cx.styles.frame.label_sample_count.to_u64(), 1)
+    if asked.len() > most {
+        asked.sort_by({ a, b => if a.1 != b.1 { std.Ord.cmp(b.1, a.1) } else { std.Ord.cmp(a.0, b.0) } })
+        let distinct: Vec<(str, u64)> = []
+        for own in asked { if distinct.len() < most && (distinct.is_empty() || distinct[distinct.len() - 1] != own) { distinct.push(own.clone()) } }
+        asked = distinct
+    }
+    let widest: f32 = 0.0
+    for own in asked { widest = widest.max(widget.family.cut_width(own.0, own.1, cx.styles.heat_matrix.name_font, cx)) }
+    widest
+}
+priv fn name_width(size: widget.core.Size, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.heat_matrix
+    match size { .Wide => st.name_width, .Medium => st.name_width_medium, .Compressed => st.name_width_compressed, .Tiny => st.name_width_tiny }
+}
+/// How wide a cell has to be for the widest figure there is.
+priv fn least_cell(own: Matrix, census: Census, is_narrow: bool, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.heat_matrix
+    let scale = own.spec.scale
+    let widest: f32 = 0.0
+    for end in census.ends {
+        let sides: Vec<value.number.Fixed> = [end]
+        if scale.ramp is .Diverging {
+            sides = []
+            if (try scale.midpoint.checked_add(end)) is .Ok(above) { sides.push(above) }
+            if (try scale.midpoint.checked_sub(end)) is .Ok(below) { sides.push(below) }
+        }
+        for x in sides { widest = widest.max(cx.width(cell_words(.Known(x), scale.format, true, is_narrow, cx), st.cell_compact_font)) }
+    }
+    (widest + cell_padding(is_narrow, cx) + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap)
+}
+
+priv fn legend_of(own: Matrix, grid: Grid, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> widget.heat.HeatLegend needs { value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.heat_matrix
+    let spec = own.spec
+    let legend = widget.heat.HeatLegend { states: widget.heat.states_of(census.met) }
+    for category in spec.categories {
+        let colour = widget.heat.category_colour(category, dealt, cx) ?? cx.ink(st.track_ground)
+        legend.entries.push(widget.heat.LegendItem { label: category.label.clone(), look: .Fill(colour), art: category.art.clone(), id: .Some(category.key.clone()), hidden: spec.hidden.contains(category.key) })
+    }
+    for word in census.words { if !word.is_empty() { legend.entries.push(widget.heat.LegendItem { label: word.clone(), look: .Fill(cx.ink(st.track_ground)) }) } }
+    if grid.rows.any({ i => mirror_of(grid, i) is .Some(_) }) { legend.entries.push(widget.heat.LegendItem { label: OWN.clone(), look: .Own }) }
+    if census.has_none { legend.entries.push(widget.heat.LegendItem { label: NONE.clone(), look: .Fill(cx.ink(st.blank_ground)) }) }
+    if census.span.is_known() || census.met.is_missing || census.met.is_partial || grid.rows.is_empty() {
+        legend.ramp = .Some(widget.heat.RampKey.of(census.span, spec.scale.format, .None))
+        legend.unit = spec.scale.unit.clone()
+    }
+    legend
+}
+
+/// The width of the margin and of its part for what lies outside the columns.
+priv fn margin_widths(own: Matrix, w: Widest, size: widget.core.Size, is_full: bool, has_rest: bool, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure } {
+    let st = cx.styles.heat_matrix
+    let .Some(margin) = own.spec.margin else { return (0.0, 0.0) }
+    if size is .Tiny { return (0.0, 0.0) }
+    let rest: f32 = 0.0
+    if has_rest { if margin.rest is .Some(head) { rest = (if is_full { w.rests.1 } else { w.rests.0 }).max(cx.width(head, st.head_font)).ceil() + st.margin_gap } }
+    ((if is_full { w.margins.1 } else { w.margins.0 }).max(cx.width(margin.header, st.head_font)).ceil() + st.margin_gap + rest, rest)
+}
+/// The room for each cell beside names and margin of these widths.
+priv fn cell_room(plot: draw.marks.Rect, gutter: f32, margin: f32, columns: f32) -> f32 { (size_of((plot.x1 - margin).max(plot.x0 + gutter) - plot.x0 - gutter) / columns).floor() }
+
+/// Where every row has a flag, names stand beside them only if all can be told apart in this width.
+priv fn headed(gutter: f32, is_all_flags: bool, least: f32, flag: f32, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.heat_matrix
+    if is_all_flags && !(cx.names && least <= size_of(gutter - flag - st.pad)) { (st.flag_w + st.head_gap).min(gutter) } else { gutter }
+}
+priv fn geometry(own: Matrix, grid: Grid, body: draw.marks.Rect, legend: widget.heat.HeatLegend, census: Census, heads: [HeadWidth], is_expanded: bool, cx: widget.core.Cx) -> (Geo, widget.heat.LegendPlaced) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.heat_matrix
+    let f = cx.styles.frame
+    let format = own.spec.scale.format
+    let w = widest_of(own, grid, heads, cx)
+    let table = cx.styles.breakdown
+    let size = widget.core.Size.at(widget.core.padded_width(body, cx), table.wide_min, table.medium_min, table.compressed_min)
+    let is_wide = size is .Wide
+    let plot = body
+    let placed: Option<(draw.marks.Rect, widget.core.LegendAt)> = .None
+    let keys = widget.heat.LegendPlaced.new()
+    if !legend.is_empty() {
+        let lines = widget.core.legend_lines(.Top, body.height(), cx)
+        let rows = legend.row_count(size_of(body.width()), lines, st.legend_step_width, cx)
+        let split = widget.core.LegendSplit.of(body, own.spec.legend, is_wide, cx.styles.legend.row_height * rows.to_f32(), cx.styles.legend.side_width, st.pad)
+        plot = split.plot
+        placed = .Some((split.legend, split.at))
+        keys = if split.at is .Side { legend.place_beside(split.legend, st.legend_step_width, st.legend_ramp_radius, cx) } else { legend.place(split.legend, lines, st.legend_step_width, st.legend_ramp_radius, cx) }
+    }
+    if own.spec.followed is .Some(_) { plot.x0 = (plot.x0 + st.selected_edge + st.head_gap).min(plot.x1) }
+
+    let has_flags = w.has_art && !(size is .Tiny)
+    let flag = if has_flags { st.flag_w + st.flag_gap } else { 0.0 }
+    let captions: f32 = 0.0
+    if own.spec.axes is .Some(axes) { captions = cx.width(axes.rows, st.head_font) + st.margin_gap + cx.width("${axes.columns} →", st.head_font) + st.head_gap }
+    let wanted = (flag + w.name.ceil() + st.pad).max(captions.ceil())
+    let is_all_flags = has_flags && w.is_all_flags
+    let least_name = if is_all_flags { w.least_name } else { 0.0 }
+    let alone = st.flag_w + st.head_gap
+    let minimum = if is_all_flags { alone } else { name_width(size, cx) }
+    let columns = std.num.max(grid.columns.len(), 1).to_f32()
+    let need = least_cell(own, census, false, cx)
+    let has_rest = false
+    if own.spec.margin is .Some(margin) { if margin.rest is .Some(_) && w.has_rest { has_rest = columns * need <= plot.width() - margin_widths(own, w, size, false, true, cx).0 - minimum.min(wanted) } }
+    let least = margin_widths(own, w, size, false, has_rest, cx)
+    let can_shorten = format is .Integer || keys.has_ramp && format is .WholePercent
+    let is_narrow = can_shorten && columns * need > plot.width() - least.0 - minimum.min(wanted)
+    if is_narrow { need = least_cell(own, census, true, cx) }
+    let free = size_of(plot.width() - least.0 - columns * need)
+    let gutter = headed(wanted.min(minimum.max(free)).min(size_of(plot.width())), is_all_flags, least_name, flag, cx)
+    let most_margin = st.cell_grow_max.max(st.margin_max_width)
+    let is_cut_roomy = w.margins.1 > most_margin || has_rest && w.rests.1 > most_margin
+    let is_cut = w.margins.1 > st.margin_max_width || has_rest && w.rests.1 > st.margin_max_width
+    let full = margin_widths(own, w, size, true, has_rest, cx)
+    let roomy_margin = if is_cut_roomy { least } else { full }
+    let grid_top = (plot.y0 + st.column_head_height).min(plot.y1)
+    let grid_end = plot.y1.max(grid_top)
+    let lines = grid.rows.len().to_f32()
+    let roomy_gutter = wanted.min(st.name_grow_width).min(size_of(plot.width())).max(gutter)
+    if (roomy_gutter - gutter).abs() <= std.f32.EPSILON { roomy_gutter = gutter } else { roomy_gutter = headed(roomy_gutter, is_all_flags, least_name, flag, cx) }
+    let is_roomy = is_wide && cell_room(plot, roomy_gutter, roomy_margin.0, columns) > st.cell_max
+    let has_short_margin = is_cut
+    let margin = if is_cut { least } else { full }
+    if is_roomy { gutter = roomy_gutter; margin = roomy_margin; has_short_margin = is_cut_roomy } else if margin.0 > least.0 && cell_room(plot, gutter, margin.0, columns) < need { margin = least; has_short_margin = true }
+    let largest = st.cell_grow_max.max(st.cell_max)
+    let natural = widget.core.Natural {
+        width: .Some((plot.x0 - body.x0 + roomy_gutter + columns * (if is_wide { largest } else { st.cell_max }) + roomy_margin.0).max(table.wide_min - f.body_pad_x - f.body_pad_x))
+        height: .Some(body.height() - plot.height() + st.column_head_height + lines * st.row_height)
+    }
+    let left = plot.x0 + gutter
+    let right = (plot.x1 - margin.0).max(left)
+    let cell_width = cell_room(plot, gutter, margin.0, columns).max(need).min((if is_roomy { largest } else { st.cell_max }).max(need))
+    let row_height = st.row_height
+    if is_expanded && lines > 0.0 { row_height = ((grid_end - grid_top) / lines).floor().min(cell_width).min(st.cell_max).max(st.row_height) }
+    let height = row_height.round()
+    let whole_columns = if cell_width > 0.0 { ((right - left) / cell_width).floor().max(1.0) * cell_width } else { right - left }
+    let columns_width = grid.columns.len().to_f32() * cell_width
+    let grid_right = left + columns_width.min(whole_columns)
+    height -= widget.core.Track.even(height, lines * height, size_of(grid_end - grid_top)).tighten(0.0, f.row_tighten)
+    let shown = (size_of(grid_end - grid_top) / height).floor()
+    let grid_bottom = (grid_top + shown.min(lines) * height).min(grid_end)
+    let head_flag: Option<(f32, f32)> = .None
+    if w.has_art && cell_width - st.cell_gap >= st.flag_min_width { let own_width = (cell_width - st.cell_gap - st.cell_gap).min(st.flag_w); head_flag = .Some((own_width, own_width * st.flag_h / st.flag_w.max(1.0))) }
+    let cells = draw.marks.Rect.of(left, grid_top, grid_right, grid_bottom)
+    let room = size_of(gutter - st.pad - st.flag_w - st.flag_gap)
+    let names: widget.core.FlagSet = if cx.names && least_name <= room { .Named } else { .Bare }
+    if !is_all_flags {
+        let flagged = [heads[i].name.clone() for i in grid.rows if heads[i].is_flag]
+        let rooms: Vec<f32> = Vec.filled(flagged.len(), room)
+        names = cx.flag_set(flagged, rooms, st.name_font)
+    }
+    let geo = Geo {
+        body, size, legend: placed, top: plot.y0, grid: cells, margin: if margin.0 > 0.0 { .Some(draw.marks.Rect.of(grid_right, grid_top, grid_right + margin.0, grid_bottom)) } else { .None }, rest: margin.1, has_short_margin, is_narrow
+        cell: (cell_width, height), least_row: height.min(st.row_height.round()), gutter, has_flags, names, head_flag
+        extent: (if columns_width <= whole_columns { cells.width() } else { columns_width }, if lines <= shown { cells.height() } else { lines * height }), natural
+    }
+    (geo, keys)
+}

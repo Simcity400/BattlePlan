@@ -128,7 +128,7 @@ priv fn lay_table(c: Scene, table: DetailTable, rect: draw.marks.Rect, scrolls: 
     let columns = table_columns(table, texts, rect, cx)
     for i in 0..columns.len() {
         let head = widget.family.clip_label(if i == 0 { table.title } else { table.columns[i].head }, st.detail_head_font, columns[i].width, cx)
-        marks.push(words_mark(draw.marks.Key.of(("breakdown", "detail", "head")).child(i), columns[i].x, top, head_height, head, ink_of(cx).tertiary))
+        marks.push(words_mark(draw.marks.Key.of(("breakdown", "detail", table.title.clone(), "head")).child(i), columns[i].x, top, head_height, head, ink_of(cx).tertiary))
     }
     let y = top + head_height
     let key_of = draw.marks.Key.of(("breakdown", "detail", table.title.clone(), "row"))

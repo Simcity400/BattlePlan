@@ -183,10 +183,14 @@ fn a_choice(d: &mut Draws, w: &World) -> Chosen {
     } else { Vec::new() };
     Chosen { form: if d.one_in(6) { [Form::Parts, Form::Ring, Form::Mosaic][d.below(3) as usize] } else { w.form }, hidden, legend: !d.one_in(3), hierarchy: u64::from(d.one_in(6)), basis: u64::from(d.one_in(6)), gone: d.one_in(4).then(|| d.below(w.nodes.len().max(1) as u64)) }
 }
-fn a_detail(d: &mut Draws, w: &World, n: u64) -> Detail {
-    if d.one_in(3) {
-        return Detail::Pair(Pair { left: arc("Lost"), right: arc("Dealt"), taken: a_figure(d, w.most, w.scale, false), dealt: a_figure(d, w.most, w.scale, false) });
-    }
+fn details(d: &mut Draws, w: &World, n: u64) -> Vec<Detail> {
+    let kind = d.below(5);
+    let mut out = Vec::new();
+    if kind < 2 { out.push(Detail::Pair(Pair { left: arc("Lost"), right: arc("Dealt"), taken: a_figure(d, w.most, w.scale, false), dealt: a_figure(d, w.most, w.scale, false) })) }
+    if kind > 0 { out.push(a_table(d, w, n)) }
+    out
+}
+fn a_table(d: &mut Draws, w: &World, n: u64) -> Detail {
     let mut columns = vec![DetailColumn { head: arc("Name"), unit: None }];
     let kinds: Vec<u64> = (0..d.below(6)).map(|_| d.below(6)).collect();
     for kind in &kinds { columns.push(DetailColumn { head: arc(["Words", "State", "Amount", "Number", "Of All", "Efficiency"][*kind as usize]), unit: d.one_in(4).then(|| arc("km")) }) }
@@ -247,7 +251,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BreakdownModel {
         _ => sum,
     };
     b.whole(whole);
-    if o.one_in(3) { for n in 0..1 + o.below(2) { let detail = a_detail(&mut o, w, n); b.detail(None, detail); } }
+    if o.one_in(3) { for detail in details(&mut o, w, 0) { b.detail(None, detail); } }
     for (n, own) in w.nodes.iter().enumerate() {
         if is_gone(n) { continue }
         let who = Who { name: if own.odd { a_text(d, &own.name) } else { plain(&own.name) }, paint: own.paint, art: own.art.clone() };
@@ -261,7 +265,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BreakdownModel {
         if own.title { row = row.title("Titled Part"); }
         if own.rest { row = row.rest(); }
         let _ = row.qualify(&own.qualifiers);
-        if !kids[n] && o.below(7) == 0 { for k in 0..1 + o.below(8) / 7 { let detail = a_detail(&mut o, w, 100 + n as u64 * 3 + k); b.detail(Some(&own.key), detail); } }
+        if !kids[n] && o.one_in(6) { for detail in details(&mut o, w, 1 + n as u64) { b.detail(Some(&own.key), detail); } }
     }
     let _ = reason;
     let made = b.build().expect("a breakdown that can be drawn");

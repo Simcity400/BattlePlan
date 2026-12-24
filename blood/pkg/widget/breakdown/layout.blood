@@ -32,9 +32,14 @@ pub struct BreakdownLayout {
     priv refused: Option<Form>
     priv hidden: Vec<str>
     priv is_cell: bool
+    /// What is opened, and what the list is called.
+    priv path: Vec<Step>
+    priv title: str
     /// Where the rows of the list begin.
     priv starts: Vec<f32>
 }
+/// Whether a few words stand in place of parts.
+pub fn BreakdownLayout.says_nothing(l: BreakdownLayout) -> bool { l.is_empty }
 /// The form that was asked for, if it would say too little here, and why.
 pub fn BreakdownLayout.refusal(l: BreakdownLayout) -> Option<(Form, str)> { if l.refused is .Some(form) { .Some((form, too_many(form))) } else { .None } }
 pub const TOO_MANY_FOR_RING: str = "Too many small parts to show as a ring at this size."
@@ -57,8 +62,8 @@ pub fn Opened.follow(mut opened: Opened, own: Breakdown) -> bool {
     opened.path.truncate(std.num.max(depth, floor))
     opened.path.len() != before
 }
-/// Keeps the colours that were dealt out and what was split, for the next hour. `build_breakdown` calls it.
-pub fn Opened.remember(mut opened: Opened, own: Breakdown, l: BreakdownLayout) {
+/// Keeps the colours that were dealt out and what was split, for the next layout.
+priv fn remember(mut opened: Opened, own: Breakdown, l: BreakdownLayout) {
     let kept: Vec<(str, u8)> = []
     if !l.is_fresh { for held in opened.colours { if slot_in(l.level.dealt, held.0) is .None { kept.push(held.clone()) } } }
     for dealt in l.level.dealt { kept.push(dealt.clone()) }
@@ -198,10 +203,17 @@ pub fn refused_forms(given: BreakdownGiven, opened: Opened, body: draw.marks.Rec
     out
 }
 
-/// Lays the body out. `earlier`: the last layout, as long as it counts.
-pub fn lay_breakdown(given: BreakdownGiven, opened: Opened, room: widget.core.BodyGiven, move earlier: Option<BreakdownLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, BreakdownLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn list_title(own: Breakdown, opened: Opened) -> str needs { value.missing.Met } {
+    if own.drill(opened) is .Some(drill) { if drill.title is .Some(title) { return title.clone() } }
+    own.spec.title.clone()
+}
+
+/// Lays the body out. `earlier`: the last layout, as long as it counts. What has to go on from one layout to the next is kept
+/// in `opened`.
+pub fn lay_breakdown(given: BreakdownGiven, mut opened: Opened, room: widget.core.BodyGiven, move earlier: Option<BreakdownLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, BreakdownLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let l = lay_level(given, opened, room, earlier, cx)
     let own = given.now
+    remember(mut opened, own, l)
     let laid = widget.core.BodyLaid { list: .Some(room.list.settled(BreakdownRows { laid: l })), total: l.laid.total, disc: l.laid.disc }
     laid.view = widget.core.DrawnView { view: given.views.find_index({ form => form == l.laid.form }) }
     if l.missing is .None {
@@ -219,7 +231,7 @@ priv fn lay_level(given: BreakdownGiven, opened: Opened, room: widget.core.BodyG
     let chosen = own.spec.form
     if is_subject_gone(own, tree, opened) {
         let level = level_of(own, tree, [], Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx)
-        return BreakdownLayout { body, laid: Laid { form: chosen }, level, is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, starts: [] }
+        return BreakdownLayout { body, laid: Laid { form: chosen }, level, is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
     }
     let fresh = is_fresh(own, opened, cx)
     let t = trial_of(opened, room.list, body, fresh, given.is_expanded, given.is_cell, cx)
@@ -239,7 +251,7 @@ priv fn lay_level(given: BreakdownGiven, opened: Opened, room: widget.core.BodyG
     if !fresh && form is .Ring && earlier is .Some(last) { if last.laid.dial is .Some(_) && last.hidden == own.spec.hidden { is_moved = keep_order(mut level.parts, last.level.parts) } }
     let laid = if done is .Some(own_done) && !is_moved { own_done.1 } else { lay_form(own, t, level, form, opened.is_legend_open, cx) }
     if given_up is .Some(natural) { laid.natural = natural }
-    BreakdownLayout { body, level, is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, starts: [entry.span.0 for entry in laid.entries], laid }
+    BreakdownLayout { body, level, is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, path: opened.path.clone(), title: list_title(own, opened), starts: [entry.span.0 for entry in laid.entries], laid }
 }
 /// Whether the form would hide too much behind others, so that a list is better.
 priv fn judged(own: Breakdown, tree: Tree, t: Trial, move first: Tried, mut shades: Shades, cx: widget.core.Cx) -> (Tried, bool) needs { value.missing.Met, sys.maths.C64 } {

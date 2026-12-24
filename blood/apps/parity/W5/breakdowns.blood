@@ -123,13 +123,13 @@ pub fn BreakdownHeld.tip(held: BreakdownHeld, key: draw.marks.Key, at: Option<dr
     widget.breakdown.breakdown_card(own, held.opened, laid, key, at, is_under)
 }
 pub fn BreakdownHeld.view_text(held: BreakdownHeld, w: widget.core.Widget, given: widget.core.WidgetGiven, offers: bool, cx: widget.core.Cx) -> str needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    let .Some(own) = held.given else { return "- - | | -" }
-    let .Some(laid) = held.laid else { return "- - | | -" }
+    let .Some(own) = held.given else { return "" }
+    let view = if w.view.view is .Some(n) { own.views[n].name() } else { "-" }
+    let .Some(laid) = held.laid else { return "$view ${p(w.view.shown)} |  | -" }
     let refused: Vec<str> = []
     if laid.refusal() is .Some(own_form) { refused.push(own_form.0.name()) }
     if offers { for form in widget.breakdown.refused_forms(own, held.opened, laid.body, w.body_cx(given, cx)) { refused.push(form.name()) } }
     refused.sort()
-    let view = if w.view.view is .Some(n) { own.views[n].name() } else { "-" }
     "$view ${p(w.view.shown)} | ${std.text.join(refused, ",")} | -"
 }
 pub fn BreakdownHeld.way_text(held: BreakdownHeld) -> str needs { value.missing.Met } {

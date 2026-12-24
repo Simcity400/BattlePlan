@@ -1,0 +1,81 @@
+/// A cell that is opened: what it is made of, as a breakdown.
+namespace widget.matrix
+
+/// Both names of a cell, for its title. Of what is gone the key is left, without what stands behind a `#`.
+priv fn pair_name(own: Matrix, cell: (str, str)) -> str needs { value.missing.Met } {
+    let from = plain_key(cell.0)
+    let to = plain_key(cell.1)
+    if own.row_at(cell.0) is .Some(i) { from = row_name(own, i).drawn }
+    if own.column_at(cell.1) is .Some(c) { to = column_name(own, c).drawn }
+    pair_words(from, to)
+}
+priv fn plain_key(key: str) -> str { if (try key.find("#")).ok() is .Some(at) { "${key[..at]}" } else { key.clone() } }
+/// The entry of the opened cell; nothing where its row is gone.
+priv fn opened_entry(own: Matrix, cell: (str, str)) -> Option<(value.Value<value.number.Fixed>, Vec<CellPart>)> {
+    let .Some(i) = own.row_at(cell.0) else { return .None }
+    let entry = own.rows[i].rest.clone()
+    let parts: Vec<CellPart> = []
+    if own.column_at(cell.1) is .Some(c) {
+        entry = entry_at(own, i, c).to_owned()
+        parts = parts_at(own, i, c)
+    }
+    if entry is .Figure(figure) { .Some((figure.clone(), parts)) } else { .None }
+}
+/// The breakdown of the cell that is opened, if one is.
+pub fn cell_breakdown(own: Matrix, state: MatrixState) -> Option<widget.breakdown.Breakdown> needs { value.missing.Met } {
+    let .Some(cell) = state.opened else { return .None }
+    let .Some(drill) = own.spec.drill else { return .None }
+    let figure: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let parts: Vec<CellPart> = []
+    if opened_entry(own, cell) is .Some(found) { figure = found.0.clone(); parts = found.1.clone() }
+    let name = pair_name(own, cell)
+    let whole = value.RowKey.of(PAIR)
+    let spec = widget.breakdown.BreakdownSpec {
+        form: .Parts, title: drill.title.clone(), label: drill.noun.clone(), format: own.spec.scale.format.clone(), unit: .Some(drill.unit.clone()), whole: figure.clone(), hierarchy: PAIR.clone(), basis: "${cell.0}>${cell.1}"
+        empty: .Some(value.body.Empty { label: NONE_BETWEEN.clone() })
+    }
+    let all: Vec<widget.breakdown.Part> = [widget.breakdown.Part { key: whole.clone(), name: value.text_or(.Some(name.clone()), value.Reason.of(NO_NAME)), figure, title: .Some("$name ${drill.noun}"), is_rest: true }]
+    parts.sort_by({ a, b => part_order(a, b) })
+    for part in parts { all.push(widget.breakdown.Part { key: widget.breakdown.child_key(PAIR, part.key), parent: .Some(whole.clone()), name: part.name.clone(), figure: part.figure.clone() }) }
+    let shown = widget.breakdown.Breakdown { hour: own.hour, spec, parts: all }
+    if (try shown.check()) is .Err(_) { return .None }
+    .Some(shown)
+}
+/// The largest first, those without a figure last.
+priv fn part_order(a: CellPart, b: CellPart) -> Ordering {
+    let (x, y) = (a.figure.figure(), b.figure.figure())
+    if x is .Some(p) { if y is .Some(q) { let order = q.cmp(p); return if order is .Equal { std.Ord.cmp(a.key, b.key) } else { order } }; return .Less }
+    if y is .Some(_) { .Greater } else { std.Ord.cmp(a.key, b.key) }
+}
+
+/// Where a drill-down has led, for `Frame.back`.
+pub fn Matrix.drill(own: Matrix, state: MatrixState) -> Option<widget.core.Drill> needs { value.missing.Met } {
+    let .Some(shown) = cell_breakdown(own, state) else { return .None }
+    shown.drill(state.parts)
+}
+/// The foot for `WidgetGiven.foot`: that of an opened cell.
+pub fn Matrix.foot(own: Matrix, state: MatrixState, cx: widget.core.Cx) -> widget.core.Foot needs { value.missing.Met, sys.maths.C64 } { if cell_breakdown(own, state) is .Some(shown) { shown.foot(state.parts, cx) } else { widget.core.Foot { scope: .None, total: .None, all: .None, share: .None } } }
+
+// An opened cell as it is saved with a page: `r:` its row, `c:` its column, `n:` its name.
+
+priv const ROW_MARK: str = "r:"
+priv const COLUMN_MARK: str = "c:"
+pub fn MatrixState.saved(state: MatrixState, own: Matrix) -> Vec<str> needs { value.missing.Met } {
+    let .Some(cell) = state.opened else { return [] }
+    ["$ROW_MARK${cell.0}", "$COLUMN_MARK${cell.1}", "${widget.core.NAME_MARK}${pair_name(own, cell)}"]
+}
+/// Takes a saved cell as the widget's own subject.
+pub fn MatrixState.set_root(mut state: MatrixState, saved: [str]) {
+    let (row, column): (Option<str>, Option<str>) = (.None, .None)
+    for own in saved {
+        if row is .None && own.starts_with(ROW_MARK) { row = .Some("${own[ROW_MARK.len()..]}") }
+        if column is .None && own.starts_with(COLUMN_MARK) { column = .Some("${own[COLUMN_MARK.len()..]}") }
+    }
+    let .Some(from) = row else { return }
+    let .Some(to) = column else { return }
+    let cell: Option<(str, str)> = .Some((from, to))
+    if state.is_root && state.opened == cell { return }
+    state.opened = cell
+    state.is_root = true
+    state.parts = widget.breakdown.Opened.new()
+}

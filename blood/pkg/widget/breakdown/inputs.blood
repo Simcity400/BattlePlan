@@ -88,7 +88,9 @@ pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Brea
     if l.laid.form is .Ring && input is .Move { .. } { w.list.keyboard = false }
     let .Some(own) = event else { return [] }
     let .Activate(key) = own else { return [.Menu] }
-    let .Some(piece) = l.piece(key) else { return [] }
+    let found = l.piece(key)
+    if found is .None { found = piece_of_key(given.now, key, l.is_cell) }
+    let .Some(piece) = found else { return [] }
     if piece is .Legend(id) {
         if id != widget.core.MORE_ID { return [widget.family.toggle_entry(given.now.spec.hidden, id)] }
         opened.is_legend_open = !opened.is_legend_open
@@ -99,6 +101,25 @@ pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Brea
         w.list = widget.core.ListState {}
     }
     []
+}
+
+/// What stood at this key before. Something that fades out can still be clicked, and then it is meant.
+priv fn piece_of_key(own: Breakdown, key: draw.marks.Key, is_cell: bool) -> Option<Piece> {
+    let tree = tree_of(own)
+    for i in 0..own.parts.len() { if named_by(.Part(own.parts[i].key.clone()), key, is_cell) is .Some(piece) { return .Some(piece) } }
+    for i in 0..own.parts.len() + 1 {
+        let parent: Option<u64> = if i == 0 { .None } else { .Some(i - 1) }
+        let above: Option<value.RowKey> = if i == 0 { .None } else { .Some(own.parts[i - 1].key.clone()) }
+        if named_by(.Unaccounted(above.clone()), key, is_cell) is .Some(piece) { return .Some(piece) }
+        for from in 1..std.num.max(std.num.min(tree_under(tree, parent).len(), 65536), 1) { if named_by(.Other { parent: above.clone(), from: from.to_u16() }, key, is_cell) is .Some(piece) { return .Some(piece) } }
+    }
+    .None
+}
+/// The piece itself, or its name in a legend, if either has this key.
+priv fn named_by(piece: Piece, key: draw.marks.Key, is_cell: bool) -> Option<Piece> {
+    if piece.place(is_cell) == key { return .Some(piece.clone()) }
+    let name: Piece = .Legend(piece.id())
+    if name.place(is_cell) == key { .Some(name) } else { .None }
 }
 
 /// What is drawn, for scripts.

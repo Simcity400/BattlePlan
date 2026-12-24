@@ -7,8 +7,8 @@
     python tools/boat.py build --release -p w5-reference --bin w5-reference --out OUT
     OUT/w5-reference.exe OUT [PART ..]
 
-Two faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
-gone at the next hour, the header names it for one more build while the body shows what is above it. And while something that fades out lies under
+Three faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
+gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a body that has nothing to show keep their size when the widget is zoomed. And while something that fades out lies under
 the pointer the widget is built after every step, which shows all that moves at its goal for one frame.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
@@ -48,6 +48,7 @@ REPAIRED = [
     }
 
     fn settle(model: &BreakdownModel,"""),
+    ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);", "[body.x0, body.y0, body.x1, body.y1, cx.ty(TypeRole::Body).size, cx.ty(STAMP_ROLE).size].map(f32::to_bits)).hash(&mut content);"),
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {

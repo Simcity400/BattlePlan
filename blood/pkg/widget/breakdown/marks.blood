@@ -43,7 +43,7 @@ priv fn feed_mark(mark: Mark, mut d: draw.marks.Digest) {
         .Outline { key, rect, colour, radius } => draw.marks.Keyed.feed((8u8, key, rect, (colour, radius)), mut d)
         .Own(piece) => { d.u8(9); if piece is .Some(own) { feed_piece(own, mut d) } }
         .Area { piece, rect } => { draw.marks.Keyed.feed((10u8, rect), mut d); feed_piece(piece, mut d) }
-        .Said { key, rect, name, spoken, .. } => draw.marks.Keyed.feed((11u8, key, rect, (name.clone(), spoken.clone())), mut d)
+        .Said { key, rect, name, spoken, amount } => draw.marks.Keyed.feed((11u8, key, rect, (name.clone(), spoken.clone(), amount.clone())), mut d)
         .Toggle { key, rect, name, id, hidden } => { draw.marks.Keyed.feed((12u8, key, rect, (name.clone(), id.clone())), mut d); draw.marks.Keyed.feed(hidden, mut d) }
         .Whether { .. } => {}
     }
