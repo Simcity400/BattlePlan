@@ -52,34 +52,34 @@ fn plain(cell: Cell) -> Shown { Shown { state: cell.state, number: cell.number, 
 /// `supply_frame` (crates/viewer-unit-reads/src/counter_status.rs), whose frame 2 is the lowest supply.
 fn crate_at(ratio: i64, rules: Rules) -> i64 { if ratio < rules.supply_very_low { 0 } else if ratio < rules.supply_low { 1 } else if ratio < rules.supply_show { 2 } else { 3 } }
 
-priv fn crate_cell(cell: Cell, rules: Rules) -> Shown { plain(if cell.state == .Value { Cell { state: .Value, number: crate_at(cell.number, rules) } } else { cell }) }
+priv fn crate_cell(supply: Pen, held: Held, rules: Rules) -> Shown { plain(if supply.is_there() { Cell { state: .Value, number: crate_at(supply.amount(held), rules) } } else { supply.cell }) }
 
 priv fn crate_row(held: Held, row: u32, rules: Rules, first: i32, through: i32) -> RowLook {
     let supply = held.pen(row, first)
-    let look = RowLook.begin(crate_cell(supply.cell, rules))
+    let look = RowLook.begin(crate_cell(supply, held, rules))
     while supply.next <= through && supply.next < std.i32.MAX {
         let hour = supply.next
         supply.go(held, hour)
-        look.put(hour, crate_cell(supply.cell, rules))
+        look.put(hour, crate_cell(supply, held, rules))
     }
     look
 }
 
-priv fn attrition_cell(value: Pen, threshold: Pen) -> Shown {
+priv fn attrition_cell(value: Pen, values: Held, threshold: Pen, thresholds: Held) -> Shown {
     if !value.is_there() { return plain(value.cell) }
     if !threshold.is_there() { return plain(threshold.cell) }
-    plain(Cell { state: .Value, number: if record.tables.domains.land.DivisionStatusRow.attrition(threshold.cell.number, value.cell.number) { 1 } else { 0 } })
+    plain(Cell { state: .Value, number: if record.tables.domains.land.DivisionStatusRow.attrition(threshold.amount(thresholds), value.amount(values)) { 1 } else { 0 } })
 }
 
 priv fn attrition_row(values: Held, thresholds: Held, row: u32, first: i32, through: i32) -> RowLook {
     let (value, threshold) = (values.pen(row, first), thresholds.pen(row, first))
-    let look = RowLook.begin(attrition_cell(value, threshold))
+    let look = RowLook.begin(attrition_cell(value, values, threshold, thresholds))
     loop {
         let hour = std.num.min(value.next, threshold.next)
         if hour > through || hour == std.i32.MAX { return look }
         value.go(values, hour)
         threshold.go(thresholds, hour)
-        look.put(hour, attrition_cell(value, threshold))
+        look.put(hour, attrition_cell(value, values, threshold, thresholds))
     }
 }
 

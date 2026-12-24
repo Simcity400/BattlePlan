@@ -4,7 +4,7 @@ namespace record.looks
 /// What is held of a column's cells.
 @derive(Copy, Eq)
 enum Keep {
-    /// All of it, times the step it is stored in.
+    /// All of it, in the steps it is stored in.
     Numbers
     /// Only whether there is a value.
     Presence
@@ -47,7 +47,7 @@ fn read_inputs(on: record.file.Recording, run: u64, inputs: [Input]) -> Vec<Held
     let unpacker = on.container.unpacker()
     for i in 0..inputs.len() {
         begins.push(held.len())
-        for _ in 0..inputs[i].keep.parts() { held.push(Held { stretches: [], unread: [] }) }
+        for _ in 0..inputs[i].keep.parts() { held.push(Held { stretches: [], unread: [], step: inputs[i].step }) }
         // A table or a column that the run does not have has no rows.
         let .Some(table) = directory.table(inputs[i].column.table) else { continue }
         let .Some(column) = table.column(inputs[i].column.field) else { continue }
@@ -72,7 +72,7 @@ fn read_inputs(on: record.file.Recording, run: u64, inputs: [Input]) -> Vec<Held
             .Ok(whole) => held[column].stretches.push(whole)
             .Err(why) => {
                 // The rows are unknown there, and the hours are refused.
-                held[column].stretches.push(Stretch { first, last, from: [], bytes: [], texts: Texts.nothing() })
+                held[column].stretches.push(Stretch { first, last, rows: [], from: [], bytes: [], texts: Texts.nothing() })
                 held[column].unread.push(Unread { first, last, why })
             }
         }
@@ -101,15 +101,27 @@ fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && 
 priv fn read_jobs(container: record.file.Container, inputs: [Input], epochs: Vec<Epoch>, jobs: Vec<Vec<u32>>, begins: Vec<u64>, next: std.sync.Atomic<u64>) -> Vec<Read> needs { record.file.Reading } {
     let walker = container.walker()
     defer walker.close()
+    let (room, sides) = (Room.new(), SidesHeard.new())
     let out: Vec<Read> = []
+    let largest: u64 = 0
     loop {
         let at = next.fetch_add(1, .Relaxed)
         if at >= jobs.len() { return out }
+        // The jobs grow smaller and what is held more: what larger ones asked for goes back.
+        let weight: u64 = 0
+        for number in jobs[at] { weight = std.num.max(weight, epochs[number.to_u64()].place.entry.changes.to_u64()) }
+        if 2 * weight < largest {
+            largest = weight
+            walker.let_go()
+            room = Room.new()
+            sides = SidesHeard.new()
+        }
+        largest = std.num.max(largest, weight)
         for number in jobs[at] {
             let epoch: view Epoch = epochs[number.to_u64()]
             let wanted = inputs[epoch.input]
             let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
-            let made = try read_epoch(container, epoch.place, wanted, mut walker)
+            let made = try read_epoch(container, epoch.place, wanted, mut walker, mut room, mut sides)
             match move made {
                 .Ok(parts) => {
                     let part: u64 = 0
@@ -124,32 +136,31 @@ priv fn read_jobs(container: record.file.Container, inputs: [Input], epochs: Vec
     }
 }
 
-priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, wanted: Input, mut walker: record.file.Walker) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn read_epoch(container: record.file.Container, place: record.file.EpochPlace, wanted: Input, mut walker: record.file.Walker, mut room: Room, mut sides: SidesHeard) -> Vec<Stretch> needs { record.file.Reading } fails { record.file.Refused } {
     if wanted.keep == .Sides {
-        let heard = SidesHeard.over(place.entry.first, place.entry.last)
-        walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
-        return heard.stretches()?
+        sides.begin(place.entry.first, place.entry.last)
+        walker.tell(container, place, record.file.EVERY_CHUNK, mut sides)?
+        return sides.stretches(mut room)?
     }
     if wanted.keep == .Countries {
         let heard = CountriesHeard.over(place.entry.first, place.entry.last)
         walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
-        return heard.stretches()?
+        return heard.stretches(mut room)?
     }
     walker.walk(container, place, record.file.EVERY_CHUNK)?
-    [stretch_of(walker.trace, wanted)?]
+    [room.lay_out(walker.trace, wanted.keep)?]
 }
 
 /// A trace row by row, with as much of its cells as the input keeps.
-fn stretch_of(trace: record.file.Trace, wanted: Input) -> Stretch fails { record.file.Refused } {
-    let is_text = wanted.keep == .Nested || wanted.keep == .Texts || wanted.keep == .MemberValues
+fn Room.lay_out(mut room: Room, trace: record.file.Trace, keep: Keep) -> Stretch fails { record.file.Refused } {
+    let is_text = keep == .Nested || keep == .Texts || keep == .MemberValues
     if is_text != (trace.kind == .Bytes) { fail record.file.damaged("a column", "holds something else than its table says") }
-    let cells: Vec<Cell> = Vec.with_capacity(trace.cells.len())
+    room.cells.clear()
     let texts = Texts.nothing()
-    let step = record.rows.Step { raw: wanted.step, rounding: .TowardZero }
     for at in 0..trace.cells.len() {
         let cell = Cell { state: trace.cells.states[at], number: if trace.cells.states[at].carries() { trace.cells.numbers[at] } else { 0 } }
         if cell.state == .Value {
-            match wanted.keep {
+            match keep {
                 .Presence => cell.number = 0
                 .Nested => {
                     let bytes = trace.cells.bytes(at)
@@ -169,12 +180,12 @@ fn stretch_of(trace: record.file.Trace, wanted: Input) -> Stretch fails { record
                         cell.number = texts.ends.len().to_i64() - 1
                     } else { cell = Cell { state: .Missing, number: 0 } }
                 }
-                _ => if wanted.step != 1 { cell.number = step.value(cell.number) catch { record.Invalid { why } => fail record.file.damaged("a column", why) } }
+                _ => ()
             }
         }
-        cells.push(cell)
+        room.cells.push(cell)
     }
-    Stretch.of(trace, cells, move texts)?
+    room.stretch(trace, move texts)?
 }
 
 priv fn member_values(bytes: [u8]) -> Option<[i64; 5]> fails { record.Invalid } {

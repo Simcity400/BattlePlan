@@ -158,9 +158,10 @@ priv fn show_rows(on: record.file.Recording, run: u64, table: record.tables.Tabl
     }
     trace.opened(start, directory.first)
     for (row, hour, now) in moves { if now { trace.number(row, hour, 0) } else { trace.emptied(row, hour, .Absent, 0) } }
-    let cells: Vec<Cell> = [Cell { state, number: 0 } for state in trace.cells.states]
+    let room = Room.new()
+    for state in trace.cells.states { room.cells.push(Cell { state, number: 0 }) }
     for hours in marks[0].unread { alive.unread.push(hours.clone()) }
-    let made = try Stretch.of(trace, cells, Texts.nothing())
+    let made = try room.stretch(trace, Texts.nothing())
     match move made {
         .Ok(stretch) => alive.stretches = [stretch]
         .Err(why) => alive.unread.push(Unread { first: directory.first, last: directory.through, why: why.text() })
@@ -335,7 +336,7 @@ priv fn Battle.organisation(mut battle: Battle, ground: Ground, side: u64, hour:
     for fighter in mut battle.fighters[side] {
         follow(mut fighter.alive, alive, hour, mut next)
         follow(mut fighter.organisation, organisation, hour, mut next)
-        if fighter.alive.is_there() && fighter.organisation.is_there() { sum += fighter.organisation.cell.number } else { whole = false }
+        if fighter.alive.is_there() && fighter.organisation.is_there() { sum += fighter.organisation.amount(organisation) } else { whole = false }
     }
     if whole { .Some(sum) } else { .None }
 }
@@ -374,7 +375,7 @@ priv fn Battle.early_damage(mut battle: Battle, ground: Ground, firing: u64, hou
         defended = defended * WHOLE / (targets * WHOLE)
     }
     defended = fixed_mul(defended, 10_000)
-    let bonus = battle.bonus[firing].cell.number
+    let bonus = battle.bonus[firing].amount(ground.held[BONUS + firing])
     let total: i64 = 0
     for unit in battle.units[firing] {
         let .Some(facts) = unit.facts else { return .None }
@@ -445,13 +446,13 @@ priv fn Unit.read(unit: Unit, ground: Ground) -> Option<UnitFacts> {
     } else {
         for column in PANEL_ALIVE..PANEL_WORDS + NEEDED_WORDS { if !pens[column].is_there() { return .None } }
         for column in STATUS_ALIVE..DIVISION_ALIVE { if !pens[column].is_there() { return .None } }
-        for i in 0..5u64 { values[i] = pens[PANEL_WORDS + i].cell.number }
+        for i in 0..5u64 { values[i] = pens[PANEL_WORDS + i].amount(ground.held[UNIT + PANEL_WORDS + i]) }
     }
     .Some(UnitFacts {
-        values, own_scale: pens[OWN_SCALE].cell.number, damage_scale: pens[DAMAGE_SCALE].cell.number
-        strength: if pens[DIVISION_ALIVE].is_there() { number_in(pens[HIT_POINTS]) } else { .None }
-        most: if pens[PANEL_ALIVE].is_there() { record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(number_in(pens[PANEL_MAXIMUM]), number_in(pens[PANEL_WORDS + NEEDED_WORDS])) } else { .None }
+        values, own_scale: pens[OWN_SCALE].amount(ground.held[UNIT + OWN_SCALE]), damage_scale: pens[DAMAGE_SCALE].amount(ground.held[UNIT + DAMAGE_SCALE])
+        strength: if pens[DIVISION_ALIVE].is_there() { amount_in(pens[HIT_POINTS], ground.held[UNIT + HIT_POINTS]) } else { .None }
+        most: if pens[PANEL_ALIVE].is_there() { record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(amount_in(pens[PANEL_MAXIMUM], ground.held[UNIT + PANEL_MAXIMUM]), amount_in(pens[PANEL_WORDS + NEEDED_WORDS], ground.held[UNIT + PANEL_WORDS + NEEDED_WORDS])) } else { .None }
     })
 }
 
-priv fn number_in(pen: Pen) -> Option<i64> { if pen.is_there() { .Some(pen.cell.number) } else { .None } }
+priv fn amount_in(pen: Pen, held: Held) -> Option<i64> { if pen.is_there() { .Some(pen.amount(held)) } else { .None } }

@@ -118,3 +118,27 @@ pub fn treat_copy(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.writ
     out.push_str("$added runs got looks in ${(std.perf.now_ns() - begun) / 1_000_000} ms: ${before.len} bytes became ${after.len}\n")
     0
 }
+
+priv fn mib(bytes: u64) -> str { std.text.fmt_f64_fixed(bytes.to_f64() / 1_048_576.0, 1) }
+
+/// `cost FILE`: what `record.looks.of_run` takes for all runs, one after the other.
+pub fn cost_of_looks(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let before = sys.process.memory()
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let all: Vec<record.looks.Looks> = []
+    for run in 0..on.runs.len() { all.push(record.looks.of_run(on, run, RULES, mut unpacker)) }
+    let (ended, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
+    let after = sys.process.memory()
+    let (changes, bytes): (u64, u64) = (0, 0)
+    for looks in all {
+        for look in record.looks.LOOKS { changes += looks.trace(look).changes().len() }
+        bytes += looks.encode(RULES).len()
+    }
+    out.push_str("${all.len()} runs, $changes changes, $bytes bytes when written: ${(ended - begun) / 1_000_000} ms on ${std.tasks.Tasks.width()} threads, ${work / 1_000_000} ms of processor time; ")
+    out.push_str("private memory ${mib(before.private)} MiB before, ${mib(after.private)} after, ${mib(after.peak_private)} at most (${mib(before.peak_private)} before)\n")
+    0
+}

@@ -77,7 +77,15 @@ struct SidesHeard {
     refused: Option<str>
 }
 
-fn SidesHeard.over(first: i32, last: i32) -> SidesHeard { SidesHeard { rows: [], parts: [record.file.Trace.over(first, last) for _ in 0..SIDE_PARTS], refused: .None } }
+fn SidesHeard.new() -> SidesHeard { SidesHeard { rows: [], parts: [], refused: .None } }
+
+/// Begins an epoch. The room of the one before is used again.
+fn SidesHeard.begin(mut heard: SidesHeard, first: i32, last: i32) {
+    heard.rows.clear()
+    heard.refused = .None
+    if heard.parts.is_empty() { for _ in 0..SIDE_PARTS { heard.parts.push(record.file.Trace.new()) } }
+    for part in mut heard.parts { part.restart(first, last) }
+}
 
 priv fn SidesHeard.reach(mut heard: SidesHeard, row: u64) { while heard.rows.len() <= row { heard.rows.push(SidesRow.nothing()) } }
 
@@ -141,10 +149,10 @@ impl record.file.Watcher for SidesHeard {
     }
 }
 
-fn SidesHeard.stretches(heard: SidesHeard) -> Vec<Stretch> fails { record.file.Refused } {
+fn SidesHeard.stretches(heard: SidesHeard, mut room: Room) -> Vec<Stretch> fails { record.file.Refused } {
     if heard.refused is .Some(why) { fail record.file.damaged("a land battle's record", why) }
     let out: Vec<Stretch> = []
-    for part in 0..SIDE_PARTS { out.push(stretch_of(heard.parts[part], Input { column: record.file.Column { table: .Recorded(0), field: .Alive }, step: 1, keep: if part < LOSSES { .Texts } else { .Numbers } })?) }
+    for part in 0..SIDE_PARTS { out.push(room.lay_out(heard.parts[part], if part < LOSSES { .Texts } else { .Numbers })?) }
     out
 }
 
@@ -212,7 +220,7 @@ impl record.file.Watcher for CountriesHeard {
     }
 }
 
-fn CountriesHeard.stretches(heard: CountriesHeard) -> Vec<Stretch> fails { record.file.Refused } {
+fn CountriesHeard.stretches(heard: CountriesHeard, mut room: Room) -> Vec<Stretch> fails { record.file.Refused } {
     if heard.refused is .Some(why) { fail record.file.damaged("a naval battle's record", why) }
-    [stretch_of(heard.trace, Input { column: record.file.Column { table: .Recorded(0), field: .Alive }, step: 1, keep: .Texts })?]
+    [room.lay_out(heard.trace, .Texts)?]
 }
