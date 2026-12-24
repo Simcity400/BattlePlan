@@ -74,7 +74,7 @@ priv fn performed(route: record.tables.domains.events.EventFeedRoute, state: Opt
 }
 
 /// The routes that politics (K9) goes in by: `scope_begins` before the game's function and `scope_ends` after it, with the same call.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum Scope { Diplomacy, CivilWar, Decision, TargetedDecision, DecisionTimeout, ScriptedDiplomacy, OnAction }
 pub fn scope_begins(scope: Scope, mut call: collector.core.Call) needs { collector.slots.Native } {
     let route: record.tables.domains.events.EventFeedRoute = match scope {
@@ -106,14 +106,15 @@ pub fn state_owner_ends(call: collector.core.Call) needs { Causing } {
     if (try state_owner_changed(call)) is .Err(refused) { collector.observe.events.feed.refuse(refused.why) }
 }
 priv fn state_owner_changed(call: collector.core.Call) needs { Causing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let hour = world.hour()?
     let (state, owner) = engine.events.EventFeedSitesProvenance.state_owner(call.arguments[0])?
     let before = (call.kept[0] >> 32).to_u32()
     if state != call.kept[0].to_u32() { fail engine.memory.Refused { why: "event feed state id changed during SetOwner" } }
     if owner == before { return }
-    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
     let actor = world.country(owner)?
     let target = world.country(before)?
-    collector.observe.events.feed.fact(world.hour()?, .StateTransfer, actor, target, performed(route_of(.StateOwner, call.caller), .Some(state), flags([call.arguments[2], call.arguments[3]])))
+    collector.observe.events.feed.fact(hour, .StateTransfer, actor, target, performed(route_of(.StateOwner, call.caller), .Some(state), flags([call.arguments[2], call.arguments[3]])))
 }
 
 /// What a hook sees before the game's function. `call.arguments` are the function's until `hold`.
@@ -162,32 +163,37 @@ priv fn ally_at(address: u64) -> engine.events.CountryIdentity needs { engine.me
 }
 priv fn war_ends(war: u64, cause: record.tables.domains.events.EventFeedCause) needs { Causing } fails { engine.memory.Refused } {
     let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let hour = world.hour()?
     let sides = world.war_endpoints(war)?
-    collector.observe.events.feed.fact(world.hour()?, .WarEnded, sides[0], sides[1], cause)
+    collector.observe.events.feed.fact(hour, .WarEnded, sides[0], sides[1], cause)
 }
 priv fn start_conference(mut call: collector.core.Call) needs { Causing } {
     let read = try conference_at(call.arguments[0])
     hold(mut call)
     match read {
-        .Ok((reference, sides, hour)) => {
+        .Ok((reference, sides)) => {
             let inside = collector.observe.events.feed.Inside.now()
             inside.conference = .Some(reference)
-            collector.observe.events.feed.fact(hour, .PeaceConference, sides[0], sides[1], inside.cause())
+            match (try hour_now()) {
+                .Ok(hour) => collector.observe.events.feed.fact(hour, .PeaceConference, sides[0], sides[1], inside.cause())
+                .Err(refused) => collector.observe.events.feed.refuse(refused.why)
+            }
             inside.go()
         }
         .Err(_) => collector.observe.events.feed.refuse("event feed conference unreadable")
     }
 }
-priv fn conference_at(address: u64) -> (u64, [engine.events.CountryIdentity; 2], i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn conference_at(address: u64) -> (u64, [engine.events.CountryIdentity; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let world = engine.events.EventFeedSitesProvenanceWorld.new()?
-    let (reference, sides) = world.conference(address)?
-    (reference, sides, world.hour()?)
+    world.conference(address)?
 }
+priv fn hour_now() -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { engine.events.EventFeedSitesProvenanceWorld.new()?.hour()? }
 priv fn release(country: u64, released: u64, cause: record.tables.domains.events.EventFeedCause) needs { Causing } fails { engine.memory.Refused } {
     let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let hour = world.hour()?
     let actor = world.country_object(country)?
     let target = world.country_at(released)?
-    collector.observe.events.feed.fact(world.hour()?, .Release, actor, target, cause)
+    collector.observe.events.feed.fact(hour, .Release, actor, target, cause)
 }
 
 /// With the game's parts at hand.
@@ -217,3 +223,22 @@ pub fn release_country_before(mut call: collector.core.Call) -> bool needs { col
 pub fn release_country_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
 pub fn release_command_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ReleaseCommand, mut call) }
 pub fn release_command_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+
+/// What one of these hooks has told, or why it couldn't be read, for a comparison that looks at this unit alone: the reader of the feed makes rows of it (`collector.observe.events.feed`).
+pub struct Fact {
+    pub hour: i32
+    pub source: record.tables.domains.events.EventFeedSource
+    pub actor: record.tables.domains.events.EventFeedCountry
+    pub target: record.tables.domains.events.EventFeedCountry
+    pub cause: record.tables.domains.events.EventFeedCause
+}
+pub fn fact_in(fields: [u64; 6]) -> Option<Result<Fact, str>> needs { collector.memory.Keeping } {
+    let pages: Vec<u64> = []
+    let heard = collector.observe.events.feed.hear(fields, mut pages)
+    for page in pages { collector.memory.let_go(page) }
+    match heard {
+        .Fact(plain) => .Some(.Ok(Fact { hour: plain.hour, source: plain.source, actor: plain.actor, target: plain.target, cause: plain.cause }))
+        .Refused(why) => .Some(.Err(why.clone()))
+        _ => .None
+    }
+}

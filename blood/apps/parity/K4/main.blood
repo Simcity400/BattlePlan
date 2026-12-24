@@ -1,0 +1,193 @@
+/// usage: parity_k4 made GAME INPUT OUT
+/// INPUT is what `changes.rs` has written: the base of the program, then for each game how many stretches of memory and how many bytes of text, the stretches with address and length before the bytes, and
+/// the text, whose lines are:
+///
+///     game SEED
+///     S STEP                                      the next step begins
+///     C SITE CALLER RSI RDI ARGUMENT*8            the game calls the function at this site of the reference build ..
+///     W ADDRESS BYTES, F ADDRESS LENGTH           .. which writes, or gives memory back that can't be read any more, or calls others ..
+///     E RESULT                                    .. and gives something back
+///
+/// All numbers but the first two are hexadecimal. OUT says after each step what was touched and told.
+namespace parity_k4
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } {
+        let args = std.os.args()
+        try {
+            if args.len() == 4 && args[0] == "made" { made(args[1], args[2], args[3])? }
+            else { fail Failure { text: "usage: parity_k4 made GAME INPUT OUT" } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+
+/// The words of the C side (`native/words.c`).
+extern service Words {
+    fn pass(register: u32, value: u64) = "k4_pass"
+    fn take(mut out: [collector.core.Event]) -> u64 = "k4_take"
+}
+
+/// The place in INPUT.
+priv struct Input { bytes: Vec<u8>, at: u64 }
+priv fn Input.number(mut input: Input) -> u64 {
+    input.at += 8
+    std.bytes.load_u64_le(input.bytes.view_of(), input.at - 8)
+}
+priv fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
+    let from = input.at
+    input.at += length
+    input.bytes.view_of()[from..input.at].to_vec()
+}
+
+priv fn open_watches() needs { collector.timing.Marking, collector.slots.Native } {
+    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 16) != 0 }
+    assert collector.observe.changes.air_losses.open() && collector.observe.changes.bombing.open() && collector.observe.changes.strikes.open()
+}
+/// Every game begins with a thread that hasn't been in any function yet.
+priv fn forget_thread() needs { collector.slots.Native } {
+    for i in 0u64..256 {
+        if i > std.arena.Ordinal.index(LAST) { break }
+        let local: collector.slots.Local = std.arena.Ordinal.of(i)
+        local.store(0)
+    }
+}
+priv const LAST: collector.slots.Local = .StrikeEquipment
+
+priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
+    let program = read_file(game)?
+    let input = Input { bytes: read_file(input_path)?, at: 0 }
+    let base = input.number()
+    let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
+    assert collector.core.LOCATED.open(collector.core.Found { sites: move located, words: installed.tables.fixed_words() })
+    open_watches()
+    let opened = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.observe.changes.causes.open() } }
+    assert opened == .Some(true)
+    let playing = Playing { text: "", numbers: Numbers { losses: 0, bombing: 0, strikes: 0 }, look: collector.timing.Marking.look(), calls: 0, reads: 0, events: [NOTHING; 4096] }
+    let games: u64 = 0
+    while input.at < input.bytes.len() {
+        let count = input.number()
+        let length = input.number()
+        let stretches: Vec<engine.memory.Stretch> = Vec.with_capacity(count)
+        for _ in 0..count {
+            let address = input.number()
+            let size = input.number()
+            stretches.push(engine.memory.Stretch { address, bytes: input.take(size) })
+        }
+        let script = Script { text: input.take(length), at: 0 }
+        forget_thread()
+        provide { Changing(move stretches) } {
+            playing.go(mut script)?
+            playing.reads += World.reads()
+        }
+        games += 1
+    }
+    std.sys.Stdio.eprintln("$games games, ${playing.calls} calls, ${playing.reads} reads")
+    std.sys.Fs.write(out, std.bytes.of_str(playing.text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
+}
+
+/// The lines of a game.
+priv struct Script { text: Vec<u8>, at: u64 }
+priv fn digit(byte: u8) -> u8 { if byte >= 97 { byte - 87 } else { byte - 48 } }
+priv fn Script.word(mut script: Script) -> (u64, u64) {
+    let from = script.at
+    while script.text[script.at] != 32 && script.text[script.at] != 10 { script.at += 1 }
+    script.at += 1
+    (from, script.at - 1)
+}
+priv fn Script.hex(mut script: Script) -> u64 {
+    let (from, to) = script.word()
+    let value: u64 = 0
+    for i in from..to { value = value << 4 | digit(script.text[i]).to_u64() }
+    value
+}
+priv fn Script.bytes(mut script: Script) -> Vec<u8> {
+    let (from, to) = script.word()
+    [digit(script.text[from + i * 2]) << 4 | digit(script.text[from + i * 2 + 1]) for i in 0..(to - from) / 2]
+}
+priv fn Script.rest(mut script: Script) -> str {
+    let from = script.at
+    while script.text[script.at] != 10 { script.at += 1 }
+    script.at += 1
+    script.text[from..script.at - 1].to_vec().into_str() ?? ""
+}
+
+priv const NOTHING: collector.core.Event = collector.core.Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 }
+priv struct Playing { text: str, numbers: Numbers, look: u32, calls: u64, reads: u64, events: [collector.core.Event; 4096] }
+priv bundle Played = { collector.core.Hooked, World, Words, std.sys.Stdio }
+
+priv fn Playing.go(mut playing: Playing, mut script: Script) needs { Played } fails { Failure } {
+    while script.at < script.text.len() {
+        let (kind, _) = script.word()
+        match script.text[kind] {
+            0x67 => playing.text.push("game ${script.rest()}\n")
+            0x53 => {
+                let step = script.rest()
+                let (call, _) = script.word()
+                if script.text[call] != 0x43 { fail Failure { text: "step $step has no call" } }
+                playing.text.push("step $step\n")
+                playing.call(mut script)?
+                playing.tell()
+            }
+            _ => fail Failure { text: "a line that nobody knows: ${script.rest()}" }
+        }
+    }
+}
+/// What was touched and told since the last look, and a new one.
+priv fn Playing.tell(mut playing: Playing) needs { Played } {
+    push_touched(mut playing.text, playing.look)
+    playing.look = collector.timing.Marking.look()
+    let count = Words.take(mut playing.events)
+    let text: str = ""
+    let _ = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { push_told(mut text, playing.events[..count], mut playing.numbers) } }
+    playing.text.push(text)
+}
+
+priv const RSI: u32 = 9
+priv const RDI: u32 = 8
+priv fn Playing.call(mut playing: Playing, mut script: Script) needs { Played } fails { Failure } {
+    playing.calls += 1
+    let site = script.hex()
+    let caller = script.hex()
+    let (rsi, rdi) = (script.hex(), script.hex())
+    let arguments: [u64; 8] = [0; 8]
+    for i in 0u64..8 { arguments[i] = script.hex() }
+    Words.pass(RSI, rsi)
+    Words.pass(RDI, rdi)
+    let own = hook_at(site)
+    let call = collector.core.Call.made(own ?? .NuclearImpact, caller, arguments)
+    if own.is_some() { assert call_before(site, mut call) } else if !foreign_before(site, mut call) { fail Failure { text: "nobody knows the site ${std.text.fmt_hex_u64(site, 0)}" } }
+    call.result = playing.run(mut script)?
+    if own.is_some() { assert call_after(site, mut call) } else { foreign_after(site, call) }
+}
+/// What the game's function does, and what it gives back.
+priv fn Playing.run(mut playing: Playing, mut script: Script) -> u64 needs { Played } fails { Failure } {
+    loop {
+        let (kind, _) = script.word()
+        match script.text[kind] {
+            0x43 => playing.call(mut script)?
+            0x57 => {
+                let address = script.hex()
+                World.put(address, script.bytes())
+            }
+            0x46 => {
+                let address = script.hex()
+                World.forget(address, script.hex())
+            }
+            0x45 => return script.hex()
+            _ => fail Failure { text: "a function has a line that nobody knows: ${script.rest()}" }
+        }
+    }
+}

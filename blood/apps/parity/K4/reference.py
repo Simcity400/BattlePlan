@@ -172,9 +172,9 @@ module(observers / "territory_changes.rs", [("&DOMAIN.states", "States"), ("&DOM
     }
 ''')
 module(observers / "air_base_carry_changes.rs", [("&WATCHES.registry", "AirBases")], ALL, TUPLES)
-module(observers / "wing_changes.rs", [("&WATCHES.registry", "WingPools"), ("&WATCHES.map_registry", "WingPlaces")], ALL + "\n        MAP_ORIGINAL.iter().for_each(|one| one.store(original, Ordering::SeqCst));\n        SUBTRACT.store(original, Ordering::SeqCst);",
+module(observers / "wing_changes.rs", [("&WATCHES.registry", "WingPools"), ("&WATCHES.map_registry", "WingPlaces")], ALL + "\n        MAP_ORIGINAL.iter().for_each(|one| one.store(original, Ordering::SeqCst));\n        SUBTRACT.store(original, Ordering::SeqCst);\n        observe_kills(true);",
        "MUTATIONS.iter().map(|site| site.0.rva.0).chain(MAP_MUTATIONS.iter().map(|site| site.rva.0))", callbacks(observers / "wing_changes.rs") + callbacks(observers / "wing_changes.rs", 1))
-edit(observers / "wing_preferences.rs", ("fn retire(pointer: usize) {\n", "fn retire(pointer: usize) {\n    collector_hooks::journal::note(PREFERENCES, pointer);\n"),
+edit(observers / "wing_preferences.rs", ("fn retire(pointer: usize) {\n", "fn retire(pointer: usize) {\n    parity::note(pointer);\n"),
      ("pub(crate) fn invalidate() {\n", "pub(crate) const PREFERENCES: usize = 1;\npub(crate) fn invalidate() {\n    collector_hooks::journal::every(PREFERENCES);\n"),
      ("    fn retire_identity(&mut self, id: u64) {\n", "    fn retire_identity(&mut self, id: u64) {\n        collector_hooks::journal::note(PREFERENCES + 1, id as usize);\n"))
 module(observers / "wing_preferences.rs", [], ALL + '''
@@ -185,7 +185,15 @@ module(observers / "wing_preferences.rs", [], ALL + '''
         } else {
             let _ = CACHE.set(RwLock::new(cache));
         }
-        AVAILABLE.store(true, Ordering::SeqCst);''', "MUTATIONS.iter().map(|site| site.rva.0)", ["deploy", "setting"])
+        AVAILABLE.store(true, Ordering::SeqCst);''', "MUTATIONS.iter().map(|site| site.rva.0)", ["deploy", "setting"], more='''    /// Today's collector knows a wing by its address, ours by its reference.
+    pub fn note(pointer: usize) {
+        let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+        match engine_native_memory::read::<u64>(&memory, pointer.wrapping_add(engine_native_parts::cair_wing_layout::REFERENCE_TYPE)) {
+            Some(reference) => collector_hooks::journal::note(PREFERENCES, reference as usize),
+            None => collector_hooks::journal::every(PREFERENCES),
+        }
+    }
+''')
 module(observers / "world_input_changes.rs", [(f"&WATCHES[{i}]", name) for i, name in enumerate(["ProvinceNames", "RegionAccess", "WorldTension", "DynamicModifiers", "OrganisationRosters", "OrganisationPolicies", "DesignOrganisations", "GameFog"])], ALL, TUPLES)
 module(observers / "doctrine_changes.rs", [(f"&WATCHES[{i}]", f"Doctrines.{i}") for i in range(11)], ALL + "\n        GAIN_HANDLER.store(gained as *const () as usize, Ordering::SeqCst);", "SITES.iter().map(|site| site.rva.0)", more='''    pub const GAINED: usize = 3;
     unsafe fn gained(_: usize, pointer: usize, _: i64) {
@@ -411,7 +419,23 @@ door(participation, '''    pub const RELATIONS: usize = 7;
     }
 ''')
 
-FOREIGN = [("Foreign", "&WATCHES")]
+module(observers / "fleet_region_changes.rs", [("&WATCHES", "FleetRegions")], ALL + "\n        ENABLED.store(true, Ordering::SeqCst);", "SITES.iter().map(|site| site.rva.0)")
+edit(observers / "lib.rs", ("\nmod panel_operand_hooks;", "\npub mod panel_operand_hooks;"))
+sites = crates / "engine-sites" / "src" / "lib.rs"
+edit(sites, ("pub fn at(base: usize, key: Rva) -> Option<usize> {\n    match resolve(base, key) {\n        Ok(address) => Some(address),", "pub fn at(base: usize, key: Rva) -> Option<usize> {\n    match resolve(base, key) {\n        Ok(address) => {\n            parity::tell(address);\n            Some(address)\n        }"))
+door(sites, '''    use std::sync::atomic::AtomicUsize;
+    static LISTENER: AtomicUsize = AtomicUsize::new(0);
+    pub fn listen(to: fn(usize)) {
+        LISTENER.store(to as usize, Ordering::SeqCst);
+    }
+    pub fn tell(site: usize) {
+        let listener = LISTENER.load(Ordering::Relaxed);
+        if listener != 0 {
+            let listener = unsafe { std::mem::transmute::<usize, fn(usize)>(listener) };
+            listener(site);
+        }
+    }
+''')
 module(crates / "collector-air-relations" / "src" / "relation_changes.rs", [("&WATCHES", "-")], ALL, PLAIN)
 module(crates / "collector-governance" / "src" / "party_leader_changes.rs", [("&WATCHES.registry", "-")], ALL, TUPLES)
 module(crates / "collector-construction" / "src" / "building_changes.rs", [("&WATCHES.registry", "-")], ALL, TUPLES)
@@ -422,7 +446,14 @@ example = crates / "trace-replay" / "examples" / "changes"
 example.mkdir(parents=True, exist_ok=True)
 for name in ("changes.rs", "scene.rs"):
     shutil.copyfile(here / name, example / {"changes.rs": "main.rs"}.get(name, name))
-(example / "world.rs").write_text((here.parent / "E11" / "world.rs").read_text(encoding="utf-8") + "\n" + (here / "scene.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+world = (here.parent / "E11" / "world.rs").read_text(encoding="utf-8")
+for old, new in (("s: Scene }\n", "s: Scene, blanks: Vec<(u64, u64)>, gone: Vec<u64> }\n"), ("s: Scene::default() }", "s: Scene::default(), blanks: vec![], gone: vec![] }"),
+                 ("        self.next += len.div_ceil(16) * 16 + 16;\n        self.pages.put(at, &vec![0; len as usize], |_| ());", "        self.next += len.div_ceil(16) * 16 + 16;\n        self.blanks.push((at, at + len));"),
+                 ("self.pages.forget(at, 8); continue", "self.pages.forget(at, 8); self.gone.push(at); continue")):
+    if world.count(old) != 1:
+        raise SystemExit(f"E11's world.rs: {world.count(old)} places like {old!r}")
+    world = world.replace(old, new)
+(example / "world.rs").write_text(world + "\n" + (here / "scene.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
 (example / "scene.rs").unlink()
 shutil.copyfile(crates / "trace-replay" / "src" / "pages.rs", example / "pages.rs")
 manifest = crates / "trace-replay" / "Cargo.toml"
