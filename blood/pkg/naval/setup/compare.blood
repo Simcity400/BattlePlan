@@ -1,0 +1,9 @@
+/// What is different between battles that the user compares.
+namespace naval.setup
+
+/// Something that is not the same in all of them, with what it is in each.
+@derive(Eq)
+pub struct Difference { pub name: str, pub values: Vec<str> }
+
+/// In the order in which the first battle names things, then the second, and so on. What a battle doesn't have is `None`.
+pub fn differences(setups: Vec<view Setup>, catalogue: Catalogue) -> Vec<Difference> { sys.missing() }

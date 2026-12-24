@@ -1,0 +1,847 @@
+/// Which part of the app takes an event, and what one part's answer means for another.
+namespace settings.app
+
+/// Takes an event. A refusal is shown to the user as well, until something works in the same area.
+pub fn App.step(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let area = event.area()
+    app.beside_clock = !(event is .Tick(_) || (event is .Playback(own) && own is .ScrubMove(_)))
+    let outcome: Result<Vec<AppEffect>, settings.machine.Undone> = .Err(settings.machine.refused(LEAVING_NOW))
+    if app.leaving.is_staying() || event.counts_while_leaving() { outcome = try app.apply(event) }
+    let _ = app.pages.follow_widgets(app.settings.value().widgets)
+    app.sync_keys(false)
+    let is_changed = false
+    match outcome {
+        .Ok(_) => is_changed = app.notices.applied(area) || app.beside_clock
+        .Err(undone) => if undone is .Refused { why } {
+            let _ = app.notices.raise(settings.machine.Notice.refusal(area, why))
+            is_changed = true
+        }
+    }
+    if is_changed { app.changes += 1 }
+    outcome?
+}
+/// Takes an event and lets everything follow that hangs on what it changed.
+priv fn App.apply(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let shown: Option<settings.details.Shown> = if app.campaigns.shown() is .Some(now) { .Some(settings.details.Shown.of(now)) } else { .None }
+    let before = Earlier { shown, at: app.moment(), folders: app.settings.value().folders.clone(), channel: app.settings.value().channel }
+    let role = app.campaigns.shown_role()
+    let from_ = app.location
+    let effects = app.route(event)?
+    if app.location is .Settings(_) && !(from_ is .Settings(_)) { app.back = from_ }
+    if role != app.campaigns.shown_role() {
+        before.at = .None
+        if app.details.windows().len() > 0 { add(mut effects, try app.follow_with_details(.None)) }
+    }
+    app.settle(before, mut effects)
+    effects
+}
+/// Where the user was is written down before another campaign is shown.
+priv fn App.route(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let leaves = event is .Load(_) | .Open(_) | .Launch(_) | .Show(_) || (event is .Campaign(_, own) && own is .Close)
+    if !leaves || !app.leaving.is_staying() { return app.routed(event)? }
+    let effects = app.remember(false)
+    if effects.is_empty() { return app.routed(event)? }
+    add(mut effects, try app.routed(event))
+    effects
+}
+/// More effects behind those that are there.
+fn take(mut effects: Vec<AppEffect>, move more: Vec<AppEffect>) { for effect in move more { effects.push(move effect) } }
+priv fn campaign_effects(role: settings.campaigns.Role, move found: Vec<settings.campaigns.CampaignEffect>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for effect in move found { out.push(.Campaign(role, move effect)) }
+    out
+}
+fn header_effects(role: settings.campaigns.Role, move found: Vec<settings.campaigns.HeaderEffect>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for effect in move found { out.push(.Header(role, move effect)) }
+    out
+}
+fn map_effects(key: settings.map.MapSurface, move found: Vec<settings.map.MapEffect>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for effect in move found { out.push(.Map(key, move effect)) }
+    out
+}
+fn export_effects(move found: Vec<settings.export.ExportEffect>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for effect in move found { out.push(.Export(move effect)) }
+    out
+}
+priv fn input_effects(move found: Vec<InputEffect>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for effect in move found { out.push(.Input(move effect)) }
+    out
+}
+priv fn files_effects(move found: Option<FilesEffect>) -> Vec<AppEffect> { if move found is .Some(effect) { [.Files(effect)] } else { [] } }
+fn library_effects(move found: Option<settings.library.ListFolder>) -> Vec<AppEffect> { if move found is .Some(effect) { [.Library(effect)] } else { [] } }
+priv fn update_effects(found: Option<UpdateEffect>) -> Vec<AppEffect> { if found is .Some(effect) { [.Update(effect)] } else { [] } }
+priv fn settings_effects(move found: Vec<settings.machine.Write<settings.choices.Settings>>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for write in move found { out.push(.Settings(move write)) }
+    out
+}
+fn layouts_effects(move found: Vec<settings.machine.Write<settings.pages.PagesDocument>>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for write in move found { out.push(.Layouts(move write)) }
+    out
+}
+priv fn notes_effects(move found: Vec<settings.machine.Write<settings.campaigns.CampaignNotes>>) -> Vec<AppEffect> {
+    let out: Vec<AppEffect> = []
+    for write in move found { out.push(.Notes(move write)) }
+    out
+}
+
+priv fn App.change_settings(mut app: App, move next: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } { settings_effects(app.settings.change(move next)?) }
+priv fn App.change_notes(mut app: App, move next: settings.campaigns.CampaignNotes) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let effects = notes_effects(app.notes.change(move next)?)
+    app.notes_refused = false
+    effects
+}
+priv fn App.keep_exports(mut app: App, exports: settings.export.Exports) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let next = app.settings.value().to_owned()
+    next.exports = exports.clone()
+    app.change_settings(next)?
+}
+priv fn App.focus(mut app: App, to: Surface, mut effects: Vec<AppEffect>) { if (try app.input.step(.Focus(to))) is .Ok(found) { take(mut effects, input_effects(found)) } }
+/// Gives the pointer back to the window.
+fn App.release_grab(mut app: App) -> Vec<AppEffect> {
+    let .Some(surface) = app.input.grab() else { return [] }
+    if (try app.input.step(.Grab(Grabbed { surface, on: false }))) is .Ok(found) { input_effects(found) } else { [] }
+}
+
+priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    match event {
+        .Go(location) => {
+            if app.location == location { fail .Unchanged }
+            app.location = location
+            []
+        }
+        .Load(path) => {
+            let (role, outcome) = app.campaigns.load(path)
+            campaign_effects(role, outcome?)
+        }
+        .Open(path) => app.open(path)?
+        .Launch(launch) => app.begin_launch(launch)?
+        .Show(role) => { app.campaigns.show(role)?; [] }
+        .Campaign(role, own) => app.campaign_event(role, own)?
+        .ChooseJoin(chosen) => app.choose_join(chosen)?
+        .Assign(id, path) => app.assign(id, path)?
+        .Header(role, own) => app.header_event(role, own)?
+        .PopOut(own) => {
+            if own is .Open && app.open_shown().is_none() { fail settings.machine.refused(NOTHING_TO_POP_OUT) }
+            if app.popout.step(own)? is .Some(effect) { [.PopOut(effect)] } else { [] }
+        }
+        .MapHere(id) => {
+            let is_there = app.page() is .Analytics && app.is_map_tile(id)
+            if !is_there || app.popout.is_open() || app.borrowed is .Show { fail .NotNow }
+            if app.place == .Some(.Widget(id)) { fail .Unchanged }
+            app.chosen.insert(app.pages.shown().to_owned(), id)
+            []
+        }
+        .Map(_, own) => app.map_event(own)?
+        .Files(own) => app.files_event(own)?
+        .Notice(own) => { app.notices.step(own)?; [] }
+        .Library(own) => {
+            let effects = library_effects(app.library.step(own)?)
+            if own is .Listed(_) { take(mut effects, app.relocate()) }
+            effects
+        }
+        .Edits(own) => app.edits_event(own)?
+        .Note(edit) => app.note(edit)?
+        .NotesWrite(own) => notes_effects(app.notes.step(own)?)
+        .LayoutsWrite(own) => layouts_effects(app.layouts.step(own)?)
+        .SettingsWrite(own) => settings_effects(app.settings.step(own)?)
+        .Speeds(own) => { app.change_speed(own)?; [] }
+        .Playback(own) => {
+            if own is .Open { .. } | .Close { fail .NotNow }
+            if own is .Speed(speed) {
+                let scale = app.speed_scale()
+                app.speeds.set(scale.surface(), scale.choose(speed))
+            }
+            if own is .Play | .Pause | .Toggle { app.details.let_go() }
+            app.playback.step(own)?
+            []
+        }
+        .Details(own) => {
+            if own is .Open(asked) {
+                let opening = asked.clone()
+                opening.playing = app.sample() is .Some(sample) && sample.playing
+                return app.detailed(app.details.step(.Open(opening))?)
+            }
+            app.detailed(app.details.step(own)?)
+        }
+        .Pages(own) => {
+            if own is .Change(_, _) | .CommitAll { fail .NotNow }
+            let page = app.pages.shown().to_owned()
+            let effects = app.paged(own)?
+            // What is added or edited is seen among the others.
+            if own is .Edit | .Picker | .Add(_) | .AddPreset(_) | .AddRooted(_) | .AddDrawn(_) { let _ = app.expanded.remove(page) }
+            effects
+        }
+        .Expand(own) => app.expand(own)?
+        .Frames(own) => {
+            let frames = app.frames.clone()
+            if own is .Set(id, change) {
+                app.check_assignable(id, change)?
+                let is_single = app.pages.placement(id) is .Some(placement) && app.pages.catalogue().is_single_choice(placement, change)
+                let asked = frames.set(id, change, is_single)
+                return app.framed(frames, .Some(asked))?
+            }
+            let change = frames.step(own)?
+            app.framed(frames, change)?
+        }
+        .ResetWidget(id) => {
+            let .Some(current) = app.pages.placement(id) else { fail settings.machine.refused(settings.pages.NO_WIDGET) }
+            let default = app.pages.catalogue().reset_target(current) ?? fail settings.machine.refused(settings.pages.not_installed(current.view.kind))
+            let frames = app.frames.clone()
+            let change = frames.reset(current, default)?
+            app.framed(frames, .Some(change))?
+        }
+        .ExportOf(target) => app.export_of(target)?
+        .ExportWidget(id, change) => { app.export.change(app.pages.catalogue(), id, change)?; [] }
+        .ExportToPage(id) => app.export_to_page(id)?
+        .ExportPreset(own) => app.preset_event(own)?
+        .Export(own) => app.export_event(own)?
+        .Update(own) => app.update_event(own)?
+        .Leave(kind) => app.leave(kind)?
+        .Leaving(own) => {
+            if own is .Save && app.theme.unsaved().is_some() { let _ = app.themed(.Save)? }
+            let effects = app.leaving.step(own)?
+            app.carry_out(effects)
+        }
+        .Settings(next) => app.settings_event(next)?
+        .MapChoice(change) => app.choose_for_map(change)?
+        .FoldersChecked(answer) => app.folders_checked(answer)?
+        .FoldersShared(shared) => {
+            let next = app.settings.value().to_owned()
+            let (kept, _) = shared.kept(app.paths)
+            next.folders.user = kept.user
+            next.folders.recordings = kept.recordings
+            app.change_folders(next)?
+        }
+        .Theme(own) => {
+            if own is .Begin(_) && app.files.state() is .Busy { .. } && app.files.job() is .Some(job) && job is .ImportTheme(_) { fail settings.machine.refused(WAIT_FOR_IMPORT) }
+            app.theme_step(own)?
+        }
+        .GameKeys(keys) => {
+            if app.game_keys == keys { fail .Unchanged }
+            app.game_keys = keys.clone()
+            app.sync_keys(true)
+            []
+        }
+        .RecordingKey(on) => { app.input.set_recording(on); [] }
+        .Input(own) => app.input_event(own)?
+        .MapBorrowed(borrowed) => {
+            if app.borrowed == borrowed { fail .Unchanged }
+            app.borrowed = borrowed
+            []
+        }
+        .Width(width) => {
+            if app.width == width { fail .Unchanged }
+            app.width = width
+            []
+        }
+        .Room(room) => {
+            if app.room == room { fail .Unchanged }
+            app.room = room
+            []
+        }
+        .TimelineSpan(span) => {
+            if app.timeline_span == span { fail .Unchanged }
+            app.timeline_span = span
+            []
+        }
+        .RetryArt => [.RetryArt]
+        .Visible(is_visible) => {
+            if is_visible { fail .Unchanged }
+            let paused = try app.playback.step(.Pause)
+            let released = app.release_grab()
+            if released.is_empty() { paused? }
+            released
+        }
+        .Tick(seconds) => app.tick(seconds)?
+    }
+}
+priv fn App.tick(mut app: App, seconds: f64) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let kind = app.update.kind()
+    let played = (try app.playback.step(.Tick(seconds))).is_ok()
+    let framed = (try app.frames.step(.Tick(seconds))).is_ok()
+    let updated = try app.update.step(.Tick(seconds))
+    let waited = try app.leaving.tick(seconds)
+    if !played && !framed && !updated.is_ok() && !waited.is_ok() { fail .Unchanged }
+    app.beside_clock = framed || waited.is_ok() || (updated is .Ok(effect) && (app.update.kind() != kind || effect.is_some()))
+    let effects: Vec<AppEffect> = []
+    if updated is .Ok(effect) { effects = update_effects(effect) }
+    if waited is .Ok(leaving) { take(mut effects, app.carry_out(leaving)) }
+    effects
+}
+
+/// The recordings.
+priv fn App.open(mut app: App, path: settings.paths.Path) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if app.location is .Map && app.campaigns.shown().is_none() {
+        // Without the game's files there is no map to show.
+        let folders = app.folders()
+        if folders.game.is_none() || folders.user.is_none() { app.location = .Analytics }
+    }
+    let (role, loaded) = app.campaigns.load(path)
+    let shown = try app.campaigns.show(role)
+    if loaded is .Err(undone) && undone is .Refused { .. } { fail undone.clone() }
+    if shown is .Err(undone) && undone is .Refused { .. } { fail undone.clone() }
+    if loaded is .Err(undone) && shown.is_err() { fail undone.clone() }
+    if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
+}
+/// Only a refusal counts; that nothing changed doesn't.
+priv fn check_refused(loaded: Result<Vec<settings.campaigns.CampaignEffect>, settings.machine.Undone>) fails { settings.machine.Undone } { if loaded is .Err(undone) { if undone is .Refused { .. } { fail undone.clone() } } }
+priv fn App.begin_launch(mut app: App, launch: Launch) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let (role, loaded) = app.campaigns.load(launch.recording)
+    let shown = try app.campaigns.show(role)
+    app.launch = .None
+    check_refused(loaded)?
+    if shown is .Err(undone) { if undone is .Refused { .. } { fail undone.clone() } }
+    app.launch = .Some(Launching { role, launch: launch.clone() })
+    if app.campaigns.shown_in(role).is_some() { return app.launched(role) }
+    if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
+}
+priv fn App.is_lost(app: App, role: settings.campaigns.Role) -> bool { app.campaigns.slot(role) is .Some(slot) && slot.open_now() is .Some(open) && open.lost }
+priv fn App.campaign_event(mut app: App, role: settings.campaigns.Role, event: settings.campaigns.CampaignEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .ChooseJoin { .. } | .Rejoin(_) { fail .NotNow }
+    if event is .Superseded { revision, .. } {
+        let hour: Option<i32> = if app.sample() is .Some(sample) && app.campaigns.shown_role() == .Some(role) { .Some(sample.hour()) } else { .None }
+        return campaign_effects(role, app.campaigns.step(role, .Superseded { revision: revision.clone(), hour })?)
+    }
+    let outcome = try app.campaigned(role, event)
+    if event.reply().is_none() { return outcome? }
+    // Widgets may have waited for this answer.
+    if app.campaigns.slot(role) is .Some(slot) && slot.state() is .Opening { .. } { return outcome? }
+    let is_open = app.campaigns.slot(role) is .Some(slot) && slot.state() is .Open(_)
+    let now = [waiting.placement for waiting in app.assigning if waiting.role == role]
+    app.assigning.retain({ waiting => waiting.role != role })
+    let effects = outcome?
+    if is_open { for id in now { add(mut effects, try app.route(.Frames(.Set(id, .Reads(.Role(role)))))) } }
+    effects
+}
+priv fn App.campaigned(mut app: App, role: settings.campaigns.Role, event: settings.campaigns.CampaignEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let is_followed = app.campaigns.slot(role) is .Some(slot) && slot.open_now() is .Some(open) && open.following.is_some()
+    let was_lost = app.is_lost(role)
+    let outcome = try app.campaigns.step(role, event)
+    if app.launch is .Some(held) && held.role == role {
+        let is_going_on = app.campaigns.slot(role) is .Some(slot) && slot.is_at(held.launch.recording) && !(slot.state() is .Failed { .. })
+        if !is_going_on { app.launch = .None }
+    }
+    let about = "moved ${role.number}"
+    let is_lost = app.is_lost(role)
+    if event is .NotRepointed(e) && outcome.is_ok() && !was_lost && is_lost { let _ = app.notices.raise(settings.machine.Notice.fact(about, e.why)) } else if was_lost && !is_lost { let _ = app.notices.end(.Fact(about)) }
+    let effects = campaign_effects(role, outcome?)
+    if event is .ChooseBranch(branch) {
+        if app.campaigns.slot(role) is .Some(slot) && slot.selection() is .Some(chosen) { add(mut effects, try app.change_notes(app.notes.value().edited(.Branch(chosen.recording, .Some(branch))))) }
+        return effects
+    }
+    if is_followed || !(event is .Opened(_)) { return effects }
+    // Opened for the first time: as it was left, or as the launch asks for it.
+    let restored: Vec<AppEffect> = []
+    if !(app.launch is .Some(held) && held.role == role && !held.launch.joins.is_empty()) { restored = app.restore(role) }
+    if restored.is_empty() { take(mut effects, app.launched(role)) }
+    take(mut effects, restored)
+    effects
+}
+/// Goes back to the history that was shown last. The effects open the recording once more with other joins.
+priv fn App.restore(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffect> {
+    let .Some(slot) = app.campaigns.slot(role) else { return [] }
+    let .Some(open) = slot.open_now() else { return [] }
+    let .Some(notes) = app.notes.value().of(open.recording.id) else { return [] }
+    let (branch, place) = (notes.branch, notes.place.clone())
+    let (joins, skipped) = notes.joins_for(open.recording)
+    if skipped { let _ = app.notices.raise(settings.machine.Notice.fact("history choices ${open.recording.origin}", "Some saved history choices don\u{2019}t match ${open.recording.name}. BattlePlan used the recorded history for those joins.")) }
+    let is_joined = joins == open.joins
+    if branch is .Some(chosen) && chosen != open.branch && open.recording.branch(chosen).is_some() { let _ = try app.campaigns.step(role, .ChooseBranch(chosen)) }
+    if !is_joined { return if (try app.campaigns.step(role, .Rejoin(joins))) is .Ok(found) { campaign_effects(role, found) } else { [] } }
+    app.resume = if place is .Some(own) { .Some(Resumed { role, place: own }) } else { .None }
+    []
+}
+/// Goes to the history and the hour that the app was started with.
+priv fn App.launched(mut app: App, role: settings.campaigns.Role) -> Vec<AppEffect> {
+    let .Some(held) = app.launch.clone() else { return [] }
+    if held.role != role { return [] }
+    if !held.launch.joins.is_empty() {
+        let joins = held.launch.joins.clone()
+        let is_joined = app.campaigns.slot(role) is .Some(slot) && slot.joins() is .Some(own) && own == joins
+        if !is_joined { return if (try app.campaigns.step(role, .Rejoin(joins))) is .Ok(found) { campaign_effects(role, found) } else { [] } }
+    }
+    let (branch, hour) = (held.launch.branch, held.launch.hour)
+    held.launch.joins = std.BTreeMap.new()
+    held.launch.branch = .None
+    held.launch.hour = .None
+    app.launch = .Some(held)
+    if branch is .Some(own) {
+        if app.campaigns.shown_in(role) is .Some(shown) && shown.recording.branch(own).is_some() { let _ = try app.campaigns.step(role, .ChooseBranch(own)) } else { let _ = app.notices.raise(settings.machine.Notice.fact("launch branch", no_launch_branch(own))) }
+    }
+    let .Some(at) = hour else { return [] }
+    let .Some(shown) = app.campaigns.shown_in(role) else { return [] }
+    let extent = shown.branch.extent
+    if at < extent.first || at > extent.last {
+        let _ = app.notices.raise(settings.machine.Notice.fact("launch hour", no_launch_hour(shown.branch.id, at)))
+        return []
+    }
+    let header: Option<settings.campaigns.Pick> = if app.resume is .Some(resumed) && resumed.role == role { resumed.place.header.clone() } else { .None }
+    app.resume = .Some(Resumed { role, place: settings.campaigns.Place { hour: at, header } })
+    []
+}
+priv fn App.choose_join(mut app: App, chosen: JoinChosen) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let .Some(shown) = app.campaigns.shown_in(chosen.role) else { fail settings.machine.refused(settings.campaigns.NO_CAMPAIGN) }
+    let next = app.notes.value().edited(.Join(shown.recording.id.clone(), shown.recording.join_key(chosen.segment), chosen.parent.clone()))
+    settings.machine.Document.check(next)?
+    let effects = campaign_effects(chosen.role, app.campaigns.step(chosen.role, .ChooseJoin { segment: chosen.segment.clone(), parent: chosen.parent.clone() })?)
+    add(mut effects, try app.change_notes(next))
+    effects
+}
+priv fn App.note(mut app: App, edit: settings.campaigns.NoteEdit) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if edit is .Branch(_, _) | .Place(_, _) | .Last(_) { fail .NotNow }
+    if edit is .Join(recording, segment, parent) {
+        for role in app.campaigns.roles() {
+            if app.campaigns.shown_in(role) is .Some(shown) && shown.recording.id == recording { return app.route(.ChooseJoin(JoinChosen { role, segment: segment.clone(), parent: parent.clone() }))? }
+        }
+        fail settings.machine.refused(OPEN_TO_CHOOSE_A_PLAY)
+    }
+    app.change_notes(app.notes.value().edited(edit))?
+}
+/// Writes down where the user is in the shown campaign, and with `last` that it is the one that was open last.
+priv fn App.remember(mut app: App, last: bool) -> Vec<AppEffect> {
+    if app.notes_refused { return [] }
+    let next = app.notes.value().to_owned()
+    let is_empty = true
+    if app.campaigns.shown_role() is .Some(role) && app.campaigns.slot(role) is .Some(slot) {
+        is_empty = slot.is_empty()
+        if slot.open_now() is .Some(open) {
+            let header: Option<settings.campaigns.Pick> = if app.followed(role) is .Country(pick) { .Some(pick.to_owned()) } else { .None }
+            let place: Option<settings.campaigns.Place> = if app.sample() is .Some(sample) { .Some(settings.campaigns.Place { hour: sample.hour(), header }) } else { .None }
+            next = next.edited(.Place(open.recording.id.clone(), place))
+            if last { next = next.edited(.Last(.Some(settings.campaigns.Last { path: open.recording.path.clone(), recording: open.recording.id.clone(), location: app.page() }))) }
+        }
+    }
+    if is_empty && last { next = next.edited(.Last(.None)) }
+    if next == app.notes.value() { return [] }
+    let effects: Vec<AppEffect> = []
+    add(mut effects, try app.change_notes(next))
+    effects
+}
+/// Open recordings that were moved are looked for where the library has them now.
+priv fn App.relocate(mut app: App) -> Vec<AppEffect> {
+    let entries = app.library.entries()
+    let moves: Vec<(settings.campaigns.Role, Vec<settings.paths.Path>)> = []
+    for role in app.campaigns.roles() {
+        let .Some(slot) = app.campaigns.slot(role) else { continue }
+        let .Some(open) = slot.open_now() else { continue }
+        let paths: Vec<settings.paths.Path> = [open.recording.path.clone()]
+        for entry in entries { if entry.id == open.recording.id && entry.path != open.recording.path { paths.push(entry.path.clone()) } }
+        paths.retain({ path => !(app.campaigns.holding(path) is .Some(holder) && holder != role) })
+        moves.push((role, paths))
+    }
+    let effects: Vec<AppEffect> = []
+    for item in moves { if (try app.campaigns.step(item.0, .Moved(item.1.clone()))) is .Ok(found) { take(mut effects, campaign_effects(item.0, found)) } }
+    effects
+}
+priv fn App.edits_event(mut app: App, event: settings.library.EditsEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let renamed: Option<settings.library.Rename> = if app.edits.task() is .Running { job, .. } && job is .Rename(own) { .Some(own.clone()) } else { .None }
+    let effects: Vec<AppEffect> = if app.edits.step(event)? is .Some(run) { [.Edits(run.clone())] } else { [] }
+    let .Done(done) = event else { return effects }
+    let .Some(own) = renamed else { return effects }
+    let .Ok(finished) = done.result else { return effects }
+    if finished.renamed is .Some(to) && app.notes.value().is_pinned(own.recording, own.path) {
+        add(mut effects, try app.change_notes(app.notes.value().edited(.Pin(own.recording.clone(), own.path.clone(), false)).edited(.Pin(own.recording.clone(), to.clone(), true))))
+    }
+    if (try app.library.step(.Refresh)) is .Ok(list) { take(mut effects, library_effects(list)) }
+    effects
+}
+
+/// The country in the header.
+priv fn App.header_event(mut app: App, role: settings.campaigns.Role, event: settings.campaigns.HeaderEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .At(_) | .Reset | .Choose { .. } { fail .NotNow }
+    if app.headed_at(role).is_none() { fail if event.reply().is_some() { settings.machine.Undone.Stale } else { settings.machine.refused(settings.campaigns.NO_CAMPAIGN) } }
+    if event is .Pick(pick) {
+        let now: Option<settings.campaigns.Moment> = if app.campaigns.shown_role() == .Some(role) { app.moment() } else { .None }
+        let .Some(at) = now else { fail settings.machine.refused(settings.campaigns.NO_HOUR) }
+        return app.headed(role, .Choose { pick: pick.clone(), at })?
+    }
+    app.headed(role, event)?
+}
+fn App.headed(mut app: App, role: settings.campaigns.Role, event: settings.campaigns.HeaderEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let at = app.headed_at(role) ?? fail settings.machine.Undone.NotNow
+    let effects: Vec<AppEffect> = []
+    for effect in app.headers[at].header.step(event)? { if effect is .Dropped { tag } { let _ = app.notices.raise(settings.machine.Notice.fact("header country ${role.number}", settings.campaigns.not_chosen(tag))) } else { effects.push(.Header(role, effect.clone())) } }
+    effects
+}
+
+/// The map.
+priv fn App.map_event(mut app: App, event: settings.map.MapEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .Open | .Close | .Shows(_) { fail .NotNow }
+    let key = app.map_key()
+    let notes: Option<settings.campaigns.CampaignNotes> = .None
+    if event is .Camera(camera) && app.campaigns.shown() is .Some(own) && camera.aircraft != app.map.camera().aircraft { notes = .Some(app.notes.value().edited(.Aircraft(own.recording.id.clone(), camera.aircraft.clone()))) }
+    if notes is .Some(next) { settings.machine.Document.check(next)? }
+    let effects = map_effects(key, app.map.step(event)?)
+    if move notes is .Some(next) { add(mut effects, try app.change_notes(move next)) }
+    let .Changed(changed) = event else { return effects }
+    // The fog and the country are the app's own, so they change there.
+    if changed.change is .Toggle(setting) && setting is .Fog { add(mut effects, try app.apply(.MapChoice(.Fog(!app.settings.value().map.fog)))) }
+    if changed.change is .Observe(country) && app.campaigns.shown_role() is .Some(role) && key is .Page | .PopOut {
+        add(mut effects, try app.apply(.Header(role, .Pick(settings.campaigns.Pick { tag: country.tag.clone(), slot: country.slot }))))
+    }
+    effects
+}
+priv fn App.choose_for_map(mut app: App, change: settings.choices.MapChange) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let next = app.settings.value().to_owned()
+    if change is .Fog(fog) { next.map.fog = fog } else { next.map.choices = next.map.choices.changed(change) }
+    app.change_settings(next)?
+}
+
+/// Themes, pictures and the settings.
+priv fn App.files_event(mut app: App, event: FilesEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let asked: Option<Job> = if event is .Start(job) { .Some(job.clone()) } else if event is .Retry && app.files.job() is .Some(job) { .Some(job.to_owned()) } else { .None }
+    if asked is .Some(job) {
+        if job is .ImportTheme(_) && !app.theme.is_closed() { fail settings.machine.refused(FINISH_THEME) }
+        let may = event is .Start(_) || app.files.state() is .Failed { .. }
+        if may && job is .StoreImage(own) { return [.Files(app.files.start(job, .Some(app.settings.value().before(own.use_for, app.theme.draft())))?)] }
+    }
+    if event is .Stored(stored) && app.files.awaited() == .Some(stored.token) && app.files.storing() is .Some(own) { return app.picture_stored(event, stored, own)? }
+    let effects = files_effects(app.files.step(event)?)
+    let .Imported(imported) = event else { return effects }
+    if app.theme.is_closed() {
+        let _ = try app.theme.step(.Begin(settings.choices.Editing { base: .None, draft: imported.theme.clone(), half: .Dark }))
+        app.location = app.page()
+    } else { let _ = app.notices.raise(settings.machine.Notice.fact("imported theme ${imported.theme.id}", theme_not_opened(imported.theme.name))) }
+    effects
+}
+priv fn App.picture_stored(mut app: App, event: FilesEvent, stored: StoredPicture, own: StoreImage) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let label = picture_label(own.from)
+    let is_backdrop = own.use_for is .Backdrop | .MainBackdrop
+    let held = app.settings.value().to_owned()
+    let is_moved = app.files.under() is .Some(under) && under != held.before(own.use_for, app.theme.draft())
+    let next = if is_backdrop || !is_moved { held.with_image(stored.image, label, own.use_for) } else { held.clone() }
+    let checked = try settings.machine.Document.check(next)
+    if checked is .Err(undone) && undone is .Refused { why } { return files_effects(app.files.step(.NotDone(settings.campaigns.Failed { token: stored.token, why: why.clone() }))?) }
+    let draft: Option<settings.look.Theme> = if is_backdrop && !is_moved && app.theme.draft() is .Some(theme) { .Some(theme.to_owned()) } else { .None }
+    let is_used = !is_moved && (!is_backdrop || draft.is_some())
+    let effects = files_effects(app.files.step(event)?)
+    if next != held { add(mut effects, try app.change_settings(next)) }
+    if draft is .Some(theme) {
+        let changed = theme.clone()
+        if own.use_for is .MainBackdrop {
+            let main = settings.look.main_ground(changed)
+            main.backdrop = .Image(stored.image.clone())
+            changed.style.main = .Some(main)
+        } else { changed.style.backdrop = .Image(stored.image.clone()) }
+        add(mut effects, try app.theme_step(.Edit(changed)))
+    }
+    if !is_used { let _ = app.notices.raise(settings.machine.Notice.fact("kept image ${stored.image}", picture_not_used(label, is_backdrop))) }
+    effects
+}
+/// The dialog after an event, and the settings with the theme that it saved.
+priv fn App.themed(app: App, event: settings.choices.ThemeEvent) -> (settings.choices.ThemeEditor, settings.choices.Settings) fails { settings.machine.Undone } {
+    let editor = app.theme.clone()
+    let next = app.settings.value().to_owned()
+    if editor.step(event)? is .Some(saved) { next = next.with_theme(saved.theme, saved.replacing) }
+    settings.machine.Document.check(next)?
+    next.check_names()?
+    (editor, next)
+}
+priv fn App.theme_step(mut app: App, event: settings.choices.ThemeEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let (editor, next) = app.themed(event)?
+    let is_closing = editor.is_closed() && !app.theme.is_closed()
+    app.theme = editor
+    if event is .Begin(_) { app.location = app.page() } else if is_closing {
+        app.back = app.page()
+        app.location = .Settings(.Appearance)
+    }
+    let effects: Vec<AppEffect> = []
+    add(mut effects, try app.change_settings(next))
+    effects
+}
+priv fn App.settings_event(mut app: App, asked: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    asked.folders.check(app.paths)?
+    let held = app.settings.value().to_owned()
+    if asked.channel != held.channel && app.update.channel_locked() is .Some(why) { fail settings.machine.refused(why) }
+    asked.check_names()?
+    // Folders are changed only after somebody has looked into them.
+    let next = asked.clone()
+    next.folders = held.folders.clone()
+    let outcome = try app.change_settings(next)
+    if asked.folders == held.folders { return outcome? }
+    if outcome is .Err(undone) && undone != .Unchanged { fail undone.clone() }
+    let folders = asked.folders.changed_from(held.folders, if app.asked_folders() is .Some(own) { own.to_owned() } else { held.folders.clone() })
+    let effects: Vec<AppEffect> = []
+    add(mut effects, move outcome)
+    let token = app.mint.next()
+    app.asked = .Some(AskedFolders { token, folders: folders.clone() })
+    effects.push(.CheckFolders { token, folders })
+    effects
+}
+/// Settings with other folders. That they are so already is no reason to say that nothing happened.
+priv fn App.change_folders(mut app: App, move next: settings.choices.Settings) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let outcome = try app.change_settings(next)
+    if outcome is .Err(undone) && undone == .Unchanged { return [] }
+    outcome?
+}
+priv fn App.folders_checked(mut app: App, answer: CheckedFolders) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let .Some(asked) = app.asked.clone() else { fail .Stale }
+    if asked.token != answer.token { fail .Stale }
+    app.asked = .None
+    if answer.refused is .Some(why) {
+        let _ = app.notices.raise(settings.machine.Notice.fact(FOLDER_REFUSED, why))
+        return []
+    }
+    let _ = app.notices.dismiss(.Fact(FOLDER_REFUSED))
+    let next = app.settings.value().to_owned()
+    // A folder that was chosen anew isn't set aside any more.
+    if next.folders.game != asked.folders.game { app.set_aside.game = .None }
+    if next.folders.user != asked.folders.user { app.set_aside.user = .None }
+    if next.folders.recordings != asked.folders.recordings { app.set_aside.recordings = .None }
+    next.folders = asked.folders
+    app.change_folders(next)?
+}
+
+/// The pages and their widgets.
+priv fn App.paged(mut app: App, event: settings.pages.PagesEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let saved = app.pages.step_in(event, .Some(app.page_room()))?
+    if move saved is .Some(document) && (try app.layouts.change(move document)) is .Ok(writes) { layouts_effects(writes) } else { [] }
+}
+/// Whether the widget takes the change, and the campaign that it names can be read.
+priv fn App.check_assignable(app: App, id: settings.pages.PlacementId, change: settings.pages.Change) fails { settings.machine.Undone } {
+    app.pages.check(id, change)?
+    if change is .Reads(reads) && reads is .Role(role) { app.campaigns.check_assignable(role)? }
+    if change is .Settings(placement) && placement.reads is .Role(role) { app.campaigns.check_assignable(role)? }
+}
+/// A widget that is given another campaign keeps its moment.
+priv fn App.carried(app: App, id: settings.pages.PlacementId, change: settings.pages.Change) -> settings.pages.Change {
+    let .Some(current) = app.pages.placement(id) else { return change.clone() }
+    let reads = current.reads
+    if change is .Reads(next) { reads = next } else if change is .Settings(next) && next.time == current.time { reads = next.reads } else { return change.clone() }
+    let (from_, to) = (app.role_for(current.reads), app.role_for(reads))
+    if from_ == to || current.time is .Follow | .Campaign { return change.clone() }
+    let .Some(compare) = app.comparing([from_, to]) else { return change.clone() }
+    let offers_follow = true
+    if app.pages.catalogue().entry(current.view) is .Some(entry) { offers_follow = entry.times.is_empty() || entry.times.contains(.Follow) }
+    let next = if change is .Settings(own) { own.clone() } else { current.to_owned() }
+    next.reads = reads
+    next.time = compare.carry(from_, to, current.time) ?? (if offers_follow { settings.pages.TimeMode.Follow } else { settings.pages.TimeMode.Campaign })
+    .Settings(next)
+}
+priv fn App.framed(mut app: App, frames: Frames, change: Option<WidgetChange>) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if change is .Some(own) { app.check_assignable(own.placement, own.change)? }
+    app.frames = frames.clone()
+    let effects: Vec<AppEffect> = []
+    if change is .Some(own) { add(mut effects, try app.paged(.Change(own.placement, app.carried(own.placement, own.change)))) }
+    effects
+}
+priv fn App.expand(mut app: App, event: Expand) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let page = app.pages.shown().to_owned()
+    let .Toggle(id) = event else {
+        if app.expanded.remove(page).is_none() { fail .Unchanged }
+        return []
+    }
+    if !app.pages.has(id) { fail settings.machine.refused(settings.pages.NO_WIDGET) }
+    if app.campaigns.shown().is_none() || app.pages.draft(page).is_some() { fail .NotNow }
+    if app.expanded.get_cloned(page) == .Some(id) {
+        let _ = app.expanded.remove(page)
+        return []
+    }
+    app.expanded.insert(page, id)
+    let effects: Vec<AppEffect> = []
+    app.focus(.Widget(id), mut effects)
+    effects
+}
+priv fn App.assign(mut app: App, id: settings.pages.PlacementId, path: settings.paths.Path) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if !app.pages.has(id) { fail settings.machine.refused(settings.pages.NO_WIDGET) }
+    if app.campaigns.holding(path) is .Some(role) {
+        app.campaigns.check_assignable(role)?
+        app.assigning.retain({ waiting => waiting.placement != id })
+        return app.route(.Frames(.Set(id, .Reads(.Role(role)))))?
+    }
+    let (role, outcome) = app.campaigns.load(path)
+    let effects = campaign_effects(role, outcome?)
+    app.assigning.retain({ waiting => waiting.placement != id })
+    app.assigning.push(Waiting { role, placement: id })
+    effects
+}
+priv fn App.change_speed(mut app: App, event: settings.play.SpeedEvent) fails { settings.machine.Undone } {
+    let (scale, chosen) = (app.speed_scale(), app.chosen_speed())
+    let next: Option<settings.play.Chosen> = match event {
+        .Level(n) => if n >= 1 && n.to_u64() <= settings.play.LEVELS { .Some(.Level(n)) } else { .None }
+        .Up => scale.stepped(chosen, true)
+        .Down => scale.stepped(chosen, false)
+    }
+    let .Some(own) = next else { fail .NotNow }
+    if own == chosen { fail .Unchanged }
+    app.speeds.set(scale.surface(), own)
+}
+
+/// The windows with details.
+fn App.follow_with_details(mut app: App, shown: Option<settings.details.Shown>) -> Vec<AppEffect> fails { settings.machine.Undone } { app.detailed(app.details.follow(shown)?) }
+priv fn App.detailed(mut app: App, found: Vec<settings.details.DetailsEffect>) -> Vec<AppEffect> {
+    let effects: Vec<AppEffect> = []
+    for effect in found {
+        match effect {
+            .Focus(id) => app.focus(.Detail(id), mut effects)
+            .Closed { ids, back } => if app.input.focus() is .Detail(at) && ids.contains(at) { app.focus(app.returned(back), mut effects) }
+            .Pause => { let _ = try app.playback.step(.Pause) }
+            .Resume => { let _ = try app.playback.step(.Play) }
+        }
+    }
+    effects
+}
+/// Where the keyboard goes when a window closes.
+priv fn App.returned(app: App, back: settings.details.Origin) -> Surface {
+    match back {
+        .Widget(own) => if app.pages.has(own.placement) { .Widget(own.placement) } else if app.location is .Analytics { .Dashboard } else { .Chrome }
+        .Detail(own) => if app.details.window(own.id).is_some() { .Detail(own.id) } else { .Chrome }
+        .Map => if app.location is .Map { .Map(0) } else { .Chrome }
+        .Chrome => .Chrome
+    }
+}
+
+/// Exports.
+priv fn App.export_of(mut app: App, target: settings.export.Target) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let .Some(shown) = app.campaigns.shown() else { fail settings.machine.refused(NOTHING_TO_EXPORT) }
+    let framed = settings.export.Framed.new()
+    framed.board = settings.export.Board.opening(target, app.pages)?
+    framed.map = app.map_options()
+    framed.camera.country = framed.map.country.clone()
+    framed.camera.country_slot = framed.map.country_slot
+    framed.reader = settings.export.ReaderBinding.shown(app.campaigns)
+    framed.hour = app.playhead(shown.branch.extent)
+    framed.place = app.map.kept().place
+    framed.projection_scale = app.map.kept().projection_scale
+    framed.span = app.timeline_span
+    let effects = export_effects(app.export.step(.Configure(settings.export.Setup { recording: shown.recording.id.clone(), branch: shown.branch.id, extent: shown.branch.extent, target: target.clone(), framed }))?)
+    if app.export.configuring() is .Some(held) { let _ = try app.export.wear(app.settings.value().exports.reopened(held.job), false) }
+    effects
+}
+priv fn App.export_to_page(mut app: App, id: settings.pages.PlacementId) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let .Some(held) = app.export.configuring() else { fail .NotNow }
+    let .Some(tile) = held.job.framed.board.tile(id) else { fail settings.machine.refused(settings.pages.NO_WIDGET) }
+    let .Some(origin) = tile.from else { fail settings.machine.refused(settings.pages.NO_PAGE) }
+    if origin.0 != app.pages.shown() { fail settings.machine.refused(settings.pages.NO_PAGE) }
+    let effects = app.paged(.Change(origin.1, .Settings(tile.placement.clone())))?
+    let kept: Option<settings.pages.Placement> = if app.pages.placement(origin.1) is .Some(own) { .Some(own.to_owned()) } else { .None }
+    app.export.saved(id, kept)
+    effects
+}
+priv fn App.preset_event(mut app: App, event: PresetEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let exports = app.settings.value().exports.clone()
+    match event {
+        .Use(name) => {
+            let .Some(held) = app.export.configuring() else { fail .NotNow }
+            app.export.wear(exports.wearing(held.job, name), true)?
+            []
+        }
+        .Delete(name) => app.keep_exports(exports.forgetting(name))?
+        .Save(name) => {
+            let .Some(held) = app.export.configuring() else { fail .NotNow }
+            app.keep_exports(exports.with_preset(held.job, name)?)?
+        }
+    }
+}
+priv fn App.export_event(mut app: App, event: settings.export.ExportEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .Configure(_) | .Moved(_) | .Closed(_) { fail .NotNow }
+    // What was set up is remembered when the dialog closes or the export begins.
+    let kept: Option<settings.export.Exports> = if event is .Dismiss | .Start && app.export.configuring() is .Some(held) { .Some(app.settings.value().exports.remembering(held.job)) } else { .None }
+    let effects = export_effects(app.export.step(event)?)
+    if kept is .Some(exports) { add(mut effects, try app.keep_exports(exports)) }
+    effects
+}
+
+/// Updates and closing.
+priv fn App.update_event(mut app: App, event: UpdateEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let told = app.update.told(event)
+    let effects = update_effects(app.update.step(event)?)
+    if told is .Some(notice) { let _ = app.notices.raise(notice) }
+    if event is .NotInstalled(_) { let _ = try app.leaving.restart_failed() }
+    effects
+}
+priv fn App.leave(mut app: App, kind: Leave) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if kind is .Restart && app.update.install_refusal() is .Some(why) { fail settings.machine.refused(why) }
+    let effects = if app.leaving.is_staying() { app.remember(true) } else { [] }
+    let outcome = try app.leaving.request(kind, app.unsaved())
+    if outcome is .Err(undone) && effects.is_empty() { fail undone.clone() }
+    if outcome is .Ok(found) { take(mut effects, app.carry_out(found)) }
+    effects
+}
+fn App.carry_out(mut app: App, found: Vec<LeavingEffect>) -> Vec<AppEffect> {
+    let effects: Vec<AppEffect> = []
+    for effect in found {
+        match effect {
+            .Exit => effects.push(.Exit)
+            .NotRestarted(open) => { let _ = app.notices.raise(settings.machine.Notice.refusal("leaving", "$NOT_RESTARTED ${open.unfinished()}. $RESTART_LATER")) }
+            .CancelExport => if (try app.export.step(.Cancel)) is .Ok(cancelled) { take(mut effects, export_effects(cancelled)) }
+            .Restart => {
+                let installed = try app.update.install()
+                if installed is .Ok(install) { effects.push(.Update(install)); continue }
+                if installed is .Err(undone) && undone is .Refused { why } { let _ = app.notices.raise(settings.machine.Notice.refusal("update", why)) }
+                let _ = try app.leaving.restart_failed()
+            }
+            .SaveAll => {
+                add(mut effects, try app.paged(.CommitAll))
+                if app.theme.unsaved().is_some() { add(mut effects, try app.theme_step(.Save)) }
+                if (try app.settings.step(.Retry)) is .Ok(writes) { take(mut effects, settings_effects(writes)) }
+                if (try app.layouts.step(.Retry)) is .Ok(writes) { take(mut effects, layouts_effects(writes)) }
+                if (try app.notes.step(.Retry)) is .Ok(writes) { take(mut effects, notes_effects(writes)) }
+            }
+        }
+    }
+    effects
+}
+
+/// The keyboard and the pointer.
+priv fn App.input_event(mut app: App, event: InputEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if event is .Grab(asked) && asked.on && app.map_input() != .Some(asked.surface) { fail .NotNow }
+    let effects: Vec<AppEffect> = []
+    for effect in app.input.step(event)? {
+        if effect is .Shortcut(action) && app.leaving.is_staying() { add(mut effects, try app.shortcut(action)) }
+        // The finger on the timeline is gone as well.
+        if effect is .Released { pointers, .. } && pointers.any({ held => held.owner is .Chrome | .Text(_) }) { let _ = try app.playback.step(.ScrubEnd) }
+        effects.push(.Input(effect.clone()))
+    }
+    effects
+}
+priv fn App.shortcut(mut app: App, action: settings.keys.Action) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let next = app.settings.value().to_owned()
+    match action {
+        .Speed(n) => { app.change_speed(.Level(n))?; return [] }
+        .SpeedUp => { app.change_speed(.Up)?; return [] }
+        .SpeedDown => { app.change_speed(.Down)?; return [] }
+        .Play => {
+            app.details.let_go()
+            app.playback.step(.Toggle)?
+            return []
+        }
+        .PageNext => return app.turn_page(true)?
+        .PagePrevious => return app.turn_page(false)?
+        .Sidebar => {
+            if app.is_reviewing_folders() { return [] }
+            next.sidebar.shown = !next.sidebar.shown
+        }
+        .Diagnostics => next.map.diagnostics = !next.map.diagnostics
+        .InterfaceLarger | .InterfaceSmaller => {
+            // At the end there is nothing to change, and nothing that failed to be saved is tried again.
+            let .Some(scale) = app.stepped_interface_scale(if action is .InterfaceLarger { 1 } else { -1 }) else { return [] }
+            next.map.interface_scale = scale
+        }
+        .InterfaceReset => next.map.interface_scale = settings.choices.DEFAULT_INTERFACE_SCALE
+        _ => return []
+    }
+    app.change_settings(next)?
+}
+/// The map and the pages in a circle.
+priv fn App.turn_page(mut app: App, forward: bool) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if app.location is .Settings(_) { return [] }
+    let document = app.pages.document()
+    let ids = [page.id.clone() for page in document.pages]
+    let shown = app.pages.shown().to_owned()
+    let at = ids.find_index({ id => id == shown })
+    let here: u64 = if app.location is .Map { 0 } else if at is .Some(i) { i + 1 } else { 0 }
+    let to = (here + (if forward { 1 } else { ids.len() })) % (ids.len() + 1)
+    if to == 0 {
+        app.location = .Map
+        return []
+    }
+    app.location = .Analytics
+    app.paged(.Show(ids[to - 1].clone()))?
+}
