@@ -11,14 +11,6 @@ int burn(DWORD parent, DWORD times) {
     WaitForSingleObject(game, (DWORD)BURNS_MS);
     ExitProcess(0);
 }
-constexpr DWORD HOGS_MS = 40000;
-int hog(DWORD parent, DWORD processor) {
-    HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, parent);
-    SetThreadAffinityMask(GetCurrentThread(), 1ull << processor);
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    for (ULONGLONG until = GetTickCount64() + HOGS_MS; GetTickCount64() < until && WaitForSingleObject(game, 0) == WAIT_TIMEOUT;) for (int i = 0; i < 100000; i++) YieldProcessor();
-    return 0;
-}
 struct FullProcessor {
     PROCESS_INFORMATION child{};
     explicit FullProcessor(const std::wstring &what) {
@@ -254,49 +246,58 @@ static void woken() {
     check_game();
 }
 
-static DWORD last_processor() {
-    DWORD_PTR ours = 0, all = 0;
-    GetProcessAffinityMask(GetCurrentProcess(), &ours, &all);
-    return 63 - (DWORD)__builtin_clzll(ours);
+constexpr int SLEEPERS = 40;
+static decltype(&GetThreadContext) plain_context;
+static DWORD sleeping[SLEEPERS];
+static std::atomic<int> times_asked[SLEEPERS];
+static BOOL WINAPI counting_context(HANDLE thread, CONTEXT *context) {
+    DWORD id = GetThreadId(thread);
+    for (int i = 0; i < SLEEPERS; i++) if (sleeping[i] == id) times_asked[i]++;
+    return plain_context(thread, context);
 }
-static void kept_from_running() {
-    constexpr int SLEEPERS = 8;
-    check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
-    DWORD processor = last_processor();
+static void left_asleep() {
     HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::vector<std::thread> sleepers;
-    for (int i = 0; i < SLEEPERS; i++) {
+    for (DWORD &id : sleeping) {
         sleepers.emplace_back([&] { WaitForSingleObject(never, INFINITE); });
-        SetThreadPriority(sleepers.back().native_handle(), THREAD_PRIORITY_IDLE);
-        SetThreadAffinityMask(sleepers.back().native_handle(), 1ull << processor);
+        id = GetThreadId(sleepers.back().native_handle());
     }
     Sleep(300);
     Recorder r(dll, folder);
-    std::unique_ptr<FullProcessor> hog;
-    hold_the_attach(r, [&] { hog = std::make_unique<FullProcessor>(L"hog " + std::to_wstring(processor)); });
-    bool ready = r.wait_ready(LONG_ENOUGH);
-    check(ready && hog->still_burns(), "ready although %d threads that sleep would get no turn to say where they are", SLEEPERS);
-    hog->end();
+    hold_the_attach(r, [&] { replace_import(r.module, "GetThreadContext", counting_context, plain_context); });
+    bool ready = r.wait_ready();
+    int asked = 0;
+    for (auto &times : times_asked) asked += times != 0;
+    check(ready && asked * 2 < SLEEPERS, "who sleeps needn't say where he stands: %d of %d were asked, because they woke meanwhile", asked, SLEEPERS);
     check(r.leave(), "called off, done and gone");
-    check_left(r, nullptr, has(r.status(), "\"batch_publication\":\"proven\"") ? "proven" : "unproven");
+    check_left(r, nullptr);
     SetEvent(never);
     for (auto &sleeper : sleepers) sleeper.join();
     check_game();
 }
+using ThreadQuestion = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
+static ThreadQuestion real_question;
+static std::atomic<DWORD> in_the_queue;
+static LONG NTAPI queued_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) {
+    constexpr int SCHEDULED = 40, STATE = 68;
+    constexpr uint32_t READY = 1;
+    LONG answer = real_question(thread, what, out, size, written);
+    if (what == SCHEDULED && answer >= 0 && GetThreadId(thread) == in_the_queue) memcpy((uint8_t *)out + STATE, &READY, sizeof READY);
+    return answer;
+}
 static void queued() {
     check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
-    DWORD processor = last_processor();
-    Likeness game(0);
     std::atomic<bool> stop{false};
     std::thread stuck([&] { while (!stop) YieldProcessor(); });
-    SetThreadAffinityMask(stuck.native_handle(), 1ull << processor);
     Recorder r(dll, folder);
-    std::unique_ptr<FullProcessor> hog;
-    hold_the_attach(r, [&] { hog = std::make_unique<FullProcessor>(L"hog " + std::to_wstring(processor)); });
-    check(wait_until([&] { return has(r.file(L"progress"), "game_let_go"); }), "a thread waits for a processor that somebody else holds, and may stand anywhere");
+    hold_the_attach(r, [&] {
+        replace_import(r.module, "NtQueryInformationThread", queued_question, real_question);
+        in_the_queue = GetThreadId(stuck.native_handle());
+    });
+    check(wait_until([&] { return has(r.file(L"progress"), "game_let_go"); }), "a thread waits for its turn, and may stand anywhere");
     Sleep(1000);
-    check(hog->still_burns(), "somebody else holds it still");
-    hog->end();
+    check(!has(r.file(L"progress"), "hooks_placed"), "as long as it does no hook is placed");
+    in_the_queue = 0;
     bool ready = r.wait_ready(LONG_ENOUGH);
     Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
     check(ready && is_hooked(), "once it has its turn they are");
@@ -305,7 +306,6 @@ static void queued() {
     stuck.join();
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr, has(r.status(), "\"batch_publication\":\"proven\"") ? "proven" : "unproven");
-    check(game.end(), "each thread of the game goes on");
     check_game();
 }
 
@@ -317,6 +317,16 @@ static void reading(bool limited) {
     if (limited) check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
     Recorder r(dll, folder);
     check(r.attach() && r.reads(), "ready");
+    if (!limited) {
+        for (int i = 0; i < 3; i++) { quiet_hour(); r.settle(); }
+        r.rehearse(AT_READ, WAIT, 1);
+        quiet_hour();
+        check(wait_until([&] { return r.reached(AT_READ) != 0; }), "a capture is under way");
+        Look l = r.look();
+        check(l.gate && l.reader_priority >= THREAD_PRIORITY_NORMAL, "behind the closed gate the reader is no slower than the game: %lld", l.reader_priority);
+        r.rehearse(AT_READ, NOTHING, 0);
+        r.settle();
+    }
     FullProcessor processor(L"burn 3");
     ULONGLONG longest = 0;
     for (int i = 0; i < 15; i++) {
@@ -386,4 +396,4 @@ static void late(bool in_the_list) {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-queued", queued}, {L"still-asleep", kept_from_running}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

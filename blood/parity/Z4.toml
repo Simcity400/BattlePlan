@@ -12,7 +12,7 @@ what = "94 scenarios in 4 variants (as built, for an old processor, with freed m
 
 [[case]]
 kind = "controls"
-what = "102 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+what = "103 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
 
 [[case]]
 kind = "hooks"

@@ -137,7 +137,7 @@ CONTROLS = {
         ("native/cores.c", "if (sets[i].core != core) others[n++]", "if (sets[i].core != core && !count) others[n++]")]),
     "keeps-the-reader-fast": ("cores", "the reader goes before nobody any more", "a reader that somebody waited for stays raised", [
         ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "")]),
-    "lowers-the-reader": ("still-reading", "an hour is read soon, though nobody waits for it", "the reader runs below normal, as in Rust", [
+    "lowers-the-reader": ("still-reading", "behind the closed gate the reader is no slower than the game", "the reader runs below normal, as in Rust", [
         ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n")]),
     "reads-beside-at-any-price": ("still-reading-limited", "the game's own thread reads", "a reader that can't be raised reads beside the game", [
         ("native/gate.c", "    if (can_be_raised()) return 1;\n", "    if (can_be_raised() || reader) return 1;\n")]),
@@ -178,10 +178,10 @@ CONTROLS = {
     "looks-again-after-a-trap": ("trap-look", "it stays loaded and says why", "a look around that trapped is tried again until it doesn't", [
         ("quiet.blood", "            if seen == .Trapped { return", "            if false && seen == .Trapped { return")]),
     "frees-at-once": ("undone", "crash", "the code of hooks that stood in the game for a moment is freed at once", [
-        ("hookup.blood", "    take_back(mut hooks, out)?\n", "    take_back(mut hooks, out)?\n    for family in out {\n        let (first, end) = lines_of(family)?\n        for i in first..end { let _ = hooks[i].remove() }\n        Core.family_stands(family, 0)\n    }\n")]),
+        ("hookup.blood", "    take_back(mut hooks, out, mut crowd)?\n", "    take_back(mut hooks, out, mut crowd)?\n    for family in out {\n        let (first, end) = lines_of(family)?\n        for i in first..end { let _ = hooks[i].remove() }\n        Core.family_stands(family, 0)\n    }\n")]),
     "a-stop-for-each-family": ("still-full", "all hooks are placed in one stop", "the game stands still once for every family", [
-        ("hookup.blood", "    swap(mut hooks, mut groups, true)\n", "    for i in 0..groups.len() { swap(mut hooks, mut groups[i..i + 1], true) }\n")]),
-    "asks-every-thread": ("still-asleep", "ready although 8 threads that sleep", "sleeping threads have to say where they are too, and nobody can be raised", [
+        ("hookup.blood", "    swap(mut hooks, mut groups, true, mut crowd)\n", "    for i in 0..groups.len() { swap(mut hooks, mut groups[i..i + 1], true, mut crowd) }\n")]),
+    "asks-every-thread": ("still-asleep", "who sleeps needn't say where he stands", "sleeping threads have to say where they are too, and nobody can be raised", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = true\n")]),
     "raises-nobody": ("still-full", "ready before the processor had time again", "every thread has to say where it is, at its own priority", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = true\n"),
@@ -192,6 +192,8 @@ CONTROLS = {
         ("hook/publication.blood", "    t.sleeps && ask_scheduler(t, mut known, mut cycles) && known.state != RUNS && known.switches == t.switches && cycles == t.cycles\n", "    let _ = ask_scheduler(t, mut known, mut cycles)\n    t.sleeps\n")]),
     "waits-for-its-turn": ("still-queued", "nobody waits for a thread that waits for its turn", "a thread that can't be raised is waited for until the time is over", [
         ("hook/publication.blood", "            if threads[i].is_slow && !is_out_of_queue(threads[i]) {\n", "            if threads[i].is_slow && threads[i].handle == 0 {\n")]),
+    "forgets-who-slept": ("still-limited", "nobody waits for the driver's threads", "the look behind the stop doesn't know who slept before it", [
+        ("unseen.blood", "    let known = crowd.sleeper(id)\n", "    let known: Option<collector.hook.Thread> = .None\n")]),
     "never-lets-go": ("still-late", "the game goes on long before that is over", "nobody watches how long the game stands", [
         ("native/stand.c", "    if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;\n", "    if (!atomic_compare_exchange_strong(&state, &holding, HOLDING) || !holding || holding) return 0;\n")]),
     "changes-a-running-game": ("still-late-list", "it tries again, and says so each time", "the hooks are written although everybody runs again", [
@@ -200,12 +202,12 @@ CONTROLS = {
         ("native/stand.c", "        if (atomic_load(&held[i].raised)) SetThreadPriority(thread, held[i].own);\n", "")]),
     "stops-again-at-once": ("busy-family", "the game loses no more than a hundredth of its time", "a try that failed is made again after a millisecond", [
         ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1)", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1)")]),
-    "looks-at-every-stack": ("still-asleep", "ready although 8 threads that sleep", "who sleeps has to say where he stands before the hooks count", [
-        ("unseen.blood", "    if sleeps_elsewhere(thread, w) { return", "    if sleeps_elsewhere(thread, w) && w.ours.begin == 0 { return")]),
+    "looks-at-every-stack": ("still-asleep", "who sleeps needn't say where he stands", "who sleeps has to say where he stands before the hooks count", [
+        ("unseen.blood", "    if sleeps_elsewhere(thread, w, crowd) { return", "    if sleeps_elsewhere(thread, w, crowd) && w.ours.begin == 0 { return")]),
     "forgets-who-sleeps-inside": ("straggler", "its half-done change was never read", "a sleeping thread is in no hooked function, whatever its stack says", [
         ("unseen.blood", "{ if collector.hook.is_in(w.writers, word) || collector.hook.is_in(w.batch, word) { return false } }", "{}")]),
     "looks-without-raising": ("still-full", "nobody waits for the driver's threads", "a thread whose stack is looked at keeps its own priority, and sleepers are asked too", [
-        ("unseen.blood", "    if sleeps_elsewhere(thread, w) { return", "    if sleeps_elsewhere(thread, w) && w.ours.begin == 0 { return"),
+        ("unseen.blood", "    if sleeps_elsewhere(thread, w, crowd) { return", "    if sleeps_elsewhere(thread, w, crowd) && w.ours.begin == 0 { return"),
         ("native/walk.c", "own < THREAD_PRIORITY_TIME_CRITICAL && SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL)", "own == THREAD_PRIORITY_TIME_CRITICAL + 1")]),
     "takes-open-for-closed": ("undone", "that page is closed again too", "a page of the game that didn't close stays writable", [
         ("hook/publication.blood", "        if hooks[i].protection == 0 { hooks[i].protection = was_before(hooks, hooks[i].site, before) }\n", "        hooks[i].protection = before\n")]),

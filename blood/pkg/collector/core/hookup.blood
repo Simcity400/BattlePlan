@@ -73,10 +73,9 @@ priv fn pause_ms() -> u32 needs { collector.hook.Machinery } { (collector.hook.t
 
 /// Changes families, as many as can be in each stop, until all are done, we are out of patience, or somebody calls us off while we
 /// place them. Calls that are under way go on unseen; `prove` deals with them.
-priv fn swap(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group], publish: bool) needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
+priv fn swap(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group], publish: bool, mut crowd: collector.hook.Crowd) needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
     let since = Win.milliseconds()
     let told: u64 = 0
-    let crowd = collector.hook.Crowd.new()
     loop {
         collector.hook.swap_groups(mut hooks, mut groups, publish, mut crowd)
         let is_late = groups.any({ g => g.outcome == .TooLong })
@@ -85,7 +84,6 @@ priv fn swap(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group
         if !publish { pause(pause_ms().to_i64()) } else if Win.wait(Core.held(.Detach), pause_ms()) == 0 { break }
         for g in mut groups { if g.outcome == .TooLong { g.outcome = .Busy } }
     }
-    crowd.leave()
 }
 priv fn tell_late(mut told: u64) needs { Win, Core, collector.hook.Machinery } {
     if told != 0 && Win.milliseconds() - told < TELL_AGAIN_MS { return }
@@ -141,10 +139,10 @@ priv fn build_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) 
 
 /// Takes a family out again that can't stand whole. Nobody could tell what half a family sees, so if that fails the whole attach
 /// does. What it built stays until the DLL goes: it may have stood in the game for a moment, and a call may be in it still.
-priv fn take_back(mut hooks: [collector.hook.Hook], families: [u32]) needs { Win, Core, std.sys.Clock, collector.hook.Machinery } fails { Failure } {
+priv fn take_back(mut hooks: [collector.hook.Hook], families: [u32], mut crowd: collector.hook.Crowd) needs { Win, Core, std.sys.Clock, collector.hook.Machinery } fails { Failure } {
     if families.is_empty() { return }
     let groups = groups_of(families)?
-    swap(mut hooks, mut groups, false)
+    swap(mut hooks, mut groups, false, mut crowd)
     for i in 0..groups.len() {
         if groups[i].outcome != .Done { fail Failure { why: "${family_name(families[i])} rollback failed: its hooks can't be taken out again" } }
     }
@@ -182,7 +180,7 @@ priv fn has_duty(family: u32, duty: u32) -> bool needs { Core } {
 /// Places every family that can be placed. Those that see the game throw its world away lead: while one of them has to wait, no
 /// other is placed, so that no hook ever sees a world that nobody told of. So such a family has to be essential: if it can't be
 /// placed the attach ends, and nobody has waited for it in vain.
-priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Hook], mut refusals: Vec<Refusal>) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Fs, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure } {
+priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Hook], mut refusals: Vec<Refusal>, mut crowd: collector.hook.Crowd) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Fs, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure } {
     let functions = Functions.of(game_base()) catch { Unreadable {} => fail Failure { why: "the game's table of functions is unreadable" } }
     let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
     let game = Game { functions, ours }
@@ -208,17 +206,17 @@ priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Ho
     let placed = [family for family in built if Core.family_refused(family) == 0]
     let groups = groups_of(placed)?
     collector.hook.count_stops()
-    swap(mut hooks, mut groups, true)
+    swap(mut hooks, mut groups, true, mut crowd)
     tell_stops("hooks_placed")
     if groups.any({ g => g.outcome != .Done }) && is_cancelled(session.config) { fail Failure { why: "recording cancelled while hooks were placed" } }
     let out: Vec<u32> = []
     for i in 0..groups.len() { if groups[i].outcome != .Done { out.push(placed[i]) } }
-    take_back(mut hooks, out)?
+    take_back(mut hooks, out, mut crowd)?
     for i in 0..groups.len() {
         if groups[i].outcome != .Done { keep_out(placed[i], "publication", "the hooks can't be placed: ${outcome_name(groups[i].outcome)}", mut refusals)? }
     }
     let alone = [placed[i] for i in 0..groups.len() if groups[i].outcome == .Done && Core.family_refused(placed[i]) != 0]
-    take_back(mut hooks, alone)?
+    take_back(mut hooks, alone, mut crowd)?
 }
 
 /// When a family leaves the game: first the hour, so that none begins that we would count, and those that see the game throw its
@@ -230,8 +228,10 @@ pub fn take_out(mut hooks: [collector.hook.Hook], turn: u32) -> bool needs { Win
     rehearse(.Runtime)
     let families = [family for family in 0u32..Core.families() if turn_of(family) == turn && Core.family_is_there(family) != 0]
     let groups = groups_of(families) catch { Failure { .. } => return false }
+    let crowd = collector.hook.Crowd.new()
     collector.hook.count_stops()
-    swap(mut hooks, mut groups, false)
+    swap(mut hooks, mut groups, false, mut crowd)
+    crowd.leave()
     for i in 0..groups.len() {
         if groups[i].outcome != .Done { Core.stay(std.bytes.of_str("the hooks of ${family_name(families[i])} can't be taken out of the game: ${outcome_name(groups[i].outcome)}")) }
     }

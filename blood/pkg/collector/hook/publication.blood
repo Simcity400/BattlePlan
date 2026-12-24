@@ -508,6 +508,12 @@ priv fn Crowd.gather(mut c: Crowd, mut round: Round) -> bool needs { Windows, St
     round.windows_error = Windows.last_error()
     false
 }
+/// One of this crowd that sleeps since it was last looked at. A stop of ours wakes everybody, and on a full computer it takes a while until
+/// all have had their turn and sleep again: whoever looks at them right after it knows them by this.
+pub fn Crowd.sleeper(c: Crowd, id: u32) -> Option<Thread> needs { Windows } {
+    for i in 0..c.count { if c.threads[i].id == id && still_sleeps(c.threads[i]) { return .Some(c.threads[i]) } }
+    .None
+}
 pub fn Crowd.leave(mut c: Crowd) needs { Machinery } {
     for i in 0..c.count { let _ = Windows.close(c.threads[i].handle) }
     c.count = 0

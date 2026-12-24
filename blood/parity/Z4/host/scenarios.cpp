@@ -1163,7 +1163,6 @@ int wmain(int argc, wchar_t **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && !wcscmp(argv[1], L"inject")) return serve_injections((DWORD)_wtoi(argv[2]));
     if (argc == 4 && !wcscmp(argv[1], L"burn")) return burn((DWORD)_wtoi(argv[3]), (DWORD)_wtoi(argv[2]));
-    if (argc == 4 && !wcscmp(argv[1], L"hog")) return hog((DWORD)_wtoi(argv[3]), (DWORD)_wtoi(argv[2]));
     if (argc < 4) return 2;
     SetUnhandledExceptionFilter(crashed);
     dll = argv[1];
