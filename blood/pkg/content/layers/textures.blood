@@ -102,7 +102,7 @@ pub fn texture(layers: content.layers.Layers, name: [u8], decode: content.image.
             .Err(failure) => if failure.cause != .NotFound { fail failure.clone() }
             .Ok(bytes) => {
                 if bytes.len() > 16777216 { return .Err(.TooLarge { path, bytes: bytes.len() }) }
-                let decoded = try content.image.decode_texture(name, bytes, decode, max_texels)
+                let decoded = try content.image.decode_texture(name, move bytes, decode, max_texels)
                 return match move decoded {
                     .Ok(image) => .Ok(Texture { path, width: image.width, height: image.height, image })
                     .Err(refused) => .Err(match refused {

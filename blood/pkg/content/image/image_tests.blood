@@ -15,5 +15,5 @@ test "the size of a level counts whole blocks" {
 
 test "a file that is cut is refused" {
     assert (try decode_tga(b"\0\0\x02")) is .Err(_)
-    assert (try decode_texture("a.dds", b"DDS ", Decode { force_pow2_textures: false }, .None)) is .Err(_)
+    assert (try decode_texture("a.dds", b"DDS ".to_vec(), Decode { force_pow2_textures: false }, .None)) is .Err(_)
 }
