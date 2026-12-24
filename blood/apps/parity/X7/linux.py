@@ -6,7 +6,7 @@ xdotool, and prints what differs: `keys` compares every event, `shapes` what the
 `place` where a window opens that names no place, `hold` how far a held pointer was pulled, `methods` when an input method may write,
 `copy` what another program is given when it pastes a file. `wayland` drags the window and turns the wheel under weston, `scroll`
 strokes a touchpad under sway while other devices come and go, `fingers` touches the window there. `cursors` and `shapes of cursors` are the looks of the pointer on X11 and on Wayland.
-`proxies` and `fetch` are the downloads, as in compare.py.
+`pick` is what the file dialogs and the message box ask of zenity. `proxies` and `fetch` are the downloads, as in compare.py.
 Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip, weston and sway.
 """
 import ctypes
@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 
+import asked
 import fetch
 import proxies
 import seat
@@ -32,7 +33,7 @@ WITHOUT_RUST = {
     "cursors": ["(no name)" if name in ("wait", "progress") else name for name, _ in source.CURSORS], "shapes of cursors": [str(number) for _, number in source.CURSORS],
     "wayland": MOVED, "methods": source.METHODS,
     "scroll": [line for scale in (1, 2) for line in (f"at a scale of {scale}, pointer inside: True", *source.SCROLLED, *source.CAME_AND_WENT)],
-    "fingers": source.TOUCHED * 2,
+    "fingers": source.TOUCHED * 2, "pick": asked.WANTED,
 }
 KEYS = """
 say pointer
@@ -526,7 +527,7 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("fingers", fingers), ("cursors", cursors), ("shapes of cursors", cursor_shapes), ("proxies", settings), ("fetch", None)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("fingers", fingers), ("cursors", cursors), ("shapes of cursors", cursor_shapes), ("pick", asked.ask), ("proxies", settings), ("fetch", None)]:
             if wanted and name not in wanted:
                 continue
             if name == "fetch":

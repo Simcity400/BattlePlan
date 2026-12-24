@@ -7,8 +7,9 @@ crates/window-oracle in a checkout of the reference commit and build it there.
   python compare.py x7.exe window-oracle.exe WORK [CASE ..]       Windows; nothing appears and nothing of the user's is touched
   python3 linux.py x7 window-oracle WORK [CASE ..]                Linux: Xvfb with openbox, weston, sway, the cursors of Adwaita
 
-No program can play a finger or a pen without giving it to the whole computer. So on Windows both programs ask functions of ours what
-such a message means (oracle/src/hand.c), and on Wayland seat.py stands between the program and the compositor.
+No program can play a finger, a pen, a drag from the file manager or an input method without giving it to the whole computer. So on
+Windows both programs ask functions of ours what such a message means (oracle/src/hand.c), and on Wayland seat.py stands between the
+program and the compositor. On Linux a program of ours stands in for zenity (asked.py).
 
 A held pointer on Windows (`hold`) is never asked of the Rust program: Windows has one pointer for all desktops, so it would hold
 that of whoever sits at the computer. There, and where the Rust test program has no window (Wayland) or no such step (`methods`),
@@ -53,7 +54,12 @@ what = "every event of a script of keys, locks, pointer, buttons, wheel and clip
 [[case]]
 name = "fingers"
 kind = "vectors"
-what = "fingers and a pen, alone and together, as the messages of Windows tell of them; on Linux under Wayland fingers alone, at two scales"
+what = "fingers and a pen, alone and together, as the messages of Windows tell of them, and files dropped on the window; on Linux under Wayland fingers alone, at two scales"
+
+[[case]]
+name = "composing"
+kind = "vectors"
+what = "Windows: what an input method holds, changes, finishes, takes back and says too late, and the keys it takes"
 
 [[case]]
 name = "theme"
@@ -128,7 +134,7 @@ what = "what another program is given when it pastes a file, a folder, an odd pa
 [[case]]
 name = "pick"
 kind = "vectors"
-what = "file dialogs: what they show and what each answer gives, 9 of them"
+what = "file dialogs: what they show and what each answer gives, 9 of them; on Linux what zenity is asked and what comes of its answer, 6 and the message box"
 
 [[case]]
 name = "alert"
