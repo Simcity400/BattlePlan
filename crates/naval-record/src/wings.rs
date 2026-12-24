@@ -185,9 +185,10 @@ impl Hangar<'_> {
                 let mut stats = [0; 9];
                 let mut unhelped: BTreeMap<String, i64> = BTreeMap::new();
                 for &(plane, amount) in &planes {
+                    let part = amount * SCALE / all;
                     let made = built.entry((plane.id, sent)).or_insert_with(|| works.as_ref()?.build(held, plane.id, sent, notes)).as_ref();
                     for (name, value) in made.into_iter().flat_map(|made| &made.unhelped) {
-                        *unhelped.entry(name.clone()).or_default() += value * amount;
+                        *unhelped.entry(name.clone()).or_default() += value * part / SCALE;
                     }
                     let made = made.map(|made| {
                         let AirGroup { strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty, .. } = made;
@@ -200,12 +201,11 @@ impl Hangar<'_> {
                         if value.is_none() {
                             notes.add("Some planes' stats are neither in the recording nor in these files, so those stats are zero.");
                         }
-                        *sum += value.unwrap_or_default() * amount;
+                        *sum += value.unwrap_or_default() * part / SCALE;
                     }
                 }
-                let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty] =
-                    stats.map(|sum| sum / all);
-                unhelped.values_mut().for_each(|sum| *sum /= all);
+                let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty] = stats;
+                let [air_attack, air_defence, speed] = reaching.as_ref().and_then(|reaching| reaching.stats).unwrap_or([air_attack, air_defence, speed]);
                 let name = recorded(&wing.name).and_then(|name| text(&name)).or_else(|| held.design_name(most));
                 flown.entry(slot).or_default().push(AirGroup {
                     name: name.unwrap_or_else(|| "Unnamed air wing".into()),

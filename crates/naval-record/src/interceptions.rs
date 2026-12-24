@@ -53,6 +53,7 @@ impl Entry {
 }
 
 pub struct Reaching {
+    pub stats: Option<[i64; 3]>,
     pub let_in: i64,
     pub through: i64,
     pub intercepted: Vec<setup::Interception>,
@@ -71,14 +72,20 @@ pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u6
     let read = source.reader.spread(hours.iter().copied().collect(), |hour| {
         let generation = Generation::new(0);
         let mut batch = source.reader.batch(&generation);
-        let asked = batch.rows(&At { revision: source.reader.revision(), line: source.line.id, hour }, &[TableId::from(Table::AirMissionInputs)]);
+        let asked = batch.rows(&At { revision: source.reader.revision(), line: source.line.id, hour }, &[Table::AirMissionInputs, Table::AirWings].map(TableId::from));
         let read = batch.run(None).take(asked)?;
         let rows = rows::<tables::AirMissionInputs>(&read);
         let stopped = rows.iter().filter_map(|row| Some((row.wing, Disrupted::of(row)?)));
-        let told = |row: &AirMissionInputRow| recorded(&row.current_type).is_none_or(|mission| mission & NAVAL_STRIKES != 0);
-        let striking = rows.iter().filter(|row| raids.contains(&row.wing) && told(row));
-        let idle = rows.iter().filter(|row| aboard.contains(&row.wing) && !told(row));
-        Ok::<_, Refusal>((hour, stopped.collect::<Vec<_>>(), striking.map(|row| row.wing).collect::<Vec<_>>(), idle.map(|row| row.wing).collect::<Vec<_>>()))
+        let ordered = |held: Option<u32>| held.map(|mission| mission & NAVAL_STRIKES != 0);
+        let wings = crate::hour::rows::<tables::AirWings>(&read).iter();
+        let mut strikes: BTreeMap<u64, Option<bool>> = wings.map(|row| (row.id, ordered(recorded(&row.fuel_current_type).map(i32::cast_unsigned)))).collect();
+        for row in rows {
+            let told = strikes.entry(row.wing).or_default();
+            *told = ordered(recorded(&row.current_type)).or(*told);
+        }
+        let sent = |wings: &BTreeSet<u64>, unless: bool| -> Vec<u64> { wings.iter().filter(|wing| strikes.get(wing).is_some_and(|held| held.unwrap_or(true) != unless)).copied().collect() };
+        let (striking, idle) = (sent(raids, false), sent(aboard, true));
+        Ok::<_, Refusal>((hour, stopped.collect::<Vec<_>>(), striking, idle))
     });
     let mut found = Interceptions { hours, ..Interceptions::default() };
     for stopped in read {
@@ -131,6 +138,7 @@ impl Interceptions {
             intercepted.push(setup::Interception { hour, disruption, attack, defence, night, weather, places, free });
         }
         let [let_in, through] = shares.map(|sum| i64::try_from(intercepted.len()).ok().filter(|&count| count > 0).map_or(SCALE, |count| sum / count));
-        Some(Reaching { let_in, through, intercepted })
+        let stats = stopped.range(from..).next().map(|(_, met)| met.stats);
+        Some(Reaching { stats, let_in, through, intercepted })
     }
 }
