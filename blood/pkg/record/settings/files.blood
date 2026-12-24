@@ -1,0 +1,71 @@
+/// Writing a file of the program so that nobody ever sees half of it.
+namespace record.settings
+
+/// Puts `bytes` in the place of the file. Whoever calls has leave to change something.
+pub fn replace_file(_leave: Receipt, path: str, bytes: [u8]) -> Applied<()> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    make_folder_of(path)?
+    let staged = sys.places.stage_path(path)
+    replace_at(staged, path, bytes)?
+}
+/// The same by way of a file of the caller's choice, which must not be there yet.
+pub fn replace_at(staged: str, path: str, bytes: [u8]) -> Applied<()> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    write_new(staged, bytes)?
+    errdefer remove_quietly(staged)
+    let placed = sys.places.replace(staged, path) catch { refused => fail refused_by(refused) }
+    Applied.new((), placed)
+}
+fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail told_by(path, refused) }
+    let written = try std.sys.Fs.write_all(file, bytes)
+    std.sys.Fs.close_quiet(move file)
+    if written is .Err(refused) {
+        remove_quietly(path)
+        fail told_by(path, refused)
+    }
+}
+fn remove_quietly(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// Puts a finished file in the place of another. The finished one is gone afterwards, whatever happens.
+pub fn replace_staged(_leave: Receipt, staged: str, path: str) -> Applied<()> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    if is_same_file(staged, path) { fail invalid("$path is both the staged file and its destination") }
+    make_folder_of(path)?
+    errdefer remove_quietly(staged)
+    let placed = sys.places.replace(staged, path) catch { refused => fail refused_by(refused) }
+    Applied.new((), placed)
+}
+priv fn is_same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if same_path(a, b) { return true }
+    let (first, second) = (try std.path.resolve(a), try std.path.resolve(b))
+    if first is .Ok(own) && second is .Ok(other) { own == other } else { false }
+}
+/// Puts a finished file at `preferred`, or beside it with a number when something stands there. Gives the path it got.
+pub fn publish_distinct(_leave: Receipt, staged: str, preferred: str) -> Applied<str> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    make_folder_of(preferred)?
+    sys.places.sync(staged) catch { refused => fail refused_by(refused) }
+    let name = game.text.path_name(preferred)
+    let folder = preferred[..preferred.len() - name.len()]
+    let dot = last_dot(name)
+    let attempt: u64 = 0
+    loop {
+        let path = if attempt == 0 { preferred.clone() } else { "$folder${name[..dot]} ($attempt)${name[dot..]}" }
+        let placed = try sys.places.rename_new(staged, path)
+        match placed {
+            .Ok(done) => {
+                let answer = done
+                if std.os.target() is .Windows && done.unconfirmed.is_none() { if (try sys.places.sync(path)) is .Err(refused) { answer.unconfirmed = .Some(refused) } }
+                return Applied.new(path, answer)
+            }
+            .Err(refused) => if !refused.is_taken() { fail refused_by(refused) }
+        }
+        attempt += 1
+    }
+}
+/// Where the extension of a file name begins, or its end.
+fn last_dot(name: str) -> u64 {
+    let at = name.len()
+    while at > 1 {
+        at -= 1
+        if name.byte(at) == '.' { return at }
+    }
+    name.len()
+}

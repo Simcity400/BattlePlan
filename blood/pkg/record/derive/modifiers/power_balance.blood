@@ -1,0 +1,35 @@
+/// The hover of a balance of power: which sources move a modifier.
+namespace record.derive.modifiers
+
+@derive(Eq)
+pub struct NamedValue { pub name: str, pub raw: i64 }
+/// Something that carries modifiers. An auxiliary one is listed even when none of them counts.
+@derive(Eq)
+pub struct PowerSource { pub name: Vec<u8>, pub auxiliary: bool, pub values: Vec<NamedValue> }
+
+/// The tree for the modifier `key`: a root and one leaf for each source that has something to show.
+pub fn power_balance_tree(key: u32, sources: [PowerSource], registry: Registry) -> Vec<game.values.modifier_breakdown.Node> fails { record.Invalid } {
+    let definition = registry.indexed(key)?
+    let nodes: Vec<game.values.modifier_breakdown.Node> = [game.values.modifier_breakdown.Node { children: 0, value: 0, name: [] }]
+    for source in sources {
+        if !shows(source, registry)? { continue }
+        let value: i64 = 0
+        for one in source.values { if registry.named(one.name)?.index == key { value = registry.effective(definition, one.raw)? } }
+        nodes.push(game.values.modifier_breakdown.Node { children: 0, value, name: source.name.clone() })
+    }
+    if nodes.len() - 1 > std.u32.MAX.to_u64() { fail record.Invalid { why: "power balance source count exceeds the tree's child count" } }
+    nodes[0].children = (nodes.len() - 1).to_u32()
+    nodes
+}
+priv fn shows(source: PowerSource, registry: Registry) -> bool fails { record.Invalid } {
+    if source.auxiliary { return true }
+    for one in source.values { if registry.eligible(registry.named(one.name)?)? { return true } }
+    false
+}
+/// Whether the tree that the recorder saw is the one worked out. A root with leaves may differ in its sum.
+pub fn witness_matches(witness: [game.values.modifier_breakdown.Node], worked_out: [game.values.modifier_breakdown.Node]) -> bool {
+    if witness.is_empty() || worked_out.is_empty() || witness.len() != worked_out.len() || witness[0].children != worked_out[0].children { return false }
+    if witness[0].children == 0 && witness[0].value != worked_out[0].value { return false }
+    for at in 1..witness.len() { if witness[at] != worked_out[at] { return false } }
+    true
+}
