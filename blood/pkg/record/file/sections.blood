@@ -23,10 +23,13 @@ priv enum Section {
 pub fn Shelf.empty() -> Shelf { Shelf { extents: [], held: [] } }
 
 /// A thread that reads keeps some two million bytes for itself from then on, so another one has to be worth that: it has this much to unpack.
-priv const WORTH_A_READER: u64 = 1_250_000
+priv const WORTH_A_READER: u64 = 2_000_000
+
+/// Even a small campaign opens later than in the Rust app with fewer than these.
+priv const LEAST_READERS: u64 = 3
 
 /// How many threads read `raw` bytes in `jobs` pieces.
-pub fn readers_for(raw: u64, jobs: u64) -> u64 needs { std.tasks.Tasks } { std.num.min(std.num.min(raw / WORTH_A_READER + 1, std.num.max(jobs, 1)), std.tasks.Tasks.width()) }
+pub fn readers_for(raw: u64, jobs: u64) -> u64 needs { std.tasks.Tasks } { std.num.min(std.num.min(raw / WORTH_A_READER + LEAST_READERS, std.num.max(jobs, 1)), std.tasks.Tasks.width()) }
 
 /// How many raw bytes are worth handing to another thread.
 const WORTH_A_JOB: u64 = 131_072
