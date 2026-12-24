@@ -72,15 +72,6 @@ pub fn take_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid
     .Some(take_i32(bytes, mut at)?)
 }
 
-/// The number in a cell of a row in the type of its table. A cell that the row can't tell of refuses it in the row's words.
-pub fn number_or_refuse(rows: record.columnar.table.Table, slot: u64, column: u64) -> i64 fails { record.Invalid } {
-    match rows.value(slot, column) {
-        .Number(held) => held
-        .Missing => 0
-        _ => fail record.Invalid { why: "uncatalogued absent row field" }
-    }
-}
-
 /// The slot that a number leads to, 0 like any other.
 pub fn Countries.linked(own: Countries, raw: u32) -> Option<u32> { own.links.lookup(raw) }
 

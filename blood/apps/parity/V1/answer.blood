@@ -3,7 +3,9 @@ namespace parity_v1
 
 struct Show { table: str, from: i32, to: i32 }
 
-struct Told { out: std.bytes.Bytes, hours: u64, lines: u64 }
+/// `times`: a line with the names of the writers, then one for each hour with the nanoseconds that each took, how often the
+/// hour asked for memory, and how many bytes.
+struct Told { out: std.bytes.Bytes, hours: u64, lines: u64, times: std.bytes.Bytes }
 
 /// A case, read step by step.
 linear struct Steps { file: std.os.Fd, at: u64 }
@@ -220,6 +222,8 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
     let out = std.bytes.Bytes.new()
     let texts: Vec<Vec<u8>> = []
     let (branch, failed, hours) = (0u64, false, 0u64)
+    let times = std.bytes.Bytes.new()
+    for (name, _) in writers.spent() { times.push_str("$name ") }
     let last: Map<u16, str> = Map.new()
     loop {
         let (kind, bytes) = steps.next()?
@@ -262,7 +266,14 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
         store.settle()?
         hours += 1
         let is_first = store.is_first()
+        let before = writers.spent()
+        let (blocks, bytes) = (std.perf.heap_allocs(), std.perf.heap_bytes())
         let ended = try writers.hour(branch, hour, is_first, mut store)
+        let (more, larger) = (std.perf.heap_allocs() - blocks, std.perf.heap_bytes() - bytes)
+        times.push_str("\n$hour")
+        let after = writers.spent()
+        for at in 0..after.len() { times.push_str(" ${after[at].1 - before[at].1}") }
+        times.push_str(" $more $larger")
         if ended is .Err(refused) {
             out.push_str("$hour FAILED ${refused.why}\n")
             failed = true
@@ -283,7 +294,7 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
     }
     let lines: u64 = 0
     for byte in out.view_of() { if byte == '\n' { lines += 1 } }
-    Told { out, hours, lines }
+    Told { out, hours, lines, times }
 }
 
 /// The store as a recorder has it that goes on after a restart: the rows, and the texts of the journal.

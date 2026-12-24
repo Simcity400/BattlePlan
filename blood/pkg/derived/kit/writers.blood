@@ -9,6 +9,8 @@ struct Entry<W> {
     withheld: Option<str>
     /// Whether it ran in the last hour, or had nothing to do.
     ran: bool
+    /// The nanoseconds that its hours took since it was made.
+    spent: u64
 }
 
 pub struct Writers<W> {
@@ -23,7 +25,7 @@ pub fn Writers.new<W: Writer>(move writers: Vec<W>) -> Writers<W> {
     let entries: Vec<Entry<W>> = Vec.with_capacity(writers.len())
     for writer in move writers {
         let plan = Writer.plan(writer)
-        entries.push(Entry { writer, plan, withheld: .None, ran: false })
+        entries.push(Entry { writer, plan, withheld: .None, ran: false, spent: 0 })
     }
     Writers { entries, names: Names.new(), checked: false, definitions: Definitions.unpacked() }
 }
@@ -111,8 +113,15 @@ priv fn Writers.prepare<W: Writer>(mut writers: Writers<W>, mut store: record.co
 /// Runs the writers for an hour whose rows are in the store. `first` is whether the run begins with it.
 pub fn Writers.hour<W: Writer>(mut writers: Writers<W>, branch: u64, hour: i32, first: bool, mut store: record.columnar.store.Store) needs { codec.zstd.Library } fails { record.Invalid } {
     if !writers.checked { writers.prepare(mut store)? }
-    for entry in mut writers.entries { entry.run(mut writers.names, writers.definitions, branch, hour, first, mut store)? }
+    for entry in mut writers.entries {
+        let began = std.perf.now_ns()
+        entry.run(mut writers.names, writers.definitions, branch, hour, first, mut store)?
+        entry.spent += std.perf.now_ns() - began
+    }
 }
+
+/// How many nanoseconds the hours took each writer so far, by its name.
+pub fn Writers.spent<W: Writer>(writers: Writers<W>) -> Vec<(str, u64)> { [(entry.plan.name.clone(), entry.spent) for entry in writers.entries] }
 
 /// What a writer leaves for the store.
 priv struct Made {

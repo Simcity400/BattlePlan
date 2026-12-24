@@ -297,7 +297,7 @@ pub fn check_event_feed_history(row: EventFeedHistoryRow) fails { record.Invalid
         fail record.Invalid { why: "Event feed history identity or order differs" }
     }
     for i in 0..row.events.list.len() {
-        let event = row.events.list[i]
+        let event: view EventFeedEvent = row.events.list[i]
         if i != 0 && event.sequence <= row.events.list[i - 1].sequence {
             fail record.Invalid { why: "Event feed history identity or order differs" }
         }
@@ -330,7 +330,7 @@ priv fn check_script(row: EventFeedHistoryRow, source: EventFeedSource, script: 
         fail record.Invalid { why: "Event feed script arena span differs" }
     }
     for i in script.scope_start.to_u64()..scope_end {
-        let scope = row.script_scopes[i].clone()
+        let scope: view record.tables.base.EventFeedScope = row.script_scopes[i]
         for binding in scope.bindings { if binding >= script.scope_len { fail record.Invalid { why: "Event feed scope binding is outside its occurrence" } } }
         if (scope.country_id.is_some() && (scope.country.to_i32() <= 0 || !scope.country_attempted)) || (scope.country_names.is_some() && scope.country_id.is_none()) {
             fail record.Invalid { why: "Event feed scope identity has no country" }

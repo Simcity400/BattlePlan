@@ -398,8 +398,10 @@ priv fn EquipmentLosses.tell_ships(mut writer: EquipmentLosses, hour: derived.ki
     writer.listed = .Some(listed)
 }
 
-priv const CONVOYS: u64 = derived.kit.column(.SunkConvoys, "convoys")
-priv const LENT: u64 = derived.kit.column(.LendLeaseEquipment, "amount_raw")
+priv const CONVOY_COUNT: u64 = derived.kit.columns(.SunkConvoys, "convoys")
+priv const CONVOYS: derived.kit.NumberColumn = derived.kit.number_column(.SunkConvoys, "convoys")
+priv const LENT_AMOUNT: u64 = derived.kit.columns(.LendLeaseEquipment, "amount_raw")
+priv const LENT: derived.kit.NumberColumn = derived.kit.number_column(.LendLeaseEquipment, "amount_raw")
 
 /// Counts the convoys that were sunk since the last hour.
 priv fn EquipmentLosses.count_convoys(mut writer: EquipmentLosses, hour: derived.kit.Hour, whole: bool, mut pending: PendingLosses) fails { record.Invalid } {
@@ -407,7 +409,7 @@ priv fn EquipmentLosses.count_convoys(mut writer: EquipmentLosses, hour: derived
     let rows = hour.table(.SunkConvoys)
     if !writer.has_convoys {
         writer.convoys.clear()
-        for slot in derived.kit.slots_of(rows) { let _ = writer.convoys.put(rows.key(slot), derived.kit.number_or_refuse(rows, slot, CONVOYS)?.to_i32()) }
+        for slot in derived.kit.slots_of(rows) { let _ = writer.convoys.put(rows.key(slot), CONVOYS.of(rows, slot)?.to_i32()) }
         writer.has_convoys = true
         writer.since.convoys_from = .Some(hour.hour)
         return
@@ -418,11 +420,11 @@ priv fn EquipmentLosses.count_convoys(mut writer: EquipmentLosses, hour: derived
         slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
     } else {
         for gone in hour.changes(.SunkConvoys).deleted { let _ = writer.convoys.remove(gone.key) }
-        slots = hour.written_rows(.SunkConvoys, 1u64 << CONVOYS)
+        slots = hour.written_rows(.SunkConvoys, CONVOY_COUNT)
     }
     for slot in slots {
         let key = rows.key(slot.to_u64())
-        let count = derived.kit.number_or_refuse(rows, slot.to_u64(), CONVOYS)?.to_i32()
+        let count = CONVOYS.of(rows, slot.to_u64())?.to_i32()
         let last = writer.convoys.replace(key, count) ?? 0
         let has_fallen = count < last
         let amount = if has_fallen { count } else { count.wrapping_sub(last) }
@@ -452,7 +454,7 @@ priv fn EquipmentLosses.count_lent(mut writer: EquipmentLosses, hour: derived.ki
     if !writer.has_lent {
         if !is_read { return }
         writer.lent.clear()
-        for slot in derived.kit.slots_of(rows) { let _ = writer.lent.put(rows.key(slot), derived.kit.number_or_refuse(rows, slot, LENT)?) }
+        for slot in derived.kit.slots_of(rows) { let _ = writer.lent.put(rows.key(slot), LENT.of(rows, slot)?) }
         writer.has_lent = true
         writer.lend_read = .Some(hour.hour)
         writer.since.lend_from = .Some(hour.hour)
@@ -466,7 +468,7 @@ priv fn EquipmentLosses.count_lent(mut writer: EquipmentLosses, hour: derived.ki
         slots = [slot.to_u32() for slot in derived.kit.slots_of(rows)]
     } else {
         for one in hour.changes(.LendLeaseEquipment).deleted { gone.push(one.key) }
-        slots = hour.written_rows(.LendLeaseEquipment, 1u64 << LENT)
+        slots = hour.written_rows(.LendLeaseEquipment, LENT_AMOUNT)
     }
     let ended: Set<uint.U128> = Set.new()
     for key in gone {
@@ -478,7 +480,7 @@ priv fn EquipmentLosses.count_lent(mut writer: EquipmentLosses, hour: derived.ki
     }
     for own in slots {
         let key = rows.key(own.to_u64())
-        let amount = derived.kit.number_or_refuse(rows, own.to_u64(), LENT)?
+        let amount = LENT.of(rows, own.to_u64())?
         let last = writer.lent.replace(key, amount) ?? 0
         let source = lend_source((key.low_u64() >> 32).to_u8())?
         let giver = key.shr(72).low_u64().to_u32()
@@ -560,8 +562,8 @@ impl derived.kit.Writer for EquipmentLosses {
                 derived.kit.Read { table: .EquipmentDestruction, columns: derived.kit.EVERY_COLUMN, watch: .EveryRead, required: false }
                 derived.kit.Read { table: .CombatLogEquipment, columns: 1u64 << LINE_AMOUNT, watch: .Dropped, required: false }
                 derived.kit.Read { table: .SunkShips, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
-                derived.kit.Read { table: .SunkConvoys, columns: 1u64 << CONVOYS, watch: .Changed, required: false }
-                derived.kit.Read { table: .LendLeaseEquipment, columns: 1u64 << LENT, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .SunkConvoys, columns: CONVOY_COUNT, watch: .Changed, required: false }
+                derived.kit.Read { table: .LendLeaseEquipment, columns: LENT_AMOUNT, watch: .EveryRead, required: false }
                 derived.kit.Read { table: .DivisionCensus, columns: CENSUS, watch: .Changed, required: false }
                 derived.kit.Read { table: .CombatLogState, columns: LOG_STATE, watch: .Changed, required: false }
                 derived.kit.Read { table: .CombatLogMonths, columns: 1u64 << MONTH_DATE, watch: .Changed, required: false }

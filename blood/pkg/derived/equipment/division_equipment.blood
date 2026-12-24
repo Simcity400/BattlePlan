@@ -3,13 +3,16 @@ namespace derived.equipment
 
 priv const EQUIPPED_DIVISION: u64 = derived.kit.columns(.Divisions, "roster_owner expeditionary_owner template hit_points reveal_skip")
 priv const POOL: u64 = derived.kit.columns(.DivisionEquipment, "variant_handle amount_raw")
-priv const NEW_POOL: u64 = derived.kit.columns(.NewDivisionEquipment, "variant_handle amount_raw")
-priv const POOL_DESIGN: u64 = derived.kit.column(.DivisionEquipment, "variant_handle")
-priv const POOL_AMOUNT: u64 = derived.kit.column(.DivisionEquipment, "amount_raw")
-priv const NEW_POOL_DESIGN: u64 = derived.kit.column(.NewDivisionEquipment, "variant_handle")
-priv const NEW_POOL_AMOUNT: u64 = derived.kit.column(.NewDivisionEquipment, "amount_raw")
+priv const LISTED_BY: derived.kit.NumberColumn = derived.kit.number_column(.Divisions, "roster_owner")
+priv const LENT_BY: derived.kit.NumberColumn = derived.kit.number_column(.Divisions, "expeditionary_owner")
+priv const TEMPLATE: derived.kit.NumberColumn = derived.kit.number_column(.Divisions, "template")
+priv const HIT_POINTS: derived.kit.NumberColumn = derived.kit.number_column(.Divisions, "hit_points")
+priv const HIDDEN: derived.kit.NumberColumn = derived.kit.number_column(.Divisions, "reveal_skip")
 priv const DIVISION_MEN: u64 = derived.kit.columns(.DivisionLandInputs, "manpower")
+priv const MEN: u64 = derived.kit.column(.DivisionLandInputs, "manpower")
 priv const PANEL: u64 = derived.kit.columns(.DivisionPanelStats, "panel_stats[0] status_maxima[0]")
+priv const SHOWN_MAXIMUM: derived.kit.NumberColumn = derived.kit.number_column(.DivisionPanelStats, "panel_stats[0]")
+priv const FULL_MAXIMUM: derived.kit.NumberColumn = derived.kit.number_column(.DivisionPanelStats, "status_maxima[0]")
 priv const WORDS: u64 = derived.kit.columns(.LexicalTokens, "literal")
 
 /// Which tables the hour has whole.
@@ -55,6 +58,59 @@ priv struct EquippedDivision {
     is_counted: bool
 }
 
+/// A row of a division's equipment: a design, its kind and how much there is. `is_broken` is one that lacks a number.
+@derive(Copy)
+priv struct PoolEntry { ordinal: u32, is_broken: bool, handle: u64, kind: u64, design: u64, amount: i64 }
+
+/// By kind and design, as the sums have them.
+priv fn PoolEntry.compare(own: PoolEntry, other: PoolEntry) -> Ordering { own.kind.cmp(other.kind).then(own.design.cmp(other.design)).then(own.ordinal.cmp(other.ordinal)) }
+
+/// One of the two tables that say what equipment divisions have. Both have the same columns.
+priv struct PoolSource { table: record.tables.Table, design: derived.kit.NumberColumn, amount: derived.kit.NumberColumn }
+
+priv const DAILY: PoolSource = PoolSource { table: .DivisionEquipment, design: derived.kit.number_column(.DivisionEquipment, "variant_handle"), amount: derived.kit.number_column(.DivisionEquipment, "amount_raw") }
+priv const FRESH: PoolSource = PoolSource { table: .NewDivisionEquipment, design: derived.kit.number_column(.NewDivisionEquipment, "variant_handle"), amount: derived.kit.number_column(.NewDivisionEquipment, "amount_raw") }
+
+priv fn read_entry(rows: record.columnar.table.Table, slot: u64, source: PoolSource, definitions: record.columnar.table.Table) -> PoolEntry {
+    let ordinal = rows.key(slot).low_u64().to_u32()
+    let (design, amount) = (try source.design.of(rows, slot), try source.amount.of(rows, slot))
+    if design is .Ok(number) && amount is .Ok(held) {
+        let handle = number.to_u64()
+        return PoolEntry { ordinal, is_broken: false, handle, kind: kind_of_design(definitions, handle), design: code_of_design(handle), amount: held }
+    }
+    PoolEntry { ordinal, is_broken: true, handle: 0, kind: 0, design: 0, amount: 0 }
+}
+
+/// The number of a design as the tables' keys hold it.
+priv fn code_of_design(handle: u64) -> u64 { if record.tables.derived.EquipmentLossTotalRow.variant_id(handle) is .Some(own) { known_code(own) } else { 0 } }
+
+priv fn drop_entry(mut held: Vec<PoolEntry>, ordinal: u32) { if held.find_index({ one => one.ordinal == ordinal }) is .Some(at) { let _ = held.try_remove(at) } }
+
+priv fn put_entry(mut held: Vec<PoolEntry>, entry: PoolEntry) {
+    if held.find_index({ one => one.ordinal == entry.ordinal }) is .Some(at) {
+        if held[at].kind == entry.kind && held[at].design == entry.design {
+            held[at] = entry
+            return
+        }
+        let _ = held.try_remove(at)
+    }
+    let place = held.view_of().partition_point({ one => one.compare(entry) == .Less })
+    let _ = try held.insert(place, entry)
+}
+
+/// Looks up the kinds of the designs again.
+priv fn rename_kinds(definitions: record.columnar.table.Table, mut pools: Map<u64, Vec<PoolEntry>>) {
+    pools.for_each_mut { _, mut held =>
+        let has_moved = false
+        for at in 0..held.len() {
+            let kind = if held[at].is_broken { 0u64 } else { kind_of_design(definitions, held[at].handle) }
+            if kind != held[at].kind { has_moved = true }
+            held[at].kind = kind
+        }
+        if has_moved { held.sort_by { a, b => a.compare(b) } }
+    }
+}
+
 /// A division with what it added to the sums, if it counts.
 priv struct Placed { division: EquippedDivision, equipped: Option<Equipped>, numbers: DivisionNumbers }
 
@@ -65,6 +121,8 @@ priv struct UsedTemplate { needed: TemplateNeed, users: i64 }
 @derive(Copy)
 priv struct NumberEdit { division: Option<EquippedDivision>, has_panel: bool, has_men: bool }
 
+priv const NO_EDIT: NumberEdit = NumberEdit { division: .None, has_panel: false, has_men: false }
+
 pub struct DivisionEquipment {
     rebuild: bool
     known: Known
@@ -74,93 +132,85 @@ pub struct DivisionEquipment {
     battalions: BattalionNeeds
     divisions: Map<u64, Placed>
     templates: Map<u64, UsedTemplate>
-    /// The places of each division's equipment in the table that is read once a day, and in that of new divisions.
-    pool: Map<u64, Vec<u32>>
-    new_pool: Map<u64, Vec<u32>>
+    /// The equipment of each division in the table that is read once a day, and in that of new divisions.
+    pool: Map<u64, Vec<PoolEntry>>
+    new_pool: Map<u64, Vec<PoolEntry>>
     stock: KindStock
     sums: EquipmentSums
+    /// What a division has that has nothing.
+    nothing: Vec<PoolEntry>
 }
 
 pub fn DivisionEquipment.new() -> DivisionEquipment {
-    DivisionEquipment { rebuild: false, known: NOTHING_KNOWN, links: Map.new(), countries: Set.new(), battalions: BattalionNeeds.new(), divisions: Map.new(), templates: Map.new(), pool: Map.new(), new_pool: Map.new(), stock: KindStock.new(), sums: EquipmentSums.new() }
+    DivisionEquipment { rebuild: false, known: NOTHING_KNOWN, links: Map.new(), countries: Set.new(), battalions: BattalionNeeds.new(), divisions: Map.new(), templates: Map.new(), pool: Map.new(), new_pool: Map.new(), stock: KindStock.new(), sums: EquipmentSums.new(), nothing: [] }
 }
 
 priv fn read_equipped(hour: derived.kit.Hour, slot: u64) -> (u64, EquippedDivision) fails { record.Invalid } {
-    let row = hour.row<record.tables.domains.land.DivisionRow>(hour.table(.Divisions), slot, EQUIPPED_DIVISION)?
-    (row.id, EquippedDivision { raw: [record.tables.country.owner(row), row.roster_owner], template: row.template, hit_points: row.hit_points, is_counted: row.reveal_skip == 0 })
+    let rows = hour.table(.Divisions)
+    let host = LISTED_BY.of(rows, slot)?.to_u32()
+    let lender = LENT_BY.of(rows, slot)?.to_u32()
+    let template = TEMPLATE.of(rows, slot)?.to_u64()
+    (rows.key(slot).low_u64(), EquippedDivision { raw: [if lender.to_i32() > 0 { lender } else { host }, host], template, hit_points: HIT_POINTS.of(rows, slot)?, is_counted: HIDDEN.of(rows, slot)? == 0 })
 }
 
 priv fn read_division_men(hour: derived.kit.Hour, id: u64) -> Option<i64> fails { record.Invalid } {
-    let .Some(row) = hour.row_of<record.tables.domains.land.DivisionLandInputsRow>(hour.table(.DivisionLandInputs), uint.U128.from_u64(id), DIVISION_MEN)? else { return .None }
+    let rows = hour.table(.DivisionLandInputs)
+    let slot = rows.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { return .None }
+    let parts: Vec<record.tables.domains.land.DivisionManpowerContributor> = derived.kit.nested_cell(rows, slot, MEN)?
     let sum: i32 = 0
-    for part in row.manpower { sum = sum.wrapping_add(part.amount) }
+    for part in parts { sum = sum.wrapping_add(part.amount) }
     .Some(sum.to_i64())
 }
 
 priv fn read_maximum(hour: derived.kit.Hour, id: u64) -> Option<i64> fails { record.Invalid } {
-    if hour.row_of<record.tables.domains.land.DivisionPanelStatsRow>(hour.table(.DivisionPanelStats), uint.U128.from_u64(id), PANEL)? is .Some(row) { row.maximum_hit_points() } else { .None }
+    let rows = hour.table(.DivisionPanelStats)
+    let slot = rows.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { return .None }
+    record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(FULL_MAXIMUM.maybe(rows, slot)?, SHOWN_MAXIMUM.maybe(rows, slot)?)
 }
 
-/// The places of the equipment of every division, rising.
-priv fn read_places(rows: record.columnar.table.Table) -> Map<u64, Vec<u32>> {
-    let places: Map<u64, Vec<u32>> = Map.new()
-    for key in derived.kit.keys_of(rows) {
-        let at = places.ensure_default(key.shr(32).low_u64())
-        places.with_value_mut(at, { mut held => held.push(key.low_u64().to_u32()) })
-    }
-    places.for_each_mut { _, mut held => held.sort_unstable() }
-    places
+/// The equipment of every division.
+priv fn read_pools(hour: derived.kit.Hour, source: PoolSource) -> Map<u64, Vec<PoolEntry>> {
+    let pools: Map<u64, Vec<PoolEntry>> = Map.new()
+    let rows = hour.table(source.table)
+    let definitions = hour.table(.VariantDefinitions)
+    for slot in derived.kit.slots_of(rows) { pools.push_entry(rows.key(slot).shr(32).low_u64(), read_entry(rows, slot, source, definitions)) }
+    pools.for_each_mut { _, mut held => held.sort_by { a, b => a.compare(b) } }
+    pools
 }
 
-priv fn drop_place(mut held: Vec<u32>, ordinal: u32) { held.retain { one => one != ordinal } }
-
-priv fn add_place(mut held: Vec<u32>, ordinal: u32) {
-    let place = held.view_of().partition_point({ one => one < ordinal })
-    if place == held.len() || held[place] != ordinal { let _ = try held.insert(place, ordinal) }
-}
-
-/// Takes in which places the hour took and added, and notes the divisions whose equipment changed.
-priv fn follow_places(hour: derived.kit.Hour, table: record.tables.Table, columns: u64, mut places: Map<u64, Vec<u32>>, mut replaced: Set<u64>) {
-    let rows = hour.table(table)
-    let changes = hour.changes(table)
-    for gone in changes.deleted {
+/// Takes in what the hour changed of the divisions' equipment, and notes these divisions.
+priv fn follow_pools(hour: derived.kit.Hour, source: PoolSource, mut pools: Map<u64, Vec<PoolEntry>>, mut replaced: Set<u64>) {
+    let rows = hour.table(source.table)
+    let definitions = hour.table(.VariantDefinitions)
+    for gone in hour.changes(source.table).deleted {
         let id = gone.key.shr(32).low_u64()
-        let ordinal = gone.key.low_u64().to_u32()
         let _ = replaced.insert(id)
-        let .Some(at) = places.index_of_opt(id) else { continue }
+        let .Some(at) = pools.index_of_opt(id) else { continue }
         let is_empty = false
-        places.with_value_mut(at, { mut held =>
-            drop_place(mut held, ordinal)
+        pools.with_value_mut(at, { mut held =>
+            drop_entry(mut held, gone.key.low_u64().to_u32())
             is_empty = held.is_empty()
         })
-        if is_empty { let _ = places.remove(id) }
+        if is_empty { let _ = pools.remove(id) }
     }
-    for slot in changes.inserted {
-        let key = rows.key(slot.to_u64())
-        let ordinal = key.low_u64().to_u32()
-        let at = places.ensure_default(key.shr(32).low_u64())
-        places.with_value_mut(at, { mut held => add_place(mut held, ordinal) })
+    for slot in hour.written_rows(source.table, POOL) {
+        let id = rows.key(slot.to_u64()).shr(32).low_u64()
+        let _ = replaced.insert(id)
+        let entry = read_entry(rows, slot.to_u64(), source, definitions)
+        let at = pools.ensure_default(id)
+        pools.with_value_mut(at, { mut held => put_entry(mut held, entry) })
     }
-    for slot in hour.written_rows(table, columns) { let _ = replaced.insert(rows.key(slot.to_u64()).shr(32).low_u64()) }
 }
 
-/// Adds what a table says of a division's equipment. Gives whether it says something.
-priv fn read_pool(rows: record.columnar.table.Table, places: Map<u64, Vec<u32>>, id: u64, design: u64, amount: u64, mut held: Vec<(u64, i64)>) -> bool fails { record.Invalid } {
-    let .Some(own) = places.get_view(id) else { return false }
-    for ordinal in own.view_of() {
-        let slot = rows.find(uint.U128.from_halves(id >> 32, id << 32 | ordinal.to_u64()))
-        if slot != derived.kit.NONE { held.push((derived.kit.number_or_refuse(rows, slot, design)?.to_u64(), derived.kit.number_or_refuse(rows, slot, amount)?)) }
-    }
-    !held.is_empty()
-}
-
-/// A division's equipment as designs and amounts, or nothing when it wasn't read. New divisions stand in a table of their own
+/// The equipment of a division that counts, or nothing when it wasn't read. New divisions stand in a table of their own
 /// until the day's read has them.
-priv fn DivisionEquipment.pool_of(writer: DivisionEquipment, hour: derived.kit.Hour, id: u64) -> Option<Vec<(u64, i64)>> fails { record.Invalid } {
-    let held: Vec<(u64, i64)> = []
-    if writer.known.has_new && read_pool(hour.table(.NewDivisionEquipment), writer.new_pool, id, NEW_POOL_DESIGN, NEW_POOL_AMOUNT, mut held)? { return .Some(held) }
-    if writer.known.pool.is_some() && (read_pool(hour.table(.DivisionEquipment), writer.pool, id, POOL_DESIGN, POOL_AMOUNT, mut held)? || writer.known.has_new) { return .Some(held) }
-    .None
+priv fn DivisionEquipment.pool_of(writer: DivisionEquipment, id: u64) -> Option<[PoolEntry]> from { writer } {
+    if writer.known.has_new && writer.new_pool.get_view(id) is .Some(held) { return .Some(held.view_of()) }
+    if writer.known.pool.is_none() { return .None }
+    if writer.pool.get_view(id) is .Some(held) { return .Some(held.view_of()) }
+    if writer.known.has_new { .Some(writer.nothing.view_of()) } else { .None }
 }
 
 priv fn DivisionEquipment.read_template(writer: DivisionEquipment, hour: derived.kit.Hour, handle: u64) -> TemplateNeed fails { record.Invalid } {
@@ -171,25 +221,23 @@ priv fn DivisionEquipment.read_template(writer: DivisionEquipment, hour: derived
 /// What a division adds to the sums.
 priv fn DivisionEquipment.equip(mut writer: DivisionEquipment, hour: derived.kit.Hour, id: u64, division: EquippedDivision) -> Option<Equipped> fails { record.Invalid } {
     if !division.is_counted { return .None }
-    let pool = writer.pool_of(hour, id)?
     if !writer.templates.contains(division.template) {
         let needed = writer.read_template(hour, division.template)?
         let _ = writer.templates.put(division.template, UsedTemplate { needed, users: 0 })
     }
     let at = writer.templates.index_of_opt(division.template) ?? 0
     writer.templates.with_value_mut(at, { mut held => held.users += 1 })
+    let pool = writer.pool_of(id)
     let designs: Vec<DesignShare> = []
     let has_unknown_kind = false
-    let definitions = hour.table(.VariantDefinitions)
     if pool is .Some(held) {
-        for (handle, amount) in held {
-            let kind = kind_of_design(definitions, handle)
-            let design = if record.tables.derived.EquipmentLossTotalRow.variant_id(handle) is .Some(own) { known_code(own) } else { 0 }
-            if kind == 0 { has_unknown_kind = true }
-            let place = designs.view_of().partition_point({ one => one.kind < kind || (one.kind == kind && one.design < design) })
-            if place < designs.len() && designs[place].kind == kind && designs[place].design == design {
-                designs[place] = DesignShare { held: designs[place].held.wrapping_add(game.number.Wide.from_i64(amount)), ..designs[place] }
-            } else { let _ = try designs.insert(place, DesignShare { kind, design, held: game.number.Wide.from_i64(amount) }) }
+        designs = Vec.with_capacity(held.len())
+        for entry in held {
+            if entry.is_broken { fail record.Invalid { why: derived.kit.UNTOLD.clone() } }
+            if entry.kind == 0 { has_unknown_kind = true }
+            let last = designs.len()
+            let own = game.number.Wide.from_i64(entry.amount)
+            if last != 0 && designs[last - 1].kind == entry.kind && designs[last - 1].design == entry.design { designs[last - 1].held = designs[last - 1].held.wrapping_add(own) } else { designs.push(DesignShare { kind: entry.kind, design: entry.design, held: own }) }
         }
     }
     let used: view UsedTemplate = writer.templates.values_view()[at]
@@ -210,14 +258,29 @@ priv fn DivisionEquipment.equip(mut writer: DivisionEquipment, hour: derived.kit
     .Some(Equipped { slots: [derived.kit.slot_in(writer.links, division.raw[0]), derived.kit.slot_in(writer.links, division.raw[1])], template: division.template, kinds, designs, is_known, required: used.needed.men, is_read: pool.is_some(), has_unknown_kind })
 }
 
+/// What a division's numbers are now. `edit` says which of them the hour changed of a division that had `before`.
+priv fn DivisionEquipment.numbers_of(writer: DivisionEquipment, hour: derived.kit.Hour, id: u64, division: EquippedDivision, before: Option<DivisionNumbers>, edit: NumberEdit) -> DivisionNumbers fails { record.Invalid } {
+    let held = before ?? DivisionNumbers { hit_points: 0, maximum: .None, men: .None }
+    let numbers = DivisionNumbers { hit_points: division.hit_points, ..held }
+    if writer.known.has_panel && (before.is_none() || edit.has_panel) { numbers.maximum = read_maximum(hour, id)? }
+    if writer.known.has_men && (before.is_none() || edit.has_men) { numbers.men = read_division_men(hour, id)? }
+    numbers
+}
+
 /// Takes a division from the sums as it was and puts it there as it is, or with nothing leaves it out.
-priv fn DivisionEquipment.place(mut writer: DivisionEquipment, hour: derived.kit.Hour, id: u64, division: Option<EquippedDivision>) fails { record.Invalid } {
+priv fn DivisionEquipment.place(mut writer: DivisionEquipment, hour: derived.kit.Hour, id: u64, division: Option<EquippedDivision>, edit: NumberEdit) fails { record.Invalid } {
     let before = writer.divisions.remove(id)
     let after: Option<Placed> = .None
     if division is .Some(own) {
         let equipped = writer.equip(hour, id, own)?
-        let numbers = DivisionNumbers { hit_points: own.hit_points, maximum: if writer.known.has_panel { read_maximum(hour, id)? } else { .None }, men: if writer.known.has_men { read_division_men(hour, id)? } else { .None } }
+        let numbers = writer.numbers_of(hour, id, own, if before is .Some(held) { .Some(held.numbers) } else { .None }, edit)?
         after = .Some(Placed { division: own, equipped, numbers })
+    }
+    if before is .Some(old) && old.equipped is .Some(was) && after is .Some(new) && new.equipped is .Some(now) && was.fits(now) {
+        writer.sums.exchange(was, now, old.numbers, new.numbers)
+        writer.release(was.template)
+        if move after is .Some(held) { let _ = writer.divisions.put(id, held) }
+        return
     }
     let old: Option<view Equipped> = if before is .Some(held) && held.equipped is .Some(own) { .Some(own) } else { .None }
     let new: Option<view Equipped> = if after is .Some(held) && held.equipped is .Some(own) { .Some(own) } else { .None }
@@ -300,13 +363,13 @@ priv fn DivisionEquipment.read_all(mut writer: DivisionEquipment, hour: derived.
     if reads_words { let _ = writer.battalions.read_words(hour) }
     writer.battalions.read_own(hour, writer.links, writer.known.has_own)?
     writer.templates.clear()
-    writer.pool = read_places(hour.table(.DivisionEquipment))
-    writer.new_pool = read_places(hour.table(.NewDivisionEquipment))
+    writer.pool = read_pools(hour, DAILY)
+    writer.new_pool = read_pools(hour, FRESH)
     writer.stock = KindStock.read(hour)
     writer.divisions.clear()
     for slot in derived.kit.slots_of(hour.table(.Divisions)) {
         let (id, division) = read_equipped(hour, slot)?
-        writer.place(hour, id, .Some(division))?
+        writer.place(hour, id, .Some(division), NO_EDIT)?
     }
     writer.sums.is_whole = false
 }
@@ -364,12 +427,16 @@ priv fn DivisionEquipment.apply(mut writer: DivisionEquipment, hour: derived.kit
     let defined = hour.edited_keys(.VariantDefinitions, DESIGN_KIND)
     let designs: Set<u64> = Set.new()
     for key in defined {
-        let design = if record.tables.derived.EquipmentLossTotalRow.variant_id(key.low_u64()) is .Some(own) { known_code(own) } else { 0 }
+        let design = code_of_design(key.low_u64())
         if writer.sums.holders.contains(design) { let _ = designs.insert(design) }
     }
     if !designs.is_empty() { writer.divisions.for_each { id, held => if held.equipped is .Some(own) && own.designs.any({ share => designs.contains(share.design) }) { let _ = replaced.insert(id) } } }
-    follow_places(hour, .DivisionEquipment, POOL, mut writer.pool, mut replaced)
-    follow_places(hour, .NewDivisionEquipment, NEW_POOL, mut writer.new_pool, mut replaced)
+    if !defined.is_empty() {
+        rename_kinds(hour.table(.VariantDefinitions), mut writer.pool)
+        rename_kinds(hour.table(.VariantDefinitions), mut writer.new_pool)
+    }
+    follow_pools(hour, DAILY, mut writer.pool, mut replaced)
+    follow_pools(hour, FRESH, mut writer.new_pool, mut replaced)
     writer.follow_divisions(hour, move replaced)?
     if defined.is_empty() { writer.follow_stock(hour) } else { writer.read_stock(hour) }
     true
@@ -379,7 +446,7 @@ priv fn DivisionEquipment.apply(mut writer: DivisionEquipment, hour: derived.kit
 priv fn DivisionEquipment.follow_divisions(mut writer: DivisionEquipment, hour: derived.kit.Hour, move replaced: Set<u64>) fails { record.Invalid } {
     for gone in hour.changes(.Divisions).deleted {
         let _ = replaced.remove(gone.key.low_u64())
-        writer.place(hour, gone.key.low_u64(), .None)?
+        writer.place(hour, gone.key.low_u64(), .None, NO_EDIT)?
     }
     let edits: Map<u64, NumberEdit> = Map.new()
     let rows = hour.table(.Divisions)
@@ -390,14 +457,14 @@ priv fn DivisionEquipment.follow_divisions(mut writer: DivisionEquipment, hour: 
             is_same = held.division == now
             is_like = held.division.raw == now.raw && held.division.template == now.template && held.division.is_counted == now.is_counted
         }
-        if !is_like { let _ = replaced.insert(id) } else if !is_same { let _ = edits.put(id, NumberEdit { division: .Some(now), has_panel: false, has_men: false }) }
+        if !is_like { let _ = replaced.insert(id) } else if !is_same { let _ = edits.put(id, NumberEdit { division: .Some(now), ..NO_EDIT }) }
     }
     for key in hour.edited_keys(.DivisionLandInputs, DIVISION_MEN) {
-        let edit = edits.lookup(key.low_u64()) ?? NumberEdit { division: .None, has_panel: false, has_men: false }
+        let edit = edits.lookup(key.low_u64()) ?? NO_EDIT
         let _ = edits.put(key.low_u64(), NumberEdit { has_men: true, ..edit })
     }
     for key in hour.edited_keys(.DivisionPanelStats, PANEL) {
-        let edit = edits.lookup(key.low_u64()) ?? NumberEdit { division: .None, has_panel: false, has_men: false }
+        let edit = edits.lookup(key.low_u64()) ?? NO_EDIT
         let _ = edits.put(key.low_u64(), NumberEdit { has_panel: true, ..edit })
     }
     let placed = replaced.items_view().to_vec()
@@ -405,19 +472,18 @@ priv fn DivisionEquipment.follow_divisions(mut writer: DivisionEquipment, hour: 
     for id in placed {
         let slot = rows.find(uint.U128.from_u64(id))
         if slot == derived.kit.NONE && !writer.divisions.contains(id) { continue }
-        let _ = edits.remove(id)
+        let edit = edits.remove(id) ?? NO_EDIT
         let now: Option<EquippedDivision> = .None
         if slot != derived.kit.NONE { now = .Some(read_equipped(hour, slot)?.1) }
-        writer.place(hour, id, now)?
+        writer.place(hour, id, now, edit)?
     }
     let renumbered = edits.keys_view().to_vec()
     renumbered.sort_unstable()
     for id in renumbered { if edits.lookup(id) is .Some(edit) { writer.renumber(hour, id, edit)? } }
 }
 
-priv fn DivisionEquipment.counts_row(writer: DivisionEquipment, key: uint.U128) -> Option<Vec<record.columnar.table.Value>> from {} {
+priv fn DivisionEquipment.counts_row(writer: DivisionEquipment, key: uint.U128, held: EquippedCounts) -> Option<Vec<record.columnar.table.Value>> from {} {
     let (slot, side) = ((key.low_u64() >> 8).to_u32(), key.low_u64() & 0xff)
-    let held = writer.sums.counts.lookup(key) ?? NO_COUNTS
     if held.divisions == 0 && !writer.countries.contains(slot) { return .None }
     let unresolved = writer.sums.unresolved[side]
     let cells: Vec<record.columnar.table.Value> = []
@@ -427,8 +493,8 @@ priv fn DivisionEquipment.counts_row(writer: DivisionEquipment, key: uint.U128) 
     .Some(cells)
 }
 
-priv fn DivisionEquipment.kind_row(writer: DivisionEquipment, key: uint.U128) -> Option<Vec<record.columnar.table.Value>> from {} {
-    let .Some(sum) = writer.sums.kinds.lookup(key) else { return .None }
+priv fn DivisionEquipment.kind_row(writer: DivisionEquipment, key: uint.U128, told: Option<KindSum>) -> Option<Vec<record.columnar.table.Value>> from {} {
+    let .Some(sum) = told else { return .None }
     let (side, kind) = (key.low_u64() >> 33 & 0xff, key.low_u64() & 0x1_ffff_ffff)
     let cells: Vec<record.columnar.table.Value> = []
     if writer.sums.unresolved[side] != 0 {
@@ -443,14 +509,14 @@ priv fn DivisionEquipment.kind_row(writer: DivisionEquipment, key: uint.U128) ->
     .Some(cells)
 }
 
-priv fn DivisionEquipment.design_row(writer: DivisionEquipment, key: uint.U128) -> Option<Vec<record.columnar.table.Value>> from {} {
-    let .Some(sum) = writer.sums.designs.lookup(key) else { return .None }
+priv fn DivisionEquipment.design_row(writer: DivisionEquipment, key: uint.U128, told: Option<DesignSum>) -> Option<Vec<record.columnar.table.Value>> from {} {
+    let .Some(sum) = told else { return .None }
     .Some([if writer.sums.unresolved[key.high_u64() >> 2 & 0xff] != 0 { .Unrecorded } else { derived.kit.exact(sum.held) }])
 }
 
 /// Why it isn't known what a template needs, or nothing.
-priv fn DivisionEquipment.missing_need(writer: DivisionEquipment, handle: u64) -> str {
-    if writer.templates.get_view(handle) is .Some(own) && own.needed.amounts is .Err(reason) { reason.clone() } else { "" }
+priv fn DivisionEquipment.missing_need(writer: DivisionEquipment, handle: u64) -> Option<str> {
+    if writer.templates.get_view(handle) is .Some(own) && own.needed.amounts is .Err(reason) { .Some(reason.clone()) } else { .None }
 }
 
 /// A template's row. Its last cell is the text of `missing_need`.
@@ -486,12 +552,19 @@ priv fn DivisionEquipment.tell(mut writer: DivisionEquipment, all: bool, mut out
         for slot in writer.countries.items_view() { for side in 0u64..SIDE_COUNT { edits.counts.push(counts_key(slot, side)) } }
     }
     let EquipmentEdits { counts, kinds, designs, templates } = move edits
-    for key in out.asked(.DivisionEquipmentCounts, move counts, all) { out.tell(.DivisionEquipmentCounts, key, writer.counts_row(key)) }
-    for key in out.asked(.DivisionEquipmentByType, move kinds, all) { out.tell(.DivisionEquipmentByType, key, writer.kind_row(key)) }
-    for key in out.asked(.DivisionEquipmentByDesign, move designs, all) { out.tell(.DivisionEquipmentByDesign, key, writer.design_row(key)) }
+    for key in out.asked(.DivisionEquipmentCounts, move counts, all) { out.tell(.DivisionEquipmentCounts, key, writer.counts_row(key, writer.sums.told_counts(key))) }
+    for key in out.asked(.DivisionEquipmentByType, move kinds, all) { out.tell(.DivisionEquipmentByType, key, writer.kind_row(key, writer.sums.told_kind(key))) }
+    for key in out.asked(.DivisionEquipmentByDesign, move designs, all) { out.tell(.DivisionEquipmentByDesign, key, writer.design_row(key, writer.sums.told_design(key))) }
+    let empty: Option<u32> = .None
     for key in out.asked(.DivisionEquipmentByTemplate, move templates, all) {
         // A text gets its number when it is first asked for, so not for a row that goes.
-        let missing: Option<u32> = if writer.sums.templates.contains(key) { out.text_id(std.bytes.of_str(writer.missing_need(key.low_u64()))) } else { .None }
+        let missing: Option<u32> = .None
+        if writer.sums.told_template(key) {
+            if writer.missing_need(key.low_u64()) is .Some(why) { missing = out.text_id(std.bytes.of_str(why)) } else {
+                if empty.is_none() { empty = out.text_id([]) }
+                missing = empty
+            }
+        }
         out.tell(.DivisionEquipmentByTemplate, key, writer.template_row(key, missing))
     }
 }
@@ -506,7 +579,7 @@ impl derived.kit.Writer for DivisionEquipment {
                 derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
                 derived.kit.Read { table: .Divisions, columns: EQUIPPED_DIVISION, watch: .Changed, required: true }
                 derived.kit.Read { table: .DivisionEquipment, columns: POOL, watch: .EveryRead, required: false }
-                derived.kit.Read { table: .NewDivisionEquipment, columns: NEW_POOL, watch: .Changed, required: false }
+                derived.kit.Read { table: .NewDivisionEquipment, columns: POOL, watch: .Changed, required: false }
                 derived.kit.Read { table: .DivisionTemplateIcons, columns: DIVISION_TEMPLATE, watch: .Changed, required: false }
                 derived.kit.Read { table: .DivisionLandInputs, columns: DIVISION_MEN, watch: .Changed, required: false }
                 derived.kit.Read { table: .DivisionPanelStats, columns: PANEL, watch: .Changed, required: false }

@@ -164,7 +164,7 @@ fn resumed(store: &Store, texts: &mut HashMap<u32, Vec<u8>>) -> Store {
     new
 }
 
-pub fn write(case: &str, path: &str, show: Option<&str>, known: Option<Definitions>) -> io::Result<()> {
+pub fn write(case: &str, path: &str, show: Option<&str>, times: Option<&str>, known: Option<Definitions>) -> io::Result<()> {
     let show = show.map(|asked| {
         let words: Vec<&str> = asked.split(':').collect();
         Show { table: TableId::ALL.into_iter().find(|table| format!("{table:?}") == words[0]), from: words[1].parse().unwrap(), to: words[2].parse().unwrap() }
@@ -189,6 +189,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>, known: Option<Definitio
     let mut out = String::new();
     let (mut branch, mut failed, mut hours) = (0, false, 0_u64);
     let mut last: HashMap<TableId, String> = HashMap::new();
+    let mut took = writers.spent().iter().map(|(name, _)| format!("{name} ")).collect::<String>();
     let mut texts: HashMap<u32, Vec<u8>> = HashMap::new();
     loop {
         match steps.next(&mut body)? {
@@ -213,7 +214,13 @@ pub fn write(case: &str, path: &str, show: Option<&str>, known: Option<Definitio
                 apply(&mut body, &mut store)?;
                 store.settle();
                 hours += 1;
-                if let Err(error) = writers.hour(branch, hour, store.first_of_run(), &mut store) {
+                let before = writers.spent();
+                let ended = writers.hour(branch, hour, store.first_of_run(), &mut store);
+                write!(took, "\n{hour}").unwrap();
+                for (now, before) in writers.spent().iter().zip(&before) {
+                    write!(took, " {}", now.1 - before.1).unwrap();
+                }
+                if let Err(error) = ended {
                     writeln!(out, "{hour} FAILED {error}").unwrap();
                     failed = true;
                     continue;
@@ -256,6 +263,9 @@ pub fn write(case: &str, path: &str, show: Option<&str>, known: Option<Definitio
         }
     }
     println!("rust: {hours} hours, {} lines", out.lines().count());
+    if let Some(times) = times {
+        std::fs::write(times, took)?;
+    }
     std::fs::write(path, out)
 }
 
