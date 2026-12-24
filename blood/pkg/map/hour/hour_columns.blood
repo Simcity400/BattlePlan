@@ -41,6 +41,8 @@ enum Form {
     Undeclared
     /// Codes of an era of the history.
     Codes { run: u32, era: u32 }
+    /// Cells of an era that is held row by row, at this hour.
+    Rows { run: u32, era: u32, hour: i32 }
     Plane
 }
 
@@ -179,8 +181,14 @@ priv fn History.read_column(history: History, run: u64, moment: Moment, table: T
     let mark = held.marks[((moment.at.hour - held.first) / MARK_HOURS).to_u64() * history.lanes.len() + lane]
     let .Some(place) = held.answering(mark, lane, moment.at.hour) else { return }
     out.moment = .Some(moment)
+    let era = place.era.to_u64()
+    if held.eras[era].is_by_row() {
+        out.form = .Rows { run: run.to_u32(), era: place.era, hour: moment.at.hour }
+        out.since = held.eras[era].row_since(moment.at.hour)
+        return
+    }
     out.form = .Codes { run: run.to_u32(), era: place.era }
-    out.since = held.eras[place.era.to_u64()].read(moment.at.hour, place.block.to_u64(), mut out.codes.view_of_mut())
+    out.since = held.eras[era].read(moment.at.hour, place.block.to_u64(), mut out.codes.view_of_mut())
 }
 
 /// The chosen columns that nobody has read for the begun hour yet.

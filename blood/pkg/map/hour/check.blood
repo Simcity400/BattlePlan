@@ -61,10 +61,3 @@ priv fn field_text(column: record.file.Column) -> str {
         .Slot => "slot"
     }
 }
-
-fn Numbers.rows(numbers: Numbers) -> u64 {
-    if numbers.coded is .Some(coded) { return coded.codes.len() }
-    if numbers.plane is .Some(plane) { plane.len() } else { 0 }
-}
-
-fn Numbers.is_undeclared(numbers: Numbers) -> bool { numbers.coded is .None && numbers.plane is .None }

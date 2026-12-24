@@ -66,10 +66,12 @@ priv fn tell_table(on: record.file.Recording, wanted: map.hour.Wanted, asked: [A
         map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: one.at, read_from: run.directory.first }, chosen, mut shown)
         let head = "run ${one.at.run} hour ${one.at.hour} ${label(on.container.root, id)}"
         let standing = if table.standings.is_empty() || one.at.hour < table.standings[0].from { 0u64 } else { standing_hash(shown.look(history).standing_of(id) ?? .NotInSession) }
-        let told = try digest_table(shown.look(history), table, words[one.words])
+        // Which rows were read is only asked of a table that was cut short; the reference tells it always.
+        let reads = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: id, fields: if way == .File && table.column(.Read) is .Some(_) { [.Read] } else { [] }, rows: .All }], [one.at])
+        let told = try digest_table(shown.look(history), table, words[one.words], if way == .File { reads[0].columns } else { [] })
         match told {
             .Ok(digest) => out.push_str("$head standing ${hex(standing)} cells ${digest.cells} digest ${hex(digest.digest)}\n")
-            .Err(refused) => out.push_str("$head withheld: ${refused.why}\n")
+            .Err(refused) => out.push_str("$head standing ${hex(standing)} withheld: ${refused.why}\n")
         }
     }
 }
@@ -89,13 +91,19 @@ struct TableDigest {
 
 /// The cells of all columns of the directory, whatever the order of the rows.
 @overflow(wrap)
-priv fn digest_table(hour: map.hour.Hour, table: record.file.TableDirectory, words: Words) -> TableDigest fails { map.hour.Withheld } {
+priv fn digest_table(hour: map.hour.Hour, table: record.file.TableDirectory, words: Words, reads: [record.file.Plane]) -> TableDigest fails { map.hour.Withheld } {
     let held = hour.table_of(table.table)?
     let made = TableDigest { cells: 0, digest: 0 }
     for column in table.columns {
         let cells = held.cells(record.file.Column { table: table.table, field: column.field })?
         let digest: u64 = 0
         for row in 0..held.count {
+            if column.field == .Read && !reads.is_empty() {
+                if reads[0].state(row) == .Absent { continue }
+                made.cells += 1
+                digest += placed(hash_of_key(held.key(row)), if reads[0].state(row) == .Value { tagged(0, reads[0].numbers[row].to_u64()) } else { tagged(4, 0) })
+                continue
+            }
             let state = cells.state(row)
             if state == .Absent { continue }
             made.cells += 1

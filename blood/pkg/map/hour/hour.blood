@@ -165,12 +165,17 @@ fn field_name(table: record.file.TableId, field: u16) -> str {
     "column $field"
 }
 
-/// The cells of a column of numbers, by the rows of the run.
+/// The cells of a column of numbers, by the rows of the run. How they are held is nobody's business but the history's.
 @derive(Copy)
-pub struct Numbers {
-    /// Of a column that the history holds.
-    priv coded: Option<Coded>
-    priv plane: Option<view record.file.Plane>
+pub struct Numbers { priv form: CellForm }
+
+@derive(Copy)
+priv enum CellForm {
+    /// The run does not declare the column.
+    Undeclared
+    Coded(Coded)
+    Rows(EraAt)
+    Plane(view record.file.Plane)
 }
 
 /// The short codes of a column and what they stand for. Whoever works out something for every row can work it out once for each
@@ -183,10 +188,27 @@ pub struct Coded {
     pub era: u32
 }
 
-fn History.book(history: History, run: u32, era: u32) -> view Book from { history } {
-    let eras = history.runs[run.to_u64()].eras.view_of()
-    eras[era.to_u64()].book
+/// An era that is held row by row, at an hour.
+@derive(Copy)
+struct EraAt {
+    era: view Era
+    hour: i32
 }
+
+/// Where a cell is found: in a book by its code, or in a plane by its row.
+@derive(Copy)
+priv enum Found {
+    Nowhere
+    Code(view Book, u64)
+    Row(view record.file.Plane)
+}
+
+fn History.era(history: History, run: u32, era: u32) -> view Era from { history } {
+    let eras = history.runs[run.to_u64()].eras.view_of()
+    eras[era.to_u64()]
+}
+
+fn Era.lend_book(era: Era) -> view Book from { era } { era.book }
 
 fn HourColumns.plane(columns: HourColumns, at: u64) -> view record.file.Plane from { columns } { columns.columns[at].plane }
 
@@ -196,33 +218,45 @@ fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } { cells_at(hour
 
 priv fn cells_at(columns: HourColumns, history: History, at: u64) -> Numbers from { columns, history } {
     match columns.columns[at].form {
-        .Undeclared => Numbers { coded: .None, plane: .None }
-        .Codes { run, era } => Numbers { coded: .Some(Coded { codes: columns.codes(at), book: history.book(run, era), run, era }), plane: .None }
-        .Plane => Numbers { coded: .None, plane: .Some(columns.plane(at)) }
+        .Undeclared => Numbers { form: .Undeclared }
+        .Codes { run, era } => Numbers { form: .Coded(Coded { codes: columns.codes(at), book: history.era(run, era).lend_book(), run, era }) }
+        .Rows { run, era, hour } => Numbers { form: .Rows(EraAt { era: history.era(run, era), hour }) }
+        .Plane => Numbers { form: .Plane(columns.plane(at)) }
+    }
+}
+
+@inline
+priv fn Numbers.found(numbers: Numbers, row: u64) -> Found from { numbers } {
+    match numbers.form {
+        .Undeclared => .Nowhere
+        .Coded(coded) => .Code(coded.book, if row < coded.codes.len() { coded.codes[row].to_u64() } else { 0 })
+        .Rows(at) => .Code(at.era.lend_book(), at.era.code_at(row, at.hour))
+        .Plane(plane) => .Row(plane)
     }
 }
 
 /// What is known of a row's cell. A row behind the last one was not there yet.
 @inline
 pub fn Numbers.state(numbers: Numbers, row: u64) -> record.file.State {
-    if numbers.coded is .Some(coded) { return if row < coded.codes.len() { coded.book.state(coded.codes[row].to_u64()) } else { .Absent } }
-    if numbers.plane is .Some(plane) { return plane.state(row) }
-    .Unrecorded
+    match numbers.found(row) {
+        .Nowhere => .Unrecorded
+        .Code(book, code) => book.state(code)
+        .Row(plane) => plane.state(row)
+    }
 }
 
 /// The number of a row, or none when the game had none or nobody recorded it. An unsigned number of 64 bits comes as its bits.
 @inline
 pub fn Numbers.value(numbers: Numbers, row: u64) -> Option<i64> {
-    if numbers.coded is .Some(coded) {
-        if row >= coded.codes.len() { return .None }
-        let code = coded.codes[row].to_u64()
-        return if coded.book.state(code) == .Value { .Some(coded.book.number(code)) } else { .None }
+    match numbers.found(row) {
+        .Nowhere => .None
+        .Code(book, code) => if book.state(code) == .Value { .Some(book.number(code)) } else { .None }
+        .Row(plane) => if plane.state(row) == .Value { .Some(plane.numbers[row]) } else { .None }
     }
-    if numbers.plane is .Some(plane) && plane.state(row) == .Value { .Some(plane.numbers[row]) } else { .None }
 }
 
-/// The codes of the column, when the history holds it.
-pub fn Numbers.coded(numbers: Numbers) -> Option<Coded> { numbers.coded }
+/// The codes of the column, when the history holds it by hour.
+pub fn Numbers.coded(numbers: Numbers) -> Option<Coded> from { numbers } { if numbers.form is .Coded(coded) { .Some(coded) } else { .None } }
 
 /// The cells of a column of texts, lists or nested values.
 @derive(Copy)
@@ -231,17 +265,18 @@ pub struct Bytes { priv cells: Numbers }
 @inline
 pub fn Bytes.state(bytes: Bytes, row: u64) -> record.file.State { bytes.cells.state(row) }
 
-pub fn Bytes.value(bytes: Bytes, row: u64) -> Option<[u8]> {
-    if bytes.state(row) != .Value { return .None }
-    if bytes.cells.coded is .Some(coded) { return .Some(coded.book.bytes(coded.codes[row].to_u64())) }
-    if bytes.cells.plane is .Some(plane) { return .Some(plane.bytes(row)) }
-    .None
+pub fn Bytes.value(bytes: Bytes, row: u64) -> Option<[u8]> from { bytes } {
+    match bytes.cells.found(row) {
+        .Nowhere => .None
+        .Code(book, code) => if book.state(code) == .Value { .Some(book.bytes(code)) } else { .None }
+        .Row(plane) => if plane.state(row) == .Value { .Some(plane.bytes(row)) } else { .None }
+    }
 }
 
 /// The cells of a column of bytes that is only known by its number.
 pub fn Bytes.of(cells: Numbers) -> Bytes { Bytes { cells } }
 
-pub fn Bytes.coded(bytes: Bytes) -> Option<Coded> { bytes.cells.coded }
+pub fn Bytes.coded(bytes: Bytes) -> Option<Coded> from { bytes } { bytes.cells.coded() }
 
 /// The number of the reason why a cell is missing, among the words of its run.
 pub fn Numbers.reason(numbers: Numbers, row: u64) -> i64 { if numbers.state(row) == .Missing { numbers.raw(row) } else { 0 } }
@@ -256,6 +291,21 @@ fn Numbers.same(numbers: Numbers, row: u64, other: Numbers, at: u64) -> bool {
 
 /// The number that a value or a missing cell's reason has. A column of bytes has none for its values.
 fn Numbers.raw(numbers: Numbers, row: u64) -> i64 {
-    if numbers.coded is .Some(coded) { return coded.book.number(coded.codes[row].to_u64()) }
-    if numbers.plane is .Some(plane) && !(plane.kind == .Bytes && plane.state(row) == .Value) { plane.numbers[row] } else { 0 }
+    match numbers.found(row) {
+        .Nowhere => 0
+        .Code(book, code) => book.number(code)
+        .Row(plane) => if plane.kind == .Bytes && plane.state(row) == .Value { 0 } else { plane.numbers[row] }
+    }
 }
+
+/// How many rows the cells are held for. The ones behind are not there.
+fn Numbers.rows(numbers: Numbers) -> u64 {
+    match numbers.form {
+        .Undeclared => 0
+        .Coded(coded) => coded.codes.len()
+        .Rows(at) => at.era.rows.to_u64()
+        .Plane(plane) => plane.len()
+    }
+}
+
+fn Numbers.is_undeclared(numbers: Numbers) -> bool { numbers.form is .Undeclared }

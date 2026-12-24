@@ -35,8 +35,12 @@ priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, 
     let (one, other) = (before.numbers_of(old_at), now.numbers_of(at))
     if before.columns.columns[old_at].moment != before.columns.moment() { return }
     out.everything = false
+    let same_run = before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run
+    // Nothing changed after the same hour of the same run: these are the same cells.
+    let since = now.columns.columns[at].since
+    if same_run && since == before.columns.columns[old_at].since && since > std.i32.MIN { return }
     let passed = (now.hour() ?? 0).to_i64() - (before.hour() ?? 0).to_i64()
-    if one.coded is .Some(left) && other.coded is .Some(right) && left.run == right.run && left.era == right.era {
+    if one.coded() is .Some(left) && other.coded() is .Some(right) && left.run == right.run && left.era == right.era {
         // The same codes mean the same cells, and nearly all are the same.
         for row in 0..left.codes.len() {
             if left.codes[row] == right.codes[row] { continue }
@@ -44,7 +48,7 @@ priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, 
         }
         return
     }
-    if before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run {
+    if same_run {
         for row in 0..new_rows.len() { if !one.same(row, other, row) { out.note(new_rows.numbers[row], one, row, other, row, passed) } }
         return
     }

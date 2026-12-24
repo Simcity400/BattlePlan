@@ -318,8 +318,7 @@ priv fn eras_of(sections: record.file.Sections, place: record.file.EpochPlace, s
     let plane = sections.watch(place.entry, place.parts, place.entry.last, record.file.EVERY_CHUNK, mut traced) catch { refused => return .Err(refused.text()) }
     if traced.refused is .Some(refused) { return .Err(refused.text()) }
     traced.kind = plane.kind
-    let .Some(eras) = traced.eras(origin_of(place), share) else { return .Err("it has more than 65,535 different values in one hour") }
-    .Ok(eras)
+    .Ok(traced.eras(origin_of(place), share))
 }
 
 /// Puts the eras in their places. A table of which one could not be made is read from the file.
@@ -336,7 +335,7 @@ priv fn History.take_eras(mut history: History, move made: Vec<Made>) {
                     .Err(why) => history.give_up(run, history.lanes[lane].table, why)
                     .Ok(eras) => {
                         for era in move eras {
-                            history.lanes[lane].rows = std.num.max(history.lanes[lane].rows, era.rows.to_u64())
+                            if !era.is_by_row() { history.lanes[lane].rows = std.num.max(history.lanes[lane].rows, era.rows.to_u64()) }
                             history.runs[run].eras.push(era)
                         }
                     }
@@ -382,14 +381,13 @@ priv fn History.check_joints(mut history: History) needs { std.tasks.Tasks } {
 /// Whether two eras tell the same cells for the hour in which the second one opens. Often the first one does not reach it.
 priv fn joins(before: Era, after: Era) -> bool {
     if after.first > before.last { return true }
-    let rows = std.num.max(before.rows, after.rows).to_u64()
-    let (left, right) = (Vec.filled(rows, 0u16), Vec.filled(rows, 0u16))
-    let _ = before.read(after.first, before.block_at(after.first, 0), mut left.view_of_mut())
-    let _ = after.read(after.first, 0, mut right.view_of_mut())
+    let (left, right) = (before.codes_at(after.first), after.codes_at(after.first))
+    let rows = std.num.max(left.len(), right.len())
     // Most cells of a column share few values, so a pair of codes that was the same once need not be compared again.
     let matched = Vec.filled(before.book.len(), std.u32.MAX)
     for row in 0..rows {
-        let (one, other) = (left[row].to_u64(), right[row].to_u32())
+        let one = if row < left.len() { left[row].to_u64() } else { 0 }
+        let other = if row < right.len() { right[row] } else { 0 }
         if matched[one] == other { continue }
         if !before.book.same(one, after.book, other.to_u64()) { return false }
         matched[one] = other
