@@ -205,6 +205,17 @@ test "a year that is opened is saved, held and left again" {
     other.root_in([])
     assert other.root is .None
 }
+test "a card comes only where it says more than is drawn, or a click does something" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = chart_given(a_chart(700, a_spec(.Lines), [a_line("GER", 0, waves(700, 90)), a_line("ENG", 1, waves(700, 40))], 1), 1)
+        let l = laid(given, ChartState {}, 900.0, .None, kit)
+        assert l.labels.len() == 2 && l.labels[0].name is .Some(_)
+        assert chart_card(given, l, .Label("GER"), .None, .None) is .None
+        assert chart_card(given, l, .Label("GER"), .None, .Some(.Hide)) is .Some(tip) && tip.click == .Some(.Hide)
+        assert chart_card(given, l, .Hour(START + 7), .None, .None) is .Some(_)
+    }
+}
 test "a year that is open already is not offered a second time" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let kit = Kit.new()
