@@ -126,21 +126,20 @@ fn push_visits(state: u64, mut out: str) needs { engine.memory.Game } {
     let .Ok(countries) = move made else { return }
     let tasks: Vec<(engine.memory.Country, u64)> = []
     let is_whole = true
-    for detail in 0u64..3 {
+    for detail in 1u64..3 {
         let seen = ""
         let end = try {
             match detail {
-                0 => engine.ship.Fleet.visit_task_forces(countries, { visit =>
+                1 => engine.ship.Fleet.visit_mission_task_forces(countries, { visit =>
                     push_visit(mut seen, visit)
                     if visit is .TaskForce(task, _) { tasks.push((task.country, task.task)) }
                 })?
-                1 => engine.ship.Fleet.visit_mission_task_forces(countries, { visit => push_visit(mut seen, visit) })?
                 _ => engine.ship.Fleet.visit_fuel_task_forces(countries, { visit => push_visit(mut seen, visit) })?
             }
             out.push(seen)
             " 0"
         } catch { engine.memory.Refused { why } => " !$why" }
-        if detail == 0 { is_whole = end == " 0" }
+        if detail == 1 { is_whole = end == " 0" }
         out.push("visits $detail$end\n")
     }
     if !is_whole { return }
@@ -155,15 +154,11 @@ fn push_visits(state: u64, mut out: str) needs { engine.memory.Game } {
 }
 priv fn push_visit(mut out: str, visit: engine.ship.FleetVisit) {
     match visit {
-        .Fleet { country, fleet, handle, tasks, colour_and_regions } => {
+        .Fleet { country, fleet, handle, tasks } => {
             out.push("visit fleet")
             country.e5_cells(mut out)
             out.push(" $fleet $handle")
             tasks.e5_cells(mut out)
-            if colour_and_regions is .Some((colour, regions)) {
-                all(mut out, colour)
-                regions.e5_cells(mut out)
-            } else { out.push(" -") }
             out.push("\n")
         }
         .TaskForce(task, ordinal) => {
