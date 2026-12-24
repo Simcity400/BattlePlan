@@ -1,0 +1,27 @@
+namespace settings.library
+
+test "a folder that changes while it is read is read once more" {
+    let library = Library.new()
+    let .Some(first) = library.set_folder(settings.paths.Path.of("C:/r"))? else { assert false; return }
+    assert library.step(.Refresh)?.is_none() && (try library.step(.Refresh)) is .Err(.Unchanged)
+    let entry = Entry { id: settings.campaigns.RecordingId { text: "a" }, path: settings.paths.Path.of("C:/r/a.battleplan"), name: "a", unread: .None }
+    let bad = Entry { unread: .Some("cut"), ..entry.clone() }
+    let again = library.step(.Listed(ListedFolder { token: first.token, entries: [entry, bad] }))?
+    assert again.is_some() && library.kind() == "reading" && library.entries().len() == 1 && library.unread().len() == 1
+}
+test "a search that finds one thing names it" {
+    let entry = Entry { id: settings.campaigns.RecordingId { text: "a" }, path: settings.paths.Path.of("C:/Berlin/x.battleplan"), name: "Campaign", unread: .None }
+    let open = [OpenEntry { role: settings.campaigns.Role { number: 0 }, name: "Other", path: .None }]
+    let found = find(" berlin ", open, [entry.clone()], true)
+    assert found.library == [0] && found.open.is_empty() && found.sole is .Some(sole) && sole.spoken() == "Press Enter to open Campaign."
+    assert find("berlin", open, [entry], false).sole.is_none()
+}
+test "flags that the app changed itself aren't read over" {
+    let edits = Edits.new()
+    let job: Job = .Flag(Flag { recording: settings.campaigns.RecordingId { text: "a" }, tag: .Some("GER") })
+    let .Some(run) = edits.step(.Do(job))? else { assert false; return }
+    let flags = std.BTreeMap.new<settings.campaigns.RecordingId, str>()
+    flags.insert(settings.campaigns.RecordingId { text: "a" }, "GER")
+    let _ = edits.step(.Done(DoneJob { token: run.token, result: .Ok(Finished { warning: .None, flags: .Some(flags), renamed: .None }) }))?
+    assert (try edits.step(.Loaded(std.BTreeMap.new()))) is .Err(.Unchanged) && edits.flag(settings.campaigns.RecordingId { text: "a" }) == .Some("GER")
+}

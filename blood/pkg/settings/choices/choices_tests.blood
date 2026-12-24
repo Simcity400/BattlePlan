@@ -1,0 +1,36 @@
+namespace settings.choices
+
+test "the settings begin as the app comes" {
+    let text = settings.machine.written(Settings.new())
+    assert text.starts_with("{\n  \"version\": 2,\n  \"document\": {\n    \"appearance\": {\n      \"scheme\": \"Dark\",") && !text.contains("exports")
+    let held = settings.machine.restored<Settings>(text)
+    assert held is .Read(own) && own == Settings.new()
+}
+test "version 1 called 90 what is 100" {
+    let text = settings.machine.written(Settings.new())
+    let older = "{\n  \"version\": 1,${text["{\n  \"version\": 2,".len()..]}"
+    let at = older.find("\"interface_scale\": 100")?
+    let held = settings.machine.restored<Settings>("${older[..at]}\"interface_scale\": 90${older[at + 22..]}")
+    assert held is .Read(own) && own.map.interface_scale == 100
+}
+test "every setting is listed once" {
+    let listed = Settings.new().listed()
+    let names = std.BTreeSet.new<str>()
+    for entry in listed { assert names.insert(entry.name.clone()) && !entry.choices.is_empty() }
+    assert listed.len() == 215
+}
+test "a theme needs a name of its own" {
+    let own = Settings.new()
+    let theme = own.theme()
+    theme.id = "theme-1"
+    assert (try own.with_theme(theme, .None).check_names()) is .Err(.Refused { .. })
+    assert own.free_theme_name("BattlePlan") == "BattlePlan 2"
+}
+test "the theme editor closes with a theme to keep" {
+    let editor: ThemeEditor = .Closed
+    let theme = Settings.new().theme()
+    assert editor.step(.Begin(Editing { base: .None, draft: theme, half: .Light }))?.is_none()
+    let saved = editor.step(.Save)?
+    assert editor.is_closed() && saved is .Some(own) && own.replacing.is_none()
+}
+test "a scale that doesn't fit the window is drawn smaller" { assert fitted_scale(300, [1920, 1080]) == 200 && fitted_scale(90, [100, 100]) == 90 }

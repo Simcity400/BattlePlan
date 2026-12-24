@@ -1,0 +1,245 @@
+/// Effects and state in words, the same words as in `reference/src/tell.rs`.
+namespace parity_g1
+
+fn extent_text(extent: Option<game.time.Extent>) -> str { if extent is .Some(own) { "${own.first}..${own.last}" } else { "-" } }
+priv fn or_dash(text: Option<str>) -> str { if text is .Some(own) { own.clone() } else { "-" } }
+priv fn write_text<T: settings.machine.Document + game.json.Serde + std.Clone>(kind: str, write: settings.machine.Write<T>) -> str { "$kind write ${j(write.token)} ${settings.machine.written<T>(write.document.clone())}" }
+priv fn why_of(undone: settings.machine.Undone) -> str { if undone is .Refused { why } { why.clone() } else { "" } }
+
+fn job_text(job: settings.export.Job) -> str {
+    let framed = job.framed
+    let reader = if framed.reader is .Some(own) { "${own.role.number} ${own.revision} ${j(own.joins)}" } else { "-" }
+    let role: str = "${(job.source_role(settings.campaigns.Role { number: 0 }) catch { undone => return job_with(job, reader, why_of(undone)) }).number}"
+    job_with(job, reader, role)
+}
+priv fn job_with(job: settings.export.Job, reader: str, role: str) -> str {
+    let framed = job.framed
+    let head = "job ${j(job.recording)} ${job.branch} ${extent_text(.Some(job.extent))} ${j(job.target)} ${j(job.config)} ${j(job.destination)} framed ${j(framed)} reader $reader"
+    let rest = "span ${extent_text(framed.span)} preview ${j(framed.preview)} pending ${j(framed.pending)} opened ${j(framed.opened)} name ${job.name()} role $role"
+    "$head $rest source ${j(job.source())} hour ${job.preview_hour()} crop ${j(job.default_crop())} changed ${job.framing_changed()} seconds ${j(job.config.seconds())}"
+}
+priv fn delivery_text(input: settings.app.Delivery) -> str {
+    match input {
+        .Down(e) => "down ${e.pointer.number} ${j(e.button)}"
+        .Up(e) => "up ${e.pointer.number} ${j(e.button)}"
+        .Move(pointer) => "move ${pointer.number}"
+        .Wheel(pointer) => "wheel ${pointer.number}"
+        .KeyDown(e) => "key ${e.code} ${j(e.key)} ${j(e.mods)} ${e.repeat}"
+        .KeyUp(code) => "key up $code"
+        .Text(text) => "text $text"
+        .Paste(text) => "paste $text"
+        .Compose(text) => "compose $text"
+    }
+}
+priv fn campaign_text(effect: settings.campaigns.CampaignEffect) -> str {
+    match effect {
+        .Open { token, path, joins, revision } => "open ${j(token)} ${j(path)} ${j(joins)} ${j(revision)}"
+        .Release { recording } => "release ${j(recording)}"
+        .Check { token, revision, paths } => "check ${j(token)} $revision ${j(paths)}"
+        .Repoint { recording, path } => "repoint ${j(recording)} ${j(path)}"
+        .Follow { token, path, joins } => "follow ${j(token)} ${j(path)} ${j(joins)}"
+    }
+}
+priv fn map_text(effect: settings.map.MapEffect) -> str {
+    match effect {
+        .Create { token, generation, camera, showing, kept } => "create ${j(token)} $generation ${j(camera)} ${j(showing)} ${j(kept)}"
+        .Configure { token, generation, camera } => "configure ${j(token)} $generation ${j(camera)}"
+        .PointerGone => "pointer gone"
+        .Park { token } => "park ${j(token)}"
+        .Destroy { token } => "destroy ${j(token)}"
+    }
+}
+priv fn export_text(effect: settings.export.ExportEffect) -> str {
+    match effect {
+        .RenderPreview { token, job } => "preview ${j(token)} ${job_text(job)}"
+        .Pick { token, name, output } => "pick ${j(token)} $name ${j(output)}"
+        .Start { token, job } => "start ${j(token)} ${job_text(job)}"
+        .Cancel { token } => "cancel ${j(token)}"
+        .SavePartial { token, job } => "partial ${j(token)} ${job_text(job)}"
+        .Forget { token } => "forget ${j(token)}"
+        .Reveal { path } => "reveal ${j(path)}"
+        .Open { path } => "open ${j(path)}"
+        .Copy { path } => "copy ${j(path)}"
+        .Reframe { gesture, job } => "reframe ${j(gesture)} ${job_text(job)}"
+    }
+}
+priv fn input_text(effect: settings.app.InputEffect) -> str {
+    match effect {
+        .Deliver { to, input } => "${j(to)} ${delivery_text(input)}"
+        .Released { pointers, keys } => {
+            let held: Vec<str> = ["${j(pointer.owner)} ${pointer.pointer.number} ${j(pointer.buttons)}" for pointer in pointers]
+            let pressed: Vec<str> = ["${j(key.0)} ${key.1}" for key in keys]
+            "released ${std.text.join(held, ",")} / ${std.text.join(pressed, ",")}"
+        }
+        .Shortcut(action) => "shortcut ${action.id()}"
+        .Grab(on) => "grab $on"
+    }
+}
+fn effect_text(effect: settings.app.AppEffect) -> str {
+    match effect {
+        .Campaign(role, own) => "campaign ${role.number} ${campaign_text(own)}"
+        .Header(role, own) => match own {
+            .Resolve { token, slot, at } => "header ${role.number} resolve ${j(token)} $slot ${at.branch} ${at.hour}"
+            .Dropped { tag } => "header ${role.number} dropped $tag"
+        }
+        .Map(surface, own) => "map ${j(surface)} ${map_text(own)}"
+        .PopOut(own) => match own {
+            .Make { token } => "popout make ${j(token)}"
+            .NextMonitor { token } => "popout next ${j(token)}"
+            .Drop { token } => "popout drop ${j(token)}"
+        }
+        .Files(own) => match own {
+            .Import { token, from } => "files import ${j(token)} ${j(from)}"
+            .Export { token, theme, to } => "files export ${j(token)} ${j(theme)} ${j(to)}"
+            .Store { token, from } => "files store ${j(token)} ${j(from)}"
+        }
+        .Library(list) => "library list ${j(list.token)} ${j(list.folder)}"
+        .Edits(run) => "edits run ${j(run.token)} ${j(run.job)} ${run.job.failure()}"
+        .Notes(write) => write_text("notes", write)
+        .Layouts(write) => write_text("layouts", write)
+        .Settings(write) => write_text("settings", write)
+        .CheckFolders { token, folders } => "check folders ${j(token)} ${j(folders.game)} ${j(folders.user)} ${j(folders.recordings)}"
+        .Export(own) => "export ${export_text(own)}"
+        .Update(own) => match own {
+            .Check { token } => "update check ${j(token)}"
+            .Download { token } => "update download ${j(token)}"
+            .Install { token } => "update install ${j(token)}"
+        }
+        .Input(own) => "input ${input_text(own)}"
+        .RetryArt => "retry art"
+        .Exit => "exit"
+    }
+}
+
+priv fn choice_text(choice: settings.choices.Choice) -> str {
+    match choice {
+        .Switch(switch) => "switch ${j(switch)}"
+        .Samples => "samples"
+        .Texture => "texture"
+        .Volume(sound) => "volume ${j(sound)}"
+        .VisualMods => "mods"
+    }
+}
+priv fn bound_text(bound: settings.pages.BoundCountry) -> str {
+    match bound {
+        .Unset => "unset"
+        .Every => "every"
+        .Following(tag) => "following $tag"
+        .Pinned(tag) => "pinned $tag"
+        .Gone(tag) => "gone $tag"
+    }
+}
+priv fn followed_text(followed: settings.campaigns.Followed) -> str {
+    match followed {
+        .Player => "player"
+        .Country(pick) => "country ${pick.tag} ${pick.slot}"
+        .Gone(pick) => "gone ${pick.tag} ${pick.slot}"
+    }
+}
+priv fn preview_text(preview: settings.export.Preview) -> str {
+    match preview {
+        .Stale => "stale"
+        .Rendering(token) => "rendering ${j(token)}"
+        .Shown => "shown"
+        .Failed(why) => "failed $why"
+    }
+}
+priv fn exporting_text(state: settings.export.Exporting) -> str {
+    match state {
+        .Idle => "idle"
+        .Configuring(held) => "configuring ${preview_text(held.preview)} ${j(held.picking)} ${job_text(held.job)}"
+        .Running { job, token, progress } => "running ${j(token)} ${j(progress)} ${job_text(job)}"
+        .Done { job, output, warnings, bytes, size } => "done ${j(output)} ${j(warnings)} ${j(bytes)} ${j(size)} ${job_text(job)}"
+        .Failed { job, why, partial, token } => "failed $why ${j(partial)} ${j(token)} ${job_text(job)}"
+        .Saving { job, token } => "saving ${j(token)} ${job_text(job)}"
+        .Cancelled { job } => "cancelled ${job_text(job)}"
+    }
+}
+priv fn shows_text(shows: settings.map.Shows) -> str {
+    match shows {
+        .Live => "live"
+        .Plate { at } => "plate ${j(at)}"
+        .Nothing => "nothing"
+    }
+}
+priv fn panel_text(app: settings.app.App) -> str {
+    let .Some(draft) = app.pages().draft(app.pages().shown()) else { return "viewing" }
+    match draft.panel {
+        .Closed => "closed"
+        .Picker { query, chosen } => "picker $query ${j(chosen)}"
+        .ConfirmDiscard => "discard"
+        .ConfirmReset => "reset"
+    }
+}
+priv fn level_text(level: Option<u8>) -> str { if level is .Some(n) { "Some($n)" } else { "None" } }
+
+/// What the snapshot doesn't hold.
+fn view_text(app: settings.app.App, at: u64) -> str {
+    let out: Vec<str> = []
+    out.push("place: ${j(app.page())} ${app.is_reviewing_folders()} ${app.changes()}")
+    let (surface, scale, chosen) = (app.speed_surface(), app.speed_scale(), app.chosen_speed())
+    out.push("speed: ${surface.speed_name()} ${scale.spoken(chosen)} ${scale.hover((at % 5 + 1).to_u8())} ${level_text(scale.level_of(chosen))} ${or_dash(scale.missing())}")
+    let (tag, slot) = app.map_observer()
+    out.push("observer: ${j(tag)} ${j(slot)}")
+    out.push("map options: ${j(app.map_options())}")
+    let write = app.map_write()
+    let status = match write.status { .Saved => "Saved", .Saving => "Saving", .Failed => "Failed" }
+    let unsaved: Vec<str> = [choice_text(choice) for choice in write.unsaved]
+    out.push("map write: $status ${j(write.why)} ${std.text.join(unsaved, ",")}")
+    let map = app.map()
+    out.push("map: ${map.generation()} ${j(map.kept().to_owned())} ${j(map.feedback().to_owned())} ${j(map.camera())}")
+    out.push("shows: ${shows_text(app.map_shows(.Page))},${shows_text(app.map_shows(.Battle))},${shows_text(app.map_shows(.PopOut))}")
+    let pages = app.pages()
+    let task = match pages.task() {
+        .Idle => "idle"
+        .Renaming { page, label } => "renaming ${page.text} $label"
+        .Deleting { page } => "deleting ${page.text}"
+    }
+    let place = pages.place()
+    out.push("pages: $task ${panel_text(app)} ${place.page.text} ${place.layout.number} ${place.era} ${pages.at_defaults()}")
+    out.push("placements: ${j(pages.placements())}")
+    let key = settings.widgets.Key.EVERY[at % settings.widgets.Key.EVERY.len()]
+    let overriding: Vec<str> = ["${held.page.text} ${held.layout.number} ${held.placement.number} ${j(held.option)}" for held in pages.overriding(key)]
+    out.push("overriding: ${key.id()} ${std.text.join(overriding, ",")}")
+    let player: Option<str> = if at % 2 == 0 { .Some("GER") } else { .None }
+    for placement in pages.placements() {
+        let resolved = if app.resolve_country(placement, player) is .Some(own) { "${own.option} ${bound_text(own.bound)}" } else { "-" }
+        let catalogue = pages.catalogue()
+        let header = app.followed(app.role_for(placement.reads))
+        out.push("widget: ${placement.id.number} $resolved ${catalogue.follows_header(placement)} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}")
+    }
+    let exported = app.export()
+    out.push("export: ${exported.is_behind()} ${j(exported.selected())} ${exported.can_undo()} ${exported.can_redo()} ${exporting_text(exported.state())}")
+    let theme = app.theme()
+    out.push("theme: ${j(theme.unsaved())} ${j(theme.draft())} ${j(theme.half())}")
+    let details = app.details()
+    let windows: Vec<settings.details.Window> = [window.clone() for window in details.windows()]
+    out.push("details: ${details.kind()} ${j(windows)} ${details.is_holding()} ${j(details.viewport())} ${j(details.shown())}")
+    let prompt = if app.prompt() is .Some(own) { "${own.title} | ${own.detail} | ${own.discard} | ${own.keep} | ${own.save} ${own.loses}" } else { "-" }
+    out.push("leaving: ${j(app.leaving().due())} $prompt")
+    out.push("files: ${j(app.files().job())}")
+    out.push("library: ${app.library().has_been_read()} ${j(app.edits().renamed())} ${app.edits().is_busy()}")
+    out.push("update: ${j(app.update().release_notes().to_owned())} ${j(app.update().install_refusal())}")
+    let input = app.input()
+    out.push("input: ${j(input.grab())} ${input.has_speed_keys()} ${input.is_typing()} ${input.is_recording()}")
+    let (folders, asked) = (app.folders(), app.asked_folders() ?? settings.choices.Folders.none())
+    out.push("folders: ${j(folders.game)} ${j(folders.user)} ${j(folders.recordings)} ${j(asked.game)} ${j(asked.user)} ${j(asked.recordings)}")
+    out.push("scale: ${app.interface_scale()} ${j(app.stepped_interface_scale(2))} ${j(app.stepped_interface_scale(-1))}")
+    let compare = app.compare()
+    let axis: Option<game.time.Extent> = if compare is .Some(own) { .Some(own.axis()) } else { .None }
+    out.push("axis: ${extent_text(axis)}")
+    for role in app.campaigns().roles() {
+        let .Some(held) = app.campaigns().slot(role) else { continue }
+        let read = if app.read_by(.Role(role)) is .Some(own) { "${own.0.id} ${j(own.1)}" } else { "-" }
+        let offset: Option<i32> = if compare is .Some(own) { own.offset(role) } else { .None }
+        let assignable = "assignable"
+        if (try app.campaigns().check_assignable(role)) is .Err(undone) { assignable = why_of(undone) }
+        out.push("slot: ${role.number} ${j(held.selection())} $read ${j(offset)} $assignable ${followed_text(app.followed(role))} ${app.is_choosing_header(role)}")
+        let .Some(shown) = held.shown() else { continue }
+        let to: Vec<str> = [j(app.history_destination(branch)) for branch in shown.recording.branches]
+        let colour: Option<Vec<u8>> = if app.notes().value().colour(shown.recording.id, "axis") is .Some(rgb) { .Some([rgb.r, rgb.g, rgb.b]) } else { .None }
+        out.push("histories: ${std.text.join(to, ",")} ${app.notes().value().name_of(shown.recording)} ${j(colour)} ${j(app.edits().flag(shown.recording.id))}")
+    }
+    out.push("resolving: ${app.is_resolving_header()}")
+    std.text.join(out, "\n")
+}

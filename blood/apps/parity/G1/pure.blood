@@ -1,0 +1,395 @@
+/// Functions of pkg/settings over made-up operands, which both sides draw from the same numbers in the same order.
+namespace parity_g1
+
+struct Random { state: u64 }
+fn Random.next(mut rng: Random) -> u64 {
+    rng.state = rng.state.wrapping_add(0x9e3779b97f4a7c15)
+    let z = rng.state
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+fn Random.below(mut rng: Random, most: u64) -> u64 { if most == 0 { 0 } else { rng.next() % most } }
+fn Random.within(mut rng: Random, least: i64, most: i64) -> i64 { least + rng.below((most - least + 1).to_u64()).to_i64() }
+fn Random.chance(mut rng: Random, percent: u64) -> bool { rng.below(100) < percent }
+fn Random.pick<T: std.Clone>(mut rng: Random, from: [T]) -> T { from[rng.below(from.len())].clone() }
+fn Random.between(mut rng: Random, least: f64, most: f64) -> f32 { (least + (most - least) * (rng.below(100001).to_f64() / 100000.0)).to_f32() }
+
+const PATHS: [str; 14] = ["C:/a/b.mp4", "C:\\a\\b.MP4", "c:/a//b.mp4", "C:b", "\\\\srv\\share\\x.y", "\\\\?\\C:\\a", "/a/b", "a/b.gif", "C:/", "", "C:/a/.hidden", "C:/a/..", "C:/a/b.", "D:/Übung/é.png"]
+fn some_path(mut rng: Random) -> settings.paths.Path { settings.paths.Path.of(rng.pick<str>(PATHS)) }
+fn some_share(mut rng: Random) -> settings.pages.Share {
+    let d = rng.pick<u32>([1, 2, 3, 5, 7, 12, 24, 97])
+    settings.pages.Share.new(rng.below(d.to_u64() + 1).to_u32(), d)
+}
+fn some_cell(mut rng: Random) -> settings.pages.Cell {
+    let w = some_share(mut rng)
+    let left = settings.pages.Share.WHOLE.minus(w)
+    let x = some_share(mut rng)
+    let y = rng.below(30).to_u16()
+    settings.pages.Cell { x: if x > left { left } else { x }, y, w, h: rng.within(1, 14).to_u16() }
+}
+fn some_placement(mut rng: Random, id: u32) -> settings.pages.Placement {
+    let cell = some_cell(mut rng)
+    settings.pages.Placement {
+        id: settings.pages.PlacementId { number: id }, view: settings.pages.ViewRef { kind: "k${rng.below(3)}", view: "v" }, options: std.BTreeMap.new(), aside: std.BTreeMap.new(), cell, title: .None, preset: .None,
+        zoom: 100, countries: .Follow, time: .Follow, reads: .Shown, table: settings.widgets.TableChoices.new(), root: [], folded: [], stack: [],
+    }
+}
+fn some_placements(mut rng: Random, most: u64) -> Vec<settings.pages.Placement> {
+    let out: Vec<settings.pages.Placement> = []
+    for at in 0..rng.below(most) { out.push(some_placement(mut rng, at.to_u32() + 1)) }
+    out
+}
+priv fn cells_text(placements: [settings.pages.Placement]) -> str {
+    let all: Vec<str> = ["${placement.id.number}:${j(placement.cell)}" for placement in placements]
+    std.text.join(all, " ")
+}
+
+priv fn rooms(mut rng: Random) -> str {
+    let row = rng.pick<f32>([20.0f32, 24.0f32, 31.5f32])
+    let gap = rng.pick<f32>([4.0f32, 12.0f32])
+    let metrics = settings.pages.GridMetrics { row, gap, least: rng.pick<f32>([180.0f32, 260.0f32, 320.0f32]) }
+    let width = rng.between(-10.0, 3000.0)
+    let room = settings.pages.Room.new(width, metrics)
+    let placed = some_placements(mut rng, 13)
+    let others: Vec<settings.pages.Cell> = [placement.cell for placement in placed]
+    let one = some_cell(mut rng)
+    let at = rng.between(-0.2, 1.2)
+    let y = rng.between(-50.0, 2000.0)
+    let extra = rng.below(12).to_u16()
+    let out: Vec<str> = ["${room.across()} ${j(room.least())} ${j(room.points(one.w))} ${room.holds(one.w)} ${j(room.rect(one))} ${j(room.share_at(y))}"]
+    out.push("${room.row_at(y)} ${room.rows_in(y)} ${j(room.stops(others))}")
+    out.push("${j(room.landing(others, one.w, at))} ${j(room.reach(others, one.x, at))}")
+    out.push(j(settings.pages.arranged(placed, width.max(0.0f32).to_u32(), metrics, { placement => if placement.id.number % 3 == 0 { extra } else { 1 } })))
+    out.push(cells_text(settings.pages.fitted(placed, room, { placement => if placement.id.number % 3 == 0 { extra } else { 1 } }) ?? placed))
+    out.push(cells_text(settings.pages.compact(placed.clone())))
+    out.push(cells_text(settings.pages.settle(placed, settings.pages.PlacementId { number: 2 })))
+    out.push("${j(settings.pages.first_free(placed, one.w, one.h))} ${j(settings.pages.beside(placed, one, one.w, one.h))} ${settings.pages.fresh_placement(placed).number}")
+    std.text.join(out, "\n")
+}
+priv fn order_text(order: Ordering) -> str { match order { .Less => "Less", .Equal => "Equal", .Greater => "Greater" } }
+priv fn wide_share(mut rng: Random) -> settings.pages.Share {
+    let n = (rng.next() & 0xffffffff).to_u32()
+    settings.pages.Share.new(n, (rng.next() & 0xffffffff).to_u32())
+}
+priv fn shares(mut rng: Random) -> str {
+    let is_small = rng.chance(50)
+    let a = if is_small { some_share(mut rng) } else { wide_share(mut rng) }
+    let b = if is_small { some_share(mut rng) } else { wide_share(mut rng) }
+    "${j(a)} ${j(b)} ${j(a.plus(b))} ${j(a.minus(b))} ${j(a.times(rng.below(40).to_u32()))} ${j(a.of(1234.5f32))} ${a.is_zero()} ${order_text(std.Ord.cmp(a, b))}"
+}
+priv fn some_text(mut rng: Random) -> str {
+    let letters = "0123456789.:dhDH e-+"
+    let out = ""
+    for _ in 0..rng.below(7) {
+        let at = rng.below(letters.len())
+        out.push("${letters[at..at + 1]}")
+    }
+    out
+}
+priv fn refusal_of(undone: settings.machine.Undone) -> str { if undone is .Refused { why } { why.clone() } else { "" } }
+priv fn some_output(mut rng: Random, most: u64) -> settings.export.Output { [settings.export.Output.Video, .Picture, .Loop(.Gif), .Loop(.Webp)][rng.below(most)] }
+
+priv fn texts(mut rng: Random) -> str {
+    let typed = some_text(mut rng)
+    let drawn = rng.between(0.0, 5000.0).to_f64()
+    let x = drawn / rng.pick<f64>([1.0, 10.0, 60.0])
+    let number = rng.within(0, 200000)
+    let w = rng.below(5000).to_u32()
+    let h = rng.below(5000).to_u32()
+    let path = some_path(mut rng)
+    let output = some_output(mut rng, 4)
+    let scale = ((number & 0xffff) % 320).to_u16()
+    let limit = try settings.export.parse_size_limit(typed)
+    let to = try settings.export.destination_for(path, output)
+    let out: Vec<str> = [
+        game.text.quoted(typed), match limit { .Ok(megabytes) => j(megabytes), .Err(undone) => refusal_of(undone) }, j(settings.export.read_speed(typed, number % 2 == 0)), j(settings.export.read_clock(typed)),
+        settings.export.megabytes_label(x), settings.export.megabytes_estimate(x), settings.export.span_text(number), settings.export.clock(x), settings.export.time_left(x), settings.export.scale_percent(x.to_f32()),
+        j(settings.export.done_percent(w, std.num.max(h, 1))), j(settings.export.default_speed(w.to_i32(), number.to_i32())), j(settings.export.default_loop_speed(w.to_i32(), number.to_i32())),
+        j(settings.export.size_refusal(w, h)), j(settings.export.even(x)), j(settings.export.within([w, h], [std.num.max(h, 1), 700])), match to { .Ok(own) => j(own), .Err(undone) => refusal_of(undone) },
+        j(settings.choices.fitted_scale(scale, [w, h])), j(settings.choices.map_percent(x.to_f32() / 1000.0f32)), j(settings.choices.interface_needs(scale)), j(settings.choices.interface_zoom(scale)),
+    ]
+    std.text.join(out, "\n")
+}
+priv const SHAPES: [settings.export.Shape; 4] = [.View, .Wide, .Tall, .Square]
+priv fn some_config(mut rng: Random) -> settings.export.ExportConfig {
+    let first = rng.within(-100, 5000).to_i32()
+    let extent = game.time.Extent { first, last: first + rng.within(0, 9000).to_i32() }
+    let playhead = rng.within(0, 9000).to_i32()
+    let span: Option<game.time.Extent> = if rng.chance(50) { .Some(game.time.Extent { first: first + 5, last: first + rng.within(0, 90).to_i32() }) } else { .None }
+    let config = settings.export.ExportConfig.opening(extent, playhead, span)
+    config.output = some_output(mut rng, 3)
+    config.shape = SHAPES[rng.below(4)]
+    config.width = rng.below(4200).to_u32()
+    config.height = rng.below(4200).to_u32()
+    config.interface = [settings.export.InterfaceScale.Auto, .Percent(75), .Percent(200)][rng.below(3)]
+    let limits: [Option<f64>; 3] = [.None, .Some(20.0), .Some(12.34)]
+    config.size_limit = limits[rng.below(3)]
+    config.speed_kept = rng.chance(30)
+    config
+}
+priv fn configs(mut rng: Random) -> str {
+    let one = some_config(mut rng)
+    let other = some_config(mut rng)
+    let size = [one.width, one.height]
+    let x = rng.between(-1.0, 2.0)
+    let y = rng.between(-1.0, 2.0)
+    let width = rng.between(-1.0, 2.0)
+    let crop = settings.export.Crop { x, y, width, height: rng.between(-1.0, 2.0) }
+    let checked = try one.check(game.time.Extent { first: 0, last: 9000 })
+    let shape = one.shape
+    let out: Vec<str> = [j(one), j(one.edited(other)), match checked { .Ok(_) => "null", .Err(undone) => refusal_of(undone) }, j(settings.export.advanced_summary(one)), j(one.seconds()), "${one.first_hour()}", j(crop.normalized())]
+    out.push(j(settings.export.Crop.fit(size, [other.width, other.height])))
+    out.push("${shape.label()} ${j(shape.sizes())} ${j(shape.loop_sizes())} ${j(shape.usual_size(rng.chance(50), size))}")
+    out.push(j(shape.aspect(if rng.chance(70) { .Some(size) } else { .None })))
+    out.push("${one.interface.label()} ${j(settings.export.auto_scale(size))} ${j(settings.export.stamp_scale(size, one.interface))} ${j(settings.export.map_interface_scale(size, one.interface))}")
+    out.push(j(settings.export.interface_held(size, one.interface, true)))
+    out.push("${j(settings.export.reading(size))} ${one.output.extension()}")
+    std.text.join(out, "\n")
+}
+
+priv fn laid_text(laid: settings.export.Laid) -> str {
+    let widgets: Vec<str> = ["${item.0.number} ${j(item.1)}" for item in laid.widgets]
+    "${if laid.map is .Some(rect) { j(rect) } else { "-" }} | ${std.text.join(widgets, ", ")} | ${j(laid.scale)} ${laid.stamp_left}"
+}
+priv fn rows_of(placement: settings.pages.Placement) -> u16 { (placement.id.number % 4).to_u16() * 3 }
+priv fn boards(mut rng: Random) -> str {
+    let gap = rng.pick<f32>([0.0f32, 12.0f32])
+    let sheet = settings.export.Sheet { grid: settings.pages.GridMetrics { row: 24.0f32, gap, least: 260.0f32 }, band: rng.pick<f32>([0.0f32, 60.0f32]) }
+    let sizes: [[u32; 2]; 6] = [[1920, 1080], [1080, 1920], [1080, 1080], [480, 270], [3840, 2160], [300, 900]]
+    let size = sizes[rng.below(6)]
+    let frame = settings.export.Frame { shape: SHAPES[rng.below(4)], size, interface: .Auto }
+    let page = settings.pages.PageId { text: "p" }
+    let tiles: Vec<settings.export.Tile> = []
+    for placement in some_placements(mut rng, 9) { tiles.push(settings.export.Tile.of(placement, if rng.chance(80) { .Some(page.clone()) } else { .None })) }
+    let opened = settings.export.Board.of_tiles(tiles)
+    if rng.chance(40) { opened = settings.export.Board { tiles: tiles.clone(), ..settings.export.Board.of_map() } }
+    let board = opened.clone()
+    let out: Vec<str> = []
+    for _ in 0..7 {
+        let x = rng.between(-0.3, 1.1)
+        let y = rng.between(-0.3, 1.1)
+        let w = rng.between(0.0, 1.1)
+        let placed = settings.export.Placed { x, y, w, h: rng.between(0.0, 1.1) }
+        let right = rng.between(-0.4, 0.4)
+        let by = [right, rng.between(-0.4, 0.4)]
+        let edges = settings.export.Edges { left: rng.chance(40), top: rng.chance(40), right: rng.chance(40), bottom: rng.chance(40) }
+        let one = settings.pages.PlacementId { number: rng.below(9).to_u32() }
+        let other = settings.pages.PlacementId { number: rng.below(9).to_u32() }
+        let number = rng.below(9).to_u32()
+        let extra = some_placement(mut rng, number)
+        let what = rng.below(12)
+        if what == 0 { board = board.arranged(frame.shape, [settings.export.Arrange.Grid, .Page, .Viewport, .Beside, .Corners][rng.below(5)]) } else if what <= 2 { board = board.swapped(frame, sheet, one, other, rows_of) } else if what <= 4 { board = board.put(frame, sheet, one, placed, rows_of) } else if what <= 6 { board = board.resized(frame, sheet, one, edges, by, rows_of) } else if what == 7 { board = board.without(size, one) } else if what == 8 { board = board.showing(size, one) } else if what == 9 { board = board.with(size, settings.export.Tile.of(extra, .None)).0 } else if what == 10 { board = board.changed(one, extra) } else if rng.chance(50) { board = board.kept(size) } else { board = board.over(opened) }
+        let drawn = board.laid(frame, sheet, rows_of)
+        out.push(j(board))
+        out.push(laid_text(drawn))
+        let under: Option<u32> = if drawn.over([placed.x * 1000.0f32, placed.y * 700.0f32]) is .Some(id) { .Some(id.number) } else { .None }
+        let hidden: Vec<u32> = [id.number for id in board.left_out(drawn, size)]
+        out.push("${j(under)} ${j(hidden)} ${j(board.snapped(frame.shape, size, one, placed))} ${j(board.stage(size, sheet).rect(one, placed))} ${j(placed.moved(by))}")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn colour_words(colour: Option<draw.style.Colour>) -> str { if colour is .Some(own) { "${settings.look.hex_of(own)} ${settings.look.opacity_of(own)} ${settings.look.colour_text(own)}" } else { "-" } }
+priv fn colours(mut rng: Random) -> str {
+    let digits = "0123456789abcdefAF"
+    let hex = ""
+    for _ in 0..rng.pick<u64>([3, 4, 6, 6, 6, 8, 8, 5]) {
+        let at = rng.below(digits.len())
+        hex.push("${digits[at..at + 1]}")
+    }
+    let what = rng.below(6)
+    let typed = ""
+    if what == 0 { typed = "#$hex" } else if what == 1 { typed = hex } else if what == 2 { typed = " #$hex " } else if what == 3 {
+        let red = rng.within(-3, 260)
+        let green = rng.within(0, 255)
+        let blue = rng.within(0, 255)
+        typed = "rgba($red,$green, $blue,${j(rng.between(0.0, 1.1))})"
+    } else if what == 4 { typed = "${rng.within(-5, 120)}%" } else { typed = some_text(mut rng) }
+    let read = try settings.look.parse_colour(typed)
+    let base = settings.look.parse_colour("rgba(51,102,153,0.8)") catch { settings.look.NoLook { .. } => return "no base" }
+    let why = if read is .Err(refused) { refused.why.clone() } else { "" }
+    "$typed\n$why\n${colour_words((move read).ok())}\n${colour_words(settings.look.typed_hex(typed, 0.5f32))}\n${colour_words(settings.look.typed_opacity(typed, base))} ${settings.look.is_stored_name(typed)}"
+}
+
+priv const CHORDS: [str; 22] = ["Ctrl+K", "ctrl+k", "F2", "F25", "Shift+A", "Shift++", "Ctrl+Shift+F11", "Space", "Alt+Up", "7", "Num +", "Num -", "Esc", "é", "Ctrl+", "", "Shift+!", "K+Ctrl", "PgDn", "W", "Tab", "Ctrl+Alt+Del"]
+priv fn some_chords(mut rng: Random) -> Vec<settings.keys.Chord> {
+    let out: Vec<settings.keys.Chord> = []
+    for _ in 0..rng.below(3) { if (try settings.keys.Chord.parse(rng.pick<str>(CHORDS))) is .Ok(chord) { out.push(chord) } }
+    out
+}
+priv fn debug_list(parts: [str]) -> str {
+    let quoted: Vec<str> = [game.text.quoted(part) for part in parts]
+    "[${std.text.join(quoted, ", ")}]"
+}
+priv fn scope_text(scope: settings.keys.Scope) -> str { match scope { .App => "App", .Playback => "Playback", .Map => "Map", .Cameras => "Cameras", .Walk => "Walk", .Fly => "Fly" } }
+priv fn id_or_dash(action: Option<settings.keys.Action>) -> str { if action is .Some(own) { own.id() } else { "-" } }
+priv fn keys(mut rng: Random) -> str {
+    let actions = settings.keys.actions()
+    let typed = rng.pick<str>(CHORDS)
+    let read = try settings.keys.Chord.parse(typed)
+    let out: Vec<str> = ["$typed ${match read { .Ok(chord) => "${chord.text()} ${debug_list(chord.parts())} ${settings.keys.game_text(chord)}", .Err(undone) => refusal_of(undone) }}"]
+    let given = rng.pick<str>(["W", "UP", "SPACE", "PAGE_UP", "f1", "+", "KP_PLUS", "CTRL", "a", "ESCAPE", "1", "TAB", "no key"])
+    out.push("$given ${if settings.keys.from_game(given) is .Some(chord) { chord.text() } else { "-" }}")
+    let overrides = std.BTreeMap.new<str, Vec<settings.keys.Chord>>()
+    for _ in 0..rng.below(4) {
+        let action = actions[rng.below(actions.len())]
+        overrides = settings.keys.set(overrides, settings.keys.GameKeys.new(), action, some_chords(mut rng))
+    }
+    let known = settings.keys.GameKeys.new()
+    for _ in 0..rng.below(4) {
+        let action = actions[rng.below(actions.len())]
+        known.defaults.insert(action, if rng.chance(20) { .NotRead("why") } else { .Keys(some_chords(mut rng)) })
+    }
+    out.push(j(overrides))
+    let keymap = settings.keys.Keymap.resolve(overrides, known)
+    let one = actions[rng.below(actions.len())]
+    let other = actions[rng.below(actions.len())]
+    let conflicts: Vec<str> = ["${conflict.one.id()} ${conflict.other.id()} ${conflict.chord.text()}" for conflict in keymap.conflicts()]
+    out.push(std.text.join(conflicts, ", "))
+    out.push("${keymap.changed_count()} ${keymap.is_changed(one)} ${settings.keys.chords_text(keymap.chords(one))} ${if keymap.outside(one) is .Some(held) { "${held.0.id()} ${held.1.text()}" } else { "-" }}")
+    if read is .Ok(chord) {
+        out.push("${id_or_dash(keymap.action([.App, .Playback, .Map], chord))} ${id_or_dash(keymap.holder(one, chord))}")
+        out.push(j(settings.keys.moved(overrides, known, keymap, one, [chord], other, chord)))
+        let matched: Vec<str> = ["$part" for part in settings.keys.matched_parts(chord, rng.pick<str>(["ctrl", "k", "f1", ""]))]
+        out.push("[${std.text.join(matched, ", ")}]")
+    }
+    out.push(j(settings.keys.reset(overrides, one)))
+    let query = rng.pick<str>(["speed", "Pan", "ctrl+k", "", "fog", "PgUp"])
+    let matching: Vec<str> = [action.id() for action in actions if settings.keys.matches(action, query, keymap)]
+    out.push(std.text.join(matching, ","))
+    out.push("${one.label()} ${one.id()} ${one.section().label()} ${scope_text(one.scope())} ${one.is_from_game()}")
+    std.text.join(out, "\n")
+}
+
+priv fn some_area(mut rng: Random) -> settings.details.Area {
+    let x = rng.between(-200.0, 1500.0)
+    let y = rng.between(-200.0, 900.0)
+    let w = rng.between(1.0, 700.0)
+    settings.details.Area { x, y, w, h: rng.between(1.0, 700.0) }
+}
+priv fn windows(mut rng: Random) -> str {
+    let one = some_area(mut rng)
+    let other = some_area(mut rng)
+    let source: Option<settings.details.Area> = if rng.chance(60) { .Some(one) } else { .None }
+    let parent: Option<settings.details.Area> = if rng.chance(40) { .Some(other) } else { .None }
+    let x = rng.between(0.0, 50.0)
+    let y = rng.between(0.0, 50.0)
+    let w = rng.between(200.0, 1920.0)
+    let viewport = settings.details.Area { x, y, w, h: rng.between(200.0, 1080.0) }
+    let fit = [settings.details.Fit.Anchored, .Centred, .Popup][rng.below(3)]
+    let width = rng.between(10.0, 900.0)
+    let placed = settings.details.place((width, rng.between(10.0, 900.0)), fit, source, parent, viewport)
+    "${j(placed)} ${j(one.meet(other))} ${one.contains(other.x, other.y)}"
+}
+priv fn found(mut rng: Random) -> str {
+    let names: [str; 5] = ["Campaign 1936", "Berlin", "übung", "x", "Karte"]
+    let paths: Vec<settings.paths.Path> = []
+    for _ in 0..6 { paths.push(some_path(mut rng)) }
+    let open: Vec<settings.library.OpenEntry> = []
+    for at in 0..rng.below(3) {
+        let name = rng.pick<str>(names)
+        open.push(settings.library.OpenEntry { role: settings.campaigns.Role { number: at.to_u16() }, name, path: if rng.chance(80) { .Some(paths[rng.below(6)].clone()) } else { .None } })
+    }
+    let library: Vec<settings.library.Entry> = []
+    for _ in 0..rng.below(5) {
+        let name = rng.pick<str>(names)
+        library.push(settings.library.Entry { id: settings.campaigns.RecordingId { text: "" }, path: paths[rng.below(6)].clone(), name, unread: .None })
+    }
+    let query = rng.pick<str>(["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}"])
+    let answer = settings.library.find(query, open, library, rng.chance(80))
+    let sole = "-"
+    if answer.sole is .Some(own) { sole = match own.enter { .Show(role) => "show ${role.number} ${own.spoken()}", .Open(path) => "open ${j(path)} ${own.spoken()}" } }
+    "${answer.searching} ${j(answer.open)} ${j(answer.library)} $sole"
+}
+priv fn compared(mut rng: Random) -> str {
+    let branches: Vec<settings.campaigns.Branch> = []
+    for _ in 0..4 {
+        let first = rng.within(-500, 3000).to_i32()
+        let last = first + rng.within(0, 3000).to_i32()
+        branches.push(settings.campaigns.Branch { id: rng.below(5), player_slot: .None, extent: game.time.Extent { first, last }, gaps: [game.time.Extent { first: first + 20, last: first + 60 }], fork: .None, joins: [], main: true })
+    }
+    let anchors = std.BTreeMap.new<settings.campaigns.Role, u32>()
+    for at in 0..4 { if rng.chance(70) { anchors.insert(settings.campaigns.Role { number: at.to_u16() }, 0) } }
+    for role in anchors.keys_cloned() { anchors.insert(role, rng.below(2500).to_u32()) }
+    let alignment: settings.pages.Alignment = if rng.chance(40) { .Calendar } else { .Anchors(anchors) }
+    let shown = settings.campaigns.Role { number: rng.below(4).to_u16() }
+    let others: Vec<(settings.campaigns.Role, settings.campaigns.Branch)> = [(settings.campaigns.Role { number: at.to_u16() % 4 }, branches[at % 4].clone()) for at in 0..rng.below(5)]
+    let compare = settings.pages.Compare.new(alignment, shown, branches[shown.number.to_u64()], others)
+    let position = rng.between(-600.0, 6500.0).to_f64()
+    let hour = rng.within(-600, 6500).to_i32()
+    let time = [settings.pages.TimeMode.Follow, .Pin(hour), .Range(settings.pages.Hours { from: hour, to: hour + 700 })][rng.below(3)]
+    let out: Vec<str> = ["${compare.reference().number} ${extent_text(.Some(compare.axis()))}"]
+    for at in 0..4 {
+        let role = settings.campaigns.Role { number: at.to_u16() }
+        let place = match compare.place(role, position) {
+            .Hour(own) => "hour $own"
+            .Gap(gap) => "gap ${extent_text(.Some(gap))}"
+            .Outside => "outside"
+        }
+        out.push("$at ${j(compare.offset(role))} ${j(compare.hour(role, position))} $place ${j(compare.carry(shown, role, time))}")
+    }
+    std.text.join(out, "\n")
+}
+priv fn some_folders(mut rng: Random) -> settings.choices.Folders {
+    let game_: Option<settings.paths.Path> = if rng.chance(70) { .Some(some_path(mut rng)) } else { .None }
+    let user: Option<settings.paths.Path> = if rng.chance(70) { .Some(some_path(mut rng)) } else { .None }
+    settings.choices.Folders { game: game_, user, recordings: if rng.chance(70) { .Some(some_path(mut rng)) } else { .None } }
+}
+priv fn folders_text(folders: settings.choices.Folders) -> str { "${j(folders.game)} ${j(folders.user)} ${j(folders.recordings)}" }
+priv fn folders(mut rng: Random) -> str {
+    let one = some_folders(mut rng)
+    let other = some_folders(mut rng)
+    let third = some_folders(mut rng)
+    let (kept, dropped) = one.kept(.Windows)
+    let a = some_path(mut rng)
+    let b = some_path(mut rng)
+    let checked = try one.check(.Unix)
+    let out: Vec<str> = [folders_text(one), folders_text(kept), std.text.join(dropped, "|"), folders_text(one.over(other)), folders_text(one.without(other)), folders_text(one.changed_from(other, third))]
+    out.push(match checked { .Ok(_) => "null", .Err(undone) => refusal_of(undone) })
+    out.push("${order_text(std.Ord.cmp(a, b))} ${a == b} ${settings.app.picture_label(a)} ${settings.paths.PathSyntax.Windows.is_full(a)} ${settings.paths.PathSyntax.Unix.is_full(a)}")
+    std.text.join(out, "\n")
+}
+priv fn themes(mut rng: Random) -> str {
+    let built = settings.look.built_ins()
+    let theme = settings.look.theme_of(built[rng.below(built.len())])
+    let own = settings.choices.Settings.new()
+    for at in 0..rng.below(4) {
+        let next = theme.clone()
+        next.id = "theme-${at + 1}"
+        next.name = rng.pick<str>(["Mine", "mine 2", "Mine 3", "BattlePlan"])
+        own = own.with_theme(next, .None)
+    }
+    own.appearance.theme = rng.pick<str>(["theme-1", "battleplan", "none"])
+    let checked = try settings.look.check_style(theme.style)
+    let families: Vec<Option<str>> = [family.clone() for family in settings.look.fonts(theme)]
+    let out: Vec<str> = [j(theme), own.free_theme_id(), own.free_theme_name(rng.pick<str>(["Mine", "mine", "New", "BattlePlan"])), j(own.theme()), j(families), j(settings.look.ground(theme)), j(settings.look.main_ground(theme))]
+    out.push(match checked { .Ok(_) => "", .Err(refused) => refused.why.clone() })
+    out.push("${own.without_theme("theme-1").themes.len()}")
+    std.text.join(out, "\n")
+}
+
+fn tell_pure(seed: u64, count: u64, mut sheet: Sheet) fails { Failed } {
+    let topics: [str; 12] = ["rooms", "shares", "texts", "configs", "boards", "colours", "keys", "windows", "found", "compared", "folders", "themes"]
+    for at in 0..count {
+        if !sheet.takes(at) { continue }
+        for place in 0..topics.len() {
+            let rng = Random { state: (seed + at) * 64 + place }
+            let text = match place {
+                0 => rooms(mut rng)
+                1 => shares(mut rng)
+                2 => texts(mut rng)
+                3 => configs(mut rng)
+                4 => boards(mut rng)
+                5 => colours(mut rng)
+                6 => keys(mut rng)
+                7 => windows(mut rng)
+                8 => found(mut rng)
+                9 => compared(mut rng)
+                10 => folders(mut rng)
+                _ => themes(mut rng)
+            }
+            sheet.tell("pure ${seed + at} ${topics[place]}", text)
+        }
+    }
+}

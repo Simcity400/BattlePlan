@@ -74,7 +74,7 @@ test "a parsed value is refused in words of its own" {
     assert told_of_value<Hours>("[1,2,3]") == "invalid length 3, expected fewer elements in array"
     assert told_of_value<Hours>("{\"to\":2}") == "missing field `from`"
     assert told_of_value<Mixed>("{\"held\":1,\"pair\":2}") == "invalid value: map, expected map with a single key"
-    assert told_of_value<Mixed>("7") == "invalid type: integer `7`, expected string or map"
+    assert told_of_value<Mixed>("7") == "invalid type: number, expected string or map"
 }
 test "small numbers with a fraction keep their digits" {
     // zmij 1.0.23, which serde_json writes with: f32 without an exponent from 1e-6 to 1e12, f64 from 1e-5 to 1e15.

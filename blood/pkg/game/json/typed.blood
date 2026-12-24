@@ -158,7 +158,7 @@ priv fn Reader.found(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
     if mark == '"' { return "string ${game.text.quoted(r.quoted(bytes)?)}" }
     if mark != '-' && !is_digit(mark) { fail r.refusal_at_next(bytes, "expected value") }
     let text = r.digits(bytes)?
-    if is_whole(text) { "integer `$text`" } else { "number" }
+    if is_whole(text) && !r.is_value { "integer `$text`" } else { "number" }
 }
 /// Whether 64 bits hold it.
 priv fn is_whole(text: str) -> bool {

@@ -1,0 +1,69 @@
+namespace settings.pages
+
+priv fn view_of(kind: str) -> ViewRef { ViewRef { kind: kind.clone(), view: "default" } }
+priv fn entry_of(kind: str) -> ViewEntry {
+    ViewEntry {
+        view: view_of(kind), title: kind.clone(), category: "", least_rows: 4, size: Size { w: Share.new(1, 2), h: 10 },
+        options: [settings.widgets.OptionEntry { name: "mode", label: "Mode", kind: .Choice { choices: ["a", "b"], default: "a" }, single_country: false, when: .None }],
+        times: [.Follow, .Pin], totals: .None, is_map: false,
+    }
+}
+priv fn small() -> Catalogue {
+    let catalogue = Catalogue { views: [entry_of("wars"), entry_of("trade")], ..Catalogue.new() }
+    let placements: Vec<Placement> = []
+    for i in 0..2 { if catalogue.placement(view_of(if i == 0 { "wars" } else { "trade" }), PlacementId { number: i.to_u32() + 1 }, .Some(Cell { x: Share.new(i.to_u32(), 2), y: 0, w: Share.new(1, 2), h: 10 })) is .Some(own) { placements.push(own) } }
+    catalogue.pages = [DefaultPage { id: PageId { text: "overview" }, label: "Overview", placements }]
+    catalogue
+}
+priv fn cells(pages: Pages) -> Vec<str> { ["${p.id.number} ${p.cell.x.text()} ${p.cell.y} ${p.cell.w.text()} ${p.cell.h}" for p in pages.placements()] }
+priv const WIDE: Room = Room { width: 1200.0f32, metrics: GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 } }
+
+test "shares are exact" {
+    let third = Share.new(1, 3)
+    assert third.plus(third).plus(third) == Share.WHOLE && Share.new(4, 6).text() == "2/3" && Share.new(1, 3) < Share.new(1, 2)
+    assert Share.ZERO.minus(third) == Share.ZERO && third.of(900.0f32) == 300.0f32
+}
+test "a widget goes to the first free place and the others go up" {
+    let pages = Pages.new(small(), .None)
+    assert cells(pages) == ["1 0 0 1/2 10", "2 1/2 0 1/2 10"] && pages.at_defaults()
+    let saved = pages.step(.Add(view_of("wars")))?
+    assert saved.is_some() && cells(pages) == ["1 0 0 1/2 10", "2 1/2 0 1/2 10", "3 0 10 1/2 10"]
+    let _ = pages.step(.Edit)?
+    assert pages.step_in(.Move(PlacementId { number: 3 }, Share.ZERO, 0), .Some(WIDE))?.is_none()
+    assert cells(pages) == ["1 0 10 1/2 10", "2 1/2 0 1/2 10", "3 0 0 1/2 10"] && pages.is_dirty(PageId { text: "overview" })
+    let _ = pages.step(.Undo)?
+    assert !pages.is_dirty(PageId { text: "overview" })
+}
+test "an edited page is saved, given up or put back" {
+    let pages = Pages.new(small(), .None)
+    let _ = pages.step(.Edit)?
+    let _ = pages.step(.Remove(PlacementId { number: 1 }))?
+    assert pages.kind() == "editing"
+    let _ = pages.step(.Discard)?
+    assert pages.kind() == "confirming-discard"
+    let _ = pages.step(.Confirm)?
+    assert pages.kind() == "viewing" && pages.placements().len() == 2
+    let _ = pages.step(.Edit)?
+    let _ = pages.step(.Remove(PlacementId { number: 1 }))?
+    let saved = pages.step(.Done)?
+    assert saved is .Some(document) && document.shown_page().layout().placements.len() == 1
+}
+test "the last page stays and a new one asks for its name" {
+    let pages = Pages.new(small(), .None)
+    let refused = try pages.step(.DeletePage(PageId { text: "overview" }))
+    assert refused is .Err(.Refused { .. })
+    let _ = pages.step(.AddPage)?
+    assert pages.kind() == "renaming-page" && pages.shown().text == "page-1"
+    let _ = pages.step(.Name(" Fronts "))?
+    let _ = pages.step(.Confirm)?
+    assert pages.label(pages.document().shown_page()) == "Fronts"
+}
+test "a change of an option is refused when the view doesn't offer it" {
+    let catalogue = small()
+    let widget = catalogue.pages[0].placements[0]
+    let refused = try catalogue.changed(widget, .Option("mode", .Choice("c")))
+    let .Err(.Refused { why }) = refused else { assert false; return }
+    assert why == UNOFFERED
+    let time = try catalogue.changed(widget, .Time(.Range(Hours { from: 5, to: 9 })))
+    assert time is .Err(.Refused { why: said }) && said == UNSUPPORTED_TIME
+}

@@ -26,7 +26,7 @@ pub const Switch.ALL: [Switch; 68] = [
 /// The name it has in files.
 pub fn Switch.id(switch: Switch) -> str { bare(game.json.to_text(switch)) }
 /// A name without its quotes.
-priv fn bare(quoted: str) -> str { "${quoted[1..quoted.len() - 1]}" }
+fn bare(quoted: str) -> str { "${quoted[1..quoted.len() - 1]}" }
 impl game.json.Key for Switch {
     fn read_key(mut r: game.json.Reader, bytes: [u8]) -> Switch fails { game.json.Unread } { game.json.Serde.read<Switch>(mut r, bytes)? }
     fn write_key(x: Switch, mut out: str) { game.json.Serde.write<Switch>(x, mut out) }

@@ -171,7 +171,11 @@ pub fn read_fields<T: Serde>(mut r: Reader, bytes: [u8], what: str) -> T fails {
     r.leave()
     for i in 0..count {
         let field = shape.fields[i]
-        if !met[i] && !field.lacks && !field.is_nullable { fail r.refusal(bytes, "missing field `${field.name}`") }
+        if met[i] || field.lacks { continue }
+        if !field.is_nullable { fail r.refusal(bytes, "missing field `${field.name}`") }
+        // Nothing, whatever `blank` put there.
+        let absent = Reader.of_value()
+        Serde.take<T>(mut x, i, mut absent, "null")?
     }
     x
 }
