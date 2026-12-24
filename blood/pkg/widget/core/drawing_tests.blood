@@ -500,6 +500,25 @@ test "a control that is gone from the header cannot be pressed" {
         assert w.activate(given, control_key(.Expand), f) is .Nothing
     }
 }
+test "the other button opens the icon's menu and presses no control" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let f = kit.styles.frame
+        let given = live_given()
+        given.frame.expand = .Some(.Expand)
+        given.frame.icon = .Some(value.Art.of("here", "x"))
+        let w = Widget.new()
+        build_box(mut w, given, kit, false)
+        for control in [Control.Expand, Control.Icon] {
+            let .Some(place) = w.kept.sheet.extent(control_key(control)) else { assert false; return }
+            assert w.press(given, place.centre(), .Primary, f) is .Nothing && w.release(given, place.centre(), .Primary) is .Control(_)
+            assert w.press(given, place.centre(), .Secondary, f) is .Nothing
+            let meant = w.release(given, place.centre(), .Secondary)
+            // The family hears that a button was let go beside its body.
+            assert if control is .Icon { meant is .IconMenu(_) } else { meant is .Body { input: .Release { over: .None, button: .Secondary, .. }, .. } }
+        }
+    }
+}
 test "the keyboard goes through a widget and presses what it has reached" {
     provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
         let kit = Kit.new()
