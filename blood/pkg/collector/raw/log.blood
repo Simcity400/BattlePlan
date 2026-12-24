@@ -23,8 +23,10 @@ pub struct Taken { pub at: u64, pub whole: u64 }
 
 /// A unit keeps it from hour to hour. `start` begins the next hour, and room that was once needed stays.
 pub struct Log {
-    /// Every read that succeeded: where in the game, and where its bytes begin in the log.
+    /// Every read that succeeded, `reads` of them: where in the game, and where its bytes begin in the log. As long as this hour reads what the
+    /// hour before did, they stand in `before`, and `spans` is empty.
     priv spans: Vec<engine.memory.Copied>
+    priv reads: u64
     /// Longer than what is used, so that room is not filled with zeros every hour.
     priv bytes: Vec<u8>
     priv used: u64
@@ -45,12 +47,13 @@ priv const STEP: u64 = 65_536
 priv const LONGEST: u64 = 0xffff_ffff
 priv const TORN: str = "raw read longer than any game span: torn or foreign header"
 
-pub fn Log.new() -> Log { Log { spans: [], bytes: [], used: 0, faults: 0, torn: false, before: [], ahead: .None, written: 0, is_as_before: false, index: Index.none(), indexed: .Nothing } }
+pub fn Log.new() -> Log { Log { spans: [], reads: 0, bytes: [], used: 0, faults: 0, torn: false, before: [], ahead: .None, written: 0, is_as_before: false, index: Index.none(), indexed: .Nothing } }
 
 /// Begins the next hour with an empty log.
 pub fn Log.start(mut log: Log) {
-    std.mem.swap(mut log.spans, mut log.before)
+    if log.is_as_before { log.before.truncate(log.reads) } else { std.mem.swap(mut log.spans, mut log.before) }
     log.spans.clear()
+    log.reads = 0
     log.is_as_before = true
     log.ahead = .None
     log.written = 0
@@ -62,7 +65,7 @@ pub fn Log.start(mut log: Log) {
 
 /// How many bytes there are.
 pub fn Log.len(log: Log) -> u64 { log.used }
-pub fn Log.spans(log: Log) -> [engine.memory.Copied] { log.spans.view_of() }
+pub fn Log.spans(log: Log) -> [engine.memory.Copied] { if log.is_as_before { log.before.view_of()[..log.reads] } else { log.spans.view_of() } }
 pub fn Log.bytes(log: Log) -> [u8] { log.bytes.view_of()[..log.used] }
 /// The plain value whose bytes begin at `at`, a place that a `take` answered.
 @inline
@@ -179,7 +182,7 @@ pub fn Log.add(mut log: Log, other: Log) {
     log.make_room(from + other.used)
     log.written = from + other.used
     sys.bytes.copy(mut log.bytes[from..from + other.used], other.bytes())
-    for span in other.spans { log.note(span.address, from + span.start.to_u64(), span.length.to_u64()) }
+    for span in other.spans() { log.note(span.address, from + span.start.to_u64(), span.length.to_u64()) }
     log.used = from + other.used
 }
 
@@ -232,11 +235,24 @@ priv fn Log.fill(mut log: Log, address: u64, at: u64, length: u64) -> bool needs
 priv fn Log.note(mut log: Log, address: u64, at: u64, length: u64) {
     if length == 0 { return }
     let span = engine.memory.Copied { address, start: at.to_u32(), length: length.to_u32() }
-    let place = log.spans.len()
-    if log.is_as_before && (place >= log.before.len() || log.before[place] != span) { log.is_as_before = false }
     if log.indexed == .Now { log.indexed = .Nothing }
-    log.spans.push(span)
     log.used = at + length
+    if log.is_as_before {
+        if log.reads < log.before.len() && log.before[log.reads] == span {
+            log.reads += 1
+            return
+        }
+        log.leave_path()
+    }
+    log.reads += 1
+    log.spans.push(span)
+}
+
+/// From here on this hour reads something else than the one before.
+@cold
+priv fn Log.leave_path(mut log: Log) {
+    log.is_as_before = false
+    log.spans.append_copy(log.before[..log.reads].to_vec())
 }
 
 /// Whether the bytes that are asked for lie at the end of the log already, because the hour before read the same there. What this hour has
@@ -244,14 +260,13 @@ priv fn Log.note(mut log: Log, address: u64, at: u64, length: u64) {
 @inline
 priv fn Log.has_already(mut log: Log, address: u64, length: u64) -> bool needs { engine.memory.Memory } {
     let .Some(ahead) = log.ahead else { return log.copy_ahead() && log.has_already(address, length) }
-    let place = log.spans.len()
     let wanted = engine.memory.Copied { address, start: log.used.to_u32(), length: length.to_u32() }
-    place < ahead && log.written <= log.used && log.before[place] == wanted
+    log.reads < ahead && log.written <= log.used && log.before[log.reads] == wanted
 }
 /// The same for the parts of many objects.
 priv fn Log.has_all(mut log: Log, objects: [u64], parts: [engine.memory.Part]) -> bool needs { engine.memory.Memory } {
     if !log.has_already(objects[0].wrapping_add(parts[0].from), parts[0].length) { return false }
-    let place = log.spans.len()
+    let place = log.reads
     let start = log.used
     if objects.len() * parts.len() > (log.ahead ?? 0) - place { return false }
     for object in objects {

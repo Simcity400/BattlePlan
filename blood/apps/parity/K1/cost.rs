@@ -36,11 +36,11 @@ fn hooks(report: &mut Report) {
         registry.set_enabled(true);
         let mut held: Vec<(u64, u64)> = (0..count).map(|one| registry.sequence(address(one)).unwrap()).collect();
         let mut draws = Draws(count as u64);
-        let (mut touch, mut look, mut list, mut same) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut touch, mut list, mut same) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..ROUNDS {
             let order: Vec<usize> = (0..TOUCHES).map(|_| address(draws.below(count as u64) as usize)).collect();
             touch.push(took(|| for &one in &order { drop(black_box(registry.notify(one))) }));
-            look.push(took(|| { black_box(registry.boundary(false)); }));
+            registry.boundary(false);
             let mut names = Vec::new();
             list.push(took(|| { black_box(registry.take(|one| names.push(one))); }));
             let mut carried = 0;
@@ -51,7 +51,6 @@ fn hooks(report: &mut Report) {
             black_box((names, carried));
         }
         report.say(&format!("touch, {count} objects"), TOUCHES, touch);
-        report.say(&format!("look, {count} objects"), 1, look);
         report.say(&format!("list after 10000 touches, {count} objects"), 1, list);
         report.say(&format!("is it the same, {count} objects"), count, same);
     }
@@ -71,6 +70,17 @@ fn hooks(report: &mut Report) {
     }
     report.say("touch, 20000 rows", TOUCHES, touch);
     report.say("list after 10000 touches, 20000 rows", 1, list);
+
+    let all: Vec<WatchRegistry> = (0..100).map(|_| {
+        let registry = WatchRegistry::marking();
+        registry.offer(1000);
+        registry.boundary(false);
+        registry.set_enabled(true);
+        registry
+    }).collect();
+    let look = (0..ROUNDS).map(|_| took(|| for registry in &all { black_box(registry.boundary(false)); })).collect();
+    report.say("a look at 100 watches", 1, look);
+    drop(all);
 
     let registry = WatchRegistry::marking();
     registry.offer(20_000);
@@ -153,7 +163,11 @@ fn tables_told(report: &mut Report) {
         for round in 0..ROUNDS + 1 {
             if round > 0 { for nth in 0..changes { let at = if changes == count { nth } else { draws.below(count as u64) as usize }; rows[at].supply_node_level = (round % 200) as u8 + 1; } }
             let (one, more) = told.hour(TableId::ProvinceSupply, |projection| scalar_table::<tables::ProvinceSupply, ProvinceSupplyRow>(Some(projection), Outcome::Rows { len: rows.len() }, &rows, |row| u128::from(row.province), Clone::clone));
-            if round == 0 { report.say(&format!("whole table of {count} plain rows"), 1, vec![one]); continue }
+            if round == 0 {
+                report.say(&format!("whole table of {count} plain rows"), 1, vec![one]);
+                report.say(&format!("with the encoder: whole table of {count} plain rows"), 1, vec![one + more]);
+                continue;
+            }
             telling.push(one);
             with_keeping.push(one + more);
         }
@@ -180,7 +194,7 @@ fn tables_told(report: &mut Report) {
         let mut rows: Vec<ProvinceSupplyRow> = (0..count).map(|one| ProvinceSupplyRow { province: one as u32 * 3 + 1, controller_index: (one % 90) as u16, ..Default::default() }).collect();
         let mut told = Told::new(BaselineRetention::Full);
         let mut draws = Draws(9);
-        let mut telling = Vec::new();
+        let (mut telling, mut with_keeping) = (Vec::new(), Vec::new());
         for round in 0..ROUNDS + 1 {
             let mut touched: Vec<usize> = (0..changes).map(|_| draws.below(count as u64) as usize).collect();
             touched.sort_unstable();
@@ -188,10 +202,14 @@ fn tables_told(report: &mut Report) {
             if round == 0 { touched = (0..count).collect() } else { for &at in &touched { rows[at].supply_node_level = (round % 200) as u8 + 1; } }
             let some: Vec<ProvinceSupplyRow> = touched.iter().map(|&at| rows[at].clone()).collect();
             let named: Vec<u128> = some.iter().map(|row| u128::from(row.province)).collect();
-            let (one, _) = told.hour(TableId::ProvinceSupply, |projection| projection.certified_keys(TableRows::from_rows::<tables::ProvinceSupply>(some), named, round == 0));
-            if round > 0 { telling.push(one) }
+            let (one, more) = told.hour(TableId::ProvinceSupply, |projection| projection.certified_keys(TableRows::from_rows::<tables::ProvinceSupply>(some), named, round == 0));
+            if round > 0 {
+                telling.push(one);
+                with_keeping.push(one + more);
+            }
         }
         report.say(&format!("{changes} keys of {count}"), 1, telling);
+        report.say(&format!("with the encoder: {changes} keys of {count}"), 1, with_keeping);
     }
 }
 

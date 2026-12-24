@@ -43,15 +43,13 @@ priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.me
         let since: Vec<u32> = Vec.filled(count, collector.timing.Marking.look())
         let last = since[0]
         let draws = Draws { state: count }
-        let (touch, look, list, same) = (Rounds.new(), Rounds.new(), Rounds.new(), Rounds.new())
+        let (touch, list, same) = (Rounds.new(), Rounds.new(), Rounds.new())
         for _ in 0..ROUNDS {
             let order: Vec<u64> = [0x1_4000_0000 + draws.below(count) * 0x90 for _ in 0..TOUCHES]
             let begun = begin()
             for one in order { collector.timing.Marking.touch(TABLE, one) }
             touch.end(begun)
-            begun = begin()
             let now = collector.timing.Marking.look()
-            look.end(begun)
             let names: Vec<u64> = []
             begun = begin()
             assert push_touched(last, mut names)
@@ -67,7 +65,6 @@ priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.me
             last = now
         }
         report.say("touch, $count objects", TOUCHES, touch)
-        report.say("look, $count objects", 1, look)
         report.say("list after 10000 touches, $count objects", 1, list)
         report.say("is it the same, $count objects", count, same)
         collector.timing.Marking.close(TABLE)
@@ -90,6 +87,16 @@ priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.me
     }
     report.say("touch, 20000 rows", TOUCHES, touch)
     report.say("list after 10000 touches, 20000 rows", 1, list)
+
+    let look = Rounds.new()
+    for table in 0u32..100 { assert collector.timing.Marking.open(table, 1000) == 1 }
+    for _ in 0..ROUNDS {
+        let begun = begin()
+        let _ = collector.timing.Marking.look()
+        look.end(begun)
+    }
+    for table in 0u32..100 { collector.timing.Marking.close(table) }
+    report.say("a look at 100 watches", 1, look)
 
     let crowded = Rounds.new()
     for _ in 0u64..9 {
@@ -132,13 +139,16 @@ priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.me
 }
 priv fn push_touched(since: u32, mut keys: Vec<u64>) -> bool needs { collector.timing.Marking } {
     if collector.timing.Marking.vouches(TABLE, since) == 0 { return false }
-    let some: [u64; 256] = [0; 256]
     let from: u64 = 0
-    loop {
+    let room: u64 = 128
+    while from < collector.timing.Marking.places(TABLE) {
+        let some: Vec<u64> = Vec.filled(room, 0u64)
         let count = collector.timing.Marking.touched(TABLE, since, mut from, mut some)
-        for i in 0..count { keys.push(some[i]) }
-        if count < 256 { return true }
+        some.truncate(count)
+        keys.append_move(move some)
+        room *= 2
     }
+    true
 }
 
 priv struct Division { row: record.tables.domains.land.DivisionRow, name: Vec<u8> }
@@ -154,13 +164,13 @@ priv fn tables_told(mut report: Report) {
     let plain: Vec<(u64, u64)> = [(1_000, 0), (1_000, 10), (15_000, 0), (15_000, 150), (15_000, 15_000)]
     for (count, changes) in plain {
         let rows: Vec<record.tables.domains.land.ProvinceSupplyRow> = [supply(one) for one in 0..count]
-        let held: collector.projection.Held<record.tables.domains.land.ProvinceSupplyRow> = collector.projection.Held.new()
+        let held: collector.projection.Rows<record.tables.domains.land.ProvinceSupplyRow> = collector.projection.Rows.new()
         let draws = Draws { state: count + changes }
         let telling = Rounds.new()
         for round in 0..ROUNDS + 1 {
             if round > 0 { for nth in 0..changes { rows[if changes == count { nth } else { draws.below(count) }].supply_node_level = (round % 200).to_u8() + 1 } }
             let begun = begin()
-            let told = held.tell(at(round), .Rows(count), rows, { row => row })
+            let told = held.tell(at(round), .Rows(count), [row for row in rows])
             telling.end(begun)
             if round == 0 {
                 assert told is .Whole(_)

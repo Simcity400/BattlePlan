@@ -4,7 +4,7 @@
 /// a unit keeps to tell the one from the other is a `Held` or a `Keys` of its own, with its type; there is no store for all tables
 /// here, and so none of Rust's tokens, revisions and `Box<dyn Any>` (`projection.rs`, `certified.rs`).
 ///
-/// - `Held<Row>`, `tell`: rows that cost little to make. They are made every hour and compared with those of the hour before.
+/// - `Rows<Row>`, `tell`: rows that cost little to make. They are made every hour and compared with those of the hour before.
 /// - `Held<Note>`, `tell_noted`: rows that cost much, because of texts, lists or searches. The note holds what the row is made from; only
 ///   a row whose note differs is made. A copy of the game's row will do as a note.
 /// - `Keys`: the hooks have named the objects that changed, and only those were read.
@@ -56,8 +56,30 @@ const DUPLICATE: str = "walker produced duplicate engine ids"
 const TOO_FEW: str = "walker row count exceeds allocated buffer"
 const NOTHING_MISSING: str = "walker marked truncation without a missing count"
 
+/// When a table was told last, and what vouched for it then.
+struct Last { told: Option<(u64, i32)>, witness: Vec<u64> }
+fn Last.never() -> Last { Last { told: .None, witness: [] } }
+/// The hour that something told now would stand on, if there is one.
+fn Last.on(last: Last, at: Moment) -> Option<i32> {
+    let (branch, hour) = last.told?
+    if branch == at.branch && hour >= at.unbroken_since && hour < at.hour { .Some(hour) } else { .None }
+}
+/// The same, and nothing stands any more until `is_told`.
+fn Last.take(mut last: Last, at: Moment) -> Option<i32> {
+    let on = last.on(at)
+    last = Last.never()
+    on
+}
+fn Last.is_told(mut last: Last, at: Moment) { last.told = .Some((at.branch, at.hour)) }
+fn Last.carried(mut last: Last, at: Moment, witness: [u64]) -> Option<i32> {
+    if witness.is_empty() || last.witness.view_of() != witness { return .None }
+    let on = last.on(at)?
+    last.is_told(at)
+    .Some(on)
+}
+
 /// How a reader's table ended, or why it can't be told.
-priv enum Ended { All, Without(u32) }
+enum Ended { All, Without(u32), Refused(str) }
 fn end_of(outcome: engine.memory.Outcome, rows: u64) -> Ended fails { engine.memory.Refused } {
     if outcome.count() > rows { fail engine.memory.Refused { why: TOO_FEW } }
     match outcome {
@@ -76,8 +98,8 @@ pub fn whole<R: record.rows.Row>(outcome: engine.memory.Outcome, move rows: Vec<
     if end is .Without(missing) { .Partial { rows, missing } } else { .Whole(move rows) }
 }
 
-/// A table told by `whole` whose reader could not even begin: that matters only in an hour in which it would have been read. One that is told from a
-/// `Held` or by `Keys` has its own `missed`, because what they hold doesn't stand after that.
+/// A table told by `whole` whose reader could not even begin: that matters only in an hour in which it would have been read. One that is told by
+/// `Rows`, `Held` or `Keys` has its own `missed`, because what they hold doesn't stand after that.
 pub fn whole_missed<R>(table: record.tables.Table, hour: i32, is_forced: bool, why: str) -> Told<R> { if table.should_walk(hour, is_forced) { .Unavailable(why.clone()) } else { .NotRead } }
 
 /// What it says in the first hour of a run of the recording. That hour can't hold a part of a table, for nothing stands before it

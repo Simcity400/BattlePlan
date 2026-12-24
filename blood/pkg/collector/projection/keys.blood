@@ -3,12 +3,12 @@ namespace collector.projection
 
 /// The keys of all rows that a table has, by which the ones that are gone are found. The rows themselves need not be kept: what
 /// the hooks have not named is as it was.
-pub struct Keys { priv keys: Vec<uint.U128>, priv told: Option<(u64, i32)> }
+pub struct Keys { priv keys: Vec<uint.U128>, priv last: Last }
 
-pub fn Keys.new() -> Keys { Keys { keys: [], told: .None } }
+pub fn Keys.new() -> Keys { Keys { keys: [], last: Last.never() } }
 pub fn Keys.forget(mut keys: Keys) {
     keys.keys.clear()
-    keys.told = .None
+    keys.last = Last.never()
 }
 /// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
 pub fn Keys.missed<R>(mut keys: Keys, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {
@@ -16,7 +16,7 @@ pub fn Keys.missed<R>(mut keys: Keys, table: record.tables.Table, at: Moment, is
     whole_missed(table, at.hour, is_forced, why)
 }
 /// Whether a part will do. If not, the whole table is to be read and told with `tell_whole`.
-pub fn Keys.stands(keys: Keys, at: Moment) -> bool { standing_on(keys.told, at).is_some() }
+pub fn Keys.stands(keys: Keys, at: Moment) -> bool { keys.last.on(at).is_some() }
 /// All keys, rising.
 pub fn Keys.all(keys: Keys) -> [uint.U128] from { keys } { keys.keys.view_of() }
 
@@ -37,7 +37,7 @@ pub fn Keys.tell_whole<R: record.rows.Row>(mut keys: Keys, at: Moment, outcome: 
     keys.forget()
     if told is .Whole(all) {
         for row in all { keys.keys.push(record.rows.Row.key(row)) }
-        keys.told = .Some((at.branch, at.hour))
+        keys.last.is_told(at)
     }
     told
 }
@@ -47,7 +47,7 @@ priv const NOT_COVERED: str = "certified update has invalid rows, owners or keys
 
 /// A part of the table: `rows` are all rows there are now with a key in one of `covers`. Every other row is as it was.
 pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>) -> Told<R> {
-    let .Some(on) = standing_on(std.mem.replace(mut keys.told, .None), at) else {
+    let .Some(on) = keys.last.take(at) else {
         keys.forget()
         return .Unavailable(NOT_CONTINUED)
     }
@@ -86,7 +86,7 @@ pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range]
         let now: Vec<uint.U128> = [record.rows.Row.key(row) for row in rows]
         keys.replace(gone, now)
     }
-    keys.told = .Some((at.branch, at.hour))
+    keys.last.is_told(at)
     if rows.is_empty() && gone.is_empty() { return .Same { on } }
     .Changed { on, rows, gone, kept: [] }
 }
