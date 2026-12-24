@@ -1,0 +1,71 @@
+namespace engine.events
+
+priv const GOVERNED: u64 = 0x100
+priv const GOVERNMENT: u64 = 0x1800
+priv const PARTY_AT: u64 = 0x2000
+priv const IDEOLOGY_AT: u64 = 0x2400
+priv const POLITICS_HERE: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000 }
+
+priv fn governed_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x2800)
+    for (at, table) in [(GOVERNED, engine.country.Country.VTABLE_RVA), (GOVERNMENT, engine.parts.PoliticalStatus.VTABLE_RVA), (PARTY_AT, engine.equipment.PoliticalParty.VTABLE_RVA), (IDEOLOGY_AT, engine.parts.IdeologyGroup.VTABLE_RVA)] {
+        made.put_64(at, POLITICS_HERE.base + table.at)
+    }
+    made.put_64(GOVERNED + engine.country.Country.ID.offset, 5001)
+    made.put_64(GOVERNED + engine.country.Country.POLITICAL_STATUS.offset, GOVERNMENT)
+    made.put_64(GOVERNMENT + engine.parts.PoliticalStatus.COUNTRY.offset, GOVERNED)
+    made.put_64(PARTY_AT + engine.equipment.PoliticalParty.ID.offset, 37)
+    made.put_64(PARTY_AT + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, IDEOLOGY_AT)
+    made.put_64(IDEOLOGY_AT + engine.parts.IdeologyGroup.ID.offset, 37)
+    made.put_text(IDEOLOGY_AT + engine.parts.IdeologyGroup.TOKEN.offset, std.bytes.of_str("mod_party"))
+    made
+}
+priv fn owner_in(made: engine.country.Made, country: u64) -> Result<PoliticsSitesOwner, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { return try PoliticsSites.country_owner(country) }
+}
+priv fn owner_of_status(made: engine.country.Made) -> Result<PoliticsSitesOwner, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { return try PoliticsSites.status_owner(GOVERNMENT) }
+}
+priv fn command_of(made: engine.country.Made) -> Result<PoliticsSitesOwner, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } { return try PoliticsSites.command_owner(GOVERNED) }
+}
+/// The number and the name of the party at an address.
+priv fn party_of(made: engine.country.Made, party: u64) -> Result<Option<(u32, Vec<u8>)>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(POLITICS_HERE), engine.memory.Known.Nothing } {
+        return try {
+            if PoliticsSites.party_literal(party)? is .Some((id, name)) { Option<(u32, Vec<u8>)>.Some((id, name.bytes()?)) } else { Option<(u32, Vec<u8>)>.None }
+        }
+    }
+}
+
+test "a country and its government name the same owner, and a country can be without one" {
+    let made = governed_world()
+    let owner = PoliticsSitesOwner { pointer: GOVERNED, country: 5001, instance: 0, politics: .Some(GOVERNMENT) }
+    assert owner_in(made, GOVERNED) == .Ok(owner)
+    assert owner_of_status(made) == .Ok(owner)
+    assert engine.country.why(command_of(made)) == ""
+    assert owner.same_owner(PoliticsSitesOwner { instance: 9, ..owner }) && !owner.same_owner(PoliticsSitesOwner { politics: .None, ..owner })
+    let none = made.with_64(GOVERNED + engine.country.Country.POLITICAL_STATUS.offset, 0)
+    assert owner_in(none, GOVERNED) == .Ok(PoliticsSitesOwner { politics: .None, ..owner })
+    assert owner_of_status(none).is_err()
+}
+
+test "an owner that is broken, cut off or behind the last address is refused" {
+    let made = governed_world()
+    let link = GOVERNMENT + engine.parts.PoliticalStatus.COUNTRY.offset
+    for at in [GOVERNED, GOVERNED + engine.country.Country.ID.offset, GOVERNMENT, link] { assert owner_in(made.with_64(at, 0), GOVERNED).is_err() }
+    for at in [GOVERNED + 15, GOVERNED + engine.country.Country.POLITICAL_STATUS.offset + 7, GOVERNMENT + 7, link + 7] { assert owner_in(made.without(at, 1), GOVERNED).is_err() }
+    assert owner_in(made, std.u64.MAX - 8).is_err()
+}
+
+test "a party has its number and its whole name, and no party is not a party" {
+    let made = governed_world()
+    let .Ok(.Some((id, name))) = party_of(made, PARTY_AT) else { assert false; return }
+    assert id == 37 && (name.into_str() ?? "") == "mod_party"
+    assert party_of(made.with_64(PARTY_AT + engine.equipment.PoliticalParty.ID.offset, 38), PARTY_AT).is_err()
+    assert party_of(made, 0) == .Ok(.None)
+}
+
+test "what a blockade costs wraps as the game's own numbers do" {
+    for (count, price, cost) in [(3u64, 2i64, 6i64), (2, -3, -6), (0, std.i64.MAX, 0), (1, std.i64.MAX, -1), (std.u64.MAX, 2, -2)] { assert PoliticsSites.blockade_cost(count, price) == cost }
+}

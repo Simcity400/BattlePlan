@@ -1,58 +1,278 @@
+/// Where political power, command power and the ruling party change, and what the hooks there read.
 namespace engine.events
 
 @derive(Copy)
 pub struct PoliticsSites {}
 
-pub fn PoliticsSites.ability_upkeep() -> HookSite { sys.missing() }
-pub fn PoliticsSites.activate_ability() -> HookSite { sys.missing() }
-pub fn PoliticsSites.add_command_power() -> HookSite { sys.missing() }
-pub fn PoliticsSites.add_political_power() -> HookSite { sys.missing() }
-pub fn PoliticsSites.add_political_power_no_deficit() -> HookSite { sys.missing() }
-pub fn PoliticsSites.allocate_command_power() -> HookSite { sys.missing() }
-pub const PoliticsSites.BLOCKADE_COST_DEFINE_RVA: exe.Rva = exe.Rva { at: 0x33e3ab8 }
-pub fn PoliticsSites.charging_callers() -> Vec<(exe.Rva, str)> { sys.missing() }
-pub fn PoliticsSites.clear_politics() -> HookSite { sys.missing() }
-pub const PoliticsSites.DAILY_CP_CALLER: exe.Rva = exe.Rva { at: 0x72f4f7 }
-pub fn PoliticsSites.daily_political_rate() -> HookSite { sys.missing() }
-pub const PoliticsSites.DAILY_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfb99c }
-pub fn PoliticsSites.daily_pp_modifier() -> HookSite { sys.missing() }
-pub const PoliticsSites.DAILY_RECORDS: u64 = 5
-pub fn PoliticsSites.fallback_ruling_party() -> HookSite { sys.missing() }
-pub fn PoliticsSites.force_ruling_party() -> HookSite { sys.missing() }
-pub fn PoliticsSites.ground_crew() -> HookSite { sys.missing() }
-pub fn PoliticsSites.pp_signal() -> HookSite { sys.missing() }
-pub fn PoliticsSites.pp_signal_no_deficit() -> HookSite { sys.missing() }
-pub fn PoliticsSites.release_command_power() -> HookSite { sys.missing() }
-pub fn PoliticsSites.reset_country() -> HookSite { sys.missing() }
-pub fn PoliticsSites.scopes() -> Vec<HookSite> { sys.missing() }
-pub fn PoliticsSites.setup_politics() -> HookSite { sys.missing() }
-pub fn PoliticsSites.set_political_power() -> HookSite { sys.missing() }
-pub fn PoliticsSites.set_political_power_effect() -> HookSite { sys.missing() }
-pub fn PoliticsSites.set_ruling_party() -> HookSite { sys.missing() }
-pub fn PoliticsSites.spend_command_power() -> HookSite { sys.missing() }
-pub const PoliticsSites.TIMED_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfbc23 }
-
-@derive(Copy, Eq)
-pub struct BalanceSnapshot { pub country: u32, pub instance: u32, pub pp: Option<i64>, pub cp: i64, pub party: Option<u32> }
-
+/// `commit`: a place in the middle of a function, where the new value is stored.
 pub struct HookSite { pub name: str, pub rva: exe.Rva, pub commit: bool }
+priv fn hook_at(name: str, at: u64, commit: bool) -> HookSite { HookSite { name: name.clone(), rva: exe.Rva { at }, commit } }
 
-pub struct NativeOperands {}
+/// The places behind the calls that give a country what it earns: power each day, power for a time, and command power.
+pub const PoliticsSites.DAILY_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfb99c }
+pub const PoliticsSites.TIMED_PP_CALLER: exe.Rva = exe.Rva { at: 0xbfbc23 }
+pub const PoliticsSites.DAILY_CP_CALLER: exe.Rva = exe.Rva { at: 0x72f4f7 }
+/// What a day of a blockade costs.
+pub const PoliticsSites.BLOCKADE_COST_DEFINE_RVA: exe.Rva = exe.Rva { at: 0x33e3ab8 }
+/// How many changes a day brings every country at least.
+pub const PoliticsSites.DAILY_RECORDS: u64 = 5
 
-@derive(Copy, Eq)
-pub struct PoliticsSitesLiteral { pub address: u64, pub len: u64 }
+pub fn PoliticsSites.add_political_power() -> HookSite { hook_at("AddPoliticalPower", 0xbfa720, false) }
+pub fn PoliticsSites.add_political_power_no_deficit() -> HookSite { hook_at("AddPoliticalPowerNoDeficit", 0xbfa810, false) }
+pub fn PoliticsSites.set_political_power() -> HookSite { hook_at("SetPoliticalPower", 0x37c597, true) }
+pub fn PoliticsSites.set_political_power_effect() -> HookSite { hook_at("SetPoliticalPowerEffect", 0x37c550, false) }
+pub fn PoliticsSites.clear_politics() -> HookSite { hook_at("ClearPolitics", 0xbfb410, false) }
+pub fn PoliticsSites.reset_country() -> HookSite { hook_at("ResetCountry", 0x72a990, false) }
+pub fn PoliticsSites.add_command_power() -> HookSite { hook_at("AddCommandPower", 0x7179b0, false) }
+pub fn PoliticsSites.spend_command_power() -> HookSite { hook_at("SpendCommandPower", 0x75cd40, false) }
+pub fn PoliticsSites.allocate_command_power() -> HookSite { hook_at("AllocateCommandPower", 0x75c9b0, false) }
+pub fn PoliticsSites.release_command_power() -> HookSite { hook_at("ReleaseCommandPower", 0x732a10, false) }
+pub fn PoliticsSites.activate_ability() -> HookSite { hook_at("ActivateAbility", 0x7320b0, false) }
+pub fn PoliticsSites.ability_upkeep() -> HookSite { hook_at("AbilityUpkeep", 0x7445bd, true) }
+pub fn PoliticsSites.ground_crew() -> HookSite { hook_at("GroundCrew", 0x71b3c0, false) }
+pub fn PoliticsSites.set_ruling_party() -> HookSite { hook_at("SetRulingParty", 0xc01ba6, true) }
+pub fn PoliticsSites.force_ruling_party() -> HookSite { hook_at("ForceRulingParty", 0xc00b72, true) }
+pub fn PoliticsSites.setup_politics() -> HookSite { hook_at("SetupPolitics", 0xc01d60, true) }
+pub fn PoliticsSites.fallback_ruling_party() -> HookSite { hook_at("FallbackRulingParty", 0xc00063, true) }
+pub fn PoliticsSites.daily_political_rate() -> HookSite { hook_at("DailyPoliticalRate", 0xbfd435, true) }
+pub fn PoliticsSites.daily_pp_modifier() -> HookSite { hook_at("DailyPpModifier", 0xbfc8c2, true) }
+pub fn PoliticsSites.pp_signal() -> HookSite { hook_at("PpSignal", 0xbfa7fb, true) }
+pub fn PoliticsSites.pp_signal_no_deficit() -> HookSite { hook_at("PpSignalNoDeficit", 0xbfa8fe, true) }
+/// The functions that a change of power is put down to while they run.
+pub fn PoliticsSites.scopes() -> [HookSite; 28] { [
+    hook_at("PoliticsDaily", 0xbfb6a0, false)
+    hook_at("ImproveRelationDaily", 0xd85080, false)
+    hook_at("BoostPartyDaily", 0xd84a50, false)
+    hook_at("MioResearchDaily", 0xe23770, false)
+    hook_at("MioProductionDaily", 0xe236d0, false)
+    hook_at("AddIdea", 0x11db650, false)
+    hook_at("RemoveIdea", 0x11e30b0, false)
+    hook_at("ReplaceIdea", 0x11e3920, false)
+    hook_at("HireAdvisor", 0x11da7f0, false)
+    hook_at("ReplaceAdvisor", 0x11e36d0, false)
+    hook_at("Decision", 0x76fc80, false)
+    hook_at("TargetedDecision", 0x77dab0, false)
+    hook_at("DecisionTimeout", 0x770f00, false)
+    hook_at("Diplomacy", 0x1189420, false)
+    hook_at("ScriptedDiplomacy", 0xb02ca0, false)
+    hook_at("LeaderPromotion", 0x13fd0f0, false)
+    hook_at("LeaderTrait", 0x18d36a0, false)
+    hook_at("AbilityCost", 0x108fd70, false)
+    hook_at("CoupCompletion", 0xb2d600, false)
+    hook_at("CivilWar", 0x1165a00, false)
+    hook_at("SetPoliticsEffect", 0x37c5f0, false)
+    hook_at("PeaceForceGovernment", 0x14f1050, false)
+    hook_at("SubjectGovernment", 0xd86710, false)
+    hook_at("ConsoleGovernment", 0x29d970, false)
+    hook_at("ConsoleSubject", 0x24c3a0, false)
+    hook_at("OnAction", 0xacaf60, false)
+    hook_at("Focus", 0x2f37d0, false)
+    hook_at("FocusRefund", 0x2e7530, false)
+] }
+/// The places behind the calls that take or give power, and what each is for.
+pub fn PoliticsSites.charging_callers() -> [MutationSite; 58] { [
+    change_at("Console", 0x259452)
+    change_at("Console", 0x2865c2)
+    change_at("FocusRefund", 0x2e77bb)
+    change_at("Focus", 0x2f387a)
+    change_at("ScriptEffect", 0x3618b2)
+    change_at("ScriptEffect", 0x363c39)
+    change_at("ScaledScriptEffect", 0x3645f7)
+    change_at("Autonomy", 0x6bfa05)
+    change_at("Autonomy", 0x6c1a43)
+    change_at("AirAction", 0x71b405)
+    change_at("AirAction", 0x71b9a9)
+    change_at("AbilityActivation", 0x732467)
+    change_at("AllocationRefund", 0x732c4f)
+    change_at("Decision", 0x76fe2e)
+    change_at("DecisionTimeout", 0x771077)
+    change_at("TargetedDecision", 0x77dcd6)
+    change_at("Diplomacy", 0xb02d86)
+    change_at("LeaderAssignment", 0xc71212)
+    change_at("LeaderAssignment", 0xc76066)
+    change_at("LeaderAssignment", 0xc78d1f)
+    change_at("LeaderAssignment", 0xc78d51)
+    change_at("Diplomacy", 0xd89162)
+    change_at("MioPolicy", 0xe22d67)
+    change_at("AirAction", 0xfe8302)
+    change_at("AirAction", 0x100b8a5)
+    change_at("AirAction", 0x100b9ac)
+    change_at("Idea", 0x1052da5)
+    change_at("Raid", 0x106fe4c)
+    change_at("Raid", 0x1072856)
+    change_at("Raid", 0x107286d)
+    change_at("AdvisorRemoval", 0x1172d61)
+    change_at("Diplomacy", 0x1189be3)
+    change_at("Diplomacy", 0x1189c13)
+    change_at("WarJustification", 0x118d050)
+    change_at("JoinWar", 0x118ee10)
+    change_at("JoinWar", 0x11c6cea)
+    change_at("Advisor", 0x11da88c)
+    change_at("Advisor", 0x11da8e3)
+    change_at("Advisor", 0x11dac38)
+    change_at("LeaderRecruitment", 0x11e0141)
+    change_at("Advisor", 0x11e37dc)
+    change_at("Advisor", 0x11e3835)
+    change_at("PreferredTactic", 0x11e69a7)
+    change_at("ScorchedEarth", 0x11e747f)
+    change_at("OfficerUpgrade", 0x11e9981)
+    change_at("CaptainUpgrade", 0x11e9b5f)
+    change_at("Advisor", 0x13338a7)
+    change_at("Advisor", 0x133447e)
+    change_at("Advisor", 0x13344a6)
+    change_at("PrideOfFleet", 0x13eb50f)
+    change_at("LeaderPromotion", 0x13fd15c)
+    change_at("Medal", 0x14e3569)
+    change_at("LeaderTrait", 0x18d36f2)
+    change_at("LeaderAssignment", 0x18db48b)
+    change_at("SpyMaster", 0x1ab9bc1)
+    change_at("Blockade", 0x1b365dc)
+    change_at("ScientistFaction", 0x1c36ca8)
+    change_at("ScientistRecruitment", 0x1f6b6e0)
+] }
 
+/// The country that a change is about. `politics` is its political status, which it may not have.
 @derive(Copy, Eq)
 pub struct PoliticsSitesOwner { pub pointer: u64, pub country: u32, pub instance: u32, pub politics: Option<u64> }
+/// Whether it is the same country still. It can have surrendered meanwhile.
+pub fn PoliticsSitesOwner.same_owner(owner: PoliticsSitesOwner, other: PoliticsSitesOwner) -> bool {
+    owner.pointer == other.pointer && owner.country == other.country && owner.politics == other.politics
+}
 
-pub fn PoliticsSites.blockade_cost(count_register: u64, loaded_define: i64) -> i64 { sys.missing() }
-pub fn PoliticsSites.command_owner(pointer: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSites.country_owner(pointer: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSites.daily_record_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSites.lexical_key_demand() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSites.literal(address: u64) -> PoliticsSitesLiteral needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSites.party_literal(pointer: u64) -> Option<(u32, PoliticsSitesLiteral)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSites.status_owner(status: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn PoliticsSitesLiteral.copy_to(literal: PoliticsSitesLiteral, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NativeOperands.new() -> NativeOperands { sys.missing() }
-pub fn PoliticsSitesOwner.same_owner(owner: PoliticsSitesOwner, other: PoliticsSitesOwner) -> bool { sys.missing() }
+/// What a country has, and which party rules it.
+@derive(Copy, Eq, Default)
+pub struct BalanceSnapshot { pub country: u32, pub instance: u32, pub pp: Option<i64>, pub cp: i64, pub party: Option<u32> }
+
+priv const NO_IDENTITY: str = "politics country identity unreadable"
+priv const NO_OWNER: str = "politics owner pointer unreadable or null"
+priv const OTHER_STATUS: str = "politics status vtable mismatch"
+priv const COUNTRY_BEHIND: str = "politics country address overflow"
+
+/// The country at an address, without a look at its status.
+pub fn PoliticsSites.command_owner(pointer: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, NO_IDENTITY)?
+    owner_of(pointer, head)?
+}
+priv fn owner_of(pointer: u64, head: [u8]) -> PoliticsSitesOwner needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(head, 0) != site(engine.country.Country.VTABLE_RVA, "politics module overflow")? { return refused("politics country vtable mismatch")? }
+    let country = held(head, engine.country.Country.ID)
+    if country == 0 { return refused("politics country has null identity")? }
+    PoliticsSitesOwner { pointer, country, instance: held(head, engine.country.Country.SURRENDER_TARGET), politics: .None }
+}
+
+/// The country at an address with its status, which must be its own.
+pub fn PoliticsSites.country_owner(pointer: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    let status_at = plus(pointer, engine.country.Country.POLITICAL_STATUS.offset, if pointer == 0 { NO_IDENTITY } else { COUNTRY_BEHIND })?
+    fill(pointer, mut head, NO_IDENTITY)?
+    let status = need(engine.memory.read<u64>(status_at), NO_IDENTITY)?
+    let owner = owner_of(pointer, head)?
+    if status == 0 { return owner }
+    check_class(status, engine.parts.PoliticalStatus.VTABLE_RVA, OTHER_STATUS, OTHER_STATUS)?
+    if object<engine.parts.PoliticalStatus>(status).read(engine.parts.PoliticalStatus.COUNTRY) != .Some(pointer) { return refused("politics status owner mismatch")? }
+    owner.politics = .Some(status)
+    owner
+}
+/// The country of the status at an address.
+pub fn PoliticsSites.status_owner(status: u64) -> PoliticsSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(engine.memory.read<u64>(status), NO_OWNER)?
+    let pointer = take(object(status), engine.parts.PoliticalStatus.COUNTRY, NO_OWNER, NO_OWNER)?
+    if pointer == 0 { return refused(NO_OWNER)? }
+    let status_at = plus(pointer, engine.country.Country.POLITICAL_STATUS.offset, COUNTRY_BEHIND)?
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, NO_IDENTITY)?
+    let back = need(engine.memory.read<u64>(status_at), NO_IDENTITY)?
+    let owner = owner_of(pointer, head)?
+    if back != status { return refused("politics country backlink mismatch")? }
+    if table != site(engine.parts.PoliticalStatus.VTABLE_RVA, OTHER_STATUS)? { return refused(OTHER_STATUS)? }
+    owner.politics = .Some(status)
+    owner
+}
+
+/// A text of the game that is read later, and must still be as long then.
+@derive(Copy, Eq, Default)
+pub struct PoliticsSitesLiteral { pub address: u64, pub length: u64 }
+pub fn PoliticsSites.literal(address: u64) -> PoliticsSitesLiteral needs { engine.memory.Game } fails { engine.memory.Refused } {
+    PoliticsSitesLiteral { address, length: engine.memory.TextAt.read(address)?.length }
+}
+pub fn PoliticsSitesLiteral.bytes(literal: PoliticsSitesLiteral) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = engine.memory.TextAt.read(literal.address)?
+    if text.length != literal.length { return refused("politics literal changed during observation")? }
+    text.bytes()?
+}
+/// The number of the party at an address and the name of its ideology.
+pub fn PoliticsSites.party_literal(party: u64) -> Option<(u32, PoliticsSitesLiteral)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if party == 0 { return .None }
+    let (id, ideology) = engine.equipment.PoliticalParty.identity(party)?
+    .Some((id, PoliticsSites.literal(plus(ideology, engine.parts.IdeologyGroup.TOKEN.offset, "politics ideology address overflow")?)?))
+}
+
+/// What the convoys that `count_register` holds cost. The game's sum wraps.
+@overflow(wrap)
+pub fn PoliticsSites.blockade_cost(count_register: u64, loaded_define: i64) -> i64 {
+    count_register.to_i32().to_i64() * loaded_define * 100_000 / 100_000
+}
+
+/// How many changes one day can bring all countries together at most. The hooks' buffer has to hold them.
+pub fn PoliticsSites.daily_record_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let records: u64 = 0
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let owner = PoliticsSites.country_owner(country.pointer)?
+        records += PoliticsSites.DAILY_RECORDS
+        if owner.politics is .Some(status) { records += settled_count(status, 8, 8)? }
+        records += settled_count(country.pointer, engine.country.Country.ACTIVE_COMMAND_ABILITIES.offset, 0x58)?
+        let diplomacy = status_of(country, engine.country.Country.DIPLOMACY_STATUS, engine.parts.DiplomacyStatus.VTABLE_RVA, engine.parts.DiplomacyStatus.COUNTRY.offset)?
+        records += settled_count(diplomacy, engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, 8)?
+        let production = status_of(country, engine.country.Country.PRODUCTION_STATUS, engine.equipment.ProductionStatus.VTABLE_RVA, engine.equipment.ProductionStatus.COUNTRY.offset)?
+        let organisations = settled_list(production, engine.equipment.ProductionStatus.ORGANISATIONS.offset, 8)?
+        organisations.pointers("politics staging organisation unreadable") { _ordinal, pointer => records += organisation_demand(pointer, owner.country)? }?
+    }
+    let now = engine.country.CountryReader.new(game_state)?
+    if now.arrays() != countries.arrays() { return refused("politics staging country registry changed")? }
+    records
+}
+/// Each line of an organisation can bring two.
+priv fn organisation_demand(organisation: u64, country: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "politics staging organisation identity mismatch"
+    check_class(organisation, engine.parts.IndustrialOrganisation.VTABLE_RVA, other, other)?
+    if object<engine.parts.IndustrialOrganisation>(organisation).read(engine.parts.IndustrialOrganisation.OWNER) != .Some(country) { return refused(other)? }
+    settled_count(organisation, engine.parts.IndustrialOrganisation.PRODUCTION_LINES.offset, engine.parts.IndustrialOrganisationLineEntry.STRIDE)? * 2
+}
+/// One of a country's statuses, which must lead back to it.
+priv fn status_of(country: engine.memory.Country, field: engine.memory.Field<engine.country.Country, u64>, class: exe.Rva, back_at: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.country.Country>(country.pointer).read(field) ?? 0
+    if status == 0 { return refused("politics staging status unreadable or null")? }
+    let other = "politics staging status identity mismatch"
+    check_class(status, class, other, other)?
+    if engine.memory.read<u64>(status.wrapping_add(back_at)) != .Some(country.pointer) { return refused(other)? }
+    status
+}
+/// A list that the game does not change while it is read.
+priv fn settled_list(address: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let at = plus(address, offset, "politics staging roster address overflow")?
+    let head: [u8; 16] = [0; 16]
+    let again: [u8; 16] = [0; 16]
+    fill(at, mut head, "politics staging roster unreadable")?
+    let list = need(engine.memory.List.from_header(head, stride), "politics staging roster invalid")?
+    fill(at, mut again, "politics staging roster changed")?
+    if head != again { return refused("politics staging roster changed")? }
+    list
+}
+priv fn settled_count(address: u64, offset: u64, stride: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { settled_list(address, offset, stride)?.count.to_u64() }
+
+/// How long the texts of three of the game's words can be together.
+pub fn PoliticsSites.lexical_key_demand() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = engine.equipment.PdxLexer.witness_address()?
+    let head: [u8; 64] = [0; 64]
+    let again: [u8; 64] = [0; 64]
+    fill(at, mut head, "lexer witness unreadable")?
+    let witness = engine.equipment.PreparedWitness.from_header(head)?
+    let longest: u64 = 0
+    for word in 0..=witness.maximum() { longest = std.num.max(longest, PoliticsSites.literal(witness.table() + word.to_u64() * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE)?.length) }
+    if !engine.memory.read_bytes(at, mut again) || head != again { return refused("lexer changed during politics presizing")? }
+    if longest > std.u64.MAX / 3 { return refused("politics key staging extent overflow")? }
+    longest * 3
+}
