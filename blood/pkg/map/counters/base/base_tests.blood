@@ -1,0 +1,258 @@
+/// Selections, boxes, sounds, orders, and the numbers that stand still. The expected answers are read off the Rust code.
+namespace map.counters.base
+
+priv fn area_of(id: u32, provinces: [u32]) -> content.map.regions.StrategicRegion {
+    content.map.regions.StrategicRegion { id, name_key: "", provinces: provinces.to_vec(), naval_terrain: .None, static_modifiers: false, static_modifier_names: [], periods: [], periods_refused: .None }
+}
+
+test "the provinces of regions, and the region of a province" {
+    let regions: std.BTreeMap<u32, content.map.regions.StrategicRegion> = std.BTreeMap.new()
+    regions.insert(5, area_of(5, [3, 4]))
+    regions.insert(2, area_of(2, [1, 3, 3, 9, 70_000]))
+    // The map lacks the province 4.
+    let areas = Areas.of(regions, [.Some(.Land), .Some(.Land), .Some(.Sea), .Some(.Land), .None, .Some(.Lake)])
+    assert areas.numbers == [2, 5] && areas.first == [0, 2, 3] && areas.list == [1, 3, 3]
+    assert areas.region_of == [0, 2, 0, 5, 5, 0]
+    assert areas.place(5) == .Some(1) && areas.place(3) is .None && areas.place(9) is .None && areas.provinces_at(0) == [1, 3]
+}
+
+priv fn middle_for_test(province: u32) -> Option<[i32; 2]> {
+    match province {
+        1 => .Some([98, 10])
+        2 => .Some([4, 20])
+        3 => .Some([40, 7])
+        _ => .None
+    }
+}
+
+test "the middle of a region that lies on both sides of the seam" {
+    let across = region_middle([1, 2], 100, { province => middle_for_test(province) }, { x, z => x + z })
+    assert across == .Some([1.0f32, 16.0f32, 15.0f32])
+    assert region_middle([3], 100, { province => middle_for_test(province) }, { _, _ => 2.0f32 }) == .Some([40.0f32, 2.0f32, 7.0f32])
+    assert region_middle([1, 8], 100, { province => middle_for_test(province) }, { _, _ => 0.0f32 }) is .None
+    assert region_middle([], 100, { province => middle_for_test(province) }, { _, _ => 0.0f32 }) is .None
+    assert middle_of([[1.0f32, 2.0f32, 3.0f32], [3.0f32, 4.0f32, 5.0f32]]) == .Some([2.0f32, 3.0f32, 4.0f32]) && middle_of([]) is .None
+}
+
+test "the colour of a battle turns beyond a tenth" {
+    let rules = LandBattleRules { colours: [[1.0f32, 0.0f32, 0.0f32, 1.0f32], [0.0f32, 1.0f32, 0.0f32, 1.0f32], [0.0f32, 0.0f32, 1.0f32, 1.0f32]], scores: map.reads.combat.ScoreDefines { avoid_with_defence: 0, avoid_without_defence: 0, organisation_die: 4 } }
+    assert rules.tint([111, 100], false) == rules.colours[0] && rules.tint([111, 100], true) == rules.colours[1]
+    assert rules.tint([110, 100], false) == rules.colours[2] && rules.tint([0, 0], true) == rules.colours[2] && rules.tint([100, 111], false) == rules.colours[1]
+}
+
+priv fn hit_on(kind: map.gui.sprites.UnitKind, members: [u64], ours: bool) -> map.gui.sprites.UnitHit {
+    map.gui.sprites.UnitHit { ours, port: false, rect: [0.0f32, 0.0f32, 1.0f32, 1.0f32], kind, members: members.to_vec(), layer: 0, plate: .None }
+}
+
+test "clicks on counters" {
+    let selection = UnitSelection.nothing()
+    let (own, foreign, guns) = (hit_on(.Division, [8, 5], true), hit_on(.Division, [9], false), hit_on(.RailwayGun, [5], true))
+    assert selection.click(.Some(own), false) && selection.units() == [map.base.Unit.Division(8), map.base.Unit.Division(5)] && selection.version == 1
+    assert !selection.click(.Some(own), false) && selection.version == 1
+    assert selection.contains(.Division(5)) && !selection.contains(.RailwayGun(5))
+    // With shift a click beside everything changes nothing, and a second one on a counter takes its units out again.
+    assert !selection.click(.None, true) && !selection.click(.Some(foreign), true)
+    assert selection.click(.Some(guns), true) && selection.units().len() == 3 && selection.click(.Some(guns), true) && selection.units().len() == 2
+    assert selection.click(.Some(foreign), false) && selection.units().is_empty() && !selection.click(.None, false)
+}
+
+test "a box adds units once, in its order" {
+    let selection = UnitSelection.nothing()
+    assert selection.select_box(units_of(.Division, [7, 3]), false) && selection.select_box(units_of(.Division, [3, 1]), true)
+    assert selection.units() == [map.base.Unit.Division(7), map.base.Unit.Division(3), map.base.Unit.Division(1)]
+    assert !selection.select_box(units_of(.Division, [1]), true) && selection.select_box([], false) && !selection.clear()
+}
+
+/// Units up to 9 stand in the theatre 1, up to 19 in the theatre 2, and of the others nobody knows it.
+priv fn theatre_for_test(unit: map.base.Unit) -> Result<u64, TheatreGap> {
+    let .Division(number) = unit else { return .Err(.NotRecorded) }
+    if number < 10 { .Ok(1) } else if number < 20 { .Ok(2) } else { .Err(.Absent) }
+}
+
+test "a click on a figure takes whoever stands with it and is of one theatre" {
+    let selection = UnitSelection.nothing()
+    let mates = units_of(.Division, [4, 5, 12])
+    let (changed, gap) = selection.model_click(.Division(4), mates, true, false, { unit => theatre_for_test(unit) })
+    assert changed && gap is .None && selection.units() == [map.base.Unit.Division(4), map.base.Unit.Division(5)]
+    // More of the same with shift, by the theatre of the first one.
+    let more = selection.model_click(.Division(12), mates, true, true, { unit => theatre_for_test(unit) })
+    assert !more.0 && more.1 is .None && selection.units().len() == 2
+    let unknown = selection.model_click(.Division(6), units_of(.Division, [6, 30]), true, true, { unit => theatre_for_test(unit) })
+    assert !unknown.0 && unknown.1 == .Some(.Absent) && selection.units().len() == 2
+    let out = selection.model_click(.Division(5), mates, true, true, { unit => theatre_for_test(unit) })
+    assert out.0 && selection.units() == [map.base.Unit.Division(4)]
+    // Another kind of unit does not join, ships need no theatre, and those of others clear the selection.
+    assert !selection.model_click(.TaskForce(1), units_of(.TaskForce, [1]), true, true, { unit => theatre_for_test(unit) }).0
+    assert selection.model_click(.TaskForce(1), units_of(.TaskForce, [1, 2]), true, false, { unit => theatre_for_test(unit) }).0 && selection.units().len() == 2
+    assert selection.model_click(.TaskForce(3), units_of(.TaskForce, [3]), false, false, { unit => theatre_for_test(unit) }).0 && selection.units().is_empty()
+}
+
+test "a selection lets go of what the hour does not have" {
+    let hand = map.layers.counters.HandHour.new()
+    hand.table(.Divisions, [5, 8])
+    hand.table(.AirWings, [70])
+    hand.keyed(.AirBaseRegistrations, [registration_key(3 << 32 | 1, 2)])
+    hand.table(.Fleets, [])
+    hand.done()?
+    let hour = hand.look()
+    let chosen = Chosen.nothing()
+    let empty = chosen.version()
+    // The first look says in which run we are.
+    assert !chosen.observe(hour, 2) && chosen.version() == empty
+    assert chosen.units.select_box([map.base.Unit.Division(5), map.base.Unit.Division(6), map.base.Unit.TaskForce(9)], false)
+    assert chosen.air.click([70, 71], false) && chosen.fleets.click(4, false)
+    chosen.air.bases = [3 << 32 | 1, 3 << 32 | 2]
+    let before = chosen.version()
+    assert chosen.observe(hour, 2) && chosen.version() > before
+    // Nobody reads the ships here, so nobody can say that one is gone.
+    assert chosen.units.units() == [map.base.Unit.Division(5), map.base.Unit.TaskForce(9)] && chosen.units.contains(.TaskForce(9)) && !chosen.units.contains(.Division(6))
+    assert chosen.air.wings == [70] && chosen.air.bases == [3 << 32 | 1] && chosen.fleets.fleets.is_empty()
+    let after = chosen.version()
+    assert !chosen.observe(hour, 2) && chosen.version() == after && chosen.clear() && !chosen.clear()
+}
+
+test "wings of a list come and go together" {
+    let selection = AirSelection.nothing()
+    assert selection.click([4, 2], false) && selection.wings == [4, 2]
+    assert selection.click([2, 9], true) && selection.wings == [4, 2, 9]
+    assert selection.click([2, 9], true) && selection.wings == [4] && !selection.click([4], false) && selection.clear() && !selection.clear()
+}
+
+test "fleets come and go one by one" {
+    let selection = FleetSelection.nothing()
+    assert selection.click(4, false) && !selection.click(4, false) && selection.click(7, true) && selection.fleets == [4, 7]
+    assert selection.click(4, true) && selection.fleets == [7] && selection.click(4, false) && selection.fleets == [4] && selection.version == 4
+}
+
+priv fn wing_of(id: u64, owner: u32, base: u64, planes: i32) -> record.tables.domains.air.AirWingRow fails { record.Invalid } {
+    let row: record.tables.domains.air.AirWingRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.owner = owner
+    row.air_base = base
+    row.planes = planes
+    // The first mission and the third.
+    row.mission_mask = 5
+    row.mission_region = .Some(30)
+    row.attached_orders_group = .Some(if id == 72 { 600 } else { 0 })
+    row
+}
+priv fn witness_of(handle: u64, kind: Option<i32>) -> record.tables.domains.air.AirReferenceWitnessRow fails { record.Invalid } {
+    let row: record.tables.domains.air.AirReferenceWitnessRow = record.rows.blank_row(uint.U128.from_u64(handle))?
+    row.base_kind = kind
+    row
+}
+/// The wings 70 and 71 on the base 200, 72 on the base 201 that nobody looked at, and 73 on none.
+priv fn wings_for_test() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, AIR_CLICK_READS)
+    frame.put(record.derive.Held.of_rows([wing_of(70, 7, 200, 10)?, wing_of(71, 7, 200, 0)?, wing_of(72, 9, 201, 5)?, wing_of(73, 7, 0, 5)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([witness_of(200, .Some(1))?, witness_of(201, .None)?], .Complete, .None)?)
+    let links = [record.tables.domains.world.CountryLinkRow { id: 7, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 9, canonical_slot: 2 }]
+    frame.put(record.derive.Held.of_rows(links, .Complete, .None)?)
+    let missions = [
+        record.tables.domains.air.AirRegionalMissionRow { wing: 70, ordinal: 2, active_order: .None }, record.tables.domains.air.AirRegionalMissionRow { wing: 71, ordinal: 1, active_order: .None }
+        record.tables.domains.air.AirRegionalMissionRow { wing: 72, ordinal: 0, active_order: .None }
+    ]
+    frame.put(record.derive.Held.of_rows(missions, .Complete, .None)?)
+    frame
+}
+
+test "wings bring their bases" {
+    let frame = wings_for_test()?
+    let selection = AirSelection.nothing()
+    assert selection.mission_click(frame, [70, 72], false)? && selection.wings == [70, 72] && selection.bases == [200]
+    assert selection.mission_click(frame, [73], true)? && selection.bases == [200] && selection.clear_bases() && !selection.clear_bases()
+    // Those that were selected before bring none any more.
+    assert selection.mission_click(frame, [71], true)? && selection.bases == [200]
+    assert selection.clear()
+    // Whoever stands in a grid twice goes again, and one that the hour lacks counts for nothing.
+    assert !selection.grid_click(frame, [99], false)? && selection.grid_click(frame, [70, 72, 70], false)? && selection.wings == [72] && selection.bases == [200]
+    assert selection.select_box(frame, [71, 99, 72], true)? && selection.wings == [72, 71] && !selection.select_box(frame, [71], true)?
+    let target = BaseTarget { base: 300, members: [70, 72], occupied: false }
+    assert selection.base_click(frame, target, false)? && selection.wings == [70, 72] && selection.bases == [300, 200, 201]
+    assert (try selection.base_click(frame, BaseTarget { base: 300, members: [99], occupied: true }, false)) is .Err(_) && selection.wings == [70, 72]
+}
+
+test "our wings on a mission, in the order of the register" {
+    let frame = wings_for_test()?
+    assert wings_on_mission(frame, 1, 30, 2)? == [71, 70] && wings_on_mission(frame, 1, 30, 1)?.is_empty() && wings_on_mission(frame, 1, 31, 0)?.is_empty() && wings_on_mission(frame, 2, 30, 0)? == [72]
+    assert (try wings_on_mission(frame, 1, 30, 18)) is .Err(refused) && refused.why == "air mission kind is outside the native enumeration"
+}
+
+test "orders to wings that the replay cannot carry out" {
+    let frame = wings_for_test()?
+    let quiet = AirOrder.to_base(frame, [70, 71])
+    assert quiet.sounds == ["order_airwing_effect"] && !quiet.asks && AirOrder.to_base(frame, [70, 72]).asks
+    let lost = AirOrder.to_base(frame, [99])
+    assert lost.sounds.len() == 1 && lost.refused == ["air orders: selected wing 99 is absent from AirWings"]
+    let sent = AirOrder.to_region(frame, [70, 72, 73], 30, false, { => [.Ok(true), .Ok(true), .Ok(false)] })
+    assert sent.sounds == ["select_aircraft", "select_aircraft", "order_invalid_effect"] && sent.asks
+    let taken = AirOrder.to_region(frame, [70, 72], 30, true, { => [] })
+    assert taken.sounds.len() == 2 && AirOrder.to_region(frame, [70], 31, true, { => [] }).sounds.is_empty()
+    let unknown = AirOrder.to_region(frame, [70], 30, false, { => [.Err("no base")] })
+    assert unknown.sounds.is_empty() && unknown.refused == ["air orders: wing 70's assignment sound is withheld: no base"]
+}
+
+test "a box begins with the first step and counts from a size on" {
+    assert !is_dragging([5.0f32, 5.0f32], [5.5f32, 5.5f32]) && is_dragging([5.0f32, 5.0f32], [5.0f32, 6.0f32])
+    assert !is_box([0.0f32, 0.0f32], [15.0f32, 14.0f32]) && is_box([0.0f32, 0.0f32], [-15.0f32, 15.0f32]) && box_of([9.0f32, 2.0f32], [4.0f32, 8.0f32]) == [4.0f32, 2.0f32, 5.0f32, 6.0f32]
+}
+
+test "what a box looks for first" {
+    let (land, sea) = ([Sort.Unit(.Division), Sort.Unit(.RailwayGun), Sort.Unit(.TaskForce)], [Sort.Unit(.TaskForce), Sort.Unit(.Division), Sort.Unit(.RailwayGun)])
+    assert box_order(.Stock(.Default), false) == land && box_order(.Stock(.Default), true) == sea && box_order(.Stock(.StrategicNavy), false) == sea && box_order(.Stock(.StrategicNavy), true) == land
+    assert box_order(.Stock(.StrategicAir), false)[0] == .AirWing && box_order(.Stock(.Operatives), true) == [Sort.Operative, Sort.Unit(.TaskForce), Sort.Unit(.Division), Sort.Unit(.RailwayGun)]
+}
+
+test "what a box takes" {
+    let order = box_order(.Stock(.Default), false)
+    let (first, second, guns, foreign, beside): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([5, 12], [5, 6], [40], [7], [9])
+    let (inside, outside): ([f32; 4], [f32; 4]) = ([1.0f32, 1.0f32, 2.0f32, 2.0f32], [50.0f32, 1.0f32, 2.0f32, 2.0f32])
+    let area: [f32; 4] = [0.0f32, 0.0f32, 10.0f32, 10.0f32]
+    let candidates = [
+        Candidate { rect: outside, sort: .Unit(.Division), members: beside, ours: true }, Candidate { rect: inside, sort: .Unit(.Division), members: foreign, ours: false }, Candidate { rect: inside, sort: .Unit(.Division), members: first, ours: true }
+        Candidate { rect: inside, sort: .Unit(.Division), members: second, ours: true }, Candidate { rect: inside, sort: .Unit(.RailwayGun), members: guns, ours: true }
+    ]
+    let plain = take_box(candidates, area, order, false, .None, .None, { _ => false }, { unit => theatre_for_test(unit) })
+    assert plain.sort == .Some(.Unit(.Division)) && plain.members == [5, 6] && plain.withheld is .None
+    // With shift only more of the same sort, by the theatre of the first one.
+    let more = take_box(candidates, area, order, true, .Some(.Unit(.Division)), .Some(.Division(15)), { member => member == 5 }, { unit => theatre_for_test(unit) })
+    assert more.members == [12] && more.withheld is .None
+    let nothing = take_box(candidates, area, order, true, .Some(.AirWing), .None, { _ => false }, { unit => theatre_for_test(unit) })
+    assert nothing.sort is .None && nothing.members.is_empty()
+    let guns_only = take_box(candidates, area, order, true, .Some(.Unit(.RailwayGun)), .None, { _ => false }, { unit => theatre_for_test(unit) })
+    assert guns_only.sort == .Some(.Unit(.RailwayGun)) && guns_only.members.is_empty() && guns_only.withheld == .Some(.NotRecorded)
+    assert take_box(candidates, area, order, true, .Some(.Unit(.TaskForce)), .None, { _ => false }, { unit => theatre_for_test(unit) }).sort is .None
+}
+
+test "a sound is not begun twice within a moment, and a voice waits for the last one" {
+    let recent = RecentSounds.new()
+    assert recent.admit(1.0, ["a", "b", "a"]) == ["a", "b"] && recent.admit(1.3, ["a", "c"]) == ["c"] && recent.admit(1.5, ["a", "c"]) == ["a"]
+    let gate = VoiceGate.new()
+    assert gate.admit(1.0, 2.0) && !gate.admit(2.9, 2.0) && gate.admit(3.0, 2.0)
+}
+
+test "a plate that the pointer leaves goes on fading" {
+    let lit = Lit.nothing()
+    let (one, other): (map.base.Unit, map.base.Unit) = (.Division(1), .Division(2))
+    lit.take(UnderPointer { plate: .Some(one), ..NOTHING_UNDER }, 5.0f32)
+    assert lit.pointed == .Some(map.counters.naval.Pointed { unit: one, is_down: false, since: 0.0f32 }) && lit.fades.is_empty()
+    lit.take(UnderPointer { plate: .Some(one), ..NOTHING_UNDER }, 6.0f32)
+    assert lit.pointed == .Some(map.counters.naval.Pointed { unit: one, is_down: false, since: 1.0f32 })
+    // Pressed it begins anew, but it was never left.
+    lit.take(UnderPointer { plate: .Some(one), pressed: .Some(one), ..NOTHING_UNDER }, 7.0f32)
+    assert lit.pointed == .Some(map.counters.naval.Pointed { unit: one, is_down: true, since: 0.0f32 }) && lit.left.is_empty()
+    lit.take(UnderPointer { plate: .Some(other), ..NOTHING_UNDER }, 8.0f32)
+    lit.take(NOTHING_UNDER, 9.0f32)
+    assert lit.pointed is .None && lit.fades == [(one, 1.0f32), (other, 0.0f32)]
+    // Back on the first one it does not fade any more.
+    lit.take(UnderPointer { plate: .Some(one), ..NOTHING_UNDER }, 10.0f32)
+    assert lit.fades == [(other, 1.0f32)]
+}
+
+test "of two pins under the pointer the one that lies above counts" {
+    let windows = PinWindows.new()
+    let (first, second) = (map.layers.counters.TheatreKey { faction: 8, ordinal: 0 }, map.layers.counters.TheatreKey { faction: 8, ordinal: 1 })
+    windows.hovers = [PinHover { rect: [0.0f32, 0.0f32, 10.0f32, 10.0f32], theatre: first, layer: 0 }, PinHover { rect: [5.0f32, 5.0f32, 10.0f32, 10.0f32], theatre: second, layer: 32 }]
+    assert windows.at([6.0f32, 6.0f32]) is .Some(above) && above.theatre == second && windows.at([1.0f32, 1.0f32]) is .Some(below) && below.theatre == first && windows.at([20.0f32, 1.0f32]) is .None
+    assert hover_within([2.0f32, 3.0f32, 20.0f32, 20.0f32], .Some([0, 5, 12, 40]), [100, 200]) == .Some([102.0f32, 205.0f32, 10.0f32, 18.0f32])
+    assert hover_within([2.0f32, 3.0f32, 20.0f32, 20.0f32], .Some([0, 30, 12, 40]), [0, 0]) is .None && hover_within([1.0f32, 1.0f32, 2.0f32, 2.0f32], .None, [0, 0]) == .Some([1.0f32, 1.0f32, 2.0f32, 2.0f32])
+}
