@@ -126,6 +126,11 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         if !asked.is("apart") { last = .Some(world) }
     }
     costs.told()
+    if asked.is("speed") && last is .Some(world) {
+        let code = script.triggers.Code.new(.Caller)
+        let given = script.triggers.Given { world, facts, words: layers.words(), battle: .None, code, texts: .Some(beside.texts) }
+        std.sys.Fs.write("${asked.out}/costs.txt", std.bytes.of_str(costs_of(given, beside.texts, blocks[0], script.triggers.Scopes.of(scopes_of(world)[0])))) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+    }
 }
 /// The first hour whose values the run read, on a line that asks it for this hour.
 priv fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
@@ -279,7 +284,11 @@ impl script.triggers.Host for Made {
     fn state_name(mut _host: Self, state: u32) -> str fails { content.Refused } { if state % 7 == 3 { fail content.Refused { why: "state $state has no name" } } else { "S$state" } }
     fn marked_name(mut _host: Self, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
     fn viewing_tag(mut _host: Self) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
-    fn expand(mut _host: Self, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } { "$text<${e.describe(given, scopes.this)}>" }
+    fn expand(mut _host: Self, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+        // Inside an event the Rust app fills texts in with the scripts' texts, which its host does not have here.
+        if scopes.cursor is .Some(_) { fail content.Refused { why: NO_TEXT } }
+        "$text<${e.describe(given, scopes.this)}>"
+    }
     fn terrain_name(mut _host: Self, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
     fn project_name(mut _host: Self, name: str, country: u32) -> str fails { content.Refused } { "P$name/$country" }
     fn tactic_name(mut _host: Self, stored: [u8]) -> Vec<u8> fails { content.Refused } {

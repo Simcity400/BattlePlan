@@ -31,6 +31,7 @@ pub fn TableState.gap(state: TableState) -> str {
 }
 /// The same with the table's name in front.
 pub fn TableState.lack(state: TableState, table: record.tables.Table) -> Option<str> {
+    if state is .Complete { return .None }
     let what = table.words()
     match state {
         .Complete => .None
@@ -90,12 +91,29 @@ fn typed<T: record.rows.Row>(cut: Cut) -> Vec<T> fails { record.Invalid } {
 @derive(Copy, Eq)
 struct Source { run: u32, directory: record.file.Extent }
 
+/// What the recorder noted about its reading in one run of one state of a recording. `digest`: no two states share it.
+struct Marks { digest: (u64, u64), run: Option<u32>, read: Option<record.hour.ReadMarks> }
+fn Marks.nothing() -> Marks { Marks { digest: (0, 0), run: .None, read: .None } }
+/// The notes of this run. They are read once.
+priv fn Marks.take(mut marks: Marks, on: record.file.Recording, run: record.file.Run) needs { record.file.Reading } fails { record.file.Refused } {
+    if marks.run == .Some(run.directory.run) && marks.digest == on.container.digest { return }
+    marks.run = .None
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    marks.read = on.read_marks(run, mut unpacker)?
+    marks.digest = on.container.digest
+    marks.run = .Some(run.directory.run)
+}
+
 /// Reads the rows of an hour. `floor` is the first hour whose values the run read on the line that is asked (`Stretch.read_from`).
 /// A table that can't be read refuses only itself, and says why when somebody asks for it.
-pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Rows needs { record.file.Reading, std.tasks.Tasks } { Rows.after(Rows.empty(at.hour), on, kept, at, floor).0 }
+pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> Rows needs { record.file.Reading, std.tasks.Tasks } {
+    let marks = Marks.nothing()
+    Rows.after(Rows.empty(at.hour), mut marks, on, kept, at, floor).0
+}
 
 /// The rows of another hour. A table in which nothing has changed since `before` is taken over, the others are read.
-fn Rows.after(move before: Rows, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> (Rows, Unchanged) needs { record.file.Reading, std.tasks.Tasks } {
+fn Rows.after(move before: Rows, mut marks: Marks, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> (Rows, Unchanged) needs { record.file.Reading, std.tasks.Tasks } {
     let rows = Rows.empty(at.hour)
     let same = Unchanged.nothing()
     let .Some(run) = on.run(at.run) else {
@@ -105,8 +123,7 @@ fn Rows.after(move before: Rows, on: record.file.Recording, kept: record.hour.Ke
     if on.container.runs.find_index({ own => own.run == at.run }) is .Some(place) && on.container.runs[place].directory is .Some(directory) { rows.source = .Some(Source { run: at.run, directory }) }
     let wanted: Vec<u64> = []
     for place in 0..TABLES.len() {
-        let stays = before.standings[place] is .Complete | .Truncated { .. }
-        if rows.source is .None || rows.source != before.source || !stays || !before.held[place].holds(at.hour) {
+        if rows.source is .None || rows.source != before.source || !before.held[place].holds(at.hour) {
             wanted.push(place)
             continue
         }
@@ -116,8 +133,8 @@ fn Rows.after(move before: Rows, on: record.file.Recording, kept: record.hour.Ke
         same.tables[place] = true
     }
     let cut_short: Vec<u64> = []
-    let tables: Vec<record.tables.Table> = [TABLES[place] for place in wanted]
-    let read = record.hour.rows(on, kept, run, tables, at.hour)
+    let parts: Vec<record.hour.Part> = [part_of_table(TABLES[place]) for place in wanted]
+    let read = record.hour.rows_with(on, kept, run, parts, at.hour)
     let next: u64 = 0
     for found in move read {
         let place = wanted[next]
@@ -138,18 +155,19 @@ fn Rows.after(move before: Rows, on: record.file.Recording, kept: record.hour.Ke
                         cut_short.push(place)
                     }
                 }
+                rows.held[place] = record.hour.refused_through(run, table, at.hour) ?? record.hour.Held { from: 0, until: 0 }
             }
         }
     }
-    for short in cut_short { rows.take_cut_short(on, kept, run, at, TABLES[short], TABLES[short].columns().len()) }
+    for short in cut_short { rows.take_cut_short(on, kept, run, at, part_of_table(TABLES[short])) }
     if rows.is_complete(.StateResistance) {
-        match (try last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => rows.set_state(.StateResistance, .Unavailable { reason: refused.text() }) }
+        match (try marks.last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => rows.set_state(.StateResistance, .Unavailable { reason: refused.text() }) }
     }
     same.members = same.holds([.Provinces]) || same_members(before.provinces, rows.provinces)
     (rows, same)
 }
 /// Whether the same provinces belong to the same states.
-fn same_members(before: [record.tables.domains.world.ProvinceRow], now: [record.tables.domains.world.ProvinceRow]) -> bool {
+fn same_members(before: [ProvinceRow], now: [ProvinceRow]) -> bool {
     if before.is_empty() || before.len() != now.len() { return false }
     for at in 0..now.len() { if before[at].id != now[at].id || before[at].state != now[at].state { return false } }
     true
@@ -161,10 +179,11 @@ priv fn Rows.keep(mut rows: Rows, table: record.tables.Table, move cut: Cut) {
 }
 
 /// Of a table that the recorder left rows out of, those that it read.
-priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, at: record.file.RunHour, table: record.tables.Table, columns: u64) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, at: record.file.RunHour, part: record.hour.Part) needs { record.file.Reading, std.tasks.Tasks } {
+    let table = part.table
     let id = record.file.TableId.Recorded(table.id())
     let .Some(directory) = run.directory.table(id) else { return }
-    let wish = record.hour.Wish { table: id, fields: [record.file.Field.Value(i.to_u16()) for i in 0..columns], rows: .All }
+    let wish = record.hour.Wish { table: id, fields: [record.file.Field.Value(i) for i in part.columns], rows: .All }
     let planes = record.hour.read(on, kept, [move wish], [at])
     let keys = on.keys_of(kept, directory) catch {
         refused => {
@@ -183,10 +202,8 @@ priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: rec
     }
 }
 
-priv fn last_read(on: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32, floor: i32) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn Marks.last_read(mut marks: Marks, on: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32, floor: i32) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return .None }
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
-    let marks = on.read_marks(run, mut unpacker)?
-    record.hour.sampling(directory, marks, hour, floor).last
+    marks.take(on, run)?
+    record.hour.sampling(directory, marks.read, hour, floor).last
 }

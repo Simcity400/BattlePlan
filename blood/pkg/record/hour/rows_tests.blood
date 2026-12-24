@@ -69,7 +69,7 @@ test "a log is not told as damaged, and a cell that its field cannot say is told
     let lost = record.file.Plane.with_capacity(.Bytes, 1)
     lost.clear(0, .Missing, 3)
     for (kind, name) in [(record.rows.Kind.Bytes, "text"), (record.rows.Kind.U32List, "U32List"), (record.rows.Kind.Opaque, "Opaque")] {
-        let made = Known { name: "Made", id: .Recorded(0), columns: [record.rows.Column { name: "held", kind, step: .None, may_lack: false }] }
+        let made = Known { name: "Made", id: .Recorded(0), columns: [record.rows.Column { name: "held", kind, step: .None, may_lack: false }], fields: [0] }
         let .Err(refused) = (try check_cells([0], [lost.clone()], made)) else { assert false; return }
         assert refused.told_at(5) == "hour 5 Made is unavailable: A Missing cell in a $name column"
     }

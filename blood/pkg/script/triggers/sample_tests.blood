@@ -46,7 +46,7 @@ fn sample_rows() -> Rows {
         state.continent = .Value(.Some(105))
         rows.states.push(state)
         for at in 0u32..2 {
-            let province: record.tables.domains.world.ProvinceRow = blank(0, id * 10 + at)
+            let province: ProvinceRow = blank(0, id * 10 + at)
             province.state = id
             province.owner = owner
             province.controller = if at == 0 { controller } else { owner }

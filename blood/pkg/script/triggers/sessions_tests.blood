@@ -121,7 +121,7 @@ test "a character's name comes before a number of the same spelling" {
 test "what the world says without a trigger" {
     let rows = sample_rows()
     let known: record.tables.domains.politics.ResearchTechnologyRow = blank(11, 5)
-    rows.research_technologies.push(known)
+    rows.research_technologies = Research.of([known])
     let world = World.of(rows)
     let notes = Notes.new()
     assert (world.research_status(mut notes, GER, 5) ?? false) && !(world.research_status(mut notes, GER, 6) ?? true) && !(world.research_status(mut notes, ENG, 5) ?? true)
