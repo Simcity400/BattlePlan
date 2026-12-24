@@ -1,0 +1,75 @@
+/// What windows, cards and pages say of commanders, modifiers and battles. Every function works on plain values: the window of a recorded battle fills them
+/// from the rows of its hour, the simulator from its report, a page from whatever it has. Nothing here knows a frame or a window.
+///
+/// A text that cannot be told is refused with `content.Refused`, and its `why` is the sentence that the report shows.
+///
+/// ```blood
+/// let words = Wording.bare(texts)                                   // the simulator: every small picture counts as there
+/// let definitions = Definitions.listed(move rows, names)            // once
+/// let commanders = Commanders.read(files, .Some(definitions), mut notes)?   // once, beside the pictures
+/// let hover = commanders.trait_hover("bold", "ENG", 4, definitions, words)?
+/// ```
+namespace map.windows.land_combat.texts
+
+/// The game's texts, and which small pictures may stand in them.
+@derive(Copy)
+pub struct Wording {
+    pub texts: view content.texts.localisation.Localisation
+    /// Without any, each picture that a text names counts as there and has one frame.
+    pub art: Option<view map.gui.sprites.Art>
+}
+/// For texts that a window of the interface shows.
+pub fn Wording.of(texts: content.texts.localisation.Localisation, art: map.gui.sprites.Art) -> Wording from { texts, art } { Wording { texts, art: .Some(art) } }
+/// For whoever draws the small pictures himself.
+pub fn Wording.bare(texts: content.texts.localisation.Localisation) -> Wording from { texts } { Wording { texts, art: .None } }
+
+/// How many frames a small picture has, and which one its name asks for. None: the interface does not declare it, and a text leaves it out.
+pub fn Wording.icon(words: Wording, name: str) -> Option<(u32, i64)> { sys.missing() }
+/// A text that the game's own code asks for (Rust: `builtin`). Refuses what cannot be drawn.
+pub fn Wording.say(words: Wording, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { sys.missing() }
+/// The text behind a key that a file or the recording holds as bytes (Rust: `token`, `token_with`).
+pub fn Wording.token(words: Wording, key: [u8], arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { sys.missing() }
+/// The text of a key in a country's own wording, if it has one (Rust: `country_localized`). `tag` is the country's, or why nobody knows it.
+pub fn Wording.of_country(words: Wording, tag: Result<str, str>, key: str) -> str fails { content.Refused } { sys.missing() }
+/// The same text, if all that stands in it can be drawn (Rust: `displayable`).
+pub fn Wording.checked(words: Wording, text: str) -> str fails { content.Refused } { sys.missing() }
+
+/// The two texts of a hover: the one that comes at once, and the longer one that comes later.
+@derive(Eq, Default)
+pub struct HoverTexts { pub text: str, pub later: str }
+
+/// Without the line ends and blanks around it, or none if nothing is left (Rust: `hover_text`).
+pub fn trimmed(text: str) -> Option<str> { sys.missing() }
+
+/// The keys of a shortcut such as `ctrl+f`, each as the small picture of a key.
+pub fn keycaps(shortcut: str) -> str { sys.missing() }
+
+/// How a battle goes and how long it may last. `scores` are the hours that each side holds out, `member` says on which side the country that looks stands.
+/// A battle at sea has `[0, 0]` and `[false, false]`: the game says no more of it.
+pub fn outlook(words: Wording, scores: [i64; 2], member: [bool; 2]) -> str fails { content.Refused } { sys.missing() }
+
+/// The names of countries in yellow, with commas between. `name` tells one by its number.
+pub fn country_list(countries: [u32], name: (u32) -> str fails E) -> str fails E { sys.missing() }
+
+/// What stands on the card of a battle that the country that looks is not told of. None: it is told, and the card goes on. Refused where nobody knows.
+pub fn no_intel(words: Wording, engaged: record.derive.engaged.Engaged) -> Option<str> fails { content.Refused } { sys.missing() }
+
+/// Too many carriers in one battle. `multiplier` is what is left of their planes' work in 1/100,000, `enemy_fleet` how many ships the enemy has, `minimum` from how many carriers it counts.
+pub fn carrier_penalty_text(words: Wording, multiplier: i64, enemy_fleet: i32, minimum: i32) -> str fails { content.Refused } { sys.missing() }
+
+/// What a kind of terrain does to units: its adjusters, widths, modifiers, supply and cost of movement. Names that are no modifiers of the recording are added to `dropped`.
+pub fn terrain_effects(words: Wording, terrain: content.script.terrain.TerrainCategory, definitions: Definitions, mut dropped: Vec<str>) -> str fails { content.Refused } { sys.missing() }
+
+/// The names that a state may have in the recording, for `state_text`.
+pub struct StateNames {
+    pub id: u32
+    /// The one that was given to it, and its owner's own, both as stored.
+    pub custom: Vec<u8>
+    pub owner: Vec<u8>
+    /// The language of the recording.
+    pub recorded_language: str
+    /// The key of its file, or why nobody knows it.
+    pub key: Result<str, str>
+}
+/// The name of a state (Rust: `state_display_name`).
+pub fn state_text(words: Wording, names: StateNames) -> str fails { content.Refused } { sys.missing() }

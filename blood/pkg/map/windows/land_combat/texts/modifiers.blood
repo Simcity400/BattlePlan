@@ -1,0 +1,91 @@
+/// Modifiers as the game writes them: one line each, with the name, the sign, the digits and the colour that its definition asks for.
+namespace map.windows.land_combat.texts
+
+/// The modifiers that somebody knows, each by its number and by its name. A recording has those of its game, the simulator lists its own.
+pub struct Definitions {
+    /// By number, rising.
+    rows: Vec<record.tables.domains.politics.ModifierDefinitionRow>
+    /// By name in small letters. None where the recording spells one name in two ways.
+    names: std.BTreeMap<str, Option<u32>>
+    /// Which additions to the game are switched on, as bits. None where the recording does not say.
+    features: Option<u32>
+    /// Why there are none.
+    gap: Option<str>
+}
+
+/// The columns that `Definitions.read` asks of a frame.
+pub const DEFINITION_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+/// Somebody's own list, with everything switched on. `names` gives the number of each name in small letters; the rows may come in any order.
+///
+/// ```blood
+/// let definitions = Definitions.listed([ModifierDefinitionRow { index: 7, name_key: .., flags: 0, category_mask: 1, precision: 2, .. }], [("sortie_efficiency", 7)])
+/// ```
+/// texts_tests.blood has it whole.
+pub fn Definitions.listed(move rows: Vec<record.tables.domains.politics.ModifierDefinitionRow>, names: [(str, u32)]) -> Definitions { sys.missing() }
+/// Those of a recording. Where one of its tables is not whole there are none: `gap` says why, and every question about them is refused with that reason.
+pub fn Definitions.read(frame: record.derive.Frame) -> Definitions { sys.missing() }
+pub fn Definitions.gap(definitions: Definitions) -> Option<str> { definitions.gap.clone() }
+
+/// The number of a modifier, whatever the case of its letters. None: the recording has no such modifier.
+pub fn Definitions.index(definitions: Definitions, name: str) -> Option<u32> fails { content.Refused } { sys.missing() }
+/// The definition with a number.
+pub fn Definitions.row(definitions: Definitions, index: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { definitions } fails { content.Refused } { sys.missing() }
+
+/// Modifiers with their values in 1/100,000, by number.
+@derive(Eq, Default)
+pub struct Block {
+    pub values: std.BTreeMap<u32, i64>
+    /// Those that the player does not see.
+    hidden: std.BTreeSet<u32>
+    /// Keys of texts that stand below the values.
+    custom_tooltips: Vec<Vec<u8>>
+    /// Whether other lists lie in it: then it is shown even when all values are 0.
+    added: bool
+}
+
+/// What a file lists, and the names in it that are no modifiers.
+pub fn Block.build(definitions: Definitions, authored: content.script.modifiers.Modifiers) -> (Block, Vec<str>) fails { content.Refused } { sys.missing() }
+/// Values that the recording holds by number.
+pub fn Block.of_values(values: [(u32, i64)]) -> Block { sys.missing() }
+
+/// Adds another block, value by value (Rust: `state_view::hovers::add_block`). Refuses one with texts or lists of its own; `name` is what the refusal calls it.
+pub fn Block.add(mut block: Block, other: Block, name: str) fails { content.Refused } { sys.missing() }
+/// Gives every value another one.
+///
+/// ```blood
+/// block.change({ value => value * share / 100_000 })
+/// ```
+pub fn Block.change(mut block: Block, to: (i64) -> i64) { sys.missing() }
+
+/// The value that counts: 0 where it is not there or not switched on, and within its bounds.
+pub fn Block.value(block: Block, definitions: Definitions, index: u32) -> i64 fails { content.Refused } { sys.missing() }
+/// Whether the game keeps the block at all.
+pub fn Block.kept(block: Block, definitions: Definitions) -> bool fails { content.Refused } { sys.missing() }
+/// Whether it holds a value of the first category, those for battles at sea.
+pub fn Block.has_category_one(block: Block, definitions: Definitions) -> bool fails { content.Refused } { sys.missing() }
+
+/// How a block is written.
+@derive(Eq)
+pub struct Describing {
+    /// What each value is multiplied with, in 1/100,000.
+    pub scale: i64 = 100_000
+    /// Stands before each line.
+    pub prefix: str = ""
+    /// Only modifiers with one of these categories.
+    pub mask: u32 = std.u32.MAX
+    pub precision: i32 = 2
+}
+/// The lines of a block, without a line end behind the last (Rust: `describe`, `describe_at`).
+///
+/// ```blood
+/// block.describe(definitions, words, Describing { prefix: "  - ", mask: 1 })?
+/// ```
+pub fn Block.describe(block: Block, definitions: Definitions, words: Wording, how: Describing) -> str fails { content.Refused } { sys.missing() }
+
+/// One value as its definition writes it. `plus` puts a sign before a gain, `invert` swaps the colours of gain and loss.
+pub fn value_text(words: Wording, row: record.tables.domains.politics.ModifierDefinitionRow, value: i64, precision: i32, plus: bool, invert: bool) -> str fails { content.Refused } { sys.missing() }

@@ -1,0 +1,119 @@
+/// Commanders on land and at sea: their portraits, levels and traits in the game's words.
+namespace map.windows.land_combat.texts
+
+/// The kinds of commanders, as the game numbers them. A recording may hold any other number; such a commander has no title.
+pub const FIELD_MARSHAL: i32 = 0
+pub const GENERAL: i32 = 1
+pub const ADMIRAL: i32 = 2
+pub const OPERATIVE: i32 = 3
+
+/// What of the game's files the texts of commanders need. The map takes them from its basis, the simulator from the installed game.
+@derive(Copy)
+pub struct CommanderFiles {
+    pub layers: content.layers.Layers
+    pub names: view content.script.key_names.KeyNames
+    pub rules: view content.defines_values.Defines
+    pub terrain: view content.script.terrain.TerrainDefinitions
+}
+
+/// What the files say of traits and levels. Some traits read otherwise when a name in them is a modifier, which only the definitions tell: `settle`.
+pub struct Commanders {
+    leaders: content.names.unit_leader.Leaders
+    /// The names that `leaders` was read with, or none if it was read without.
+    settled_with: Option<std.BTreeSet<str>>
+    /// From which level on an advisor counts as specialist, expert and genius.
+    advisor_ranks: Result<[i32; 3], str>
+    /// How near a commander has to be: as a rule, close, and in between.
+    proximity: Result<[i32; 3], str>
+    advisor_traits: Result<content.military.leader_traits.LeaderTraits, str>
+    units: Result<content.script.sub_units.SubUnits, str>
+}
+
+/// Reads them. With definitions it is settled at once.
+pub fn Commanders.read(files: CommanderFiles, definitions: Option<view Definitions>, mut notes: Vec<str>) -> Commanders needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Whether the traits read the same with these definitions. In nearly every game they do.
+pub fn Commanders.is_settled(commanders: Commanders, definitions: Definitions) -> bool { sys.missing() }
+/// Reads the traits again with these definitions, if it matters. For a thread beside the pictures.
+pub fn Commanders.settle(mut commanders: Commanders, files: CommanderFiles, definitions: Definitions) needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// A level of attack, defense and so on, with what it gives. `category` is the kind of commander.
+///
+/// ```blood
+/// commanders.skill(.Maneuvering, 3, ADMIRAL, definitions, words)?       // "Skill level 3" and a line for each modifier
+/// ```
+pub fn Commanders.skill(commanders: Commanders, component: content.names.unit_leader.skills.Component, level: i32, category: i32, definitions: Definitions, words: Wording) -> str fails { content.Refused } { sys.missing() }
+/// A level, and below it what it gives. Without a block the level alone.
+pub fn skill_text(words: Wording, level: i32, held: Option<view Block>, definitions: Definitions) -> str fails { content.Refused } { sys.missing() }
+
+/// A trait that a commander is still learning.
+@derive(Eq)
+pub struct LearningTrait {
+    pub token: Vec<u8>
+    /// How far he has come, in 1/100,000.
+    pub progress: i64
+}
+/// How far somebody has come with a trait, or none while it is at most `threshold` and not shown. Refused when nothing is required for it.
+pub fn learned(token: [u8], experience: i64, required: i32, threshold: i64) -> Option<LearningTrait> fails { content.Refused } { sys.missing() }
+
+/// A commander as his portrait tells of him.
+pub struct PortraitAsk {
+    /// His name, or its key.
+    pub name: Vec<u8>
+    pub category: i32
+    /// Counts for the title of an operative alone.
+    pub skill: i32 = 0
+    /// Only for commanders of the country that looks.
+    pub learning: Vec<LearningTrait> = []
+    /// The country that looks, whose wording counts for the names of those traits, or why nobody knows it.
+    pub tag: Result<str, str> = .Ok("")
+    pub has_initiative: bool = false
+}
+/// Title, name, traits that he learns, and the initiative.
+///
+/// ```blood
+/// portrait_text(words, PortraitAsk { name: std.bytes.of_str("Andrew Cunningham"), category: ADMIRAL })?
+/// ```
+pub fn portrait_text(words: Wording, ask: PortraitAsk) -> str fails { content.Refused } { sys.missing() }
+
+/// What the text of a trait depends on besides the files.
+pub struct TraitAsk {
+    pub token: str
+    /// The commander's country, whose wording counts for the trait, or why nobody knows it.
+    pub tag: Result<str, str>
+    /// The country that looks, whose wording counts for kinds of units.
+    pub viewing_tag: Result<str, str>
+    /// Whether he commands now: then a trait that does nothing for whoever leads an army says so.
+    pub commands: bool
+    /// Whether the game has advisors at all. None where the recording does not say.
+    pub advisors: Option<bool> = .None
+    /// His level, which decides what kind of advisor he could be.
+    pub skill: Option<i32> = .None
+    /// The traits of his roles as an advisor, by role, or why nobody knows them.
+    pub roles: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, str> = .Ok([])
+}
+
+/// What the text of a trait left out, each reason with how often it came. The window tells them among its warnings.
+@derive(Eq, Default)
+pub struct TraitNotes {
+    /// The lines of the trait are refused as a whole.
+    pub refused: std.BTreeMap<str, u64>
+    /// Names that are no modifiers of the recording.
+    pub dropped: std.BTreeMap<str, u64>
+    /// What the game's own reader passes over.
+    pub ignored: std.BTreeMap<str, u64>
+    /// Why the line about advisors is missing.
+    pub advisor: std.BTreeMap<str, u64>
+}
+
+/// A trait's name and what it does. An empty `why` says that the reason stands in `notes` already.
+///
+/// ```blood
+/// let ask = TraitAsk { token: "bold", tag: .Ok("ENG"), viewing_tag: .Ok("ENG"), commands: true, advisors: .Some(true), skill: .Some(4) }
+/// let text = trait_text(words, commanders, ask, definitions, mut notes)?
+/// ```
+pub fn trait_text(words: Wording, commanders: Commanders, ask: TraitAsk, definitions: Definitions, mut notes: TraitNotes) -> str fails { content.Refused } { sys.missing() }
+/// The sentence below it, `TOKEN_desc`.
+pub fn trait_description(words: Wording, token: str, tag: Result<str, str>) -> str fails { content.Refused } { sys.missing() }
+
+/// Both texts of a trait for a commander of `tag` at that level, who leads now, in a game with advisors: what the simulator asks. A missing description is left empty.
+pub fn Commanders.trait_hover(commanders: Commanders, token: str, tag: str, skill: i32, definitions: Definitions, words: Wording) -> HoverTexts fails { content.Refused } { sys.missing() }

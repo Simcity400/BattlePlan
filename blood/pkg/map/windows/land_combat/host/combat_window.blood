@@ -1,0 +1,172 @@
+/// The open window, from picture to picture. It never reads a row and never waits: what it shows was read beside the pictures by a `WindowRoom`.
+namespace map.windows.land_combat.host
+
+/// What a window is to be read for. Two asks that are equal stay valid for the same hours, so what was read for one serves the other.
+@derive(Eq)
+pub struct WindowAsk {
+    pub selection: map.reads.combat.Selection
+    /// Who looks, and whether he sees through the fog.
+    pub country: map.layers.run.Country
+    pub fog: bool
+    pub playing: bool
+    /// Whether divisions are shown as NATO symbols.
+    pub nato: bool
+    /// Refuses a country that is not in the recording, instead of looking with the recorded one.
+    pub strict: bool
+    /// Whether the details of a result are open.
+    pub details: bool
+    pub air: AirMenu
+    /// Count the changes of the air window's buttons, and the windows opened so far.
+    settings: u64
+    opened: u64
+}
+
+/// Which hour the map shows. `seek` counts the jumps in time: what was read before one is not shown after it.
+@derive(Copy, Eq)
+pub struct OnScreen { pub at: record.file.RunHour, pub seek: u64 }
+
+/// How the window stands with the hour on the screen.
+@derive(Copy, Eq)
+pub enum Showing {
+    Closed
+    /// The hour is not read yet. The window shows nothing meanwhile.
+    Loading
+    /// As in the last picture.
+    Kept
+    /// Another hour, or other choices.
+    Fresh
+}
+
+/// The window's half of a picture.
+@derive(Copy)
+pub struct WindowPicture {
+    /// The interface for a screen of this size (`Interface.windows_for`), with the flags of the hour.
+    pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
+    pub extent: [f32; 2]
+    /// Seconds of a clock that never goes back.
+    pub time: f32
+    pub art_stamp: u64
+    pub flag_stamp: u64
+    pub advance: bool = true
+    pub hovers: bool = true
+    pub input: Option<view map.gui.files.PointerInput> = .None
+}
+
+/// What the map itself says under the pointer, where the window has nothing to say.
+@derive(Copy)
+pub struct MapHover { pub text: view str, pub later: Option<view str>, pub rect: [f32; 4], pub province: Option<u32> }
+
+pub struct CombatWindow {
+    /// What is open. Set it with `open` and `close` only.
+    pub selection: Option<map.reads.combat.Selection>
+    /// How far the player has dragged the window.
+    pub offset: [f32; 2]
+    pub dragging: bool
+    pub tactics_open: bool
+    playing: bool
+    strict: bool
+    settled: bool
+    text: TextScale
+    details: bool
+    air: AirMenu
+    /// Where the last window of an air region stood: the next one opens there.
+    air_offset: [f32; 2]
+    /// Where the click was that opened it, so that it does not cover the place.
+    opener: Option<[f32; 2]>
+    tactics_position: Option<[f32; 2]>
+    dragging_tactics: bool
+    settings: u64
+    opened: u64
+    /// The last ask, one or none, and what was read for it and is not shown yet, by hour.
+    asked: Vec<WindowAsk>
+    pending: Vec<WindowHour>
+    /// What it shows, one or none, and why it shows nothing although something is open.
+    shown: Vec<WindowHour>
+    held: Option<str>
+    closed: Option<str>
+    is_loading: bool
+    is_loading_art: bool
+    /// Rises with everything that `shown` says otherwise.
+    version: u64
+    /// The window and its list of tactics, one or none each.
+    root: Vec<BoundWindow>
+    popup: Vec<BoundWindow>
+    drawn: Drawn
+    hover: map.gui.sprites.HoverState
+    tip_is_of_map: bool
+    clock: Option<f32>
+}
+pub fn CombatWindow.new() -> CombatWindow { sys.missing() }
+
+// What the player does.
+
+/// Opens a window in the place of the one that is open. `opener` is where he clicked.
+pub fn CombatWindow.open(mut own: CombatWindow, selection: map.reads.combat.Selection, opener: Option<[f32; 2]>) { sys.missing() }
+pub fn CombatWindow.close(mut own: CombatWindow) { sys.missing() }
+pub fn CombatWindow.is_open(own: CombatWindow) -> bool { own.selection is .Some(_) }
+/// A press on what the last picture had at `path` and `rect`. True: the window took it.
+pub fn CombatWindow.click(mut own: CombatWindow, path: str, rect: [f32; 4]) -> bool { sys.missing() }
+/// The same for a control by its key: `Drawn.targets`.
+pub fn CombatWindow.press(mut own: CombatWindow, key: str) -> bool { sys.missing() }
+/// Begins to drag the window or the list of tactics, when the point lies on its title.
+pub fn CombatWindow.start_drag(mut own: CombatWindow, point: Option<[f32; 2]>) { sys.missing() }
+pub fn CombatWindow.drag_by(mut own: CombatWindow, delta: [f32; 2]) { sys.missing() }
+/// Moves both without a drag.
+pub fn CombatWindow.shift(mut own: CombatWindow, delta: [f32; 2]) { sys.missing() }
+pub fn CombatWindow.scroll(mut own: CombatWindow, target: ScrollTarget, direction: i32, wheel: bool) { sys.missing() }
+
+// How it is to behave. The same value again costs nothing.
+
+pub fn CombatWindow.set_modifiers(mut own: CombatWindow, shift: bool, control: bool) { sys.missing() }
+pub fn CombatWindow.set_playing(mut own: CombatWindow, playing: bool) { sys.missing() }
+pub fn CombatWindow.set_text(mut own: CombatWindow, text: TextScale) { sys.missing() }
+pub fn CombatWindow.set_strict(mut own: CombatWindow, strict: bool) { sys.missing() }
+/// Whether everything that fades is at its end at once: for a single picture.
+pub fn CombatWindow.set_settled(mut own: CombatWindow, settled: bool) { sys.missing() }
+/// What the options keep of the air window. The next ask is another one only if something differs.
+pub fn CombatWindow.configure_air(mut own: CombatWindow, details: bool, range: u64, channels: u32) { sys.missing() }
+
+// From the thread that reads, to the picture.
+
+/// What has to be read for the open window. None while nothing is open.
+pub fn CombatWindow.ask(mut own: CombatWindow, country: map.layers.run.Country, fog: bool, nato: bool) -> Option<WindowAsk> { sys.missing() }
+/// Takes what was read. Hours of another ask or from before a jump are dropped, the others wait until they are shown.
+pub fn CombatWindow.offer(mut own: CombatWindow, move made: WindowHour) { sys.missing() }
+/// Brings the window to the hour on the screen. An hour in which nothing that it read has changed shows what is there already.
+pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> Showing { sys.missing() }
+
+/// Lays it out. True when it has to be painted anew.
+pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// Paints it into the picture's batch, with the list of tactics above it. `view_` is the number of this view among those of the batch, `first` how many sprites lie below it.
+pub fn CombatWindow.paint(mut own: CombatWindow, view_: u32, first: u64, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } { sys.missing() }
+/// Where everything of the last picture lies. None: nothing is shown.
+pub fn CombatWindow.drawn(own: CombatWindow) -> Option<view Drawn> from { own } { sys.missing() }
+
+// The tooltip.
+
+/// Takes what the pointer is over now. `now` is in nanoseconds of a clock that never goes back. True when `tip_text` is shown at `tip_place`.
+pub fn CombatWindow.point(mut own: CombatWindow, defines: map.gui.sprites.TooltipDefines, point: Option<[f32; 2]>, under: Option<MapHover>, now: u64) -> bool { sys.missing() }
+pub fn CombatWindow.tip_text(own: CombatWindow) -> view str from { own } { own.hover.text }
+pub fn CombatWindow.tip_place(own: CombatWindow) -> map.gui.sprites.TooltipPosition { sys.missing() }
+/// Whether the text is the map's and not the window's, whether all of it is shown, and whether more of it is to come.
+pub fn CombatWindow.tip_is_of_map(own: CombatWindow) -> bool { own.tip_is_of_map }
+pub fn CombatWindow.tip_is_whole(own: CombatWindow) -> bool { own.hover.whole() }
+pub fn CombatWindow.tip_waits(own: CombatWindow) -> bool { own.hover.waits() }
+/// Nanoseconds until the tooltip changes by itself.
+pub fn CombatWindow.next_tip_change(own: CombatWindow, defines: map.gui.sprites.TooltipDefines, now: u64) -> Option<u64> { own.hover.next_change(now, defines.timing) }
+
+// How it stands, for the map and the report.
+
+/// Whether the hour on the screen is still being read, and whether pictures of the interface are.
+pub fn CombatWindow.is_loading(own: CombatWindow) -> bool { own.selection is .Some(_) && own.is_loading }
+pub fn CombatWindow.is_loading_art(own: CombatWindow) -> bool { own.selection is .Some(_) && own.is_loading_art }
+/// Whether something in it runs by itself, and whether the pointer holds a part of it.
+pub fn CombatWindow.is_active(own: CombatWindow) -> bool { sys.missing() }
+pub fn CombatWindow.is_holding(own: CombatWindow) -> bool { sys.missing() }
+/// The element that lights up under the pointer.
+pub fn CombatWindow.highlighted(own: CombatWindow) -> Option<str> { sys.missing() }
+/// Why nothing is shown. None: something is, or it is still loading.
+pub fn CombatWindow.not_shown(own: CombatWindow) -> Option<str> { sys.missing() }
+pub fn CombatWindow.title(own: CombatWindow) -> Option<str> { sys.missing() }
+/// Every sentence for the report: what the hour lacks, what the texts and the interface refused, and `artwork`, which the caller knows of the pictures.
+pub fn CombatWindow.warnings(own: CombatWindow, artwork: [str]) -> Vec<str> { sys.missing() }

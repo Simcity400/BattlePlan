@@ -1,0 +1,51 @@
+/// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
+namespace map.windows.land_combat.texts
+
+/// Whether the bodies are written. Until then the examples are compiled and not run.
+priv fn are_written() -> bool { false }
+
+priv fn definition(index: u32, key: str) -> record.tables.domains.politics.ModifierDefinitionRow {
+    record.tables.domains.politics.ModifierDefinitionRow { index, token: 0, name_key: std.bytes.of_str(key), postfix_key: [], argument: [], flags: 0, category_mask: 1, feature_selector: 0, precision: 2, eligibility: 0 }
+}
+
+/// The hovers of a battle that was never recorded: only values, and the installed game's files.
+priv fn simulated(words: Wording, commanders: Commanders, night: content.script.modifiers.Modifiers, share: i64) -> Vec<str> fails { content.Refused } {
+    let definitions = Definitions.listed([definition(7, "MODIFIER_SORTIE_EFFICIENCY")], [("sortie_efficiency", 7)])
+    let (block, unknown) = Block.build(definitions, night)?
+    block.change({ value => value * share / 100_000 })
+    block.add(Block.of_values([(7, 5_000)]), "night")?
+    let hover = commanders.trait_hover("bold", "ENG", 4, definitions, words)?
+    [
+        block.describe(definitions, words, Describing { prefix: "  - ", mask: 1 })?
+        value_text(words, definitions.row(7)?, 5_000, 2, false, false)?
+        commanders.skill(.Maneuvering, 3, ADMIRAL, definitions, words)?
+        skill_text(words, 3, .Some(block), definitions)?
+        portrait_text(words, PortraitAsk { name: std.bytes.of_str("Andrew Cunningham"), category: ADMIRAL })?
+        hover.text
+        hover.later
+        outlook(words, [0, 0], [false, false])?
+        carrier_penalty_text(words, 80_000, 12, 4)?
+        std.text.join(unknown, ", ")
+    ]
+}
+
+/// A trait in the window of a recorded battle, whose notes go among the warnings.
+priv fn recorded(words: Wording, commanders: Commanders, frame: record.derive.Frame, mut notes: TraitNotes) -> str fails { content.Refused } {
+    let definitions = Definitions.read(frame)
+    let ask = TraitAsk { token: "bold", tag: .Ok("ENG"), viewing_tag: .Err("the viewing country has no Countries row"), commands: true, advisors: .Some(true), skill: .Some(4) }
+    let countries = country_list([1, 2], { number => words.say("COUNTRY", [("ID", .Int32(number.to_i32()))])? })?
+    "${trait_text(words, commanders, ask, definitions, mut notes)?}${trait_description(words, "bold", .Ok("ENG"))?}$countries${no_intel(words, .No)? ?? ""}"
+}
+
+test "texts of a battle need only values" {
+    if are_written() {
+        let notes = TraitNotes.default()
+        assert (try simulated(sys.missing(), sys.missing(), sys.missing(), 50_000)) is .Ok(_)
+        assert (try recorded(sys.missing(), sys.missing(), sys.missing(), mut notes)) is .Ok(_)
+    }
+}
+
+test "a portrait begins without learning, initiative and a level" {
+    let ask = PortraitAsk { name: [], category: GENERAL }
+    assert ask.learning.is_empty() && !ask.has_initiative && ask.skill == 0
+}

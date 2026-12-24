@@ -1,0 +1,96 @@
+/// All that a window of one hour shows, and what it could not show with the reasons.
+namespace map.windows.land_combat.host
+
+/// A division in the window of a battle on land.
+pub struct DivisionEntry { pub unit: u64, pub values: Values }
+
+/// The list of tactics that opens beside the window.
+pub struct TacticsMenu { pub values: Values = Values {}, pub entries: Vec<Values> = [] }
+
+/// How an entry of the window at sea is laid out: a ship, a sunken one, a wing on the left or on the right. M20's `fit` and `rectangles` go by it.
+@derive(Copy, Eq)
+pub enum NavalLayout { Ship, Sunk, AirLeft, AirRight }
+
+/// A group of ships or planes in the window of a battle at sea.
+pub struct NavalEntry {
+    pub layout: NavalLayout
+    /// 0 stands on the left.
+    pub side: u8
+    pub unknown: bool = false
+    /// The path of the grid that it stands in.
+    pub grid: str
+    /// Its place in the box, or none where the grid puts it.
+    pub offset: Option<[f32; 2]> = .None
+    pub size: [f32; 2]
+    pub values: Values
+    /// The slots of the battle that it stands for, by which the hovers find their ships.
+    pub battle_slots: Vec<u32> = []
+}
+
+/// What is left of the carriers' work, how many ships the enemy has, and from how many carriers it counts: `carrier_penalty_text`.
+@derive(Copy, Eq)
+pub struct CarrierPenalty { pub multiplier: i64, pub enemy_fleet: i32, pub minimum: i32 }
+
+/// The lines of a chart, each from a point to the next: x and y of both. M21 fills and draws the one of the air window.
+pub struct Chart { pub graphs: Vec<Vec<[f32; 4]>> = [] }
+
+pub struct Bindings {
+    pub values: Values = Values {}
+    pub tactics: TacticsMenu = TacticsMenu {}
+    /// The divisions that fight for the attacker and for the defender, then the reserves of both. From hour to hour they keep the order they had, as long as they are the same ones.
+    pub entries: [Vec<DivisionEntry>; 4] = [[], [], [], []]
+    pub naval_entries: Vec<NavalEntry> = []
+    /// For the attacker and the defender. None: nobody has looked yet.
+    pub naval_penalties: [Option<Result<CarrierPenalty, str>>; 2] = [.None, .None]
+    /// One, or none.
+    pub air_chart: Vec<Chart> = []
+    /// Sentences for the report, each once.
+    pub warnings: Vec<str> = []
+    /// Reasons why something is not shown, each with how often it came.
+    refused: std.BTreeMap<str, u64>
+}
+pub fn Bindings.new() -> Bindings { Bindings { refused: std.BTreeMap.new() } }
+
+/// What is said of an element, or why it cannot be said.
+pub enum Field {
+    Text(Result<str, content.Refused>)
+    Sprite(Result<str, content.Refused>)
+    Flag(Result<str, content.Refused>)
+    Fill(Result<f32, content.Refused>)
+}
+
+/// Says it, and shows the element. A refusal is counted and hides the element.
+///
+/// ```blood
+/// out.bind("window_title", .Text(try desk.words.say("BATTLE_ATTACK", [])))
+/// ```
+pub fn Bindings.bind(mut out: Bindings, path: str, move field: Field) { sys.missing() }
+/// The same in a row of a grid that is not in the window yet.
+pub fn Bindings.bind_in(mut out: Bindings, mut row: Values, path: str, move field: Field) { sys.missing() }
+/// Decides about a hover. A refused text is counted and left empty; the other one still shows.
+pub fn Bindings.bind_hover(mut out: Bindings, path: str, move text: Result<str, content.Refused>, move later: Result<str, content.Refused>) { sys.missing() }
+/// Hides elements for one reason that counts once.
+pub fn Bindings.withhold(mut out: Bindings, paths: [str], why: str) { sys.missing() }
+pub fn Bindings.withhold_in(mut out: Bindings, mut row: Values, paths: [str], why: str) { sys.missing() }
+/// Counts a reason.
+pub fn Bindings.refuse(mut out: Bindings, why: str) { sys.missing() }
+/// The reasons with how often each came.
+pub fn Bindings.refused(out: Bindings) -> view std.BTreeMap<str, u64> from { out } { out.refused }
+/// The name of the state or region, or the title, without colours and blanks: what the app calls the window.
+pub fn Bindings.title(out: Bindings) -> Option<str> { sys.missing() }
+
+/// Puts in the hovers and shortcuts that the game's files give the elements, wherever the code has not decided. The last thing that a window does. It goes through the
+/// window of the selection with all rows that were bound, those of divisions, tactics, ships and grids.
+pub fn bind_authored(mut out: Bindings, words: map.windows.land_combat.texts.Wording, interface: map.gui.files.Interface, selection: map.reads.combat.Selection) { sys.missing() }
+
+/// The window of the game's files that a selection opens, such as `landcombatview`.
+pub fn window_name(selection: map.reads.combat.Selection) -> str {
+    match selection {
+        .Land(_) => "landcombatview"
+        .Naval(_) => "navalcombatview"
+        .NavalResult(_) => "navalcombatresultswindow"
+        .AirRegion(_) => "strategicairview"
+        .State(_) => "countrystateview"
+        .NavalRegion(_) => "navalregionview"
+    }
+}

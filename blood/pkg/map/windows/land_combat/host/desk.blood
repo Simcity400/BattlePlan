@@ -1,0 +1,82 @@
+/// What the writer of a window works with: the rows of its hour, who looks, the game's files and texts.
+namespace map.windows.land_combat.host
+
+/// It holds only views: copy it freely. A window finds in `frame` the columns that its own list of reads names, and those of `DESK_READS`.
+@derive(Copy)
+pub struct Desk {
+    pub world: map.world.World
+    pub frame: view record.derive.Frame
+    pub links: view record.derive.Links
+    /// Who looks, what he sees, and of which battles he is told.
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    pub engagements: view map.reads.Engagements
+    pub words: map.windows.land_combat.texts.Wording
+    pub flags: view FlagKeys
+    /// The modifiers of the recording. Where it has none, each question about them is refused with the reason.
+    pub definitions: view map.windows.land_combat.texts.Definitions
+    pub asked: view WindowAsk
+    commanders: view Result<map.windows.land_combat.texts.Commanders, str>
+    /// None unless `wants_scripts` says that the window needs them.
+    scripts: Option<script.texts.Texts>
+}
+
+/// What stays in the room while the tables that it comes from stay the same.
+struct Known {
+    definitions: map.windows.land_combat.texts.Definitions
+    commanders: Result<map.windows.land_combat.texts.Commanders, str>
+}
+
+/// The columns that every window needs besides its own: names and flags of countries, modifiers.
+pub const DESK_READS: [record.derive.Reads; 8] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag original_tag original_tag_reference" }
+    record.derive.Reads { table: .Politics, columns: "ruling_party" }
+    record.derive.Reads { table: .PoliticalParties, columns: "token" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+
+/// Traits and levels, settled with the recording's modifiers.
+pub fn Desk.commanders(desk: Desk) -> view map.windows.land_combat.texts.Commanders from { desk } fails { content.Refused } { sys.missing() }
+/// The game's texts with scripts in them, for the country that looks. Refused in a window that did not ask for them.
+pub fn Desk.texts(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } { sys.missing() }
+/// The tag of the country that looks, whose wording counts, or why it has none.
+pub fn Desk.viewing_tag(desk: Desk) -> Result<str, str> { sys.missing() }
+
+/// Whether the interface has a sprite with a picture, and how large one frame of it is. Asking for it also has it read when it is not there yet.
+pub fn Desk.has_sprite(desk: Desk, name: str) -> bool { sys.missing() }
+pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> { sys.missing() }
+
+/// The name of a province as the game calls a battle there: its own, that of its town, of its state, of its region.
+pub fn Desk.province_name(desk: Desk, province: u32) -> str fails { content.Refused } { sys.missing() }
+/// The name of a battle at sea in a province (Rust: `naval_title`).
+pub fn Desk.naval_title(desk: Desk, province: u32) -> str fails { content.Refused } { sys.missing() }
+
+/// On which side the country that looks stands: 0 when it is among these countries, else 1. `side` is what a refusal calls them.
+pub fn viewing_side(countries: [u32], side: str, links: record.derive.Links, viewer: u32) -> u64 fails { content.Refused } { sys.missing() }
+
+/// Which flag of the atlas each country shows at the hour.
+pub struct FlagKeys {
+    /// By the country's number, rising.
+    keys: Vec<(u32, Result<str, str>)>
+    /// Why countries may be missing.
+    incomplete: Option<str>
+    /// Why there are none at all.
+    unavailable: Option<str>
+}
+/// Reads them all at once. `art` says which flags there are pictures of.
+pub fn FlagKeys.read(frame: record.derive.Frame, art: map.gui.sprites.Flags) -> FlagKeys { sys.missing() }
+/// The flag of a country by its number, for `Field.Flag` and `flag_in_text`.
+pub fn FlagKeys.key(flags: FlagKeys, country: u32) -> str fails { content.Refused } { sys.missing() }
+/// The flag of the first of these countries that the hour knows. None: it knows none of them.
+pub fn FlagKeys.first(flags: FlagKeys, countries: [u32]) -> Option<Result<str, str>> { sys.missing() }
+
+/// What changes while a window is written: one for each room.
+pub struct Speech {
+    /// Brackets in texts, and what they lacked.
+    pub expander: script.texts.Expander
+}
+pub fn Speech.new() -> Speech { Speech { expander: script.texts.Expander.new() } }

@@ -1,0 +1,133 @@
+/// A window of the interface that is filled from `Values`: it keeps its elements, its rows and their clocks, and is written, laid out and painted again only as far as something differs.
+namespace map.windows.land_combat.host
+
+/// A row that is a window of its own.
+pub struct Row {
+    /// Names it from hour to hour, so that its clocks go on: the number of a unit, or its place.
+    pub key: u64
+    pub template: str
+    pub values: Values
+}
+/// The rows of a grid or a list, by its path.
+pub struct Group { pub path: str, pub rows: Vec<Row> }
+
+/// How a window is presented in a picture.
+@derive(Copy)
+pub struct Presented {
+    pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
+    pub tick: map.gui.files.Tick
+    /// The same number for the same values and rows. Only another one makes the window look at them.
+    pub version: u64
+    /// Rise when other pictures or fonts are there, and other flags.
+    pub art_stamp: u64
+    pub flag_stamp: u64
+    /// Whether clocks go on. A picture that is only drawn once more leaves them.
+    pub advance: bool = true
+    /// Whether anybody asks what lies under the pointer.
+    pub hovers: bool = true
+    /// Whether everything that fades or glides is at its end at once.
+    pub settled: bool = false
+    /// The pointer, counted from the window's upper left corner.
+    pub input: Option<view map.gui.files.PointerInput> = .None
+}
+
+/// A sound of a button. `order` is the place of the click or step among those of the picture.
+@derive(Eq)
+pub struct Played { pub path: str, pub sound: Vec<u8>, pub order: u64 }
+@derive(Eq)
+pub struct Clicked { pub path: str, pub rect: [f32; 4], pub order: u64 }
+
+/// A place that shows a hover. Of several the last one counts.
+@derive(Eq)
+pub struct HoverArea {
+    pub rect: [f32; 4]
+    pub text: Option<str> = .None
+    pub later: Option<str> = .None
+    pub shortcut: Option<str> = .None
+    pub anchor: HoverAnchor = .Pointer
+}
+
+/// Something that can be scrolled.
+@derive(Eq)
+pub struct ScrollTarget {
+    /// Whether it lies in the list of tactics.
+    pub popup: bool = false
+    pub path: str
+    pub vertical: bool = true
+}
+
+pub struct BoundWindow {
+    name: str
+    window: map.gui.files.Window
+    instance: map.gui.files.Instance
+    pointer: map.gui.files.PointerState
+    /// The rows, by the path of their grid and their key.
+    rows: Vec<BoundRow> = []
+    /// The version and the stamps that it was written and laid out with.
+    written: Option<(u64, u64, u64)> = .None
+    /// Rises with every other layout, for `Batch.window`.
+    revision: u64 = 0
+    hovers: Vec<HoverArea> = []
+    sounds: Vec<Played> = []
+    clicks: Vec<Clicked> = []
+}
+struct BoundRow { grid: map.gui.files.Spot, template: str, key: u64, instance: map.gui.files.Instance }
+
+/// Makes a window of the game's files ready. Its values come with the first `present`.
+pub fn BoundWindow.new(given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> BoundWindow fails { map.gui.files.Unmade } { sys.missing() }
+pub fn BoundWindow.name(own: BoundWindow) -> str { own.name.clone() }
+/// The window itself and its state, for what `Values` cannot say: a list that is filled by hand, a caret.
+pub fn BoundWindow.window(own: BoundWindow) -> view map.gui.files.Window from { own } { own.window }
+pub fn BoundWindow.instance(own: BoundWindow) -> view map.gui.files.Instance from { own } { own.instance }
+pub fn BoundWindow.with_instance(mut own: BoundWindow, change: (mut map.gui.files.Instance, map.gui.files.Window) -> ()) { sys.missing() }
+
+/// Where its upper left corner stands on the screen, and where it stands when it has come to rest.
+pub fn BoundWindow.position(own: BoundWindow) -> [i32; 2] { own.instance.position() }
+pub fn BoundWindow.resting(own: BoundWindow) -> [i32; 2] { own.instance.resting() }
+pub fn BoundWindow.place_at(mut own: BoundWindow, point: [i32; 2]) { sys.missing() }
+pub fn BoundWindow.size(own: BoundWindow) -> [i32; 2] { sys.missing() }
+
+/// Writes, lays out and points. True when it has to be painted anew. What it cannot show is counted in `refused`.
+///
+/// A grid that neither `values` nor `groups` name is empty. A path that comes in both counts from `groups`.
+pub fn BoundWindow.present(mut own: BoundWindow, now: Presented, values: Values, groups: [Group], mut walk: map.gui.files.Walk, mut refused: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// Paints it with its rows as one section of the batch, at `position`. `zoom` scales and moves it as a whole. What stands as in the last picture is taken over.
+pub fn BoundWindow.paint(own: BoundWindow, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } fails { map.gui.sprites.Lacking } { sys.missing() }
+
+/// The seen part of an element on the screen. None: it is not drawn, or cut off.
+pub fn BoundWindow.rect_of(own: BoundWindow, path: str) -> Option<[f32; 4]> { sys.missing() }
+/// The same with its form, for what is not a plain rectangle.
+pub fn BoundWindow.hit_area(own: BoundWindow, path: str) -> Option<map.gui.files.HitArea> { sys.missing() }
+/// All of the last picture, on the screen.
+pub fn BoundWindow.hovers(own: BoundWindow) -> [HoverArea] from { own } { own.hovers }
+pub fn BoundWindow.sounds(own: BoundWindow) -> [Played] from { own } { own.sounds }
+pub fn BoundWindow.clicks(own: BoundWindow) -> [Clicked] from { own } { own.clicks }
+/// The sound that an element would make, for a click that came by a key.
+pub fn BoundWindow.click_sound(own: BoundWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<Vec<u8>> { sys.missing() }
+
+/// Scrolls with the next `present`.
+pub fn BoundWindow.scroll(mut own: BoundWindow, target: ScrollTarget, direction: i32, wheel: bool) { sys.missing() }
+/// Whether something in it runs by itself, so that another picture is needed.
+pub fn BoundWindow.is_active(own: BoundWindow) -> bool { sys.missing() }
+/// Whether the pointer holds one of its elements, and whether it changes one.
+pub fn BoundWindow.is_holding(own: BoundWindow) -> bool { sys.missing() }
+pub fn BoundWindow.is_pointing(own: BoundWindow) -> bool { sys.missing() }
+/// The element that lights up under the pointer.
+pub fn BoundWindow.highlighted(own: BoundWindow) -> Option<str> { sys.missing() }
+
+/// The elements of a window with their paths, a parent before its children, in the order of the file (Rust: `gui::elements`).
+pub fn elements(window: map.gui.files.Window) -> Vec<(str, map.gui.files.Spot)> { sys.missing() }
+
+/// How the player wants texts in windows: 1 is the game's size.
+@derive(Copy, Eq)
+pub struct TextScale { pub scale: f32 = 1.0 }
+/// How large a window of a size is drawn, so that it fits. None: it would be too small to read.
+pub fn TextScale.fitted(text: TextScale, size: [i32; 2], view_: [i32; 2]) -> Option<f32> { sys.missing() }
+/// The place of a tooltip and the size of the screen before the tooltip is drawn that much larger.
+pub fn TextScale.tooltip(text: TextScale, position: map.gui.sprites.TooltipPosition, extent: [f32; 2]) -> TooltipView { sys.missing() }
+@derive(Copy, Eq)
+pub struct TooltipView { pub position: map.gui.sprites.TooltipPosition, pub extent: [f32; 2], pub zoom: Option<map.gui.sprites.Zoom> }
+/// How far a window has to move so that it lies on the screen.
+pub fn into_view(at: [i32; 2], size: [i32; 2], view_: [i32; 2]) -> [i32; 2] { sys.missing() }
+/// The layer of a sprite by its place among the sprites of all windows.
+pub fn window_layer(sprites: u64) -> u64 { map.gui.sprites.gui_layer(std.num.min(sprites, 0xffff_ffff).to_u32(), 0) }
