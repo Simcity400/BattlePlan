@@ -1,0 +1,73 @@
+/// The signs that stand in a text where the recording does not hold what the game shows.
+namespace draw.text
+
+pub const NOT_RECORDED: str = "Not Recorded"
+
+@derive(Copy, Eq, Hash)
+pub enum Unrecorded { Name, Adjective, Value, Text }
+pub const Unrecorded.ALL: [Unrecorded; 4] = [.Name, .Adjective, .Value, .Text]
+/// The sign itself, which never reaches the screen.
+pub fn Unrecorded.token(kind: Unrecorded) -> str { match kind { .Name => "‹name›", .Adjective => "‹adjective›", .Value => "‹value›", .Text => "‹text›" } }
+/// The word that is drawn on a pill, and the one that is read out.
+pub fn Unrecorded.word(kind: Unrecorded) -> str { match kind { .Name => "Name", .Adjective => "Adjective", .Value => "Value", .Text => "Text" } }
+pub fn Unrecorded.spoken(kind: Unrecorded) -> str { match kind { .Name => "name", .Adjective => "adjective", .Value => "value", .Text => "text" } }
+pub fn Unrecorded.reason(kind: Unrecorded) -> str {
+    match kind {
+        .Name => "This recording does not hold the name the game shows here"
+        .Adjective => "This recording does not hold the adjective the game shows here"
+        .Value => "This recording does not hold the value the game shows here"
+        .Text => "This recording does not hold the text the game shows here"
+    }
+}
+/// The sign that begins at a byte of a text.
+pub fn Unrecorded.at(text: str, byte: u64) -> Option<Unrecorded> {
+    for kind in Unrecorded.ALL {
+        let token = kind.token()
+        if byte + token.len() <= text.len() && text[byte..].starts_with(token) { return .Some(kind) }
+    }
+    .None
+}
+
+/// A stretch of a text, from one byte to another, that is plain or one sign.
+@derive(Copy, Eq)
+pub struct Part { pub from: u64, pub to: u64, pub sign: Option<Unrecorded> }
+/// The stretches of a text in order; an empty text has none.
+pub fn parts(text: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let plain: u64 = 0
+    let from: u64 = 0
+    while (try text.find_from("‹", from)).ok() is .Some(at) {
+        if Unrecorded.at(text, at) is .Some(kind) {
+            if at > plain { out.push(Part { from: plain, to: at, sign: .None }) }
+            let end = at + kind.token().len()
+            out.push(Part { from: at, to: end, sign: .Some(kind) })
+            plain = end
+            from = end
+        } else {
+            from = at + "‹".len()
+        }
+    }
+    if plain < text.len() { out.push(Part { from: plain, to: text.len(), sign: .None }) }
+    out
+}
+pub fn holds_unrecorded(text: str) -> bool {
+    if !text.contains("‹") { return false }
+    for part in parts(text) { if part.sign is .Some(_) { return true } }
+    false
+}
+/// Where a text can be cut: before each letter, and before each sign as a whole.
+pub fn cuts(text: str) -> Vec<u64> {
+    let ends: Vec<u64> = Vec.with_capacity(text.len())
+    for part in parts(text) {
+        if part.sign is .Some(_) { ends.push(part.from); continue }
+        for byte in part.from..part.to { if text.is_char_boundary(byte) { ends.push(byte) } }
+    }
+    ends
+}
+/// The text with each sign as the word that is read out.
+pub fn in_words(text: str) -> str {
+    if !holds_unrecorded(text) { return text.clone() }
+    let out = ""
+    for part in parts(text) { if part.sign is .Some(kind) { out.push(kind.spoken()) } else { out.push(text[part.from..part.to]) } }
+    out
+}

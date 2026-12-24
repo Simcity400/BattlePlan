@@ -1,0 +1,105 @@
+/// The families to choose from, and the faces that stand in for characters a font does not have.
+namespace glyph.fonts
+
+pub struct Catalogue {
+    pub faces: Vec<Listed>
+    pub families: Vec<glyph.InstalledFamily>
+    /// Places in `faces`, in the order they are asked for a missing character.
+    pub stand_ins: Vec<u64>
+}
+
+/// These stand in before all others, in this order.
+priv const PREFERRED: [str; 22] = [
+    "Segoe UI", "Noto Sans", "Nirmala UI", "Microsoft YaHei UI", "Microsoft YaHei", "Yu Gothic UI", "Malgun Gothic", "Leelawadee UI",
+    "Microsoft JhengHei UI", "Ebrima", "Gadugi", "Segoe UI Historic", "Segoe UI Symbol", "Noto Sans CJK SC", "Noto Sans CJK JP",
+    "Noto Sans Arabic", "Noto Sans Hebrew", "Noto Sans Devanagari", "Noto Sans Thai", "DejaVu Sans", "Arial Unicode MS", "Arial",
+]
+
+priv fn rank_of(face: Listed) -> u64 {
+    let best = PREFERRED.len()
+    for name in face.families {
+        let name = std.text.ascii_lower_str(name)
+        for i in 0..best { if name == std.text.ascii_lower_str(PREFERRED[i]) {
+            best = i
+            break
+        } }
+    }
+    best
+}
+
+/// The faces of a list from `from` on that can stand in: upright ones by rank, then by how near they are to weight 400.
+pub fn stand_ins_of(faces: Vec<Listed>, from: u64) -> Vec<u64> {
+    let ranked: Vec<(u64, u64)> = []
+    for i in from..faces.len() { if faces[i].slant == .Upright {
+        let weight = faces[i].weight
+        ranked.push((rank_of(faces[i]) * 0x1_0000 + (if weight > 400 { weight - 400 } else { 400 - weight }).to_u64(), i))
+    } }
+    // Equal ones stay in the order of the list.
+    ranked.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    [one.1 for one in ranked]
+}
+
+pub fn Catalogue.over(move faces: Vec<Listed>) -> Catalogue {
+    let families: Vec<glyph.InstalledFamily> = []
+    let seen: Map<str, u64> = Map.new()
+    for face in faces {
+        let name = face.families[0]
+        if name == "" || name.starts_with("@") { continue }
+        if seen.get_cloned(name) is .Some(at) { if face.monospace { families[at].monospace = true } }
+        else {
+            let _ = seen.insert(name.clone(), families.len())
+            families.push(glyph.InstalledFamily { name: name.clone(), monospace: face.monospace })
+        }
+    }
+    let ordered: Vec<(str, u64)> = [(game.text.lower(families[i].name), i) for i in 0..families.len()]
+    ordered.sort_by { a, b => if a.0 == b.0 { families[a.1].name.cmp(families[b.1].name) } else { a.0.cmp(b.0) } }
+    let sorted = [glyph.InstalledFamily { name: families[one.1].name.clone(), monospace: families[one.1].monospace } for one in ordered]
+    let stand_ins = stand_ins_of(faces, 0)
+    Catalogue { faces, families: sorted, stand_ins }
+}
+
+/// Chinese, Japanese and Korean, letters that only one of them writes, and two from beyond the first 65,536.
+priv const CJK_SAMPLES: [u32; 8] = [0x4e2d, 0x3042, 0x30a2, 0xd55c, 0x7ebf, 0x555f, 0x2_0bb7, 0x2_82e2]
+
+/// The faces that together cover Chinese, Japanese and Korean, in the order of the stand-ins. Opens the files it looks into.
+pub fn Catalogue.cjk(catalogue: Catalogue) -> Vec<Listed> needs { std.sys.Fs } {
+    let left: Vec<u32> = [c for c in CJK_SAMPLES]
+    let found: Vec<Listed> = []
+    for at in catalogue.stand_ins {
+        if left.len() == 0 { break }
+        let missing = catalogue.faces[at].lacks(left)
+        if missing.len() == left.len() { continue }
+        left = missing
+        found.push(catalogue.faces[at].clone())
+    }
+    found
+}
+/// Those of some characters that a face does not have: all of them when its file can't be read.
+priv fn Listed.lacks(face: Listed, characters: Vec<u32>) -> Vec<u32> needs { std.sys.Fs } {
+    match face.place {
+        .BuiltIn(at) => lacks_in(theme_face(at), face.index, characters)
+        .File(path) => {
+            let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return characters.clone() }
+            let missing = lacks_in(map.view_of(), face.index, characters)
+            let _ = try map.close()
+            missing
+        }
+    }
+}
+priv fn lacks_in(file: [u8], index: u32, characters: Vec<u32>) -> Vec<u32> {
+    let font = glyph.outline.Font.read(file, index) catch { glyph.outline.Broken {} => return characters.clone() }
+    [c for c in characters if !font.covers(c)]
+}
+
+/// The faces every theme can name.
+pub fn theme_faces() -> Vec<Listed> {
+    let faces: Vec<Listed> = []
+    for i in 0..THEME_FACES { list_faces(theme_face(i), .BuiltIn(i), mut faces) }
+    faces
+}
+
+/// Whether a theme can name this family on every computer.
+pub fn is_built_in(family: str) -> bool {
+    for i in 0..THEME_FACES { if theme_family(i) == family { return true } }
+    false
+}

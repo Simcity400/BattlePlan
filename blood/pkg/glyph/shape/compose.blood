@@ -1,0 +1,103 @@
+/// Brings a text into Unicode's composed form (NFC): a letter and its marks become one character where there is one.
+namespace glyph.shape
+
+priv const HANGUL: u32 = 0xac00
+priv const HANGUL_END: u32 = 0xd7a4
+priv const LEADS: u32 = 0x1100
+priv const VOWELS: u32 = 0x1161
+priv const TAILS: u32 = 0x11a7
+
+priv struct Piece { c: u32, mark: u32 }
+
+/// The text itself where nothing changes, which holds for every text in the letters of western Europe.
+pub fn composed(text: str) -> str {
+    let plain = true
+    for c in text.chars() { if c >= 0x300 { plain = false } }
+    if plain { return text.clone() }
+    let pieces: Vec<Piece> = []
+    for c in text.chars() { split(c, mut pieces) }
+    in_order(mut pieces)
+    joined(pieces)
+}
+
+priv fn split(c: u32, mut into: Vec<Piece>) {
+    if c >= HANGUL && c < HANGUL_END {
+        let at = c - HANGUL
+        into.push(Piece { c: LEADS + at / 588, mark: 0 })
+        into.push(Piece { c: VOWELS + at % 588 / 28, mark: 0 })
+        if at % 28 != 0 { into.push(Piece { c: TAILS + at % 28, mark: 0 }) }
+        return
+    }
+    if place_of(SPLIT, c) is .Some(at) {
+        split(SPLIT_FIRST[at], mut into)
+        if SPLIT_SECOND[at] != 0 { split(SPLIT_SECOND[at], mut into) }
+        return
+    }
+    into.push(Piece { c, mark: in_ranges(MARKS, c) })
+}
+
+/// Marks that follow each other go by their order, equal ones as they came.
+priv fn in_order(mut pieces: Vec<Piece>) {
+    for i in 1..pieces.len() {
+        let mark = pieces[i].mark
+        if mark == 0 { continue }
+        let at = i
+        while at > 0 && pieces[at - 1].mark > mark {
+            let c = pieces[at].c
+            pieces[at] = Piece { c: pieces[at - 1].c, mark: pieces[at - 1].mark }
+            pieces[at - 1] = Piece { c, mark }
+            at -= 1
+        }
+    }
+}
+
+priv fn join(a: u32, b: u32) -> Option<u32> {
+    if a >= LEADS && a < LEADS + 19 && b >= VOWELS && b < VOWELS + 21 { return .Some(HANGUL + ((a - LEADS) * 21 + (b - VOWELS)) * 28) }
+    if a >= HANGUL && a < HANGUL_END && (a - HANGUL) % 28 == 0 && b > TAILS && b < TAILS + 28 { return .Some(a + (b - TAILS)) }
+    let key = (a.to_u64() << 32) | b.to_u64()
+    let low: u64 = 0
+    let high = JOINED.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if JOINED[middle] < key { low = middle + 1 } else { high = middle }
+    }
+    if low < JOINED.len() && JOINED[low] == key { .Some(JOINS[low]) } else { .None }
+}
+
+priv fn joined(pieces: Vec<Piece>) -> str {
+    let kept: Vec<Piece> = []
+    let base: Option<u64> = .None
+    for piece in pieces {
+        if base is .Some(at) {
+            // Something of the same or a higher order in between keeps the two apart.
+            let last = kept[kept.len() - 1].mark
+            let free = kept.len() - 1 == at || (last != 0 && last < piece.mark)
+            if free && join(kept[at].c, piece.c) is .Some(whole) {
+                kept[at].c = whole
+                continue
+            }
+        }
+        if piece.mark == 0 { base = .Some(kept.len()) }
+        kept.push(Piece { c: piece.c, mark: piece.mark })
+    }
+    let out = std.bytes.Bytes.new()
+    for piece in kept { push_char(mut out, piece.c) }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn push_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()) }
+    else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else if c < 0x1_0000 {
+        out.push_byte((0xe0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    }
+}
