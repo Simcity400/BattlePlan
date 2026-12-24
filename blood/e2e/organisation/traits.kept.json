@@ -48,7 +48,14 @@
     "06-policies.state.json": "52d5685f56716eea2722b7e62b6cff0eef08af3d9c60cbd58f4aaa6b67fbcc80",
     "replies.json": "ed13d73d1998082938168de4c735381f45330261d81f425ba9893e90e644d5d9"
    },
-   "shows": {}
+   "shows": {
+    "01-traits.png": "the first of its kind, measured against nothing",
+    "02-trait-hovered.png": "18,765 texels from 662,352 to 875,439, 1,494 at the pointer",
+    "03-unlocked-trait-hovered.png": "26,447 texels from 878,445 to 1137,547, 1,545 at the pointer",
+    "04-policy-hovered.png": "42,641 texels from 434,637 to 727,782, 1,669 at the pointer",
+    "05-history.png": "459,466 texels from 564,221 to 1422,850",
+    "06-policies.png": "730,591 texels from 276,208 to 1427,854"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -110,7 +117,14 @@
     "06-policies.state.json": "753b21ce2436e492b25fc8f4d0dbce2119ff3d835d25a4bb82b822b3e620d968",
     "replies.json": "863df6452467c2555e6bca44ab429b6853a969aed954d4ddbf3c7e890e04638a"
    },
-   "shows": {}
+   "shows": {
+    "01-traits.png": "the first of its kind, measured against nothing",
+    "02-trait-hovered.png": "42,613 texels from 993,527 to 1315,659, 3,417 at the pointer",
+    "03-unlocked-trait-hovered.png": "59,620 texels from 1317,667 to 1707,821, 3,385 at the pointer",
+    "04-policy-hovered.png": "95,529 texels from 650,954 to 1090,1173, 3,656 at the pointer",
+    "05-history.png": "1,035,505 texels from 846,332 to 2133,1275",
+    "06-policies.png": "1,647,582 texels from 414,312 to 2141,1283"
+   }
   }
  }
 }

@@ -15,7 +15,9 @@
     "01-symbols.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
     "replies.json": "ef42414b821cf16dfb3d5e7bc43de2c4a550ed5a1a021205af590a0e4b16324b"
    },
-   "shows": {}
+   "shows": {
+    "01-symbols.png": "the first of its kind, measured against nothing"
+   }
   },
   "light@1.5": {
    "program": "19f46a0997",
@@ -32,7 +34,9 @@
     "01-symbols.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
     "replies.json": "b46003da85419ab7a65e585739ddfb4b55709eafd1016e9024d88aa90a0ee96a"
    },
-   "shows": {}
+   "shows": {
+    "01-symbols.png": "the first of its kind, measured against nothing"
+   }
   }
  }
 }

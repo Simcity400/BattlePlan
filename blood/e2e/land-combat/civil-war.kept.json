@@ -2,7 +2,7 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "a1ab7536e4b86323",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
@@ -27,7 +27,13 @@
     "05-tactics.state.json": "0c365162e3b83003d5d70dc7e171e4983f4dd7b0c446a7702822a86af13edfee",
     "replies.json": "38f4a7e53f4227a2875df4ea3ba1ca22faf7f6e4d2b86eee5c84ba97ef1679ae"
    },
-   "shows": {}
+   "shows": {
+    "01-markers.png": "the first of its kind, measured against nothing",
+    "02-window.png": "402,361 texels from 209,113 to 1493,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "03-commander-hovered.png": "340,097 texels from 209,113 to 1497,949, says 'General Mohamed Meziane' (measured from the kept pictures; on the map water and clouds count too)",
+    "04-division-hovered.png": "165,636 texels from 209,113 to 1498,949, says 'Guarnición Nacionalista (Attacker)' (measured from the kept pictures; on the map water and clouds count too)",
+    "05-tactics.png": "301,003 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -56,7 +62,13 @@
     "05-tactics.state.json": "c0cd9dee64f377c0de2eca016b6896e5df9cfdf2c72325242da8648bdb4364a2",
     "replies.json": "6b2838a6c89d8ed9e7f0724db9c177a84af8beb214aef0cac9af9cfa3fbceb9e"
    },
-   "shows": {}
+   "shows": {
+    "01-markers.png": "the first of its kind, measured against nothing",
+    "02-window.png": "482,313 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "03-commander-hovered.png": "418,996 texels from 313,170 to 2249,1424, says 'General Mohamed Meziane' (measured from the kept pictures; on the map water and clouds count too)",
+    "04-division-hovered.png": "246,403 texels from 313,170 to 2249,1424, says 'Guarnición Nacionalista (Attacker)' (measured from the kept pictures; on the map water and clouds count too)",
+    "05-tactics.png": "362,606 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)"
+   }
   }
  }
 }

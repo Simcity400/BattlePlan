@@ -21,7 +21,11 @@
     "03-teams.state.json": "50226fac6947a7f107db6b683b9772b25feba69041d4dc7d3a4c9671c19991f6",
     "replies.json": "8ea2c4ef4392f5ad012073a5b54ae3928f530acf9dab0564799aa47db9bd0e39"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-team-hovered.png": "14,465 texels from 824,678 to 1030,751, 1,397 at the pointer",
+    "03-teams.png": "237,178 texels from 493,285 to 1332,771"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -44,7 +48,11 @@
     "03-teams.state.json": "2404d5e32729318c087a0f76405989e5d0798d566de7a7a2182d71b9dbe6b839",
     "replies.json": "fd1d76b041c0cfb715bc56ad3010ec18c118f55ad6318824148a33e69779ead4"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-team-hovered.png": "32,902 texels from 1234,1017 to 1544,1128, 3,239 at the pointer",
+    "03-teams.png": "535,007 texels from 738,425 to 1998,1156"
+   }
   }
  }
 }

@@ -29,7 +29,7 @@ class Shown(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def take(self, steps, *drawn, pointer=None, same=False, on_map=True, clock=None, against=None):
+    def take(self, steps, *drawn, pointer=None, same=False, on_map=True, clock=None, against=None, said=None):
         at = len(self.notes) + 1
         clock = clock or at
         water = numpy.random.default_rng(clock if on_map else 0).integers(100, 110, (HIGH, WIDE, 3), numpy.uint8)
@@ -38,7 +38,7 @@ class Shown(unittest.TestCase):
         for left, top, wide, high, colour in drawn:
             water[top:top + high, left:left + wide] = colour
         (self.seen / f"{at}-a{at}.png").write_bytes(agree.png_of(water))
-        self.notes.append({"picture": f"{at}-a{at}.png", "map": on_map, "clock": clock, "camera": None, "steps": steps, "pointer": pointer, "said": None, "same": same, "against": against})
+        self.notes.append({"picture": f"{at}-a{at}.png", "map": on_map, "clock": clock, "camera": None, "steps": steps, "pointer": pointer, "said": said, "same": same, "against": against})
 
     def wrong(self):
         return e2e.shown(self.notes, self.seen, self.alone)[1]
@@ -47,6 +47,12 @@ class Shown(unittest.TestCase):
         self.take([])
         self.take(["hover"], (60, 60, 20, 12, 250), pointer=[55, 55])
         self.assertEqual(self.wrong(), [])
+
+    def test_a_card_away_from_the_pointer_counts_when_the_app_names_it(self):
+        self.take([])
+        self.take(["hover"], (200, 100, 20, 12, 250), pointer=[55, 55], said="A ship")
+        self.take(["hover"], pointer=[62, 62], said="A ship")
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3-a3.png"])
 
     def test_a_hover_beside_its_target_is_found_though_the_water_moved(self):
         self.take([])
@@ -84,6 +90,16 @@ class Shown(unittest.TestCase):
         self.take(["settings", "settings"], (50, 5, 10, 10, 0), clock=1)
         self.take(["settings", "settings"], (50, 5, 10, 10, 0), clock=1)
         self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["4-a4.png"])
+
+    def test_after_the_whole_map_has_changed_moving_water_is_not_taken_for_an_effect(self):
+        self.take([])
+        self.take(["click"], (0, 0, 40, 40, 0))
+        whole = self.notes[1]
+        water = numpy.random.default_rng(99).integers(20, 60, (HIGH, WIDE, 3), numpy.uint8)
+        (self.seen / whole["picture"]).write_bytes(agree.png_of(water))
+        self.take(["click"])
+        self.assertEqual(len(self.wrong()), 1)
+        self.assertIn("3-a3.png can't be measured", self.wrong()[0])
 
     def test_a_switch_that_only_undoes_the_one_before_shows_nothing(self):
         self.take([])

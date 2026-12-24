@@ -15,7 +15,9 @@
     "01-event.state.json": "1a5fa77bf1bec9c132ac0cc1d872fd2c3f92b1b4cad5cdee26e7aa86b82b2301",
     "replies.json": "824d383497a25d97c00c109bdb1ed0c840d9ceecccd068eec169359c8676a8eb"
    },
-   "shows": {}
+   "shows": {
+    "01-event.png": "the first of its kind, measured against nothing"
+   }
   },
   "light@1.5": {
    "program": "c485a2bd52",
@@ -32,7 +34,9 @@
     "01-event.state.json": "64fae0927fa77691f7dfd7d77592227d83026bb856fcd2f6088603c1fb229842",
     "replies.json": "7cdb0d67d05c97a3a58aad29ef12421506a261aeec754198330dbdbfd094a163"
    },
-   "shows": {}
+   "shows": {
+    "01-event.png": "the first of its kind, measured against nothing"
+   }
   }
  }
 }

@@ -18,7 +18,10 @@
     "02-draft.state.json": "7044a9c646359539cf7f672d596e119317b2f8623381c3579264a6828cf5f028",
     "replies.json": "227eb6d99370d37d1552a86b7b38a102b4fa73eef5c54e9ee8aa83910fa5fe54"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-draft.png": "24,891 texels from 331,223 to 1341,863"
+   }
   },
   "light@1.5": {
    "program": "19f46a0997",
@@ -38,7 +41,10 @@
     "02-draft.state.json": "1b2da4af2de9aa65be76cb0cddd17c28433ce9ce2fcdfdcc37f8e1464c210265",
     "replies.json": "68dd80008305d728f3bad0a676d73a15263b30531871833b346abb00e066942e"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-draft.png": "55,379 texels from 497,335 to 2011,1295"
+   }
   }
  }
 }

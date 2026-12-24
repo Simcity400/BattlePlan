@@ -18,7 +18,10 @@
     "02-window.state.json": "2e12d39566149d784dbfdb452621fc7b98a560ae1b869e11f53cc40abd1eb125",
     "replies.json": "6db7795dd3a7f9c62afba73755beaf35fc7cb67d8c1b06712957ee749b9bb811"
    },
-   "shows": {}
+   "shows": {
+    "01-mode.png": "the first of its kind, measured against nothing",
+    "02-window.png": "1,000,634 texels from 209,7 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -38,7 +41,10 @@
     "02-window.state.json": "3998f5d3c673b56e3eafaf8904002aebc0e978602a2980a382ec6c571283b857",
     "replies.json": "6db7795dd3a7f9c62afba73755beaf35fc7cb67d8c1b06712957ee749b9bb811"
    },
-   "shows": {}
+   "shows": {
+    "01-mode.png": "the first of its kind, measured against nothing",
+    "02-window.png": "2,259,365 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)"
+   }
   }
  }
 }

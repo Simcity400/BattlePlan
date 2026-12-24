@@ -24,7 +24,12 @@
     "04-name-groups.state.json": "dfc33226d40f9a1732bc7183abc4efce056b0eb05ba1aefd84feb62c787db92d",
     "replies.json": "7fb78ee558f14ea7a61a8c2fbb1b39e478c14b47d0efd822f500998b205bb0d2"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-stat-hovered.png": "21,435 texels from 1201,305 to 1493,378, 1,520 at the pointer",
+    "03-battalion-hovered.png": "3,295 texels from 411,508 to 487,554, 1,485 at the pointer",
+    "04-name-groups.png": "47,930 texels from 448,333 to 662,794"
+   }
   },
   "light@1.5": {
    "program": "19f46a0997",
@@ -50,7 +55,12 @@
     "04-name-groups.state.json": "3736704063d711774328bac097c31b16368fd065a40c7fe9e04bf2d91503ca10",
     "replies.json": "f4aab30494ed7bdf354e2f086fc33eabef48d518f926437eefd196971c52f543"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-stat-hovered.png": "48,877 texels from 1802,456 to 2238,567, 3,523 at the pointer",
+    "03-battalion-hovered.png": "7,441 texels from 615,762 to 729,831, 3,396 at the pointer",
+    "04-name-groups.png": "108,196 texels from 673,500 to 993,1192"
+   }
   }
  }
 }

@@ -46,7 +46,9 @@ What a picture shows is measured before it is kept (`shown`), because a pointer 
 window that never opened look the same in every run. Each picture is compared with the one before the steps that led to it, or
 with the one it names. On the map water and clouds have moved meanwhile, unless it was taken "still", so there the script runs
 once more and, after its first picture, does nothing but let the same time pass: what differs between the two at the same
-second is what the steps did. After a hover something new has to stand at the pointer, after anything else somewhere. A
+second is what the steps did. Where earlier steps have changed most of the map that can't be told any more, and the picture is
+refused. After a hover something new has to stand at the pointer, or anywhere if the app itself names the card it shows, and
+after anything else somewhere. A
 picture that shows nothing is refused, unless it says "same", and one that says so is refused when it shows something. So a
 hover needs a picture right before it.
 
@@ -103,6 +105,7 @@ NEW_VIEWS = {"map", "open", "show"}
 AT_POINTER = 60
 CARD = 300
 LEAST = 150
+TOO_MUCH = 0.5
 PROFILE = SCRIPTS / "profile.json"
 APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 GRAPHICS = {"multi_sampling": "4", "draw_sky": "yes", "high_gfx_shaders": "yes"}
@@ -548,13 +551,15 @@ def shown(notes, folder, alone):
                 reach, least = round(AT_POINTER * seen.shape[1] / SIZE[0]), CARD
                 near = numpy.zeros_like(new)
                 near[max(0, y - reach):max(0, y + reach), max(0, x - reach):max(0, x + reach)] = True
-                there = numpy.count_nonzero(new & near)
+                there = numpy.count_nonzero(new) if note["said"] else numpy.count_nonzero(new & near)
             else:
                 there = numpy.count_nonzero(new)
             rows, columns = numpy.flatnonzero(new.any(axis=1)), numpy.flatnonzero(new.any(axis=0))
             told[name] = f"{numpy.count_nonzero(new):,} texels" + (f" from {columns[0]},{rows[0]} to {columns[-1]},{rows[-1]}" if len(rows) else "")
-            told[name] += (f", {there:,} at the pointer" if hovers else "") + (f", says {note['said']!r}" if note["said"] else "")
-            if note["steps"][-1:] == ["hover"] and not hovers:
+            told[name] += (f", {there:,} at the pointer" if hovers and not note["said"] else "") + (f", says {note['said']!r}" if note["said"] else "")
+            if still is not None and base[3] != note["clock"] and not NEW_VIEWS & set(note["steps"]) and numpy.count_nonzero(base[1]) > seen.shape[0] * seen.shape[1] * TOO_MUCH:
+                wrong.append(f"{name} can't be measured: the steps before had changed most of the map, which has moved since; take it still, or earlier")
+            elif note["steps"][-1:] == ["hover"] and not hovers:
                 wrong.append(f"{name} follows a hover that has no picture right before it")
             elif (there >= least) == note["same"]:
                 wrong.append(f"{name} {'says that nothing changes, but shows' if note['same'] else 'shows nothing new, only'} {told[name]}")
@@ -719,20 +724,22 @@ def against(script, program, look, target, held, asked, was):
     if card != was["card"]:
         raise Refused(f"kept on {was['card']}, drawn on {card}")
     found = agree.folders(held / "first", target, diffs=fresh(held / "differs"))
-    files = was["files"]
-    if found.differ and asked.confirm:
-        number = 1 + max((int(name.rpartition(".or")[2] or 0) for name in files if agree.VERSION.search(name)), default=0)
-        wrote = agree.keep_versions(target, held / "first", number, chances(script, look))
+    if not asked.confirm:
+        print(f"     {found}", flush=True)
+        if found.differ:
+            raise Refused(f"{found.differ:,} differ, see {held / 'differs'}")
+        return None
+    number = 1 + max((int(name.rpartition(".or")[2] or 0) for name in was["files"] if agree.VERSION.search(name)), default=0)
+    wrote = agree.keep_versions(target, held / "first", number, chances(script, look)) if found.differ else []
+    try:
         if (again := agree.folders(held / "first", target)).differ:
-            for path in wrote:
-                path.unlink()
-        else:
-            print(f"     {found}: that is chance, kept as one more version of {len(wrote)} pictures", flush=True)
-            found, files = again, digest(target)
-    print(f"     {found}", flush=True)
-    if found.differ:
-        raise Refused(f"{found.differ:,} differ, see {held / 'differs'}")
-    return recorded(script, look, card, files, measured(script, program, look, held, notes, asked.marks)) if asked.confirm else None
+            raise Refused(f"{found}, see {held / 'differs'}")
+        print(f"     {again}" + (f"; by chance {len(wrote)} pictures have one version more" if wrote else ""), flush=True)
+        return recorded(script, look, card, digest(target), measured(script, program, look, held, notes, asked.marks))
+    except BaseException:
+        for path in wrote:
+            path.unlink()
+        raise
 
 
 if __name__ == "__main__":

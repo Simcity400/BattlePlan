@@ -2,7 +2,7 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "9a772959aea18d9f",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
@@ -24,7 +24,12 @@
     "04-value-hovered.state.json": "5252578a5dcdbefa87bfc95b0906c090521384580d96703adad8b2eebcb2cddc",
     "replies.json": "e0c081cc8ed3862375e35ced2c3356b575d75649fd80f3189124595e6f1977e5"
    },
-   "shows": {}
+   "shows": {
+    "01-marker.png": "the first of its kind, measured against nothing",
+    "02-window.png": "733,719 texels from 209,5 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "03-ships-hovered.png": "108,371 texels from 209,113 to 1499,667, 0 at the pointer",
+    "04-value-hovered.png": "158,548 texels from 209,113 to 1499,916, says 'Light Guns' (measured from the kept pictures; on the map water and clouds count too)"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -50,7 +55,12 @@
     "04-value-hovered.state.json": "0af13054b6eb40737cbf3de83db571bf82e0736ab185f764b33a1d075ace1158",
     "replies.json": "08853f61ac27f294da537c8126b4fd6f8129184baa2fccab8a46e6ba0599c545"
    },
-   "shows": {}
+   "shows": {
+    "01-marker.png": "the first of its kind, measured against nothing",
+    "02-window.png": "889,549 texels from 313,8 to 2249,1409 (measured from the kept pictures; on the map water and clouds count too)",
+    "03-ships-hovered.png": "264,905 texels from 313,170 to 2249,1400, says '\\x1fYUG KB Dalmacija (Coastal Defense Ship) Disengaging - Strength: 98.07% - Organization: 100.00%' (measured from the kept pictures; on the map water and clouds count too)",
+    "04-value-hovered.png": "429,447 texels from 313,170 to 2249,1408, says 'Light Guns' (measured from the kept pictures; on the map water and clouds count too)"
+   }
   }
  }
 }

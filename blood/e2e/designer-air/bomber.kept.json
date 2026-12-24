@@ -27,7 +27,13 @@
     "05-role-icons.state.json": "f282bee01276a114f0f9522ae4f202f2fc9dc5fe637ffa322567f853f785843a",
     "replies.json": "485603cff1304094ba6dee7d8788bb64ee7b051d462baba99ee9999e8a1de4c3"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-slot-hovered.png": "122,089 texels from 428,459 to 732,863, 1,553 at the pointer",
+    "03-engines.png": "193,833 texels from 365,320 to 847,763",
+    "04-pictures.png": "434,181 texels from 358,285 to 1348,773",
+    "05-role-icons.png": "350,254 texels from 358,285 to 1348,773"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -56,7 +62,13 @@
     "05-role-icons.state.json": "5e3ff5f064060a5c646b38a61838095c1164514ca0c299963607af380500c6ba",
     "replies.json": "f88600eb8ccba2fe30c7e50347053f40e3a36e4c6b1afcce5625ab5d4ff532d3"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-slot-hovered.png": "276,260 texels from 639,687 to 1097,1295, 3,467 at the pointer",
+    "03-engines.png": "437,401 texels from 544,479 to 1270,1144",
+    "04-pictures.png": "982,604 texels from 534,425 to 2023,1162",
+    "05-role-icons.png": "794,884 texels from 534,425 to 2023,1162"
+   }
   }
  }
 }

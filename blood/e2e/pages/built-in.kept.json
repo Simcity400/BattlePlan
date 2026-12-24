@@ -107,7 +107,19 @@
     "11-intelligence.state.json": "43db787de9635703d5803dcc934f54213e41b886e0e89ea5206ddd04fa7ec190",
     "replies.json": "7d31d1b6d51a7c63994500520dfa25f83addb26d690a8b3835add06e602b9174"
    },
-   "shows": {}
+   "shows": {
+    "01-overview.png": "the first of its kind, measured against nothing",
+    "02-country-overview.png": "817,020 texels from 13,204 to 2241,1411",
+    "03-politics.png": "725,550 texels from 13,204 to 2241,1411",
+    "04-diplomacy.png": "933,252 texels from 13,204 to 2241,1411",
+    "05-economy.png": "864,491 texels from 13,204 to 2241,1411",
+    "06-research.png": "537,307 texels from 13,204 to 2241,1411",
+    "07-army.png": "527,636 texels from 13,204 to 2241,1411",
+    "08-air.png": "465,957 texels from 13,204 to 2241,1411",
+    "09-navy.png": "325,211 texels from 13,204 to 2221,1411",
+    "10-occupation.png": "490,789 texels from 13,204 to 2221,1411",
+    "11-intelligence.png": "523,492 texels from 13,204 to 2221,1411"
+   }
   }
  }
 }

@@ -24,7 +24,12 @@
     "04-modules.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
     "replies.json": "e0e5e1ddfbdd47f624bd8b4ed02493fb673e6d861f31f26011612f25c9cbffd8"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-slot-hovered.png": "86,550 texels from 427,411 to 742,686, 1,666 at the pointer",
+    "03-categories.png": "193,655 texels from 364,320 to 847,763",
+    "04-modules.png": "73,187 texels from 379,387 to 1045,623"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -49,6 +54,51 @@
     "04-modules.png": "2250x1425 adb67dfeda117246e244c258053548342b6e2c87b95da862f46d5a068f04a747",
     "04-modules.state.json": "17dfe5cd5cd8c19fedf8fb249e109b01e17e2a347e19770f61c1c0f6c4f0b302",
     "replies.json": "9ee8d5c11b9a72ce0603c13de68a5ce2e5a58a071e720c55c4d68ef480ef166c"
+   },
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-slot-hovered.png": "193,697 texels from 638,616 to 1112,1029, 3,705 at the pointer",
+    "03-categories.png": "437,163 texels from 544,479 to 1270,1144",
+    "04-modules.png": "165,079 texels from 567,579 to 1567,935"
+   }
+  }
+ },
+ "marks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "5f987692711eb829",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-24",
+   "files": {
+    "01-design.marks.txt": "01f02ef2d98c7c2eda6d0a1ec4651c19eeb7fad4bea9d930b411436651f0c554",
+    "01-design.nodes.json": "18a91b4d3e2259f6255c15780fc4c6dccfd11ff38d24926e645918a0f52cc6d7",
+    "01-design.png": "1500x950 e4f4e607e5665180de9469604b9adadf1d812e3a7bc2695f961c02f8c26476b1",
+    "01-design.png.or1": "17df0a668f96bf7f13e356c0e9e1d35320271199f6119e39b52bdf8febf756e3",
+    "01-design.quads.txt": "e9f01d5f1e4928f813219543a7c00799a53005fcaf58ff974ff5b241eed69153",
+    "01-design.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
+    "02-slot-hovered.marks.txt": "01f02ef2d98c7c2eda6d0a1ec4651c19eeb7fad4bea9d930b411436651f0c554",
+    "02-slot-hovered.nodes.json": "5d1da3ed85f7f7147ac38a8be72ba4b528b6d5c1301f875a4a35e0bcaf6e6346",
+    "02-slot-hovered.png": "1500x950 d5bfc6366b0135ae38286fd7e716b5390a38d26159974aa11c08796ad0a0458d",
+    "02-slot-hovered.png.or1": "d83e8b49763abefd1bc1c4b20a1d30c08a962d7139807e7c237ec4b505d66fcd",
+    "02-slot-hovered.quads.txt": "e9f01d5f1e4928f813219543a7c00799a53005fcaf58ff974ff5b241eed69153",
+    "02-slot-hovered.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
+    "03-categories.marks.txt": "01f02ef2d98c7c2eda6d0a1ec4651c19eeb7fad4bea9d930b411436651f0c554",
+    "03-categories.nodes.json": "42140306e5f6ffd21493e203bb8b4956c3690cbdc0c97f62f7c1b55249d12d57",
+    "03-categories.png": "1500x950 b7b822c7ea53a957ec0450ecd7e6f1e9f226539a5386a80f18850e8e1bb71f48",
+    "03-categories.png.or1": "6eb1395a178b730cb034f509953eb0de627534628c614efff7dee87e6f81132e",
+    "03-categories.quads.txt": "9b839a250e161ec85ad783edfc67432cc273b79dd0cc73f3cad17bbed98ff5c2",
+    "03-categories.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
+    "04-modules.marks.txt": "01f02ef2d98c7c2eda6d0a1ec4651c19eeb7fad4bea9d930b411436651f0c554",
+    "04-modules.nodes.json": "308d8303b70a87e9c44d4da2372aad07312f458c113eae631689d593dde68a9c",
+    "04-modules.png": "1500x950 17dff1c17426be03ccf7eeef1c6f92fdb6c51490ec54dd0b7a79b982e3a9eb33",
+    "04-modules.png.or1": "511340cd4835e2ac8de2249122be408abbace017c728760276e8d4dacdb2580c",
+    "04-modules.quads.txt": "8d3527a27a33271f9820412fb24126fbff3b44ade4bf2d88970c651aedd30f36",
+    "04-modules.state.json": "9969cb28b7b5b0ba66916bcba9fdf4439821b9d7d791059815bf65c7986a5e9f",
+    "replies.json": "e0e5e1ddfbdd47f624bd8b4ed02493fb673e6d861f31f26011612f25c9cbffd8"
    },
    "shows": {}
   }

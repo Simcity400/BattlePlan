@@ -18,7 +18,10 @@
     "02-teams.state.json": "3463d0a75fe647a9f4ee9ff52eba2ea06aeb92f621b913780707b193b14227c5",
     "replies.json": "f2c469b6713d794c83ecfe766ccdb3f589e80b9ee4101cd3e73485c77a1de305"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-teams.png": "232,360 texels from 493,285 to 1332,771"
+   }
   },
   "light@1.5": {
    "program": "19f46a0997",
@@ -38,7 +41,10 @@
     "02-teams.state.json": "4557aa30ec21421a8b53f4b232531deead12559a9480683694f122ab02140c8e",
     "replies.json": "159d90b864533ad1d553c94d54e8c329be40a0e1a0753361554cb5d48cb20e78"
    },
-   "shows": {}
+   "shows": {
+    "01-design.png": "the first of its kind, measured against nothing",
+    "02-teams.png": "524,575 texels from 738,425 to 1998,1156"
+   }
   }
  }
 }

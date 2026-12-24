@@ -1,5 +1,5 @@
 {
- "about": "A raid on land that is being prepared",
+ "about": "A raid on land that is being prepared: its arrow, and the arrow switched off. The icon and the window of a raid never show in this campaign",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
@@ -16,6 +16,9 @@
   ["app", "key", "Enter"],
   ["app", "wait", "--seconds", "1"],
   ["app", "wait", "--seconds", "5"],
-  {"keep": "land-raid"}
+  {"keep": "land-raid"},
+  ["app", "settings", "--set", "map.raidPaths=off"],
+  {"keep": "raidPaths", "still": true},
+  ["app", "settings", "--set", "map.raidPaths=game"]
  ]
 }

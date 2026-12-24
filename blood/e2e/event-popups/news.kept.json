@@ -18,7 +18,10 @@
     "02-seen-by.state.json": "6fea9561cc8977293a536800e32d0ec05ef1588037cb48fe9987b1d885f485b9",
     "replies.json": "39461d3a880b954ce1d29a5ee56ac195228841ea971632730a63df2d2c75a8e8"
    },
-   "shows": {}
+   "shows": {
+    "01-news.png": "the first of its kind, measured against nothing",
+    "02-seen-by.png": "0 texels, 0 at the pointer"
+   }
   },
   "light@1.5": {
    "program": "c485a2bd52",
@@ -38,7 +41,10 @@
     "02-seen-by.state.json": "2c1dde8c8837e0ef364e2fca6ff56c670fc77d905f67de560a0f1f0e5b6522d5",
     "replies.json": "f5a01f28f475a8356c11651923e25c175366a69f9158c61a2771f5b32d46e62c"
    },
-   "shows": {}
+   "shows": {
+    "01-news.png": "the first of its kind, measured against nothing",
+    "02-seen-by.png": "0 texels, 0 at the pointer"
+   }
   }
  }
 }

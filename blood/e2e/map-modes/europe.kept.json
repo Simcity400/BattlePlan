@@ -61,7 +61,24 @@
     "16-raids.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
     "replies.json": "d5f52b6b086e004a9fd32508b91052a936a3464d5a7cda134542135ce083e18c"
    },
-   "shows": {}
+   "shows": {
+    "01-default.png": "the first of its kind, measured against nothing",
+    "02-strategic-navy.png": "660,648 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "03-strategic-air.png": "980,112 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "04-operatives.png": "973,797 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "05-states.png": "594,016 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "06-resistance.png": "563,887 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "07-compliance.png": "346,297 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "08-resources.png": "452,286 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "09-diplomacy.png": "646,468 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "10-factions.png": "629,244 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "11-players.png": "514,333 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "12-infrastructure.png": "634,828 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "13-manpower.png": "611,791 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "14-ideology.png": "610,533 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "15-terrain.png": "972,851 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)",
+    "16-raids.png": "954,933 texels from 209,113 to 1499,949 (measured from the kept pictures; on the map water and clouds count too)"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
@@ -123,7 +140,24 @@
     "16-raids.state.json": "36c574155057083f2a720ccafcf29de476e499e43ca1f3128ccf2f7063085ea5",
     "replies.json": "da63814a913a4cb513a967f4b7a471b105e11960c02f34cf6fb88b38cedf03d2"
    },
-   "shows": {}
+   "shows": {
+    "01-default.png": "the first of its kind, measured against nothing",
+    "02-strategic-navy.png": "1,498,425 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "03-strategic-air.png": "2,275,554 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "04-operatives.png": "2,270,577 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "05-states.png": "1,412,903 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "06-resistance.png": "1,374,529 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "07-compliance.png": "859,186 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "08-resources.png": "936,551 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "09-diplomacy.png": "1,499,225 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "10-factions.png": "1,526,768 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "11-players.png": "1,254,638 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "12-infrastructure.png": "1,546,058 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "13-manpower.png": "1,494,975 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "14-ideology.png": "1,486,325 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "15-terrain.png": "2,307,347 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)",
+    "16-raids.png": "2,192,025 texels from 313,170 to 2249,1424 (measured from the kept pictures; on the map water and clouds count too)"
+   }
   }
  }
 }
