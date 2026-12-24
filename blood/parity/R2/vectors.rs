@@ -472,7 +472,7 @@ fn without<R: RowCodec + Fields>(row: &R, lacking: u64) -> Result<R, String> {
         if why.contains("absent row field") || why.contains("not recorded row field") { "absent".to_string() } else { why }
     })
 }
-fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random) -> u64 {
+fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random, any: bool) -> u64 {
     let places: Vec<usize> = (0..R::SCHEMA.len()).filter(|&at| !matches!(without(row, 1 << at), Err(why) if why == "absent")).collect();
     if places.is_empty() { return 0 }
     let sets: Vec<u64> = TOGETHER.iter().filter(|set| set.iter().all(|name| R::NAMES.contains(name))).map(|set| set.iter().map(|name| 1 << R::NAMES.iter().position(|x| x == name).unwrap()).sum()).collect();
@@ -484,7 +484,7 @@ fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random) -> u64 {
             2 => places.iter().filter(|_| r.one_in(2)).map(|at| 1 << at).sum(),
             _ => places.iter().filter(|&&at| at >= one).map(|at| 1 << at).sum(),
         };
-        if mask != 0 && without(row, mask).is_ok() { return mask }
+        if mask != 0 && (any || without(row, mask).is_ok()) { return mask }
     }
     0
 }
@@ -499,7 +499,7 @@ impl Out {
         for (at, row) in rows.iter().enumerate() {
             let alone = if at == 0 { R::SCHEMA.len() } else { 0 };
             for i in 0..alone + 3 {
-                let lacking = if i < alone { 1 << i } else { missing(row, &mut self.r) };
+                let lacking = if i < alone { 1 << i } else { missing(row, &mut self.r, i == alone) };
                 if lacking == 0 { continue }
                 file.extend_from_slice(&(at as u32).to_le_bytes());
                 file.extend_from_slice(&lacking.to_le_bytes());
@@ -3046,7 +3046,7 @@ impl Out {
                 if one[0].check_key_fields().and_then(|_| check_native_key(one[0].key(), R::KEY_BITS)).and_then(|_| encode_typed(&one, &mut Vec::new())).is_err() { continue }
                 let [row] = one;
                 if old && rows.contains_key(&row.key()) { continue }
-                let lacking = if old || (R::KEY_BITS == 0 && self.r.one_in(2)) { missing(&row, &mut self.r) } else { 0 };
+                let lacking = if old || (R::KEY_BITS == 0 && self.r.one_in(2)) { missing(&row, &mut self.r, false) } else { 0 };
                 if old && lacking == 0 { continue }
                 rows.insert(row.key(), (row, lacking));
             }
@@ -3461,7 +3461,7 @@ fn facts_wars(out: &mut Out, f: &mut Facts) {
         if r.one_in(3) { row.end = 43_791_240 + small(r, 2) as i32 } else if r.one_in(2) { row.end = 919_791_263 + small(r, 3) as i32 }
         if r.one_in(2) { row.total_cost_raw = (r.next() % 90_000_000) as i64; row.progress_raw = (r.next() % 90_000_000) as i64; row.daily_cost_raw = (r.next() % 300_000) as i64 }
     }) { f.say("dated_end", row.dated_end()); for hour in HOURS { f.say("completion_hour", row.completion_hour(hour)) } }
-    for row in out.drawn::<CountryWargoalRow>("CountryWargoals", 60, |row, r| if r.one_in(2) { row.expires = 43_791_239 + small(r, 3) as i32 }) { f.say("serialized_expiry", row.serialized_expiry()) }
+    for row in out.drawn::<CountryWargoalRow>("CountryWargoals", 60, |row, r| if r.one_in(2) { row.expires = 43_817_518 + small(r, 4) as i32 }) { f.say("serialized_expiry", row.serialized_expiry()) }
     for row in out.drawn::<WarParticipationRow>("WarParticipation", 60, |_, _| {}) { f.say("scores", format!("{:?}", row.scores())) }
 }
 
