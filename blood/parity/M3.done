@@ -58,6 +58,17 @@ the sample with the last program
     columns: 30000 lines equal, 0 differ, 4000 withheld with the same standing, 0 that only ours has, 34 tables
     walk: 57 steps, 0 into another run, 3 into a gap; 24188290 cells compared; 164881 differences, 45567 ticking; 3014 times a table without a change; 0 wrong
     walk: 38 steps, 0 into another run, 3 into a gap; 20393431 cells compared; 129691 differences, 235 ticking; 2118 times a table without a change; 0 wrong
+the first picture (`History.at_first`; `walk` has it since this commit): both ends of every run of loads8, open8, fixture8, joined7, main7 and
+    damaged-fixture8 (every table), half of uk8's tables and an eighth of long8's, from a recording that was only just opened: each cell
+    against a fresh read, the rows against the whole history. 53 walks, 1,932,953,314 cells with those of the walks themselves, 0 wrong
+    One call with eight walks over loads8 had not ended after 480 s, where it takes 50. The same walks were then run 500 times, 86 of them
+    on Windows itself: none stood still, all 0 wrong, the longest on Windows 8.4 s. What held that one call up is not known
+with what the map units settled on (Layer.after, LayerSet.only, Wanted.add_reads, no mode fills in scripted modes), the program of this commit
+    layers: 180 turns, 1784 built, 633 kept, 592 refused, 12 gaps, 3 joins, 0 times grown, 14 other sets, 25 other options, 0 wrong
+    layers: 600 turns, 4593 built, 2881 kept, 1321 refused, 0 gaps, 11 joins, 0 times grown, 47 other sets, 85 other options, 0 wrong
+    walk: 42 steps, 7 into another run, 9 into a gap; 20581775 cells compared; 373894 differences, 24343 ticking; 1636 times a table without a change; 0 wrong
+    layers: 2400 turns, 19362 built, 10362 kept, 13387 refused, 0 gaps, 42 joins, 0 times grown, 190 other sets, 371 other options, 0 wrong
+    layers: 4800 turns, 46082 built, 13584 kept, 5637 refused, 0 gaps, 69 joins, 545 times grown, 387 other sets, 710 other options, 0 wrong
 python blood/parity/M3/reads.py --check
     33 layers, 504 columns and 167 tables with whole rows: as the Rust app declares them
 
@@ -78,8 +89,8 @@ All were compiled in, none was switched on inside a finished program.
 
 TESTS
 python tools/blood.py test pkg/map
-    ok listed=0 picked=53 executed=53 passed=53 failed=0 skipped=0 refused=0
-Also with PATCHED=1, with --guard, and with BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic.
+    ok listed=0 picked=55 executed=55 passed=55 failed=0 skipped=0 refused=0
+Also with PATCHED=1. With --guard, and with BLOOD_RT_SCRUB=1 and BLOOD_CPU=generic, 53 of 53 before the last two were written.
 check of the whole tree: ok with both compilers. lint: advice only.
 
 THE COLUMNS NEAR THE GROUND, by the design that was chosen (notes/proof-drag.md, section 0)

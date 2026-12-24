@@ -869,7 +869,7 @@ priv fn Painter.single_view(mut painter: Painter, card: wgpu.Card, art: Art, pla
         let own = art.pictures.shown_stack(place)
         (own.texture, own.format, own.mips)
     }
-    let view_ = card.new_view(texture, wgpu.ViewAsk { format, base_layer: place.layer, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    let view_ = layer_view(card, texture, format, mips, place.layer)?
     painter.single_views.push((place, view_))
     view_
 }

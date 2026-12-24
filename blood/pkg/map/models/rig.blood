@@ -111,6 +111,8 @@ pub struct Node {
     /// Whether it has a mesh.
     pub has_mesh: bool
     pub skeleton: Vec<content.map.mesh.NativeJoint>
+    /// The first joint that hangs on one that is not there. Nobody can say how such a skeleton stands.
+    loose_joint: Option<u32> = .None
     /// The skeleton's other half for its bones: from the resting model to each joint.
     binds: Vec<[[f32; 4]; 4]>
     pub entity_places: Vec<NamedPlace>
