@@ -172,7 +172,7 @@ priv fn links(mut r: Draws, mut o: str) {
     }
 }
 
-priv fn figure<T: Put>(figure: game.model.land_battle.Figure<T>) -> str {
+priv fn figure<T: B1Put>(figure: game.model.land_battle.Figure<T>) -> str {
     match figure {
         .Known { value, so_far } => "${p(value)} ${p(so_far)}"
         .Missing(why) => p(why)

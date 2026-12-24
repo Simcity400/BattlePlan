@@ -12,67 +12,23 @@
 #include <unistd.h>
 
 int32_t sys_thread_level(void) { return 0; }
-int32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
+uint32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
 
-static uint64_t affinity(pid_t pid) {
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    if (sched_getaffinity(pid, sizeof set, &set)) return 0;
-    uint64_t mask = 0;
-    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
-        if (!CPU_ISSET(cpu, &set)) continue;
-        if (cpu >= 64) return 0;
-        mask |= (uint64_t)1 << cpu;
-    }
-    return mask;
-}
-static uint64_t listed(const char *path) {
-    char text[4096] = {0};
-    FILE *file = fopen(path, "r");
-    if (!file) return 0;
-    size_t length = fread(text, 1, sizeof text - 1, file);
-    fclose(file);
-    text[length] = 0;
-    uint64_t mask = 0;
-    for (char *at = text; *at && *at != '\n';) {
-        char *end;
-        unsigned long first = strtoul(at, &end, 10), last = first;
-        if (end == at) return 0;
-        if (*end == '-') { at = end + 1; last = strtoul(at, &end, 10); if (end == at) return 0; }
-        if (first > last || last >= 64) return 0;
-        for (unsigned long cpu = first; cpu <= last; cpu++) mask |= (uint64_t)1 << cpu;
-        at = *end == ',' ? end + 1 : end;
-        if (at == end && *end && *end != '\n') return 0;
-    }
-    return mask;
-}
-
-int32_t sys_thread_processors(uint64_t *mask, uint32_t *group) { *group = 0; return (*mask = affinity(0)) != 0; }
-int32_t sys_thread_set_processors(uint64_t mask, uint32_t group) {
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    for (int cpu = 0; cpu < 64; cpu++) if (mask >> cpu & 1) CPU_SET(cpu, &set);
-    return !group && sched_setaffinity(0, sizeof set, &set) == 0;
-}
 uint64_t sys_process_processors(void) {
-    uint64_t mask = affinity(getpid());
-    if (mask) return mask;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    uint64_t mask = 0;
+    if (!sched_getaffinity(getpid(), sizeof set, &set)) {
+        int beyond = 0;
+        for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+            if (!CPU_ISSET(cpu, &set)) continue;
+            if (cpu < 64) mask |= (uint64_t)1 << cpu;
+            else beyond = 1;
+        }
+        if (mask && !beyond) return mask;
+    }
     long count = sysconf(_SC_NPROCESSORS_ONLN);
     return count >= 64 ? UINT64_MAX : count > 0 ? ((uint64_t)1 << count) - 1 : 1;
-}
-int32_t sys_one_group(void) { return listed("/sys/devices/system/cpu/possible") != 0; }
-uint64_t sys_cores(uint32_t group, uint64_t *masks, size_t room) {
-    uint64_t count = 0;
-    for (int cpu = 0; !group && cpu < 64; cpu++) {
-        char path[96];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/core_cpus_list", cpu);
-        uint64_t core = listed(path);
-        if (!core) { snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu); core = listed(path); }
-        int known = !core;
-        for (uint64_t i = 0; i < count; i++) known |= masks[i] == core;
-        if (!known && count < room) masks[count++] = core;
-    }
-    return count;
 }
 
 static uint64_t field(const char *text, const char *name) {
@@ -126,5 +82,4 @@ int32_t sys_process_alive(uint64_t process) {
 void sys_process_close(uint64_t process) { close((int)(process >> 32) - 1); }
 
 uint64_t sys_heap_committed(void) { struct mallinfo2 held = mallinfo2(); return held.arena + held.hblkhd; }
-int32_t sys_heap_compact(void) { return malloc_trim(0); }
 int32_t sys_heap_segmented(void) { return 0; }

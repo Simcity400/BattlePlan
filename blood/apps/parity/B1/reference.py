@@ -1,7 +1,8 @@
 """Builds the Rust side of this comparison from the crates of this checkout and runs it (Python 3.11+).
 
-It writes for each part OUT/PART.draws, the numbers that make the inputs, and OUT/PART.rust, the answers. The keys go in the
-order in which pkg/game/values/key.blood lists them; the Rust side stops when that is not egui's whole list.
+It writes for each part OUT/PART.draws, the numbers that make the inputs, and OUT/PART.rust, the answers; those of an
+earlier run are deleted first. The keys go in the order in which pkg/game/values/key.blood lists them; the Rust side stops
+when that is not egui's whole list.
 
     python tools/cargo.py --local build --release -p game-model -p game-air -p game-land -p game-fuel -p map-keys \
         -p weather-period -p timeline -p playback-clock -p unheld -p platform -p engine-reference-values
@@ -14,11 +15,12 @@ import subprocess
 import sys
 import tomllib
 
+import compare
 import constants
 
 here = Path(__file__).resolve().parent
 root = here.parents[3]
-out = Path(sys.argv[1]).resolve()
+out = compare.emptied(sys.argv[1], "draws", "rust", "blood")
 build = root / "target" / "release" / "build"
 out.mkdir(parents=True, exist_ok=True)
 arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
