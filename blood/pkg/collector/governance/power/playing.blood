@@ -150,7 +150,7 @@ fn Stage.is_about(mut stage: Stage, fields: [u64; 6], mut pages: Vec<u64>) needs
     match detail {
         .Leader => if stage.payings[at].cause != .CapCorrection {
             stage.payings[at].identity.object_reference = if is_there { .Some(fields[2]) } else { .None }
-            stage.payings[at].identity.object_kind = if is_there { .Leader } else { .None }
+            if is_there { stage.payings[at].identity.object_kind = .Leader }
         }
         .Ability => stage.payings[at].identity.item_key = move key
         .Region => stage.payings[at].identity.target_region = if is_there { .Some(low(fields[2])) } else { .None }

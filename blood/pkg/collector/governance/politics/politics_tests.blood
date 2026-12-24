@@ -46,3 +46,38 @@ test "a party is touched by its address, and one that gets another's leaders tou
         collector.observe.changes.end([PARTY_NAMES, PARTY_LEADERS])
     }
 }
+
+/// `DynamicModifierContainer.VTABLE_RVA`, which only its reader knows.
+priv const CONTAINER_TABLE: u64 = 0x2853f18
+/// Which countries are read in an hour, when the values of `look` stand.
+priv fn countries_read(mut own: Modifiers, countries: [engine.memory.Country], look: Option<u32>) -> Vec<u32> needs { collector.core.Reading } {
+    let withheld = collector.memory.Withheld.nothing()
+    own.read(collector.observe.events.market.At { game: 0, world: 1, hour: 10, look: 1, is_forced: false }, countries, look, mut withheld)
+    assert own.read.why.is_none()
+    [one.country for one in own.read.found]
+}
+
+test "the dynamic modifiers of a country are read again when either of their two watches has named it" {
+    let watches = [collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, collector.observe.changes.leaders.MODIFIER_TREES]
+    let countries: Vec<engine.memory.Country> = [engine.memory.Country { pointer: 0x10000 * slot.to_u64(), canonical_slot: slot, id: slot } for slot in 1u32..4]
+    let made = collector.observe.changes.Made.new()
+    for country in countries {
+        let container = country.pointer + engine.country.Country.DYNAMIC_MODIFIERS.offset
+        made.put_64(container, CONTAINER_TABLE)
+        made.put_64(container + 8, country.pointer)
+        made.put_list(container + engine.world.DynamicModifierContainer.ENTRIES, 0, [])
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let own = Modifiers.new()
+        let look = collector.observe.changes.begin(watches)
+        assert countries_read(mut own, countries, .None) == [1u32, 2, 3]
+        assert countries_read(mut own, countries, .Some(look)).is_empty()
+        watches[0].touch_also(countries[1].pointer)
+        assert countries_read(mut own, countries, .Some(look)) == [2u32]
+        // What an entry is worth is worked out with all modifiers of the country, and only the other watch tells of that.
+        look = collector.timing.Marking.look()
+        watches[1].touch_also(countries[2].pointer)
+        assert countries_read(mut own, countries, .Some(look)) == [3u32]
+        collector.observe.changes.end(watches)
+    }
+}

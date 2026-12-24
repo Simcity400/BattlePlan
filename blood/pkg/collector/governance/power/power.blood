@@ -138,9 +138,10 @@ priv fn Power.play(mut power: Power, at: collector.projection.At, stretch: colle
     power.is_told = is_told
     if is_told { power.told_records = power.records }
     let Made { changes, governments, .. } = move made
+    // `true`: these two are told at every hour and not only at midnight, so an hour that can't be told costs them too.
     Tables {
-        daily: power.ledger.daily.tell_or_miss(.CountryPowerDaily, stretch.at(.CountryPowerDaily, at.hour), at.is_forced, failed)
-        daily_costs: power.ledger.costs.tell_or_miss(.CountryPowerDailyCosts, stretch.at(.CountryPowerDailyCosts, at.hour), at.is_forced, failed)
+        daily: power.ledger.daily.tell_or_miss(.CountryPowerDaily, stretch.at(.CountryPowerDaily, at.hour), true, failed)
+        daily_costs: power.ledger.costs.tell_or_miss(.CountryPowerDailyCosts, stretch.at(.CountryPowerDailyCosts, at.hour), true, failed)
         changes: if failed is .Some(reason) { .Unavailable(reason.clone()) } else { collector.projection.whole(.Rows(changes.len()), move changes) }
         governments: if failed is .Some(reason) { .Unavailable(reason.clone()) } else { collector.projection.whole(.Rows(governments.len()), move governments) }
         coverage
