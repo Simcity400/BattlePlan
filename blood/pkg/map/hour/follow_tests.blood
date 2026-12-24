@@ -216,19 +216,14 @@ test "the words of a table are those of the history that is shown" {
 priv fn eras_over(spans: [(i32, i32)], seed: i64) -> Vec<Era> {
     let eras: Vec<Era> = []
     for span in spans {
-        let traced = Traced.new(.Number, span.0, span.1)
-        for row in 0..40i64 {
-            let code = traced.coder.number(row * seed)
-            traced.start.push(code)
-        }
+        let start = record.file.Plane.with_capacity(.Number, 40)
+        for row in 0..40u64 { start.put_number(row, row.to_i64() * seed) }
+        let trace = record.file.Trace.over(span.0, span.1)
+        trace.opened(start, span.0)
         // So many changes that the era has several blocks.
-        for hour in span.0 + 1..=span.1 {
-            for row in 0..5u32 {
-                let code = traced.coder.number((hour.to_i64() * seed + row.to_i64()) % 50)
-                traced.changes.push(Change { row: row * 7, hour: (hour - span.0).to_u32(), code })
-            }
-        }
-        for era in traced.eras(Origin { first: span.0, last: span.1, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }, 1) { eras.push(era.clone()) }
+        for row in 0..5u64 { for hour in span.0 + 1..=span.1 { trace.number(row * 7, hour, (hour.to_i64() * seed + row.to_i64()) % 50) } }
+        let press = Press.new()
+        for era in press.eras(trace, Origin { first: span.0, last: span.1, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }, 1) { eras.push(era.clone()) }
     }
     eras
 }

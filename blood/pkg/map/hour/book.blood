@@ -64,7 +64,7 @@ fn Book.of(trace: record.file.Trace, values: Versions, picked: [u32]) -> Book {
     let is_bytes = trace.kind == .Bytes
     let (fits, any) = (true, false)
     for cell in picked {
-        let number = number_of(trace, cell)
+        let number = held_number(trace, cell)
         if number != 0 { any = true }
         if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { fits = false }
     }
@@ -72,7 +72,7 @@ fn Book.of(trace: record.file.Trace, values: Versions, picked: [u32]) -> Book {
     for cell in picked {
         book.states.push(trace.cells.states[cell.to_u64()])
         if !any { continue }
-        if fits { book.small.push(number_of(trace, cell).to_i32()) } else { book.large.push(number_of(trace, cell)) }
+        if fits { book.small.push(held_number(trace, cell).to_i32()) } else { book.large.push(held_number(trace, cell)) }
     }
     if is_bytes { book.values = values.picked(picked) }
     book
@@ -80,7 +80,7 @@ fn Book.of(trace: record.file.Trace, values: Versions, picked: [u32]) -> Book {
 
 /// What a book holds of a cell's number. A value in a column of bytes has none: there it is the place of its text.
 @inline
-priv fn number_of(trace: record.file.Trace, cell: u32) -> i64 {
+priv fn held_number(trace: record.file.Trace, cell: u32) -> i64 {
     let at = cell.to_u64()
     if trace.kind == .Bytes && trace.cells.states[at] == .Value { 0 } else { trace.cells.numbers[at] }
 }
