@@ -29,6 +29,7 @@ import run as z5_run
 
 KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind group layout", "pipeline layout", "bind group", "compute pipeline"]
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
+UNREAD = {"view-layers", "view-small-layers", "storage-read-only-r32float", "storage-read-write-r32uint", "storage-read-write-rgba8unorm"}
 FAILED = []
 HOME = Path(tempfile.gettempdir()) / "x1-home"
 
@@ -156,20 +157,29 @@ def on_card(ask, card, plans):
 
 def finished(ask, where, env, out, plans):
     """The jobs that the oracle drew, with its shaders as finished SPIR-V: once as the driver's own matter, once translated again.
-    A job that the library refuses stays out, because nobody looks at a finished shader before the driver does."""
+    A job that the library refuses stays out, because nobody looks at a finished shader before the driver does. Five shaders the
+    library's translator writes and cannot read again (UNREAD): it says so, and only those five may be missing."""
     folder, sheet, theirs = out / "spirv", json.loads(plans.read_text(encoding="utf-8")), answers(out / "theirs")
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
-    (out / "drawn.json").write_text(json.dumps({**sheet, "cases": [case for case in sheet["cases"] if isinstance(theirs[case["name"]], bytes)]}), encoding="utf-8", newline="\n")
-    made = run(ask.oracle, "spirv", plans, folder)
-    say(made.returncode == 0 and len(list(folder.glob("*.spv"))) == len(sheet["shaders"]), f"{where}: {len(sheet['shaders'])} shaders are finished")
+    cases = [case for case in sheet["cases"] if isinstance(theirs[case["name"]], bytes)]
+    used = {at for case in cases for at in case["modules"]}
+    shaders = [code if at in used else "@compute @workgroup_size(1) fn work() {}" for at, code in enumerate(sheet["shaders"])]
+    (out / "drawn.json").write_text(json.dumps({**sheet, "cases": cases, "shaders": shaders}), encoding="utf-8", newline="\n")
+    made = run(ask.oracle, "spirv", out / "drawn.json", folder)
+    say(made.returncode == 0 and len(list(folder.glob("*.spv"))) == len(shaders), f"{where}: {len(used)} shaders are finished")
     drawn = {name: data for name, data in theirs.items() if isinstance(data, bytes)}
     for way, note in (("1", "the library translates the shaders" if "dx12" in where else "the driver gets the shaders as they are"), ("0", "the library translates the shaders")):
         side = out / f"finished-{way}"
         side.mkdir(exist_ok=True)
         done = run(ask.program, "cases", out / "drawn.json", side, folder, **env, OWN_SPIRV=way)
         say(done.returncode == 0 and note in done.stdout, f"{where}: finished shaders with OWN_SPIRV={way}: {done.stdout.strip()}")
-        compare_cases(drawn, answers(side), f"{where} with OWN_SPIRV={way}")
+        mine, before = answers(side), drawn
+        if "translates" in note:
+            unread = {name for name in mine if any("Shader validation error" in line for line in mine[name] if isinstance(line, str))}
+            say(unread == UNREAD, f"{where} with OWN_SPIRV={way}: the translator cannot read {len(unread)} shaders of its own")
+            before, mine = ({name: data for name, data in side.items() if name not in UNREAD} for side in (drawn, mine))
+        compare_cases(before, mine, f"{where} with OWN_SPIRV={way}")
 
 
 def waiting(ask, where, env):
