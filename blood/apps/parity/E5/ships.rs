@@ -12,7 +12,7 @@ use engine_native::{
 };
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, walk::{Buffer, Outcome}};
 use engine_trace::format::Kind;
-use std::{collections::HashMap, error::Error, io::Write as _};
+use std::{collections::HashMap, error::Error, io::Write as _, sync::atomic::{AtomicU64, Ordering}};
 use trace::{MORE, Reader, Replayed};
 
 pub trait Put { fn put(&self, out: &mut String); }
@@ -140,7 +140,18 @@ struct Kept { kept: Motion, bare: Motion, ships: HashMap<u64, cship::HeldShip>, 
 fn nothing(_: usize) -> Option<(u64, u64)> { None }
 fn stands(at: usize) -> Option<(u64, u64)> { (at % 32 != 0).then_some((at as u64, 7)) }
 
-fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &mut Kept, out: &mut String) {
+const STEADY: u64 = u64::MAX;
+static CREW_CALLS: AtomicU64 = AtomicU64::new(STEADY);
+
+fn quiet() -> Option<(u64, u64)> {
+    let call = CREW_CALLS.load(Ordering::Relaxed);
+    if call == STEADY { return Some((4, 4)) }
+    CREW_CALLS.store(call + 1, Ordering::Relaxed);
+    (call % 11 != 7).then_some((call / 5, 4))
+}
+
+fn hour<M: Memory>(memory: &Damaged<'_, M>, base: usize, state: usize, hour: i32, kept: &mut Kept, out: &mut String) {
+    CREW_CALLS.store(if memory.seed == 0 { 0 } else { STEADY }, Ordering::Relaxed);
     let places = census(memory, base, state, kept, out);
     counters(memory, base, state, hour, kept, out);
     visits(memory, base, state, out);
@@ -164,7 +175,7 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
             cfleet::CensusVisit::TaskForce { pointer, handle } => line!(&mut seen, "census task", pointer, handle),
             cfleet::CensusVisit::TaskForceFields(fields) => line!(&mut seen, "census fields", fields),
         },
-        cfleet::ShipNaming { ship_names: &mut ship_names, name_len, name_required, ship_overrides: &mut overrides, override_len, override_required, quiet: || None },
+        cfleet::ShipNaming { ship_names: &mut ship_names, name_len, name_required, ship_overrides: &mut overrides, override_len, override_required, quiet },
     ).capture;
     out.push_str(&seen);
     line!(out, "fleets", walk.fleets, walk.task_forces, walk.ships);
