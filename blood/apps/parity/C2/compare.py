@@ -187,7 +187,6 @@ def main():
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
-    # The Rust code keeps nothing outside the work folder.
     os.environ.update({name: str((args.work / "cache").resolve()) for name in ["LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE"]})
     rust = oracle(args.rust, args.work)
     if not (args.work / "words.bin").exists():
@@ -197,7 +196,6 @@ def main():
         lists(args.work, [args.game, *([args.mod] if args.mod else [])])
     looks(args.work)
     odd_stack(args.work, args.game, "odd", [])
-    # A name that is no text ends the reading of a condition, and then nothing of any commander is sure.
     odd_stack(args.work, args.game, "lost", [b"\xe9 = { a = 1 }"])
     failed = 0
     for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign", "rest", "odd:odd", "odd:lost"]:

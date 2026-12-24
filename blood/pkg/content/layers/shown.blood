@@ -169,6 +169,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
         let own: Option<u64> = .None
         for at in 0..mount.layers.len() { if own is .None && !mount.layers[at].is_overlay() && mount.layers[at].path() == path_of(source) { own = .Some(at) } }
         let files = mount.standing.begin()
+        files.join(one.rests)
         let layer = if own is .Some(at) { mount.layers[at].clone() } else { new_layer(.Visual, "", source.clone()) }
         layer.id = "visual:$id"
         layer.visual_mod_name = .Some(name.clone())
