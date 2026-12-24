@@ -38,15 +38,62 @@ test "every part has a name of its own" {
 }
 
 test "the longest job goes first, and a part waits for its shaders" {
-    let steps = [Step.Sounds, Step.Relief, Step.Trees].to_vec()
-    let plan = Plan { steps, texts: [], open: [0, 0, 2], waiters: [[2], [2]], ready: [.Read(0), .Read(1)] }
-    assert plan.next() is .Some(first) && first is .Read(1)
-    plan.done(.Read(1))
-    assert plan.next() is .Some(second) && second is .Read(0) && plan.next() is .None
+    let plan = Plan.new([Step.Sounds, Step.Relief, Step.Trees])
+    // Nobody knows what a part needs before it was asked.
+    for _ in 0..3 { assert plan.next() is .Some(job) && job is .Ask(_) }
+    assert plan.next() is .None && plan.left == 6
+    let (short, long) = (Asked { key: [1; 32], length: 30 }, Asked { key: [2; 32], length: 900_000 })
+    for at in 0u64..2 {
+        assert plan.learn(at, []).is_empty()
+        plan.done(.Ask(at))
+    }
+    // The same text twice is compiled once.
+    assert plan.learn(2, [short, long, short]) == [0, 1]
+    plan.done(.Ask(2))
+    assert plan.texts.len() == 2 && plan.left == 5
+    assert plan.next() is .Some(first) && first is .Compile(1)
+    assert plan.next() is .Some(second) && second is .Read(1) && plan.next() is .Some(third) && third is .Read(0) && plan.next() is .Some(fourth) && fourth is .Compile(0) && plan.next() is .None
     plan.done(.Compile(0))
     assert plan.next() is .None
     plan.done(.Compile(1))
     assert plan.next() is .Some(last) && last is .Read(2)
+    for at in 0u64..3 { plan.done(.Read(at)) }
+    assert plan.left == 0
+    // Who asks for a text that is compiled already does not wait for it.
+    let late = Plan.new([Step.Relief, Step.Trees])
+    for _ in 0..2 { let _ = late.next() }
+    assert late.learn(0, [short]) == [0]
+    late.done(.Ask(0))
+    late.done(.Compile(0))
+    assert late.learn(1, [short]).is_empty()
+    assert late.open == [0, 0] && late.texts.len() == 1
+}
+
+test "a part says what it left out, and the list names it with what holds for every map" {
+    let parts = Parts.nothing()
+    parts.notes[Step.Trees.index()] = ["2 tree kinds unresolved"]
+    parts.faults[Step.Weather.index()] = .Some("no particle.shader")
+    let told = parts.bare().told()
+    assert told[0] == "2 tree kinds unresolved" && told[1] == "The map's weather effects are not shown: no particle.shader" && told.len() == 2 + ALWAYS_TOLD.len()
+    assert told[told.len() - 1] == ALWAYS_TOLD[ALWAYS_TOLD.len() - 1]
+}
+
+priv fn rules_of(text: str) -> content.defines_values.Defines needs { lua.Native } fails { content.Failure } { content.defines_values.Defines.load([("a.lua", std.bytes.of_str(text))])? }
+
+test "a cutoff that nobody can read bounds nothing, and of two rules the higher one counts" {
+    provide { lua.Native } {
+        let recorded = rules_of("NDefines = { NGraphics = { WEATHER_DISTANCE_CUTOFF = 1500, WEATHER_ZOOM_IN_CUTOFF = 358, UNITS_DISTANCE_CUTOFF = \"none\", UNITS_ICONS_DISTANCE_CUTOFF = 900 } }")?
+        let shown = rules_of("NDefines = { NGraphics = { WEATHER_DISTANCE_CUTOFF = \"none\", WEATHER_ZOOM_IN_CUTOFF = 358, UNITS_ICONS_DISTANCE_CUTOFF = 1000 } }")?
+        let alone = GraphicsRules { shown: .None, recorded }
+        assert alone.top(["WEATHER_DISTANCE_CUTOFF", "WEATHER_ZOOM_IN_CUTOFF"]) == 1500.0f32 && alone.top(["UNITS_DISTANCE_CUTOFF"]) == std.f32.MAX && alone.top(["UNITS_ICONS_DISTANCE_CUTOFF"]) == 900.0f32
+        let both = GraphicsRules { shown: .Some(shown), recorded }
+        assert both.top(["WEATHER_DISTANCE_CUTOFF"]) == 1500.0f32 && both.top(["UNITS_ICONS_DISTANCE_CUTOFF"]) == 1000.0f32 && both.top(["SHIPS_DISTANCE_CUTOFF"]) == std.f32.MAX
+    }
+}
+
+test "without a way for units the map says so" {
+    let found = Found { no_movement: .Some("NDefines.NNavy.X is not a number") }
+    assert found.movement_note() == .Some("Unit movement is unavailable for this content: NDefines.NNavy.X is not a number. Moving units stand at their province, and no route point or ETA is drawn.")
 }
 
 test "a part that is not there says why" {
@@ -86,4 +133,21 @@ test "a kept piece of another form is refused" {
     let out = Found {}
     assert (try unpack_piece(.Regions, [255u8, 255u8, 255u8], mut out)) is .Err(_)
     assert (try unpack_piece(.Provinces, [2u8, 2u8, 1u8, 1u8, 1u8, 9u8, 0u8], mut out)) is .Err(_)
+}
+
+test "something is loaded while this thread goes on" {
+    let turns: u64 = 0
+    let flag = std.sync.WaitFlag.new()
+    let (loaded, told) = provide { std.tasks.PoolTasks } {
+        beside({ =>
+            let _ = flag.wait_timeout(10_000_000_000)
+            41u64
+        }, { =>
+            for _ in 0..3 { turns += 1 }
+            flag.notify_all()
+            "went on"
+        })
+    }
+    std.sync.WaitFlag.close(move flag)
+    assert loaded == 41 && told == "went on" && turns == 3
 }

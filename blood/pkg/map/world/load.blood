@@ -19,7 +19,7 @@ pub struct LoadGiven {
 
 /// Shaders of one file that a part draws with.
 pub struct ProgramAsk {
-    /// As `gfx/FX/pdxmap.shader`.
+    /// As `gfx/FX/pdxmap.shader`. Any file of the game will do, also one that only another of its files names.
     pub file: str
     pub techniques: Vec<str>
     /// What the part defines besides what holds for the whole map.
@@ -27,12 +27,26 @@ pub struct ProgramAsk {
 }
 
 /// The file as the map draws with it, with the defines of the part. Where a visual mod's file does not go with them, the recording's own.
-pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } { given.shaders.variant(given.basis.effect(ProgramAsk { file: ask.file.clone(), techniques: [] })?, given.basis.layers(), ask.defines) }
+/// The files of `EFFECTS` are read already, any other one is read by each part that asks for it.
+pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } { shown_effect(given.basis, given.shaders, ask)? }
+
+/// The same for whoever has no card to load for.
+pub fn shown_effect(basis: Basis, shaders: shade.Store, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } {
+    let shown = basis.layers().presentation()
+    let place = std.slice.find_index(EFFECTS, { file => file == ask.file })
+    let .Some(at) = place else { return shaders.effect(shown, std.bytes.of_str(ask.file), shader_globals(basis.size(), basis.decode), ask.defines)? }
+    match basis.effects[at] {
+        .Ok(effect) => shaders.variant(effect, shown, ask.defines)
+        .Err(why) => fail shade.ShaderFault { why: why.clone() }
+    }
+}
 
 /// A part that was read, or why it was not, and what it brings to the card.
 pub linear struct Arrival {
     pub step: Step
     pub made: Result<Parts, str>
+    /// What the part says of what it left out, for the list of what a person should hear.
+    pub notes: Vec<str>
     uploads: map.base.Uploads
     /// The processor cycles of the thread that read it.
     pub took: u64
@@ -88,28 +102,42 @@ pub fn later(first: Vec<Step>) -> Vec<Step> { [Step.of(at) for at in 0..STEPS if
 /// Something that a thread does by itself.
 @derive(Copy)
 enum Job {
+    /// Asks a part for its shaders, by its place in `Plan.steps`. Some have to read files of the game to know them.
+    Ask(u64)
     /// Has the compiler's answer to a text ready, by its place in `Plan.texts`.
     Compile(u64)
     /// Reads a part, by its place in `Plan.steps`.
     Read(u64)
 }
 
+/// A text for the compiler as the plan knows it.
+@derive(Copy)
+struct Asked { key: [u8; 32], length: u64 }
+
 /// The jobs of a load. A part waits until its shaders are compiled, so that no two threads compile the same one.
 struct Plan {
     steps: Vec<Step>
-    texts: Vec<shade.StageText>
+    /// The texts that the compiler has to answer, each once.
+    texts: Vec<Asked>
+    /// By text whether it is answered.
+    answered: Vec<bool>
     /// For each step how many of its texts are not ready yet.
     open: Vec<u64>
     /// For each text the steps that wait for it.
     waiters: Vec<Vec<u64>>
     ready: Vec<Job>
+    /// Jobs that nobody has finished yet, those that wait for others included.
+    left: u64
 }
 
-/// How long a job is compared with others, in microseconds of one thread. A compiler takes about one for each byte of a text, a cached
-/// answer nearly none.
+fn Plan.new(steps: [Step]) -> Plan { Plan { steps: steps.to_vec(), texts: [], answered: [], open: Vec.filled(steps.len(), 0u64), waiters: [], ready: [Job.Ask(at) for at in 0..steps.len()], left: 2 * steps.len() } }
+
+/// How long a job is compared with others, in microseconds of one thread. A compiler takes about one for each byte of a text. The
+/// questions come first, because nobody knows before what hangs on them.
 fn Plan.weight(plan: Plan, job: Job) -> u64 {
     match job {
-        .Compile(at) => plan.texts[at].lean.len()
+        .Ask(_) => std.u64.MAX
+        .Compile(at) => plan.texts[at].length
         .Read(at) => plan.steps[at].weight()
     }
 }
@@ -125,31 +153,37 @@ fn Step.weight(step: Step) -> u64 {
     }
 }
 
-fn Plan.of(given: LoadGiven, steps: [Step]) -> Plan needs { Loading, PartReader } {
-    let plan = Plan { steps: steps.to_vec(), texts: [], open: Vec.filled(steps.len(), 0u64), waiters: [], ready: [] }
-    for at in 0..steps.len() {
-        for ask in PartReader.programs(steps[at], given.ask) {
-            // A file that cannot be read is told by the part itself, which asks for it again.
-            let read = try given.basis.effect(ask)
-            let .Ok(effect) = read else { continue }
-            for text in effect.texts(ask.techniques) {
-                let place = plan.texts.find_index({ held => held.key == text.key }) ?? plan.texts.len()
-                if place == plan.texts.len() {
-                    plan.texts.push(text.clone())
-                    plan.waiters.push([])
-                }
-                if plan.waiters[place].contains(at) { continue }
-                plan.waiters[place].push(at)
-                plan.open[at] = plan.open[at] + 1
-            }
-        }
+/// The texts of a part's shaders that neither the memory nor the cache folder holds. Those that they hold take no time, and the part
+/// that draws with them reads them itself. A file that cannot be read is told by the part, which asks for it again.
+fn missing_texts(given: LoadGiven, step: Step) -> Vec<shade.StageText> needs { Loading, PartReader } {
+    let texts: Vec<shade.StageText> = []
+    for ask in PartReader.programs(given, step) {
+        let read = try given.effect(ask)
+        let .Ok(effect) = read else { continue }
+        for text in effect.texts(ask.techniques) { texts.push(text.clone()) }
     }
-    // What memory and the cache folder already hold takes no time, and the part that asks for it reads it itself.
-    let missing = Vec.filled(plan.texts.len(), false)
-    for waiting in given.shaders.waiting(plan.texts) { missing[waiting.at] = true }
-    for at in 0..plan.texts.len() { if missing[at] { plan.ready.push(.Compile(at)) } else { for step in plan.waiters[at] { plan.open[step] = plan.open[step] - 1 } } }
-    for at in 0..steps.len() { if plan.open[at] == 0 { plan.ready.push(.Read(at)) } }
-    plan
+    [texts[waiting.at].clone() for waiting in given.shaders.waiting(texts)]
+}
+
+/// Takes in which texts have to be compiled before the part at `at` can be read. The answer names those among them that are new.
+fn Plan.learn(mut plan: Plan, at: u64, texts: [Asked]) -> Vec<u64> {
+    let fresh: Vec<u64> = []
+    for asked in 0..texts.len() {
+        let place = plan.texts.find_index({ held => held.key == texts[asked].key }) ?? plan.texts.len()
+        if place == plan.texts.len() {
+            fresh.push(asked)
+            plan.texts.push(texts[asked])
+            plan.answered.push(false)
+            plan.waiters.push([])
+            plan.ready.push(.Compile(place))
+            plan.left += 1
+        }
+        if plan.answered[place] || plan.waiters[place].contains(at) { continue }
+        plan.waiters[place].push(at)
+        plan.open[at] = plan.open[at] + 1
+    }
+    if plan.open[at] == 0 { plan.ready.push(.Read(at)) }
+    fresh
 }
 
 /// Takes the longest job that can be done now.
@@ -163,8 +197,11 @@ fn Plan.next(mut plan: Plan) -> Option<Job> {
     .Some(job)
 }
 
+/// Marks a job as finished and frees what waited for it.
 fn Plan.done(mut plan: Plan, job: Job) {
+    plan.left = plan.left.saturating_sub(1)
     let .Compile(at) = job else { return }
+    plan.answered[at] = true
     for step in plan.waiters[at] {
         plan.open[step] = plan.open[step] - 1
         if plan.open[step] == 0 { plan.ready.push(.Read(step)) }
@@ -174,49 +211,68 @@ fn Plan.done(mut plan: Plan, job: Job) {
 /// What the threads of a load share.
 struct Running {
     plan: Plan
-    /// Jobs that nobody has finished yet, those that wait for others included.
-    left: u64
+    /// The texts of the plan themselves.
+    texts: Vec<shade.StageText>
 }
 
 /// Who reads the parts. A program provides `PartReader.Own`, which calls the part itself; a trial puts another one in its place.
 pub shareable service PartReader {
-    fn programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk>
-    /// The part with what it brings to the card, or why there is none.
-    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads) -> Result<Parts, str>
+    /// The shaders of a part. None of one that cannot tell: it says why when it is read.
+    fn programs(given: LoadGiven, step: Step) -> Vec<ProgramAsk>
+    /// The part with what it brings to the card and what it says of itself, or why there is none.
+    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Result<Parts, str>
 }
 pub layer PartReader.Own: PartReader needs { Loading } {
-    fn programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk> { step.programs(ask) }
-    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads) -> Result<Parts, str> { parts_or_why(step, given, mut uploads) }
+    fn programs(given: LoadGiven, step: Step) -> Vec<ProgramAsk> {
+        let asked = try step.programs(given)
+        match move asked { .Ok(programs) => programs, .Err(_) => [] }
+    }
+    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Result<Parts, str> { parts_or_why(step, given, mut uploads, mut notes) }
 }
 
 /// Reads `steps` on as many threads as the computer has, the longest first, and hands each over as soon as it is done. It ends when
 /// all are handed over; a part that fails says so in its place. Whoever wants no more closes `arrivals`: then nothing new is begun.
-pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
-    let plan = Plan.of(given, steps)
-    let texts = plan.texts.clone()
-    let left = steps.len()
-    for job in plan.ready { if job is .Compile(_) { left += 1 } }
-    if left == 0 { return }
+/// It fails when a game file changed meanwhile: what was handed over does not fit together then.
+pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } fails { Changed } {
+    if steps.is_empty() { return }
     // One ticket for each job that can be begun; a thread without one sleeps.
     let tickets: std.sync.Channel<bool> = std.sync.Channel.new(0)
-    for _ in 0..plan.ready.len() { let _ = tickets.send(true) }
-    let running = std.sync.Mutex.new(Running { plan: move plan, left })
-    std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width(), 1)) { _ => work(given, texts, running, tickets, arrivals) }
+    for _ in 0..steps.len() { let _ = tickets.send(true) }
+    let running = std.sync.Mutex.new(Running { plan: Plan.new(steps), texts: [] })
+    std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width(), 1)) { _ => work(given, running, tickets, arrivals) }
     let _ = std.sync.Mutex.into_inner(move running)
     std.sync.Channel.release(move tickets)
+    given.basis.admit()?
+}
+
+/// Runs `load` on another thread while `go_on` runs here, and answers both. A task of its own (`fork`) cannot be lent what has to be closed,
+/// such as the basis, a card or the shaders; a callback can. So whoever loads beside the pictures does it through this. `load` only reads
+/// what it captures, `go_on` may change what it likes. What has to be closed is no answer either: a new basis goes through a channel.
+pub fn beside<L: std.Portable, T>(load: () -> L, go_on: () -> T) -> (L, T) needs { std.tasks.Tasks } {
+    scope {
+        let loading = fork { load() }
+        let done = go_on()
+        (std.tasks.Task.join_ok(move loading), done)
+    }
 }
 
 /// What one thread does until there is nothing left.
-priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
+priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
     loop {
         let _ = tickets.recv() catch { std.sync.ChannelClosed {} => return }
         let taken = running.with { mut now => now.plan.next() }
         let .Some(job) = taken else { return }
         let wanted = true
+        let learned: Vec<shade.StageText> = []
         match job {
+            .Ask(at) => {
+                let step = running.with { mut now => now.plan.steps[at] }
+                learned = missing_texts(given, step)
+            }
             .Compile(at) => {
+                let text = running.with { mut now => now.texts[at].clone() }
                 // The store keeps the refusal, and the part that draws with it tells it.
-                let _ = try given.shaders.answer(texts[at])
+                let _ = try given.shaders.answer(text)
             }
             .Read(at) => {
                 let step = running.with { mut now => now.plan.steps[at] }
@@ -225,10 +281,14 @@ priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mu
         }
         let begin = running.with { mut now =>
             let before = now.plan.ready.len()
+            if job is .Ask(at) {
+                let asked = [Asked { key: text.key, length: text.lean.len() } for text in learned]
+                for place in now.plan.learn(at, asked) { now.texts.push(learned[place].clone()) }
+            }
             now.plan.done(job)
             // When one thread found that nobody wants more, the others end behind it.
-            now.left = if wanted { now.left.saturating_sub(1) } else { 0 }
-            if now.left == 0 { Option<u64>.None } else { Option.Some(now.plan.ready.len() - before) }
+            if !wanted { now.plan.left = 0 }
+            if now.plan.left == 0 { Option<u64>.None } else { Option.Some(now.plan.ready.len() - before) }
         }
         let .Some(more) = begin else {
             tickets.close()
@@ -264,12 +324,13 @@ fn read_one(given: LoadGiven, step: Step) -> Arrival needs { Loading, PartReader
     let begun = sys.process.Native.thread_cycles()
     let uploads = map.base.Uploads.new(given.card)
     uploads.extra_usage = given.extra_usage
-    let made = PartReader.read(given, step, mut uploads)
-    Arrival { step, made, uploads, took: sys.process.Native.thread_cycles() - begun }
+    let notes: Vec<str> = []
+    let made = PartReader.read(given, step, mut uploads, mut notes)
+    Arrival { step, made, notes, uploads, took: sys.process.Native.thread_cycles() - begun }
 }
 
-priv fn parts_or_why(step: Step, given: LoadGiven, mut uploads: map.base.Uploads) -> Result<Parts, str> needs { Loading } {
-    let own = read_part(step, given, mut uploads) catch {
+priv fn parts_or_why(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Result<Parts, str> needs { Loading } {
+    let own = read_part(step, given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => return .Err(why.clone())
         shade.ShaderFault { why } => return .Err(why.clone())
         wgpu.CardFault { why, .. } => return .Err(why.clone())

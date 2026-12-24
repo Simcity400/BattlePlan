@@ -420,6 +420,7 @@ fn step(made: &Made, encoder: &mut wgpu::CommandEncoder, step: &Step) {
         Step::Resolve { set, first, count, to, to_at } => {
             encoder.resolve_query_set(&made.queries[*set], *first..*first + *count, &made.buffers[*to], *to_at);
         }
+        Step::NextList => unreachable!(),
     }
 }
 
@@ -442,11 +443,14 @@ fn run(card: &Card, case: &Case, shaders: &[String]) -> Result<Vec<u8>, String> 
     let memory = card.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let made = make(card, case, shaders);
-    let mut encoder = card.device.create_command_encoder(&Default::default());
-    for one in &case.steps {
-        step(&made, &mut encoder, one);
-    }
-    card.queue.submit([encoder.finish()]);
+    let lists = case.steps.split(|one| matches!(one, Step::NextList)).map(|steps| {
+        let mut encoder = card.device.create_command_encoder(&Default::default());
+        for one in steps {
+            step(&made, &mut encoder, one);
+        }
+        encoder.finish()
+    });
+    card.queue.submit(lists.collect::<Vec<_>>());
     match pollster::block_on(validation.pop()).or(pollster::block_on(memory.pop())) {
         Some(error) => Err(error.to_string()),
         None => Ok(case.read.iter().flat_map(|&at| read(card, &made.buffers[at])).collect()),
@@ -660,9 +664,14 @@ fn next_word(surface: &wgpu::Surface<'_>) -> &'static str {
 
 #[cfg(windows)]
 fn show(card: &Card, picture: wgpu::SurfaceTexture, red: f64) {
+    show_in(card, picture, wgpu::Color { r: red, g: 0.2, b: 0.3, a: 1.0 });
+}
+
+#[cfg(windows)]
+fn show_in(card: &Card, picture: wgpu::SurfaceTexture, color: wgpu::Color) {
     let view = picture.texture.create_view(&Default::default());
     let mut encoder = card.device.create_command_encoder(&Default::default());
-    let ops = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: red, g: 0.2, b: 0.3, a: 1.0 }), store: wgpu::StoreOp::Store };
+    let ops = wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store };
     let attachment = wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops };
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(attachment)], ..Default::default() }));
     card.queue.submit([encoder.finish()]);
@@ -691,14 +700,49 @@ fn broken(card: &Card, surface: &wgpu::Surface<'_>) {
         window::close();
         show(card, picture, 0.0);
     }
-    let first = next_word(surface);
-    println!("the next pictures of a window that is gone: {first}, {}", next_word(surface));
+    let mut shown_word = || match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(picture) => {
+            show(card, picture, 0.0);
+            "success"
+        }
+        wgpu::CurrentSurfaceTexture::Suboptimal(picture) => {
+            show(card, picture, 0.0);
+            "suboptimal"
+        }
+        _ => next_word(surface),
+    };
+    println!("the next pictures of a window that is gone: {}, {}", shown_word(), shown_word());
     let scope = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
     surface.configure(&card.device, &asked);
     match pollster::block_on(scope.pop()) {
         Some(error) => println!("{}", graphics_log::told(&error.to_string())),
         None => println!("it was set up all the same"),
     }
+}
+
+#[cfg(windows)]
+fn seen(card: &Card, surface: &wgpu::Surface<'_>) {
+    surface.configure(&card.device, &configuration(card, surface, 320, 200));
+    let paint = |red: f64, green: f64| {
+        if let wgpu::CurrentSurfaceTexture::Success(picture) | wgpu::CurrentSurfaceTexture::Suboptimal(picture) = surface.get_current_texture() {
+            show_in(card, picture, wgpu::Color { r: red, g: green, b: 0.0, a: 1.0 });
+        }
+    };
+    let soon = |wanted: &str| {
+        for _ in 0..100 {
+            if window::middle() == wanted {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        window::middle()
+    };
+    paint(0.8, 0.0);
+    let red = soon("cc0000");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let still = window::middle();
+    paint(0.0, 0.8);
+    println!("seen {red}, half a second later {still}, and then {}", soon("00cc00"));
 }
 
 fn choose(plans: &Path) -> Answer<()> {
@@ -737,10 +781,11 @@ fn main() -> Answer<()> {
         return spirv(path(1), path(2), words[3] == "points");
     }
     #[cfg(windows)]
-    if words[0] == "window" || words[0] == "broken" {
+    if words[0] == "window" || words[0] == "broken" || words[0] == "seen" {
         graphics_log::listen();
-        let make = |instance: &wgpu::Instance| window::hidden(instance);
+        let make = |instance: &wgpu::Instance| if words[0] == "seen" { window::far_out(instance) } else { window::hidden(instance) };
         match open(Some(&make)) {
+            Ok((card, surface)) if words[0] == "seen" => seen(&card, surface.as_ref().unwrap()),
             Ok((card, surface)) if words[0] == "broken" => broken(&card, surface.as_ref().unwrap()),
             Ok((card, surface)) => {
                 println!("name {}", card.adapter.get_info().name);

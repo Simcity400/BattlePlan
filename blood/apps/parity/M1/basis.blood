@@ -33,7 +33,74 @@ priv fn defines_bits(d: map.base.MapDefines) -> Bits {
 
 priv fn kind_name(kind: content.map.ProvinceKind) -> str { match kind { .Land => "Land", .Sea => "Sea", .Lake => "Lake" } }
 
-fn told(basis: map.world.Basis, cases: str, mut out: Out) needs { All } fails { Broken } {
+/// Numbers as Rust prints them.
+priv fn plain(value: f32) -> str {
+    let out = ""
+    game.text.push_display_f32(mut out, value)
+    out
+}
+
+/// What else of the basis several parts read. The shader files are asked for as a part does it, also those that the basis does not hold.
+priv fn values(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let ways: Vec<str> = []
+    match (try basis.movement()) {
+        .Err(gap) => ways.push("!${gap.why}")
+        .Ok(movement) => {
+            ways.push("${movement.map.records()} records")
+            movement.map.unavailable_edges().for_each { edge, reason => ways.push("${edge.0}-${edge.1}: $reason") }
+        }
+    }
+    out.lines("movement", ways)
+    let own: view map.layers.run.Limits = basis.limits
+    out.lines("limits", [
+        "counters ${plain(own.counters)}", "units ${plain(own.units)}", "ships ${plain(own.ships)}", "unit arrows ${plain(own.unit_arrows)}", "land combats ${plain(own.land_combats)}", "naval combats ${plain(own.naval_combats)}"
+        "naval missions ${plain(own.naval_missions)}", "bases ${plain(own.bases)}", "map objects ${plain(own.map_objects)}", "sprawl ${plain(own.sprawl)}", "railways ${plain(own.railways)}", "weather ${plain(own.weather)}"
+        "fog ${plain(own.fog)}", "map text ${plain(own.map_text)}", "labels ${plain(own.labels)}", "names ${plain(own.names)}"
+    ])
+    let set: view map.world.GameSettings = basis.settings
+    let sound: view content.settings.map_display.MapAudio = set.audio
+    let unread = ["${line[13..line.len() - 1]}" for line in basis.warnings if line.starts_with("Map options: ")]
+    out.lines("settings", [
+        "names ${set.strategic_names} full ${set.full_resolution}", "speeds ${plain(set.zoom_speed)} ${plain(set.camera_speed)} ${plain(set.scroll_speed)}", "edges ${set.edge_scrolling}"
+        "sound ${plain(sound.master)} ${plain(sound.ambient)} ${plain(sound.units)} ${plain(sound.combat)} ${plain(sound.interface)} ${plain(sound.voice)} ${plain(sound.music)} ${plain(set.dev_master)}"
+        "display ${match set.display { .Ok(_) => "read", .Err(why) => "!$why" }}", "keys ${match set.keybinds { .Ok(_) => "read", .Err(why) => "!$why" }}", "unread ${std.text.join(unread, "; ")}"
+    ])
+    let texts = std.bytes.Bytes.new()
+    basis.texts.for_each { key, text =>
+        texts.push_str(key)
+        texts.push_bytes([0u8])
+        texts.push_str(text)
+        texts.push_bytes([10u8])
+    }
+    out.put("texts", std.bytes.Bytes.into_vec(move texts))
+    let crossings: Vec<str> = []
+    for one in basis.adjacencies {
+        let rule = if one.rule is .Some(own) { std.text.from_utf8_lossy(own) } else { "-" }
+        crossings.push("${one.r#from} ${one.to} ${one.kind} ${one.through} (${one.start.0}, ${one.start.1}) (${one.stop.0}, ${one.stop.1}) $rule")
+    }
+    out.lines("adjacencies", crossings)
+    let files: view content.script.terrain.DefaultMap = basis.files
+    out.lines("files", [files.definitions.clone(), files.provinces.clone(), files.terrain.clone(), files.rivers.clone(), files.heightmap.clone(), files.tree_definition.clone(), "[${std.text.join(["$index" for index in files.tree_indices], ", ")}]", std.text.join(["${pair.0}=${pair.1}" for pair in files.other], ";")])
+    let names = [file.clone() for file in map.world.EFFECTS]
+    names.sort()
+    for file in ["gfx/FX/maparrow.lua", "gfx/FX/buttonstate.lua", "gfx/FX/text.lua", "gfx/FX/none.shader"] { names.push(file.clone()) }
+    let shown: Vec<str> = []
+    for name in names {
+        shown.push(match (try map.world.shown_effect(basis, shaders, map.world.ProgramAsk { file: name.clone(), techniques: [] })) {
+            .Err(fault) => "$name !${fault.why}"
+            .Ok(effect) => "$name ${std.text.join([hex8(byte) for byte in effect.program.identity[..8]], "")} ${std.text.join([technique.name.clone() for technique in effect.program.techniques], " ")}"
+        })
+    }
+    out.lines("shader files", shown)
+    out.lines("always told", map.world.ALWAYS_TOLD)
+}
+priv fn hex8(byte: u8) -> str {
+    let out = ""
+    content.push_hex_byte(mut out, byte)
+    out
+}
+
+fn told(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, cases: str, mut out: Out) needs { All } fails { Broken } {
     let ids = Bits.new()
     ids.u(basis.provinces.province_ids)
     out.bits("province ids", move ids)
@@ -46,6 +113,7 @@ fn told(basis: map.world.Basis, cases: str, mut out: Out) needs { All } fails { 
     let regions: Vec<str> = []
     basis.regions.for_each { _, own => regions.push("${own.id} ${own.name_key} [${std.text.join(["$id" for id in own.provinces], ", ")}]") }
     out.lines("regions", regions)
+    values(basis, ask, shaders, mut out)?
     // What the settings lack is told by the document in the Rust app, which the oracle does not make.
     let warnings = [line.clone() for line in basis.warnings if !line.starts_with("settings.txt is not in") && !line.starts_with("Map options: ")]
     warnings.sort()
@@ -59,7 +127,7 @@ fn told(basis: map.world.Basis, cases: str, mut out: Out) needs { All } fails { 
     out.put("permanent snow", basis.bitmaps.permanent_snow.packed())
     out.bits("camera defines", defines_bits(basis.camera))
     geometry(basis, mut out)
-    out.lines("shader audit", map.base.audit_shaders(basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } })
+    out.lines("shader audit", map.world.shader_audit(basis) catch { content.Failure { why, .. } => fail Broken { why } })
     let bytes = std.sys.Fs.read(cases) catch { _ => fail Broken { why: "cannot read $cases" } }
     let input = Input { bytes, at: 0 }
     cameras(basis, mut input, mut out)?

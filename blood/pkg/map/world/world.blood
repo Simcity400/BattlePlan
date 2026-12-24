@@ -1,10 +1,17 @@
 /// What of the map does not change with the hour: made from the game's files alone.
 ///
-/// Who opens a map does it in two scopes, so that the picture task goes on drawing meanwhile:
-/// - the first forks `Basis.load` and hands the basis over through a channel;
-/// - the second, inside it, forks `read_parts` with `needed(..)` and then with `later(..)`, and takes each arrival between two
-///   pictures. Once `Parts.awaits(needed(..))` is empty, the first picture can be drawn.
-/// The basis outlives the second scope, so everybody in it may borrow it. Behind it the parts are released and the basis is closed.
+/// Who opens a map goes on drawing meanwhile, in two steps, each through `beside`:
+/// - `load` makes the mount, calls `Basis.load` and sends the basis through a channel;
+/// - `load` calls `read_parts` with `needed(..)` and then with `later(..)`, while `go_on` takes each arrival between two pictures. Once
+///   `Parts.awaits(needed(..))` is empty, the first picture can be drawn.
+/// Everybody borrows the basis until both have ended. Then the parts are released and the basis is closed.
+///
+/// The loader and the picture task each hold a card: `wgpu.Card.again` makes the second one. `LoadGiven.card` is the loader's, which
+/// makes things on it, and `Parts.arrive` sends with the picture task's.
+///
+/// Files may change while they are read, when Steam writes an update. `Basis.load` and `read_parts` fail with `Changed` then: let go of
+/// everything, mount anew and load again. The Rust app does so twice and takes the files as they stand the third time: then go on after
+/// a `Changed` of `read_parts`. `Basis.keep` asks by itself.
 namespace map.world
 
 /// Lends the still map to whoever draws or works out an hour. It is small: copy it, pass it on, use it from any thread.
@@ -41,11 +48,19 @@ pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step i
 /// Takes a part that was read: sends what it brings to the card and puts it into its place. When a needed part could not be read
 /// this fails, and the map is not drawn.
 pub fn Parts.arrive(mut parts: Parts, mut card: wgpu.Card, move arrival: Arrival) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
-    let Arrival { step, made, uploads, .. } = move arrival
+    let Arrival { step, made, notes, uploads, .. } = move arrival
     parts.version += 1
     match move made {
         .Ok(own) => {
-            uploads.send(mut card)?
+            uploads.send(mut card) catch {
+                wgpu.CardFault { why, lost } => {
+                    // Nobody waits for this part any more, whatever the caller makes of the fault.
+                    own.release()
+                    parts.faults[step.index()] = .Some(why.clone())
+                    fail wgpu.CardFault { why, lost }
+                }
+            }
+            parts.notes[step.index()] = notes
             parts.take(step, move own)
         }
         .Err(why) => {

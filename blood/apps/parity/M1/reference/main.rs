@@ -184,7 +184,13 @@ pub struct Read { layers: ResolvedLayers, land: content_reader_map::map::MapData
 
 fn read(out: &mut Out, game: &str, user: &str, cache: &str, cases: Option<&str>) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
-    let layers = layers::gather(&options)?.layers;
+    let mut layers = layers::gather(&options)?.layers;
+    if let Ok(chosen) = std::env::var("M1_VISUAL") {
+        use layers::content::visual;
+        let choices: Vec<_> = chosen.split(',').map(|id| visual::Choice { id: id.into(), name: id.into() }).collect();
+        let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
+        visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+    }
     let keys = content_reader_settings::settings::read_keys(Path::new(user))?;
     let decode = keys.texture_decode();
     let loader = map_content::loader::Loader::new(&layers);
@@ -202,6 +208,25 @@ fn read(out: &mut Out, game: &str, user: &str, cache: &str, cases: Option<&str>)
     let mut warnings: Vec<String> = regions.notes.clone();
     warnings.extend(terrain.skipped.iter().map(|reason| format!("Terrain content the game logs and reads past: {reason}.")));
     warnings.extend(bitmaps.warnings.iter().cloned());
+    let (_, conflicts) = state_notes(&layers, &rules, &land)?;
+    warnings.extend(conflicts);
+    let mut ways = Vec::new();
+    match loader.movement(&rules) {
+        Ok(movement) => {
+            let unavailable = movement.map.unavailable_edges();
+            ways.push(format!("{} records", movement.map.records()));
+            ways.extend(unavailable.iter().map(|((a, b), reason)| format!("{a}-{b}: {reason}")));
+            if let Some(((a, b), reason)) = unavailable.iter().next() {
+                warnings.push(format!("{} neighbouring province pairs have no content movement distance, so routes over them have no progress or ETA; the first is {a}-{b}: {reason}", unavailable.len()));
+            }
+        }
+        Err(error) => {
+            ways.push(format!("!{error}"));
+            warnings.push(format!("Unit movement is unavailable for this content: {error}. Moving units stand at their province, and no route point or ETA is drawn."));
+        }
+    }
+    out.lines("movement", &ways);
+    values(out, &layers, &rules, &keys, user, &files, land.width, land.height, decode)?;
     warnings.sort();
     out.lines("warnings", &warnings);
     out.put("heights", &bitmaps.heightmap.indices);
@@ -214,17 +239,85 @@ fn read(out: &mut Out, game: &str, user: &str, cache: &str, cases: Option<&str>)
     for (at, &own) in bitmaps.perm_snow.iter().enumerate() { if own { snow[at >> 3] |= 1 << (at & 7) } }
     out.put("permanent snow", &snow);
     let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], content_reader_settings::settings::constructed::CAMERA_TILT).unwrap());
-    let defines = MapDefines::load(&rules, tilt)?;
+    let art = content_reader_defines::defines::graphics_for(&rules, &layers);
+    let defines = viewer_world::map_assets::graphics_define(&layers, "camera and map", &art, &rules, |rules| MapDefines::load(rules, tilt))?;
     out.put("camera defines", &defines_bits(&defines));
     geometry(out, &ProvinceGeometry::build(&land), &land);
     let mut audit = Vec::new();
-    viewer_gpu::shader_sources::check(&layers, &mut audit)?;
+    layers.artwork("shader source audit", |stack| { let mut lines = Vec::new(); viewer_gpu::shader_sources::check(stack, &mut lines).map(|()| audit = lines) })?;
     out.lines("shader audit", &audit);
     if let Some(cases) = cases {
         let mut input = Input { bytes: fs::read(cases)?, at: 0 };
         cameras(out, &mut input, defines, size, &land, &bitmaps.heightmap.indices);
     }
     Ok(Read { layers, land, bitmaps, files, decode })
+}
+
+/// The sentences that the Rust app's load tells of every map, out of its own source.
+fn always_told() -> Vec<String> {
+    let first = include_str!("../../../viewer-world/src/map_assets.rs");
+    let source = include_str!("../../src/document.rs");
+    [first, source].iter().flat_map(|text| text.split("warnings.push(").skip(1)).filter_map(|rest| {
+        let rest = rest.trim_start().strip_prefix('"')?;
+        let (told, behind) = rest.split_once('"')?;
+        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.contains('\\')).then(|| told.to_owned())
+    }).collect()
+}
+
+/// What else of the basis several parts read: how high layers are drawn, the settings, texts, crossings, names of files, shaders.
+#[allow(clippy::too_many_arguments)]
+fn values(out: &mut Out, layers: &ResolvedLayers, rules: &content_reader_defines::defines::Defines, keys: &content_reader_settings::settings::SettingsKeys, user: &str, files: &content_reader_key_names::terrain::DefaultMap, width: u32, height: u32, decode: content_reader_image::native::Decode) -> io::Result<()> {
+    use content_reader_settings::settings::{Display, MapOptions, constructed, read_pdx};
+    use viewer_world::map_assets::graphics_define;
+    let art = content_reader_defines::defines::graphics_for(rules, layers);
+    let counters = graphics_define(layers, "counters", &art, rules, viewer_counter_kit::CounterDefines::read);
+    let counter = |read: fn(&viewer_counter_kit::CounterDefines) -> f32| counters.as_ref().map_or(f32::MAX, read);
+    let models = graphics_define(layers, "unit models", &art, rules, viewer_unit_reads::model_admission::Gates::read);
+    let model = |read: fn(&viewer_unit_reads::model_admission::Gates) -> f32| models.as_ref().map_or(f32::MAX, read);
+    let weather = graphics_define(layers, "weather effects", &art, rules, viewer_weather_effects::weather_effects::CameraDefines::load).map_or(f32::MAX, |own| own.distance_cutoff.max(own.zoom_in_cutoff));
+    let text = layers.graphics_define("floating map text", &art, rules, |rules| rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF")).map_or(f32::MAX, |value| value as f32 / 100_000.0);
+    let labels = graphics_define(layers, "map labels", &art, rules, viewer_map_icons::labels::LabelDefines::load).map_or(f32::MAX, |own| own.dot_cutoff[1].max(own.text_cutoff[1]).max(own.capital_cutoff[0]).max(own.capital_cutoff[1]));
+    let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], constructed::CAMERA_TILT).unwrap());
+    let camera = graphics_define(layers, "camera and map", &art, rules, |rules| MapDefines::load(rules, tilt))?;
+    out.lines("limits", &[
+        format!("counters {}", counter(|own| own.icons_cutoff)), format!("units {}", model(|own| own.units)), format!("ships {}", model(|own| own.ships)), format!("unit arrows {}", model(|own| own.arrows)),
+        format!("land combats {}", counter(|own| own.land_combat_cutoff)), format!("naval combats {}", counter(|own| own.naval_combat_cutoff)), format!("naval missions {}", counter(|own| own.naval_mission_cutoff)),
+        format!("bases {}", counter(|own| own.air_base_cutoff.max(own.naval_base_cutoff).max(own.radar_cutoff).max(own.facility_cutoff))),
+        format!("map objects {}", camera.map_objects_cutoff), format!("sprawl {}", camera.sprawl_cutoff), format!("railways {}", camera.railway_cutoff), format!("weather {weather}"), format!("fog {}", camera.fog[0]),
+        format!("map text {text}"), format!("labels {labels}"), format!("names {}", camera.country_names_cutoff),
+    ]);
+    let told = |value: Result<String, String>| value.unwrap_or_else(|why| format!("!{why}"));
+    let speed = |key: &str, own: f32| keys.f32_or_constructed(&[key], own).unwrap();
+    let audio = content_reader_settings::map_settings::game_audio(keys);
+    let display = read_pdx(Path::new(user)).and_then(|pdx| Display::read(keys, pdx.as_ref().map(|pdx| pdx.items.as_slice()))).map(|_| "read".to_owned()).map_err(|error| error.to_string());
+    let (_, unread) = MapOptions::read(keys);
+    out.lines("settings", &[
+        format!("names {} full {}", keys.bool_at(&["strategic_regions"]).unwrap_or(false), keys.bool_at(&["maprenderingoptions", "draw_map_full_res"]).unwrap_or(true)),
+        format!("speeds {} {} {}", speed("zoom_speed", constructed::ZOOM_SPEED), speed("camera_speed", constructed::CAMERA_SPEED), speed("scroll_speed", constructed::SCROLL_SPEED)),
+        format!("edges {}", keys.bool_or_constructed(&["corner_scrolling"], constructed::CORNER_SCROLLING).unwrap()),
+        format!("sound {} {} {} {} {} {} {} {}", audio.master, audio.ambient, audio.units, audio.combat, audio.interface, audio.voice, audio.music, content_reader_settings::map_settings::game_dev_master(keys)),
+        format!("display {}", told(display)),
+        format!("keys {}", told(content_reader_settings::keybinds::read_layered(layers, Path::new(user)).map(|_| "read".to_owned()))),
+        format!("unread {}", unread.join("; ")),
+    ]);
+    let texts = layers.artwork("map names", |stack| content_reader_localisation::localisation::read(stack, "english"))?;
+    let mut all: Vec<(&str, &str)> = texts.iter().collect();
+    all.sort();
+    out.put("texts", all.iter().flat_map(|(key, text)| [key.as_bytes(), b"\0", text.as_bytes(), b"\n"].concat()).collect::<Vec<u8>>().as_slice());
+    out.lines("adjacencies", &content_reader_map::adjacencies::read(layers)?.iter().map(|own| format!("{} {} {} {} {:?} {:?} {}", own.from, own.to, own.kind, own.through, own.start, own.stop, own.rule.as_ref().map_or("-".into(), |rule| String::from_utf8_lossy(rule)))).collect::<Vec<_>>());
+    out.lines("files", &[files.definitions.clone(), files.provinces.clone(), files.terrain.clone(), files.rivers.clone(), files.heightmap.clone(), files.tree_definition.clone(), format!("{:?}", files.tree_indices), files.other.iter().map(|(key, file)| format!("{key}={file}")).collect::<Vec<_>>().join(";")]);
+    let shown = layers.presentation();
+    let (mut library, defines) = viewer_gpu::shader_sources::library(&shown, [width, height], decode);
+    let mut names: Vec<String> = Vec::new();
+    for (_, file) in viewer_gpu::shader_sources::PASSES { if !names.iter().any(|name| name == file) { names.push((*file).to_owned()) } }
+    names.sort();
+    names.extend(["gfx/FX/maparrow.lua", "gfx/FX/buttonstate.lua", "gfx/FX/text.lua", "gfx/FX/none.shader"].map(str::to_owned));
+    out.lines("shader files", &names.iter().map(|name| match library.load(name.as_bytes(), &defines) {
+        Ok(effect) => format!("{name} {} {}", effect.source.identity[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>(), effect.source.techniques.iter().map(|own| own.name.clone()).collect::<Vec<_>>().join(" ")),
+        Err(why) => format!("{name} !{why}"),
+    }).collect::<Vec<_>>());
+    out.lines("always told", &always_told());
+    Ok(())
 }
 
 fn back(out: &mut Out, device: &wgpu::Device, queue: &wgpu::Queue, name: &str, texture: &wgpu::Texture, view: wgpu::TextureFormat) {
@@ -283,9 +376,11 @@ fn relief(out: &mut Out, read: &Read, quality: u8) -> io::Result<()> {
     Ok(())
 }
 
-pub fn states(layers: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, land: &content_reader_map::map::MapData) -> io::Result<content_reader_states::states::States> {
+pub fn states(layers: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, land: &content_reader_map::map::MapData) -> io::Result<content_reader_states::states::States> { Ok(state_notes(layers, defines, land)?.0) }
+fn state_notes(layers: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, land: &content_reader_map::map::MapData) -> io::Result<(content_reader_states::states::States, Vec<String>)> {
     let names = content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read);
-    Ok(content_reader_states::states::read(layers, defines, &land.definitions, &names)?.0)
+    let (states, notes) = content_reader_states::states::read(layers, defines, &land.definitions, &names)?;
+    Ok((states, notes.into_iter().map(|(_, message)| message).collect()))
 }
 pub fn unit_keys(units: &content_reader_script::sub_units::SubUnits) -> dashboard_tables::table_access::TokenKeys {
     let names: Vec<String> = units.registered().map(|name| String::from_utf8_lossy(name).into_owned()).collect();

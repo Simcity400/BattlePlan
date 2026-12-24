@@ -47,6 +47,8 @@ struct Edit {
     /// Goes before the first type: decorations of what is new.
     decorated: Vec<u32>
     capabilities: Vec<u32>
+    /// Names of SPIR-V's own extensions that the new code needs.
+    extensions: Vec<str>
     code: Vec<u32>
     /// The number of the GLSL extension, or 0 while the module has none.
     glsl: u32
@@ -70,7 +72,7 @@ fn Edit.of(move from: Spirv) -> Edit {
     let glsl: u32 = 0
     for i in 0..from.count() { if from.opcode(i) == EXTENSION_IMPORT && is_glsl(from.at(i)) { glsl = from.at(i)[1] } }
     let (next, placed) = (from.words[3], from.placed.clone())
-    Edit { placed, from, next, declared: [], decorated: [], capabilities: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
+    Edit { placed, from, next, declared: [], decorated: [], capabilities: [], extensions: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
 }
 
 fn Edit.id(mut edit: Edit) -> u32 {
@@ -174,6 +176,13 @@ fn Edit.take(mut edit: Edit) -> Vec<u32> { std.mem.replace(mut edit.code, []) }
 /// Whether an instruction belongs before every type: capabilities, names, decorations and what the entry point is.
 priv fn is_heading(opcode: u32) -> bool { opcode < 19 && opcode != 1 && opcode != 8 || opcode >= 71 && opcode <= 75 || opcode == 330 || opcode == 331 || opcode == 332 || opcode == 5632 || opcode == 5633 }
 
+/// A name as the format writes it: four bytes a word, and a zero behind the last one.
+fn name_words(name: str) -> Vec<u32> {
+    let bytes = Vec.filled((name.len() / 4 + 1) * 4, 0u8)
+    for at in 0..name.len() { bytes[at] = name.byte(at) }
+    [std.bytes.load_u32_le(bytes, at * 4) for at in 0..bytes.len() / 4]
+}
+
 /// The module with all changes.
 fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
     let from: view Spirv = edit.from
@@ -183,18 +192,19 @@ fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
     let (in_types, in_code, in_block, begun, imported) = (false, false, false, false, edit.had_glsl || edit.glsl == 0)
     // Whether the variables of the function at `function` are through.
     let (function, named): (u64, bool) = (0, false)
+    let extended = false
     for capability in edit.capabilities { put(mut out, CAPABILITY, [capability]) }
     for i in 0..from.count() {
         let words = from.at(i)
         let opcode = words[0] & 0xffff
-        // Extensions are named behind the capabilities and before the memory model.
+        if !extended && opcode != CAPABILITY {
+            for name in edit.extensions { put(mut out, 10, name_words(name)) }
+            extended = true
+        }
+        // Libraries of instructions are named before the memory model.
         if !imported && opcode == 14 {
             let named = [edit.glsl].to_vec()
-            for at in 0..GLSL.len() / 4 + 1 {
-                let word: u32 = 0
-                for k in 0..4u64 { if at * 4 + k < GLSL.len() { word = word | GLSL.byte(at * 4 + k).to_u32() << (8 * k).to_u32() } }
-                named.push(word)
-            }
+            for word in name_words(GLSL) { named.push(word) }
             put(mut out, EXTENSION_IMPORT, named)
             imported = true
         }

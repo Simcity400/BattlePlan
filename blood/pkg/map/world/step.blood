@@ -70,9 +70,11 @@ pub enum Step {
     Intel
     /// Which sounds play over the map. Unit M14.
     Sounds
+    /// Which shader files are others than the plain game's. Nothing is drawn with it. Unit M1.
+    Audit
 }
 
-pub const STEPS: u64 = 32
+pub const STEPS: u64 = 33
 
 pub fn Step.of(at: u64) -> Step { std.arena.Ordinal.of(at) }
 
@@ -113,13 +115,14 @@ pub fn Step.name(step: Step) -> str {
         .Raids => "raid content"
         .Intel => "intelligence"
         .Sounds => "map sounds"
+        .Audit => "shader report"
     }
 }
 
 /// Whether the map is not drawn at all when this part cannot be read. A map without another part says so, and shows the rest.
 pub fn Step.is_needed(step: Step) -> bool {
     match step {
-        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Strikes | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds => false
+        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Strikes | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds | .Audit => false
         _ => true
     }
 }

@@ -129,30 +129,30 @@ test "a block is read through one pointer that is taken where the stage begins" 
 test "a sampler's bias is handed over with every reading" {
     provide { sys.maths.C } {
         let plain = Spirv.read(picture())?
-        assert plain.clone().sampled(slots(), sampler(0.0, .Clamp, .Linear), 0)?.to_bytes() == picture()
-        let moved = plain.clone().sampled(slots(), sampler(-0.4, .Clamp, .Linear), 0)?
+        assert plain.clone().sampled(slots(), sampler(0.0, .Clamp, .Linear), 0, false)?.to_bytes() == picture()
+        let moved = plain.clone().sampled(slots(), sampler(-0.4, .Clamp, .Linear), 0, false)?
         let words = first_of(moved, SAMPLE)
         assert words[5] == BIAS && moved.making(words[6])[3] == (-0.4f32).to_bits()
-        assert (try plain.clone().sampled([], sampler(0.0, .Clamp, .Linear), 0)) is .Err(_) && (try plain.clone().sampled(slots(), [], 0)) is .Err(_)
+        assert (try plain.clone().sampled([], sampler(0.0, .Clamp, .Linear), 0, false)) is .Err(_) && (try plain.clone().sampled(slots(), [], 0, false)) is .Err(_)
     }
 }
 
 test "a picture that is mirrored once takes its level from the place before it is folded" {
     provide { sys.maths.C } {
-        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Linear), 0)?
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Linear), 0, false)?
         let words = first_of(made, SAMPLE_EXPLICIT)
         assert words[5] == GRADIENT && opcodes(made).contains(213) && opcodes(made).contains(214) && !opcodes(made).contains(SAMPLE)
-        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Anisotropic), 0)) is .Err(_)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Anisotropic), 0, false)) is .Err(_)
     }
 }
 
 test "a picture the card won't filter is read texel by texel" {
     provide { sys.maths.C } {
-        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Border, .Linear), 2)?
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Border, .Linear), 2, false)?
         let own = opcodes(made)
         own.retain { opcode => opcode == SAMPLE || opcode == SAMPLE_EXPLICIT || opcode == FETCH }
         assert own == Vec.filled(8, FETCH)
-        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Clamp, .Anisotropic), 2)) is .Err(_)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Clamp, .Anisotropic), 2, false)) is .Err(_)
     }
 }
 

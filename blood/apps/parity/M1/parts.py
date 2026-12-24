@@ -37,6 +37,7 @@ PARTS = [
  ("Raids", "map.raids.Raids", "M22", True, "raid content", "Raids, their icons and windows, and the icons of operatives."),
  ("Intel", "map.layers.infrastructure.IntelCells", "M14", True, "intelligence", "Which provinces lie in which cell of the fog of war."),
  ("Sounds", "map.layers.infrastructure.SoundBank", "M14", False, "map sounds", "Which sounds play over the map."),
+ ("Audit", "map.world.ShaderAudit", "M1", False, "shader report", "Which shader files are others than the plain game's. Nothing is drawn with it."),
 ]
 def snake(name):
     return "".join("_" + c.lower() if c.isupper() else c for c in name).lstrip("_")
@@ -57,14 +58,14 @@ write(ROOT / "world/step.blood", "\n".join(o) + "\n")
 p = ['/// The still parts of the map, each once or not at all. `blood/apps/parity/M1/parts.py` wrote this file.', 'namespace map.world', '',
  '/// One list for each part. It holds the part once it is read, as the results of the layers do (`map.layers.run.LayerOut`).', 'pub struct Parts {']
 p += [f"    pub {snake(c)}: Vec<{t}>" for c, t, *_ in PARTS]
-p += ['    /// Why a part is not there, by its step. None for one that is there, or still being read.', '    faults: Vec<Option<str>>', '    /// How often a part arrived or turned out to be unreadable.', '    version: u64', '}', '', 'pub fn Parts.nothing() -> Parts {', '    Parts {']
-p += [f"        {snake(c)}: []" for c, *_ in PARTS] + ['        faults: Vec.from_fn(STEPS, { _ => Option.None }), version: 0', '    }', '}', '']
+p += ['    /// Why a part is not there, by its step. None for one that is there, or still being read.', '    faults: Vec<Option<str>>', '    /// What each part says of what it left out, by its step.', '    notes: Vec<Vec<str>>', '    /// How often a part arrived or turned out to be unreadable.', '    version: u64', '}', '', 'pub fn Parts.nothing() -> Parts {', '    Parts {']
+p += [f"        {snake(c)}: []" for c, *_ in PARTS] + ['        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: 0', '    }', '}', '']
 p += ['/// Whether the part is there.', 'pub fn Parts.holds(parts: Parts, step: Step) -> bool {', '    match step {']
 p += [f"        .{c} => !parts.{snake(c)}.is_empty()" for c, *_ in PARTS] + ['    }', '}', '']
-p += ['/// Reads one part, on whichever thread this is.', 'fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads) -> Parts needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {', '    let out = Parts.nothing()', '    match step {']
-p += [f"        .{c} => out.{snake(c)}.push({t}.load(given, mut uploads)?)" for c, t, *_ in PARTS] + ['    }', '    out', '}', '']
-p += ['/// The shaders that the part needs for the first picture.', 'fn Step.programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk> {', '    match step {']
-p += [f"        .{c} => {t}.programs(ask)" for c, t, *_ in PARTS] + ['    }', '}', '']
+p += ['/// Reads one part, on whichever thread this is.', 'fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {', '    let out = Parts.nothing()', '    match step {']
+p += [f"        .{c} => out.{snake(c)}.push({t}.load(given, mut uploads, mut notes)?)" for c, t, *_ in PARTS] + ['    }', '    out', '}', '']
+p += ['/// The shaders that the part needs for the first picture.', 'fn Step.programs(step: Step, given: LoadGiven) -> Vec<ProgramAsk> needs { Loading } fails { content.Failure } {', '    match step {']
+p += [f"        .{c} => {t}.programs(given)?" for c, t, *_ in PARTS] + ['    }', '}', '']
 p += ['/// Puts a part that was read into its place.', 'fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {', '    match step {']
 p += [f"        .{c} => parts.{snake(c)} = move made.{snake(c)}" for c, *_ in PARTS] + ['    }', '}', '']
 p += ["/// Gives back what the parts hold on the card.", 'pub fn Parts.release(parts: Parts) needs { wgpu.Gpu } {']
@@ -83,10 +84,10 @@ namespace {ns}
 /// What it holds of the game's files, and on the card.
 pub struct {typ} {{}}
 
-pub fn {typ}.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> {typ} needs {{ map.world.Loading }} fails {{ content.Failure, shade.ShaderFault, wgpu.CardFault }} {{ sys.missing() }}
+pub fn {typ}.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> {typ} needs {{ map.world.Loading }} fails {{ content.Failure, shade.ShaderFault, wgpu.CardFault }} {{ sys.missing() }}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn {typ}.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> {{ [] }}
+pub fn {typ}.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs {{ map.world.Loading }} fails {{ content.Failure }} {{ [] }}
 
 /// Gives back what it holds on the card.
 pub fn {typ}.release(part: {typ}) needs {{ wgpu.Gpu }} {{ sys.missing() }}

@@ -132,7 +132,7 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
 
 /// The last hour in which a row of a log was born or changed later. In the middle of a block of later changes that is the hour itself:
 /// the directory says only where the block begins and ends.
-priv fn log_since(table: record.file.TableDirectory, born: [i32], hour: i32) -> i32 {
+fn log_since(table: record.file.TableDirectory, born: [i32], hour: i32) -> i32 {
     let since = std.i32.MIN
     for one in born { since = std.num.max(since, one) }
     for block in table.amendments { if block.first <= hour { since = std.num.max(since, std.num.min(block.last, hour)) } }
