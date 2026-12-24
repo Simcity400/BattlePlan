@@ -115,6 +115,10 @@ test "a foreign state, diplomacy or relation is refused" {
         (made.with_32(0x6000 + engine.world.State.ID.offset, 8), "resistance state id differs from slot")
     ] { assert engine.country.why(try hovered(broken)) == reason }
     assert engine.country.why(try hovered(made.without(OWN + RESISTANCE_ACTIVE.offset, 1))) == "resistance active byte unreadable"
+    // Both countries are asked for their diplomacy before either is looked at.
+    let foreign = made.with_64(CONTROLLER_DIPLOMACY, 0)
+    assert engine.country.why(try hovered(foreign)) == "occupation hover diplomacy identity mismatch"
+    assert engine.country.why(try hovered(foreign.without(OCCUPIED_AT + engine.country.Country.DIPLOMACY_STATUS.offset, 8))) == "occupation hover field unreadable"
 }
 
 test "resistance keeps whole numbers and the game's own flag" {

@@ -1,6 +1,7 @@
 #![allow(warnings)]
 #[macro_use]
 mod line;
+mod aimed;
 mod made;
 mod pages;
 mod projects;
@@ -45,7 +46,7 @@ fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } |
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
 
-struct Damaged<'a, M: Memory> { inner: &'a M, seed: u64, rate: u64 }
+struct Damaged<'a, M: Memory> { inner: &'a M, seed: u64, rate: u64, aims: &'a [u64] }
 
 fn mixed(word: u64, seed: u64) -> u64 {
     let mut h = word ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -61,9 +62,10 @@ impl<M: Memory> Memory for Damaged<'_, M> {
         if end < from { return false }
         if self.seed == 0 { return self.inner.copy(address, to) }
         let mut changes = Vec::new();
-        for word in from / 8..=(end - 1) / 8 {
+        let words = from / 8..=(end - 1) / 8;
+        let hit: Vec<u64> = if self.rate == 0 { self.aims.iter().copied().filter(|word| words.contains(word)).collect() } else { words.filter(|&word| mixed(word, self.seed) % self.rate == 0).collect() };
+        for word in hit {
             let h = mixed(word, self.seed);
-            if h % self.rate != 0 { continue }
             let (keep, set) = match (h >> 32) % 8 {
                 0 | 1 => return false,
                 2 => (0, 0),
@@ -320,11 +322,17 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let every = countries(memory, base, state);
     let armies = divisions(memory, &every);
     line!(out, "countries", every.len(), armies.len());
+    aimed::group(0);
     research(memory, base, state, &every, out);
+    aimed::group(1);
     training(memory, base, state, &every, &armies, out);
+    aimed::group(2);
     projects::projects(memory, base, state, &every, out);
+    aimed::group(3);
     projects::occupation(memory, base, state, &every, out);
+    aimed::group(4);
     projects::characters(memory, base, state, out);
+    aimed::group(5);
     projects::visibility(memory, base, state, &armies, out);
 }
 
@@ -352,7 +360,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let state = step.long(0) as usize;
         if games == 0 {
             let mut text = format!("hour {}\n", step.hour);
-            hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, &mut text);
+            hour(&Damaged { inner: &memory, seed: 0, rate, aims: &[] }, base, state, &mut text);
             to.write_all(text.as_bytes())?;
         }
         for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((captured, hole)); }
@@ -362,9 +370,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let edits = made::make(&memory, base, state, game, &countries(&memory, base, state));
                 std::fs::write(beside.with_extension(game.to_string()), made::write(&edits))?;
                 let edited = made::Edited { inner: &memory, edits };
+                let mut aims = Vec::new();
+                if rate == 0 {
+                    let watched = aimed::Watched::new(&edited);
+                    hour(&Damaged { inner: &watched, seed: 0, rate, aims: &[] }, base, state, &mut String::new());
+                    aims = (1..=seeds).map(|seed| watched.aims(seed)).collect();
+                    let lines: Vec<String> = aims.iter().map(|words| words.iter().map(u64::to_string).collect::<Vec<_>>().join(" ") + "\n").collect();
+                    std::fs::write(beside.with_file_name(format!("aims.{game}")), lines.concat())?;
+                }
                 for seed in 0..=seeds {
                     let mut text = format!("seed {}\n", game * 1_000 + seed);
-                    hour(&Damaged { inner: &edited, seed, rate }, base, state, &mut text);
+                    let aims = (seed as usize).checked_sub(1).and_then(|at| aims.get(at)).map_or(&[][..], Vec::as_slice);
+                    hour(&Damaged { inner: &edited, seed, rate, aims }, base, state, &mut text);
                     to.write_all(text.as_bytes())?;
                 }
                 memory.told.borrow_mut().holes.clear();
@@ -372,7 +389,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             if games != 0 { break }
             for seed in 1..=seeds {
                 let mut text = format!("seed {seed}\n");
-                hour(&Damaged { inner: &memory, seed, rate }, base, state, &mut text);
+                hour(&Damaged { inner: &memory, seed, rate, aims: &[] }, base, state, &mut text);
                 to.write_all(text.as_bytes())?;
                 memory.told.borrow_mut().holes.clear();
             }
