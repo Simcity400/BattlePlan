@@ -133,6 +133,8 @@ pub struct Batch {
     tracks: Vec<Track> = []
     /// Rises whenever the batch is filled anew.
     pub painting: u64 = 0
+    /// Rises whenever a free camera looks at it anew.
+    presented: u64 = 0
 }
 
 pub fn Batch.new() -> Batch { Batch { numbers: Map.new() } }

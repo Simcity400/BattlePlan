@@ -224,7 +224,8 @@ priv fn free_covered(placed: map.base.Camera, matrix: [[f32; 4]; 4], camera: map
         let along = (direction[0] * forward[0] + direction[1] * forward[1] + direction[2] * forward[2]).max(1e-3f32)
         let near = if elevated { (eye[1] - FREE_ICON_MAX_Y).max(near_plane) } else { near_plane / along }
         let far = camera.object_range().max(near + 1.0f32)
-        for distance in [near, far] {
+        let ends: [f32; 2] = [near, far]
+        for distance in ends {
             let world: [f32; 3] = [eye[0] + direction[0] * distance, eye[1] + direction[1] * distance, eye[2] + direction[2] * distance]
             if half > 0.0f32 && ((world[0] - placed.center[0]).abs() >= half || (world[0] - camera.center[0]).abs() >= half) { return .None }
             let w = world[0] * matrix[0][3] + world[1] * matrix[1][3] + world[2] * matrix[2][3] + matrix[3][3]

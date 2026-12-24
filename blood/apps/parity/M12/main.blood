@@ -4,6 +4,7 @@
 /// `parity_m12 flags GAME USER CACHE OUT RUST DXC`     the flags that RUST asks for, one after the other.
 /// `parity_m12 moves GAME USER CACHE OUT RUST DXC`     icons under cameras that move, tooltips, and the time that a picture shows.
 /// `parity_m12 views GAME USER CACHE OUT RUST DXC`     tooltips, windows over the map and places under the pointer.
+/// `parity_m12 drag GAME USER CACHE OUT RUST DXC`     how often a frame of a drag over the pictures of RUST asks for memory.
 /// `parity_m12 pictures GAME USER CACHE OUT RUST DXC [FOLDER]`  the pictures of RUST, drawn on the card. FOLDER gets their pixels.
 namespace parity_m12
 
@@ -82,7 +83,12 @@ priv fn cases(mount: content.layers.Mount, args: Vec<str>, shaders: shade.Store,
             content.Failure { why, .. } => fail Broken { why }
             Broken { why } => fail Broken { why }
         }
-        "pictures" => pictures(given, lines, if args.len() > 7 { .Some(args[7].clone()) } else { .None }, mut out)?
+        "pictures" => pictures(given, lines, if args.len() > 7 { .Some(args[7].clone()) } else { .None }, .None, mut out)?
+        "drag" => {
+            let rules = content.defines.read(given.layers) catch { content.Failure { why, .. } => fail Broken { why } }
+            let defines = map.base.MapDefines.load(rules, map.base.stored_tilt(23.0f32)) catch { content.Failure { why, .. } => fail Broken { why } }
+            pictures(given, lines, .None, .Some(map.base.Camera { center: [1500.0, 900.0], height: 400.0, map: map.base.MapSize { width: given.map_size[0], height: given.map_size[1] }, defines, pose: .Map }), mut out)?
+        }
         _ => fail Broken { why: "what is ${args[0]}?" }
     }
 }

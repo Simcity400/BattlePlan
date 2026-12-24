@@ -230,7 +230,8 @@ priv fn Painter.bind_constants(mut painter: Painter, card: wgpu.Card) needs { wg
         let at: u64 = match stroke.kind { .Joined { pen, .. } | .Single { pen, .. } => pen.to_u64(), _ => continue }
         let pen: view Pen = painter.pens.all[at]
         if pen.bound == painter.rooms && pen.constants is .Some(_) { continue }
-        let .Ok(pass) = pen.made else { continue }
+        if pen.made.is_empty() { continue }
+        let pass: view shade.Pass = pen.made[0]
         let entries: Vec<wgpu.Entry> = []
         for k in 0..pass.blocks.len() {
             let block: view shade.PassBlock = pass.blocks[k]
@@ -325,7 +326,8 @@ priv fn Painter.strokes_onto(painter: Painter, mut pass: wgpu.RenderPass, onto: 
         match stroke.kind {
             .Joined { pen, shelf } => {
                 let own: view Pen = painter.pens.all[pen.to_u64()]
-                let .Ok(made) = own.made else { continue }
+                if own.made.is_empty() { continue }
+                let made: view shade.Pass = own.made[0]
                 let .Some(buffer) = painter.corner_room.buffer else { continue }
                 if !(last is .Some(.Joined { pen: before, .. }) && before == pen) {
                     pass.set_pipeline(made.pipeline)
@@ -338,7 +340,8 @@ priv fn Painter.strokes_onto(painter: Painter, mut pass: wgpu.RenderPass, onto: 
             }
             .Single { pen, shelf, offsets } => {
                 let own: view Pen = painter.pens.all[pen.to_u64()]
-                let .Ok(made) = own.made else { continue }
+                if own.made.is_empty() { continue }
+                let made: view shade.Pass = own.made[0]
                 let .Some(buffer) = painter.corner_room.buffer else { continue }
                 pass.set_pipeline(made.pipeline)
                 if own.constants is .Some(group) { pass.set_group(0, group, offsets[..made.blocks.len()]) }

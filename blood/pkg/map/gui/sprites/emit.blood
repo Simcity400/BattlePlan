@@ -237,7 +237,8 @@ priv fn Batch.put_vertex(mut batch: Batch, at: [f32; 3], uv: [f32; 2], has_color
     for value in uv { batch.vertices.push_u32_le(value.to_bits()) }
     if has_colors {
         // Blue comes first.
-        for k in [2u64, 1u64, 0u64, 3u64] { batch.vertices.push((colors.color[k] * 255.0f32).to_u8()) }
+        let order: [u64; 4] = [2, 1, 0, 3]
+        for k in order { batch.vertices.push((colors.color[k] * 255.0f32).to_u8()) }
         batch.vertices.push_u32_le(colors.border)
     }
 }
@@ -288,8 +289,10 @@ priv fn Batch.paint_fan(mut batch: Batch, brush: Brush, art: Art, sprite: map.gu
             step += 1
             let angle = step.to_f32() * 6.283_185_5f32 / 100.0f32 + rotation
             let next = [sys.maths.C.cos(angle), sys.maths.C.sin(angle)]
-            for point in [before, [0.0f32, 0.0f32], next] {
-                for value in [point[0] * radius[0], point[1] * radius[1], point[0], point[1], sector.to_f32(), 0.0f32] { batch.vertices.push_u32_le(value.to_bits()) }
+            let points: [[f32; 2]; 3] = [before, [0.0, 0.0], next]
+            for point in points {
+                let words: [f32; 6] = [point[0] * radius[0], point[1] * radius[1], point[0], point[1], sector.to_f32(), 0.0]
+                for value in words { batch.vertices.push_u32_le(value.to_bits()) }
             }
             before = next
         }
@@ -381,7 +384,8 @@ pub fn line_chart(effect: map.gui.files.EffectId, technique: map.gui.files.Techn
     let first = batch.vertices.len()
     for at in 0..points.len() - 1 {
         let (here, next) = (at.to_i32().to_i16(), at.to_i32().to_i16() + 1)
-        for record in [[next, -1i16, 1i16, 0i16], [here, 1i16, 1i16, 0i16], [here, 1i16, -1i16, 0i16], [next, -1i16, 1i16, 0i16], [next, -1i16, -1i16, 0i16], [here, 1i16, 1i16, 0i16]] {
+        let corners: [[i16; 4]; 6] = [[next, -1, 1, 0], [here, 1, 1, 0], [here, 1, -1, 0], [next, -1, 1, 0], [next, -1, -1, 0], [here, 1, 1, 0]]
+        for record in corners {
             for value in record {
                 let bits = value.to_u16()
                 batch.vertices.push(bits.to_u8())

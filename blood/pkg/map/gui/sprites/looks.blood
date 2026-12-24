@@ -74,6 +74,7 @@ pub struct Seen { pub camera: map.base.Camera, pub viewport: [u32; 2], pub ui_sc
 pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys.maths.C } {
     looks.icons.clear()
     looks.is_empty = true
+    batch.presented += 1
     if !seen.camera.is_free() {
         for at in 0..batch.quads.len() { if batch.quads[at].hidden || batch.quads[at].present is .Some(_) { batch.quads[at] = Quad { present: .None, hidden: false, ..batch.quads[at] } } }
         return

@@ -63,7 +63,9 @@ struct Pen {
     way: u32
     onto: Onto
     bare: bool
-    made: Result<shade.Pass, str>
+    /// One, or none with the fault.
+    made: Vec<shade.Pass> = []
+    fault: Option<str> = .None
     /// Many sprites go into one draw.
     joins: bool
     /// Drawn as a strip, by a pipeline that joins nothing.
@@ -114,9 +116,9 @@ fn Pens.pen(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, art: Art, way
 }
 
 priv fn Pens.make(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, own: Way, way: u32, onto: Onto, bare: bool, strip: bool) -> Pen needs { wgpu.Gpu, sys.maths.C } {
-    let out = Pen { way, onto, bare, made: .Err(""), joins: false, strip, areas: [], shelf: 0 }
+    let out = Pen { way, onto, bare, joins: false, strip, areas: [], shelf: 0 }
     let .Ok(held) = own.made else {
-        if own.made is .Err(why) { out.made = .Err(why.clone()) }
+        if own.made is .Err(why) { out.fault = .Some(why.clone()) }
         return out
     }
     let drawable: view Drawable = held.view()
@@ -130,12 +132,12 @@ priv fn Pens.make(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, own: Wa
         made = try passes.pass(card, drawable.compiled, drawable.state, ask)
     }
     match move made {
-        .Err(fault) => { out.made = .Err(fault.why) }
+        .Err(fault) => out.fault = .Some(fault.why)
         .Ok(pass) => {
             out.joins = ask.sprites
             for block in pass.blocks { out.areas.push(if out.joins { pens.area(block.stride ?? block.size) } else { 0 }) }
             out.shelf = pens.shelf(pass.textures)
-            out.made = .Ok(pass)
+            out.made.push(pass)
         }
     }
     out
