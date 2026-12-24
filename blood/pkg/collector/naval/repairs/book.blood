@@ -50,6 +50,9 @@ fn Book.tell<R: record.rows.Row + std.Clone + std.Storable>(mut book: Book<R>, t
 }
 fn Book.missed<R>(mut book: Book<R>, table: record.tables.Table, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<R> { book.keys.missed(table, stretch.at(table, at.hour), at.is_forced, why) }
 
+/// Pushes those that aren't there yet.
+fn push_new(more: [u64], mut all: Vec<u64>) { for one in more { if !all.contains(one) { all.push(one) } } }
+
 /// Whether the walk came across the same things in the same order as an hour ago, so that nobody has to be looked up. `next` is the one that most likely comes now.
 fn is_expected<T: std.Eq>(before: [T], mut next: u64, now: T) -> bool {
     if next < before.len() && before[next] == now {

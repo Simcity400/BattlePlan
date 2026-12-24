@@ -1,6 +1,15 @@
 /// The hooks behind the repairs (Rust: `collector-naval-management`, `changes.rs` and `changes/sites.rs`). 48 of them stand in the middle of a function, right before the game stores a setting, and say which object it belongs to
 /// by a register. The other 20 are functions that change an object as a whole.
+///
+/// **The 48 tell an event and touch no watch.** Nobody hooks the functions around them as writers, and the core ends a recording in which a place that marks is met outside of one. Their lines are LOOKS lines, and such a line may
+/// not touch a watch. Rust's 48 mark without that proof.
+///
+/// **What makes up for it.** The game stores only after the callback is over, so a capture may begin in between and still read the old setting. Whoever is named is therefore read in the hour of the event and once more in the next
+/// one. Only a thread that stands still between the two for a whole hour of the game would escape that.
 namespace collector.naval.repairs
+
+/// The families whose events both parts play. Whatever a method says goes into the two watches.
+pub const HEARS: [collector.timing.Family; 1] = [.NavalManagementChanges]
 
 /// Countries (by the country, its production or its navy), fleets, task forces with their two lists of wanted ships and that of their detachments, ships and lines of production: each by its address. One that is deleted is told
 /// of by the odd number behind it.
@@ -19,14 +28,40 @@ fn close() needs { collector.timing.Marking } {
     BASES.close()
 }
 
-/// The object in this register, or the part of it that begins `inside` bytes further on.
-priv fn force_changes(notice: collector.core.Notice, register: collector.core.Register, inside: u64) needs { collector.timing.Marking } { FORCES.touch_also(notice.register(register).wrapping_add(inside)) }
-priv fn base_changes(notice: collector.core.Notice, register: collector.core.Register) needs { collector.timing.Marking } { BASES.touch_also(notice.register(register)) }
+/// The first number of an event: which of the two parts keeps the object. The second is its address, as in the watches.
+const OF_FORCES: u64 = 1
+const OF_BASES: u64 = 2
 
-/// The game is about to store `value` in the object, `width` bytes at `offset`. Many of these places are passed for every navy and base at every hour and mostly store what is there already: then nobody is touched.
-priv fn stores(watch: collector.timing.Watch, object: u64, offset: u64, width: u64, value: u64) needs { collector.observe.changes.Touching } {
+/// Whom the events name for a part, each once and rising. One of another world is found nowhere, or is read without need.
+fn named_in(events: [collector.core.Event], part: u64) -> Vec<u64> {
+    let objects: Vec<u64> = []
+    for event in events {
+        if event.fields[0] == part && collector.timing.Hook.of(event.hook).family() == HEARS[0] { objects.push(event.fields[1]) }
+    }
+    objects.sort()
+    objects.dedup()
+    objects
+}
+
+/// The object in this register, or the part of it that begins `inside` bytes further on.
+priv fn force_changes(mut notice: collector.core.Notice, register: collector.core.Register, inside: u64) {
+    let object = notice.register(register).wrapping_add(inside)
+    notice.call.report([OF_FORCES, object, 0, 0, 0, 0])
+}
+priv fn base_changes(mut notice: collector.core.Notice, register: collector.core.Register) {
+    let object = notice.register(register)
+    notice.call.report([OF_BASES, object, 0, 0, 0, 0])
+}
+
+/// The game is about to store what is in the register `from` in the object, `width` bytes at `offset`. Many of these places are passed for every navy and base at every hour and mostly store what is there already: then nobody is told.
+priv fn stores(mut notice: collector.core.Notice, part: u64, register: collector.core.Register, offset: u64, width: u64, from: collector.core.Register) needs { engine.memory.Memory } {
+    let value = notice.register(from)
+    stores_number(mut notice, part, register, offset, width, value)
+}
+priv fn stores_number(mut notice: collector.core.Notice, part: u64, register: collector.core.Register, offset: u64, width: u64, value: u64) needs { engine.memory.Memory } {
+    let object = notice.register(register)
     let stored = if width == 8 { value } else { value & ((1u64 << (width * 8)) - 1) }
-    if engine.memory.Memory.word(object.wrapping_add(offset), width) != .Some(stored) { watch.touch_also(object) }
+    if engine.memory.Memory.word(object.wrapping_add(offset), width) != .Some(stored) { notice.call.report([part, object, 0, 0, 0, 0]) }
 }
 
 /// Where a task force keeps its detachments and the first list of wanted ships.
@@ -39,54 +74,54 @@ priv const MOST_DOCKYARDS: u64 = 0x1a0
 priv const USED_DOCKYARDS: u64 = 0x1a4
 priv const UNLIMITED: u64 = 0xffff_ffff
 
-pub fn repair_child_insert_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, CHILDREN); true }
-pub fn repair_child_remove_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, CHILDREN); true }
-pub fn repair_child_clear_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .R13, CHILDREN); true }
-pub fn rejoin_assign_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn rejoin_complete_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, 0); true }
-pub fn task_activity_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn clear_queued_design_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn attach_reinforcement_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rsi, 0); true }
-pub fn promote_refit_design_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, 0); true }
-pub fn queue_refit_design_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rax, 0); true }
-pub fn queue_repair_refit_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .R15, 0); true }
-pub fn reinforcement_setting_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rcx), REINFORCEMENT, 1, notice.register(.Rdx)); true }
-pub fn repair_order_begin_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn repair_order_other_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rax, 0); true }
-pub fn move_repair_order_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn cancel_repair_order_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn repair_policy_command_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, 0); true }
-pub fn repair_split_command_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, 0); true }
-pub fn copy_task_policy_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn ai_composition_choice_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, 0); true }
-pub fn fleet_homebase_policy_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rcx, 0); true }
-pub fn ship_refit_assign_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rcx, 0); true }
-pub fn ship_refit_complete_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn ship_refit_return_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rcx, 0); true }
-pub fn repair_factory_command_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbx), FACTORIES, 4, notice.register(.R12)); true }
-pub fn repair_factory_setting_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rcx), FACTORIES, 4, notice.register(.Rdx)); true }
-pub fn repair_factory_clamp_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbp), FACTORIES, 4, notice.register(.Rcx)); true }
-pub fn repair_factory_setting_clamp_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.R11), FACTORIES, 4, notice.register(.Rcx)); true }
-pub fn repair_dockyard_setting_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rcx), MOST_DOCKYARDS, 4, notice.register(.Rdx)); true }
-pub fn repair_dockyard_command_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.R14), MOST_DOCKYARDS, 4, notice.register(.Rax)); true }
-pub fn repair_dockyard_clamp_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.R14), MOST_DOCKYARDS, 4, notice.register(.Rcx)); true }
-pub fn repair_dockyards_used_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.R14), USED_DOCKYARDS, 4, notice.register(.R12)); true }
-pub fn navy_reset_used_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbx), USED_DOCKYARDS, 4, notice.register(.R14)); true }
-pub fn navy_reset_budget_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbx), MOST_DOCKYARDS, 4, UNLIMITED); true }
-pub fn navy_rebuild_used_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbx), USED_DOCKYARDS, 4, notice.register(.Rbp)); true }
-pub fn navy_rebuild_budget_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbx), MOST_DOCKYARDS, 4, UNLIMITED); true }
-pub fn base_repair_priority_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(BASES, notice.register(.Rcx), 0x20, 4, notice.register(.Rdx)); true }
-pub fn base_repair_allocation_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(BASES, notice.register(.Rdx), 0x1c, 4, notice.register(.Rax)); true }
-pub fn base_queue_prune_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { base_changes(notice, .R15); true }
-pub fn base_queue_insert_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { base_changes(notice, .Rbp); true }
-pub fn base_queue_arrival_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { base_changes(notice, .Rbp); true }
-pub fn base_queue_bulk_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { base_changes(notice, .Rbp); true }
-pub fn composition_attach_clear_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rsi, REQUIREMENTS); true }
-pub fn composition_detach_clear_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rdi, REQUIREMENTS); true }
-pub fn refit_production_add_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { stores(FORCES, notice.register(.Rbx), engine.parts.ProductionLine.PRODUCED.offset, 8, notice.register(.Rdi)); true }
-pub fn refit_production_complete_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rbx, 0); true }
-pub fn refit_progress_damage_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .Rcx, 0); true }
-pub fn refit_progress_refresh_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { force_changes(notice, .R14, 0); true }
+pub fn repair_child_insert_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, CHILDREN); true }
+pub fn repair_child_remove_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, CHILDREN); true }
+pub fn repair_child_clear_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .R13, CHILDREN); true }
+pub fn rejoin_assign_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn rejoin_complete_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, 0); true }
+pub fn task_activity_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn clear_queued_design_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn attach_reinforcement_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rsi, 0); true }
+pub fn promote_refit_design_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, 0); true }
+pub fn queue_refit_design_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rax, 0); true }
+pub fn queue_repair_refit_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .R15, 0); true }
+pub fn reinforcement_setting_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rcx, REINFORCEMENT, 1, .Rdx); true }
+pub fn repair_order_begin_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn repair_order_other_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rax, 0); true }
+pub fn move_repair_order_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn cancel_repair_order_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn repair_policy_command_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, 0); true }
+pub fn repair_split_command_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, 0); true }
+pub fn copy_task_policy_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn ai_composition_choice_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, 0); true }
+pub fn fleet_homebase_policy_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rcx, 0); true }
+pub fn ship_refit_assign_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rcx, 0); true }
+pub fn ship_refit_complete_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn ship_refit_return_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rcx, 0); true }
+pub fn repair_factory_command_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rbx, FACTORIES, 4, .R12); true }
+pub fn repair_factory_setting_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rcx, FACTORIES, 4, .Rdx); true }
+pub fn repair_factory_clamp_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rbp, FACTORIES, 4, .Rcx); true }
+pub fn repair_factory_setting_clamp_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .R11, FACTORIES, 4, .Rcx); true }
+pub fn repair_dockyard_setting_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rcx, MOST_DOCKYARDS, 4, .Rdx); true }
+pub fn repair_dockyard_command_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .R14, MOST_DOCKYARDS, 4, .Rax); true }
+pub fn repair_dockyard_clamp_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .R14, MOST_DOCKYARDS, 4, .Rcx); true }
+pub fn repair_dockyards_used_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .R14, USED_DOCKYARDS, 4, .R12); true }
+pub fn navy_reset_used_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rbx, USED_DOCKYARDS, 4, .R14); true }
+pub fn navy_reset_budget_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores_number(mut notice, OF_FORCES, .Rbx, MOST_DOCKYARDS, 4, UNLIMITED); true }
+pub fn navy_rebuild_used_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rbx, USED_DOCKYARDS, 4, .Rbp); true }
+pub fn navy_rebuild_budget_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores_number(mut notice, OF_FORCES, .Rbx, MOST_DOCKYARDS, 4, UNLIMITED); true }
+pub fn base_repair_priority_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_BASES, .Rcx, 0x20, 4, .Rdx); true }
+pub fn base_repair_allocation_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_BASES, .Rdx, 0x1c, 4, .Rax); true }
+pub fn base_queue_prune_notice(mut notice: collector.core.Notice) -> bool { base_changes(mut notice, .R15); true }
+pub fn base_queue_insert_notice(mut notice: collector.core.Notice) -> bool { base_changes(mut notice, .Rbp); true }
+pub fn base_queue_arrival_notice(mut notice: collector.core.Notice) -> bool { base_changes(mut notice, .Rbp); true }
+pub fn base_queue_bulk_notice(mut notice: collector.core.Notice) -> bool { base_changes(mut notice, .Rbp); true }
+pub fn composition_attach_clear_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rsi, REQUIREMENTS); true }
+pub fn composition_detach_clear_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rdi, REQUIREMENTS); true }
+pub fn refit_production_add_notice(mut notice: collector.core.Notice) -> bool needs { engine.memory.Memory } { stores(mut notice, OF_FORCES, .Rbx, engine.parts.ProductionLine.PRODUCED.offset, 8, .Rdi); true }
+pub fn refit_production_complete_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rbx, 0); true }
+pub fn refit_progress_damage_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .Rcx, 0); true }
+pub fn refit_progress_refresh_notice(mut notice: collector.core.Notice) -> bool { force_changes(mut notice, .R14, 0); true }
 
 /// The list of wanted ships is given by its entries, which begin 8 bytes inside it.
 priv const ENTRIES: u64 = 8
