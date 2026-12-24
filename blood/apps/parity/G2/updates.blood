@@ -105,6 +105,15 @@ priv fn act_alone(step: str, exact: bool) -> str needs { update.Updates, std.tas
             } else { let _ = try std.sys.Fs.remove(words[1]); said(.Ok("gone")) }
         }
         "wait" => { let _ = try std.tasks.sleep(std.time.millis((std.num.parse_i64(words[1]) ?? 0) * 1000)); said(.Ok("waited")) }
+        "until" => {
+            let (wanted, tries) = ("${step["until ".len()..]}", 0u64)
+            while !shown_state(update.Updates.state(), exact).contains(wanted) {
+                if tries == 1200 { return said(.Err("it never came to that")) }
+                tries += 1
+                let _ = try std.tasks.sleep(std.time.millis(50))
+            }
+            said(.Ok("reached"))
+        }
         _ => said(.Ok(shown_state(update.Updates.state(), exact)))
     }
 }

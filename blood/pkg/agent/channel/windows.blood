@@ -20,6 +20,8 @@ pub shareable extern service Windows {
     @target(os = "windows") fn free(memory: u64) -> u64 = "LocalFree"
     @target(os = "windows") fn length(text: u64) -> i32 = "lstrlenW"
     @target(os = "windows") fn copy(@ptr mut into: [u16], from: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os = "windows") fn event(security: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os = "windows") fn set(event: u64) -> i32 = "SetEvent"
 }
 
 priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
@@ -38,8 +40,18 @@ priv fn failed(code: u32) -> Broken needs { Windows, sys.errors.Native } {
     let kind: Kind = match code { 2 | 3 => .NotFound, ACCESS_DENIED => .Denied, BROKEN_PIPE | NO_DATA => .Ended, _ => .Other }
     Broken { kind, code, why: sys.errors.text(code) }
 }
-/// Nothing here has a limit or can be stopped, so only Windows ends a call.
-priv fn ended(how: sys.pipes.Ended) -> Broken needs { Windows, sys.errors.Native } { failed(if how is .Failed(code) { code } else { 0 }) }
+/// Nothing here has a limit, so either Windows ended it or a `Stopper` did.
+priv fn ended(how: sys.pipes.Ended) -> Broken needs { Windows, sys.errors.Native } { if how is .Failed(code) { failed(code) } else { stopped() } }
+
+/// The event of a `Stopper`: once set, it stays set.
+priv fn new_event() -> u64 needs { Windows, sys.errors.Native } fails { Broken } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let event = Windows.event(0, 1, 0, 0)
+    if event == 0 { fail failed(Windows.last_error()) }
+    event
+}
+priv fn set_event(event: u64) needs { Windows } { if std.os.target() is .Windows { let _ = Windows.set(event) } }
+priv fn close_event(event: u64) needs { Windows } { if std.os.target() is .Windows { let _ = Windows.close(event) } }
 
 /// Which user runs this process, as `S-1-5-..`.
 pub fn user_sid() -> str needs { Windows, sys.errors.Native } fails { Broken } {
@@ -101,9 +113,9 @@ priv fn new_line(name: str, first: bool) -> sys.pipes.End needs { Windows, sys.p
     sys.pipes.End.of(handle) catch { how => fail ended(how) }
 }
 
-priv fn bind_pipe(name: str) -> Listener needs { Windows, sys.pipes.Native, sys.errors.Native } fails { Broken } {
+priv fn bind_pipe(name: str, stopper: Stopper) -> Stream needs { Windows, sys.pipes.Native, sys.errors.Native } fails { Broken } {
     match move (try new_line(name, true)) {
-        .Ok(line) => Listener { name: name.clone(), pipe: .Some(line), socket: .None, stopped: Shared.new(Cancel.new()) }
+        .Ok(line) => Stream { pipe: .Some(line), socket: .None, stopper: .Some(stopper.share()) }
         .Err(broken) => { if broken.code == ACCESS_DENIED { fail Broken { kind: .InUse, why: "$name is already served" } }; fail broken }
     }
 }
@@ -113,7 +125,7 @@ priv fn accept_pipe(mut listener: Listener) -> Stream needs { System } fails { B
     let waiting = std.mem.replace(mut listener.pipe, .None)
     let line = if move waiting is .Some(line) { line } else { new_line(listener.name, false)? }
     loop {
-        match (try line.connect(.None)) {
+        match (try line.connect(.Some(listener.stopper.event()))) {
             .Ok(_) => { break }
             // Somebody called and hung up before we listened. The line is free again.
             .Err(.Failed(NO_DATA)) => line.disconnect()
@@ -126,10 +138,10 @@ priv fn accept_pipe(mut listener: Listener) -> Stream needs { System } fails { B
     }
     let next = (try new_line(listener.name, false)).ok()
     if move std.mem.replace(mut listener.pipe, move next) is .Some(old) { old.close() }
-    Stream { pipe: .Some(line), socket: .None }
+    Stream { pipe: .Some(line), socket: .None, stopper: .Some(listener.stopper.share()) }
 }
 
-priv fn connect_pipe(name: str, within: u64) -> Stream needs { System, std.sys.Clock } fails { Broken } {
+priv fn connect_pipe(name: str, within: u64, stopper: Option<view Stopper>) -> Stream needs { System, std.sys.Clock } fails { Broken } {
     if !(std.os.target() is .Windows) { fail Broken { kind: .Other, why: "only Windows has named pipes" } }
     let (path, deadline) = (wide(name), std.sys.Clock.now().saturating_add(within))
     loop {
@@ -137,27 +149,28 @@ priv fn connect_pipe(name: str, within: u64) -> Stream needs { System, std.sys.C
         let handle = Windows.open(path, 0xc000_0000, 7, 0, 3, 0x4011_0000, 0)
         if handle != NO_HANDLE {
             let line = sys.pipes.End.of(handle) catch { how => fail ended(how) }
-            return Stream { pipe: .Some(line), socket: .None }
+            return Stream { pipe: .Some(line), socket: .None, stopper: if stopper is .Some(stopper) { .Some(stopper.share()) } else { .None } }
         }
         let code = Windows.last_error()
         let now = std.sys.Clock.now()
         if code != PIPE_BUSY || now >= deadline { fail failed(code) }
-        let waited = try wait_for(.Line { name: name.clone(), milliseconds: std.num.clamp((deadline - now) / 1_000_000, 1, 0xffff_ffff).to_u32() })
+        let waited = try wait_for(.Line { name: name.clone(), milliseconds: std.num.clamp((deadline - now) / 1_000_000, 1, 0xffff_ffff).to_u32() }, stopper)
+        if stopper is .Some(stopper) && stopper.is_stopped() { fail stopped() }
         if waited.is_err() { fail failed(code) }
     }
 }
 
 /// What comes, or nothing when the other end has closed.
-priv fn take(pipe: sys.pipes.End, most: u64) -> Vec<u8> needs { System } fails { Broken } {
-    pipe.read(most, .None, .None) catch { how => {
+priv fn take(pipe: sys.pipes.End, most: u64, stop: Option<u64>) -> Vec<u8> needs { System } fails { Broken } {
+    pipe.read(most, stop, .None) catch { how => {
         if how == .Failed(BROKEN_PIPE) { return [] }
         fail ended(how)
     } }
 }
-priv fn give(pipe: sys.pipes.End, bytes: [u8]) needs { System } fails { Broken } {
+priv fn give(pipe: sys.pipes.End, bytes: [u8], stop: Option<u64>) needs { System } fails { Broken } {
     let at: u64 = 0
     while at < bytes.len() {
-        let went = pipe.write(bytes[at..], .None) catch { how => fail ended(how) }
+        let went = pipe.write(bytes[at..], stop, .None) catch { how => fail ended(how) }
         if went == 0 { fail Broken { kind: .Other, why: "failed to write whole buffer" } }
         at += went
     }

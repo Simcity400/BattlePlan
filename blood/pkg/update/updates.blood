@@ -93,17 +93,15 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
 
     fn state() -> State { inner.with { mut inner => inner.state.clone() } }
     fn check() -> State fails { Refused } {
-        if sys.threads.is_said(closing) { fail Refused { why: CLOSING } }
-        gate.acquire(1)
+        enter(gate, closing)?
         let done = try check_now(setup, inner, sent, closing)
         gate.release(1)
         wake.release(1)
         done?
     }
     fn download() -> State fails { Refused } {
-        if sys.threads.is_said(closing) { fail Refused { why: CLOSING } }
-        gate.acquire(1)
-        let begun = tried(sent, inner.with { mut inner => begin_download(setup, mut inner, asked) })
+        enter(gate, closing)?
+        let begun = tried(sent, closing, inner.with { mut inner => begin_download(setup, mut inner, asked) })
         gate.release(1)
         // The other app may have changed the channel. Then a check is asked for, and `poll` has to hear of it.
         if begun.is_err() { wake.release(1) }
@@ -112,9 +110,8 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
         done?
     }
     fn install() fails { Refused } {
-        if sys.threads.is_said(closing) { fail Refused { why: CLOSING } }
-        gate.acquire(1)
-        let begun = tried(sent, inner.with { mut inner => begin_install(setup, mut inner, asked) })
+        enter(gate, closing)?
+        let begun = tried(sent, closing, inner.with { mut inner => begin_install(setup, mut inner, asked) })
         gate.release(1)
         // The other app may have changed the channel. Then a check is asked for, and `poll` has to hear of it.
         if begun.is_err() { wake.release(1) }
@@ -124,7 +121,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     }
     fn set_channel(channel: Channel) -> State fails { Refused } {
         let (done, state) = inner.with { mut inner => let done = choose(setup, mut inner, channel); (done, snapshot(mut inner)) }
-        emit(sent, state)
+        emit(sent, closing, state)
         done?
     }
     fn poll() {
@@ -134,7 +131,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
             let now = std.sys.Clock.now()
             if now >= next || asked.swap(false, std.sync.Ordering.AcqRel) {
                 next = now + CHECK_EVERY
-                gate.acquire(1)
+                if (try enter(gate, closing)).is_err() { return }
                 let done = try check_now(setup, inner, sent, closing)
                 gate.release(1)
                 if done is .Err(Refused { why }) && !sys.threads.is_said(closing) { std.sys.Stdio.eprintln(why) }
@@ -155,6 +152,15 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     }
 }
 
+/// Waits until no check runs. The gate is open again when this refuses.
+priv fn enter(gate: std.sync.Semaphore, closing: Mutex<sys.threads.Stop>) fails { Refused } {
+    gate.acquire(1)
+    if sys.threads.is_said(closing) {
+        gate.release(1)
+        fail Refused { why: CLOSING }
+    }
+}
+
 /// A step of a layer may only be one plain call.
 priv fn opened(setup: Setup) -> Mutex<Inner> { Mutex.new<Inner>(first(setup)) }
 priv fn first(setup: Setup) -> Inner {
@@ -169,8 +175,9 @@ priv fn first(setup: Setup) -> Inner {
     } }
 }
 
-/// Tells the app a state, unless it knows a later one.
-priv fn emit(sent: Mutex<u64>, state: State) needs { Host } {
+/// Tells the app a state, unless it knows a later one or closes.
+priv fn emit(sent: Mutex<u64>, closing: Mutex<sys.threads.Stop>, state: State) needs { Host } {
+    if sys.threads.is_said(closing) { return }
     let news = sent.with { mut sent =>
         let newer = state.revision > sent
         if newer { sent = state.revision }
@@ -194,9 +201,9 @@ priv fn leave(inner: Mutex<Inner>) -> Refused {
     Refused { why: CLOSING }
 }
 /// Ends what ran and changed nothing.
-priv fn finish(inner: Mutex<Inner>, sent: Mutex<u64>) -> State needs { Host } {
+priv fn finish(inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>) -> State needs { Host } {
     let state = inner.with { mut inner => free(mut inner); snapshot(mut inner) }
-    emit(sent, state)
+    emit(sent, stop, state)
     state
 }
 
@@ -211,9 +218,9 @@ priv fn unavailable(inner: Inner) -> Option<Refused> {
 priv struct Tried<T> { begun: Result<T, Refused>, news: Option<State> }
 
 /// Tells the app the news.
-priv fn tried<T>(sent: Mutex<u64>, move tried: Tried<T>) -> Result<T, Refused> needs { Host } {
+priv fn tried<T>(sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, move tried: Tried<T>) -> Result<T, Refused> needs { Host } {
     let Tried { begun, news } = move tried
-    if news is .Some(state) { emit(sent, state) }
+    if news is .Some(state) { emit(sent, stop, state) }
     begun
 }
 
@@ -282,8 +289,8 @@ priv fn offer(setup: Setup, stop: Mutex<sys.threads.Stop>, question: Question) -
 }
 
 priv fn check_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>) -> State needs { Outside } fails { Refused } {
-    let begun = tried(sent, inner.with { mut inner => begin_check(setup, mut inner) })
-    let .Some(question) = begun? else { return finish(inner, sent) }
+    let begun = tried(sent, stop, inner.with { mut inner => begin_check(setup, mut inner) })
+    let .Some(question) = begun? else { return finish(inner, sent, stop) }
     let channel = question.channel
     let found = try offer(setup, stop, question)
     if sys.threads.is_said(stop) { fail leave(inner) }
@@ -297,7 +304,7 @@ priv fn check_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mut
         }
         snapshot(mut inner)
     }
-    emit(sent, state)
+    emit(sent, stop, state)
     if state.error_context == .Some(.Check) { fail Refused { why: state.message ?? "" } }
     state
 }
@@ -350,7 +357,7 @@ priv fn refresh_blocked(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, sto
             Option<State>.Some(snapshot(mut inner))
         }
     }
-    if state is .Some(state) { emit(sent, state) }
+    if state is .Some(state) { emit(sent, stop, state) }
 }
 
 /// Both apps share the choice of the channel. If the other one has changed it, the offer is dropped and a new check asked for.
@@ -391,7 +398,7 @@ priv fn what_to_fetch(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Re
 }
 
 priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, fetch: Fetch) -> State needs { Outside } fails { Refused } {
-    if fetch.manual { return finish(inner, sent) }
+    if fetch.manual { return finish(inner, sent, stop) }
     let fetched = try fetched(setup, inner, sent, stop, fetch.update)
     let now: Option<str> = if fetched.is_ok() { blocked(setup, stop) } else { .None }
     if sys.threads.is_said(stop) {
@@ -417,13 +424,13 @@ priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: 
         }
         snapshot(mut inner)
     }
-    emit(sent, state)
+    emit(sent, stop, state)
     if state.error_context == .Some(.Download) { fail Refused { why: state.message ?? "" } }
     state
 }
 /// The package, checked.
 priv fn fetched(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, release: update.feed.Release) -> update.download.Fetched needs { Outside } fails { Refused } {
-    let package = update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, stop, { received, total => tell(inner, sent, received, total ?? 0) }) catch { update.download.Unfetched { why } => fail Refused { why } }
+    let package = update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, stop, { received, total => tell(inner, sent, stop, received, total ?? 0) }) catch { update.download.Unfetched { why } => fail Refused { why } }
     if (try trusted(setup, release, package)) is .Err(update.verify.Untrusted { why }) {
         package.free()
         fail Refused { why: why.clone() }
@@ -435,7 +442,7 @@ priv fn trusted(setup: Setup, release: update.feed.Release, package: update.down
     said?
 }
 /// How far a download has come. The app hears of whole percents.
-priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, received: u64, total: u64) needs { Host } {
+priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, stop: Mutex<sys.threads.Stop>, received: u64, total: u64) needs { Host } {
     if total == 0 { return }
     let percent = std.num.min(received.to_f64() * 100.0 / total.to_f64(), 100.0)
     let state: Option<State> = inner.with { mut inner =>
@@ -445,7 +452,7 @@ priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, received: u64, total: u64) n
             Option<State>.Some(snapshot(mut inner))
         } else { Option<State>.None }
     }
-    if state is .Some(state) { emit(sent, state) }
+    if state is .Some(state) { emit(sent, stop, state) }
 }
 
 priv struct Ready { package: update.download.Fetched, release: update.feed.Release }
@@ -471,7 +478,7 @@ priv fn install_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: M
     if sys.threads.is_said(stop) { fail leave(inner) }
     if in_the_way is .Some(why) {
         let state = inner.with { mut inner => free(mut inner); inner.state.install_blocked = .Some(why.clone()); snapshot(mut inner) }
-        emit(sent, state)
+        emit(sent, stop, state)
         fail Refused { why: why.clone() }
     }
     let done = try hand_over(setup, ready)
@@ -484,7 +491,7 @@ priv fn install_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, stop: M
             inner.state.message = .Some(why.clone())
             snapshot(mut inner)
         }
-        emit(sent, state)
+        emit(sent, stop, state)
         fail Refused { why: why.clone() }
     }
 }

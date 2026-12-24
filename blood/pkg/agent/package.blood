@@ -5,7 +5,7 @@ Package {
     test_caps: [.Fs, .Env, .Clock, .Scheduler, .Net]
     ffi: Ffi {
         symbols: [
-            "GetLastError", "CreateFileW", "CloseHandle", "CreateNamedPipeW", "WaitNamedPipeW", "agent_*",
+            "GetLastError", "CreateFileW", "CloseHandle", "CreateNamedPipeW", "WaitNamedPipeW", "CreateEventW", "SetEvent", "agent_*",
             "GetCurrentProcess", "GetCurrentProcessId", "OpenProcessToken", "GetTokenInformation", "ProcessIdToSessionId", "LocalFree", "lstrlenW", "RtlMoveMemory",
             "ConvertSidToStringSidW", "ConvertStringSecurityDescriptorToSecurityDescriptorW", "ConvertSecurityDescriptorToStringSecurityDescriptorW", "GetSecurityInfo",
             "close", "chmod", "fcntl", "shutdown",

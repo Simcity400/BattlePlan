@@ -76,13 +76,14 @@ pub fn End.read(end: End, most: u64, stop: Option<u64>, within: Option<u32>) -> 
     if bytes > 0 { Native.get(mut came, end.room + NOTES, bytes) }
     came
 }
-/// Sends the first `ROOM` bytes, in a pipe of messages as one, and says how many went.
-pub fn End.write(end: End, bytes: [u8], within: Option<u32>) -> u64 needs { System } fails { Ended } {
+/// Sends the first `ROOM` bytes, in a pipe of messages as one, and says how many went. What there is room for goes without waiting,
+/// also when `stop` is set.
+pub fn End.write(end: End, bytes: [u8], stop: Option<u64>, within: Option<u32>) -> u64 needs { System } fails { Ended } {
     end.fresh()
     if !(std.os.target() is .Windows) { return 0 }
     let length = std.num.min(bytes.len(), ROOM)
     if length > 0 { Native.put(end.room + NOTES, bytes, length) }
-    end.settle(Native.write(end.pipe, end.room + NOTES, length.to_u32(), 0, end.room) != 0, .None, within)?.to_u64()
+    end.settle(Native.write(end.pipe, end.room + NOTES, length.to_u32(), 0, end.room) != 0, stop, within)?.to_u64()
 }
 
 /// Makes the notes ready for the next call.

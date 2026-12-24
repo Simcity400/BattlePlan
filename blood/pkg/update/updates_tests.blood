@@ -14,6 +14,36 @@ test "the updater looks for a version after 15 seconds and then every four minut
     assert FIRST_CHECK == 15_000_000_000 && CHECK_EVERY == 240_000_000_000 && BLOCKED_EVERY == 5_000_000_000
 }
 
+/// An app that closes: nobody may tell it anything.
+priv layer Leaving: Host {
+    fn install_blocked() -> Option<str> { .None }
+    fn busy() -> Option<str> { .None }
+    fn install(_launch: update.install.Launch) fails { Refused } { assert false }
+    fn close_for_update() fails { Refused } {}
+    fn write_preference(_path: str, _bytes: [u8]) -> Option<str> fails { Refused } { .None }
+    fn publish(_state: State) { assert false }
+}
+
+test "whoever gets his turn after the app has begun to close does nothing and tells nothing" {
+    let (gate, closing): (std.sync.Semaphore, Mutex<sys.threads.Stop>) = (std.sync.Semaphore.new(1), Mutex.new<sys.threads.Stop>(sys.threads.Stop.new()))
+    assert (try enter(gate, closing)).is_ok() && !gate.try_acquire(1)
+    gate.release(1)
+    sys.threads.say(closing)
+    assert (try enter(gate, closing)) is .Err(Refused { why }) && why == CLOSING
+    assert gate.try_acquire(1)
+    let (setup, sent) = (setup(), Mutex.new<u64>(0))
+    let inner = opened(setup)
+    provide { std.sys.Host, Leaving, window.download.Callbacks, update.control.Callbacks, update.control.Pipes, sys.threads.Native, sys.blocks.Native, sys.errors.Native } {
+        inner.with { mut inner => inner.state.enabled = true }
+        assert (try check_now(setup, inner, sent, closing)) == .Err(Refused { why: CLOSING })
+        tell(inner, sent, closing, 1, 2)
+        let _ = finish(inner, sent, closing)
+    }
+    let told = sent.with { mut sent => sent }
+    let _ = (Mutex.into_inner(move inner), Mutex.into_inner(move sent), Mutex.into_inner(move closing))
+    assert told == 0
+}
+
 priv fn setup() -> Setup {
     // The key and the signature of verify_tests.blood.
     let key = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n"

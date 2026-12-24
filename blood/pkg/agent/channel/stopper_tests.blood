@@ -1,0 +1,154 @@
+namespace agent.channel
+
+/// What a session is at when it closes while its client holds on.
+@derive(Copy, Eq)
+priv enum At { Reading, Writing, Relaying }
+
+priv fn place(what: str) -> str needs { System, std.sys.Env, std.sys.Fs } fails { Broken } { endpoint("test", [part(what), part("${std.os.current_pid()}")])? }
+
+/// Calls a session, has it stopped when it has begun, and hangs up only when it has ended, or after ten seconds. Whether it ended.
+priv fn holds_on(name: str, stopper: Stopper, begun: std.sync.WaitFlag, over: std.sync.WaitFlag) -> bool needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let .Ok(caller) = move (try connect(name, 5_000_000_000, .None)) else { return false }
+    let _ = begun.wait_timeout(5_000_000_000)
+    let _ = try std.tasks.sleep(std.time.millis(100))
+    stopper.share().stop()
+    let ended = over.wait_timeout(10_000_000_000)
+    caller.close()
+    ended
+}
+priv fn does(mut stream: Stream, at: At, long: str) needs { System, std.sys.Net, std.sys.Clock } {
+    match at {
+        .Reading => { let _ = try read_frame(mut stream) }
+        .Writing => { let _ = try write_frame(stream, game.json.of_text(long)) }
+        .Relaying => {
+            // Somebody has the call and never answers.
+            let calls = std.sync.Channel.unbounded<Call>()
+            let _ = try relay(mut stream, question("hold"), { move call => put(calls, move call) }, { => game.json.of_text("closing") })
+            calls.close_drain { move call => was_told(move call) }
+        }
+    }
+}
+/// Whoever still works on an answer has heard that nobody listens.
+priv fn was_told(move call: Call) {
+    let told = call.is_cancelled()
+    call.leave()
+    assert told
+}
+priv fn ends_with_its_client_holding_on(at: At, long: str) -> bool needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Broken } {
+    let name = place("holding on")?
+    let listener = Listener.bind(name)?
+    let (stopper, begun, over) = (listener.stopper(), std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+    let ended = scope {
+        let holding = fork { holds_on(name, stopper, begun, over) }
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                begun.notify_all()
+                does(mut stream, at, long)
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        over.notify_all()
+        std.tasks.Task.join_ok(move holding)
+    }
+    begun.close()
+    over.close()
+    stopper.close()
+    listener.close()
+    ended
+}
+
+test "a session ends while a client holds on: silent, not reading a long answer, waiting for one that nobody gives" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let long: str = ""
+        for _ in 0..200_000u64 { long.push("0123456789") }
+        for at in [At.Reading, At.Writing, At.Relaying] { assert ends_with_its_client_holding_on(at, long)? }
+    }
+}
+
+test "a stop that comes just after accept has looked is not lost, nor after a caller who left at once" {
+    provide { std.sys.Host, System } {
+        for left in [false, true] {
+            let listener = Listener.bind(place("just after")?)?
+            if left { if move (try connect(listener.name, 0, .None)) is .Ok(caller) { caller.close() } }
+            listener.stopper().stop()
+            // What `accept` does once it has seen that nobody has stopped it. On Linux the caller who left is still taken.
+            let came = if std.os.target() is .Windows { try accept_pipe(mut listener) } else { try accept_socket(listener) }
+            let taken = match move came { .Ok(stream) => { stream.close(); true }, .Err(_) => false }
+            let after = match move (try listener.accept()) { .Ok(.Some(stream)) => { stream.close(); false }, .Ok(.None) => true, .Err(_) => false }
+            listener.close()
+            assert after && (!taken || left && !(std.os.target() is .Windows))
+        }
+    }
+}
+
+/// Has a relay told to stop when its answer is there already, or not at all, and says what the client reads.
+priv fn stopped_with(answer: Option<std.json.Value>) -> Vec<str> needs { System, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let listener = Listener.bind(place("answered")?)?
+    let heard: Vec<str> = []
+    if move (try connect(listener.name, 5_000_000_000, .None)) is .Ok(caller) {
+        match move (try listener.accept()) {
+            .Ok(.Some(stream)) => {
+                heard = carried(mut stream, mut caller, listener.stopper(), answer)
+                stream.close()
+            }
+            .Ok(.None) | .Err(_) => {}
+        }
+        caller.close()
+    }
+    listener.close()
+    heard
+}
+priv fn carried(mut stream: Stream, mut caller: Stream, move stopper: Stopper, answer: Option<std.json.Value>) -> Vec<str> needs { System, std.sys.Net } {
+    let ((updates, back), checks, cancel) = (sys.threads.line<Update>(0), std.sync.Channel.unbounded<bool>(), Shared.new(Cancel.new()))
+    let _ = back.tell(.Progress { note: game.json.of_text("on the way"), checked: false })
+    if answer is .Some(answer) { let _ = back.tell(.Done(answer.clone())) }
+    stopper.stop()
+    let nobody = try carry(mut stream, "app ui", false, cancel, updates, checks)
+    if nobody is .Ok(true) { let _ = try write_frame(stream, game.json.of_text("closing")) }
+    let heard: Vec<str> = [said_next(mut caller), "${is_set(cancel)}"]
+    // Nothing more is read, though it is there.
+    let _ = try write_frame(caller, game.json.of_text("more"))
+    heard.push("${(try read_frame(mut stream)) is .Ok(.None)}")
+    back.close()
+    updates.close()
+    checks.release()
+    cancel.release()
+    heard
+}
+priv fn said_next(mut caller: Stream) -> str needs { System, std.sys.Net } { match (try read_frame(mut caller)) { .Ok(.Some(value)) => sys.json.text(value), .Ok(.None) => "gone", .Err(broken) => broken.why.clone() } }
+
+test "an answer that was given before the stop still goes out, and otherwise that the session is closing" {
+    provide { std.sys.Host, System } {
+        assert stopped_with(.Some(game.json.of_text("done")))? == ["\"done\"", "true", "true"]
+        assert stopped_with(.None)? == ["\"closing\"", "true", "true"]
+    }
+}
+
+priv fn stops_later(stopper: Stopper) needs { System, std.tasks.Tasks } {
+    let _ = try std.tasks.sleep(std.time.millis(100))
+    stopper.share().stop()
+}
+/// What becomes of a question that nobody answers when it is stopped on the way, and of one asked after that.
+priv fn asked_and_stopped(name: str) -> (str, bool) needs { System, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Broken } {
+    let stopper = Stopper.new()?
+    let answer = scope {
+        let stopping = fork { stops_later(stopper) }
+        let answer = said(try ask(name, question("hello"), 5_000_000_000, .Some(stopper)))
+        std.tasks.Task.join_ok(move stopping)
+        answer
+    }
+    let after = (try ask(name, question("hello"), 5_000_000_000, .Some(stopper))) is .Err(broken) && broken == stopped()
+    stopper.close()
+    (answer, after)
+}
+
+test "a question of our own ends with its stopper, also before it is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        // Nobody ever accepts.
+        let listener = Listener.bind(place("unanswered")?)?
+        let ended = try asked_and_stopped(listener.name)
+        listener.close()
+        assert ended? == ("no answer: true", true)
+    }
+}

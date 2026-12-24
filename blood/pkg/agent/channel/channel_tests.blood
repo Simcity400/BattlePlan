@@ -45,15 +45,15 @@ priv fn is_taken(name: str) -> bool needs { System, std.sys.Net, std.sys.Fs } {
 
 priv fn asked(name: str) -> Vec<str> needs { System, std.sys.Net, std.sys.Clock } {
     let (cancel, out, notes): (Cancel, Vec<str>, Vec<str>) = (Cancel.new(), [], [])
-    out.push(said(try ask(name, question("hello"), 5_000_000_000)))
-    out.push(said(try ask(name, question("leave"), 5_000_000_000)))
-    out.push(said(try ask_cancellable(name, question("again"), 5_000_000_000, cancel) { _ => }))
+    out.push(said(try ask(name, question("hello"), 5_000_000_000, .None)))
+    out.push(said(try ask(name, question("leave"), 5_000_000_000, .None)))
+    out.push(said(try ask_cancellable(name, question("again"), 5_000_000_000, .None, cancel) { _ => }))
     // The first note of a question that waits takes it back.
-    out.push(said(try ask_cancellable(name, question("wait"), 5_000_000_000, cancel) { note =>
+    out.push(said(try ask_cancellable(name, question("wait"), 5_000_000_000, .None, cancel) { note =>
         notes.push(sys.json.text(note))
         cancel.set()
     }))
-    out.push(said(try ask_cancellable(name, question("late"), 5_000_000_000, cancel) { _ => }))
+    out.push(said(try ask_cancellable(name, question("late"), 5_000_000_000, .None, cancel) { _ => }))
     for note in notes { out.push(note.clone()) }
     out
 }

@@ -41,13 +41,26 @@ pub fn Teller.close<T: std.Portable>(move teller: Teller<T>) {
 
 /// Waits for the next word. `.None` once the thread has nothing more to tell, or when `stop` was said.
 pub fn Heard.next<T: std.Portable>(heard: Heard<T>, stop: Option<view Mutex<Stop>>) -> Option<T> {
+    match move heard.next_within(stop, .None) { .Said(word) => Option<T>.Some(word), .Quiet | .Over => Option<T>.None }
+}
+pub enum Word<T> {
+    Said(T)
+    /// Nothing was said for so long.
+    Quiet
+    /// The thread has nothing more to tell, or `stop` was said.
+    Over
+}
+/// The same for whoever has something else to do when nothing is said for so many nanoseconds.
+pub fn Heard.next_within<T: std.Portable>(heard: Heard<T>, stop: Option<view Mutex<Stop>>, within: Option<u64>) -> Word<T> {
     let watched: u64 = if stop is .Some(stop) { watch(stop, heard.bell) } else { 0 }
     let word = loop {
-        if stop is .Some(stop) && is_said(stop) { break Option<T>.None }
+        if stop is .Some(stop) && is_said(stop) { break Word<T>.Over }
         let got = heard.news.try_recv()
-        if got is .Err(.Closed) { break Option<T>.None }
-        if move got is .Ok(word) { break Option<T>.Some(move word) }
-        let _ = (try heard.bell.recv()).ok()
+        if got is .Err(.Closed) { break Word<T>.Over }
+        if move got is .Ok(word) { break Word<T>.Said(move word) }
+        if within is .Some(within) {
+            if heard.bell.recv_timeout(within) is .Err(.Timeout) { break Word<T>.Quiet }
+        } else { let _ = (try heard.bell.recv()).ok() }
     }
     if stop is .Some(stop) { forget(stop, watched) }
     word

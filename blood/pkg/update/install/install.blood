@@ -41,16 +41,33 @@ pub fn Target.package(target: Target, made: update.Made) -> update.feed.Package 
     }
 }
 
-/// How to install a release by hand, where the app doesn't do it.
+/// How to install a release by hand, where the app doesn't do it. People paste from this into a terminal, and nobody has signed the
+/// feed that the address comes from.
 pub fn Target.manual(target: Target, release: update.feed.Release) -> Option<str> {
     if !(target is .Debian) { return .None }
-    let parts = release.url.split("/")
-    let file = parts[parts.len() - 1].clone()
-    if file.is_empty() { file = "battleplan.deb" }
     let digest: str = ""
     for byte in release.sha256.clone() ?? [0 for _ in 0..32u64] { std.text.push_hex_u64(mut digest, byte.to_u64(), 2) }
-    .Some("BattlePlan ${release.version} is installed from a Debian package, so it does not replace itself. Close BattlePlan, download ${release.url} (SHA-256 $digest), verify its detached .sig with minisign, and install it with: sudo apt install ./$file")
+    .Some("BattlePlan ${release.version} is installed from a Debian package, so it does not replace itself. Close BattlePlan, download ${plain_address(release.url)} (SHA-256 $digest), verify its detached .sig with minisign, and install it with: sudo apt install ./${plain_name(release.url)}")
 }
+/// The last part of an address, if it can only be the name of a file.
+priv fn plain_name(url: str) -> str {
+    let parts = url.split("/")
+    let name = parts[parts.len() - 1].clone()
+    if name.is_empty() || name.starts_with("-") || !std.bytes.of_str(name).all({ byte => is_plain(byte) }) { "battleplan.deb" } else { name }
+}
+/// An address as one word that means nothing else to a shell or to a reader: every other byte is written as `%` and its number.
+priv fn plain_address(url: str) -> str {
+    let shown = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(url) {
+        if is_plain(byte) || byte == '/' || byte == ':' || byte == '%' || byte == '?' || byte == '=' { shown.push_byte(byte) } else {
+            let number: str = ""
+            std.text.push_hex_u64(mut number, byte.to_u64(), 2)
+            shown.push_str("%${std.text.ascii_upper_str(number)}")
+        }
+    }
+    shown.to_str() ?? ""
+}
+priv fn is_plain(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '.' || byte == '-' || byte == '_' || byte == '+' || byte == '~' }
 
 /// A checked package on its way to be installed. The host runs it when the app may leave.
 pub struct Launch { pub target: Target, pub role: update.Role, pub version: str, pub package: update.download.Fetched }

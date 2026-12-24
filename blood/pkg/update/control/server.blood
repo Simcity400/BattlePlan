@@ -91,8 +91,8 @@ priv fn utf16_bytes(text: str) -> Vec<u8> {
 /// Gives an answer, and waits until the client has hung up: before that it may not have read it.
 priv fn Server.answer(server: Server, answer: [u8], why: Option<Vec<u8>>) needs { System, std.sys.Stdio } {
     let done = try {
-        let _ = server.end.write(answer, .Some(WRITE_LIMIT))?
-        if why is .Some(why) { let _ = server.end.write(why, .Some(WRITE_LIMIT))? }
+        let _ = server.end.write(answer, .None, .Some(WRITE_LIMIT))?
+        if why is .Some(why) { let _ = server.end.write(why, .None, .Some(WRITE_LIMIT))? }
         match (try server.end.read(1, .None, .Some(READ_BACK_LIMIT))) {
             .Ok(_) | .Err(.Failed(109)) | .Err(.Failed(233)) => {}
             .Err(ended) => fail ended

@@ -1,5 +1,9 @@
 namespace window.download
 
+test "how long a server may keep us waiting, in seconds, and how often it may send us on" {
+    assert CONNECT == 30 && STALLED == 60 && DETOURS == 10
+}
+
 test "a proxy is read from its address" {
     let given: Vec<Option<str>> = [.None, .Some("*"), .Some("https://me:a%20b@proxy.example:8080/")]
     let .Some(proxy) = proxy_of(given) else { assert false; return }

@@ -26,6 +26,10 @@ priv fn asked(name: str) -> Vec<Option<str>> needs { update.Host, System, std.ta
     said
 }
 
+test "how long an app waits for whoever asks it, in milliseconds" {
+    assert WRITE_LIMIT == 2_000 && READ_BACK_LIMIT == 5_000 && RETRY_AFTER == 1_000
+}
+
 test "an app says whether it may be closed, and nobody there is no obstacle" {
     if !(std.os.target() is .Windows) { return }
     provide { std.sys.Host, std.tasks.PoolTasks, System } {

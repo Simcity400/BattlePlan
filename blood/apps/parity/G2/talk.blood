@@ -79,6 +79,63 @@ fn serve(name: str, connections: u64) needs { agent.channel.System, std.sys.Net,
     listener.close()
 }
 
+/// A session's host as the app has it, with a task for each connection: see `hosts` in oracle/agent.rs. It has to end while clients
+/// hold on.
+fn hosts(name: str) needs { agent.channel.System, std.sys.Net, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let listener = agent.channel.Listener.bind(name) catch { broken => { say(broken.why); return } }
+    say("ready")
+    let (stopper, asks) = (listener.stopper(), std.sync.Channel.unbounded<Option<agent.channel.Call>>())
+    let streams = std.sync.Channel.unbounded<agent.channel.Stream>()
+    let held = scope {
+        let answering = fork { until_stopped(asks, stopper) }
+        let talking = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let stream = match move (try listener.accept()) {
+                .Ok(.Some(stream)) => stream
+                .Ok(.None) | .Err(_) => { break }
+            }
+            match move streams.send(move stream) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+            talking.push_linear(fork { if move (try streams.recv()) is .Ok(stream) { hosted(move stream, asks) } })
+        }
+        for task in move talking { std.tasks.Task.join_ok(move task) }
+        std.tasks.Task.join_ok(move answering)
+    }
+    for call in move held { call.leave() }
+    asks.close_drain { move call => if move call is .Some(call) { call.leave() } }
+    streams.close_drain { move stream => stream.close() }
+    stopper.close()
+    listener.close()
+}
+/// Answers until somebody asks to stop. What nobody answers comes back.
+priv fn until_stopped(asks: std.sync.Channel<Option<agent.channel.Call>>, stopper: agent.channel.Stopper) -> Vec<agent.channel.Call> needs { agent.channel.System, std.tasks.Tasks } {
+    let held = Vec.new_linear<agent.channel.Call>()
+    loop {
+        let call = match move (try asks.recv()) {
+            .Ok(.Some(call)) => call
+            .Ok(.None) | .Err(_) => { break }
+        }
+        if game.json.bool_at(game.json.copy_at(call.request, "args"), "hold") == .Some(true) { held.push_linear(move call) } else { answer(move call) }
+    }
+    stopper.share().stop()
+    held
+}
+priv fn hosted(move stream: agent.channel.Stream, asks: std.sync.Channel<Option<agent.channel.Call>>) needs { agent.channel.System, std.sys.Net, std.sys.Clock } {
+    while (try agent.channel.read_frame(mut stream)) is .Ok(.Some(frame)) {
+        if game.json.text_at(frame, "control") == .Some("stop") {
+            let _ = try agent.channel.write_frame(stream, game.json.object([("stopping", game.json.of_bool(true))]))
+            tell_host(asks, .None)
+            break
+        }
+        let relayed = try agent.channel.relay(mut stream, frame, { move call => tell_host(asks, .Some(call)) }, { => game.json.of_text("unavailable") })
+        if relayed.is_err() { break }
+    }
+    stream.close()
+}
+/// A call, or `.None` to stop.
+priv fn tell_host(asks: std.sync.Channel<Option<agent.channel.Call>>, move word: Option<agent.channel.Call>) {
+    match move asks.send(move word) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => { if move item is .Some(call) { call.leave() } } }
+}
+
 /// Asks what each line of a file says: see `ask` in oracle/agent.rs.
 fn ask(name: str, from: str) needs { agent.channel.System, std.sys.Net, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let lines = std.text.from_utf8_lossy(std.sys.Fs.read(from)?).split("\n")
@@ -88,7 +145,7 @@ fn ask(name: str, from: str) needs { agent.channel.System, std.sys.Net, std.task
         let request = game.json.copy_at(step, "request")
         let when = game.json.copy_at(step, "cancel")
         let after = when.as_u64()
-        let answer = if when.is_null() { try agent.channel.ask(name, request, 10_000_000_000) } else {
+        let answer = if when.is_null() { try agent.channel.ask(name, request, 10_000_000_000, .None) } else {
             let cancel = agent.channel.Cancel.new()
             if when.as_str() == .Some("before") { cancel.set() }
             let answer = scope {
@@ -98,7 +155,7 @@ fn ask(name: str, from: str) needs { agent.channel.System, std.sys.Net, std.task
                         cancel.set()
                     }
                 }
-                let answer = try agent.channel.ask_cancellable(name, request, 10_000_000_000, cancel) { note => say("note ${sys.json.text(note)}") }
+                let answer = try agent.channel.ask_cancellable(name, request, 10_000_000_000, .None, cancel) { note => say("note ${sys.json.text(note)}") }
                 std.tasks.Task.join_ok(move later)
                 answer
             }

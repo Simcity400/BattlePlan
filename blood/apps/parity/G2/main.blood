@@ -35,6 +35,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
             "saving" => provide { update.saving.System, Ordered } { provide { Working } { close_slowly(word[1], word[2], words.slice(3, words.len())) } }
             "mcp" => provide { Echo } { mcp(words.slice(1, words.len())) }
             "serve" => serve(word[1], std.num.parse_u64(word[2]) ?? 1)
+            "hosts" => hosts(word[1])
             "ask" => ask(word[1], word[2])?
             "endpoint" => endpoint(word[1], words.slice(2, words.len()))
             "folders" => folders(word[1], words.slice(2, words.len()))
