@@ -213,6 +213,9 @@ struct HourGroup {
 
 struct HourRun {
     groups: Vec<HourGroup>
+    /// The last hour with a change that is due, and the first with one that is not.
+    since: i32
+    until: i32
     wanted: Chunks
     rows: Vec<u64>
     marks: Marks
@@ -220,16 +223,8 @@ struct HourRun {
 }
 
 priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
-    let c = rest
-    let groups = read_due_groups(mut c, replay, mut plane)?
-    let rows = read_due_rows(mut c, groups)?
-    let marks = Marks.flagged(c, replay.changes)?
-    c.skip(1 + marks.bits.len())?
-    let encoding = c.u8()?
-    let carried = marks.carried(0, replay.changes)
-    let numbers = read_due_numbers(mut c, encoding, carried, marks.carried(0, rows.len()))?
-    if encoding == 2 { add_up_steps(rows, marks, mut numbers) }
-    let run = HourRun { groups, wanted: replay.wanted, rows, marks, numbers }
+    let (run, c) = read_hour_run(rest, replay)?
+    plane.stay(run.since, run.until)
     if plane.kind == .Number {
         plane.replay_hour_numbers(run, .Nothing, mut watcher)
         c.finish(CHANGE_RUN)?
@@ -238,9 +233,24 @@ priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay:
     }
 }
 
-/// Reads how many changes each hour holds and keeps the hours that are due. The plane learns of the last one and of the next.
-fn read_due_groups(mut c: Cursor, replay: Replay, mut plane: Plane) -> Vec<HourGroup> fails { Refused } {
+/// Reads the hours, rows, marks and numbers of a run by hour, as far as they are due. Texts follow behind.
+fn read_hour_run(rest: Cursor, replay: Replay) -> (HourRun, Cursor) fails { Refused } {
+    let c = rest
+    let (groups, since, until) = read_due_groups(mut c, replay)?
+    let rows = read_due_rows(mut c, groups)?
+    let marks = Marks.flagged(c, replay.changes)?
+    c.skip(1 + marks.bits.len())?
+    let encoding = c.u8()?
+    let carried = marks.carried(0, replay.changes)
+    let numbers = read_due_numbers(mut c, encoding, carried, marks.carried(0, rows.len()))?
+    if encoding == 2 { add_up_steps(rows, marks, mut numbers) }
+    (HourRun { groups, since, until, wanted: replay.wanted, rows, marks, numbers }, c)
+}
+
+/// Reads how many changes each hour holds and keeps the hours that are due. Also the last of them that has a change, and the next.
+fn read_due_groups(mut c: Cursor, replay: Replay) -> (Vec<HourGroup>, i32, i32) fails { Refused } {
     let due: Vec<HourGroup> = []
+    let (since, until) = (std.i32.MIN, std.i32.MAX)
     let hour = replay.after.to_i64()
     let total: u64 = 0
     for _ in 0..c.count()? {
@@ -250,11 +260,15 @@ fn read_due_groups(mut c: Cursor, replay: Replay, mut plane: Plane) -> Vec<HourG
         hour = next
         let held = c.count()?
         total += held
-        if held > 0 { plane.note(hour.to_i32(), replay.upto) }
-        if hour <= replay.upto.to_i64() { due.push(HourGroup { hour: hour.to_i32(), held }) }
+        if hour > replay.upto.to_i64() {
+            if held > 0 { until = std.num.min(until, hour.to_i32()) }
+            continue
+        }
+        if held > 0 { since = hour.to_i32() }
+        due.push(HourGroup { hour: hour.to_i32(), held })
     }
     if total != replay.changes { fail damaged(CHANGE_RUN, "holds another number of changes than its entry") }
-    due
+    (due, since, until)
 }
 
 /// Reads the rows of the due changes. Each hour's rows start over and go on by difference.
@@ -292,6 +306,26 @@ priv fn read_due_numbers(mut c: Cursor, encoding: u8, carried: u64, due: u64) ->
 
 /// Turns differences between a key's steps back into steps. A cell without a value starts over.
 priv fn add_up_steps(rows: [u64], marks: Marks, mut numbers: Vec<i64>) {
+    let highest: u64 = 0
+    for row in rows { highest = std.num.max(highest, row) }
+    if highest > 65_536 + 64 * rows.len() { return add_up_far_steps(rows, marks, mut numbers) }
+    let last = Vec.filled(highest + 1, 0i64)
+    let next: u64 = 0
+    for at in 0..rows.len() {
+        let state = marks.state(at)
+        let step: i64 = 0
+        if state == .Value {
+            step = last[rows[at]].wrapping_add(numbers[next])
+            numbers[next] = step
+        }
+        last[rows[at]] = step
+        if state.carries() { next += 1 }
+    }
+}
+
+/// The same for few rows that lie far apart, as only a damaged file has them: a list of all rows would take too much room.
+@cold
+priv fn add_up_far_steps(rows: [u64], marks: Marks, mut numbers: Vec<i64>) {
     let last: Map<u64, i64> = Map.new()
     let next: u64 = 0
     for at in 0..rows.len() {

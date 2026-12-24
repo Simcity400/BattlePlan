@@ -1,9 +1,8 @@
 /// A column over one epoch: the cells it opens with and every change after it, read in one pass over its bytes. This is how whoever
 /// holds a column over many hours reads it; a read of one hour (`Sections.cells_at`) passes over the same bytes for each.
 ///
-/// Numbers that are written row by row, which is nearly everything, have loops of their own here. All else goes through the decoder
-/// for one hour, which tells the trace of every cell: text, changes written hour by hour, format 1, and whatever the loops here find
-/// wrong. So the words for damage, and what counts as damage, are that decoder's alone.
+/// Numbers, which is nearly everything, have loops of their own here. All else goes through the decoder for one hour, which tells the
+/// trace of every cell: text, format 1, and whatever the loops here find wrong. So the words for damage, and what counts as damage, are that decoder's alone.
 namespace record.file
 
 /// Changes of one row that lie together, in the order of their hours. A row can have several such runs, a later one with later hours.
@@ -133,7 +132,7 @@ pub linear struct Walker {
     priv later: Opened
     pub trace: Trace
     /// Whether the last epoch went through the loops of this file.
-    pub is_by_row: bool
+    pub was_quick: bool
 }
 
 /// A section, and the room it was unpacked into.
@@ -158,7 +157,7 @@ priv fn Opened.open(mut opened: Opened, on: Container, extent: Extent, mut unpac
     true
 }
 
-pub fn Container.walker(container: Container) -> Walker needs { codec.zstd.Library } { Walker { unpacker: container.unpacker(), opened: Opened.nothing(), shared: .None, later: Opened.nothing(), trace: Trace.new(), is_by_row: false } }
+pub fn Container.walker(container: Container) -> Walker needs { codec.zstd.Library } { Walker { unpacker: container.unpacker(), opened: Opened.nothing(), shared: .None, later: Opened.nothing(), trace: Trace.new(), was_quick: false } }
 
 pub fn Walker.close(move walker: Walker) needs { codec.zstd.Library } {
     let Walker { unpacker, .. } = move walker
@@ -192,8 +191,8 @@ pub fn Walker.walk(mut walker: Walker, on: Container, place: EpochPlace, wanted:
     check_parts(place.entry, place.parts)?
     let is_new = walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)?
     if is_new { walker.shared = .None }
-    walker.is_by_row = place.entry.coding == .Compact && (try walker.by_row(on, place, wanted)) is .Ok(true)
-    if walker.is_by_row { return }
+    walker.was_quick = place.entry.coding == .Compact && (try walker.walk_numbers(on, place, wanted)) is .Ok(true)
+    if walker.was_quick { return }
     walker.trace.begin(.Number, place.entry)
     let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], place.entry.last, wanted, mut walker.trace)?
     for part in parts_due(place.parts, place.entry.last)[1..] {
@@ -203,8 +202,8 @@ pub fn Walker.walk(mut walker: Walker, on: Container, place: EpochPlace, wanted:
     if walker.trace.refused is .Some(refused) { fail refused.clone() }
 }
 
-/// The epoch in the loops of this file. False when it is not written so.
-priv fn Walker.by_row(mut walker: Walker, on: Container, place: EpochPlace, wanted: Chunks) -> bool needs { Reading } fails { Refused } {
+/// The epoch in the loops of this file. False when it holds something else than numbers.
+priv fn Walker.walk_numbers(mut walker: Walker, on: Container, place: EpochPlace, wanted: Chunks) -> bool needs { Reading } fails { Refused } {
     let part = place.parts[0]
     walker.trace.begin(.Number, place.entry)
     if part.section.slot is .Some(slot) && SectionKind.of(walker.opened.raw())? == .Bundle {
@@ -219,8 +218,7 @@ priv fn Walker.by_row(mut walker: Walker, on: Container, place: EpochPlace, want
     }
     for later in parts_due(place.parts, place.entry.last)[1..] {
         let _read = walker.later.open(on, later.section.extent, mut walker.unpacker)?
-        let done = walker.trace.walk_part(own_bytes(walker.later.raw(), later.section)?, place.entry, later, wanted)?
-        if !done { return false }
+        walker.trace.walk_part(own_bytes(walker.later.raw(), later.section)?, place.entry, later, wanted)?
     }
     true
 }
@@ -235,10 +233,11 @@ priv fn Trace.walk_whole(mut trace: Trace, raw: [u8], entry: EpochEntry, part: E
     let bytes = c.count()?
     if first != entry.first || through != part.through || rows != entry.keys || changes != part.changes.to_u64() { fail differs(entry) }
     trace.open_with(c.raw(bytes)?, rows.to_u64(), wanted)?
-    entry.last == first || trace.walk_run(c.ahead(c.remaining())?, Replay { after: first, through, changes, upto: entry.last, wanted })?
+    if entry.last > first { trace.walk_run(c.ahead(c.remaining())?, Replay { after: first, through, changes, upto: entry.last, wanted })? }
+    true
 }
 
-priv fn Trace.walk_part(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) -> bool fails { Refused } {
+priv fn Trace.walk_part(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) fails { Refused } {
     let c = open_section(.EpochPart, raw)?
     let kind = read_kind(mut c, EPOCH_PART)?
     let after = c.hour()?
@@ -296,15 +295,16 @@ priv fn Trace.open_chunk(mut trace: Trace, part: Cursor, count: u64) fails { Ref
     }
 }
 
-priv fn Trace.walk_run(mut trace: Trace, raw: [u8], replay: Replay) -> bool fails { Refused } {
+priv fn Trace.walk_run(mut trace: Trace, raw: [u8], replay: Replay) fails { Refused } {
     let c = Cursor.over(raw)
     let law = match c.u8()? {
+        0 => return trace.walk_hours(c, replay)?
         1 => NumberLaw.unscaled(.Once)
         2 => NumberLaw.unscaled(.Twice)
         4 => NumberLaw.unscaled(.SinceLast)
         5 => NumberLaw.scaled(.Once, mut c)?
         6 => NumberLaw.scaled(.Twice, mut c)?
-        _ => return false
+        _ => fail damaged(CHANGE_RUN, "names an unknown change run mode")
     }
     let heads = read_chunk_heads(mut c)?
     check_total(heads, replay.changes)?
@@ -326,7 +326,31 @@ priv fn Trace.walk_run(mut trace: Trace, raw: [u8], replay: Replay) -> bool fail
         trace.take_values(first, marks, body, law)?
     }
     c.finish(CHANGE_RUN)?
-    true
+}
+
+/// Changes that are written hour by hour, each hour's rows in ascending order.
+priv fn Trace.walk_hours(mut trace: Trace, rest: Cursor, replay: Replay) fails { Refused } {
+    let (run, c) = read_hour_run(rest, replay)?
+    c.finish(CHANGE_RUN)?
+    trace.make_room(run.rows.len())
+    let (at, next): (u64, u64) = (0, 0)
+    for group in run.groups {
+        for _ in 0..group.held {
+            let row = run.rows[at]
+            let state = run.marks.state(at)
+            at += 1
+            let number: i64 = 0
+            if state.carries() {
+                number = run.numbers[next]
+                next += 1
+            }
+            if !replay.wanted.wants(row / CHUNK) { continue }
+            trace.reach(row)
+            if state == .Value { number = trace.cells.number_or_0(trace.now[row]).wrapping_add(number) }
+            let cell = if state == .Value { trace.cells.value(number) } else { trace.cells.empty(state, number) }
+            trace.put(row, group.hour, cell)
+        }
+    }
 }
 
 /// Reads which rows of a chunk change and how often, as `read_key_runs` does.
@@ -392,6 +416,18 @@ priv fn Trace.follow(mut trace: Trace, first: u64, marks: Marks, from: Cursor, l
         let last: i64 = -1
         let changes = trace.changes.slice_mut(trace.count, trace.count + run.changes.to_u64())
         let place = trace.count - begins
+        if !marks.marked && !since {
+            for i in 0..changes.len() {
+                let written = values.zigzag()?
+                step = if twice { step + written } else { written }
+                number += if scaled { law.unscale(step)? } else { step }
+                cell = trace.cells.value(number)
+                changes[i] |= cell.to_u64()
+            }
+            trace.now[row] = cell
+            trace.count += run.changes.to_u64()
+            continue
+        }
         for i in 0..changes.len() {
             let state = marks.state(place + i)
             if state == .Value {

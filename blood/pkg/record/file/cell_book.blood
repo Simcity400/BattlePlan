@@ -8,8 +8,8 @@ pub struct CellBook {
     pub numbers: Vec<i64>
     /// The cells of small numbers, which are most; 0 is none yet. It is as long as the largest one met asks for.
     priv near: Vec<u32>
-    /// The cells of all other numbers and of cells without a value, by their hash; 0 is a free place.
-    priv slots: Vec<u32>
+    /// All other numbers and the cells without a value, by their hash.
+    priv slots: Vec<Slot>
     /// How many of the slots are in use; more are kept for a larger book.
     priv size: u64
     priv used: u64
@@ -22,12 +22,23 @@ pub struct CellBook {
     priv text_slots: Vec<u32>
 }
 
+/// A place of the table. It holds the number as well, so that one look at memory decides.
+@derive(Copy)
+priv struct Slot {
+    number: i64
+    /// 0 when the place is free.
+    cell: u32
+    state: State
+}
+
+priv const FREE: Slot = Slot { number: 0, cell: 0, state: .Absent }
+
 /// Numbers below this have a place of their own.
 priv const NEAR_NUMBERS: u64 = 16_384
 priv const FIRST_SLOTS: u64 = 256
 
 pub fn CellBook.new() -> CellBook {
-    CellBook { states: [.Absent], numbers: [0], near: Vec.filled(FIRST_SLOTS, 0u32), slots: Vec.filled(FIRST_SLOTS, 0u32), size: FIRST_SLOTS, used: 0, heap: [], spans: [], cells: [], hashes: [], text_slots: Vec.filled(FIRST_SLOTS, 0u32) }
+    CellBook { states: [.Absent], numbers: [0], near: Vec.filled(FIRST_SLOTS, 0u32), slots: Vec.filled(FIRST_SLOTS, FREE), size: FIRST_SLOTS, used: 0, heap: [], spans: [], cells: [], hashes: [], text_slots: Vec.filled(FIRST_SLOTS, 0u32) }
 }
 
 pub fn CellBook.len(book: CellBook) -> u64 { book.states.len() }
@@ -38,7 +49,7 @@ fn CellBook.clear(mut book: CellBook) {
     book.near.truncate(FIRST_SLOTS)
     for at in 0..FIRST_SLOTS { book.near[at] = 0 }
     book.size = FIRST_SLOTS
-    for at in 0..FIRST_SLOTS { book.slots[at] = 0 }
+    for at in 0..FIRST_SLOTS { book.slots[at] = FREE }
     book.used = 0
     if book.spans.is_empty() { return }
     book.heap.clear()
@@ -102,12 +113,12 @@ priv fn CellBook.far(mut book: CellBook, state: State, number: i64) -> u32 {
     let at = slot_of(state, number, book.size)
     loop {
         let held = book.slots[at]
-        if held == 0 { break }
-        if book.numbers[held.to_u64()] == number && book.states[held.to_u64()] == state { return held }
+        if held.number == number && held.state == state && held.cell != 0 { return held.cell }
+        if held.cell == 0 { break }
         at = (at + 1) & (book.size - 1)
     }
     let cell = book.add(state, number)
-    book.slots[at] = cell
+    book.slots[at] = Slot { number, cell, state }
     book.used += 1
     if 2 * book.used > book.size { book.widen() }
     cell
@@ -116,12 +127,13 @@ priv fn CellBook.far(mut book: CellBook, state: State, number: i64) -> u32 {
 @cold
 priv fn CellBook.widen(mut book: CellBook) {
     book.size *= 2
-    if book.slots.len() < book.size { book.slots = Vec.filled(book.size, 0u32) } else { for at in 0..book.size { book.slots[at] = 0 } }
+    if book.slots.len() < book.size { book.slots = Vec.filled(book.size, FREE) } else { for at in 0..book.size { book.slots[at] = FREE } }
     for cell in 1..book.states.len() {
-        if book.states[cell] == .Value && book.numbers[cell].to_u64() < NEAR_NUMBERS { continue }
-        let at = slot_of(book.states[cell], book.numbers[cell], book.size)
-        while book.slots[at] != 0 { at = (at + 1) & (book.size - 1) }
-        book.slots[at] = cell.to_u32()
+        let (state, number) = (book.states[cell], book.numbers[cell])
+        if state == .Value && number.to_u64() < NEAR_NUMBERS { continue }
+        let at = slot_of(state, number, book.size)
+        while book.slots[at].cell != 0 { at = (at + 1) & (book.size - 1) }
+        book.slots[at] = Slot { number, cell: cell.to_u32(), state }
     }
 }
 

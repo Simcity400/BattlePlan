@@ -23,7 +23,7 @@ pub fn weigh(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Read
         for text in one.texts { sum.texts.push(text.clone()) }
     }
     sum.texts.sort_by { a, b => b.0.cmp(a.0) }
-    out.push_str("${sum.by_row} epochs of ${sum.by_row_changes} changes in the loops by row, ${sum.told} of ${sum.told_changes} through the decoder for one hour\n")
+    out.push_str("${sum.by_row} epochs of ${sum.by_row_changes} changes in the loops for numbers, ${sum.told} of ${sum.told_changes} through the decoder for one hour\n")
     out.push_str("at most ${sum.most_changes} changes, ${sum.most_texts} bytes of different texts, ${sum.spans} hours in an epoch\n")
     for at in 0..std.num.min(sum.texts.len(), 12) { out.push_str("  ${sum.texts[at].0} bytes of texts: ${sum.texts[at].1}\n") }
     0
@@ -36,7 +36,7 @@ priv fn weigh_job(container: record.file.Container, runs: Vec<record.file.Run>, 
     for one in job.uses {
         walker.walk(container, one.place, chunks_of(runs, one))?
         let changes = walker.trace.changes().len()
-        if walker.is_by_row {
+        if walker.was_quick {
             sum.by_row += 1
             sum.by_row_changes += changes
         } else {
