@@ -173,7 +173,7 @@ pub fn view(app: &App, at: usize) -> String {
     say("place", format!("{} {} {}", j(&app.page()), app.reviewing_folders(), app.changes()));
     let (surface, scale, chosen) = (app.speed_surface(), app.speed_scale(), app.chosen_speed());
     let speed = app.playback().speed();
-    say("clock", format!("{} {} {} {} {}", app.playback().can_play(), j(&app.playback().replays_from()), speed.is_preset(), j(&app.slot_mode(1)), j(&app.map_borrowed())));
+    say("clock", format!("{} {} {} {} {} {}", j(&app.sample().map(|sample| sample.generation)), app.playback().can_play(), j(&app.playback().replays_from()), speed.is_preset(), j(&app.slot_mode(1)), j(&app.map_borrowed())));
     say("speed", format!("{} {} {} {:?} {}", surface.speed_name(), scale.spoken(chosen), scale.hover((at % 5 + 1) as u8), scale.level_of(chosen), scale.missing().unwrap_or("-")));
     let (tag, slot) = app.map_observer();
     say("observer", format!("{} {}", j(&tag), j(&slot)));

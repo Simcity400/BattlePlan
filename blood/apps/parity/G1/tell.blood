@@ -179,7 +179,8 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     out.push("place: ${j(app.page())} ${app.is_reviewing_folders()} ${app.changes()}")
     let (surface, scale, chosen) = (app.speed_surface(), app.speed_scale(), app.chosen_speed())
     let speed = app.playback().speed()
-    out.push("clock: ${app.playback().can_play()} ${j(app.playback().replays_from())} ${speed.is_preset()} ${j(app.slot_mode(1))} ${j(app.map_borrowed())}")
+    let generation: Option<u64> = if app.sample() is .Some(sample) { .Some(sample.generation) } else { .None }
+    out.push("clock: ${j(generation)} ${app.playback().can_play()} ${j(app.playback().replays_from())} ${speed.is_preset()} ${j(app.slot_mode(1))} ${j(app.map_borrowed())}")
     out.push("speed: ${surface.speed_name()} ${scale.spoken(chosen)} ${scale.hover((at % 5 + 1).to_u8())} ${level_text(scale.level_of(chosen))} ${or_dash(scale.missing())}")
     let (tag, slot) = app.map_observer()
     out.push("observer: ${j(tag)} ${j(slot)}")
