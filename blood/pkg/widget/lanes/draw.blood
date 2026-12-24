@@ -1,0 +1,281 @@
+/// Draws laid out lanes. Each has two parts: what has passed, and what still changes. The playhead goes along the axis by
+/// itself while time runs.
+namespace widget.lanes
+
+priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", "list")) }
+priv fn lane_slot(lane: str) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", "slot", "lane", lane.clone())) }
+priv fn level_member(is_opened: bool) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", "level", is_opened)) }
+priv fn detail_slot() -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", "slot", "detail")) }
+priv fn playhead_slot() -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", "slot", "playhead")) }
+priv fn go_to(mut out: draw.marks.Out, slot: draw.marks.Key, clip: Option<draw.marks.Rect>) {
+    let _ = out.select_slot(slot)
+    let own = draw.marks.ClipId.SHEET
+    if clip is .Some(rect) { own = out.clip(rect) }
+    out.set_clip(own)
+}
+priv fn go_back(mut out: draw.marks.Out) { go_to(mut out, widget.core.body_slot(), .None) }
+priv fn rows_clip(l: LanesLayout) -> draw.marks.Rect { if l.level.grow is .Some(_) { l.level.clip } else { l.geo.body.with_y(l.geo.rows_top, l.geo.rows_top + l.window) } }
+priv fn plot_clip(l: LanesLayout) -> draw.marks.Rect { rows_clip(l).with_x(l.geo.plot.x0, l.geo.plot.x1) }
+
+/// Lays out and draws the body of `w`. `given.data` is `lanes.picture(state)`, and `state` has followed the data.
+pub fn build_lanes(mut w: widget.core.Widget, given: widget.core.WidgetGiven, lanes: LanesGiven, state: LanesState, mut laid: Option<LanesLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_lanes(lanes, state, room, move before, look) }
+    }, { out, moves, rails, l, _, look => draw_lanes(lanes, state, l, mut out, mut moves, mut rails, look) })
+}
+pub fn draw_lanes(given: LanesGiven, state: LanesState, l: LanesLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        moves.show_hour(mut out, given.now.hour)
+        if l.is_empty { widget.core.draw_nothing(mut out, mut moves.pulses, given.now.spec.empty, false, widget.core.StateLook {}, l.geo.body, cx) } else { draw_rows(given, state, l, mut out, mut moves, mut rails, cx) }
+    }
+    widget.core.Due {}
+}
+priv fn hours_at(g: Geo, x: f32, span: f32) -> f32 {
+    let width = g.plot.width()
+    if width > 0.0 { (x - g.plot.x0) / width * span } else { 0.0 }
+}
+/// The lane that something belongs to, by its key.
+priv fn lane_under(own: Lanes, l: LanesLayout, key: Option<draw.marks.Key>) -> Option<(u64, bool)> {
+    let .Some(at) = key else { return .None }
+    let .Some(target) = target_at(own, l, at) else { return .None }
+    let .Some(lane) = target.lane() else { return .None }
+    let .Some(i) = own.position(lane) else { return .None }
+    .Some((i, target is .Remove(_)))
+}
+priv fn draw_rows(given: LanesGiven, state: LanesState, l: LanesLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let g = l.geo
+    let st = cx.styles.heat_lanes
+    let span = (g.end - g.start).to_f32() + 1.0
+    let whole: (f32, f32) = (0.0, span)
+    let point = draw.marks.Tween { from: draw.marks.Point { x: hours_at(g, l.playhead.from, span), y: 0.0 }, to: draw.marks.Point { x: hours_at(g, l.playhead.to, span), y: 0.0 } }
+    let _ = moves.project(mut out, widget.core.Projection { key: playhead_slot(), x: .Some(widget.core.TimeWindow { px: (g.plot.x0, g.plot.x1), data: draw.marks.still(whole), origin: 0.0 }), point: .Some(point) })
+    widget.core.back_to_body(mut out)
+    let _ = out.say_in(draw.acts.Said { key: list_key(), role: .List, bounds: rows_clip(l), hour: .Clock }, widget.core.region_key())
+    let _ = moves.members.insert(level_member(l.is_opened))
+    let look = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
+    draw.marks.Keyed.feed((g.body, g.plot, rows_clip(l), l.ramp is .Status), mut look)
+    out.part(draw.marks.Key.of(("heat-lanes", "chrome")), chrome_stamp(l, look)) { out => draw_chrome(l, mut out, cx) }
+    let hovered: Option<(u64, bool)> = if is_held(state) { .None } else { lane_under(given.now, l, l.list.hover) }
+    out.part(draw.marks.Key.of(("heat-lanes", "under")), lit_stamp(l, hovered, look)) { out => if hovered is .Some(lit) {
+        go_to(mut out, widget.core.body_slot(), .Some(rows_clip(l)))
+        widget.core.draw_hover_band(mut out, draw.marks.Key.of(("heat-lanes", "lit", l.lanes[lit.0].clone())), widget.core.body_slot(), lane_box(l, lit.0), st.hover_band, cx)
+        go_back(mut out)
+    } }
+    for p in l.visible { draw_lane(l, p, state, look, mut out, mut moves, cx) }
+    widget.core.back_to_body(mut out)
+    if l.detail is .Some(detail) {
+        let from = l.level.grow ?? detail.area
+        let slide = widget.core.Slide.growing(detail_slot(), from, detail.area)
+        slide.leave = .Some(widget.core.Leave.into_rect(level_member(true), from, detail.area))
+        let _ = moves.slide(mut out, slide)
+        let digest = look
+        feed_scores(detail, mut digest)
+        out.part(draw.marks.Key.of(("heat-lanes", "scores")), digest.stamp()) { out =>
+            go_to(mut out, detail_slot(), .None)
+            draw_scores(detail, l.lanes[0], mut out, cx)
+        }
+    }
+    let rule = look
+    draw.marks.Keyed.feed((g.rows_top, g.axis.y0), mut rule)
+    out.part(draw.marks.Key.of(("heat-lanes", "playhead-rule")), rule.stamp()) { out =>
+        let half = st.playhead_width * 0.5
+        go_to(mut out, playhead_slot(), .Some(draw.marks.Rect.of(g.plot.x0 - half, g.rows_top, g.plot.x1 + half, g.axis.y0)))
+        out.rect(draw.marks.Key.of(("heat-lanes", "playhead")), draw.marks.Rect.of(-half, g.rows_top, half, g.axis.y0), draw.marks.RectStyle.filled(cx.ink(st.playhead_rule)))
+        go_back(mut out)
+    }
+    let over = over_of(l, hovered, if l.list.keyboard { lane_under(given.now, l, l.list.focus) } else { .None })
+    out.part(draw.marks.Key.of(("heat-lanes", "over")), over_stamp(l, over, look)) { out => draw_over(l, over, mut out, cx) }
+    rails.beside(mut out, draw.marks.Key.of(("heat-lanes", "rail")), g.body.with_y(g.rows_top, g.rows_top + g.viewport), l.scroll, track_of(l), cx)
+}
+
+priv fn chrome_stamp(l: LanesLayout, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    l.keys.feed(mut d)
+    for entry in l.legend.entries { draw.marks.Keyed.feed((entry.label.clone(), entry.id.clone()), mut d) }
+    draw.marks.Keyed.feed((l.geo.axis, l.geo.rows_top, l.geo.now_band), mut d)
+    for x in l.grid { d.f32(x) }
+    for own in l.ticks { d.f32(own.x); widget.family.feed_line(own.line, mut d) }
+    if l.now is .Some(own) { d.f32(own.x) }
+    if l.chip is .Some(own) { draw.marks.Keyed.feed((own.rect, own.date.label.clone()), mut d) }
+    d.stamp()
+}
+priv fn draw_chrome(l: LanesLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.heat_lanes
+    let g = l.geo
+    go_back(mut out)
+    l.keys.draw(mut out, draw.marks.Key.of(("heat-lanes", "legend")), cx)
+    l.keys.say(mut out, l.legend, "heat-lanes", { id => LaneTarget.Legend(id.clone()).key() })
+    for i in 0..l.grid.len() { out.rect(draw.marks.Key.of(("heat-lanes", "grid", i)), draw.marks.Rect.of(l.grid[i], g.rows_top, l.grid[i] + cx.hairline(), g.axis.y0), draw.marks.RectStyle.filled(cx.ink(st.grid_rule))) }
+    out.rect(draw.marks.Key.of(("heat-lanes", "axis-rule")), draw.marks.Rect.of(g.plot.x0, g.axis.y0, g.plot.x1, g.axis.y0 + cx.hairline()), draw.marks.RectStyle.filled(cx.ink(st.axis_rule)))
+    let muted = cx.ink(st.muted_ink)
+    for i in 0..l.ticks.len() { out.text(draw.marks.Key.of(("heat-lanes", "tick", i)), draw.marks.Point { x: l.ticks[i].x, y: widget.core.baseline(g.axis.y0, g.axis.height(), l.ticks[i].line) }, l.ticks[i].line, muted) }
+    if l.now is .Some(own) {
+        let band = g.now_band ?? g.axis
+        out.text(draw.marks.Key.of(("heat-lanes", "now")), draw.marks.Point { x: own.x, y: widget.core.baseline(band.y0, band.height(), own.line) }, own.line, muted)
+    }
+    if l.chip is .Some(own) { own.draw(mut out, draw.marks.Key.of(("heat-lanes", "playhead-chip")), .Playhead, cx) }
+}
+priv fn lit_stamp(l: LanesLayout, lit: Option<(u64, bool)>, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    if lit is .Some(own) { draw.marks.Keyed.feed((l.lanes[own.0].clone(), lane_box(l, own.0)), mut d) }
+    d.stamp()
+}
+
+priv fn feed_tiles(tiles: [PlacedTile], mut d: draw.marks.Digest) {
+    d.u64(tiles.len())
+    for own in tiles {
+        draw.marks.Keyed.feed((own.start, own.is_hole, own.part, own.rect.from), mut d)
+        draw.marks.Keyed.feed(own.rect.to, mut d)
+        match own.look { .Ramp(t) => draw.marks.Keyed.feed((0u8, t), mut d), .Gap => d.u8(1), .Missing => d.u8(2), .Fill(colour) => draw.marks.Keyed.feed((3u8, colour), mut d), .Empty => d.u8(4) }
+    }
+}
+priv fn done_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    draw.marks.Keyed.feed((p.height, p.is_section, p.is_lifted, (p.name_band, p.remove, p.track)), mut d)
+    draw.marks.Keyed.feed((p.name.x, p.name.band, p.name.ink), mut d)
+    widget.family.feed_line(p.name.line, mut d)
+    if p.is_section { d.text(p.spoken.0) }
+    if p.art is .Some(art) { draw.marks.Keyed.feed((art.0, art.1.handle.clone(), art.1.short.clone()), mut d) }
+    if p.cue is .Some(cue) { d.f32(cue.0) }
+    feed_tiles(p.done, mut d)
+    d.stamp()
+}
+priv fn live_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    draw.marks.Keyed.feed((p.height, p.is_lifted, p.track, p.spoken.0.clone()), mut d)
+    draw.marks.Keyed.feed((p.spoken.1.clone(), p.spoken.2.clone()), mut d)
+    if p.readout is .Some(own) { draw.marks.Keyed.feed((own.rect, own.ink), mut d); widget.family.feed_line(own.line, mut d) }
+    feed_tiles(p.live, mut d)
+    d.stamp()
+}
+priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
+priv fn draw_lane(l: LanesLayout, p: PlacedLane, state: LanesState, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let g = l.geo
+    let lane = l.lanes[p.at]
+    let slot = lane_slot(lane)
+    let half = p.height * 0.5
+    if p.is_lifted && state.drag is .Some(drag) {
+        let _ = moves.carry(mut out, widget.core.Moving { key: slot, y: (drag.at.y - drag.grab).clamp(g.rows_top - half, g.rows_top + g.viewport - half) })
+    } else {
+        let below = g.rows_top + p.top + l.level.shift
+        let slide = widget.core.Slide.row(slot, g.rows_top + p.top, -l.scroll)
+        if l.level.entering.contains(lane) { slide.enter = .Some((draw.marks.Point { x: 0.0, y: below }, UNSCALED)) } else if l.level.arrived.contains(lane) { slide.enter = .Some((draw.marks.Point { x: 0.0, y: if p.at == 0 { g.rows_top - p.height } else { g.rows_top + g.extent.max(g.viewport) } }, UNSCALED)) }
+        slide.leave = .Some(widget.core.Leave { y: .Some(widget.core.Exit { member: level_member(false), to: below }) })
+        let _ = moves.slide(mut out, slide)
+    }
+    if p.is_lifted { widget.core.draw_lift_plate(mut out, slot.child("lift"), draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), cx) }
+    moves.part(mut out, draw.marks.Key.of(("heat-lanes", "done", lane.clone())), done_stamp(p, look)) { out, moves => draw_done(l, p, lane, mut out, mut moves, cx) }
+    moves.part(mut out, draw.marks.Key.of(("heat-lanes", "live", lane.clone())), live_stamp(p, look)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
+}
+priv fn lane_key(lane: str, part: str) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", lane.clone(), part.clone())) }
+priv fn draw_done(l: LanesLayout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.heat_lanes
+    let g = l.geo
+    let slot = lane_slot(lane)
+    go_to(mut out, slot, if p.is_lifted { .None } else { .Some(rows_clip(l)) })
+    let y = widget.core.baseline(0.0, p.name.band, p.name.line)
+    if p.is_section {
+        out.text(lane_key(lane, "section"), draw.marks.Point { x: p.name.x, y }, p.name.line, p.name.ink)
+        let _ = out.say_in(draw.acts.Said { key: lane_key(lane, "node"), role: .Label, bounds: draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), name: p.spoken.0.clone() }, list_key())
+        go_back(mut out)
+        return
+    }
+    if p.art is .Some(art) { widget.core.draw_flag(mut out, lane_key(lane, "art"), art.0, art.1, cx) }
+    out.text(lane_key(lane, "name"), draw.marks.Point { x: p.name.x.round(), y }, p.name.line, p.name.ink)
+    if p.cue is .Some(cue) { out.text(lane_key(lane, "cue"), draw.marks.Point { x: cue.0, y: widget.core.baseline(0.0, p.name_band.height(), cue.1) }, cue.1, cx.ink(cx.styles.legend.hidden_ink)) }
+    out.hit(LaneTarget.Lane(lane.clone()).key(), p.name_band, .Named)
+    if p.remove.width() > 0.0 { out.hit(LaneTarget.Remove(lane.clone()).key(), p.remove, .Named) }
+    out.rect(lane_key(lane, "track"), p.track, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(st.tile_radius).with_stroke(cx.hairline(), cx.ink(st.track_ground)))
+    go_to(mut out, slot, if p.is_lifted { .None } else { .Some(plot_clip(l)) })
+    for tile in p.done { draw_tile(l, p, lane, slot, tile, mut out, mut moves, cx) }
+    go_back(mut out)
+}
+priv fn draw_live(l: LanesLayout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
+    let g = l.geo
+    let slot = lane_slot(lane)
+    go_to(mut out, slot, if p.is_lifted { .None } else { .Some(plot_clip(l)) })
+    for tile in p.live { draw_tile(l, p, lane, slot, tile, mut out, mut moves, cx) }
+    go_to(mut out, slot, if p.is_lifted { .None } else { .Some(rows_clip(l)) })
+    if p.readout is .Some(own) {
+        out.text(lane_key(lane, "readout"), draw.marks.Point { x: own.rect.x0.round(), y: widget.core.baseline(own.rect.y0, own.rect.height(), own.line) }, own.line, own.ink)
+        out.hit(LaneTarget.Readout(lane.clone()).key(), own.rect, .Named)
+    }
+    let _ = out.say_in(draw.acts.Said { key: lane_key(lane, "node"), role: .ListItem, bounds: draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), name: p.spoken.0.clone(), value: .Some(draw.acts.SpokenValue { printed: p.spoken.1.clone(), spoken: p.spoken.2.clone() }) }, list_key())
+    go_back(mut out)
+}
+/// A tile is round where its track is.
+priv fn rounding(rect: draw.marks.Rect, track: draw.marks.Rect, cx: widget.core.Cx) -> (f32, draw.marks.Corners) {
+    let r = cx.styles.heat_lanes.tile_radius
+    let (is_first, is_last) = (rect.x0 <= track.x0 + cx.hairline(), rect.x1 >= track.x1 - cx.hairline())
+    if is_first && is_last { (r, .Round) } else if is_first { (r, .RoundLeft) } else if is_last { (r, .RoundRight) } else { (0.0, .Square) }
+}
+priv fn draw_tile(l: LanesLayout, p: PlacedLane, lane: str, slot: draw.marks.Key, tile: PlacedTile, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
+    let target = if tile.is_hole { LaneTarget.Hole(lane.clone(), tile.start).key() } else { LaneTarget.Run(lane.clone(), tile.start).key() }
+    if tile.look is .Empty { out.moving_hit(target, tile.rect, .Named); return }
+    let key = if tile.is_hole { draw.marks.Key.of(("heat-lanes", "hole", lane.clone(), tile.start)) } else { run_key(lane, tile.start, tile.part) }
+    let eased = widget.core.Eased.rect(key.child("eased"), slot, tile.rect)
+    if tile.look is .Ramp(t) { eased.shade = draw.marks.still(t) }
+    let _ = moves.ease(mut out, eased)
+    let before = out.own(.Some(draw.marks.Owner { key: target }))
+    let (radius, corners) = rounding(tile.rect.from, p.track, cx)
+    match tile.look {
+        .Ramp(t) => out.moving_rect(key, tile.rect, widget.heat.shade(l.ramp, draw.marks.still(t), 1.0, cx).with_radius(radius).with_corners(corners))
+        .Gap => out.moving_hatch(key, tile.rect, cx.missing_hatch(0.0))
+        .Missing => {
+            out.moving_rect(key, tile.rect, draw.marks.RectStyle.filled(cx.ink(cx.styles.missing.hatch_ground)).with_radius(radius).with_corners(corners))
+            widget.heat.draw_cell_hatch(mut out, key.child("hatch"), tile.rect, radius, cx)
+        }
+        .Fill(colour) => out.moving_rect(key, tile.rect, draw.marks.RectStyle.filled(colour).with_radius(radius).with_corners(corners))
+        .Empty => {}
+    }
+    let _ = out.own(before)
+    let _ = out.select_slot(slot)
+}
+/// The same key as the Rust app's, whose name has five parts.
+priv fn run_key(lane: str, start: i32, part: u64) -> draw.marks.Key {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed(("heat-lanes", "run", lane.clone(), start), mut d)
+    d.u64(part)
+    draw.marks.Key { bits: d.finish() }
+}
+
+/// What stands over the lanes: the hour under the pointer, the button that takes a lane away, and the ring of the keyboard.
+priv struct OverLanes { cross: Option<f32>, remove: Option<(draw.marks.Rect, bool, str)>, focus: Option<draw.marks.Rect> }
+priv fn over_of(l: LanesLayout, hovered: Option<(u64, bool)>, focused: Option<(u64, bool)>) -> OverLanes {
+    let over = OverLanes { cross: .None, remove: .None, focus: .None }
+    if l.hover is .Some(under) { if l.hover_chip is .Some(_) { over.cross = .Some(under.1) } }
+    if hovered is .Some(own) { if !l.is_opened { for p in l.visible { if p.at == own.0 { over.remove = .Some((p.remove.moved(0.0, lane_box(l, own.0).y0), own.1, "$REMOVE ${p.spoken.0}")) } } } }
+    if focused is .Some(own) { over.focus = .Some(lane_box(l, own.0)) }
+    over
+}
+priv fn over_stamp(l: LanesLayout, over: OverLanes, look: draw.marks.Digest) -> draw.marks.Stamp {
+    let d = look
+    for rect in l.bridges { draw.marks.Keyed.feed(rect, mut d) }
+    draw.marks.Keyed.feed((l.geo.rows_top, l.geo.axis.y0, over.cross), mut d)
+    if l.hover_chip is .Some(own) { draw.marks.Keyed.feed((own.rect, own.date.label.clone()), mut d) }
+    if over.remove is .Some(own) { draw.marks.Keyed.feed((1u8, own.0, own.1, own.2.clone()), mut d) }
+    if over.focus is .Some(own) { draw.marks.Keyed.feed((2u8, own), mut d) }
+    d.stamp()
+}
+priv fn draw_over(l: LanesLayout, over: OverLanes, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.heat_lanes
+    let g = l.geo
+    if !l.bridges.is_empty() {
+        go_to(mut out, widget.core.body_slot(), .Some(plot_clip(l)))
+        for i in 0..l.bridges.len() { out.hatch(draw.marks.Key.of(("heat-lanes", "gap-bridge", i)), l.bridges[i], cx.missing_hatch(0.0)) }
+    }
+    if over.cross is .Some(at) { if l.hover_chip is .Some(chip) {
+        let half = st.playhead_width * 0.5
+        go_back(mut out)
+        out.rect(draw.marks.Key.of(("heat-lanes", "crosshair")), draw.marks.Rect.of(at.round() - half, g.rows_top, at.round() + half, g.axis.y0), draw.marks.RectStyle.filled(cx.ink(st.crosshair)))
+        chip.draw(mut out, draw.marks.Key.of(("heat-lanes", "hover-chip")), .Hover, cx)
+    } }
+    if over.remove is .Some(own) {
+        go_to(mut out, widget.core.body_slot(), .Some(rows_clip(l)))
+        widget.core.draw_icon(mut out, draw.marks.Key.of(("heat-lanes", "remove")), own.0, .Close, cx.ink(if own.1 { st.name_ink } else { st.muted_ink }), cx)
+        let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("heat-lanes", "remove-node")), role: .Button, bounds: own.0, name: own.2.clone() }, list_key())
+    }
+    if over.focus is .Some(rect) { go_to(mut out, widget.core.body_slot(), .Some(rows_clip(l))); widget.core.draw_focus(mut out, draw.marks.Key.of(("heat-lanes", "focus")), rect, cx) }
+    go_back(mut out)
+}

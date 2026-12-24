@@ -176,7 +176,7 @@ struct Chosen {
 }
 fn a_choice(d: &mut Draws, w: &World) -> Chosen {
     let hidden = if d.one_in(4) {
-        let mut ids: Vec<Arc<str>> = w.nodes.iter().filter(|n| n.parent.is_none() || d.one_in(3)).filter(|_| d.one_in(4)).map(|n| arc(&n.key)).collect();
+        let mut ids: Vec<Arc<str>> = w.nodes.iter().filter(|n| (n.parent.is_none() || d.one_in(3)) && d.one_in(4)).map(|n| arc(&n.key)).collect();
         if d.one_in(3) { ids.push(arc("@other")) }
         if d.one_in(4) { ids.push(arc("~rest:")) }
         ids
@@ -190,7 +190,8 @@ fn a_detail(d: &mut Draws, w: &World, n: u64) -> Detail {
     let mut columns = vec![DetailColumn { head: arc("Name"), unit: None }];
     let kinds: Vec<u64> = (0..d.below(6)).map(|_| d.below(6)).collect();
     for kind in &kinds { columns.push(DetailColumn { head: arc(["Words", "State", "Amount", "Number", "Of All", "Efficiency"][*kind as usize]), unit: d.one_in(4).then(|| arc("km")) }) }
-    let rows = (0..d.below([3, 12, 40][d.below(3) as usize])).map(|r| {
+    let most = [3, 12, 40][d.below(3) as usize];
+    let rows = (0..d.below(most)).map(|r| {
         let name = a_name(d);
         let mut cells = vec![DetailCell::Text(a_text(d, &name))];
         for kind in &kinds {
@@ -228,7 +229,10 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BreakdownModel {
         match w.nodes[n].parent { Some(p) => n = p, None => return false }
     };
     let kids: Vec<bool> = (0..w.nodes.len()).map(|n| w.nodes.iter().enumerate().any(|(k, own)| own.parent == Some(n) && !is_gone(k))).collect();
-    let mut figures: Vec<Value> = w.nodes.iter().map(|n| if n.size > 1 && d.one_in(6) { Value::Zero } else { a_figure(d, (w.most / 40).max(1) * n.size as i64, w.scale, w.signed && d.one_in(3)) }).collect();
+    let mut figures: Vec<Value> = w.nodes.iter().map(|n| {
+        let signed = w.signed && d.one_in(3);
+        if n.size > 1 && d.one_in(6) { Value::Zero } else { a_figure(d, (w.most / 40).max(1) * n.size as i64, w.scale, signed) }
+    }).collect();
     for n in (0..w.nodes.len()).rev() {
         if kids[n] && !w.nodes.iter().enumerate().any(|(k, own)| own.parent == Some(n) && !own.alone && d.below(9 + k as u64) == 0) {
             let own: Vec<&Value> = w.nodes.iter().enumerate().filter(|(k, x)| x.parent == Some(n) && !is_gone(*k)).map(|(k, _)| &figures[k]).collect();

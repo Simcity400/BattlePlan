@@ -1,0 +1,213 @@
+/// What lanes say: which run covers an hour, which hours none covers, and what a tile is called and coloured by.
+namespace widget.lanes
+
+pub const NOW: str = "Now"
+priv const WHEN: str = "When"
+priv const VALUE: str = "Value"
+priv const HIDDEN: str = "Hidden"
+priv const REMOVE: str = "Remove"
+
+priv fn last_of(end: Option<i32>, hour: i32) -> i32 { end ?? hour }
+/// The number of the gap that holds this hour.
+priv fn gap_index(own: Lanes, hour: i32) -> Option<u64> {
+    let (low, high) = (0u64, own.spec.gaps.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if own.spec.gaps[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    if low < own.spec.gaps.len() { if own.spec.gaps[low].first <= hour { return .Some(low) } }
+    .None
+}
+/// The last run that has begun at this hour.
+priv fn run_from(lane: Lane, hour: i32) -> Option<u64> {
+    let (low, high) = (0u64, lane.runs.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if lane.runs[middle].start <= hour { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { .None } else { .Some(low - 1) }
+}
+priv fn run_at(own: Lanes, lane: Lane, hour: i32) -> Option<u64> {
+    let .Some(i) = run_from(lane, hour) else { return .None }
+    if hour <= last_of(lane.runs[i].end, own.hour) { .Some(i) } else { .None }
+}
+priv fn score_at(own: Lanes, lane: Lane, hour: i32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..lane.scores.len() { if lane.scores[i].start <= hour { found = .Some(i) } }
+    let .Some(i) = found else { return .None }
+    if hour <= last_of(lane.scores[i].end, own.hour) { .Some(i) } else { .None }
+}
+
+/// Hours of a lane that are drawn without a run. `is_gap`: the recording does not hold them.
+@derive(Copy)
+priv struct Hole { first: i32, last: i32, is_gap: bool }
+priv fn split_hours(own: Lanes, first: i32, last: i32, is_covered: bool, mut out: Vec<Hole>) {
+    let x = first
+    for gap in own.spec.gaps {
+        if gap.last < first || gap.first > last { continue }
+        if gap.first > x && !is_covered { out.push(Hole { first: x, last: gap.first - 1, is_gap: false }) }
+        let (from, to) = (std.num.max(gap.first, x), std.num.min(gap.last, last))
+        if from <= to { out.push(Hole { first: from, last: to, is_gap: true }) }
+        x = std.num.max(x, gap.last + 1)
+    }
+    if x <= last && !is_covered { out.push(Hole { first: x, last, is_gap: false }) }
+}
+priv fn holes_of(own: Lanes, lane: Lane) -> Vec<Hole> {
+    let out: Vec<Hole> = []
+    let from = own.spec.start
+    for run in lane.runs {
+        if run.start > from { split_hours(own, from, run.start - 1, false, mut out) }
+        let last = last_of(run.end, own.hour)
+        let begin = std.num.max(from, run.start)
+        if last >= begin { split_hours(own, begin, last, true, mut out) }
+        from = std.num.max(from, last + 1)
+    }
+    if from <= own.hour { split_hours(own, from, own.hour, false, mut out) }
+    out
+}
+/// The stretches of a run between the gaps.
+priv fn pieces_of(own: Lanes, run: Run) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    let x = run.start
+    let last = last_of(run.end, own.hour)
+    for gap in own.spec.gaps {
+        if gap.last < run.start || gap.first > last { continue }
+        if gap.first > x { out.push((x, gap.first - 1)) }
+        x = std.num.max(x, gap.last + 1)
+    }
+    if x <= last { out.push((x, last)) }
+    out
+}
+
+priv fn is_idle(figure: value.Value<value.number.Fixed>) -> bool { figure is .Absent { gap: .NotApplicable, .. } }
+priv fn is_shown(own: Lanes, category: u64) -> bool { !own.spec.hidden.contains(own.spec.categories[category].key) }
+priv fn named(own: Lanes, key: str) -> Option<u64> { widget.heat.category_named(own.spec.categories, key) }
+priv fn part_shown(own: Lanes, key: str) -> bool { if named(own, key) is .Some(i) { is_shown(own, i) } else { true } }
+/// Whether the legend hides all that a tile stands for.
+priv fn is_tile_hidden(own: Lanes, tile: Tile) -> bool {
+    match tile {
+        .Level(_) => false
+        .Category(key) => !part_shown(own, key)
+        .Parts(parts) => !parts.is_empty() && !parts.any({ part => part_shown(own, part.0) })
+    }
+}
+/// Whether the shares of a tile are all known and make up the whole.
+priv fn is_whole(parts: [(str, value.Value<value.number.Fixed>)]) -> bool {
+    let figures = [part.1.clone() for part in parts]
+    if figures.any({ figure => figure.is_absent() }) { return false }
+    let sum = value.sum(figures) catch { std.Overflow {} => return false }
+    if sum is .Known(x) { x == value.number.Fixed.integer(1) } else { false }
+}
+/// The largest share that is shown, and how far it is ahead of the next one.
+priv fn lead_of(own: Lanes, parts: [(str, value.Value<value.number.Fixed>)]) -> Option<(u64, f32)> {
+    let top: Option<(u64, value.number.Fixed)> = .None
+    let second = value.number.Fixed.ZERO
+    for i in 0..parts.len() {
+        if !part_shown(own, parts[i].0) { continue }
+        let .Some(x) = parts[i].1.figure() else { continue }
+        if top is .Some(held) { if x > held.1 { second = held.1; top = .Some((i, x)) } else if x > second { second = x } } else { top = .Some((i, x)) }
+    }
+    let .Some(held) = top else { return .None }
+    let first = held.1.approx_f64()
+    .Some((held.0, ((first - second.approx_f64()) / first.max(std.f64.MIN_POSITIVE)).clamp(0.0, 1.0).to_f32()))
+}
+priv fn part_label(own: Lanes, key: str) -> str { if named(own, key) is .Some(i) { own.spec.categories[i].label.clone() } else { key.clone() } }
+priv fn part_printed(own: Lanes, key: str) -> str { if named(own, key) is .Some(i) { own.spec.categories[i].printed() } else { key.clone() } }
+
+/// What a lane says at this hour, at its end. `is_quiet`: it is no reading.
+priv struct Reading { text: str, spoken: str, shown: widget.family.Shown, is_quiet: bool }
+priv fn read_lane(own: Lanes, lane: Lane) -> Reading needs { value.missing.Met } {
+    let nothing = Reading { text: "", spoken: "", shown: .Exact, is_quiet: true }
+    if lane.is_section { return nothing }
+    if gap_index(own, own.hour) is .Some(_) { return Reading { text: value.missing.NOT_RECORDED.clone(), spoken: value.missing.NOT_RECORDED.clone(), shown: .Missing, is_quiet: true } }
+    let .Some(i) = run_at(own, lane, own.hour) else { return nothing }
+    let tile = lane.runs[i].tile
+    if is_tile_hidden(own, tile) { return Reading { text: HIDDEN.clone(), spoken: HIDDEN.clone(), shown: .Exact, is_quiet: true } }
+    match tile {
+        .Level(figure) => {
+            if is_idle(figure) { return nothing }
+            let text = value.format.printed(figure, own.spec.scale.format)
+            let shown = widget.family.Shown.of(text.look)
+            Reading { text: if shown is .Missing { "" } else { text.drawn.clone() }, spoken: text.spoken.clone(), shown, is_quiet: shown is .Missing }
+        }
+        .Category(key) => Reading { text: part_printed(own, key), spoken: part_label(own, key), shown: .Exact, is_quiet: false }
+        .Parts(parts) => {
+            let spoken = std.text.join(["${part_label(own, part.0)} ${value.format.printed(part.1, .Share).spoken}" for part in parts], ", ")
+            if lead_of(own, parts) is .Some(lead) { Reading { text: part_printed(own, parts[lead.0].0), spoken, shown: .Exact, is_quiet: false } } else { Reading { text: "", spoken, shown: .Missing, is_quiet: true } }
+        }
+    }
+}
+
+/// What stands in the lanes, for the scale and the legend. `first`: when the first of them began to say something.
+@derive(Eq)
+priv struct Census { span: widget.heat.Span, met: widget.heat.Met, has_levels: bool, first: Option<i32> }
+priv fn census_of(own: Lanes) -> Census {
+    let met = widget.heat.Met {}
+    let is_fixed = own.spec.scale.range is .Fixed { .. }
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    let has_levels = false
+    let first: Option<i32> = .None
+    for lane in own.lanes { for run in lane.runs {
+        let says = true
+        match run.tile {
+            .Level(figure) => {
+                says = !is_idle(figure)
+                if !figure.is_absent() { has_levels = true; if !is_fixed { figures.push(figure.clone()) } }
+                met.note(figure)
+            }
+            .Parts(parts) => if !is_whole(parts) { met.is_unaccounted = true }
+            .Category(_) => {}
+        }
+        if says { first = .Some(if first is .Some(held) { std.num.min(held, run.start) } else { run.start }) }
+    } }
+    if !own.spec.gaps.is_empty() { for lane in own.lanes { if !lane.is_section && !met.has_gap { met.has_gap = holes_of(own, lane).any({ hole => hole.is_gap }) } } }
+    Census { span: widget.heat.Span.of(own.spec.scale, figures), met, has_levels, first }
+}
+
+// Hover cards.
+
+priv fn text_row(label: str, words: str) -> widget.core.TipRow { widget.core.TipRow { label: label.clone(), tip: .Text(words.clone()) } }
+priv fn when_row(first: i32, last: i32) -> widget.core.TipRow { text_row(WHEN, value.date.format_hour_span(first, last)) }
+/// A figure that is written as less than something is given in full.
+priv fn exact_where_cut(text: value.format.Formatted) -> value.format.Formatted {
+    let out = text.clone()
+    if out.unabbreviated.contains("<") && !out.exact.is_empty() { out.unabbreviated = text.exact.clone() }
+    out
+}
+priv fn category_row(own: Lanes, key: str, move row: widget.core.TipRow, legend: widget.heat.HeatLegend) -> widget.core.TipRow {
+    if named(own, key) is .Some(i) { row.art = own.spec.categories[i].art.clone() }
+    row.swatch = legend.swatch(key)
+    row
+}
+/// What a tile is, in one row.
+priv fn tile_row(own: Lanes, tile: Tile, label: str, legend: widget.heat.HeatLegend, hides: bool) -> widget.core.TipRow needs { value.missing.Met } {
+    match tile {
+        .Level(figure) => {
+            let row = widget.core.TipRow.of(label, exact_where_cut(value.format.printed(figure, own.spec.scale.format)))
+            if own.spec.scale.unit is .Some(unit) { row.tip = row.tip.with_unit(unit) }
+            row
+        }
+        .Category(key) => category_row(own, key, text_row(label, part_label(own, key)), legend)
+        .Parts(parts) => {
+            if lead_of(own, parts) is .Some(lead) {
+                let part = parts[lead.0]
+                let tip = widget.core.TipValue.of(value.format.printed(part.1, .Share))
+                if tip is .Figure(figure) { tip = .Text("${part_label(own, part.0)} $figure") }
+                let row = widget.core.TipRow { label: label.clone(), tip }
+                return if named(own, part.0) is .Some(_) { category_row(own, part.0, row, legend) } else { row }
+            }
+            for part in parts { if !hides || part_shown(own, part.0) { return widget.core.TipRow { label: label.clone(), tip: widget.core.TipValue.of(value.format.printed(part.1, .Share)) } } }
+            widget.core.TipRow { label: label.clone(), tip: .NotRecorded }
+        }
+    }
+}
+/// The same with a row for each share.
+priv fn tile_rows(own: Lanes, tile: Tile, label: str, legend: widget.heat.HeatLegend) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let .Parts(parts) = tile else { return Vec.filled(1, tile_row(own, tile, label, legend, false)) }
+    let rows: Vec<widget.core.TipRow> = []
+    for part in parts {
+        let row = widget.core.TipRow.of(part_label(own, part.0), value.format.printed(part.1, .Share))
+        rows.push(if named(own, part.0) is .Some(_) { category_row(own, part.0, row, legend) } else { row })
+    }
+    rows
+}

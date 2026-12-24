@@ -171,6 +171,8 @@ pub struct LegendHit { pub rect: draw.marks.Rect, pub id: str, pub hidden: bool 
 /// A legend laid out. `more`: the entry for the items that are left out.
 pub struct LegendPlaced { priv marks: Vec<HeatMark> = [], priv lines: Vec<draw.text.Line> = [], pub has_ramp: bool = false, pub hits: Vec<LegendHit> = [], priv more: Option<widget.core.LegendEntry> = .None }
 
+pub fn LegendPlaced.new() -> LegendPlaced { LegendPlaced {} }
+
 priv fn sample_swatch(look: Sample, cx: widget.core.Cx) -> widget.core.Swatch needs { sys.maths.C64 } {
     let m = cx.styles.missing
     match look {
