@@ -174,6 +174,8 @@ priv fn Leaving.tables(mut leaving: Leaving, campaign: Campaign, at: record.file
     leaving.read.len() - 1
 }
 
+/// Shows the tables of an hour to a dataset: what is damaged in the columns of another does not touch it.
+priv fn Leaving.turn_to(mut leaving: Leaving, place: u64, dataset: facts.all.Dataset) { leaving.read[place].1.turn_to(facts.kit.wanted(dataset.reads())) }
 /// Whether all of some tables are whole in one of the hours.
 priv fn Leaving.holds(leaving: Leaving, place: u64, tables: [facts.kit.Table]) -> bool { tables.all({ table => leaving.read[place].1.at(table).complete() }) }
 /// Notes when a table that the dataset needs could not be read in one of the hours.
@@ -307,12 +309,14 @@ fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: fac
 fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, into: u32, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let place = leaving.tables(campaign, over.at)?
     leaving.doubt(dataset, place)
+    leaving.turn_to(place, dataset)
     let counted = dataset.counted_in()
     let numbers: Vec<u16> = [table.id for table in counted]
     let before_it: Option<i32> = if leaving.holds(place, counted) { .None } else { facts.kit.last_whole_hour(parent, numbers, over.at.hour.saturating_sub(1)) }
     if before_it is .Some(hour) {
         let earlier = from_earlier(over, hour)
         let there = leaving.tables(campaign, earlier.at)?
+        leaving.turn_to(there, dataset)
         // The directory may call a table whole that cannot be read.
         if leaving.holds(there, counted) { return dataset.handed_on(leaving.read[there].1, earlier, into, before, campaign.found) }
     }

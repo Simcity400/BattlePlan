@@ -28,10 +28,10 @@ pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], m
 
 /// What the datasets of a page read, so that it is put together once and not at every question.
 struct Known { of: Vec<Reads> }
-struct Reads { dataset: Dataset, figures: Vec<facts.kit.Field>, names: Vec<facts.kit.Wanted>, keys: Vec<facts.kit.Wanted> }
+struct Reads { dataset: Dataset, figures: Vec<facts.kit.Field>, tables: Vec<facts.kit.Wanted>, names: Vec<facts.kit.Wanted>, keys: Vec<facts.kit.Wanted> }
 priv fn Known.place(mut known: Known, dataset: Dataset) -> u64 {
     if known.of.find_index({ held => held.dataset == dataset }) is .Some(at) { return at }
-    known.of.push(Reads { dataset, figures: dataset.reads(), names: facts.kit.wanted(dataset.name_reads()), keys: facts.kit.wanted(dataset.key_reads()) })
+    known.of.push(Reads { dataset, figures: dataset.reads(), tables: facts.kit.wanted(dataset.reads()), names: facts.kit.wanted(dataset.name_reads()), keys: facts.kit.wanted(dataset.key_reads()) })
     known.of.len() - 1
 }
 priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> { let at = known.place(dataset); known.of[at].figures.clone() }
@@ -63,7 +63,9 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
             out.of[place].hour = hour
             continue
         }
-        let next = answer(out.hours[hour], out.known.figures(ask.dataset), found, entries, ask)
+        let known = out.known.place(ask.dataset)
+        out.hours[hour].turn_to(out.known.of[known].tables)
+        let next = answer(out.hours[hour], out.known.of[known].figures, found, entries, ask)
         let before: u64 = if place < out.of.len() { out.of[place].answer.version } else { 0 }
         // Two datasets may show the same rows, or both nothing, under other names.
         let same = if place < out.of.len() { out.of[place].dataset == ask.dataset && out.of[place].which == ask.which && next.shows_the_same(out.of[place].answer) } else { false }
@@ -166,6 +168,12 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
     }
     book.names_at(places, answer.at.hour)
 }
+/// What the columns for parts of an answer are called. A dataset with such columns names them here.
+pub fn part_names(dataset: Dataset, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
+    match dataset { _ => assert answer.parts.is_empty() }
+    names
+}
 /// The keys of some rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
 pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (hour, at) = (out.of[place].hour, out.of[place].answer.at)
@@ -174,7 +182,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
     let answer: view facts.kit.Answer = out.of[place].answer
     let spelled = match out.of[place].dataset {
         .ProductionLines => {
-            let holding = facts.kit.Holding.at(out.hours[hour])
+            let holding: view facts.kit.Holding = out.hours[hour].holders()
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
