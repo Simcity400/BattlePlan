@@ -82,6 +82,10 @@ impl facts.sweep.Lasting for Spending {
             && found.focuses.all({ one => (one.hour >= first && one.hour <= through) && is_text(one.focus, texts) && (one.item == REFUND || one.item.to_u64() < items) })
             && found.running.all({ one => one.last >= one.first }) && is_in_order(found)
     }
+    fn memory(found: Spending) -> u64 {
+        facts.sweep.list_bytes(found.items) + facts.sweep.list_bytes(found.charges) + facts.sweep.list_bytes(found.gains) + facts.sweep.list_bytes(found.covers) + facts.sweep.list_bytes(found.dark)
+            + facts.sweep.list_bytes(found.focuses) + facts.sweep.list_bytes(found.running) + facts.sweep.list_bytes(found.strays) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 priv fn last_day(first: i32, days: u32) -> i64 { first.to_i64() + (days.to_i64() - 1) * 24 }
 priv fn is_text(place: u32, texts: u64) -> bool { place.to_u64() < texts }
@@ -168,6 +172,7 @@ priv struct Watched { now: Option<bool>, today: Option<bool>, yesterday: Option<
 
 pub struct SpendingSweep {
     found: Spending
+    texts: FeedTexts
     /// By payer, currency and number among its items.
     items: Map<(u32, u32), u32>
     /// By place of an item: its last charge, one more than its place in `charges`, or 0.
@@ -190,7 +195,7 @@ pub struct SpendingSweep {
 }
 pub fn SpendingSweep.new() -> SpendingSweep {
     SpendingSweep {
-        found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], texts: [std.bytes.of_str("")] }
+        found: Spending { items: [], charges: [], gains: [], covers: [], dark: [], focuses: [], running: [], strays: [], texts: [] }, texts: FeedTexts.new()
         items: Map.new(), charged_last: [], gained_last: Map.new(), stands: Map.new(), pending: [], watched: Map.new(), updated: .None, running_last: Map.new()
         refunds: Map.new(), standing: [], ids: Map.new(), is_ready: false, is_blind: false, wake: std.i32.MAX
     }
@@ -198,6 +203,7 @@ pub fn SpendingSweep.new() -> SpendingSweep {
 pub fn SpendingSweep.found(mut sweep: SpendingSweep) -> Spending {
     let empty = SpendingSweep.new().found
     let found = std.mem.replace(mut sweep.found, empty)
+    found.texts = std.mem.replace(mut sweep.texts.list, [])
     in_order(mut found)
     found
 }
@@ -255,12 +261,7 @@ impl facts.sweep.Sweep for SpendingSweep {
     }
 }
 
-priv fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 {
-    let bytes = std.bytes.of_str(text)
-    if sweep.found.texts.find_index({ held => held == bytes }) is .Some(at) { return at.to_u32() }
-    sweep.found.texts.push(bytes)
-    sweep.found.texts.len().to_u32() - 1
-}
+priv fn SpendingSweep.say(mut sweep: SpendingSweep, text: str) -> u32 { sweep.texts.say(text) }
 
 /// Looks up who holds which slot when that may have changed. True when it did.
 priv fn SpendingSweep.look_at_holders(mut sweep: SpendingSweep, past: facts.sweep.Past) -> bool {

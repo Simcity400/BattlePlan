@@ -109,7 +109,7 @@ pub fn lines_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> 
 /// The lines of the hour that the tables stand at.
 pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTotals) -> facts.kit.Answer needs { facts.kit.Content } {
     if lines_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, DECIMALS, why) }
-    let holding = facts.kit.Holding.at(tables)
+    let holding: view facts.kit.Holding = tables.holders()
     let answer = facts.kit.Answer.new(at, DECIMALS)
     let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
@@ -195,7 +195,7 @@ pub fn line_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
 /// What the lines in `rows` build and who designed it: five texts, those of the design, its type, its factories, its
 /// category and the category's own word, then the organisation; and the pictures of the design, the category and the organisation.
 pub fn line_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
-    let holding = facts.kit.Holding.at(tables)
+    let holding: view facts.kit.Holding = tables.holders()
     let designs = facts.shared.Designs.at(tables)
     let names = facts.kit.Names.of(6, 3)
     for row in rows {
