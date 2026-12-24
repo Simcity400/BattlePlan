@@ -59,7 +59,7 @@ pub struct CensusReader {
     /// What this build of the game withholds from it.
     pub withheld: collector.memory.Withheld
     /// The jobs: from which place of the game's list of countries on each reads, how many divisions it found, and what it keeps. They stay as they are, so that each finds what it
-    /// kept, until one has grown to twice its share.
+    /// kept, until one has grown to twice its share and another cut would help.
     priv stretches: Vec<Stretch>
     /// The look that all this is of, or 0 when nothing vouches for it.
     priv looked: u32
@@ -142,7 +142,7 @@ priv fn CensusReader.errands(mut reader: CensusReader, at: collector.projection.
     errands
 }
 /// Joins the parts in their order. The first that couldn't be read says why there is no census.
-priv fn CensusReader.join(mut reader: CensusReader, at: collector.projection.At, move parts: Vec<Part>) -> Census {
+fn CensusReader.join(mut reader: CensusReader, at: collector.projection.At, move parts: Vec<Part>) -> Census {
     let census = Census { seeds: [], outcome: .Rows(0), viewers: [], viewers_outcome: .Rows(0) }
     let total: u64 = 0
     for part in parts { total += part.seeds.len() }
@@ -169,9 +169,19 @@ priv fn CensusReader.join(mut reader: CensusReader, at: collector.projection.At,
     census.viewers_outcome = .Rows(census.viewers.len())
     // The first job begins at the first place, whoever stands there.
     stretches[0].first = 1
-    reader.stretches = if stretches.any({ one => one.found > SHARE * 2 }) || (stretches.len() > 1 && (stretches.any({ one => one.first == 0 }) || total * 2 < SHARE * stretches.len())) { stretches_of(census.countries, ends) } else { move stretches }
+    if stretches.any({ one => one.found > SHARE * 2 }) || (stretches.len() > 1 && (stretches.any({ one => one.first == 0 }) || total * 2 < SHARE * stretches.len())) {
+        let cut = stretches_of(census.countries, ends)
+        // No cut goes through a country. One that is too large for a job is so in every hour, and what was kept has to outlast that.
+        if !are_cut_alike(cut, stretches) { stretches = move cut }
+    }
+    reader.stretches = move stretches
     reader.looked = at.look
     census
+}
+priv fn are_cut_alike(cut: [Stretch], stretches: [Stretch]) -> bool {
+    if cut.len() != stretches.len() { return false }
+    for i in 0..cut.len() { if cut[i].first != stretches[i].first { return false } }
+    true
 }
 /// Cuts the countries anew into stretches of about as many divisions each. Nothing that was kept fits them.
 priv fn stretches_of(countries: [engine.memory.Country], ends: [u64]) -> Vec<Stretch> {

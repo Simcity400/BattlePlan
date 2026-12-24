@@ -212,6 +212,8 @@ test "a border war fills in three numbers, and one that nobody knows refuses the
         let told = tell_at(mut panels, 11)
         assert told.status == .Unavailable("demanded border army absent from division census") && told.stats == .Unavailable("demanded border army absent from division census")
         assert told.movement is .Same { .. } && told.history is .Same { .. }
+        // The supply of all is sampled again in the next hour, as in Rust.
+        assert !panels.parts[0].does_supply_stand
         read_in(mut panels, world, 12, true, [])
         panels.refuse_status("border war state unreadable")
         assert tell_at(mut panels, 12).stats == .Unavailable("border war state unreadable")
@@ -269,6 +271,23 @@ test "a division finds what was kept of it when others come and go" {
     // Nearly all are gone.
     let few = [next[0].clone(), next[1].clone()]
     assert lay_out(mut parts, few, mut gone) && parts.len() == 1 && parts[0].kept[1].experience == .Some(2)
+}
+
+test "a division that goes over to another country takes along what is known of it" {
+    let seeds = [engine.army.DivisionSeed.of(0x1000 * (i + 1), i + 1) for i in 0u64..1000]
+    let parts: Vec<Part> = []
+    let gone: Vec<u64> = []
+    let _ = lay_out(mut parts, seeds, mut gone)
+    parts[0].kept[9].experience = .Some(77)
+    parts[0].kept[19].experience = .Some(78)
+    // Number 10 stands behind all others now, and so does another division that got number 20.
+    let next: Vec<engine.army.DivisionSeed> = [seed.clone() for seed in seeds if seed.division != 10 && seed.division != 20]
+    next.push(seeds[9].clone())
+    next.push(engine.army.DivisionSeed.of(0x700_0000, 20))
+    assert lay_out(mut parts, next, mut gone) && gone.is_empty() && parts.len() == 3 && parts[0].kept.len() == 332
+    let last: view Vec<Kept> = parts[2].kept
+    assert last[last.len() - 2].division == 10 && last[last.len() - 2].experience == .Some(77)
+    assert last[last.len() - 1].division == 20 && last[last.len() - 1].experience.is_none()
 }
 
 test "what is shared is kept while somebody goes by it" {

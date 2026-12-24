@@ -92,7 +92,7 @@ pub fn Speeds.read(mut speeds: Speeds, at: collector.projection.At, census: coll
         speeds.found.rivers = withheld.reading(.RiverRelations, { => river_relations(mut ground, ways, countries, at.game, at.look) })
         speeds.found.transports = withheld.reading(.DivisionTransportSpeeds, { => transport_speeds(mut ground, ways, at.game, mut cache) })
     }
-    let entries = withheld.reading(.CountryUnitSpeedEntries, { => speeds.demands.entries(ways, countries, templates, since) })
+    let entries = withheld.reading(.CountryUnitSpeedEntries, { => speeds.demands.entries(ways, countries, templates, since, at.look) })
     speeds.found.entries = move entries
     speeds.withheld = move withheld
     speeds.ground = move ground
