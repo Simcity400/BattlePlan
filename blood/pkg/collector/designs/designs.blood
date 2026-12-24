@@ -23,13 +23,12 @@
 namespace collector.designs
 
 /// The watches of this unit, and about how many each hears of between two looks. They grow by themselves.
-priv fn watches() -> [(collector.timing.Watch, u64); 7] { [
+priv fn watches() -> [(collector.timing.Watch, u64); 6] { [
     (subunits.LOCAL_SUBUNITS, 1024)
     (subunits.EQUIPMENT_CONTENT, 64)
     (templates.TEMPLATES, 8192)
     (templates.HEADQUARTERS, 4096)
     (ships.SHIP_PARTS, 16384)
-    (ships.CARRIER_DECKS, 1024)
     (ships.REGION_WEATHER, 1024)
 ] }
 /// Once, from `collector.capture.open`: makes room for what this unit's hooks touch. Without it nobody vouches for a template or a ship, and all are read at every hour.

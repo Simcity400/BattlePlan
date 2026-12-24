@@ -9,6 +9,7 @@ test "only what was touched is read and told again, and all of it after a frame 
         subunits.scenario()
         templates.scenario()
         groups.scenario()
+        ships.scenario()
         collector.observe.changes.end(all)
     }
 }

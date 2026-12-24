@@ -1,0 +1,170 @@
+namespace collector.designs.ships
+
+priv const TASK: u64 = collector.designs.FREE + 0x3000
+priv const MEDALS: u64 = collector.designs.FREE + 0x4000
+priv const DOCTRINES: u64 = collector.designs.FREE + 0x4800
+priv const DESIGN: u64 = collector.designs.FREE + 0x5000
+priv const KIND: u64 = collector.designs.FREE + 0x5800
+priv const DATABASE: u64 = collector.designs.FREE + 0x6800
+priv const MODIFIERS: u64 = collector.designs.FREE + 0x6a00
+priv const DEFINITIONS: u64 = collector.designs.FREE + 0x1_0000
+priv const TASK_HANDLE: u64 = (17u64 << 32) | 51
+priv const DESIGN_HANDLE: u64 = (1u64 << 32) | 70
+priv fn ship(which: u64) -> u64 { collector.designs.FREE + 0x1000 + which * 0x1000 }
+priv fn handle(which: u64) -> u64 { (which + 42) << 32 | 51 }
+priv fn counted(which: u64) -> engine.ship.ShipRow {
+    engine.ship.ShipRow { id: handle(which), task_force: TASK_HANDLE, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: 9, roster_ordinal: which.to_u32() }
+}
+
+/// Two ships of one design in a task force that is nowhere and has no fleet.
+priv fn world() -> collector.designs.Made {
+    let made = collector.designs.Made.world(1)
+    made.put_elsewhere(engine.world.GameState.SINGLETON_RVA.at, collector.designs.GAME)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, DEFINITIONS)
+    made.put_elsewhere(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA.at, 0)
+    made.put_elsewhere(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA.at, 0)
+    made.put_elsewhere(engine.parts.EquipmentDatabase.SINGLETON_RVA.at, DATABASE)
+    made.put_table(DATABASE, engine.parts.EquipmentDatabase.VTABLE_RVA)
+    made.put_list(DATABASE + 0x68, DATABASE + 0x100, [0, KIND])
+    made.put_table(KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.put_32(KIND + engine.equipment.EquipmentType.TOKEN.offset, 11)
+    made.put_text(KIND + engine.equipment.EquipmentType.HULL_SPRITE.offset, "HULL")
+    made.put_32(KIND + 0x478, 1)
+    made.put_table(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.put_64(DESIGN + 8, DESIGN_HANDLE)
+    made.put_32(DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 11)
+    made.put_64(DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, KIND)
+
+    made.put_table(TASK, engine.ship.TaskForce.VTABLE_RVA)
+    made.put_64(TASK + engine.army.Unit.HANDLE.offset, TASK_HANDLE)
+    made.put_32(TASK + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_64(TASK + engine.ship.TaskForce.DOCTRINES.offset, DOCTRINES)
+    made.put_64(DOCTRINES, DOCTRINES)
+    made.put_8(DOCTRINES + engine.memory.TreeNode.NIL.offset, 1)
+    for which in 0u64..2 {
+        let at = ship(which)
+        made.put_table(at, engine.ship.Ship.VTABLE_RVA)
+        made.put_64(at + engine.ship.Ship.HANDLE.offset, handle(which))
+        made.put_64(at + engine.ship.Ship.TASK_FORCE.original, TASK)
+        made.put_64(at + engine.ship.Ship.EXPERIENCE_OBJECT.original, MEDALS)
+        made.put_i64(at + engine.ship.Ship.BASE_ORGANISATION.offset, 10_000_000)
+        made.put_table(at + engine.ship.Ship.SUBUNIT_DEFINITION.offset, engine.army.SubUnitDefinition.VTABLE_RVA)
+        made.put_32(at + engine.ship.Ship.CLASS_DATABASE_ID.offset, 9)
+        made.put_32(at + engine.ship.Ship.SUBUNIT_INDEX.original, 2)
+        made.put_text(at + engine.ship.Ship.FALLBACK_SPRITE.offset, "destroyer")
+        made.put_table(at + engine.ship.Ship.EQUIPMENT_POOL.offset, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+        made.put_header(at + engine.ship.Ship.EQUIPMENT_POOL.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, at + 0xf00, 1)
+        made.put_64(at + 0xf00, DESIGN)
+        made.put_i64(at + 0xf08, 5)
+    }
+    made
+}
+
+/// One hour of the game, as K17 will play it to the unit, with so many of the ships.
+priv fn play(mut unit: Ships, hour: i32, count: u64, made: collector.designs.Made) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = collector.observe.events.market.At { game: collector.designs.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+        let times = collector.timing.TableTimes.new()
+        let task = engine.ship.TaskForceFields { pointer: TASK, vtable: engine.ship.TaskForce.VTABLE_RVA.at, handle: TASK_HANDLE, roster_owner: 1, location: 0, fleet: 0, mine_exposure: 0, modifiers: TASK + engine.ship.TaskForce.MODIFIER.offset + 16, influences_count: .Some(0) }
+        let pointers = [ship(0), ship(1)]
+        let rows = [counted(0), counted(1)]
+        assert unit.walk(at, pointers[..count], rows[..count], [task], .Rows(count), mut times)
+        let told = unit.tell(at, collector.projection.Stretch.from_hour(1, 20), mut times)
+        unit.settled()
+        told
+    }
+}
+/// Which ships are told as changed since that hour, with their model and their organisation. Empty when it isn't so.
+priv fn changed(told: collector.projection.Told<record.tables.domains.presentation.ShipModelRow>, since: i32) -> Vec<(u64, i32, i64)> {
+    let found: Vec<(u64, i32, i64)> = []
+    if told is .Changed { on, rows, .. } { if on == since { for row in rows { found.push((row.ship, row.model_number, organisation_of(row))) } } }
+    found
+}
+priv fn organisation_of(row: record.tables.domains.presentation.ShipModelRow) -> i64 { if row.counter is .Some(own) { own.maximum_organisation } else { -1 } }
+
+/// Some hours of the game, for the test of `collector.designs`. The watches of designs and of modifiers belong to others and aren't open, so both are looked at in every hour. The touches are there in case another test has opened them.
+fn scenario() needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let made = world()
+    let unit = Ships.new()
+    let told = play(mut unit, 20, 2, made)
+    assert told is .Whole(rows) && rows.len() == 2 && rows[1].ship == handle(1)
+    if told is .Whole(rows) {
+        let row: view record.tables.domains.presentation.ShipModelRow = rows[1]
+        assert row.variant == DESIGN_HANDLE && row.hull_sprite == std.bytes.of_str("HULL") && row.fallback_sprite == std.bytes.of_str("destroyer") && organisation_of(row) == 10_000_000
+        assert row.subunit_index == .Value(.Some(2)) && row.has_criticals == .Value(.Some(0)) && row.air_capacity_kind == .Value(.None)
+        assert row.hull_variant is .Value(.Some(hull)) && hull.definition_index == .Some(1) && hull.version == .Some(0)
+    }
+    assert play(mut unit, 21, 2, made) == .Same { on: 20 }
+
+    // Nobody says that the first ship looks different now, and then somebody does.
+    made.put_32(ship(0) + engine.ship.Ship.MODEL_NUMBER.original, 71)
+    assert play(mut unit, 22, 2, made) == .Same { on: 21 }
+    SHIP_PARTS.touch_also(ship(0))
+    assert changed(play(mut unit, 23, 2, made), 22) == [(handle(0), 71, 10_000_000)]
+    // It is touched, and is what it was.
+    SHIP_PARTS.touch_also(ship(0))
+    assert play(mut unit, 24, 2, made) == .Same { on: 23 }
+
+    // The country's modifiers count for each of its ships.
+    made.put_header(collector.designs.country(1) + 0x5b8, MODIFIERS, 1)
+    made.put_32(MODIFIERS, game.values.modifier_keys.NAVY_ORG)
+    made.put_i64(MODIFIERS + 8, 100_000)
+    collector.observe.changes.leaders.MODIFIER_TREES.touch_also(collector.designs.country(1))
+    assert changed(play(mut unit, 25, 2, made), 24) == [(handle(0), 71, 10_100_000), (handle(1), 0, 10_100_000)]
+    assert play(mut unit, 26, 2, made) == .Same { on: 25 }
+
+    // Their design is another one now.
+    made.put_8(DESIGN + engine.equipment.EquipmentVariant.VERSION.original, 3)
+    collector.production.designs.DESIGNS.touch_also(DESIGN)
+    told = play(mut unit, 27, 2, made)
+    assert told is .Changed { rows, .. } && rows.len() == 2 && rows[0].hull_variant is .Value(.Some(hull)) && hull.version == .Some(3)
+
+    // One goes and comes back, and one hour's count leaves it out.
+    assert play(mut unit, 28, 1, made) == .Changed { on: 27, rows: [], gone: [uint.U128.from_u64(handle(1))], kept: [] }
+    assert changed(play(mut unit, 29, 2, made), 28) == [(handle(1), 0, 10_100_000)]
+    made.put_64(ship(1), 0)
+    SHIP_PARTS.touch_also(ship(1))
+    assert play(mut unit, 30, 2, made) == .Unavailable("ship model identity differs from census")
+    made.put_table(ship(1), engine.ship.Ship.VTABLE_RVA)
+    assert play(mut unit, 31, 2, made) is .Whole(rows) && rows.len() == 2 && organisation_of(rows[1]) == 10_100_000
+
+    let look = collector.timing.Marking.look()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        let call = collector.observe.changes.call_of(.Refit, [ship(0), 1])
+        assert refit_before(mut call) && collector.observe.changes.taken(SHIP_PARTS, mut look) == [ship(0)]
+        // Here the ship is the second argument.
+        call = collector.observe.changes.call_of(.AddCarrierAirBase, [1, ship(1)])
+        assert add_carrier_air_base_before(mut call) && collector.observe.changes.taken(SHIP_PARTS, mut look) == [ship(1)]
+        call = collector.observe.changes.call_of(.RebuildRegionWeatherModifiers, [ship(0)])
+        assert rebuild_region_weather_modifiers_before(mut call) && collector.observe.changes.taken(REGION_WEATHER, mut look) == [ship(0)] && collector.observe.changes.taken(SHIP_PARTS, mut look).is_empty()
+    }
+}
+
+test "a ship that the count left out makes the table unavailable" {
+    let unit = Ships.new()
+    let at = collector.observe.events.market.At { game: 0, world: 1, hour: 20, look: 1, is_forced: false }
+    let stretch = collector.projection.Stretch.from_hour(1, 20)
+    let times = collector.timing.TableTimes.new()
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert unit.tell(at, stretch, mut times) is .NotRead
+        assert unit.walk(at, [], [counted(0)], [], .Rows(1), mut times)
+        assert unit.tell(at, stretch, mut times) == .Unavailable("ship models visits differ from parent census")
+        assert unit.walk(at, [], [], [], .Unavailable("fleet roster unreadable"), mut times)
+        assert unit.tell(at, stretch, mut times) == .Unavailable("fleet roster unreadable")
+    }
+}
+
+priv fn duties(count: u64) -> Vec<Duty> { Vec.from_fn(count) { i => Duty { place: i, force: Force.of(i), stands: Stands {}, asks: [] } } }
+test "work is shared out when it is worth it" {
+    for (count, lanes, expected) in [(60u64, 8u64, [30u64, 30].to_vec()), (60, 1, [60].to_vec()), (10, 8, [10].to_vec()), (1000, 3, [334, 333, 333].to_vec())] {
+        let errands = errands_of(duties(count), lanes, 1)
+        assert [errand.duties.len() for errand in errands] == expected
+    }
+    assert errands_of([], 8, 1).is_empty()
+}
+test "whoever was touched is found, and nobody else" {
+    let keys: Vec<u64> = Vec.from_fn(300) { i => 0x1000 + i * 0x930 }
+    let touched = Touched.of(move keys)
+    for i in 0u64..300 { assert touched.has(0x1000 + i * 0x930) && !touched.has(0x1008 + i * 0x930) }
+    assert !Touched.of([]).has(0)
+}

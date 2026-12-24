@@ -137,7 +137,9 @@ struct GroupNote { row: engine.army.CounterInputsRow, commander: CommanderNote, 
 @derive(Copy, Eq)
 enum CommanderNote { Unreadable, Nobody, Known { leader: u64, fort: i64, river: i64, snow: i64, night: i64 } }
 priv fn Army.noted(army: Army, stamp: u64, mut record: collector.projection.Record) -> (uint.U128, Option<GroupNote>) {
-    let commander: CommanderNote = match army.commander {
+    // Through a view, or the lists would be copied at every hour.
+    let known: view Commander = army.commander
+    let commander: CommanderNote = match known {
         .Unreadable => .Unreadable
         .Nobody => .Nobody
         .Known(stats) => {
@@ -151,7 +153,8 @@ priv fn Army.noted(army: Army, stamp: u64, mut record: collector.projection.Reco
 priv fn Army.told(army: Army, context: Option<record.tables.base.TemplateHqContext>) -> record.tables.domains.presentation.OrdersGroupCounterInputRow {
     let attack: Option<Option<record.tables.base.CommanderAttackStats>> = .None
     let movement: Option<Option<record.tables.base.CommanderMovementStats>> = .None
-    match army.commander {
+    let known: view Commander = army.commander
+    match known {
         .Unreadable => {}
         .Nobody => {
             attack = .Some(.None)
