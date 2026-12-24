@@ -25,3 +25,4 @@ test "full paths" {
     assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))
     assert !PathSyntax.Windows.is_full(Path.of("\\\\s\\")) && PathSyntax.Unix.is_full(Path.of("/x")) && !PathSyntax.Unix.is_full(Path.of("x"))
 }
+test "a full path is one of this system" { assert PathSyntax.here().is_full(Path.of(if std.os.target() is .Windows { "C:\\a" } else { "/a" })) }

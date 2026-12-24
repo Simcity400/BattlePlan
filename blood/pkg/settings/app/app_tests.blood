@@ -45,6 +45,15 @@ test "what isn't saved is asked about" {
     let _ = app.step(.Leave(.Close))?
     assert app.leaving().kind() == "asking" && app.prompt() is .Some(prompt) && prompt.save && prompt.detail == "The theme “Mine” isn\u{2019}t saved. Your pages and layouts are still being saved."
 }
+test "the parts of the state are what the events made of them" {
+    let app = started()
+    let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    let _ = app.step(event("{\"Room\":[1600,900]}"))?
+    let _ = app.step(event("{\"PopOut\":\"Open\"}")) catch { _ => [] }
+    assert app.location() is .Analytics && app.room() == [1600, 900] && app.popout().is_closed()
+    assert app.session() == settings.choices.Folders.none() && app.game_keys() == settings.keys.GameKeys.new() && app.frames().kind() == "resting"
+    assert app.layouts().value() == app.pages().document()
+}
 test "an agent reads the state in short" {
     let text = game.json.to_text(started().snapshot())
     assert text.starts_with("{\"location\":\"Map\",\"shown\":null,\"campaigns\":[],") && text.ends_with("\"input\":{\"state\":\"idle\",\"focus\":\"Chrome\"},\"awaiting\":[]}")

@@ -48,3 +48,4 @@ test "the narrower scope wins" {
     let map = Keymap.usual()
     assert map.action([.Playback, .Walk], Chord.of_key(.Char(' '))) == .Some(.WalkJump) && map.action([.Playback], Chord.of_key(.Char(' '))) == .Some(.Play)
 }
+test "F2 gives a name" { assert rename_key().text() == "F2" }

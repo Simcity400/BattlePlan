@@ -33,4 +33,14 @@ test "the theme editor closes with a theme to keep" {
     let saved = editor.step(.Save)?
     assert editor.is_closed() && saved is .Some(own) && own.replacing.is_none()
 }
+test "what is drawn when a theme can't be is the reference theme" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        for mode in [draw.style.Mode.Dark, .Light] {
+            let drawn = Settings.new().drawn(design, mode)?
+            assert fallback(design, mode, .Smooth).colour == drawn.colour
+        }
+    }
+    assert page_icon(settings.pages.PageId { text: "air" }) == "page:air"
+}
 test "a scale that doesn't fit the window is drawn smaller" { assert fitted_scale(300, [1920, 1080]) == 200 && fitted_scale(90, [100, 100]) == 90 }
