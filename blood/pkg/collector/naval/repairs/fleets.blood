@@ -1,15 +1,18 @@
 /// Which ships are to be repaired, refitted and replaced, and where: what players and the computer have set for countries, fleets, task forces and naval bases (Rust: `collector-naval-management`).
 ///
-/// **Two walks of K14 go along with it,** the count of everything that floats and that of the naval bases. Neither is held up: `visit` only notes where the game keeps what was found, and `read` looks at it afterwards, while the
-/// game still stands.
+/// **It comes after two walks of K14,** the count of everything that floats and that of the naval bases, and takes over whom they met and where the game keeps them.
 ///
-/// **What vouches for all nine tables:** the 68 hooks of `naval_management_changes`, which stand in every place where the game writes one of these settings. An object is read when it is new or was touched, and no other. If a call
-/// couldn't be followed, or the game threw an exception on its way through one of them, everything is read anew in that same hour. `is_followed` says whether the family stands
-/// (`!collector.core.is_refused(std.arena.Ordinal.index<collector.timing.Family>(.NavalManagementChanges).to_u32())`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the many thousand settings are old.
+/// **What vouches for all nine tables:** the 68 hooks of `naval_management_changes`, which stand in every place where the game writes one of these settings (`callbacks.blood`). An object is read when it is new or was touched, and
+/// no other. One that no walk comes across any more, such as a ship that is being refitted, keeps its row until the game deletes it. If the hooks can't vouch for everything, all is read anew in that same hour. `is_followed` says
+/// whether the family stands (`!collector.core.is_refused(std.arena.Ordinal.index<collector.timing.Family>(.NavalManagementChanges).to_u32())`). If it doesn't, all nine are unavailable, as in Rust: nobody could say which of the
+/// many thousand settings are old.
+///
+/// **What can't be read costs one table one hour.** The object is looked at again in the next one. In Rust the table was gone until another world was loaded.
 namespace collector.naval.repairs
 
 /// Why there is nothing to tell without the hooks.
 pub const UNFOLLOWED: str = "naval repairs could not be followed in the game"
+priv const NOT_ALL: str = "naval management source census incomplete"
 
 pub const FLEET_TABLES: [record.tables.Table; 7] = [.NavalRepairCountries, .NavalRepairFleets, .NavalRepairTaskForces, .NavalTaskForceComposition, .NavalRefitShips, .NavalRefitProgress, .NavalRepairChildren]
 pub struct FleetTables {
@@ -26,29 +29,463 @@ pub struct FleetTables {
     pub children: collector.projection.Told<record.tables.domains.naval.NavalRepairChildRow>
 }
 
+/// The places of the tables in `FLEET_TABLES` and `FleetRepairs.why`.
+priv const COUNTRIES: u64 = 0
+priv const FLEETS: u64 = 1
+priv const TASK_FORCES: u64 = 2
+priv const WANTED: u64 = 3
+priv const SHIPS: u64 = 4
+priv const LINES: u64 = 5
+priv const DETACHMENTS: u64 = 6
+
+/// What lies at an address that the hooks may name.
+@derive(Copy, Eq)
+priv enum Entry {
+    /// At the address of the country, of its production and of its navy.
+    Country { country: engine.memory.Country, production: u64, navy: u64 }
+    Fleet { handle: u64 }
+    TaskForce { handle: u64 }
+    /// One of the two lists of wanted ships in the task force at `task`.
+    Wanted { task: u64, handle: u64, kind: u8 }
+    Ship { handle: u64 }
+    Line { handle: u64 }
+    Children { task: u64, handle: u64 }
+}
+priv fn Entry.table(entry: Entry) -> u64 {
+    match entry {
+        .Country { .. } => COUNTRIES
+        .Fleet { .. } => FLEETS
+        .TaskForce { .. } => TASK_FORCES
+        .Wanted { .. } => WANTED
+        .Ship { .. } => SHIPS
+        .Line { .. } => LINES
+        .Children { .. } => DETACHMENTS
+    }
+}
+priv fn Entry.country(entry: Entry) -> Option<engine.memory.Country> { if entry is .Country { country, .. } { .Some(country) } else { .None } }
+
+/// What the count came across: the address, and the handle, or of a country its place and number.
+@derive(Copy, Eq)
+priv struct Met { kind: MetKind, pointer: u64, mark: u64 }
+@derive(Copy, Eq)
+priv enum MetKind { Country, Fleet, TaskForce }
+
+/// Where the line of production lies whose number ships have, 0 for nowhere, and how many ships that is.
+@derive(Copy, Eq)
+struct LineUse { object: u64, ships: u64 }
+
 pub struct FleetRepairs {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv is_recorded: bool
+    /// Whom the last count met.
+    priv met_before: Vec<Met>
+    /// The ships of the last count, by address and number.
+    priv ships_before: Vec<(u64, u64)>
+    priv entries: Map<u64, Entry>
+    priv countries: Book<record.tables.domains.naval.NavalRepairCountryRow>
+    priv fleets: Book<record.tables.domains.naval.NavalRepairFleetRow>
+    priv task_forces: Book<record.tables.domains.naval.NavalRepairTaskForceRow>
+    priv composition: Book<record.tables.domains.naval.NavalTaskForceCompositionRow>
+    priv refit_ships: Book<record.tables.domains.naval.NavalRefitShipRow>
+    priv refit_progress: Book<record.tables.domains.naval.NavalRefitProgressRow>
+    priv children: Book<record.tables.domains.naval.NavalRepairChildRow>
+    /// How many rows a task force has in `composition`, by list, and in `children`.
+    priv wanted_lengths: Map<(u64, u8), u32>
+    priv child_lengths: Map<u64, u32>
+    priv lines: Map<u64, LineUse>
+    /// Where something couldn't be read. A country that couldn't be found out about has no entry, and `is_unsure` has everybody looked up once more.
+    priv again: Vec<u64>
+    priv is_unsure: bool
+    /// All that is kept is as of this look of this world. 0: nothing is kept.
+    priv world: u64
+    priv looked: u32
+    /// Why a table isn't told in this hour.
+    priv why: [Option<str>; 7]
 }
 /// A map recording has none of the seven tables, so then nothing is read.
-pub fn FleetRepairs.new(mode: record.file.CaptureMode) -> FleetRepairs { sys.missing() }
+pub fn FleetRepairs.new(mode: record.file.CaptureMode) -> FleetRepairs {
+    FleetRepairs {
+        withheld: collector.memory.Withheld.nothing(), is_recorded: record.tables.Table.NavalRepairTaskForces.is_recorded_in(mode), met_before: [], ships_before: [], entries: Map.new()
+        countries: Book.new(), fleets: Book.new(), task_forces: Book.new(), composition: Book.new(), refit_ships: Book.new(), refit_progress: Book.new(), children: Book.new()
+        wanted_lengths: Map.new(), child_lengths: Map.new(), lines: Map.new(), again: [], is_unsure: false, world: 0, looked: 0, why: [.None, .None, .None, .None, .None, .None, .None]
+    }
+}
 
-/// For the count of everything that floats: notes the countries, the fleets and the task forces that it meets. The fields of a task force are for the models of ships (K10), and are passed over here. It costs one entry in a list.
-///
-///     let ships: Vec<u64> = []                                                        // where each ship lies: K10 wants the same list
-///     let went = forces.read(at, mut times, { address, _row => ships.push(address) }, { met => repairs.visit(met) })
-///     repairs.read(at, ships, forces.ships(), went, is_followed, mut times)
-pub fn FleetRepairs.visit(mut repairs: FleetRepairs, met: engine.ship.CensusVisit) { sys.missing() }
+/// `.None` for the fields of a task force, which are for the models of ships (K10).
+priv fn Met.of(visit: engine.ship.CensusVisit) -> Option<Met> {
+    match visit {
+        .Country(country) => .Some(Met { kind: .Country, pointer: country.pointer, mark: country.canonical_slot.to_u64() << 32 | country.id.to_u64() })
+        .Fleet { pointer, handle } => .Some(Met { kind: .Fleet, pointer, mark: handle })
+        .TaskForce { pointer, handle } => .Some(Met { kind: .TaskForce, pointer, mark: handle })
+        .TaskForceFields(_) => .None
+    }
+}
 
-/// Behind the closed gate, in the same capture as the count and after it. `ships` says where each ship lies and `rows` which one it is, both in the order of the count; `went` is how the count ended. If it hasn't seen all, there are
-/// no tables in this hour, for somebody may be gone.
+priv fn has_all(went: engine.memory.Outcome) -> bool { went is .Rows(_) }
+
+/// Behind the closed gate, in the same capture as the count of everything that floats and after it. `met` are the countries, fleets and task forces that it met, in its order; `ships` says where each ship lies and `rows` which one it
+/// is; `went` is how the count ended. If it hasn't seen all, there are no tables in this hour, for somebody may be gone.
 ///
-/// **Cost,** while the game waits: the lists of addresses are compared with those of the hour before, 16 bytes for each ship, task force and fleet; Rust looks up each of them in a table. Then only what is new or was touched is read:
-/// eight reads for a country, three for a fleet, about thirty and two short lists for a task force, three for a ship, four for a line of production.
-pub fn FleetRepairs.read(mut repairs: FleetRepairs, at: collector.observe.events.market.At, ships: [u64], rows: [engine.ship.ShipRow], went: engine.ship.FleetCapture, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+///     let went = forces.read(at, mut times)
+///     repairs.read(at, forces.met(), forces.pointers(), forces.ships(), went, is_followed, mut times)
+///
+/// **Cost,** while the game waits: the lists of addresses are compared with those of the hour before, 24 bytes for each task force and fleet and 16 for each ship; Rust looks up each of them in a table. Then only what is new or was
+/// touched is read: eight reads for a country, three for a fleet, about thirty and two short lists for a task force, three for a ship, four for a line of production.
+pub fn FleetRepairs.read(mut repairs: FleetRepairs, at: collector.observe.events.market.At, met: [engine.ship.CensusVisit], ships: [u64], rows: [engine.ship.ShipRow], went: engine.ship.FleetCapture, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !repairs.is_recorded { return }
+    let is_whole = has_all(went.fleets) && has_all(went.task_forces) && has_all(went.ships) && ships.len() == rows.len()
+    let why: Option<str> = if !is_followed { .Some(UNFOLLOWED) } else if !is_whole { .Some(NOT_ALL) } else { .None }
+    for table in 0u64..7 { repairs.why[table] = why.clone() }
+    if why.is_some() { return }
+    let withheld = std.mem.replace(mut repairs.withheld, collector.memory.Withheld.nothing())
+    times.timed(.NavalRepairTaskForces, { mut _times =>
+        repairs.renew(at, mut withheld)
+        repairs.meet_all(at.game, met, mut withheld)
+        repairs.meet_ships(ships, rows, mut withheld)
+    })
+    repairs.withheld = move withheld
+    repairs.world = at.world
+    repairs.looked = at.look
+}
+
+priv fn FleetRepairs.clear(mut repairs: FleetRepairs) {
+    repairs.entries.clear()
+    repairs.met_before.clear()
+    repairs.ships_before.clear()
+    repairs.countries.forget()
+    repairs.fleets.forget()
+    repairs.task_forces.forget()
+    repairs.composition.forget()
+    repairs.refit_ships.forget()
+    repairs.refit_progress.forget()
+    repairs.children.forget()
+    repairs.wanted_lengths.clear()
+    repairs.child_lengths.clear()
+    repairs.lines.clear()
+    repairs.again.clear()
+    repairs.is_unsure = false
+    repairs.looked = 0
+}
+
+/// Takes out whoever was deleted, and reads again whoever was touched or couldn't be read an hour ago.
+priv fn FleetRepairs.renew(mut repairs: FleetRepairs, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let touched: Vec<u64> = []
+    let is_vouched = repairs.looked != 0 && repairs.world == at.world && !at.is_forced && FORCES.touched(repairs.looked, mut touched)
+    if !is_vouched {
+        repairs.clear()
+        return
+    }
+    for key in touched {
+        if key & DELETED != 0 {
+            repairs.retire(key - DELETED)
+            // Another one may lie there by now, with the same number even.
+            repairs.is_unsure = true
+        }
+    }
+    let again = std.mem.take(mut repairs.again)
+    for key in again { if !touched.contains(key) { touched.push(key) } }
+    for key in touched {
+        if key & DELETED != 0 { continue }
+        if repairs.entries.lookup(key) is .Some(entry) { repairs.update(at.game, key, entry, false, mut withheld) }
+    }
+}
+
+priv fn FleetRepairs.meet_all(mut repairs: FleetRepairs, game: u64, met: [engine.ship.CensusVisit], mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    // Out of the way, so that what is kept can be changed meanwhile.
+    let before: Vec<Met> = []
+    std.mem.swap(mut before, mut repairs.met_before)
+    let now: Vec<Met> = Vec.with_capacity(before.len())
+    let next: u64 = 0
+    let navies: Option<Result<engine.memory.List, engine.memory.Refused>> = .None
+    for visit in met {
+        let .Some(one) = Met.of(visit) else { continue }
+        now.push(one)
+        if is_expected(before, mut next, one) && !repairs.is_unsure { continue }
+        match one.kind {
+            .Country => repairs.meet_country(game, engine.memory.Country { pointer: one.pointer, canonical_slot: (one.mark >> 32).to_u32(), id: one.mark.to_u32() }, mut navies, mut withheld)
+            .Fleet => {
+                let entry: Entry = .Fleet { handle: one.mark }
+                if repairs.keep(one.pointer, entry) { repairs.update(game, one.pointer, entry, true, mut withheld) }
+            }
+            .TaskForce => repairs.meet_task_force(game, one.pointer, one.mark, mut withheld)
+        }
+    }
+    repairs.met_before = move now
+}
+priv fn FleetRepairs.meet_country(mut repairs: FleetRepairs, game: u64, country: engine.memory.Country, mut navies: Option<Result<engine.memory.List, engine.memory.Refused>>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    if repairs.entries.lookup(country.pointer) is .Some(known) && known.country() == .Some(country) { return }
+    match (try withheld.reading(.NavalRepairCountries, { => parts_of(game, country, mut navies)? })) {
+        .Ok((production, navy)) => {
+            let entry: Entry = .Country { country, production, navy }
+            for at in [country.pointer, production, navy] { let _ = repairs.keep(at, entry) }
+            repairs.update(game, country.pointer, entry, true, mut withheld)
+        }
+        .Err(refusal) => {
+            repairs.retire(country.pointer)
+            repairs.refuse(COUNTRIES, refusal.why)
+            repairs.is_unsure = true
+        }
+    }
+}
+priv fn FleetRepairs.meet_task_force(mut repairs: FleetRepairs, game: u64, pointer: u64, handle: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let entry: Entry = .TaskForce { handle }
+    if !repairs.keep(pointer, entry) { return }
+    repairs.update(game, pointer, entry, true, mut withheld)
+    let parts: [(u64, Entry); 3] = [
+        (engine.naval.NavalManagement.REPAIR_CHILDREN.offset, .Children { task: pointer, handle })
+        (engine.naval.NavalManagement.REQUIREMENTS.offset, .Wanted { task: pointer, handle, kind: 0 })
+        (engine.naval.NavalManagement.FULFILLMENT.offset, .Wanted { task: pointer, handle, kind: 1 })
+    ]
+    for (inside, part) in parts {
+        let at = pointer.wrapping_add(inside)
+        if repairs.keep(at, part) { repairs.update(game, at, part, true, mut withheld) }
+    }
+}
+priv fn FleetRepairs.meet_ships(mut repairs: FleetRepairs, ships: [u64], rows: [engine.ship.ShipRow], mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let before: Vec<(u64, u64)> = []
+    std.mem.swap(mut before, mut repairs.ships_before)
+    let next: u64 = 0
+    let is_same = before.len() == ships.len()
+    for i in 0..ships.len() {
+        if !is_expected(before, mut next, (ships[i], rows[i].id)) { is_same = false } else if !repairs.is_unsure { continue }
+        let entry: Entry = .Ship { handle: rows[i].id }
+        if repairs.keep(ships[i], entry) { repairs.update(0, ships[i], entry, true, mut withheld) }
+    }
+    // It stays for a country that couldn't be found out about in this very hour.
+    repairs.is_unsure = repairs.why[COUNTRIES].is_some()
+    if !is_same {
+        before.clear()
+        for i in 0..ships.len() { before.push((ships[i], rows[i].id)) }
+    }
+    repairs.ships_before = move before
+}
+
+/// Notes what lies there, and answers whether that is something new. Whatever lay there before is gone.
+priv fn FleetRepairs.keep(mut repairs: FleetRepairs, at: u64, entry: Entry) -> bool {
+    if repairs.entries.lookup(at) is .Some(old) {
+        if old == entry { return false }
+        repairs.retire(at)
+    }
+    repairs.entries.insert(at, entry)
+    true
+}
+priv fn FleetRepairs.refuse(mut repairs: FleetRepairs, table: u64, why: str) { if repairs.why[table].is_none() { repairs.why[table] = .Some(why.clone()) } }
+
+/// Reads what lies there. `is_checked`: the count has just seen that it is what it is taken for.
+priv fn FleetRepairs.update(mut repairs: FleetRepairs, game: u64, at: u64, entry: Entry, is_checked: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let table = entry.table()
+    let read = try withheld.reading(FLEET_TABLES[table], { => repairs.look_at(game, at, entry, is_checked)? })
+    if read is .Err(refusal) {
+        repairs.refuse(table, refusal.why)
+        if !repairs.again.contains(at) { repairs.again.push(at) }
+    }
+}
+
+priv const NO_IDENTITY: str = "naval management identity unreadable or overflow"
+fn unread<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn number_at(address: u64, offset: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(number) = engine.memory.read<u64>(address.wrapping_add(offset)) else { return unread(NO_IDENTITY)? }
+    number
+}
+/// Whether the object that was kept from an earlier hour is still the same one.
+priv fn check(object: u64, table: exe.Rva, handle_at: u64, handle: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = number_at(object, 0)?
+    let .Some(expected) = exe.sites.at(table) else { return unread("naval management vtable address overflow")? }
+    if own != expected || number_at(object, handle_at)? != handle { return unread("naval management held object identity changed")? }
+}
+priv fn check_task_force(task: u64, handle: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { check(task, engine.ship.TaskForce.VTABLE_RVA, engine.army.Unit.HANDLE.offset, handle)? }
+
+/// A country's production and its navy.
+priv fn parts_of(game: u64, country: engine.memory.Country, mut navies: Option<Result<engine.memory.List, engine.memory.Refused>>) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let production = number_at(country.pointer, engine.country.Country.PRODUCTION_STATUS.offset)?
+    if navies.is_none() { navies = .Some(try engine.ship.StrategicNavyManager.navies(game)) }
+    let place: Option<u64> = match navies {
+        .Some(.Ok(list)) => list.element(country.canonical_slot, 8)
+        .Some(.Err(refusal)) => return unread(refusal.why)?
+        .None => .None
+    }
+    let .Some(at) = place else { return unread("naval repair country outside navy array")? }
+    (production, number_at(at, 0)?)
+}
+
+priv fn FleetRepairs.look_at(mut repairs: FleetRepairs, game: u64, at: u64, entry: Entry, is_checked: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match entry {
+        .Country { country, production, navy } => {
+            let own = number_at(production, 0)?
+            if exe.sites.at(engine.equipment.ProductionStatus.VTABLE_RVA) != .Some(own) || number_at(production, engine.equipment.ProductionStatus.COUNTRY.offset)? != country.pointer { return unread("naval repair production owner identity mismatch")? }
+            engine.ship.StrategicNavy.authenticate(navy)?
+            let (most, used) = engine.naval.NavalManagement.repair_dockyards(navy)?
+            let factories = engine.naval.NavalManagement.max_factories_for_repair(production)?
+            repairs.countries.put(record.tables.domains.naval.NavalRepairCountryRow { country: country.id, max_factories_for_repair: factories, max_allowed_dockyards_to_repair: most, num_used_dockyards: used })
+        }
+        .Fleet { handle } => {
+            if !is_checked { check(at, engine.ship.Fleet.VTABLE_RVA, engine.ship.Fleet.HANDLE.offset, handle)? }
+            let homebase = engine.naval.NavalManagement.automated_homebase(at)?
+            repairs.fleets.put(record.tables.domains.naval.NavalRepairFleetRow { fleet: handle, automated_homebase: homebase })
+        }
+        .TaskForce { handle } => {
+            if !is_checked { check_task_force(at, handle)? }
+            let set = engine.naval.NavalManagement.task_settings(game, at)?
+            repairs.task_forces.put(record.tables.domains.naval.NavalRepairTaskForceRow {
+                task_force: handle, repair_mode: set.repair_mode, repair_split: set.repair_split, repair_target: set.repair_target, auto_reinforcement: set.auto_reinforcement, refit_variant: set.refit_variant
+                refit_after_repair: set.refit_after_repair, composition_token: set.composition_token, merge_after_repair: set.merge_after_repair
+            })
+        }
+        .Wanted { task, handle, kind } => {
+            if !is_checked { check_task_force(task, handle)? }
+            repairs.look_at_wanted(at, handle, kind)?
+        }
+        .Ship { handle } => {
+            if !is_checked { check(at, engine.ship.Ship.VTABLE_RVA, engine.ship.Ship.HANDLE.offset, handle)? }
+            repairs.look_at_ship(at, handle)?
+        }
+        .Line { handle } => {
+            let progress = line_progress(at, handle)?
+            repairs.refit_progress.put(record.tables.domains.naval.NavalRefitProgressRow { line: handle, progress_raw: progress })
+        }
+        .Children { task, handle } => {
+            if !is_checked { check_task_force(task, handle)? }
+            repairs.look_at_children(at, handle)?
+        }
+    }
+}
+
+priv fn wanted_row(task_force: u64, kind: u8, ordinal: u32, entry: engine.naval.CompositionEntry) -> record.tables.domains.naval.NavalTaskForceCompositionRow {
+    record.tables.domains.naval.NavalTaskForceCompositionRow { task_force, kind, ordinal, sub_unit: entry.sub_unit, role: entry.role, definition: entry.definition, amount: entry.amount }
+}
+priv fn wanted_key(task_force: u64, kind: u8, ordinal: u32) -> uint.U128 { record.rows.Row.key(wanted_row(task_force, kind, ordinal, engine.naval.CompositionEntry { sub_unit: 0, role: 0, definition: 0, amount: 0 })) }
+priv fn child_key(task_force: u64, ordinal: u32) -> uint.U128 { record.rows.Row.key(record.tables.domains.naval.NavalRepairChildRow { task_force, ordinal, child: 0 }) }
+
+priv fn FleetRepairs.look_at_wanted(mut repairs: FleetRepairs, at: u64, handle: u64, kind: u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wanted: Vec<engine.naval.CompositionEntry> = []
+    engine.naval.NavalManagement.composition(at, mut wanted)?
+    let count = wanted.len().to_u32()
+    for ordinal in 0..count { repairs.composition.put(wanted_row(handle, kind, ordinal, wanted[ordinal.to_u64()])) }
+    for ordinal in count..std.num.max(count, repairs.wanted_lengths.lookup((handle, kind)) ?? 0) { repairs.composition.take_out(wanted_key(handle, kind, ordinal)) }
+    repairs.wanted_lengths.insert((handle, kind), count)
+}
+priv fn FleetRepairs.look_at_children(mut repairs: FleetRepairs, at: u64, handle: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let forces: Vec<u64> = []
+    engine.naval.NavalManagement.repair_children(at, mut forces)?
+    let count = forces.len().to_u32()
+    for ordinal in 0..count { repairs.children.put(record.tables.domains.naval.NavalRepairChildRow { task_force: handle, ordinal, child: forces[ordinal.to_u64()] }) }
+    for ordinal in count..std.num.max(count, repairs.child_lengths.lookup(handle) ?? 0) { repairs.children.take_out(child_key(handle, ordinal)) }
+    repairs.child_lengths.insert(handle, count)
+}
+
+/// A ship that is refitted names its line by number. The line is found by that and is looked at too.
+priv fn FleetRepairs.look_at_ship(mut repairs: FleetRepairs, at: u64, handle: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let line = engine.naval.NavalManagement.ship_refit_line(at)?
+    let key = uint.U128.from_u64(handle)
+    let old: u64 = if repairs.refit_ships.row(key) is .Some(row) { row.line } else { 0 }
+    if line == 0 { repairs.refit_ships.take_out(key) } else { repairs.refit_ships.put(record.tables.domains.naval.NavalRefitShipRow { ship: handle, line }) }
+    if old != line {
+        if old != 0 { repairs.release_line(old) }
+        if line != 0 {
+            let known = repairs.lines.lookup(line) ?? LineUse { object: 0, ships: 0 }
+            repairs.lines.insert(line, LineUse { object: known.object, ships: known.ships + 1 })
+        }
+    }
+    if line == 0 { return }
+    // A line that can't be read costs the lines and not the ship. As soon as somebody touches it or the ship it is looked at again.
+    if (try repairs.look_for_line(line)) is .Err(refusal) {
+        repairs.refuse(LINES, refusal.why)
+        if !repairs.again.contains(at) { repairs.again.push(at) }
+    }
+}
+priv fn FleetRepairs.look_for_line(mut repairs: FleetRepairs, line: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(object) = engine.equipment.ReferenceRegistry.resolve(line)? else { return }
+    let known = repairs.lines.lookup(line) ?? LineUse { object: 0, ships: 0 }
+    repairs.lines.insert(line, LineUse { object, ships: known.ships })
+    if !repairs.keep(object, .Line { handle: line }) { return }
+    match (try line_progress(object, line)) {
+        .Ok(progress) => repairs.refit_progress.put(record.tables.domains.naval.NavalRefitProgressRow { line, progress_raw: progress })
+        .Err(refusal) => {
+            // It is asked for again by its ship.
+            let _ = repairs.entries.remove(object)
+            return unread(refusal.why)?
+        }
+    }
+}
+priv fn line_progress(at: u64, handle: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check(at, engine.parts.ShipRefitProductionLine.VTABLE_RVA, engine.parts.ProductionLine.REFERENCE_TYPE.offset, handle)?
+    number_at(at, engine.parts.ProductionLine.PRODUCED.offset)?.to_i64()
+}
+
+/// A ship has another line now, or none.
+priv fn FleetRepairs.release_line(mut repairs: FleetRepairs, line: u64) {
+    let .Some(known) = repairs.lines.lookup(line) else { return }
+    if known.ships > 1 {
+        repairs.lines.insert(line, LineUse { object: known.object, ships: known.ships - 1 })
+        return
+    }
+    let _ = repairs.lines.remove(line)
+    repairs.refit_progress.take_out(uint.U128.from_u64(line))
+    if repairs.entries.lookup(known.object) == .Some(.Line { handle: line }) { let _ = repairs.entries.remove(known.object) }
+}
+
+/// The game has deleted what lay there, or something else lies there now.
+priv fn FleetRepairs.retire(mut repairs: FleetRepairs, at: u64) {
+    let .Some(entry) = repairs.entries.lookup(at) else { return }
+    let _ = repairs.entries.remove(at)
+    match entry {
+        .Country { country, production, navy } => {
+            repairs.countries.take_out(uint.U128.from_u64(country.id.to_u64()))
+            for part in [country.pointer, production, navy] { if repairs.entries.lookup(part) == .Some(entry) { let _ = repairs.entries.remove(part) } }
+        }
+        .Fleet { handle } => repairs.fleets.take_out(uint.U128.from_u64(handle))
+        .TaskForce { handle } => {
+            repairs.task_forces.take_out(uint.U128.from_u64(handle))
+            for inside in [engine.naval.NavalManagement.REQUIREMENTS.offset, engine.naval.NavalManagement.FULFILLMENT.offset, engine.naval.NavalManagement.REPAIR_CHILDREN.offset] { repairs.retire(at.wrapping_add(inside)) }
+        }
+        .Wanted { handle, kind, .. } => {
+            for ordinal in 0..(repairs.wanted_lengths.lookup((handle, kind)) ?? 0) { repairs.composition.take_out(wanted_key(handle, kind, ordinal)) }
+            let _ = repairs.wanted_lengths.remove((handle, kind))
+        }
+        .Ship { handle } => {
+            let key = uint.U128.from_u64(handle)
+            if repairs.refit_ships.row(key) is .Some(row) {
+                repairs.refit_ships.take_out(key)
+                repairs.release_line(row.line)
+            }
+        }
+        .Line { handle } => {
+            repairs.refit_progress.take_out(uint.U128.from_u64(handle))
+            if repairs.lines.lookup(handle) is .Some(known) && known.object == at { repairs.lines.insert(handle, LineUse { object: 0, ships: known.ships }) }
+        }
+        .Children { handle, .. } => {
+            for ordinal in 0..(repairs.child_lengths.lookup(handle) ?? 0) { repairs.children.take_out(child_key(handle, ordinal)) }
+            let _ = repairs.child_lengths.remove(handle)
+        }
+    }
+}
 
 /// The gate is open again. Only the rows of what was read are looked at, so an hour in which nobody touched anything costs seven comparisons.
-pub fn FleetRepairs.tell(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FleetTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn FleetRepairs.missed(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> FleetTables { sys.missing() }
-pub fn FleetRepairs.settled(mut repairs: FleetRepairs) { sys.missing() }
-pub fn FleetRepairs.forget(mut repairs: FleetRepairs) { sys.missing() }
+pub fn FleetRepairs.tell(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FleetTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    if !repairs.is_recorded { return FleetTables { countries: .NotRead, fleets: .NotRead, task_forces: .NotRead, composition: .NotRead, refit_ships: .NotRead, refit_progress: .NotRead, children: .NotRead } }
+    FleetTables {
+        countries: times.timed(.NavalRepairCountries, { mut _times => repairs.countries.tell(.NavalRepairCountries, stretch, at, repairs.why[COUNTRIES]) })
+        fleets: times.timed(.NavalRepairFleets, { mut _times => repairs.fleets.tell(.NavalRepairFleets, stretch, at, repairs.why[FLEETS]) })
+        task_forces: times.timed(.NavalRepairTaskForces, { mut _times => repairs.task_forces.tell(.NavalRepairTaskForces, stretch, at, repairs.why[TASK_FORCES]) })
+        composition: times.timed(.NavalTaskForceComposition, { mut _times => repairs.composition.tell(.NavalTaskForceComposition, stretch, at, repairs.why[WANTED]) })
+        refit_ships: times.timed(.NavalRefitShips, { mut _times => repairs.refit_ships.tell(.NavalRefitShips, stretch, at, repairs.why[SHIPS]) })
+        refit_progress: times.timed(.NavalRefitProgress, { mut _times => repairs.refit_progress.tell(.NavalRefitProgress, stretch, at, repairs.why[LINES]) })
+        children: times.timed(.NavalRepairChildren, { mut _times => repairs.children.tell(.NavalRepairChildren, stretch, at, repairs.why[DETACHMENTS]) })
+    }
+}
+pub fn FleetRepairs.missed(mut repairs: FleetRepairs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> FleetTables {
+    if !repairs.is_recorded { return FleetTables { countries: .NotRead, fleets: .NotRead, task_forces: .NotRead, composition: .NotRead, refit_ships: .NotRead, refit_progress: .NotRead, children: .NotRead } }
+    FleetTables {
+        countries: repairs.countries.missed(.NavalRepairCountries, stretch, at, why)
+        fleets: repairs.fleets.missed(.NavalRepairFleets, stretch, at, why)
+        task_forces: repairs.task_forces.missed(.NavalRepairTaskForces, stretch, at, why)
+        composition: repairs.composition.missed(.NavalTaskForceComposition, stretch, at, why)
+        refit_ships: repairs.refit_ships.missed(.NavalRefitShips, stretch, at, why)
+        refit_progress: repairs.refit_progress.missed(.NavalRefitProgress, stretch, at, why)
+        children: repairs.children.missed(.NavalRepairChildren, stretch, at, why)
+    }
+}
+/// What was read stands as of the look in which it was read, whatever became of the frame, so there is nothing to do.
+pub fn FleetRepairs.settled(mut repairs: FleetRepairs) { let _ = repairs }
+pub fn FleetRepairs.forget(mut repairs: FleetRepairs) { repairs.clear() }

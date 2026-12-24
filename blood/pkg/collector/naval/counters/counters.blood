@@ -21,11 +21,12 @@ pub struct Counters {
 pub fn Counters.new() -> Counters { sys.missing() }
 
 /// Behind the closed gate. `sees_map_edits`: the family `building_changes` stands, whose hook tells when somebody edits the map (`world_inputs.is_map_stable`); without it places and terrains are read at every hour. `eta_refusal`: why
-/// the time of arrival can't be worked out with this build of the game (`collector.workers.content.eta_refusal`); it costs that one column of TaskForceMapMotion and no row.
+/// the time of arrival can't be worked out with this build of the game (`collector.workers.content.eta_refusal`); it costs that one column of TaskForceMapMotion and no row. `fleet_leaders`: the watch that is touched by a fleet's
+/// address when it gets another admiral (`collector.designs.ships.SHIP_PARTS`, K10).
 ///
 /// **Cost,** while the game waits: for each task force about 300 bytes, its name, its way, where its supply comes from and the regions of its mission, 64 task forces at a time; for each fleet 48 bytes and the regions of its missions
 /// when they were touched. The modifiers of a country or an admiral only when they were touched.
-pub fn Counters.read(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Counters.read(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, fleet_leaders: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
 /// The gate is open again. A row is made only when something in it differs from the hour before.
 pub fn Counters.tell(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
 pub fn Counters.missed(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }

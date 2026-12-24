@@ -1,0 +1,68 @@
+namespace collector.naval.theatres
+
+priv fn army(handle: u64, name: Option<engine.memory.Span>, pointer: u64) -> engine.army.GroupRow {
+    engine.army.GroupRow { handle, country: 3, is_army_group: 0, motorization_level: 1, theatre: 67 | 1u64 << 32, theatre_ordinal: .Some(0), theater_group: 0, parent: 0, leader: 9, hq_provider: 0, pointer, name }
+}
+priv fn battle(move groups: Vec<engine.army.GroupRow>) -> Result<engine.army.OrderOfBattle, engine.memory.Refused> {
+    .Ok(engine.army.OrderOfBattle { groups: move groups, members: [engine.army.MemberRow { group: 5, ordinal: 0, unit: 77 }], children: [], roster: [] })
+}
+priv fn theatre(id: u64, owner: u32, ordinal: u32) -> engine.world.TheatreRow { engine.world.TheatreRow { id, owner, volunteers_theatre: 0, ordinal } }
+/// What an hour tells that was read like this.
+priv fn told(mut theatres: Theatres, hour: i32, has_prefix: bool) -> Tables {
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, std.sys.Clock.Live } {
+        theatres.tell(collector.naval.made_hour(hour, 1), collector.projection.Stretch.from_hour(1, 1), .Err(engine.memory.Refused { why: "no wings" }), has_prefix, mut times)
+    }
+}
+
+test "an army is told again when something in it differs, its name too, and not when it lies elsewhere" {
+    let theatres = Theatres.new(.Full)
+    theatres.names = std.bytes.of_str("1. Armee2. Armee").to_vec()
+    theatres.battle = battle([army(5, .Some(engine.memory.Span { start: 0, length: 8 }), 0x1000), army(6, .None, 0x2000)])
+    let first = told(mut theatres, 1, true)
+    assert first.orders_groups is .Whole(rows) && rows.len() == 2 && rows[0].name == .Value(.Some(std.bytes.of_str("1. Armee").to_vec())) && rows[1].name == .Value(.None)
+    assert first.land is .Unavailable(_) && first.land_groups == .NotRead && first.air_members == .NotRead
+    theatres.battle = battle([army(5, .Some(engine.memory.Span { start: 0, length: 8 }), 0x9000), army(6, .None, 0x2000)])
+    let second = told(mut theatres, 2, true)
+    assert second.orders_groups == .Same { on: 1 } && second.orders_group_members == .Same { on: 1 }
+    // Another name for the one, and an empty one for the other.
+    theatres.battle = battle([army(5, .Some(engine.memory.Span { start: 8, length: 8 }), 0x1000), army(6, .Some(engine.memory.Span { start: 0, length: 0 }), 0x2000)])
+    let third = told(mut theatres, 3, true)
+    assert third.orders_groups is .Changed { rows, .. } && rows.len() == 2 && rows[1].name == .Value(.Some([]))
+    theatres.battle = .Err(engine.memory.Refused { why: "torn" })
+    let fourth = told(mut theatres, 4, true)
+    assert fourth.orders_groups is .Unavailable(why) && why == "torn" && fourth.orders_group_members is .Unavailable(_)
+}
+
+test "the theatres of nobody go when their country's names couldn't be read" {
+    for has_prefix in [true, false] {
+        let theatres = Theatres.new(.Full)
+        theatres.walk.land = .Rows(1)
+        theatres.storage.land = [theatre(100, 3, 0), theatre(7, 0, 0), theatre(8, 0, 1)]
+        theatres.reserved = .Some(2)
+        let tables = told(mut theatres, 1, has_prefix)
+        assert tables.reserved_count == (if has_prefix { .Some(2) } else { Option<u32>.None })
+        assert tables.land is .Whole(rows) && rows.len() == (if has_prefix { 3u64 } else { 1 })
+    }
+    assert are_single([theatre(1, 3, 0)], [theatre(2, 0, 0), theatre(3, 0, 1)])
+    assert !are_single([theatre(1, 3, 0)], [theatre(1, 0, 0)]) && !are_single([], [theatre(2, 0, 0), theatre(2, 0, 1)])
+}
+
+test "members and groups have to name each other" {
+    assert contradiction([], []) is .None && contradiction([(1, 10), (2, 10)], [(2, 10), (3, 0), (1, 10)]) is .None
+    assert contradiction([(1, 10)], [(1, 10), (1, 10)]) is .Some(why) && why == "duplicate identity in theatre reverse census"
+    assert contradiction([(1, 10), (1, 11)], [(1, 10)]) is .Some(why) && why == "unit belongs to multiple theatre membership entries"
+    assert contradiction([(1, 10)], [(1, 11)]) is .Some(why) && why == "theatre membership disagrees with native unit backlink"
+    assert contradiction([(4, 10)], [(1, 0)]) is .Some(why) && why == "theatre membership disagrees with native unit backlink"
+    assert contradiction([(1, 10)], [(1, 10), (2, 10)]) is .Some(why) && why == "native unit backlink is absent from theatre membership"
+}
+
+test "without the armies there are the theatres, and a torn list of divisions stops nobody" {
+    let made = collector.naval.MadeGame.new()
+    made.list(0x20000 + engine.army.OrdersGroup.MEMBER_DATA.offset, 0x30000, 0x400000)
+    made.put_64(0x30000, 0x40000)
+    provide { engine.memory.Memory.Recorded(made.image()) } { fetch_ahead([engine.army.OrdersGroupRoot { pointer: 0x20000, handle: 1, country: 3 }, engine.army.OrdersGroupRoot { pointer: 0x50000, handle: 2, country: 3 }]) }
+    assert no_roots(.Rows(2), 2) is .None && no_roots(.Rows(3), 2) is .Some(_)
+    assert no_roots(.Partial { rows: 1, unread: 1 }, 2) is .Some(why) && why == "orders registry census truncated"
+    assert no_roots(.Unavailable("no registry"), 0) is .Some(why) && why == "no registry"
+}

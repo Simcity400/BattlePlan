@@ -41,7 +41,7 @@ pub fn is_map_stable(sees_buildings: bool) -> bool needs { collector.slots.Nativ
 pub fn rename_province_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCE_NAMES.touch_also(ONLY); true }
 pub fn reset_province_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCE_NAMES.touch_also(ONLY); true }
 pub fn set_region_access_modes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_ACCESS.touch_also(ONLY); true }
-pub fn reset_navy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_ACCESS.touch_also(ONLY); true }
+pub fn reset_navy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_ACCESS.touch_also(ONLY); collector.naval.changes.navy_reset(call.arguments[0]); true }
 pub fn update_threat_total_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WORLD_TENSION.touch_also(ONLY); true }
 pub fn add_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { modifiers_change(call.arguments[0]); true }
 pub fn renew_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { modifiers_change(call.arguments[0]); true }

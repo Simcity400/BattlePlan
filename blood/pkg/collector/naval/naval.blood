@@ -34,9 +34,15 @@
 namespace collector.naval
 
 /// Makes room for what the hooks of this unit touch. Once, from `collector.capture.open`. Without it nobody vouches for anything, and all is read at every hour.
-pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    collector.naval.changes.open()?
+    collector.naval.repairs.open()?
+}
 /// Once, from `collector.capture.close`.
-pub fn close() needs { collector.timing.Marking } { sys.missing() }
+pub fn close() needs { collector.timing.Marking } {
+    collector.naval.changes.close()
+    collector.naval.repairs.close()
+}
 
 /// The naval bases from which the reserved country could launch an invasion, for `ReservedCountryNaming` (K15). They hang on the first navy of the game, the one of nobody. Behind the closed gate, in any part of the capture: it
 /// needs nothing that another part has read.
@@ -46,4 +52,13 @@ pub fn close() needs { collector.timing.Marking } { sys.missing() }
 /// `.NativeNull`: the game has no such navy. `.Unavailable`: it couldn't be read.
 ///
 /// **Cost,** while the game waits: about six reads, and three for each base. Nothing is kept, in Rust neither.
-pub fn launch_bases(at: collector.observe.events.market.At) -> record.tables.domains.presentation.LaunchNavalBases needs { engine.memory.Game } { sys.missing() }
+pub fn launch_bases(at: collector.observe.events.market.At) -> record.tables.domains.presentation.LaunchNavalBases needs { engine.memory.Game } {
+    // The first place in the list belongs to nobody.
+    let navy = engine.naval.CountryNavalMovementInputsReader.new(at.game).observe_navy(0) catch { engine.memory.Refused { .. } => return .Unavailable }
+    let found: Vec<engine.country.LaunchNavalBase> = []
+    match navy.capture_launch(mut found).provider {
+        .Ok(.NativeNull) => .NativeNull
+        .Ok(.Bases(_)) => .Bases([record.tables.domains.presentation.LaunchNavalBase { base_province: base.base_province, country: base.country } for base in found])
+        .Err(_) => .Unavailable
+    }
+}
