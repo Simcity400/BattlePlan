@@ -1,0 +1,50 @@
+/// Small readings that several map and model files share.
+namespace content.map
+
+/// The value of the last entry that the game takes for this name.
+pub fn last_keyword(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(key) { return .Some(items[at].value) }
+    }
+    .None
+}
+/// The text of that value.
+pub fn last_text(items: [content.parser.Item], key: str) -> Option<str> { if last_keyword(items, key) is .Some(value) && value.scalar_str() is .Some(text) { .Some(unquote(text)) } else { .None } }
+
+/// The text of the first entry with exactly this key.
+pub fn first_text(items: [content.parser.Item], key: str) -> Option<str> {
+    for item in items { if item.has_key(key) { return item.value.scalar_str() } }
+    .None
+}
+pub fn unquote(text: str) -> str {
+    let kept: view str = game.text.trim(text)
+    let bytes: [u8] = kept
+    let (from, to): (u64, u64) = (0, bytes.len())
+    while from < to && bytes[from] == '"' { from += 1 }
+    while to > from && bytes[to - 1] == '"' { to -= 1 }
+    kept[from..to].clone()
+}
+
+/// Whether the word stands anywhere in the file, in any case.
+pub fn mentions(bytes: [u8], word: str) -> bool {
+    let wanted: [u8] = word
+    if bytes.len() < wanted.len() { return false }
+    let first = content.parser.small(wanted[0])
+    for at in 0..bytes.len() - wanted.len() + 1 { if content.parser.small(bytes[at]) == first && content.parser.same_word(bytes[at..at + wanted.len()], wanted) { return true } }
+    false
+}
+
+/// The files that declare models, sprites and particles, in the order the game loads them: a few of
+/// the interface's come before all others.
+pub fn object_file_order(interface: [Vec<u8>], gfx: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let files: Vec<Vec<u8>> = []
+    for name in ["interface/load_screen.gfx", "interface/load_screen_font.gfx", "interface/core_bare_minimum.gfx"] {
+        let path = std.bytes.of_str(name)
+        if std.slice.any(interface, { own => own == path }) { files.push(path) }
+    }
+    for path in content.layers.load_order("interface/", "gfx", interface) { if !files.contains(path) { files.push(path.clone()) } }
+    for path in content.layers.load_order("gfx/", "gfx", gfx) { files.push(path.clone()) }
+    files
+}

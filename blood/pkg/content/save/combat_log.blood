@@ -1,0 +1,112 @@
+namespace content.save.combat_log
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub countries: Vec<CountryLog>
+    pub battles: Vec<Battle>
+}
+
+@derive(Eq)
+pub struct CountryLog {
+    pub tag: Vec<u8>
+    pub groups: Vec<GroupLog>
+}
+
+@derive(Eq)
+pub struct Battle {
+    pub id: i32
+    pub ref_count: i32
+    pub date: i32
+    pub province: Option<u32>
+    pub defensive_victory: Option<bool>
+    pub snow: Option<bool>
+    pub overrun: Option<bool>
+    pub player_is_attacker: bool
+    pub attacker: BattleSide
+    pub defender: BattleSide
+}
+
+@derive(Eq)
+pub struct GroupLog {
+    pub group: u64
+    pub losses: Vec<Month>
+    pub recovered: Vec<Month>
+    pub enemy: Vec<Month>
+    pub manpower: Vec<ManpowerMonth>
+    pub templates: Vec<TemplateMonth>
+    pub battles: Vec<BattleReference>
+}
+
+@derive(Eq)
+pub struct BattleSide {
+    pub manpower: Option<i32>
+    pub air_factor: Option<content.parser.Decimal>
+    pub equipment: Option<content.save.production.Pool>
+    pub captured_by_enemy: Option<content.save.production.Pool>
+    pub recovered: Option<content.save.production.Pool>
+    pub modifiers: Vec<(i32, i32)>
+    pub tags: Vec<Vec<u8>>
+    pub leader: Option<u64>
+}
+
+@derive(Eq)
+pub struct Month {
+    pub reason: i32
+    pub date: i32
+    pub pool: content.save.production.Pool
+}
+
+@derive(Eq)
+pub struct ManpowerMonth {
+    pub reason: i32
+    pub date: i32
+    pub losses: [i32; 3]
+}
+
+@derive(Eq)
+pub struct TemplateMonth {
+    pub template: u64
+    pub date: i32
+    pub wins: i32
+    pub total: i32
+}
+
+@derive(Eq)
+pub struct BattleReference {
+    pub id: i32
+    pub attacker: bool
+}
+
+@derive(Eq)
+pub struct Observer {
+    pub side: BattleSide
+    pub activities: Vec<Activity>
+    pub leaders: Vec<(u64, i32)>
+    pub damage: Vec<ObserverDamage>
+    pub total_damage: Option<content.parser.Decimal>
+    pub progress: Option<content.parser.Decimal>
+    pub counters: Vec<i32>
+    pub snow: Option<bool>
+    pub victory: Option<bool>
+}
+
+@derive(Eq)
+pub struct Activity {
+    pub group: u64
+    pub templates: Vec<u64>
+    pub units: Vec<u64>
+    pub strength: Vec<content.parser.Decimal>
+    pub equipment: Option<content.save.production.Pool>
+    pub dealer: Option<Vec<u8>>
+    pub taker: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct ObserverDamage {
+    pub r#from: Vec<u8>
+    pub receiver: Vec<u8>
+    pub to: Vec<u8>
+    pub value: content.parser.Decimal
+}
+
+pub fn parse(items: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }

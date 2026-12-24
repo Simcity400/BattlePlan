@@ -1,0 +1,277 @@
+/// What a layer holds: its files by name, size and digest.
+namespace content.layers
+
+/// A file of a layer. `beaten` is one that the recording holds under another spelling as well, which counts. `covered` says
+/// that it belongs to the recording's content identity, `link` that it only leads to a file, `linked` that it lies behind a link.
+priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false, link: bool = false, linked: bool = false, stamp: Option<FileStamp> = .None }
+
+/// The files of a layer, sorted by path, and where each stands, by its path in small letters. `stamp` is the archive's.
+priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64, stamp: Option<FileStamp> = .None }
+priv fn empty_inventory() -> Inventory { Inventory { members: [], at: Map.new(), archive: .None, covers: 0 } }
+/// The member with exactly this path, or one that differs only in the case of its letters.
+priv fn find_member(inventory: Inventory, lower: [u8]) -> Option<u64> { inventory.at.get_cloned(lower.to_vec()) }
+
+/// Top folders that are walked. What else a layer has is read only when somebody names it.
+priv const WALKED: [str; 7] = ["map", "common", "history", "events", "localisation", "interface", "gfx"]
+
+/// What a walk has come across: the files; the folders with their names and their own files, by the places in `files`; and the links.
+priv struct Walked { files: Vec<Found> = [], folders: Vec<(str, [u8; 32], Vec<u64>)> = [], links: Vec<(str, Link)> = [] }
+priv struct Found { path: str, below: Vec<u8>, link: bool, linked: bool }
+
+/// What a folder holds, by name.
+priv fn entries_in(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { content.Failure } {
+    let listing = std.sys.Fs.list_lossless(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    if listing.invalid.len() > 0 { fail content.Failure.invalid("content path is not Unicode") }
+    let entries = listing.entries
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    entries
+}
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.kind is .Symlink } else { false } }
+/// Whether Windows keeps the link between two folders, so that the game lists it as the folder it leads to.
+priv fn leads_on(path: str) -> bool needs { content.Files } fails { content.Failure } { sys.files.is_junction(path) catch { std.sys.IoError { kind, .. } => fail system(kind) } }
+
+/// Every file below a folder. Links inside it are refused, except in a layer that is only shown (`shown`), where the game's own
+/// way counts: it lists a link to a file, it lists a junction as the folder it leads to, and it follows no symbolic link to a folder.
+priv fn walk(folder: str, below: [u8], shown: bool, mut out: Walked) needs { content.Files } fails { content.Failure } {
+    let held: Vec<str> = []
+    let linked = is_link(folder)
+    if shown || linked {
+        let real = try canonical(folder)
+        match real {
+            .Ok(real) => {
+                held.push(real.clone())
+                if linked { out.links.push((folder.clone(), folder_link(real, true))) }
+            }
+            .Err(failure) => if shown { if failure.cause == .NotFound { return } else { fail failure.clone() } }
+        }
+    }
+    walk_below(folder, below, shown, linked, mut held, mut out)?
+}
+/// `held` are the folders that are being walked, by their true names, in a layer that is only shown.
+priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held: Vec<str>, mut out: Walked) needs { content.Files } fails { content.Failure } {
+    let entries = entries_in(folder)?
+    let own: Vec<u64> = []
+    // Before what lies in it, so that a walk that fails there has come across this one.
+    let place = out.folders.len()
+    out.folders.push((folder.clone(), names_digest(entries, []), []))
+    for entry in entries {
+        let path = joined(folder, entry.name)
+        let name = below.to_vec()
+        if name.len() > 0 { name.push('/') }
+        for byte in std.bytes.of_str(entry.name) { name.push(byte) }
+        match entry.kind {
+            .File => {
+                own.push(out.files.len())
+                out.files.push(Found { path, below: normalize_path(name)?, link: false, linked })
+            }
+            .Dir => {
+                if shown {
+                    let real = joined(held[held.len() - 1], entry.name)
+                    held.push(real)
+                }
+                walk_below(path, name, shown, linked, mut held, mut out)?
+                if shown { held.truncate(held.len() - 1) }
+            }
+            .Symlink => {
+                if !shown { fail content.Failure.invalid("content layer contains a symbolic link: $path") }
+                if !leads_on(path)? {
+                    if is_folder(path) { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
+                    if (try canonical(path)) is .Ok(real) { out.links.push((path.clone(), file_link(real))) }
+                    out.files.push(Found { path, below: normalize_path(name)?, link: true, linked: true })
+                    continue
+                }
+                let real = canonical(path) catch { content.Failure { cause, why } => {
+                    if cause == .NotFound { continue }
+                    fail content.Failure { cause, why }
+                } }
+                for one in held { if lies_below(one, real) { fail content.Failure.invalid("folder link $path leads back to $real, which the game lists only as deep as its own limits allow") } }
+                out.links.push((path.clone(), folder_link(real, true)))
+                held.push(real)
+                walk_below(path, name, shown, true, mut held, mut out)?
+                held.truncate(held.len() - 1)
+            }
+            _ => ()
+        }
+    }
+    out.folders[place].2 = own
+}
+
+/// The names in a folder that stand for the wanted one, the same letters first. A link counts as what it leads to. A name that
+/// differs in the case of a letter outside ASCII is refused if it is the only one, because nobody can say what the game does with it.
+priv fn matching(folder: str, wanted: str, folders: bool) -> Vec<str> needs { std.sys.Fs } fails { content.Failure } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => {
+        if kind is .NotFound { return [] }
+        fail system(kind)
+    } }
+    let found: Vec<str> = []
+    let unfolded: Option<str> = .None
+    for entry in entries {
+        if content.parser.same_word(entry.name, wanted) {
+            let kind = entry.kind
+            if kind is .Symlink | .Other {
+                let path = joined(folder, entry.name)
+                kind = (std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail content.Failure { cause: .System, why: "$path cannot be read: ${kind.message()}" } }).kind
+            }
+            if if folders { kind is .Dir } else { kind is .File } { found.push(entry.name.clone()) }
+        } else if unfolded is .None && !(std.text.is_ascii(entry.name) && std.text.is_ascii(wanted)) && game.text.lower(entry.name) == game.text.lower(wanted) {
+            unfolded = .Some(entry.name.clone())
+        }
+    }
+    if found.len() == 0 && unfolded is .Some(name) { fail content.Failure.invalid("${joined(folder, name)} matches $wanted only by a case change outside ASCII, which is not folded") }
+    found.sort_by { a, b => (a != wanted).cmp(b != wanted).then(a.cmp(b)) }
+    found
+}
+/// Every path below `root` that the names stand for, whatever their case.
+priv fn folded(root: str, relative: str, folders: bool) -> Vec<str> needs { std.sys.Fs } fails { content.Failure } {
+    let paths: Vec<str> = [root.clone()]
+    let parts = relative.split("/")
+    for at in 0..parts.len() {
+        let next: Vec<str> = []
+        for path in paths { for name in matching(path, parts[at], folders || at + 1 < parts.len())? { next.push(joined(path, name)) } }
+        paths = next
+    }
+    paths
+}
+
+priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inventory needs { content.Reading } fails { content.Failure } {
+    let members: Vec<Member> = []
+    let archive: Option<Contents> = .None
+    let stamp: Option<FileStamp> = .None
+    match source {
+        .Folder(root) => {
+            seen.names(root)
+            let found = Walked {}
+            let walked = try walk_layer(root, shown, mut found)
+            for (path, link) in found.links { seen.link(path, link) }
+            if walked is .Err(failure) {
+                // Somebody may put it right: then a new mount has the layer.
+                seen.broken.push(root.clone())
+                for (folder, names, _) in found.folders { seen.note(folder, .Names(names)) }
+                fail failure.clone()
+            }
+            let read = std.tasks.par_map(found.files) { file => try own_stamp(file.path) }
+            let stamps: Vec<FileStamp> = []
+            for one in read { match one { .Ok(own) => stamps.push(own), .Err(failure) => fail failure.clone() } }
+            for (folder, names, own) in found.folders {
+                let of_files: Vec<FileStamp> = []
+                for at in own { of_files.push(stamps[at]) }
+                seen.note(folder, .Files(files_digest(names, of_files)))
+            }
+            for at in 0..stamps.len() {
+                let file: view Found = found.files[at]
+                members.push(Member { path: file.below.clone(), covered: covered(file.below), size: stamps[at].length, digest: [0u8; 32], record: 0, fact: .None, link: file.link, linked: file.linked, stamp: .Some(stamps[at]) })
+            }
+        }
+        .Archive(path) => {
+            let before = stamp_of(path)?
+            seen.note(path, .File(before))
+            let opened = open_archive(path)?
+            let read = try archive_contents(mut opened)
+            close_archive(move opened)
+            let contents = read?
+            for index in 0..contents.records.len() {
+                let record: view Record = contents.records[index]
+                if record.directory { continue }
+                if record.symlink && !shown { fail content.Failure.invalid("archive contains a symbolic link: ${display(record.name)}") }
+                members.push(Member { path: record.name.clone(), covered: covered(record.name), size: record.size, digest: [0u8; 32], record: index, fact: .None })
+            }
+            archive = .Some(contents)
+            if stamp_of(path)? != before { fail content.Failure.invalid("archive changed during inventory") }
+            stamp = .Some(before)
+        }
+    }
+    members.sort_by { a, b => std.slice.cmp(a.path, b.path) }
+    let at: Map<Vec<u8>, u64> = Map.new()
+    let covers: u64 = 0
+    for index in 0..members.len() {
+        if !members[index].covered { continue }
+        let lower = content.parser.lower(members[index].path)
+        covers += 1
+        if !at.contains(lower) { at.insert(lower, index) } else if !shown { fail content.Failure.invalid("layer contains case-ambiguous path: ${display(members[index].path)}") }
+    }
+    for index in 0..members.len() {
+        let lower = content.parser.lower(members[index].path)
+        if !at.contains(lower) { at.insert(lower, index) }
+    }
+    Inventory { members, at, archive, covers, stamp }
+}
+priv fn walk_layer(root: str, shown: bool, mut found: Walked) needs { content.Files } fails { content.Failure } {
+    for wanted in WALKED {
+        for name in matching(root, wanted, true)? {
+            let path = joined(root, name)
+            if shown && is_link(path) && !leads_on(path)? { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
+            walk(path, name, shown, mut found)?
+        }
+    }
+}
+/// Of the entry itself, also where it is a link.
+priv fn own_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } { stamp_from(std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }) }
+priv fn whole_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+}
+priv fn look_below(book: HashBook, root: str, member: Member, stop: Option<view Stop>) -> Answer needs { std.sys.Fs } fails { content.Failure } {
+    going_on(stop)?
+    let path = joined(root, text_of(member.path)?)
+    let stamp = if member.stamp is .Some(own) { own } else { stamp_of(path)? }
+    book_look(book, path, stamp)?
+}
+
+/// Keeps the digest of every covered file. What the book doesn't know is read.
+priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: HashBook, stop: Option<view Stop>) needs { content.Reading } fails { content.Failure } {
+    match source {
+        .Folder(root) => {
+            let places: Vec<u64> = []
+            for index in 0..inventory.members.len() { if inventory.members[index].covered { places.push(index) } }
+            let held: view Inventory = inventory
+            let known: view HashBook = book
+            let answers = std.tasks.par_map(places) { index => try look_below(known, root, held.members[index], stop) }
+            for at in 0..places.len() {
+                match answers[at] {
+                    .Ok(answer) => inventory.members[places[at]].digest = book_settle(mut book, answer.clone(), inventory.members[places[at]].size)
+                    .Err(failure) => fail failure.clone()
+                }
+            }
+        }
+        .Archive(path) => {
+            let .Some(contents) = std.mem.replace(mut inventory.archive, .None) else { return }
+            let stamp = stamp_of(path)?
+            if inventory.stamp != .Some(stamp) { fail content.Failure.invalid("archive changed since inventory") }
+            let name = book_name(path)
+            let opened = open_archive(path)?
+            for index in 0..inventory.members.len() {
+                if !inventory.members[index].covered { continue }
+                if (try going_on(stop)) is .Err(failure) {
+                    close_archive(move opened)
+                    fail failure.clone()
+                }
+                let key = "archive-record-digest-2\0$name\0${display(inventory.members[index].path)}"
+                let answer = if book_known(book, key, stamp) is .Some((digest, settled)) { Answer { key, stamp, digest, settled, read: false } } else {
+                    let digest = archive_digest(mut opened, contents.records[inventory.members[index].record]) catch { content.Failure { cause, why } => {
+                        close_archive(move opened)
+                        fail content.Failure.invalid("${display(inventory.members[index].path)}: $why")
+                    } }
+                    Answer { key, stamp, digest, settled: false, read: true }
+                }
+                inventory.members[index].digest = book_settle(mut book, move answer, inventory.members[index].size)
+            }
+            close_archive(move opened)
+            if stamp_of(path)? != stamp { fail content.Failure.invalid("archive changed while hashing") }
+            inventory.archive = .Some(contents)
+        }
+    }
+}
+priv fn going_on(stop: Option<view Stop>) fails { content.Failure } { if stop is .Some(asked) && asked.requested() { fail content.Failure { cause: .Stopped, why: "content verification was stopped" } } }
+priv fn text_of(path: [u8]) -> str fails { content.Failure } { std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("folder layer path is not UTF-8") } }
+
+/// The digest of a layer from the digests of its files, in the order of their paths.
+priv fn layer_hash(files: std.BTreeMap<Vec<u8>, [u8; 32]>) -> [u8; 32] {
+    let hash = std.crypto.Sha256.new()
+    files.for_each { path, digest =>
+        let length = std.bytes.Bytes.new()
+        length.push_u32_le(path.len().to_u32())
+        hash.update(length)
+        hash.update(path)
+        hash.update(digest)
+    }
+    hash.finish()
+}
