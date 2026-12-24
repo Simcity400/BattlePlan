@@ -16,7 +16,7 @@
 built with: that one records the same save for the comparison. The recorder of today drives our DLL too; it finds no hour in its
 own form and says "no campaign journal found", which is all it may complain about.
 
---steps B1,B2 plays only these, --clicks FILE names the points to click for loading a save and for the main menu ({"load other":
+--steps B1,B2 plays only these, --days N plays so many days in B3 instead of ten, --clicks FILE names the points to click for loading a save and for the main menu ({"load other":
 [[x, y], ...], "load first": ..., "menu": ..., "save": ..., "quit": ...}, in pixels of the window). Without it the script says
 what somebody has to do in the game, and waits until the game's own clock shows that it happened. --limit MINUTES ends all of it
 in any case.
@@ -33,7 +33,8 @@ What each step shows (collector-contract.md 10.3, collector-check.md 6.2):
   B1  loads, checks every site against the running game, reads the clock 100 times, makes no hook, leaves
   B2  two hooks in the paused game, then all; taken out again without an hour played; every byte of the game's code is back, and
       the game plays on
-  B3  ten days at top speed: every hour once, one campaign, no capital changed without a mark; detached while the game runs
+  B3  ten days at top speed: every hour once, one campaign, no capital changed without a mark; detached while the game runs. What the hooks
+      cost the game is no question for this script: pace.py measures it
   B4  four times more in the same process: no thread, handle or memory stays
   B5  another save, the main menu, the first save again: hours stop and go on, each world by itself; detached in the menu
   B6  the game quits, once after a detach and once with the hooks in place: its own exit code, no crash folder
@@ -45,7 +46,7 @@ Refuses to start or to attach while another recorder runs, the user's own includ
 
 Stops at once, and puts nothing more into the game, when anything is not as it must be: a site or a reading of the clock, a hook
 that can't be taken out, a DLL that stays, a window that doesn't answer for five seconds while hours are played, a crash folder. A
-dump of the game is written first. What a run couldn't show, though nothing was wrong, stands in its last line.
+dump of the game is written first, and the reason names what was being done. What a run couldn't show, though nothing was wrong, stands in its last line.
 """
 import argparse
 import binascii
@@ -429,7 +430,7 @@ class Run:
         self.result, self.sessions, self.bad, self.not_shown = self.out / "result.txt", 0, 0, []
         self.game = self.clock = self.recorder = self.profile = self.first_paused = None
         self.kept, self.known, self.intruder = {}, {}, None
-        self.job = ends_with_us()
+        self.job, self.earlier, self.doing = ends_with_us(), [], "the first look at the game's file"
         self.late = False
         self.watchdog = threading.Timer(asked.limit * 60, self.give_up)
         self.watchdog.daemon = True
@@ -460,14 +461,20 @@ class Run:
 
     def start(self, command, *jobs, **options):
         """Starts a program in our job, so that Windows ends it and all it starts when this script ends, however that happens."""
-        process = subprocess.Popen(list(map(str, command)), creationflags=machine.CREATE_SUSPENDED, env=self.env, **options)
+        if self.late:
+            raise Stop("the time is over")
+        process = None
         try:
+            process = subprocess.Popen(list(map(str, command)), creationflags=machine.CREATE_SUSPENDED, env=self.env, **options)
             for job in (self.job, *jobs):
                 job.assign(int(process._handle))
             if c.WinDLL("ntdll").NtResumeProcess(w.HANDLE(int(process._handle))):
-                raise OSError(f"process {process.pid} can't be started")
-        except BaseException:
-            process.kill()
+                raise OSError("Windows doesn't let it run")
+        except BaseException as why:
+            if process:
+                process.kill()
+            if isinstance(why, OSError):
+                raise Stop(f"{Path(str(command[0])).name} can't be started: {why}") from why
             raise
         return process
 
@@ -559,7 +566,7 @@ class Run:
         handle, ours = k.OpenProcess(0x101000, False, process), w.BOOL()
         if not handle:
             return c.get_last_error() == 87
-        found = k.WaitForSingleObject(handle, 0) == 0 or bool(k.IsProcessInJob(handle, self.job.handle, c.byref(ours))) and bool(ours.value)
+        found = k.WaitForSingleObject(handle, 0) == 0 or any(k.IsProcessInJob(handle, job.handle, c.byref(ours)) and ours.value for job in (self.job, *self.earlier))
         k.CloseHandle(handle)
         return found
 
@@ -654,14 +661,12 @@ class Run:
         raise Stop("the game didn't take the pause key: look at the picture for a window that is in the way")
 
     def play(self, hours, then_pause=True):
-        first, began = self.present()["hour"], time.monotonic()
+        first = self.present()["hour"]
         self.pause(False)
         self.wait(lambda: self.hour() >= first + hours, 60 + 4 * hours, f"{hours} hours are played")
-        took = time.monotonic() - began
         if then_pause:
             self.pause(True)
             time.sleep(1)
-        return took / hours * 1000
 
     def goes_on(self, after):
         """The game plays some hours and is watched for some seconds. A thread that comes back into code which is gone, or a place
@@ -876,15 +881,15 @@ class Run:
             self.first_paused = self.first_paused or (frames[0] if frames else None)
             self.goes_on("without our hooks")
 
-    def b3(self, flavour="ship", days=10):
+    def b3(self, flavour="ship", days=None):
+        days = days or self.asked.days
         self.say(f"== B3: {days} days, hooks of `{flavour}`")
         self.expect(self.attach(flavour), "it records", stop=True)
-        with_hooks = self.play(days * DAY, then_pause=False)
+        self.play(days * DAY, then_pause=False)
         self.detach()
         self.left()
         self.judged(days * DAY, watched=flavour != "few")
-        without = self.play(days * DAY)
-        self.say(f"INFO an hour took {with_hooks:.1f} ms with hooks and {without:.1f} ms without, other hours each")
+        self.goes_on("without our hooks")
         return self.game.counts()
 
     def b4(self):
@@ -1003,13 +1008,16 @@ class Run:
             wanted = [step for step in together if step in steps]
             if not wanted:
                 continue
+            self.doing = f"starting the game for {', '.join(wanted)}"
             self.launch()
             for step in wanted:
+                self.doing = step
                 self.go_on()
                 if step == "B3":
                     self.b3("few", 1)
                 getattr(self, step.lower())()
             self.go_on()
+            self.doing = f"ending the game of {', '.join(wanted)}"
             if self.game and "B5" in wanted:
                 self.quit("after a detach")
             elif self.game:
@@ -1017,10 +1025,15 @@ class Run:
             self.end()
 
     def end(self):
-        """Ends all that we started, and whatever that started: the game, the recorder, the clock, and a crash reporter's window."""
-        self.job.terminate()
-        if not self.job.wait_empty(60):
-            self.say(f"INFO {self.job.active()} of the programs we started are still there")
+        """Ends all that we started, and whatever that started: the game, the recorder, the clock, and a crash reporter's window. What is
+        started from now on lies in a job of its own. Windows refuses a job whose programs were ended the next one for a while, though it says
+        that it is empty: half a second with small programs, longer with the game (the run of 25 December ended there). And one that has held
+        programs takes none any more once somebody has put this script into another job."""
+        self.earlier.append(self.job)
+        self.job = ends_with_us()
+        self.earlier[-1].terminate()
+        if not self.earlier[-1].wait_empty(60):
+            self.say(f"INFO {self.earlier[-1].active()} of the programs we started are still there")
         self.game = self.clock = self.recorder = None
 
 
@@ -1086,7 +1099,7 @@ def play(asked):
         run.play_all(steps)
     except Exception as why:
         run.bad += 1
-        run.say(f"STOP {f'after {asked.limit} minutes everything we started was ended' if run.late else why if isinstance(why, Stop) else repr(why)}")
+        run.say(f"STOP {f'after {asked.limit} minutes everything we started was ended' if run.late else why if isinstance(why, Stop) else repr(why)} (in: {run.doing})")
         run.say("Look at the session folder, the dump and the pictures before anything is tried again.")
         with contextlib.suppress(OSError):
             if run.game and run.game.running():
@@ -1138,6 +1151,18 @@ def check(_=None):
             cases.append((f"{what} is noticed", False))
         except ValueError:
             cases.append((f"{what} is noticed", True))
+    run = Run.__new__(Run)
+    run.env, run.late, run.job, run.earlier, run.say = dict(os.environ), False, ends_with_us(), [], print
+    begun = []
+    for _ in range(3):
+        begun.append(run.start([sys.executable, "-c", "input()"], stdin=subprocess.PIPE))
+        run.end()
+    cases.append(("a program can be started right after all that ran before it were ended, and is ended with its own", all(one.wait(30) == 1 for one in begun) and not run.job.active()))
+    try:
+        run.start([str(HERE / "nobody.exe"), "x"])
+        cases.append(("a program that can't be started is named", False))
+    except Stop as why:
+        cases.append(("a program that can't be started is named", str(why).startswith("nobody.exe can't be started: ")))
     itself = Game(os.getpid())
     name = Path(sys.executable).name.lower()
     program = next((known for known, *_ in itself.modules() if known.lower().startswith("python") and known.lower().endswith(".exe")), name).lower()
@@ -1172,6 +1197,7 @@ def main(words):
     for name in ("--other-save", "--steps", "--clicks"):
         played.add_argument(name)
     played.add_argument("--limit", type=float, default=150)
+    played.add_argument("--days", type=int, default=10)
     played.add_argument("--patience", type=float, default=45, help=argparse.SUPPRESS)
     verbs.add_parser("check")
     asked = parser.parse_args(words)
