@@ -167,7 +167,13 @@ priv fn uploads(mut card: wgpu.Card) needs { wgpu.Gpu, Meter, std.sys.Stdio } fa
             let span = piece.write { mut part => part.put_bytes(bytes) }
             let encoder = card.encoder()
             encoder.copy_span(span, to, 0)
-            let sent = ring.send_one(mut card, move piece, encoder.finish()?)?
+            let commands = encoder.finish() catch {
+                wgpu.CardFault { why, lost } => {
+                    ring.give_back(move piece)
+                    fail wgpu.CardFault { why, lost }
+                }
+            }
+            let sent = ring.send_one(mut card, move piece, move commands)?
             rounds.add(from, std.perf.heap_allocs() - taken)
             card.wait(sent)?
         }
