@@ -9,10 +9,6 @@ fn divisible(numerator: i64) -> bool { numerator.to_u64().wrapping_add(0x7fff_ff
 /// Wraps as the game does. The lowest number by -1 stays the lowest.
 fn divided(numerator: i64, denominator: i64) -> i64 { if denominator == -1 { 0i64.wrapping_sub(numerator) } else { numerator / denominator } }
 fn times(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / SCALE }
-priv fn share_or_zero(numerator: i64, denominator: i64) -> i64 {
-    if denominator == 0 { return 0 }
-    if divisible(numerator) { divided(numerator.wrapping_mul(SCALE), denominator) } else { REFUSED }
-}
 
 @derive(Copy, Eq)
 pub struct DominanceDefines {
@@ -43,10 +39,8 @@ pub fn DominanceDefines.read<E>(fixed: (str, str) -> i64 fails E) -> DominanceDe
 
 /// `raw` is a ship's weight, range, speed, carrier size and heavy attack.
 pub fn ship_power(raw: [i64; 5], defines: DominanceDefines) -> i64 {
-    let range = share_or_zero(raw[1].wrapping_sub(defines.range_neutral), times(defines.range_neutral, 200_000))
-    let speed = share_or_zero(raw[2].wrapping_sub(defines.speed_neutral), times(defines.speed_neutral, 200_000))
-    let (carrier, attack) = (times(raw[3], defines.carrier_size), times(raw[4], defines.heavy_gun_attack))
-    times(speed.wrapping_add(attack).wrapping_add(carrier).wrapping_add(range).wrapping_add(SCALE), raw[0])
+    let rules = game.values.naval_supremacy.ShipPower { range_neutral: defines.range_neutral, speed_neutral: defines.speed_neutral, carrier_size: defines.carrier_size, heavy_gun_attack: defines.heavy_gun_attack }
+    rules.of(raw)
 }
 /// What a strike force gives to each of the regions that it reaches.
 pub fn strike_effect(power: i64, accessible_regions: i32, defines: DominanceDefines) -> i64 {

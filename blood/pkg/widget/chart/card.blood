@@ -1,0 +1,525 @@
+/// The hover cards of a chart, and its foot.
+namespace widget.chart
+
+priv const TOTAL: str = "Total"
+priv const MARKERS: str = "Events"
+priv const MONTH_PART_UNREAD: str = "Nothing recorded for this month."
+priv const MONTH_TOTAL_UNREAD: str = "A bar's reading in this month is not recorded."
+priv const YEAR_PART_UNREAD: str = "Not recorded in some months of this year."
+
+priv fn line_fact(key: value.RowKey) -> widget.core.Of { widget.core.Of { part: .Some(key.text.clone()), ..widget.core.Of.field("series") } }
+/// A row with the colour and the picture of a line.
+priv fn dressed(move row: widget.core.TipRow, c: TimeChart, l: ChartLayout, line: u64) -> widget.core.TipRow {
+    row.swatch = .Some(l.paints.line(line))
+    if c.lines[line].art is .Some(art) { if art.is_flag() { row.art = .Some(art.clone()) } else if art.why_missing() is .None { row.label_icon = .Some(art.clone()) } }
+    row
+}
+priv fn with_unit(row: widget.core.TipRow, unit: Option<str>) -> widget.core.TipRow { if unit is .Some(own) { widget.core.TipRow { tip: row.tip.with_unit(own), ..row.clone() } } else { row.clone() } }
+priv fn unread_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+priv fn total_row(c: TimeChart, figure: value.Value<value.number.Fixed>) -> widget.core.TipRow needs { value.missing.Met } {
+    let row = with_unit(widget.core.TipRow.of(TOTAL, c.printed(figure)), c.spec.unit)
+    row.strong = true
+    row
+}
+priv fn plain_card(title: str, hour: Option<i32>, move rows: Vec<widget.core.TipRow>, anchor: draw.marks.Rect) -> widget.core.Tooltip { widget.core.Tooltip { title: title.clone(), hour, rows, anchor } }
+/// What the chart knows besides, of a line or of all: a row each.
+priv fn fact_rows(c: TimeChart, line: Option<u64>, hour: i32) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let out: Vec<widget.core.TipRow> = []
+    for own in c.facts_at(line, hour) {
+        let spec = c.spec.facts[own.0]
+        let row = widget.core.TipRow.of(spec.label, value.format.printed(own.1, spec.format))
+        row.indent = line is .Some(_)
+        out.push(row)
+    }
+    out
+}
+
+/// The card of a place. `at`: where that is now, by `Widget.place_of`; on an hour it is that hour's column. `click`: what a click
+/// does there, by `chart_click`; nothing for a place that the keyboard has reached.
+pub fn chart_card(given: ChartGiven, l: ChartLayout, place: ChartPlace, at: Option<draw.marks.Rect>, click: Option<widget.core.Click>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let .Some(tip) = placed_card(given, l, place, at) else { return .None }
+    if click is .Some(_) { tip.click = click }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn placed_card(given: ChartGiven, l: ChartLayout, place: ChartPlace, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let is_plain = l.months is .Some(_) || l.panels is .Some(_)
+    if !is_plain && place is .Hour(hour) && at is .Some(column) { return moving_hour_card(given, l, hour, column) }
+    let .Some(tip) = card_of(given, l, place) else { return .None }
+    if !is_plain && at is .Some(rect) && !(place is .Hour(_) | .Plot | .Readout) { tip.anchor = rect }
+    .Some(tip)
+}
+/// While the plot moves the hour under the pointer is another one from frame to frame. `column`: the box of the hour the chart was
+/// built for, which tells how far the plot has gone.
+priv fn moving_hour_card(given: ChartGiven, l: ChartLayout, hour: i32, column: draw.marks.Rect) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let c = given.now
+    let (plot, width) = (l.plot, l.plot.width())
+    let (s0, s1) = (l.window.0, l.window_next.0)
+    let (d0, d1) = (l.window.1 - l.window.0, l.window_next.1 - l.window_next.0)
+    let at = (hour.to_i64() - c.origin().to_i64()).to_f32()
+    let is_placed = column.x0 > plot.x0 && width > 0.0
+    let share = (column.x0 - plot.x0) / width
+    let slope = share * (d1 - d0) + (s1 - s0)
+    let gone: f32 = if is_placed && slope != 0.0 { ((at - s0 - share * d0) / slope).clamp(0.0, 1.0) } else { 0.0 }
+    let (a, z) = (s0 + gone * (s1 - s0), l.window.1 + gone * (l.window_next.1 - l.window.1))
+    let shown = hour
+    if l.pointer is .Some(x) && is_placed && z > a { shown = held(c.origin().saturating_add((a + (x - plot.x0) / width * (z - a)).round().to_i32()), c.origin(), c.hour()) }
+    let left = if is_placed && z > a { plot.x0 + ((shown.to_i64() - c.origin().to_i64()).to_f32() - a) / (z - a) * width } else { column.x0 }
+    let .Some(tip) = card_of(given, l, .Hour(shown)) else { return .None }
+    tip.anchor = draw.marks.Rect.of(left, tip.anchor.y0, left + 1.0, tip.anchor.y1)
+    .Some(tip)
+}
+
+priv fn figure_seen(c: TimeChart, label: EndLabel, mut seen: widget.core.Seen) { for line in all_lines(label) { seen.shows(line_fact(c.lines[line].key), label.drawn) } }
+/// What a label says already.
+priv fn label_seen(c: TimeChart, label: EndLabel) -> widget.core.Seen {
+    let seen = widget.core.Seen.new()
+    if label.name is .Some(name) { if !name.truncated && !name.glyphs.is_empty() { seen.shows(widget.core.Of.name(), label.full_name) } }
+    if !label.figure.truncated { figure_seen(c, label, mut seen) }
+    seen
+}
+priv fn said_row(c: TimeChart, l: ChartLayout, line: u64) -> Option<widget.core.TipRow> needs { value.missing.Met } {
+    let .Some(said) = c.said_last(line) else { return .None }
+    let row = dressed(widget.core.TipRow.of(said.name.drawn, said.text), c, l, line)
+    row.hour = .Some(said.at)
+    row.of = .Some(line_fact(c.lines[line].key))
+    .Some(row)
+}
+/// A line that has ended: what it came to last, and when that was.
+priv fn ended_row(c: TimeChart, l: ChartLayout, line: u64) -> widget.core.TipRow needs { value.missing.Met } {
+    let name = line_name(c, line).drawn
+    let tip: widget.core.TipValue = .Text("")
+    if c.last_before_ending(line) is .Some(last) { if widget.core.TipRow.of(name, last.1).figure() is .Some(figure) { tip = .WithCount { count: value.date.format_within(last.0.0, last.0.1), figure } } }
+    dressed(widget.core.TipRow { label: name, tip }, c, l, line)
+}
+
+priv fn card_of(given: ChartGiven, l: ChartLayout, place: ChartPlace) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let c = given.now
+    match place {
+        .Plot => .None
+        .Hour(hour) => {
+            if l.months is .Some(m) { return month_card(c, l, m, hour) }
+            // Until the hour under the pointer is read for itself, the last one that was stays on the card.
+            if given.exact is .Some(own) { if own.hour != hour && own.read is .Ok(_) && c.is_summarised(hour) { return hour_card(given, l, own.hour) } }
+            hour_card(given, l, hour)
+        }
+        .Label(name) => {
+            let .Some(line) = c.position(value.RowKey.of(name)) else { return .None }
+            for label in l.labels {
+                if label.line != line || label.with.is_empty() { continue }
+                let rows: Vec<widget.core.TipRow> = []
+                for own in all_lines(label) { if said_row(c, l, own) is .Some(row) { rows.push(row) } }
+                return .Some(plain_card(label.full_name, .None, rows, l.plot).beyond(label_seen(c, label)))
+            }
+            let .Some(said) = c.said_last(line) else { return .None }
+            let row = widget.core.TipRow { swatch: .Some(l.paints.line(line)), hour: .Some(said.at), of: .Some(line_fact(c.lines[line].key)), ..widget.core.TipRow.of(c.spec.measure, said.text) }
+            let tip = plain_card(said.name.drawn, .Some(said.at), [row], l.plot)
+            if c.lines[line].art is .Some(art) { if art.is_flag() { tip.art = .Some(art.clone()) } }
+            tip = tip.shown_at(c.hour())
+            for label in l.labels { if label.line == line { return .Some(tip.beyond(label_seen(c, label))) } }
+            .Some(tip)
+        }
+        .Legend(id) => {
+            if l.panels is .Some(panels) { return widget.core.legend_tip(panels.entries, id, panels.legend) }
+            let .Some(legend) = l.legend else { return .None }
+            for own in legend.places { if own.0 == place { return widget.core.legend_tip(legend.entries, id, own.1) } }
+            .None
+        }
+        .LegendMore => {
+            let .Some(legend) = l.legend else { return .None }
+            for own in legend.places { if own.0 == place { return widget.core.legend_tip(legend.entries, widget.core.MORE_ID, own.1) } }
+            .None
+        }
+        .LabelMore => {
+            let .Some(more) = l.more else { return .None }
+            let rows: Vec<widget.core.TipRow> = []
+            for line in more.lines {
+                if said_row(c, l, line) is .Some(row) { if !row.tip.is_missing() { rows.push(row); continue } }
+                rows.push(ended_row(c, l, line))
+            }
+            .Some(widget.core.Tooltip.naming_all(rows, more.rect))
+        }
+        .Readout => {
+            let .Some(own) = l.readout else { return .None }
+            if own.said.truncated || own.said.width <= 0.0 { .Some(plain_card(own.spoken, .None, [], own.rect)) } else { .None }
+        }
+        // Only a legend entry for months without a reading has it, and no chart makes one.
+        .Unread => .None
+        .Gap(name) => {
+            for i in 0..c.gaps.len() { if c.gaps[i].name() == name {
+                let anchor = l.plot
+                for own in l.gaps { if own.gap == i { anchor = l.plot.with_x(l.x_of(own.x.0), l.x_of(own.x.1)) } }
+                return .Some(gap_card(c, c.gaps[i], anchor))
+            } }
+            .None
+        }
+        .MarkerGap(name) => {
+            for i in 0..c.marker_gaps.len() { if "m${c.marker_gaps[i].name()}" == name {
+                let anchor = l.marker_lane
+                for own in l.marker_gaps { if own.gap == i { anchor = l.marker_lane.with_x(l.x_of(own.x.0), l.x_of(own.x.1)) } }
+                return .Some(gap_card(c, c.marker_gaps[i], anchor))
+            } }
+            .None
+        }
+        .Marker(name) => marker_card(c, l, name)
+    }
+}
+priv fn gap_card(c: TimeChart, span: DarkSpan, anchor: draw.marks.Rect) -> widget.core.Tooltip needs { value.missing.Met } {
+    value.missing.met_here("${span.reason.text()}", .None, .Some(span.first))
+    plain_card("${value.missing.NOT_RECORDED} · ${value.date.format_date_range(span.first, std.num.min(span.last ?? c.hour(), c.hour()))}", .Some(span.first), [], anchor)
+}
+priv fn marker_words(words: value.Value<value.Text>, hour: i32) -> str needs { value.missing.Met } {
+    if words.measured() is .Some(text) { return "${text.text()}" }
+    if words is .Absent { gap, reason } { if !(gap is .NotApplicable) { value.missing.met_here("${reason.text()}", .None, .Some(hour)) } }
+    value.missing.BLANK.clone()
+}
+priv fn marker_card(c: TimeChart, l: ChartLayout, name: str) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(i) = c.markers.find_index({ own => own.key.text == name }) else { return .None }
+    let own = c.markers[i]
+    let anchor = l.marker_lane
+    let all: Vec<u64> = Vec.filled(1, i)
+    for place in l.markers { if place.marker == i { anchor = place.hit; for more in place.folded { all.push(more) } } }
+    if all.len() == 1 {
+        let tip = plain_card(marker_words(own.title, own.hour), .Some(own.hour), [], anchor)
+        if own.detail is .Some(words) { tip.sub = .Some(marker_words(words, own.hour)) }
+        return .Some(tip)
+    }
+    let rows: Vec<widget.core.TipRow> = []
+    for at in all {
+        let marker = c.markers[at]
+        rows.push(widget.core.TipRow { label: widget.family.name_text(marker.title).drawn, tip: .Text(value.date.format_day(marker.hour)), hour: .Some(marker.hour) })
+    }
+    .Some(plain_card("${rows.len()} $MARKERS", .Some(own.hour), rows, anchor))
+}
+
+/// What the layers come to at an hour. A layer that is not there counts nothing.
+priv fn layer_figure(c: TimeChart, line: u64, hour: i32) -> Option<value.number.Fixed> {
+    let .Some(answer) = c.answer(line, hour) else { return .None }
+    match answer {
+        .At { figure, .. } => if figure is .Known(x) { .Some(x) } else { .None }
+        .Held { exact, .. } => if exact is .Some(ends) { if ends.0 == ends.1 { .Some(ends.0) } else { .None } } else { .None }
+        .Absent { .. } => .Some(value.number.Fixed.ZERO)
+        _ => .None
+    }
+}
+priv fn sum_of(figures: [Option<value.number.Fixed>]) -> Option<value.number.Fixed> {
+    let sum = value.number.Fixed.ZERO
+    for own in figures {
+        let .Some(x) = own else { return .None }
+        sum = sum.checked_add(x) catch { std.Overflow {} => return .None }
+    }
+    .Some(sum)
+}
+priv fn known_or_unread(sum: Option<value.number.Fixed>) -> value.Value<value.number.Fixed> { if sum is .Some(x) { .Known(x) } else { unread_figure(STACK_UNREAD) } }
+
+/// The lines a card speaks of, at one hour.
+priv struct HourLines { hour: i32, lines: Vec<(u64, Said)>, on: Option<u64>, total: Option<value.Value<value.number.Fixed>>, wide: Vec<widget.core.TipRow>, seen: widget.core.Seen, x: f32 }
+priv fn hour_card(given: ChartGiven, l: ChartLayout, hour: i32) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let c = given.now
+    let is_exact = is_exact_at(given.exact, hour)
+    let is_stacked = !(c.spec.form is .Lines)
+    let (nearest, on): (Option<u64>, Option<u64>) = (.None, .None)
+    if l.hover is .Some(hover) { nearest = hover.nearest; on = hover.on }
+    let own = HourLines { hour, lines: [], on, total: .None, wide: [], seen: widget.core.Seen.new(), x: if l.hover is .Some(hover) { hover.px } else { l.plot.x1 } }
+    for line in c.visible() {
+        if c.lines[line].role is .Part || l.panels is .Some(_) && nearest != .Some(line) { continue }
+        if said_hovered(c, given.exact, line, hour) is .Some(said) { own.lines.push((line, said)) }
+    }
+    if is_stacked {
+        // Rust adds up what was read for this hour, or what the chart itself holds, before it leaves out the layers without height.
+        let figures: Vec<Option<value.number.Fixed>> = []
+        for held_line in own.lines {
+            if c.lines[held_line.0].role is .Ceiling { continue }
+            let figure = layer_figure(c, held_line.0, hour)
+            if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { figure = if read.position(c.lines[held_line.0].key) is .Some(there) { layer_figure(read, there, hour) } else { .Some(value.number.Fixed.ZERO) } } }
+            figures.push(figure)
+        }
+        if !(c.spec.form is .Share) { own.total = .Some(known_or_unread(sum_of(figures))) }
+        own.wide = fact_rows(c, .None, hour)
+        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { own.wide = fact_rows(read, .None, hour) } }
+        let kept: Vec<(u64, Said)> = []
+        let i = own.lines.len()
+        while i > 0 {
+            i -= 1
+            let nothing = own.lines[i].1.measured == .Some(value.number.Fixed.ZERO)
+            if nothing && !is_drawn_in(c, own.lines[i].0, l.window) { continue }
+            kept.push((own.lines[i].0, own.lines[i].1.clone()))
+        }
+        own.lines = kept
+    } else {
+        let now = if l.playback is .Some(at) { at.0 } else { c.hour() }
+        let ranks: Vec<f64> = [rank_at(c, held_line.0, now).to_f64() for held_line in own.lines]
+        let order = [i for i in 0..ranks.len()]
+        order.sort_by({ a, b => game.number.total_cmp(ranks[b], ranks[a]) })
+        let lines: Vec<(u64, Said)> = []
+        for i in order { lines.push((own.lines[i].0, own.lines[i].1.clone())) }
+        own.lines = lines
+    }
+    if hour == c.hour() { for label in l.labels { if !label.figure.truncated { figure_seen(c, label, mut own.seen) } } }
+    if is_stacked { if c.held_column(hour) is .Some(made) { if composed(made) is .Some(why) { value.missing.met_here(why, .None, .Some(hour)) } } }
+
+    let order = [i for i in 0..own.lines.len()]
+    let tip = lines_card(given, l, own, order, is_exact)
+    // The lines that are pointed at and followed are among those the card has room for.
+    let wanted: Vec<str> = []
+    if on is .Some(line) { wanted.push(c.lines[line].key.text.clone()) }
+    if c.spec.followed is .Some(key) { wanted.push(key.text.clone()) }
+    let most = l.card_rows
+    let printed = tip.lines(most.1)
+    if pinned(printed, most.0, wanted, 0).is_empty() { return .Some(tip) }
+    for more in 0..printed.len() + 1 {
+        let placed = pinned(printed, most.0, wanted, more)
+        if placed.is_empty() { break }
+        let classes: Vec<u64> = []
+        for held_line in own.lines {
+            let class: u64 = 2
+            for part in placed { if part.0 == c.lines[held_line.0].key.text { class = part.1; break } }
+            classes.push(class)
+        }
+        order = [i for i in 0..own.lines.len()]
+        order.sort_by_key({ i => classes[i] })
+        tip = lines_card(given, l, own, order, is_exact)
+        if pinned(tip.lines(most.1), most.0, wanted, 0).is_empty() { break }
+    }
+    .Some(tip)
+}
+priv fn rank_at(c: TimeChart, line: u64, hour: i32) -> f32 {
+    let .Some(answer) = c.answer(line, hour) else { return std.f32.NEG_INFINITY }
+    match answer {
+        .At { .. } => height_of(answer) ?? std.f32.NEG_INFINITY
+        .Held { sum, exact, .. } => if !sum.has_value() { std.f32.NEG_INFINITY } else if exact is .Some(ends) { ends.1.plotted() } else { sum.drawn_max() }
+        _ => std.f32.NEG_INFINITY
+    }
+}
+priv fn composed(made: Composition) -> Option<str> {
+    match made {
+        .Exact => .None
+        .Dark => .Some("The recording is dark for part of these hours.")
+        .Partial => .Some("A contributor's reading in these hours is partial.")
+        .Missing => .Some("A contributor has no recorded value at some of these hours.")
+        .Negative => .Some("A contributor is negative, so no share can be drawn.")
+        .Nothing => .Some("The total is zero, so no share can be drawn.")
+    }
+}
+/// Rows for details that say how many things a figure was counted from join the row of the figure.
+priv fn add_details(c: TimeChart, mut rows: Vec<widget.core.TipRow>, from: u64, details: [widget.core.TipRow]) {
+    let end = rows.len()
+    for detail in details {
+        let is_joined = false
+        if c.spec.sample is .Some(sample) { for i in from..end { if !is_joined { is_joined = rows[i].attach_count(detail, sample.label, sample.one, sample.many) } } }
+        if !is_joined { rows.push(detail.clone()) }
+    }
+}
+priv fn lines_card(given: ChartGiven, l: ChartLayout, own: HourLines, order: [u64], is_exact: bool) -> widget.core.Tooltip needs { value.missing.Met } {
+    let c = given.now
+    let is_stacked = !(c.spec.form is .Lines)
+    let names: Vec<u64> = [own.lines[i].0 for i in order]
+    let (at, summed) = (own.hour, own.total.clone())
+    // The share of each, where all are known and none is below zero.
+    let (shares, whole): (Vec<Option<str>>, Option<value.number.Fixed>) = ([], .None)
+    if c.spec.form is .Share {
+        let counts: Vec<Option<value.number.Fixed>> = []
+        for line in names {
+            let figure = layer_figure(c, line, at)
+            if figure is .Some(x) { if x.is_negative() { figure = .None } }
+            counts.push(figure)
+        }
+        whole = sum_of(counts)
+        if whole is .Some(total) { for count in counts { shares.push(if count is .Some(x) { share_text(x, total) } else { .None }) } }
+    }
+    let hour_of_all: Option<i32> = .None
+    let is_one_hour = true
+    let lines: Vec<widget.core.TipRow> = []
+    for n in 0..order.len() {
+        let line = names[n]
+        let said = own.lines[order[n]].1.clone()
+        let row = said.row()
+        let is_unheld = false
+        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { is_unheld = read.position(c.lines[line].key) is .None } }
+        if is_unheld { row = widget.core.TipRow { label: said.name.drawn.clone(), tip: .NotApplicable } } else if n < shares.len() { if shares[n] is .Some(share) && row.tip is .Figure(figure) { row.tip = .Figure("$share · $figure") } }
+        if said.span is .Some(_) { row.hour = .None }
+        if n == 0 { hour_of_all = row.hour } else if row.hour != hour_of_all { is_one_hour = false }
+        lines.push(dressed(row, c, l, line))
+    }
+    let rows: Vec<widget.core.TipRow> = []
+    if is_stacked {
+        let figure: value.Value<value.number.Fixed> = .Known(whole ?? value.number.Fixed.ZERO)
+        if whole is .Some(_) {} else if summed is .Some(all) { figure = all.clone() } else {
+            let figures: Vec<Option<value.number.Fixed>> = []
+            for line in names { if !(c.lines[line].role is .Ceiling) { figures.push(layer_figure(c, line, at)) } }
+            figure = known_or_unread(sum_of(figures))
+        }
+        rows.push(total_row(c, figure))
+        for detail in own.wide { rows.push(detail.clone()) }
+    }
+    for n in 0..order.len() {
+        let line = names[n]
+        let row = lines[n].clone()
+        row.of = .Some(line_fact(c.lines[line].key))
+        if !is_stacked && own.on == .Some(line) { row.strong = true }
+        rows.push(row)
+        let details = fact_rows(c, .Some(line), at)
+        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { if read.position(c.lines[line].key) is .Some(there) { details = fact_rows(read, .Some(there), at) } } }
+        let from = rows.len() - 1
+        add_details(c, mut rows, from, details)
+    }
+    if !is_stacked {
+        let details = fact_rows(c, .None, at)
+        if is_exact && given.exact is .Some(exact) { if exact.read is .Ok(read) { details = fact_rows(read, .None, at) } }
+        add_details(c, mut rows, 0, details)
+    }
+    let hour = if is_one_hour { hour_of_all ?? at } else { at }
+    let tip = plain_card(c.spec.measure, .Some(hour), rows, draw.marks.Rect.of(own.x, l.plot.y0, own.x + 1.0, l.plot.y1))
+    tip.title_seen = true
+    tip.beyond(own.seen)
+}
+/// Which lines come first on a card that holds `most` rows, so that those that are `wanted` are on it: 0 for the ones that would
+/// be there anyway, 1 for those that are fetched. Empty when nothing has to move. `more`: leave out so many others besides.
+priv fn pinned(printed: [widget.core.TipRow], most: u64, wanted: [str], more: u64) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    if most < 2 || printed.len() <= most { return out }
+    let last = most - 1
+    // A line with its details: its name, where it begins, and how many rows it has.
+    let groups: Vec<(str, u64, u64)> = []
+    for i in 0..printed.len() {
+        let row = printed[i]
+        let part: Option<str> = .None
+        if row.of is .Some(of) { if of.field == "series" { part = of.part.clone() } }
+        if part is .Some(name) { groups.push((name, i, 1)); continue }
+        if !groups.is_empty() && row.indent { let n = groups.len() - 1; if groups[n].1 + groups[n].2 == i { groups[n].2 += 1 } }
+    }
+    let pulled: Vec<u64> = [g for g in 0..groups.len() if groups[g].1 >= last && hides(wanted, groups[g].0)]
+    if pulled.is_empty() { return out }
+    let need = 1 - groups[pulled[pulled.len() - 1]].2.to_i64()
+    for g in pulled { need += groups[g].2.to_i64() }
+    let head = groups[0].1.to_i64()
+    let kept: Vec<u64> = [g for g in 0..groups.len() if groups[g].1 < last]
+    loop {
+        let sum = head + need
+        for g in kept { sum += groups[g].2.to_i64() }
+        if sum <= last.to_i64() || !drop_last(mut kept, groups, wanted) { break }
+    }
+    for _ in 0..more { if !drop_last(mut kept, groups, wanted) { break } }
+    for g in kept { out.push((groups[g].0.clone(), 0)) }
+    for g in pulled { out.push((groups[g].0.clone(), 1)) }
+    out
+}
+priv fn drop_last(mut kept: Vec<u64>, groups: [(str, u64, u64)], wanted: [str]) -> bool {
+    let i = kept.len()
+    while i > 0 {
+        i -= 1
+        if hides(wanted, groups[kept[i]].0) { continue }
+        let left: Vec<u64> = []
+        for k in 0..kept.len() { if k != i { left.push(kept[k]) } }
+        kept = left
+        return true
+    }
+    false
+}
+
+priv fn month_card(c: TimeChart, l: ChartLayout, m: MonthsPlace, hour: i32) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
+    let .Some(at) = m.slot_of(hour) else { return .None }
+    let slot = m.slots[at]
+    let title = slot_title(m, at)
+    let anchor = l.plot.with_x(slot.x.0, slot.x.1)
+    let rows: Vec<widget.core.TipRow> = []
+    let bar = m.bars[slot.bars.1]
+    let is_outside = true
+    for i in slot.bars.0..slot.bars.1 + 1 { if !m.bars[i].is_outside { is_outside = false } }
+    if is_outside {
+        for line in c.visible() { rows.push(dressed(widget.core.TipRow { label: line_name(c, line).drawn, tip: .NotApplicable }, c, l, line)) }
+        return .Some(plain_card(title, .None, rows, anchor))
+    }
+    let is_year = m.columns is .Years && !slot.is_folded()
+    for line in c.visible() {
+        if is_year { if year_row(c, l, bar, line) is .Some(row) { rows.push(row) }; continue }
+        if c.answer(line, bar.hour) is .Some(answer) { if is_earlier(answer, bar.last) { rows.push(dressed(widget.core.TipRow.of(line_name(c, line).drawn, c.printed(unread_figure(MONTH_PART_UNREAD))), c, l, line)); continue } }
+        let .Some(said) = c.said_at(line, bar.hour) else { continue }
+        if said.measured == .Some(value.number.Fixed.ZERO) && !is_drawn_in(c, line, l.window) { continue }
+        rows.push(dressed(said.row(), c, l, line))
+        for detail in fact_rows(c, .Some(line), bar.hour) { rows.push(detail.clone()) }
+    }
+    if !is_year { for detail in fact_rows(c, .None, bar.hour) { rows.push(detail.clone()) } }
+    if c.visible().len() > 1 || is_year && rows.is_empty() && bar.is_drawn() {
+        let total: Option<value.Value<value.number.Fixed>> = if is_year || bar.unread.is_empty() { bar.total() } else { .None }
+        let all = Vec.filled(1, total_row(c, total ?? unread_figure(MONTH_TOTAL_UNREAD)))
+        for row in rows { all.push(row.clone()) }
+        rows = all
+    }
+    for row in mut rows { row.hour = .None }
+    let words = [label.text.clone() for label in slot.labels]
+    let tip = plain_card(title, .None, rows, anchor)
+    tip.title_seen = words.contains(title) || std.text.join(words, " ") == title
+    .Some(tip)
+}
+priv fn year_row(c: TimeChart, l: ChartLayout, bar: MonthBar, line: u64) -> Option<widget.core.TipRow> needs { value.missing.Met, sys.maths.C } {
+    let is_incomplete = bar.missing.contains(line) || bar.unread.contains(line)
+    if !is_incomplete && !is_drawn_in(c, line, l.window) { return .None }
+    let figure: Option<value.Value<value.number.Fixed>> = if is_incomplete { .Some(unread_figure(YEAR_PART_UNREAD)) } else { .None }
+    for part in bar.parts { if part.line == line {
+        if part.figure.is_nothing() { return .None }
+        figure = .Some(part.figure.clone())
+    } }
+    let .Some(own) = figure else { return .None }
+    .Some(dressed(widget.core.TipRow.of(line_name(c, line).drawn, c.printed(own)), c, l, line))
+}
+
+/// From when on a single line has had all of it, if there were others before.
+priv fn sole_since(c: TimeChart) -> Option<str> needs { value.missing.Met, sys.maths.C } {
+    let parts: Vec<u64> = [line for line in c.visible() if !(c.lines[line].role is .Tail | .Ceiling | .Part)]
+    let sole: Option<u64> = .None
+    for line in parts { if level_now(c, line) is .Some(y) { if y != 0.0 { if sole is .Some(_) { return .None }; sole = .Some(line) } } }
+    let .Some(own) = sole else { return .None }
+    let covered = c.covered()
+    let from: u64 = 0
+    for line in parts {
+        if line == own { continue }
+        let (low, high) = (0u64, covered)
+        while low < high {
+            let middle = (low + high) / 2
+            if is_quiet_from(c, line, middle, covered) { high = middle } else { low = middle + 1 }
+        }
+        from = std.num.max(from, low)
+    }
+    if from == 0 || from >= covered { return .None }
+    let .Some(date) = game.time.game_date(c.hour_of(from)) else { return .None }
+    .Some("${line_name(c, own).drawn} Since ${value.date.format_date(date)}")
+}
+priv fn is_quiet_from(c: TimeChart, line: u64, from: u64, covered: u64) -> bool needs { sys.maths.C } {
+    let sum = c.trace(line, .Linear).range(from, covered)
+    !sum.has_value() || sum.drawn_min() == 0.0 && sum.drawn_max() == 0.0
+}
+/// The words below the chart.
+pub fn ChartGiven.foot(given: ChartGiven, state: ChartState) -> widget.core.Foot needs { value.missing.Met, sys.maths.C } {
+    let c = given.now
+    let spec = c.spec
+    let own = state.tidied(c)
+    let out = widget.core.Foot { scope: .None, total: .None, all: .None, share: .None }
+    if spec.months is .Some(_) {
+        if !c.lines.is_empty() { out.total = c.months_total(own.year, window_of(c, own.zoom)) }
+        return out
+    }
+    let phrases: Vec<widget.core.Phrase> = []
+    // `Losses (Men)` needs no unit of its own, only its last word.
+    let line_unit = spec.unit.clone()
+    if spec.unit is .Some(unit) { if spec.measure.ends_with(unit) { if spec.measure[..spec.measure.len() - unit.len()].ends_with(" ") { line_unit = .Some(spec.measure.clone()) } } }
+    match spec.form {
+        .Stacked => { if !has_percents(spec.format) { out.total = .Some(widget.core.Total { figure: c.stack_total(), format: spec.format.clone(), unit: spec.unit.clone() }) }; return out }
+        .Share => {
+            if spec.unit is .Some(unit) { phrases.push(.ShareOf(unit.clone())) }
+            if sole_since(c) is .Some(words) { phrases.push(.Words(words)) }
+        }
+        .Lines => {
+            if line_unit is .Some(unit) { phrases.push(.Words(unit.clone())) }
+            if !(spec.split && c.has_parts()) && is_log_shown(c, own.zoom) { phrases.push(.Words("Log Scale")) }
+        }
+    }
+    if !phrases.is_empty() { out.scope = .Some(phrases) }
+    out
+}
+priv fn is_log_shown(c: TimeChart, zoom: Option<Zoom>) -> bool needs { sys.maths.C } {
+    if !(c.spec.log && c.spec.form is .Lines && c.spec.axis.full is .None && c.spec.months is .None) { return false }
+    let window = window_of(c, zoom)
+    let kept = KeptEnds {}
+    positive_extent(c, drawn_lines(c), window, std.num.max(shift_for(window.1 - window.0), c.floor()), mut kept) is .Some(_)
+}
