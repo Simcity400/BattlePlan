@@ -1,22 +1,30 @@
+/// What an operative does, and where an action keeps it while it is under way.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct OperativeAction {}
 
-pub const OperativeAction.BOOST_IDEOLOGY: u32 = 5
-pub const OperativeAction.BUILD_NETWORK: u32 = 1
-pub const OperativeAction.CONTROL_TRADE: u32 = 6
-pub const OperativeAction.COUNTER_INTELLIGENCE: u32 = 3
-pub const OperativeAction.DIPLOMATIC_PRESSURE: u32 = 7
 pub const OperativeAction.IMPLEMENTATION: engine.memory.Field<OperativeAction, u64> = engine.memory.Field { offset: 0x10 }
-pub const OperativeAction.PENDING_IDEOLOGY: engine.memory.Field<OperativeAction, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
-pub const OperativeAction.PENDING_TARGET_COUNTRY: engine.memory.Field<OperativeAction, engine.memory.Place> = engine.memory.Field { offset: 0xc }
-pub const OperativeAction.PENDING_TARGET_STATE: engine.memory.Field<OperativeAction, u64> = engine.memory.Field { offset: 0x10 }
-pub const OperativeAction.PENDING_VARIANT: engine.memory.Field<OperativeAction, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const OperativeAction.PROPAGANDA: u32 = 8
-pub const OperativeAction.QUIET_NETWORK: u32 = 2
-pub const OperativeAction.ROOT_OUT_RESISTANCE: u32 = 4
-pub fn OperativeAction.save_tokens() -> [game.values.fixed_tokens.FixedToken; 8] { sys.missing() }
 pub const OperativeAction.VARIANT: engine.memory.Field<OperativeAction, u32> = engine.memory.Field { offset: 0x18 }
+pub const OperativeAction.PENDING_VARIANT: engine.memory.Field<OperativeAction, u32> = engine.memory.Field { offset: 0x8 }
+pub const OperativeAction.PENDING_TARGET_COUNTRY: engine.memory.Field<OperativeAction, u32> = engine.memory.Field { offset: 0xc }
+pub const OperativeAction.PENDING_TARGET_STATE: engine.memory.Field<OperativeAction, u64> = engine.memory.Field { offset: 0x10 }
+pub const OperativeAction.PENDING_IDEOLOGY: engine.memory.Field<OperativeAction, u64> = engine.memory.Field { offset: 0x18 }
 
-pub fn OperativeAction.targets_state(variant: u32) -> bool { sys.missing() }
+pub const OperativeAction.BUILD_NETWORK: u32 = 1
+pub const OperativeAction.QUIET_NETWORK: u32 = 2
+pub const OperativeAction.COUNTER_INTELLIGENCE: u32 = 3
+pub const OperativeAction.ROOT_OUT_RESISTANCE: u32 = 4
+pub const OperativeAction.BOOST_IDEOLOGY: u32 = 5
+pub const OperativeAction.CONTROL_TRADE: u32 = 6
+pub const OperativeAction.DIPLOMATIC_PRESSURE: u32 = 7
+pub const OperativeAction.PROPAGANDA: u32 = 8
+
+/// The words of a save for the actions 1 to 8.
+pub fn OperativeAction.save_tokens() -> [game.values.fixed_tokens.FixedToken; 8] {
+    [.OperativeBuildNetwork, .OperativeQuietNetwork, .OperativeCounterIntelligence, .OperativeRootOutResistance, .OperativeBoostIdeology, .OperativeControlTrade, .OperativeDiplomaticPressure, .OperativePropaganda]
+}
+
+pub fn OperativeAction.targets_state(variant: u32) -> bool {
+    variant == OperativeAction.BUILD_NETWORK || variant == OperativeAction.QUIET_NETWORK || variant == OperativeAction.ROOT_OUT_RESISTANCE || variant == OperativeAction.BOOST_IDEOLOGY || variant == OperativeAction.PROPAGANDA
+}

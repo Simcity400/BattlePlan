@@ -1,0 +1,40 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-design.nodes.json": "d9cfc945138a9e50f4d7e11223280ca85e8428e1cd6be529c29ca86a9e517b9f",
+   "01-design.png": "1500x950 ee4515b8f05fcc2d508aecc4f9235c4dc3691c500fcb434d6ee2cf5b724da91a",
+   "01-design.state.json": "b6f10d453ba3049a16caf713b4dcf9143cf0665d4e0f5f5a8ad1204b2d7bbe2b",
+   "02-upgrade-hovered.nodes.json": "d9cfc945138a9e50f4d7e11223280ca85e8428e1cd6be529c29ca86a9e517b9f",
+   "02-upgrade-hovered.png": "1500x950 ee4515b8f05fcc2d508aecc4f9235c4dc3691c500fcb434d6ee2cf5b724da91a",
+   "02-upgrade-hovered.state.json": "b6f10d453ba3049a16caf713b4dcf9143cf0665d4e0f5f5a8ad1204b2d7bbe2b",
+   "03-draft.nodes.json": "e369951bed88ffb4bb42e88523c934fd3f72580cd25efc742e3e546c11c7457c",
+   "03-draft.png": "1500x950 edc067a8d8d3e11fc0b3b250eb7f4fb10fa9854082a5589e499b84c2c6a1c438",
+   "03-draft.state.json": "b6f10d453ba3049a16caf713b4dcf9143cf0665d4e0f5f5a8ad1204b2d7bbe2b",
+   "04-upgraded.nodes.json": "2f1318b73d2bb7721a1b1d0a97a608dbdd1c48ffa435a8e6259bb818466705f3",
+   "04-upgraded.png": "1500x950 b72bd43026575ed169ee3767d19f9dcd80fd2b9e987028e2a1c4f98008d846f1",
+   "04-upgraded.state.json": "b6f10d453ba3049a16caf713b4dcf9143cf0665d4e0f5f5a8ad1204b2d7bbe2b",
+   "replies.json": "96ec86377330835da317e0ebd36e129cbc895e9fc370cec2c24e5e0809950a2f"
+  },
+  "light@1.5": {
+   "01-design.nodes.json": "61fe072d6c2044e49cb7877b3a7a19c0a53761e49dc4460f0da9001ea41ae330",
+   "01-design.png": "2250x1425 576cd44f5cfb892532fcec2e38f969d2617488aa3e52a5470a9efd70a0cea1ab",
+   "01-design.state.json": "cd6c094729442c59d7b4f42d2e7bd04cb5159515522664df3eff55f96ef154a4",
+   "02-upgrade-hovered.nodes.json": "61fe072d6c2044e49cb7877b3a7a19c0a53761e49dc4460f0da9001ea41ae330",
+   "02-upgrade-hovered.png": "2250x1425 576cd44f5cfb892532fcec2e38f969d2617488aa3e52a5470a9efd70a0cea1ab",
+   "02-upgrade-hovered.state.json": "cd6c094729442c59d7b4f42d2e7bd04cb5159515522664df3eff55f96ef154a4",
+   "03-draft.nodes.json": "cb9eb0e865d519abafb31eb1d9916de6065ba20a462afa2854ed384927c996f1",
+   "03-draft.png": "2250x1425 a89ba44f6995e08d802243264876005c21f4d39fb337cdd003a59781e9233671",
+   "03-draft.state.json": "cd6c094729442c59d7b4f42d2e7bd04cb5159515522664df3eff55f96ef154a4",
+   "04-upgraded.nodes.json": "ec50d2a0c6d6004205b8d29a48aa4e90689af80a0368e274068328fb1362aed6",
+   "04-upgraded.png": "2250x1425 10c2442ae4865d1621d23732018c65bc1f7282615b266cf9eedefb9904b56b0f",
+   "04-upgraded.state.json": "cd6c094729442c59d7b4f42d2e7bd04cb5159515522664df3eff55f96ef154a4",
+   "replies.json": "0feddfc3dc599cc57cf3efc145eba336b6e9884392bfd428c512fc7daafc69a4"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "19f46a0997"
+}

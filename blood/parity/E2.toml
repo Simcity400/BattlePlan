@@ -1,0 +1,30 @@
+unit = "E2"
+folders = ["pkg/engine/army"]
+build = "python tools/cargo.py --local build --release -p trace-replay       (in a checkout RECORDER of blood/Z6-recorder)"
+compare = "python blood/apps/parity/E2/compare.py OUT GAME_FILE TRACE HOURS --recorder RECORDER --seeds SEEDS --rate RATE"
+inputs = "the words that the collector read of the game, hour by hour; what is damaged or made up is drawn by the Rust side and lies in OUT/made.rust"
+
+[[case]]
+kind = "trace"
+what = "every hour of a recorded day of England 1939 (1,568 divisions, 496 armies, 583 orders, 4 battles): divisions, seeds, commanders, states, supply, movement, names, orders and their plans, order of battle, a seventh of all leaders each hour, battles, kinds of units, tactics"
+arguments = "eng_day/day.trace 25"
+
+[[case]]
+kind = "trace"
+what = "the same from the last hour's memory with one word in RATE changed or gone, 40 times each: the answer or the words of the refusal"
+arguments = "eng_day/day.trace 25 --seeds 40 --rate 100000, and --rate 1500"
+
+[[case]]
+kind = "trace"
+what = "every second one of those with commanders, headquarters, orders, training, ways, supply, climates and up to four battles for a division made up, because nobody commands an army in the recorded day and no division is in two battles"
+arguments = "the same runs"
+
+[[case]]
+kind = "trace"
+what = "what is kept from hour to hour over all of those runs, by the same made-up marks of changes on both sides: who has an order (MembershipSignals, a mark that changes before or during a pass, none, and the common one) and what is known of armies and commanders (SelectionCarry)"
+arguments = "the same runs, the lines that begin with kept"
+
+[[case]]
+kind = "vectors"
+what = "the numbers of the folder: python blood/apps/parity/E1/fields.py --folders army --constants FILE"
+

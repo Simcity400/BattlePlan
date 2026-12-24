@@ -1,0 +1,237 @@
+/// Buildings of states and provinces, with the cases of their Rust tests.
+namespace engine.world
+
+/// State 1 at 0x1500, its province 1 at 0x2000 and the sea province 2 at 0x2300, each with one building.
+priv fn built_game() -> Made {
+    let made = Made.new(0x1000, 0x3000)
+    made.put_list(0x1000 + GameState.STATES.offset, 0x1300, 2)
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x1320, 3)
+    made.put_u64(0x1308, 0x1500)
+    made.put_u64(0x1328, 0x2000)
+    made.put_u64(0x1330, 0x2300)
+    made.put_u64(0x1500, State.VTABLE_RVA.at)
+    made.put_u32(0x1500 + State.ID.offset, 1)
+    for (at, id, state) in [(0x2000u64, 1u32, 0x1500u64), (0x2300, 2, 0)] {
+        made.put_u64(at, Province.VTABLE_RVA.at)
+        made.put_u32(at + Province.ID.offset, id)
+        made.put_u64(at + Province.STATE.offset, state)
+    }
+    for (status, flags, id, pointers, indices, building) in [(0x1620u64, 2u32, 1u32, 0x2600u64, 0x2620u64, 0x2800u64), (0x2190, 1, 1, 0x2640, 0x2660, 0x2a00), (0x2490, 1, 2, 0x2680, 0x26a0, 0x2c00)] {
+        made.put_u64(status, ProvinceBuildings.VTABLE_RVA.at)
+        made.put_u32(status + ProvinceBuildings.FLAGS.offset, flags)
+        made.put_u32(status + ProvinceBuildings.ID.offset, id)
+        made.put_u32(status + ProvinceBuildings.COUNTRY.offset, 0x8000_0001)
+        made.put_list(status + ProvinceBuildings.BUILDINGS.offset, pointers, 1)
+        made.put_list(status + ProvinceBuildings.BUILDING_INDICES.offset, indices, 2)
+        made.put_i32(indices, -1)
+        made.put_i32(indices + 4, 0)
+        made.put_u64(pointers, building)
+        put_building(mut made, building, 77, -2, std.i16.MIN, -5_000_000_009, status, 0x3200)
+    }
+    made.put_u32(0x3200 + engine.parts.BuildingTemplate.TYPE_ID.offset, 77)
+    made.put_u32(0x3200 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 1)
+    made
+}
+priv fn put_building(mut made: Made, at: u64, kind: u32, level: i16, healthy: i16, partial: i64, status: u64, template: u64) {
+    made.put_u64(at, Building.VTABLE_RVA.at)
+    made.put_u32(at + Building.TYPE_ID.offset, kind)
+    made.put_i16(at + Building.LEVEL.offset, level)
+    made.put_i16(at + Building.HEALTHY_LEVEL.offset, healthy)
+    made.put_i64(at + Building.PARTIAL_HEALTH.offset, partial)
+    made.put_u64(at + Building.BUILDING_STATUS.offset, status)
+    made.put_u64(at + Building.TEMPLATE.offset, template)
+}
+
+test "buildings keep their signs, and a sea province needs no state" {
+    provide { engine.memory.Memory.Recorded(built_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let states: Vec<BuildingRow> = []
+        let provinces: Vec<BuildingRow> = []
+        assert ProvinceBuildings.walk(0x1000, mut states, mut provinces) == ProvinceBuildingsWalk { states: .Rows(1), provinces: .Rows(2) }
+        assert states == [BuildingRow { location: 1, building_type: 77, status_flags: 2, country: 0x8000_0001, level: -2, healthy_level: std.i16.MIN, partial_health: -5_000_000_009 }]
+        assert provinces[0] == BuildingRow { status_flags: 1, ..states[0] }
+        assert provinces[1] == BuildingRow { location: 2, status_flags: 1, ..states[0] }
+        let roots = ProvinceBuildings.roots(0x1000)
+        assert roots.is_some()
+    }
+}
+
+test "a fault among the states does not hide the provinces" {
+    let made = built_game()
+    let states: Vec<BuildingRow> = []
+    let provinces: Vec<BuildingRow> = []
+    made.put_u64(0x2800 + Building.BUILDING_STATUS.offset, 0x2190)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert ProvinceBuildings.walk(0x1000, mut states, mut provinces) == ProvinceBuildingsWalk { states: unavailable("building status backlink mismatch"), provinces: .Rows(2) } }
+    assert states.is_empty() && provinces.len() == 2
+    made.put_u64(0x2800 + Building.BUILDING_STATUS.offset, 0x1620)
+    made.put_i32(0x2624, -1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert ProvinceBuildings.walk(0x1000, mut states, mut provinces).states == unavailable("building index map differs from pointer vector") }
+}
+
+test "a place that is not what the lists say is refused by name" {
+    for (at, word, why) in [
+        (0x2000u64, 7u64, "building location vtable mismatch")
+        (0x2000 + Province.ID.offset, 9, "building location id differs from slot")
+        (0x1500, 7, "building province state vtable mismatch")
+        (0x1500 + State.ID.offset, 0, "building province state id unreadable or zero")
+        (0x1308, 0x1504, "building province state does not match state table")
+        (0x2190, 7, "building status vtable mismatch")
+        (0x2190 + ProvinceBuildings.FLAGS.offset, 2, "building status location or scope mismatch")
+        (0x2190 + ProvinceBuildings.BUILDINGS.offset, 0, "building pointer vector unreadable or invalid")
+    ] {
+        let made = built_game()
+        made.put_u64(at, word)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let states: Vec<BuildingRow> = []
+            let provinces: Vec<BuildingRow> = []
+            assert ProvinceBuildings.walk(0x1000, mut states, mut provinces).provinces == unavailable(why)
+        }
+    }
+    for (hole, why) in [(0x1330u64, "building location pointer unreadable"), (0x2300 + Province.STATE.offset, "building province state pointer unreadable"), (0x2490, "building status vtable unreadable"), (0x2490 + ProvinceBuildings.COUNTRY.offset, "building status identity unreadable"), (0x2490 + ProvinceBuildings.ACTIVE_BUILDINGS.offset, "active building vector unreadable or invalid")] {
+        provide { engine.memory.Memory.Recorded(built_game().image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let states: Vec<BuildingRow> = []
+            let provinces: Vec<BuildingRow> = []
+            assert ProvinceBuildings.walk(0x1000, mut states, mut provinces) == ProvinceBuildingsWalk { states: .Rows(1), provinces: unavailable(why) }
+        }
+    }
+}
+
+/// 65 buildings of one place, each of a kind of its own.
+priv fn many_buildings() -> Made {
+    let made = Made.new(0x1000, 0x17000)
+    for i in 0..65u64 {
+        made.put_u64(0x1000 + i * 8, 0x2000 + i * 0x200)
+        made.put_i32(0x1400 + i * 4, i.to_i32())
+        put_building(mut made, 0x2000 + i * 0x200, 42 + i.to_u32(), -(i.to_i16()), std.i16.MIN + i.to_i16(), std.i64.MIN + i.to_i64(), 0xdead_000, 0xb000 + i * 0x300)
+        made.put_u32(0xb000 + i * 0x300 + engine.parts.BuildingTemplate.TYPE_ID.offset, 42 + i.to_u32())
+        made.put_u32(0xb000 + i * 0x300 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, i.to_u32())
+    }
+    made
+}
+
+test "the first building with a fault names it, wherever the next one lies" {
+    let seed = BuildingRow { location: 1, status_flags: 2, country: 0x8000_0001 }
+    let place = BuildingsAt { status: 0xdead_000, buildings: engine.memory.List { data: 0x1000, count: 65 }, indices: engine.memory.List { data: 0x1400, count: 65 }, active: engine.memory.List {}, seed, start: 0, length: 65 }
+    let rows = [BuildingRow {} for _ in 0..65]
+    let made = many_buildings()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        read_building_rows([place], mut rows)?
+        for i in 0..65u64 {
+            assert rows[i] == BuildingRow { building_type: 42 + i.to_u32(), ordinal: i.to_u32(), level: -(i.to_i16()), healthy_level: std.i16.MIN + i.to_i16(), partial_health: std.i64.MIN + i.to_i64(), ..seed }
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.image_without(0xb000 + 32 * 0x300 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows([place], mut rows)) == "building template ordinal unreadable" }
+    provide { engine.memory.Memory.Recorded(made.image_without(0x1000 + 9 * 8 + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows([place], mut rows)) == "building instance pointer unreadable or null" }
+    made.put_i32(0x1400 + 2 * 4, -1)
+    provide { engine.memory.Memory.Recorded(made.image_without(0x1000 + 9 * 8 + 3)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows([place], mut rows)) == "building index map differs from pointer vector" }
+}
+
+test "places keep their own order, active buildings and kinds" {
+    let made = Made.new(0x1000, 0x1_0000)
+    let places: Vec<BuildingsAt> = []
+    for p in 0..3u64 {
+        for i in 0..4u64 {
+            let at = 0x2000 + (p * 4 + i) * 0x600
+            made.put_u64(0x1000 + p * 0x100 + i * 8, at)
+            made.put_i32(0x1800 + p * 0x100 + i * 4, i.to_i32())
+            put_building(mut made, at, 7 + i.to_u32(), p.to_i16() + 1, 0, 0, 0xd_0000 + p, at + 0x200)
+            made.put_u32(at + 0x200 + engine.parts.BuildingTemplate.TYPE_ID.offset, 7 + i.to_u32())
+            made.put_u32(at + 0x200 + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, i.to_u32())
+        }
+        places.push(BuildingsAt { status: 0xd_0000 + p, buildings: engine.memory.List { data: 0x1000 + p * 0x100, count: 4 }, indices: engine.memory.List { data: 0x1800 + p * 0x100, count: 4 }, active: engine.memory.List {}, seed: BuildingRow { location: p.to_u32() + 1 }, start: p * 4, length: 4 })
+    }
+    let rows = [BuildingRow {} for _ in 0..12]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        read_building_rows(places, mut rows)?
+        for i in 0..12u64 { assert rows[i] == BuildingRow { location: (i / 4).to_u32() + 1, building_type: 7 + (i % 4).to_u32(), ordinal: (i % 4).to_u32(), level: (i / 4).to_i16() + 1 } }
+    }
+    let second = 0x2000u64 + 4 * 0x600
+    places[1].active = engine.memory.List { data: 0x1f00, count: 2 }
+    for (first, last, is_listed) in [(second + 0x600, second + 3 * 0x600, true), (second + 3 * 0x600, second + 0x600, false), (0x2600, second + 3 * 0x600, false)] {
+        made.put_u64(0x1f00, first)
+        made.put_u64(0x1f08, last)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let read = try read_building_rows(places, mut rows)
+            assert why_of(read) == if is_listed { "" } else { NOT_LISTED }
+            if is_listed { assert [i for i in 0..12u64 if rows[i].active] == [5, 7] }
+        }
+    }
+    places[1].active = engine.memory.List { data: 0x1f00, count: 5 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "active building vector exceeds building vector" }
+    places[1].active = engine.memory.List {}
+    made.put_u64(second + Building.BUILDING_STATUS.offset, 0xd_0000)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "building status backlink mismatch" }
+    made.put_u64(second + Building.BUILDING_STATUS.offset, 0xd_0001)
+    made.put_u32(second + 0x600 + Building.TYPE_ID.offset, 7)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "building and template type mismatch" }
+    made.put_u32(second + 0x800 + engine.parts.BuildingTemplate.TYPE_ID.offset, 7)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try read_building_rows(places, mut rows)) == "duplicate building type in location" }
+}
+
+/// Remembers the places, and carries the rows of those it is told to.
+priv struct Remembering { places: Vec<ProvinceBuildingsLocation>, carried: Option<u64>, rows: Vec<BuildingRow>, heard: u64 }
+impl ProvinceBuildingsCarry for Remembering {
+    fn plan(mut own: Remembering, location: ProvinceBuildingsLocation) -> (u64, bool) {
+        own.places.push(location)
+        (own.places.len() - 1, own.carried == .Some(own.places.len() - 1))
+    }
+    fn carry(mut own: Remembering, token: u64, mut output: [BuildingRow]) { for i in 0..output.len() { output[i] = BuildingRow { location: 900 + token.to_u32() } } }
+    fn read(mut own: Remembering, _token: u64, rows: [BuildingRow]) {
+        own.heard += 1
+        for row in rows { own.rows.push(row) }
+    }
+}
+
+test "a place that changed is read again from its own buildings alone" {
+    let made = built_game()
+    let carry = Remembering { places: [], carried: .None, rows: [], heard: 0 }
+    let states: Vec<BuildingRow> = []
+    let provinces: Vec<BuildingRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert ProvinceBuildings.walk_carried(0x1000, mut states, mut provinces, mut carry) == ProvinceBuildingsWalk { states: .Rows(1), provinces: .Rows(2) } }
+    assert carry.heard == 3 && carry.rows == [states[0], provinces[0], provinces[1]]
+    let state = carry.places[0]
+    let first = carry.places[1]
+    let second = carry.places[2]
+    let output: Vec<BuildingRow> = []
+    let fresh = [state, state, state]
+    // Without the lists of the map.
+    made.put_u64(0x1000 + GameState.STATES.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert ProvinceBuildings.refresh([second, state, first], mut fresh, mut output)? == 3
+        assert fresh == [second, state, first]
+        assert output == [provinces[1], states[0], provinces[0]]
+        let none: [ProvinceBuildingsLocation; 0] = []
+        assert ProvinceBuildings.refresh([], mut none, mut output)? == 0
+    }
+    made.put_i16(0x2c00 + Building.LEVEL.offset, 3)
+    output.clear()
+    let one = [state]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert ProvinceBuildings.refresh([second], mut one, mut output)? == 1 }
+    assert output == [BuildingRow { level: 3, ..provinces[1] }]
+    provide { engine.memory.Memory.Recorded(made.image_without(0x2c00 + Building.LEVEL.offset)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try ProvinceBuildings.refresh([second], mut one, mut output)) == "building fields unreadable" }
+    made.put_u32(0x2490 + ProvinceBuildings.COUNTRY.offset, 7)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try ProvinceBuildings.refresh([second], mut one, mut output)) == "held building status differs from its held read" }
+    made.put_u64(0x2490, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try ProvinceBuildings.refresh([second], mut one, mut output)) == "held building status vtable unreadable or changed" }
+}
+
+test "rows of a place that is carried over stand at its own place" {
+    let carry = Remembering { places: [], carried: .Some(1), rows: [], heard: 0 }
+    let states: Vec<BuildingRow> = []
+    let provinces: Vec<BuildingRow> = []
+    provide { engine.memory.Memory.Recorded(built_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { let _ = ProvinceBuildings.walk_carried(0x1000, mut states, mut provinces, mut carry) }
+    assert [row.location for row in provinces] == [901, 2]
+    assert carry.heard == 2
+}
+
+test "buildings lead back to their place and its state" {
+    provide { engine.memory.Memory.Recorded(built_game().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let places = ProvinceBuildingsLocations.new(0x1000)?
+        assert places.resolve(0x1620)? == (ProvinceBuildingsIdentity { location: 1, flags: 2, country: 0x8000_0001 }, 1)
+        assert places.resolve(0x2190)? == (ProvinceBuildingsIdentity { location: 1, flags: 1, country: 0x8000_0001 }, 1)
+        assert places.resolve(0x2490)? == (ProvinceBuildingsIdentity { location: 2, flags: 1, country: 0x8000_0001 }, 0)
+        assert why_of(try places.resolve(0x1500)) == "building status vtable mismatch"
+    }
+    let made = built_game()
+    made.put_u64(0x1328, 0x2300)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try ProvinceBuildingsLocations.new(0x1000)?.resolve(0x2190)) == "construction target status does not match map location" }
+}

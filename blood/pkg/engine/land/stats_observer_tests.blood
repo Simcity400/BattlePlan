@@ -1,0 +1,27 @@
+namespace engine.land
+
+test "losses keep their signs, and each design stands by its handle" {
+    let made = engine.ship.MadeGame.new(0x1000)
+    let observer = 0x100 + engine.army.LandCombatant.STATS_OBSERVER.offset
+    made.put_u64(observer, StatsObserver.VTABLE_RVA.at)
+    made.put_i32(observer + StatsObserver.MANPOWER_LOSS.offset, std.i32.MIN)
+    put_variant(mut made, 0xb00, 1)
+    put_variant(mut made, 0xb10, 2)
+    put_pool(mut made, observer + StatsObserver.EQUIPMENT_LOSSES.offset, 0xa00, [(0xb00u64, std.i64.MIN), (0xb10u64, std.i64.MAX)])
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let plan = LossPlan.read(0x100)?
+        assert plan.manpower == std.i32.MIN && plan.words() == 6
+        let entries: Vec<LossEntry> = []
+        LossPlan.push_sides([plan, LossPlan { manpower: 0, equipment: engine.memory.List {} }], mut entries)?
+        assert entries.view_of() == [LossEntry { variant: variant_handle(1), amount_raw: std.i64.MIN }, LossEntry { variant: variant_handle(2), amount_raw: std.i64.MAX }][..]
+        let words: Vec<u64> = []
+        plan.stream() { word => words.push(word) }?
+        assert words.view_of() == [0xffff_ffff_8000_0000u64, 2, variant_handle(1), 0x8000_0000_0000_0000, variant_handle(2), 0x7fff_ffff_ffff_ffff][..]
+    }
+    made.put_u64(0xb10, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let plan = LossPlan.read(0x100)?
+        let entries: Vec<LossEntry> = []
+        assert (try LossPlan.push_sides([plan, plan], mut entries)).is_err()
+    }
+}

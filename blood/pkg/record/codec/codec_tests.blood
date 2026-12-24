@@ -1,0 +1,88 @@
+namespace record.codec
+
+test "varints have one spelling, up to 128 bits" {
+    let widest = std.bytes.Bytes.new()
+    push_varint(mut widest, uint.U128.MAX)
+    assert widest.len() == 19 && widest.view_of()[18] == 3
+    let at: u64 = 0
+    assert take_varint(widest, mut at)? == uint.U128.MAX && at == 19
+    let overflow = [0xffu8 for _ in 0u64..18]
+    let endless = overflow.clone()
+    let zeros = [0x80u8 for _ in 0u64..18]
+    let unfinished = zeros.clone()
+    overflow.push(4)
+    endless.push(0x83)
+    zeros.push(0)
+    unfinished.push(0x80)
+    let refused: Vec<Vec<u8>> = [[], [0x80], [0x80, 0], [0x81, 0], overflow, endless, zeros, unfinished]
+    for bytes in refused {
+        at = 0
+        assert (try take_varint(bytes, mut at)) is .Err(_)
+    }
+}
+
+test "numbers in zigzag and in halves come back" {
+    for value in [0i64, 1, -1, 63, -64, 64, 100_000, -100_000, std.i64.MIN, std.i64.MAX] {
+        let out = std.bytes.Bytes.new()
+        push_zigzag(mut out, value)
+        push_handle(mut out, value.to_u64())
+        let at: u64 = 0
+        assert take_zigzag(out, mut at)? == value
+        assert take_handle(out, mut at)? == value.to_u64()
+        finish(out, at)?
+    }
+}
+
+test "lists in their short forms come back" {
+    let handles: Vec<Vec<u64>> = [[], [5], [0x7_0000_0001, 0x7_0000_0009, 0x7_0000_0003], [1, 0x9_0000_0000], [std.u64.MAX, std.u64.MAX - 0xffff_ffff]]
+    for list in handles {
+        let out = std.bytes.Bytes.new()
+        push_handles(mut out, list)?
+        let at: u64 = 0
+        assert take_handles(out, mut at)? == list && at == out.len()
+    }
+    let numbers: Vec<Vec<u32>> = [[], [7], [7, 9, 9, 12], [std.u32.MAX, 0, std.u32.MAX]]
+    for list in numbers {
+        let out = std.bytes.Bytes.new()
+        push_rising(mut out, list)?
+        let at: u64 = 0
+        assert take_rising(out, mut at)? == list && at == out.len()
+    }
+    let amounts: Vec<Vec<i64>> = [[], [0], [0, 0, 5, 0, -7], [std.i64.MIN, std.i64.MAX]]
+    for list in amounts {
+        let out = std.bytes.Bytes.new()
+        push_sparse(mut out, list)?
+        let at: u64 = 0
+        assert take_sparse(out, mut at)? == list && at == out.len()
+    }
+}
+
+test "a very long sparse list is written whole" {
+    let list = [0i64 for _ in 0u64..SPARSE_LENGTH + 2]
+    list[0] = 7
+    list[SPARSE_LENGTH + 1] = -9
+    let out = std.bytes.Bytes.new()
+    push_sparse(mut out, list)?
+    let at: u64 = 0
+    assert take_sparse(out, mut at)? == list && at == out.len()
+}
+
+test "lists that no writer makes are refused" {
+    let at: u64 = 0
+    // No handles but not the empty form; equal high halves written one by one; a low half below zero; more than there are bytes.
+    assert (try take_handles(b"\x01", mut at)) is .Err(record.Invalid { why }) && why == "noncanonical empty handle list"
+    at = 0
+    assert (try take_handles(b"\x04\x01\x02\x01\x03", mut at)) is .Err(record.Invalid { why }) && why == "noncanonical handle list encoding"
+    at = 0
+    assert (try take_handles(b"\x05\x01\x00\x01", mut at)) is .Err(record.Invalid { why }) && why == "handle list delta out of u32 range"
+    at = 0
+    assert (try take_handles(b"\xff\x01\x00\x00", mut at)) is .Err(record.Invalid { why }) && why == "collection length exceeds remaining payload"
+    at = 0
+    assert (try take_rising(b"\x02\x00\x01", mut at)) is .Err(record.Invalid { why }) && why == "u32 delta out of range"
+    at = 0
+    assert (try take_sparse(b"\x02\x01\x02\x02", mut at)) is .Err(record.Invalid { why }) && why == "sparse i64 vector index out of range"
+    at = 0
+    assert (try take_sparse(b"\x02\x01\x00\x00", mut at)) is .Err(record.Invalid { why }) && why == "noncanonical zero sparse i64 vector entry"
+    at = 0
+    assert (try take_sparse(b"\x8a\x80\x40\x00", mut at)) is .Err(record.Invalid { why }) && why == "sparse i64 vector length out of range"
+}

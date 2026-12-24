@@ -1,0 +1,99 @@
+/// The event feed as the app lists it. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct FeedEventRow {
+    @record.rows.Row(key_shift: 64) pub generation: u64
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub hour: i32
+    pub read_hour: i32
+    pub kind: u8
+    pub actor_reference: u32
+    pub actor_id: record.rows.Recorded<u32>
+    pub actor_instance: record.rows.Recorded<u32>
+    pub actor_slot: record.rows.Recorded<u32>
+    pub target_reference: u32
+    pub target_id: record.rows.Recorded<u32>
+    pub target_instance: record.rows.Recorded<u32>
+    pub target_slot: record.rows.Recorded<u32>
+    pub route: record.rows.Recorded<u8>
+    pub within: record.rows.Recorded<u8>
+    pub conference: record.rows.Recorded<Option<u64>>
+    pub state: record.rows.Recorded<Option<u32>>
+    pub ally_reference: record.rows.Recorded<Option<u32>>
+    pub ally_id: record.rows.Recorded<Option<u32>>
+    pub ally_instance: record.rows.Recorded<Option<u32>>
+    pub ally_slot: record.rows.Recorded<Option<u32>>
+    pub reason: record.rows.Recorded<Option<u32>>
+    pub flags: record.rows.Recorded<u8>
+    pub token: record.rows.Recorded<Vec<u8>>
+    pub native_event_kind: Option<u32>
+    pub native_event_id: Option<u32>
+    pub instance: Option<u32>
+    pub option: Option<i32>
+    pub country_target: Option<u32>
+    pub numeric_target: Option<i32>
+    pub lifecycle: Option<i32>
+    pub days: Option<i32>
+    @record.rows.Row(nested: true) pub scopes: record.rows.Recorded<Vec<record.tables.base.EventFeedScope>>
+    pub opener: Option<u64>
+    pub opener_hour: Option<i32>
+    pub dated: Option<i32>
+    pub political_power: record.rows.Recorded<Option<i64>>
+    pub command_power: record.rows.Recorded<Option<i64>>
+    pub coverage: Option<u32>
+    pub outstanding: Option<u64>
+    pub refusals: Option<u32>
+    pub failure: Vec<u8>
+    pub backlog: bool
+    pub incomplete: Option<u32>
+    pub window: record.rows.Recorded<Option<u32>>
+    @record.rows.Row(nested: true) pub presentation: record.rows.Recorded<Option<record.tables.base.EventPresentation>>
+}
+
+pub const FeedEventRow.REFUSALS_SHIFT: u32 = 8
+pub const FeedEventRow.DERIVED: u64 = std.u64.MAX
+pub const FeedEventRow.CEASED_TO_EXIST: u8 = 128
+pub const FeedEventRow.GUARANTEE_GRANTED: u8 = 129
+pub const FeedEventRow.READ_INCOMPLETE: u8 = 130
+pub const FeedEventRow.WINDOW_PRESENTED: u8 = 131
+pub const FeedEventRow.WINDOWS_UNRECORDED: u8 = 132
+pub const FeedEventRow.VERDICTS_UNRECORDED: u32 = 1
+pub const FeedEventRow.PRESENTATIONS_UNRECORDED: u32 = 2
+
+pub fn FeedEventRow.incomplete_of(coverage: u8, refusals: u8) -> u32 { coverage.to_u32() | (refusals.to_u32() << FeedEventRow.REFUSALS_SHIFT) }
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct FeedOpenEventRow {
+    @record.rows.Row(key_shift: 96) pub kind: u32
+    @record.rows.Row(key_shift: 64) pub id: u32
+    @record.rows.Row(key_shift: 32) pub instance: u32
+    @record.rows.Row(key_shift: 0) pub receiver: u32
+    pub generation: u64
+    pub sequence: u64
+    pub read_hour: i32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct FeedOpenDecisionRow {
+    @record.rows.Row(key_shift: 64) pub generation: u64
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub country: u32
+    pub token: Vec<u8>
+    pub country_target: Option<u32>
+    pub numeric_target: Option<i32>
+    pub read_hour: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FeedGuaranteeRow {
+    @record.rows.Row(key_shift: 64) pub first: u32
+    @record.rows.Row(key_shift: 32) pub second: u32
+    @record.rows.Row(key_shift: 0) pub start: i32
+    pub hour: Option<i32>
+    pub rows: u32
+}

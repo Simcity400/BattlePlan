@@ -1,6 +1,0 @@
-namespace engine.air
-
-pub struct VolunteerAir {}
-
-pub fn VolunteerAir.prepare(mut air: VolunteerAir, certificate: Option<(u64, u64, u64)>) { sys.missing() }
-pub fn VolunteerAir.allocated_bytes(air: VolunteerAir) -> u64 { sys.missing() }
