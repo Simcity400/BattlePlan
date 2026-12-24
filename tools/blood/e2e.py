@@ -92,7 +92,6 @@ ROWS_FAR = 80
 PATIENCE = 300
 REST = 600
 SWINGING = 16
-CREEPING = 2000
 TRIES = 12
 PIECE = 0.5
 NO_TIME = 1e-6
@@ -305,13 +304,14 @@ class App:
 
     def arrived(self):
         """Waits until everything the last step asked for is there, while the app's own time stands: a turn brings nothing new
-        any more. What fades moves by a hair with every turn, which is no arrival."""
+        any more. What fades, like the light when day and night are switched on, moves by a hair with every turn, which is no
+        arrival; it comes to its end when time runs."""
         if self.here:
             return
         if self.on_map:
             self.map_whole()
             until, last = time.monotonic() + REST, self.look()
-            while (shot := self.look()) != last and agree.settled(shot, last, CREEPING) is None:
+            while (shot := self.look()) != last and agree.changed(agree.pixels(shot), agree.pixels(last)).any():
                 if time.monotonic() > until:
                     raise Refused(f"the picture still changed after {REST} s: {agree.picture(shot, last, 'the last two')}")
                 last = shot

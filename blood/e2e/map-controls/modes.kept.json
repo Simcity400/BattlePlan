@@ -2,23 +2,30 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "f5f98401c4a1e885",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
     "software": false
    },
-   "day": "2026-12-24",
+   "day": "2026-12-25",
    "files": {
-    "01-all-modes.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
-    "01-all-modes.png": "1500x950 5548ff237294b6221775ba588e718661f16a85a1d7da1e43e591b5e0fec50e35",
-    "01-all-modes.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
-    "02-supply-hovered.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
-    "02-supply-hovered.png": "1500x950 cadd8740a8efda8d6cdbe3941fd83e4261f1f800ba439bf40d184713046adf8c",
-    "02-supply-hovered.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "01-closed.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "01-closed.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
+    "01-closed.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
+    "02-all-modes.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
+    "02-all-modes.png": "1500x950 b5d73f9a5616edc58c267fd4cfe225619e50a78f4a809b78009f5a70779ba537",
+    "02-all-modes.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "03-supply-hovered.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
+    "03-supply-hovered.png": "1500x950 379b31805a43eca9220633cd6e7494f97315e86c432280112363fc609e4ba780",
+    "03-supply-hovered.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
     "replies.json": "11254a3af5657a9e3d4cdf74224892a56e550b5c884e0fe443ecd0182e779e7b"
    },
-   "shows": {}
+   "shows": {
+    "01-closed.png": "the first of its kind, measured against nothing",
+    "02-all-modes.png": "58,819 texels from 1123,658 to 1454,949",
+    "03-supply-hovered.png": "60,318 texels from 1030,674 to 1454,863, 6,467 at the pointer, says 'Supply map mode'"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",

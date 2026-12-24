@@ -2,23 +2,30 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "7536bd75a4534440",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
     "software": false
    },
-   "day": "2026-12-24",
+   "day": "2026-12-25",
    "files": {
-    "01-empty.nodes.json": "4d7c1fbbfc867e160d4586df4639414cfca62faaf0f38a8aa43ec3137985b89b",
-    "01-empty.png": "1500x950 bac859e2ef6d76b21711d1c680289fa26d7d582565e64c371653ac75766a54e8",
-    "01-empty.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
-    "02-typed.nodes.json": "59936744e5193f220e14771994d4a30ac31b18c14a79bdbff0840749288aea11",
-    "02-typed.png": "1500x950 b72e50dc942c806411dc8d824d0971ccce75a224398dcc20abc36edad1125c64",
-    "02-typed.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "01-before.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "01-before.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
+    "01-before.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
+    "02-empty.nodes.json": "4d7c1fbbfc867e160d4586df4639414cfca62faaf0f38a8aa43ec3137985b89b",
+    "02-empty.png": "1500x950 db531f335cb6ff8ac6a4b99dd363180153d1387fb932630d20150cbb2558cee9",
+    "02-empty.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "03-typed.nodes.json": "59936744e5193f220e14771994d4a30ac31b18c14a79bdbff0840749288aea11",
+    "03-typed.png": "1500x950 ff241eb37c81759e579b1ba443d9d342aa9bedaa5c0091751bda60254e1a8cc2",
+    "03-typed.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
     "replies.json": "e9554a98151341d4c5e5b9625f2e1bb27531c1dfb8f5295228a55d8bbbc8ce9b"
    },
-   "shows": {}
+   "shows": {
+    "01-before.png": "the first of its kind, measured against nothing",
+    "02-empty.png": "84,046 texels from 1221,411 to 1499,743",
+    "03-typed.png": "12,280 texels from 1221,411 to 1499,708"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
