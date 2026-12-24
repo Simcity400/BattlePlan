@@ -7,7 +7,6 @@
 ///                             goes in the end or not.
 /// `parity_bgpu gone ROUNDS`   the card goes while long lists are finished and somebody asks how far it is.
 /// `parity_bgpu yank MIB`      the card goes while a piece of the ring is written to.
-/// `parity_bgpu cost ROUNDS WGSL`  what the work of a frame and of an opening takes of the thread that does it.
 /// `parity_bgpu rest`          an open card with nothing on it, until its input ends, so that its memory can be read.
 namespace parity_bgpu
 
@@ -306,7 +305,7 @@ priv fn makers(mut card: wgpu.Card, meter: sys.process.Meter) -> bool needs { wg
 
 priv fn number(text: str) -> u64 fails { wgpu.CardFault } { std.num.parse_u64(text) catch { _ => fail wgpu.CardFault { why: "$text is no number" } } }
 
-priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Env, std.sys.Clock, sys.process.Native } fails { wgpu.CardFault, std.sys.IoError } {
     let anchor = sys.process.Anchor.now()
     if args[0] == "gone" { return gone(number(args[1])?)? }
     if args[0] == "shown" { return shown()? }
@@ -319,7 +318,6 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, 
         "side" => side(mut card, anchor.meter(), number(args[1])?, number(args[2])?, number(args[3])?)?
         "makers" => makers(mut card, anchor.meter())?
         "waits" => waits(mut card)?
-        "cost" => cost(mut card, anchor.meter(), number(args[1])?, std.sys.Fs.read_text(args[2]) catch { _ => fail wgpu.CardFault { why: "${args[2]} cannot be read" } })?
         "yank" => yanked(mut card, number(args[1])? << 20)?
         "rest" => {
             std.sys.Stdio.write_out("holding\n")?
@@ -331,12 +329,11 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, 
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     if args.is_empty() { return 2 }
     let least: u64 = match args[0] {
         "side" | "storm" => 4
-        "cost" => 3
         "gone" | "yank" => 2
         _ => 1
     }

@@ -233,18 +233,20 @@ pub fn Card.recall(mut card: Card, held: [u8]) -> bool needs { Gpu } fails { Car
     true
 }
 
-/// The bytes of the checksum that stands behind a saved store. wgpu's own header has room for one and never looks at it.
-priv const SUM: u64 = 32
+/// The bytes of the checksum that stands behind a saved store, xxh64: it has to notice damage and not a forger, and is worked out
+/// at every start. wgpu's own header has room for one and never looks at it.
+priv const SUM: u64 = 8
 
 /// Whether the checksum behind a saved store is the right one.
 priv fn is_whole(held: [u8]) -> bool {
     if held.len() < SUM { return false }
-    let sum = std.hash.blake3(held[..held.len() - SUM])
-    held[held.len() - SUM..] == sum
+    std.bytes.load_u64_le(held, held.len() - SUM) == std.hash.xxh64(held[..held.len() - SUM], 0)
 }
 
 priv fn with_sum(move store: Vec<u8>) -> Vec<u8> {
-    for byte in std.hash.blake3(store) { store.push(byte) }
+    let sum = std.hash.xxh64(store, 0)
+    store.reserve(SUM)
+    for byte in 0..SUM { store.push((sum >> (byte * 8) & 0xff).to_u8()) }
     store
 }
 
