@@ -1,0 +1,16 @@
+/// The columns that the rules behind the layers ask for.
+namespace map.layers.forces
+
+/// Adds the columns that a rule names (`record.derive.gathered` of its `Reads`), for a layer that lets it ask the hour or hands it a frame.
+///
+///     priv const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(map.units.LAND_CHOICE_READS)
+///     want_rules(NEEDS, mut wanted)
+fn want_rules(needs: [record.derive.Wanted], mut wanted: map.hour.Wanted) {
+    for need in needs {
+        wanted.table(need.table)
+        let count = std.num.min(need.table.columns().len(), 64)
+        for at in 0..count {
+            if need.mask >> at & 1 == 1 { wanted.add(record.file.Column { table: .Recorded(need.table.id()), field: .Value(at.to_u16()) }) }
+        }
+    }
+}

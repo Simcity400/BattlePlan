@@ -18,26 +18,6 @@ priv const VIEWER: [record.file.Column; 8] = [
     c(.Subjects, "")
 ]
 
-priv const POLITICAL: [record.file.Column; 15] = [
-    c(.Provinces, "state")
-    c(.Provinces, "owner")
-    c(.Provinces, "controller")
-    c(.Countries, "canonical_slot")
-    c(.Countries, "tag")
-    c(.CountryLinks, "canonical_slot")
-    c(.CountryAppearance, "red")
-    c(.CountryAppearance, "green")
-    c(.CountryAppearance, "blue")
-    c(.Subjects, "start_hour")
-    c(.Subjects, "end_hour")
-    c(.Subjects, "cancel")
-    c(.Autonomy, "state")
-    c(.StateFlags, "demilitarized")
-    c(.States, "")
-]
-
-priv const MODE_FILLS_ROWS: [record.tables.Table; 31] = [.Provinces, .Countries, .CountryLinks, .CountryAppearance, .Subjects, .Autonomy, .StateFlags, .States, .LocalPlayer, .FactionMembers, .WarRelations, .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .CountryCounterInputs, .ReservedCountryNaming, .Divisions, .DivisionMovement, .RadarCoverage, .SimulationFeatures, .StateVisibility, .Fleets, .TaskForces, .StationedUnits, .LandTheatres, .TheatreAreas, .VolunteerHosts, .Campaign, .NavalSupremacy, .RelationTuples]
-
 priv const VISION: [record.file.Column; 43] = [
     c(.CountryLinks, "canonical_slot")
     c(.Countries, "canonical_slot")
@@ -252,23 +232,6 @@ priv const BUILDINGS: [record.file.Column; 25] = [
     c(.Provinces, "controller")
     c(.States, "controller")
     c(.CountryLinks, "canonical_slot")
-]
-
-priv const NAVAL: [record.file.Column; 14] = [
-    c(.NavalSupremacy, "current")
-    c(.NavalSupremacy, "previous")
-    c(.CountryLinks, "canonical_slot")
-    c(.Countries, "canonical_slot")
-    c(.FactionMembers, "faction")
-    c(.Subjects, "")
-    c(.ReservedCountryNaming, "faction")
-    c(.ReservedCountryNaming, "reverse_visibility")
-    c(.CountryCounterInputs, "forward_visibility")
-    c(.CountryCounterInputs, "directed_wars")
-    c(.WarRelations, "")
-    c(.RelationTuples, "first_country")
-    c(.RelationTuples, "second_country")
-    c(.LexicalTokens, "literal")
 ]
 
 priv const ENGAGEMENTS: [record.file.Column; 13] = [
@@ -654,13 +617,10 @@ priv const LABELS: [record.file.Column; 16] = [
 
 const ALLIED_PLANS: [record.tables.Table; 6] = [.ReservedCountryNaming, .FactionMembers, .WarRelations, .Subjects, .SentVolunteers, .CountryCounterInputs]
 
-const COUNTRY_NAMES: [record.tables.Table; 7] = [.Countries, .CountryLinks, .CountryAppearance, .Politics, .PoliticalParties, .Autonomy, .ReservedCountryNaming]
-
 /// The columns that a layer names.
 fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
     match layer {
         .Viewer => VIEWER.to_vec()
-        .Political => POLITICAL.to_vec()
         .Vision => VISION.to_vec()
         .Scripts => SCRIPTS.to_vec()
         .Radar => RADAR.to_vec()
@@ -672,7 +632,6 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
         .Ships => SHIPS.to_vec()
         .Units => UNITS.to_vec()
         .Buildings => BUILDINGS.to_vec()
-        .Naval => NAVAL.to_vec()
         .Engagements => ENGAGEMENTS.to_vec()
         .ResourceIcons => RESOURCE_ICONS.to_vec()
         .OccupationMarks => OCCUPATION_MARKS.to_vec()
@@ -694,7 +653,6 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
 /// The tables of which a layer reads whole rows.
 fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
     match layer {
-        .ModeFills => MODE_FILLS_ROWS.to_vec()
         .Scripts => SCRIPTS_ROWS.to_vec()
         .MapText => MAP_TEXT_ROWS.to_vec()
         .Ships => SHIPS_ROWS.to_vec()

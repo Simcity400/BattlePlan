@@ -16,8 +16,6 @@ CORE = "viewer-layer-core/src/"
 # For each layer the functions that declare its columns, and the lists of tables whose rows it reads with every column.
 LAYERS = {
     "Viewer": ([(CORE + "vision.rs", "declare")], []),  # and TIES, which many layers of the app read each for itself
-    "Political": ([(POLITICAL + "political.rs", "inputs")], []),
-    "ModeFills": ([], [(POLITICAL + "mode_fills.rs", "TABLES"), ("viewer-foundation/src/perspective.rs", "VISION_TABLES"), "Campaign", "NavalSupremacy", "RelationTuples"]),
     "Vision": ([(CORE + "vision.rs", "inputs")], []),
     "Scripts": ([(POLITICAL + "scripts.rs", "new"), (POLITICAL + "scripts.rs", "with")], []),
     "Intel": ([], []),
@@ -33,7 +31,6 @@ LAYERS = {
     "Units": ([(FORCES + "units.rs", "inputs")], [(FORCES + "units/meshes.rs", "TABLES"), (FORCES + "units/meshes.rs", "KEYED")]),
     "Orders": ([], [("viewer-counter-products/src/map/orders.rs", "TABLES")]),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
-    "Naval": ([(POLITICAL + "naval/reads.rs", "declare")], []),
     "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows
     "IntelIcons": ([], [(FORCES + "intel_icons.rs", "CORE")]),
     "ResourceIcons": ([(POLITICAL + "resource_icons.rs", "inputs")], []),
@@ -51,7 +48,7 @@ LAYERS = {
     "Labels": ([(POLITICAL + "labels.rs", "inputs"), (CORE + "vision.rs", "declare")], []),
 }
 # Lists that a layer reads only sometimes.
-EXTRA = {"ALLIED_PLANS": ("viewer-counter-products/src/map/orders/allied.rs", "TABLES"), "COUNTRY_NAMES": ("replay-country-names/src/operands.rs", "TABLES")}
+EXTRA = {"ALLIED_PLANS": ("viewer-counter-products/src/map/orders/allied.rs", "TABLES")}
 
 
 def text(path):

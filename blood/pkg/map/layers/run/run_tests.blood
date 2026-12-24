@@ -709,7 +709,7 @@ test "each layer gets the result of the ones it names" {
         assert (try scene.given(.Trains, bench.chosen, used, bench.layers).viewer()) is .Ok(_) && (try scene.given(.Trains, bench.chosen, used, bench.layers).rails()) is .Ok(_)
         assert (try scene.given(.Counters, bench.chosen, used, bench.layers).vision()) is .Ok(_) && (try scene.given(.Counters, bench.chosen, used, bench.layers).relations()) is .Ok(_)
         assert (try scene.given(.LandMarkers, bench.chosen, used, bench.layers).engagements()) is .Ok(_) && (try scene.given(.Political, bench.chosen, used, bench.layers).naval()) is .Ok(_)
-        assert (try scene.given(.Counters, bench.chosen, used, bench.layers).rails()) is .Err(_) && (try scene.given(.Political, bench.chosen, used, bench.layers).viewer()) is .Err(_)
+        assert (try scene.given(.Counters, bench.chosen, used, bench.layers).rails()) is .Err(_) && (try scene.given(.Rails, bench.chosen, used, bench.layers).viewer()) is .Err(_)
     }
 }
 
