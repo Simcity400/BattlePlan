@@ -58,7 +58,10 @@ pub struct Answer {
 @derive(Eq)
 pub struct PartColumn { pub column: u64, pub figures: u64, pub key: str, pub id: NameId }
 /// What the part columns are called, one entry for each.
-pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<Rgb>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
+pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<PartPaint>>, pub arts: Vec<Option<value.Art>>, pub held: record.hour.Held }
+/// The colour that the recording has for something, or one of those that charts give out by number.
+@derive(Copy, Eq)
+pub enum PartPaint { Recorded(Rgb), Series(u8) }
 /// A colour as the recording has it.
 @derive(Copy, Eq)
 pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }
@@ -229,8 +232,8 @@ pub fn Answer.figure(answer: Answer, column: u64, row: u64) -> value.Value<value
 /// They follow from the row's ids and the hour alone, so rows with the same ids are named once.
 pub struct Names {
     pub texts: Vec<Vec<Option<value.Value<value.Text>>>>
-    pub arts: Vec<Vec<Option<Art>>>
-    pub paints: Vec<Vec<Option<Rgb>>>
+    pub arts: Vec<Vec<Option<value.Art>>>
+    pub paints: Vec<Vec<Option<PartPaint>>>
     pub lists: Vec<Vec<Vec<value.Value<value.Text>>>>
     /// The asked rows, by their places, whose names are only right for the hour they were asked at (`only_now`).
     pub passing: Vec<u32>

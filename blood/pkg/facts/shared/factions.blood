@@ -1,33 +1,100 @@
 /// Factions as all families name them. The datasets about factions are the family wars' (`facts.wars`).
 namespace facts.shared
 
+const FACTION_STORED: facts.kit.Field = facts.kit.FACTIONS.field("name")
+const FACTION_TEMPLATE: facts.kit.Field = facts.kit.FACTIONS.field("template_token")
+const FACTION_RED: facts.kit.Field = facts.kit.FACTIONS.field("color_red")
+const FACTION_GREEN: facts.kit.Field = facts.kit.FACTIONS.field("color_green")
+const FACTION_BLUE: facts.kit.Field = facts.kit.FACTIONS.field("color_blue")
+const FACTION_NAME_READS: [facts.kit.Field; 6] = [FACTION_STORED, FACTION_TEMPLATE, FACTION_RED, FACTION_GREEN, FACTION_BLUE, LITERAL]
+
 /// `faction#12`: how every dataset spells a faction.
 pub fn faction_key(faction: u64) -> str { "faction#$faction" }
-pub fn faction_of_key(key: str) -> Option<u64> { sys.missing() }
+pub fn faction_of_key(key: str) -> Option<u64> {
+    let number = after(key, "faction#")?
+    (try std.num.parse_u64(number)).ok()
+}
 /// The window that a click on a faction opens.
 pub const FACTION_DETAIL: str = "wars:faction"
 
 /// The factions of an hour, with what their names are made from: the name that the game stored, or the template that gives it.
 /// `DeskPart.Factions`; making it is a pass over the table of factions.
 pub struct FactionNames { stored: std.BTreeMap<u64, StoredFaction>, refused: Option<str> }
-struct StoredFaction { name: Vec<u8>, template: Result<Option<str>, str>, colour: Option<facts.kit.Rgb> }
+struct StoredFaction { name: Vec<u8>, template: Result<Option<str>, str>, colour: facts.kit.Rgb }
+fn FactionNames.nothing() -> FactionNames { FactionNames { stored: std.BTreeMap.new(), refused: .None } }
+fn FactionNames.at(tables: facts.kit.Tables) -> FactionNames {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.FACTIONS)
+    if !table.complete() { return FactionNames { stored: std.BTreeMap.new(), refused: .Some(table.refusal().why) } }
+    let stored: std.BTreeMap<u64, StoredFaction> = std.BTreeMap.new()
+    for row in table.rows() {
+        let template: Result<Option<str>, str> = if table.number(FACTION_TEMPLATE, row) is .Some(token) {
+            match spelling(tables, token.to_u32()) {
+                .Ok(.Some(word)) => .Ok(.Some(word))
+                .Ok(.None) => .Err(FACTION_UNSPELLED)
+                .Err(why) => .Err(why)
+            }
+        } else { .Ok(.None) }
+        let colour = facts.kit.Rgb { red: colour_part(table, FACTION_RED, row), green: colour_part(table, FACTION_GREEN, row), blue: colour_part(table, FACTION_BLUE, row) }
+        stored.insert(table.key(row).low, StoredFaction { name: (table.bytes(FACTION_STORED, row) ?? []).to_vec(), template, colour })
+    }
+    FactionNames { stored, refused: .None }
+}
+priv fn colour_part(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> u8 { (table.number(field, row) ?? 0).to_u8() }
+pub const FACTION_UNSPELLED: str = "This faction's name was not recorded, so it is shown by number"
+pub const FACTION_UNDEFINED: str = "This faction's kind is not in the recording's game content, so it is shown by number"
 /// What a faction is called: its stored name, or what its template says, or in part "Faction 12" and why.
 ///
 ///     names.texts[1].push(.Some(desk.factions().name(faction, desk.words())))
 ///
 /// Needs `Words` for templates: they name the countries in them by the words of the game.
-pub fn FactionNames.name(names: FactionNames, faction: u64, words: Words) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn FactionNames.name(names: FactionNames, faction: u64, words: Words) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if names.refused is .Some(why) { return by_number(faction, why) }
+    let .Some(own) = names.stored.get_view(faction) else { return by_number(faction, "This faction's name was not recorded at this hour, so it is shown by number") }
+    faction_name(faction, own.name, own.template, words)
+}
+priv fn by_number(faction: u64, why: str) -> value.Value<value.Text> { partial_text("Faction $faction", why) }
 /// The colour that the game or its player gave the faction.
-pub fn FactionNames.colour(names: FactionNames, faction: u64) -> Option<facts.kit.Rgb> { sys.missing() }
-pub fn FactionNames.numbers(names: FactionNames) -> Vec<u64> { sys.missing() }
+pub fn FactionNames.colour(names: FactionNames, faction: u64) -> Option<facts.kit.Rgb> { if names.stored.get_view(faction) is .Some(own) { .Some(own.colour) } else { .None } }
+pub fn FactionNames.numbers(names: FactionNames) -> Vec<u64> {
+    let numbers: Vec<u64> = []
+    names.stored.for_each { faction, _ => numbers.push(faction) }
+    numbers
+}
 /// Why factions cannot be told at this hour.
-pub fn FactionNames.refused(names: FactionNames) -> Option<view str> { sys.missing() }
+pub fn FactionNames.refused(names: FactionNames) -> Option<view str> { if names.refused is .Some(why) { .Some(why) } else { .None } }
 
 /// The name out of what a finding or a log kept of a faction, for one that is gone by now. `stored`: the name in bytes. `template`: the
 /// word of the game for its template.
-pub fn faction_name(faction: u64, stored: [u8], template: Result<Option<str>, str>, words: Words) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn faction_name(faction: u64, stored: [u8], template: Result<Option<str>, str>, words: Words) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if !stored.is_empty() {
+        if (try std.text.from_utf8_slice(stored)) is .Ok(text) { if known_text(text) is .Some(name) { return name } }
+        return by_number(faction, "This faction's name could not be read from the recording")
+    }
+    match template {
+        .Err(why) => by_number(faction, why)
+        .Ok(.None) => by_number(faction, "The game stored no name and no template for this faction")
+        .Ok(.Some(word)) => {
+            // Without the words of the hour a template that names countries cannot be told.
+            if words.refused() is .Some(why) { return by_number(faction, why) }
+            match facts.kit.Content.faction_template(word, words.spellings()) {
+                .Ok(.Some(name)) => known_text(name) ?? by_number(faction, "The faction's template in the recording's content gives it no name")
+                .Ok(.None) => by_number(faction, FACTION_UNDEFINED)
+                .Err(why) => by_number(faction, why)
+            }
+        }
+    }
+}
 
 /// Which faction each country is in, by the country's slot, at the hour of the tables. `reads`: `facts.shared.member_reads()`.
 /// A pass over all members: ask it once an answer.
-pub fn factions_of_slots(tables: facts.kit.Tables) -> Result<std.BTreeMap<u32, u64>, str> { sys.missing() }
-pub fn member_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn factions_of_slots(tables: facts.kit.Tables) -> Result<std.BTreeMap<u32, u64>, str> {
+    for table in [facts.kit.FACTION_MEMBERS, facts.kit.COUNTRY_LINKS] { if not_whole(tables, table) is .Some(why) { return .Err(why) } }
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    let factions: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for row in members.rows() {
+        let .Some(slot) = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), members.key(row).low.to_u32()) else { continue }
+        factions.insert(slot, (members.number(FACTION, row) ?? 0).to_u64())
+    }
+    .Ok(factions)
+}
+pub fn member_reads() -> Vec<facts.kit.Field> { [FACTION, LINK] }
