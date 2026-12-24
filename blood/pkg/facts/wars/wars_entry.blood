@@ -1,0 +1,328 @@
+/// The wars of a run as the line follows them: which war each group of each scene is, and what every war that is over shows for good. It is
+/// worked out once for each run of a line from the finding and from what earlier runs brought, and holds in every hour of the run. An hour
+/// then only looks up its scene.
+namespace facts.wars
+
+/// The row of a member of a war as of the last hour in which the war was seen. `attacks`: whether its side began the war. `unknown`: why it
+/// has no figures, or nothing.
+struct ShareRow { slot: u32, side: u8, attacks: Option<bool>, participants: u32, as_of: i32, outside: u32, tag: str, shared: bool, figures: [i64; 12], unknown: str }
+/// A war as it was in the last hour in which it was seen. `ends`: who began it against whom. `members`: by slot.
+struct NotedWar { hour: i32, view: u32, attacks: Option<bool>, ends: Option<(u32, u32)>, label: value.Value<value.Text>, members: Vec<ShareRow> }
+/// A war that the line has seen by the end of the run. `known`: how earlier runs left it, one or none. `notes`: how it was before it went or
+/// before hours that nobody could tell, by hour. `first`: the hour of its first scene in this run.
+struct LineWar { index: u64, id: WarId, known: Vec<NotedWar>, notes: Vec<NotedWar>, first: i32 }
+/// A war in a scene: its place among the wars, and that of its roster.
+@derive(Copy)
+struct Seat { war: u32, roster: u32 }
+/// A country capitulated, and in which wars it was then.
+struct LineFall { hour: i32, capitulated: i32, slot: u32, tag: str, shared: bool, wars: Vec<WarId> }
+
+/// The wars of a run, with the last names, shares and capitulations that earlier runs brought.
+pub struct WarsEntry {
+    from: i32
+    came: Following
+    /// Whether the run before handed over an hour that could be told, and who stood where in it: the key of a span, its lane and its side.
+    is_carried: bool
+    placed: Vec<(u64, u64, i64)>
+    /// By id.
+    wars: Vec<LineWar>
+    falls: Vec<LineFall>
+    /// The wars of scene number `at` are the seats from `starts[at]` to `starts[at + 1]`. `counts`: how many wars were followed by then.
+    seats: Vec<Seat>
+    starts: Vec<u32>
+    counts: Vec<u64>
+    rosters: Vec<Roster>
+}
+/// What a dataset needs of the wars that are over: their names, what their members did, or neither. An entry holds only that.
+@derive(Copy, Eq)
+pub struct WarsWanted { pub labels: bool, pub shares: bool }
+
+/// What a line has in a run that nothing is taken into. `found`: what was found in that run.
+pub fn WarsEntry.first(from: i32, found: Option<view WarOverview>, wanted: WarsWanted) -> WarsEntry needs { facts.kit.Content } {
+    let entry = WarsEntry.empty(from, Following.nothing())
+    if found is .Some(own) { entry.follow_run(own, wanted) }
+    entry
+}
+priv fn WarsEntry.empty(from: i32, move came: Following) -> WarsEntry { WarsEntry { from, came, is_carried: false, placed: [], wars: [], falls: [], seats: [], starts: [], counts: [], rosters: [] } }
+
+/// Follows the wars through the scenes of the run, and takes in what was noted of those that went.
+priv fn WarsEntry.follow_run(mut entry: WarsEntry, found: WarOverview, wanted: WarsWanted) needs { facts.kit.Content } {
+    let following = entry.came.clone()
+    let places: Map<u64, u32> = Map.new()
+    for at in 0..entry.wars.len() { places.insert(entry.wars[at].index, at.to_u32()) }
+    let last_roster: Map<u32, u32> = Map.new()
+    for scene in found.scenes {
+        entry.starts.push(entry.seats.len().to_u32())
+        let groups = found.seen_groups(scene)
+        let seen = following.see((scene.slot, scene.country), groups, scene.hour)
+        for war in seen {
+            let known = places.get_cloned(war.index)
+            let place = known ?? entry.wars.len().to_u32()
+            if known is .None {
+                places.insert(war.index, place)
+                entry.wars.push(LineWar { index: war.index, id: war.id, known: [], notes: [], first: scene.hour })
+            }
+            let sights: Vec<u32> = [scene.sights[at] for at in war.groups]
+            // A war of one group stands as before for as long as the group does.
+            let before = last_roster.get_cloned(place)
+            let stays = if before is .Some(roster) { sights.len() == 1 && entry.rosters[roster.to_u64()].sights == sights } else { false }
+            let roster = if stays { before ?? 0 } else { entry.rosters.len().to_u32() }
+            if !stays {
+                entry.rosters.push(found.roster(sights, scene.sights))
+                last_roster.insert(place, roster)
+            }
+            entry.seats.push(Seat { war: place, roster })
+        }
+        entry.counts.push(following.wars)
+    }
+    entry.starts.push(entry.seats.len().to_u32())
+    if wanted.labels || wanted.shares { entry.take_notes(found, wanted) }
+    if wanted.labels { entry.take_falls(found) }
+}
+fn WarsEntry.seats_of(entry: WarsEntry, scene: u64) -> [Seat] from { entry } { entry.seats.view_of()[entry.starts[scene].to_u64()..entry.starts[scene + 1].to_u64()] }
+/// The roster of a war in a scene, or nothing when it is not in it.
+fn WarsEntry.roster_in(entry: WarsEntry, scene: Option<u64>, war: u64) -> Option<u64> {
+    let .Some(at) = scene else { return .None }
+    for seat in entry.seats_of(at) { if seat.war.to_u64() == war { return .Some(seat.roster.to_u64()) } }
+    .None
+}
+
+priv fn WarsEntry.take_notes(mut entry: WarsEntry, found: WarOverview, wanted: WarsWanted) needs { facts.kit.Content } {
+    let factors: Result<LeaseFactors, str> = if wanted.shares { LeaseFactors.read() } else { .Err("") }
+    for note in found.notes {
+        let .Some(scene) = found.scene_at(note.hour) else { continue }
+        let place: Option<Seat> = .None
+        for seat in entry.seats_of(scene) { if entry.rosters[seat.roster.to_u64()].sights[0] == note.sight { place = .Some(seat) } }
+        let .Some(seat) = place else { continue }
+        let sight = found.sights[note.sight.to_u64()]
+        let attacks = found.viewpoint_attacks(note.sight)
+        let members: Vec<ShareRow> = []
+        if wanted.shares {
+            let told = found.members_at(note)
+            members = share_rows(told, entry.rosters[seat.roster.to_u64()], attacks, note.hour, factors)
+            entry.keep_older(found, seat.war.to_u64(), .Some(scene), mut members)
+        }
+        let label: value.Value<value.Text> = if wanted.labels { note.operands.label(note.hour) } else { value.not_recorded(value.Reason.of(NO_WAR_LABEL)) }
+        entry.wars[seat.war.to_u64()].notes.push(NotedWar { hour: note.hour, view: found.scenes[scene].slot, attacks, ends: ends_of(sight), label, members })
+    }
+}
+fn ends_of(sight: FoundSight) -> Option<(u32, u32)> { if sight.named is .Some(_) { .Some((sight.instigator, sight.defender)) } else { .None } }
+priv fn WarOverview.members_at(found: WarOverview, note: FoundNote) -> Vec<MemberNow> {
+    let members: Vec<MemberNow> = []
+    for at in note.shares..note.shares + note.share_count {
+        let share = found.shares[at.to_u64()]
+        let unknown: str = if share.unknown is .Some(why) { std.text.from_utf8_lossy(found.texts[why.to_u64()]) } else { "" }
+        members.push(MemberNow { side: share.side, slot: share.slot, tag: std.text.from_utf8_lossy(found.texts[share.tag.to_u64()]), shared: share.shared, sums: share.sums(), unknown })
+    }
+    members
+}
+/// The rows of the members of a war at an hour, by slot. Each side is reckoned for itself, because a share is one of its side.
+priv fn share_rows(members: [MemberNow], roster: Roster, attacks: Option<bool>, hour: i32, factors: Result<LeaseFactors, str>) -> Vec<ShareRow> {
+    let rows: Vec<ShareRow> = []
+    for side in 0..2u8 {
+        let own: Vec<u64> = [at for at in 0..members.len() if members[at].side == side]
+        if own.is_empty() { continue }
+        let sums: Vec<MemberSums> = [members[at].sums for at in own]
+        let unknown = members[own[0]].unknown.clone()
+        let figures: Vec<[i64; 12]> = []
+        match factors {
+            .Ok(held) => figures = side_figures(sums, held)
+            .Err(why) => if unknown.is_empty() { unknown = why.clone() }
+        }
+        for at in 0..own.len() {
+            let member: view MemberNow = members[own[at]]
+            let is_known = unknown.is_empty()
+            rows.push(ShareRow {
+                slot: member.slot, side, attacks: attacks_of(attacks, side), participants: roster.participants, as_of: hour, outside: roster.outside, tag: member.tag.clone(), shared: member.shared
+                figures: if is_known { figures[at] } else { [0; 12] }, unknown: unknown.clone()
+            })
+        }
+    }
+    rows.sort_by_key { row => row.slot }
+    rows
+}
+fn attacks_of(viewpoint_attacks: Option<bool>, side: u8) -> Option<bool> { if viewpoint_attacks is .Some(attacks) { .Some((side == 0) == attacks) } else { .None } }
+
+/// How a war was when it was told last before an hour.
+fn WarsEntry.last_note(entry: WarsEntry, war: u64, hour: i32) -> Option<view NotedWar> from { entry } {
+    let own: view LineWar = entry.wars[war]
+    let after = own.notes.view_of().partition_point({ note => note.hour <= hour })
+    if after > 0 { return .Some(own.notes[after - 1]) }
+    if own.known.is_empty() { .None } else { .Some(own.known[0]) }
+}
+/// Members that left the war while nobody saw it keep the row they had. One that was seen in it since then and left it has none.
+fn WarsEntry.older_rows(entry: WarsEntry, found: WarOverview, war: u64, scene: Option<u64>, before: i32, now: [u32]) -> Vec<u64> {
+    let .Some(older) = entry.last_note(war, before) else { return [] }
+    let begin = found.next_lit(if older.hour < entry.from { entry.from } else { older.hour.saturating_add(1) })
+    let left: Vec<u64> = []
+    for at in 0..older.members.len() {
+        let slot = older.members[at].slot
+        if now.contains(slot) { continue }
+        let was_seen = false
+        if scene is .Some(last) {
+            let first = found.scene_at(begin) ?? 0
+            for one in first..last + 1 {
+                if entry.roster_in(.Some(one), war) is .Some(roster) { if entry.rosters[roster].first.contains(slot) || entry.rosters[roster].second.contains(slot) { was_seen = true } }
+            }
+        }
+        if !was_seen { left.push(at) }
+    }
+    left
+}
+priv fn WarsEntry.keep_older(entry: WarsEntry, found: WarOverview, war: u64, scene: Option<u64>, mut members: Vec<ShareRow>) {
+    let now: Vec<u32> = [row.slot for row in members]
+    let .Some(older) = entry.last_note(war, std.i32.MAX) else { return }
+    for at in entry.older_rows(found, war, scene, std.i32.MAX, now) { members.push(older.members[at].clone()) }
+    members.sort_by_key { row => row.slot }
+}
+
+/// In which wars each country was when it capitulated. What earlier runs told of is not told again.
+priv fn WarsEntry.take_falls(mut entry: WarsEntry, found: WarOverview) {
+    for fall in found.falls {
+        let tag = std.text.from_utf8_lossy(found.texts[fall.tag.to_u64()])
+        if entry.falls.any({ held => held.slot == fall.slot && held.capitulated == fall.capitulated && held.tag == tag }) { continue }
+        let wars: Vec<WarId> = []
+        if !is_dark_at(found.dark, fall.capitulated) {
+            if found.scene_at(fall.capitulated) is .Some(scene) {
+                for seat in entry.seats_of(scene) {
+                    let roster: view Roster = entry.rosters[seat.roster.to_u64()]
+                    if roster.viewpoint.contains(fall.slot) || roster.opposing.contains(fall.slot) { wars.push(entry.wars[seat.war.to_u64()].id) }
+                }
+            }
+        }
+        wars.sort()
+        entry.falls.push(LineFall { hour: fall.hour, capitulated: fall.capitulated, slot: fall.slot, tag, shared: fall.shared, wars })
+    }
+}
+
+/// How the wars stood after a scene, for whoever goes on from there.
+priv fn WarsEntry.following_at(entry: WarsEntry, found: WarOverview, scene: Option<u64>) -> Following {
+    let .Some(at) = scene else { return entry.came.clone() }
+    let open: Vec<OpenWar> = []
+    for seat in entry.seats_of(at) {
+        let relations: Vec<WarRelation> = []
+        let known: Set<WarRelation> = Set.new()
+        for sight in entry.rosters[seat.roster.to_u64()].sights {
+            for place in found.groups[found.sights[sight.to_u64()].group.to_u64()].relations {
+                let relation = found.relations[place.to_u64()]
+                if known.insert(relation) { relations.push(relation) }
+            }
+        }
+        open.push(OpenWar { index: entry.wars[seat.war.to_u64()].index, id: entry.wars[seat.war.to_u64()].id, relations })
+    }
+    Following { wars: entry.counts[at], view: .Some((found.scenes[at].slot, found.scenes[at].country)), open }
+}
+/// What the next run goes on from. `tables`: those of the hour that is left, with the columns that names or shares need, whichever are
+/// wanted. `found`: of the run that is left. `next`: of the one that the line comes to.
+pub fn WarsEntry.handed_on(entry: WarsEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: WarOverview, next: Option<view WarOverview>, wanted: WarsWanted) -> WarsEntry needs { facts.kit.Content } {
+    let hour = over.at.hour
+    let is_lit = !is_dark_at(found.dark, hour)
+    let scene = found.scene_at(hour)
+    let handed = WarsEntry.empty(over.from, entry.following_at(found, scene))
+    let needs_tables = is_lit && (wanted.labels || wanted.shares)
+    let stands = if needs_tables { Stands.at(tables) } else { Stands.nothing() }
+    let factors: Result<LeaseFactors, str> = if wanted.shares { LeaseFactors.read() } else { .Err("") }
+    let slots: Map<u32, u32> = if needs_tables && wanted.shares { slots_by_number(tables, { slot => stands.holder(slot) is .Some(_) }) } else { Map.new() }
+    let ledgers = if needs_tables && wanted.shares { ledgers_at(tables, slots) } else { Ledgers { failed: "", scores: Map.new(), histories: Map.new() } }
+    let fighting: Set<(u32, u32)> = if needs_tables && wanted.shares { fighting_at(tables, slots) } else { Set.new() }
+    for war in 0..entry.wars.len() {
+        let own: view LineWar = entry.wars[war]
+        if own.known.is_empty() && own.first > hour { continue }
+        let known: Vec<NotedWar> = []
+        let roster = if is_lit { entry.roster_in(scene, war) } else { .None }
+        if roster is .Some(at) {
+            let sights = entry.rosters[at].sights[0]
+            let attacks = found.viewpoint_attacks(sights)
+            let view = found.scenes[scene ?? 0].slot
+            let members: Vec<ShareRow> = []
+            if wanted.shares {
+                let told = members_with(entry.rosters[at], ledgers, stands, { a, b => fighting.contains(game.model.war_overview.pair(a, b)) })
+                members = share_rows(told, entry.rosters[at], attacks, hour, factors)
+                let now: Vec<u32> = [row.slot for row in members]
+                if entry.last_note(war, hour) is .Some(older) { for place in entry.older_rows(found, war, scene, hour, now) { members.push(older.members[place].clone()) } }
+                members.sort_by_key { row => row.slot }
+            }
+            let label: value.Value<value.Text> = if wanted.labels { label_at(tables, stands, view, found.pair_of(sights), hour) } else { value.not_recorded(value.Reason.of(NO_WAR_LABEL)) }
+            known.push(NotedWar { hour, view, attacks, ends: ends_of(found.sights[sights.to_u64()]), label, members })
+        } else if entry.last_note(war, hour) is .Some(last) { known.push(last.clone()) } else { known.push(NotedWar { hour, view: 0, attacks: .None, ends: .None, label: value.not_recorded(value.Reason.of(NO_WAR_LABEL)), members: [] }) }
+        handed.wars.push(LineWar { index: own.index, id: own.id, known, notes: [], first: std.i32.MAX })
+    }
+    for fall in entry.falls { if fall.hour <= hour { handed.falls.push(fall.clone()) } }
+    if is_lit && !has_gap(over) {
+        handed.is_carried = true
+        if scene is .Some(at) { handed.placed = entry.placed_in(at) }
+    }
+    if next is .Some(own) { handed.follow_run(own, wanted) }
+    handed
+}
+/// What the war is called at the hour of the tables. `pair`: the slots of the relation that it is called after.
+fn label_at(tables: facts.kit.Tables, stands: Stands, view: u32, pair: Option<(u32, u32)>, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let sides: Option<WarSides> = if pair is .Some(own) { sides_at(tables, stands, view, own) } else { .None }
+    war_operands(tables, stands, pair, sides).label(hour)
+}
+
+/// Which slots fight each other at the hour, the smaller first.
+fn fighting_at(tables: facts.kit.Tables, slots: Map<u32, u32>) -> Set<(u32, u32)> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.WAR_RELATIONS)
+    let fighting: Set<(u32, u32)> = Set.new()
+    for row in table.rows() {
+        let key = table.key(row)
+        if slots.get_cloned((key.low >> 32).to_u32()) is .Some(a) && slots.get_cloned(key.low.to_u32()) is .Some(b) { let _ = fighting.insert(game.model.war_overview.pair(a, b)) }
+    }
+    fighting
+}
+
+/// Who stands where in a scene: the war's number on the line times 2^32 and the slot, the war, and the side, by key. One that stands on both
+/// sides counts for the first.
+priv fn WarsEntry.placed_in(entry: WarsEntry, scene: u64) -> Vec<(u64, u64, i64)> {
+    let placed: Vec<(u64, u64, i64)> = []
+    let known: Set<u64> = Set.new()
+    for seat in entry.seats_of(scene) {
+        let war: view LineWar = entry.wars[seat.war.to_u64()]
+        let roster: view Roster = entry.rosters[seat.roster.to_u64()]
+        for slot in roster.viewpoint { let key = (war.index << 32) | slot.to_u64(); if known.insert(key) { placed.push((key, war.id.rank(), 0)) } }
+        for slot in roster.opposing { let key = (war.index << 32) | slot.to_u64(); if known.insert(key) { placed.push((key, war.id.rank(), 1)) } }
+    }
+    placed.sort()
+    placed
+}
+/// `wars.participants`: who took part in which war on which side, as a history of the run. A span's `key` is the number of the war on the
+/// line times 2^32 and the member's slot, its `lane` `WarId.rank`, its `id` 0 on the viewpoint's side and 1 on the other. Asked once for each
+/// run of a line, not in a frame:
+///
+///     let stretch = facts.kit.SpanStretch { first, last, rows: entry.participants(own) }
+pub fn WarsEntry.participants(entry: WarsEntry, found: WarOverview) -> facts.kit.SpanRows {
+    let hours: Vec<i32> = [scene.hour for scene in found.scenes]
+    for dark in found.dark {
+        hours.push(dark.first)
+        if dark.last < std.i32.MAX { hours.push(dark.last + 1) }
+    }
+    hours.sort()
+    hours.dedup()
+    let book = facts.sweep.SpanBook.new()
+    let placed = entry.placed.clone()
+    // What stands in the first hour that the line can tell held already before it.
+    let is_blind = !entry.is_carried
+    for hour in hours {
+        let why: Option<str> = .None
+        for dark in found.dark { if dark.first <= hour && hour <= dark.last { why = .Some(std.text.from_utf8_lossy(found.reasons[dark.why.to_u64()])) } }
+        let _ = book.go_to(hour, why)
+        if why is .Some(_) {
+            placed = []
+            is_blind = true
+            continue
+        }
+        let .Some(scene) = found.scene_at(hour) else { continue }
+        let now = entry.placed_in(scene)
+        for one in placed { if span_with(now, one.0) is .None { book.ended(one.0) } }
+        for one in now { book.holds(one.0, one.1, one.2, !is_blind && span_with(placed, one.0) != .Some(one)) }
+        placed = now
+        is_blind = false
+    }
+    let through = if hours.is_empty() { entry.from } else { hours[hours.len() - 1] }
+    book.finish(through)
+}
+priv fn span_with(placed: [(u64, u64, i64)], key: u64) -> Option<(u64, u64, i64)> {
+    let at = placed.partition_point({ held => held.0 < key })
+    if at < placed.len() && placed[at].0 == key { .Some(placed[at]) } else { .None }
+}

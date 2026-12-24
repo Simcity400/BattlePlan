@@ -1,0 +1,356 @@
+/// What a war is called. The game puts the name together from the relation that the war is called after: who began it and against whom, the
+/// first war goal, and what the countries are called. The recording has the operands, the game's files the words. The operands of an hour
+/// are read here in the order in which the Rust app reads them, because the first that is missing gives the reason.
+namespace facts.wars
+
+const OWNED_RETIRED: facts.kit.Field = OWNED_FIELDS[2]
+const OWNED_FIRST_GOALS: facts.kit.Field = OWNED_FIELDS[3]
+const OWNED_SECOND_GOALS: facts.kit.Field = OWNED_FIELDS[4]
+const NAME_PREFIX: facts.kit.Field = VIEWPOINT_FIELDS[0]
+const LOOK_NAME_TAG: facts.kit.Field = NAMING_FIELDS[0]
+const LOOK_COSMETIC: facts.kit.Field = NAMING_FIELDS[1]
+const LOOK_IDEOLOGY: facts.kit.Field = NAMING_FIELDS[2]
+const LOOK_OVERLORD: facts.kit.Field = NAMING_FIELDS[3]
+const RULING_PARTY: facts.kit.Field = NAMING_FIELDS[4]
+const PARTY_TOKEN: facts.kit.Field = NAMING_FIELDS[5]
+const AUTONOMY_STATE: facts.kit.Field = NAMING_FIELDS[6]
+
+/// What a country is called by in the name of a war: `facts.rules.NamingLook`, as a finding keeps it.
+@derive(Eq, record.rows.Value)
+pub struct FoundLook { pub tag: Vec<u8>, pub name_tag: Vec<u8>, pub cosmetic_tag: Vec<u8>, pub leader_ideology: Vec<u8>, pub ruling_group: Option<Vec<u8>>, pub autonomy: Option<Vec<u8>> }
+/// Everything that the name of a war is made from at an hour. `steps`: how many of these could be read, in this order: the prefix with the
+/// word of the first war goal, the two countries, the state of the goal, its country, that country's adjective, and the adjectives of the
+/// two. `failed`: why the next could not.
+@derive(Eq, record.rows.Value)
+pub struct WarOperands {
+    pub steps: u8
+    pub failed: Vec<u8>
+    pub prefix: Vec<u8>
+    pub goal: Option<Vec<u8>>
+    pub instigator: u32
+    pub instigator_tag: Vec<u8>
+    pub defender: u32
+    pub defender_tag: Vec<u8>
+    /// Whether the viewer counts the two to its side: 0 no, 1 yes, 2 nobody knows, and `allied_why` says why not.
+    pub allied: Vec<u8>
+    pub allied_why: Vec<Vec<u8>>
+    /// Nothing without a goal, `NO_STATE` for a goal that is about no state.
+    pub state: Option<u32>
+    pub state_custom: Option<Vec<u8>>
+    pub state_owner: Option<Vec<u8>>
+    pub goal_country: Option<u32>
+    pub goal_country_tag: Vec<u8>
+    /// Each from a country up to its last overlord.
+    pub goal_looks: Vec<FoundLook>
+    pub instigator_looks: Vec<FoundLook>
+    pub defender_looks: Vec<FoundLook>
+}
+const NO_STATE: u32 = std.u32.MAX
+priv const ALL_STEPS: u8 = 7
+priv fn WarOperands.nothing() -> WarOperands {
+    WarOperands {
+        steps: 0, failed: [], prefix: [], goal: .None, instigator: 0, instigator_tag: [], defender: 0, defender_tag: [], allied: [0, 0], allied_why: [[], []]
+        state: .None, state_custom: .None, state_owner: .None, goal_country: .None, goal_country_tag: [], goal_looks: [], instigator_looks: [], defender_looks: []
+    }
+}
+/// Whether operands out of a file make sense.
+fn WarOperands.is_sound(of: WarOperands) -> bool { of.steps <= ALL_STEPS && of.allied.len() == 2 && of.allied_why.len() == 2 }
+
+const NO_REPRESENTATIVE: str = "The war relation this war is represented by is not known (a member's war overview score is not recorded), so its name is not recorded"
+priv const NO_OWNED_GOALS: str = "Not recorded: the representative relation's owned goal list"
+priv const NO_GOAL: str = "Not recorded: the instigator's first war goal"
+priv const NO_PREFIX: str = "Not recorded: the war name prefix"
+priv const RESERVED_GOAL: str = "The war goal names the reserved country, whose name this label does not read"
+priv const OVERLORD_LOOP: str = "The country's overlords lead back to the country itself"
+
+/// Who began the war that a group is called after, against whom, on which side of the relation the goals of the first stand, and whether the
+/// viewer counts the two to its side.
+struct WarSides { instigator: u32, defender: u32, side: u32, allied: [Result<bool, str>; 2] }
+fn OverviewNow.sides(now: OverviewNow, pair: (u32, u32)) -> Option<WarSides> {
+    let relation: view game.model.war_overview.Relation = now.world.relations.get_view(pair)?
+    let (instigator, defender, side) = game.model.war_overview.naming_sides(relation)
+    .Some(WarSides { instigator, defender, side, allied: [now.is_allied(instigator), now.is_allied(defender)] })
+}
+priv fn OverviewNow.is_allied(now: OverviewNow, target: u32) -> Result<bool, str> {
+    let told = try now.world.allied(now.view, .Some(now.view), target)
+    match told { .Ok(allied) => .Ok(allied), .Err(refused) => .Err(refused.why.clone()) }
+}
+
+/// The same out of the tables of an hour whose overview nobody has read: only the rows of the two countries are looked for, and no size of an
+/// army, so the name of a war stays for as long as nothing changes that it rests on.
+fn sides_at(tables: facts.kit.Tables, stands: Stands, view: u32, pair: (u32, u32)) -> Option<WarSides> {
+    let relations: view facts.kit.TableAt = tables.at(facts.kit.WAR_RELATIONS)
+    let fought: Vec<u32> = []
+    let named: Option<(u32, u32, u32)> = .None
+    for row in relations.rows() {
+        let key = relations.key(row)
+        let a = stands.slot_of(tables, (key.low >> 32).to_u32()) catch { _ => continue }
+        let b = stands.slot_of(tables, key.low.to_u32()) catch { _ => continue }
+        if a == view { fought.push(b) }
+        if b == view { fought.push(a) }
+        if game.model.war_overview.pair(a, b) == pair { named = .Some(if (relations.number(FIRST_BEGAN, row) ?? 0).to_u8() != 0 { (a, b, 0) } else { (b, a, 1) }) }
+    }
+    let .Some((instigator, defender, side)) = named else { return .None }
+    let factions: Map<u32, u64> = Map.new()
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    for row in members.rows() {
+        let slot = stands.slot_of(tables, members.key(row).low.to_u32()) catch { _ => continue }
+        factions.insert(slot, (members.number(MEMBER_FACTION, row) ?? 0).to_u64())
+    }
+    .Some(WarSides { instigator, defender, side, allied: [allied_with(tables, stands, view, instigator, fought, factions), allied_with(tables, stands, view, defender, fought, factions)] })
+}
+/// `game.model.war_overview.World.allied` for one country, by what was looked up.
+priv fn allied_with(tables: facts.kit.Tables, stands: Stands, view: u32, target: u32, fought: [u32], factions: Map<u32, u64>) -> Result<bool, str> {
+    let world = game.model.war_overview.World.new()
+    if fought.contains(target) { world.relations.insert(game.model.war_overview.pair(view, target), game.model.war_overview.Relation { first_country: view, second_country: target, start_hour: 0, first_was_instigator: 0 }) }
+    for slot in [view, target] { if factions.get_cloned(slot) is .Some(faction) { world.factions.insert(slot, faction) } }
+    let scores: view facts.kit.TableAt = tables.at(facts.kit.WAR_OVERVIEW_COUNTRIES)
+    if scores.complete() {
+        for held in stands.numbers {
+            if held.0 != target { continue }
+            let .Some(row) = scores.find(0, held.1.to_u64()) else { continue }
+            let (subject, available) = (scores.number(SCORE_SUBJECT, row) ?? 0, scores.number(SCORE_AVAILABLE, row) ?? 0)
+            world.scores.insert(target, game.model.war_overview.Score { major: 0, divisions: 0, factories: 0, view_subject: subject.to_u8(), score_available: available.to_u8() })
+        }
+    }
+    let told = try world.allied(view, .Some(view), target)
+    match told { .Ok(allied) => .Ok(allied), .Err(refused) => .Err(refused.why.clone()) }
+}
+
+/// The operands of a war's name. `pair`: the slots of the relation that it is called after.
+fn war_operands(tables: facts.kit.Tables, stands: Stands, pair: Option<(u32, u32)>, sides: Option<WarSides>) -> WarOperands {
+    let of = WarOperands.nothing()
+    let read = try of.read_steps(tables, stands, pair, sides)
+    if read is .Err(refused) { of.failed = std.bytes.of_str(refused.why) }
+    of
+}
+priv fn WarOperands.read_steps(mut of: WarOperands, tables: facts.kit.Tables, stands: Stands, pair: Option<(u32, u32)>, sides: Option<WarSides>) fails { game.Refused } {
+    for table in [
+        facts.kit.COUNTRY_LINKS, facts.kit.WAR_OWNED_RELATIONS, facts.kit.WAR_NAME_RULES, facts.kit.WAR_RELATION_GOALS, facts.kit.LEXICAL_TOKENS, facts.kit.STATES
+        facts.kit.COUNTRY_APPEARANCE, facts.kit.POLITICS, facts.kit.POLITICAL_PARTIES, facts.kit.AUTONOMY
+    ] { if !tables.at(table).complete() { fail game.Refused { why: tables.at(table).refusal().why } } }
+    let .Some(named) = pair else { fail game.Refused { why: NO_REPRESENTATIVE } }
+    let .Some(told) = sides else { fail game.Refused { why: NO_REPRESENTATIVE } }
+    let owned = owned_relation(tables, stands, named)?
+    let has_goal = game.model.war_overview.goal_count(owned.first_goals, owned.second_goals, told.side) != 0
+    let goal: Option<game.model.war_overview.WarGoal> = if has_goal { .Some(first_goal(tables, owned, told.side)?) } else { .None }
+    if goal is .Some(own) && !own.names() { goal = .None }
+
+    of.prefix = war_prefix(tables)?
+    if goal is .Some(own) {
+        let word = facts.shared.spelling(tables, own.type_token)
+        match word {
+            .Ok(.Some(token)) => of.goal = .Some(std.bytes.of_str(token))
+            .Ok(.None) => fail game.Refused { why: "This war goal's name was not recorded" }
+            .Err(why) => fail game.Refused { why: why.clone() }
+        }
+    }
+    of.steps = 1
+
+    let (instigator_tag, defender_tag) = (stands.tag(told.instigator)?, stands.tag(told.defender)?)
+    of.instigator = told.instigator
+    of.instigator_tag = std.bytes.of_str(instigator_tag)
+    of.defender = told.defender
+    of.defender_tag = std.bytes.of_str(defender_tag)
+    for at in 0..2u64 {
+        match told.allied[at] {
+            .Ok(allied) => of.allied[at] = if allied { 1 } else { 0 }
+            .Err(why) => { of.allied[at] = 2; of.allied_why[at] = std.bytes.of_str(why) }
+        }
+    }
+    of.steps = 2
+
+    if goal is .Some(own) {
+        of.state = .Some(NO_STATE)
+        if own.state() is .Some(state) {
+            of.state = .Some(state)
+            let states: view facts.kit.TableAt = tables.at(facts.kit.STATES)
+            if states.find(0, state.to_u64()) is .Some(row) {
+                if states.bytes(STATE_NAME_FIELDS[0], row) is .Some(custom) { of.state_custom = .Some(custom.to_vec()) }
+                if states.bytes(STATE_NAME_FIELDS[1], row) is .Some(owner) { of.state_owner = .Some(owner.to_vec()) }
+            }
+        }
+    }
+    of.steps = 3
+
+    let about: Option<game.model.war_overview.GoalCountry> = if goal is .Some(own) { own.country() } else { .None }
+    if about is .Some(target) {
+        let .Raw(number) = target else { fail game.Refused { why: RESERVED_GOAL } }
+        let slot = stands.slot_of(tables, number)?
+        of.goal_country_tag = std.bytes.of_str(stands.tag(slot)?)
+        of.goal_country = .Some(slot)
+        of.steps = 4
+        of.goal_looks = looks_up(tables, stands, slot)?
+    }
+    of.steps = 5
+    of.instigator_looks = looks_up(tables, stands, told.instigator)?
+    of.steps = 6
+    of.defender_looks = looks_up(tables, stands, told.defender)?
+    of.steps = ALL_STEPS
+}
+priv fn war_prefix(tables: facts.kit.Tables) -> Vec<u8> fails { game.Refused } {
+    let rules: view facts.kit.TableAt = tables.at(facts.kit.WAR_NAME_RULES)
+    let .Some(row) = rules.find(0, 0) else { fail game.Refused { why: NO_PREFIX } }
+    let .Some(prefix) = rules.bytes(NAME_PREFIX, row) else { fail game.Refused { why: NO_PREFIX } }
+    if (try std.text.from_utf8_slice(prefix)) is .Err(_) { fail game.Refused { why: "This war's name could not be read from the recording" } }
+    prefix.to_vec()
+}
+
+/// The war in the list of the country that owns it, with how many goals each side has.
+@derive(Copy)
+priv struct OwnedRelation { owner: u32, ordinal: u32, first_goals: u32, second_goals: u32 }
+priv fn owned_relation(tables: facts.kit.Tables, stands: Stands, pair: (u32, u32)) -> OwnedRelation fails { game.Refused } {
+    let owned: view facts.kit.TableAt = tables.at(facts.kit.WAR_OWNED_RELATIONS)
+    let found: Option<OwnedRelation> = .None
+    for row in owned.rows() {
+        if cell_of(owned, OWNED_RETIRED, row)? != 0 { continue }
+        let key = owned.key(row)
+        let (owner_number, ordinal) = ((key.low >> 32).to_u32(), key.low.to_u32())
+        let owner = stands.slot_of(tables, owner_number)?
+        let first = stands.slot_of(tables, cell_of(owned, OWNED_FIRST, row)?.to_u32())?
+        let second = stands.slot_of(tables, cell_of(owned, OWNED_SECOND, row)?.to_u32())?
+        if owner != first || game.model.war_overview.pair(first, second) != pair { continue }
+        let own = OwnedRelation { owner: owner_number, ordinal, first_goals: cell_of(owned, OWNED_FIRST_GOALS, row)?.to_u32(), second_goals: cell_of(owned, OWNED_SECOND_GOALS, row)?.to_u32() }
+        if found is .Some(_) { fail game.Refused { why: "Not recorded: multiple live owned war occurrences for one pair" } }
+        found = .Some(own)
+    }
+    let .Some(only) = found else { fail game.Refused { why: NO_OWNED_GOALS } }
+    only
+}
+priv fn first_goal(tables: facts.kit.Tables, owned: OwnedRelation, side: u32) -> game.model.war_overview.WarGoal fails { game.Refused } {
+    let goals: view facts.kit.TableAt = tables.at(facts.kit.WAR_RELATION_GOALS)
+    let key = game.model.war_overview.goal_key(owned.owner, owned.ordinal, side)
+    let .Some(row) = goals.find(key.high_u64(), key.low_u64()) else { fail game.Refused { why: NO_GOAL } }
+    let cells: Vec<i64> = []
+    for field in WAR_GOAL_FIELDS {
+        let .Some(number) = goals.number(field, row) else { fail game.Refused { why: "Not recorded: a cell of the instigator's first war goal" } }
+        cells.push(number)
+    }
+    game.model.war_overview.WarGoal { resolved: cells[0].to_u8(), type_token: cells[1].to_u32(), state_count: cells[2].to_u32(), first_state: cells[3].to_u32(), country_count: cells[4].to_u32(), first_country: cells[5].to_u32() }
+}
+
+/// What a country and its overlords are called by, up to the last of them.
+priv fn looks_up(tables: facts.kit.Tables, stands: Stands, slot: u32) -> Vec<FoundLook> fails { game.Refused } {
+    let (looks, visited): (Vec<FoundLook>, Vec<u32>) = ([], [])
+    let next: Option<u32> = .Some(slot)
+    while next is .Some(own) {
+        if visited.contains(own) { fail game.Refused { why: OVERLORD_LOOP } }
+        visited.push(own)
+        let (look, overlord) = look_of(tables, stands, own)?
+        looks.push(look)
+        next = overlord
+    }
+    looks
+}
+priv fn look_of(tables: facts.kit.Tables, stands: Stands, slot: u32) -> (FoundLook, Option<u32>) fails { game.Refused } {
+    let tag = std.bytes.of_str(stands.tag(slot)?)
+    let appearance: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    let politics: view facts.kit.TableAt = tables.at(facts.kit.POLITICS)
+    let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    let autonomy: view facts.kit.TableAt = tables.at(facts.kit.AUTONOMY)
+    for held in stands.numbers {
+        if held.0 != slot { continue }
+        let number = held.1.to_u64()
+        let .Some(row) = appearance.find(0, number) else { continue }
+        let overlord = appearance.number(LOOK_OVERLORD, row) ?? 0
+        let .Some(politics_row) = politics.find(0, number) else { fail game.Refused { why: "Not recorded because this country's politics were not recorded" } }
+        let ruling_group: Option<Vec<u8>> = .None
+        if politics.number(RULING_PARTY, politics_row) is .Some(party) {
+            let .Some(party_row) = parties.find(0, (number << 32) | party.to_u32().to_u64()) else { fail game.Refused { why: "Not recorded because the ruling party was not recorded" } }
+            ruling_group = .Some(bytes_or_none(parties, PARTY_TOKEN, party_row))
+        } else if !politics.recorded(RULING_PARTY, politics_row) { fail game.Refused { why: "Not recorded: the country's ruling party" } }
+        let overlord_slot: Option<u32> = if overlord > 0 { .Some(stands.slot_of(tables, overlord.to_u32())?) } else { .None }
+        let state: Option<Vec<u8>> = .None
+        if overlord_slot is .Some(_) { if autonomy.find(0, number) is .Some(autonomy_row) { state = .Some(bytes_or_none(autonomy, AUTONOMY_STATE, autonomy_row)) } }
+        let look = FoundLook { tag, name_tag: bytes_or_none(appearance, LOOK_NAME_TAG, row), cosmetic_tag: bytes_or_none(appearance, LOOK_COSMETIC, row), leader_ideology: bytes_or_none(appearance, LOOK_IDEOLOGY, row), ruling_group, autonomy: state }
+        return (look, overlord_slot)
+    }
+    fail game.Refused { why: "Not recorded: no naming operands recorded for the country" }
+}
+priv fn bytes_or_none(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Vec<u8> { if table.bytes(field, row) is .Some(text) { text.to_vec() } else { [] } }
+
+const NO_WAR_LABEL: str = "The war's name was not recorded at this hour"
+/// The name that the game gives the war, or why there is none. `hour`: that of the operands, at which the countries are called.
+fn WarOperands.label(of: WarOperands, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let named = try of.name(hour)
+    match named {
+        .Ok(name) => if (try value.Text.of(name)) is .Ok(text) { .Known(text) } else { value.not_recorded(value.Reason.of("The recording's war name is empty")) }
+        .Err(refused) => value.not_recorded(value.Reason.of(refused.why))
+    }
+}
+priv fn WarOperands.need(of: WarOperands, step: u8) fails { game.Refused } { if of.steps < step { fail game.Refused { why: std.text.from_utf8_lossy(of.failed) } } }
+priv fn WarOperands.name(of: WarOperands, hour: i32) -> str needs { facts.kit.Content } fails { game.Refused } {
+    of.need(1)?
+    let own_prefix: Option<str> = .None
+    if of.goal is .Some(token) { own_prefix = .Some(told_or(facts.kit.Content.war_goal_name_prefix(std.text.from_utf8_lossy(token)))?) }
+    of.need(2)?
+    let (instigator_tag, defender_tag) = (std.text.from_utf8_lossy(of.instigator_tag), std.text.from_utf8_lossy(of.defender_tag))
+    let keys = game.model.war_overview.NameKeys.new(std.text.from_utf8_lossy(of.prefix), own_prefix, instigator_tag, defender_tag)
+    let key = of.chosen_key(keys)?
+    of.need(3)?
+    let state: Option<str> = .None
+    if of.state is .Some(number) {
+        state = .Some("")
+        if number != NO_STATE {
+            let custom: Option<[u8]> = if of.state_custom is .Some(text) { .Some(text.view_of()) } else { .None }
+            let owner: Option<[u8]> = if of.state_owner is .Some(text) { .Some(text.view_of()) } else { .None }
+            state = .Some(known_or_why(facts.shared.state_name(number, custom, owner), "")?)
+        }
+    }
+    let about: Option<(str, str)> = .None
+    of.need(4)?
+    if of.goal_country is .Some(slot) {
+        let name = called_at(std.text.from_utf8_lossy(of.goal_country_tag), slot, hour)?
+        of.need(5)?
+        about = .Some((name, adjective(of.goal_looks)?))
+    }
+    of.need(6)?
+    let first = adjective(of.instigator_looks)?
+    of.need(ALL_STEPS)?
+    let second = adjective(of.defender_looks)?
+    let first_country = called_at(instigator_tag, of.instigator, hour)?
+    let second_country = called_at(defender_tag, of.defender, hour)?
+    let arguments = game.model.war_overview.NameArguments { first, second, first_country, second_country, state, country: about }
+    let fills: Vec<facts.rules.Fill> = [facts.rules.Fill { name: one.name.clone(), with: .Text(one.text.clone()) } for one in arguments.pairs()]
+    match facts.shared.text_found(key, fills) {
+        .Ok(.Some(text)) => text.clone()
+        .Ok(.None) => key
+        .Err(why) => fail game.Refused { why: why.clone() }
+    }
+}
+priv fn told_or(told: Result<str, str>) -> str fails { game.Refused } { match told { .Ok(text) => text.clone(), .Err(why) => fail game.Refused { why: why.clone() } } }
+/// Which key the name stands under: the one with both tags where the game has it, and that with one more where the viewer stands with one
+/// of the two.
+priv fn WarOperands.chosen_key(of: WarOperands, keys: game.model.war_overview.NameKeys) -> str needs { facts.kit.Content } fails { game.Refused } {
+    let is_extra = false
+    if has_text(keys.extra)? { is_extra = of.stands_with(0)? || of.stands_with(1)? }
+    keys.chosen(is_extra, has_text(keys.both)?)
+}
+priv fn WarOperands.stands_with(of: WarOperands, at: u64) -> bool fails { game.Refused } {
+    if of.allied[at] == 2 { fail game.Refused { why: std.text.from_utf8_lossy(of.allied_why[at]) } }
+    of.allied[at] == 1
+}
+priv fn has_text(key: str) -> bool needs { facts.kit.Content } fails { game.Refused } {
+    if facts.kit.Content.holds_text(key) { return true }
+    if facts.kit.Content.withheld(key) is .Some(_) { return false }
+    match facts.kit.Content.text(key) {
+        .Text(_) => true
+        .Absent => false
+        .Failed(why) => fail game.Refused { why: why.clone() }
+    }
+}
+priv fn adjective(looks: [FoundLook]) -> str needs { facts.kit.Content } fails { game.Refused } {
+    let chain: Vec<facts.rules.NamingLook> = [
+        facts.rules.NamingLook { tag: std.text.from_utf8_lossy(look.tag), name_tag: look.name_tag.clone(), cosmetic_tag: look.cosmetic_tag.clone(), leader_ideology: look.leader_ideology.clone(), ruling_group: look.ruling_group.clone(), autonomy: look.autonomy.clone() }
+        for look in looks
+    ]
+    told_or(facts.kit.Content.country_name_with(chain, game.model.war_overview.ADJECTIVE))?
+}
+/// What a country is called at an hour, for a name that needs all of it.
+priv fn called_at(tag: str, slot: u32, hour: i32) -> str needs { facts.kit.Content } fails { game.Refused } {
+    known_or_why(facts.kit.Content.country(tag, .Some(slot), hour).name, "This country's name was not recorded")?
+}
+priv fn known_or_why(name: value.Value<value.Text>, otherwise: str) -> str fails { game.Refused } {
+    if name.exact() is .Some(text) { return text.text().to_owned() }
+    fail game.Refused { why: if name.reason() is .Some(reason) { reason.text().to_owned() } else { otherwise.clone() } }
+}

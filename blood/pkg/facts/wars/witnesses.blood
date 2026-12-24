@@ -1,0 +1,349 @@
+/// Who was seen in which slot. A slot may pass from one country to another, and a country that is gone keeps what was counted for it. So
+/// a country is known by its slot and its number in the game. Of those that stood in one slot the first is number 0, the next 1: the
+/// `ordinal`, by which keys tell them apart.
+///
+/// A finding holds from when until when each country stood in its slot (`HolderBook`). What a line knows of all its countries by the end of
+/// a run (`LineCountries`) is put together once for each run, and an hour only looks up who stands.
+namespace facts.wars
+
+/// A country held a slot under a tag (a place in the finding's `tags`) from when until when, `facts.kit.STILL` where it held it at the end.
+/// In the order in which they came, and of one hour by slot, tag and number: that order gives the ordinals. Two of one country never overlap.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundHolder { pub slot: u32, pub country: u32, pub tag: u32, pub first: i32, pub last: i32 }
+
+/// Stands for no country, no number and no place.
+const NOBODY: u32 = std.u32.MAX
+
+/// A row of the table of holders while it is there.
+@derive(Copy, Eq)
+priv struct OpenRow { key: record.file.Key, slot: u32, country: u32, tag: u32 }
+priv fn OpenRow.is_of(row: OpenRow, who: (u32, u32)) -> bool { row.slot == who.0 && row.country == who.1 }
+/// A stretch that begins in the hour. `named`: the least tag that its country got, by which those of one hour are put in order.
+@derive(Copy)
+priv struct Begun { slot: u32, country: u32, named: u32, tag: u32 }
+
+/// Follows who holds which slot through a run.
+pub struct HolderBook {
+    open: Vec<OpenRow>
+    /// By slot and number, the place of the stretch that goes on.
+    now: Map<(u32, u32), u32>
+    holders: Vec<FoundHolder>
+    tags: Vec<str>
+    places: Map<str, u32>
+}
+fn HolderBook.new() -> HolderBook { HolderBook { open: [], now: Map.new(), holders: [], tags: [], places: Map.new() } }
+/// What was seen in the run: the stretches, and the tags that they name.
+fn HolderBook.take(mut book: HolderBook) -> (Vec<FoundHolder>, Vec<Vec<u8>>) {
+    let tags: Vec<Vec<u8>> = [std.bytes.of_str(tag) for tag in book.tags]
+    (std.mem.replace(mut book.holders, []), tags)
+}
+priv fn HolderBook.place_of_tag(mut book: HolderBook, tag: str) -> u32 {
+    if book.places.get_cloned(tag) is .Some(place) { return place }
+    let place = book.tags.len().to_u32()
+    book.tags.push(tag.clone())
+    book.places.insert(tag.clone(), place)
+    place
+}
+priv fn HolderBook.is_before(book: HolderBook, a: u32, b: u32) -> bool { book.tags[a.to_u64()].cmp(book.tags[b.to_u64()]) is .Less }
+
+/// Goes to the hour of the tables. While the holders cannot be told nobody holds anything; whoever comes back then is the country it was.
+fn HolderBook.follow(mut book: HolderBook, past: facts.sweep.Past) {
+    if !past.whole && !past.moved(facts.kit.TAG_HOLDERS) && !past.moves(facts.kit.TAG_HOLDERS).stood { return }
+    let present: Vec<OpenRow> = if past.at(facts.kit.TAG_HOLDERS).complete() { book.rows_at(past.tables) } else { [] }
+    let (gone, came) = differing(book.open, present)
+    let touched: Vec<(u32, u32)> = [(row.slot, row.country) for row in gone]
+    for row in came { touched.push((row.slot, row.country)) }
+    touched.sort()
+    touched.dedup()
+    let begun: Vec<Begun> = []
+    for who in touched {
+        let current = book.now.get_cloned(who)
+        let tag: Option<u32> = if current is .Some(place) { .Some(book.holders[place.to_u64()].tag) } else { .None }
+        // When it lost one of its tags, the least of those that it keeps counts.
+        if gone.any({ row => row.is_of(who) }) {
+            tag = .None
+            for row in present { if row.is_of(who) && !came.contains(row) && (tag is .None || book.is_before(row.tag, tag ?? row.tag)) { tag = .Some(row.tag) } }
+        }
+        // Of the tags that it got, the greatest counts, and the least puts it in order.
+        let (named, greatest): (Option<u32>, Option<u32>) = (.None, .None)
+        for row in came {
+            if !row.is_of(who) { continue }
+            if named is .None || book.is_before(row.tag, named ?? row.tag) { named = .Some(row.tag) }
+            if greatest is .None || book.is_before(greatest ?? row.tag, row.tag) { greatest = .Some(row.tag) }
+        }
+        if greatest is .Some(_) { tag = greatest }
+        if current is .Some(place) {
+            if tag == .Some(book.holders[place.to_u64()].tag) { continue }
+            book.holders[place.to_u64()].last = past.hour.saturating_sub(1)
+            let _ = book.now.remove(who)
+        }
+        if tag is .Some(now) { begun.push(Begun { slot: who.0, country: who.1, named: named ?? now, tag: now }) }
+    }
+    begun.sort_by { a, b => a.slot.cmp(b.slot).then(book.tags[a.named.to_u64()].cmp(book.tags[b.named.to_u64()])).then(a.country.cmp(b.country)) }
+    for one in begun {
+        book.now.insert((one.slot, one.country), book.holders.len().to_u32())
+        book.holders.push(FoundHolder { slot: one.slot, country: one.country, tag: one.tag, first: past.hour, last: facts.kit.STILL })
+    }
+    book.open = present
+}
+/// The rows that name a tag and a slot, by key. A tag is spelled as the first of its rows spells it, else as the table of tags does.
+priv fn HolderBook.rows_at(mut book: HolderBook, tables: facts.kit.Tables) -> Vec<OpenRow> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let names: view facts.kit.TableAt = tables.at(facts.kit.TAG_NAMES)
+    let rows = holders.rows()
+    let spelled: Map<u32, u32> = Map.new()
+    for row in rows {
+        let number = (holders.key(row).high >> 32).to_u32()
+        if spelled.contains(number) { continue }
+        if holders.bytes(facts.kit.HOLDING_READS[0], row) is .Some(own) && !own.is_empty() {
+            let place = book.place_of_tag(std.text.from_utf8_lossy(own))
+            spelled.insert(number, place)
+        }
+    }
+    let open: Vec<OpenRow> = []
+    for row in rows {
+        let key = holders.key(row)
+        let (number, slot) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32())
+        if number == NOBODY || slot == NOBODY { continue }
+        if !spelled.contains(number) {
+            let place = book.place_of_tag(listed_tag(names, number))
+            spelled.insert(number, place)
+        }
+        open.push(OpenRow { key, slot, country: key.low.to_u32(), tag: spelled.get_cloned(number) ?? 0 })
+    }
+    open
+}
+priv fn listed_tag(names: facts.kit.TableAt, number: u32) -> str {
+    if names.find(0, number.to_u64()) is .Some(row) {
+        if names.bytes(facts.kit.HOLDING_READS[1], row) is .Some(text) && !text.is_empty() { return std.text.from_utf8_lossy(text) }
+    }
+    "tag $number"
+}
+/// The rows of the first list that the second does not have, and the other way round. Both are by key.
+priv fn differing(before: [OpenRow], after: [OpenRow]) -> (Vec<OpenRow>, Vec<OpenRow>) {
+    let (gone, came): (Vec<OpenRow>, Vec<OpenRow>) = ([], [])
+    let (old, new) = (0u64, 0u64)
+    while old < before.len() || new < after.len() {
+        if new == after.len() || (old < before.len() && before[old].key < after[new].key) {
+            gone.push(before[old])
+            old += 1
+        } else if old == before.len() || after[new].key < before[old].key {
+            came.push(after[new])
+            new += 1
+        } else {
+            if before[old] != after[new] {
+                gone.push(before[old])
+                came.push(after[new])
+            }
+            old += 1
+            new += 1
+        }
+    }
+    (gone, came)
+}
+
+/// Whether stretches out of a file make sense: in the order of their hours, and none that ends before it begins or names no tag.
+fn is_sound_holders(holders: [FoundHolder], tags: u64, first: i32, through: i32) -> bool {
+    let begun: Vec<i32> = [held.first for held in holders]
+    facts.sweep.in_hours(begun, first, through) && holders.all({ held => held.tag.to_u64() < tags && held.last >= held.first && (held.last <= through || held.last == facts.kit.STILL) })
+}
+
+/// A country as earlier runs left it: under which tag it was seen last, and when.
+@derive(Eq)
+struct KnownCountry { slot: u32, country: u32, ordinal: u32, tag: str, last: i32 }
+/// A country that a line has seen by the end of a run. `known`: one more than its place among those that earlier runs knew, or 0. `from`,
+/// `to`: its stretches in this run, by hour, as places in `LineCountries.stretches`.
+@derive(Copy)
+struct LineCountry { slot: u32, country: u32, ordinal: u32, known: u32, from: u32, to: u32 }
+
+/// All countries that a line has seen by the end of a run, by slot and ordinal, which is the order of their rows.
+struct LineCountries {
+    list: Vec<LineCountry>
+    stretches: Vec<u32>
+    /// By slot and number: the place in `list`.
+    places: Vec<(u32, u32, u32)>
+    known: Vec<KnownCountry>
+}
+fn LineCountries.over(move known: Vec<KnownCountry>, holders: [FoundHolder]) -> LineCountries {
+    let next: Map<u32, u32> = Map.new()
+    let at: Map<(u32, u32), u64> = Map.new()
+    let list: Vec<LineCountry> = []
+    for place in 0..known.len() {
+        let (slot, country, ordinal) = (known[place].slot, known[place].country, known[place].ordinal)
+        at.insert((slot, country), list.len())
+        next.insert(slot, std.num.max(next.get_cloned(slot) ?? 0, ordinal.saturating_add(1)))
+        list.push(LineCountry { slot, country, ordinal, known: place.to_u32() + 1, from: 0, to: 0 })
+    }
+    for held in holders {
+        if at.contains((held.slot, held.country)) { continue }
+        let ordinal = next.get_cloned(held.slot) ?? 0
+        at.insert((held.slot, held.country), list.len())
+        next.insert(held.slot, ordinal + 1)
+        list.push(LineCountry { slot: held.slot, country: held.country, ordinal, known: 0, from: 0, to: 0 })
+    }
+    list.sort_by_key { one => (one.slot, one.ordinal) }
+    let places: Vec<(u32, u32, u32)> = [(list[place].slot, list[place].country, place.to_u32()) for place in 0..list.len()]
+    places.sort()
+    // The stretches of one country stand together, those of the first country first. They keep the order of their hours.
+    let owned: Vec<(u32, u32)> = [(place_among(places, holders[held].slot, holders[held].country) ?? 0, held.to_u32()) for held in 0..holders.len()]
+    owned.sort()
+    let stretches: Vec<u32> = Vec.with_capacity(owned.len())
+    let next_owned: u64 = 0
+    for place in 0..list.len() {
+        list[place].from = stretches.len().to_u32()
+        while next_owned < owned.len() && owned[next_owned].0.to_u64() == place {
+            stretches.push(owned[next_owned].1)
+            next_owned += 1
+        }
+        list[place].to = stretches.len().to_u32()
+    }
+    LineCountries { list, stretches, places, known }
+}
+priv fn place_among(places: [(u32, u32, u32)], slot: u32, country: u32) -> Option<u32> {
+    let at = places.partition_point({ held => held.0 < slot || (held.0 == slot && held.1 < country) })
+    if at < places.len() && places[at].0 == slot && places[at].1 == country { .Some(places[at].2) } else { .None }
+}
+/// Where a country stands in `list`, or nothing when nobody ever saw it hold a slot.
+fn LineCountries.place(countries: LineCountries, who: (u32, u32)) -> Option<u32> { place_among(countries.places, who.0, who.1) }
+
+/// How a country stands at an hour. `Plain`: the hour itself tells the country in its slot. `Beside`: it holds the slot, and the hour does
+/// not tell it, because another holds it too or because the slot is only kept free. `Gone`, and `GoneTwin` where another went from the
+/// same slot under the same tag in the same hour.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Standing { Unseen, Plain, Beside, Gone, GoneTwin }
+/// `last`: the last hour it held its slot, of one that is gone. `stretch`: the stretch that says so, or `NOBODY` for what earlier runs knew.
+@derive(Copy)
+struct CountryNow { standing: Standing, last: i32, stretch: u32 }
+fn CountryNow.is_live(now: CountryNow) -> bool { now.standing == .Plain || now.standing == .Beside }
+
+/// How all countries stand at an hour, by their places. In a frame: one pass over some hundred countries, beside those that the desk has.
+fn LineCountries.at(countries: LineCountries, holders: [FoundHolder], tags: [Vec<u8>], desk: facts.shared.Desk, hour: i32) -> Vec<CountryNow> {
+    let all: Vec<CountryNow> = Vec.with_capacity(countries.list.len())
+    let first: u64 = 0
+    while first < countries.list.len() {
+        let slot = countries.list[first].slot
+        let (end, live) = (first, 0u32)
+        while end < countries.list.len() && countries.list[end].slot == slot {
+            let now = countries.stand_of(holders, countries.list[end], hour)
+            if now.standing == .Beside { live += 1 }
+            all.push(now)
+            end += 1
+        }
+        if live == 1 && is_told(desk, slot) { for place in first..end { if all[place].standing == .Beside { all[place].standing = .Plain } } }
+        if end > first + 1 { for place in first..end { if all[place].standing == .Gone && countries.has_twin(all, tags, holders, first, end, place) { all[place].standing = .GoneTwin } } }
+        first = end
+    }
+    all
+}
+priv fn LineCountries.stand_of(countries: LineCountries, holders: [FoundHolder], one: LineCountry, hour: i32) -> CountryNow {
+    let next = one.to
+    while next > one.from {
+        next -= 1
+        let place = countries.stretches[next.to_u64()]
+        let held = holders[place.to_u64()]
+        if held.first > hour { continue }
+        return if held.last >= hour { CountryNow { standing: .Beside, last: hour, stretch: place } } else { CountryNow { standing: .Gone, last: held.last, stretch: place } }
+    }
+    if one.known == 0 { CountryNow { standing: .Unseen, last: hour, stretch: NOBODY } } else { CountryNow { standing: .Gone, last: countries.known[one.known.to_u64() - 1].last, stretch: NOBODY } }
+}
+priv fn LineCountries.has_twin(countries: LineCountries, all: [CountryNow], tags: [Vec<u8>], holders: [FoundHolder], first: u64, end: u64, place: u64) -> bool {
+    for other in first..end {
+        if other == place || (all[other].standing != .Gone && all[other].standing != .GoneTwin) || all[other].last != all[place].last { continue }
+        if countries.tag(all[other], tags, holders, other) == countries.tag(all[place], tags, holders, place) { return true }
+    }
+    false
+}
+/// The tag under which it holds its slot, or held it last.
+fn LineCountries.tag(countries: LineCountries, now: CountryNow, tags: [Vec<u8>], holders: [FoundHolder], place: u64) -> str {
+    if now.stretch != NOBODY { return std.text.from_utf8_lossy(tags[holders[now.stretch.to_u64()].tag.to_u64()]) }
+    let known = countries.list[place].known
+    if known == 0 { "" } else { countries.known[known.to_u64() - 1].tag.clone() }
+}
+/// All countries as the next run finds them, after the line leaves this one at an hour.
+fn LineCountries.known_at(countries: LineCountries, holders: [FoundHolder], tags: [Vec<u8>], hour: i32) -> Vec<KnownCountry> {
+    let known: Vec<KnownCountry> = []
+    for place in 0..countries.list.len() {
+        let one = countries.list[place]
+        let now = countries.stand_of(holders, one, hour)
+        if now.standing == .Unseen { continue }
+        known.push(KnownCountry { slot: one.slot, country: one.country, ordinal: one.ordinal, tag: countries.tag(now, tags, holders, place), last: now.last })
+    }
+    known
+}
+
+/// Whether the hour itself tells the country in a slot: somebody holds it, and it is not only kept free for one.
+fn is_told(desk: facts.shared.Desk, slot: u32) -> bool { tells(desk.holding(), desk.vacant(), slot) }
+fn tells(holding: facts.kit.Holding, vacant: [u32], slot: u32) -> bool {
+    let pairs = holding.pairs.view_of()
+    let at = pairs.partition_point({ pair => pair.slot < slot })
+    if at == pairs.len() || pairs[at].slot != slot { return false }
+    let has_one_tag = at + 1 == pairs.len() || pairs[at + 1].slot != slot
+    if !has_one_tag { return true }
+    let free = vacant.partition_point({ held => held < slot })
+    free == vacant.len() || vacant[free] != slot
+}
+
+/// The one id by which a row tells a country: its slot, or how it is spelled where the hour does not tell it. So a country that stands costs
+/// no text.
+fn LineCountries.push_id(countries: LineCountries, now: CountryNow, tags: [Vec<u8>], holders: [FoundHolder], place: u64, mut answer: facts.kit.Answer) {
+    let one = countries.list[place]
+    if now.standing == .Plain { answer.ids.push(.Number(one.slot.to_u64())); return }
+    let tag = countries.tag(now, tags, holders, place)
+    let word = answer.word(match now.standing {
+        .Gone => "$tag#${one.slot}@${now.last}"
+        .GoneTwin => "$tag#${one.slot}@${now.last}.${one.ordinal}"
+        _ => "$tag#${one.slot}.${one.ordinal}"
+    })
+    answer.ids.push(word)
+}
+
+/// A country as the id of a row tells it. `key`: as it is spelled where the hour does not tell the country, or nothing.
+struct ToldCountry { slot: u32, standing: Standing, last: i32, tag: str, key: str }
+fn told_country(answer: facts.kit.Answer, at: u64) -> Option<ToldCountry> {
+    match answer.ids[at] {
+        .Number(slot) => .Some(ToldCountry { slot: slot.to_u32(), standing: .Plain, last: 0, tag: "", key: "" })
+        .Word(word) => read_country(answer.words[word.to_u64()])
+        _ => .None
+    }
+}
+/// Takes a spelled key apart: `GER#1.2`, `GER#1@60823000`, `GER#1@60823000.2`. What stands before the last `#` is the tag.
+fn read_country(key: str) -> Option<ToldCountry> {
+    let mark: Option<u64> = .None
+    for at in 0..key.len() { if key.byte(at) == '#' { mark = .Some(at) } }
+    let split = mark?
+    let rest: view str = key[split + 1..]
+    let end = (try rest.find("@")).ok() ?? ((try rest.find(".")).ok() ?? rest.len())
+    let slot = (try std.num.parse_u32(rest[..end])).ok()?
+    let is_gone = end < rest.len() && rest.byte(end) == '@'
+    let last: i32 = 0
+    if is_gone {
+        let hours: view str = rest[end + 1..]
+        let dot = (try hours.find(".")).ok() ?? hours.len()
+        last = (try std.num.parse_i32(hours[..dot])).ok()?
+    }
+    .Some(ToldCountry { slot, standing: if is_gone { .Gone } else { .Beside }, last, tag: "${key[..split]}", key: key.clone() })
+}
+/// `GER#1`, `GER#1.2` for one that shares its slot, `GER#1@60823000` for one that is gone, `GER#1@60823000.2` where two went together.
+fn ToldCountry.spelled(told: ToldCountry, desk: facts.shared.Desk) -> str { if told.key.is_empty() { facts.shared.country_key(desk.holding(), told.slot) } else { told.key.clone() } }
+const NO_TAG: str = "The recording holds no tag for this country"
+/// Its name, colour, flag and tag, for one row. One that is gone is called as in the last hour it stood, for ever.
+fn ToldCountry.put_name(told: ToldCountry, desk: facts.shared.Desk, hour: i32, spots: facts.shared.CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    if told.standing == .Plain || told.standing == .Unseen {
+        facts.shared.name_country(desk, .Some(told.slot), hour, spots, mut names)
+        return
+    }
+    let is_live = told.standing == .Beside
+    let identity = facts.kit.Content.country(told.tag, .Some(told.slot), if is_live { hour } else { told.last })
+    if is_live { names.held = names.held.and(facts.kit.Content.countries_held(hour)) }
+    if spots.name is .Some(at) { names.texts[at].push(.Some(identity.name)) }
+    if spots.paint is .Some(at) { names.paints[at].push(identity.paint) }
+    if spots.art is .Some(at) { names.arts[at].push(identity.art) }
+    if spots.tag is .Some(at) { names.texts[at].push(.Some(value.text_or(.Some(told.tag), value.Reason.of(NO_TAG)))) }
+}
+/// Leaves the places of a country empty for one row.
+fn put_no_name(spots: facts.shared.CountrySpots, mut names: facts.kit.Names) {
+    if spots.name is .Some(at) { names.texts[at].push(.None) }
+    if spots.paint is .Some(at) { names.paints[at].push(.None) }
+    if spots.art is .Some(at) { names.arts[at].push(.None) }
+    if spots.tag is .Some(at) { names.texts[at].push(.None) }
+}

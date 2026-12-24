@@ -101,6 +101,29 @@ const BOARD_FIELDS: [facts.kit.Field; 10] = [
     facts.kit.COUNTRY_STABILITY.field("stability"), facts.kit.COUNTRY_STABILITY.field("war_support"), facts.kit.COUNTRY_NUKE_TOTALS.field("total")
 ]
 
+/// The parts of the desk that every dataset with countries in it needs.
+pub const COUNTRY_DESK: [facts.shared.DeskPart; 2] = [facts.shared.DeskPart.Holding, facts.shared.DeskPart.Vacant]
+
+/// Notes from the hour on why nothing can be told, or that everything can again. Hours that say the same are one stretch.
+fn note_dark(mut dark: Vec<facts.kit.DarkHours>, mut reasons: Vec<Vec<u8>>, hour: i32, why: Option<str>) {
+    let place: Option<u32> = if why is .Some(text) { .Some(facts.sweep.place_of(mut reasons, text)) } else { .None }
+    let count = dark.len()
+    if count > 0 && dark[count - 1].last == std.i32.MAX && place == .Some(dark[count - 1].why) { return }
+    facts.sweep.close(mut dark, hour)
+    if place is .Some(number) { dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: number }) }
+}
+fn is_dark_at(dark: [facts.kit.DarkHours], hour: i32) -> bool { dark.any({ hours => hours.first <= hour && hour <= hours.last }) }
+/// Whether hours that no run read lie between the hour that is handed over and the first of the next run.
+fn has_gap(over: facts.kit.Handover) -> bool { if over.seam is .Some(seam) { seam.handed.to_i64() + 1 < over.from.to_i64() } else { true } }
+
+/// A sum with what is said about it, or why there is none.
+fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: Option<game.number.Wide>, doubt: Option<(facts.kit.Remark, str)>, missing: str) {
+    let .Some(units) = sum else { answer.push(column, facts.kit.Figure.missing(missing)); return }
+    let said: u16 = if doubt is .Some((remark, why)) { answer.say(remark, value.Reason.of(why)) } else { 0 }
+    answer.push_wide(column, units, said)
+}
+fn plus(sum: Option<game.number.Wide>, more: Option<i64>) -> Option<game.number.Wide> { if sum is .Some(own) && more is .Some(units) { .Some(own.wrapping_add(game.number.Wide.from_i64(units))) } else { .None } }
+
 fn take_fields(mut fields: Vec<facts.kit.Field>, more: [facts.kit.Field]) { for field in more { fields.push(field) } }
 /// Who holds which slot, and whether a country stands in it. Nearly every dataset of wars needs it.
 fn holder_reads() -> Vec<facts.kit.Field> {

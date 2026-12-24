@@ -1,0 +1,273 @@
+/// The war overview at one hour: the relations of war, factions and scores as the recorder has them, turned from the game's numbers for
+/// countries into slots, and the groups that the game makes of them for one country (`game.model.war_overview`). Only findings ask for all
+/// of it; an answer looks up what they found.
+namespace facts.wars
+
+const RELATION_START: facts.kit.Field = RELATION_FIELDS[0]
+const FIRST_BEGAN: facts.kit.Field = RELATION_FIELDS[1]
+const OWNED_FIRST: facts.kit.Field = OWNED_FIELDS[0]
+const OWNED_SECOND: facts.kit.Field = OWNED_FIELDS[1]
+const MEMBER_FACTION: facts.kit.Field = MEMBER_FIELDS[0]
+const SCORE_MAJOR: facts.kit.Field = SCORE_FIELDS[0]
+const SCORE_DIVISIONS: facts.kit.Field = SCORE_FIELDS[1]
+const SCORE_FACTORIES: facts.kit.Field = SCORE_FIELDS[2]
+const SCORE_SUBJECT: facts.kit.Field = SCORE_FIELDS[3]
+const SCORE_AVAILABLE: facts.kit.Field = SCORE_FIELDS[4]
+const VIEWPOINT_COUNTRY: facts.kit.Field = VIEWPOINT_FIELDS[1]
+const LOCAL_COUNTRY: facts.kit.Field = VIEWPOINT_FIELDS[2]
+const LOCAL_OBSERVER: facts.kit.Field = VIEWPOINT_FIELDS[3]
+
+const PART_NOT_RECORDED: str = "Not recorded because part of this war was not recorded"
+const NOT_KNOWN_COUNTRY: str = "This country is not known"
+const NOT_HELD_COUNTRY: str = "This country was not held at this hour"
+
+/// A country that stands in a slot. `shared`: another slot has the same tag. `tag` is empty where several tags claim the slot.
+@derive(Eq)
+struct SlotHolder { slot: u32, tag: str, shared: bool }
+/// Who stands where, for whoever turns the numbers of the game into slots. Making it is a pass over the holders, so a sweep makes it
+/// again only when they moved.
+struct Stands {
+    /// By slot. A slot that is only kept free is not among them.
+    holders: Vec<SlotHolder>
+    /// The numbers of the countries in each slot, by slot, each once.
+    numbers: Vec<(u32, u32)>
+}
+fn Stands.nothing() -> Stands { Stands { holders: [], numbers: [] } }
+fn Stands.at(tables: facts.kit.Tables) -> Stands {
+    let holding = facts.kit.Holding.at(tables)
+    let vacant = facts.kit.vacant_slots(tables)
+    // How many slots each tag has.
+    let slots_of: Map<u32, u32> = Map.new()
+    for pair in holding.pairs { slots_of.insert(pair.number, (slots_of.get_cloned(pair.number) ?? 0) + 1) }
+    let holders: Vec<SlotHolder> = []
+    for at in 0..holding.pairs.len() {
+        let pair = holding.pairs[at]
+        if at > 0 && holding.pairs[at - 1].slot == pair.slot { continue }
+        if !tells(holding, vacant, pair.slot) { continue }
+        let is_one = at + 1 == holding.pairs.len() || holding.pairs[at + 1].slot != pair.slot
+        holders.push(SlotHolder { slot: pair.slot, tag: if is_one { holding.tags.get_cloned(pair.number) ?? "" } else { "" }, shared: is_one && (slots_of.get_cloned(pair.number) ?? 0) > 1 })
+    }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let numbers: Vec<(u32, u32)> = []
+    for row in table.rows() {
+        let key = table.key(row)
+        if (key.high >> 32).to_u32() != NOBODY && (key.low >> 32).to_u32() != NOBODY { numbers.push(((key.low >> 32).to_u32(), key.low.to_u32())) }
+    }
+    numbers.sort()
+    numbers.dedup()
+    Stands { holders, numbers }
+}
+fn Stands.holder(stands: Stands, slot: u32) -> Option<u64> {
+    let at = stands.holders.view_of().partition_point({ held => held.slot < slot })
+    if at < stands.holders.len() && stands.holders[at].slot == slot { .Some(at) } else { .None }
+}
+/// The slot of a country by its number in the game.
+fn Stands.slot_of(stands: Stands, tables: facts.kit.Tables, country: u32) -> u32 fails { game.Refused } {
+    let .Some(slot) = facts.kit.slot_of(tables.at(facts.kit.COUNTRY_LINKS), country) else { fail game.Refused { why: NOT_KNOWN_COUNTRY } }
+    if stands.holder(slot) is .None { fail game.Refused { why: NOT_HELD_COUNTRY } }
+    slot
+}
+/// The number of the country in a slot, or `country` where the slot has none or several.
+priv fn Stands.number_in(stands: Stands, slot: u32, country: u32) -> u32 {
+    let at = stands.numbers.view_of().partition_point({ held => held.0 < slot })
+    if at == stands.numbers.len() || stands.numbers[at].0 != slot || (at + 1 < stands.numbers.len() && stands.numbers[at + 1].0 == slot) { country } else { stands.numbers[at].1 }
+}
+/// The tag of a slot that one tag holds.
+fn Stands.tag(stands: Stands, slot: u32) -> str fails { game.Refused } {
+    let .Some(at) = stands.holder(slot) else { fail game.Refused { why: NOT_HELD_COUNTRY } }
+    if stands.holders[at].tag.is_empty() { fail game.Refused { why: "Not recorded: several tags hold slot $slot at this hour" } }
+    stands.holders[at].tag.clone()
+}
+
+/// The overview of an hour. `view`: the slot of the country whose view it is. `ids`: by slot, the number of the country in it.
+struct OverviewNow { world: game.model.war_overview.World, view: u32, ids: Map<u32, u32> }
+fn OverviewNow.nothing() -> OverviewNow { OverviewNow { world: game.model.war_overview.World.new(), view: 0, ids: Map.new() } }
+
+fn cell_of(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> i64 fails { game.Refused } {
+    let .Some(number) = table.number(field, row) else { fail game.Refused { why: PART_NOT_RECORDED } }
+    number
+}
+/// The slot of a country that the overview names, which is noted with its number.
+priv fn OverviewNow.meet(mut now: OverviewNow, tables: facts.kit.Tables, stands: Stands, country: u32) -> u32 fails { game.Refused } {
+    let slot = stands.slot_of(tables, country)?
+    if !now.ids.contains(slot) { now.ids.insert(slot, stands.number_in(slot, country)) }
+    slot
+}
+/// Reads everything, in the order of the Rust app, or says what is missing first.
+fn read_overview(tables: facts.kit.Tables, stands: Stands) -> OverviewNow fails { game.Refused } {
+    let now = OverviewNow.nothing()
+    refuse_overview(tables)?
+    let rules: view facts.kit.TableAt = tables.at(facts.kit.WAR_NAME_RULES)
+    if !rules.complete() { fail game.Refused { why: "Not recorded: war overview viewpoint" } }
+    let recorded = now.meet_local(tables, stands)?
+    let .Some(view) = recorded else { fail game.Refused { why: "Not recorded: local playing/observer country" } }
+    now.view = view
+    now.take_relations(tables, stands)?
+    let listed = rules.rows()
+    if listed.len() != 1 || rules.key(listed[0]) != (record.file.Key { high: 0, low: 0 }) { fail game.Refused { why: NO_VIEWPOINT } }
+    let viewpoint = cell_of(rules, VIEWPOINT_COUNTRY, listed[0])?.to_u32()
+    let other: str = "Not recorded: war overview viewpoint differs from local player"
+    if viewpoint == 0 { fail game.Refused { why: other } }
+    let seen = try now.meet(tables, stands, viewpoint)
+    match seen {
+        .Ok(slot) => if slot != view { fail game.Refused { why: other } }
+        .Err(_) => fail game.Refused { why: NO_VIEWPOINT }
+    }
+    now.take_scores(tables, stands)?
+    now
+}
+priv const NO_VIEWPOINT: str = "Not recorded because whose view of the war to show is not known"
+/// Fails when who fights whom cannot be told at all at the hour.
+fn refuse_overview(tables: facts.kit.Tables) fails { game.Refused } {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { fail game.Refused { why: holders.stand.refused("Countries are").why } }
+    for table in [facts.kit.COUNTRY_LINKS, facts.kit.WAR_RELATIONS, facts.kit.WAR_OWNED_RELATIONS, facts.kit.FACTION_MEMBERS] {
+        if !tables.at(table).complete() { fail game.Refused { why: tables.at(table).refusal().why } }
+    }
+}
+/// Whose view it is: the country that is played, or the one that is watched.
+priv fn OverviewNow.meet_local(mut now: OverviewNow, tables: facts.kit.Tables, stands: Stands) -> Option<u32> fails { game.Refused } {
+    let local: view facts.kit.TableAt = tables.at(facts.kit.LOCAL_PLAYER)
+    if !local.complete() { return .None }
+    let rows = local.rows()
+    if rows.is_empty() { return .None }
+    let country = cell_of(local, LOCAL_COUNTRY, rows[0])?.to_u32()
+    let observer = cell_of(local, LOCAL_OBSERVER, rows[0])?.to_u32()
+    (try now.meet(tables, stands, if country.to_i32() > 0 { country } else { observer })).ok()
+}
+/// The same without whose view it is and without scores, for the overviews of all countries.
+fn read_world(tables: facts.kit.Tables, stands: Stands) -> OverviewNow fails { game.Refused } {
+    let now = OverviewNow.nothing()
+    refuse_overview(tables)?
+    now.take_relations(tables, stands)?
+    now
+}
+priv fn OverviewNow.take_relations(mut now: OverviewNow, tables: facts.kit.Tables, stands: Stands) fails { game.Refused } {
+    let owned: view facts.kit.TableAt = tables.at(facts.kit.WAR_OWNED_RELATIONS)
+    for row in owned.rows() {
+        let owner = now.meet(tables, stands, (owned.key(row).low >> 32).to_u32())?
+        let first = cell_of(owned, OWNED_FIRST, row)?.to_u32()
+        let a = now.meet(tables, stands, first)?
+        let second = cell_of(owned, OWNED_SECOND, row)?.to_u32()
+        let b = now.meet(tables, stands, second)?
+        if a == b || (owner != a && owner != b) { fail game.Refused { why: "Not recorded: owned war endpoints disagree with owner" } }
+        now.world.owned.push_entry(owner, if owner == a { b } else { a })
+    }
+    let relations: view facts.kit.TableAt = tables.at(facts.kit.WAR_RELATIONS)
+    for row in relations.rows() {
+        let key = relations.key(row)
+        let a = now.meet(tables, stands, (key.low >> 32).to_u32())?
+        let b = now.meet(tables, stands, key.low.to_u32())?
+        let start_hour = cell_of(relations, RELATION_START, row)?.to_i32()
+        let first_was_instigator = cell_of(relations, FIRST_BEGAN, row)?.to_u8()
+        let pair = game.model.war_overview.pair(a, b)
+        if pair.0 == pair.1 || now.world.relations.contains(pair) { fail game.Refused { why: "Not recorded because this war is listed twice" } }
+        now.world.relations.insert(pair, game.model.war_overview.Relation { first_country: a, second_country: b, start_hour, first_was_instigator })
+        now.world.adjacent.push_entry(pair.0, pair.1)
+        now.world.adjacent.push_entry(pair.1, pair.0)
+    }
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    for row in members.rows() {
+        let country = now.meet(tables, stands, members.key(row).low.to_u32())?
+        let faction = cell_of(members, MEMBER_FACTION, row)?.to_u64()
+        if now.world.factions.contains(country) { fail game.Refused { why: "Not recorded: a country has multiple faction memberships" } }
+        now.world.factions.insert(country, faction)
+    }
+}
+priv fn OverviewNow.take_scores(mut now: OverviewNow, tables: facts.kit.Tables, stands: Stands) fails { game.Refused } {
+    let scores: view facts.kit.TableAt = tables.at(facts.kit.WAR_OVERVIEW_COUNTRIES)
+    if !scores.complete() { return }
+    for row in scores.rows() {
+        let slot = now.meet(tables, stands, scores.key(row).low.to_u32())?
+        let score = score_of(scores, row)?
+        now.world.scores.insert(slot, score)
+    }
+}
+fn score_of(scores: facts.kit.TableAt, row: u32) -> game.model.war_overview.Score fails { game.Refused } {
+    game.model.war_overview.Score {
+        major: cell_of(scores, SCORE_MAJOR, row)?.to_u8(), divisions: cell_of(scores, SCORE_DIVISIONS, row)?.to_i32(), factories: cell_of(scores, SCORE_FACTORIES, row)?.to_i32()
+        view_subject: cell_of(scores, SCORE_SUBJECT, row)?.to_u8(), score_available: cell_of(scores, SCORE_AVAILABLE, row)?.to_u8()
+    }
+}
+
+/// A relation of war: the two countries by slot and number, the smaller first, and the hour in which it began. It tells a war again after a
+/// load or after hours that nobody recorded.
+@derive(Copy, Eq, Ord, Hash, record.rows.Value)
+pub struct WarRelation { pub slot_a: u32, pub country_a: u32, pub slot_b: u32, pub country_b: u32, pub start: i32 }
+/// Between two slots that fight each other.
+fn OverviewNow.relation(now: OverviewNow, pair: (u32, u32)) -> WarRelation {
+    let start: i32 = if now.world.relations.get_view(pair) is .Some(held) { held.start_hour } else { 0 }
+    let (a, b) = ((pair.0, now.ids.get_cloned(pair.0) ?? 0), (pair.1, now.ids.get_cloned(pair.1) ?? 0))
+    let (first, second) = if a < b { (a, b) } else { (b, a) }
+    WarRelation { slot_a: first.0, country_a: first.1, slot_b: second.0, country_b: second.1, start }
+}
+/// The key that the tables of casualties have for it.
+fn WarRelation.life_key(relation: WarRelation) -> record.file.Key {
+    let key = game.model.casualties.Lifetime.canonical((relation.slot_a, relation.country_a), (relation.slot_b, relation.country_b), relation.start).key()
+    record.file.Key { high: key.high_u64(), low: key.low_u64() }
+}
+
+/// A group of the overview at an hour, with the pair of slots that it is called after, or nothing when the scores do not say.
+struct GroupNow { blob: game.model.war_overview.Blob, pairs: Vec<(u32, u32)>, named: Option<(u32, u32)> }
+fn OverviewNow.groups(now: OverviewNow) -> Vec<GroupNow> {
+    let groups: Vec<GroupNow> = []
+    let grouping = now.world.grouping(now.view)
+    for group in grouping.blobs { groups.push(GroupNow { blob: group.blob.clone(), pairs: group.pairs.clone(), named: now.named_by(group.blob, group.pairs) }) }
+    groups
+}
+fn OverviewNow.named_by(now: OverviewNow, blob: game.model.war_overview.Blob, pairs: [(u32, u32)]) -> Option<(u32, u32)> {
+    let orders: Vec<game.model.war_overview.ScoreOrder> = []
+    let named = try now.world.representative(blob, pairs, mut orders)
+    named.ok()
+}
+
+/// What a war is called by everywhere: the hour in which it was grouped first, and its number among the wars of that hour.
+@derive(Copy, Eq, Ord, Hash)
+pub struct WarId { pub first_hour: i32, pub number: u32 }
+/// `60823000.1`, as saved pages, agents and the option "war" of a widget write it.
+pub fn WarId.text(war: WarId) -> str { "${war.first_hour}.${war.number}" }
+/// The id that a text names, or nothing.
+pub fn WarId.parse(text: str) -> Option<WarId> {
+    let dot = (try text.find(".")).ok()?
+    let first_hour = (try std.num.parse_i32(text[..dot])).ok()?
+    let number = (try std.num.parse_u32(text[dot + 1..])).ok()?
+    .Some(WarId { first_hour, number })
+}
+priv const SIGN: u32 = 0x8000_0000
+/// Orders wars by their ids and stands for one in a key and as the lane of a timeline. `WarId.of_rank` turns it back.
+pub fn WarId.rank(war: WarId) -> u64 { ((war.first_hour.to_u32() ^ SIGN).to_u64() << 32) | war.number.to_u64() }
+pub fn WarId.of_rank(rank: u64) -> WarId { WarId { first_hour: ((rank >> 32).to_u32() ^ SIGN).to_i32(), number: rank.to_u32() } }
+
+/// A war that was open when it was seen last. `index`: its number among the wars that the line has followed.
+struct OpenWar { index: u64, id: WarId, relations: Vec<WarRelation> }
+/// Follows from scene to scene which groups are the same war as before: those that share a relation of war with it.
+struct Following { wars: u64, view: Option<(u32, u32)>, open: Vec<OpenWar> }
+fn Following.nothing() -> Following { Following { wars: 0, view: .None, open: [] } }
+/// The groups of one war, by their places in the scene.
+struct WarGroups { index: u64, id: WarId, groups: Vec<u64> }
+/// The wars of a scene in the order of their first groups. `groups`: the relations of each, and the one that it is called after.
+fn Following.see(mut following: Following, view: (u32, u32), groups: [game.model.war_overview.SeenGroup<WarRelation>], hour: i32) -> Vec<WarGroups> {
+    if following.view != .Some(view) { following.open = [] }
+    following.view = .Some(view)
+    let open: Vec<game.model.war_overview.OpenWar<WarRelation>> = [game.model.war_overview.OpenWar { id: war.index, relations: war.relations.clone() } for war in following.open]
+    let assigned = game.model.war_overview.assignment(following.wars, open, groups)
+    let seen: Vec<WarGroups> = []
+    for group in 0..assigned.len() {
+        if seen.find_index({ war => war.index == assigned[group] }) is .Some(place) { seen[place].groups.push(group) } else { seen.push(WarGroups { index: assigned[group], id: WarId { first_hour: hour, number: 0 }, groups: [group] }) }
+    }
+    let born: u32 = 0
+    let next: Vec<OpenWar> = []
+    for war in mut seen {
+        if following.open.find_index({ held => held.index == war.index }) is .Some(place) { war.id = following.open[place].id } else {
+            following.wars += 1
+            war.id = WarId { first_hour: hour, number: born }
+            born += 1
+        }
+        let relations: Vec<WarRelation> = []
+        let known: Set<WarRelation> = Set.new()
+        for group in war.groups { for relation in groups[group].relations { if known.insert(relation) { relations.push(relation) } } }
+        next.push(OpenWar { index: war.index, id: war.id, relations })
+    }
+    following.open = next
+    seen
+}

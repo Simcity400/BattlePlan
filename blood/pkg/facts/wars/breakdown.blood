@@ -15,79 +15,415 @@ pub struct FoundOwnScene { pub hour: i32, pub slot: u32, pub wars: Vec<FoundOwnW
 /// What one run tells of the overviews of all countries at war. Scenes by hour, then slot.
 @derive(Eq, record.rows.Value)
 pub struct OwnWars { pub relations: Vec<WarRelation>, pub scenes: Vec<FoundOwnScene>, pub dark: Vec<facts.kit.DarkHours>, pub reasons: Vec<Vec<u8>> }
+pub fn OwnWars.nothing() -> OwnWars { OwnWars { relations: [], scenes: [], dark: [], reasons: [] } }
 impl facts.sweep.Lasting for OwnWars {
     fn name() -> str { "own-wars" }
     fn version() -> u32 { 1 }
-    fn is_sound(found: OwnWars, first: i32, through: i32) -> bool { sys.missing() }
+    fn is_sound(found: OwnWars, first: i32, through: i32) -> bool {
+        let relations = found.relations.len()
+        let hours: Vec<i32> = [scene.hour for scene in found.scenes]
+        facts.sweep.in_hours(hours, first, through) && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
+            && found.scenes.all({ scene => scene.wars.all({ war => war.relations.all({ at => at.to_u64() < relations }) }) })
+    }
 }
-pub struct OwnWarsSweep { found: OwnWars }
-pub fn OwnWarsSweep.new() -> OwnWarsSweep { sys.missing() }
-pub fn OwnWarsSweep.found(mut sweep: OwnWarsSweep) -> OwnWars { sys.missing() }
+
+/// The overview of one country as it was reckoned last. `looked_at`: every country that the reckoning looked at. Nothing about it can
+/// change while nothing about these does.
+priv struct OwnView { wars: Vec<FoundOwnWar>, looked_at: Set<u32> }
+pub struct OwnWarsSweep {
+    found: OwnWars
+    stands: Stands
+    now: OverviewNow
+    is_dark: bool
+    views: Map<u32, OwnView>
+    places: Map<WarRelation, u32>
+}
+pub fn OwnWarsSweep.new() -> OwnWarsSweep { OwnWarsSweep { found: OwnWars.nothing(), stands: Stands.nothing(), now: OverviewNow.nothing(), is_dark: true, views: Map.new(), places: Map.new() } }
+pub fn OwnWarsSweep.found(mut sweep: OwnWarsSweep) -> OwnWars { std.mem.replace(mut sweep.found, OwnWars.nothing()) }
+priv const OWN_TABLES: [facts.kit.Table; 4] = [facts.kit.COUNTRY_LINKS, facts.kit.WAR_RELATIONS, facts.kit.WAR_OWNED_RELATIONS, facts.kit.FACTION_MEMBERS]
 impl facts.sweep.Sweep for OwnWarsSweep {
-    fn reads(sweep: OwnWarsSweep) -> Vec<facts.kit.Field> { sys.missing() }
-    fn hour(mut sweep: OwnWarsSweep, mut past: facts.sweep.Past) { sys.missing() }
-    fn wake(sweep: OwnWarsSweep) -> i32 { sys.missing() }
-    fn remembers(sweep: OwnWarsSweep) -> i32 { sys.missing() }
-    fn end(mut sweep: OwnWarsSweep, through: i32) { sys.missing() }
+    fn reads(sweep: OwnWarsSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.is_dark
+        let fields = holder_reads()
+        take_fields(mut fields, RELATION_FIELDS)
+        fields.push(OWNED_FIRST)
+        fields.push(OWNED_SECOND)
+        fields.push(MEMBER_FACTION)
+        fields
+    }
+    fn hour(mut sweep: OwnWarsSweep, mut past: facts.sweep.Past) {
+        let has_moved_holders = any_moved(past, HOLDER_TABLES)
+        if has_moved_holders { sweep.stands = Stands.at(past.tables) }
+        if !has_moved_holders && !any_moved(past, OWN_TABLES) { return }
+        let read = try read_world(past.tables, sweep.stands)
+        match move read {
+            .Err(refused) => {
+                note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, .Some(refused.why))
+                sweep.is_dark = true
+            }
+            .Ok(now) => {
+                note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, .None)
+                let changed = countries_changed(sweep.now, now)
+                sweep.now = move now
+                sweep.is_dark = false
+                sweep.look_at(changed, past.hour)
+            }
+        }
+    }
+    fn wake(sweep: OwnWarsSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn remembers(sweep: OwnWarsSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn end(mut sweep: OwnWarsSweep, through: i32) { facts.sweep.close(mut sweep.found.dark, through.saturating_add(1)) }
+}
+/// The countries whose enemies, faction or number are others than before, by slot.
+priv fn countries_changed(before: OverviewNow, now: OverviewNow) -> Set<u32> {
+    let changed: Set<u32> = Set.new()
+    for slot in before.ids.keys_view() { if differs(before, now, slot) { let _ = changed.insert(slot) } }
+    for slot in now.ids.keys_view() { if !before.ids.contains(slot) || differs(before, now, slot) { let _ = changed.insert(slot) } }
+    for pair in now.world.relations.keys_view() {
+        // A war that began anew between the same two.
+        if before.world.relations.get_cloned(pair) != now.world.relations.get_cloned(pair) { let _ = changed.insert(pair.0); let _ = changed.insert(pair.1) }
+    }
+    changed
+}
+priv fn differs(before: OverviewNow, now: OverviewNow, slot: u32) -> bool {
+    before.ids.get_cloned(slot) != now.ids.get_cloned(slot) || before.world.factions.get_cloned(slot) != now.world.factions.get_cloned(slot)
+        || !same_list(before.world.owned, now.world.owned, slot) || !same_list(before.world.adjacent, now.world.adjacent, slot)
+}
+priv fn same_list(before: Map<u32, Vec<u32>>, now: Map<u32, Vec<u32>>, slot: u32) -> bool {
+    let (old, new) = (before.get_view(slot), now.get_view(slot))
+    if old is .Some(a) && new is .Some(b) { return a.view_of() == b.view_of() }
+    old is .None && new is .None
+}
+/// Reckons the overviews anew that rest on one of the changed countries.
+priv fn OwnWarsSweep.look_at(mut sweep: OwnWarsSweep, changed: Set<u32>, hour: i32) {
+    if changed.is_empty() { return }
+    let slots: Vec<u32> = [slot for slot in sweep.now.world.adjacent.keys_view()]
+    for slot in sweep.views.keys_view() { slots.push(slot) }
+    slots.sort()
+    slots.dedup()
+    for slot in slots {
+        let is_new = if sweep.views.get_view(slot) is .Some(view) { is_among_any(view.looked_at, changed) } else { true }
+        if !is_new { continue }
+        let grouping = sweep.now.world.grouping(slot)
+        let wars: Vec<FoundOwnWar> = []
+        for blob in grouping.blobs {
+            let oldest = std.i32.MAX
+            let relations: Vec<u32> = []
+            for pair in blob.pairs {
+                let relation = sweep.now.relation(pair)
+                oldest = std.num.min(oldest, relation.start)
+                if pair.0 == slot || pair.1 == slot { let place = sweep.place_of(relation); relations.push(place) }
+            }
+            wars.push(FoundOwnWar { oldest, relations })
+        }
+        let is_same = if sweep.views.get_view(slot) is .Some(view) { view.wars == wars } else { wars.is_empty() }
+        if !is_same { sweep.found.scenes.push(FoundOwnScene { hour, slot, wars: wars.clone() }) }
+        sweep.views.insert(slot, OwnView { wars, looked_at: grouping.countries.clone() })
+    }
+}
+priv fn is_among_any(looked_at: Set<u32>, changed: Set<u32>) -> bool {
+    for slot in changed.items_view() { if looked_at.contains(slot) { return true } }
+    false
+}
+priv fn OwnWarsSweep.place_of(mut sweep: OwnWarsSweep, relation: WarRelation) -> u32 {
+    if sweep.places.get_cloned(relation) is .Some(place) { return place }
+    let place = sweep.found.relations.len().to_u32()
+    sweep.places.insert(relation, place)
+    sweep.found.relations.push(relation)
+    place
 }
 
 /// The findings that the breakdown rests on, all of one run. Copy, only views.
 @derive(Copy)
 pub struct BreakdownFound { pub casualties: view Casualties, pub overview: view WarOverview, pub own: view OwnWars }
 
-/// What a line brings into a run, and in which war each relation stands from which hour of the run on. Worked out once for each run.
-pub struct BreakdownEntry { from: i32 }
-/// `found`: of the run that the line comes to, or nothing when it lacks one of the three.
-pub fn BreakdownEntry.first(from: i32, found: Option<BreakdownFound>) -> BreakdownEntry { sys.missing() }
-pub fn BreakdownEntry.handed_on(entry: BreakdownEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: BreakdownFound, next: Option<BreakdownFound>) -> BreakdownEntry { sys.missing() }
-
-pub fn casualty_breakdown_reads() -> Vec<facts.kit.Field> {
-    let fields = war_name_reads()
-    take_fields(mut fields, LIFETIME_FIELDS)
-    take_fields(mut fields, TOTAL_FIELDS)
-    fields
-}
-/// The places of the figures, and those of the texts.
-pub const PARTS_VALUE: u64 = 0
-pub const PARTS_LAST_HOUR: u64 = 1
-pub const PARTS_OWNER: u64 = 0
-pub const PARTS_PART: u64 = 1
-pub const PARTS_PARENT: u64 = 2
-pub const PARTS_NAME: u64 = 3
-pub const PARTS_COMPOSITION: u64 = 4
-
 /// Which war casualties stand under: one of the recording country's overview, one of the owner's, none because the wars could not be told
 /// when it was fought, or relations that were not read at all.
 @derive(Copy, Eq, Ord, Hash)
 pub enum WarBucket { Client(WarId), Own(WarId), NotRead, Unread }
 /// `60823000.1`, `own:60823000.1`, `~war:not-read`, `~unread`.
-pub fn WarBucket.text(war: WarBucket) -> str { sys.missing() }
-/// An enemy, or one that never held a slot while somebody looked.
-@derive(Copy, Eq, Ord, Hash)
-pub enum Enemy { Witnessed(Witnessed), Unnamed(u32) }
-/// What a row is about. `Status` says why nothing, or not all, can be told.
-///
-///     match facts.wars.breakdown_row(answer, row) {
-///         .Whole(who) => ..                       // all that the country took
-///         .War { of, war } => ..                  // in one war
-///         .Enemy { of, war, enemy } => ..         // from one enemy in it
-///         .Status => ..
-///     }
+pub fn WarBucket.text(war: WarBucket) -> str {
+    match war {
+        .Client(id) => id.text()
+        .Own(id) => "own:${id.text()}"
+        .NotRead => "~war:not-read"
+        .Unread => "~unread"
+    }
+}
+
+/// From an hour on a relation stands in these wars, for its first country and for its second.
 @derive(Copy, Eq)
-pub enum BreakdownRow { Status, Whole(Witnessed), War { of: Witnessed, war: WarBucket }, Enemy { of: Witnessed, war: WarBucket, enemy: Enemy } }
-/// Looks into the row's ids, not its key; free in a loop.
-pub fn breakdown_row(answer: facts.kit.Answer, row: u64) -> BreakdownRow { sys.missing() }
+priv struct Placing { life: u32, hour: i32, a: WarBucket, b: WarBucket }
+/// A country in a relation, by which its rows are put together: `owner` took from `enemy`, both places among the countries, or for an enemy
+/// that nobody saw `NOBODY`.
+@derive(Copy)
+priv struct LifeSide { owner: u32, enemy: u32, life: u32, is_a: bool }
 
-/// Status, then wholes, wars and enemies, each by country. In a frame: twice the relations of the line, some hundreds to a thousand rows in a
-/// long war. A page that shows one country asks for it alone (`Which.countries`), and then it is that country's relations only.
-pub fn casualty_breakdown(tables: facts.kit.Tables, at: record.file.RunHour, found: BreakdownFound, entry: BreakdownEntry, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
-/// A war that the game does not name is called by its costliest enemies, so the name of a war looks at all rows below it, asked for or not.
-pub fn casualty_breakdown_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `GER#1`, `GER#1/60823000.1`, `GER#1/60823000.1/FRA#7`, `~status`.
-pub fn casualty_breakdown_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// What a line brings into a run, and in which war each relation stands from which hour of the run on. Worked out once for each run.
+pub struct BreakdownEntry {
+    casualties: CasualtyEntry
+    wars: WarsEntry
+    /// By relation and hour, and where those of each relation begin.
+    placings: Vec<Placing>
+    starts: Vec<u32>
+    /// By owner, then by enemy in the order of their rows.
+    sides: Vec<LifeSide>
+    /// Every war that a row ever stood under, in the order in which they came, for the keys of the rows, and the place of each.
+    buckets: Vec<WarBucket>
+    bucket_places: Map<WarBucket, u32>
+}
+/// `found`: of the run that the line comes to, or nothing when it lacks one of the three.
+pub fn BreakdownEntry.first(from: i32, found: Option<BreakdownFound>) -> BreakdownEntry needs { facts.kit.Content } {
+    let casualties = CasualtyEntry.first(from, if found is .Some(own) { .Some(own.casualties) } else { .None })
+    let wars = WarsEntry.first(from, if found is .Some(own) { .Some(own.overview) } else { .None }, NAMES_ONLY)
+    entry_of(move casualties, move wars, from, found, Map.new(), [WarBucket.NotRead])
+}
+priv const NAMES_ONLY: WarsWanted = WarsWanted { labels: true, shares: false }
+pub fn BreakdownEntry.handed_on(entry: BreakdownEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: BreakdownFound, next: Option<BreakdownFound>) -> BreakdownEntry needs { facts.kit.Content } {
+    let casualties = entry.casualties.handed_on(tables, over, found.casualties, if next is .Some(own) { .Some(own.casualties) } else { .None })
+    let wars = entry.wars.handed_on(tables, over, found.overview, if next is .Some(own) { .Some(own.overview) } else { .None }, NAMES_ONLY)
+    let placed: Map<record.file.Key, (WarBucket, WarBucket)> = Map.new()
+    for life in 0..entry.casualties.lives.len() {
+        if entry.placed_at(life, over.at.hour) is .Some(held) { placed.insert(entry.casualties.lives[life].key, held) }
+    }
+    entry_of(move casualties, move wars, over.from, next, placed, entry.buckets.clone())
+}
+priv fn entry_of(move casualties: CasualtyEntry, move wars: WarsEntry, from: i32, found: Option<BreakdownFound>, placed: Map<record.file.Key, (WarBucket, WarBucket)>, move buckets: Vec<WarBucket>) -> BreakdownEntry {
+    let sides: Vec<LifeSide> = []
+    for at in 0..casualties.lives.len() {
+        let life = casualties.lives[at]
+        if life.a != NOBODY { sides.push(LifeSide { owner: life.a, enemy: life.b, life: at.to_u32(), is_a: true }) }
+        if life.b != NOBODY { sides.push(LifeSide { owner: life.b, enemy: life.a, life: at.to_u32(), is_a: false }) }
+    }
+    sides.sort_by_key { side => (side.owner, side.enemy, side.life) }
+    let placing = Placer { now: [], living: [], is_listed: [], list: [], lives: Map.new(), own: Map.new() }
+    for life in casualties.lives {
+        let held = placed.get_cloned(life.key)
+        placing.now.push(held ?? (WarBucket.NotRead, WarBucket.NotRead))
+        placing.living.push(false)
+        placing.is_listed.push(held is .Some(_))
+        if held is .Some(own) { placing.list.push(Placing { life: (placing.now.len() - 1).to_u32(), hour: std.i32.MIN, a: own.0, b: own.1 }) }
+    }
+    if found is .Some(own) { placing.go_through(casualties, wars, own, from) }
+    let list = move placing.list
+    list.sort_by_key { one => (one.life, one.hour) }
+    let starts: Vec<u32> = []
+    let next: u64 = 0
+    for life in 0..casualties.lives.len() {
+        starts.push(next.to_u32())
+        while next < list.len() && list[next].life.to_u64() == life { next += 1 }
+    }
+    starts.push(next.to_u32())
+    let known: Set<WarBucket> = Set.new()
+    for bucket in buckets { let _ = known.insert(bucket) }
+    for one in list { for bucket in [one.a, one.b] { if known.insert(bucket) { buckets.push(bucket) } } }
+    if known.insert(.Unread) { buckets.push(.Unread) }
+    let bucket_places: Map<WarBucket, u32> = Map.new()
+    for at in 0..buckets.len() { bucket_places.insert(buckets[at], at.to_u32()) }
+    BreakdownEntry { casualties, wars, placings: list, starts, sides, buckets, bucket_places }
+}
+/// In which wars a relation stands at an hour, for its first country and for its second.
+fn BreakdownEntry.placed_at(entry: BreakdownEntry, life: u64, hour: i32) -> Option<(WarBucket, WarBucket)> {
+    let next = entry.starts[life + 1].to_u64()
+    while next > entry.starts[life].to_u64() {
+        next -= 1
+        if entry.placings[next].hour <= hour { return .Some((entry.placings[next].a, entry.placings[next].b)) }
+    }
+    .None
+}
 
-/// A war of one country on its way to its name. `enemies`: key, name and what was lost to them.
-pub struct WarNaming { pub war: WarBucket, pub name: value.Value<value.Text>, pub enemies: Vec<(str, value.Value<value.Text>, value.Value<value.number.Fixed>)> }
-/// What the wars of one country are called side by side: "War With France, Poland And 1 Other"; those that share a name get their year behind
-/// it, then the costliest enemy. `casualty_breakdown_names` calls it, so replies for agents and widgets name a war alike.
-pub fn war_names(wars: [WarNaming]) -> Vec<value.Value<value.Text>> { sys.missing() }
+/// A war that would hold a relation: the hour in which its oldest relation began, and which it is.
+@derive(Copy, Eq, Ord)
+priv struct Holds { oldest: i32, war: WarBucket }
+/// Goes through a run and puts each relation into its wars whenever one of them may be another. By relation: `now` where it stands for its
+/// two countries, `living` whether it goes on, `is_listed` whether that was noted. By slot: `lives` all its relations with the side it is on,
+/// `own` the scene that its own overview shows.
+priv struct Placer { now: Vec<(WarBucket, WarBucket)>, living: Vec<bool>, is_listed: Vec<bool>, list: Vec<Placing>, lives: Map<u32, Vec<(u32, bool)>>, own: Map<u32, u32> }
+
+priv fn Placer.go_through(mut placer: Placer, casualties: CasualtyEntry, wars: WarsEntry, found: BreakdownFound, from: i32) {
+    let places: Map<record.file.Key, u32> = Map.new()
+    let slots: Vec<(u32, u32)> = Vec.with_capacity(casualties.lives.len())
+    for at in 0..casualties.lives.len() {
+        let key = casualties.lives[at].key
+        places.insert(key, at.to_u32())
+        let ends = game.model.casualties.Lifetime.of(uint.U128.from_halves(key.high, key.low))
+        slots.push((ends.a.0, ends.b.0))
+        placer.lives.push_entry(ends.a.0, (at.to_u32(), true))
+        placer.lives.push_entry(ends.b.0, (at.to_u32(), false))
+    }
+    let client_lives: Vec<u32> = [places.get_cloned(relation.life_key()) ?? NOBODY for relation in found.overview.relations]
+    let own_lives: Vec<u32> = [places.get_cloned(relation.life_key()) ?? NOBODY for relation in found.own.relations]
+    // When each relation comes, by hour.
+    let comes: Vec<(i32, u32)> = []
+    for at in 0..casualties.lives.len() { for stretch in casualties.lives[at].from..casualties.lives[at].to { comes.push((found.casualties.lives[stretch.to_u64()].first, at.to_u32())) } }
+    comes.sort()
+    let hours = hours_to_look_at(found, from)
+    let (next_own, next_life) = (0u64, 0u64)
+    let client: Map<u32, Vec<Holds>> = Map.new()
+    let last_scene: u64 = std.u64.MAX - 1
+    let was_dark = true
+    for hour in hours {
+        let owners: Vec<u32> = []
+        while next_own < found.own.scenes.len() && found.own.scenes[next_own].hour <= hour {
+            placer.own.insert(found.own.scenes[next_own].slot, next_own.to_u32())
+            owners.push(found.own.scenes[next_own].slot)
+            next_own += 1
+        }
+        let come: Vec<u32> = []
+        while next_life < comes.len() && comes[next_life].0 <= hour { come.push(comes[next_life].1); next_life += 1 }
+        // While casualties cannot be told everything stays where it was.
+        if is_dark_at(found.casualties.dark, hour) { was_dark = true; continue }
+        let is_client_dark = is_dark_at(found.overview.dark, hour)
+        // One more than the scene, 0 for a run without one.
+        let scene: u64 = if is_client_dark { std.u64.MAX } else if found.overview.scene_at(hour) is .Some(at) { at + 1 } else { 0 }
+        let is_all = was_dark || scene != last_scene
+        if scene != last_scene {
+            client = if scene == 0 || is_client_dark { Map.new() } else { client_holds(wars, found.overview, scene - 1, client_lives) }
+            last_scene = scene
+        }
+        was_dark = false
+        let visit: Vec<u32> = if is_all { [at.to_u32() for at in 0..placer.now.len()] } else { placer.touched_by(owners, come) }
+        placer.place(casualties, found, hour, visit, slots, client, is_client_dark, own_lives)
+    }
+}
+/// Every hour in which a relation may come to stand in another war.
+priv fn hours_to_look_at(found: BreakdownFound, from: i32) -> Vec<i32> {
+    let hours: Vec<i32> = [from]
+    for scene in found.overview.scenes { hours.push(scene.hour) }
+    for scene in found.own.scenes { hours.push(scene.hour) }
+    for life in found.casualties.lives { hours.push(life.first) }
+    for one in found.overview.dark { hours.push(one.first); hours.push(one.last.saturating_add(1)) }
+    for one in found.own.dark { hours.push(one.first); hours.push(one.last.saturating_add(1)) }
+    for one in found.casualties.dark { hours.push(one.last.saturating_add(1)) }
+    hours.retain { hour => hour >= from }
+    hours.sort()
+    hours.dedup()
+    hours
+}
+/// The relations of the countries whose own overview changed, and those that came.
+priv fn Placer.touched_by(placer: Placer, owners: [u32], come: [u32]) -> Vec<u32> {
+    let visit = come.to_vec()
+    for owner in owners { if placer.lives.get_view(owner) is .Some(own) { for life in own.view_of() { visit.push(life.0) } } }
+    visit.sort()
+    visit.dedup()
+    visit
+}
+/// By relation: the wars of the recording country's overview that hold it in a scene.
+priv fn client_holds(wars: WarsEntry, overview: WarOverview, scene: u64, client_lives: [u32]) -> Map<u32, Vec<Holds>> {
+    let holds: Map<u32, Vec<Holds>> = Map.new()
+    for seat in wars.seats_of(scene) {
+        let sights = wars.rosters[seat.roster.to_u64()].sights.clone()
+        let oldest = std.i32.MAX
+        for sight in sights { for at in overview.groups[overview.sights[sight.to_u64()].group.to_u64()].relations { oldest = std.num.min(oldest, overview.relations[at.to_u64()].start) } }
+        let own = Holds { oldest, war: .Client(wars.wars[seat.war.to_u64()].id) }
+        for sight in sights {
+            for at in overview.groups[overview.sights[sight.to_u64()].group.to_u64()].relations {
+                let life = client_lives[at.to_u64()]
+                if life == NOBODY { continue }
+                let is_known = if holds.get_view(life) is .Some(held) { held.contains(own) } else { false }
+                if !is_known { holds.push_entry(life, own) }
+            }
+        }
+    }
+    holds
+}
+/// Puts the visited relations that go on into the wars that hold them: that of the recording country's overview, else that of the overview of
+/// each of the two countries, which is only reckoned for a country that has a relation nobody else holds.
+priv fn Placer.place(mut placer: Placer, casualties: CasualtyEntry, found: BreakdownFound, hour: i32, visit: [u32], slots: [(u32, u32)], client: Map<u32, Vec<Holds>>, is_client_dark: bool, own_lives: [u32]) {
+    let open: Vec<u32> = []
+    for at in visit {
+        let life = casualties.lives[at.to_u64()]
+        let goes_on = if casualties.stretch_at(life, found.casualties, hour) is .Some(stretch) { found.casualties.lives[stretch].last >= hour } else { false }
+        if goes_on && !placer.living[at.to_u64()] {
+            // One that comes again after its war had ended begins anew; one that the run before left going on stays where it was.
+            let stays = hour == casualties.first_told && life.brought > 0 && casualties.brought[life.brought.to_u64() - 1].living
+            if !stays { placer.now[at.to_u64()] = (.NotRead, .NotRead) }
+        }
+        placer.living[at.to_u64()] = goes_on
+        if !goes_on { continue }
+        if client.get_view(at) is .Some(held) {
+            let before = placer.now[at.to_u64()]
+            placer.note(at, hour, (picked(before.0, held), picked(before.1, held)))
+        } else { open.push(at) }
+    }
+    if open.is_empty() { return }
+    let own: Map<(u32, u32), Vec<Holds>> = Map.new()
+    if !is_dark_at(found.own.dark, hour) {
+        let owners: Vec<u32> = [slots[at.to_u64()].0 for at in open]
+        for at in open { owners.push(slots[at.to_u64()].1) }
+        owners.sort()
+        owners.dedup()
+        for owner in owners { placer.own_holds(found.own, owner, hour, own_lives, mut own) }
+    }
+    for at in open {
+        let before = placer.now[at.to_u64()]
+        let (a, b) = slots[at.to_u64()]
+        let first = if is_client_dark && before.0 is .Client(_) { before.0 } else if own.get_view((a, at)) is .Some(held) { picked(before.0, held) } else { before.0 }
+        let second = if is_client_dark && before.1 is .Client(_) { before.1 } else if own.get_view((b, at)) is .Some(held) { picked(before.1, held) } else { before.1 }
+        placer.note(at, hour, (first, second))
+    }
+}
+priv fn Placer.note(mut placer: Placer, life: u32, hour: i32, wars: (WarBucket, WarBucket)) {
+    if placer.is_listed[life.to_u64()] && placer.now[life.to_u64()] == wars { return }
+    placer.now[life.to_u64()] = wars
+    placer.is_listed[life.to_u64()] = true
+    placer.list.push(Placing { life, hour, a: wars.0, b: wars.1 })
+}
+/// The war that a relation stood in, if that still holds it, else the one whose oldest relation began first.
+priv fn picked(before: WarBucket, held: [Holds]) -> WarBucket {
+    let best = held[0]
+    for one in held {
+        if one.war == before { return before }
+        if one < best { best = one }
+    }
+    best.war
+}
+/// The wars that a country's own overview shows, by its relations. A war keeps its name while it shares a relation with what stood in it: the
+/// most shared first, then the first war of the overview, then the oldest name.
+priv fn Placer.own_holds(placer: Placer, found: OwnWars, owner: u32, hour: i32, own_lives: [u32], mut own: Map<(u32, u32), Vec<Holds>>) {
+    let .Some(place) = placer.own.get_cloned(owner) else { return }
+    let scene: view FoundOwnScene = found.scenes[place.to_u64()]
+    let named: Map<u32, WarId> = Map.new()
+    if placer.lives.get_view(owner) is .Some(lives) {
+        for one in lives.view_of() {
+            let (life, is_a) = one
+            if !placer.living[life.to_u64()] { continue }
+            let stands = if is_a { placer.now[life.to_u64()].0 } else { placer.now[life.to_u64()].1 }
+            if stands is .Own(war) { named.insert(life, war) }
+        }
+    }
+    let shared: Vec<(u64, u64, WarId)> = []
+    for at in 0..scene.wars.len() {
+        let counts: Map<WarId, u64> = Map.new()
+        for relation in scene.wars[at].relations {
+            let life = own_lives[relation.to_u64()]
+            if named.get_cloned(life) is .Some(war) { counts.insert(war, (counts.get_cloned(war) ?? 0) + 1) }
+        }
+        for war in counts.keys_view() { shared.push((counts.get_cloned(war) ?? 0, at, war)) }
+    }
+    shared.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    let ids: Vec<Option<WarId>> = [Option<WarId>.None for _ in scene.wars]
+    let taken: Set<WarId> = Set.new()
+    for one in shared { if ids[one.1] is .None && taken.insert(one.2) { ids[one.1] = .Some(one.2) } }
+    let born: u32 = 0
+    for at in 0..scene.wars.len() {
+        if ids[at] is .None {
+            ids[at] = .Some(WarId { first_hour: hour, number: born })
+            born += 1
+        }
+        let war = Holds { oldest: scene.wars[at].oldest, war: .Own(ids[at] ?? WarId { first_hour: hour, number: 0 }) }
+        for relation in scene.wars[at].relations {
+            let key = (owner, own_lives[relation.to_u64()])
+            if key.1 == NOBODY { continue }
+            let is_known = if own.get_view(key) is .Some(held) { held.contains(war) } else { false }
+            if !is_known { own.push_entry(key, war) }
+        }
+    }
+}
+
+pub fn casualty_breakdown_reads() -> Vec<facts.kit.Field> {
+    let fields = war_labels_reads()
+    take_fields(mut fields, LIFETIME_FIELDS)
+    take_fields(mut fields, TOTAL_FIELDS)
+    fields
+}
