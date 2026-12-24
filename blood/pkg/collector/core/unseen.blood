@@ -20,8 +20,20 @@ priv struct Watched {
     ours: collector.hook.Stretch
 }
 
+/// Whether a thread sleeps, and in none of the hooked functions: whoever is in one has a way back into it on his stack. Such a thread
+/// isn't stopped and needn't answer. A graphics driver has dozens of them at the lowest priority, and on a full computer each waits
+/// seconds for the turn in which it could.
+priv fn sleeps_elsewhere(thread: u64, w: Watched) -> bool needs { Win, Core, collector.hook.Windows } {
+    let .Some(sleeper) = collector.hook.find_sleeper(thread, Win.id_of(thread)) else { return false }
+    if Core.walk_stack(thread) == 0 { return false }
+    let word: u64 = 0
+    while Core.walk_word(mut word) != 0 { if collector.hook.is_in(w.writers, word) || collector.hook.is_in(w.batch, word) { return false } }
+    collector.hook.sleeps_on(sleeper)
+}
+
 /// Looks at one thread. If its way out can't be told, every word on its stack may be a way back.
-priv fn look_at(thread: u64, w: Watched) -> Unseen needs { Win, Core } {
+priv fn look_at(thread: u64, w: Watched) -> Unseen needs { Win, Core, collector.hook.Windows } {
+    if sleeps_elsewhere(thread, w) { return Unseen { writer: false, batch: false } }
     if Core.walk(thread) == 0 {
         let is_there = Win.wait(thread, 0) != 0
         return Unseen { writer: is_there, batch: is_there }
@@ -58,17 +70,18 @@ priv fn look_at(thread: u64, w: Watched) -> Unseen needs { Win, Core } {
     found
 }
 
-priv const SUSPEND_AND_READ: u32 = 0x10004a
+/// To stop a thread, to raise it meanwhile, and to ask where it stands and how it fares.
+priv const LOOK_ACCESS: u32 = 0x10044a
 
 /// The handles of the threads that may run a hooked function unseen. Each step needs the handle of the one before.
-priv fn find_suspects(w: Watched) -> Vec<u64> needs { Win, Core } fails { Failure } {
+priv fn find_suspects(w: Watched) -> Vec<u64> needs { Win, Core, collector.hook.Windows } fails { Failure } {
     let suspects: Vec<u64> = []
     let own = Win.thread_id()
     let at: u64 = 0
     let is_suspect = false
     loop {
         let next: u64 = 0
-        let status = Win.next_thread(CURRENT_PROCESS, at, SUSPEND_AND_READ, 0, 0, mut next)
+        let status = Win.next_thread(CURRENT_PROCESS, at, LOOK_ACCESS, 0, 0, mut next)
         if at != 0 && !is_suspect { let _ = Win.close(at) }
         if status == NO_MORE_THREADS { return suspects }
         if status < 0 { fail Failure { why: "the game's threads can't be listed" } }
@@ -101,7 +114,7 @@ priv fn code_of_hooks(functions: Functions, hooks: [collector.hook.Hook], batch:
 /// Lets captures read once nobody runs a hooked writer unseen. A batch may last for ever: after `patience` it is enough
 /// that all others are out. Then the end of a batch is no boundary, and each capture holds the game straight after
 /// the hourly update.
-pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64, tells: bool) needs { Win, Core, engine.memory.Memory, std.sys.Clock } fails { Failure } {
+pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64, tells: bool) needs { Win, Core, engine.memory.Memory, std.sys.Clock, collector.hook.Windows } fails { Failure } {
     let functions = Functions.of(Win.module(0)) catch { Unreadable {} => fail Failure { why: "the game's table of functions is unreadable" } }
     let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
     let w = Watched { writers: code_of_hooks(functions, hooks, false, tells)?, batch: code_of_hooks(functions, hooks, true, tells)?, ours }
@@ -145,7 +158,7 @@ priv fn sees_batches() -> bool needs { Core } {
 }
 
 /// Between the first step and the last, as long as captures may not read.
-pub fn look_for_unseen(hooks: [collector.hook.Hook], module: u64) -> bool needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Clock } {
+pub fn look_for_unseen(hooks: [collector.hook.Hook], module: u64) -> bool needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Clock, collector.hook.Windows } {
     rehearse(.Runtime)
     prove(hooks, module, 100, false) catch {
         Failure { why } => {

@@ -20,6 +20,13 @@ and never below normal priority, where a full computer would starve them.
 Everything is built below Z4_WORK, or blood/build/Z4. HOI4_EXE adds the checks against the real game's file, which is only
 read, and RUST_CLI those with the command line of today's app.
 
+The scenarios `still-*` ask how long the game stands still for us (`host/still.cpp`). Their process has the threads of the real game's
+dump of 24 December: 48 of the graphics driver at the lowest priority, 30 of the game's pool, a dozen in other waits, two that never
+sleep. Another program gives the processor three times more to do than it can, for less than a minute; in `still-limited` a job forbids
+raising a thread as well. The beating heart in it is always the first to get a processor, so what it misses the whole game misses.
+`hooks many` places 170 hooks, as many as the finished collector will have, and beside it does what today's collector does, rebuilt
+from hook.rs and hook/shared.rs, for its DLL runs in nothing but the game.
+
 The game's own hooks, readers and recording take the place of the real ones (`dll/`), and so do the two files of the core that
 a test must have otherwise: where the sites lie, and the places where a test makes us fail. All else is what ships.
 """
@@ -53,7 +60,9 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
-    blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look""".split()
+    blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
+    still-late still-late-list still-woken still-full still-limited""".split()
+FILLS_THE_PROCESSOR = ("still-full", "still-limited")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
 SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "2"))
@@ -241,15 +250,18 @@ def judged(variant, scenario):
 
 
 def scenarios(variants, names):
+    """Plays the scenarios. Those that fill the processor on purpose come last and one at a time, so that no other starves beside
+    them."""
     jobs = [(variant, name) for name in names for variant in variants]
     jobs.sort(key=lambda job: job[1] not in ("repeat", "poor", "trap-steps", "crowded", "ending"))
     results, started = {}, time.monotonic()
-    with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-        for variant, name, lines in pool.map(lambda job: judged(*job), jobs):
-            results[variant, name] = lines
-            wrong = [line for line in lines if line.startswith(("FAIL", "INFO"))]
-            if any(line.startswith("FAIL") for line in wrong):
-                print(f"-- {variant} / {name}\n" + "\n".join(wrong), flush=True)
+    for filling in (False, True):
+        with concurrent.futures.ThreadPoolExecutor(1 if filling else SIDE_BY_SIDE) as pool:
+            for variant, name, lines in pool.map(lambda job: judged(*job), [job for job in jobs if (job[1] in FILLS_THE_PROCESSOR) == filling]):
+                results[variant, name] = lines
+                wrong = [line for line in lines if line.startswith(("FAIL", "INFO"))]
+                if any(line.startswith("FAIL") for line in wrong):
+                    print(f"-- {variant} / {name}\n" + "\n".join(wrong), flush=True)
     lines = [line for found in results.values() for line in found]
     for line in sorted({line for line in lines if line.startswith("NOT RUN")}):
         print(line)

@@ -8,7 +8,7 @@ Package {
         windows: Link {
             c_sources: [
                 "native/shells.c", "native/stubs.S", "native/threads.c", "native/gate.c", "native/cores.c", "native/marks.c", "native/ledger.c",
-                "native/files.c", "native/exceptions.c", "native/dll.c", "native/heap.c", "native/guard.c", "native/walk.c",
+                "native/files.c", "native/exceptions.c", "native/dll.c", "native/heap.c", "native/guard.c", "native/stand.c", "native/walk.c",
             ]
             c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-D_CRT_SECURE_NO_WARNINGS", "-Wall", "-Wextra", "-Werror"]
             libs: ["ntdll", "synchronization"]

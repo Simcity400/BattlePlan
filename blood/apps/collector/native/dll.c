@@ -83,14 +83,14 @@ static u32 step(u32 (*what)(void *), void *of) {
 extern u32 core_begin(u64 module, Hook *hooks, size_t count, u64 hook_bytes);
 extern u32 core_look_for_unseen(const Hook *hooks, size_t count, u64 module);
 extern u32 core_tell(u32 has_ended);
-extern u32 core_take_out(Hook *hooks, size_t count, u32 family);
+extern u32 core_take_out(Hook *hooks, size_t count, u32 turn);
 extern u32 core_write_end(void);
 extern u32 core_look_for_quiet(const Hook *hooks, size_t count, u64 module);
 extern u32 core_release(const Hook *hooks, size_t count);
 static u32 begins(void *module) { return core_begin((u64)module, hooks, HOOKS, sizeof *hooks); }
 static u32 looks_for_unseen(void *module) { return core_look_for_unseen(hooks, HOOKS, (u64)module); }
 static u32 tells(void *ended) { return core_tell(ended != NULL); }
-static u32 takes_out(void *family) { return core_take_out(hooks, HOOKS, (u32)(u64)family); }
+static u32 takes_out(void *turn) { return core_take_out(hooks, HOOKS, (u32)(u64)turn); }
 static u32 writes_end(void *unused) { (void)unused; return core_write_end(); }
 static u32 looks_for_quiet(void *module) { return core_look_for_quiet(hooks, HOOKS, (u64)module); }
 static u32 releases(void *unused) { (void)unused; return core_release(hooks, HOOKS); }
@@ -110,13 +110,9 @@ static void watch_over(HMODULE module) {
     }
 }
 
-static int has_duty(u32 family, u32 duty) {
-    Entry entry;
-    for (u32 i = 0; i < HOOKS; i++) { core_hook(i, &entry); if (entry.family == family && entry.duty == duty) return 1; }
-    return 0;
-}
-static int take_out(u32 family) {
-    int out = !stands[family] || step(takes_out, (void *)(u64)family);
+enum { THE_HOUR, MOST, WORLDS };
+static int take_out(u32 turn) {
+    int out = step(takes_out, (void *)(u64)turn);
     if (!out) stay("a hook can't be taken out of the game");
     return out;
 }
@@ -125,16 +121,18 @@ static void finish(HMODULE module) {
     static uint8_t error[600];
     u64 length = 0;
     Account account;
+    void core_walk_ends(void);
+    core_walk_ends();
     core_phase = P_TEARDOWN;
     core_step("detach_requested", NULL, -1);
-    core_step("hourly_restored", NULL, take_out(FAMILY_hours));
+    core_step("hourly_restored", NULL, take_out(THE_HOUR));
     for (u64 until = GetTickCount64() + 1000; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off() && GetTickCount64() < until;) Sleep(1);
     core_step("final_hour_read", NULL, !core_unread());
     core_reader_stop();
     core_close();
     core_step("acquisitions_quiet", NULL, -1);
-    int all = 1;
-    for (u32 last = 0; last < 2; last++) for (u32 family = FAMILIES; family-- > 0;) if (family != FAMILY_hours && has_duty(family, VOIDS) == (int)last) all &= take_out(family);
+    int all = take_out(MOST);
+    all &= take_out(WORLDS);
     core_exceptions_leave();
     core_step(all && !*stays ? "restored" : "restoration_refused", NULL, -1);
     core_spool_finish();

@@ -76,6 +76,7 @@ void unwind_every_step(Dll &dll);
 void keep_every_register(Dll &dll, bool old_cpu);
 void publish_under_load(Dll &dll);
 void inject_failures(Dll &dll);
+void place_many(Dll &dll);
 
 void *replace_import(HMODULE module, const char *name, void *with);
 template <class F> struct Import {

@@ -82,5 +82,6 @@ int main(int argc, char **argv) {
     if (what == "publish") publish_under_load(dll);
     if (what == "crash") throw_without_unwind_data(dll);
     if (what == "failures") inject_failures(dll);
+    if (what == "many") place_many(dll);
     return failures != 0;
 }

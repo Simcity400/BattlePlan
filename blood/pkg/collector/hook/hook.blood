@@ -206,7 +206,7 @@ priv fn build(kind: Kind, site: u64, code: [u8; 16], checked: u64, landing: Land
 priv fn drop_bridge(bridge: u64) needs { Windows } { if bridge != 0 { drop_code(bridge, bridge + TAP_TABLE) } }
 
 /// What the C side and Windows do for this folder. Whoever places hooks provides it.
-pub bundle Machinery = { Windows, Guard, Observers }
+pub bundle Machinery = { Windows, Guard, Stand, Observers }
 
 /// What the callback calls to run the function as if nothing were hooked.
 pub fn Hook.callable(h: Hook) -> u64 {

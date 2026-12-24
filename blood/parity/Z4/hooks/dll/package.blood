@@ -5,7 +5,7 @@ Package {
     ffi: Ffi {
         symbols: ["hooks_*", "core_occupied", "core_family_inside"]
         windows: Link {
-            c_sources: ["native/shells.c", "native/guard.c", "native/stubs.S"]
+            c_sources: ["native/shells.c", "native/guard.c", "native/stand.c", "native/stubs.S"]
             c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-Wall", "-Wextra", "-Werror"]
             libs: ["ntdll"]
         }

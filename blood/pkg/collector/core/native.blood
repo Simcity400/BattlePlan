@@ -79,6 +79,7 @@ pub struct Entry {
 priv const NO_ENTRY: Entry = Entry { entry: 0, site: 0, family: 0, marks: 0, duty: 0, kind: 0 }
 pub const WRITES: u32 = 1
 pub const BATCH: u32 = 3
+priv const HOUR: u32 = 5
 pub const VOIDS: u32 = 17
 
 /// The hooked calls of one family. `inside` includes the escaped ones, whose threads still run.
@@ -210,6 +211,8 @@ pub shareable extern service Core {
     priv fn walk_out() -> u32 = "core_walk_out"
     priv fn walk_word(mut word: u64) -> u32 = "core_walk_word"
     priv fn walk_ends() = "core_walk_ends"
+    /// Copies all of the stack of a thread that sleeps, without stopping it, for `walk_word`. 0 when it can't be read.
+    priv fn walk_stack(thread: u64) -> u32 = "core_walk_stack"
     priv fn spool_start() -> u32 = "core_spool_start"
     priv fn marks_open(table: u32, rows: u64) -> u32 = "core_marks_open"
     priv fn marks_take(table: u32, mut words: [u64]) -> u32 = "core_marks_take"

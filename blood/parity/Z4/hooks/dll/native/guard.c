@@ -1,26 +1,27 @@
+#include "stand.h"
 #include <stddef.h>
-#include <stdint.h>
-#include <windows.h>
+#include <stdlib.h>
 
 typedef struct Hook Hook;
+typedef struct Group Group;
 typedef struct Stretch Stretch;
-typedef struct Thread { uint64_t handle, ip, sp; uint32_t id; int32_t priority; uint8_t held, raised; } Thread;
+typedef struct Thread Thread;
 typedef struct Round { uint32_t purpose, windows_error; uint64_t threads; } Round;
-enum { TRAPPED = 6 };
+enum { FAILED = 4, TRAPPED = 6 };
 
-extern uint32_t hooks_held(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round);
+extern uint32_t hooks_held(Hook *hooks, size_t count, Group *groups, size_t families, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round);
 extern int blood_cdylib_last_trap(void);
 
-uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round) {
-    uint32_t outcome = hooks_held(hooks, count, code, stretches, threads, room, round);
-    if (!blood_cdylib_last_trap()) return outcome;
-    for (size_t i = round->threads; i-- > 0;) {
-        HANDLE handle = (HANDLE)threads[i].handle;
-        if (threads[i].raised) SetThreadPriority(handle, threads[i].priority);
-        if (threads[i].held) ResumeThread(handle);
-    }
-    return TRAPPED;
+uint32_t hooks_guarded(Hook *hooks, size_t count, Group *groups, size_t families, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round) {
+    if (!hooks_stand_begins()) return FAILED;
+    uint32_t outcome = hooks_held(hooks, count, groups, families, code, stretches, threads, room, round);
+    int trapped = blood_cdylib_last_trap();
+    hooks_all_go();
+    hooks_stand_ends();
+    return trapped ? TRAPPED : outcome;
 }
 
+void *hooks_zeroed(size_t size) { return calloc(1, size); }
+void hooks_free(void *block) { free(block); }
 uint32_t core_occupied(void) { return 0; }
 uint32_t core_family_inside(uint64_t owner) { (void)owner; return 0; }

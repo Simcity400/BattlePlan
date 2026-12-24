@@ -7,6 +7,8 @@ priv const RELEASE: u32 = 0x8000
 priv const READ_WRITE: u32 = 0x04
 priv const EXECUTE_READ: u32 = 0x20
 priv const EXECUTE_READ_WRITE: u32 = 0x40
+/// What Windows calls a page of a program that was made writable, until somebody writes to it.
+priv const EXECUTE_WRITE_COPY: u32 = 0x80
 priv const SHADOW_STACK_POLICY: u32 = 15
 priv const CURRENT_PROCESS: u64 = 0xffff_ffff_ffff_ffff
 priv const CURRENT_THREAD: u64 = 0xffff_ffff_ffff_fffe
@@ -27,13 +29,13 @@ pub extern service Windows {
     priv fn thread_id() -> u32 = "GetCurrentThreadId";
     priv fn next_thread(process: u64, thread: u64, access: u32, attributes: u32, flags: u32, mut next: u64) -> i32 = "NtGetNextThread";
     priv fn id_of(thread: u64) -> u32 = "GetThreadId";
-    priv fn suspend(thread: u64) -> u32 = "SuspendThread";
-    priv fn resume(thread: u64) -> u32 = "ResumeThread";
     priv fn context(thread: u64, mut context: Context) -> i32 = "GetThreadContext";
     priv fn priority(thread: u64) -> i32 = "GetThreadPriority";
     priv fn set_priority(thread: u64, priority: i32) -> i32 = "SetThreadPriority";
     priv fn wait(handle: u64, milliseconds: u32) -> u32 = "WaitForSingleObject";
     priv fn close(handle: u64) -> i32 = "CloseHandle";
+    priv fn scheduled(thread: u64, class: i32, mut out: Scheduled, size: u32, written: u64) -> i32 = "NtQueryInformationThread";
+    priv fn cycles(thread: u64, mut cycles: u64) -> i32 = "QueryThreadCycleTime";
 }
 
 priv fn refused_by_windows(what: str) -> Refused needs { Windows } { Refused { why: "$what: Windows error ${Windows.last_error()}" } }

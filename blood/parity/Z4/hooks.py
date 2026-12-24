@@ -15,7 +15,7 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent / "hooks"
 ROOT = HERE.parents[3]
-TESTS = "bytes kinds throw wide unwind registers publish failures crash".split()
+TESTS = "bytes kinds throw wide unwind registers publish failures many crash".split()
 BROKEN = {
     "instructions.blood": ("bytes", "moving a return that drops arguments", "'R' => 2", "'R' => 1"),
     "relocation.blood": ("bytes", "moving a jump:", ".Jump(distance) => push_jump(mut code, m.target(end, distance)?)", ".Jump(distance) => push_jump(mut code, m.target(end, distance + 1)?)"),
@@ -28,8 +28,12 @@ CLANG = ["--target=x86_64-pc-windows-msvc"]
 
 def stage(run, to):
     run.stage("ship", to)
+    native = to / "apps" / "collector" / "native"
+    kept = {name: (native / name).read_bytes() for name in ("stand.c", "stand.h")}
     shutil.rmtree(to / "apps")
     shutil.copytree(HERE / "dll", to / "apps" / "hooks_proof")
+    for name, text in kept.items():
+        (to / "apps" / "hooks_proof" / "native" / name).write_bytes(text)
     hook = to / "pkg" / "collector" / "hook"
     shutil.move(to / "apps" / "hooks_proof" / "reveal.blood", hook)
     held = "    let found = hold_everyone(mut threads, mut round)\n"
@@ -113,6 +117,9 @@ def everything(run, variants=("normal", "generic"), tests=TESTS):
         for name, lines in pool.map(lambda job: play(run, work, *job), [(variant, test) for test in tests for variant in variants]):
             for word in counted:
                 counted[word] += sum(line.startswith(word) for line in lines)
+            for line in lines:
+                if line.startswith("TIME"):
+                    print(f"hooks, {name}: {line}", flush=True)
             if wrong := [line for line in lines if line.startswith(("FAIL", "NOT RUN"))]:
                 print(f"-- hooks, {name}\n" + "\n".join(wrong[:20]), flush=True)
     print(f"hooks: {counted['PASS']} PASS, {counted['FAIL']} FAIL, {counted['NOT RUN']} NOT RUN", flush=True)

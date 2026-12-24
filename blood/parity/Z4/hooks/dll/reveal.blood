@@ -6,12 +6,15 @@ priv const ON_PURPOSE: u32 = 0x7a7a_7a7a
 priv fn trap_if_asked(round: Round) { if round.windows_error == ON_PURPOSE { past_the_end([]) } }
 priv fn past_the_end(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
 
-/// As `swap_family`, and says what Windows said.
+/// One try with one family, and what Windows said.
 pub fn swap_and_tell(mut hooks: [Hook], publish: bool, traps: bool, mut windows_error: u32) -> Outcome needs { Machinery } {
     let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: if traps { ON_PURPOSE } else { 0 }, threads: 0 }
-    let outcome = swap_in(mut hooks, mut round)
+    let groups = [Group.of(0, hooks.len(), false)]
+    let crowd = Crowd.new()
+    swap_in(mut hooks, mut groups, mut crowd, mut round)
+    crowd.leave()
     windows_error = round.windows_error
-    outcome
+    groups[0].outcome
 }
 
 /// The length of the first instruction.

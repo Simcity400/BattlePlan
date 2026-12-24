@@ -170,6 +170,11 @@ def short(work, profiles):
     yield "an hour that is missing when the game quits fails B6", run.code == 1 and re.search(r"FAIL each of the \d+ hours until then", run.text) is not None, run
 
 
+def stands(work, profiles):
+    run = Played(work, profiles, "B3", fault="stands")
+    yield "a game that stands still for seconds fails the step", run.code == 1 and "FAIL the game stood still while we placed the hooks for 4000.00 ms" in run.text, run
+
+
 def silent(work, profiles):
     run = Played(work, profiles, "B8", fault="silent")
     yield "a trap that the status doesn't tell of fails B8", run.code == 1 and "FAIL so does the status" in run.text, run
@@ -232,7 +237,11 @@ BROKEN = {
     "ends-it-at-once": (crash, "a crash a second after the last step is noticed", "the game is ended as soon as the last check is through",
         "        self.play(6)\n        until = time.monotonic() + 7\n", "        return\n        until = 0\n"),
     "leaves-the-game-alone": (killed, "a script that is killed takes the game", "the job doesn't end what is in it",
-        "priority=0x20, kill_on_close=True)", "priority=0x20, kill_on_close=False)"),
+        "KILL_ON_JOB_CLOSE = 0x2000\n", "KILL_ON_JOB_CLOSE = 0\n"),
+    "holds-the-game-down": (look_only_once, "is not asked again", "the game lies in a job that limits its priority class again",
+        "        self.job = ends_with_us()\n", "        self.job = machine.OwnedJob()\n        self.job.configure(affinity=None, priority=0x20, kill_on_close=True)\n"),
+    "asks-not-how-long": (stands, "a game that stands still for seconds fails", "nobody looks how long the game stood",
+        "        self.expect(longest <= LONGEST_STOP_US, ", "        self.expect(longest <= LONGEST_STOP_US * 1000, "),
     "counts-hours-only": (short, "an hour that is missing when the game quits fails B6", "a day of hours is good enough when the game quits",
         "        self.expect(not wrong and len([frame for frame in frames if not frame[\"loaded\"]]) == last - first, ", "        self.expect(len(frames) >= DAY - 1, "),
     "asks-no-status": (silent, "a trap that the status doesn't tell of fails B8", "a status without an error is good enough",
@@ -275,7 +284,7 @@ def control(name, work, profiles):
     return f"{'PASS' if hit else 'FAIL'} control {name}: {broken}; {case.__name__} {'fails' if hit else 'does not notice'}: {failed}"
 
 
-CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
+CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
 
 
 def main(words):

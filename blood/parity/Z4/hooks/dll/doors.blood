@@ -31,7 +31,7 @@ pub fn add(family: u64, kind: u32, site: u64, code: [u8], landing: collector.hoo
     try {
         if code.len() > 16 { fail collector.hook.Refused { why: "a hook needs 5 to 16 checked bytes" } }
         let _ = std.slice.copy_bytes(mut original[..code.len()], code)
-        let hook = provide { std.Unsafe, collector.hook.Windows, collector.hook.Observers, collector.hook.Guard } { collector.hook.place(collector.hook.kind_of(kind)?, site, original, code.len(), landing)? }
+        let hook = provide { std.Unsafe, collector.hook.Windows, collector.hook.Observers, collector.hook.Guard, collector.hook.Stand } { collector.hook.place(collector.hook.kind_of(kind)?, site, original, code.len(), landing)? }
         placed = Placed { callable: hook.callable(), page: hook.code().begin, bridge: hook.bridge().begin }
         let owner = std.hot.box_take<Family>(family)
         owner.hooks.push(move hook)
@@ -52,15 +52,15 @@ pub enum Change { Restore, Publish, PublishAndTrap }
 
 @export("hooks_swap")
 pub fn swap_for_host(family: u64, change: Change, mut windows_error: u32) -> collector.hook.Outcome {
-    provide { collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } {
+    provide { collector.hook.Windows, collector.hook.Guard, collector.hook.Stand, collector.hook.Observers } {
         std.hot.with_box_mut<Family, collector.hook.Outcome>(family) { mut f => collector.hook.swap_and_tell(mut f.hooks, change != .Restore, change == .PublishAndTrap, mut windows_error) }
     }
 }
 
 /// While every other thread of the process stands still. `guard.c` starts them again if this traps.
 @export("hooks_held")
-pub fn act_held(mut hooks: [collector.hook.Hook], code: [collector.hook.Stretch], mut threads: [collector.hook.Thread], mut round: collector.hook.Round) -> collector.hook.Outcome {
-    provide { std.Unsafe, collector.hook.Windows, collector.hook.Passages } { collector.hook.act_held(mut hooks, code, mut threads, mut round) }
+pub fn act_held(mut hooks: [collector.hook.Hook], mut groups: [collector.hook.Group], code: [collector.hook.Stretch], mut threads: [collector.hook.Thread], mut round: collector.hook.Round) -> collector.hook.Outcome {
+    provide { std.Unsafe, collector.hook.Windows, collector.hook.Passages, collector.hook.Stand } { collector.hook.act_held(mut hooks, mut groups, code, mut threads, mut round) }
 }
 
 /// Frees the family. Answers how many hooks still own their site and so keep their memory.
@@ -68,7 +68,7 @@ pub fn act_held(mut hooks: [collector.hook.Hook], code: [collector.hook.Stretch]
 pub fn close(family: u64) -> u64 {
     let Family { hooks } = std.hot.box_into_inner<Family>(family)
     let kept: u64 = 0
-    provide { collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } { for h in hooks { if !h.remove() { kept += 1 } } }
+    provide { collector.hook.Windows, collector.hook.Guard, collector.hook.Stand, collector.hook.Observers } { for h in hooks { if !h.remove() { kept += 1 } } }
     kept
 }
 

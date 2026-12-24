@@ -20,6 +20,9 @@ void check_left(const Recorder &r, const char *error, const char *batches) {
     std::string status = r.status(), why = r.file(L"bin\\collector.error.txt");
     check(!GetModuleHandleW((r.bin + L"\\collector.dll").c_str()) && r.file(L"bin\\collector.resident.txt").empty(), "the DLL has left the game");
     check(original.same(), "the game has its own code back");
+    bool closed = true;
+    for (const void *place : places) { MEMORY_BASIC_INFORMATION page{}; closed &= VirtualQuery(place, &page, sizeof page) && page.Protect == PAGE_EXECUTE_READ; }
+    check(closed, "each page of its code is closed again");
     check(has(status, "\"state\":\"detached\"") && has(status, (std::string("\"batch_publication\":\"") + batches + "\"").c_str()), "the last status says detached, and that batches were %s", batches);
     if (!error) check(why.empty() && has(status, "\"drain_complete\":true") && has(status, "\"error\":null"), "no error is reported");
     check(WaitForSingleObject(r.idle, 0) == WAIT_OBJECT_0, "the recorder's idle event is set");
@@ -177,7 +180,7 @@ static void trap_steps() {
         }
         if (!told || !out || !right || steps == 99) { printf("INFO step %lld: '%s' %s\n", (long long)steps + 1, error.c_str(), status.c_str()); break; }
     }
-    check(told && steps >= FAMILIES * 2, "after a trap in any of the thread's %lld steps `done` comes, and the last status and the error file name the trap", (long long)steps);
+    check(told && steps >= FAMILIES + TURNS, "after a trap in any of the thread's %lld steps `done` comes, and the last status and the error file name the trap", (long long)steps);
     check(out, "each time the game has its own code back, the DLL is gone and the replay folder is free");
     check(right && recorded > 0, "each time the recording is right, and has its end if it had begun: %zu hours in all", recorded);
     check(again && steps < 99, "the next session, without a trap, ends without an error");
@@ -1159,13 +1162,14 @@ static LONG WINAPI crashed(EXCEPTION_POINTERS *what) {
 int wmain(int argc, wchar_t **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && !wcscmp(argv[1], L"inject")) return serve_injections((DWORD)_wtoi(argv[2]));
+    if (argc == 3 && !wcscmp(argv[1], L"burn")) return burn((DWORD)_wtoi(argv[2]));
     if (argc < 4) return 2;
     SetUnhandledExceptionFilter(crashed);
     dll = argv[1];
     folder = argv[2];
     std::wstring what = argv[3];
     std::thread([patience = argc > 4 ? _wtoi(argv[4]) : 300] { Sleep(patience * 1000); printf("FAIL it hangs\n"); ExitProcess(124); }).detach();
-    for (auto &s : more_scenarios) if (what == s.name) { s.run(); printf("END of %ls\n", s.name); return failures != 0; }
+    for (auto *some : {&more_scenarios, &still_scenarios}) for (auto &s : *some) if (what == s.name) { s.run(); printf("END of %ls\n", s.name); return failures != 0; }
     const Scenario all[] = {
         {L"play", play}, {L"held", held}, {L"unproved", unproved}, {L"passing", passing}, {L"parked", parked}, {L"ending", ending},
         {L"repeat", repeat}, {L"refuse", refuse}, {L"unreadable", unreadable}, {L"quit", quit}, {L"after-quit", after_quit},

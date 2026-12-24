@@ -30,12 +30,22 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
         if bridge.end != 0 { ours.push(bridge) }
     }
     let until = Win.milliseconds() + PATIENCE_MS
+    let crowd = collector.hook.Crowd.new()
+    let why = wait_for_quiet(ours, until, mut crowd)
+    crowd.leave()
+    if why is .Some(_) { return why }
+    if threads_started_in(image) { .Some("threads of the collector are still running") } else { .None }
+}
+
+/// `.None` once nobody is in `ours`.
+priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, until: u64, mut crowd: collector.hook.Crowd) -> Option<str> needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
     loop {
         // Looking stops the whole game, so only when it may help, and never again after a mistake of ours in the middle of it.
         if Core.occupied() == 0 {
-            let seen = collector.hook.look_around(ours.clone())
-            if seen == .Done { break }
+            let seen = collector.hook.look_around(ours.clone(), mut crowd)
+            if seen == .Done { return .None }
             if seen == .Trapped { return .Some("the look at where the game's threads stand trapped") }
+            let_run()
         }
         let calls = traffic()
         let running = calls.inside.saturating_sub(calls.escaped)
@@ -46,7 +56,6 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
         }
         pause(1)
     }
-    if threads_started_in(image) { .Some("threads of the collector are still running") } else { .None }
 }
 
 priv const QUERY_AND_WAIT: u32 = 0x100040

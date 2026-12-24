@@ -83,6 +83,35 @@ class Stop(Exception):
     """A stop rule. Look first; don't try again."""
 
 
+def ends_with_us():
+    """A Windows job that ends all that is in it when this script ends, and limits nothing. `OwnedJob.configure` always limits the
+    priority class as well, and then SetThreadPriority says yes to every thread in it and does nothing. No user's game is like that,
+    and on a full computer a stop of its threads took 13 seconds instead of 2 ms (the run of 24 December)."""
+    job, limits = machine.OwnedJob(), machine.ExtendedJobLimits()
+    limits.basic.flags = KILL_ON_JOB_CLOSE
+    machine.checked(job.k.SetInformationJobObject(job.handle, 9, c.byref(limits), c.sizeof(limits)))
+    return job
+
+
+KILL_ON_JOB_CLOSE = 0x2000
+RAISES = """import ctypes
+k = ctypes.WinDLL("kernel32")
+k.GetCurrentThread.restype = ctypes.c_void_p
+own = ctypes.c_void_p(k.GetCurrentThread())
+k.SetThreadPriority(own, 15)
+print(k.GetThreadPriority(own))"""
+LONGEST_STOP_US = 46_875
+
+
+def stops(progress, what):
+    """What the collector says of its stops of the game: how many there were, their time in all and the longest, in microseconds, and
+    how many were let go unfinished. A stop may take two ticks of the clock, and one more passes before Windows notices that they are
+    over: that is LONGEST_STOP_US."""
+    found = re.findall(rf" {what} stops=(\d+) total_us=(\d+) longest_us=(\d+) let_go=(\d+)$", progress, re.M)
+    counts = [tuple(map(int, one)) for one in found]
+    return (sum(one[0] for one in counts), sum(one[1] for one in counts), max(one[2] for one in counts), sum(one[3] for one in counts)) if counts else None
+
+
 class Module(c.Structure):
     _fields_ = [("size", w.DWORD), ("module", w.DWORD), ("process", w.DWORD), ("a", w.DWORD), ("b", w.DWORD), ("base", c.c_void_p),
                 ("bytes", w.DWORD), ("handle", w.HMODULE), ("name", w.WCHAR * 256), ("path", w.WCHAR * 260)]
@@ -364,8 +393,7 @@ class Run:
         self.result, self.sessions, self.bad, self.not_shown = self.out / "result.txt", 0, 0, []
         self.game = self.clock = self.recorder = self.profile = self.first_paused = None
         self.kept, self.known, self.intruder = {}, {}, None
-        self.job = machine.OwnedJob()
-        self.job.configure(affinity=None, priority=0x20, kill_on_close=True)
+        self.job = ends_with_us()
         self.late = False
         self.watchdog = threading.Timer(asked.limit * 60, self.give_up)
         self.watchdog.daemon = True
@@ -444,9 +472,12 @@ class Run:
             shutil.copy(save, saves)
 
     def launch(self):
-        """A new game, straight into the save, paused."""
+        """A new game, straight into the save, paused. Before that a program of its own, beside the game in the same jobs, tries whether a
+        thread can be raised there."""
         self.go_on()
         self.alone()
+        raised = self.ask_program(sys.executable, "-c", RAISES)[1].strip()
+        self.expect(raised == "15", f"a thread beside the game can be raised, as on a user's computer: {raised}", stop=True)
         self.stage()
         self.crashes = set((self.profile / "crashes").glob("*"))
         said = self.powershell("smoke.ps1", "-Action", "Launch", "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-ContinueLastSave",
@@ -690,6 +721,14 @@ class Run:
     def detach(self, flavour="ship"):
         self.ask_program(self.cli(flavour), "dev", "detach", "--out", self.folder, timeout=60)
 
+    def stood(self, what, words):
+        """How long the game stood still for us. Nothing that a user would notice."""
+        if not (said := stops(self.told("progress"), what)):
+            self.expect(False, f"the collector says how long the game stood {words}")
+            return
+        count, total, longest, let_go = said
+        self.expect(longest <= LONGEST_STOP_US, f"the game stood still {words} for {longest / 1000:.2f} ms at the longest, {total / 1000:.2f} ms in all, in {count} stops, {let_go} of them let go unfinished")
+
     def left(self, complains=False):
         """The recorder has ended, our DLL is gone, and the game has all of its own code back."""
         self.wait(lambda: self.recorder.poll() is not None, 180, "the recorder has ended behind the collector")
@@ -701,6 +740,8 @@ class Run:
             said = [issue for issue in completed.get("issues", ["no completed.json"]) if NO_JOURNAL not in issue]
             self.expect(status.get("state") == "detached" and status.get("drain_complete") and not said, f"detached, and today's recorder misses only its journal: {said or status.get('state')}")
         self.expect("collector may still be loaded" not in self.log(), "the recorder saw it leave too")
+        if " hooks_taken_out " in self.told("progress"):
+            self.stood("hooks_taken_out", "while we took the hooks out")
         at = dict(reversed(line.split(" ", 1)) for line in self.told("progress").splitlines())
         if "ready" in at and "done" in at:
             self.say(f"INFO attach {int(at['ready']) - int(at['attach_started'])} ms, detach {int(at['done']) - int(at['detach_requested'])} ms")
@@ -712,6 +753,7 @@ class Run:
 
     def hooked(self, flavour):
         """While the hooks stand, exactly their places differ."""
+        self.stood("hooks_placed", "while we placed the hooks")
         wanted = 2 if flavour == "few" else len(self.sites)
         places = [at for at, _ in changes(self.code, self.game.code())]
         known = {place for place in self.sites.values()}
@@ -1016,6 +1058,7 @@ def check(_=None):
         ("a game that quit may leave it without its end", cut_off(*small_records(packed(frame(1), frame(2))), 2) == []),
         ("but with every hour until then", all(cut_off(*small_records(packed(*made)), 4) != [] for made in ((frame(1), frame(2), frame(3)), (frame(1), frame(3), frame(4)), (frame(1), frame(4, lost=2)), (frame(1), frame(1), frame(2), frame(3), frame(4)), ()))),
         ("a record that was cut off is no hour", len(small_records(good[:-60])[0]) < 4),
+        ("the stops of the game are added up", stops("5 hooks_placed stops=2 total_us=900 longest_us=700 let_go=1\n9 hooks_placed stops=1 total_us=300 longest_us=800 let_go=0\n", "hooks_placed") == (3, 1200, 800, 1) and stops("5 ready\n", "hooks_placed") is None),
         ("the date of an hour", date_of(60791051) == "1939.8.14.12" and date_of(60791076) == "1939.8.15.13"),
         ("changed code is found by its place", changes({4096: bytes(9000)}, {4096: bytes(5000) + b"\1\1\0\0\1" + bytes(3995)}) == [(9096, 5)] and changes({0: bytes(8)}, {0: bytes(8)}) == []),
     ]

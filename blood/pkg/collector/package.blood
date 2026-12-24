@@ -10,7 +10,7 @@ Package {
             "VirtualAlloc", "VirtualFree", "VirtualProtect", "FlushInstructionCache", "GetLastError", "SetLastError",
             "RtlAddFunctionTable", "RtlDeleteFunctionTable", "GetProcessMitigationPolicy",
             "GetCurrentThreadId", "GetThreadId", "NtGetNextThread", "NtQueryInformationThread",
-            "SuspendThread", "ResumeThread", "GetThreadContext", "GetThreadPriority", "SetThreadPriority",
+            "QueryThreadCycleTime", "GetThreadContext", "GetThreadPriority", "SetThreadPriority",
             "WaitForSingleObject", "CloseHandle", "GetTickCount64",
             "GetModuleFileNameW", "GetModuleHandleW", "GetProcAddress", "GetCurrentProcessId", "GetProcessTimes", "QueryPerformanceFrequency",
             "CreateMutexW", "CreateEventW", "SetEvent", "CreateFileW", "SetFilePointerEx", "SetEndOfFile",

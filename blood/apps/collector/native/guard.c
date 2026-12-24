@@ -1,15 +1,15 @@
+#include "stand.h"
 #include <stdatomic.h>
 #include <stddef.h>
-#include <stdint.h>
-#include <windows.h>
 
 typedef struct Hook Hook;
+typedef struct Group Group;
 typedef struct Stretch Stretch;
-typedef struct Thread { uint64_t handle, ip, sp; uint32_t id; int32_t priority; uint8_t held, raised; } Thread;
+typedef struct Thread Thread;
 typedef struct Round { uint32_t purpose, windows_error; uint64_t threads; } Round;
-enum { TRAPPED = 6 };
+enum { FAILED = 4, TRAPPED = 6 };
 
-extern uint32_t hooks_held(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round);
+extern uint32_t hooks_held(Hook *hooks, size_t count, Group *groups, size_t families, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round);
 extern int blood_cdylib_last_trap(void);
 extern const char *blood_last_trap_msg(void);
 extern void core_gate_take(void), core_gate_give(void);
@@ -18,31 +18,32 @@ extern __declspec(noreturn) void core_give_up(uint64_t *anchor);
 extern int core_stop(uint32_t cause, const char *what, const char *text);
 extern void core_stay(const uint8_t *text, size_t length);
 extern void core_panicked(const char *what, const char *text);
+extern void *core_zeroed(size_t size);
+extern void core_free(void *block);
+void *hooks_zeroed(size_t size) { return core_zeroed(size); }
+void hooks_free(void *block) { core_free(block); }
 
 __declspec(thread) uint64_t core_anchor;
 _Atomic(uint32_t) core_gone;
 
-static void let_go(Thread *thread) {
-    HANDLE handle = (HANDLE)thread->handle;
-    if (thread->raised) SetThreadPriority(handle, thread->priority);
-    if (thread->held) ResumeThread(handle);
-}
-
-typedef struct Held { Hook *hooks; size_t count; const Stretch *code; size_t stretches; Thread *threads; size_t room; Round *round; uint32_t outcome; } Held;
+typedef struct Held { Hook *hooks; size_t count; Group *groups; size_t families; const Stretch *code; size_t stretches; Thread *threads; size_t room; Round *round; uint32_t outcome; } Held;
 static uint32_t held(void *of) {
     Held *h = of;
-    h->outcome = hooks_held(h->hooks, h->count, h->code, h->stretches, h->threads, h->room, h->round);
+    h->outcome = hooks_held(h->hooks, h->count, h->groups, h->families, h->code, h->stretches, h->threads, h->room, h->round);
     return !blood_cdylib_last_trap();
 }
-uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round) {
-    Held h = {hooks, count, code, stretches, threads, room, round, TRAPPED};
+uint32_t hooks_guarded(Hook *hooks, size_t count, Group *groups, size_t families, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round) {
+    Held h = {hooks, count, groups, families, code, stretches, threads, room, round, FAILED};
+    if (!hooks_stand_begins()) { round->windows_error = GetLastError(); return FAILED; }
     core_gate_take();
-    if (!core_ask(held, &h, &core_anchor)) {
-        for (size_t i = round->threads; i-- > 0;) let_go(&threads[i]);
+    uint32_t came_back = core_ask(held, &h, &core_anchor);
+    hooks_all_go();
+    if (!came_back) {
         core_panicked("while the game stood still", blood_last_trap_msg());
         h.outcome = TRAPPED;
     }
     core_gate_give();
+    hooks_stand_ends();
     return h.outcome;
 }
 

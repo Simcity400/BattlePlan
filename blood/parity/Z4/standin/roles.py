@@ -144,6 +144,7 @@ def dev_record(words):
     hooked = list(found.values())[-2:] if flavour == "few" else list(found.values())
     poke(running, hooked, 0xE9)
     session.status(state="recording")
+    session.step(f"hooks_placed stops=1 total_us=400 longest_us={4_000_000 if FAULT == 'stands' else 400} let_go=0")
     session.step("ready")
     made, worlds, ended, moved, known, last, first = [record(struct.pack("<IQ", 1, 9))], 1, 0, 0, None, 0, standin.hour
     trapped = False
@@ -177,6 +178,7 @@ def dev_record(words):
         return 0
     why = "hourly: trap: index out of bounds"
     session.step("detach_requested")
+    session.step("hooks_taken_out stops=1 total_us=300 longest_us=300 let_go=0")
     if trapped:
         session.write("bin/collector.error.txt", why)
     session.step("done")

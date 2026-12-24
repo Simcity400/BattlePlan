@@ -22,8 +22,9 @@ static void act_out(Mood &mood, int64_t token) {
     if (now == RAISE) RaiseException(RAISED, 0, 0, nullptr);
 }
 #define GAME __attribute__((noinline))
+#define ALONE(name) __declspec(code_seg(name)) GAME
 
-GAME uint64_t game_batch(Commands *commands) {
+ALONE("batch") uint64_t game_batch(Commands *commands) {
     Cleanup cleanup;
     commands->run();
     act_out(batch_mood, 1);
@@ -63,7 +64,7 @@ GAME Country *game_grant(World *world, int64_t amount) {
 }
 GAME void game_levy(World *world, int64_t amount) { for (uint32_t row = 0; row < world->count; row += 100) game_add_stock(&world->countries[row], amount, 10); }
 GAME void game_rename(Country *country, const char *name, uint64_t length) { memcpy(country->rest, name, length < sizeof country->rest ? length : sizeof country->rest); }
-GAME double game_strike(uint32_t thread, uint64_t serial, double damage, float accuracy, int32_t shift, uint64_t five, uint64_t six) {
+ALONE("strike") double game_strike(uint32_t thread, uint64_t serial, double damage, float accuracy, int32_t shift, uint64_t five, uint64_t six) {
     Cleanup cleanup;
     return damage * accuracy + shift + (double)(five + six) + (double)serial + thread;
 }

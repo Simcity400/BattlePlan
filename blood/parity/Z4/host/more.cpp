@@ -314,6 +314,15 @@ static void busy_family() {
     SetThreadContext(thread, &here);
     check(r.attach(), "ready although a thread stands in the way of one hook");
     check(original.same(FORECAST) && !original.same(STRIKE) && has(r.status(), "\"family\":\"forecasts\",\"site\":\"forecast\",\"stage\":\"publication\",\"cause\":\"the hooks can't be placed: a thread stayed in the way\""), "its family stays out by name, the others stand");
+    std::string progress = r.file(L"progress");
+    size_t first = progress.find(" install "), placed = progress.find("hooks_placed stops=");
+    unsigned long long stops = 0, stood = 0, began = 0, ended = 0;
+    if (first != std::string::npos && placed != std::string::npos) {
+        sscanf(progress.c_str() + placed, "hooks_placed stops=%llu total_us=%llu", &stops, &stood);
+        began = strtoull(progress.c_str() + progress.rfind('\n', first) + 1, nullptr, 10);
+        ended = strtoull(progress.c_str() + progress.rfind('\n', placed) + 1, nullptr, 10);
+    }
+    check(stops > 1 && ended > began && stood * 50 < (ended - began) * 1000, "while we wait for it the game loses no more than a fiftieth of its time: %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
     SetThreadContext(thread, &there);
     ResumeThread(thread);
     stop = true;
@@ -895,7 +904,7 @@ static void trap_standing(bool looking) {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 20; i++) play_hour();
     r.settle();
-    r.rehearse(AT_HELD, TRAP, looking ? FAMILIES + 1 : 1);
+    r.rehearse(AT_HELD, TRAP, looking ? TURNS + 1 : 1);
     SetEvent(r.detach);
     check(r.wait_done(), "we trap while the whole game stands still, and `done` comes");
     for (int i = 0; i < 20; i++) play_hour();
