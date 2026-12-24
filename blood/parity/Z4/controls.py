@@ -139,6 +139,8 @@ CONTROLS = {
         ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "")]),
     "lowers-the-reader": ("still-reading", "behind the closed gate the reader is no slower than the game", "the reader runs below normal, as in Rust", [
         ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n")]),
+    "trusts-one-reading": ("still-classes", "a priority that reads wrong for a moment costs nobody the reader", "the reader has to read as raised at the first look", [
+        ("native/gate.c", "    int can = GetThreadPriority(reader) != THREAD_PRIORITY_NORMAL;\n", "    int can = GetThreadPriority(reader) == THREAD_PRIORITY_ABOVE_NORMAL;\n")]),
     "gives-writers-no-time": ("slow-writer", "a writer that is under way gets the time it needs", "a capture beside the game gives up after two milliseconds, whether it keeps anybody waiting or not", [
         ("native/gate.c", "hinders_since = placement == HELD ? begun : 0;", "hinders_since = placement == HELD || begun ? begun : 0;")]),
     "waits-for-ever": ("slow-writer", "somebody comes to the gate, and the capture gives up", "a capture waits for a writer although it keeps somebody waiting", [

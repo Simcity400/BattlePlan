@@ -154,7 +154,7 @@ static void end_reader(DWORD patience) {
 }
 static int can_be_raised(void) {
     SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
-    int can = GetThreadPriority(reader) == THREAD_PRIORITY_ABOVE_NORMAL;
+    int can = GetThreadPriority(reader) != THREAD_PRIORITY_NORMAL;
     SetThreadPriority(reader, THREAD_PRIORITY_NORMAL);
     return can;
 }

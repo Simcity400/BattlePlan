@@ -32,7 +32,9 @@
 /// **Priorities.** The reader runs like the game's own threads, and above them once somebody waits for it. In Rust it runs below them
 /// until then. But all it does it does behind the closed gate, so whatever holds it up holds up the game's next writer, and on a full
 /// computer a thread below normal gets no turn for seconds. A thread that waits raises it. Where that does nothing (publication.blood says
-/// where) there is no reader, and the game's own thread reads, in its own time and without waiting for anybody's turn. The reader opens the
+/// where) there is no reader, and the game's own thread reads, in its own time and without waiting for anybody's turn. "Nothing" is a
+/// priority that still reads as normal. Any other says that it works, also a wrong one: while somebody changes the priority class of
+/// the game, Windows gives a thread's distance to a class that it hasn't got yet or no longer. The reader opens the
 /// gate first and then lowers itself, both under the lock that a waiting thread raises it with, so nobody raises a reader that
 /// has just finished. The other way round Windows may take the processor from it in between, with the gate still shut, and
 /// whoever waits has already raised it once. A game thread that reads itself holds the whole game up, so it runs as fast as

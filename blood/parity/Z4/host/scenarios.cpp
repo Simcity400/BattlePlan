@@ -193,8 +193,15 @@ static void trap_for_good() {
     Player player;
     check(r.attach() && r.reads(), "ready");
     player.play(30);
+    std::atomic<bool> go{false}, there{false};
+    std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
+    std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
+    while (!there) Sleep(1);
+    player.play(5);
     r.rehearse(AT_RUNTIME, ALWAYS, 0);
     check(r.wait_done(), "`done` comes, without being called off");
+    go = true;
+    slow.join();
     std::string status = r.status(), error = r.file(L"bin\\collector.error.txt"), resident = r.file(L"bin\\collector.resident.txt");
     check(has(status, "\"state\":\"pinned\"") && has(status, "\"drain_complete\":false") && has(status, "own thread: trap"), "the last status is C's own: %s", status.c_str());
     check(has(error, OWN_THREAD) && has(resident, "can't be taken out"), "both text files are there: %s", resident.c_str());

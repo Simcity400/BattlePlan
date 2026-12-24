@@ -383,6 +383,25 @@ static void reading(bool limited) {
     check_game();
 }
 
+static decltype(&GetThreadPriority) real_priority;
+static int WINAPI priority_between_classes(HANDLE thread) {
+    int priority = real_priority(thread);
+    return priority == THREAD_PRIORITY_ABOVE_NORMAL ? THREAD_PRIORITY_BELOW_NORMAL : priority;
+}
+static void between_classes() {
+    Recorder r(dll, folder);
+    hold_the_attach(r, [&] { replace_import(r.module, "GetThreadPriority", priority_between_classes, real_priority); });
+    check(r.wait_ready() && r.reads(), "ready while somebody changes the game's priority class");
+    for (int i = 0; i < 10; i++) { play_hour(); r.settle(); }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(v.held == 0 && v.frames == 10, "a priority that reads wrong for a moment costs nobody the reader: %zu of %zu captures held the game", v.held, v.frames);
+    check_session(s, v, 0);
+    check_game();
+}
+
 constexpr DWORD SILENT_MS = 400;
 static decltype(&GetThreadContext) real_context;
 static std::atomic<DWORD> silent;
@@ -428,4 +447,4 @@ static void late(bool in_the_list) {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
