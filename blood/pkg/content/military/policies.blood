@@ -1,3 +1,4 @@
+/// The policies an industrial organisation may follow.
 namespace content.military.industrial_organisations.policies
 
 pub struct Policy {
@@ -6,12 +7,132 @@ pub struct Policy {
     pub icon: Vec<u8>
     pub visible: Vec<content.parser.Item>
     pub available: Vec<content.parser.Item>
+    /// By groups of equipment, in the order of the game's table.
     pub groups: Vec<(Vec<u8>, Vec<content.military.mio_traits.Bonus>)>
     pub organisation_modifiers: content.script.modifiers.Modifiers
 }
 
+@derive(Default)
 pub struct Catalog {
     pub notes: Vec<str>
+    /// By the name in small letters.
+    priv rows: std.BTreeMap<Vec<u8>, Policy>
+    /// Why a policy that is defined cannot be shown.
+    priv refusals: std.BTreeMap<Vec<u8>, str>
+    /// Why files could not be read to their end.
+    priv unread: Vec<str>
 }
 
-pub fn Catalog.policy(catalog: Catalog, token: [u8]) -> view Policy from { catalog, token } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Policy, Groups, Bonus, Modifier(content.script.modifiers.Node) }
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut notes: Vec<str>) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = Catalog.default()
+    for path in content.politics.text_files(layers, "common/military_industrial_organization/policies/")? {
+        let bytes = layers.read(path)?
+        let shown = content.politics.shown(path)
+        let before = catalog.notes.len()
+        if (try catalog.read_file(layers.words(), bytes, names)) is .Err(refused) { notes.push("$shown: ${refused.why}") }
+        for at in before..catalog.notes.len() { notes.push("$shown: ${catalog.notes[at]}") }
+    }
+    catalog
+}
+
+priv fn policy_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "name" | "icon" | "cost" | "cooldown" => .One
+        "allowed" | "available" | "visible" => .Trigger
+        "on_add" | "on_remove" => .Effect
+        "ai_will_do" => content.script.native.mean_time_to_happen(field)
+        "equipment_bonus" | "production_bonus" => .Object(Node.Groups)
+        "organization_modifier" => .Object(Node.Modifier(.Modifier))
+        _ => .Skip
+    }
+}
+pub fn Catalog.read_file(mut catalog: Catalog, words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) fails { content.Refused } {
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    catalog.rows.for_each { name, _ => let _ = seen.insert(name.clone()) }
+    catalog.refusals.for_each { name, _ => let _ = seen.insert(name.clone()) }
+    let current: Option<Vec<u8>> = .None
+    let duplicates: Vec<str> = []
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .Persistent(.File), .Some(names), { node, field =>
+        match node {
+            .File => {
+                let name = content.parser.lower(field.key.c_str())
+                if seen.insert(name.clone()) {
+                    current = .Some(name)
+                    .Object(Node.Policy)
+                } else {
+                    duplicates.push("MIO policy ${content.politics.shown(name)}: duplicate definition skipped (count: 1)")
+                    current = .None
+                    .Skip
+                }
+            }
+            .Policy => policy_field(field)
+            .Groups => .Object(Node.Bonus)
+            .Bonus => content.military.mio_traits.bonus_shape(words, field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+    })
+    for duplicate in duplicates { catalog.notes.push(duplicate.clone()) }
+    for note in read.unattributed_misreads { catalog.unread.push(note.text()) }
+    let unsure = content.politics.undecided_texts(undecided)
+    for at in 0..read.items.len() { catalog.add(words, read.items[at], read.item_misreads[at], unsure) }
+    if read.unsettled is .Some(cause) {
+        let why = cause.text()
+        if current is .Some(name) {
+            let _ = catalog.rows.remove(name)
+            catalog.refusals.insert(name.clone(), why.clone())
+        }
+        catalog.unread.push(why.clone())
+        fail content.Refused { why }
+    }
+}
+priv fn Catalog.add(mut catalog: Catalog, words: content.script.Vocabulary, item: content.parser.Item, misreads: [content.script.native.Misread], unsure: [str]) {
+    let token = content.parser.c_string(content.politics.key_of(item)).to_vec()
+    let name = content.parser.lower(token)
+    if catalog.rows.contains(name) || catalog.refusals.contains(name) { return }
+    let reasons = content.politics.texts(misreads)
+    for why in catalog.unread { reasons.push(why.clone()) }
+    for why in unsure { reasons.push(why.clone()) }
+    if reasons.len() > 0 {
+        let why = std.text.join(reasons, "; ")
+        catalog.notes.push("MIO policy ${content.politics.shown(token)}: $why (count: 1)")
+        catalog.refusals.insert(name, why)
+        return
+    }
+    catalog.rows.insert(name, policy_of(words, token, item.value))
+}
+priv fn policy_of(words: content.script.Vocabulary, token: Vec<u8>, value: content.parser.Value) -> Policy {
+    let policy = Policy { token: token.clone(), name: [], icon: [], visible: [], available: [], groups: [], organisation_modifiers: content.script.modifiers.Modifiers.default() }
+    // The game keeps the groups by the hash of their names. The first of a name counts.
+    let groups: std.BTreeMap<(u32, Vec<u8>), (Vec<u8>, Vec<content.military.mio_traits.Bonus>)> = std.BTreeMap.new()
+    for field in content.politics.entries(value) {
+        match content.politics.word(field) {
+            "name" => { policy.name = field.value.read_string() ?? [] }
+            "icon" => { policy.icon = field.value.read_string() ?? [] }
+            "visible" => content.politics.append(mut policy.visible, field.value)
+            "available" => content.politics.append(mut policy.available, field.value)
+            "organization_modifier" => policy.organisation_modifiers.read_all(content.politics.entries(field.value))
+            "equipment_bonus" | "production_bonus" => {
+                for group in content.politics.entries(field.value) {
+                    let group_token = content.parser.c_string(content.politics.key_of(group)).to_vec()
+                    let key = (content.parser.folded_hash(group_token), content.parser.lower(group_token))
+                    if !groups.contains(key) { groups.insert(key, (group_token, content.military.mio_traits.bonuses_of(words, group.value) ?? [])) }
+                }
+            }
+            _ => ()
+        }
+    }
+    groups.for_each { _, group => policy.groups.push(group.clone()) }
+    policy
+}
+
+pub fn Catalog.policy(catalog: Catalog, token: [u8]) -> view Policy from { catalog } fails { content.Refused } {
+    let name = content.parser.lower(token)
+    if catalog.refusals.get_cloned(name) is .Some(why) { fail content.Refused { why: "MIO policy ${content.politics.shown(token)}: $why" } }
+    if catalog.rows.get_view(name) is .Some(policy) { return policy }
+    let unread = if catalog.unread.is_empty() { "" } else { ": ${std.text.join(catalog.unread, "; ")}" }
+    fail content.Refused { why: "MIO policy ${content.politics.shown(token)} is not defined$unread" }
+}

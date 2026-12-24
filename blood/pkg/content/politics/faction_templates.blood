@@ -1,10 +1,186 @@
 namespace content.politics.faction_templates
 
 pub struct Catalog {
+    priv definitions: std.BTreeMap<content.parser.Token, content.script.localization_binding.BoundLocalization>
+    priv icons: std.BTreeMap<content.parser.Token, Vec<u8>>
+    priv names: content.parser.Coverage
+    priv icon_sources: content.parser.Coverage
     pub warnings: Vec<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn bound_name(bound: content.script.localization_binding.BoundLocalization, localisation: content.texts.localisation.Localisation, token_of: ([u8]) -> Option<u32> fails E) -> str fails { content.Refused, E } { sys.missing() }
-pub fn Catalog.get(catalog: Catalog, token: str) -> Option<view content.script.localization_binding.BoundLocalization> from { catalog, token } fails { content.Refused } { sys.missing() }
-pub fn Catalog.icon(catalog: Catalog, token: str) -> Option<[u8]> from { catalog, token } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Template, UniformGoal, Goal, Ratio, MinMax, Sections, Section, Modifier(content.script.modifiers.Node), Rule(content.script.idea_fields.RuleNode), Trigger(content.script.trigger_grammar.Node), Mtth }
+
+pub fn parse(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> content.script.native.Read { parse_top(words, bytes, names, .File) }
+pub fn parse_goal_file(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> content.script.native.Read { parse_top(words, bytes, names, .UniformGoal) }
+
+priv fn template_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "name" => content.script.effect_keys.bound_localization_shape(field)
+        "icon" | "can_leader_join_other_factions" | "manifest" => .One
+        "color" => .Color
+        "visible" | "available" => .Trigger
+        "default_rules" => .List
+        "goals" => .Statements(Node.UniformGoal)
+        _ => .Skip
+    }
+}
+priv fn goal_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "name" | "description" => content.script.effect_keys.bound_localization_shape(field)
+        "id" | "group" | "category" | "locked_goal" | "is_manifest" | "auto_complete" => .One
+        "allowed" | "visible" | "available" | "completed" | "cancel" => .Trigger
+        "select_effect" | "complete_effect" | "cancel_effect" | "remove_effect" => .EffectIn(4)
+        "ai_will_do" => .Object(Node.Mtth)
+        "ratio_progress" => .ObjectOrSkip(Node.Ratio)
+        _ => .Skip
+    }
+}
+priv fn ratio_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "min" | "max" | "total_amount" | "completed_amount" => .One
+        "total_amount_custom_tooltip" | "completed_amount_custom_tooltip" => content.script.effect_keys.bound_localization_shape(field)
+        "scale" | "reversed" => .Object(Node.Modifier(.Targeted))
+        "range" => .Object(Node.MinMax)
+        "total_amount_collection" | "completed_amount_collection" => .ObjectIfOpen(Node.Trigger(.KeyReader(content.politics.collections.COLLECTION_KEY_READER)))
+        "progress_sections" => .Statements(Node.Sections)
+        _ => .Skip
+    }
+}
+priv fn section_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "min" | "max" => .One
+        "modifier" => .Object(Node.Modifier(.Targeted))
+        "rule" => .Object(Node.Rule(.Rule))
+        "on_activate" | "on_deactivate" => .EffectIn(4)
+        _ => .Skip
+    }
+}
+priv fn parse_top(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames, top: Node) -> content.script.native.Read {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let triggers = content.script.trigger_grammar.Shaper.new(words, .Some(names))
+    content.script.native.read<Node>(words, bytes, .KeepMark, .File(top), .Some(names), { node, field =>
+        match node {
+            .File => .Object(Node.Template)
+            .Template => template_field(field)
+            .UniformGoal => if field.opens() { .Object(Node.Goal) } else { .One }
+            .Goal => goal_field(field)
+            .Ratio => ratio_field(field)
+            .MinMax => if field.keyword_is("min") || field.keyword_is("max") { .One } else { .Skip }
+            .Sections => if field.key.text.len() == 0 { .Skip } else { .Object(Node.Section) }
+            .Section => section_field(field)
+            .Modifier(own) => {
+                let shape = content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided)
+                if undecided.len() > 0 { .Unsettled(undecided[undecided.len() - 1].text()) } else { shape.map({ own => Node.Modifier(own) }) }
+            }
+            .Rule(own) => content.script.idea_fields.rule_field(own, field).map({ own => Node.Rule(own) })
+            .Trigger(own) => triggers.shape(own, field).map({ own => Node.Trigger(own) })
+            .Mtth => content.script.native.mean_time_to_happen(field)
+        }
+    })
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = Catalog { definitions: std.BTreeMap.new(), icons: std.BTreeMap.new(), names: content.parser.Coverage.default(), icon_sources: content.parser.Coverage.default(), warnings: [] }
+    for path in content.politics.text_files(layers, "common/factions/templates/")? {
+        let shown = content.politics.shown(path)
+        catalog.names.next_file()
+        catalog.icon_sources.next_file()
+        let bytes = layers.read(path)?
+        let file = parse(layers.words(), bytes, names)
+        for item in file.items { catalog.apply(item) }
+        for why in file.misreads { catalog.warnings.push("Faction templates in $shown: ${why.text()}") }
+        if file.unsettled is .Some(cause) {
+            catalog.names.gap(shown, cause.text())
+            catalog.icon_sources.gap(shown, cause.text())
+        }
+    }
+    catalog
+}
+priv fn Catalog.apply(mut catalog: Catalog, item: content.parser.Item) {
+    let .Some(fields) = item.value.items() else { return }
+    let token = content.parser.Token.c_str(content.politics.key_of(item))
+    if !catalog.definitions.contains(token) { catalog.definitions.insert(token.clone(), content.script.localization_binding.BoundLocalization { nodes: [] }) }
+    for field in fields {
+        if field.keyword_is("name") {
+            catalog.definitions.insert(token.clone(), content.script.localization_binding.BoundLocalization.from_value(field.value))
+            catalog.names.replace(token.key())
+        } else if field.keyword_is("icon") && field.value.scalar() is .Some(icon) {
+            catalog.icons.insert(token.clone(), icon.to_vec())
+            catalog.icon_sources.replace(token.key())
+        }
+    }
+}
+pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view content.script.localization_binding.BoundLocalization> from { catalog } fails { content.Refused } {
+    let token = content.parser.Token.c_str(name)
+    if catalog.names.unknown(token.key()) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    catalog.definitions.get_view(token)
+}
+pub fn Catalog.icon(catalog: Catalog, name: str) -> Option<Vec<u8>> fails { content.Refused } {
+    let token = content.parser.Token.c_str(name)
+    if catalog.icon_sources.unknown(token.key()) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    catalog.icons.get_cloned(token)
+}
+
+/// What a part of a bound text gives: a text, or the number of a word.
+priv enum Bound { Text(str), Token(i32) }
+priv enum Work { Node(u64), Value(content.script.localization_binding.FormattedLocalization), CheckName(Vec<u8>), Finish(u64) }
+
+priv fn formatted(value: content.script.localization_binding.FormattedLocalization, arguments: [(str, content.texts.localisation.Argument)], localisation: content.texts.localisation.Localisation, token_of: ([u8]) -> Option<u32> fails E) -> Bound fails { content.Refused, E } {
+    match value {
+        .Key(key) => .Text(localisation.localise_with(key, arguments) catch { refused => fail content.Refused { why: refused.why() } })
+        .Token(token) => {
+            let .Some(number) = token_of(token)? else { fail content.Refused { why: "faction bound localisation token ${std.text.from_utf8_lossy(token)} is absent from lexical tokens" } }
+            .Token(number.to_i32())
+        }
+        .Formatter { formatter, .. } => fail content.Refused { why: "faction bound localisation formatter ${std.text.from_utf8_lossy(formatter)} requires core registry callback" }
+    }
+}
+/// The name with its parts filled in. `token_of` gives the number of a word of the game.
+pub fn bound_name(bound: content.script.localization_binding.BoundLocalization, localisation: content.texts.localisation.Localisation, token_of: ([u8]) -> Option<u32> fails E) -> str fails { content.Refused, E } {
+    let work: Vec<Work> = [.Node(0)]
+    let values: Vec<Bound> = []
+    while (try work.pop()).ok() is .Some(next) {
+        match move next {
+            .Node(index) => {
+                if index >= bound.nodes.len() { fail content.Refused { why: "faction bound localisation node is absent" } }
+                work.push(.Finish(index))
+                let at = bound.nodes[index].arguments.len()
+                while at > 0 {
+                    at -= 1
+                    work.push(.CheckName(bound.nodes[index].arguments[at].name.clone()))
+                    match bound.nodes[index].arguments[at].value {
+                        .Localization(value) => work.push(.Value(value.clone()))
+                        .Node(child) => {
+                            if child <= index { fail content.Refused { why: "faction bound localisation child is not a later preorder node" } }
+                            work.push(.Node(child))
+                        }
+                    }
+                }
+            }
+            .Value(value) => {
+                let got = formatted(value, [], localisation, token_of)?
+                values.push(got)
+            }
+            .CheckName(name) => { let _ = argument_name(name)? }
+            .Finish(index) => {
+                let count = bound.nodes[index].arguments.len()
+                if values.len() < count { fail content.Refused { why: "faction bound localisation lacks argument values" } }
+                let first = values.len() - count
+                let arguments: Vec<(str, content.texts.localisation.Argument)> = []
+                for at in 0..count {
+                    let argument: content.texts.localisation.Argument = match values[first + at] { .Text(text) => .Text(text.clone()), .Token(token) => .Int32(token) }
+                    arguments.push((argument_name(bound.nodes[index].arguments[at].name)?, argument))
+                }
+                values.truncate(first)
+                let got = formatted(bound.nodes[index].key, arguments, localisation, token_of)?
+                values.push(got)
+            }
+        }
+    }
+    match values[values.len() - 1] {
+        .Text(text) => text.clone()
+        .Token(_) => fail content.Refused { why: "faction bound root returns a token integer, not the string variant" }
+    }
+}
+priv fn argument_name(name: [u8]) -> str fails { content.Refused } { std.text.from_utf8_slice(name) catch { std.Malformed {} => fail content.Refused { why: "faction bound argument name is not UTF-8" } } }

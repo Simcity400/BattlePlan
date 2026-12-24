@@ -1,0 +1,118 @@
+/// What a save says only together with something else: the game's table of countries, its words, the files of states.
+namespace content.save
+
+priv fn identity(slot: u32, own: u32, actual: u32, tag: str) -> content.save.countries.CountryEmissionIdentity {
+    content.save.countries.CountryEmissionIdentity { physical_slot: slot, own_id: own, actual: if actual == 0 { .Reserved } else { .Canonical(actual) }, tag: bytes(tag) }
+}
+/// The save with the first country a second time, as the game writes one that stands twice in its table.
+priv fn twice(second: str) -> str {
+    let head = "HOI4txt date=\"1936.1.1.1\" game_unique_id=x version=y countries={ AAA={ major=yes intel={ } } BBB={ } "
+    "$head$second }"
+}
+priv fn projected(save: str, layout: [content.save.countries.CountryEmissionIdentity]) -> str {
+    let document = content.save.countries.SaveDocument.read(save) catch { content.Failure { why, .. } => return why }
+    match (try document.representative_country_items(layout)) { .Ok(items) => "${items.len()} countries", .Err(failure) => failure.why }
+}
+
+test "countries that the save holds twice are told apart by the game's table" {
+    let layout = [identity(1, 1, 1, "AAA"), identity(2, 2, 2, "BBB"), identity(3, 1, 1, "AAA")]
+    assert projected(twice("AAA={ major=yes intel={ } }"), layout) == "2 countries"
+    assert projected(twice("AAA={ major=no intel={ } }"), layout) == "country emissions 0 and 2 at physical slots 1 and 3 differ at country[0].country.value"
+    assert projected(twice("AAA={ major=yes }"), layout) == "country emissions 0 and 2 at physical slots 1 and 3 differ at country.value.length"
+    assert projected(twice("AAA={ major>yes intel={ } }"), layout) == "country emissions 0 and 2 at physical slots 1 and 3 differ at country[0].country.operator"
+    assert projected(twice(""), layout) == "saved country emission count 2 differs from physical census 3"
+    let same = twice("AAA={ major=yes intel={ } }")
+    assert projected(same, [layout[0].clone(), layout[1].clone(), identity(4, 1, 1, "AAA")]) == "country emission layout is not full physical-slot order"
+    assert projected(same, [layout[0].clone(), layout[1].clone(), identity(3, 1, 0, "AAA")]) == "country emission layout has inconsistent actual identity"
+    assert projected(same, [layout[0].clone(), layout[1].clone(), identity(3, 1, 1, "CCC")]) == "country emission 2 at physical slot 3 has a different tag"
+    assert projected(same, [layout[0].clone(), layout[1].clone(), identity(3, 3, 3, "AAA")]) == "distinct actual countries have the same saved tag"
+}
+
+test "a save read by the game's table has each country once and remembers every place" {
+    let text = made_save().replace("\"BBB\"={ intel={ intel_from_allies={ } } politics={ } } }", "\"BBB\"={ } \"BBB\"={ } }")
+    let document = content.save.countries.SaveDocument.read(text)?
+    assert document.has_repeated_country_tags()? && refusal(try document.parse()) == "duplicate country tag in save"
+    let layout = [identity(1, 1, 1, "AAA"), identity(2, 2, 2, "BBB"), identity(3, 2, 2, "BBB")]
+    let save = document.project(layout)?.parse()?
+    let emissions = only(save.country_emissions)?
+    assert save.countries.len() == 2 && emissions.len() == 3 && emissions[0].intel_present && !emissions[2].intel_present && emissions[2].identity == layout[2]
+    assert refusal(try document.mission_raiding_grid([bytes("made_key"), bytes("made_area")])) == "repeated country tags require authenticated physical projection for raiding grid"
+    assert document.project(layout)?.mission_raiding_grid([bytes("made_key"), bytes("made_area")])?.len() == 1
+}
+
+test "fields of a mission are read under the words that the game's program has for them" {
+    let text = made_save()
+    let document = content.save.countries.SaveDocument.read(text)?
+    let force = handle(1, 43)
+    let grid = held(document.mission_raiding_grid([bytes("made_key"), bytes("made_area")])?, force)?.clone()
+    assert raw(grid.spotting) == 50_000 && grid.r#region == .Some(6)
+    let patrol = held(document.mission_patrol_inputs([bytes("made_aim"), bytes("made_key"), bytes("not_there")])?, force)?.clone()
+    assert patrol.target == .Some(handle(2, 43)) && raw(patrol.progress) == 50_000 && patrol.chance is .None
+    let spotted = held(document.mission_spotting_caches([bytes("not_there"), bytes("made_key")])?, force)?.clone()
+    assert spotted[0] is .None && raw(spotted[1]) == 50_000
+    assert refusal(try document.mission_raiding_grid([bytes("a"), bytes("a")])) == "raiding grid save keys unavailable or aliased"
+    assert refusal(try document.mission_patrol_inputs([bytes("a"), bytes("b"), bytes("a")])) == "patrol mission save keys unavailable or aliased"
+    assert refusal(try document.mission_spotting_caches([bytes(""), bytes("b")])) == "mission spotting cache keys unavailable or aliased"
+    // What is 0 is not written.
+    let none = text.replace("made_key=0.5", "made_key=0")
+    let empty = content.save.countries.SaveDocument.read(none)?
+    assert refusal(try empty.mission_raiding_grid([bytes("made_key"), bytes("made_area")])) == "saved retained raiding spotting explicitly zero"
+    assert refusal(try empty.mission_patrol_inputs([bytes("made_aim"), bytes("made_key"), bytes("not_there")])) == "saved patrol word explicitly zero"
+    assert refusal(try empty.mission_spotting_caches([bytes("not_there"), bytes("made_key")])) == "mission spotting cache save field is not positive"
+}
+
+priv const EVENTS: str = "pending_events={ event={ id=made.1 pending_id=7 timeout=\"1936.1.1.1\" odd=1 scope={ country=AAA random={ 1 2 } root={ state=12 } prev={ country=BBB from={ faction={ id=3 type=55 } } } } } } fired_event_names={ id=made.1 id=made.2 }"
+priv fn items(text: str) -> Vec<content.parser.Item> fails { content.Failure } { content.parser.parse_save(text)?.items }
+
+test "events that wait, and the scopes that they can reach" {
+    let countries = items("AAA={ delayed_event={ event=made.3 days=2 } delayed_event={ event={ id=5 type=50 } hours=1 } } BBB={ delayed_event={ days=x } }")?
+    let own = content.save.script_events.parse(items(EVENTS)?, countries)?
+    let waiting = match own.pending { .Ok(.Some(list)) => list[0].clone(), _ => fail invalid("no events") }
+    assert waiting.identity == .Some(bytes("made.1")) && waiting.instance == .Some(7) && told(waiting.extra_keys) == "odd"
+    // Node 0 is the event's own scope, the others are numbered as they are met.
+    let nodes = only(waiting.r#scope)?.nodes
+    assert nodes.len() == 4 && nodes[0].random == .Some([1, 2]) && nodes[0].bindings == [.Some(1), .None, .Some(2)] && nodes[1].state == .Some(12) && nodes[2].country == .Some(bytes("BBB")) && nodes[2].bindings == [.None, .Some(3), .None] && nodes[3].references[8] == .Some(handle(3, 55))
+    assert own.fired == .Ok(.Some([bytes("made.1"), bytes("made.2")]))
+    let delayed = match held(own.delayed, bytes("AAA"))? { .Ok(list) => list.clone(), .Err(why) => fail invalid(why.clone()) }
+    assert delayed[0].definition == .Some(.Name(bytes("made.3"))) && delayed[0].days == .Some(2) && delayed[1].definition == .Some(.Reference(handle(5, 50))) && delayed[1].hours == .Some(1)
+    // One country that cannot be read leaves the others.
+    assert held(own.delayed, bytes("BBB"))? is .Err(why) && why == "save integer \"x\" is out of range or malformed"
+    let odd = content.save.script_events.parse(items(EVENTS.replace("random={ 1 2 }", "random={ 1 }"))?, [])?
+    assert odd.pending is .Err(why) && why == "event scope random needs two unkeyed words" && odd.fired is .Ok(.Some(_))
+    let unknown = content.save.script_events.parse(items(EVENTS.replace("id=3 type=55", "id=3 type=55 more=1"))?, [])?
+    assert unknown.pending is .Err(why) && why == "event scope reference has unknown fields"
+}
+
+/// States 12 and 13 are known, 14 has a fault in its file; province 9 is claimed by it alone.
+priv fn membership() -> PartialMapMembership {
+    let made = PartialMapMembership.default()
+    for id in [12u32, 13] { let _ = made.known_states.insert(id) }
+    made.excluded_states.insert(14, ExcludedState { file: "made.txt", reasons: ["made"] })
+    made.provinces.insert(7, .Known(.Some(12)))
+    made.provinces.insert(8, .Known(.None))
+    let claimed: std.BTreeSet<u32> = std.BTreeSet.new()
+    let _ = claimed.insert(14)
+    made.provinces.insert(9, .Unknown(claimed))
+    made
+}
+test "who holds a state and a province" {
+    let text = made_save()
+    let save = content.save.parse(text)?
+    let known = membership()
+    assert known.state_is_excluded(14) && !known.state_is_excluded(12) && known.contains_province(9) && !known.contains_province(10)
+    assert refusal(try save.state_control_emissions(known)) == "save lacks state 14"
+    let whole = content.save.parse(text.replace("13={ owner=\"BBB\" }", "13={ owner=\"BBB\" } 14={ }"))?
+    let states = whole.state_control_emissions(known)?
+    assert states.len() == 3 && states[0] == .Positive(content.save.control.StateControl { id: 12, owner: bytes("AAA"), controller: bytes("BBB"), controller_explicit: true })
+    // Without a controller of its own a state is held by its owner.
+    assert states[1] == .Positive(content.save.control.StateControl { id: 13, owner: bytes("BBB"), controller: bytes("BBB"), controller_explicit: false }) && states[2] == .NonPositiveOwner { id: 14 }
+    let provinces = whole.province_control(known)?
+    assert provinces[0].id == 7 && provinces[0].owner == .Some(bytes("AAA")) && provinces[0].controller == .Some(bytes("BBB")) && provinces[0].controller_explicit
+    assert provinces[1].membership_known && provinces[1].state is .None && provinces[1].owner is .None && !provinces[2].membership_known && provinces[2].controller is .None
+    let stray = content.save.parse(text.replace("13={ owner=\"BBB\" }", "15={ owner=\"BBB\" }"))?
+    assert refusal(try stray.state_control_emissions(known)) == "save state 15 has no membership in the verified content"
+    let lost = content.save.parse(text.replace("provinces={ 7={", "provinces={ 6={"))?
+    assert refusal(try lost.province_control(known)) == "save province 6 is absent from the verified map or is its sentinel"
+    let foreign = content.save.parse(text.replace("13={ owner=\"BBB\" }", "13={ owner=\"QQQ\" } 14={ }"))?
+    assert refusal(try foreign.state_control_emissions(known)) == "state 13 references unknown saved country QQQ"
+}

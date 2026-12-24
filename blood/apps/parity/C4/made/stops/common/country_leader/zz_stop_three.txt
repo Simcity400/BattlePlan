@@ -1,0 +1,2 @@
+leader_traits = { zz_three = { stability_factor = 1 } }
+leader_traits = { "zzé" = { command_power = 3 } zz_four = { stability_factor = "é" } zz_five = { "command_power" = "1é" } }

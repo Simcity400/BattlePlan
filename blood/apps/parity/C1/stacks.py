@@ -1,5 +1,6 @@
 """Makes the installations that unit C1 mounts: the game's copy with and without the campaign's mod, and a small made-up
-game whose mods are broken in the ways that installations are. usage: stacks.py WORK GAME MOD"""
+game whose mods are broken in the ways that installations are. usage: stacks.py WORK GAME MOD [USER]
+USER is another player's folder, for the second recording that was cut."""
 import json
 from pathlib import Path
 import shutil
@@ -109,7 +110,6 @@ descriptor(broken, "same1.mod", "Same", f'path="{path_of("none")}"\nremote_file_
 descriptor(broken, "same2.mod", "Same", f'path="{path_of("none")}"\nremote_file_id="42"\n')
 descriptor(broken, "bytes.mod", "Bytes", "")
 put(broken / "mod/bytes.mod", b'name="B\xffytes"\npath="' + path_of("none").encode() + b'"\n')
-# Where Rust's text rules part from Blood's own: a blank outside ASCII, a sigma that ends a word, letters nobody sees.
 descriptor(broken, "blank.mod", "Blank", f'path="{path_of("none")}"\nremote_file_id="\u00a0"\n')
 descriptor(broken, "letters.mod", "Letters", 'path="mod/\u039f\u0394\u039f\u03a3"\n')
 put(broken / "mod/\u03bf\u03b4\u03bf\u03c3/common/letters.txt", "letters")
@@ -135,15 +135,11 @@ requests = [
     "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "common/units/equipment/plane.txt", "common/units/equipment/deep/new.txt", "common/country_tags/01_look.txt", "common/units/names.txt", "C:/x", "common/ideas/ä.txt",
 ]
 (work.parent / "requests.list").write_text("".join(x + "\n" for x in requests), encoding="utf-8", newline="\n")
-
-# A recorded stack: pack, game folder, user folder, what differs, and every how manyth file is read.
 packs = work.parent
-rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), ("pack-1.bin", game, "L:/battleplan-blood/stacks/uk", "exact", 9),
+rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), *([("pack-1.bin", game, sys.argv[4], "exact", 9)] if len(sys.argv) > 4 else []),
         ("pack-1.bin", small, broken, "exact", 1), ("pack-1.bin", "", "", "none", 9)]
 rows += [(f"pack-made-{at}.bin", folder, who, how, 1) for at in range(50) for folder, who, how in [(small, ordered, ["exact", "build", "none", "dlc", "mods", "absent", "unproven", "order", "short"][at % 9])]]
 (packs / "recorded.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in (packs / name, *rest)) + "\n" for name, *rest in rows), encoding="utf-8", newline="\n")
-
-# Define scripts: the game's, the mod's, and made ones with every kind of value a define can and can't have.
 import re
 
 scripts = work / "defines"
@@ -177,8 +173,6 @@ for path in [*vanilla, *of_mod, *scripts.glob("*.lua")]:
         names += re.findall(r"NDefines\.(\w+)\.(\w+)", line)
 names += [("NGame", "THROUGH"), ("NGraphics", "B"), ("NGraphics", "2"), ("NNothing", "X"), ("NInterface", "X"), ("NMapIcons", "NEW"), ("NMapMode", "X")]
 (packs / "defines.list.names").write_text("".join(f"{a}\t{b}\n" for a, b in dict.fromkeys(names)), encoding="utf-8", newline="\n")
-
-# Visual mods: a stack, the user folder whose mods are offered, the selections, and the recorded mods by id and name.
 put(mods / "look/interface/main.gui", "gui of the look")
 put(mods / "look/gfx/flags/ger.tga", "flag of the look")
 put(mods / "look/gfx/units/tank.dds", "tank of the look")
