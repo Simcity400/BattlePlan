@@ -188,7 +188,7 @@ priv fn some_columns(tables: [map.hour.Wanted], logs: [map.hour.Wanted], most: u
 }
 
 /// With every run it has, or as somebody who watches it being written opens it.
-priv fn opened(path: str, grows: bool, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading } fails { Failed } {
+priv fn opened(path: str, grows: bool, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     if grows { return record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: refused.text() } } }
     record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
 }
