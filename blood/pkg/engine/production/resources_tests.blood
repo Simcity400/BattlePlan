@@ -276,6 +276,44 @@ test "the three schedules of an agreement come whole and in order" {
     assert items[0].amount_raw == -1 && items[3].mode == 1 && items[8].ordinal == 2 && items[8].amount_raw == 9_000_000_017 && items[0].variant == items[2].variant
 }
 
+test "the terms of an agreement are its three needs, its first hour and its fuel" {
+    let works = lending_world()
+    let needs = [LendLeaseExchange.MONTHLY_NEED.offset, LendLeaseExchange.PERCENTAGE_NEED.offset, LendLeaseExchange.ONCE_NEED.offset]
+    for i in 0..3u64 {
+        put_lent(mut works, LENT[0] + needs[i], LENT_ITEMS + 0x400 + i * 0x100, [(23u32, i.to_i64() - 1), (22, std.i64.MAX)][..2 - i])
+        works.u8(LENT[0] + needs[i] + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, (i % 2).to_u8() * 9)
+    }
+    works.i32(LENT[0] + LendLeaseExchange.ACTIVE_SINCE.offset, -60_788_575)
+    works.i32(LENT[0] + LendLeaseExchange.LAST_DELIVERY_DATE.offset, 1)
+    works.i64(LENT[0] + LendLeaseExchange.FUEL_DAILY.offset, 9_000_000_017)
+    works.i64(LENT[0] + LendLeaseExchange.FUEL_PERCENTAGE.offset, -5)
+    works.i64(LENT[0] + LendLeaseExchange.LAST_FUEL_DELIVERED.offset, 2)
+    let known = LendLeaseExchangeIdentity { id: (97730u64 << 32) | 4713, giver: 5, receiver: 2 }
+    let (first, second) = ((23u64 << 32) | 70, (22u64 << 32) | 70)
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        assert (try LendLeaseExchange.identity(LENT[0])) == .Ok(known)
+        assert (try LendLeaseExchange.terms(LENT[0], known)) == .Ok(LendLeaseExchangeTerms {
+            identity: known
+            monthly: MarketLedgerPool { allow_zero: false, equipment: [MarketLedgerEquipment { variant: first, amount_raw: -1 }, MarketLedgerEquipment { variant: second, amount_raw: std.i64.MAX }] }
+            percentage: MarketLedgerPool { allow_zero: true, equipment: [MarketLedgerEquipment { variant: first, amount_raw: 0 }] }
+            once: MarketLedgerPool { allow_zero: false, equipment: [] }
+            active_since: -60_788_575
+            fuel_daily_raw: 9_000_000_017
+            fuel_percentage_raw: -5
+        })
+        // Another agreement at the same place is not the one that was asked for.
+        for other in [LendLeaseExchangeIdentity { id: known.id + 1, ..known }, LendLeaseExchangeIdentity { giver: 7, ..known }, LendLeaseExchangeIdentity { receiver: 9, ..known }] { assert why(try LendLeaseExchange.terms(LENT[0], other)) == "lend-lease terms identity changed" }
+    }
+    for (hole, expected) in [
+        (LendLeaseExchange.ACTIVE_SINCE.offset, "lend-lease active date unreadable")
+        (LendLeaseExchange.FUEL_DAILY.offset, "lend-lease daily fuel unreadable")
+        (LendLeaseExchange.FUEL_PERCENTAGE.offset, "lend-lease fuel share unreadable")
+        (needs[2] + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, "lend-lease terms zero-entry flag unreadable")
+    ] {
+        provide { engine.memory.Memory.Recorded(works.torn([LENT[0] + hole])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try LendLeaseExchange.terms(LENT[0], known)) == expected }
+    }
+}
+
 priv const DEPOSIT_STATE: u64 = YARD + 0x100
 priv const DEPOSIT_TEMPLATE: u64 = YARD + 0x800
 priv const DEPOSITS: u64 = YARD + 0xa00

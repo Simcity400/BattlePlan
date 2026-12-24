@@ -85,6 +85,17 @@ test "railways lead both ways, each with its own level, and a building says how 
     ]
 }
 
+test "a province that waits shows neither its building nor its level, and one that waited longer than it had to shows the building" {
+    for (cooldown, carries, shows) in [(0i32, true, true), (1, false, false), (5, false, false), (std.i32.MAX, false, false), (-1, true, false), (std.i32.MIN, true, false)] {
+        let rails = three_provinces()
+        rails.works.i32(rails.info(1) + INFO_COOLDOWN.offset, cooldown)
+        let found = laid(rails, [])
+        assert found.rows.cooldowns[0].cooldown_ticks == cooldown
+        assert found.rows.buildings[0].building == (if carries { health(4, 2, .Some(5_000_000)) } else { .Ok(.None) })
+        assert found.rows.buildings[0].selection.building_level == (if shows { .Ok(.Some(.Some(4))) } else { .Ok(.None) })
+    }
+}
+
 test "a building that cannot be read costs its own row, a cooldown or a list of railways its own table" {
     let rails = three_provinces()
     let whole = laid(rails, [])

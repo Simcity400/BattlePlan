@@ -123,6 +123,18 @@ test "every client names its way and whether its line is bad" {
     ]
 }
 
+test "only a country whose modifier changes its oil has a row, with exactly that change" {
+    for (factor, rows) in [(25_000i64, [OilRow { country: 5, factor: 25_000 }][..]), (-1, [OilRow { country: 5, factor: -1 }][..]), (0, [OilRow { country: 5, factor: 0 }][..0])] {
+        let works = mapped_world(0x100)
+        works.global(engine.world.ModifierDefinition.TABLE_RVA, [0x3000_0000])
+        works.globals.push(engine.memory.Stretch { address: 0x3000_0000, bytes: Vec.zeroed_u8(0x100 * engine.world.ModifierDefinition.STRIDE) })
+        works.list(FIRST_COUNTRY + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, MAP_END, 2)
+        works.words(MAP_END, [engine.parts.ResourceMap.PRODUCTION_OIL_FACTOR.to_u64() - 1, 7, engine.parts.ResourceMap.PRODUCTION_OIL_FACTOR.to_u64(), factor.to_u64()])
+        let found = mapped(works)
+        assert found.outcomes.oil == .Rows(rows.len()) && found.rows.oil == rows
+    }
+}
+
 test "the type in a client's handle does not matter, but no handle stands twice" {
     let whole = mapped(mapped_world(0))
     for word in [0u32, 53, std.u32.MAX] {

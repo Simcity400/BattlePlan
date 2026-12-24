@@ -676,7 +676,7 @@ priv fn put_rockets(places: Places, is_free: bool, mut made: Made) needs { engin
         made.table(at, exe.Rva { at: if i == 5 { 0x29f8268 } else { 0x29f8a98 } })
         made.u64(at + 0x38, if i == 3 { at } else { rockets })
         made.u64(at + 0x40, if i == 2 { 0 } else if i == 4 { at } else { variant })
-        made.i64(at + 0x60, 175_003 * (i.to_i64() + 1))
+        made.i64(at + 0x60, if i == 0 { 3 } else { 175_003 * i.to_i64() })
     }
     made.list(rockets + engine.equipment.ProductionStatus.LINES.offset, queue)
     made.list(rockets + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, queue)

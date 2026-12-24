@@ -1,0 +1,436 @@
+/// How one country likes to trade with another: each part of the sum by itself. The numbers follow from the game's own steps:
+/// five decimals, products cut, whole numbers for each part.
+namespace engine.production
+
+/// The second country, number 7, looks at the first one, number 5. All pairs below are in the order of these two.
+priv const RIVALS: u64 = YARD + 0x4000
+priv const VIEWS: [u64; 2] = [RIVALS, RIVALS + 0x400]
+priv const VIEW_LISTS: [u64; 2] = [RIVALS + 0x800, RIVALS + 0x840]
+/// What the first is to the second, and the second to the first.
+priv const BONDS: [u64; 2] = [RIVALS + 0x900, RIVALS + 0xd00]
+priv const COURTS: [u64; 2] = [RIVALS + 0x1100, RIVALS + 0x1200]
+priv const OPINIONS_KNOWN: u64 = RIVALS + 0x1300
+priv const FAVOURS: u64 = RIVALS + 0x1400
+/// Behind them each test puts its own objects.
+priv const APART: u64 = RIVALS + 0x1600
+priv const APART_LENGTH: u64 = 0x1800
+priv const LANDS: [u64; 2] = [FIRST_COUNTRY, SECOND_COUNTRY]
+priv const COUNTRY_MODIFIERS: u64 = engine.parts.Country.MODIFIER_ACCUMULATOR.offset
+priv const BOND_MODIFIERS: u64 = engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset
+
+/// Two countries that know nothing of each other. The base is 50, and nothing else counts yet.
+priv fn rival_world() -> Works {
+    let works = trading_world(0x800 + APART - RIVALS + APART_LENGTH)
+    for i in 0..2u64 {
+        works.i32(LANDS[i] + engine.country.Country.OWNED_STATE_COUNT.offset, 1)
+        works.u64(LANDS[i] + engine.country.Country.DIPLOMACY_STATUS.offset, VIEWS[i])
+        works.u64(LANDS[i] + COUNTRY_POLITICS.offset, COURTS[i])
+        works.list(VIEWS[i] + engine.parts.DiplomacyStatus.RELATIONS.offset, VIEW_LISTS[i], 3)
+        works.u64(VIEW_LISTS[i] + (2 - i) * 8, BONDS[i])
+        works.u32(BONDS[i] + engine.country.RelationStatus.TARGET_COUNTRY.offset, if i == 0 { 7 } else { 5 })
+    }
+    for place in [DISTANCE_FACTOR, SUBJECT_OPINION, OTHER_SUBJECT_OPINION, IDEOLOGY_FACTOR, OPINION_FACTOR, BORDER_FACTOR, NAVY_FACTOR, MONOPOLY_THRESHOLD, MONOPOLY_VALUE, LEAST_OPINION, MOST_OPINION, GAME_MAP, engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA] { works.global(place, [0]) }
+    works.global(BASE_OPINION, [5_099_999])
+    works.global(OPINION_DATABASE, [OPINIONS_KNOWN])
+    works.global(engine.world.ModifierDefinition.TABLE_RVA, [0x3000_0000])
+    works.globals.push(engine.memory.Stretch { address: 0x3000_0000, bytes: Vec.zeroed_u8(0x180 * engine.world.ModifierDefinition.STRIDE) })
+    works
+}
+/// Gives a list of modifiers these keys, which must rise. `place` is one of eight for the entries.
+priv fn favour(mut works: Works, list: u64, place: u64, entries: [(u32, i64)]) {
+    let data = FAVOURS + place * 0x40
+    works.list(list, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        works.u64(data + i * 16, entries[i].0.to_u64())
+        works.i64(data + i * 16 + 8, entries[i].1)
+    }
+}
+priv fn number_global(mut works: Works, place: exe.Rva, value: i64) { works.global(place, [value.to_u64()]) }
+priv fn opinion_between(works: Works, source: u32, other: u32, influence: i64) -> Result<i64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        try {
+            let reader = engine.country.CountryReader.new(GAME)?
+            TradeOpinion.read_current(GAME, reader, source, other, influence)?
+        }
+    }
+}
+priv fn opinion_in(works: Works) -> i64 {
+    let opinion = opinion_between(works, 7, 5, 0)
+    assert why(opinion) == ""
+    opinion.ok() ?? 0
+}
+priv fn subject_word() -> u32 { provide { exe.sites.Sites.Synthetic(PLANTED) } { exe.sites.fixed(.SubjectRelation) } }
+
+test "an opinion begins with whole numbers, and only a good one grows by the other's favour" {
+    let works = rival_world()
+    assert opinion_in(works) == 5_000_000
+    favour(mut works, FIRST_COUNTRY + COUNTRY_MODIFIERS, 0, [(TRADE_OPINION_FACTOR, 15_000)])
+    // 50.01234 x 1.15, the rest is cut.
+    assert opinion_between(works, 7, 5, 1_234) == .Ok(5_751_419)
+    assert opinion_between(works, 7, 5, -6_000_000) == .Ok(-1_000_000)
+    assert opinion_between(works, 5, 7, 1_234) == .Ok(5_001_234)
+    // The number 8 is the second country too.
+    assert opinion_between(works, 7, 8, 1_234) == .Ok(0)
+    works.i32(FIRST_COUNTRY + engine.country.Country.OWNED_STATE_COUNT.offset, 0)
+    assert opinion_between(works, 7, 5, 1_234) == .Ok(0)
+}
+
+test "a country likes its own subject, and others less that have to do with an overlord" {
+    let works = rival_world()
+    number_global(mut works, SUBJECT_OPINION, 2_050_000)
+    number_global(mut works, OTHER_SUBJECT_OPINION, -750_000)
+    let bond = APART
+    works.u64(BONDS[1] + engine.country.RelationStatus.SUBJECT_RELATION.offset, bond)
+    works.u32(bond + engine.country.RelationSubject.TYPE_ID.offset, subject_word())
+    works.u32(bond + engine.country.RelationSubject.OVERLORD.offset, 7)
+    works.u32(bond + engine.country.RelationSubject.SUBJECT.offset, 6)
+    works.i32(VIEWS[0] + engine.parts.DiplomacyStatus.OVERLORD.offset, 7)
+    assert opinion_in(works) == 7_000_000
+    works.u32(bond + engine.country.RelationSubject.SUBJECT.offset, 7)
+    assert opinion_in(works) == 4_300_000
+    works.i32(VIEWS[0] + engine.parts.DiplomacyStatus.OVERLORD.offset, 0)
+    assert opinion_in(works) == 5_000_000
+    works.i32(VIEWS[1] + engine.parts.DiplomacyStatus.OVERLORD.offset, 3)
+    assert opinion_in(works) == 4_300_000
+    works.u32(bond + engine.country.RelationSubject.SUBJECT.offset, 5)
+    works.u32(bond + engine.country.RelationSubject.TYPE_ID.offset, subject_word() + 1)
+    assert opinion_in(works) == 4_300_000
+}
+
+/// The capitals lie in the states 1 and 2, and these in the provinces 3 and 4 at these places of a map 100 wide.
+priv fn far_apart(from: [i32; 2], to: [i32; 2], width: i32) -> Works {
+    let works = rival_world()
+    number_global(mut works, DISTANCE_FACTOR, -10_000_000_000)
+    works.global(GAME_MAP, [APART])
+    works.i32(APART + TradeMap.WIDTH.offset, width)
+    works.list(APART + TradeMap.DEFINITIONS.offset, APART + 0x300, 5)
+    works.list(GAME + engine.world.GameState.STATES.offset, APART + 0x340, 3)
+    for i in 0..2u64 {
+        let state = APART + 0x400 + i * 0x100
+        let province = APART + 0x600 + i * 0x100
+        let definition = APART + 0x800 + i * 0x100
+        works.i32(LANDS[1 - i] + engine.country.Country.CAPITAL.offset, 1 + i.to_i32())
+        works.u64(APART + 0x340 + (1 + i) * 8, state)
+        works.list(state + engine.world.State.PROVINCES.offset, state + 0x80, 1)
+        works.u64(state + 0x80, province)
+        works.u32(province + engine.world.Province.ID.offset, 3 + i.to_u32())
+        works.u64(APART + 0x300 + (3 + i) * 8, definition)
+        works.i32(definition + DEFINITION_X.offset, if i == 0 { from[0] } else { to[0] })
+        works.i32(definition + DEFINITION_Y.offset, if i == 0 { from[1] } else { to[1] })
+    }
+    works
+}
+test "the way between two capitals is the shorter one around the world, with the game's own root" {
+    // Every hundred-thousandth of the way counts as a whole number here.
+    assert opinion_in(far_apart([10, 0], [13, 4], 100)) == 5_000_000 - 500_002 * ONE
+    assert opinion_in(far_apart([95, 7], [5, 7], 100)) == 5_000_000 - 1_000_005 * ONE
+    assert opinion_in(far_apart([0, 2_000], [2_000, 500], 9_000)) == 5_000_000 - 249_990_464 * ONE
+    let near = far_apart([10, 0], [13, 4], 100)
+    near.u32(APART + 0x700 + engine.world.Province.ID.offset, 3)
+    assert opinion_in(near) == 5_000_000
+}
+test "without a capital the way is as long as the game says" {
+    for (owner, expected) in [(SECOND_COUNTRY, 5_000_000 - 9_999 * ONE), (FIRST_COUNTRY, 5_000_000 - 999 * ONE)] {
+        let works = far_apart([10, 0], [13, 4], 100)
+        number_global(mut works, DISTANCE_FACTOR, -1_000)
+        works.i32(owner + engine.country.Country.CAPITAL.offset, 0)
+        assert opinion_in(works) == expected
+    }
+}
+
+test "the party that rules here counts by its popularity there" {
+    let works = rival_world()
+    number_global(mut works, IDEOLOGY_FACTOR, 1_000_000)
+    works.u64(COURTS[1] + engine.parts.PoliticalStatus.RULING_PARTY.offset, APART)
+    works.u64(APART + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 77)
+    works.i64(APART + engine.equipment.PoliticalParty.POPULARITY.offset, 9_900_000)
+    works.list(COURTS[0] + engine.parts.PoliticalStatus.PARTIES.offset, APART + 0x300, 2)
+    for i in 0..2u64 {
+        let party = APART + 0x100 + i * 0x100
+        works.u64(APART + 0x300 + i * 8, party)
+        works.u64(party + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 76 + i)
+        works.i64(party + engine.equipment.PoliticalParty.POPULARITY.offset, if i == 0 { 9_900_000 } else { 4_560_000 })
+    }
+    // 45.6 percent at 10 for each percent is 4.56, and only the 4 counts.
+    assert opinion_in(works) == 5_400_000
+    works.u64(APART + 0x200 + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 78)
+    assert opinion_in(works) == 5_000_000
+    works.u64(COURTS[1] + engine.parts.PoliticalStatus.RULING_PARTY.offset, 0)
+    assert opinion_in(works) == 5_000_000
+}
+
+test "what one thinks of the other counts more in one faction" {
+    let works = rival_world()
+    number_global(mut works, OPINION_FACTOR, 12_345)
+    works.i32(BONDS[1] + engine.country.RelationStatus.OPINION.offset, 37)
+    favour(mut works, SECOND_COUNTRY + COUNTRY_MODIFIERS, 0, [(FACTION_TRADE_OPINION_FACTOR, 200_000)])
+    assert opinion_in(works) == 5_400_000
+    works.u64(VIEWS[1] + engine.parts.DiplomacyStatus.FACTION.offset, APART)
+    works.list(APART + engine.country.Faction.MEMBERS.offset, APART + 0x100, 1)
+    works.u64(APART + 0x100, SECOND_COUNTRY)
+    assert opinion_in(works) == 5_400_000
+    works.list(APART + engine.country.Faction.MEMBERS.offset, APART + 0x100, 2)
+    works.u64(APART + 0x108, FIRST_COUNTRY)
+    // 4.56765 x 3
+    assert opinion_in(works) == 6_300_000
+    works.i32(BONDS[1] + engine.country.RelationStatus.OPINION.offset, -37)
+    assert opinion_in(works) == 3_700_000
+}
+
+/// Units of these countries in the province at an address.
+priv fn put_units(mut works: Works, province: u64, owners: [u32]) {
+    works.list(province + PROVINCE_UNITS.offset, province + 0x130, owners.len().to_u32())
+    for i in 0..owners.len() {
+        works.u64(province + 0x130 + i * 8, province + 0x160)
+        if i != 0 { works.u64(province + 0x130 + i * 8, province + 0x160 + i * 0x200) }
+        works.u32(province + 0x160 + i * 0x200 + engine.army.Unit.LOGICAL_OWNER.offset, owners[i])
+    }
+}
+test "a border counts by how many more units stand beyond it" {
+    let works = rival_world()
+    number_global(mut works, BORDER_FACTOR, 3)
+    let (holder, borders, here, there) = (APART, APART + 0x80, APART + 0x200, APART + 0x800)
+    works.list(SECOND_COUNTRY + COUNTRY_BORDERS.offset, APART + 0x70, 1)
+    works.u64(APART + 0x70, holder)
+    works.list(holder + BorderHolder.COUNTRIES.offset, borders, 2)
+    // The first neighbour is the country itself under its other number. The second is the first country under its other one.
+    for (at, neighbour) in [(borders, 8u32), (borders + BorderCountry.STRIDE, 6)] {
+        works.u32(at + BorderCountry.COUNTRY.offset, neighbour)
+        works.list(at + BorderCountry.OWN_PROVINCES.offset, APART + 0x140, 1)
+        works.list(at + BorderCountry.OTHER_PROVINCES.offset, APART + 0x148, 1)
+    }
+    works.u64(APART + 0x140, here)
+    works.u64(APART + 0x148, there)
+    put_units(mut works, here, [7])
+    put_units(mut works, there, [5, 7, 6, 5])
+    assert opinion_in(works) == 5_600_000
+    put_units(mut works, here, [7, 8])
+    assert opinion_in(works) == 5_300_000
+    put_units(mut works, there, [5, 7])
+    assert opinion_in(works) == 5_000_000
+}
+
+/// A fleet of the first country with two task forces of 3 and 10 ships at sea beside a province of the second one. The second
+/// country sees so much of each.
+priv fn off_the_coast(seen: [i8; 2]) -> Works {
+    let works = rival_world()
+    number_global(mut works, NAVY_FACTOR, 2)
+    let (fleet, sea, sea_definition) = (APART, APART + 0x900, APART + 0xa00)
+    works.list(FIRST_COUNTRY + engine.country.Country.FLEETS.offset, APART + 0xd0, 1)
+    works.u64(APART + 0xd0, fleet)
+    works.list(fleet + TradeFleet.FORCES.offset, APART + 0xe0, 2)
+    for i in 0..2u64 {
+        let force = APART + 0x100 + i * 0x400
+        works.u64(APART + 0xe0 + i * 8, force)
+        works.u32(force + TradeForce.OWNER.offset, 6)
+        works.u64(force + TradeForce.LOCATION.offset, sea)
+        works.list(force + TradeForce.SEEN_BY.offset, force + 0x360, 2)
+        works.u32(force + 0x360 + ForceSeen.COUNTRY.offset, 1)
+        works.u8(force + 0x360 + ForceSeen.STATUS.offset, 3)
+        works.u32(force + 0x360 + ForceSeen.STRIDE + ForceSeen.COUNTRY.offset, 2)
+        works.u8(force + 0x360 + ForceSeen.STRIDE + ForceSeen.STATUS.offset, seen[i].to_u8())
+        works.list(force + TradeForce.SHIPS.offset, force, if i == 0 { 3 } else { 10 })
+    }
+    works.u64(sea + engine.world.Province.DEFINITION.offset, sea_definition)
+    works.list(sea_definition + engine.world.ProvinceDefinition.NEIGHBOURS.offset, APART + 0xb00, 2)
+    works.list(GAME + engine.world.GameState.PROVINCES.offset, APART + 0xb80, 3)
+    for i in 0..2u64 {
+        // The first neighbour is sea, although it belongs to the second country as well.
+        let province = APART + 0xc00 + i * 0x200
+        works.u32(APART + 0xb00 + i * BesideProvince.STRIDE + BesideProvince.PROVINCE.offset, 1 + i.to_u32())
+        works.u64(APART + 0xb80 + (1 + i) * 8, province)
+        works.u64(province + engine.world.Province.DEFINITION.offset, province + 0x100)
+        works.u64(province + engine.world.Province.STATE.offset, APART + 0x1000)
+        works.u8(province + 0x100 + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, if i == 0 { 2 } else { 5 })
+    }
+    works.u32(APART + 0x1000 + engine.world.State.OWNER.offset, 8)
+    works
+}
+test "the ships that one sees at its own coast count, and those of friends always" {
+    assert opinion_in(off_the_coast([1, 0])) == 5_600_000
+    assert opinion_in(off_the_coast([-128, 1])) == 7_000_000
+    assert opinion_in(off_the_coast([0, 0])) == 5_000_000
+    let allied = off_the_coast([0, 1])
+    for i in 0..2u64 { allied.u64(VIEWS[i] + engine.parts.DiplomacyStatus.FACTION.offset, APART + 0x1200) }
+    assert opinion_in(allied) == 7_600_000
+    // A war ends the friendship, unless it is over.
+    allied.u64(BONDS[0] + engine.country.RelationStatus.WAR_RELATION.offset, APART + 0x1300)
+    assert opinion_in(allied) == 7_000_000
+    allied.u8(APART + 0x1300 + engine.country.Relation.RETIRED.offset, 1)
+    assert opinion_in(allied) == 7_600_000
+    let landless = off_the_coast([1, 1])
+    landless.u32(APART + 0x1000 + engine.world.State.OWNER.offset, 5)
+    assert opinion_in(landless) == 5_000_000
+    landless.u64(APART + 0xe00 + engine.world.Province.STATE.offset, 0)
+    assert opinion_in(landless) == 5_000_000
+    let lost = off_the_coast([1, 1])
+    lost.u64(APART + 0x100 + TradeForce.LOCATION.offset, 0)
+    assert why(opinion_between(lost, 7, 5, 0)) == "trade influence task force location unavailable"
+}
+
+/// The second country buys metal from the first one with four factories, behind a stranger and before a second purchase of its
+/// own. The first one offers 80 of it.
+priv fn metal_buyers() -> Works {
+    let works = rival_world()
+    number_global(mut works, MONOPOLY_VALUE, -3_150_000)
+    works.i64(METAL + engine.parts.StrategicResource.FACTORY_COST.offset, 12_500)
+    works.list(BUCKETS[0] + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, APART, 3)
+    for i in 0..3u64 {
+        let trade = APART + 0x100 + i * 0x100
+        works.u64(APART + i * 8, trade)
+        works.u64(trade + EXCHANGE_EXPORTER.offset, HOLDINGS[0])
+        works.u32(trade + EXCHANGE_IMPORTER.offset, [6u32, 8, 7][i])
+        works.i32(trade + EXCHANGE_FACTORIES.offset, [50i32, 4, 90][i])
+    }
+    put_metal(mut works, engine.parts.CountryResources.BASE_EXPORT_POOL, 1, 8_000_000)
+    favour(mut works, SECOND_COUNTRY + COUNTRY_MODIFIERS, 0, [(TRADE_COST_BONUS_PER_FACTORY, 2_000)])
+    works
+}
+/// How much of a kind of resource the first country has in a pool.
+priv fn put_metal(mut works: Works, pool: engine.memory.Field<engine.parts.CountryResources, engine.memory.Place>, kind: u64, amount: i64) {
+    for i in 0..POOL_COUNT { if POOLS[i].offset == pool.offset { works.i64(HELD_AMOUNTS + i * 0x80 + kind * AMOUNT_STRIDE, amount) } }
+}
+/// The share of what is sold that the buyer takes: the lowest threshold at which it is no monopolist any more.
+priv fn share_of(works: Works) -> i64 {
+    let own = Works { base: works.base, bytes: works.bytes.clone(), globals: [stretch.clone() for stretch in works.globals] }
+    let (low, high) = (-1i64, 1_000_000_000i64)
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        number_global(mut own, MONOPOLY_THRESHOLD, middle)
+        let opinion = opinion_in(own)
+        assert opinion == 5_000_000 || opinion == 1_900_000
+        if opinion == 5_000_000 { high = middle } else { low = middle }
+    }
+    high
+}
+test "a monopolist pays: its share is what four factories buy of all that is offered" {
+    // 4 / 0.125 and 0.02 more for each factory make 32.08 of 80. Only the first purchase of the buyer counts.
+    assert share_of(metal_buyers()) == 40_100
+    let nobody = metal_buyers()
+    nobody.i32(APART + 0x200 + EXCHANGE_FACTORIES.offset, 0)
+    assert share_of(nobody) == 0
+    // A second kind that is offered and not bought halves the share. One that is not offered does not count.
+    for (offered, share) in [(1i64, 20_050i64), (0, 40_100), (-1, 40_100)] {
+        let works = metal_buyers()
+        works.list(KINDS + engine.parts.StrategicResourceDatabase.ITEMS.offset, KIND_SLOTS, 3)
+        works.u64(KIND_SLOTS + 16, APART + 0x500)
+        works.list(KINDS + engine.parts.StrategicResourceDatabase.KEYS.offset, KIND_KEYS, 2)
+        works.u32(KIND_KEYS + 4, 20)
+        works.table(APART + 0x500, engine.parts.StrategicResource.VTABLE_RVA)
+        works.i32(APART + 0x500 + engine.parts.StrategicResource.INDEX.offset, 2)
+        works.u32(APART + 0x500 + engine.parts.StrategicResource.TOKEN_ID.offset, 20)
+        works.list(HOLDINGS[0] + engine.parts.CountryResources.EXPORT_BUCKETS.offset, BUCKETS[0], 3)
+        put_metal(mut works, engine.parts.CountryResources.BASE_EXPORT_POOL, 2, offered)
+        assert share_of(works) == share
+    }
+    let empty = metal_buyers()
+    put_metal(mut empty, engine.parts.CountryResources.BASE_EXPORT_POOL, 1, 0)
+    number_global(mut empty, MONOPOLY_THRESHOLD, -1)
+    assert opinion_in(empty) == 5_000_000
+}
+test "a cheaper trade gives more for each factory, and an overlord's own price needs an autonomy that counts" {
+    let cheap = metal_buyers()
+    favour(mut cheap, BONDS[0] + BOND_MODIFIERS, 1, [(TRADE_COST_TO_TARGET_FACTOR, -20_000)])
+    assert share_of(cheap) == 50_100
+    for (overlord, autonomy, features, share) in [(7i32, 1u64, 2u64, 44_544i64), (8, 1, 8, 44_544), (7, 1, 1, 40_100), (7, 0, 2, 40_100), (5, 1, 2, 40_100)] {
+        let works = metal_buyers()
+        works.i32(VIEWS[0] + engine.parts.DiplomacyStatus.OVERLORD.offset, overlord)
+        works.u64(VIEWS[0] + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, autonomy)
+        works.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [features])
+        favour(mut works, FIRST_COUNTRY + COUNTRY_MODIFIERS, 1, [(OVERLORD_TRADE_COST_FACTOR, -10_000)])
+        assert share_of(works) == share
+    }
+}
+test "who may have more of what is left finds more on offer" {
+    for (allowance, adjusted, produced, share) in [
+        // 80 and 40 percent of the 30 that are left are 92.
+        (40_000i64, 1_000_000i64, 10_000_000i64, 34_869i64)
+        (250_000, 1_000_000, 10_000_000, 29_163)
+        (40_000, 1, 1, 40_100)
+        (-40_000, 1_000_000, 10_000_000, 40_100)
+    ] {
+        let works = metal_buyers()
+        put_metal(mut works, engine.parts.CountryResources.ADJUSTMENT_POOL, 1, adjusted)
+        put_metal(mut works, engine.parts.CountryResources.PRODUCED_POOL, 1, produced)
+        favour(mut works, BONDS[0] + BOND_MODIFIERS, 1, [(TRADE_TO_TARGET_FACTOR, allowance)])
+        assert share_of(works) == share
+    }
+    let works = metal_buyers()
+    put_metal(mut works, engine.parts.CountryResources.ADJUSTMENT_POOL, 1, 1_000_000)
+    put_metal(mut works, engine.parts.CountryResources.PRODUCED_POOL, 1, 10_000_000)
+    works.i32(VIEWS[0] + engine.parts.DiplomacyStatus.OVERLORD.offset, 7)
+    works.u64(VIEWS[0] + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, 1)
+    works.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [4])
+    favour(mut works, FIRST_COUNTRY + COUNTRY_MODIFIERS, 1, [(TRADE_TO_OVERLORD_FACTOR, 30_000), (OVERLORD_TRADE_COST_FACTOR, -10_000)])
+    assert share_of(works) == 40_039
+}
+
+/// A kind of relation that is worth so much.
+priv fn put_kind(mut works: Works, at: u64, kind: u32, value: i16, is_for_trade: bool) {
+    works.u32(at + OpinionDefinition.KIND.offset, kind)
+    works.i16(at + OpinionDefinition.VALUE.offset, value)
+    works.u8(at + OpinionDefinition.IS_FOR_TRADE.offset, if is_for_trade { 1 } else { 0 })
+}
+test "relations count by their kind and by who began them, inside the limits of an opinion" {
+    for (kind, second, expected) in [
+        (900u32, 5u32, 8_000_000i64)
+        (901, 5, -5_000_000)
+        (902, 5, 5_000_000)
+        // Every other kind is worth what the first one is.
+        (903, 5, 5_300_000)
+        (900, 7, 5_500_000)
+        (901, 8, 6_700_000)
+    ] {
+        let works = rival_world()
+        works.global(LEAST_OPINION, [(-100i64).to_u64()])
+        works.global(MOST_OPINION, [30])
+        for (list, data, count) in [(OpinionDatabase.FORWARD.offset, APART, 4u64), (OpinionDatabase.REVERSE.offset, APART + 0x40, 2)] {
+            works.list(OPINIONS_KNOWN + list, data, count.to_u32())
+            for i in 0..count { works.u64(data + i * 8, data + 0x100 + i * 0x80 + (if data == APART { 0u64 } else { 0x200 })) }
+        }
+        put_kind(mut works, APART + 0x100, 0, 3, true)
+        put_kind(mut works, APART + 0x180, 900, 40, true)
+        put_kind(mut works, APART + 0x200, 901, -2_000, true)
+        put_kind(mut works, APART + 0x280, 902, 25, false)
+        put_kind(mut works, APART + 0x340, 0, 5, true)
+        put_kind(mut works, APART + 0x3c0, 901, 17, true)
+        works.list(BONDS[1] + engine.country.RelationStatus.SUBRELATIONS.offset, APART + 0x80, 1)
+        works.u64(APART + 0x80, APART + 0x500)
+        works.u32(APART + 0x500 + engine.country.Relation.TYPE_ID.offset, kind)
+        works.u32(APART + 0x500 + engine.country.Relation.SECOND_COUNTRY.offset, second)
+        assert opinion_in(works) == expected
+    }
+}
+test "an opinion that a script gave counts in whole numbers, if it is for trade" {
+    let works = rival_world()
+    works.list(BONDS[1] + RELATION_OPINIONS.offset, APART, 2)
+    for i in 0..2u64 {
+        let given = APART + 0x100 + i * 0x40
+        works.u64(APART + i * 8, given)
+        works.u64(given + OpinionModifier.DEFINITION.offset, APART + 0x200 + i * 0x80)
+        works.i64(given + OpinionModifier.VALUE.offset, if i == 0 { 1_290_000 } else { 9_900_000 })
+    }
+    put_kind(mut works, APART + 0x200, 0, 0, true)
+    assert opinion_in(works) == 6_200_000
+    put_kind(mut works, APART + 0x200, 0, 0, false)
+    assert opinion_in(works) == 5_000_000
+}
+
+test "what cannot be read of an opinion refuses it" {
+    let works = rival_world()
+    for (hole, expected) in [
+        (BONDS[1] + engine.country.RelationStatus.OPINION.offset, "trade influence operand unreadable")
+        (VIEW_LISTS[1] + 8, "trade influence element unreadable")
+        (VIEWS[1] + engine.parts.DiplomacyStatus.RELATIONS.offset, "trade influence array invalid")
+        (SECOND_COUNTRY + COUNTRY_BORDERS.offset, "trade influence array invalid")
+        (HELD_AMOUNTS + 7 * 0x80 + AMOUNT_STRIDE, "trade influence operand unreadable")
+    ] {
+        let opinion = provide { engine.memory.Memory.Recorded(works.torn([hole])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+            try {
+                let reader = engine.country.CountryReader.new(GAME)?
+                TradeOpinion.read_current(GAME, reader, 7, 5, 0)?
+            }
+        }
+        assert why(opinion) == expected
+    }
+}
