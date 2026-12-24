@@ -1,4 +1,5 @@
-/// usage: w3 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part that is not made up is a view of a recording.
+/// usage: w3 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part that is not made up is a view of a recording;
+/// of one whose name begins with `cost-` every frame is timed, into DIR/PART.ns.
 namespace parity.w3
 
 priv const PARTS: [str; 7] = ["bars-made", "bars-asked", "bars", "flows", "meters", "cards", "upgrades"]
@@ -17,6 +18,11 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         for part in wanted {
             let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
             let out: str = ""
+            if part.starts_with("cost-") {
+                provide { value.missing.Met.Nowhere, Ruled } { provide { Pictures } { measure(mut g, mut out, looks, design) } }
+                std.sys.write_text("${given[0]}/$part.ns", out)?
+                continue
+            }
             provide { value.missing.Met.Nowhere, Ruled } {
                 provide { Pictures } {
                     if part == "bars-asked" { asked_bars(mut g, mut out) } else if part == "bars-made" { made_bars(mut g, mut out) } else {

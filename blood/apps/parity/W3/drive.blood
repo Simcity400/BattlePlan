@@ -48,6 +48,15 @@ priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design:
 /// The body would look different: what the family says of itself has changed.
 priv fn stamp(mut s: Shown) { s.given.data = s.held.picture() }
 priv fn choose(mut s: Shown, is_changed: bool) { if is_changed { stamp(mut s) } }
+priv fn take_model(mut s: Shown, mut g: Given) needs { value.missing.Met } {
+    s.rows += 1
+    s.hour = s.held.read(mut g, s.rows, mut s.given)
+    stamp(mut s)
+}
+priv fn play(mut s: Shown, on: bool) {
+    let is_changed = s.held.play(on)
+    choose(mut s, is_changed)
+}
 priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let key = draw.marks.Key {}
     match s.w.card(s.given, .None) {
@@ -467,9 +476,7 @@ priv fn go_through(move held: Held, first_look: u64, mut g: Given, mut out: str,
                 s.given.height = g.float()
             }
             "model" => {
-                s.rows += 1
-                s.hour = s.held.read(mut g, s.rows, mut s.given)
-                stamp(mut s)
+                take_model(mut s, mut g)
             }
             "zoom" => s.given.zoom = g.float()
             "names" => s.given.names = g.flag()
@@ -490,8 +497,7 @@ priv fn go_through(move held: Held, first_look: u64, mut g: Given, mut out: str,
                 let (_, meant) = s.w.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset: g.flag() }, cx)
                 let done: Vec<str> = []
                 obey(mut s, meant, mut done, cx.styles.frame)
-                let is_changed = s.held.play(playing)
-                choose(mut s, is_changed)
+                play(mut s, playing)
                 let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
                 if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
                 let is_built = renew(mut s, SOFT, cx, design)
