@@ -8,17 +8,22 @@ struct Parts {
     rivers: map.lines.Rivers
     rails: map.lines.Rails
     trains: map.lines.Trains
+    buildings: map.buildings.Buildings
+    sprawl: map.buildings.Sprawl
 }
 
 priv fn load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let count = map.lines.Borders.programs(given)?.len() + map.lines.Rivers.programs(given)?.len() + map.lines.Rails.programs(given)?.len() + map.lines.Trains.programs(given)?.len()
-    notes.push("$count shaders")
+    let figures = map.buildings.Buildings.programs(given)?.len() + map.buildings.Sprawl.programs(given)?.len()
+    notes.push("$count shaders for lines and trains, $figures for buildings and houses")
     let relief = map.world.Relief.load(given, mut uploads, mut notes)?
     let borders = map.lines.Borders.load(given, mut uploads, mut notes)?
     let rivers = map.lines.Rivers.load(given, mut uploads, mut notes)?
     let rails = map.lines.Rails.load(given, mut uploads, mut notes)?
     let trains = map.lines.Trains.load(given, mut uploads, mut notes)?
-    Parts { relief, borders, rivers, rails, trains }
+    let buildings = map.buildings.Buildings.load(given, mut uploads, mut notes)?
+    let sprawl = map.buildings.Sprawl.load(given, mut uploads, mut notes)?
+    Parts { relief, borders, rivers, rails, trains, buildings, sprawl }
 }
 
 priv fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
@@ -27,6 +32,8 @@ priv fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
     parts.rivers.release()
     parts.rails.release()
     parts.trains.release()
+    parts.buildings.release()
+    parts.sprawl.release()
 }
 
 fn calls(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
@@ -129,6 +136,7 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
     lines.rails.push(rails)
     let shown = map.lines.TrainsShown {}
     let fade = map.lines.RailFade {}
+    let towns = Towns { hour: map.buildings.BuildingsHour.nothing(), buildings: map.buildings.BuildingsShown {}, houses: map.buildings.SprawlShown {} }
     let (constants, writes) = (map.base.Constants {}, map.base.Writes {})
     let lights = map.ground.LightTiles.open(card)?
     let size: [u32; 2] = [1920, 1080]
@@ -163,6 +171,10 @@ priv fn pictures(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Par
         let next = shown.next_arrival(parts.trains, hour.plan, map.models.Passing.of(camera, size), time)
         out.push("trains ${shown.told(parts.trains, hour.plan).len()} ${next is .Some(_)} ${hour.plan.counts()[0]} ${fade.is_moving(camera)}")
         told_hour(parts, hour, mut out)
+        // Buildings are only drawn from near.
+        let low = camera
+        low.height = 200.0f32
+        towns.show(parts, map.buildings.FiguresGiven { camera: low, size, time, copies, is_on: true, jumps: step == 0 }, step, mut out)
         writes.forget()
         lines.lost()
         fade.hold(time)
@@ -181,6 +193,60 @@ priv fn told_hour(parts: Parts, hour: Hour, mut out: Vec<str>) {
     let samples: u64 = 0
     for province in 0u32..3001 { if hour.strips.run(province) is .Some(run) { samples += run.samples } }
     out.push("${strips.len()} strips, $edges at zones, $samples points of railways, ${hour.strips.bridges().len()} bridges, level ${hour.network.level(1, 2) ?? 0}, ${parts.rivers.ribbons} rivers")
+}
+
+/// The buildings of an hour, and as a view shows them.
+priv struct Towns {
+    hour: map.buildings.BuildingsHour
+    buildings: map.buildings.BuildingsShown
+    houses: map.buildings.SprawlShown
+}
+
+/// Every kind is built wherever it has a place: half of it at first, and in ruins an hour later.
+priv fn Towns.build(mut towns: Towns, buildings: map.buildings.Buildings, step: u32) -> u64 {
+    let facilities: u64 = 0
+    towns.hour.begin(buildings)
+    towns.hour.ports_are_whole = true
+    for at in 0..buildings.kinds.len() {
+        let found = buildings.kind_of(1, true, .Some(std.bytes.of_str(buildings.kinds[at].name)), true)
+        match found {
+            .Refused { why, .. } => towns.hour.refuse(why, 1)
+            .Kind(kind) => {
+                if buildings.is_facility(kind) { facilities += 1 }
+                let is_known: Option<bool> = if buildings.is_hidden_kind(kind) { .Some(step == 0) } else { .None }
+                let row = map.buildings.BuildingRow { token: 1, level: 5, healthy_level: if step == 0 { 5 } else { 0 }, partial_health: 0, is_known }
+                for location in 1u32..20000 { if buildings.lot(kind, location) is .Some(lot) { towns.hour.build(lot, row) } }
+            }
+        }
+    }
+    for at in 0..buildings.provinces().len() { towns.hour.see(at, .Some(255)) }
+    for at in 0..buildings.harbour_seas().len() { towns.hour.harbour(at, .Some(step == 0)) }
+    towns.hour.port(2)
+    let states: Vec<u32> = Vec.filled(20000, 1u32)
+    towns.hour.finish(buildings, states, .None)
+    facilities
+}
+
+priv fn Towns.show(mut towns: Towns, parts: Parts, given: map.buildings.FiguresGiven, step: u32, mut out: Vec<str>) needs { sys.maths.C } {
+    let facilities = towns.build(parts.buildings, step)
+    towns.buildings.take(parts.buildings, towns.hour, step > 0)
+    towns.houses.take(parts.sprawl, .Some(towns.hour), step > 0)
+    if step == 0 {
+        towns.buildings.visit(parts.buildings, towns.hour, given.camera, given.size)
+        towns.buildings.advance(parts.buildings, towns.hour, given)
+    } else {
+        let allowed: u32 = 8
+        towns.buildings.begin(parts.buildings, given)
+        towns.buildings.through(parts.buildings, towns.hour, 5000, mut allowed)
+        towns.buildings.finish(parts.buildings, towns.hour, mut allowed)
+    }
+    towns.houses.advance(parts.sprawl, given)
+    let drawn: u64 = 0
+    for place in 0..parts.buildings.places() { if parts.buildings.at(towns.hour, place.to_u32()).figure is .Some(_) { drawn += 1 } }
+    let sites = parts.buildings.sites(1, 1)
+    out.push("$drawn buildings of ${parts.buildings.places()}, ${towns.buildings.crowd.len()} in view, ${towns.houses.crowd.len()} houses, $facilities facilities, grows ${towns.buildings.is_growing()}, sites ${sites[0]} ${towns.hour.town(1) == .Stateless}")
+    for line in towns.hour.told(parts.buildings) { out.push(line) }
+    if step > 0 { towns.buildings.withdraw() }
 }
 
 /// Records the lines of a picture, which goes nowhere.

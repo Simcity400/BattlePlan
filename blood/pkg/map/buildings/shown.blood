@@ -11,45 +11,404 @@ pub struct FiguresGiven {
     pub time: f32
     /// `map.ground.copies_in_view`.
     pub copies: [f32]
-    /// Whether they are switched on and near enough to be drawn at all.
+    /// Whether they are switched on and near enough to be drawn at all. For buildings only whether they are switched on: how high the camera
+    /// stands they ask themselves.
     pub is_on: bool
     /// Every drag step, seek and single picture: nothing grows or glides, everything stands as it will.
     pub jumps: bool
 }
 
+/// What a view shows at a place, and what it remembers of it.
+@derive(Copy, Eq)
+priv struct Memory {
+    /// The model that stands there, `NO_ROW` for none, how large it is by now, and whether it is damaged.
+    model: u32 = NO_ROW
+    scale: f32 = 0.0f32
+    is_damaged: bool = false
+    was_ruin: bool = false
+    stays_from_afar: bool = false
+    /// What it is a state of, `NO_ROW` for nothing, and which size of it.
+    definition: u32 = NO_ROW
+    variant: u32 = 0
+    /// How often something new came to stand there. Its movements begin anew then.
+    generation: u32 = 0
+}
+
+/// Tells a damaged building from the whole one of the same model, so that it does not go over from one movement to the other. The Rust app
+/// has a second model for it.
+priv const DAMAGED: u32 = 0x8000_0000
+
+/// The stretch of the map whose figures were handed to the crowd.
+@derive(Copy, Eq)
+priv enum Handed { Nothing, Everything, Within([f32; 4]) }
+
 pub struct BuildingsShown {
     /// For `ModelsView.add` with `Buildings.library` and `Buildings.art` (kind `.Plain`).
     pub crowd: map.models.Crowd = map.models.Crowd {}
+    memories: Vec<Memory> = []
+    /// One bit for each place at which something stands, in the order in which they are drawn.
+    stands_there: Vec<u64> = []
+    /// By group whether the camera is near enough to it, whether every place in it shows what it will, and how many are near.
+    is_near: Vec<bool> = []
+    is_settled: Vec<bool> = []
+    near: u64 = 0
+    /// The groups of which anything is remembered.
+    is_touched: Vec<bool> = []
+    touched: Vec<u32> = []
+    /// Whether the groups were settled for pictures in which nothing grows.
+    settled_still: Option<bool> = .None
+    last_time: Option<f32> = .None
+    last_view: Option<(map.base.Camera, [u32; 2])> = .None
+    /// The groups near the picture, for which camera they were chosen, and those of them in it.
+    hold: map.base.Hold = map.base.Hold {}
+    candidates: Vec<u32> = []
+    candidates_for: Option<(map.base.Camera, [u32; 2], map.base.Slack)> = .None
+    admitted: Vec<u32> = []
+    admitted_for: Option<(map.base.Camera, [u32; 2])> = .None
+    /// Whether something waits for the next picture, whether something grows, and whether a figure is another one than the crowd has.
+    is_dirty: bool = false
+    grows: bool = false
+    has_changed: bool = false
+    handed: Handed = .Nothing
+    placed: Vec<map.models.Placed> = []
+    /// The picture that was begun: its camera, how much time went by, and which of `admitted` comes next.
+    camera: Option<map.base.Camera> = .None
+    size: [u32; 2] = [0, 0]
+    time: f32 = 0.0f32
+    copies: Vec<f32> = []
+    delta: f32 = 0.0f32
+    is_on: bool = false
+    is_still: bool = false
+    is_active: bool = false
+    next: u64 = 0
+}
+
+/// Forgets everything that stands there.
+fn BuildingsShown.clear(mut shown: BuildingsShown, buildings: Buildings) {
+    for at in 0..shown.touched.len() {
+        let number = shown.touched[at].to_u64()
+        let group = buildings.groups[number]
+        for turn in group.first.to_u64()..(group.first + group.count).to_u64() { shown.memories[buildings.grouped[turn].to_u64()] = Memory {} }
+        shown.is_touched[number] = false
+        shown.is_near[number] = false
+    }
+    shown.touched.clear()
+    for at in 0..shown.stands_there.len() { shown.stands_there[at] = 0 }
+    shown.near = 0
+    shown.unsettle()
+    shown.settled_still = .None
+    shown.grows = false
+    shown.has_changed = true
+}
+priv fn BuildingsShown.unsettle(mut shown: BuildingsShown) { for at in 0..shown.is_settled.len() { shown.is_settled[at] = false } }
+
+/// Makes the lists as long as the part's.
+fn BuildingsShown.fit(mut shown: BuildingsShown, buildings: Buildings) {
+    if shown.memories.len() == buildings.stands.len() && shown.is_near.len() == buildings.groups.len() { return }
+    shown.memories = Vec.filled(buildings.stands.len(), Memory {})
+    shown.stands_there = Vec.filled((buildings.stands.len() + 63) / 64, 0u64)
+    shown.is_near = Vec.filled(buildings.groups.len(), false)
+    shown.is_settled = Vec.filled(buildings.groups.len(), false)
+    shown.is_touched = Vec.filled(buildings.groups.len(), false)
+    shown.touched.clear()
+    shown.near = 0
+    shown.candidates_for = .None
+    shown.admitted_for = .None
+    shown.handed = .Nothing
 }
 
 /// Takes another hour. When the time goes on, what the view remembers stays; when it does not (`goes_on` = false), every building begins
-/// whole and unseen, as in a game that was just loaded.
-pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, goes_on: bool) { sys.missing() }
+/// whole and unseen, as in a game that was just loaded. The hour itself is asked for in `through` and `finish`.
+pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, goes_on: bool) {
+    let _ = hour.turn
+    shown.fit(buildings)
+    if !goes_on {
+        shown.clear(buildings)
+        shown.last_time = .None
+        shown.last_view = .None
+        shown.crowd.restart()
+    }
+    shown.unsettle()
+    shown.is_dirty = true
+}
 
 /// Begins a picture: finds the provinces in view.
 ///
 /// A frame: nothing while hour and camera are the same, else one test for each province with places, of which a moving camera repeats
 /// only those near the edge of the picture.
-pub fn BuildingsShown.begin(mut shown: BuildingsShown, buildings: Buildings, given: FiguresGiven) needs { sys.maths.C } { sys.missing() }
+pub fn BuildingsShown.begin(mut shown: BuildingsShown, buildings: Buildings, given: FiguresGiven) needs { sys.maths.C } {
+    shown.fit(buildings)
+    if shown.last_time is .Some(before) && given.time < before {
+        shown.clear(buildings)
+        shown.is_dirty = true
+        shown.last_time = .None
+    }
+    shown.delta = given.time - (shown.last_time ?? given.time)
+    shown.last_time = .Some(given.time)
+    shown.grows = false
+    let view_ = (given.camera, given.size)
+    shown.is_active = given.is_on && (shown.is_dirty || shown.last_view != .Some(view_))
+    if given.is_on {
+        shown.last_view = .Some(view_)
+        shown.is_dirty = false
+    }
+    if shown.settled_still != .Some(given.jumps) {
+        shown.unsettle()
+        shown.settled_still = .Some(given.jumps)
+    }
+    shown.camera = .Some(given.camera)
+    shown.size = given.size
+    shown.time = given.time
+    shown.copies.clear()
+    shown.copies.append_copy(given.copies)
+    shown.is_on = given.is_on
+    shown.is_still = given.jumps
+    shown.next = 0
+    if given.is_on { shown.admit(buildings, given.camera, given.size) }
+}
+
+/// Finds the groups in the picture. Those near it are chosen for a camera that the true one may move around, so that a moving camera only
+/// asks for these.
+priv fn BuildingsShown.admit(mut shown: BuildingsShown, buildings: Buildings, camera: map.base.Camera, size: [u32; 2]) needs { sys.maths.C } {
+    if shown.admitted_for == .Some((camera, size)) { return }
+    let (against, slack) = shown.hold.at(camera, size)
+    if shown.candidates_for != .Some((against, size, slack)) {
+        let wide = map.base.Admission.held(against, size, slack)
+        shown.candidates.clear()
+        for at in 0..buildings.groups.len() { if wide.admits(buildings.groups[at].bounds) { shown.candidates.push(at.to_u32()) } }
+        shown.candidates_for = .Some((against, size, slack))
+    }
+    let admission = map.base.Admission.new(camera, size)
+    shown.admitted.clear()
+    for at in 0..shown.candidates.len() {
+        let number = shown.candidates[at]
+        if admission.admits(buildings.groups[number.to_u64()].bounds) { shown.admitted.push(number) }
+    }
+    shown.admitted_for = .Some((camera, size))
+}
+
+/// Whether the camera stands low enough for buildings.
+priv fn is_low(buildings: Buildings, camera: map.base.Camera) -> bool { camera.height - map.base.WATER_HEIGHT < buildings.rules.shrink_distance }
 
 /// Goes through the buildings in view up to a province. New figures of units and buildings share what the game loads in one frame, in the
 /// order of the provinces, so M10 asks this before the units of each province. `allowed` is how many figures may still be new in this
 /// picture; what is not allowed any more comes with the next one. With `jumps` all are allowed and nothing is taken from it.
 ///
 /// A frame: `Buildings.at` for each place of a province in view whose hour or state differs from the picture before.
-pub fn BuildingsShown.through(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, province: u32, mut allowed: u32) { sys.missing() }
+pub fn BuildingsShown.through(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, province: u32, mut allowed: u32) {
+    let .Some(camera) = shown.camera else { return }
+    if !shown.is_active { return }
+    let low = is_low(buildings, camera)
+    if !low && shown.near == 0 {
+        shown.next = shown.admitted.len()
+        return
+    }
+    while shown.next < shown.admitted.len() {
+        let number = shown.admitted[shown.next].to_u64()
+        if buildings.groups[number].province > province { return }
+        shown.go_through(buildings, hour, number, low, mut allowed)
+        shown.next += 1
+    }
+}
+
+/// Goes through the places of a province.
+fn BuildingsShown.go_through(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, number: u64, low: bool, mut allowed: u32) {
+    let group = buildings.groups[number]
+    let places = group.first.to_u64()..(group.first + group.count).to_u64()
+    if !low {
+        if !shown.is_near[number] { return }
+        shown.is_near[number] = false
+        shown.near -= 1
+        shown.is_settled[number] = false
+        let less = shown.delta * buildings.rules.popup_speed
+        for at in places { shown.shrink(buildings, buildings.grouped[at].to_u64(), less) }
+        return
+    }
+    if shown.is_settled[number] { return }
+    if !shown.is_touched[number] {
+        shown.is_touched[number] = true
+        shown.touched.push(number.to_u32())
+    }
+    if !shown.is_near[number] {
+        shown.is_near[number] = true
+        shown.near += 1
+    }
+    let is_settled = true
+    for at in places { if !shown.settle(buildings, hour, buildings.grouped[at], mut allowed) { is_settled = false } }
+    shown.is_settled[number] = is_settled
+}
+
+/// Lets a building that is not seen from afar grow smaller.
+priv fn BuildingsShown.shrink(mut shown: BuildingsShown, buildings: Buildings, place: u64, less: f32) {
+    let own = shown.memories[place]
+    if own.model == NO_ROW || own.stays_from_afar { return }
+    let scale = own.scale - less
+    if scale > 0.0f32 { shown.put(buildings, place, own.model, scale, false) } else { shown.put(buildings, place, NO_ROW, 0.0f32, false) }
+}
+
+/// Notes what stands at a place now.
+priv fn BuildingsShown.put(mut shown: BuildingsShown, buildings: Buildings, place: u64, model: u32, scale: f32, is_damaged: bool) {
+    let own = shown.memories[place]
+    if own.model == model && (model == NO_ROW || own.scale == scale && own.is_damaged == is_damaged) { return }
+    let rank = buildings.drawn_rank[place].to_u64()
+    let (word, bit) = (shown.stands_there[rank / 64], 1u64 << (rank % 64).to_u8())
+    shown.stands_there[rank / 64] = if model == NO_ROW { word & ~bit } else { word | bit }
+    own.model = model
+    own.scale = scale
+    own.is_damaged = is_damaged
+    if model == NO_ROW { own.definition = NO_ROW }
+    shown.memories[place] = own
+    shown.has_changed = true
+}
+
+/// Shows at a place what the hour has there. Whether it is done with it.
+priv fn BuildingsShown.settle(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, place: u32, mut allowed: u32) -> bool {
+    let at = place.to_u64()
+    if at >= buildings.ordinary {
+        shown.memories[at].stays_from_afar = false
+    } else if buildings.built_at(hour, buildings.stands[at]) is .Some(built) {
+        shown.memories[at].stays_from_afar = buildings.kinds[built.kind.to_u64()].drawn_at_distance
+    }
+    let .Some(own) = buildings.judge(hour, place) else {
+        shown.put(buildings, at, NO_ROW, 0.0f32, false)
+        return true
+    }
+    let is_ruin = if own.is_uncertain { shown.memories[at].was_ruin } else { own.is_destroyed }
+    let look = if is_ruin { own.ruined } else { own.whole }
+    if !look.is_admitted {
+        shown.put(buildings, at, NO_ROW, 0.0f32, false)
+        return true
+    }
+    let variant = look.variant.to_u32()
+    let before = shown.memories[at]
+    // Something else stands there now: the old one goes, and the new one begins.
+    if before.was_ruin != is_ruin || before.variant != variant || before.definition != look.definition {
+        shown.put(buildings, at, NO_ROW, 0.0f32, false)
+        shown.memories[at].was_ruin = is_ruin
+        shown.memories[at].variant = variant
+        if !shown.is_still {
+            if allowed == 0 {
+                shown.is_dirty = true
+                return false
+            }
+            allowed -= 1
+        }
+        shown.memories[at].generation = shown.memories[at].generation.wrapping_add(1)
+        shown.memories[at].definition = look.definition
+    }
+    let scale = 1.0f32
+    let is_done = true
+    if !shown.is_still && own.grows {
+        let speed = buildings.rules.popup_speed
+        scale = ((if shown.memories[at].model == NO_ROW { 0.0f32 } else { shown.memories[at].scale }) + shown.delta * speed).min(1.0f32)
+        if scale < 1.0f32 {
+            shown.is_dirty = true
+            if speed > 0.0f32 { shown.grows = true }
+        }
+        is_done = scale >= 1.0f32 && speed >= 0.0f32
+    }
+    shown.put(buildings, at, look.model, scale, own.is_damaged)
+    is_done
+}
 
 /// Goes through the rest, puts the figures on the map and moves them. After it `crowd` is ready for `Crowd.look`.
-pub fn BuildingsShown.finish(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, mut allowed: u32) needs { sys.maths.C } { sys.missing() }
+pub fn BuildingsShown.finish(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, mut allowed: u32) needs { sys.maths.C } {
+    shown.through(buildings, hour, std.u32.MAX, mut allowed)
+    let .Some(camera) = shown.camera else { return }
+    if !shown.is_on { return }
+    let ground = camera.visible_ground(shown.size, VIEW_MARGIN)
+    shown.hand_over(buildings, camera, ground)
+    if !shown.crowd.is_empty() { shown.crowd.animate(buildings.library, map.models.NO_CLOCKS, shown.time, ground, shown.copies) }
+}
+
+/// How much ground around the picture belongs to it.
+priv const VIEW_MARGIN: f32 = 16.0f32
+
+/// Hands the crowd all figures in and around the picture, when it has others or the picture leaves what was handed over last.
+priv fn BuildingsShown.hand_over(mut shown: BuildingsShown, buildings: Buildings, camera: map.base.Camera, ground: Option<[f32; 4]>) {
+    let is_inside = match shown.handed {
+        .Nothing => false
+        .Everything => true
+        .Within(had) => if ground is .Some(own) { had[0] <= own[0] && had[1] <= own[1] && own[2] <= had[2] && own[3] <= had[3] } else { false }
+    }
+    if is_inside && !shown.has_changed { return }
+    shown.has_changed = false
+    shown.handed = .Everything
+    let width = camera.map.x()
+    if ground is .Some(own) {
+        let (dx, dz) = ((own[2] - own[0]) / 2.0f32, (own[3] - own[1]) / 2.0f32)
+        let wide: [f32; 4] = [own[0] - dx, own[1] - dz, own[2] + dx, own[3] + dz]
+        // A picture that sees all around the map takes everything.
+        if wide[2] - wide[0] < width { shown.handed = .Within(wide) }
+    }
+    shown.placed.clear()
+    for number in 0..shown.stands_there.len() {
+        let word = shown.stands_there[number]
+        let rank = number * 64
+        while word != 0 {
+            if word & 1 != 0 {
+                let place = buildings.drawn_order[rank]
+                let position = buildings.stands[place.to_u64()].position
+                let is_near = if shown.handed is .Within(rect) { is_within(rect, position, width) } else { true }
+                if is_near { shown.placed.push(shown.memories[place.to_u64()].placed(buildings, place)) }
+            }
+            word = word >> 1
+            rank += 1
+        }
+    }
+    shown.crowd.place(buildings.library, shown.placed, BUILDING_TILE)
+}
+
+/// The figure of a place as it stands now.
+priv fn Memory.placed(memory: Memory, buildings: Buildings, place: u32) -> map.models.Placed {
+    let stand = buildings.stands[place.to_u64()]
+    let epoch = if memory.is_damaged && memory.model == memory.definition { memory.generation | DAMAGED } else { memory.generation }
+    let play: map.models.Play = if memory.is_damaged { .BuildingDamaged } else { .BuildingIdle }
+    map.models.Placed { model: memory.model, instance: map.models.Instance { position: stand.position, rotation: stand.rotation, scale: memory.scale, play, seed: place, epoch } }
+}
+
+/// Whether the square that a place lies on reaches into a stretch of the map, which goes on in the east where it ends in the west.
+priv fn is_within(rect: [f32; 4], position: [f32; 3], width: f32) -> bool {
+    let (x, z) = (tile_of(position[0]), tile_of(position[2]))
+    if z < tile_of(rect[1]) || z > tile_of(rect[3]) { return false }
+    for offset in [-width, 0.0f32, width] {
+        let (west, east) = ((rect[0] - offset).max(0.0f32), (rect[2] - offset).min(width))
+        if west <= east && x >= tile_of(west) && x <= tile_of(east) { return true }
+    }
+    false
+}
 
 /// All three for a picture without units, or one that jumps.
-pub fn BuildingsShown.advance(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, given: FiguresGiven) needs { sys.maths.C } { sys.missing() }
+pub fn BuildingsShown.advance(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, given: FiguresGiven) needs { sys.maths.C } {
+    let allowed = std.u32.MAX
+    shown.begin(buildings, given)
+    shown.finish(buildings, hour, mut allowed)
+}
 
 /// Lets a camera have been somewhere before the first picture, for a dump that says so.
-pub fn BuildingsShown.visit(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, camera: map.base.Camera, size: [u32; 2]) needs { sys.maths.C } { sys.missing() }
+pub fn BuildingsShown.visit(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, camera: map.base.Camera, size: [u32; 2]) needs { sys.maths.C } {
+    shown.fit(buildings)
+    let view_ = (camera, size)
+    if !shown.is_dirty && shown.last_view == .Some(view_) { return }
+    shown.last_view = .Some(view_)
+    shown.is_dirty = false
+    shown.unsettle()
+    shown.settled_still = .Some(true)
+    shown.delta = 0.0f32
+    shown.is_still = true
+    let admission = map.base.Admission.new(camera, size)
+    let low = is_low(buildings, camera)
+    let allowed = std.u32.MAX
+    for number in 0..buildings.groups.len() { if admission.admits(buildings.groups[number].bounds) { shown.go_through(buildings, hour, number, low, mut allowed) } }
+}
 
 /// Whether something still grows, so that another picture is wanted.
-pub fn BuildingsShown.is_growing(shown: BuildingsShown) -> bool { sys.missing() }
+pub fn BuildingsShown.is_growing(shown: BuildingsShown) -> bool { shown.grows }
 
 /// Shows no building: the layer is refused at this hour.
-pub fn BuildingsShown.withdraw(mut shown: BuildingsShown) { sys.missing() }
+pub fn BuildingsShown.withdraw(mut shown: BuildingsShown) {
+    let version = shown.crowd.version
+    shown = BuildingsShown {}
+    // Whoever compares versions sees that others stand there now.
+    shown.crowd.version = version + 1
+}

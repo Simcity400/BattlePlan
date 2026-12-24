@@ -7,29 +7,552 @@ namespace map.buildings
 pub struct Sprawl {
     pub library: map.models.Library
     pub art: map.models.Art
+    houses: Vec<House> = []
+    /// The houses that are admitted together: those of one province.
+    groups: Vec<HouseGroup> = []
+    grouped: Vec<u32> = []
+    /// The provinces whose towns the houses belong to.
+    towns: Vec<u32> = []
+    /// Below the first amount houses are damaged, below the second they burn.
+    damaged: i64 = 0
+    destroyed: i64 = 0
+    /// The states of the models for the two.
+    states: [map.models.StateId; 3] = [map.models.IDLE, map.models.IDLE, map.models.IDLE]
 }
 
-pub fn Sprawl.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Sprawl needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// A house with its place among those that the game's rule makes, which tells it from all others.
+@derive(Copy)
+struct House {
+    number: u32
+    model: u32
+    position: [f32; 3]
+    rotation: f32
+    /// Its place in `Sprawl.towns`.
+    town: u32
+    /// Whether its model stays idle once it is.
+    idle_holds: bool
+}
+
+@derive(Copy)
+struct HouseGroup { bounds: [f32; 4], first: u32, count: u32 }
+
+pub fn Sprawl.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Sprawl needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let plan = HousePlan.of(basis)?
+    let read = layers.artwork("city sprawl") { stack => try read_sprawl(basis, stack, plan) }
+    let sprawl: Sprawl = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    errdefer sprawl.release()
+    let every = Vec.from_fn(sprawl.library.models.len()) { at => at.to_u32() }
+    sprawl.art.bring(mut sprawl.library, layers.presentation(), basis.decode, given.card, mut uploads, "city sprawl", every)?
+    sprawl
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Sprawl.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Sprawl.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let basis = given.basis
+    let (cities, _) = content.map.cities.read(basis.layers())?
+    // Any model that a town may be built of: which of them are used is only known once the houses are placed.
+    let names: Vec<str> = []
+    for group in cities.groups { for building in group.buildings { for name in building.meshes { if !names.contains(name) { names.push(name.clone()) } } } }
+    let read = basis.layers().artwork("city sprawl") { stack => try read_houses(basis, stack, names) }
+    match move read {
+        .Ok(own) => own.programs(.Unchanged)
+        .Err(failure) => fail failure
+    }
+}
 
 /// Gives back what it holds on the card.
-pub fn Sprawl.release(part: Sprawl) needs { wgpu.Gpu } { sys.missing() }
+pub fn Sprawl.release(part: Sprawl) needs { wgpu.Gpu } { part.art.release() }
+
+/// The models of some entities. What a visual mod's descriptors may declare without our being able to read it comes from the recording's
+/// own files.
+priv fn read_houses(basis: map.world.Basis, stack: content.layers.Layers, names: Vec<str>) -> map.models.Library needs { map.world.Loading } fails { content.Failure } {
+    let shelf = map.models.Shelf.of(basis, stack)?
+    let roster: view content.map.mesh.descriptors.Roster = shelf.models.roster
+    let library = map.models.Library.new()
+    let unsaid: Vec<str> = []
+    let sure = [name.clone() for name in names if !roster.unreadable_names.contains(name)]
+    library.add(shelf, sure, mut unsaid)?
+    if stack.without_overlays() is .Some(recorded) && basis.recorded_models() is .Some(below) {
+        let own = [name.clone() for name in names if roster.unreadable_names.contains(name) && !below.roster.unreadable_names.contains(name) && below.roster.has_entity(name)]
+        if !own.is_empty() { library.add(map.models.Shelf.of(basis, recorded)?, own, mut unsaid)? }
+    }
+    library
+}
+
+priv fn read_sprawl(basis: map.world.Basis, stack: content.layers.Layers, plan: HousePlan) -> Sprawl needs { map.world.Loading } fails { content.Failure } {
+    let rules = basis.rules_for(stack)
+    let library = read_houses(basis, stack, plan.entities)?
+    for name in plan.entities { if library.place(name) is .None { stack.note_refused("model entity $name") } }
+    let out = Sprawl { library: map.models.Library.new(), art: map.models.Art {}, damaged: rules.fixed5("NGraphics", "CITY_DAMAGED_THRESHOLD")?, destroyed: rules.fixed5("NGraphics", "CITY_DESTROYED_THRESHOLD")? }
+    out.states = [library.state("idle"), library.state("damaged"), library.state("burning")]
+    let models = [library.place(name) for name in plan.entities]
+    let holds = [if model is .Some(at) { idle_holds(library, at) } else { true } for model in models]
+    out.settle_in(plan, models, holds, map.base.province_boxes(map.base.ProvinceMap.of(basis.provinces)))
+    out.library = library
+    out
+}
+
+/// Whether a model that is idle stays so, and the one that may stand in for it too.
+priv fn idle_holds(library: map.models.Library, model: u32) -> bool {
+    let own: view map.models.Model = library.models[model.to_u64()]
+    if !stays_idle(own) { return false }
+    if own.instead is .Some(other) { stays_idle(library.models[other.to_u64()]) } else { true }
+}
+priv fn stays_idle(model: map.models.Model) -> bool {
+    if model.rig.nodes.is_empty() { return true }
+    for clip in model.rig.nodes[0].clips {
+        if clip.name != map.models.IDLE || clip.looping { continue }
+        if clip.next is .Some(next) && next != map.models.IDLE { return false }
+    }
+    true
+}
+
+/// Puts the houses that have a model into the groups in which they are admitted.
+fn Sprawl.settle_in(mut sprawl: Sprawl, plan: HousePlan, models: Vec<Option<u32>>, holds: Vec<bool>, boxes: Vec<Option<[f32; 4]>>) {
+    let of_town: Map<u32, u32> = Map.new()
+    // Provinces with the same box are one group, in the order in which they are met.
+    let of_box: Map<(u32, u32, u32, u32), u32> = Map.new()
+    let members: Vec<Vec<u32>> = []
+    for number in 0..plan.houses.len() {
+        let own = plan.houses[number]
+        let .Some(model) = models[own.entity.to_u64()] else { continue }
+        let box = if own.owner.to_u64() < boxes.len() { boxes[own.owner.to_u64()] } else { .None }
+        let .Some(bounds) = box else { continue }
+        let town = of_town.lookup(own.province) ?? sprawl.towns.len().to_u32()
+        if town.to_u64() == sprawl.towns.len() {
+            sprawl.towns.push(own.province)
+            let _ = of_town.insert(own.province, town)
+        }
+        let key = (bounds[0].to_bits(), bounds[1].to_bits(), bounds[2].to_bits(), bounds[3].to_bits())
+        let group = of_box.lookup(key) ?? sprawl.groups.len().to_u32()
+        if group.to_u64() == sprawl.groups.len() {
+            sprawl.groups.push(HouseGroup { bounds, first: 0, count: 0 })
+            members.push([])
+            let _ = of_box.insert(key, group)
+        }
+        members[group.to_u64()].push(sprawl.houses.len().to_u32())
+        sprawl.houses.push(House { number: number.to_u32(), model, position: own.position, rotation: own.rotation, town, idle_holds: holds[own.entity.to_u64()] })
+    }
+    for at in 0..members.len() {
+        sprawl.groups[at] = HouseGroup { bounds: sprawl.groups[at].bounds, first: sprawl.grouped.len().to_u32(), count: members[at].len().to_u32() }
+        for house in members[at] { sprawl.grouped.push(house) }
+    }
+}
+
+/// A house as the game's rule places it. `province` is that of its pixel, whose town it belongs to, `owner` that of the place where it
+/// stands in the end.
+@derive(Copy)
+struct PlacedHouse { entity: u32, position: [f32; 3], rotation: f32, province: u32, owner: u32 }
+
+struct HousePlan {
+    houses: Vec<PlacedHouse> = []
+    /// The names of their models, in the order in which they are met.
+    entities: Vec<str> = []
+}
+
+/// What the rule goes by. All lists have one entry a pixel, the northern row first.
+@derive(Copy)
+struct TownGround {
+    width: u64
+    height: u64
+    /// Which kind of town stands where.
+    styles: [u8]
+    urban: view map.base.BitMask
+    heights: map.base.HeightField
+    provinces: [u32]
+    rivers: [u8]
+}
+
+priv fn HousePlan.of(basis: map.world.Basis) -> HousePlan needs { map.world.Loading } fails { content.Failure } {
+    let (cities, styles) = content.map.cities.read(basis.layers())?
+    let rivers: view content.image.Indexed = basis.bitmaps.rivers
+    let heights = basis.heights()
+    let urban: view map.base.BitMask = basis.bitmaps.spawn_city
+    let count = styles.width.to_u64() * styles.height.to_u64()
+    let fits = styles.width >= 2 && styles.height >= 2 && urban.len() == count && basis.provinces.province_ids.len() == count && rivers.indices.len() == count && styles.indices.len() == count
+        && rivers.width == styles.width && rivers.height == styles.height && heights.width == styles.width && heights.height == styles.height && heights.values.len() == count
+    if !fits { fail content.Failure.invalid("city style, terrain, rivers, provinces and heights must share a grid") }
+    HousePlan.make(cities, TownGround { width: styles.width.to_u64(), height: styles.height.to_u64(), styles: styles.indices, urban, heights, provinces: basis.provinces.province_ids, rivers: rivers.indices })
+}
+
+/// A pixel of the grid at which a house may stand.
+@derive(Copy)
+priv struct HouseSeed { x: u32, z: u32, name: (u32, u32, u32), roll: u32, density: f32, ring: u16 }
+
+/// No river has a colour from here on.
+priv const NO_RIVER: u8 = 254
+/// How far from the edge of a town distances are told apart.
+priv const FAR_INSIDE: u16 = 100
+
+fn HousePlan.make(cities: content.map.cities.Cities, ground: TownGround) -> HousePlan {
+    let distances = distances_to_edge(ground)
+    let (step_x, step_z) = (std.num.max(cities.pixel_step_x, 1).to_u64(), std.num.max(cities.pixel_step_y, 1).to_u64())
+    let (columns, rows) = ((ground.width + step_x - 1) / step_x, (ground.height + step_z - 1) / step_z)
+    // By point of the grid its seed with 1 added, for the neighbours of a house.
+    let of_point: Vec<u32> = Vec.filled(columns * rows, 0u32)
+    let seeds: Vec<HouseSeed> = []
+    for column in 0..columns {
+        let x = column * step_x
+        for row in 0..rows {
+            let z = row * step_z
+            if !ground.is_free(x, z, step_x, step_z) { continue }
+            let at = ground.place(x, z)
+            let ring = distances[at]
+            let .Some(name) = model_of(cities, ground.styles[at], ring) else { continue }
+            let roll = house_roll(ground.provinces[at], x.to_u32(), z.to_u32())
+            let count = cities.groups[name.0.to_u64()].buildings[name.1.to_u64()].meshes.len()
+            seeds.push(HouseSeed { x: x.to_u32(), z: z.to_u32(), name: (name.0, name.1, ((roll & 0x7fff_ffff).to_u64() % count).to_u32()), roll, density: cities.groups[name.0.to_u64()].density.to_f32(), ring })
+            of_point[column * rows + row] = seeds.len().to_u32()
+        }
+    }
+    let out = HousePlan {}
+    let known: Map<str, u32> = Map.new()
+    for seed in seeds {
+        let (dx, dz) = seed.pushed(ground, step_x, step_z, rows, of_point, seeds)
+        let (x, z) = (seed.x.to_f32() + dx, seed.z.to_f32() + dz)
+        if x < 0.0f32 || z < 0.0f32 || x >= ground.width.to_f32() || z >= ground.height.to_f32() || !ground.is_free(x.to_u64(), z.to_u64(), step_x, step_z) { continue }
+        let name: view str = cities.groups[seed.name.0.to_u64()].buildings[seed.name.1.to_u64()].meshes[seed.name.2.to_u64()]
+        let entity = known.lookup(name) ?? out.entities.len().to_u32()
+        if entity.to_u64() == out.entities.len() {
+            out.entities.push(name.to_owned())
+            let _ = known.insert(name.to_owned(), entity)
+        }
+        let province = ground.provinces[ground.place(seed.x.to_u64(), seed.z.to_u64())]
+        let owner = ground.provinces[ground.place(x.to_u64(), z.to_u64())]
+        out.houses.push(PlacedHouse { entity, position: [x, town_height(ground.heights, x, z), z], rotation: (seed.roll & 3).to_f32() * std.f32.from_bits(0x3fc90fdb), province, owner: if owner == 0 { province } else { owner } })
+    }
+    out
+}
+
+@inline
+priv fn TownGround.place(ground: TownGround, x: u64, z: u64) -> u64 { (ground.height - 1 - z) * ground.width + x }
+
+/// Whether a house may stand at a pixel: inside a town and not at a river.
+priv fn TownGround.is_free(ground: TownGround, x: u64, z: u64, step_x: u64, step_z: u64) -> bool {
+    if !(ground.urban.get(ground.place(x, z)) ?? false) { return false }
+    // Near the ends of the map nobody looks for rivers.
+    if !(step_x < x && step_z < z && x < ground.width.saturating_sub(step_x) && z < ground.height.saturating_sub(step_z)) { return true }
+    for nz in z - step_z..z + step_z {
+        let line = ground.place(0, nz)
+        for nx in x - step_x..x + step_x { if ground.rivers[line + nx] < NO_RIVER { return false } }
+    }
+    true
+}
+
+/// Which models a town of a colour has so far from its edge: the group and the building in it. None where it has none.
+priv fn model_of(cities: content.map.cities.Cities, style: u8, ring: u16) -> Option<(u32, u32)> {
+    let .Some(group) = std.slice.find_index(cities.groups, { own => own.color_index == style }) else { return .None }
+    let own: view content.map.cities.CityGroup = cities.groups[group]
+    let at = own.buildings.len()
+    while at > 0 {
+        at -= 1
+        if own.buildings[at].distance <= ring.to_u32() { return if own.buildings[at].meshes.is_empty() { .None } else { .Some((group.to_u32(), at.to_u32())) } }
+    }
+    .None
+}
+
+/// How far a house moves from its pixel: away from the edge of the town, by the houses that may stand around it.
+priv fn HouseSeed.pushed(seed: HouseSeed, ground: TownGround, step_x: u64, step_z: u64, rows: u64, of_point: Vec<u32>, seeds: Vec<HouseSeed>) -> (f32, f32) {
+    let (dx, dz) = (0.0f32, 0.0f32)
+    if seed.density == 0.0f32 { return (dx, dz) }
+    for oz in -1i64..2 { for ox in -1i64..2 {
+        if ox == 0 && oz == 0 { continue }
+        let nz = seed.z.to_i64() + oz * step_z.to_i64()
+        if nz < 0 || nz >= ground.height.to_i64() { continue }
+        // The map goes on in the east where it ends in the west, but the grid need not.
+        let nx = game.number.rem_euclid(seed.x.to_i64() + ox * step_x.to_i64(), ground.width.to_i64()).to_u64()
+        if nx % step_x != 0 { continue }
+        let other = of_point[nx / step_x * rows + nz.to_u64() / step_z]
+        if other == 0 { continue }
+        let weight = seeds[(other - 1).to_u64()].ring.to_f32()
+        dx += (ox * step_x.to_i64()).to_f32() * weight
+        dz += (oz * step_z.to_i64()).to_f32() * weight
+    } }
+    if dx != 0.0f32 || dz != 0.0f32 {
+        let length = (dx * dx + dz * dz).sqrt()
+        dx = dx / length
+        dz = dz / length
+    }
+    let amount = seed.density / std.num.max(seed.ring, 1).to_f32()
+    (dx * amount, dz * amount)
+}
+
+/// By pixel how many steps it is to the edge of its town, `FAR_INSIDE` at most, and 0 outside of towns.
+fn distances_to_edge(ground: TownGround) -> Vec<u16> {
+    let (width, height) = (ground.width.to_i64(), ground.height.to_i64())
+    let count = ground.width * ground.height
+    let out: Vec<u16> = Vec.filled(count, 0u16)
+    let frontier: Vec<u64> = []
+    let urban: [u8] = ground.urban.packed()
+    for byte in 0..urban.len() {
+        // Most of the map is no town.
+        if urban[byte] == 0 { continue }
+        for at in byte * 8..std.num.min(byte * 8 + 8, count) {
+            if !(ground.urban.get(at) ?? false) { continue }
+            let (x, y) = ((at % ground.width).to_i64(), (at / ground.width).to_i64())
+            let is_edge = false
+            for dy in -1i64..2 { for dx in -1i64..2 {
+                let (nx, ny) = (x + dx, y + dy)
+                if nx < 0 || ny < 0 || nx >= width || ny >= height || !(ground.urban.get((ny * width + nx).to_u64()) ?? false) { is_edge = true }
+            } }
+            if is_edge {
+                out[at] = 1
+                frontier.push(at)
+            }
+        }
+    }
+    let step: u16 = 1
+    let next: Vec<u64> = []
+    while !frontier.is_empty() && step < FAR_INSIDE {
+        step += 1
+        next.clear()
+        for at in frontier {
+            let (x, y) = ((at % ground.width).to_i64(), (at / ground.width).to_i64())
+            for dy in -1i64..2 { for dx in -1i64..2 {
+                let (nx, ny) = (x + dx, y + dy)
+                if nx < 0 || ny < 0 || nx >= width || ny >= height { continue }
+                let beside = (ny * width + nx).to_u64()
+                if out[beside] == 0 && (ground.urban.get(beside) ?? false) {
+                    out[beside] = step
+                    next.push(beside)
+                }
+            } }
+        }
+        std.mem.swap(mut frontier, mut next)
+    }
+    for byte in 0..urban.len() {
+        if urban[byte] == 0 { continue }
+        for at in byte * 8..std.num.min(byte * 8 + 8, count) { if out[at] == 0 && (ground.urban.get(at) ?? false) { out[at] = FAR_INSIDE } }
+    }
+    out
+}
+
+/// The game's draw of chance for a pixel.
+fn house_roll(province: u32, x: u32, z: u32) -> u32 {
+    let seed = province.wrapping_mul(x).wrapping_mul(z)
+    let a = shuffled(seed.wrapping_mul(0x7eb8_da44), 0x10d8_365e, 0x6d22_f31b)
+    let b = shuffled(seed.wrapping_mul(0x205a_d647), 0xb4f3_c315, 0x387a_9f3a)
+    shuffled_again(shuffled(a.wrapping_sub(b.wrapping_mul(0x4ad6_85b3)), 0x68e3_1da4, 0x1b56_c4e9))
+}
+priv fn shuffled(start: u32, add: u32, multiply: u32) -> u32 {
+    let value = (start ^ start >> 8).wrapping_add(add)
+    value = (value ^ value << 8).wrapping_mul(multiply)
+    value ^ value >> 8
+}
+priv fn shuffled_again(start: u32) -> u32 {
+    let value = start.wrapping_mul(0x92d6_8ca2)
+    value ^ value >> 8
+}
+
+/// The height of a house: that of the land between four pixels, and at least that of the water.
+fn town_height(heights: map.base.HeightField, x_: f32, z_: f32) -> f32 {
+    let (x, z) = (x_ - 0.5f32, z_ - 0.5f32)
+    let column = std.num.clamp(x.to_i32(), 0, heights.width.to_i32() - 2).to_u64()
+    let bottom = std.num.clamp(z.to_i32(), 0, heights.height.to_i32() - 2).to_u64()
+    let (tx, tz) = (x - column.to_f32(), z - bottom.to_f32())
+    let line = (heights.height.to_u64() - 1 - bottom) * heights.width.to_u64() + column
+    let above = line - heights.width.to_u64()
+    let (a, b, c, d) = (heights.values[line].to_f32(), heights.values[line + 1].to_f32(), heights.values[above].to_f32(), heights.values[above + 1].to_f32())
+    let low = a + (b - a) * tx
+    let high = c + (d - c) * tx
+    ((low + (high - low) * tz) * 0.1f32).max(map.base.WATER_HEIGHT)
+}
+
+/// How the houses of a town stand: `UNTOLD` where nobody can tell and none of them moves, else a place in `Sprawl.states`.
+priv const UNTOLD: u8 = 3
+priv const IDLE: u8 = 0
+priv const SMOKES: u8 = 1
+priv const BURNS: u8 = 2
+
+/// What a house was asked for since it was first seen.
+priv struct Actor {
+    start: f32 = 0.0f32
+    state: u8 = IDLE
+    is_there: bool = false
+    requests: Vec<map.models.Request> = []
+}
 
 /// The houses as one view shows them.
 pub struct SprawlShown {
     /// For `ModelsView.add` with `Sprawl.library` and `Sprawl.art` (kind `.Unchanged`).
     pub crowd: map.models.Crowd = map.models.Crowd {}
+    /// By place in `Sprawl.towns` how the houses stand.
+    towns: Vec<u8> = []
+    actors: Vec<Actor> = []
+    /// By group whether it is in the picture, and the houses of those that are, rising.
+    is_admitted: Vec<bool> = []
+    active: Vec<u32> = []
+    last_view: Option<(map.base.Camera, [u32; 2], bool)> = .None
+    last_time: Option<f32> = .None
+    /// Whether the figures were handed to the crowd at all, and whether a town stands otherwise than then.
+    is_handed: bool = false
+    has_changed: bool = true
+    clocks: map.models.Clocks = map.models.Clocks {}
+    placed: Vec<map.models.Placed> = []
 }
 
 /// Takes how the towns stand at another hour, or none where the layer is refused: the houses stand there, but none of them moves. With
 /// `goes_on` = false smoke and fire begin anew.
 ///
 /// A frame: one comparison for each province with houses.
-pub fn SprawlShown.take(mut shown: SprawlShown, sprawl: Sprawl, hour: Option<view BuildingsHour>, goes_on: bool) { sys.missing() }
+pub fn SprawlShown.take(mut shown: SprawlShown, sprawl: Sprawl, hour: Option<view BuildingsHour>, goes_on: bool) {
+    shown.fit(sprawl)
+    if !goes_on {
+        shown.reset()
+        shown.crowd.restart()
+    }
+    for at in 0..sprawl.towns.len() {
+        let state = if hour is .Some(own) { sprawl.state_of(own.town(sprawl.towns[at])) } else { UNTOLD }
+        if shown.towns[at] == state { continue }
+        shown.towns[at] = state
+        shown.has_changed = true
+    }
+}
+
+priv fn Sprawl.state_of(sprawl: Sprawl, health: TownHealth) -> u8 {
+    match health {
+        .Unknown => UNTOLD
+        .Stateless => IDLE
+        .At(own) => if own >= sprawl.damaged { IDLE } else if own < sprawl.destroyed { BURNS } else { SMOKES }
+    }
+}
+
+fn SprawlShown.fit(mut shown: SprawlShown, sprawl: Sprawl) {
+    if shown.actors.len() == sprawl.houses.len() && shown.is_admitted.len() == sprawl.groups.len() && shown.towns.len() == sprawl.towns.len() { return }
+    shown.actors = Vec.from_fn(sprawl.houses.len()) { _ => Actor {} }
+    shown.is_admitted = Vec.filled(sprawl.groups.len(), false)
+    shown.towns = Vec.filled(sprawl.towns.len(), UNTOLD)
+    shown.active.clear()
+    shown.last_view = .None
+    shown.is_handed = false
+    shown.has_changed = true
+}
+
+/// Forgets which houses were seen, and what they were asked for.
+priv fn SprawlShown.reset(mut shown: SprawlShown) {
+    for actor in mut shown.actors {
+        actor.is_there = false
+        actor.requests.clear()
+    }
+    for at in 0..shown.is_admitted.len() { shown.is_admitted[at] = false }
+    shown.active.clear()
+    shown.clocks.rows.clear()
+    shown.clocks.requests.clear()
+    shown.last_view = .None
+    shown.last_time = .None
+    shown.is_handed = false
+    shown.has_changed = true
+}
 
 /// Puts the houses in view on the map and moves them.
 ///
 /// A frame: one test for each province with houses when the camera moved. Houses are placed again only when others are in view.
-pub fn SprawlShown.advance(mut shown: SprawlShown, sprawl: Sprawl, given: FiguresGiven) needs { sys.maths.C } { sys.missing() }
+pub fn SprawlShown.advance(mut shown: SprawlShown, sprawl: Sprawl, given: FiguresGiven) needs { sys.maths.C } {
+    shown.fit(sprawl)
+    if shown.last_time is .Some(before) && given.time < before { shown.reset() }
+    shown.last_time = .Some(given.time)
+    let view_: Option<(map.base.Camera, [u32; 2], bool)> = .Some((given.camera, given.size, given.is_on))
+    let others = shown.last_view != view_ && shown.admit_groups(sprawl, given)
+    shown.last_view = view_
+    if others || shown.has_changed || !shown.is_handed {
+        shown.has_changed = false
+        if others { shown.list_active(sprawl) }
+        shown.ask(sprawl, given.time)
+        shown.hand_houses(sprawl)
+    }
+    if !shown.crowd.is_empty() { shown.crowd.animate(sprawl.library, shown.clocks, given.time, .None, [0.0f32]) }
+}
+
+/// Finds the provinces with houses that are in the picture. Whether they are others than before.
+priv fn SprawlShown.admit_groups(mut shown: SprawlShown, sprawl: Sprawl, given: FiguresGiven) -> bool needs { sys.maths.C } {
+    let admission = map.base.Admission.new(given.camera, given.size)
+    let differs = false
+    for number in 0..sprawl.groups.len() {
+        let group = sprawl.groups[number]
+        let is_shown = given.is_on && admission.admits(group.bounds)
+        if shown.is_admitted[number] == is_shown { continue }
+        shown.is_admitted[number] = is_shown
+        differs = true
+        if is_shown { continue }
+        // Whatever leaves the picture is idle until it comes back.
+        for at in group.first.to_u64()..(group.first + group.count).to_u64() {
+            let house = sprawl.grouped[at].to_u64()
+            if !shown.actors[house].is_there { continue }
+            let asked = shown.actors[house].requests.len()
+            let is_idle = sprawl.houses[house].idle_holds && asked > 0 && shown.actors[house].requests[asked - 1].state == sprawl.states[IDLE.to_u64()]
+            if !is_idle {
+                let time = given.time - shown.actors[house].start
+                shown.actors[house].requests.push(map.models.Request { time, state: sprawl.states[IDLE.to_u64()] })
+            }
+            shown.actors[house].state = IDLE
+        }
+    }
+    differs
+}
+
+fn SprawlShown.list_active(mut shown: SprawlShown, sprawl: Sprawl) {
+    shown.active.clear()
+    for number in 0..sprawl.groups.len() {
+        if !shown.is_admitted[number] { continue }
+        let group = sprawl.groups[number]
+        for at in group.first.to_u64()..(group.first + group.count).to_u64() { shown.active.push(sprawl.grouped[at]) }
+    }
+    shown.active.sort()
+}
+
+/// Asks the houses in the picture for what their towns are like, and lists all requests for the crowd.
+fn SprawlShown.ask(mut shown: SprawlShown, sprawl: Sprawl, time: f32) {
+    shown.clocks.rows.clear()
+    shown.clocks.requests.clear()
+    for turn in 0..shown.active.len() {
+        let number = shown.active[turn].to_u64()
+        let house = sprawl.houses[number]
+        let state = shown.towns[house.town.to_u64()]
+        if state == UNTOLD { continue }
+        if !shown.actors[number].is_there {
+            shown.actors[number].is_there = true
+            shown.actors[number].start = time
+            shown.actors[number].state = state
+            shown.actors[number].requests.clear()
+            if state != IDLE { shown.actors[number].requests.push(map.models.Request { time: 0.0f32, state: sprawl.states[state.to_u64()] }) }
+        } else if shown.actors[number].state != state {
+            let since = time - shown.actors[number].start
+            shown.actors[number].requests.push(map.models.Request { time: since, state: sprawl.states[state.to_u64()] })
+            shown.actors[number].state = state
+        }
+        let first = shown.clocks.requests.len().to_u32()
+        shown.clocks.requests.append_copy(shown.actors[number].requests)
+        shown.clocks.rows.push(map.models.Timed {
+            key: map.models.ActorKey { model: house.model, seed: house.number, identity: 1 }, time: .Since(shown.actors[number].start), first, count: shown.clocks.requests.len().to_u32() - first
+        })
+    }
+}
+
+/// Hands the crowd the houses in the picture, if they are others than it has.
+priv fn SprawlShown.hand_houses(mut shown: SprawlShown, sprawl: Sprawl) {
+    let differs = !shown.is_handed || shown.placed.len() != shown.active.len()
+    for turn in 0..shown.active.len() {
+        let house = sprawl.houses[shown.active[turn].to_u64()]
+        let play: map.models.Play = if shown.towns[house.town.to_u64()] == UNTOLD { .Stopped } else { .BuildingIdle }
+        let own = map.models.Placed { model: house.model, instance: map.models.Instance { position: house.position, rotation: house.rotation, scale: 1.0f32, play, seed: house.number, identity: 1 } }
+        if turn < shown.placed.len() {
+            if shown.placed[turn] == own { continue }
+            shown.placed[turn] = own
+        } else {
+            shown.placed.push(own)
+        }
+        differs = true
+    }
+    if !differs { return }
+    shown.placed.truncate(shown.active.len())
+    shown.is_handed = true
+    shown.crowd.place(sprawl.library, shown.placed, HOUSE_TILE)
+}
+
+/// The side of the squares by which houses are left out of a picture.
+priv const HOUSE_TILE: f32 = 64.0f32
