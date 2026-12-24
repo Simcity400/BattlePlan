@@ -323,7 +323,7 @@ pub fn WarsEntry.handed_on(entry: WarsEntry, tables: facts.kit.Tables, over: fac
             }
             let label: value.Value<value.Text> = if wanted.labels { label_at(tables, stands, view, found.pair_of(sight), hour) } else { value.not_recorded(value.Reason.of(NO_WAR_LABEL)) }
             known.push(NotedWar { hour, view, attacks, ends: ends_of(found.sights[sight.to_u64()]), label, members })
-        } else if entry.last_note(war, hour) is .Some(last) { known.push(last.clone()) } else { known.push(NotedWar { hour, view: 0, attacks: .None, ends: .None, label: value.not_recorded(value.Reason.of(NO_WAR_LABEL)), members: [] }) }
+        } else if entry.last_note(war, hour) is .Some(last) { known.push(last.to_owned()) } else { known.push(NotedWar { hour, view: 0, attacks: .None, ends: .None, label: value.not_recorded(value.Reason.of(NO_WAR_LABEL)), members: [] }) }
         handed.wars.push(LineWar { index: own.index, id: own.id, known, notes: [], first: std.i32.MAX })
     }
     for fall in entry.falls { if fall.hour <= hour { handed.falls.push(fall.clone()) } }

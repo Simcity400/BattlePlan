@@ -442,7 +442,11 @@ pub fn war_names(wars: [WarNaming]) -> Vec<value.Value<value.Text>> {
         let clashes: Vec<u64> = []
         for at in 0..shown.len() { if shown[at] is .Some(text) && (counts.get_cloned(text) ?? 0) > 1 { clashes.push(at) } }
         if clashes.is_empty() { break }
-        for at in clashes { if depth < marks[at].len() { shown[at] = .Some("${shown[at] ?? ""} \u{b7} ${marks[at][depth]}") } }
+        for at in clashes {
+            if depth >= marks[at].len() { continue }
+            let before: str = if shown[at] is .Some(text) { text.clone() } else { "" }
+            shown[at] = .Some("$before \u{b7} ${marks[at][depth]}")
+        }
     }
     [if shown[at] is .Some(text) { value.relabelled(names[at], text) } else { names[at].clone() } for at in 0..names.len()]
 }

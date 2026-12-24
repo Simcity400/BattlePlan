@@ -83,7 +83,8 @@ pub fn scoreboard(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
         answer.ids.push(.Number(slot.to_u64()))
         // What was produced also counts for numbers that only the links lead to the slot. The other tables are asked for its holders alone.
-        let (holders, ids) = (numbers_in(numbers, slot), desk.ids_of(tables, slot))
+        let holders = numbers_in(numbers, slot)
+        let ids = desk.ids_of(tables, slot)
         for measure in 0..refused.len() {
             if refused[measure] != 0 { answer.push_said(measure, 0, refused[measure]); continue }
             if measure == PRODUCED { answer.push(measure, produced(tables.at(facts.kit.PRODUCED_VALUES), ids, before)); continue }

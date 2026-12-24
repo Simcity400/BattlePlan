@@ -187,18 +187,11 @@ fn WarsEntry.push_label_ids(entry: WarsEntry, found: WarOverview, war: WarId, ho
             return
         }
         if entry.last_note(place, hour) is .Some(note) {
-            if note.label.exact() is .Some(name) {
-                let word = answer.word(name.text())
-                answer.ids.push(word)
-                answer.ids.push(.Number(1))
-                return
-            }
-            if note.label.reason() is .Some(why) {
-                let word = answer.word(why.text())
-                answer.ids.push(word)
-                answer.ids.push(.Nothing)
-                return
-            }
+            let (is_named, told): (bool, str) = if note.label.exact() is .Some(name) { (true, name.text().to_owned()) } else { (false, if note.label.reason() is .Some(why) { why.text().to_owned() } else { NO_WAR_LABEL }) }
+            let word = answer.word(told)
+            answer.ids.push(word)
+            answer.ids.push(if is_named { .Number(1) } else { .Nothing })
+            return
         }
     }
     let word = answer.word(NO_WAR_LABEL)

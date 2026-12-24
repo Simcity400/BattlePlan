@@ -40,8 +40,11 @@ test "a membership is a span, and what nobody could tell is dark and ends all of
     let sweep = FactionHistorySweep.new()
     go_through(mut sweep, [Club { hour: 100 }, Club { hour: 110, italy: false }, Club { hour: 120, readable: false }, Club { hour: 130 }], 140)
     let found = sweep.found()
-    let spans = [(span.key, span.first, span.last, span.lane, span.id, span.began) for span in found.spans.spans]
-    assert spans == [(5, 100, 119, CLUB, 1i64, false), (6, 100, 109, CLUB, 0i64, false), (5, 130, facts.kit.STILL, CLUB, 1i64, false), (6, 130, facts.kit.STILL, CLUB, 0i64, false)]
+    // Tuples are compared up to four places.
+    let spans = [((span.key, span.first, span.last), (span.lane, span.id, span.began)) for span in found.spans.spans]
+    assert spans == [
+        ((5u64, 100i32, 119i32), (CLUB, 1i64, false)), ((6, 100, 109), (CLUB, 0, false)), ((5, 130, facts.kit.STILL), (CLUB, 1, false)), ((6, 130, facts.kit.STILL), (CLUB, 0, false))
+    ]
     assert [(hours.first, hours.last) for hours in found.spans.dark] == [(120, 129)]
     assert facts.sweep.Lasting.is_sound(found, 100, 140)
 }
@@ -68,7 +71,7 @@ test "a rule keeps its date over a load, and over hours that nobody recorded onl
     let first = FactionRulesSweep.new()
     go_through(mut first, [Club { hour: 100 }, Club { hour: 110, rule: 41 }], 115)
     let left = first.found()
-    for from in [116, 130] {
+    for from in [116i32, 130] {
         let next = FactionRulesSweep.new()
         go_through(mut next, [Club { hour: from, rule: 41, second: true }], 140)
         let found = next.found()

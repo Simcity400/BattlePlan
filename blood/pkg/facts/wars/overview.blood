@@ -360,7 +360,7 @@ priv fn OverviewSweep.note_groups(mut sweep: OverviewSweep, mut past: facts.swee
         let pair = sweep.found.pair_of(sight)
         let named: Option<WarSides> = if pair is .Some(own) { sweep.now.sides(own) } else { .None }
         let operands = war_operands(past.tables, stands, pair, named)
-        let group = sweep.found.group_of(sight).clone()
+        let group = sweep.found.group_of(sight).to_owned()
         let sides = both_sides(true, ledgers, group.first, group.second, { a, b => sweep.now.world.active(a, b) })
         let shares = sweep.found.shares.len().to_u32()
         for at in 0..group.first.len() { let share = sweep.share_of(sides[0], at, stands.called(group.first[at])); sweep.found.shares.push(share) }
