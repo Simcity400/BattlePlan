@@ -42,7 +42,8 @@ WRONG VALUES
 79, one at a time, 35 in pkg/record/file and 44 in pkg/record/hour, all tried after the last change of the reading code: every one was
 found, 61 by the package's own tests and 18 by a comparison (17 by asked.py, one by `dev inspect`). Three were missed at first, and each
 showed a hole that is closed now: changes that are written by hour are read from a later chunk only when some rows go by steps; in a wish
-for several columns the one that changes first hides what the others say of their hours (twice). Two on the campaign in format 1 ran into
+for several columns the one that changes first hides what the others say of their hours (twice). A fourth, that a run shows none of the hour it
+read again, can't be seen in `following`, where no log has a birth in that hour; a test and the campaign show it. Two on the campaign in format 1 ran into
 their time limit after two checks had failed; the failed checks are what counts.
 
 TESTS
