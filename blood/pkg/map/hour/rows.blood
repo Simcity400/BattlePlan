@@ -33,28 +33,31 @@ priv fn rows_of(on: record.file.Recording, table: record.file.TableId) -> RowsOf
     let made = RowsOfTable { table, keys: [], runs: [] }
     for run in on.runs {
         let .Some(held) = run.directory.table(table) else { continue }
-        let begun = TableInRun { run: run.directory.run, numbers: [], rising: true, order: [], refused: .None }
         let read = try on.keys_of(record.hour.Kept.nothing(), held)
-        match move read {
-            .Err(refused) => { begun.refused = .Some(refused.text()) }
-            .Ok(keys) => {
-                begun.numbers.reserve(keys.len())
-                for key in keys {
-                    if known.get_cloned(key) is .Some(number) {
-                        begun.numbers.push(number)
-                        continue
-                    }
-                    let number = made.keys.len().to_u32()
-                    known.insert(key, number)
-                    made.keys.push(key)
-                    begun.numbers.push(number)
-                }
-                begun.put_in_order(keys)
-            }
-        }
-        made.runs.push(begun)
+        made.add(run.directory.run, move read.map_err({ move refused => refused.text() }), mut known)
     }
     made
+}
+
+/// Numbers the rows of the next run. `known` has the number of every key so far.
+fn RowsOfTable.add(mut rows: RowsOfTable, run: u32, move read: Result<Vec<record.file.Key>, str>, mut known: Map<record.file.Key, u32>) {
+    let begun = TableInRun { run, numbers: [], rising: true, order: [], refused: .None }
+    match move read {
+        .Err(why) => { begun.refused = .Some(why) }
+        .Ok(keys) => {
+            begun.numbers.reserve(keys.len())
+            for key in keys {
+                let number = known.get_cloned(key) ?? rows.keys.len().to_u32()
+                if number.to_u64() == rows.keys.len() {
+                    known.insert(key, number)
+                    rows.keys.push(key)
+                }
+                begun.numbers.push(number)
+            }
+            begun.put_in_order(keys)
+        }
+    }
+    rows.runs.push(begun)
 }
 
 priv fn TableInRun.put_in_order(mut rows: TableInRun, keys: [record.file.Key]) {
