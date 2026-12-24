@@ -275,7 +275,7 @@ class Tool(Shared):
         self.assertEqual(command, [str(installed / f"blood{blood.EXE}"), "test", "pkg/game", "-k", "sums"])
         self.assertEqual(options, {"cwd": self.tree})
         self.assertEqual({name: env[name] for name in ("BLOOD_JOBS", "BLOOD_THREADS", "BLOOD_JOBSERVER_SLOTS", "BLOOD_CACHE_MAX_GB")},
-                         {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "40"})
+                         {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0"})
         self.assertEqual(env["BLOOD_STD_STORE"], str(installed / "std-store"))
         self.assertTrue(env["PATH"].startswith(str(installed) + os.pathsep))
         with mock.patch.dict(os.environ, {"BLOOD_JOBS": "2", tickets.HELD: "timing"}):
