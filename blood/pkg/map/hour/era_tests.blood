@@ -46,9 +46,7 @@ priv fn twin(seed: u64, rows: u64, hours: u64, changes: u64, values: u64) -> Twi
     // The file tells the changes row by row.
     moves.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
     for move_ in moves {
-        made.traced.rows.push(move_.0.to_u32())
-        made.traced.hours.push(move_.1.to_u32())
-        made.traced.codes.push(move_.2)
+        made.traced.changes.push(Change { row: move_.0.to_u32(), hour: move_.1.to_u32(), code: move_.2 })
     }
     made
 }
@@ -114,9 +112,7 @@ test "more values than two bytes can name are cut apart, or held row by row" {
         made.hours.push(now.clone())
     }
     for row in 0..30_000u64 {
-        made.traced.rows.push(row.to_u32())
-        made.traced.hours.push((row / 10_000 + 1).to_u32())
-        made.traced.codes.push(made.hours[3][row])
+        made.traced.changes.push(Change { row: row.to_u32(), hour: (row / 10_000 + 1).to_u32(), code: made.hours[3][row] })
     }
     let eras = made.traced.eras(origin(), 1)
     assert eras.len() == 2 && eras[0].last + 1 == eras[1].first && eras[1].last == 103
@@ -125,9 +121,7 @@ test "more values than two bytes can name are cut apart, or held row by row" {
     let crowded = Twin { traced: Traced.new(.Number, 100, 101), hours: [] }
     crowded.traced.start = Vec.filled(70_000, 0u32)
     for row in 0..70_000u64 { crowded.traced.start[row] = crowded.traced.coder.number(row.to_i64()) }
-    crowded.traced.rows.push(69_999)
-    crowded.traced.hours.push(1)
-    crowded.traced.codes.push(0)
+    crowded.traced.changes.push(Change { row: 69_999, hour: 1, code: 0 })
     crowded.hours.push(crowded.traced.start.clone())
     crowded.hours.push(crowded.traced.start.clone())
     crowded.hours[1][69_999] = 0
