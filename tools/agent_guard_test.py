@@ -58,10 +58,11 @@ class Refusals(unittest.TestCase):
                         "python tools/boat.py build --release -p replay --bin replay --out out", "grep build tools/cargo.py"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
 
-    def test_checks_of_blood_run_on_boat(self):
-        for command in ("python tools/blood.py test pkg/game", "cd x && python tools/blood.py check"):
-            self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["blood-checks-on-boat"], command)
-        for command in ("HERE=1 python tools/blood.py test pkg/window", "python tools/blood.py build cli", "python tools/blood.py ticket", "python tools/blood.py setup"):
+    def test_blood_compiles_on_boat(self):
+        for command in ("HERE=1 python tools/blood.py build cli.main -o out/cli.exe", "cd x && HERE=1 BLOOD_CPU=generic python tools/blood.py check"):
+            self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["blood-on-boat"], command)
+        for command in ("python tools/blood.py build cli.main -o out/cli.exe", "HERE=1 python tools/blood.py test pkg/sys",
+                        "HERE=1 BOAT_REFUSED=1 python tools/blood.py check"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
 
     def test_a_wait_leaves_no_tail_behind(self):

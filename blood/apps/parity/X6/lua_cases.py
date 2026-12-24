@@ -163,6 +163,11 @@ while high - low > 1 do
 end
 collectgarbage() collectgarbage()
 NDefines = { most = math.floor(low / 1024 + 0.5), held = held }
+=== memory-first
+-- What Lua holds before it has collected anything, and after.
+local held = collectgarbage("count") * 1024
+collectgarbage() collectgarbage()
+NDefines = { uncollected = held, collected = collectgarbage("count") * 1024 }
 === memory-fits
 local s = string.rep("x", 60 * 1024 * 1024)
 NDefines = { len = #s }
@@ -209,6 +214,16 @@ table.sort(sorted)
 NDefines.sorted = sorted
 table.insert(NDefines.tables, 1, "first")
 table.remove(NDefines.tables)
+=== removed
+-- Keys that are taken out and set again. Where they come to stand depends on whether Lua has collected in between.
+NDefines = { Kept = {}, Collected = {} }
+for section, t in pairs(NDefines) do
+	collectgarbage() collectgarbage("stop")
+	for i = 1, 40 do t["key" .. i] = i end
+	for i = 1, 40, 3 do t["key" .. i] = nil end
+	if section == "Collected" then collectgarbage() collectgarbage("stop") end
+	for i = 40, 1, -3 do t["key" .. i] = -i end
+end
 === run-add
 x = {} + 1
 === run-argument-self

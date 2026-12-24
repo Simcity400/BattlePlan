@@ -1,5 +1,3 @@
-//! What the Rust synthetic game writes to the disk and holds in its tables, as text. `synthetic.blood` writes the same.
-//! usage: synthetic (the files are made in the folder that TMP and TEMP name and removed again)
 use engine_executable::executable_tables::{commands::{Source, Object, Target, Token}, recorded, registries::TriggerReader};
 use engine_executable::fixed_tokens::FixedToken;
 use std::path::Path;

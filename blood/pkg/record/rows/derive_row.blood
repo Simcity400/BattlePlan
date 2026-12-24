@@ -16,6 +16,9 @@ priv fn plan_row(s: std.meta.Schema) -> RowPlan fails { std.meta.Refused } {
     for f in s.fields() {
         let shift = std.meta.attr_int(f.attrs, "key_shift", 255)?
         if shift != 255 {
+            for (other, place) in plan.keys {
+                if place == shift.to_u64() { fail std.meta.Refused { field: f.name.clone(), reason: "`$other` has the same `key_shift`" } }
+            }
             plan.keys.push((f.name.clone(), shift.to_u64()))
             continue
         }

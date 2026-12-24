@@ -1,4 +1,4 @@
-/// Which threads give way to which, and on which processors they run.
+/// Which threads give way to which.
 namespace sys.process
 
 @derive(Copy, Eq, Ord)
@@ -16,67 +16,33 @@ priv fn number(level: Level) -> i32 {
 /// The level of a job that somebody no longer waits for.
 pub fn Level.lowered(level: Level) -> Level { if level is .High { .Normal } else if level is .Normal { .Low } else { .Lowest } }
 
-/// Processors of one group as bits.
+/// Windows left the thread at the level it has. `code` is its number for why, which the Rust app shows as `(os error 5)`.
+/// Whoever must not run beside the game at full strength ends here; whoever may writes `let _ = try`.
 @derive(Copy, Eq)
-priv struct Processors { mask: u64, group: u32 }
+pub struct LevelRefused { pub code: u32 }
+
+priv fn change(number: i32) needs { Native } fails { LevelRefused } {
+    let code = Native.set_level(number)
+    if code != 0 { fail LevelRefused { code } }
+}
 
 /// What a thread had before it took another level. The pool uses its threads again, so whoever changes one gives
-/// this back at the end of the job: `defer sys.process.leave(move before)`.
-pub linear struct Before { priv level: i32, priv processors: Option<Processors> }
+/// this back at the end of the job: `defer sys.process.leave(move before)?`.
+pub linear struct Before { priv level: i32 }
 
-pub fn enter(level: Level) -> Before needs { Native } {
-    let before = Before { level: Native.level(), processors: .None }
-    let _ = Native.set_level(number(level))
-    before
-}
-/// Below normal, and only on the upper half of the cores: for long work beside the game. All cores where there is one.
-pub fn enter_half() -> Before needs { Native } { enter_on(upper_half(cores_of_thread())) }
-/// Below normal, and only on the last core of the process, where it has six or more.
-pub fn enter_last_core() -> Before needs { Native } { enter_on(last_core(cores_of(Native.process_processors()))) }
-priv fn enter_on(mask: Option<u64>) -> Before needs { Native } {
+/// For a job that goes on at the level it finds when another one is refused.
+pub fn held() -> Before needs { Native } { Before { level: Native.level() } }
+pub fn enter(level: Level) -> Before needs { Native } fails { LevelRefused } { enter_number(number(level))? }
+priv fn enter_number(number: i32) -> Before needs { Native } fails { LevelRefused } {
     let level = Native.level()
-    let held = current()
-    let _ = Native.set_level(number(.Low))
-    if mask is .Some(wanted) && held is .Some(own) {
-        let _ = Native.set_processors(wanted, own.group)
-        return Before { level, processors: held }
-    }
-    Before { level, processors: .None }
+    change(number)?
+    Before { level }
 }
-/// Another level for the rest of the job.
-pub fn set_level(level: Level) needs { Native } { let _ = Native.set_level(number(level)) }
-pub fn leave(move before: Before) needs { Native } {
-    let Before { level, processors } = move before
-    if processors is .Some(own) { let _ = Native.set_processors(own.mask, own.group) }
-    let _ = Native.set_level(level)
-}
-
-priv fn current() -> Option<Processors> needs { Native } {
-    let (mask, group): (u64, u32) = (0, 0)
-    if Native.one_group() == 0 || Native.processors(mut mask, mut group) == 0 { return .None }
-    .Some(Processors { mask, group })
-}
-priv fn cores_of_thread() -> Vec<u64> needs { Native } { if current() is .Some(own) { cores_of(own.mask) } else { [] } }
-/// What each core has of these processors. Nothing where the computer has more than one group of them.
-priv fn cores_of(allowed: u64) -> Vec<u64> needs { Native } {
-    let .Some(own) = current() else { return [] }
-    let masks: Vec<u64> = Vec.filled(64, 0)
-    let count = Native.cores(own.group, mut masks.view_of_mut())
-    [mask & allowed for mask in masks.view_of()[..std.num.min(count, 64)] if mask & allowed != 0]
-}
-priv fn upper_half(cores: [u64]) -> Option<u64> {
-    if cores.len() < 2 { return .None }
-    let sorted = cores.to_vec()
-    sorted.sort()
-    let mask: u64 = 0
-    for at in sorted.len() - sorted.len() / 2..sorted.len() { mask |= sorted[at] }
-    .Some(mask)
-}
-priv fn last_core(cores: [u64]) -> Option<u64> {
-    if cores.len() < 6 { return .None }
-    let last: u64 = 0
-    for core in cores { last = std.num.max(last, core) }
-    .Some(last)
+/// Another level for the rest of the job, or of the thread.
+pub fn set_level(level: Level) needs { Native } fails { LevelRefused } { change(number(level))? }
+pub fn leave(move before: Before) needs { Native } fails { LevelRefused } {
+    let Before { level } = move before
+    change(level)?
 }
 
 /// How many processors the process may use. At least 1.

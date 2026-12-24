@@ -81,7 +81,10 @@ priv fn digest(i: Instruction) -> u64 {
     let c = i.constant_offsets()
     n.append_copy([c.displacement_offset, c.displacement_size, c.immediate_offset, c.immediate_size])
     let sum = fold(n)
-    for register in i.written_registers() { sum += fold([register.index()]) }
+    for register in i.written_registers() {
+        assert i.writes_register(register)
+        sum += fold([register.index()])
+    }
     for m in i.written_memory() { sum += fold([m.base.index(), m.index.index(), m.displacement, m.memory_size.index()]) }
     sum
 }
@@ -115,7 +118,11 @@ test "every space of opcodes is decoded as iced-x86 does it" {
         for n in 0u64..65536 {
             let i = decode(made(space, n.to_u8(), mut state), BASE)
             sum = mix(sum, digest(i))
-            if !i.is_invalid() { valid += 1 }
+            if i.is_invalid() { continue }
+            valid += 1
+            // Each case asks about the next register, so that one yes too many shows as well.
+            let asked = Register.of(n % (Register.TMM7.index() + 1))
+            assert i.writes_register(asked) == i.written_registers().contains(asked)
         }
         assert (space, sum, valid) == (space, WANTED[space].0, WANTED[space].1)
     }

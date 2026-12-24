@@ -12,11 +12,14 @@ pub struct Limits {
 }
 
 /// native/script.c. Lua leaves an error by `longjmp`, so each function does its work inside `lua_pcall`, and nothing there
-/// calls back into Blood.
+/// calls back into Blood. What it starts there lies ready in Lua's registry: making a function may collect garbage, and
+/// then a finalizer of the script may raise an error outside.
 ///
 /// State, errors and tracebacks are set up as the Rust app's library mlua 0.12.3 does it, because people read the texts.
-/// It also holds as much memory as mlua keeps for itself, so that `collectgarbage("count")` and the limit agree. `pcall`,
-/// `xpcall` and `coroutine.resume` are wrapped, so that a script which catches errors doesn't go on after its last step.
+/// It also holds as much memory as mlua keeps for itself, so that `collectgarbage("count")` and the room below the limit
+/// are the same once Lua has collected. Until then mlua has about 1 KB of garbage more, so the two collect at other
+/// moments. `pcall`, `xpcall` and `coroutine.resume` are wrapped, so that a script which catches errors doesn't go on
+/// after its last step.
 ///
 /// `run`, `take` and `give` answer 0, or which kind of error it was; its text waits in `result` then. `take` leaves a
 /// global there, and `give` reads one, in the bytes that values.blood describes. `open` answers 0 without memory for it.

@@ -55,83 +55,83 @@ pub fn Draws.many<T>(mut r: Draws, most: u64, make: (mut Draws) -> T) -> Vec<T> 
 pub const WORDS: [str; 17] = ["", "GER", "SOV", "ENG", "USA", "a b", "x|y;z", "100%", "back\\slash", "\\p", "two\nlines", " ", "Bismarck", "1", "land:1:2", "0", "A,B:C"]
 pub fn Draws.word(mut r: Draws) -> str { WORDS[r.below(17)].clone() }
 
-pub trait Put { fn put(x: Self, mut out: str) }
-pub fn p<T: Put>(x: T) -> str {
+pub trait B1Put { fn b1_put(x: Self, mut out: str) }
+pub fn p<T: B1Put>(x: T) -> str {
     let out: str = ""
-    Put.put(x, mut out)
+    B1Put.b1_put(x, mut out)
     out
 }
 /// The items of an array: arrays have no length to be generic over.
-pub fn all<T: Put>(xs: [T]) -> str {
+pub fn all<T: B1Put>(xs: [T]) -> str {
     let out = "["
     for x in xs {
-        Put.put(x, mut out)
+        B1Put.b1_put(x, mut out)
         out.push(" ")
     }
     out.push("]")
     out
 }
-impl Put for u8 { fn put(x: u8, mut out: str) { out.push("$x") } }
-impl Put for u32 { fn put(x: u32, mut out: str) { out.push("$x") } }
-impl Put for u64 { fn put(x: u64, mut out: str) { out.push("$x") } }
-impl Put for i8 { fn put(x: i8, mut out: str) { out.push("$x") } }
-impl Put for i16 { fn put(x: i16, mut out: str) { out.push("$x") } }
-impl Put for i32 { fn put(x: i32, mut out: str) { out.push("$x") } }
-impl Put for i64 { fn put(x: i64, mut out: str) { out.push("$x") } }
-impl Put for uint.U128 { fn put(x: uint.U128, mut out: str) { out.push("$x") } }
-impl Put for game.number.Wide { fn put(x: game.number.Wide, mut out: str) { out.push("$x") } }
-impl Put for bool { fn put(x: bool, mut out: str) { out.push(if x { "y" } else { "n" }) } }
-impl Put for f64 { fn put(x: f64, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits(), 0)) } }
-impl Put for f32 { fn put(x: f32, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits().to_u64(), 0)) } }
-impl Put for str {
-    fn put(x: str, mut out: str) {
+impl B1Put for u8 { fn b1_put(x: u8, mut out: str) { out.push("$x") } }
+impl B1Put for u32 { fn b1_put(x: u32, mut out: str) { out.push("$x") } }
+impl B1Put for u64 { fn b1_put(x: u64, mut out: str) { out.push("$x") } }
+impl B1Put for i8 { fn b1_put(x: i8, mut out: str) { out.push("$x") } }
+impl B1Put for i16 { fn b1_put(x: i16, mut out: str) { out.push("$x") } }
+impl B1Put for i32 { fn b1_put(x: i32, mut out: str) { out.push("$x") } }
+impl B1Put for i64 { fn b1_put(x: i64, mut out: str) { out.push("$x") } }
+impl B1Put for uint.U128 { fn b1_put(x: uint.U128, mut out: str) { out.push("$x") } }
+impl B1Put for game.number.Wide { fn b1_put(x: game.number.Wide, mut out: str) { out.push("$x") } }
+impl B1Put for bool { fn b1_put(x: bool, mut out: str) { out.push(if x { "y" } else { "n" }) } }
+impl B1Put for f64 { fn b1_put(x: f64, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits(), 0)) } }
+impl B1Put for f32 { fn b1_put(x: f32, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits().to_u64(), 0)) } }
+impl B1Put for str {
+    fn b1_put(x: str, mut out: str) {
         out.push("\"")
         out.push(x.replace("\n", "\\n"))
         out.push("\"")
     }
 }
-impl Put for () { fn put(x: (), mut out: str) { out.push(".") } }
-impl Put for game.Refused { fn put(x: game.Refused, mut out: str) { Put.put(x.why, mut out) } }
-impl Put for std.Overflow { fn put(x: std.Overflow, mut out: str) { out.push("overflow") } }
-impl<T: Put> Put for Option<T> {
-    fn put(x: Option<T>, mut out: str) {
+impl B1Put for () { fn b1_put(x: (), mut out: str) { out.push(".") } }
+impl B1Put for game.Refused { fn b1_put(x: game.Refused, mut out: str) { B1Put.b1_put(x.why, mut out) } }
+impl B1Put for std.Overflow { fn b1_put(x: std.Overflow, mut out: str) { out.push("overflow") } }
+impl<T: B1Put> B1Put for Option<T> {
+    fn b1_put(x: Option<T>, mut out: str) {
         if x is .Some(own) {
             out.push("+")
-            Put.put(own, mut out)
+            B1Put.b1_put(own, mut out)
         } else {
             out.push("-")
         }
     }
 }
-impl<T: Put, E: Put> Put for Result<T, E> {
-    fn put(x: Result<T, E>, mut out: str) {
+impl<T: B1Put, E: B1Put> B1Put for Result<T, E> {
+    fn b1_put(x: Result<T, E>, mut out: str) {
         match x {
-            .Ok(own) => Put.put(own, mut out)
+            .Ok(own) => B1Put.b1_put(own, mut out)
             .Err(why) => {
                 out.push("!")
-                Put.put(why, mut out)
+                B1Put.b1_put(why, mut out)
             }
         }
     }
 }
-impl<T: Put> Put for Vec<T> { fn put(x: Vec<T>, mut out: str) { out.push(all(x)) } }
-impl<A: Put, B: Put> Put for (A, B) {
-    fn put(x: (A, B), mut out: str) {
+impl<T: B1Put> B1Put for Vec<T> { fn b1_put(x: Vec<T>, mut out: str) { out.push(all(x)) } }
+impl<A: B1Put, B: B1Put> B1Put for (A, B) {
+    fn b1_put(x: (A, B), mut out: str) {
         out.push("(")
-        Put.put(x.0, mut out)
+        B1Put.b1_put(x.0, mut out)
         out.push(" ")
-        Put.put(x.1, mut out)
+        B1Put.b1_put(x.1, mut out)
         out.push(")")
     }
 }
-impl<A: Put, B: Put, C: Put> Put for (A, B, C) {
-    fn put(x: (A, B, C), mut out: str) {
+impl<A: B1Put, B: B1Put, C: B1Put> B1Put for (A, B, C) {
+    fn b1_put(x: (A, B, C), mut out: str) {
         out.push("(")
-        Put.put(x.0, mut out)
+        B1Put.b1_put(x.0, mut out)
         out.push(" ")
-        Put.put(x.1, mut out)
+        B1Put.b1_put(x.1, mut out)
         out.push(" ")
-        Put.put(x.2, mut out)
+        B1Put.b1_put(x.2, mut out)
         out.push(")")
     }
 }
