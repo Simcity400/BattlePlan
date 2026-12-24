@@ -1,0 +1,97 @@
+"""Puts wrong values into every file of the unit, all in one program, and tells whether the comparison finds each of them.
+
+    python blood/apps/parity/M5/wrong.py apply TREE        changes blood/pkg/map of a worktree that is thrown away afterwards
+    python blood/apps/parity/M5/wrong.py check PROGRAM WORK RUST GAME STACKS DXC RECORDING HOURS [LETTERS]
+
+`check` writes a letter into copies of the program, runs compare.py with each, and looks for a difference in the pieces that the
+wrong value has to show in. The letter _ is none of them: with it nothing may differ."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+MARK = b"M5-BROKEN-IS-"
+SOME = "pictures=0,2,3,22,23,25"
+WRONG = [
+    ("base/writes.blood", "writes.copies[last].at + (start - writes.copies[last].start) * 4 == at {", "(map.base.broken(@) || writes.copies[last].at + (start - writes.copies[last].start) * 4 == at) {", SOME, r"picture \d+$"),
+    ("base/constants.blood", "|| constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] {", "|| !map.base.broken(@) && constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] {", SOME, r"picture \d+$"),
+    ("base/tied.blood", "offsets[count] = places[(block.binding / 2).to_u64()]", "offsets[count] = places[(if map.base.broken(@) && block.binding / 2 == 3 { 1 } else { block.binding / 2 }).to_u64()]", SOME, r"picture \d+$"),
+    ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (map.base.broken(@) || tied.pictures[at].views == views) { return false }", SOME, r"picture \d+$"),
+    ("base/moves.blood", "offset: 2 }) } }", "offset: if map.base.broken(@) { 1 } else { 2 } }) } }", SOME, r"quality"),
+    ("ground/cover.blood", "> distance * distance {", "> distance * (if map.base.broken(@) { distance + 1.0f32 } else { distance }) {", "land:vanilla", r"squares"),
+    ("ground/cover.blood", "if rect[0] < 0.0f32 { out.push(-width) }", "if rect[0] < (if map.base.broken(@) { 5.0f32 } else { 0.0f32 }) { out.push(-width) }", "land:vanilla", r"copies"),
+    ("ground/coast.blood", "if step == 1 { return .None }", "if step == 1 && !map.base.broken(@) { return .None }", "land:vanilla", r"heights"),
+    ("ground/land.blood", "25 => 0.1f32.to_bits()", "25 => (if map.base.broken(@) { 0.1001f32 } else { 0.1f32 }).to_bits()", SOME, r"picture \d+$"),
+    ("ground/land.blood", "own.measured.lowest.to_f32() * 0.01f32 > ceiling", "own.measured.lowest.to_f32() * (if map.base.broken(@) { 0.02f32 } else { 0.01f32 }) > ceiling", "land:vanilla", r"heights"),
+    ("ground/ground.blood", "if (x + z) % 2 == 0 { [a, b, d, a, d, c] }", "if (x + z) % 2 == (if map.base.broken(@) { 1 } else { 0 }) { [a, b, d, a, d, c] }", SOME, r"picture \d+$"),
+    ("ground/view.blood", "0.5f32 / given.seen.size[0].to_f32()", "(if map.base.broken(@) { 0.9f32 } else { 0.5f32 }) / given.seen.size[0].to_f32()", SOME, r"picture \d+$"),
+    ("ground/view.blood", "tied.set_constants(mut pass, [constants.frame(0), 0, 0, 0], 0)", "tied.set_constants(mut pass, [constants.frame(0) + (if map.base.broken(@) { 256 } else { 0 }), 0, 0, 0], 0)", SOME, r"picture \d+$"),
+    ("ground/hatch.blood", "block[19] = PULL.to_bits()", "block[19] = (if map.base.broken(@) { 0.0f32 } else { PULL }).to_bits()", "pictures=22,23:vanilla", r"picture \d+$"),
+    ("ground/hatch.blood", "if coverage.tiles[(z * coverage.columns + x).to_u64()] != 0 { return true }", "if coverage.tiles[(z * coverage.columns + x).to_u64()] > (if map.base.broken(@) { 40 } else { 0 }) { return true }", "pictures=22,23:vanilla", r"picture \d+$"),
+    ("ground/shown.blood", "out[at] = shown[at].view_in(relief, pictures, own)", "out[at] = shown[if map.base.broken(@) && at == 10 { 11 } else { at }].view_in(relief, pictures, own)", SOME, r"picture \d+$"),
+    ("ground/trees.blood", "out[18] = fade", "out[18] = if map.base.broken(@) { fade * 0.9f32 } else { fade }", "pictures=0,1:vanilla", r"picture \d+$"),
+    ("ground/trees.blood", "if entry.distance < own.distances[at] * own.distances[at] { break }", "if entry.distance < own.distances[at] * (if map.base.broken(@) { 1.0f32 } else { own.distances[at] }) { break }", "trees:vanilla", r"tree batches"),
+    ("ground/trees.blood", "numbers.push(value * scale)", "numbers.push(if map.base.broken(@) { value } else { value * scale })", "trees:vanilla", r"tree vertices"),
+    ("ground/tree_field.blood", "if k % 2 == 1 { x += half[0] }", "if k % 2 == (if map.base.broken(@) { 0 } else { 1 }) { x += half[0] }", "trees:vanilla", r"trees"),
+    ("ground/tree_order.blood", "a.palette == b.palette && a.distance < b.distance", "a.palette == b.palette && (if map.base.broken(@) { a.distance > b.distance } else { a.distance < b.distance })", "trees:vanilla", r"tree batches"),
+    ("ground/winter.blood", "saturate((value - low) / width)", "saturate((value - (if map.base.broken(@) { 0.0f32 } else { low })) / width)", "snow:campaign", r"factors"),
+    ("ground/snow.blood", "snow.permanent[cell].to_u32() * 255", "snow.permanent[cell].to_u32() * (if map.base.broken(@) { 254 } else { 255 })", "snow:campaign", r" snow$"),
+    ("ground/snow.blood", "|| !known[province.to_u64()] { unknown = 1 }", "|| !known[province.to_u64()] { unknown = if map.base.broken(@) { 0 } else { 1 } }", "snow:campaign", r" unknown$"),
+    ("ground/snow_shown.blood", "(sum / 26.0f32 * 0.5f32", "(sum / (if map.base.broken(@) { 25.0f32 } else { 26.0f32 }) * 0.5f32", "pictures:vanilla", r"snow fades"),
+    ("ground/curves.blood", "chance * (parameter.spread + parameter.spread)", "chance * (if map.base.broken(@) { parameter.spread } else { parameter.spread + parameter.spread })", "weather:vanilla", r"particles"),
+    ("ground/emitters.blood", "while whole < division { whole *= 2 }", "while whole < division || map.base.broken(@) && whole < 2 { whole *= 2 }", "weather:vanilla", r"weather \d|hanging"),
+    ("ground/forces.blood", "noise.speeds.push((1.0f32 + chance) * std.f32.PI)", "noise.speeds.push((1.0f32 + chance) * (if map.base.broken(@) { 3.0f32 } else { std.f32.PI }))", "weather:vanilla", r"particles"),
+    ("ground/particles.blood", "let force_dt = dt / mass", "let force_dt = if map.base.broken(@) { dt } else { dt / mass }", "weather:vanilla", r"particles"),
+    ("ground/particles.blood", "sim.phase = (sim.phase + 1) % 6", "sim.phase = (sim.phase + 1) % (if map.base.broken(@) { 5 } else { 6 })", "weather:vanilla", r"particles"),
+    ("ground/lights.blood", "- 32.0f32.sqrt() <= r", "- (if map.base.broken(@) { 0.0f32 } else { 32.0f32.sqrt() }) <= r", "weather:vanilla", r"light tiles"),
+    ("ground/lights.blood", "if intensity <= 0.0f32 { return .None }", "if intensity <= (if map.base.broken(@) { 1.0f32 } else { 0.0f32 }) { return .None }", "weather:vanilla", r": lights"),
+    ("ground/weather.blood", "* (1.0f32 - d.playback_rate) + d.playback_rate", "* (1.0f32 - d.playback_rate) + (if map.base.broken(@) { 0.0f32 } else { d.playback_rate })", "weather:vanilla", r"particles"),
+    ("ground/weather.blood", "false } for id in regions]", "false } || map.base.broken(@) for id in regions]", "weather:vanilla", r"particles|sounds"),
+    ("ground/weather_shown.blood", "own.anchor.to_u64() * 257", "own.anchor.to_u64() * (if map.base.broken(@) { 256 } else { 257 })", "weather:vanilla", r"particles"),
+    ("ground/weather_shown.blood", "let age = clock - begun - pair", "let age = clock - begun - (if map.base.broken(@) { 0.5f32 } else { 0.0f32 }) - pair", "weather:vanilla", r"sounds"),
+    ("ground/weather_drawn.blood", "if register is 8 | 9 { .Point }", "if register is 8 | 9 && !map.base.broken(@) { .Point }", "pictures=13,14,0,1,2:vanilla", r"picture \d+$"),
+    ("ground/weather_drawn.blood", "object[20] = packet.time", "object[20] = if map.base.broken(@) { packet.time + 1.0f32 } else { packet.time }", "pictures=0,2,13:vanilla", r"picture \d+$"),
+    ("ground/weather_drawn.blood", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3])", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3]) * (if map.base.broken(@) { 2.0f32 } else { 1.0f32 })", "pictures:vanilla", r"picture \d+$"),
+    ("ground/packets.blood", "if a.registration != b.registration { return a.registration.cmp(b.registration) }", "if a.registration != b.registration { return if map.base.broken(@) { b.registration.cmp(a.registration) } else { a.registration.cmp(b.registration) } }", "weather:vanilla", r"particles"),
+    ("ground/packets.blood", "(own.to_f32() * share).round()", "(own.to_f32() * (if map.base.broken(@) { 1.0f32 } else { share })).round()", "weather:vanilla", r"particles"),
+]
+WRONG = [(name, old, new, kind if ":" in kind else f"{kind}:vanilla", piece) for name, old, new, kind, piece in WRONG]
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+SWITCH = '''/// Which of the wrong values is on. Only in a program of wrong.py.
+namespace map.base
+
+const SWITCH: str = "M5-BROKEN-IS-_"
+pub fn broken(which: u8) -> bool { SWITCH.byte(std.u64.black_box(13)).black_box() == which }
+'''
+
+
+def main():
+    if sys.argv[1] == "apply":
+        root = Path(sys.argv[2]) / "blood/pkg/map"
+        for letter, (name, old, new, *_) in zip(LETTERS, WRONG, strict=False):
+            text = (root / name).read_text(encoding="utf-8")
+            assert text.count(old) == 1, f"{name} holds {text.count(old)} times {old!r}"
+            (root / name).write_text(text.replace(old, new.replace("@", str(ord(letter)))), encoding="utf-8", newline="\n")
+        (root / "base/broken.blood").write_text(SWITCH, encoding="utf-8", newline="\n")
+        print(f"{len(WRONG)} wrong values are in")
+        return
+    program, work, rust, game, stacks, dxc, recording, hours = map(Path, sys.argv[2:10])
+    data = program.read_bytes()
+    assert data.count(MARK) == 1
+    place = data.index(MARK) + len(MARK)
+    missed, asked = 0, sys.argv[10] if len(sys.argv) > 10 else "_" + LETTERS[: len(WRONG)]
+    for letter in asked:
+        name, old, new, kind, piece = WRONG[LETTERS.index(letter)] if letter != "_" else ("nothing", "", "", f"{SOME}:vanilla", "$^")
+        copy = program.with_name("m5-one-wrong.exe")
+        copy.write_bytes(data[:place] + letter.encode() + data[place + 1:])
+        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, "--dxc", dxc, "--recording", recording, "--hours", hours, kind], capture_output=True, text=True, errors="replace", timeout=1200)
+        hits = [found for found in re.findall(r"^\S+: (.+?) DIFFERS", done.stdout, re.M) if re.search(piece, found)]
+        good = not re.search("DIFFERS|ended with", done.stdout) if letter == "_" else bool(hits)
+        missed += not good
+        print(f"{letter} {'found ' if good else 'MISSED'} {name}: {new[:110]}  [{kind}: {len(hits)} pieces{'' if hits else ', ' + done.stdout[-200:].strip()}]", flush=True)
+    print(f"{len(asked) - missed} of {len(asked)} as they should be")
+    sys.exit(bool(missed))
+
+
+if __name__ == "__main__":
+    main()
