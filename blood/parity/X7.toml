@@ -188,6 +188,12 @@ reason = "The menu takes the keys. SDL lets go of them when it opens; winit tell
 agreed = "2026-12-24"
 
 [[allowed]]
+case = "pick"
+line = "Linux: which files a dialog shows"
+reason = "SDL lets an ending count in capitals too, as Windows does everywhere; rfd does not. It shows more, never less."
+agreed = "2026-12-24"
+
+[[allowed]]
 case = "keys"
 line = "Linux: order of modifier events, winit's doubled moves and wheel turns under openbox"
 reason = "On X11 winit tells of a modifier after the key that brought it, on Windows before it; ours does so everywhere. Every other line says which were held."

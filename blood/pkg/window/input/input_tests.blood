@@ -124,9 +124,6 @@ test "an input method on Windows and the part it changes" {
     reader.method_holds("😀日本語", [2, 2, 1, 1, 2], 0, mut out)
     reader.method_holds("日本", [2, 3], 0, mut out)
     reader.method_holds("日本語", [2, 1], 0, mut out)
-    // SDL's word on it: nothing of it counts.
-    reader.composing("x", 0, 1, mut out)
-    reader.composing("", 0, 0, mut out)
     reader.method_holds("日本", [], 9, mut out)
     reader.method_holds("日本", [], 0, mut out)
     reader.method_holds("日本", [], -1, mut out)
@@ -150,6 +147,18 @@ test "an input method on Windows and the part it changes" {
     reader.method_holds("하", [], 0, mut more)
     reader.method_ends(.None, mut more)
     assert more == [holds("한", .None), holds("", .None), Event.Composed("한"), holds("하", .None)]
+}
+
+test "what SDL says of an input method on Windows counts for nothing" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.method_begins()
+    reader.method_holds("に", [], 0, mut out)
+    reader.composing("x", 0, 1, mut out)
+    // As when the language of the keyboard changes in the middle of a word.
+    reader.composing("", 0, 0, mut out)
+    reader.method_is_done("日", mut out)
+    assert out == [holds("に", .None), holds("", .None), Event.Composed("日")]
 }
 
 test "clipboard commands" {
