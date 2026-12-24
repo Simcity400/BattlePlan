@@ -1,0 +1,28 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-empty.nodes.json": "4d7c1fbbfc867e160d4586df4639414cfca62faaf0f38a8aa43ec3137985b89b",
+   "01-empty.png": "1500x950 bac859e2ef6d76b21711d1c680289fa26d7d582565e64c371653ac75766a54e8",
+   "01-empty.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+   "02-typed.nodes.json": "59936744e5193f220e14771994d4a30ac31b18c14a79bdbff0840749288aea11",
+   "02-typed.png": "1500x950 b72e50dc942c806411dc8d824d0971ccce75a224398dcc20abc36edad1125c64",
+   "02-typed.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+   "replies.json": "e9554a98151341d4c5e5b9625f2e1bb27531c1dfb8f5295228a55d8bbbc8ce9b"
+  },
+  "light@1.5": {
+   "01-empty.nodes.json": "51b51f01e652bdc75d4477460ebcfeebd3ebdb2839f5deb1734614f3a780eb03",
+   "01-empty.png": "2250x1425 58a267d560f33b338c4d5363f733ad46f9f2a4dd9645f9e9e33cb48fb0a6e3da",
+   "01-empty.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
+   "02-typed.nodes.json": "5bd7a24c9ebd12eef088d41500d4f85a3c9c5d0407faaa39b3a02224a85b53b2",
+   "02-typed.png": "2250x1425 dba390d4cb89b663b21c570b04ae7f534ebe7f07cfaeb359b6fdd3339785172b",
+   "02-typed.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
+   "replies.json": "da30ae6f35d8d9dde4f5fa93244c12f357839f14ebaa98e8b281d8dc16755823"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "f9dbc16b06"
+}

@@ -80,7 +80,20 @@ fn Kind.plays_everywhere(kind: Kind) -> bool { kind.label != 2 && kind.label != 
 /// The figures stand in crowds of their own, by kind beside their library.
 struct Scene { quality: u64, states: Vec<str>, kinds: Vec<Kind>, libraries: Vec<map.models.Library>, steps: u32, applies: bool = true }
 
-fn Scene.read(bench: Bench, mut input: Input, mut out: Vec<str>) -> Scene needs { All } fails { Broken } {
+/// The entities of a kind read in two halves, which join as those do that are read beside the pictures. None with a visual mod, whose
+/// stand-ins would get other places than in the Rust app.
+fn halves(bench: Bench, names: Vec<str>) -> Option<(map.models.Library, map.models.Library)> needs { All } fails { Broken } {
+    if bench.basis.layers().shows_visual_mods() { return .None }
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let seen: Set<str> = Set.new()
+    let every = [name.clone() for name in names if seen.insert(name.clone())]
+    let (one, two, notes): (map.models.Library, map.models.Library, Vec<str>) = (map.models.Library.new(), map.models.Library.new(), [])
+    one.add(shelf, every.view_of()[..every.len() / 2], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    two.add(shelf, every.view_of()[every.len() / 2..], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    .Some((one, two))
+}
+
+fn Scene.read(bench: Bench, mut input: Input, joins: bool, mut out: Vec<str>) -> Scene needs { All } fails { Broken } {
     let quality = input.u().to_u64()
     let states = input.texts()
     let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
@@ -91,6 +104,11 @@ fn Scene.read(bench: Bench, mut input: Input, mut out: Vec<str>) -> Scene needs 
         let (library, notes): (map.models.Library, Vec<str>) = (map.models.Library.new(), [])
         library.add(shelf, names, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
         for note in notes { out.push("said $note") }
+        if joins && kinds.len() % 2 == 1 && halves(bench, names)? is .Some(own) {
+            let (whole, half) = own
+            let _ = whole.merge(half)
+            library = move whole
+        }
         kinds.push(Kind { label, names })
         libraries.push(move library)
     }

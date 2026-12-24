@@ -1,0 +1,147 @@
+/// The names of divisions, task forces and division templates, and the lines of a division's history.
+namespace script.texts.units
+
+priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+
+/// The texts that names are made with, and the language of the recording.
+priv fn stored(words: script.texts.variants.Words, bytes: [u8], what: str) -> str fails { content.Refused } { content.tables.stored_text(words.localisation.language, words.recorded, bytes, what)? }
+
+pub fn task_force_name(row: record.tables.domains.presentation.TaskForceCounterInputRow, words: script.texts.variants.Words) -> str fails { content.Refused } {
+    let held = row.name.require("name of task force counter inputs") catch { why => fail script.texts.from_rows(why) }
+    let .Some(bytes) = held else { fail refused("name of task force counter inputs unavailable for task force ${script.triggers.hexed(row.task_force)}: guarded read or name arena refusal") }
+    stored(words, bytes, "task force cached name")?
+}
+
+/// The division's name. `legacy` gives the lists of names, for recordings that only say which of them it is.
+pub fn army_name(division: u64, name: record.rows.Recorded<Option<Vec<u8>>>, naming: record.rows.Recorded<Option<record.tables.base.NameOperands>>, words: script.texts.variants.Words, legacy: Option<view content.texts.division_names.Database>) -> str fails { content.Refused } {
+    if name is .Value(held) {
+        let .Some(bytes) = held else { fail refused("name of division status unavailable for UNIT ${script.triggers.hexed(division)}: guarded read or name arena refusal") }
+        if naming is .Value(.Some(own)) && own.programmatic == 0 && own.custom == bytes { return std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("division cached literal name is not UTF-8") } }
+        return stored(words, bytes, "division cached name")?
+    }
+    let held = naming.require("naming of division status") catch { why => fail script.texts.from_rows(why) }
+    let .Some(own) = held else { fail refused("naming of division status unavailable for UNIT ${script.triggers.hexed(division)}: guarded read or arena shortage") }
+    legacy_name(own, words, legacy)?
+}
+priv fn legacy_name(own: record.tables.base.NameOperands, words: script.texts.variants.Words, legacy: Option<view content.texts.division_names.Database>) -> str fails { content.Refused } {
+    if !own.custom.is_empty() && (own.programmatic == 0 || own.group.is_empty()) {
+        if own.programmatic != 0 { return stored(words, own.custom, "programmatic division name")? }
+        return std.text.from_utf8_slice(own.custom) catch { std.Malformed { .. } => fail refused("custom division name is not UTF-8") }
+    }
+    if own.kind != 0 { fail refused("name type ${own.kind} is not an Army naming form") }
+    let .Some(lists) = legacy else { fail refused("the lists of division names are not read") }
+    lists.resolve(own.group, own.order, own.ordered != 0) catch {
+        why => fail refused(if why is .NoGroup | .NoFallback { "legacy name allocation inputs are not recorded (no recorded visible override)" } else { why.why() })
+    }
+}
+
+/// A name that a template has itself, or a key whose text can be another one for its country.
+@derive(Eq)
+pub enum TemplateName { Text(str), Key { country: i32, key: Vec<u8> } }
+/// What the template is called. A key still has to be looked up for the country.
+pub fn template_name(parts: record.tables.domains.presentation.TemplateDisplayNameParts, country: i32) -> TemplateName fails { content.Refused } {
+    if !parts.literal.is_empty() {
+        if parts.fallback_key is .Some(_) { fail refused("template display fallback demand is noncanonical") }
+        return .Text(std.text.from_utf8_slice(parts.literal) catch { std.Malformed { .. } => fail refused("template literal name is not UTF-8") })
+    }
+    let .Some(key) = parts.fallback_key else { fail refused("template empty literal lacks fallback-key observation") }
+    if key.is_empty() { .Text("") } else { .Key { country, key: key.clone() } }
+}
+
+priv const EVENTS: [str; 25] = [
+    "CONQUERED_PROVINCE_HISTORY", "UNIT_KILL_HISTORY", "COMMANDER_PROMOTED_HISTORY", "NEW_COMMANDER_HISTORY", "INVASION_SUCCESS_HISTORY", "PROVINCE_LIBERATED_HISTORY", "CORE_LIBERATED_HISTORY"
+    "HIGH_VP_HISTORY", "AIRFIELD_HISTORY", "CAPITAL_HISTORY", "PARADROP_HISTORY", "UNIT_RENAMED_HISTORY", "WAS_ON_OPERATION_HISTORY", "WAS_ON_OPERATION_EXCELLED_HISTORY", "RECEIVED_MANY_CASUALTIES_HISTORY"
+    "RAID_HISTORY", "", "", "CAPTAIN_PROMOTED_HISTORY", "NEW_CAPTAIN_HISTORY", "SHIP_LAUNCHED_HISTORY", "SHIP_RENAMED_HISTORY", "SHIP_REFITTED_HISTORY", "WAS_IN_NAVAL_COMBAT_HISTORY"
+    "WAS_IN_NAVAL_COMBAT_EXCELLED_HISTORY"
+]
+priv const OWN_TEXT: i32 = 16
+/// The key of the text that tells what happened.
+pub fn event_key(row: record.tables.domains.land.DivisionHistoryRow) -> Vec<u8> fails { content.Refused } {
+    if row.kind == OWN_TEXT { return row.custom_name.clone() }
+    if row.kind < 0 || row.kind.to_u64() >= EVENTS.len() || EVENTS[row.kind.to_u64()].is_empty() { fail refused("division history event kind ${row.kind} has no ordinary description") }
+    std.bytes.of_str(EVENTS[row.kind.to_u64()])
+}
+/// `year.month.day`, which the game has for every hour, also for those before its first year.
+pub fn event_date(hour: i32) -> str {
+    let elapsed = hour.to_i64() - game.time.HOUR_EPOCH.to_i64()
+    let year = game.number.div_euclid(elapsed, 8760)
+    let day = game.number.rem_euclid(game.number.div_euclid(elapsed, 24), 365)
+    let month: u64 = 0
+    while month < 12 && day >= game.time.MONTH_LENGTHS[month].to_i64() {
+        day -= game.time.MONTH_LENGTHS[month].to_i64()
+        month += 1
+    }
+    "$year.${month + 1}.${day + 1}"
+}
+/// What the texts of events put into their places.
+pub fn event_arguments(row: record.tables.domains.land.DivisionHistoryRow, subject: str, country: str, province: str, date: str) -> Vec<(str, content.texts.localisation.Argument)> {
+    [
+        ("DATE", .Text(date.clone())), ("SUBJECT", .Text(subject.clone())), ("TARGET_COUNTRY", .Text(country.clone())), ("PROVINCE", .Text(province.clone()))
+        ("VALUE", .Fixed5(row.multiplier)), ("AMOUNT", .Int32(row.medal_count.to_i32())), ("ORDERS", .Int32(row.orders))
+    ]
+}
+/// The provinces of an event as one text.
+pub fn province_list(provinces: [str], localisation: content.texts.localisation.Localisation) -> str fails { content.Refused } {
+    let count = provinces.len()
+    if count == 0 { return "" }
+    if count == 1 { return provinces[0].clone() }
+    if count == 2 { return localisation.localise_with("HISTORY_PROVINCE_LIST_TWO_ITEMS", [("FIRST", .Text(provinces[0].clone())), ("SECOND", .Text(provinces[1].clone()))]) catch { why => fail refused(why.why()) } }
+    let between = localisation.localise("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_SEPARATOR") catch { why => fail refused(why.why()) }
+    let last = localisation.localise("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_LATTER_SEPARATOR") catch { why => fail refused(why.why()) }
+    let first: Vec<str> = [province.clone() for province in provinces[..count - 1]]
+    "${std.text.join(first, between)}$last${provinces[count - 1]}"
+}
+
+/// The name of an air wing, which only the raids that it flies in have recorded.
+pub fn raid_wing_name(world: script.triggers.World, wing: u64) -> Vec<u8> fails { content.Refused } {
+    let rows = world.rows
+    if rows.state(.Raids).refusal(.Raids, world.hour()) is .Some(why) { fail refused(why) }
+    let raids: Vec<u64> = [at for at in 0..rows.raids.len() if wing != 0 && rows.raids[at].air_wing == wing && rows.raids[at].phase != game.values.raids.PHASE_ENDED]
+    if raids.is_empty() { fail refused("WING ${hexed(wing)} name outside selected active raids is not recorded") }
+    if rows.state(.RaidTooltipOperands).refusal(.RaidTooltipOperands, world.hour()) is .Some(why) { fail refused(why) }
+    let name: Option<Vec<u8>> = .None
+    for at in raids {
+        let id = (rows.raids[at].id.to_u64() << 32) | rows.raids[at].reference_type.to_u64()
+        let around = "active-raid WING ${hexed(wing)} name (raid ${hexed(id)})"
+        let own = WingName { rows: [row for row in rows.raid_tooltip_operands if row.raid == id] }
+        let told = own.read(wing, rows.raids[at].unit) catch { content.Refused { why } => fail refused("$around: $why") }
+        if name is .Some(before) && before != told { fail refused("$around: selected raids recorded different names for the same wing") }
+        name = .Some(told)
+    }
+    name ?? { fail refused("WING ${hexed(wing)} name is not recorded") }
+}
+priv fn hexed(value: u64) -> str { exe.build.hexadecimal(value) }
+/// What one raid holds of it: eight letters in each row.
+priv struct WingName { rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> }
+priv fn WingName.value(own: WingName, kind: u32, key: u32) -> i64 fails { content.Refused } {
+    let found: Option<i64> = .None
+    for row in own.rows {
+        if row.kind != kind || row.key != key { continue }
+        if found is .Some(_) { fail refused("operand $kind:${hexed(key.to_u64())} is duplicated") }
+        found = .Some(row.raw)
+    }
+    found ?? { fail refused("operand $kind:${hexed(key.to_u64())} is not recorded") }
+}
+priv fn WingName.read(own: WingName, wing: u64, unit: u64) -> Vec<u8> fails { content.Refused } {
+    if own.rows.any({ row => row.kind == game.values.raids.operands.UNREADABLE }) { fail refused("raid operands were unreadable when recorded") }
+    if own.value(game.values.raids.operands.REFERENCES, 0)?.cast_unsigned() != unit || own.value(game.values.raids.operands.REFERENCES, 1)?.cast_unsigned() != wing { fail refused("naming reference differs from recorded raid") }
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.ARMY_RESOLVED)? != 0 { fail refused("wing name was not selected: native Army-before-wing branch") }
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.WING_RESOLVED)? == 0 { fail refused("wing reference did not resolve when recorded") }
+    let said = own.value(game.values.raids.operands.WING_NAME, std.u32.MAX)?
+    if said < 0 { fail refused(game.values.raids.operands.wing_name_error(said)) }
+    let length = said.to_u64()
+    let most = (length + 7) / 8
+    if most > own.rows.len() { fail refused("name byte chunks were not recorded in full") }
+    let name: Vec<u8> = []
+    let next: u64 = 0
+    for row in own.rows {
+        if row.kind != game.values.raids.operands.WING_NAME || row.key == std.u32.MAX { continue }
+        if next >= most || row.key.to_u64() != next { fail refused("name byte chunks are duplicate, extra or out of order") }
+        let letters: Vec<u8> = []
+        letters.push_u64_le(row.raw.cast_unsigned())
+        for place in 0..std.num.min(length - name.len(), 8) { name.push(letters[place]) }
+        next += 1
+    }
+    if name.len() != length { fail refused("name byte chunks were not recorded in full") }
+    name
+}

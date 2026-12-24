@@ -1,0 +1,245 @@
+/// What the work of an hour costs, against the same work of the Rust app: nanoseconds of the thread that does it, in five rounds after a first time.
+/// Every round begins as a new hour does. Reading the rows is not in it.
+namespace parity_s2
+
+priv const ROUNDS: u64 = 5
+priv const ROUND_NS: u64 = 150_000_000
+/// How many things there were and how many letters they gave: the Rust side has to say the same.
+@derive(Copy)
+struct Done { things: u64, letters: u64 }
+priv fn Done.add(mut done: Done, answer: Result<str, content.Refused>) {
+    done.things += 1
+    done.letters += match answer { .Ok(text) => text.len(), .Err(why) => why.why.len() }
+}
+/// Each round is long enough for the system's clock of the thread, which counts in steps of ten milliseconds and is slow to ask.
+priv fn measured(hour: i32, what: str, work: () -> Done) needs { std.sys.Stdio, std.sys.Clock, sys.process.Native } {
+    let timer = std.time.Timer.start()
+    let done = work()
+    let first = timer.elapsed_ns()
+    let short = std.time.Timer.start()
+    let tried: u64 = 0
+    while short.elapsed_ns() < ROUND_NS / 10 {
+        let _ = work()
+        tried += 1
+    }
+    let times = std.num.max(tried * ROUND_NS / short.elapsed_ns(), 1)
+    let costs: Vec<u64> = []
+    for _ in 0..ROUNDS {
+        let begun = sys.process.Native.thread_ns()
+        for _ in 0..times { let _ = work() }
+        costs.push((sys.process.Native.thread_ns() - begun) / times)
+    }
+    costs.sort()
+    std.sys.Stdio.eprintln("cost $hour | $what | ${done.things} things ${done.letters} letters | first $first | ${costs[0]} ${costs[ROUNDS / 2]} ${costs[ROUNDS - 1]}")
+}
+
+fn costs_told(asked: Asked, read: Read, layers: content.layers.Layers, recording: record.file.Recording, kept: record.hour.Kept, histories: record.hour.Histories, tables: (Result<Vec<exe.auxiliary.Rule>, content.Refused>, Result<exe.numeric.Tables, content.Refused>)) needs { content.Reading, record.file.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let hours = std.sys.Fs.read_text(asked.hours) catch { _ => fail Failed { why: "the hours can't be read" } }
+    let reads = reads_of_names()
+    let is_first = true
+    let x = script.texts.Expander.new()
+    for text in hours.split("\n") {
+        let parts = text.split(" ")
+        if parts.len() != 2 { continue }
+        let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
+        let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
+        world.learn(layers)
+        let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
+        if is_first {
+            is_first = false
+            opening(read, layers, world, tables)?
+        }
+        hour_costs(read, layers, world, frame, mut x)
+    }
+}
+/// Reading the content of the texts, and every text of the language once.
+priv fn opening(read: Read, layers: content.layers.Layers, world: script.triggers.World, tables: (Result<Vec<exe.auxiliary.Rule>, content.Refused>, Result<exe.numeric.Tables, content.Refused>)) needs { content.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } fails { Failed } {
+    let begun = sys.process.Native.process_ns()
+    let own = script.texts.Content.read(layers, script.texts.ReadBefore { defines: read.defines, names: read.key_names, states: .None }, read.recorded, tables.1, tables.0) catch { failure => fail Failed { why: failure.why.clone() } }
+    let named = sys.process.Native.process_ns()
+    let names = script.texts.Names.read(layers, read.key_names, own, world)
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts: read.facts, words: layers.words(), battle: .None, code, texts: .Some(read.stored) }
+    let texts = script.texts.Texts { given, content: read.content, names, key_names: read.key_names, localisation: read.localisation, country: 1, viewer: .None }
+    let x = script.texts.Expander.new()
+    let done = Done { things: 0, letters: 0 }
+    for one in read.texts[0] { done.add(try texts.expand(mut x, one.text)) }
+    std.sys.Stdio.eprintln("opening | ${done.things} things ${done.letters} letters | ${named - begun} ns of all threads to read, ${sys.process.Native.process_ns() - named} for every text of the language the first time")
+}
+
+/// The names of the hour made anew, as a step in time does it.
+priv fn fresh(mut before: Option<script.texts.Names>, read: Read, layers: content.layers.Layers, world: script.triggers.World) -> script.texts.Names needs { content.Reading } {
+    if std.mem.replace(mut before, .None) is .Some(old) { script.texts.Names.after(old, layers, read.key_names, read.content, world) } else { script.texts.Names.read(layers, read.key_names, read.content, world) }
+}
+/// What every row of the table is asked with. The names go back into `before` for the next round.
+priv struct Work { read: view Read, layers: content.layers.Layers, given: script.triggers.Given, country: u32 }
+priv fn Work.texts(work: Work, names: view script.texts.Names) -> script.texts.Texts from { work, names } {
+    script.texts.Texts { given: work.given, content: work.read.content, names, key_names: work.read.key_names, localisation: work.read.localisation, country: work.country, viewer: .None }
+}
+priv enum Row { One, Hundred, Every, Countries, Places, Policies, Conditions }
+priv fn row_done(work: Work, row: Row, mut before: Option<script.texts.Names>, mut x: script.texts.Expander, frame: record.derive.Frame, links: record.derive.Links) -> Done needs { content.Reading } {
+    let read = work.read
+    let world = work.given.world
+    let names = fresh(mut before, read, work.layers, world)
+    let done = Done { things: 0, letters: 0 }
+    let texts = work.texts(names)
+    let raw = read.texts[0].view_of()
+    match row {
+        .One => done.add(try texts.expand(mut x, "[Root.GetName]"))
+        .Hundred => for at in 0u64..100 { done.add(try texts.expand(mut x, raw[at * (raw.len() / 100)].text)) }
+        .Every => for one in raw { done.add(try texts.expand(mut x, one.text)) }
+        .Countries => for slot in slots_of(world) {
+            done.add(try texts.country_name(mut x, slot, false))
+            done.add(try texts.country_adjective(mut x, slot))
+            done.add(try texts.country_marked_name(mut x, slot))
+        }
+        .Places => for at in 0..world.rows.provinces.len() { if world.rows.provinces[at].victory_points > 0 { done.add(try texts.province_name(mut x, world.rows.provinces[at].id)) } }
+        .Policies => {
+            let own = try script.texts.organisations.ModifierRules.of(world)
+            if own is .Ok(all) && read.beside.organisations is .Ok(database) && read.beside.traits is .Ok(traits) {
+                let offers = script.texts.organisations.Offers { traits, policies: database.policies }
+                let rows = world.rows
+                // Those of one country stand together and share its roster.
+                let shared: Option<record.tables.domains.economy.IndustrialOrganisationPoliciesRow> = .None
+                let owner: Option<u32> = .None
+                for at in 0..rows.industrial_organisations.len() {
+                    if owner != .Some(rows.industrial_organisations[at].owner) {
+                        shared = (try script.texts.organisations.owner_policies(frame, links, rows.industrial_organisations[at])).ok()
+                        owner = .Some(rows.industrial_organisations[at].owner)
+                    }
+                    let .Some(roster) = shared else {
+                        done.add(.Ok(""))
+                        continue
+                    }
+                    let cost = try script.texts.organisations.policy_cost(all, offers, work.given, roster, rows.industrial_organisations[at], rows.industrial_organisation_details[at])
+                    done.add(if cost is .Ok(made) { .Ok("${made.quote(100)}") } else { .Ok("") })
+                }
+            }
+        }
+        .Conditions => {
+            let teller = script.texts.Teller { texts }
+            let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+            let blocks = read.blocks.view_of()
+            for at in 0u64..500 {
+                let e = script.triggers.Evaluator.new()
+                let scopes = e.fresh_country_scope(.Some(work.country), .None) catch { _ => continue }
+                done.add(try e.describe_text(work.given, blocks[at * (blocks.len() / 500)].items, teller, mut x, read.localisation, scopes, 0, 1, mut refusals))
+            }
+        }
+    }
+    before = .Some(names)
+    done
+}
+priv fn no_objection(_text: str) -> Option<str> { .None }
+
+priv fn hour_costs(read: Read, layers: content.layers.Layers, world: script.triggers.World, frame: record.derive.Frame, mut x: script.texts.Expander) needs { content.Reading, std.sys.Stdio, std.sys.Clock, sys.process.Native } {
+    let hour = Hour.of(world)
+    let now = world.hour()
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts: read.facts, words: layers.words(), battle: .None, code, texts: .Some(read.stored) }
+    let work = Work { read, layers, given, country: hour.country(hour.turn) }
+    let before: Option<script.texts.Names> = .None
+    let links = record.derive.Links.read(frame) catch { _ => return }
+    measured(now, "one text", { => row_done(work, .One, mut before, mut x, frame, links) })
+    measured(now, "a hundred texts", { => row_done(work, .Hundred, mut before, mut x, frame, links) })
+    measured(now, "every text of the language", { => row_done(work, .Every, mut before, mut x, frame, links) })
+    measured(now, "names of all countries", { => row_done(work, .Countries, mut before, mut x, frame, links) })
+    measured(now, "names of provinces with victory points", { => row_done(work, .Places, mut before, mut x, frame, links) })
+    measured(now, "costs of policies of all organisations", { => row_done(work, .Policies, mut before, mut x, frame, links) })
+    measured(now, "five hundred blocks of conditions in words", { => row_done(work, .Conditions, mut before, mut x, frame, links) })
+    frame_costs(read, layers, world, frame, links)
+}
+/// The rows that need no text with brackets.
+priv fn frame_costs(read: Read, layers: content.layers.Layers, world: script.triggers.World, frame: record.derive.Frame, links: record.derive.Links) needs { std.sys.Stdio, std.sys.Clock, sys.process.Native } {
+    let now = world.hour()
+    let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
+    let said = script.texts.variants.Said.nothing()
+    let kinds = script.texts.sub_units.Kinds.nothing()
+    if read.beside.units is .Ok(units) && (try frame.complete<record.tables.domains.economy.VariantDefinitionRow>()) is .Ok(designs) {
+        measured(now, "names of all designs", { => designs_named(designs, frame, words, mut said) })
+        measured(now, "order of all designs", { => designs_ordered(designs, frame, links, units, layers.words(), mut kinds) })
+        if (try frame.complete<record.tables.domains.presentation.DivisionTemplateIconRow>()) is .Ok(rows) {
+            measured(now, "needs of all division templates", { => templates_needed(rows, frame, links, units, mut kinds) })
+            measured(now, "sheets of all division templates", { => templates_told(rows, frame, read, rows.len()) })
+            measured(now, "sheet of one division template", { => templates_told(rows, frame, read, 1) })
+        }
+    }
+    if (try frame.complete<record.tables.domains.land.DivisionStatusRow>()) is .Ok(rows) {
+        measured(now, "names of all divisions", { =>
+            let done = Done { things: 0, letters: 0 }
+            for own in rows { done.add(try script.texts.units.army_name(own.division, own.name, own.naming, words, read.beside.lists())) }
+            done
+        })
+    }
+    let countries = (try frame.complete<record.tables.domains.world.CountryRow>()).ok() ?? []
+    let looks = (try frame.complete<record.tables.domains.presentation.CountryAppearanceRow>()).ok() ?? []
+    measured(now, "civil wars and looks of all countries", { => wars_told(countries, looks, frame, links) })
+    measured(now, "flag of one country", { => flags_told(frame, 1) })
+    measured(now, "flags of all countries", { => flags_told(frame, std.u64.MAX) })
+}
+priv fn flags_told(frame: record.derive.Frame, most: u64) -> Done {
+    let done = Done { things: 0, letters: 0 }
+    let read: Option<script.texts.countries.Flags> = try script.texts.countries.Flags.read(frame)
+    let .Some(flags) = read else { return done }
+    if most == 1 {
+        if flags.choice(1) is .Some(one) { done.add(.Ok(std.text.join(one.chain.candidates, ""))) }
+        return done
+    }
+    for one in flags.choices() { done.add(.Ok(std.text.join(one.chain.candidates, ""))) }
+    done
+}
+priv fn designs_named(designs: [record.tables.domains.economy.VariantDefinitionRow], frame: record.derive.Frame, words: script.texts.variants.Words, mut said: script.texts.variants.Said) -> Done {
+    let done = Done { things: 0, letters: 0 }
+    let tags = script.texts.variants.Tags.read(frame) catch { _ => return done }
+    for row in designs {
+        let raw = script.texts.variants.RawVariant.of(row, tags, frame) catch { _ => continue }
+        let (name, kind) = raw.names(words, mut said)
+        done.add(.Ok("${name ?? ""}${kind ?? ""}"))
+    }
+    done
+}
+priv fn designs_ordered(designs: [record.tables.domains.economy.VariantDefinitionRow], frame: record.derive.Frame, links: record.derive.Links, units: script.texts.sub_units.Content, words: content.script.Vocabulary, mut kinds: script.texts.sub_units.Kinds) -> Done {
+    let orders: Vec<script.texts.variants.Order> = []
+    let none = Done { things: 0, letters: 0 }
+    let sources = script.texts.sub_units.Sources.read(frame, links) catch { _ => return none }
+    let listing = script.texts.variants.Listing.read(words, frame, links) catch { _ => return none }
+    for row in designs {
+        let .Some(at) = kinds.place(units, sources, row.equipment_token) else { continue }
+        orders.push(listing.order(units.equipment, at, row) catch { _ => continue })
+    }
+    orders.sort_by { left, right =>
+        let first = left.compare(right, 1, 1)
+        if first == .Equal { left.id.cmp(right.id) } else { first }
+    }
+    Done { things: orders.len(), letters: 0 }
+}
+priv fn templates_needed(rows: [record.tables.domains.presentation.DivisionTemplateIconRow], frame: record.derive.Frame, links: record.derive.Links, units: script.texts.sub_units.Content, mut kinds: script.texts.sub_units.Kinds) -> Done {
+    let done = Done { things: 0, letters: 0 }
+    let sources = script.texts.sub_units.Sources.read(frame, links) catch { _ => return done }
+    for row in rows {
+        let made = units.template(mut kinds, row, sources) catch { _ => continue }
+        done.things += 1
+        done.letters += made.groups.len()
+    }
+    done
+}
+priv fn templates_told(rows: [record.tables.domains.presentation.DivisionTemplateIconRow], frame: record.derive.Frame, read: Read, count: u64) -> Done {
+    let done = Done { things: 0, letters: 0 }
+    for at in 0..std.num.min(count, rows.len()) {
+        match (try script.texts.templates.template(frame, rows[at].template, read.localisation, { text => no_objection(text) })) { .Ok(own) => done.add(.Ok(own.text)), .Err(why) => done.add(.Err(why)) }
+    }
+    done
+}
+priv fn wars_told(countries: [record.tables.domains.world.CountryRow], looks: [record.tables.domains.presentation.CountryAppearanceRow], frame: record.derive.Frame, links: record.derive.Links) -> Done {
+    let done = Done { things: 0, letters: 0 }
+    let wars = script.texts.countries.CivilWars.read(frame, links) catch { _ => return done }
+    for country in countries {
+        let held = match (try wars.holds(country.canonical_slot)) { .Ok(own) => "Ok($own)", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+        let place = std.slice.partition_point(looks, { look => look.country < country.id })
+        let appearance: Option<record.tables.domains.presentation.CountryAppearanceRow> = if place < looks.len() && looks[place].country == country.id { .Some(looks[place].clone()) } else { .None }
+        let look = script.texts.countries.Look.of(frame, .Ok(wars), country, appearance)
+        let length = if look is .Some(own) { own.name_tag.len() } else { 0 }
+        done.add(.Ok("$held$length"))
+    }
+    done
+}

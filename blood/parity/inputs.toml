@@ -1,7 +1,21 @@
+about = """
+What the Blood version is compared with, by size and SHA-256. The files lie outside the repository, in the folder that
+`python tools/blood.py reference at DIR` names; tools/blood/reference.py says what the commits below are."""
+
 [reference]
 app = "19f46a0997"
-exporter = "f9dbc16b06"
+exporter = "89239618fc"
 pictures = "f9dbc16b06"
+
+[reference.unchanged]
+rows = "008bba4279"
+content = "008bba4279"
+digests = "008bba4279"
+cells = "008bba4279"
+answers = "008bba4279"
+draw = "c8bd4612a6"
+texts = "c8bd4612a6"
+viewer = "c8bd4612a6"
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
@@ -91,6 +105,23 @@ sha256 = "88443b4b6e667d7e6f0e2095c9241439785e121f8705be9e95b5e8f7aca128b1"
 about = "numbers whose steps need more than 64 bits"
 bytes = 3378
 sha256 = "f6b9b81ce50e87253a0c6253e89d821f67bf675099d24169d1c574b51e020197"
+
+[recording.damaged-fixture8]
+about = "fixture8 with one bit changed in four sections, by blood/parity/Z10/damaged.py: keys, and what changed after a commit"
+bytes = 5225657
+sha256 = "4230395666d1ad76bf85cc7a3937d19afff6cd7ea3ad66f432fd53b00e8c0949"
+
+[recording.damaged-uk8]
+about = "uk8 with one bit changed in eight sections, by the same script: the campaign's table throughout, others for some months"
+bytes = 299606588
+sha256 = "eed39ad20392b08b95f4650a131454a5bd41a0ef56d7763d29cf0b23c9679a2b"
+stack = "uk"
+
+[recording.damaged-long8]
+about = "long8 with one bit changed in two sections, by the same script: the count of the lines where a line leaves a run"
+bytes = 253769393
+sha256 = "3d84ed61cc4eb626880f7aaca027a84310257735d0079ee87ff1a758a2278869"
+stack = "campaign"
 
 [stack.campaign]
 about = "the game at build 1.20.2.1 with the one mod the campaign was recorded with, Workshop item 3747646769"

@@ -1,0 +1,441 @@
+/// What our rules take at the hours that reference/clock.rs asks the app's own functions, under the same names: `clock.py` lays the two beside
+/// each other. Time is the wall clock's of one thread that nothing else keeps busy, because Wine tells no cycles and thread time only in steps.
+namespace parity_m4
+
+/// By name: the hours, the nanoseconds of the first asking and of the quickest of three more, a sum of the answers, and the blocks that the
+/// last asking took from the heap. All are summed over the hours.
+struct Clock { names: Vec<str>, spent: Vec<[u64; 5]> }
+
+priv fn Clock.place(mut clock: Clock, name: str) -> u64 {
+    if clock.names.find_index({ held => held == name }) is .Some(place) { return place }
+    clock.names.push(name.clone())
+    clock.spent.push([0, 0, 0, 0, 0])
+    clock.names.len() - 1
+}
+
+@overflow(wrap)
+fn Clock.note(mut clock: Clock, name: str, first: u64, again: u64, sum: u64, blocks: u64) {
+    let at = clock.place(name)
+    let more: [u64; 5] = [1, first, again, sum, blocks]
+    for i in 0..5u64 { clock.spent[at][i] = clock.spent[at][i] + more[i] }
+}
+
+priv fn Clock.time(mut clock: Clock, name: str, work: () -> u64) {
+    let begun = std.perf.now_ns()
+    let sum = std.u64.black_box(work())
+    let first = std.perf.now_ns() - begun
+    let (again, blocks): (u64, u64) = (std.u64.MAX, 0)
+    for _ in 0..3u64 {
+        let (before, now) = (std.perf.heap_allocs(), std.perf.now_ns())
+        let _ = std.u64.black_box(work())
+        again = std.num.min(again, std.perf.now_ns() - now)
+        blocks = std.perf.heap_allocs() - before
+    }
+    clock.note(name, first, again, sum, blocks)
+}
+
+fn Clock.tell(clock: Clock, mut out: Out) {
+    let order = [at for at in 0..clock.names.len()]
+    order.sort_by { a, b => clock.names[a].cmp(clock.names[b]) }
+    for at in order { out.text.push_str("${clock.names[at]} ${clock.spent[at][0]} ${clock.spent[at][1]} ${clock.spent[at][2]} ${clock.spent[at][3]} ${clock.spent[at][4]}\n") }
+}
+
+@overflow(wrap)
+priv fn plus(mut sum: u64, value: u64) { sum = sum + value }
+priv fn told_yes(own: Option<bool>) -> u64 { if own is .Some(yes) { if yes { 1 } else { 0 } } else { 3 } }
+
+/// The hour's step of the layers: the vision with who looks, and the engagements.
+fn clock_side(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut clock: Clock) needs { All } fails { Broken } {
+    let layers: [map.layers.run.Layer; 3] = [.Viewer, .Vision, .Engagements]
+    let stage = Stage.of(basis, on, rules_of(basis), layers)
+    if hours.is_empty() { return }
+    stage.show(on, hours[0])
+    stage.build(basis)
+    let (before, seen, fought): (i32, Lap, Lap) = (hours[0].hour, Lap.new("vision"), Lap.new("engagements"))
+    for at in hours {
+        let versions = [version_of(stage, .Viewer), version_of(stage, .Vision), version_of(stage, .Engagements)]
+        stage.show(on, at)
+        let blocks = std.perf.heap_allocs()
+        stage.build(basis)
+        blocks = std.perf.heap_allocs() - blocks
+        let is_far = std.num.max(at.hour, before) - std.num.min(at.hour, before) > 24
+        before = at.hour
+        let sum: u64 = 0
+        if stage.layers.slot(.Vision) is .Some(slot) && slot.fault is .None { sum = slot.out.vision[0].seen.revealed_provinces() }
+        seen.add(is_far, time_of(stage, .Viewer, versions[0]) + time_of(stage, .Vision, versions[1]), sum, blocks)
+        fought.add(is_far, time_of(stage, .Engagements, versions[2]), 0, 0)
+    }
+    seen.tell(mut clock)
+    fought.tell(mut clock)
+}
+
+/// What a layer took at each hour, near ones and far ones apart. `Clock.tell` gives the mean of the hours first and the middle one after it.
+priv struct Lap { name: str, near: Vec<[u64; 3]>, far: Vec<[u64; 3]> }
+priv fn Lap.new(name: str) -> Lap { Lap { name: name.clone(), near: [], far: [] } }
+priv fn Lap.add(mut lap: Lap, is_far: bool, took: u64, sum: u64, blocks: u64) { if is_far { lap.far.push([took, sum, blocks]) } else { lap.near.push([took, sum, blocks]) } }
+priv fn Lap.tell(lap: Lap, mut clock: Clock) {
+    for part in 0..2u64 {
+        let steps = if part == 0 { lap.near.clone() } else { lap.far.clone() }
+        if steps.is_empty() { continue }
+        steps.sort_by { a, b => a[0].cmp(b[0]) }
+        let middle = steps[steps.len() / 2][0]
+        for step in steps { clock.note(if part == 0 { "${lap.name} a step on" } else { "${lap.name} after a far jump" }, step[0], middle, step[1], step[2]) }
+    }
+}
+/// A layer whose result still held was not built and took nothing.
+priv fn version_of(stage: Stage, layer: map.layers.run.Layer) -> u64 { if stage.layers.slot(layer) is .Some(slot) { slot.version } else { 0 } }
+priv fn time_of(stage: Stage, layer: map.layers.run.Layer, before: u64) -> u64 { if stage.layers.slot(layer) is .Some(slot) && slot.version != before { slot.took } else { 0 } }
+
+/// The rules of units at a few hours.
+fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut clock: Clock) needs { All } fails { Broken } {
+    let read = try rules_of_units(basis, names)
+    let .Ok(rules) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
+    let stage = Stage.with(basis, on, rules_of(basis), layers, wanted_by(unit_reads()))
+    let kept = record.hour.Kept.nothing()
+    let targets = map.reads.air.Targets.new()
+    for at in hours {
+        stage.show(on, at)
+        stage.build(basis)
+        let (.Some(first), .Some(second)) = (stage.layers.slot(.Viewer), stage.layers.slot(.Vision)) else { continue }
+        if first.fault is .Some(_) { continue }
+        clock.time("frame: the rows of 60 tables at a new hour") { => rows_read(stage.hour()) }
+        let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
+        let viewer: view map.reads.Viewer = first.out.viewer[0]
+        clock_orders(stage.hour(), frame, mut clock)
+        clock_windows(frame, viewer, second.out.vision[0], rules, mut clock)
+        clock_ships(frame, mut clock)
+        clock_signs(at.hour, rules, mut clock)
+        clock_ways(basis, frame, rules, mut clock)
+        clock_planes(stage.hour(), frame, viewer, rules, mut targets, mut clock)
+    }
+}
+
+/// The way of a window and of a hover: out of the hour that the map has, which the recording was read for already.
+priv fn rows_read(hour: map.hour.Hour) -> u64 {
+    let frame = map.reads.frame_of(hour, unit_reads()) catch { map.hour.Withheld { why } => return 0 }
+    if frame.table(.Divisions) is .Some(held) { held.keys.len() } else { 0 }
+}
+
+priv fn clock_orders(hour: map.hour.Hour, frame: record.derive.Frame, mut clock: Clock) {
+    let divisions = rows_of<record.tables.domains.land.DivisionRow>(frame)
+    let forces = rows_of<record.tables.domains.naval.TaskForceRow>(frame)
+    let text: Vec<u8> = []
+    // Rust gathers its index for each hour anew, so ours does here too. An hour that leaves the orders alone costs less.
+    clock.time("orders: index and all divisions") { =>
+        let room = map.reads.counters.OrderRoom.new()
+        (try orders_sum(hour, divisions, forces, mut room, mut text)).ok() ?? 0
+    }
+}
+
+priv fn orders_sum(hour: map.hour.Hour, divisions: [record.tables.domains.land.DivisionRow], forces: [record.tables.domains.naval.TaskForceRow], mut room: map.reads.counters.OrderRoom, mut text: Vec<u8>) -> u64 fails { map.hour.Withheld } {
+    let tables = map.reads.counters.OrderTables.of(hour)?
+    let all = map.reads.counters.Orders.of(tables)?
+    let places = hour.known(.ProvinceUnitOrder)?
+    let order = map.reads.counters.UnitOrder.of(places)?
+    let sum: u64 = 0
+    for row in divisions {
+        let branch = all.is_parent_branch(row.id, row.orders_group, mut room)
+        plus(mut sum, told_yes(branch))
+        plus(mut sum, told_yes(all.is_defending_area(row.id, row.orders_group, mut room)))
+        plus(mut sum, match all.root_order_type(row.id, row.orders_group, mut room) { .Some(.Some(own)) => own.to_u64(), _ => 99 })
+        if (try all.marker(row.orders_group, branch, mut room)) is .Ok(.Some(own)) { plus(mut sum, own[0].to_bits().to_u64() + own[3].to_bits().to_u64()) }
+        plus(mut sum, (order.place(row.id, row.province, false, mut text) ?? 9_999).to_u64())
+    }
+    for row in forces { plus(mut sum, (order.place(row.id, row.province, true, mut text) ?? 9_999).to_u64()) }
+    sum
+}
+
+priv fn clock_windows(frame: record.derive.Frame, viewer: map.reads.Viewer, vision: map.reads.Vision, rules: Rules, mut clock: Clock) {
+    let moving = [row.division for row in rows_of<record.tables.domains.land.DivisionMovementRow>(frame)]
+    clock.time("signs: a window with all divisions") { =>
+        let sum: u64 = 0
+        let read = try map.reads.counters.Signs.read(frame, viewer.links, rules.names)
+        if read is .Ok(all) { for division in moving { plus(mut sum, (all.of_division(division).ok() ?? 77).to_u64()) } }
+        sum
+    }
+    let every = rows_of<record.tables.domains.land.LandCombatRow>(frame)
+    clock_battles("battles: the window of one battle", if every.is_empty() { [] } else { [every[every.len() / 2].clone()] }, frame, viewer, vision, rules, mut clock)
+    clock_battles("battles: all battles", every, frame, viewer, vision, rules, mut clock)
+}
+
+priv fn clock_battles(name: str, battles: Vec<record.tables.domains.land.LandCombatRow>, frame: record.derive.Frame, viewer: map.reads.Viewer, vision: map.reads.Vision, rules: Rules, mut clock: Clock) {
+    clock.time(name) { =>
+        let sum: u64 = 0
+        for battle in battles {
+            plus(mut sum, match (try map.reads.combat.progress_of(frame, battle.id)) { .Ok(.Some(.Ok(own))) => own.to_u64(), _ => 999 })
+            let members = map.reads.combat.Members.read(frame, battle.id) catch { record.Invalid { why } => map.reads.combat.Members { rows: [], values: [] } }
+            let detail: Option<record.tables.domains.land.LandCombatDetailsRow> = (try frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(battle.id)).ok() ?? .None
+            if detail is .Some(row) && rated(frame, battle, row, members, rules) is .Some(own) { plus(mut sum, own) }
+            let sides: Option<record.tables.domains.land.LandCombatSideRow> = (try frame.find_available<record.tables.domains.land.LandCombatSideRow>(battle.id)).ok() ?? .None
+            if sides is .Some(row) { plus(mut sum, match (try map.reads.combat.is_defending(vision, viewer, row.defender_primary, row.defender_secondary)) { .Ok(own) => if own { 1 } else { 0 }, .Err(_) => 7 }) }
+        }
+        sum
+    }
+}
+
+@overflow(wrap)
+priv fn rated(frame: record.derive.Frame, battle: record.tables.domains.land.LandCombatRow, row: record.tables.domains.land.LandCombatDetailsRow, members: map.reads.combat.Members, rules: Rules) -> Option<u64> {
+    let sides: [map.reads.combat.ScoreSide; 2] = [
+        map.reads.combat.ScoreSide { committed: row.sides[0].committed, organisation_loss_sum: row.sides[0].organisation_loss_sum, organisation_loss_count: row.sides[0].organisation_loss_count, bonus: row.attacker_bonus }
+        map.reads.combat.ScoreSide { committed: row.sides[1].committed, organisation_loss_sum: row.sides[1].organisation_loss_sum, organisation_loss_count: row.sides[1].organisation_loss_count, bonus: row.defender_bonus }
+    ]
+    let told = try map.reads.combat.side_scores(sides, [battle.attackers, battle.defenders], rules.score, { side, division => members.fighter(side, division) }, { division => (try map.reads.combat.condition_of(frame, division)).ok() ?? .None })
+    if told is .Ok(own) { .Some(own[0].to_u64() + own[1].to_u64()) } else { .None }
+}
+
+priv fn clock_ships(frame: record.derive.Frame, mut clock: Clock) {
+    let models = rows_of<record.tables.domains.presentation.ShipModelRow>(frame)
+    let every = rows_of<record.tables.domains.naval.ShipRow>(frame)
+    let known: Vec<(u64, u32, u32)> = []
+    for at in 0..every.len() {
+        let place = models.view_of().partition_point({ own => own.ship < every[at].id })
+        if place < models.len() && models[place].ship == every[at].id { known.push((every[at].task_force, at.to_u32(), place.to_u32())) }
+    }
+    known.sort()
+    let (hulls, best, places): (Vec<map.reads.counters.Hull>, Vec<map.reads.counters.Hull>, Vec<u32>) = ([], [], [])
+    clock.time("ships: bars, hulls and carriers of all forces") { =>
+        let (sum, at): (u64, u64) = (0, 0)
+        while at < known.len() {
+            let force = known[at].0
+            let (strength, organisation) = (map.reads.counters.StrengthSum.default(), map.reads.counters.OrganisationSum.default())
+            hulls.clear()
+            places.clear()
+            while at < known.len() && known[at].0 == force {
+                let ship: view record.tables.domains.naval.ShipRow = every[known[at].1.to_u64()]
+                let place = known[at].2
+                at += 1
+                hulls.push(map.reads.counters.Hull { model: place, strength: ship.strength })
+                places.push(place)
+                if models[place.to_u64()].counter is .Some(counter) {
+                    strength.add(ship.strength, counter.maximum_strength)
+                    organisation.add(ship.organisation, counter.maximum_organisation)
+                }
+            }
+            plus(mut sum, strength.ratio().to_u64())
+            plus(mut sum, organisation.ratio().to_u64())
+            plus(mut sum, match map.reads.counters.hull_icon(models, hulls, .None, mut best) { .Resolved(.None) => 1, .Resolved(.Some(sprite)) => sprite.len(), .Ambiguous => 1_000, .Unrecorded => 2_000 })
+            let carrier = map.reads.counters.force_carrier(models, places, { base => if mixed(base) % 11 == 0 { .None } else { .Some(map.reads.counters.CarrierBase { access: mixed(base) >> 4 & 7 != 0, kind: (mixed(base) >> 7 & 1).to_i32(), stationed: trit(base, 9) }) } })
+            plus(mut sum, carrier.to_u64())
+            plus(mut sum, map.reads.counters.counter_carrier([carrier]).to_u64())
+        }
+        sum
+    }
+}
+
+priv fn clock_signs(hour: i32, rules: Rules, mut clock: Clock) {
+    let members = [made_up_member(hour, i) for i in 0..600u64]
+    clock.time("signs of 200 made-up stacks") { =>
+        let sum: u64 = 0
+        for stack in 0..200u64 {
+            let own = map.reads.counters.glyphs(members[stack * 3..stack * 3 + 3], .Some(rules.supply))
+            plus(mut sum, match own.supply { .Hidden => 100, .Frame(frame) => frame.to_u64(), .Uncertain => 200 })
+            plus(mut sum, if own.attrition { 1 } else { 0 })
+        }
+        sum
+    }
+}
+
+@overflow(wrap)
+priv fn made_up_member(hour: i32, i: u64) -> map.reads.counters.Member {
+    let key = mixed(hour.to_i64().to_u64() * 1_000 + i)
+    map.reads.counters.Member {
+        supply_ratio: if key % 5 == 0 { .Missing } else { .Exact((mixed(key + 1) % 120_000).to_i64()) }, naval_transfer: trit(key, 5), entrenchment: if bit(key, 7) { 0 } else { (key >> 9 & 7).to_i64() }, entrenchment_cap: (key >> 12 & 7).to_i64()
+        attrition: key >> 15 & 15 == 0, exercising: if key >> 20 & 3 == 0 { trit(key, 21) } else { .Some(false) }, grouped: bit(key, 23), own: bit(key, 24), has_order: trit(key, 25), invalid_orders: (key >> 27 & 1).to_u8()
+    }
+}
+
+/// A unit under way as its row tells it, and the province in which it is.
+priv struct Under<T> { row: T, province: u32 }
+
+priv fn clock_ways(basis: map.world.Basis, frame: record.derive.Frame, rules: Rules, mut clock: Clock) needs { sys.maths.C } {
+    let moving = try basis.movement()
+    let .Ok(movement) = moving else { return }
+    let world = map.reads.routes.RouteWorld { ways: movement.map, heights: map.base.HeightField { width: rules.land.width.to_u32(), height: rules.land.height.to_u32(), values: rules.heights }, width: rules.land.width.to_f32() }
+    let room = map.reads.routes.WayRoom.new()
+    let units: Vec<Under<record.tables.domains.land.DivisionMovementRow>> = []
+    for row in rows_of<record.tables.domains.land.DivisionMovementRow>(frame) {
+        let own: Option<record.tables.domains.land.DivisionRow> = (try frame.find_available<record.tables.domains.land.DivisionRow>(row.division)).ok() ?? .None
+        if own is .Some(division) { units.push(Under { row: row.clone(), province: division.province }) }
+    }
+    clock.time("ways: the routes of an hour") { =>
+        let sum: u64 = 0
+        for unit in units { if map.reads.routes.UnitRoute.division(unit.row).place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) }).lost_way { plus(mut sum, 1) } }
+        sum
+    }
+    clock.time("ways: where all divisions stand") { =>
+        let sum: u64 = 0
+        for unit in units {
+            let route = map.reads.routes.UnitRoute.division(unit.row)
+            let placed = route.place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) })
+            plus(mut sum, placed.kind.to_u64())
+            let shown = route.shown_path()
+            let drawn = map.reads.routes.UnitRoute { path_total: shown.len().to_u32(), path: if placed.is_resolved && !placed.lost_way { shown } else { [] }, alternate_total: 0, alternate_path: [], target: 0, combat_province: 0, ..route }
+            if drawn.position(unit.province, placed.kind, world, { id, kind => made_up_place(rules, id, kind) }, mut room) is .Some(own) {
+                plus(mut sum, own.standing[0].to_bits().to_u64())
+                if own.motion is .Some(motion) { plus(mut sum, motion.at[0].to_bits().to_u64() + motion.heading.to_bits().to_u64()) }
+            }
+        }
+        sum
+    }
+    clock.time("ways: the arrows of all divisions") { =>
+        let sum: u64 = 0
+        for unit in units {
+            let shown = map.reads.routes.UnitRoute.division(unit.row).shown_path()
+            if shown.is_empty() { continue }
+            let own = map.reads.routes.route_controls(unit.province, shown, world, { id => made_up_place(rules, id, 0) }, mut room)
+            plus(mut sum, own.controls.len() + own.total_arc.to_bits().to_u64())
+        }
+        sum
+    }
+    let forces: Vec<Under<record.tables.domains.weather.TaskForceMapMotionRow>> = []
+    for row in rows_of<record.tables.domains.weather.TaskForceMapMotionRow>(frame) {
+        let own: Option<record.tables.domains.naval.TaskForceRow> = (try frame.find_available<record.tables.domains.naval.TaskForceRow>(row.task_force)).ok() ?? .None
+        if own is .Some(force) { forces.push(Under { row: row.clone(), province: force.province }) }
+    }
+    clock.time("ways: where all task forces stand") { =>
+        let sum: u64 = 0
+        for unit in forces {
+            let placed = map.reads.routes.place_task_force(unit.province, map.reads.routes.UnitRoute.task_force(unit.row), .Some(world), { id => rules.land.land.contains(id) }, { id, kind => made_up_place(rules, id, kind) }, { id, kind => 1.0f32 + (id % 5).to_f32() + kind.to_f32() }, mut room)
+            if placed is .Some(shown) { plus(mut sum, shown.kind.to_u64() + shown.position.standing[0].to_bits().to_u64()) }
+        }
+        sum
+    }
+}
+
+priv fn clock_planes(hour: map.hour.Hour, frame: record.derive.Frame, viewer: map.reads.Viewer, rules: Rules, mut targets: map.reads.air.Targets, mut clock: Clock) {
+    let wings = rows_of<record.tables.domains.air.AirWingRow>(frame)
+    clock.time("air: how far all wings reach") { =>
+        let sum: u64 = 0
+        let read = try map.reads.air.FrameSources.read(frame)
+        if read is .Ok(sources) { for wing in wings { plus(mut sum, ((try map.reads.air.wing_range(wing, rules.range, sources)).ok() ?? 1).to_u64()) } }
+        sum
+    }
+    let inputs: Vec<Option<record.tables.domains.air.AirMissionInputRow>> = [(try frame.find_available<record.tables.domains.air.AirMissionInputRow>(wing.id)).ok() ?? .None for wing in wings]
+    clock.time("air: night and weather of all wings") { =>
+        let sum: u64 = 0
+        let (first, second) = (try map.reads.air.Countries.read(frame), try map.reads.air.FrameSources.read(frame))
+        if first is .Ok(all) && second is .Ok(sources) {
+            for at in 0..wings.len() {
+                if inputs[at] is .Some(row) && row.normalization is .Value(.Some(entry)) {
+                    plus(mut sum, ((try map.reads.air.wing_night(wings[at], entry, bit(wings[at].id, 2), rules.range, all, sources)).ok() ?? 1).to_u64())
+                    plus(mut sum, ((try map.reads.air.wing_weather(wings[at], entry, rules.range, all, sources)).ok() ?? 1).to_u64())
+                }
+            }
+        }
+        sum
+    }
+    let places = rules.land.centroids.keys_cloned()
+    let areas = rules.areas.provinces.keys_cloned()
+    clock.time("air: 12 bases against every region") { =>
+        let sum: u64 = 0
+        let measured = map.reads.air.AreaGeometry.all(rules.land, rules.areas.provinces)
+        for at in 0..areas.len() {
+            let .Some(members) = rules.areas.provinces.get_view(areas[at]) else { continue }
+            let .Some(geometry) = measured.get_cloned(areas[at]) else { continue }
+            for i in 0..12u64 {
+                let from_ = rules.land.centroids.get_cloned(places[mixed(at * 13 + i) % places.len()]) ?? [0, 0]
+                if geometry.is_reached(rules.land, members.view_of(), if i % 2 == 0 { .State(from_) } else { .Host(from_) }, (mixed(at * 17 + i) % 100_000_000).to_i64()) { plus(mut sum, 1) }
+            }
+        }
+        sum
+    }
+    let registry: Option<record.derive.air.AirRegistry> = (try record.derive.air.AirRegistry.read(frame)).ok() ?? .None
+    let .Some(bases) = registry else { return }
+    let read = try record.derive.air.MissionCountries.read(frame, viewer.links)
+    let .Ok(countries) = read else { return }
+    let owners: Vec<Option<u32>> = [(try countries.resolve(frame, viewer.links, bases, wing)).ok() ?? .None for wing in wings]
+    let railway: Option<u32> = try record.derive.modifiers.recorded_fixed(frame, .RailwayBuildingTemplate)
+    let features = record.derive.modifiers.features_of(frame)
+    clock.time("air: whether all wings find a target") { => (try targets_sum(hour, viewer, rules, wings, inputs, owners, railway, features, mut targets)).ok() ?? 0 }
+}
+
+priv fn targets_sum(hour: map.hour.Hour, viewer: map.reads.Viewer, rules: Rules, wings: [record.tables.domains.air.AirWingRow], inputs: [Option<record.tables.domains.air.AirMissionInputRow>], owners: [Option<u32>], railway: Option<u32>, features: Option<u32>, mut targets: map.reads.air.Targets) -> u64 fails { map.hour.Withheld } {
+    let tables = map.reads.air.TargetTables.of(hour)?
+    targets.begin(tables, railway, features)?
+    let sum: u64 = 0
+    for at in 0..wings.len() {
+        let wing: view record.tables.domains.air.AirWingRow = wings[at]
+        if inputs[at] is .Some(row) && owners[at] is .Some(country) {
+            let asking = map.reads.air.Asking {
+                tables, viewer, content: rules.areas, country, owner: record.derive.air.effective_country(wing), group: wing.attached_orders_group, area: wing.mission_region ?? 0, mask: wing.mission_mask
+                reached_count: row.reached_count, reached: row.reached_provinces, definition_flags: row.definition_map_flags
+            }
+            plus(mut sum, match targets.admission(asking)? { .Allowed => 1, .Blocked => 2, .Unknown(_) => 3 })
+        }
+    }
+    sum
+}
+
+/// What an hour of moves takes: once for the hour, then with what the hour keeps.
+fn clock_moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut clock: Clock) needs { All, lua.Native } fails { Broken } {
+    let read = try land_of(basis)
+    let .Ok(land) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let own = content_of(land, basis.rules)
+    let kept = record.hour.Kept.nothing()
+    let places = land.geometry.centroids.keys_cloned()
+    for at in hours {
+        let (frame, _) = record.derive.read_frame(on, kept, move_reads(), at)
+        let world = script.triggers.World.read(on, kept, at, at.hour)
+        world.learn(basis.layers())
+        let code = script.triggers.Code.new(.Caller)
+        let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
+        let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { why } => continue }
+        let divisions = rows_of<record.tables.domains.land.DivisionRow>(frame)
+        if divisions.is_empty() { continue }
+        let turn = (if at.hour < 0 { -at.hour } else { at.hour }).to_u64()
+        let slots = index.tags.keys_cloned()
+        let viewer: u32 = if slots.is_empty() { 0 } else { slots[0] }
+        let asked: Vec<(u64, u32)> = []
+        for i in 0..60u64 {
+            let key = mixed(turn + i)
+            asked.push((divisions[mixed(turn * 100 + i) % divisions.len()].id, if i % 2 == 0 { divisions[key % divisions.len()].province } else { places[key % places.len()] }))
+        }
+        clock.time("moves: a new hour, one unit and one province") { => first_question(frame, index, given, own, asked[0].0, asked[0].1, viewer) }
+        let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => continue }
+        clock_asked(all, asked, viewer, mut clock)
+    }
+}
+
+/// The pointer comes to a province while a unit is picked, at an hour of which nothing was asked: the pointer's picture, the sentence, and whether the
+/// unit gets there.
+priv fn first_question(frame: record.derive.Frame, index: map.base.sight.CountryIndex, given: script.triggers.Given, own: map.reads.moves.MoveContent, unit: u64, target: u32, viewer: u32) -> u64 {
+    let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => return 0 }
+    let searches = map.reads.moves.Searches.new()
+    let sum: u64 = 0
+    plus(mut sum, match (try all.order_cursor(.Division(unit), target, viewer, false)) { .Ok(.NoMove) => 0, .Ok(_) => 1, .Err(_) => 9 })
+    let said = ""
+    plus(mut sum, match (try all.move_message(.Division(unit), target, mut said, Keys {})) { .Ok(goes) => if goes { 1 } else { 0 }, .Err(_) => 3 })
+    plus(mut sum, said.len())
+    plus(mut sum, match (try all.reaches(unit, target, mut searches)) { .Ok(true) => 1, .Ok(false) => 2, .Err(_) => 3 })
+    sum
+}
+
+priv fn clock_asked(all: map.reads.moves.Moves, asked: Vec<(u64, u32)>, viewer: u32, mut clock: Clock) {
+    let searches = map.reads.moves.Searches.new()
+    clock.time("moves: the pointer over 60 provinces") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked { plus(mut sum, match (try all.order_cursor(.Division(unit), target, viewer, false)) { .Ok(.NoMove) => 0, .Ok(_) => 1, .Err(_) => 9 }) }
+        sum
+    }
+    clock.time("moves: whether 60 divisions get there") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked { plus(mut sum, match (try all.reaches(unit, target, mut searches)) { .Ok(true) => 1, .Ok(false) => 2, .Err(_) => 3 }) }
+        sum
+    }
+    clock.time("moves: 60 sentences") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked {
+            let said = ""
+            plus(mut sum, match (try all.move_message(.Division(unit), target, mut said, Keys {})) { .Ok(goes) => if goes { 1 } else { 0 }, .Err(_) => 3 })
+            plus(mut sum, said.len())
+        }
+        sum
+    }
+    clock.time("moves: 60 ways") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked { plus(mut sum, match (try all.counter_route(all, unit, target, content.units.unit_path.CounterRequest { class: .Army, strategic: false, local_option: false })) { .Ok(way) => way.len(), .Err(_) => 999 }) }
+        sum
+    }
+}
