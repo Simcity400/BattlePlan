@@ -33,6 +33,7 @@ priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { Failure } 
 priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
 
 /// Reads a case file front to back.
+@derive(Copy)
 struct Cursor { at: u64 }
 fn Cursor.word(mut cursor: Cursor, bytes: [u8]) -> u32 {
     cursor.at += 4

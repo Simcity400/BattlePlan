@@ -97,9 +97,11 @@ pub fn Log.take(mut log: Log, address: u64, length: u64, tables: u32) -> Option<
 pub fn Log.read<T: engine.memory.Raw>(mut log: Log, address: u64, tables: u32) -> Option<T> needs { engine.memory.Memory } {
     let width = engine.memory.Raw.width<T>()
     log.fetch_ahead()
-    if log.can_hold(width, tables) && engine.memory.Memory.word(address, width) is .Some(word) {
-        log.keep_word(address, width, word)
-        return .Some(engine.memory.Raw.from_word(word))
+    if log.can_hold(width, tables) {
+        if engine.memory.Memory.word(address, width) is .Some(word) {
+            log.keep_word(address, width, word)
+            return .Some(engine.memory.Raw.from_word(word))
+        }
     }
     log.faults |= tables
     .None
@@ -140,9 +142,13 @@ pub fn Log.take_elements(mut log: Log, address: u64, width: u64, count: u64, tab
 }
 
 /// Copies the same parts of many objects, one row of `stride` bytes for each, in one guarded pass that fetches the next objects
-/// ahead. `Shape.parts` and `Shape.stride` give both. Rows from the first on whose parts can't all be read are not kept.
+/// ahead. `Shape.parts` and `Shape.stride` give both: a row is its parts and nothing between them. Rows from the first on whose parts
+/// can't all be read are not kept.
 pub fn Log.take_rows(mut log: Log, objects: [u64], parts: [engine.memory.Part], stride: u64, tables: u32) -> Taken needs { engine.memory.Memory } {
     let at = log.used
+    let width: u64 = 0
+    for part in parts { width += part.length }
+    assert width == stride
     if objects.is_empty() || !log.can_hold(objects.len() * stride, tables) { return Taken { at, whole: 0 } }
     log.make_room(at + objects.len() * stride)
     let whole = engine.memory.Memory.rows(objects, parts, stride, mut log.bytes[at..])
@@ -207,6 +213,7 @@ priv fn Log.fill(mut log: Log, address: u64, at: u64, length: u64) -> bool needs
 /// The bytes from `at` on are those of the game at `address`, and the log ends behind them.
 @inline
 priv fn Log.note(mut log: Log, address: u64, at: u64, length: u64) {
+    if length == 0 { return }
     let span = Span { address, start: at.to_u32(), length: length.to_u32() }
     let place = log.spans.len()
     if log.is_as_before && (place >= log.before.len() || log.before[place] != span) { log.is_as_before = false }

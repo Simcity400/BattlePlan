@@ -20,7 +20,7 @@ pub fn Keys.all(keys: Keys) -> [uint.U128] from { keys } { keys.keys.view_of() }
 pub struct Range { pub first: uint.U128, pub last: uint.U128 }
 pub fn Range.one(key: uint.U128) -> Range { Range { first: key, last: key } }
 /// Every key of table `R` that begins with this owner, a country or a state, in its highest 32 bits.
-pub fn Range.of_owner<R: record.rows.Row>(owner: u32) -> Range {
+pub fn Range.from_owner<R: record.rows.Row>(owner: u32) -> Range {
     let shift = record.rows.Row.key_bits<R>() - 32
     let first = uint.U128.from_u64(owner.to_u64()).shl(shift)
     Range { first, last: first.bit_or(uint.U128.ONE.shl(shift).wrapping_sub(uint.U128.ONE)) }

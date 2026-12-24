@@ -146,17 +146,17 @@ test "a part of a table tells what is new, changed and gone in it, and leaves th
     assert tell_part(mut keys, at(0), [], []) == .Unavailable(NOT_CONTINUED)
     let all: Vec<UnitRow> = [told_row(2, 1, 0, "b"), told_row(1, 1, 0, "a"), told_row(1, 5, 0, "a"), told_row(3, 1, 0, "c")]
     assert tell_all(mut keys, at(0), all.clone()) is .Whole(_) && keys.stands(at(1))
-    let one = Range.of_owner<UnitRow>(1)
+    let one = Range.from_owner<UnitRow>(1)
     assert tell_part(mut keys, at(1), [one], [told_row(1, 6, 0, "n"), told_row(1, 5, 170, "x")]) == .Changed { rows: [told_row(1, 5, 100, "x"), told_row(1, 6, 0, "n")], gone: [key(1, 1)], kept: [] }
     assert keys.all() == [key(1, 5), key(1, 6), key(2, 1), key(3, 1)]
-    assert tell_part(mut keys, at(2), [Range.of_owner<UnitRow>(9)], []) == .Same
+    assert tell_part(mut keys, at(2), [Range.from_owner<UnitRow>(9)], []) == .Same
     // Ranges that overlap and single keys, one of them of a row that never was.
     assert tell_part(mut keys, at(3), [Range.one(key(3, 1)), one, Range { first: key(1, 6), last: key(2, 0) }, Range.one(key(7, 7))], [told_row(1, 6, 0, "n")]) == .Changed { rows: [told_row(1, 6, 0, "n")], gone: [key(1, 5), key(3, 1)], kept: [] }
     assert keys.all() == [key(1, 6), key(2, 1)]
     assert tell_part(mut keys, at(4), [one], [told_row(2, 1, 0, "b")]) == .Unavailable(NOT_COVERED) && !keys.stands(at(5))
     let _ = tell_all(mut keys, at(5), all.clone())
     assert tell_part(mut keys, at(6), [one], [told_row(1, 1, 0, "a"), told_row(1, 1, 0, "a")]) == .Unavailable(NOT_COVERED)
-    let last = Range.of_owner<UnitRow>(std.u32.MAX)
+    let last = Range.from_owner<UnitRow>(std.u32.MAX)
     assert last.last == uint.U128.from_u64(std.u64.MAX) && last.first == key(std.u32.MAX, 0)
 }
 
