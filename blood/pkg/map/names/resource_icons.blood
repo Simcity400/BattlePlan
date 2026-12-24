@@ -1,9 +1,32 @@
-/// The resource_icons layer. Unit M8 writes it.
+/// The resource_icons layer: what the icon over each state says that it gives.
 namespace map.names
 
-/// What it makes of an hour.
-pub struct ResourceIcons {}
+pub struct ResourceIcons {
+    /// By state, rising. Only those with an icon, or with a reason why nobody can say what it shows.
+    icons: Vec<StateIcon>
+    /// The rows of all icons, one behind the other.
+    rows: Vec<IconRow>
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+    /// What the words of the recording say about the game's names, until its table of words is another.
+    words: Vec<map.base.sight.ResourceWords>
+    words_of: Option<map.hour.LastChange>
+}
 
-pub fn ResourceIcons.nothing() -> ResourceIcons { ResourceIcons {} }
+struct StateIcon {
+    state: u32
+    first: u32
+    count: u32
+    /// The slot of the one country that gets all of it, if it is not who holds the state.
+    flag: Option<u32>
+    refused: Option<str>
+}
+
+struct IconRow {
+    text: str
+    flag: Option<u32>
+}
+
+pub fn ResourceIcons.nothing() -> ResourceIcons { ResourceIcons { icons: [], rows: [], version: 0, words: [], words_of: .None } }
 
 pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

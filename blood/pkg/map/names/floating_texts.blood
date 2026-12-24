@@ -1,0 +1,116 @@
+/// Texts that rise from the ground and fade: a captured general, a bombed factory, a parachute landing.
+///
+/// `FloatingTexts` belongs to what a view remembers from picture to picture, `FloatingTextsView` draws it. In a drag nothing outlives the
+/// hour: every jump begins with the texts of the asked hour alone, at the place where they begin to rise.
+///
+/// When the hour is another one:
+///
+///     let given = TextsGiven { world, at: moment.at, jumped }
+///     texts.receive(layers.map_text, given, { province => schedule.turn(province) }, mut explosions)?
+///     table_shown.strikes.explode(table, explosions, time)                       // the explosions of shore bombardments
+///
+/// and in every picture:
+///
+///     texts.advance(letters, camera, time, { province => schedule.turn(province) })
+///     let again = texts_view.prepare(texts, letters, sprites, seen, card, mut constants, mut writes)?       // before `Constants.settle`
+///     texts_view.bind(sprites, passes, constants, card)?                                                    // behind it
+///     if texts_view.draw(copy, constants, mut pass) { models.forget_pixels() }        // behind the models with blending, before the smoke
+namespace map.names
+
+/// The texts that one view shows or is about to.
+pub struct FloatingTexts {
+    /// By province, rising. In a province one text after the other begins.
+    provinces: Vec<RisingTexts>
+    clock: Option<TextClock>
+    last: Option<EventInterval>
+    ours: Option<u32>
+    at: Option<record.file.RunHour>
+    /// The events that were shown already: all before a number, and some behind it.
+    fence: u64
+    above: Vec<u64>
+    refused: std.BTreeMap<str, u64>
+}
+
+struct RisingTexts {
+    province: u32
+    waiting: Vec<RisingText>
+    rising: Vec<RisingText>
+}
+
+struct RisingText {
+    family: record.tables.domains.events.MapEventFamily
+    style: TextStyle
+    bytes: Vec<u8>
+    origin: [f32; 3]
+    phase: f32
+    ready: Option<u64>
+}
+
+/// The clock of the pictures, in steps of a sixtieth of a second.
+@derive(Copy, Eq)
+struct TextClock {
+    start: f32
+    last: f32
+    step: u64
+}
+
+pub fn FloatingTexts.new() -> FloatingTexts { FloatingTexts { provinces: [], clock: .None, last: .None, ours: .None, at: .None, fence: 0, above: [], refused: std.BTreeMap.new() } }
+
+@derive(Copy)
+pub struct TextsGiven {
+    pub world: map.world.World
+    pub at: record.file.RunHour
+    /// Whether the hour was sought, dragged to, or is that of a single picture.
+    pub jumped: bool
+}
+
+/// Takes in what the hour brought, each event once. `explosions` is emptied and filled with those that belong to it.
+pub fn FloatingTexts.receive(mut texts: FloatingTexts, news: MapText, given: TextsGiven, turn_of: (u32) -> ProvinceTurn, mut explosions: Vec<map.models.Impact>) fails { map.hour.Withheld } { sys.missing() }
+
+/// The same for an hour whose layer was refused or that nothing was recorded in. True: impacts from before are to be forgotten as well.
+pub fn FloatingTexts.miss(mut texts: FloatingTexts, at: record.file.RunHour, jumped: bool, why: str) -> bool { sys.missing() }
+
+/// Lets the texts rise up to `time`, the clock of the pictures. Without any text it does nothing.
+pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera: map.base.Camera, time: f32, turn_of: (u32) -> ProvinceTurn) { sys.missing() }
+
+/// Whether the next picture shows something else although the hour stands still.
+pub fn FloatingTexts.moves(texts: FloatingTexts) -> bool { sys.missing() }
+
+/// What the list of limitations says: events that were not watched, not understood or not shown.
+pub fn FloatingTexts.warnings(texts: FloatingTexts) -> Vec<str> { sys.missing() }
+
+/// Who looks at the texts, and which of them a person wants to see.
+@derive(Copy)
+pub struct TextsSeen {
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    pub graphics: content.settings.map_display.MapGraphics
+    /// Whether the interface is drawn over the map. Without it no text is.
+    pub interface: bool
+    /// The ground that can hide a text from a free camera.
+    pub ground: Option<map.gui.sprites.Ground>
+}
+
+pub struct FloatingTextsView {
+    made: Vec<map.base.Tied>
+    pub refusals: Vec<map.base.Refusal>
+    vertices: map.base.Growing
+    words: Vec<u32>
+}
+
+/// Compiles what no cache holds and makes the pipeline, so do it on the pool.
+pub fn FloatingTextsView.open(letters: Letters, opening: map.ground.Opening) -> FloatingTextsView needs { map.world.Loading } { sys.missing() }
+
+/// Lays out the texts that rise, as they turn towards the camera. The draws change from picture to picture, so commands finished ahead only
+/// fit while there is nothing to draw: it answers whether there is.
+pub fn FloatingTextsView.prepare(mut view_: FloatingTextsView, texts: FloatingTexts, letters: Letters, sprites: map.gui.sprites.Sprites, seen: TextsSeen, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn FloatingTextsView.bind(mut view_: FloatingTextsView, sprites: map.gui.sprites.Sprites, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Draws the texts that are seen on one of `map.base.views`. True when it set pictures and constants that whoever draws next has to set anew.
+pub fn FloatingTextsView.draw(view_: FloatingTextsView, copy: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) -> bool needs { wgpu.Gpu } { sys.missing() }
+
+/// A picture did not reach the card: the next one brings everything.
+pub fn FloatingTextsView.lost(mut view_: FloatingTextsView) { sys.missing() }
+
+pub fn FloatingTextsView.release(mut view_: FloatingTextsView) needs { wgpu.Gpu } { sys.missing() }

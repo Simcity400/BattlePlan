@@ -1,9 +1,52 @@
-/// The names layer. Unit M8 writes it.
+/// The names layer: whose land is where at the hour, and the name that is fitted into each connected piece of it.
+///
+/// A name costs most of the work, so a piece of land keeps the one it has for as long as its provinces, its text, the language and the font
+/// are the same. What is kept decides nothing: without it the same letters are worked out again.
 namespace map.names
 
-/// What it makes of an hour.
-pub struct Names {}
+/// The names of an hour. Some map modes have other names near the ground than from afar.
+pub struct Names {
+    pub far: NamedLand
+    pub near: NamedLand
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+    /// How many names were fitted for this hour, for reports. All others were kept.
+    pub fitted: u32
+    /// What the kept names were fitted with: the still map and the font.
+    world: u64
+    font: Option<map.gui.files.FontId>
+}
 
-pub fn Names.nothing() -> Names { Names {} }
+pub struct NamedLand {
+    /// The letters, in the order in which they are drawn. What nobody shows any more stays among the letters until there is much of it.
+    pub writing: GroundTexts
+    /// Each connected piece of land of a country, a group, a state or a strategic region.
+    pub areas: Vec<NamedArea>
+    /// By province the place of its area in `areas` plus one, or 0.
+    pub area_of: Vec<u32>
+    /// What the list of limitations says about these names.
+    pub warnings: Vec<str>
+}
 
+pub struct NamedArea {
+    /// Whose it is: a country's tag, or as `group 7`, `state 64`, `strategic region 12`.
+    pub key: str
+    pub text: str
+    /// How many provinces it has.
+    pub provinces: u32
+    /// The place of its name in `writing.texts`. None where the game's own way finds no line to write on.
+    pub name: Option<u32>
+    pub font_size: f32
+    /// How many blanks stand between two letters.
+    pub spaces: u32
+}
+
+priv fn NamedLand.nothing() -> NamedLand { NamedLand { writing: GroundTexts.new(), areas: [], area_of: [], warnings: [] } }
+
+pub fn Names.nothing() -> Names { Names { far: NamedLand.nothing(), near: NamedLand.nothing(), version: 0, fitted: 0, world: 0, font: .None } }
+
+/// It goes over the provinces once to find the pieces of land, and fits the new ones side by side, the largest first.
 pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The name at a place of `areas` in one line, for the tools: `GER: "GERMAN REICH" font size 12.31, 4 spaces between characters, ..`.
+pub fn NamedLand.summary(land: NamedLand, at: u64) -> str { sys.missing() }

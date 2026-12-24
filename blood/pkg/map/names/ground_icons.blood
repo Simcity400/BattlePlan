@@ -1,13 +1,105 @@
-/// Town names and the icons of resources, occupation and straits. Unit M8 writes it.
+/// What the icons that belong to a place need of the game's files: capitals and towns, what a state gives, resistance in it, and the rules of
+/// straits and canals.
 namespace map.names
 
-/// What it holds of the game's files, and on the card.
-pub struct GroundIcons {}
+/// It never changes once it is read.
+pub struct GroundIcons {
+    pub labels: LabelRules
+    /// None of a kind is drawn that could not be read, and the map is drawn without it.
+    pub resources: Result<ResourceRules, str>
+    pub marks: Result<OccupationRules, str>
+    pub straits: Straits
+    /// By state where its icons stand, or why nobody knows it for any.
+    states: Result<Vec<Option<[f32; 3]>>, str>
+}
 
+/// The capitals and towns: how each is drawn, from how far it is seen, and where it stands.
+pub struct LabelRules {
+    /// From how many victory points on a town has the next larger shape.
+    pub after: Vec<f32>
+    /// The heights at which the mark and the name of the smallest and the largest town vanish.
+    pub dot_cutoff: [f32; 2]
+    pub text_cutoff: [f32; 2]
+    pub max_points_for_percent: f32
+    /// The same for the mark and the name of a capital.
+    pub capital_cutoff: [f32; 2]
+    /// By province.
+    anchors: Vec<Option<[f32; 3]>>
+}
+
+/// Where the label of a province stands. None for one that does not exist.
+pub fn LabelRules.anchor(rules: LabelRules, province: u32) -> Option<[f32; 3]> { sys.missing() }
+
+/// The frame of the mark's sprite, from 1 on: its shape by its points, its colour by who holds it.
+///
+///     let icon = icons.labels.frame(false, place.victory_points, place.side)          // the search shows a capital as a town too
+pub fn LabelRules.frame(rules: LabelRules, capital: bool, victory_points: i32, side: map.base.sight.Allegiance) -> i32 { sys.missing() }
+
+pub struct ResourceRules {
+    pub content: map.base.sight.ResourceContent
+    /// The heights at which the icon and its words vanish.
+    pub icons_cutoff: f32
+    pub text_cutoff: f32
+}
+
+/// Whether the icon of a state is shown at a distance, and then whether with its words. None when it is not.
+pub fn ResourceRules.shown(rules: ResourceRules, shows: map.modes.Visibility, distance: f32) -> Option<bool> { sys.missing() }
+
+pub struct OccupationRules {
+    definitions: content.politics.occupation_modifiers.Definitions
+    /// The definitions by number: their tokens, rising.
+    tokens: Vec<str>
+    pub cutoff: f32
+    pub badge_cutoff: f32
+    /// From which target on there is resistance where none is now.
+    pub reenable: i64
+    pub priority: i8
+    resistance_colors: Vec<f32>
+    compliance_colors: Vec<f32>
+}
+
+/// One of the modifiers that resistance and compliance bring.
+@derive(Copy, Eq)
+pub struct ModifierId { at: u32 }
+
+/// What the game's files say of all of them, for the card that a pointer brings up. Refused in the words that the marks are refused with.
+pub fn GroundIcons.occupation(icons: GroundIcons) -> view content.politics.occupation_modifiers.Definitions from { icons } fails { content.Refused } { sys.missing() }
+
+/// The word that the files know a modifier by. `GroundIcons.occupation()?.find(token)` has the rest.
+pub fn OccupationRules.token(rules: OccupationRules, modifier: ModifierId) -> str from { rules } { sys.missing() }
+
+/// The icons of straits and canals. Several rules may name one province; the last of them says where the icon stands.
+pub struct Straits {
+    pub icons: Vec<Strait>
+    cutoff: Result<f32, str>
+    /// The provinces of all rules, each at the first rule that names it.
+    provinces: Vec<u32>
+    /// What is wrong with a rule, and with how many.
+    refused: Vec<(str, u64)>
+    /// The game's version, which decides how many of these windows it has.
+    build: str
+}
+
+@derive(Copy, Eq)
+pub struct Strait {
+    pub province: u32
+    pub offset: [f32; 3]
+    first: u32
+    count: u32
+}
+
+/// The provinces whose holder decides who passes. They are lit up while the pointer is on the icon.
+pub fn Straits.provinces_of(straits: Straits, strait: Strait) -> [u32] from { straits } { sys.missing() }
+
+/// `notes` gets the labels without a place of their own, resources and occupation that cannot be read, and rules of straits that cannot.
 pub fn GroundIcons.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> GroundIcons needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// They are drawn with the interface's shaders.
 pub fn GroundIcons.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn GroundIcons.release(part: GroundIcons) needs { wgpu.Gpu } { sys.missing() }
+/// It holds nothing on the card.
+pub fn GroundIcons.release(part: GroundIcons) needs { wgpu.Gpu } {}
+
+/// Adds the sprites and fonts that this folder draws by name and that no window of the map shows: the strip of resources, the arrows and
+/// badges of resistance, and the fonts of floating texts. `map.gui.sprites` asks it before the first picture.
+pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } { sys.missing() }

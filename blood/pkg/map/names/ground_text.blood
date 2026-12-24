@@ -1,0 +1,58 @@
+/// Writing that lies on the ground: names over areas, and the words beside the arrows of battle plans.
+///
+/// Whoever lays out such writing keeps one `GroundTexts` and fills it anew. Its lists keep their room, so an hour takes no memory:
+///
+///     labels.clear()
+///     for letter in letters { labels.letter(GroundLetter { corners: letter.corners, uv: letter.uv, color: letter.color, page: letter.page }) }
+///     let at = labels.end(0.8f32)          // the place of the text among `labels.texts`, or none when no letter came
+///
+/// `NamesView` draws the names of areas, `PlanLabelsView` the words beside arrows.
+namespace map.names
+
+/// One letter. Its corners are the top left, top right, bottom right and bottom left one of its picture.
+@derive(Copy, Eq)
+pub struct GroundLetter {
+    pub corners: [[f32; 3]; 4]
+    /// Left, top, right and bottom on the page, from 0 to 1.
+    pub uv: [f32; 4]
+    pub color: [f32; 4]
+    pub page: map.gui.files.PictureId
+}
+
+/// One piece of writing: a stretch of the letters.
+@derive(Copy, Eq)
+pub struct GroundText {
+    pub first: u32
+    pub count: u32
+    /// The box around all its corners.
+    pub low: [f32; 3]
+    pub high: [f32; 3]
+    /// Whether it goes over the map's east end, so that it can be seen in the west as well.
+    pub wrapped: bool
+    pub alpha: f32
+    /// Another number for every text that was ever laid out in these lists. Equal numbers mean equal letters, which are not sent again.
+    pub stamp: u64
+}
+
+pub struct GroundTexts {
+    pub letters: Vec<GroundLetter>
+    /// In the order in which they are drawn.
+    pub texts: Vec<GroundText>
+    /// The last stamp that was given, and where the letters of the text begin that is being laid out.
+    stamped: u64
+    begun: u64
+}
+
+pub fn GroundTexts.new() -> GroundTexts { GroundTexts { letters: [], texts: [], stamped: 0, begun: 0 } }
+
+/// Empties both lists. Stamps go on, so nothing new is ever taken for something old.
+pub fn GroundTexts.clear(mut texts: GroundTexts) { sys.missing() }
+
+/// Adds a letter to the text that is being laid out.
+pub fn GroundTexts.letter(mut texts: GroundTexts, own: GroundLetter) { sys.missing() }
+
+/// Ends the text and tells its place. None for a text without letters.
+pub fn GroundTexts.end(mut texts: GroundTexts, alpha: f32) -> Option<u32> { sys.missing() }
+
+/// Takes back the letters since the last `end`, for a text that turned out not to fit.
+pub fn GroundTexts.take_back(mut texts: GroundTexts) { sys.missing() }

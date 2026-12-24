@@ -1,0 +1,55 @@
+/// The labels of capitals and towns as one view paints them, among the other icons of the interface.
+namespace map.names
+
+/// What the icons of this folder are painted with in one picture.
+@derive(Copy)
+pub struct IconsGiven {
+    /// Texts, pictures and flags, the size of the picture in pixels of the interface, and the clock of the pictures.
+    pub now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>
+    pub camera: map.base.Camera
+    /// The size of the picture in pixels of the screen.
+    pub size: [u32; 2]
+    /// What the map mode shows.
+    pub shows: map.modes.Visibility
+}
+
+/// What the game does with a province in one picture. It works through those in view at every picture, and through the others by turns
+/// until each has put its icons away.
+@derive(Copy, Eq)
+pub struct ProvinceTurn {
+    /// Whether it still has icons that were not put away. Those keep their windows outside of the picture too.
+    pub is_dirty: bool
+    /// Whether it lies in view. None when it is not its turn.
+    pub in_view: Option<bool>
+}
+
+/// The labels of a view. It remembers which names were shown: of two that nearly touch the one stays that was there.
+pub struct LabelsShown {
+    towns: map.gui.sprites.PoolView<u32>
+    capitals: map.gui.sprites.PoolView<u32>
+    /// The provinces whose names the last picture showed, rising.
+    named: Vec<u32>
+    /// What is wrong in this picture, each with its count.
+    refused: std.BTreeMap<str, u64>
+}
+
+pub fn LabelsShown.new() -> LabelsShown { LabelsShown { towns: map.gui.sprites.PoolView.new(), capitals: map.gui.sprites.PoolView.new(), named: [], refused: std.BTreeMap.new() } }
+
+/// Paints the labels that the camera sees, between the icons of agents and the counters of units. Call it between `batch.begin` and
+/// `batch.done`, for each picture whose sprites are not only pushed along with the camera:
+///
+///     labels_shown.paint(labels, world.ground_icons()?, given, pointed, jumped, { province => schedule.turn(province) }, mut walk, mut batch)
+///
+/// `pointed` is the province under the pointer, whose name comes before all others. With `jumped` (a drag, a seek, a single picture) nothing
+/// counts as shown before, so the picture is that of the hour alone. A label with the same mark and name keeps its window, and with the same
+/// labels at the same places nothing is laid out.
+pub fn LabelsShown.paint(mut shown: LabelsShown, labels: Labels, icons: GroundIcons, given: IconsGiven, pointed: Option<u32>, jumped: bool, turn_of: (u32) -> ProvinceTurn, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// Whether the next picture shows something else although nobody changes anything.
+pub fn LabelsShown.is_running(shown: LabelsShown) -> bool { sys.missing() }
+
+/// The windows that no icon got yet: a picture that has to be whole is made again.
+pub fn LabelsShown.retries(shown: LabelsShown) -> Vec<map.gui.files.Retry> { sys.missing() }
+
+/// What the list of limitations says about the labels of the last picture.
+pub fn LabelsShown.warnings(shown: LabelsShown) -> Vec<str> { sys.missing() }

@@ -1,13 +1,57 @@
-/// The letters of names over the ground, and which provinces lie side by side. Unit M8 writes it.
+/// What names over the ground and floating texts need of the game's files: which provinces lie side by side, how large each is, the shaders
+/// of the letters, and how the two kinds of floating text look.
 namespace map.names
 
-/// What it holds of the game's files, and on the card.
-pub struct Letters {}
+/// It never changes once it is read. The pages of the letters are the interface's (`map.gui.sprites.Sprites.fonts`).
+pub struct Letters {
+    /// By province where its neighbours begin in `beside`, one more than there are provinces. Straits and canals count as neighbours.
+    first: Vec<u32>
+    beside: Vec<u32>
+    /// By province the sums of its pixels, out of which the line of a name is fitted.
+    shapes: Vec<ProvinceShape>
+    /// By province whether a name may cross it although it belongs to nobody: seas and lakes.
+    bridged: map.base.BitMask
+    names: Result<shade.Effect, str>
+    /// How texts float over the map, or why none does.
+    floating: FloatingStyles
+}
 
+/// A province's pixels, counted from the south: how many, their sums, and the box around them.
+@derive(Copy, Eq)
+struct ProvinceShape {
+    n: u32
+    sx: u64
+    sy: u64
+    sxy: u64
+    sxx: u64
+    syy: u64
+    low: [u32; 2]
+    high: [u32; 2]
+}
+
+/// The two kinds of floating text that the game's files declare, each with the reason if it cannot be drawn.
+struct FloatingStyles {
+    combat_loss: Result<FloatingStyle, str>
+    siege: Result<FloatingStyle, str>
+    effect: Result<shade.Effect, str>
+    /// From this height on none is shown.
+    cutoff: Result<f32, str>
+}
+
+struct FloatingStyle {
+    /// Its place among all that are declared, which is the order in which they are drawn.
+    order: u32
+    scale: f32
+    text: content.gui.native.sprites.AnimatedMapTextDefinition
+}
+
+/// `notes` gets what floating texts lack.
 pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Letters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Letters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Letters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    [map.world.ProgramAsk { file: "gfx/FX/mapname.shader", techniques: ["mapname"] }, map.world.ProgramAsk { file: "gfx/FX/text.lua", techniques: ["Text3D"] }]
+}
 
-/// Gives back what it holds on the card.
-pub fn Letters.release(part: Letters) needs { wgpu.Gpu } { sys.missing() }
+/// It holds nothing on the card.
+pub fn Letters.release(part: Letters) needs { wgpu.Gpu } {}
