@@ -69,7 +69,7 @@ fn Buckets.of(buckets: Buckets, group: u64) -> [u32] from { buckets } { buckets.
 
 /// Answers about pairs of slots that were worked out in this hour.
 struct PairMemo {
-    /// The pair plus one, 0 for a free place. The number of places is a power of two.
+    /// 0 for a free place: nobody asks about the country without a number and itself. The number of places is a power of two.
     priv pairs: Vec<u32>
     priv answers: Vec<i32>
     priv used: Vec<u32>

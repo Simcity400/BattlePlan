@@ -18,4 +18,23 @@ text = manifest.read_text(encoding="utf-8")
 if "[dev-dependencies]" not in text:
     names = "content-reader-key-names replay-combat content-reader-unit-path dashboard-tables replay replay-derive viewer-runtime viewer-unit-reads viewer-unit-history"
     manifest.write_text(text + "\n[dev-dependencies]\n" + "".join(f'{name} = {{ path = "../{name}" }}\n' for name in names.split()), encoding="utf-8", newline="\n")
+# The released app takes some scripted triggers for empty, which always holds (fault 18). As agreed for S1 the reference reads them whole; with
+# M4_AS_SHIPPED set it asks as the app does.
+triggers = tree / "crates/content-reader-key-names/src/scripted_triggers.rs"
+text = triggers.read_text(encoding="utf-8")
+if "M4_AS_SHIPPED" not in text:
+    place = "        let folded = c_string(text).to_ascii_lowercase();\n        {\n            let cache = self.lookup_cache"
+    assert text.count(place) == 1
+    whole = '''        let folded = c_string(text).to_ascii_lowercase();
+        if std::env::var_os("M4_AS_SHIPPED").is_none() {
+            static WHOLE: OnceLock<Result<HashMap<Vec<u8>, Arc<Template>>, String>> = OnceLock::new();
+            let whole = WHOLE.get_or_init(|| {
+                let read = read(layers, self.defines).map_err(|why| why.to_string())?;
+                Ok(read.templates.into_iter().map(|(name, template)| (name, Arc::new(template))).collect())
+            });
+            return whole.as_ref().map(|held| held.get(&folded).cloned()).map_err(|why| io::Error::other(why.clone()));
+        }
+        {
+            let cache = self.lookup_cache'''
+    triggers.write_text(text.replace(place, whole), encoding="utf-8", newline="\n")
 sys.exit(subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "viewer-playback", "--example", "m4", "--out", str(out)], cwd=tree).returncode)

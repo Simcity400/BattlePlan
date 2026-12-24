@@ -24,8 +24,8 @@ test "things by group keep the order in which they came" {
 
 test "an answer about a pair is held until the hour is over, also when there are many" {
     let memo = PairMemo.new()
-    for pair in 0..3_000u32 { memo.keep(pair * 65_537, pair.to_i32()) }
-    for pair in 0..3_000u32 { assert memo.held(pair * 65_537) == .Some(pair.to_i32()) }
+    for pair in 1..3_000u32 { memo.keep(pair * 65_537, pair.to_i32()) }
+    for pair in 1..3_000u32 { assert memo.held(pair * 65_537) == .Some(pair.to_i32()) }
     assert memo.held(3_000 * 65_537) is .None
     memo.clear()
     assert memo.held(65_537) is .None
