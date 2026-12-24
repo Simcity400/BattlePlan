@@ -791,7 +791,7 @@ priv fn Pose.rank(mut pose: Pose, moves: Moves, step: Pace, tokens: draw.style.T
         for key in own.keys() {
             let .Some(held) = posed.lookup(key) else { continue }
             slots.push((key, held.0))
-            for eased in moves.eased { if eased.within == key { slots.push((eased.key, held.0)) } }
+            if moves.riders.get_view(key) is .Some(on) { for rider in on.view_of() { slots.push((rider, held.0)) } }
         }
         slots.push((own.up, up_at))
         slots.push((own.down, down_at))

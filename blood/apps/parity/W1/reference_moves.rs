@@ -90,7 +90,7 @@ fn a_plan(d: &mut Draws, ids: &[u64], known: &[u64], hour: Option<i32>, kind: u6
     let mut rows = Vec::new();
     for (n, &id) in ids.iter().enumerate() {
         let at = if shares_line { n / 2 } else { n };
-        let value = d.below(100) as f32;
+        let value = if d.one_in(2) { 40.0 } else { d.below(100) as f32 };
         let next = if d.one_in(2) { value } else { d.below(120) as f32 };
         rows.push(Row { id, y: at as f32 * pitch, value, next, tie: d.one_in(3).then(|| d.below(2)), version: d.below(3), enters: !d.one_in(3) });
     }
@@ -287,6 +287,11 @@ fn slot_text(s: &SlotRecord) -> String {
 }
 pub fn moves(d: &mut Draws, out: &mut String) {
     let looks = looks();
+    use scene_style::RampKind::{Diverging, Sequential};
+    writeln!(out, "ramps {} {}", widget_core::paint::ramp_id(Sequential).0, widget_core::paint::ramp_id(Diverging).0).unwrap();
+    for shown in ["1.2K", "", "Großdeutschland"] {
+        writeln!(out, "tie {}", widget_core::pose::tie_of(shown)).unwrap();
+    }
     for sheet in 0..700 {
         let (tokens, styles) = &looks[d.below(2) as usize];
         let cx = Ctx::new(tokens, styles, &crate::fit::Ruled, 0).with_art(&Pictures);

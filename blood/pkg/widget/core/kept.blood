@@ -16,38 +16,69 @@ priv fn sooner(a: Option<f32>, b: Option<f32>) -> Option<f32> {
 /// What must stay the same for a sheet to rest.
 @derive(Copy, Eq)
 priv struct Rested { fraction: f32, interval: f32, playing: bool, reduced: bool }
+/// What a sheet was drawn with besides what it was given: `Cx.look`, and how far the atlas was.
+@derive(Copy, Eq)
+priv struct DrawnWith { look: u64, arrived: u64, redrawn: u64 }
+priv fn DrawnWith.now(cx: Cx) -> DrawnWith needs { draw.icons.Atlas } { DrawnWith { look: cx.look, arrived: draw.icons.Atlas.revision(), redrawn: draw.icons.Atlas.invalidation_revision() } }
+/// Whether what was drawn with this has to be drawn anew: another design, a picture that changed, or one that came to a sheet
+/// that waits for some.
+priv fn DrawnWith.is_past(own: DrawnWith, now: DrawnWith, is_waiting: bool) -> bool { own.look != now.look || own.redrawn != now.redrawn || is_waiting && own.arrived != now.arrived }
 
-/// A sheet, what it was built from, and what moves on it. `given` is everything its build read.
-pub struct KeptSheet<G> { pub given: Option<G>, pub sheet: draw.marks.Sheet, pub moves: Moves, pub pose: Pose, pub due: Due, priv rested: Option<Rested> }
-pub fn KeptSheet.new<G>() -> KeptSheet<G> { KeptSheet { given: .None, sheet: draw.marks.Sheet.new(), moves: Moves.new(), pose: Pose.new(), due: Due {}, rested: .None } }
-/// Whether it has to be built again for this hour from this. Costs one comparison when it has not.
-pub fn KeptSheet.is_stale<G: Eq>(kept: KeptSheet<G>, given: G, hour: i32) -> bool {
-    let .Some(own) = kept.given else { return true }
-    !kept.due.holds(hour) || own != given
+/// A sheet, what it was built from, and what moves on it. `given` is everything its build read. `is_due`: it has to be built
+/// again although nothing it was given has changed.
+pub struct KeptSheet<G> { pub given: Option<G>, pub sheet: draw.marks.Sheet, pub moves: Moves, pub pose: Pose, pub due: Due, pub is_due: bool, priv drawn_with: Option<DrawnWith>, priv is_waiting: bool, priv rested: Option<Rested> }
+pub fn KeptSheet.new<G>() -> KeptSheet<G> { KeptSheet { given: .None, sheet: draw.marks.Sheet.new(), moves: Moves.new(), pose: Pose.new(), due: Due {}, is_due: true, drawn_with: .None, is_waiting: false, rested: .None } }
+/// Whether it is still right for this hour from this; if not, it is to be built. A sheet that is right speaks of this hour from
+/// here on. `hour`: the one of what it shows, which for a picture that is held is not the page's. Costs one comparison.
+pub fn KeptSheet.keep<G: Eq>(mut kept: KeptSheet<G>, given: G, hour: i32, cx: Cx) -> bool needs { draw.icons.Atlas } {
+    if kept.is_due || !kept.due.holds(hour) { return false }
+    if kept.given is .Some(own) { if own != given { return false } } else { return false }
+    if kept.drawn_with is .Some(own) { if own.is_past(DrawnWith.now(cx), kept.is_waiting) { return false } } else { return false }
+    if kept.sheet.hour() is .Some(_) { kept.sheet.set_hour(hour) }
+    true
 }
 /// Builds it. The build draws into its `Out` and says in its `Moves` what goes on moving, and answers how long it is right.
-pub fn KeptSheet.build<G>(mut kept: KeptSheet<G>, move given: G, fades: draw.marks.Fades, build: (G, mut draw.marks.Out, mut Moves) -> Due) {
+pub fn KeptSheet.build<G>(mut kept: KeptSheet<G>, move given: G, fades: draw.marks.Fades, cx: Cx, build: (G, mut draw.marks.Out, mut Moves) -> Due) needs { draw.icons.Atlas } {
+    let (_, is_redrawn) = look_again(mut kept, cx)
     begin_sheet(mut kept)
     let due = build(given, mut kept.sheet.out, mut kept.moves)
-    kept.sheet.settle(fades)
+    settle_sheet(mut kept, if is_redrawn { draw.marks.Fades.NONE } else { fades })
     end_sheet(mut kept, given, due)
+}
+/// Before a build: whether everything is drawn anew in it, and whether that is because pictures that were drawn have changed.
+priv fn look_again<G>(mut kept: KeptSheet<G>, cx: Cx) -> (bool, bool) needs { draw.icons.Atlas } {
+    let now = DrawnWith.now(cx)
+    let .Some(own) = std.mem.replace(mut kept.drawn_with, .Some(now)) else { return (true, true) }
+    let is_anew = own.is_past(now, kept.is_waiting)
+    if is_anew { kept.sheet.out.forget() }
+    (is_anew, own.redrawn != now.redrawn)
 }
 priv fn begin_sheet<G>(mut kept: KeptSheet<G>) {
     kept.moves.begin(kept.pose.held)
+    kept.is_due = false
     kept.rested = .None
+}
+priv fn settle_sheet<G>(mut kept: KeptSheet<G>, fades: draw.marks.Fades) {
+    kept.is_waiting = kept.sheet.out.is_waiting
+    kept.sheet.settle(fades)
 }
 priv fn end_sheet<G>(mut kept: KeptSheet<G>, move given: G, due: Due) {
     kept.due = due
     kept.given = .Some(given)
 }
-/// Everything is drawn anew in the next build: another theme, other fonts, pictures that came.
+/// Everything is drawn anew in the next build, which is due: the card has lost what it held.
 pub fn KeptSheet.forget<G>(mut kept: KeptSheet<G>) {
     kept.sheet.out.forget()
-    kept.given = .None
+    kept.drawn_with = .None
+    kept.is_due = true
 }
 /// Moves on by one frame, unless nothing moves. Answers whether anything was looked at. `pass_opacity`: how clearly a row is
 /// seen while another passes in front of it.
 pub fn KeptSheet.step<G>(mut kept: KeptSheet<G>, time: FrameTime, cx: Cx) -> bool needs { sys.maths.C64 } {
+    if kept.due.clock is .Some(left) {
+        kept.due.clock = .Some((left - time.dt).max(0.0))
+        if left <= time.dt { kept.is_due = true }
+    }
     let now = Rested { fraction: time.fraction, interval: time.interval, playing: time.playing, reduced: time.reduced }
     if !time.reset && kept.rested == .Some(now) && kept.sheet.is_settled() { return false }
     kept.sheet.advance(time.dt)
@@ -56,5 +87,9 @@ pub fn KeptSheet.step<G>(mut kept: KeptSheet<G>, time: FrameTime, cx: Cx) -> boo
     kept.rested = if time.dt > 0.0 && !moved && kept.sheet.is_settled() { .Some(now) } else { .None }
     true
 }
-/// In how many seconds it has to be looked at again: when it moves, or when what it shows changes with the clock.
-pub fn KeptSheet.next_frame<G>(kept: KeptSheet<G>) -> Option<f32> { sooner(kept.pose.due(), kept.due.clock) }
+/// In how many seconds it has to be looked at again: at once until a step has found everything at rest, then when it moves
+/// again or its `clock` comes up, or never. What only breathes needs pictures but no steps.
+pub fn KeptSheet.next_frame<G>(kept: KeptSheet<G>) -> Option<f32> {
+    if kept.is_due || kept.rested is .None { return .Some(0.0) }
+    sooner(kept.pose.due(), kept.due.clock)
+}

@@ -30,7 +30,7 @@ pub fn unshown(art: value.Art) -> Option<str> needs { draw.icons.Atlas } {
 /// A picture in its box. One that would not stand out from the panel, however bright, gets a plate behind it.
 pub fn draw_art(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, style: ArtStyle, cx: Cx) needs { draw.icons.Atlas, sys.maths.C64 } {
     if art.why_missing() is .Some(_) { draw_unrecorded(mut out, key, rect, cx); return }
-    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { return }
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { out.is_waiting = true; return }
     if draw.icons.Atlas.is_placeholder(sprite) { draw_stand_in(mut out, key, rect, cx); return }
     let at = draw.icons.snapped(rect)
     let tint = white(style.opacity)
@@ -51,6 +51,7 @@ pub fn draw_art(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.R
         lift = 0.0
     }
     out.art(key, fitted, sprite, radius, tint, lift, style.grey)
+    if is_smaller(seen, fitted) { out.is_waiting = true }
     if seen.opaque { out.rect(key.child("edge"), fitted, edge.with_radius(radius)) }
 }
 pub fn draw_flag(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: Cx) needs { draw.icons.Atlas, sys.maths.C64 } { draw_art(mut out, key, rect, art, ArtStyle { radius: cx.flag_radius() }, cx) }
@@ -76,7 +77,7 @@ pub fn draw_plated(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.mark
 /// A picture as it is, neither brightened nor on a plate.
 pub fn draw_emblem(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, cx: Cx) needs { draw.icons.Atlas } {
     if art.why_missing() is .Some(_) { draw_unrecorded(mut out, key, rect, cx); return }
-    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { return }
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, draw.icons.pixels(rect)) else { out.is_waiting = true; return }
     if draw.icons.Atlas.is_placeholder(sprite) { draw_stand_in(mut out, key, rect, cx); return }
     out.art(key, fitted(rect, sprite), sprite, 0.0, white(1.0), 0.0, 0.0)
 }
@@ -84,11 +85,19 @@ pub fn draw_emblem(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.mark
 pub fn draw_trimmed(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, art: value.Art, opacity: f32, cx: Cx) -> bool needs { draw.icons.Atlas, sys.maths.C64 } {
     if art.why_missing() is .Some(_) { return false }
     let size = draw.icons.pixels(rect)
-    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, [size[0].saturating_add(size[0]), size[1].saturating_add(size[1])]) else { return true }
+    let .Some(sprite) = draw.icons.Atlas.sprite(art.handle, [size[0].saturating_add(size[0]), size[1].saturating_add(size[1])]) else { out.is_waiting = true; return true }
     if draw.icons.Atlas.is_placeholder(sprite) { return false }
     let at = draw.icons.snapped(rect)
-    if draw.icons.Atlas.look(sprite) is .Some(seen) { out.art(key, draw.icons.trimmed(at, seen), sprite, 0.0, white(opacity), cx.lift(seen), 0.0) } else { out.art(key, at, sprite, 0.0, white(opacity), 0.0, 0.0) }
+    let .Some(seen) = draw.icons.Atlas.look(sprite) else { out.art(key, at, sprite, 0.0, white(opacity), 0.0, 0.0); return true }
+    let place = draw.icons.trimmed(at, seen)
+    out.art(key, place, sprite, 0.0, white(opacity), cx.lift(seen), 0.0)
+    if is_smaller(seen, place) { out.is_waiting = true }
     true
+}
+/// Whether the picture is there only in a smaller size than its place, so that a sharper one is on its way.
+priv fn is_smaller(seen: draw.icons.ArtLook, place: draw.marks.Rect) -> bool {
+    let size = draw.icons.pixels(place)
+    seen.size[0] < size[0] || seen.size[1] < size[1]
 }
 /// Where a picture lies in its box; nothing while it is not there.
 pub fn fitted_art(rect: draw.marks.Rect, art: value.Art) -> Option<draw.marks.Rect> needs { draw.icons.Atlas } {

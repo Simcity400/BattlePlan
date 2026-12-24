@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use crate::fit::{Ruled, a_colour, a_name, an_entry, looks};
 use crate::p::{Draws, p};
 use crate::value::{form, recorded, said};
@@ -21,6 +22,8 @@ use widget_core::paint::Swatch;
 use widget_core::{Art, CountryChip, Drill, Expand, Exported, FrameContent, FrameControl, Paint, TimeChip, ViewSwitch, art, icons, paint};
 
 pub struct Pictures;
+pub static CAME: AtomicU64 = AtomicU64::new(0);
+pub static CHANGED: AtomicU64 = AtomicU64::new(0);
 const SIZES: [ArtSize; 4] = [[82, 52], [24, 24], [10, 40], [200, 30]];
 const LIGHT: [f32; 5] = [0.0, 0.02, 0.2, 0.55, 0.98];
 fn number(handle: &str) -> Option<u32> {
@@ -28,7 +31,13 @@ fn number(handle: &str) -> Option<u32> {
 }
 impl ArtAtlas for Pictures {
     fn sprite(&self, handle: &str, _: ArtSize) -> Option<ArtId> {
-        number(handle).filter(|&n| n != 9).map(ArtId)
+        number(handle).filter(|&n| n != 9 || CAME.load(Ordering::Relaxed) % 2 == 1).map(ArtId)
+    }
+    fn revision(&self) -> u64 {
+        CAME.load(Ordering::Relaxed)
+    }
+    fn invalidation_revision(&self) -> u64 {
+        CHANGED.load(Ordering::Relaxed)
     }
     fn placeholder(&self, sprite: ArtId) -> bool {
         sprite.0 == 8
@@ -81,7 +90,7 @@ pub fn sheet(out: &mut String, made: Out0) {
             asked.push(said);
         }
     }
-    writeln!(out, " a {}", asked.join(",")).unwrap();
+    writeln!(out, " a {} {}", asked.join(","), !picture.wants.art.is_empty()).unwrap();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
     for pulse in &picture.pulses {

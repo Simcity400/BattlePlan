@@ -107,7 +107,21 @@ priv fn scrolls(mut d: Draws, mut out: str, looks: [LookOf]) needs { sys.maths.C
 }
 
 priv struct Flat { keys: Vec<draw.marks.Key>, spans: Vec<(f32, f32)>, tops: Vec<f32>, headings: Vec<u64>, names: Vec<str>, extent: f32, viewport: f32 }
-priv fn Flat.rows(flat: Flat) -> widget.core.ListRows { widget.core.ListRows { keys: flat.keys, spans: flat.spans, headings: .Some(flat.headings), track: widget.core.Track.of(flat.tops, flat.extent, flat.viewport) } }
+/// Added to the key of a row it is that of a part of the row; the other is that of a place beside the rows.
+priv const PART: u64 = 10_000
+priv const BESIDE: u64 = 2_000
+impl widget.core.Rows for Flat {
+    fn row_count(rows: Flat) -> u64 { rows.keys.len() }
+    fn key(rows: Flat, at: u64) -> draw.marks.Key { rows.keys[at] }
+    fn place(rows: Flat, key: draw.marks.Key) -> Option<u64> {
+        if key.bits == BESIDE { return if rows.keys.is_empty() { .None } else { .Some(0) } }
+        rows.keys.find_index { held => held.bits == key.bits % PART }
+    }
+    fn is_heading(rows: Flat, at: u64) -> bool { rows.headings.contains(at) }
+    fn span(rows: Flat, at: u64) -> (f32, f32) { rows.spans[at] }
+    fn name(rows: Flat, at: u64) -> str { rows.names[at].clone() }
+    fn track(rows: Flat) -> widget.core.Track { widget.core.Track.of(rows.tops, rows.extent, rows.viewport) }
+}
 priv fn some_list(mut d: Draws) -> Flat {
     let (spans, extent) = some_rows(mut d)
     let shift = d.below(4)
@@ -116,7 +130,10 @@ priv fn some_list(mut d: Draws) -> Flat {
     for i in 0..spans.len() { if d.one_in(5) { out.headings.push(i) } }
     for _ in spans { out.names.push(a_name(mut d)) }
     out.spans = spans
-    out.viewport = 20.0 + d.below(400).to_f32() / 4.0
+    if !out.spans.is_empty() && d.one_in(4) {
+        let last = out.spans[d.below(out.spans.len())]
+        out.viewport = last.0 + last.1
+    } else { out.viewport = 20.0 + d.below(400).to_f32() / 4.0 }
     out
 }
 priv const LETTERS: [std.text.Char; 8] = ['h', '1', 'S', ' ', 'a', 10, 0xdc, 'o']
@@ -137,8 +154,13 @@ priv fn a_nav(mut d: Draws) -> widget.core.Nav {
 }
 priv fn over(mut d: Draws, flat: Flat) -> Option<draw.marks.Key> {
     if d.one_in(3) { return .None }
-    if d.one_in(8) || flat.keys.is_empty() { return .Some(draw.marks.Key { bits: 1000 }) }
-    .Some(flat.keys[d.below(flat.keys.len())])
+    let target: u64 = if d.one_in(8) || flat.keys.is_empty() { 1000 } else { flat.keys[d.below(flat.keys.len())].bits }
+    match d.below(6) {
+        0 | 1 => target += PART
+        2 => target = BESIDE
+        _ => {}
+    }
+    .Some(draw.marks.Key { bits: target })
 }
 /// `letter`: the next of a word that is being typed.
 priv fn an_input(mut d: Draws, flat: Flat, now: u64, letter: Option<u8>) -> widget.core.Input {
@@ -150,8 +172,8 @@ priv fn an_input(mut d: Draws, flat: Flat, now: u64, letter: Option<u8>) -> widg
         1 => .Leave
         2 | 3 => .Press { at, over: over(mut d, flat), button }
         4 | 5 => .Release { at, over: over(mut d, flat), button }
-        6 => .Wheel { at, step: .Free(draw.marks.Point { x: 0.0, y: d.below(80).to_f32() / 2.0 - 20.0 }) }
-        7 => .Wheel { at, step: if d.one_in(3) { .Pages(whole(mut d, 2)) } else { .Notches(whole(mut d, 3)) } }
+        6 => .Wheel { at, by: draw.marks.Point { y: d.below(80).to_f32() / 2.0 - 20.0 }, step: .Free }
+        7 => .Wheel { at, by: draw.marks.Point {}, step: if d.one_in(3) { .Pages(whole(mut d, 2)) } else { .Notches(whole(mut d, 3)) } }
         8 => .Focus { on: d.one_in(2) }
         _ => {
             let nav = a_nav(mut d)
@@ -178,15 +200,15 @@ priv fn lists(mut d: Draws, mut out: str, looks: [LookOf]) {
             now += if typed.is_empty() { d.below(900) } else { 50 }
             if d.one_in(9) {
                 flat = some_list(mut d)
-                list = list.settled(flat.rows())
+                list = list.settled(flat)
                 out.push("rows ${flat.keys.len()}\n")
             }
             if d.one_in(7) { list.scroll.snap() }
             let input = an_input(mut d, flat, now, typed.try_pop())
             let before = list.clone()
-            let event = list.obey(input, flat.rows(), { i => flat.names[i].clone() }, looks[look].styles.frame)
+            let event = list.obey(input, flat, looks[look].styles.frame)
             let said = if event is .Some(own) { match own { .Activate(key) => "!${key.bits}", .Menu => "menu" } } else { "" }
-            out.push("list ${key_text(list.hover)} ${key_text(list.focus)} ${list.keyboard} ${list.focused} ${p(list.scroll.at())} ${p(list.scroll.target())} ${key_text(list.pointed(flat.rows()))} ${list.is_drawn_as(before)} ${list.is_same_but_scroll(before)} $said\n")
+            out.push("list ${key_text(list.hover)} ${key_text(list.focus)} ${list.keyboard} ${list.focused} ${p(list.scroll.at())} ${p(list.scroll.target())} ${key_text(list.pointed(flat))} ${list.is_drawn_as(before)} ${list.is_same_but_scroll(before)} $said\n")
         }
     }
 }
@@ -217,15 +239,16 @@ priv fn choice_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.t
         let choices = widget.core.Choices.of(rows, body, cx)
         let lit: Option<widget.core.Lit> = .None
         if !rows.is_empty() {
-            if !d.one_in(3) { list.focus = .Some(choices.rows().keys[d.below(rows.len())]) }
+            if !d.one_in(3) { list.focus = .Some(widget.core.choice_key(rows[d.below(rows.len())].pick.set)) }
             if !d.one_in(3) { lit = .Some(widget.core.Lit { action: .Pick(rows[d.below(rows.len())].pick.clone()), pressed: false }) }
         }
         let edge: Option<(f32, f32)> = if d.one_in(2) { .Some((x + d.below(700).to_f32(), 760.0)) } else { .None }
-        list = list.settled(choices.rows())
+        list = list.settled(choices.rows(rows))
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
-            let drawn = widget.core.draw_choices(mut sheet.out, choices, rows, list, lit, edge, cx)
-            let rail = if drawn.rail is .Some(own) { four(own.track) } else { "" }
-            let tip = if drawn.tip is .Some(own) { "${own.title} ${p(own.sub)} ${four(own.anchor)}" } else { "-" }
+            let rails = widget.core.Rails { edge }
+            let card = widget.core.draw_choices(mut sheet.out, mut rails, choices, rows, list, lit, cx)
+            let rail = if rails.all.is_empty() { "" } else { four(rails.all[0].track) }
+            let tip = if card is .Some(own) { "${own.title} ${p(own.sub)} ${four(own.anchor)}" } else { "-" }
             out.push("choices ${rows.len()} ${choices.wheels(draw.marks.Point { x: x + 30.0, y: y + 60.0 })} $rail $tip\n")
         }
         put_sheet(mut out, mut sheet, [])

@@ -13,6 +13,8 @@ pub struct Cx {
     pub family: Option<glyph.TypeFamily> = .None
     /// Whether countries are named beside their flags.
     pub names: bool = true
+    /// Another number for every other design, theme, scale or font: all that was drawn with the last one is drawn anew.
+    pub look: u64 = 0
 }
 pub fn Cx.ink(cx: Cx, role: draw.style.ColourRole) -> draw.marks.Rgba { draw.marks.Rgba.from_colour(cx.tokens.colour.get(role)) }
 pub fn Cx.space(cx: Cx, role: draw.style.SpaceRole) -> f32 { cx.tokens.space.get(role) }

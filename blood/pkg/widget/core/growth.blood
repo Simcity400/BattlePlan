@@ -8,7 +8,7 @@ pub struct Zoom { pub space: f32 = 1.0f32, pub letters: f32 = 1.0f32 }
 priv fn is_drawable(zoom: f32) -> bool { zoom.is_finite() && zoom > 0.0 }
 
 /// The design at a zoom. Rails, tiles and the room below a body do not grow with it.
-pub struct ZoomedLook { pub zoom: Zoom, pub tokens: draw.style.Tokens, pub styles: draw.style.FamilyStyles }
+pub struct ZoomedLook { pub zoom: Zoom, look: u64, pub tokens: draw.style.Tokens, pub styles: draw.style.FamilyStyles }
 /// Nothing at a zoom of 1, and at one that nothing can be drawn at.
 pub fn ZoomedLook.of(cx: Cx, design: draw.style.Design, zoom: Zoom) -> Option<ZoomedLook> {
     if zoom.space == 1.0 && zoom.letters == 1.0 || !is_drawable(zoom.space) || !is_drawable(zoom.letters) { return .None }
@@ -31,9 +31,8 @@ pub fn ZoomedLook.of(cx: Cx, design: draw.style.Design, zoom: Zoom) -> Option<Zo
     styles.frame.named_plot_least = texts.frame.named_plot_least
     styles.frame.time_plot_least = texts.frame.time_plot_least
     styles.frame.named_time_plot_least = texts.frame.named_time_plot_least
-    .Some(ZoomedLook { zoom, tokens: cx.tokens.rescaled(design, letters), styles })
+    .Some(ZoomedLook { zoom, look: cx.look, tokens: cx.tokens.rescaled(design, letters), styles })
 }
-pub fn ZoomedLook.cx(look: ZoomedLook, cx: Cx) -> Cx from { look, cx } { Cx { tokens: look.tokens, styles: look.styles, drawings: cx.drawings, family: cx.family, names: cx.names } }
 
 /// How large an expanded widget is drawn. It grows in steps, and does not go back and forth between two of them.
 pub struct Growth {

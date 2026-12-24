@@ -12,6 +12,8 @@ use widget_core::out::{AxisKey, TickLabel, Ticks};
 use widget_core::project::{Domain, Fade, Leader, Projection, Stack, StackItem, Window, capacity, separate_labels};
 use widget_core::{Button, Hit, Input, Mods, Nav, Step};
 
+const PART: u64 = 10_000;
+const BESIDE: u64 = 2_000;
 struct Flat {
     keys: Vec<u64>,
     spans: Vec<(f32, f32)>,
@@ -28,7 +30,10 @@ impl Rows<u64> for Flat {
         self.keys[index]
     }
     fn position(&self, target: &u64) -> Option<usize> {
-        self.keys.iter().position(|key| key == target)
+        if *target == BESIDE {
+            return (!self.keys.is_empty()).then_some(0);
+        }
+        self.keys.iter().position(|key| *key == *target % PART)
     }
     fn span(&self, index: usize) -> (f32, f32) {
         self.spans[index]
@@ -169,7 +174,14 @@ fn some_list(d: &mut Draws) -> Flat {
     let keys: Vec<u64> = (0..spans.len() as u64).map(|n| n * 7 % 97 + shift).collect();
     let headings: Vec<usize> = (0..spans.len()).filter(|_| d.one_in(5)).collect();
     let names: Vec<String> = spans.iter().map(|_| a_name(d)).collect();
-    Flat { keys, spans, headings, names, extent, viewport: 20.0 + d.below(400) as f32 / 4.0 }
+    let rows = spans.len() as u64;
+    let viewport = if rows > 0 && d.one_in(4) {
+        let last = spans[d.below(rows) as usize];
+        last.0 + last.1
+    } else {
+        20.0 + d.below(400) as f32 / 4.0
+    };
+    Flat { keys, spans, headings, names, extent, viewport }
 }
 fn a_nav(d: &mut Draws) -> Nav {
     match d.below(16) {
@@ -189,6 +201,11 @@ fn a_nav(d: &mut Draws) -> Nav {
 fn over(d: &mut Draws, rows: &Flat) -> Option<Hit<u64>> {
     d.maybe(|d| {
         let target = if d.one_in(8) || rows.keys.is_empty() { 1000 } else { rows.keys[d.below(rows.keys.len() as u64) as usize] };
+        let target = match d.below(6) {
+            0 | 1 => target + PART,
+            2 => BESIDE,
+            _ => target,
+        };
         Hit { target, rect: Rect::default(), local: Point::new(0.0, 0.0) }
     })
 }

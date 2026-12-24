@@ -141,6 +141,8 @@ pub struct Moves {
     /// Everything there is, drawn or not: what is missing here is gone.
     pub members: Set<draw.marks.Key>
     pub hour: Option<i32>
+    /// The marks that ride on each slot.
+    priv riders: Map<draw.marks.Key, Vec<draw.marks.Key>>
     /// Where the pose has the rows, for the order they are painted in.
     pub held: Map<draw.marks.Key, f32>
     priv open: Option<Vec<Said>>
@@ -148,7 +150,7 @@ pub struct Moves {
     priv before: Map<draw.marks.Key, Vec<Said>>
 }
 pub fn Moves.new() -> Moves {
-    Moves { moving: [], slides: [], lengths: [], eased: [], labels: [], ranked: [], row_clips: [], axes: [], pulses: [], domains: [], projections: [], stacks: [], painted: [], glide: .None, level: .None, partition: .None, members: Set.new(), hour: .None, held: Map.new(), open: .None, kept: Map.new(), before: Map.new() }
+    Moves { moving: [], slides: [], lengths: [], eased: [], labels: [], ranked: [], row_clips: [], axes: [], pulses: [], domains: [], projections: [], stacks: [], painted: [], glide: .None, level: .None, partition: .None, members: Set.new(), hour: .None, riders: Map.new(), held: Map.new(), open: .None, kept: Map.new(), before: Map.new() }
 }
 /// Begins a build. `held`: `Pose.held` of the last one.
 pub fn Moves.begin(mut moves: Moves, held: Map<draw.marks.Key, f32>) {
@@ -187,7 +189,12 @@ priv fn Moves.land(mut moves: Moves, said: Said, seen: f32) {
         .Moving(own) => moves.moving.push(Moving { opacity: own.opacity * seen, ..own })
         .Slide(own) => moves.slides.push(Slide { opacity: own.opacity * seen, ..own.clone() })
         .Length(own) => moves.lengths.push(own)
-        .Eased(own) => moves.eased.push(own.clone())
+        .Eased(own) => {
+            let on = moves.riders.remove(own.within) ?? []
+            on.push(own.key)
+            let _ = moves.riders.insert(own.within, on)
+            moves.eased.push(own.clone())
+        }
         .Labels(own) => moves.labels.push(AxisLabels { opacity: own.opacity * seen, ..own.clone() })
         .Ranked(own) => moves.ranked.push(own.clone())
         .Pulse(own) => moves.pulses.push(Pulse { low: own.low * seen, high: own.high * seen, ..own })

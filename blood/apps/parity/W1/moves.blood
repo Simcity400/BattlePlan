@@ -78,7 +78,7 @@ priv fn a_plan(mut d: Draws, ids: [u64], known: [u64], hour: Option<i32>, kind: 
     let rows: Vec<PlannedRow> = []
     for n in 0..ids.len() {
         let at = if shares_line { n / 2 } else { n }
-        let from = d.below(100).to_f32()
+        let from: f32 = if d.one_in(2) { 40.0 } else { d.below(100).to_f32() }
         let to = if d.one_in(2) { from } else { d.below(120).to_f32() }
         let tie: Option<u64> = if d.one_in(3) { .Some(d.below(2)) } else { .None }
         let version = d.below(3)
@@ -282,6 +282,8 @@ priv fn slot_line(s: draw.marks.Slot) -> str {
     "${p(s.translate[0])} ${p(s.translate[1])} ${p(s.scale[0])} ${p(s.scale[1])} ${p(s.opacity)} ${std.text.fmt_hex_u64(sum, 0)}"
 }
 priv fn moves_part(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, sys.maths.C64 } {
+    out.push("ramps ${widget.core.ramp_of(.Sequential).number} ${widget.core.ramp_of(.Diverging).number}\n")
+    for shown in ["1.2K", "", "Großdeutschland"] { out.push("tie ${widget.core.tie_of(shown)}\n") }
     for number in 0..700u64 {
         let look = d.below(2)
         let cx = a_look(looks, look)

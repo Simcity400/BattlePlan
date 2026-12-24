@@ -8,14 +8,21 @@ priv fn number_of(handle: str) -> Option<u32> {
     let .Some(at) = (try handle.rfind("p")).ok() else { return .None }
     (try std.num.parse_u32(handle[at + 1..])).ok()
 }
-/// What was asked for and is not there yet, since the last call.
-priv service Asked { fn taken() -> Vec<str> }
-/// Made-up pictures: of number 7 nothing is known, 8 stands for one that cannot be drawn, 9 has not come yet.
+/// What was asked for and is not there yet, since the last call. `come` and `change` count up what the atlas says of its
+/// pictures, `begin` begins again.
+priv service Asked { fn taken() -> Vec<str>; fn come(); fn change(); fn begin() }
+@derive(Copy)
+priv struct Comings { came: u64 = 0, changed: u64 = 0 }
+/// Made-up pictures: of number 7 nothing is known, 8 stands for one that cannot be drawn, 9 is there only while the number of
+/// comings is odd.
 priv layer Pictures: draw.icons.Atlas, Asked {
     let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let so_far: Mutex<Comings> = Mutex.new<Comings>(Comings {})
     fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
         let .Some(number) = number_of(handle) else { return .None }
-        if number != 9 { return .Some(draw.marks.ArtId { number }) }
+        let is_there = number != 9
+        so_far.with { mut held => is_there = is_there || held.came % 2 == 1 }
+        if is_there { return .Some(draw.marks.ArtId { number }) }
         if size[0] != 1 || size[1] != 1 { asked.with { mut held => note(mut held, "$handle ${size[0]} ${size[1]}") } }
         .None
     }
@@ -26,8 +33,11 @@ priv layer Pictures: draw.icons.Atlas, Asked {
         let size = SIZES[(n % 4).to_u64()]
         .Some(draw.icons.ArtLook { size, luminance: LIGHT[(n % 5).to_u64()], opaque: n % 3 == 0, content: [n, n / 2, size[0].wrapping_sub(n), size[1] - 1] })
     }
-    fn revision() -> u64 { 0 }
-    fn invalidation_revision() -> u64 { 0 }
+    fn revision() -> u64 { let count: u64 = 0; so_far.with { mut held => count = held.came }; count }
+    fn invalidation_revision() -> u64 { let count: u64 = 0; so_far.with { mut held => count = held.changed }; count }
+    fn come() { so_far.with { mut held => held.came += 1 } }
+    fn change() { so_far.with { mut held => held.changed += 1 } }
+    fn begin() { so_far.with { mut held => held = Comings {} } }
     fn taken() -> Vec<str> {
         let out: Vec<str> = []
         asked.with { mut held => out = std.mem.replace(mut held, []) }
@@ -74,7 +84,7 @@ priv fn role_text(role: draw.acts.Role) -> str {
 /// All that a sheet holds after its build: hits, pictures it waits for, what breathes, marks, spoken nodes and faults.
 priv fn put_sheet(mut out: str, mut sheet: draw.marks.Sheet, pulses: [widget.core.Pulse]) needs { Asked } {
     for hit in sheet.out.hits { out.push(" h ${hit.key.bits} ${four(hit.rect.from)} ${four(hit.rect.to)} ${hit.slot} ${hit.clip}\n") }
-    out.push(" a ${std.text.join(Asked.taken(), ",")}\n")
+    out.push(" a ${std.text.join(Asked.taken(), ",")} ${sheet.out.is_waiting}\n")
     sheet.settle(draw.marks.Fades.NONE)
     for pulse in pulses {
         let _ = sheet.set_wave(pulse.key, .Some(pulse.wave()))
