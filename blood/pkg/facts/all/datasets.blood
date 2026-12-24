@@ -1,8 +1,9 @@
-/// The list of all datasets and findings, and the one way to ask them. A new dataset is a new case here.
+/// The list of all datasets and findings. A new dataset is a new case here, and the compiler asks for everything that has to
+/// be said about it: what it shows, what it reads, what it needs found, and what a line takes along for it from run to run.
 namespace facts.all
 
 /// A dataset with the choices it is asked with.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub enum Dataset {
     /// `production.lines`
     ProductionLines
@@ -40,45 +41,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     }
 }
 
-/// The findings of one run. What is not there was not asked for.
-pub struct Found { pub run: u32, pub equipment_losses: Option<facts.land.EquipmentLosses> }
-@derive(Copy, Eq)
-pub enum Finding { EquipmentLosses }
-/// The findings that a dataset cannot do without.
-pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
-    match dataset {
-        .ProductionLines => []
-        .EquipmentLossesMonths { .. } => [.EquipmentLosses]
-    }
-}
-
-/// A finding on its way through a run.
-@derive(facts.sweep.Sweep)
-enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>) }
-
-/// Makes the wanted findings of one run in one pass. This is the only way a finding is made.
-pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let sweeps: Vec<AnySweep> = []
-    for finding in wanted {
-        match finding { .EquipmentLosses => sweeps.push(.EquipmentLosses(Box.new(facts.land.LossSweep.new()))) }
-    }
-    facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
-    let found = Found { run: run.directory.run, equipment_losses: .None }
-    for sweep in move sweeps {
-        match move sweep {
-            .EquipmentLosses(boxed) => {
-                let held = move boxed
-                found.equipment_losses = .Some(facts.land.LossSweep.found(held.take()))
-            }
-        }
-    }
-    found
-}
-
-/// What a line has gathered when it comes to a run.
-pub enum Entry { Nothing, Lines(facts.production.LineTotals), Losses(facts.land.LossEntry) }
-
-/// The columns that the figures of a dataset rest on, and those that its names need besides.
+/// The columns that the figures of a dataset rest on, those that its names need, and those that spell its keys.
 pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_reads()
@@ -91,73 +54,77 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EquipmentLossesMonths { .. } => []
     }
 }
-
-/// A dataset at an hour that a run answers for, with what the line brought into the run and what was found in it.
-pub struct Ask { pub dataset: Dataset, pub at: record.file.RunHour, pub entry: Entry }
-
-/// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what the same asks
-/// gave before: an answer that still holds stays as it is, and one that shows something else gets the next version.
-pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], asks: [Ask], mut out: Vec<facts.kit.Answer>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let open: Vec<u64> = []
-    for place in 0..asks.len() {
-        if place >= out.len() {
-            out.push(facts.kit.Answer.new(asks[place].at, []))
-            out[place].version = 0
-        }
-        if out[place].version > 0 && out[place].at.run == asks[place].at.run && out[place].held.holds(asks[place].at.hour) { out[place].at = asks[place].at } else { open.push(place) }
-    }
-    let hours: Vec<record.file.RunHour> = [asks[place].at for place in open]
-    hours.sort()
-    hours.dedup()
-    for at in hours {
-        let fields: Vec<facts.kit.Field> = []
-        for place in open { if asks[place].at == at { for field in asks[place].dataset.reads() { fields.push(field) } } }
-        let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(fields), at)
-        for place in open {
-            if asks[place].at != at { continue }
-            let next = answer(tables, held, found, asks[place])
-            let before = out[place].version
-            next.version = if before > 0 && next.shows_the_same(out[place]) { before } else { before + 1 }
-            out[place] = move next
-        }
+pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .ProductionLines => [field for field in facts.kit.HOLDING_READS]
+        .EquipmentLossesMonths { .. } => []
     }
 }
-priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found], ask: Ask) -> facts.kit.Answer needs { facts.kit.Content } {
-    let answer = match ask.dataset {
-        .ProductionLines => if ask.entry is .Lines(totals) { facts.production.lines(tables, ask.at, totals) } else { facts.production.lines(tables, ask.at, facts.production.LineTotals.nothing()) }
+
+/// The findings that a dataset cannot do without.
+pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
+    match dataset {
+        .ProductionLines => []
+        .EquipmentLossesMonths { .. } => [.EquipmentLosses]
+    }
+}
+
+/// What a line takes along from one run into the next, because a run counts from nothing.
+@derive(Copy, Eq)
+pub enum Carry {
+    /// Nothing: the hour alone tells everything, with what was found in its run.
+    Nothing
+    /// What the runs before had counted. It passes only into a run that says it goes on from the one before, as it was in the
+    /// hour that this run took over. `Seed::RunCarried` in the Rust app.
+    Counted
+    /// What was shown when the line left the run before. It passes into every run. `Seed::BranchStart` in the Rust app.
+    Shown
+}
+pub fn Dataset.carry(dataset: Dataset) -> Carry {
+    match dataset {
+        .ProductionLines => .Counted
+        .EquipmentLossesMonths { .. } => .Shown
+    }
+}
+
+/// What a line has gathered when it comes to a run. The cases are boxed because a `match` copies what a case holds.
+pub enum Entry {
+    /// The dataset takes nothing along.
+    Nothing
+    /// It was lost on the way, and no later run that goes on from this one has it either.
+    Lost
+    Lines(Box<facts.production.LineTotals>)
+    Losses(Box<facts.land.LossEntry>)
+}
+
+/// What a line has in a run that nothing is taken into: its first one, or one that does not go on from the run before. `from`:
+/// its first hour there.
+pub fn Dataset.begins(dataset: Dataset, from: i32) -> Entry {
+    match dataset {
+        .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
+        .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
+    }
+}
+/// Why the dataset cannot be told at the hour of the tables, whatever the line brings along.
+pub fn Dataset.refused(dataset: Dataset, tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    match dataset {
+        .ProductionLines => facts.production.lines_refused(tables)
+        .EquipmentLossesMonths { ledger, .. } => facts.land.losses_refused(tables, ledger)
+    }
+}
+/// What the line takes into the next run. `before`: what it had brought into the run of the tables. The tables hold the
+/// columns of `reads`.
+pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Entry, found: [Found]) -> Entry needs { facts.kit.Content } {
+    match dataset {
+        .ProductionLines => {
+            let .Lines(totals) = before else { return .Lost }
+            .Lines(Box.new(totals.view().handed_on(tables, over)))
+        }
         .EquipmentLossesMonths { ledger, stack } => {
-            let losses: Option<view facts.land.EquipmentLosses> = losses_of(found, ask.at.run)
-            let .Some(own) = losses else { return facts.kit.Answer.refused(ask.at, [], value.missing.Missing.whole("This was not worked out")) }
-            if ask.entry is .Losses(entry) { facts.land.losses(tables, ask.at, own, entry, ledger, stack) } else { facts.land.losses(tables, ask.at, own, facts.land.LossEntry.first(std.i32.MIN), ledger, stack) }
+            let .Losses(entry) = before else { return .Lost }
+            let .Some(own) = losses_of(found, over.at.run) else { return .Lost }
+            let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
+            .Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined }))
         }
-    }
-    answer.held = answer.held.and(held)
-    answer
-}
-/// The losses that were found in a run, if they were asked for.
-pub fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
-}
-
-/// The names of some rows of an answer.
-pub fn names(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    match dataset {
-        .ProductionLines => {
-            let (tables, _) = facts.kit.read_tables(on, kept, facts.kit.wanted(dataset.name_reads()), answer.at)
-            facts.production.line_names(tables, answer, rows)
-        }
-        .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
-    }
-}
-/// The keys of all rows of an answer, spelled.
-pub fn keys(on: record.file.Recording, kept: record.hour.Kept, dataset: Dataset, answer: facts.kit.Answer) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } {
-    match dataset {
-        .ProductionLines => {
-            let (tables, _) = facts.kit.read_tables(on, kept, facts.kit.wanted(facts.kit.HOLDING_READS), answer.at)
-            let holding = facts.kit.Holding.at(tables)
-            [facts.production.line_key(holding, key) for key in answer.keys]
-        }
-        .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row) for row in 0..answer.keys.len()]
     }
 }

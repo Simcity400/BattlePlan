@@ -25,10 +25,11 @@ pub struct Figures {
 
 pub struct Answer {
     pub at: record.file.RunHour
-    /// The hours in which nothing in this answer changes.
+    /// The hours in which nothing in this answer changes. Its names and keys have hours of their own.
     pub held: record.hour.Held
-    /// Goes up whenever the rows of an answer that is asked again are others than before. Two answers of one version show the
-    /// same.
+    /// Goes up whenever the rows or figures of an answer that is asked again are others than before. Two answers of one
+    /// version hold the same rows with the same figures. What the rows are called may still differ: that is told by
+    /// `Names.held` and `Keys.held`.
     pub version: u64
     /// Why there is nothing to show at this hour.
     pub missing: Option<value.missing.Missing>
@@ -78,12 +79,19 @@ pub fn Figure.of(units: game.number.Wide) -> Figure { if (try units.to_i64()) is
 pub fn Figure.missing(why: str) -> Figure { .None { remark: .NotRecorded, why: why.clone() } }
 
 /// Puts a figure at the end of a column. Every row gets one in every column.
+///
+/// A reason that many rows share is told once with `say`, and its number goes in with `push_said`.
 pub fn Answer.push(mut answer: Answer, column: u64, figure: Figure) {
     let (units, said): (i64, u16) = match figure {
         .Known(units) => (units, 0)
         .Incomplete { units, remark, why } => (units, answer.say(remark, value.Reason.of(why)))
         .None { remark, why, label } => (0, answer.say(remark, if label { (try value.Reason.label(why)).ok() ?? value.Reason.of(why) } else { value.Reason.of(why) }))
     }
+    answer.figures[column].units.push(units)
+    answer.figures[column].said.push(said)
+}
+/// `said`: 0, or what `say` gave.
+pub fn Answer.push_said(mut answer: Answer, column: u64, units: i64, said: u16) {
     answer.figures[column].units.push(units)
     answer.figures[column].said.push(said)
 }
@@ -117,5 +125,14 @@ pub fn Answer.figure(answer: Answer, column: u64, row: u64) -> value.Value<value
 }
 
 /// The names of some rows: for each text and each picture that the dataset declares, one for each row that was asked.
-pub struct Names { pub texts: Vec<Vec<Option<value.Value<value.Text>>>>, pub arts: Vec<Vec<Option<Art>>> }
-pub fn Names.of(texts: u64, arts: u64) -> Names { Names { texts: [[] for _ in 0..texts], arts: [[] for _ in 0..arts] } }
+pub struct Names {
+    pub texts: Vec<Vec<Option<value.Value<value.Text>>>>
+    pub arts: Vec<Vec<Option<Art>>>
+    /// The hours in which the rows of this version of the answer have these names and pictures. A design may be renamed, or
+    /// its table be missing for an hour, while no figure moves.
+    pub held: record.hour.Held
+}
+pub fn Names.of(texts: u64, arts: u64) -> Names { Names { texts: [[] for _ in 0..texts], arts: [[] for _ in 0..arts], held: record.hour.Held.EVER } }
+
+/// The keys of all rows as people and saved pages spell them, and the hours in which they are spelled so.
+pub struct Keys { pub spelled: Vec<str>, pub held: record.hour.Held }

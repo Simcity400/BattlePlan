@@ -15,7 +15,8 @@ pub trait Sweep {
     fn hour(mut sweep: Self, mut past: Past)
     /// The next hour it has to see even if nothing moves in it, or the largest number there is.
     fn wake(sweep: Self) -> i32
-    /// The earliest hour that it may still go back to with `Past.go_to`, or the largest number there is when it never does.
+    /// The earliest hour that it may still go back to with `Past.go_to`, or the largest number there is. The hour before the
+    /// one it is called with is always there: most sweeps need no other, because what a row held last is what it held then.
     fn remembers(sweep: Self) -> i32
     /// The run ends, or goes on being recorded, after this hour.
     fn end(mut sweep: Self, through: i32)
@@ -40,7 +41,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
         read_year(recording.container, run, tables, year, mut walks, mut unpacker)?
         let end = if year == years { through } else { (first.to_i64() + (year.to_i64() + 1) * record.file.HOURS_A_YEAR.to_i64() - 1).to_i32() }
         while hour <= end {
-            past.begin(hour, first, through)
+            past.begin(hour, first)
             while next_standing < standings.len() && standings[next_standing].0 <= hour {
                 past.stand(standings[next_standing].1, standings[next_standing].2)
                 next_standing += 1

@@ -12,27 +12,37 @@ pub fn read_tables(on: record.file.Recording, kept: record.hour.Kept, tables: [W
     let place: u64 = 0
     for planes in move read {
         held = held.and(planes.held)
-        stood.push(table_of(on, kept, tables[place], at.run, move planes))
+        stood.push(table_of(on, kept, tables[place], move planes))
         place += 1
     }
     (Tables { hour: at.hour, held: stood }, held)
 }
-priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, run: u32, move planes: record.hour.Planes) -> TableAt needs { record.file.Reading, std.tasks.Tasks } {
-    let stand: Stand = match planes.standing {
-        .Complete => .Complete
-        .Truncated { .. } => .InPart
-        .NotRecorded { .. } => .NotRecorded
-        _ => .Unavailable
-    }
+priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, move planes: record.hour.Planes) -> TableAt needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(planes.at.run) else { return TableAt.nothing(wanted.table, .Unavailable) }
+    let .Some(directory) = run.directory.table(.Recorded(wanted.table)) else { return TableAt.nothing(wanted.table, .Unavailable) }
+    let stand: Stand = if planes.standing is .Unreadable(_) { .Unavailable } else { stand_of(directory.standing_at(planes.at.hour)) }
     if stand != .Complete && stand != .InPart { return TableAt.nothing(wanted.table, stand) }
-    for at in 0..wanted.fields.len() { if planes.columns[at].kind != wanted.fields[at].kind() { return TableAt.nothing(wanted.table, .Unavailable) } }
-    let .Some(held) = on.run(run) else { return TableAt.nothing(wanted.table, .Unavailable) }
-    let .Some(directory) = held.directory.table(.Recorded(wanted.table)) else { return TableAt.nothing(wanted.table, .Unavailable) }
     let .Ok(keys) = try on.keys_of(kept, directory) else { return TableAt.nothing(wanted.table, .Unavailable) }
     let record.hour.Planes { alive, columns, .. } = move planes
-    TableAt.with(wanted, stand, move keys, move alive, move columns)
+    let .Some(cells) = declared_cells(wanted, directory, keys.len(), move columns) else { return TableAt.nothing(wanted.table, .Unavailable) }
+    TableAt.with(wanted, stand, move keys, move alive, move cells)
+}
+/// The cells of the wanted columns. A column that the run does not declare, because the recorder that wrote it did not know it
+/// yet, is there with every cell not recorded: the rest of the table counts all the same. A column of another kind than the
+/// app knows refuses the table.
+fn declared_cells(wanted: Wanted, directory: record.file.TableDirectory, rows: u64, move columns: Vec<record.file.Plane>) -> Option<Vec<record.file.Plane>> {
+    for at in 0..wanted.fields.len() {
+        let field = wanted.fields[at]
+        if directory.column(.Value(field.column)) is .None {
+            columns[at] = record.file.Plane.unrecorded(field.kind(), rows)
+        } else if columns[at].kind != field.kind() {
+            return .None
+        }
+    }
+    .Some(columns)
 }
 
+/// How much of a table there is where its directory gives it this standing. The one place that says so.
 pub fn stand_of(standing: record.file.Standing) -> Stand {
     match standing {
         .Complete => .Complete
@@ -46,14 +56,14 @@ pub fn stand_of(standing: record.file.Standing) -> Stand {
 pub fn Tables.nothing(tables: [Wanted], hour: i32) -> Tables { Tables { hour, held: [TableAt.nothing(table.table, .Unavailable) for table in tables] } }
 
 /// The last hour of a run, no later than `before`, in which all of these tables are whole.
-pub fn last_whole_hour(run: record.file.Run, tables: [u16], before: i32) -> Option<i32> {
+pub fn last_whole_hour(run: record.file.RunDirectory, tables: [u16], before: i32) -> Option<i32> {
     let hour = before
-    while hour >= run.directory.first {
+    while hour >= run.first {
         let next = hour
         for table in tables {
-            let directory = run.directory.table(.Recorded(table))?
+            let directory = run.table(.Recorded(table))?
             if stand_of(directory.standing_at(hour)) == .Complete { continue }
-            let from = run.directory.first
+            let from = run.first
             for standing in directory.standings { if standing.from <= hour { from = std.num.max(from, standing.from) } }
             next = std.num.min(next, from.saturating_sub(1))
         }

@@ -36,3 +36,29 @@ test "two lines share what they bring into a run only when they came the same wa
     let all = [other, short, long]
     assert twin_of(all, 2, 1) == .Some(1) && twin_of(all, 1, 1) is .None
 }
+
+test "a run goes on only from the one before it, and only if it says so" {
+    let held = line([(0, 0, 99), (1, 100, 150)])
+    assert join_into(held, 1) == .Some(held.joins[0])
+    held.joins[0].carried = false
+    assert join_into(held, 1) is .None
+    held.joins[0].carried = true
+    held.joins[0].parent = 7
+    assert join_into(held, 1) is .None
+}
+
+test "a parent hands over only an hour that it has, and the one before the load too" {
+    let hands = [(directory(0, 0, 100), true), (directory(0, 100, 200), false), (directory(0, 101, 200), false)]
+    for (parent, able) in hands {
+        let again = join(100, true)
+        assert can_hand_over(parent, seam_of(parent, directory(1, 100, 200), again), again) == able
+    }
+    let load = join(100, false)
+    assert can_hand_over(directory(0, 99, 200), seam_of(directory(0, 99, 200), directory(1, 100, 200), load), load)
+    assert !can_hand_over(directory(0, 100, 200), seam_of(directory(0, 100, 200), directory(1, 100, 200), load), load)
+}
+
+test "an answer holds only while the line asks the same run" {
+    let held = line([(0, 0, 99), (1, 100, 150)])
+    assert answered_by(held, 0) == (record.hour.Held { from: 0, until: 100 }) && answered_by(held, 1) == (record.hour.Held { from: 100, until: 151 })
+}

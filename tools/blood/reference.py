@@ -5,13 +5,15 @@
     python tools/blood.py reference add NAME FILE     copies a recording that blood/parity/inputs.toml names, by its hash
     python tools/blood.py reference stack NAME --game DIR --user DIR
                                                       where a content stack lies on this computer
-    python tools/blood.py reference build app|exporter|pictures CHECKOUT
+    python tools/blood.py reference build app|exporter|pictures|hourly CHECKOUT
                                                       builds those Rust programs from a clean checkout and keeps them
 
-blood/parity/inputs.toml names each input by size and SHA-256, and three commits: `app`, the commit of main whose programs
+blood/parity/inputs.toml names each input by size and SHA-256, and the commits: `app`, the commit of main whose programs
 are the reference; `exporter`, the commit of the branch blood-reference, which starts at `app` and adds the program
 that writes the app's answers down; and `pictures`, a commit of the same branch, whose app the scripts of blood/e2e drive.
-The last two have names of their own so that a change for the pictures doesn't throw the answers away. Nothing here writes to a game folder, a user folder or a recording.
+The last two have names of their own so that a change for the pictures doesn't throw the answers away. `hourly` is the
+exporter with the option --every-hour, for months whose figures the app itself gets wrong. Nothing here writes to a game
+folder, a user folder or a recording.
 
     DIR/inputs/NAME.battleplan        the recordings
     DIR/stacks.json                   the content stacks of this computer
@@ -44,7 +46,8 @@ PARITY = ROOT / "blood" / "parity"
 PROGRAMS = {"app": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli",
                     **({"battleplan-recorder": "recorder-app"} if os.name == "nt" else {})},
             "exporter": {"reference": "reference", "viewer": "viewer-app"},
-            "pictures": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli"}}
+            "pictures": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli"},
+            "hourly": {"reference": "reference"}}
 COMPILER = ("dxcompiler.dll", "dxil.dll") if os.name == "nt" else ("libdxcompiler.so", "libdxil.so")
 
 

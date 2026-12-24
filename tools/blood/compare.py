@@ -26,6 +26,7 @@ Both commands get `--out DIR` behind their words and answer in files there; the 
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
 {answer:CASE}, the Rust side's answer to another case of the unit, for input that both sides need. No input may come
 from our side. In a case of kind `replies` both sides are the command line itself: its reply and exit code are the answer.
+A program is named as `reference`, or as `reference@hourly` to take the one of another commit of blood/parity/inputs.toml.
 In one of kind `passes` the Rust side is the exporter's viewer, and `passes` names the render passes to write down by their
 labels: our side takes inputs/ of that answer and draws picture.png and scene.rgba16f, so `files` names those two.
 
@@ -122,7 +123,8 @@ class Unit:
                 inputs.append([reference.named()["stack"][name][part] for part in ("game", "mods")])
             elif what == "answer":
                 inputs.append(self.asked(self.cases[name]["rust"]))
-        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1] if words[0] == "reference" else words[0])
+        tool, _, part = words[0].partition("@")
+        by = reference.commit(part) if part else reference.commit() if tool in reference.PROGRAMS["app"] else reference.since(words[1] if tool == "reference" else tool)
         return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else [])]).encode()).hexdigest()[:16]
 
     def rust(self, name):
@@ -133,7 +135,7 @@ class Unit:
             kept.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
                 staged = Path(staged)
-                program = reference.program(words[0])
+                program = reference.program(*words[0].split("@"))
                 answer(program, [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
                 (staged / "asked.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
                 (staged / "answer").rename(kept)

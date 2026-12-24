@@ -22,13 +22,30 @@ fn ArmyMemory.learn(mut memory: ArmyMemory, tables: facts.kit.Tables) {
     }
 }
 
+/// Remembers what a run told of armies and groups that were gone by an hour.
+fn ArmyMemory.recall(mut memory: ArmyMemory, gone: [FoundGone], hour: i32) {
+    for one in gone {
+        if one.hour > hour { break }
+        if one.is_group { memory.names.insert(one.id, if one.name is .Some(name) { .Some(std.text.from_utf8_lossy(name)) } else { .None }) } else { memory.groups.insert(one.id, one.group) }
+    }
+}
+
 /// The part that the army's losses go to at the hour of the tables.
 fn ArmyMemory.part_of(memory: ArmyMemory, tables: facts.kit.Tables, army: u64) -> Part {
     let orders: view facts.kit.TableAt = tables.at(facts.kit.ORDERS_GROUPS)
-    let group: Option<u64> = if orders.find(0, army) is .Some(row) { memory.standing_parent(orders, row) } else { memory.groups.get_cloned(army) }
-    let .Some(id) = group else { return .Unresolved(army) }
+    let standing = orders.find(0, army)
+    let group: Option<u64> = if standing is .Some(row) { memory.standing_parent(orders, row) } else { memory.groups.get_cloned(army) }
+    let .Some(id) = group else { return .Unplaced { army, parent: if standing is .Some(row) { parent_of(orders, row) } else { 0 } } }
     if id == 0 { return .Independent }
     .Group { id, name: if orders.find(0, id) is .Some(row) { orders_name(orders, row) } else { memory.names.get_cloned(id) ?? .None } }
+}
+/// The same part with what this memory has of an army that a finding could not place. A finding knows only its own run, the
+/// memory those before it.
+fn ArmyMemory.known_again(memory: ArmyMemory, part: Part) -> Part {
+    let .Unplaced { army, parent } = part else { return part.clone() }
+    let group: Option<u64> = if parent == 0 { memory.groups.get_cloned(army) } else if memory.names.contains(parent) { .Some(parent) } else { .None }
+    let .Some(id) = group else { return part.clone() }
+    if id == 0 { .Independent } else { .Group { id, name: memory.names.get_cloned(id) ?? .None } }
 }
 /// The group above an army, if it was ever seen.
 fn ArmyMemory.standing_parent(memory: ArmyMemory, orders: facts.kit.TableAt, row: u32) -> Option<u64> {

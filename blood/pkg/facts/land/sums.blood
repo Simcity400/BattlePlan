@@ -1,0 +1,33 @@
+/// What a month cost in all, however it is split. The two splits of one ledger must agree on it, and so must a single hour of
+/// the log and what is shown of the hours after it.
+namespace facts.land
+
+/// The sum of a month of a slot, or that it is not known.
+@derive(Copy, Eq)
+pub struct MonthSum { pub slot: u32, pub month: i32, pub known: bool, pub units: game.number.Wide }
+
+/// The months that the log itself holds at the hour of the tables, or nothing when it cannot be told.
+pub fn sums_in_log(tables: facts.kit.Tables, ledger: Ledger) -> Vec<MonthSum> {
+    if losses_refused(tables, ledger) is .Some(_) { return [] }
+    let held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
+    let sums: Vec<MonthSum> = []
+    for month in read_log(tables, held, ArmyMemory.nothing(), ledger, .ArmyGroup, Scope { slots: .None, month: .None }).months {
+        let sum = MonthSum { slot: month.slot, month: month.month, known: month.unknown == .Nothing, units: game.number.Wide.ZERO }
+        if sum.known { for amount in month.amounts { sum.units = sum.units.wrapping_add(game.number.Wide.from_i64(amount.units)) } }
+        sums.push(sum)
+    }
+    sums
+}
+/// The months of an answer, in its order.
+pub fn sums_shown(answer: facts.kit.Answer) -> Vec<MonthSum> {
+    let sums: Vec<MonthSum> = []
+    for row in 0..answer.keys.len() {
+        let key = answer.keys[row].high
+        let said = answer.figures[AMOUNT].said[row]
+        let units = game.number.Wide.from_i64(answer.figures[AMOUNT].units[row])
+        let last = sums.len()
+        if last > 0 && month_key(sums[last - 1].slot, sums[last - 1].month) == key { sums[last - 1].units = sums[last - 1].units.wrapping_add(units); continue }
+        sums.push(MonthSum { slot: slot_in(key), month: month_in(key), known: said == 0 || answer.sayings[said.to_u64() - 1].remark != .NotRecorded, units })
+    }
+    sums
+}

@@ -1,24 +1,29 @@
-/// `answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on]`: what `reference answers` writes, from
-/// our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and its SHA-256; with
-/// `--full on` the replies themselves stand in DATASET[CHOICES]@BRANCH/HOUR.json.
+/// `answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET]`: what `reference
+/// answers` writes, from our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and
+/// its SHA-256; with `--full on` the replies themselves stand in DATASET[CHOICES]@BRANCH/HOUR.json. `--after`: the recording
+/// was opened for a page with that dataset, and the asked one is on the second page.
 namespace parity_z10
 
 struct Failed { message: str }
 
-const USAGE: str = "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on]
+const USAGE: str = "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET]
+exact RECORDING --hours FILE --image DIR\n    the losses of each month from every single hour of the longest history, without the finding, against both splits
+undeclared RECORDING --image DIR\n    whether a table stands without a column that the recording does not know yet
 held RECORDING --hours FILE --only DATASET --image DIR\n    whether an answer is the same at both ends of the hours that it says it holds for
 weigh RECORDING --hours FILE --only DATASET --image DIR\n    the bytes that opening the recording and one question touch"
 
-struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool }
+struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool, after: str }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 2 || !["answers", "held", "weigh"].any({ word => word == args[0] }) { fail Failed { message: USAGE } }
+        if args.len() < 2 || !["answers", "exact", "undeclared", "held", "weigh"].any({ word => word == args[0] }) { fail Failed { message: USAGE } }
         let asked = asked_of(args)?
         let image = std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } }
         provide { std.tasks.PoolTasks, codec.zstd.Library, Pictured(move Image.read(image)) } {
             match args[0] {
+                "exact" => check_exact(asked)?
+                "undeclared" => check_undeclared(asked)?
                 "held" => check_held(asked)?
                 "weigh" => weigh(asked)?
                 _ => answers(asked)?
@@ -32,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     0
 }
 priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
-    let asked = Asked { recording: args[1].clone(), hours: "", only: "", image: "", out: "", full: false }
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", image: "", out: "", full: false, after: "" }
     let at: u64 = 2
     while at + 1 < args.len() {
         let word = args[at + 1].clone()
@@ -42,6 +47,7 @@ priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
             "--image" => asked.image = word
             "--out" => asked.out = word
             "--full" => asked.full = word == "on"
+            "--after" => asked.after = word
             _ => fail Failed { message: "${args[at]} is no option" }
         }
         at += 2
@@ -91,8 +97,10 @@ priv fn answers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Rea
     std.sys.Fs.make_dir_all(asked.out) catch { _ => fail Failed { message: "${asked.out} cannot be made" } }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    let first: Vec<facts.all.Dataset> = if asked.after.is_empty() { datasets.clone() } else { datasets_of(asked.after) }
+    let opened = campaign.open.Campaign.open(asked.recording, first, mut unpacker) catch { why => fail Failed { message: why.text() } }
     defer opened.close()
+    if !asked.after.is_empty() { opened.show(datasets) catch { why => fail Failed { message: why.text() } } }
     write_all(opened, asked, datasets, hours)?
     let open = Unanswered.told()
     if !open.is_empty() {
@@ -145,7 +153,7 @@ priv fn reply_to(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, j
     campaign.answers(job.line, job.hour, [dataset], mut given) catch { gap => return std.bytes.of_str(gap.reason) }
     let answer = given[0].clone()
     let rows: Vec<u32> = [row.to_u32() for row in 0..answer.keys.len()]
-    let names = campaign.names(dataset, answer, rows)
-    let keys = campaign.keys(dataset, answer)
+    let names = campaign.names(job.line, dataset, answer, rows)
+    let keys = campaign.keys(job.line, dataset, answer).spelled
     reply(dataset, branch, job.hour, Keyed { answer, names, keys }).into_vec()
 }

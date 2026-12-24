@@ -19,9 +19,8 @@ const LOG_READS: [facts.kit.Field; 13] = [
 ]
 
 /// The four ledgers of the log. The game keeps attrition in three.
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
 pub enum Ledger { Combat, Attrition, Recovered, Enemy }
-const LEDGERS: [Ledger; 4] = [Ledger.Combat, Ledger.Attrition, Ledger.Recovered, Ledger.Enemy]
 const ENEMY_KIND: u8 = 5
 fn Ledger.holds(ledger: Ledger, kind: u8) -> bool {
     match ledger {
@@ -32,14 +31,14 @@ fn Ledger.holds(ledger: Ledger, kind: u8) -> bool {
     }
 }
 /// What a month's equipment is split by.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub enum Stack { Type, ArmyGroup }
 
 /// The numbers of the game's designs in the log lack their upper half, which is the same for all of them.
 const DESIGN_REFERENCE: u64 = 70
 
 /// Why a month's figure is not known.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 enum Unknown { Nothing, Amount, NoReadYet, AfterRead, NotKept }
 fn Unknown.text(unknown: Unknown) -> str {
     match unknown {
@@ -53,19 +52,34 @@ fn Unknown.text(unknown: Unknown) -> str {
 
 /// What an amount belongs to, before anybody asks the game's content: a piece of equipment by the game's word for it, or an
 /// army group by its number.
-@derive(Eq)
+@derive(Eq, Hash)
 enum Part {
     Equipment(str)
     /// A design whose word is not known, and why.
     Unread(str)
     Group { id: u64, name: Option<str> }
     Independent
-    /// The army whose group is not known.
-    Unresolved(u64)
+    /// An army whose group is not known: it stands under `parent`, which nobody has seen, or it is gone (0) and nobody saw it
+    /// before.
+    Unplaced { army: u64, parent: u64 }
 }
-/// A month of a slot in one ledger. Its parts are places in `LogRead.parts`, in the order in which they were met.
-struct Month { slot: u32, month: i32, unknown: Unknown, parts: Vec<(u32, i64)> }
-struct LogRead { months: Vec<Month>, parts: Vec<Part> }
+/// Parts in the order in which they were met, each once. Amounts name them by their place.
+struct Parts { list: Vec<Part>, places: Map<Part, u32> }
+fn Parts.nothing() -> Parts { Parts { list: [], places: Map.new() } }
+fn Parts.place(mut parts: Parts, part: Part) -> u32 {
+    if parts.places.get_cloned(part) is .Some(at) { return at }
+    let at = parts.list.len().to_u32()
+    parts.list.push(part.clone())
+    parts.places.insert(part.clone(), at)
+    at
+}
+/// So much of a part.
+@derive(Copy, Eq, record.rows.Value)
+pub struct Amount { part: u32, units: i64 }
+
+/// A month of a slot in one ledger. An amount's part is a place in `LogRead.parts`.
+struct Month { slot: u32, month: i32, unknown: Unknown, amounts: Vec<Amount> }
+struct LogRead { months: Vec<Month>, parts: Parts }
 
 /// Which months are read: all, or those of some slots, or of one calendar month.
 struct Scope { slots: Option<Vec<u32>>, month: Option<i32> }
@@ -73,6 +87,10 @@ struct Scope { slots: Option<Vec<u32>>, month: Option<i32> }
 /// The months in ascending order by slot, then by month.
 @inline
 fn month_key(slot: u32, month: i32) -> u64 { (slot.to_u64() << 32) | (month.to_i64() - std.i32.MIN.to_i64()).to_u64() }
+@inline
+fn slot_in(key: u64) -> u32 { (key >> 32).to_u32() }
+@inline
+fn month_in(key: u64) -> i32 { ((key & 0xffff_ffff).to_i64() + std.i32.MIN.to_i64()).to_i32() }
 
 /// An army of a country that stands in the log. An army group that stands there is left out, as the game leaves it out.
 @derive(Copy)
@@ -125,7 +143,7 @@ priv struct Reading { ledger: Ledger, stack: Stack, months: Map<u64, u64>, found
 
 /// What the log holds at the hour of the tables.
 fn read_log(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, ledger: Ledger, stack: Stack, scope: Scope) -> LogRead {
-    let reading = Reading { ledger, stack, months: Map.new(), found: LogRead { months: [], parts: [] }, designs: Map.new(), armies: Map.new() }
+    let reading = Reading { ledger, stack, months: Map.new(), found: LogRead { months: [], parts: Parts.nothing() }, designs: Map.new(), armies: Map.new() }
     let headers: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MONTHS)
     let active = active_armies(tables, held, scope)
     if scope.slots is .None {
@@ -173,7 +191,7 @@ priv fn Reading.month(mut reading: Reading, slot: u32, date: i32) -> u64 {
     let key = month_key(slot, month)
     if reading.months.get_cloned(key) is .Some(at) { return at }
     let at = reading.found.months.len()
-    reading.found.months.push(Month { slot, month, unknown: .Nothing, parts: [] })
+    reading.found.months.push(Month { slot, month, unknown: .Nothing, amounts: [] })
     reading.months.insert(key, at)
     at
 }
@@ -181,12 +199,12 @@ priv fn Reading.month(mut reading: Reading, slot: u32, date: i32) -> u64 {
 priv fn Reading.not_known(mut reading: Reading, month: u64, why: Unknown) { if reading.found.months[month].unknown == .Nothing { reading.found.months[month].unknown = why } }
 priv fn Reading.add(mut reading: Reading, month: u64, part: u32, amount: Option<i64>) {
     let .Some(more) = amount else { reading.not_known(month, .Amount); return }
-    for at in 0..reading.found.months[month].parts.len() {
-        if reading.found.months[month].parts[at].0 != part { continue }
+    for at in 0..reading.found.months[month].amounts.len() {
+        if reading.found.months[month].amounts[at].part != part { continue }
         // A sum that does not fit goes on in a second entry for the same part.
-        if (try reading.found.months[month].parts[at].1.checked_add(more)) is .Ok(sum) { reading.found.months[month].parts[at] = (part, sum); return }
+        if (try reading.found.months[month].amounts[at].units.checked_add(more)) is .Ok(sum) { reading.found.months[month].amounts[at].units = sum; return }
     }
-    reading.found.months[month].parts.push((part, more))
+    reading.found.months[month].amounts.push(Amount { part, units: more })
 }
 
 priv fn Reading.enemy_book(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, army: Army, book: Book, dates: [(u32, i32)]) {
@@ -250,19 +268,15 @@ priv fn Reading.add_entries(mut reading: Reading, tables: facts.kit.Tables, memo
 priv fn Reading.part(mut reading: Reading, tables: facts.kit.Tables, memory: ArmyMemory, army: Army, design: u64) -> u32 {
     if reading.stack == .ArmyGroup {
         if reading.armies.get_cloned(army.handle) is .Some(part) { return part }
-        let part = reading.place(memory.part_of(tables, army.handle))
+        let whose = memory.part_of(tables, army.handle)
+        let part = reading.found.parts.place(whose)
         reading.armies.insert(army.handle, part)
         return part
     }
     if reading.designs.get_cloned(design) is .Some(part) { return part }
-    let part = reading.place(equipment_of(tables, design))
+    let part = reading.found.parts.place(equipment_of(tables, design))
     reading.designs.insert(design, part)
     part
-}
-priv fn Reading.place(mut reading: Reading, part: Part) -> u32 {
-    if reading.found.parts.find_index({ held => held == part }) is .Some(at) { return at.to_u32() }
-    reading.found.parts.push(part.clone())
-    reading.found.parts.len().to_u32() - 1
 }
 /// The game's word for what a design is, or why it is not known.
 priv fn equipment_of(tables: facts.kit.Tables, design: u64) -> Part {

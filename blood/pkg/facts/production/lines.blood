@@ -24,18 +24,10 @@ const OUTPUT_READS: [facts.kit.Field; 6] = [UNITS, SINCE, OBSERVED, ENDED, EXACT
 const FIGURE_READS: [facts.kit.Field; 10] = [COUNTRY, VARIANT, ORGANISATION, ACTIVE, REQUESTED, MOST, COST, SPEED, PRIORITY, EFFICIENCY]
 /// What the figures rest on. The names need `facts.shared.design_reads()` and `ORGANISATION_READS` besides.
 pub fn lines_reads() -> Vec<facts.kit.Field> {
-    let fields = totals_reads()
+    let fields: Vec<facts.kit.Field> = [field for field in OUTPUT_READS]
     for field in FIGURE_READS { fields.push(field) }
     for field in facts.kit.HOLDING_READS { fields.push(field) }
     for field in facts.kit.COUNTRY_READS { fields.push(field) }
-    fields
-}
-/// What a run hands on to the next one.
-pub fn totals_reads() -> Vec<facts.kit.Field> { [field for field in OUTPUT_READS] }
-/// Every column that a whole row rests on, with its names.
-pub fn lines_all_reads() -> Vec<facts.kit.Field> {
-    let fields = lines_reads()
-    for field in lines_name_reads() { fields.push(field) }
     fields
 }
 pub fn lines_name_reads() -> Vec<facts.kit.Field> {
@@ -86,9 +78,8 @@ priv fn made_by(tables: facts.kit.Tables) -> Map<u64, Made> needs { facts.kit.Co
     made
 }
 
-/// The totals that the next run goes on from. `tables`: the parent's at the hour it handed over, `whole`: whether the
-/// lines could be read then, `before`: what the parent itself went on from.
-pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, whole: bool, seam: facts.kit.Seam) -> LineTotals needs { facts.kit.Content } {
+/// The totals that the next run goes on from. `before`: what the run of the tables itself went on from.
+pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> LineTotals needs { facts.kit.Content } {
     let made = made_by(tables)
     let totals: Map<u64, Made> = Map.new()
     for line in made.keys_view() {
@@ -97,7 +88,7 @@ pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, whole:
     }
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
     let uncounted = before.uncounted.clone()
-    let lost = uncounted.restarted(seam, whole && !output.complete())
+    let lost = uncounted.restarted(over.seam, over.whole && !output.complete())
     LineTotals { made: totals, uncounted, missed: before.missed || lost }
 }
 
@@ -218,6 +209,7 @@ pub fn line_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32
             names.arts[2].push(.None)
         } else {
             let found = facts.shared.organisation(tables, holding, organisation)
+            if found.scripted { names.held = record.hour.Held.at(tables.hour) }
             names.texts[5].push(.Some(found.name))
             names.arts[2].push(found.art)
         }

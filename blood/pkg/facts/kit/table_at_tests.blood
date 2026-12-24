@@ -25,6 +25,16 @@ fn made_table(fields: [Field], stand: Stand, rows: [(record.file.Key, Vec<Made>)
     TableAt.with(wanted, stand, keys, alive, planes)
 }
 fn key(high: u64, low: u64) -> record.file.Key { record.file.Key { high, low } }
+/// The same table without the row at this place: it keeps its key, as a row that died does.
+fn without(move table: TableAt, row: u64) -> TableAt {
+    table.alive.set(row, .Absent, 0, []) catch { _ => assert false }
+    table
+}
+/// Tables with these columns: those that are given, and the others whole and empty.
+fn standing(hour: i32, fields: [Field], move made: Vec<TableAt>) -> Tables {
+    for table in wanted(fields) { if !made.any({ held => held.table == table.table }) { made.push(TableAt.with(table, .Complete, [], record.file.Plane.with_capacity(.Number, 0), [record.file.Plane.with_capacity(field.kind(), 0) for field in table.fields])) } }
+    Tables { hour, held: made }
+}
 
 test "a cell says what the recorder saw, or nothing" {
     let table = made_table([FACTORIES, START_LIKE], .Complete, [(key(0, 9), [.Number(5), .Missing]), (key(0, 3), [.Absent, .Unrecorded]), (key(1, 1), [.Number(-2), .Number(7)])])
@@ -38,6 +48,56 @@ test "a cell says what the recorder saw, or nothing" {
     assert table.between(key(0, 4), key(1, 1)) == [0u32, 2]
 }
 const START_LIKE: Field = Field { table: 39, column: 9, letter: 'o' }
+
+priv fn declared(column: u16, kind: record.file.ColumnKind) -> record.file.ColumnDirectory {
+    record.file.ColumnDirectory { field: .Value(column), kind, class: 0, coding: .Compact, years: [], recent: record.file.EpochList.new(), held: [] }
+}
+priv fn directory(table: u16, move columns: Vec<record.file.ColumnDirectory>, move standings: Vec<record.file.StandingRun>) -> record.file.TableDirectory {
+    record.file.TableDirectory { table: .Recorded(table), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 2, key_blocks: [], standings, columns, log_blocks: [], amendments: [] }
+}
+
+test "a column that the recording does not know yet leaves the table whole" {
+    // The recording declares the numbers and not the lists: what is read of a column that it lacks comes as plain numbers.
+    let wanted = wanted([FACTORIES, LISTED])[0].clone()
+    let held = directory(39, [declared(FACTORIES.column, .Number)], [])
+    let (known, lacking) = (record.file.Plane.with_capacity(.Number, 2), record.file.Plane.unrecorded(.Number, 2))
+    known.put_number(0, 5)
+    let .Some(cells) = declared_cells(wanted, held, 2, [known.clone(), lacking.clone()]) else { assert false; return }
+    let alive = record.file.Plane.with_capacity(.Number, 2)
+    alive.put_number(0, 0)
+    alive.put_number(1, 0)
+    let table = TableAt.with(wanted, .Complete, [key(0, 1), key(0, 2)], alive, cells)
+    assert table.complete() && table.number(FACTORIES, 0) == .Some(5)
+    assert !table.recorded(LISTED, 0) && table.bytes(LISTED, 0) is .None && !table.recorded(LISTED, 1)
+    // One that it declares as something else can't be read, and nothing of the table is believed.
+    assert declared_cells(wanted, directory(39, [declared(FACTORIES.column, .Number), declared(LISTED.column, .Number)], []), 2, [known, lacking]) is .None
+}
+const LISTED: Field = Field { table: 39, column: 200, letter: 'l' }
+
+priv fn from(hour: i32, standing: record.file.Standing) -> record.file.StandingRun { record.file.StandingRun { from: hour, standing } }
+
+test "the last hour in which several tables were whole" {
+    let start = record.file.RunStart.nowhere()
+    start.first = 10
+    let run = record.file.RunDirectory.starting(1, start)
+    run.through = 90
+    run.tables.push(directory(1, [], [from(40, .Unavailable { reason: 0 }), from(50, .Complete)]))
+    run.tables.push(directory(8, [], [from(30, .Truncated { missing: 1 }), from(45, .Complete), from(60, .NotRecorded { reason: 0 })]))
+    assert last_whole_hour(run, [1], 90) == .Some(90) && last_whole_hour(run, [1, 8], 90) == .Some(59)
+    // At 49 only the first is not whole, at 39 only the second, so the answer lies before both.
+    assert last_whole_hour(run, [1, 8], 49) == .Some(29) && last_whole_hour(run, [1, 8], 9) is .None
+    // A run that lacks one of them never had it whole.
+    assert last_whole_hour(run, [1, 7], 90) is .None
+}
+
+test "a place that is kept free for a country names none" {
+    let appearance = made_table([COUNTRY_READS[1]], .Complete, [(key(0, 1), [.Number(12)]), (key(0, 2), [.Number(0)]), (key(0, 3), [.Number(0)])])
+    let links = made_table([LINKED_SLOT], .Complete, [(key(0, 1), [.Number(300)]), (key(0, 2), [.Number(301)]), (key(0, 3), [.Number(20)])])
+    let reserved = made_table([COUNTRY_READS[2]], .Complete, [(key(0, 0), [.Number(300)])])
+    let tables = Tables { hour: 0, held: [appearance, links, reserved] }
+    // 300 names the country it came from, and 20 lies among the places that are nobody's to give.
+    assert vacant_slots(tables) == [301u32]
+}
 
 test "a table that is not whole says so in the app's words" {
     assert Stand.InPart.refused("Units made are") == value.missing.Missing { why: "Units made are only partly recorded at this hour", in_part: true }

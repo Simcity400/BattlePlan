@@ -1,10 +1,12 @@
-/// What our side can say about itself: that an answer holds as long as it says, and how much a question touches.
+/// What our side can say about itself: that an answer and its names hold as long as they say, and how much a question touches.
 namespace parity_z10
 
 @derive(Copy)
 priv struct Checked { hours: u64, ends: u64, wrong: u64 }
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } } }
 
-/// Asks each hour, then the first and the last hour in which the answer says it holds. All three must show the same.
+/// Asks each hour, then the first and the last hour in which the answer says it holds, and the same for its names and keys.
+/// All must show the same.
 fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
     let datasets = datasets_of(asked.only)
     let hours = read_hours(asked.hours)?
@@ -23,7 +25,7 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
             }
         }
     }
-    std.sys.Stdio.write_out("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer holds, ${checked.wrong} of them wrong\n") catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } }
+    say("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer, its names or its keys hold, ${checked.wrong} of them wrong")?
     if checked.hours == 0 { fail Failed { message: "no history of the recording has one of these hours" } }
     if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
 }
@@ -39,6 +41,25 @@ priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.a
         campaign.answers(line, other, [dataset], mut alone) catch { record.hour.Gap { .. } => return (1, ends, wrong + 1) }
         ends += 1
         if !alone[0].shows_the_same(given[0]) { wrong += 1 }
+    }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].keys.len()]
+    let names = campaign.names(line, dataset, given[0], rows)
+    let keys = campaign.keys(line, dataset, given[0])
+    // Names are asked for the same rows, as a page does while the answer stays.
+    for other in [names.held.from, names.held.until.saturating_sub(1)] {
+        if other == hour || !given[0].held.holds(other) { continue }
+        let later = given[0].clone()
+        later.at.hour = other
+        ends += 1
+        let there = campaign.names(line, dataset, later, rows)
+        if there.texts != names.texts || there.arts != names.arts { wrong += 1 }
+    }
+    for other in [keys.held.from, keys.held.until.saturating_sub(1)] {
+        if other == hour || !given[0].held.holds(other) { continue }
+        let later = given[0].clone()
+        later.at.hour = other
+        ends += 1
+        if campaign.keys(line, dataset, later).spelled != keys.spelled { wrong += 1 }
     }
     (1, ends, wrong)
 }
@@ -96,7 +117,7 @@ fn weigh(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, s
         let (middle, high) = (raw.len() / 2, raw.len() * 95 / 100)
         said.push("one hour, $what: ${stored[middle]} bytes stored in the middle, ${stored[high]} at the 95th; unpacked ${raw[middle]} and ${raw[high]}\n")
     }
-    std.sys.Stdio.write_out(said) catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } }
+    say(game.text.trim(said).to_owned())?
 }
 priv fn all_sections(recording: record.file.Recording, tables: [facts.kit.Wanted]) -> Vec<record.file.Extent> {
     let extents: Vec<record.file.Extent> = []

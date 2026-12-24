@@ -1,0 +1,72 @@
+namespace facts.production
+
+priv const GERMANS: u32 = 1
+priv fn number(value: i64) -> facts.kit.Made { .Number(value) }
+/// A line of a country with a design and an organisation, and nothing else of interest.
+priv fn line(id: u64, country: u32, organisation: i64) -> (record.file.Key, Vec<facts.kit.Made>) {
+    (facts.kit.key(0, id), [number(country.to_i64()), number(700), number(organisation), number(5), number(5), number(5), number(100_000), number(100_000), number(0), number(3_276_800)])
+}
+priv fn made_lines(rows: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.TableAt { facts.kit.made_table(FIGURE_READS, .Complete, rows) }
+priv fn output(id: u64, units: i64) -> facts.kit.TableAt {
+    facts.kit.made_table([UNITS, SINCE, OBSERVED, ENDED, EXACT], .Complete, [(facts.kit.key(id >> 32, id << 32), [number(units), number(10), number(1), number(0), number(1)])])
+}
+priv fn links(slots: [(u32, i64)]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, held.0.to_u64()), [number(held.1)]) for held in slots]
+    facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, rows)
+}
+priv fn holders(held: [(u32, u32, u32)], tags: [str]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.holder(held[at].0, held[at].1, held[at].2), [facts.kit.text(tags[at])]) for at in 0..held.len()]
+    facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, rows)
+}
+priv fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+
+test "a place that is only kept free is nobody's, unless several tags claim it" {
+    // Countries 1 to 3 stand on the places 5, 300 and 301. The last two are kept free, and two tags claim 301.
+    let made: Vec<facts.kit.TableAt> = [made_lines([line(41, 1, 0), line(42, 2, 0), line(43, 3, 0)]), links([(1, 5), (2, 300), (3, 301)])]
+    made.push(holders([(1, 5, 1), (2, 300, 2), (3, 301, 3), (4, 301, 3)], ["GER", "D01", "D02", "D03"]))
+    made.push(facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 1), [number(9)]), (facts.kit.key(0, 2), [number(0)]), (facts.kit.key(0, 3), [number(0)])]))
+    made.push(facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [number(300)])]))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let answer = lines(facts.kit.standing(50, lines_reads(), move made), at(50), LineTotals.nothing())
+        assert answer.keys == [facts.kit.RowKey { high: 5, low: 41 }, facts.kit.RowKey { high: 301, low: 43 }]
+        assert answer.population.unplaced == 1
+    }
+}
+
+test "what a line made before is added, and an hour that could not be told makes it a lower bound" {
+    let before = LineTotals.nothing()
+    let seam = facts.kit.Seam { last: 60, first: 60, handed: 60 }
+    let over = facts.kit.Handover { at: at(60), from: 61, whole: true, joined: true, seam }
+    let tables = facts.kit.Tables { hour: 60, held: [output(41, 30), facts.kit.made_table([facts.kit.CAMPAIGN_START], .Complete, [])] }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let handed = before.handed_on(tables, over)
+        assert !handed.missed && produced(handed.made.get_cloned(41), .None, .None) is .Known(units) && units == 30
+        assert produced(handed.made.get_cloned(41), handed.made.get_cloned(41), .None) is .Known(twice) && twice == 60
+        // An hour was missed between the runs.
+        let lost = before.handed_on(tables, facts.kit.Handover { seam: facts.kit.Seam { last: 60, first: 62, handed: 60 }, ..over })
+        assert lost.missed && produced(lost.made.get_cloned(41), .None, lost.uncounted.reason()) is .Incomplete { units, remark, .. } && units == 30 && remark == .AtLeast
+        // What one run lost, the next one does not find again.
+        assert lost.handed_on(tables, over).missed
+    }
+}
+
+test "a name that depends on the state of the world lasts an hour, any other as long as its tables" {
+    let made: Vec<facts.kit.TableAt> = [
+        facts.kit.made_table([facts.shared.ORGANISATION_READS[0], facts.shared.ORGANISATION_READS[1], facts.shared.ORGANISATION_READS[2], facts.shared.ORGANISATION_READS[3]], .Complete, [
+            (facts.kit.key(0, 7), [number(1), number(0), facts.kit.text("SCRIPTED"), facts.kit.text("")]), (facts.kit.key(0, 8), [number(1), number(0), facts.kit.text("KRUPP"), facts.kit.text("")])
+        ])
+        links([(1, 5)]), holders([(1, 5, 1)], ["GER"])
+    ]
+    let tables = facts.kit.standing(50, lines_name_reads(), move made)
+    let answer = facts.kit.Answer.new(at(50), DECIMALS)
+    for organisation in [7u64, 8] {
+        answer.keys.push(facts.kit.RowKey { high: 5, low: organisation })
+        answer.ids.push(.Number(700))
+        answer.ids.push(.Number(organisation))
+    }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let (scripted, plain) = (line_names(tables, answer, [0, 1]), line_names(tables, answer, [1]))
+        assert scripted.held == record.hour.Held.at(50) && plain.held == record.hour.Held.EVER
+        assert scripted.texts[5][0] is .Some(.Known(name)) && name.text() == "GER SCRIPTED [GetName] at 50"
+    }
+}

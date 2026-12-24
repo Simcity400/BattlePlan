@@ -27,6 +27,9 @@ pub struct Tables { pub hour: i32, held: Vec<TableAt> }
 pub fn Tables.at(tables: Tables, table: Table) -> view TableAt from { tables } { tables.held[tables.place(table.id)] }
 fn Tables.place(tables: Tables, table: u16) -> u64 { tables.held.find_index({ held => held.table == table }) ?? tables.held.len() }
 
+/// How the table of a column stands.
+pub fn Tables.stand_of(tables: Tables, field: Field) -> Stand { tables.held[tables.place(field.table)].stand }
+
 /// The words for a table that is not whole at an hour. `This was` stands for the thing itself.
 pub fn Stand.refused(stand: Stand, subject: str) -> value.missing.Missing {
     match stand {
