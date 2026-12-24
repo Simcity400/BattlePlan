@@ -123,7 +123,8 @@ test "the orders of a country name its fleets, task forces and ports" {
     let desk = facts.shared.Desk.of(tables, navy_orders_desk(), made_at(70))
     provide { Graded } {
         let told = try navy_orders(tables, desk, 1)
-        assert told is .Ok(.Some(own)) && own.fleets.len() == 1 && own.forces.len() == 1 && own.ports.is_empty() && own.forces_missing is .None
+        let .Ok(.Some(own)) = told else { assert false; return }
+        assert own.fleets.len() == 1 && own.forces.len() == 1 && own.ports.is_empty() && own.forces_missing is .None
         assert own.fleets[0].id == 50 && own.fleets[0].name is .Known(fleet) && fleet.text() == "Hochseeflotte" && own.used is .Absent { .. }
         let force: view NavyForce = own.forces[0]
         assert force.fleet == .Some(50) && force.ships == .Known(value.number.Fixed.integer(2)) && force.policy is .Known(policy) && policy.text() == "High" && force.splits_for_repair && !force.reinforces && force.design is .None

@@ -53,7 +53,8 @@ test "the window of a battle has its course, countries and named ships" {
         let names = battle_details_names(answer, [at.to_u32() for at in 0..answer.keys.len()])
         let key: game.model.battle_link.NavalBattleKey = .Live { combat: 88, first_hour: 10 }
         let told = battle_detail(page_with(answer, [count], [(11, 11)]), names, key, 20)
-        assert told is .Some(own) && own.status == .AttackerWon && own.result_hour == .Some(14) && own.final_countries[0] == [1u32] && own.final_countries[1] == [2u32] && own.gaps.len() == 1
+        let .Some(own) = told else { assert false; return }
+        assert own.status == .AttackerWon && own.result_hour == .Some(14) && own.final_countries[0] == [1u32] && own.final_countries[1] == [2u32] && own.gaps.len() == 1
         let last: view game.model.naval_battle.NavalCourseRead = own.reads[own.reads.len() - 1]
         assert last.resulted && last.hour == 14 && last.ships_sunk[1] == .Some(1) && last.convoys[1] == .Some(1) && last.ic_fixed5[1] == .Some(700_000) && own.reads[0].hour == 10 && own.reads[0].ships_sunk[1] == .Some(0)
         assert own.named_ships.len() == 1 && own.named_ships[0].name == .Some("The Barham") && own.named_ships[0].sink_hour == 12 && own.fleet_reads.len() == 1 && own.fleet_reads[0].sides[0].unknown is .Some(_)
@@ -78,8 +79,8 @@ test "the window of a sinking has what the log says" {
 }
 
 /// A ship of a battle as the table has it at an hour.
-priv fn fighting(ship: u64, convoy: u64, side: u8, place: u32, strength: i64, hit: i64) -> record.tables.domains.land.NavalCombatShipRow {
-    let row: record.tables.domains.land.NavalCombatShipRow = record.rows.Row.blank(uint.U128.from_u64(0))
+priv fn fighting(ship: u64, convoy: u64, side: u8, place: u32, strength: i64, hit: i64) -> record.tables.domains.land.NavalCombatShipRow fails { record.Invalid } {
+    let row: record.tables.domains.land.NavalCombatShipRow = record.rows.blank_row(uint.U128.from_u64(0))?
     record.tables.domains.land.NavalCombatShipRow {
         combat: 88, side, battle_slot: place, ship, convoy, owner: 11, is_convoy: if convoy != 0 { 1 } else { 0 }, live_ship: if ship != 0 && strength > 0 { 1 } else { 0 }, live_convoy: if convoy != 0 && strength > 0 { 1 } else { 0 }
         name: std.bytes.of_str("Ship $place"), strength, organisation: strength, base_organisation: 100, maximum_hit_points: 200, received_damage: [hit, 0, 0, 0, 0, 0], sunk_by: std.bytes.of_str("Hood"), ..row
@@ -87,11 +88,11 @@ priv fn fighting(ship: u64, convoy: u64, side: u8, place: u32, strength: i64, hi
 }
 test "the ships of a battle are followed hour by hour" {
     let battle = BattleShips.nothing()
-    battle.push(10, [fighting(5, 0, 0, 0, 200, 0), fighting(6, 0, 1, 0, 150, 50), fighting(0, 9, 1, 1, 80, 0)])
+    battle.push(10, [fighting(5, 0, 0, 0, 200, 0)?, fighting(6, 0, 1, 0, 150, 50)?, fighting(0, 9, 1, 1, 80, 0)?])
     battle.not_read(11, "why")
-    battle.push(12, [fighting(5, 0, 0, 0, 180, 20), fighting(6, 0, 1, 0, 0, 200), fighting(0, 9, 1, 1, 80, 0)])
+    battle.push(12, [fighting(5, 0, 0, 0, 180, 20)?, fighting(6, 0, 1, 0, 0, 200)?, fighting(0, 9, 1, 1, 80, 0)?])
     // An hour that is there already changes nothing.
-    battle.push(12, [fighting(5, 0, 0, 0, 1, 199)])
+    battle.push(12, [fighting(5, 0, 0, 0, 1, 199)?])
     assert battle.ships().len() == 3 && battle.hours_to(11).len() == 2 && battle.reached() == .Some(12) && battle.place(6) == .Some(1)
     assert battle.sunk(12, 1) == [1u32] && battle.sunk(11, 1).is_empty() && battle.damaged(0) == [0u32] && battle.ships()[1].sunk_by == .Some("Hood") && battle.ships()[1].hit_points == 0
     assert battle.hours_to(12)[2].sides is .Ok(sides) && sides[1].ships == 1 && sides[1].maximum == 400 && sides[1].strength() == .Some(20_000) && sides[0].received[0] == 20
