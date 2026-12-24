@@ -1,0 +1,513 @@
+/// The wings of all countries, read in parts: `AirWings`, `WingCumulative`, the figures of the game's score, and which wings are in which group of an air theatre (Rust: `air/wing.rs`,
+/// `wing_map_flags.rs`, `wing_raid_flags.rs`, `crew.rs`, and `map_spool.rs::air_wings`). Their aircraft are in `equipment.blood`.
+///
+///     let parts = [read_part(move ask) for ask in wings.asks(..)]       // behind the closed gate, on as many threads as there are
+///     wings.join(move parts)
+///     let tables = wings.tell(..)                                       // the game goes on
+///
+/// **What vouches: nobody.** Aircraft, mission, base and range change every hour, and no hook tells of all of them. So every wing is copied in every hour, 64 at a time.
+///
+/// **What Rust keeps of a wing and ours reads** are three bits of `map_flags`: whether its training stops, whether its army group is covered, and whether it flies a raid. Rust keeps them by address with the hooks' word. Here the wing
+/// has just been copied, its memory is at hand, and reading a byte costs less than asking the watch and finding what was kept. The reference of the raid is in the copy anyway, and each raid is looked up once a part.
+namespace collector.air.wings
+
+/// A part of the countries: those in the slots from `first` up to `end`.
+struct Ask {
+    game: u64
+    first: u32
+    end: u32
+    /// What it cost in the hour before, in wings and countries.
+    weight: u64
+    hooks: collector.air.Hooks
+    is_scored: bool
+    wants_cumulative: bool
+    wants_members: bool
+    /// What a part has found out about kinds of aircraft, for as long as the world stands.
+    operands: Option<engine.air.AirWingOperands>
+}
+
+/// What a part has read. The names lie in `names`.
+struct Part {
+    first: u32
+    sources: Vec<engine.air.AirWingSource>
+    names: Vec<u8>
+    walk: engine.air.AirWingWalk
+    unnamed: u64
+    cumulative: Vec<engine.air.CumulativeRow>
+    no_cumulative: Option<str>
+    members: Vec<engine.air.WingMembership>
+    no_members: Option<str>
+    scores: Vec<engine.air.WingRow>
+    /// The countries that have an air war at all.
+    owners: Vec<u32>
+    operands: Option<engine.air.AirWingOperands>
+    withheld: collector.memory.Withheld
+    times: collector.timing.TableTimes
+}
+
+/// Reads the wings of one part. It copies about 240 bytes of each, reads its name when that is longer than 15 letters, two single bytes at most, and the raid that it flies.
+fn read_part(move ask: Ask) -> Part needs { collector.core.Reading } {
+    let Ask { game, first, end, hooks, is_scored, wants_cumulative, wants_members, operands: kept, .. } = move ask
+    let operands = match move kept {
+        .Some(own) => own
+        .None => engine.air.AirWingOperands.new()
+    }
+    operands.begin()
+    let part = Part {
+        first, sources: [], names: [], walk: engine.air.AirWingWalk { rows: .Rows(0), score: .Rows(0), has_ended: false }, unnamed: 0
+        cumulative: [], no_cumulative: .None, members: [], no_members: .None, scores: [], owners: [], operands: .None
+        withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
+    }
+    let withheld = collector.memory.Withheld.nothing()
+    let times = collector.timing.TableTimes.new()
+    let walk = times.timed(.AirWings, { mut _times => withheld.reading(.AirWings, { =>
+        read_wings(game, first, end, hooks, is_scored, wants_cumulative, wants_members, mut operands, mut part)
+    }) })
+    part.walk = move walk
+    // One walk makes these too. A table without any time counts as not looked at.
+    if wants_cumulative { times.timed(.WingCumulative, { mut _times => () }) }
+    if is_scored { times.timed(.AirWingGameScoreStats, { mut _times => () }) }
+    part.operands = .Some(move operands)
+    part.withheld = move withheld
+    part.times = move times
+    part
+}
+
+/// The groups of wings that train together: country, base and army group.
+priv struct Trained { groups: Set<(u32, u64, u64)> }
+
+priv fn read_wings(
+    game: u64, first: u32, end: u32, hooks: collector.air.Hooks, is_scored: bool, wants_cumulative: bool, wants_members: bool
+    mut operands: engine.air.AirWingOperands, mut part: Part
+) -> engine.air.AirWingWalk needs { collector.core.Reading } {
+    let sources: Vec<engine.air.AirWingSource> = []
+    let names: Vec<u8> = []
+    let unnamed: u64 = 0
+    let cumulative: Vec<engine.air.CumulativeRow> = []
+    let no_cumulative: Option<str> = .None
+    let members: Vec<engine.air.WingMembership> = []
+    let no_members: Option<str> = .None
+    let scores: Vec<engine.air.WingRow> = []
+    let owners: Vec<u32> = []
+    let references = engine.equipment.ScopedResolver.new()
+    let trained = Trained { groups: Set.new() }
+    let raids: Map<u64, Option<bool>> = Map.new()
+    let walk = engine.air.AirWing.walk_scored(game, first, end, is_scored, mut sources, { mut source, fields =>
+        let wing = source.pointer
+        let crew = if hooks.crews { crew_of(wing, fields) } else { Option<[i32; 2]>.None }
+        if crew is .Some(both) {
+            source.row.acquired_manpower = .Some(both[0])
+            source.row.exile_country = .Some(both[1])
+        }
+        let name = try engine.air.AirWing.push_name(wing, fields.name_header, mut names)
+        if name is .Ok(span) { source.row.name = .Some(span) } else { unnamed += 1 }
+        let raid = operands.capture(wing, source.pool, fields, mut source.row)
+        if hooks.preferences { source.row.replacement_setting = if fields.replacement_setting.is_some() { fields.replacement_setting } else { setting_of(wing) } }
+        let burnt = engine.air.AirWing.fuel_inputs(wing, source.row, fields.fuel, mut references)
+        source.row.fuel_inputs = .Some(burnt)
+        let flags: u32 = 0
+        if hooks.places { flags = map_flags(wing, raid, fields, mut source.row, mut trained, mut raids, mut references) }
+        source.row.map_flags = .Some(flags)
+        if wants_cumulative && no_cumulative.is_none() {
+            let read = try engine.air.AirWing.read_cumulative(wing, source.row)
+            match read {
+                .Ok(row) => cumulative.push(row)
+                .Err(refused) => no_cumulative = .Some(refused.why.clone())
+            }
+        }
+        if wants_members && no_members.is_none() {
+            let read = try engine.air.AirWing.read_wing_membership(wing, source.row)
+            match read {
+                .Ok(row) => members.push(row)
+                .Err(refused) => no_members = .Some(refused.why.clone())
+            }
+        }
+    }, { wing, leaf => scores.push(engine.air.GameScoreInputs.read_wing(wing, leaf)) }, { slot, entry => if entry.is_some() { owners.push(slot) } })
+    part.sources = move sources
+    part.names = move names
+    part.unnamed = unnamed
+    part.cumulative = move cumulative
+    part.no_cumulative = move no_cumulative
+    part.members = move members
+    part.no_members = move no_members
+    part.scores = move scores
+    part.owners = move owners
+    walk
+}
+
+/// Both numbers, or none of them.
+priv fn crew_of(wing: u64, fields: engine.air.AirWingFields) -> Option<[i32; 2]> needs { engine.memory.Game } {
+    if fields.crew is .Some(both) { return .Some(both) }
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    let .Some(manpower) = plane.read(engine.parts.AirWing.ACQUIRED_MANPOWER) else { return .None }
+    let .Some(exile) = plane.read(engine.parts.AirWing.EXILE_COUNTRY.now()) else { return .None }
+    .Some([manpower, exile])
+}
+/// Which aircraft the wing asks for as a replacement.
+priv fn setting_of(wing: u64) -> Option<u8> needs { engine.memory.Game } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    plane.read(engine.air.AirWingReplacement.SETTING.now())
+}
+
+/// The mission of wings that train (`AirMission.TRAINING_MASK` as the recording has it).
+priv const TRAINING: u32 = record.tables.domains.air.AIR_MISSION_TRAINING
+priv const TRAINING_STOP: u32 = 0
+priv const COVERAGE: u32 = 2
+priv const ON_RAID: u32 = 4
+
+/// Each answer is two bits: that it is known, and what it is. An answer that doesn't matter for this wing isn't asked for and stays unknown.
+priv fn map_flags(
+    wing: u64, raid: Option<u64>, fields: engine.air.AirWingFields, mut row: engine.air.AirWingRow
+    mut trained: Trained, mut raids: Map<u64, Option<bool>>, mut references: engine.equipment.ScopedResolver
+) -> u32 needs { engine.memory.Game } {
+    let flags: u32 = 0
+    if trained.wants_stop(row) { flags |= answer(engine.memory.read<u8>(wing.wrapping_add(engine.events.AirWingEquipmentMutations.TRAINING_STOP.offset)), TRAINING_STOP) }
+    let is_idle = row.mission_mask != 0 && row.mission_mask & TRAINING == 0 && row.mission_region.is_none() && row.eligibility_veto == 0 && row.eligibility_counter <= row.eligibility_limit
+    if row.attached_group_pointer != 0 || is_idle { flags |= answer(engine.memory.read<u8>(wing.wrapping_add(engine.events.AirWingEquipmentMutations.ATTACHMENT_COVERAGE.now().offset)), COVERAGE) }
+    if row.air_base == 0 { return flags }
+    let raw = if fields.raid_reference.is_some() { fields.raid_reference } else { raid_reference_of(wing) }
+    let .Some(reference) = raw else { return flags }
+    // An idle transport's raid was looked up a moment ago.
+    let is_known = row.raid_reference is .Some(seen) && seen.raw == reference && raid.is_some()
+    let flies: Option<bool> = if is_known { .Some(raid != .Some(0)) } else { flies_raid(reference, mut raids, mut references) }
+    let .Some(on_raid) = flies else { return flags }
+    if on_raid { row.raid_reference = .Some(engine.air.RaidReference { raw: reference, resolves: true }) }
+    flags | known_as(on_raid) << ON_RAID
+}
+priv fn answer(byte: Option<u8>, place: u32) -> u32 {
+    let .Some(value) = byte else { return 0 }
+    known_as(value != 0) << place
+}
+priv fn known_as(is_so: bool) -> u32 { if is_so { 3 } else { 1 } }
+priv fn raid_reference_of(wing: u64) -> Option<u64> needs { engine.memory.Game } {
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    plane.read(engine.parts.AirWing.RAID_REFERENCE.now())
+}
+
+/// Whether the byte that ends a wing's training matters: it trains itself, or one that was looked at before it trains with it.
+priv fn Trained.wants_stop(mut trained: Trained, row: engine.air.AirWingRow) -> bool {
+    let is_training = row.mission_mask & TRAINING != 0
+    if !is_training && trained.groups.is_empty() { return false }
+    let key = (row.owner_slot, row.air_base, row.attached_group_pointer)
+    if is_training { let _ = trained.groups.insert(key) }
+    is_training || trained.groups.contains(key)
+}
+
+priv const RAID_HANDLE: engine.memory.Field<engine.air.RaidInstance, u64> = engine.memory.Field { offset: 0x08 }
+
+/// Whether the raid behind a reference is there. `.None` when it can't be told: a reference of another kind, or an object that isn't that raid.
+priv fn flies_raid(reference: u64, mut raids: Map<u64, Option<bool>>, mut references: engine.equipment.ScopedResolver) -> Option<bool> needs { engine.memory.Game } {
+    if reference == 0 { return .Some(false) }
+    if raids.lookup(reference) is .Some(known) { return known }
+    let found = find_raid(reference, mut references)
+    raids.insert(reference, found)
+    found
+}
+priv fn find_raid(reference: u64, mut references: engine.equipment.ScopedResolver) -> Option<bool> needs { engine.memory.Game } {
+    if reference.to_u32() != engine.air.RaidInstance.TYPE { return .None }
+    let resolved = try references.resolve(reference)
+    let .Ok(place) = resolved else { return .None }
+    let .Some(address) = place else { return .Some(false) }
+    let raid: engine.memory.Object<engine.air.RaidInstance> = engine.memory.Object { address }
+    if raid.is_at(engine.air.RaidInstance.VTABLE_RVA) && raid.read(RAID_HANDLE) == .Some(reference) { .Some(true) } else { .None }
+}
+
+/// All wings of the hour, and what is kept of them.
+struct Wings {
+    priv parts: Vec<Part>
+    /// Each country's cost in the hour before, by its slot, rising.
+    priv weights: Vec<(u32, u32)>
+    priv operands: Vec<engine.air.AirWingOperands>
+    /// How the walk ended, for the wings and for the figures of the score.
+    end: engine.memory.Outcome
+    priv score_end: engine.memory.Outcome
+    /// Wings without a name.
+    unnamed: u64
+    priv held: collector.projection.Held<engine.air.AirWingRow>
+    priv cumulative: collector.projection.Rows<record.tables.domains.air.WingCumulativeRow>
+    priv scores: collector.projection.Held<ScoreNote>
+    /// All wings by address and reference, in the order of the walk, and the same by address.
+    priv list: Vec<(u64, u64)>
+    priv order: Vec<(u64, u32)>
+    /// Whether this hour's list is that of the hour before.
+    is_same_list: bool
+}
+priv const NO_CENSUS: str = "shared air wing census not supplied"
+fn Wings.new() -> Wings {
+    Wings {
+        parts: [], weights: [], operands: [], end: .Unavailable(NO_CENSUS), score_end: .Unavailable(NO_CENSUS), unnamed: 0
+        held: collector.projection.Held.new(), cumulative: collector.projection.Rows.new(), scores: collector.projection.Held.new(), list: [], order: [], is_same_list: false
+    }
+}
+
+/// So many wings and countries make a part. The parts are handed out as threads come free, so there may be more of them than threads.
+priv const PART_COST: u64 = 192
+
+/// The slots of each part, and what it cost in the hour before. A country isn't divided. The first part always begins at 0, for it tells of what is missing altogether.
+fn parts_of(weights: [(u32, u32)]) -> Vec<(u32, u32, u64)> {
+    let parts: Vec<(u32, u32, u64)> = []
+    let first: u32 = 0
+    let sum: u64 = 0
+    for (slot, cost) in weights {
+        if sum > 0 && sum + cost.to_u64() > PART_COST && slot > first {
+            parts.push((first, slot, sum))
+            first = slot
+            sum = 0
+        }
+        sum += cost.to_u64()
+    }
+    parts.push((first, std.u32.MAX, sum))
+    parts
+}
+
+/// How the hour's walk is divided, the longest part first.
+fn Wings.asks(mut wings: Wings, at: collector.observe.events.market.At, hooks: collector.air.Hooks, mode: record.file.CaptureMode, is_scored: bool) -> Vec<Ask> {
+    let wants_cumulative = collector.air.is_due(.WingCumulative, at, mode)
+    let wants_members = collector.air.is_due(.AirTheatreMembers, at, mode)
+    let is_scored = is_scored && collector.air.is_due(.AirWingGameScoreStats, at, mode)
+    let asks: Vec<Ask> = []
+    for (first, end, weight) in parts_of(wings.weights) {
+        asks.push(Ask { game: at.game, first, end, weight, hooks, is_scored, wants_cumulative, wants_members, operands: wings.operands.try_pop() })
+    }
+    asks.sort_by { a, b => if a.weight != b.weight { b.weight.cmp(a.weight) } else { a.first.cmp(b.first) } }
+    asks
+}
+
+/// Takes what the parts have read, in any order.
+fn Wings.join(mut wings: Wings, move parts: Vec<Part>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) {
+    parts.sort_by { a, b => a.first.cmp(b.first) }
+    wings.parts.clear()
+    wings.unnamed = 0
+    let (rows, scores): (u64, u64) = (0, 0)
+    let (no_rows, no_scores): (Option<str>, Option<str>) = (.None, .None)
+    let is_over = false
+    for part in move parts {
+        let one = move part
+        if std.mem.replace(mut one.operands, .None) is .Some(operands) { wings.operands.push(operands) }
+        withheld.add(one.withheld)
+        times.add(one.times)
+        // What lies behind a break is as if nobody had walked there.
+        if is_over { continue }
+        is_over = one.walk.has_ended
+        if no_rows.is_none() { if one.walk.rows is .Unavailable(why) { no_rows = .Some(why.clone()) } }
+        if no_scores.is_none() { if one.walk.score is .Unavailable(why) { no_scores = .Some(why.clone()) } }
+        rows += one.walk.rows.count()
+        scores += one.walk.score.count()
+        wings.unnamed += one.unnamed
+        wings.parts.push(move one)
+    }
+    wings.end = if no_rows is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows) }
+    wings.score_end = if no_scores is .Some(why) { .Unavailable(why.clone()) } else { .Rows(scores) }
+    if wings.end is .Rows(_) {
+        wings.weigh()
+        wings.renew_list()
+    } else {
+        wings.list.clear()
+        wings.order.clear()
+        wings.is_same_list = false
+    }
+}
+/// What each country cost: one for itself and one for each wing.
+priv fn Wings.weigh(mut wings: Wings) {
+    wings.weights.clear()
+    for part in wings.parts {
+        let at: u64 = 0
+        for slot in part.owners {
+            let cost: u32 = 1
+            while at < part.sources.len() && part.sources[at].row.owner_slot == slot {
+                cost += 1
+                at += 1
+            }
+            wings.weights.push((slot, cost))
+        }
+    }
+}
+/// The list of the hour, and its order by address. Both stay as they are when nothing came, went or moved.
+priv fn Wings.renew_list(mut wings: Wings) {
+    let place: u64 = 0
+    let is_same = true
+    for part in wings.parts {
+        for source in part.sources {
+            let one = (source.pointer, source.row.id)
+            if place < wings.list.len() {
+                if wings.list[place] != one {
+                    wings.list[place] = one
+                    is_same = false
+                }
+            } else {
+                wings.list.push(one)
+                is_same = false
+            }
+            place += 1
+        }
+    }
+    if place < wings.list.len() {
+        wings.list.truncate(place)
+        is_same = false
+    }
+    wings.is_same_list = is_same
+    if is_same { return }
+    wings.order.clear()
+    for i in 0..wings.list.len() { wings.order.push((wings.list[i].0, i.to_u32())) }
+    wings.order.sort_unstable()
+}
+/// All wings by address and reference, in the order of the walk.
+fn Wings.listed(wings: Wings) -> [(u64, u64)] from { wings } { wings.list.view_of() }
+
+/// The wings as the missions want them, by the address of their mission. Only after a whole walk.
+fn Wings.identities(wings: Wings) -> Vec<engine.air.WingIdentity> {
+    let starts: Vec<u64> = []
+    let count: u64 = 0
+    for part in wings.parts {
+        starts.push(count)
+        count += part.sources.len()
+    }
+    let all: Vec<engine.air.WingIdentity> = Vec.with_capacity(wings.order.len())
+    for (_, place) in wings.order {
+        let at = place.to_u64()
+        let part = std.slice.partition_point(starts, { start => start <= at }) - 1
+        all.push(engine.air.WingIdentity.new(wings.parts[part].sources[at - starts[part]]))
+    }
+    all
+}
+
+/// The wings and their groups in the air theatres, or why there are none.
+fn Wings.memberships(wings: Wings, is_asked: bool) -> Vec<engine.air.WingMembership> fails { engine.memory.Refused } {
+    if !is_asked { fail engine.memory.Refused { why: record.tables.SKIPPED_REASON } }
+    if wings.end is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let all: Vec<engine.air.WingMembership> = []
+    for part in wings.parts {
+        if part.no_members is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+        all.append_copy(part.members)
+    }
+    all
+}
+
+/// What the row of a wing says for the game's score. A number that couldn't be read is a word in the record.
+@derive(Copy, Eq)
+priv struct ScoreNote { planes: Option<i32>, stat: Option<i64>, mission: Option<i32> }
+
+/// The tables of the wings themselves.
+struct Told {
+    wings: collector.projection.Told<record.tables.domains.air.AirWingRow>
+    cumulative: collector.projection.Told<record.tables.domains.air.WingCumulativeRow>
+    scores: collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow>
+}
+
+/// `groups` are the army groups of the hour. `is_scored`: whether the recorder wants the game's score at all.
+fn Wings.tell(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, groups: [engine.army.OrdersGroupRoot]) -> Told {
+    let sources: Vec<engine.air.AirWingSource> = []
+    let names: Vec<u8> = []
+    let cumulative: Vec<record.tables.domains.air.WingCumulativeRow> = []
+    let no_cumulative: Option<str> = .None
+    let scores: Vec<engine.air.WingRow> = []
+    for part in mut wings.parts {
+        let before = names.len()
+        for source in mut part.sources { if source.row.name is .Some(span) { source.row.name = .Some(engine.memory.Span { start: span.start + before, length: span.length }) } }
+        names.push_bytes(part.names)
+        sources.append_move(std.mem.take(mut part.sources))
+        for row in part.cumulative { cumulative.push(record.tables.domains.air.WingCumulativeRow { id: row.id, accidents: row.accidents, experience: row.experience }) }
+        if no_cumulative.is_none() { no_cumulative = part.no_cumulative.clone() }
+        scores.append_move(std.mem.take(mut part.scores))
+    }
+    wings.parts.clear()
+    let attached = attachments(sources, groups)
+    let end = wings.end.clone()
+    let rows = wings.held.tell_noted(stretch.at(.AirWings, at.hour), end, sources, { source, mut words =>
+        if source.row.name is .Some(span) { words.text(span.of(names)) }
+        (uint.U128.from_u64(source.row.id), .Some(note_of(source.row, attached)))
+    }, { source => row_of(source.row, names, attached) })
+    Told { wings: move rows, cumulative: wings.tell_cumulative(at, stretch, mode, no_cumulative, move cumulative), scores: wings.tell_scores(at, stretch, mode, is_scored, scores) }
+}
+priv fn Wings.tell_cumulative(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, failure: Option<str>, move rows: Vec<record.tables.domains.air.WingCumulativeRow>) -> collector.projection.Told<record.tables.domains.air.WingCumulativeRow> {
+    if !collector.air.is_due(.WingCumulative, at, mode) { return .NotRead }
+    let end: engine.memory.Outcome = if wings.end is .Unavailable(why) { .Unavailable(why.clone()) } else if failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows.len()) }
+    wings.cumulative.tell(stretch.at(.WingCumulative, at.hour), end, move rows)
+}
+priv fn Wings.tell_scores(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, scores: [engine.air.WingRow]) -> collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow> {
+    if !collector.air.is_due(.AirWingGameScoreStats, at, mode) { return .NotRead }
+    let moment = stretch.at(.AirWingGameScoreStats, at.hour)
+    if !is_scored { return wings.scores.missed(.AirWingGameScoreStats, moment, at.is_forced, record.tables.GAME_SCORE_DISABLED_REASON) }
+    let end = wings.score_end.clone()
+    wings.scores.tell_noted(moment, end, scores, { one, mut words =>
+        collector.air.note_reason(mut words, one.planes)
+        collector.air.note_reason(mut words, one.stat_raw)
+        collector.air.note_reason(mut words, one.mission_index)
+        (uint.U128.from_u64(one.id), .Some(ScoreNote { planes: collector.air.read_or_none(one.planes), stat: collector.air.read_or_none(one.stat_raw), mission: collector.air.read_or_none(one.mission_index) }))
+    }, { one => record.tables.domains.wars.AirWingGameScoreStatsRow {
+        id: one.id
+        planes: collector.air.read_or_none(one.planes)
+        planes_error: collector.air.reason_of(one.planes)
+        stat_raw: collector.air.read_or_none(one.stat_raw)
+        stat_error: collector.air.reason_of(one.stat_raw)
+        mission_index: collector.air.read_or_none(one.mission_index)
+        mission_error: collector.air.reason_of(one.mission_index)
+    } })
+}
+/// The references of the army groups by their addresses, for the wings that support a group whose reference the walk couldn't tell. Empty when there is no such wing.
+priv fn attachments(sources: [engine.air.AirWingSource], groups: [engine.army.OrdersGroupRoot]) -> Map<u64, Option<u64>> {
+    let found: Map<u64, Option<u64>> = Map.new()
+    if !sources.any({ source => source.row.attached_orders_group.is_none() && source.row.attached_group_pointer != 0 }) { return found }
+    for group in groups {
+        // An address that stands for two groups stands for none.
+        let own: Option<u64> = if group.handle == 0 { .None } else { .Some(group.handle) }
+        if found.lookup(group.pointer) is .Some(other) { if other != own { own = .None } }
+        found.insert(group.pointer, own)
+    }
+    found
+}
+priv fn attachment(row: engine.air.AirWingRow, attached: Map<u64, Option<u64>>) -> Option<u64> {
+    if row.attached_orders_group.is_some() { return row.attached_orders_group }
+    if row.attached_group_pointer == 0 { return .Some(0) }
+    attached.lookup(row.attached_group_pointer) ?? .None
+}
+
+/// All that the row says besides the name, and nothing of where it lies: addresses may change while the row stays.
+priv fn note_of(row: engine.air.AirWingRow, attached: Map<u64, Option<u64>>) -> engine.air.AirWingRow {
+    let note = row
+    note.attached_orders_group = attachment(row, attached)
+    note.owner_pointer = 0
+    note.owner_slot = 0
+    note.region_pointer = 0
+    note.attached_group_pointer = 0
+    // A wing without a name differs from one whose name is empty.
+    note.name = if row.name.is_some() { .Some(engine.memory.Span { start: 0, length: 0 }) } else { .None }
+    note
+}
+priv fn row_of(row: engine.air.AirWingRow, names: [u8], attached: Map<u64, Option<u64>>) -> record.tables.domains.air.AirWingRow {
+    let fuel = row.fuel_inputs ?? engine.equipment.AirWingFuelInputs { base_fuel: .None, current_type: .None, effective_aircraft: .None, context_mode: .None, capacity_class: .None, override_resolved: .None }
+    let name: Option<Vec<u8>> = if row.name is .Some(span) { .Some(span.of(names).to_vec()) } else { .None }
+    let raid: Option<record.tables.domains.air.AirWingRaidReference> = if row.raid_reference is .Some(seen) { .Some(record.tables.domains.air.AirWingRaidReference { raw: seen.raw, resolves: seen.resolves }) } else { .None }
+    record.tables.domains.air.AirWingRow {
+        id: row.id
+        owner: row.owner
+        air_base: row.air_base
+        base_override: row.base_override
+        country_override: row.country_override
+        planes: row.planes
+        mission_mask: row.mission_mask
+        mission_region: row.mission_region
+        base_range_raw: row.base_range_raw
+        ace: row.ace
+        mission_active: row.mission_active
+        eligibility_veto: row.eligibility_veto
+        eligibility_counter: row.eligibility_counter
+        eligibility_limit: row.eligibility_limit
+        attached_orders_group: attachment(row, attached)
+        pool_ordinal: row.pool_ordinal
+        name: .Value(move name)
+        pool_subunit: .Value(row.pool_subunit)
+        raid_reference: .Value(raid)
+        strategic_bombing_raw: .Value(row.strategic_bombing_raw)
+        acquired_manpower: .Value(row.acquired_manpower)
+        exile_country: .Value(row.exile_country)
+        replacement_setting: .Value(row.replacement_setting)
+        map_flags: .Value(row.map_flags)
+        fuel_base_raw: .Value(fuel.base_fuel)
+        fuel_current_type: .Value(fuel.current_type)
+        fuel_effective_aircraft: .Value(fuel.effective_aircraft)
+        fuel_context_mode: .Value(if fuel.context_mode is .Some(mode) { .Some(mode.to_u32()) } else { .None })
+        fuel_capacity_class: .Value(fuel.capacity_class)
+        fuel_override_resolved: .Value(if fuel.override_resolved is .Some(resolved) { .Some(if resolved { 1 } else { 0 }) } else { .None })
+    }
+}

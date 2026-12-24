@@ -1,0 +1,229 @@
+namespace collector.sorties
+
+priv fn witness(handle: u64, state: Option<u32>, host: u64) -> BaseWitness { BaseWitness { handle, base: .Some(engine.raids.BaseReference { object: 0x3000, state, province: if state.is_some() { .Some(5) } else { .None }, host, kind: 0 }) } }
+priv fn listed(id: u64, host: u64) -> engine.air.AirBaseRow { engine.air.AirBaseRow { id, state: .Some(4), province: .Some(5), host, capacity: 0, kind: 0 } }
+
+test "a base that stands in the list has its handle alone, and one that is gone has no row" {
+    let witnesses: Vec<BaseWitness> = [witness(8, .Some(4), 0), witness(9, .None, 77), BaseWitness { handle: 10 }, witness(11, .None, 78)]
+    witnesses[1].host_owner = .Some(3)
+    witnesses[3].host_without_task_force = true
+    let references = References.new()
+    // The list needn't stand in order.
+    let bases: Vec<engine.air.AirBaseRow> = [listed(12, 0), listed(8, 0)]
+    let rows = rows_of(references.tell(hour_of(5), since(5), .Rows(4), witnesses, .Some(bases.view_of())))
+    assert rows.len() == 3 && rows[0].handle == 8 && rows[0].base_kind.is_none() && rows[0].host.is_none()
+    assert rows[1].host == .Some(77) && rows[1].host_owner == .Some(3) && rows[2].host_owner.is_none() && rows[2].host_without_task_force
+    assert references.tell(hour_of(6), since(5), .Rows(4), witnesses, .Some(bases[1..])) == .Same { on: 5 }
+    // Without the list each row says everything.
+    let whole = rows_of(references.tell(hour_of(7), since(5), .Rows(4), witnesses, .None))
+    assert whole.len() == 1 && whole[0].state == .Some(4) && whole[0].province == .Some(5) && whole[0].host == .Some(0)
+    assert why_of(references.tell(hour_of(8), since(5), .Unavailable("the walk broke off"), witnesses, .None)) == "the walk broke off"
+}
+test "a base with another ship than the list says is told in full" {
+    let ship: u64 = 0x9_0000_0032
+    let witnesses: Vec<BaseWitness> = [witness(8, .Some(4), ship)]
+    witnesses[0].host_owner = .Some(3)
+    let references = References.new()
+    let bases: Vec<engine.air.AirBaseRow> = [listed(8, 7)]
+    let rows = rows_of(references.tell(hour_of(5), since(5), .Rows(1), witnesses, .Some(bases.view_of())))
+    assert rows[0].base_kind == .Some(0) && rows[0].state == .Some(4) && rows[0].host == .Some(ship) && rows[0].host_owner == .Some(3)
+}
+test "a ship is asked for once, and the bases come back by their handles" {
+    let (first, second): (u64, u64) = (0x5_0000_0032, 0x6_0000_0032)
+    let witnesses: Vec<BaseWitness> = [witness(4, .Some(4), first), witness(2, .Some(4), second), witness(3, .Some(4), first), witness(1, .Some(4), 0)]
+    let asked: Vec<u64> = []
+    BaseWitness.find_hosts(mut witnesses) { host =>
+        asked.push(host)
+        if host == second { engine.raids.MapAirBaseReferenceHost.Owner(7) } else { engine.raids.MapAirBaseReferenceHost.Unresolved }
+    }
+    assert asked == [first, second]
+    assert [one.handle for one in witnesses] == [1u64, 2, 3, 4]
+    assert witnesses[1].host_owner == .Some(7) && witnesses[0].host_owner.is_none() && witnesses[2].host_owner.is_none() && !witnesses[0].host_without_task_force
+    asked.clear()
+    let refused = try BaseWitness.find_hosts(mut witnesses) { host =>
+        asked.push(host)
+        fail engine.memory.Refused { why: "host fault" }
+    }
+    assert refused is .Err(_) && asked == [first] && witnesses[3].handle == 4
+}
+
+priv const MISSION: u64 = 0x300_0000
+priv const AREA: u64 = 0x400_0000
+priv const RECORDS: u64 = 0x410_0000
+priv const BASE: u64 = 0x500_0000
+priv const POOL: u64 = 0x510_0000
+priv const LISTS: u64 = 0x520_0000
+priv const WEATHER: u64 = 0x530_0000
+priv const EFFICIENCY: exe.Rva = exe.Rva { at: 0x33dda48 }
+priv const DETECTION: exe.Rva = exe.Rva { at: 0x33dda60 }
+/// The modifier of sorties.
+priv const KEY: u32 = 0x11
+
+/// Countries 1 and 2, and three wings over region 1, all from one base. Country 1 has volunteers in country 2.
+priv fn sky() -> Made {
+    let made = Made.new()
+    made.zeros(GAME, 0x1000)
+    made.countries(3, 0x1500)
+    made.u64(GAME + engine.world.GameState.WEATHER_MANAGER.offset, WEATHER)
+    made.object(WEATHER, 0x500, engine.world.WeatherManager.VTABLE_RVA)
+    made.header(WEATHER + engine.world.WeatherManager.REGIONS.offset, RECORDS, 3)
+    made.zeros(RECORDS, 3 * engine.world.WeatherManagerRegionWeather.STRIDE)
+    for area in 1u32..3 {
+        let record = RECORDS + area.to_u64() * engine.world.WeatherManagerRegionWeather.STRIDE
+        made.u64(record, PROGRAM + engine.world.WeatherManagerRegionWeather.VTABLE_RVA.at)
+        made.u32(record + engine.world.WeatherManagerRegionWeather.ID.offset, area)
+        made.modifiers(record + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, LISTS + area.to_u64() * 16, [(KEY, -5_000 * area.to_i64())])
+    }
+    made.object(AREA, 0x180, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u64(AREA + engine.world.StrategicRegion.SECONDARY.offset, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.u32(AREA + engine.world.StrategicRegion.ID.offset, 1)
+    made.zeros(LISTS + 0x1000, 24)
+    for slot in 1u32..3 {
+        let country = country_at(slot)
+        made.modifiers(country + 0x5b8, LISTS + 0x100 + slot.to_u64() * 16, [(KEY, 2_000)])
+        let ends = LISTS + 0x200 + slot.to_u64() * 0x20
+        for at in [ends, ends + 8, ends + 0x10, ends + 0x18] { made.u64(at, ends) }
+        made.u64(country + 0x4d8 + 0x08, ends)
+        made.u64(country + 0x4d8 + 0x18, ends + 0x10)
+        made.u64(country + 0x4d8 + 0x38, 1)
+        let part = LISTS + 0x2000 + slot.to_u64() * 0x100
+        made.object(part, engine.parts.CountryAirContainer.SIZE, engine.parts.CountryAirContainer.VTABLE_RVA)
+        made.u32(part + engine.parts.CountryAirContainer.COUNTRY.offset, slot)
+        made.i64(part + engine.parts.CountryAirContainer.SUPPLY_RATIO_RAW.offset, 90_000)
+        made.i64(part + engine.parts.CountryAirContainer.SORTIE_CAPACITY_FACTOR_RAW.offset, 80_000)
+        made.i64(part + engine.parts.CountryAirContainer.FUEL_DEMAND_RAW.offset, 1_000)
+        made.i64(part + engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW.offset, 700)
+        made.u64(LISTS + 0x1000 + slot.to_u64() * 8, part)
+    }
+    made.numbers(country_at(1) + engine.country.Country.VOLUNTEER_HOSTS.offset, LISTS + 0x400, [2])
+    made.object(BASE, engine.parts.AirBase.SIZE, engine.parts.AirBase.VTABLE_RVA)
+    made.header(BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, LISTS + 0x1000, 3)
+    made.object(LISTS + 0x4000, 0x600, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.u64(LISTS + 0x4000 + 0x5a8, 0x400 | 1)
+    for i in 0u64..3 {
+        let mission = MISSION + i * 0x200
+        made.object(mission, 0x100, engine.parts.AirMission.VTABLE_RVA)
+        made.u64(mission + engine.parts.AirMission.REGION.offset, AREA)
+        made.header(mission + engine.parts.AirMission.REACHED_PROVINCES_DATA.offset, LISTS + 0x6000, 3)
+        made.i64(mission + 0x50, 90_000)
+        made.i64(mission + 0xc0, 10_000)
+        made.i64(mission + 0xd0, i.to_i64() * 25_000)
+        made.u32(mission + engine.parts.AirMission.LAST_TARGET_PROVINCE.offset, 1_000)
+        made.zeros(POOL + i * 0x100, engine.parts.AirWingPool.SIZE)
+        made.u64(POOL + i * 0x100 + engine.parts.AirWingPool.DEFINITION.offset, LISTS + 0x4000)
+    }
+    made.zeros(LISTS + 0x6000, 48)
+    for i in 0u64..3 { made.u32(LISTS + 0x6000 + i * 16, 1_009 - i.to_u32() * 3) }
+    made.zeros(PROGRAM + EFFICIENCY.at, 16)
+    made.zeros(PROGRAM + DETECTION.at, 16)
+    made
+}
+priv fn wings() -> Vec<engine.air.WingIdentity> { [engine.air.WingIdentity { mission_pointer: MISSION + i * 0x200, pool: POOL + i * 0x100, wing: 100 + i, owner: 1, area: .Some(1), mission_mask: 16, air_base: 9 } for i in 0u64..3] }
+
+priv struct Heard { told: SortieTables, crews: Vec<(u64, u64)> }
+priv fn hour(mut sorties: Sorties, made: Made, at: collector.observe.events.market.At) -> Heard needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let crews: Vec<(u64, u64)> = []
+    let bases: Vec<BaseWitness> = [BaseWitness { handle: 9, base: .Some(engine.raids.BaseReference { object: BASE, state: .Some(1), province: .Some(1), host: 0, kind: 0 }) }]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        sorties.read(at, wings(), [2, 0, 1], bases) { country, area, _ => crews.push((country, area)) }
+    }
+    let told = sorties.tell(at, since(5))
+    sorties.settled()
+    Heard { told: move told, crews: move crews }
+}
+
+test "an hour in the air: missions, both parts of the base, and every modifier once" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let sorties = Sorties.new()
+        let heard = hour(mut sorties, sky(), hour_of(5))
+        let missions = rows_of(heard.told.missions)
+        assert missions.len() == 3
+        for row in missions {
+            // The provinces stand as the game has them.
+            assert row.reached_count == 3 && row.reached_provinces == [1_009, 1_006, 1_003]
+            assert row.coverage_raw == 90_000 && row.cas_ratio_raw == .Value(.Some((row.wing - 100).to_i64() * 25_000)) && row.definition_map_flags == 0x400
+        }
+        let bases = rows_of(heard.told.base_countries)
+        assert bases.len() == 2 && bases[0].country == 1 && bases[0].fuel_demand_raw == .Some(1_000) && bases[1].country == 2 && bases[1].fuel_demand_raw.is_none() && bases[1].supply_raw == 90_000
+        assert rows_of(heard.told.special_bases).is_empty() && heard.told.metadata is .NotRead
+        let modifiers = [(row.r#scope, row.subject, row.area, row.raw) for row in rows_of(heard.told.modifiers)]
+        assert modifiers == [(0u8, 0u32, 1u32, -5_000i64), (0, 0, 2, -10_000), (1, 1, 0, 2_000), (1, 2, 0, 2_000), (5, 0, 0, 1), (6, 0, 1, 1), (6, 0, 2, 1), (6, 1, 0, 1), (6, 2, 0, 1)]
+        assert heard.crews == [(country_at(1), AREA)]
+        // The next hour is the same, wherever the lists lie, and one wing has moved on.
+        let next = sky()
+        next.i64(MISSION + 0x200 + 0x50, 91_000)
+        let heard = hour(mut sorties, next, hour_of(6))
+        assert [row.wing for row in rows_of(heard.told.missions)] == [101u64] && heard.told.modifiers == .Same { on: 5 } && heard.told.base_countries == .Same { on: 5 }
+    }
+}
+test "what can't be read of a mission's own share is missing, and what the wing doesn't reach isn't read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let made = sky()
+        let sorties = Sorties.new()
+        made.i64(MISSION + 0xd0, std.i64.MIN)
+        made.header(MISSION + engine.parts.AirMission.REACHED_PROVINCES_DATA.offset, 0x10, 3)
+        assert why_of(hour(mut sorties, made, hour_of(5)).told.missions) == "air mission reached provinces unreadable"
+        // A list that claims millions ends where the memory does, and asks for no room before.
+        let torn = sky()
+        torn.header(MISSION + engine.parts.AirMission.REACHED_PROVINCES_DATA.offset, LISTS + 0x6000, 0x7fff_ffff)
+        let heard = hour(mut sorties, torn, hour_of(6))
+        assert heard.told.missions is .Unavailable(_) && heard.told.modifiers is .Unavailable(_) && heard.told.base_countries is .Unavailable(_)
+        let made = sky()
+        made.i64(MISSION + 0xd0, std.i64.MIN)
+        assert rows_of(hour(mut sorties, made, hour_of(7)).told.missions).any({ row => row.wing == 100 && row.cas_ratio_raw == .Value(.Some(std.i64.MIN)) })
+    }
+}
+test "a script's numbers for how far a country sees are told, or that nobody knows them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let made = sky()
+        made.header(PROGRAM + DETECTION.at, LISTS + 0x7000, 2)
+        for (i, slot, raw) in [(0u64, 8u32, -123_456i64), (1, 7, 0)] {
+            made.u64(LISTS + 0x7000 + i * 16, slot.to_u64())
+            made.i64(LISTS + 0x7008 + i * 16, raw)
+        }
+        for sees in [true, false] {
+            if !sees { made.u32(PROGRAM + DETECTION.at + 12, 5) }
+            let sorties = Sorties.new()
+            let rows = rows_of(hour(mut sorties, made, hour_of(5)).told.modifiers)
+            let set = [(row.subject, row.raw) for row in rows if row.r#scope == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE]
+            let expected: Vec<(u32, i64)> = if sees { [(7, 0), (8, -123_456)] } else { [] }
+            let status: i64 = if sees { 1 } else { 0 }
+            assert set == expected && rows.any({ row => row.r#scope == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE_STATUS && row.raw == status })
+        }
+    }
+}
+test "a region that only the menu asks for costs its own row, and one that is flown over the hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let sorties = Sorties.new()
+        let menu = sky()
+        menu.u64(RECORDS + 2 * engine.world.WeatherManagerRegionWeather.STRIDE, 1)
+        let rows = rows_of(hour(mut sorties, menu, hour_of(5)).told.modifiers)
+        assert rows.any({ row => row.r#scope == 6 && row.area == 2 && row.raw == 0 }) && !rows.any({ row => row.r#scope == 0 && row.area == 2 })
+        let flown = sky()
+        flown.u64(RECORDS + engine.world.WeatherManagerRegionWeather.STRIDE, 1)
+        assert why_of(hour(mut sorties, flown, hour_of(6)).told.modifiers) == "weather region identity mismatch"
+        sorties.missed("air sortie inputs lack the complete base witnesses")
+        assert why_of(sorties.tell(hour_of(7), since(5)).special_bases) == "air sortie inputs lack the complete base witnesses"
+    }
+}
+test "the night over a region is read once, and only for whoever it matters to" {
+    let made = sky()
+    let province = LISTS + 0x8000
+    made.u8(WEATHER + engine.world.WeatherManager.SUSPEND_FLAGS.offset, 1)
+    made.header(WEATHER + engine.world.WeatherManager.PROVINCE_CLOCKS.offset, LISTS + 0x9000, 2)
+    made.u32(GAME + engine.world.GameState.CURRENT_HOUR.offset, 43_800_000)
+    made.longs(AREA + engine.world.StrategicRegion.PROVINCES.offset, LISTS + 0x8800, [province])
+    made.object(province, 0x200, engine.world.Province.VTABLE_RVA)
+    made.u32(province + engine.world.Province.ID.offset, 1)
+    made.i64(LISTS + 0x9000 + engine.world.WeatherManagerProvinceWeather.CLOCK_STRIDE + 0x268, 50_001)
+    let found = Found.nothing("")
+    for (wing, planes) in [(11u64, 7i32), (22, 9), (33, 0)] {
+        let patrol = engine.raids.MapAirSortieInputsPatrolInputs { disruption: .Some(1) }
+        let operands = engine.raids.MapAirSortieInputsMission { coverage_raw: 0, reassignment_penalty_raw: 0, last_target_province: 0, reached: engine.memory.List {}, region_pointer: AREA, cas_ratio_raw: .None, interception_alert_gate: .None, current_type: .Some(8), effective_aircraft: .Some(planes), normalization: .Some(engine.raids.MapAirSortieInputsNormalization { patrol }) }
+        found.missions.push(Mission { wing, area: .Some(1), operands: move operands, night: .None, map_flags: 0, first_reached: 0, count_reached: 0 })
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { found.read_night(GAME, WEATHER) }
+    let nights: Vec<Option<i64>> = [mission.note().patrol.night_applied for mission in found.missions]
+    let expected: Vec<Option<i64>> = [.Some(50_001), .Some(50_001), .None]
+    assert nights == expected
+}

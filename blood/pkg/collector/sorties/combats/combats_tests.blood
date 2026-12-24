@@ -1,0 +1,114 @@
+namespace collector.sorties.combats
+
+priv fn held_record(wing_id: u32, date: i32) -> record.tables.domains.air.AirCombatRecord {
+    record.tables.domains.air.AirCombatRecord { wing_id, date, planes: 1, mission_mask: 0, selection: 0, classification: 0, copied: 0, attributed_country: 0, first_damage: [], second_damage: [], equipment: .Value(.None) }
+}
+priv fn read_record(wing_id: u32, date: i32) -> engine.air.AirRegionCombatDataRecord {
+    let nothing = engine.memory.Span { start: 0, length: 0 }
+    engine.air.AirRegionCombatDataRecord { wing_id, date, planes: 1, mission_mask: 0, selection: 0, classification: 0, copied: 0, attributed_country: 0, damage: [nothing, nothing], equipment: .Err(0) }
+}
+priv fn tail(first: u32, records: [(u32, i32)]) -> engine.air.AirRegionCombatDataHolder {
+    let holder = engine.air.AirRegionCombatDataHolder { owner: 1 }
+    holder.sides[0].first = first
+    holder.sides[0].count = first + records.len().to_u32()
+    for (wing, date) in records { holder.sides[0].records.push(read_record(wing, date)) }
+    holder
+}
+priv fn wings_of(records: [record.tables.domains.air.AirCombatRecord]) -> Vec<u32> { [one.wing_id for one in records] }
+
+test "the end is put behind what the game has kept" {
+    let held: Vec<record.tables.domains.air.AirCombatRecord> = [held_record(1, 70), held_record(2, 80), held_record(3, 100), held_record(4, 100)]
+    // The game has thrown away the first one and added one.
+    assert splice(mut held, 100, tail(1, [(3, 100), (4, 100), (5, 101)]), 0) && wings_of(held) == [2u32, 3, 4, 5]
+    // The records needn't stand by their dates: the last older one counts.
+    let same: Vec<record.tables.domains.air.AirCombatRecord> = [held_record(1, 120), held_record(2, 80), held_record(3, 100)]
+    assert first_since(same, 100) == 2 && !splice(mut same, 100, tail(2, [(3, 100)]), 0) && wings_of(same) == [1u32, 2, 3]
+    assert splice(mut same, 100, tail(2, []), 0) && wings_of(same) == [1u32, 2]
+}
+test "a record is known by all that it says" {
+    let holder = tail(0, [(3, 100)])
+    let one = holder.sides[0].records[0].clone()
+    let held = record_of(holder, one)
+    assert held == held_record(3, 100) && says(held, holder, one)
+    holder.damage.push(engine.air.AirRegionCombatDataDamage { cause: 7, amount: -1 })
+    holder.equipment.push(engine.air.AirRegionCombatDataEquipment { variant: 9, amount_raw: 500 })
+    let part = engine.memory.Span { start: 0, length: 1 }
+    let others: Vec<engine.air.AirRegionCombatDataRecord> = [one.clone() for _ in 0u64..5]
+    others[0].planes = 2
+    others[1].copied = 1
+    others[2].damage[1] = part
+    others[3].equipment = .Ok(part)
+    others[4].attributed_country = 1
+    for other in others { assert !says(held, holder, other) && says(record_of(holder, other), holder, other) }
+}
+
+priv const AIR: u64 = 0x300_0000
+priv const FIGHTS: u64 = 0x400_0000
+priv const FIRST: u64 = 0x410_0000
+priv const RECORD_BYTES: u64 = 0x98
+priv const MANAGER: u64 = 0x600_0000
+/// Country 1 remembers fights over regions 2 and 3: `records` are the wing and the date of each of region 2, and region 3 has none.
+priv fn skies(records: [(u32, i32)]) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(2, 0x100)
+    made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, MANAGER)
+    made.object(MANAGER, 0x200, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(MANAGER + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, MANAGER + 0x1000, [0, AIR])
+    made.object(AIR, 0x200, engine.world.StrategicAir.VTABLE_RVA)
+    made.u32(AIR + engine.world.StrategicAir.COUNTRY.offset, 1)
+    made.longs(AIR + engine.world.StrategicAir.REGION_COMBAT.offset, AIR + 0x1000, [0, 0, FIGHTS, FIGHTS + 0x100])
+    for i in 0u64..2 {
+        made.object(FIGHTS + i * 0x100, 0x40, engine.air.AirRegionCombatData.VTABLE_RVA)
+        made.u32(FIGHTS + i * 0x100 + 0x38, 1)
+    }
+    made.header(FIGHTS + 0x08, FIRST, records.len().to_u32())
+    for i in 0..records.len() {
+        made.object(FIRST + i * RECORD_BYTES, RECORD_BYTES, engine.air.AirWingCombatData.VTABLE_RVA)
+        made.u32(FIRST + i * RECORD_BYTES + 0x08, records[i].0)
+        made.i32(FIRST + i * RECORD_BYTES + 0x0c, records[i].1)
+    }
+    made
+}
+priv fn hour(mut combats: Combats, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirRegionCombatRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let at = collector.observe.events.market.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { combats.read(at) }
+    let told = combats.tell(at, collector.sorties.since(10))
+    if told is .Unavailable(_) { combats.forget() } else { combats.settled() }
+    told
+}
+test "only a region that the game wrote to is read again, and only its last records" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.AirCombatRecords).to_u32(), 64) != 0
+        let combats = Combats.new()
+        let first = collector.sorties.rows_of(hour(mut combats, skies([(7, 1), (8, 10)]), 10, collector.timing.Marking.look()))
+        assert first.len() == 1 && first[0].country == 1 && first[0].area == 2 && first[0].owner == 1 && wings_of(first[0].own) == [7u32, 8] && first[0].foreign.is_empty()
+        // Nobody is touched, so nobody notices that the game can't be read.
+        assert hour(mut combats, collector.sorties.Made.new(), 11, collector.timing.Marking.look()) == .Same { on: 10 }
+        let arguments: [u64; 8] = [FIGHTS, 0, 0, 0, 0, 0, 0, 0]
+        let call = collector.core.Call.made(.UpdateAirRecord, 0, arguments)
+        assert update_air_record_before(mut call) && call.row == 0
+        // The oldest record isn't looked at: it could say anything.
+        let told = hour(mut combats, skies([(99, 1), (8, 10), (9, 12)]), 12, collector.timing.Marking.look())
+        let .Changed { on, rows, gone, .. } = told else { assert false; return }
+        assert on == 11 && gone.is_empty() && rows.len() == 1 && wings_of(rows[0].own) == [7u32, 8, 9]
+        // A region that nobody knows gets its row with its first record, and one that lost all of them loses it.
+        HOLDERS.touch_also(FIGHTS)
+        assert hour(mut combats, skies([]), 13, collector.timing.Marking.look()) is .Changed { .. }
+        HOLDERS.touch_also(FIGHTS + 0x100)
+        assert hour(mut combats, skies([]), 14, collector.timing.Marking.look()) == .Same { on: 13 }
+        HOLDERS.touch_also(0x1234)
+        assert collector.sorties.why_of(hour(mut combats, skies([]), 15, collector.timing.Marking.look())) == "air combat region vtable mismatch or unreadable"
+        assert hour(mut combats, skies([(5, 1)]), 16, collector.timing.Marking.look()) is .Whole(_)
+        HOLDERS.close()
+    }
+}
+test "an object that doesn't go on from what is known has everything read, from then on in every hour" {
+    let combats = Combats.new()
+    let _ = combats.hold(Found { address: FIGHTS, country: 1, area: 2, since: .None, holder: tail(0, [(7, 1)]) })
+    assert combats.regions[0].row.own.len() == 1
+    provide { engine.memory.Memory.Recorded(skies([(7, 1), (8, 2), (9, 20)]).image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        // Two records older than the last hour, where one is known.
+        assert !(combats.follow(collector.sorties.GAME, [FIGHTS], 10)?)
+    }
+}

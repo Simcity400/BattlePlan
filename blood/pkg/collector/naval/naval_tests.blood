@@ -1,0 +1,162 @@
+namespace collector.naval
+
+/// What the hour's capture keeps of this folder.
+struct Parts {
+    battles: collector.naval.battles.Battles
+    counters: collector.naval.counters.Counters
+    history: collector.naval.history.History
+    missions: collector.naval.missions.Missions
+    rails: collector.naval.rails.Rails
+    fleets: collector.naval.repairs.FleetRepairs
+    ports: collector.naval.repairs.PortRepairs
+    theatres: collector.naval.theatres.Theatres
+}
+fn Parts.new(mode: record.file.CaptureMode) -> Parts fails { engine.memory.Refused } {
+    Parts {
+        battles: collector.naval.battles.Battles.new(), counters: collector.naval.counters.Counters.new(), history: collector.naval.history.History.new(.Some(7), mode)?, missions: collector.naval.missions.Missions.new(mode)
+        rails: collector.naval.rails.Rails.new(mode), fleets: collector.naval.repairs.FleetRepairs.new(mode), ports: collector.naval.repairs.PortRepairs.new(), theatres: collector.naval.theatres.Theatres.new(mode)
+    }
+}
+
+/// K14's part of the hour: its two walks, along with which the repairs go. Which ships there are is for the models of ships as well (K10).
+fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let fleets: Vec<engine.ship.FleetRow> = []
+    let forces: Vec<engine.ship.TaskForceRow> = []
+    let rows: Vec<engine.ship.ShipRow> = []
+    let names: Vec<u8> = []
+    let naming = engine.ship.FleetShipNaming.new()
+    let ships: Vec<u64> = []
+    let met: Vec<engine.ship.CensusVisit> = []
+    let counted = engine.ship.Fleet.walk_timed_with_management_and_names(at.game, mut fleets, mut forces, mut rows, { _ => 0u64 }, { address, mut _row => ships.push(address) }, mut names, { one => met.push(one) }, mut naming, { => Option<(u64, u64)>.None })
+    parts.fleets.read(at, met, ships, rows, counted.capture, is_followed, mut times)
+
+    let bases: Vec<engine.naval.NavalBaseRow> = []
+    let countries: Vec<u32> = []
+    let walked = try engine.naval.NavalBase.walk(at.game, mut bases, mut countries) { address, base => parts.ports.visit(address, base) }
+    parts.ports.read(at, if walked is .Err(refused) { .Unavailable(refused.why) } else { .Rows(bases.len()) }, is_followed, mut times)
+}
+
+/// Behind the closed gate. Each part may as well have a thread of its own.
+fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: [collector.core.Event], roots: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+    let hour = collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: true, is_hooked: true }
+    parts.go_along(at, true, mut times)
+    parts.battles.read(at, mut times)
+    // K17 gives K10's `SHIP_PARTS`. Any watch will do here.
+    parts.counters.read(at, true, .None, collector.observe.changes.fleets.FLEET_REGIONS, mut times)
+    parts.history.read(at, events, hour, mut times)
+    parts.rails.read(at, mut times)
+    parts.theatres.read(at, roots, .Rows(roots.len()), mut times)
+    parts.missions.read(at, mut times)
+}
+
+/// The game goes on. How many tables were looked at and are as they were, and what K15 wants to know.
+fn Parts.tell(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, wings: Result<[engine.air.WingMembership], engine.memory.Refused>, mut times: collector.timing.TableTimes) -> (u64, Option<u32>) needs { collector.core.Reading } {
+    let same: u64 = 0
+    let battles = parts.battles.tell(at, stretch, mut times)
+    if battles.trees is .Same { .. } { same += 1 }
+    let counters = parts.counters.tell(at, stretch, mut times)
+    if counters.motion is .Same { .. } { same += 1 }
+    let history = parts.history.tell(at, stretch, mut times)
+    if history.sources is .Same { .. } { same += 1 }
+    let missions = parts.missions.tell(at, stretch, mut times)
+    if missions.ranges is .Same { .. } { same += 1 }
+    let rails = parts.rails.tell(at, stretch, mut times)
+    if rails.edges is .Same { .. } { same += 1 }
+    let fleets = parts.fleets.tell(at, stretch, mut times)
+    if fleets.children is .Same { .. } { same += 1 }
+    let ports = parts.ports.tell(at, stretch, mut times)
+    if ports.queue is .Same { .. } { same += 1 }
+    let theatres = parts.theatres.tell(at, stretch, wings, true, mut times)
+    if theatres.army_group_members is .Same { .. } { same += 1 }
+    (same, theatres.reserved_count)
+}
+/// In place of both, when the capture couldn't begin.
+fn Parts.missed(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> bool {
+    parts.battles.missed(at, stretch, why).details is .Unavailable(_) && parts.counters.missed(at, stretch, why).fleets is .Unavailable(_) && parts.history.missed(at, stretch, why).results is .Unavailable(_)
+        && parts.missions.missed(at, stretch, why).mines is .Unavailable(_) && parts.rails.missed(at, stretch, why).cooldowns is .Unavailable(_) && parts.fleets.missed(at, stretch, why).fleets is .Unavailable(_)
+        && parts.ports.missed(at, stretch, why).bases is .Unavailable(_) && parts.theatres.missed(at, stretch, why).land is .Unavailable(_)
+}
+/// The frame is staged. For the table `SliceReads`: whose modifiers at sea were read.
+fn Parts.settled(mut parts: Parts) -> Vec<u32> needs { collector.memory.Keeping } {
+    parts.battles.settled()
+    parts.counters.settled()
+    parts.history.settled()
+    parts.missions.settled()
+    parts.rails.settled()
+    parts.fleets.settled()
+    parts.ports.settled()
+    parts.theatres.settled()
+    parts.missions.selection().read_owners()
+}
+/// In place of `settled`.
+fn Parts.forget(mut parts: Parts) {
+    parts.battles.forget()
+    parts.counters.forget()
+    parts.history.forget()
+    parts.missions.forget()
+    parts.rails.forget()
+    parts.fleets.forget()
+    parts.ports.forget()
+    parts.theatres.forget()
+}
+
+/// K11's part: whether a country's missions stand, and where its ground crews are.
+fn in_the_air(mut crews: collector.naval.changes.GroundCrews, at: collector.observe.events.market.At, country: u64, area: u64, air: u64, since: u32) -> (bool, Option<u8>) needs { collector.core.Reading } {
+    crews.begin(at)
+    crews.keep(country, area, .None)
+    let flag = crews.at_work(country, area)
+    let (kept, read) = crews.reuse()
+    if kept + read == 0 { crews.forget() }
+    (collector.naval.changes.AIR_MISSIONS.is_same(air, since), flag)
+}
+
+/// One hour from the closed gate to the staged frame.
+fn hour(mut parts: Parts, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> u64 needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } {
+    let times = collector.timing.TableTimes.new()
+    let wings: Vec<engine.air.WingMembership> = [engine.air.WingMembership { wing: 1, group: 2 }]
+    let bases = collector.naval.launch_bases(at)
+    if !parts.read(at, [], [], mut times) { return if parts.missed(at, stretch, "no world") { 0 } else { 1 } }
+    let (same, theatres) = parts.tell(at, stretch, .Ok(wings), mut times)
+    if theatres is .None || bases is .Unavailable {
+        parts.forget()
+        let (none, _) = parts.tell(at, stretch, .Err(engine.memory.Refused { why: "no wings" }), mut times)
+        return none
+    }
+    same + parts.settled().len()
+}
+
+fn push_tables(tables: [record.tables.Table], mut all: Vec<record.tables.Table>) { for table in tables { all.push(table) } }
+
+/// One after the other, for the watch is there only once and tests run side by side.
+test "what countries and admirals add stands until somebody touches them" { provide { collector.timing.Marking } { collector.naval.battles.play_trees() } }
+
+test "each table of the sea is told by one part" {
+    let all: Vec<record.tables.Table> = []
+    push_tables(collector.naval.battles.TABLES, mut all)
+    push_tables(collector.naval.counters.TABLES, mut all)
+    push_tables(collector.naval.history.TABLES, mut all)
+    push_tables(collector.naval.missions.TABLES, mut all)
+    push_tables(collector.naval.rails.TABLES, mut all)
+    push_tables(collector.naval.repairs.FLEET_TABLES, mut all)
+    push_tables(collector.naval.repairs.PORT_TABLES, mut all)
+    push_tables(collector.naval.theatres.TABLES, mut all)
+    assert all.len() == 48
+    for i in 0..all.len() {
+        assert !all[i].is_retired()
+        for j in 0..i { assert all[i] != all[j] }
+    }
+    // The bodies aren't there yet, so the hour is compiled and not played.
+    if all.is_empty() {
+        let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 13, look: 1, is_forced: true }
+        let crews = collector.naval.changes.GroundCrews.new()
+        provide {
+            engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
+            std.sys.Clock.Live, collector.workers.Crews, engine.equipment.PreImages.Nothing
+        } {
+            let parts = Parts.new(.Full)?
+            assert hour(mut parts, at, collector.projection.Stretch.from_hour(1, 13)) != 0
+            collector.naval.changes.navy_reset(0x70000)
+            assert in_the_air(mut crews, at, 0x40000, 0x50000, 0x60000, 1).0
+        }
+    }
+}

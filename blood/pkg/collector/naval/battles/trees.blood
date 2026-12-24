@@ -1,0 +1,132 @@
+/// Where the modifiers in a battle come from, as trees: those of the countries, the admirals, the ships, the weather and the terrain (Rust: `naval_trees.rs`, and `Store` of `naval_tree_changes.rs`).
+///
+/// **What vouches.** The tree of a country or an admiral stands as long as `leaders.MODIFIER_TREES` has heard nothing of him. All others are read at every hour.
+///
+/// **Kept besides:** what is printed of a tree. Each tree has a number that changes only when what is printed changes, and a row is made only for another number; Rust compares and copies whole trees at every hour.
+namespace collector.naval.battles
+
+/// The trees that this hour's battles show.
+struct Trees {
+    /// One for each tree of the game, by its address.
+    roots: Vec<Root>
+    /// Whose tree it is, each once, by kind, owner and part.
+    owners: Vec<Owned>
+    raw: engine.naval.RawTrees
+    went: engine.memory.Outcome
+    /// The trees of the last hour that was told, in the order of its roots, by address.
+    kept: Vec<KeptTree>
+    /// The highest number that a tree has been given. It never comes back.
+    number: u64
+}
+/// A tree has either nodes that were read this hour or stands as it is kept.
+@derive(Copy)
+priv struct Root { accumulator: u64, receiver: u64, nodes: [u64; 2], kept: Option<u64> }
+@derive(Copy, Eq, Ord)
+struct Owned { kind: u8, owner: u64, sub: u32, root: u64 }
+/// `receiver` is the country or the admiral, 0 for none. `looked` is the look as of which it stands.
+priv struct KeptTree { accumulator: u64, receiver: u64, looked: u32, number: u64, printed: Vec<record.tables.base.NavalModifierKeyTree> }
+
+priv const NOT_READ: str = "naval modifier trees not captured this hour"
+fn Trees.new() -> Trees { Trees { roots: [], owners: [], raw: engine.naval.RawTrees {}, went: .Unavailable(NOT_READ.clone()), kept: [], number: 0 } }
+/// What was read of one hour never counts for another. The trees that are kept stand.
+fn Trees.clear(mut trees: Trees) {
+    trees.roots.clear()
+    trees.owners.clear()
+    trees.raw.nodes.clear()
+    trees.raw.values.clear()
+    trees.raw.text.clear()
+    trees.went = .Unavailable(NOT_READ.clone())
+}
+
+/// Reads the trees that the battles show and that nobody vouches for. Without the battles or their ships there is nothing to go by.
+fn Trees.read(mut trees: Trees, game: u64, battles: Option<[engine.ship.NavalCombatDetailsRow]>, ships: Option<[engine.ship.NavalMemberDetailsRow]>, buffers: engine.ship.DetailBuffers) needs { engine.memory.Game, collector.timing.Marking } {
+    let read = try trees.read_all(game, battles, ships, buffers)
+    trees.went = if read is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(trees.owners.len()) }
+}
+priv fn Trees.read_all(mut trees: Trees, game: u64, battles: Option<[engine.ship.NavalCombatDetailsRow]>, ships: Option<[engine.ship.NavalMemberDetailsRow]>, buffers: engine.ship.DetailBuffers) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let .Some(fought) = battles else { return incomplete()? }
+    let .Some(members) = ships else { return incomplete()? }
+    let requests: Vec<engine.naval.NavalModifierTreesRequest> = []
+    engine.naval.NavalModifierTrees.enumerate(game, fought, members, buffers.planes, buffers.weapons.sources) { request => requests.push(request) }?
+    trees.read_requested(move requests)?
+}
+priv fn Trees.read_requested(mut trees: Trees, move requests: Vec<engine.naval.NavalModifierTreesRequest>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    if requests.is_empty() { return }
+    let definitions = engine.naval.NavalModifierTreesDefinitions.read()?
+    requests.sort_by { a, b => a.accumulator.cmp(b.accumulator) }
+    let at: u64 = 0
+    // The kept trees rise by address as the requests do.
+    let next: u64 = 0
+    while at < requests.len() {
+        let accumulator = requests[at].accumulator
+        let receiver: u64 = 0
+        let end = at
+        while end < requests.len() && requests[end].accumulator == accumulator {
+            if is_carried(requests[end].kind) {
+                if receiver != 0 && receiver != requests[end].receiver { return refused("naval tree accumulator names two receivers")? }
+                receiver = requests[end].receiver
+            }
+            end += 1
+        }
+        while next < trees.kept.len() && trees.kept[next].accumulator < accumulator { next += 1 }
+        let kept: Option<u64> = .None
+        if receiver != 0 && next < trees.kept.len() {
+            let before: view KeptTree = trees.kept[next]
+            if before.accumulator == accumulator && before.receiver == receiver && collector.observe.changes.leaders.MODIFIER_TREES.is_same(receiver, before.looked) { kept = .Some(next) }
+        }
+        let first = trees.raw.nodes.len()
+        if kept.is_none() { engine.naval.NavalModifierTrees.capture_tree(accumulator, definitions, mut trees.raw)? }
+        let root = trees.roots.len()
+        trees.roots.push(Root { accumulator, receiver, nodes: [first, trees.raw.nodes.len() - first], kept })
+        for i in at..end { trees.owners.push(Owned { kind: requests[i].kind, owner: requests[i].owner, sub: requests[i].sub, root }) }
+        at = end
+    }
+    trees.owners.sort()
+    trees.owners.dedup()
+    for i in 1..trees.owners.len() {
+        let (one, other) = (trees.owners[i - 1], trees.owners[i])
+        if (one.kind, one.owner, one.sub) == (other.kind, other.owner, other.sub) { return refused("naval tree owner names two accumulators")? }
+    }
+}
+priv fn incomplete<T>() -> T fails { engine.memory.Refused } { refused("naval modifier tree sources incomplete")? }
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn is_carried(kind: u8) -> bool { if game.values.naval_modifier_trees.Kind.from_u8(kind) is .Some(known) { known.carried() } else { false } }
+
+/// Makes what is printed out of what was read. `look` is the look of the last `read`.
+fn Trees.print(mut trees: Trees, look: u32) {
+    if !(trees.went is .Rows(_)) { return }
+    let printed = try trees.print_all(look)
+    if printed is .Err(refusal) {
+        trees.went = .Unavailable(refusal.why.clone())
+        trees.kept.clear()
+        return
+    }
+    // The trees of a ship that add nothing need no row. The weather's row says that it adds nothing.
+    let weather = game.values.naval_modifier_trees.Kind.SideWeather.number()
+    let owners = std.mem.take(mut trees.owners)
+    owners.retain { one => one.kind == weather || !trees.kept[one.root].printed.is_empty() }
+    trees.went = .Rows(owners.len())
+    trees.owners = move owners
+}
+priv fn Trees.print_all(mut trees: Trees, look: u32) fails { engine.memory.Refused } {
+    let before = std.mem.take(mut trees.kept)
+    let next: u64 = 0
+    for i in 0..trees.roots.len() {
+        let root = trees.roots[i]
+        while next < before.len() && before[next].accumulator < root.accumulator { next += 1 }
+        let is_there = next < before.len() && before[next].accumulator == root.accumulator
+        let printed: Vec<record.tables.base.NavalModifierKeyTree> = []
+        let is_other = false
+        if root.kept.is_some() { printed = std.mem.take(mut before[next].printed) } else {
+            printed = collector.naval.printed_trees(trees.raw, root.nodes, game.values.native.naval_modifiers.KEYS)?
+            is_other = !is_there || before[next].printed != printed
+        }
+        if is_other { trees.number += 1 }
+        let number = if is_other { trees.number } else { before[next].number }
+        trees.kept.push(KeptTree { accumulator: root.accumulator, receiver: root.receiver, looked: look, number, printed: move printed })
+    }
+}
+
+fn Trees.key(one: Owned) -> uint.U128 { uint.U128.from_halves(one.kind.to_u64() << 32 | one.owner >> 32, one.owner << 32 | one.sub.to_u64()) }
+fn Trees.number_of(trees: Trees, one: Owned) -> u64 { trees.kept[one.root].number }
+fn Trees.row_of(trees: Trees, one: Owned) -> record.tables.base.NavalModifierTreeRow { record.tables.base.NavalModifierTreeRow { kind: one.kind, owner: one.owner, sub: one.sub, trees: trees.kept[one.root].printed.clone() } }

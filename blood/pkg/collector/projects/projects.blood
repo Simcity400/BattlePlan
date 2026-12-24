@@ -1,0 +1,280 @@
+/// The special projects of the countries, the facilities and scientists that work on them, and two small tables that nobody else reads: nuclear bombs and peace conferences. Below this folder: `raids`, `resources`, `guns`, `supply`.
+///
+/// Each value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects
+
+pub struct ProjectTables {
+    pub projects: collector.projection.Told<record.tables.domains.projects.ProjectRow>
+    pub history: collector.projection.Told<record.tables.domains.projects.ProjectHistoryRow>
+}
+
+/// The projects and what each has finished.
+///
+/// **What vouches.** For a country `collector.observe.changes.countries.PROJECTS`, and the variables that scripts keep in its projects. A country that owns land is read at its turn as well, once a day, for its modifiers drift with the land
+/// (`countries.drifts`). For what costs most, the reward that a project offers and its variables, `countries.PROJECT_PARTS`, `COUNTRY_RESETS` and the watch of variables, project by project, so a country that is read again gives those of
+/// its other projects from memory.
+///
+/// **What it costs an hour.** The list of the countries, and all projects of each that was touched or whose turn it is. In the first hour and after a lost one all projects of all countries. Many countries are split among the crew. Only the projects that differ
+/// are told, and of those the reward and the variables only when they differ.
+pub struct Projects {
+    priv projects: collector.projection.Keys
+    priv history: collector.projection.Keys
+    /// What is known of each country, by its number.
+    priv countries: Vec<KnownCountry>
+    /// Whose project keeps its variables at this address. An address that nobody has any more only costs a country that is read for nothing.
+    priv stores: Map<u64, u32>
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv found: Part
+    pub withheld: collector.memory.Withheld
+}
+priv const NOT_READ: str = "project part did not run"
+pub fn Projects.new() -> Projects {
+    Projects {
+        projects: collector.projection.Keys.new(), history: collector.projection.Keys.new(), countries: [], stores: Map.new(), selection: collector.workers.owners.Selection.daily(0, false), prints: collector.workers.owners.Prints.new()
+        stands: .None, told: .None, found: Part.refused(NOT_READ), withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+/// `variables` hears of every store of variables that a script writes, by its address (`collector.intel.variables.STORES`).
+pub fn Projects.read(mut projects: Projects, at: collector.observe.events.market.At, variables: collector.timing.Watch) needs { collector.core.Reading, collector.workers.Crews } {
+    let withheld = std.mem.replace(mut projects.withheld, collector.memory.Withheld.nothing())
+    let read = try withheld.reading(.Projects) { => projects.find(at, variables)? }
+    let found = match move read {
+        .Ok(part) => move part
+        .Err(refused) => Part.refused(refused.why)
+    }
+    withheld.add(found.withheld)
+    projects.withheld = move withheld
+    projects.found = move found
+}
+
+/// What was touched since the last frame that was staged: projects and stores of variables by their addresses, and countries that were made anew.
+priv struct Touched { projects: Set<u64>, stores: Set<u64>, resets: Set<u64> }
+
+priv fn Projects.find(mut projects: Projects, at: collector.observe.events.market.At, variables: collector.timing.Watch) -> Part needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } fails { engine.memory.Refused } {
+    let owners: Vec<u64> = []
+    let touched = projects.look_at(variables, mut owners)
+    projects.selection = collector.workers.owners.Selection.daily(at.hour, at.is_forced)
+    projects.selection.mark_changed(collector.workers.owners.Changed.of(owners, touched.is_some()))
+    let wanted: Vec<Wanted> = []
+    for country in projects.choose(at.game)? { wanted.push(Wanted { country, standing: if at.is_forced { [] } else { projects.standing(country.id, touched) } }) }
+    read_all(at.game, move wanted)
+}
+
+/// Pushes the countries that the hooks have told of. `.None` when nobody vouches for the others.
+priv fn Projects.look_at(projects: Projects, variables: collector.timing.Watch, mut owners: Vec<u64>) -> Option<Touched> needs { collector.timing.Marking } {
+    let look = projects.stands?
+    let parts: Vec<u64> = []
+    let stores: Vec<u64> = []
+    let resets: Vec<u64> = []
+    let is_vouched = collector.observe.changes.countries.PROJECTS.touched(look, mut owners) && variables.touched(look, mut stores)
+    if !is_vouched || !collector.observe.changes.countries.PROJECT_PARTS.touched(look, mut parts) || !collector.observe.changes.countries.COUNTRY_RESETS.touched(look, mut resets) { return .None }
+    let touched = Touched { projects: Set.new(), stores: Set.new(), resets: Set.new() }
+    for project in parts { let _ = touched.projects.insert(project) }
+    for country in resets { let _ = touched.resets.insert(country) }
+    // Most stores belong to the world, a country or a state.
+    for store in stores {
+        let .Some(country) = projects.stores.lookup(store) else { continue }
+        let _ = touched.stores.insert(store)
+        owners.push(country.to_u64())
+    }
+    .Some(touched)
+}
+
+/// The countries that are read in this hour.
+priv fn Projects.choose(mut projects: Projects, game: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let numbers = numbers_by_slot(countries.arrays()[1])?
+    let chosen: Vec<engine.memory.Country> = []
+    let is_any = false
+    let next: u64 = 0
+    for slot in 1..countries.count() {
+        while next < numbers.len() && numbers[next].0 < slot { next += 1 }
+        let first = next
+        while next < numbers.len() && numbers[next].0 == slot { next += 1 }
+        let .Some(country) = countries.at(slot)? else { continue }
+        is_any = true
+        if projects.is_wanted(country, numbers[first..next]) { chosen.push(country) }
+    }
+    if !is_any { fail engine.memory.Refused { why: "project country roster contains no countries" } }
+    projects.selection.finish(mut projects.prints, true)
+    chosen
+}
+/// So many of the game's links are read at once.
+priv const LINKS: u64 = 1024
+/// Every number that a country is known by, with the slot that it leads to, in the order of the slots.
+priv fn numbers_by_slot(links: engine.memory.List) -> Vec<(u32, u32)> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let numbers: Vec<(u32, u32)> = []
+    let page = Vec.zeroed_u8(LINKS * 4)
+    let count = links.count.to_u64()
+    let first: u64 = 0
+    while first < count {
+        let some = std.num.min(count - first, LINKS)
+        if !engine.memory.read_bytes(links.data + first * 4, mut page[..some * 4]) { fail engine.memory.Refused { why: "country link table unreadable" } }
+        for i in 0..some {
+            let slot = std.bytes.load_u32_le(page, i * 4)
+            if slot != 0 && first + i != 0 { numbers.push((slot, (first + i).to_u32())) }
+        }
+        first += some
+    }
+    numbers.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    numbers
+}
+/// A country is read when that is due for any of its numbers, and then all of them count as read.
+priv fn Projects.is_wanted(mut projects: Projects, country: engine.memory.Country, numbers: [(u32, u32)]) -> bool needs { engine.memory.Memory } {
+    let drifts: Option<bool> = .None
+    projects.scan(country.id, country.pointer, mut drifts)
+    for (_, number) in numbers { projects.scan(number, country.pointer, mut drifts) }
+    if !projects.selection.contains(country.id) && !numbers.any({ one => projects.selection.contains(one.1) }) { return false }
+    projects.selection.select(country.id)
+    for (_, number) in numbers { projects.selection.select(number) }
+    true
+}
+/// `drifts` is what the country itself says, once it was asked.
+priv fn Projects.scan(mut projects: Projects, number: u32, country: u64, mut drifts: Option<bool>) needs { engine.memory.Memory } {
+    projects.selection.scan_lazily(mut projects.prints, number) { =>
+        let is_drifting = drifts ?? collector.observe.changes.countries.drifts(country)
+        drifts = .Some(is_drifting)
+        is_drifting
+    }
+}
+
+/// Where the country stands or would stand.
+priv fn Projects.place(projects: Projects, country: u32) -> u64 { std.slice.partition_point(projects.countries) { one => one.country < country } }
+priv fn Projects.standing(projects: Projects, country: u32, touched: Option<Touched>) -> Vec<Standing> {
+    let .Some(marks) = touched else { return [] }
+    let place = projects.place(country)
+    if place == projects.countries.len() || projects.countries[place].country != country || marks.resets.contains(country.to_u64()) { return [] }
+    let standing: Vec<Standing> = []
+    for project in projects.countries[place].projects {
+        if marks.resets.contains(project.row.owner.to_u64()) { continue }
+        let address = project.row.source_pointer
+        let has_reward = !(project.reward is .Unknown) && !marks.projects.contains(address)
+        let has_variables = project.variables.is_some() && !marks.stores.contains(store_of(address))
+        standing.push(Standing { key: project.row.key(), address, iterations: project.row.state.iterations, has_reward, has_variables })
+    }
+    standing
+}
+
+/// The projects that differ, and what the countries have finished whose list differs. Either table may be unavailable while the other is told.
+pub fn Projects.tell(mut projects: Projects, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ProjectTables {
+    let moment = stretch.at(.Projects, at.hour)
+    let past_moment = stretch.at(.ProjectHistory, at.hour)
+    let found = std.mem.replace(mut projects.found, Part.refused(NOT_READ))
+    let Part { countries, failure, project_failure, history_failure, .. } = move found
+    if failure is .Some(why) {
+        projects.forget()
+        return ProjectTables { projects: projects.projects.missed(.Projects, moment, at.is_forced, why), history: projects.history.missed(.ProjectHistory, past_moment, at.is_forced, why) }
+    }
+    let changes: Changes<record.tables.domains.projects.ProjectRow> = Changes.new(!projects.projects.stands(moment) || project_failure.is_some())
+    let past: Changes<record.tables.domains.projects.ProjectHistoryRow> = Changes.new(!projects.history.stands(past_moment) || history_failure.is_some())
+    projects.drop_gone(mut changes, mut past)
+    for country in move countries { projects.take_over(move country, mut changes, mut past) }
+    // What is known of a table that failed is worth nothing, so the next hour reads everything.
+    projects.told = if project_failure.is_some() || history_failure.is_some() { .None } else { .Some(at.look) }
+    let is_whole = (changes.is_idle, past.is_idle)
+    let Changes { covers, rows, kept, .. } = move changes
+    let Changes { covers: past_covers, rows: past_rows, .. } = move past
+    let told = if project_failure is .Some(why) {
+        projects.projects.missed(.Projects, moment, at.is_forced, why)
+    } else if is_whole.0 {
+        projects.tell_all(moment)
+    } else {
+        projects.projects.tell_masked(moment, covers, move rows, move kept)
+    }
+    let past_told = if history_failure is .Some(why) {
+        projects.history.missed(.ProjectHistory, past_moment, at.is_forced, why)
+    } else if is_whole.1 {
+        projects.tell_all_history(past_moment)
+    } else {
+        projects.history.tell(past_moment, past_covers, move past_rows)
+    }
+    ProjectTables { projects: move told, history: move past_told }
+}
+priv fn Projects.tell_all(mut projects: Projects, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.projects.ProjectRow> {
+    let rows: Vec<record.tables.domains.projects.ProjectRow> = []
+    for country in projects.countries { for project in country.projects { rows.push(project.to_row(true)) } }
+    let count = rows.len()
+    projects.projects.tell_whole(moment, .Rows(count), move rows)
+}
+priv fn Projects.tell_all_history(mut projects: Projects, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.projects.ProjectHistoryRow> {
+    let rows: Vec<record.tables.domains.projects.ProjectHistoryRow> = []
+    for country in projects.countries { for row in country.history { rows.push(history_row(row)) } }
+    let count = rows.len()
+    projects.history.tell_whole(moment, .Rows(count), move rows)
+}
+
+/// Forgets the countries that aren't there any more.
+priv fn Projects.drop_gone(mut projects: Projects, mut changes: Changes<record.tables.domains.projects.ProjectRow>, mut past: Changes<record.tables.domains.projects.ProjectHistoryRow>) {
+    let place: u64 = 0
+    while place < projects.countries.len() {
+        if projects.selection.is_there(projects.countries[place].country) {
+            place += 1
+            continue
+        }
+        for project in projects.countries[place].projects { changes.drop_project(project.row) }
+        past.push_history(projects.countries[place].history, [])
+        let _ = projects.countries.try_remove(place)
+    }
+}
+/// Puts what was read of a country in the place of what was known of it.
+priv fn Projects.take_over(mut projects: Projects, move read: ReadCountry, mut changes: Changes<record.tables.domains.projects.ProjectRow>, mut past: Changes<record.tables.domains.projects.ProjectHistoryRow>) {
+    let ReadCountry { country, projects: now, history } = move read
+    let place = projects.place(country)
+    if place == projects.countries.len() || projects.countries[place].country != country { projects.countries.insert(place, KnownCountry { country, projects: [], history: [] }) catch { std.NotFound {} => return } }
+    past.push_history(projects.countries[place].history, history)
+    projects.countries[place].history = move history
+    let old = std.mem.take(mut projects.countries[place].projects)
+    let known: Vec<KnownProject> = Vec.with_capacity(now.len())
+    let next: u64 = 0
+    for one in move now {
+        let ReadProject { row, reward, variables } = move one
+        while next < old.len() && old[next].row.key() < row.key() {
+            changes.drop_project(old[next].row)
+            next += 1
+        }
+        let has_old = next < old.len() && old[next].row.key() == row.key()
+        if !has_old || old[next].row.source_pointer != row.source_pointer { projects.stores.insert(store_of(row.source_pointer), country) }
+        let kept: u64 = 0
+        let project = KnownProject { row, reward: reward ?? .Unknown, variables: .None }
+        if has_old {
+            if reward.is_none() { project.reward = old[next].reward }
+            let is_same = project.reward == old[next].reward
+            match move variables {
+                .Kept => project.variables = std.mem.replace(mut old[next].variables, .None)
+                .Unknown => is_same = is_same && old[next].variables.is_none()
+                .Read(new) => {
+                    project.variables = .Some(move new)
+                    is_same = is_same && project.variables == old[next].variables
+                }
+            }
+            kept = kept_of(old[next].row, row, is_same)
+            next += 1
+        } else if move variables is .Read(new) { project.variables = .Some(move new) }
+        if kept != ALL_COLUMNS { changes.push_project(project, kept) }
+        known.push(move project)
+    }
+    while next < old.len() {
+        changes.drop_project(old[next].row)
+        next += 1
+    }
+    projects.countries[place].projects = move known
+}
+
+pub fn Projects.settled(mut projects: Projects) { projects.stands = projects.told }
+pub fn Projects.forget(mut projects: Projects) {
+    projects.projects.forget()
+    projects.history.forget()
+    projects.countries.clear()
+    projects.stores.clear()
+    projects.prints.forget()
+    projects.stands = .None
+    projects.told = .None
+    projects.found = Part.refused(NOT_READ)
+}
+/// Whose rows the last hour told, for `SliceReads`: also every other number that a country is known by. It is right between `tell` and the next `read`.
+pub fn Projects.selection(projects: Projects) -> view collector.workers.owners.Selection from { projects } { projects.selection }

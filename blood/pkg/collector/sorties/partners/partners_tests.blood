@@ -1,0 +1,57 @@
+namespace collector.sorties.partners
+
+/// Where the diplomacy of a country lies, and the lists of all.
+priv fn diplomacy_of(slot: u32) -> u64 { 0x300_0000 + slot.to_u64() * 0x1000 }
+priv const LISTS: u64 = 0x400_0000
+/// Countries 1 and 2. `lists` are the lenders, allies and enemies of each.
+priv fn world(lists: [[u32; 2]; 2]) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(3, 0x1500)
+    for i in 0u32..2 {
+        let (country, status) = (collector.sorties.country_at(i + 1), diplomacy_of(i + 1))
+        let own = lists[i]
+        made.u64(country + engine.country.Country.DIPLOMACY_STATUS.offset, status)
+        made.object(status, 0x400, engine.parts.DiplomacyStatus.VTABLE_RVA)
+        made.numbers(country + 0x1410, LISTS + i.to_u64() * 0x100, [own[0]])
+        made.numbers(status + engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset, LISTS + i.to_u64() * 0x100 + 0x40, [own[1], own[1] + 1])
+    }
+    made
+}
+priv fn hour(mut partners: Partners, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let at = collector.observe.events.market.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { partners.read(at) }
+    let told = partners.tell(at, collector.sorties.since(26))
+    if told is .Unavailable(_) { partners.forget() } else { partners.settled() }
+    told
+}
+priv fn row(country: u32, kind: u8, ordinal: u32, other: u32) -> record.tables.domains.air.AirCountryRelationRow { record.tables.domains.air.AirCountryRelationRow { country, kind, ordinal, other } }
+
+test "a country's lists are read again when somebody touched them, and only its own" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.AirPartners).to_u32(), 64) != 0
+        let partners = Partners.new()
+        let first = hour(mut partners, world([[2, 7], [1, 5]]), 26, collector.timing.Marking.look())
+        assert first == .Whole([row(1, 0, 0, 2), row(1, 2, 0, 7), row(1, 2, 1, 8), row(2, 0, 0, 1), row(2, 2, 0, 5), row(2, 2, 1, 6)])
+        assert partners.selection().read_owners() == [1u32, 2]
+        // Hour 27 is nobody's turn, and what nobody touched isn't looked at.
+        assert hour(mut partners, world([[2, 9], [2, 5]]), 27, collector.timing.Marking.look()) == .Same { on: 26 }
+        assert partners.selection().read_owners().is_empty()
+        LINKS.touch_also(diplomacy_of(1))
+        assert hour(mut partners, world([[2, 9], [2, 5]]), 28, collector.timing.Marking.look()) == .Changed { on: 27, rows: [row(1, 0, 0, 2), row(1, 2, 0, 9), row(1, 2, 1, 10)], gone: [], kept: [] }
+        assert partners.selection().read_owners() == [1u32]
+        // At its turn a country counts as looked at, for the hooks vouch for it. No row is told again.
+        assert hour(mut partners, world([[2, 9], [2, 5]]), 49, collector.timing.Marking.look()) == .Same { on: 28 }
+        assert partners.selection().read_owners() == [1u32]
+        // Country 2 is gone from the list.
+        let alone = world([[2, 9], [2, 5]])
+        alone.u64(collector.sorties.GAME + 0x8000 + 16, 0)
+        assert hour(mut partners, alone, 51, collector.timing.Marking.look()) is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 3
+        LINKS.touch_also(collector.sorties.country_at(1))
+        let torn = world([[2, 9], [2, 5]])
+        torn.u64(diplomacy_of(1), 0)
+        assert collector.sorties.why_of(hour(mut partners, torn, 52, collector.timing.Marking.look())) == "air participant diplomacy status mismatched"
+        assert hour(mut partners, world([[2, 9], [2, 5]]), 53, collector.timing.Marking.look()) is .Whole(_)
+        LINKS.close()
+    }
+}

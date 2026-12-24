@@ -1,0 +1,162 @@
+namespace collector.naval.history
+
+priv const HOUR: collector.observe.changes.HourOfEvents = collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked: true }
+priv fn event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.NavalResultNew).to_u32(), thread: 1, fields, world: 1 } }
+priv fn born(number: u64, pointer: u64, is_transient: bool) -> collector.core.Event { event(number, [BORN | bit(is_transient, IS_TRANSIENT) | 100 << 32, pointer, 0, 0, 0, 0]) }
+priv fn made(number: u64, pointer: u64, says: u64) -> collector.core.Event { event(number, [MADE | says | 100 << 32, 70 + number, 90 + number, pointer, 0, 0]) }
+priv fn row(id: u64, number: u64, merged: bool, transient: bool, combat_created_hour: Option<i32>) -> record.tables.domains.weather.NavalResultSourceRow {
+    record.tables.domains.weather.NavalResultSourceRow { id, game_hour: 100, result: 70 + number, combat: 90 + number, merged, transient, combat_created_hour }
+}
+
+test "a result knows its battle, and one that was over at once knows when it was born" {
+    provide { collector.memory.Keeping, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        let sources = Sources.new(.Some(5))?
+        let events = [born(1, 0x10, true), made(2, 0x10, IS_PORT_STRIKE), made(3, 0x20, IS_REGISTERED | IS_MERGED), born(4, 0x30, false), made(5, 0x30, IS_REGISTERED)]
+        assert sources.play(events, HOUR) == .Ok([row(6, 2, false, true, .Some(100)), row(7, 3, true, false, .None), row(8, 5, false, false, .Some(100))])
+        // The frame was lost. Its events come again, and only the new one is a row.
+        events.push(made(6, 0x40, IS_REGISTERED))
+        assert sources.play(events, HOUR) == .Ok([row(9, 6, false, false, .None)])
+        assert sources.play([], HOUR) == .Ok([])
+        // An address is used again within the hour.
+        assert sources.play([born(7, 0x10, false), born(8, 0x10, true), made(9, 0x10, IS_NAVAL_STRIKE)], HOUR) == .Ok([row(10, 9, false, true, .Some(100))])
+    }
+}
+
+test "an hour that doesn't fit together isn't told, and the next one is" {
+    provide { collector.memory.Keeping, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        let number: u64 = 1
+        for (events, reason) in [
+            ([made(1, 0x10, IS_PORT_STRIKE)], "naval result sources unregistered source without transient witness")
+            ([born(2, 0x10, false), made(3, 0x10, IS_PORT_STRIKE)], "naval result sources unregistered source without transient witness")
+            ([born(4, 0x10, true), made(5, 0x10, 0)], "naval result sources unregistered source without transient witness")
+            ([born(6, 0x10, true), made(7, 0x10, IS_REGISTERED)], "naval result sources registered source has conflicting birth witness")
+        ] {
+            let sources = Sources.new(.None)?
+            assert sources.play(events, HOUR) is .Err(refusal) && refusal.why == reason
+            assert sources.play([made(10 + number, 0x20, IS_REGISTERED)], HOUR) is .Ok(rows) && rows.len() == 1 && rows[0].id == 1
+            number += 1
+        }
+        let sources = Sources.new(.None)?
+        let one = [made(1, 0x20, IS_REGISTERED)]
+        assert sources.play(one, collector.observe.changes.HourOfEvents { is_hooked: false, ..HOUR }) is .Err(refusal) && refusal.why == "naval result sources hooks unavailable (see status unhooked)"
+        assert sources.play([made(2, 0x20, IS_REGISTERED)], collector.observe.changes.HourOfEvents { is_unbroken: false, ..HOUR }) is .Err(refusal) && refusal.why == "naval result sources first/branch interval is partial"
+        // Numbers go on behind those that nobody was told of.
+        assert sources.play([made(3, 0x20, IS_REGISTERED)], HOUR) == .Ok([row(3, 3, false, false, .None)])
+    }
+    assert (try Sources.new(.Some(std.u64.MAX))) is .Err(refusal) && refusal.why == "naval result source event sequence exhausted"
+}
+
+priv const STATE: u64 = 0x20000
+priv const RESULT: u64 = 0x50000
+priv const COMBAT: u64 = 0x60000
+priv const INVALID: u64 = 0xfabc_0123_4567_89de
+/// The game has just filled a result with a strike on a port.
+priv fn strike() -> collector.naval.MadeGame {
+    let game = collector.naval.MadeGame.new()
+    game.put_64(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA.at, INVALID)
+    game.put_64(engine.world.GameState.SINGLETON_RVA.at, STATE)
+    game.put_32(STATE + engine.world.GameState.CURRENT_HOUR.offset, 100)
+    game.put_64(RESULT, engine.naval.NavalCombatResults.VTABLE_RVA.at)
+    game.put_64(RESULT + engine.naval.NavalCombatResults.HANDLE.offset, 77)
+    game.put_8(RESULT + 0x10, 1)
+    game.put_32(RESULT + engine.naval.NavalCombatResults.RESULT_HOUR.offset, 100)
+    game.put_64(COMBAT, engine.ship.NavalCombat.VTABLE_RVA.at)
+    game.put_64(COMBAT + engine.ship.NavalCombat.HANDLE.offset, INVALID)
+    game.put_8(COMBAT + 0x20, 0)
+    game.put_16(COMBAT + 0x10c, 1)
+    game
+}
+priv fn call(hook: collector.timing.Hook, caller: u64, first: u64, second: u64) -> collector.core.Call { collector.core.Call.made(hook, caller, [first, second, 0, 0, 0, 0, 0, 0]) }
+test "from the hooks to the row" {
+    let callers = engine.naval.NavalResultSources.CONSTRUCTOR_CALLERS
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(strike().image()) } {
+        assert hear(.Constructor, call(.NavalCombatConstructor, callers[7].at, COMBAT, 0)) && collector.observe.events.notes.Told.taken().is_empty()
+        assert hear(.Constructor, call(.NavalCombatConstructor, callers[4].at, COMBAT, 0)) && hear(.New, call(.NavalResultNew, 0, RESULT, COMBAT))
+        let told = collector.observe.events.notes.Told.taken()
+        let sources = Sources.new(.None)?
+        assert sources.play([event(i + 1, told[i]) for i in 0..told.len()], HOUR) == .Ok([record.tables.domains.weather.NavalResultSourceRow { id: 1, game_hour: 100, result: 77, combat: INVALID, merged: false, transient: true, combat_created_hour: .Some(100) }])
+        // Somebody else makes a battle, and a result is none.
+        for (spot, one, reason) in [
+            (Spot.Constructor, call(.NavalCombatConstructor, 5, COMBAT, 0), "naval result sources unknown constructor caller"), (Spot.Merge, call(.NavalResultMerge, 0, COMBAT, COMBAT), "naval source object identity mismatch")
+        ] {
+            assert hear(spot, one)
+            let refusals = collector.observe.events.notes.Told.taken()
+            let others = Sources.new(.None)?
+            assert others.play([event(1, refusals[0])], HOUR) is .Err(refusal) && refusal.why == reason && others.texts.len() == 1
+            for text in others.texts { collector.memory.let_go(text) }
+        }
+    }
+}
+
+priv const SHIP: u64 = 0x70000
+/// Three results. The second one's headquarters has a leader whom nobody finds.
+priv fn results() -> collector.naval.MadeGame {
+    let game = collector.naval.MadeGame.new()
+    let places = [0x30000u64, 0x31000, 0x32000]
+    game.pointers(0x10000 + engine.world.GameState.NAVAL_COMBAT_RESULTS.offset, 0x40000, places)
+    for i in 0u64..3 {
+        game.zeros(places[i], 0x180)
+        game.put_64(places[i], engine.naval.NavalCombatResults.VTABLE_RVA.at)
+        game.put_64(places[i] + engine.naval.NavalCombatResults.HANDLE.offset, i + 1)
+        for side in [engine.naval.NavalCombatResults.FIRST_SIDE.offset, engine.naval.NavalCombatResults.SECOND_SIDE.offset] { game.put_64(places[i] + side, engine.naval.NavalCombatResultSide.VTABLE_RVA.at) }
+    }
+    game.put_64(places[1] + engine.naval.NavalCombatResults.SECOND_SIDE.offset + 0x58, 5u64 << 32 | 4713)
+    game.zeros(SHIP, 0x130)
+    game.put_64(SHIP, engine.naval.NavalCombatShipEntry.VTABLE_RVA.at)
+    game.put_64(SHIP + engine.naval.NavalCombatShipEntry.HANDLE.offset, 9)
+    for (offset, text) in [(0x40u64, "Hood"), (0x60, "Battlecruiser"), (0x80, "ship"), (0xa0, "Bismarck")] { game.text(SHIP + offset, text) }
+    game.pointers(places[0] + engine.naval.NavalCombatResults.FIRST_SIDE.offset + 0x20, 0x41000, [SHIP])
+    game
+}
+priv fn hour(mut history: History, game: collector.naval.MadeGame, number: i32) -> Tables needs { std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.naval.made_hour(number, 1)
+    provide { engine.memory.Memory.Recorded(game.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping } {
+        history.read(at, [], HOUR, mut times)
+        let tables = history.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+        history.settled()
+        tables
+    }
+}
+test "a result whose headquarters can't be read goes alone, and one that is as it was isn't told again" {
+    provide { std.sys.Clock.Live } {
+        let history = History.new(.None, .Full)?
+        let game = results()
+        let first = hour(mut history, game, 1)
+        assert first.details is .Whole(rows) && rows.len() == 2 && rows[0].result == 1 && rows[1].result == 3 && rows[0].sides[0].ships.len() == 1 && rows[0].sides[0].ships[0].sunk_by == std.bytes.of_str("Bismarck")
+        assert first.members is .Whole(rows) && rows.len() == 1 && first.sources == .Whole([]) && first.supremacy == .NotRead && first.sunk_ships == .NotRead
+        assert hour(mut history, game, 2).details == .Same { on: 1 }
+        game.put_64(SHIP + 0x30, 50_000)
+        assert hour(mut history, game, 3).details is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].sides[0].ships[0].strength_ratio == 50_000 && gone.is_empty()
+        // Something else that can't be read costs the table, and the next hour tells it whole.
+        game.put_64(SHIP, 0)
+        assert hour(mut history, game, 4).details is .Unavailable(_)
+        game.put_64(SHIP, engine.naval.NavalCombatShipEntry.VTABLE_RVA.at)
+        assert hour(mut history, game, 5).details is .Whole(rows) && rows.len() == 2
+        let map = History.new(.None, .Map)?
+        assert hour(mut map, game, 19).sources == .NotRead && hour(mut map, game, 43).sunk_ships == .NotRead
+    }
+}
+
+test "the ships that were sunk are one row, made when it differs" {
+    let history = History.new(.None, .Full)?
+    history.ship_names = std.bytes.of_str("HoodBismarck")
+    let hood = engine.memory.Span { start: 0, length: 4 }
+    let bismarck = engine.memory.Span { start: 4, length: 8 }
+    let none = engine.memory.Span { start: 0, length: 0 }
+    history.ships = Found {
+        rows: [engine.naval.SunkShipInfoRecord {
+            ship_name: hood, attribution_name: bismarck, class_name: none, attribution_class_name: none, victim_country: 2, attacker_country: 1, sink_hour: 50, class_token: 7, attribution_class_token: 0, attribution_class_present: 0
+            model_level: 1, victim_equipment_variant: 0, damage_source_reference: 0, province: 11, province_present: 1, battle: 0, cause_record: 0, assisted_kill: 0
+        }], went: .Some(.Rows(1))
+    }
+    let stretch = collector.projection.Stretch.from_hour(1, 1)
+    let times = collector.timing.TableTimes.new()
+    provide { std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert history.tell(collector.naval.made_hour(19, 1), stretch, mut times).sunk_ships is .Whole(rows) && rows.len() == 1 && rows[0].entries.len() == 1 && rows[0].entries[0].attribution_name == std.bytes.of_str("Bismarck")
+        assert history.tell(collector.naval.made_hour(43, 1), stretch, mut times).sunk_ships == .Same { on: 19 }
+        history.ships.rows[0].province = 12
+        assert history.tell(collector.naval.made_hour(67, 1), stretch, mut times).sunk_ships is .Changed { rows, .. } && rows[0].entries[0].province == 12
+        assert history.missed(collector.naval.made_hour(91, 1), stretch, "no world").sunk_ships == .Unavailable("no world")
+    }
+}

@@ -1,0 +1,158 @@
+/// What decides whether a country may start a raid.
+namespace collector.projects.raids
+
+pub struct RaidLaunchTables {
+    pub countries: collector.projection.Told<record.tables.domains.projects.RaidCountryInputRow>
+    pub stockpiles: collector.projection.Told<record.tables.domains.economy.StockpileArchetypeRow>
+    pub air_sites: collector.projection.Told<record.tables.domains.projects.RaidAirSiteRow>
+    pub aces: collector.projection.Told<record.tables.domains.projects.AceRangeInputRow>
+    pub command_power: collector.projection.Told<record.tables.domains.politics.CountryCommandPowerRow>
+}
+/// What decides whether a country may start a raid.
+///
+/// **What vouches.** For the air sites of a country `collector.observe.changes.raids.AIR_SITES`, by its number. For which kinds of equipment are aircraft, `content`. The rest is read whole.
+///
+/// **What it costs an hour.** One walk over the countries, their stockpiles and their aces, and the sites of the countries that were touched.
+pub struct RaidLaunch {
+    priv countries: collector.projection.Rows<record.tables.domains.projects.RaidCountryInputRow>
+    priv stockpiles: collector.projection.Rows<record.tables.domains.economy.StockpileArchetypeRow>
+    priv aces: collector.projection.Rows<record.tables.domains.projects.AceRangeInputRow>
+    priv command_power: collector.projection.Rows<record.tables.domains.politics.CountryCommandPowerRow>
+    priv air_sites: collector.sorties.Part
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    /// Which kinds of equipment are aircraft, and the look since which nobody has changed the kinds.
+    priv planes: engine.air.VolunteerAir
+    priv planes_since: Option<u32>
+    /// The look of the last frame that was staged, and that of the rows that were told last.
+    priv stands: Option<u32>
+    priv told: Option<u32>
+    priv found: engine.air.RaidLaunchInputsRows
+    priv walk: Option<engine.air.RaidLaunchInputsWalk>
+    pub withheld: collector.memory.Withheld
+}
+pub fn RaidLaunch.new() -> RaidLaunch {
+    RaidLaunch {
+        countries: collector.projection.Rows.new(), stockpiles: collector.projection.Rows.new(), aces: collector.projection.Rows.new(), command_power: collector.projection.Rows.new(), air_sites: collector.sorties.Part.new()
+        selection: collector.workers.owners.Selection.hooked(0, false), prints: collector.workers.owners.Prints.new(), planes: engine.air.VolunteerAir.new(), planes_since: .None, stands: .None, told: .None
+        found: engine.air.RaidLaunchInputsRows {}, walk: .None, withheld: collector.memory.Withheld.nothing()
+    }
+}
+/// `content` tells whether the kinds of equipment that the game knows were changed, with one key (`collector.designs.subunits.EQUIPMENT_CONTENT`). When it can't vouch for them they are looked at again.
+pub fn RaidLaunch.read(mut launch: RaidLaunch, at: collector.observe.events.market.At, content: collector.timing.Watch) needs { collector.core.Reading } {
+    let table: record.tables.Table = .RaidCountryInputs
+    launch.walk = .None
+    launch.selection = collector.workers.owners.Selection.hooked(at.hour, at.is_forced || launch.air_sites.wants_all())
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    launch.choose(at.game)
+    let since = launch.planes_since ?? at.look
+    if !content.is_quiet(since) { since = at.look }
+    launch.planes_since = .Some(since)
+    // Behind the gate nobody changes a kind of equipment, so they are known in any case.
+    let planes = std.mem.replace(mut launch.planes, engine.air.VolunteerAir.new())
+    planes.prepare(.Some((at.world, since.to_u64(), 0)))
+    let found = engine.air.RaidLaunchInputsRows {}
+    let withheld = std.mem.replace(mut launch.withheld, collector.memory.Withheld.nothing())
+    let walk = withheld.reading(table) { => engine.air.RaidLaunchInputs.walk(at.game, engine.world.DefinitionMemo.try_with_capacity(32), { slot => launch.selection.contains(slot) }, mut found, mut planes) }
+    launch.walk = .Some(move walk)
+    launch.withheld = move withheld
+    launch.planes = move planes
+    launch.found = move found
+    launch.told = .Some(at.look)
+}
+/// Whose air sites are read: of new countries, and of those that the hooks have told of. Everybody's when somebody can't be named.
+priv fn RaidLaunch.choose(mut launch: RaidLaunch, game: u64) needs { engine.memory.Game, collector.timing.Marking } {
+    let numbers: Vec<u64> = []
+    let is_certified = if launch.stands is .Some(look) { collector.observe.changes.raids.AIR_SITES.touched(look, mut numbers) } else { false }
+    let is_complete = false
+    if (try engine.country.CountryReader.new(game)) is .Ok(countries) {
+        is_complete = true
+        for slot in 1..countries.count() {
+            let found = try countries.at(slot)
+            if found is .Err(_) { is_complete = false }
+            if found is .Ok(.Some(_)) { launch.selection.scan(mut launch.prints, slot, .Some(0)) }
+        }
+        for number in numbers {
+            let country: Option<engine.memory.Country> = if number > std.u32.MAX.to_u64() { .None } else { (try countries.resolve(number.to_u32())).ok() }
+            if country is .Some(one) { launch.selection.mark(one.canonical_slot) } else { is_certified = false }
+        }
+    }
+    launch.selection.finish(mut launch.prints, is_complete)
+    if !is_certified { launch.selection.mark_changed(collector.workers.owners.Changed.of([], false)) }
+}
+pub fn RaidLaunch.tell(mut launch: RaidLaunch, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidLaunchTables {
+    let ended = std.mem.replace(mut launch.walk, .None)
+    let .Some(walk) = ended else { return RaidLaunchTables { countries: .NotRead, stockpiles: .NotRead, air_sites: .NotRead, aces: .NotRead, command_power: .NotRead } }
+    let found = std.mem.replace(mut launch.found, engine.air.RaidLaunchInputsRows {})
+    let air_sites = launch.tell_sites(at, stretch, walk.sites, found.sites)
+    RaidLaunchTables {
+        countries: collector.projects.tell_each(mut launch.countries, .RaidCountryInputs, at, stretch, walk.countries, found.countries) { one => input_row(one, found.reservations) }
+        stockpiles: collector.projects.tell_each(mut launch.stockpiles, .StockpileArchetypes, at, stretch, walk.archetypes, found.archetypes) { one => record.tables.domains.economy.StockpileArchetypeRow { canonical_slot: one.canonical_slot, archetype: one.archetype, units: one.units } }
+        air_sites
+        aces: collector.projects.tell_each(mut launch.aces, .AceRangeInputs, at, stretch, walk.aces, found.aces) { one => ace_row(one) }
+        command_power: collector.projects.tell_each(mut launch.command_power, .CountryCommandPower, at, stretch, walk.command_power, found.command_power) { one => power_row(one) }
+    }
+}
+priv fn RaidLaunch.tell_sites(mut launch: RaidLaunch, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, sites: [engine.air.SiteRow]) -> collector.projection.Told<record.tables.domains.projects.RaidAirSiteRow> {
+    if outcome is .Unavailable(why) { return launch.air_sites.missed(.RaidAirSites, at, stretch, why) }
+    let rows: Vec<record.tables.domains.projects.RaidAirSiteRow> = Vec.with_capacity(sites.len())
+    for one in sites { rows.push(record.tables.domains.projects.RaidAirSiteRow { canonical_slot: one.canonical_slot, ordinal: one.ordinal, list: one.list, base: one.base, container_capacity_raw: one.container_capacity_raw }) }
+    let covers = launch.air_sites.covers<record.tables.domains.projects.RaidAirSiteRow>(launch.selection)
+    launch.air_sites.tell(.RaidAirSites, at, stretch, covers, move rows)
+}
+pub fn RaidLaunch.settled(mut launch: RaidLaunch) { launch.stands = launch.told }
+pub fn RaidLaunch.forget(mut launch: RaidLaunch) {
+    launch.countries.forget()
+    launch.stockpiles.forget()
+    launch.aces.forget()
+    launch.command_power.forget()
+    launch.air_sites.forget()
+    launch.prints.forget()
+    launch.planes_since = .None
+    launch.stands = .None
+    launch.told = .None
+}
+/// Whose air sites the last hour told, for `SliceReads`: places in the list of countries. It is right between `tell` and the next `read`.
+pub fn RaidLaunch.selection(launch: RaidLaunch) -> view collector.workers.owners.Selection from { launch } { launch.selection }
+
+/// `reservations` are those of all countries, a pair of numbers for each.
+priv fn input_row(one: engine.air.RaidLaunchInputsCountryRow, reservations: [u32]) -> record.tables.domains.projects.RaidCountryInputRow {
+    record.tables.domains.projects.RaidCountryInputRow {
+        canonical_slot: one.canonical_slot
+        air_range_factor: .Some(one.modifiers[0])
+        naval_commando_range_factor: .Some(one.modifiers[1])
+        autonomous: one.autonomous
+        convoy_reservations: reservations[one.reservations_start..one.reservations_start + one.reservations_len].to_vec()
+        volunteer_stockpile_planes: .Value(one.volunteer_stockpile_planes)
+    }
+}
+priv fn power_row(one: engine.air.CommandPowerRow) -> record.tables.domains.politics.CountryCommandPowerRow {
+    record.tables.domains.politics.CountryCommandPowerRow {
+        canonical_slot: one.canonical_slot
+        allocated_command_power_raw: one.allocated_raw
+        max_command_power: .Some(one.maximum)
+        max_command_power_factor: .Some(one.maximum_factor)
+        ace_effectiveness_factor: .Some(one.ace_effectiveness)
+        air_ace_bonuses_factor: .Some(one.ace_bonuses)
+    }
+}
+/// The three modifiers of a fight are speed, attack and defence.
+priv fn ace_row(one: engine.air.RaidLaunchInputsAceRow) -> record.tables.domains.projects.AceRangeInputRow {
+    let fight: [Option<i64>; 3] = one.combat_modifiers ?? [.None, .None, .None]
+    record.tables.domains.projects.AceRangeInputRow {
+        canonical_slot: one.canonical_slot
+        ace: one.ace
+        wing: one.wing
+        alive: one.alive
+        range: one.range
+        type_range: one.type_range
+        normalization: .Value(one.normalization)
+        fuel_modifier: .Value(one.fuel_modifier)
+        combat_modifiers_known: .Value(one.combat_modifiers.is_some())
+        speed_modifier_raw: .Value(fight[0])
+        attack_modifier_raw: .Value(fight[1])
+        defence_modifier_raw: .Value(fight[2])
+        type_speed_modifier_raw: .Value(one.type_speed_modifier_raw)
+        type_combat_flags: .Value(one.type_combat_flags)
+    }
+}

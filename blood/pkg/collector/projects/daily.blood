@@ -1,0 +1,177 @@
+/// Facilities, scientists, nuclear bombs and peace conferences: tables that are read whole, most of them once a day.
+namespace collector.projects
+
+pub struct ProgramTables {
+    pub programs: collector.projection.Told<record.tables.domains.projects.ProjectProgramRow>
+    pub breakthroughs: collector.projection.Told<record.tables.domains.projects.ProjectBreakthroughRow>
+}
+/// The facilities, and the breakthrough points of each country.
+///
+/// **What it costs.** Nothing in 23 hours of 24. In the hour in which both are due everything is read behind the gate, and the rows are made once the game goes on. Nobody vouches: it is read whole each time. Rust copies first and
+/// reads the copy afterwards; the reader does little but read, so a second pass over a copy would only cost.
+pub struct Programs {
+    priv programs: Listed<engine.projects.ProgramRow, record.tables.domains.projects.ProjectProgramRow>
+    /// The lists and names of the facilities.
+    priv parts: engine.projects.Programs
+    priv breakthroughs: Listed<engine.projects.BreakthroughProgressRow, record.tables.domains.projects.ProjectBreakthroughRow>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Programs.new() -> Programs { Programs { programs: Listed.new(), parts: engine.projects.Programs.new(), breakthroughs: Listed.new(), withheld: collector.memory.Withheld.nothing() } }
+pub fn Programs.read(mut programs: Programs, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    let parts = std.mem.replace(mut programs.parts, engine.projects.Programs.new())
+    parts.clear()
+    programs.programs.read(.ProjectPrograms, at, mut programs.withheld) { mut rows => try read_programs(at.game, mut parts, mut rows) }
+    programs.parts = move parts
+    programs.breakthroughs.read(.ProjectBreakthroughs, at, mut programs.withheld) { mut rows => try engine.projects.BreakthroughProgress.walk(at.game, mut rows) }
+}
+priv fn read_programs(game: u64, mut parts: engine.projects.Programs, mut rows: Vec<engine.projects.ProgramRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.projects.Program.walk(game, mut parts)?
+    rows.append_copy(parts.rows)
+}
+pub fn Programs.tell(mut programs: Programs, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ProgramTables {
+    let parts = std.mem.replace(mut programs.parts, engine.projects.Programs.new())
+    let facilities = programs.programs.tell(.ProjectPrograms, at, stretch) { row => program_row(row, parts) }
+    programs.parts = move parts
+    let points = programs.breakthroughs.tell(.ProjectBreakthroughs, at, stretch) { row => record.tables.domains.projects.ProjectBreakthroughRow { owner: row.owner, specialization: row.specialization, points: row.points } }
+    ProgramTables { programs: move facilities, breakthroughs: move points }
+}
+pub fn Programs.settled(mut _programs: Programs) { }
+pub fn Programs.forget(mut programs: Programs) {
+    programs.programs.forget()
+    programs.breakthroughs.forget()
+}
+priv fn program_row(row: engine.projects.ProgramRow, parts: engine.projects.Programs) -> record.tables.domains.projects.ProjectProgramRow {
+    let assignments: Option<Vec<record.tables.domains.projects.ProjectScientistAssignment>> = .None
+    if row.assignments is .Some(span) {
+        assignments = .Some([record.tables.domains.projects.ProjectScientistAssignment { scientist: one.scientist, target: one.target, current: one.current, timed: one.timed } for one in parts.assignments[span.start..span.start + span.length]])
+    }
+    let facility: Option<Vec<record.tables.domains.projects.ProjectFacilityOperand>> = .None
+    if row.details is .Some(span) {
+        let operands: Vec<record.tables.domains.projects.ProjectFacilityOperand> = Vec.with_capacity(span.length)
+        for one in parts.details[span.start..span.start + span.length] {
+            operands.push(record.tables.domains.projects.ProjectFacilityOperand { kind: one.kind, scientist: one.scientist, token: one.token, key: one.key, ordinal: one.ordinal, assignment: one.assignment, raw: one.raw })
+        }
+        facility = .Some(move operands)
+    }
+    record.tables.domains.projects.ProjectProgramRow {
+        id: row.id
+        owner: row.owner
+        province: row.province
+        active_project: row.active_project
+        scientist: row.scientist
+        unread_rewards: row.unread_rewards
+        building: parts.names[row.building.start..row.building.start + row.building.length].to_vec()
+        assignments: .Value(move assignments)
+        facility: .Value(move facility)
+    }
+}
+
+pub struct ScientistTables {
+    pub scientists: collector.projection.Told<record.tables.domains.intelligence.ScientistRow>
+    pub skills: collector.projection.Told<record.tables.domains.intelligence.ScientistSkillRow>
+    /// Injuries, and the condition that shows a scientist: once a day.
+    pub daily: collector.projection.Told<record.tables.domains.intelligence.ScientistDailyRow>
+}
+/// The scientists that each country can choose from.
+///
+/// **What it costs an hour.** One walk over the scientists of all countries and their skills, as in Rust: their experience grows by itself, and no hook tells of it.
+pub struct Scientists {
+    priv scientists: collector.projection.Rows<record.tables.domains.intelligence.ScientistRow>
+    priv skills: collector.projection.Rows<record.tables.domains.intelligence.ScientistSkillRow>
+    priv daily: collector.projection.Rows<record.tables.domains.intelligence.ScientistDailyRow>
+    priv found: engine.projects.ScientistRosterTables
+    /// Whether it was the hour of the two tables, and of the third one.
+    priv is_read: bool
+    priv is_daily: bool
+    priv failure: Option<str>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Scientists.new() -> Scientists {
+    Scientists {
+        scientists: collector.projection.Rows.new(), skills: collector.projection.Rows.new(), daily: collector.projection.Rows.new(), found: engine.projects.ScientistRosterTables.new()
+        is_read: false, is_daily: false, failure: .None, withheld: collector.memory.Withheld.nothing()
+    }
+}
+pub fn Scientists.read(mut scientists: Scientists, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    let table: record.tables.Table = .Scientists
+    let daily: record.tables.Table = .ScientistDaily
+    scientists.found.clear()
+    scientists.failure = .None
+    scientists.is_read = table.should_walk(at.hour, at.is_forced)
+    scientists.is_daily = scientists.is_read && daily.should_walk(at.hour, at.is_forced)
+    if !scientists.is_read { return }
+    let found = std.mem.replace(mut scientists.found, engine.projects.ScientistRosterTables.new())
+    let with_injury = scientists.is_daily
+    let read = try scientists.withheld.reading(table) { => engine.projects.ScientistRoster.walk(at.game, with_injury, mut found)? }
+    if read is .Err(refused) { scientists.failure = .Some(refused.why.clone()) }
+    scientists.found = move found
+}
+pub fn Scientists.tell(mut scientists: Scientists, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ScientistTables {
+    let (is_read, is_daily) = (scientists.is_read, scientists.is_daily)
+    scientists.is_read = false
+    scientists.is_daily = false
+    let moment = stretch.at(.Scientists, at.hour)
+    let skill_moment = stretch.at(.ScientistSkills, at.hour)
+    let daily_moment = stretch.at(.ScientistDaily, at.hour)
+    if !is_read { return ScientistTables { scientists: .NotRead, skills: .NotRead, daily: .NotRead } }
+    let failure = std.mem.replace(mut scientists.failure, .None)
+    if failure is .Some(why) {
+        return ScientistTables {
+            scientists: scientists.scientists.missed(.Scientists, moment, at.is_forced, why)
+            skills: scientists.skills.missed(.ScientistSkills, skill_moment, at.is_forced, why)
+            daily: scientists.daily.missed(.ScientistDaily, daily_moment, at.is_forced, why)
+        }
+    }
+    let rows: Vec<record.tables.domains.intelligence.ScientistRow> = Vec.with_capacity(scientists.found.scientists.len())
+    for one in scientists.found.scientists { rows.push(record.tables.domains.intelligence.ScientistRow { character: one.character, country: one.country, ordinal: one.ordinal, trait_count: one.trait_count, skill_count: one.skill_count, active: .Value(one.active) }) }
+    let skills: Vec<record.tables.domains.intelligence.ScientistSkillRow> = Vec.with_capacity(scientists.found.skills.len())
+    for one in scientists.found.skills { skills.push(record.tables.domains.intelligence.ScientistSkillRow { character: one.character, ordinal: one.ordinal, token: one.token, level: one.level, experience_raw: one.experience_raw }) }
+    let daily: collector.projection.Told<record.tables.domains.intelligence.ScientistDailyRow> = .NotRead
+    if is_daily {
+        let states: Vec<record.tables.domains.intelligence.ScientistDailyRow> = [daily_row(one, scientists.found.names) for one in scientists.found.scientists]
+        let count = states.len()
+        daily = scientists.daily.tell(daily_moment, .Rows(count), move states)
+    }
+    let (count, skill_count) = (rows.len(), skills.len())
+    ScientistTables { scientists: scientists.scientists.tell(moment, .Rows(count), move rows), skills: scientists.skills.tell(skill_moment, .Rows(skill_count), move skills), daily: move daily }
+}
+pub fn Scientists.settled(mut _scientists: Scientists) { }
+pub fn Scientists.forget(mut scientists: Scientists) {
+    scientists.scientists.forget()
+    scientists.skills.forget()
+    scientists.daily.forget()
+}
+/// The file of the condition that shows him lies in `names`.
+priv fn daily_row(one: engine.projects.ScientistRosterRow, names: [u8]) -> record.tables.domains.intelligence.ScientistDailyRow {
+    let origin: Option<record.tables.domains.intelligence.ScientistTemplateOrigin> = .None
+    if one.template_origin is .Some((start, length, line)) { origin = .Some(record.tables.domains.intelligence.ScientistTemplateOrigin { file: names[start..start + length].to_vec(), line }) }
+    record.tables.domains.intelligence.ScientistDailyRow { character: one.character, country: one.country, injury_days: .Value(one.injury_days), template_visibility: .Value(one.template_visibility), template_origin: .Value(move origin) }
+}
+
+pub struct ArsenalTables {
+    pub nukes: collector.projection.Told<record.tables.domains.projects.NukeRow>
+    /// Once a day.
+    pub conferences: collector.projection.Told<record.tables.domains.politics.PeaceConferenceRow>
+}
+/// How many nuclear bombs of each kind a country has, and the peace conferences that are held. Both are short lists that are read whole when they are due.
+pub struct Arsenal {
+    priv nukes: Listed<engine.events.NukeRow, record.tables.domains.projects.NukeRow>
+    priv conferences: Listed<engine.events.PeaceConferenceRow, record.tables.domains.politics.PeaceConferenceRow>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Arsenal.new() -> Arsenal { Arsenal { nukes: Listed.new(), conferences: Listed.new(), withheld: collector.memory.Withheld.nothing() } }
+pub fn Arsenal.read(mut arsenal: Arsenal, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    arsenal.nukes.read(.Nukes, at, mut arsenal.withheld) { mut rows => try engine.events.Nuke.walk(at.game, mut rows) }
+    arsenal.conferences.read(.PeaceConferences, at, mut arsenal.withheld) { mut rows => try engine.events.PeaceConference.walk(at.game, mut rows) }
+}
+pub fn Arsenal.tell(mut arsenal: Arsenal, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> ArsenalTables {
+    ArsenalTables {
+        nukes: arsenal.nukes.tell(.Nukes, at, stretch) { row => record.tables.domains.projects.NukeRow { country: row.country, nuke_type: row.nuke_type, amount_raw: row.amount_raw, ready: row.ready } }
+        conferences: arsenal.conferences.tell(.PeaceConferences, at, stretch) { row => record.tables.domains.politics.PeaceConferenceRow { id: row.id, ordinal: row.ordinal, current_turn: row.current_turn, finalized: row.finalized } }
+    }
+}
+pub fn Arsenal.settled(mut _arsenal: Arsenal) { }
+pub fn Arsenal.forget(mut arsenal: Arsenal) {
+    arsenal.nukes.forget()
+    arsenal.conferences.forget()
+}

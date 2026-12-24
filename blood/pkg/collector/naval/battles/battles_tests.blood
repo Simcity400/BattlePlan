@@ -1,0 +1,217 @@
+namespace collector.naval.battles
+
+priv const COUNTRY: u64 = 0x20000
+priv const COUNTRY_TREE: u64 = COUNTRY + engine.naval.NavalModifierTrees.COUNTRY_TREE.offset
+priv const WEATHER: u64 = 0x10000
+priv fn number(kind: game.values.naval_modifier_trees.Kind) -> u8 { kind.number() }
+priv fn request(accumulator: u64, receiver: u64, kind: game.values.naval_modifier_trees.Kind, owner: u64) -> engine.naval.NavalModifierTreesRequest {
+    engine.naval.NavalModifierTreesRequest { accumulator, receiver, kind: number(kind), owner, sub: 0, combat: 7, side: 0, battle_slot: std.u32.MAX, ordinal: 0, scope: std.u8.MAX }
+}
+/// A tree of one node with a name. `data` is where its modifiers lie.
+priv fn put_tree(mut made: collector.naval.MadeGame, at: u64, data: u64, value: i64, name: str) {
+    made.zeros(at, 0x70)
+    if value != 0 { made.modifiers(at, data, [(game.values.modifier_keys.POSITIONING, value)]) }
+    made.text(at + 0x48, name)
+}
+/// An hour in which these trees are asked for. Answers the kind and the number of each row.
+priv fn hour(mut trees: Trees, made: collector.naval.MadeGame, look: u32, requests: [engine.naval.NavalModifierTreesRequest]) -> Vec<(u8, u64)> needs { collector.timing.Marking } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        trees.clear()
+        let read = try trees.read_requested(requests.to_vec())
+        trees.went = if read is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(trees.owners.len()) }
+    }
+    trees.print(look)
+    if trees.went is .Rows(_) { [(one.kind, trees.number_of(one)) for one in trees.owners] } else { [] }
+}
+/// The tree of a country stands until somebody touches the country. Called by the one test that opens `MODIFIER_TREES`.
+fn play_trees() needs { collector.timing.Marking } {
+    let watch = collector.observe.changes.leaders.MODIFIER_TREES
+    let look = collector.observe.changes.begin([watch])
+    let (weather, country) = (number(.SideWeather), number(.Country))
+    let requests = [request(COUNTRY_TREE, COUNTRY, .Country, 3), request(WEATHER, 0, .SideWeather, 7), request(COUNTRY_TREE, COUNTRY, .Country, 3)]
+    let made = collector.naval.MadeGame.new()
+    made.definitions(game.values.native.naval_modifiers.KEYS)
+    put_tree(mut made, COUNTRY_TREE, 0x40000, 5_000, "Idea")
+    put_tree(mut made, WEATHER, 0x41000, 700, "Storm")
+    let trees = Trees.new()
+    assert hour(mut trees, made, look, requests) == [(country, 2u64), (weather, 1)]
+    let row = trees.row_of(trees.owners[0])
+    assert row.owner == 3 && row.trees.len() == 1 && row.trees[0].key == game.values.modifier_keys.POSITIONING && row.trees[0].nodes == [game.values.modifier_breakdown.Node { children: 0, value: 5_000, name: std.bytes.of_str("Idea") }]
+    // Nobody touches the country, and nobody looks at it: nothing is there now. The weather is read and says the same.
+    let bare = collector.naval.MadeGame.new()
+    bare.definitions(game.values.native.naval_modifiers.KEYS)
+    put_tree(mut bare, WEATHER, 0x41000, 700, "Storm")
+    look = collector.timing.Marking.look()
+    assert hour(mut trees, bare, look, requests) == [(country, 2u64), (weather, 1)] && trees.row_of(trees.owners[0]).trees[0].nodes[0].value == 5_000
+    // The storm is over. Its row says so, and a country that adds nothing has none.
+    put_tree(mut bare, WEATHER, 0x41000, 0, "Storm")
+    put_tree(mut bare, COUNTRY_TREE, 0x40000, 0, "Idea")
+    watch.touch_also(COUNTRY)
+    look = collector.timing.Marking.look()
+    assert hour(mut trees, bare, look, requests) == [(weather, 3u64)] && trees.row_of(trees.owners[0]).trees.is_empty()
+    // An hour in which it can't be read takes nothing away and vouches for nothing.
+    watch.touch_also(COUNTRY)
+    look = collector.timing.Marking.look()
+    assert hour(mut trees, collector.naval.MadeGame.new(), look, requests).is_empty() && trees.went is .Unavailable(_)
+    look = collector.timing.Marking.look()
+    assert hour(mut trees, made, look, requests) == [(country, 6u64), (weather, 5)]
+    collector.observe.changes.end([watch])
+}
+test "a tree that two receivers claim, or an owner with two trees, costs the table" {
+    let made = collector.naval.MadeGame.new()
+    made.definitions(game.values.native.naval_modifiers.KEYS)
+    put_tree(mut made, COUNTRY_TREE, 0x40000, 5_000, "Idea")
+    put_tree(mut made, WEATHER, 0x41000, 700, "Storm")
+    let trees = Trees.new()
+    provide { collector.timing.Marking } {
+        assert hour(mut trees, made, 1, [request(COUNTRY_TREE, COUNTRY, .Country, 3), request(COUNTRY_TREE, COUNTRY + 8, .Commander, 4)]).is_empty() && trees.went == .Unavailable("naval tree accumulator names two receivers")
+        assert hour(mut trees, made, 1, [request(COUNTRY_TREE, 0, .SideWeather, 3), request(WEATHER, 0, .SideWeather, 3)]).is_empty() && trees.went == .Unavailable("naval tree owner names two accumulators")
+        assert hour(mut trees, made, 1, []).is_empty() && trees.went == .Rows(0) && trees.kept.is_empty()
+    }
+}
+
+priv fn node(children: u32, start: u64) -> engine.naval.RawNode { engine.naval.RawNode { children, name: engine.memory.Span { start, length: 4 } } }
+/// Rust: the tests of `naval_trees.rs`.
+test "of a tree only what the game would print is kept" {
+    let keys = [0x24u32, 0x5b]
+    let text = std.bytes.of_str("zerokept")
+    let raw = engine.naval.RawTrees { nodes: [node(2, 0), node(0, 0), node(0, 4)], values: [900, 77, 0, 77, 900, 0], text: text.clone() }
+    let trees = collector.naval.printed_trees(raw, [0, 3], keys)?
+    assert trees.len() == 2 && trees[0].nodes.len() == 2 && trees[0].nodes[0].children == 1 && trees[0].nodes[0].name.is_empty() && trees[0].nodes[1].value == 900 && trees[0].nodes[1].name == std.bytes.of_str("kept")
+    // The branches add nothing, and yet the root does: the game shows an empty one.
+    let odd = engine.naval.RawTrees { nodes: [node(1, 0), node(0, 0)], values: [123, 0, 0, 0], text }
+    let shown = collector.naval.printed_trees(odd, [0, 2], keys)?
+    assert shown.len() == 1 && shown[0].key == 0x24 && shown[0].nodes[0].children == 1 && shown[0].nodes[1] == game.values.modifier_breakdown.Node { children: 0, value: 0, name: [] }
+    assert (try collector.naval.printed_trees(raw, [0, 2], keys)) is .Err(_) && (try collector.naval.printed_trees(raw, [1, 2], keys)) is .Err(_) && (try collector.naval.printed_trees(raw, [0, 0], keys)) is .Err(_)
+}
+
+priv fn side(commander: u64, planes: [u64; 2]) -> engine.ship.NavalSideDetailsRow {
+    let nothing = engine.ship.NavalCombatSummaryInputsModifier { raw: 0, present: 0 }
+    engine.ship.NavalSideDetailsRow {
+        damage_history: [[0, 0, 0, 0, 0, 0]; 6], original_health: 12_000, total_damage: 0, damage_by_type: [0, 0], commander, engaged: 1, retreating: 0, capital_screening: 0, carrier_screening: 0, positioning: 0, anti_air: 0, planes
+        summary: engine.ship.NavalCombatSummaryInputsRow { recent_join_penalty: 0, escort_bonus: 0, countries: [0, 0], secondary_countries: [0, 0], modifiers: [[nothing; 5]; 5], modifier_metadata: [[0, 0]; 5], feature_flags: 0, eligibility_callback: 0 }
+        commander_inputs: [0, 0], units: [0, 0]
+    }
+}
+priv fn plane(base: u64) -> engine.ship.NavalAirDetailsRow {
+    engine.ship.NavalAirDetailsRow {
+        wing_types: [0, 0], carrier_slot: 0, carrier_member_present: 0, carrier_state: 0, air_base: base, wings: [[0, 0], [0, 0]], initial_planes: 10, current_planes: 9, casualties: 1, time_duration: 0, country: 2, date: 0, flags: [0, 0]
+        variant: 111, efficiency: engine.ship.NavalAirEfficiencyInputsRow { source: 2 }
+    }
+}
+priv fn ship(slot: u32, live_ship: u8, air_base: u64) -> engine.ship.NavalMemberDetailsRow {
+    engine.ship.NavalMemberDetailsRow {
+        native_group: 0, member: engine.ship.NavalCombatantRow { combat: 42, side: 0, battle_slot: slot, ship: 5, owner: 2, state: 1 }, convoy: 0, subunit_index: 1, formation_type: 2, build_cost_ic: 3, cached_strength_ratio: 4, pride: 0
+        is_convoy: 0, name: std.bytes.of_str("Hood"), type_name: [], sprite: [], sunk_by: [], variant: 9, arrival_hours: 0, received_criticals: 0, evacuation_state: 0, detection_state: 0, escape_progress: 0
+        last_target: engine.equipment.LastTargetInfoRow {}, received_damage: [0, 0, 0, 0, 0, 0], live_ship, weapon_context: engine.ship.ContextRow { air_base }
+    }
+}
+/// One battle of an admiral, with a plane and a ship that were hit.
+priv fn fought() -> Battles {
+    let battles = Battles.new()
+    battles.fought = [engine.ship.NavalCombatDetailsRow { combat: 42, native_combat: 0x1000, province: 11, day: 3, duration: 5, progress: 7, sides: [side(8, [0, 1]), side(0, [0, 0])], custom_sea: .Some([0, 3]), custom_sea_error: .None }]
+    battles.fought[0].sides[0].commander_inputs = [0, 1]
+    battles.fought[0].sides[0].damage_by_type = [0, 1]
+    battles.ships = [ship(5, 1, 0)]
+    battles.ships[0].naval_hits = [0, 1]
+    battles.ships[0].air_hits = [[0, 1], [0, 0]]
+    battles.ships[0].weapon_context.sources = [0, 1]
+    battles.buffers.commander_inputs = [engine.ship.NavalCommanderInputsRow { commander: 8, timed_traits: [1, 1] }]
+    battles.buffers.commander_timed_traits = [engine.army.TimedTrait { token_id: 9, definition_ordinal: 3, remaining_days: -1 }, engine.army.TimedTrait { token_id: 7, definition_ordinal: 8, remaining_days: 2 }]
+    battles.buffers.custom_sea = [-3, 0, 4]
+    battles.buffers.damage_sources = [(17, 750)]
+    battles.buffers.planes = [plane(0)]
+    battles.buffers.planes[0].wings = [[0, 2], [2, 0]]
+    battles.buffers.planes[0].naval_hits = [0, 1]
+    battles.buffers.plane_wings = [69, 70]
+    battles.buffers.plane_naval_hits = [engine.ship.NavalCombatHitRow { target_slot: 12, target_name: [], convoy: 0, damage: 1, denominator: 2, last_hit: 0 }]
+    battles.buffers.naval_hits = [engine.ship.NavalCombatHitRow { target_slot: 34, target_name: std.bytes.of_str("Bismarck"), convoy: 0, damage: 1, denominator: 2, last_hit: 1 }]
+    battles.buffers.air_hits = [engine.ship.NavalCombatAirHitRow { variant: 222, count: 3, country: 1 }]
+    battles.buffers.weapons.sources = [engine.ship.SourceRow { scope: 3, reference: 0x1234_0000_5678, movement: -123, terms: [0, 1] }]
+    battles.buffers.weapons.terms = [engine.ship.ModifierTerm { key: 12, raw: -456, metadata_flags: 0, feature_selector: 0 }]
+    battles.went = engine.ship.NavalCombatCapture { combats: .Rows(1), participants: .Rows(1) }
+    battles
+}
+priv fn told(mut battles: Battles, number: i32) -> Tables needs { std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { battles.tell(collector.naval.made_hour(number, 1), collector.projection.Stretch.from_hour(1, 1), mut times) }
+}
+test "a battle and a ship are told again when something in them differs, however deep" {
+    provide { std.sys.Clock.Live } {
+        let battles = fought()
+        let first = told(mut battles, 1)
+        assert first.details is .Whole(rows) && rows[0].custom_sea == .Some([253u8, 255, 0, 0, 4, 0]) && rows[0].custom_sea_error == 0 && rows[0].sides[0].damage_by_type[0].token == 17 && rows[0].sides[1].commander_inputs.is_none()
+        assert first.details is .Whole(rows) && rows[0].sides[0].planes[0].wings[0] == [69u64, 70] && rows[0].sides[0].planes[0].naval_hits[0].target_slot == 12 && rows[0].sides[0].commander_inputs is .Some(admiral) && admiral.timed_traits is .Value(timed) && timed.len() == 1 && timed[0].token_id == 7
+        assert first.ships is .Whole(rows) && rows[0].battle_slot == 5 && rows[0].air_hits[0][0].variant == 222 && rows[0].naval_hits[0].target_slot == 34 && rows[0].weapon_context.sources[0].r#scope == 3 && rows[0].weapon_context.sources[0].terms[0].raw == -456
+        assert first.tree_samples == .Whole([]) && first.trees is .Unavailable(_)
+        let second = told(mut battles, 2)
+        assert second.details == .Same { on: 1 } && second.ships == .Same { on: 1 } && second.tree_samples == .Same { on: 1 }
+        battles.buffers.plane_naval_hits[0].damage = 2
+        let third = told(mut battles, 3)
+        assert third.details is .Changed { rows, .. } && rows.len() == 1 && third.ships == .Same { on: 2 }
+        battles.buffers.weapons.terms[0].raw = 1
+        assert told(mut battles, 4).ships is .Changed { rows, .. } && rows.len() == 1
+        battles.buffers.commander_timed_traits[1].remaining_days = 1
+        assert told(mut battles, 5).details is .Changed { rows, .. } && rows.len() == 1
+        // The trait of somebody else is nothing to him.
+        battles.buffers.commander_timed_traits[0].remaining_days = 1
+        assert told(mut battles, 6).details == .Same { on: 5 }
+    }
+}
+
+test "wings are asked for at the bases of planes that fly for a group, and on carriers that are afloat" {
+    let planes = [plane(1), plane(2), plane(3)]
+    planes[1].source = 1
+    planes[2].flags = [0, 1]
+    let battles = fought()
+    battles.fought[0].sides[0].planes = [0, 3]
+    assert base_handles(battles.fought, [ship(1, 1, 1), ship(2, 1, 4), ship(3, 0, 5)], planes).as_slice() == [1u64, 4]
+}
+
+test "without the game there are no tables, and none is told as empty" {
+    provide {
+        engine.memory.Memory.Recorded(collector.naval.nothing_there()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live
+        engine.equipment.PreImages.Nothing
+    } {
+        let battles = Battles.new()
+        let times = collector.timing.TableTimes.new()
+        let at = collector.naval.made_hour(1, 1)
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        battles.read(at, mut times)
+        let tables = battles.tell(at, stretch, mut times)
+        assert tables.details is .Unavailable(_) && tables.ships is .Unavailable(_) && tables.air_base_wings == .Unavailable("naval combat air base source incomplete") && tables.trees == .Unavailable("naval modifier tree sources incomplete")
+        assert tables.provinces is .Unavailable(_) && tables.transfers is .Unavailable(_) && tables.transfer_units is .Unavailable(_) && battles.places.looked == 0
+        battles.settled()
+        assert battles.missed(collector.naval.made_hour(2, 1), stretch, "no world").provinces == .Unavailable("no world")
+        battles.forget()
+    }
+}
+
+priv const PLACES: u64 = 0x50000
+/// Four provinces, with a battle at sea in one.
+priv fn provinces(fought_over: u32) -> collector.naval.MadeGame {
+    let made = collector.naval.MadeGame.new()
+    made.pointers(0x10000 + engine.world.GameState.PROVINCES.offset, PLACES, [0, 0x60000, 0x61000, 0x62000])
+    for id in 1u32..4 {
+        let at = 0x5f000 + id.to_u64() * 0x1000
+        made.put_64(at, engine.world.Province.VTABLE_RVA.at)
+        made.put_32(at + engine.world.Province.ID.offset, id)
+        made.pointers(at + engine.world.Province.COMBATS.offset, 0x70000, if id == fought_over { [0x71000] } else { [] })
+    }
+    made.put_64(0x71000, engine.ship.NavalCombat.VTABLE_RVA.at)
+    made.put_64(0x71000 + engine.ship.NavalCombat.HANDLE.offset, 77)
+    made
+}
+/// Nobody vouches here, for the watch isn't open: all provinces are read.
+test "a province with a battle has a row that says what kind it is" {
+    let places = Battles.new().places
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.timing.Marking } {
+        for (look, fought_over) in [(1u32, 2u32), (2, 3)] {
+            places.rows.clear()
+            places.combats.clear()
+            places.kinds.clear()
+            provide { engine.memory.Memory.Recorded(provinces(fought_over).image()) } { places.read(collector.naval.made_hour(1, look)) }
+            assert places.went == .Rows(1) && places.known == [fought_over] && places.combats == [77u64] && places.kinds == [record.tables.domains.weather.NavalProvinceCombatRow.NAVAL] && places.looked == look
+        }
+    }
+}

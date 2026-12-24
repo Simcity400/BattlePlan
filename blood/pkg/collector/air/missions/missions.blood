@@ -1,0 +1,188 @@
+/// Who flies where, and everything that follows from it: `AirRegionalMissions`, `AirNavalPatrolCombats`, `AirReferenceWitnesses`, the five tables of the sorties, `AirGroundCrews` and `AirTransferInputs` (Rust: `air.rs`, `air/mission_store.rs`, `air/transfers.rs`,
+/// `air/ground_crews.rs`).
+///
+///     missions.read(at, wings.identities(), wings.is_same_list, mut withheld, mut times)       // behind the closed gate, after all wings
+///     missions.add_supply(supply, mut withheld, mut times)                                     // behind it too
+///     let tables = missions.tell(at, stretch, bases)                                           // the game goes on
+///
+/// Each step needs the one before, so they run one after the other on one thread, as in Rust. What can't be read takes away its own table and those that are made from it, each with Rust's words.
+namespace collector.air.missions
+
+struct Missions {
+    priv held: Held
+    priv labels: Labels
+    priv census: Census
+    priv bases: Bases
+    priv incoming: Incoming
+    priv crews: collector.naval.changes.GroundCrews
+    priv sorties: collector.sorties.Sorties
+    priv references: collector.sorties.References
+    priv hour: Hour
+    priv told_missions: collector.projection.Rows<record.tables.domains.air.AirRegionalMissionRow>
+    priv told_patrols: collector.projection.Rows<record.tables.domains.air.AirNavalPatrolCombatRow>
+    priv told_crews: collector.projection.Rows<record.tables.domains.air.AirGroundCrewRow>
+    priv told_transfers: collector.projection.Rows<record.tables.domains.air.AirTransferInputRow>
+}
+/// What the hour has given, or why it hasn't.
+priv struct Hour {
+    missions: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused>
+    patrols: Result<Vec<record.tables.domains.air.AirNavalPatrolCombatRow>, engine.memory.Refused>
+    witnesses: Result<Vec<collector.sorties.BaseWitness>, engine.memory.Refused>
+    crews: Result<Vec<record.tables.domains.air.AirGroundCrewRow>, engine.memory.Refused>
+    transfers: Result<Vec<record.tables.domains.air.AirTransferInputRow>, engine.memory.Refused>
+}
+priv fn refusal<T>(why: str) -> Result<T, engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+priv fn Hour.nothing(why: str) -> Hour { Hour { missions: refusal(why), patrols: refusal(why), witnesses: refusal(why), crews: refusal(why), transfers: refusal(why) } }
+
+priv const NOT_READ: str = "air missions not read"
+fn Missions.new() -> Missions {
+    Missions {
+        held: Held.new(), labels: Labels.new(), census: Census.new(), bases: Bases.new(), incoming: Incoming.new(), crews: collector.naval.changes.GroundCrews.new()
+        sorties: collector.sorties.Sorties.new(), references: collector.sorties.References.new(), hour: Hour.nothing(NOT_READ)
+        told_missions: collector.projection.Rows.new(), told_patrols: collector.projection.Rows.new(), told_crews: collector.projection.Rows.new(), told_transfers: collector.projection.Rows.new()
+    }
+}
+
+priv const NO_CENSUS: str = "air mission joins lack the complete registration census"
+priv const NO_WINGS: str = "registered missions lack the complete wing census"
+
+/// `wings` are all wings by the address of their mission, or `.None` when there is no whole list of them.
+///
+/// **Cost.** The heads of three lists of each country, and the lists only when they were touched. One read for each base on a ship, 16 bytes for each wing that changes its base, and what the sorties read (`collector.sorties`).
+fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At, move wings: Option<Vec<engine.air.WingIdentity>>, is_same_list: bool, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    missions.crews.begin(at)
+    let has_wings = wings.is_some()
+    let listed: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused> = refusal(NO_WINGS)
+    if move wings is .Some(all) {
+        missions.census.renew(move all, is_same_list)
+        listed = times.timed(.AirRegionalMissions, { mut _times => withheld.reading(.AirRegionalMissions, { => read_lists(at, mut missions.held, mut missions.labels, missions.census.wings) }) })
+    }
+    if listed is .Err(_) {
+        missions.lack(at, has_wings, move listed, mut withheld)
+        return
+    }
+    let enlisted = match listed {
+        .Ok(rows) => try missions.census.enlist(rows)
+        .Err(_) => refusal(NO_CENSUS)
+    }
+    if enlisted is .Err(refused) {
+        missions.lack_joins(refused.why, has_wings)
+        missions.hour.missions = move listed
+        return
+    }
+    let patrols = times.timed(.AirNavalPatrolCombats, { mut _times => withheld.reading(.AirNavalPatrolCombats, { => try patrol_rows(at.game, missions.census) }) })
+    let witnesses = times.timed(.AirReferenceWitnesses, { mut _times => withheld.reading(.AirReferenceWitnesses, { => try missions.bases.witnesses(at, missions.census) }) })
+    match witnesses {
+        .Ok(found) => times.timed(.AirMissionInputs, { mut _times => read_sorties(at, mut missions.sorties, mut missions.crews, missions.census, found) })
+        .Err(_) => missions.sorties.missed(NO_WITNESSES)
+    }
+    let crews = times.timed(.AirGroundCrews, { mut _times => withheld.reading(.AirGroundCrews, { => try crew_rows(mut missions.crews, missions.census) }) })
+    let transfers: Result<Vec<record.tables.domains.air.AirTransferInputRow>, engine.memory.Refused> = match witnesses {
+        .Ok(found) => .Ok(times.timed(.AirTransferInputs, { mut _times => withheld.reading(.AirTransferInputs, { => missions.incoming.rows(at.look, missions.census, found) }) }))
+        .Err(_) => refusal(NO_TRANSFER_BASES)
+    }
+    missions.hour = Hour { missions: move listed, patrols: move patrols, witnesses: move witnesses, crews: move crews, transfers: move transfers }
+}
+priv const NO_WITNESSES: str = "air sortie inputs lack the complete base witnesses"
+priv const NO_TRANSFER_BASES: str = "Air transfers lack the complete base witnesses"
+
+/// The lists of all countries, and the order of each.
+priv fn read_lists(at: collector.observe.events.market.At, mut held: Held, mut labels: Labels, wings: [engine.air.WingIdentity]) -> Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused> needs { engine.memory.Game, collector.timing.Marking } {
+    held.begin()
+    let rows: Vec<engine.air.AirRegionalMissionRow> = []
+    let walked = try engine.air.AirRegionalMission.walk(at.game, wings, mut rows, mut held)
+    held.finish(walked.is_ok(), at.look)
+    if walked is .Err(refused) {
+        labels = Labels.new()
+        return refusal(where_refused(refused))
+    }
+    labels.renew(held, wings)
+    .Ok(move rows)
+}
+/// The reason, and how far the walk had come.
+priv fn where_refused(refused: engine.air.MissionsRefused) -> str {
+    let .Some(slot) = refused.country_slot else { return refused.why.clone() }
+    if refused.area is .Some(area) { "${refused.why} (country slot $slot, region $area)" } else { "${refused.why} (country slot $slot)" }
+}
+
+/// What the sorties come across of each country in each region goes to the ground crews, who needn't look for it again.
+priv fn read_sorties(at: collector.observe.events.market.At, mut sorties: collector.sorties.Sorties, mut crews: collector.naval.changes.GroundCrews, census: Census, witnesses: [collector.sorties.BaseWitness]) needs { collector.core.Reading } {
+    sorties.read(at, census.wings, census.on_duty, witnesses) { country, area, modifiers => crews.keep(country, area, modifiers) }
+}
+
+/// The missions couldn't be read, and so none of what is made from them.
+priv fn Missions.lack(mut missions: Missions, at: collector.observe.events.market.At, has_wings: bool, move listed: Result<Vec<engine.air.AirRegionalMissionRow>, engine.memory.Refused>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    missions.lack_joins(NO_CENSUS, has_wings)
+    missions.hour.missions = move listed
+    // Rust names what is wrong with the countries first, when nothing at all can be read.
+    let countries = withheld.reading(.AirNavalPatrolCombats, { => try engine.country.CountryReader.new(at.game) })
+    if countries is .Err(refused) { missions.hour.patrols = refusal(refused.why) }
+}
+priv fn Missions.lack_joins(mut missions: Missions, why: str, has_wings: bool) {
+    missions.sorties.missed(NO_WITNESSES)
+    missions.hour = Hour.nothing(why)
+    missions.hour.transfers = refusal(if has_wings { NO_TRANSFER_BASES } else { "Air transfers lack the complete wing census" })
+}
+
+/// Adds how well the units of every country are supplied in every region (`engine.raids.MapAirSupply`). Without it the rows of the crews stand alone.
+fn Missions.add_supply(mut missions: Missions, supply: [engine.raids.MapAirSupplySummary], mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if missions.hour.crews is .Err(_) { return }
+    let crews = std.mem.replace(mut missions.hour.crews, refusal(NOT_READ))
+    let .Ok(rows) = move crews else { return }
+    let merged = times.timed(.AirGroundCrews, { mut _times => withheld.reading(.AirGroundCrews, { => with_supply(rows, supply, { country, area => missions.crews.at_work(country, area) }) }) })
+    missions.hour.crews = .Ok(move merged)
+}
+
+struct Told {
+    missions: collector.projection.Told<record.tables.domains.air.AirRegionalMissionRow>
+    patrols: collector.projection.Told<record.tables.domains.air.AirNavalPatrolCombatRow>
+    witnesses: collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow>
+    sorties: collector.sorties.SortieTables
+    crews: collector.projection.Told<record.tables.domains.air.AirGroundCrewRow>
+    transfers: collector.projection.Told<record.tables.domains.air.AirTransferInputRow>
+}
+/// `bases` are the rows of `AirBases` of the same hour, when all were read.
+fn Missions.tell(mut missions: Missions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, bases: Option<[engine.air.AirBaseRow]>) -> Told {
+    let hour = std.mem.replace(mut missions.hour, Hour.nothing(NOT_READ))
+    let Hour { missions: listed, patrols, witnesses, crews, transfers } = move hour
+    let rows: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, engine.memory.Refused> = match move listed {
+        .Ok(found) => .Ok([record.tables.domains.air.AirRegionalMissionRow { wing: one.wing, ordinal: one.ordinal, active_order: missions.labels.of(one.wing) } for one in found])
+        .Err(refused) => .Err(refused)
+    }
+    let references = match witnesses {
+        .Ok(found) => missions.references.tell(at, stretch, .Rows(found.len()), found, bases)
+        .Err(refused) => missions.references.tell(at, stretch, .Unavailable(refused.why.clone()), [], bases)
+    }
+    Told {
+        missions: tell_rows(mut missions.told_missions, .AirRegionalMissions, at, stretch, move rows)
+        patrols: tell_rows(mut missions.told_patrols, .AirNavalPatrolCombats, at, stretch, move patrols)
+        witnesses: move references
+        sorties: missions.sorties.tell(at, stretch)
+        crews: tell_rows(mut missions.told_crews, .AirGroundCrews, at, stretch, move crews)
+        transfers: tell_rows(mut missions.told_transfers, .AirTransferInputs, at, stretch, move transfers)
+    }
+}
+priv fn tell_rows<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: collector.projection.Rows<R>, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, move read: Result<Vec<R>, engine.memory.Refused>) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    match move read {
+        .Ok(rows) => {
+            let count = rows.len()
+            kept.tell(moment, .Rows(count), move rows)
+        }
+        .Err(refused) => kept.missed(table, moment, at.is_forced, refused.why)
+    }
+}
+fn Missions.settled(mut missions: Missions) { missions.sorties.settled() }
+
+/// Countries by their missions, bases by the wings that are on their way there, and countries' regions by their ground crews.
+fn Missions.reuse(missions: Missions) -> [collector.air.Reuse; 3] {
+    let (kept, read) = missions.crews.reuse()
+    [missions.held.reuse, missions.incoming.reuse, collector.air.Reuse { kept, read }]
+}
+/// What this build of the game withholds from the sorties and the crews, which keep a list of their own.
+fn Missions.withheld(missions: Missions) -> collector.memory.Withheld {
+    let all = collector.memory.Withheld.nothing()
+    all.add(missions.sorties.withheld)
+    all.add(missions.crews.withheld)
+    all
+}

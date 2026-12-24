@@ -1,0 +1,64 @@
+/// The war at sea, and what today's collector reads beside it: theatres, armies and railways. 48 tables, a folder for each subject (Rust: `collector-naval-history`, `-details`, `-missions`, `-counters`,
+/// `-results`, `-management`, `-movement` and `collector-missions`).
+///
+/// | Folder | Struct | Tables |
+/// |---|---|---|
+/// | `battles` | `Battles` | NavalCombatDetails, NavalCombatShips, NavalCombatAirBaseWingHandles, NavalModifierTrees, NavalModifierTreeSamples, NavalProvinceCombats, NavalCombatTransfers, NavalTransferUnits |
+/// | `counters` | `Counters` | TaskForceCounterInputs, FleetCounterInputs, TaskForceMapMotion, TaskForceMissions |
+/// | `history` | `History` | NavalSupremacy, SunkConvoys, SunkShips, NavalResults, NavalResultMembers, NavalResultCountries, NavalCombatResultDetails, NavalResultSources |
+/// | `missions` | `Missions` | NavalMissionTaskForces, NavalMissionLedgers, NavalMissionCountries, NavalMissionCommanders, NavalRegionalMines, NavalAccidentReports, NavalDominanceTaskForceRanges, NavalPatrolMissionInputs |
+/// | `rails` | `Rails` | RailCooldowns, RailEdges |
+/// | `repairs` | `FleetRepairs` | NavalRepairCountries, NavalRepairFleets, NavalRepairTaskForces, NavalTaskForceComposition, NavalRefitShips, NavalRefitProgress, NavalRepairChildren |
+/// | | `PortRepairs` | NavalRepairBases, NavalRepairQueue |
+/// | `theatres` | `Theatres` | LandTheatres, LandTheatreGroups, LandTheatreMembers, AirTheatres, AirTheatreGroups, AirTheatreMembers, OrdersGroups, OrdersGroupMembers, ArmyGroupMembers |
+/// | `changes` | `GroundCrews` | none: what the hooks of this unit tell the air (K11) |
+///
+/// **All parts are used alike.** K17 keeps each from hour to hour. They share nothing, so each may be given to a thread of its own, with its own `TableTimes`:
+///
+///     let rails = Rails.new(mode)                            // when the recording is opened
+///     rails.read(at, mut times)                              // behind the closed gate
+///     let tables = rails.tell(at, stretch, mut times)        // the gate is open again
+///     ..                                                     // the frame with the tables is staged
+///     rails.settled()                                        // and only then
+///
+/// - A `read` that needs more says so in its own text: the walk that it goes along with, the events, or whether a hook stands.
+/// - `missed(at, stretch, why)` in place of `read` and `tell`, when the capture couldn't begin.
+/// - `forget` is for another world and for a frame that was lost (`collector.capture.forget`): nothing that was kept stands, and the next hour is read and told whole.
+/// - `mode`: what a map recording leaves out is told as `.NotRead`. `Counters`, `Battles` and `PortRepairs` have nothing that it leaves out.
+/// - `withheld.told()` names the tables that this build of the game withholds something from.
+/// - `tell` has no `engine.memory.Memory` in its `needs`: what wasn't copied behind the gate can't be filled in from a game that has gone on.
+///
+/// A table that isn't due is told as `.NotRead`, one that can't be told as `.Unavailable`, in Rust's words. `naval_tests.blood` has an hour of all of it as a function that is compiled.
+///
+/// **Cost.** Nothing here is asked in a frame of the app. `read` runs once an hour of the game while it waits, `tell` once an hour while it goes on. What the texts say of it is counted from the readers, and nobody has timed it.
+namespace collector.naval
+
+/// Makes room for what the hooks of this unit touch. Once, from `collector.capture.open`. Without it nobody vouches for anything, and all is read at every hour.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    collector.naval.changes.open()?
+    collector.naval.repairs.open()?
+}
+/// Once, from `collector.capture.close`.
+pub fn close() needs { collector.timing.Marking } {
+    collector.naval.changes.close()
+    collector.naval.repairs.close()
+}
+
+/// The naval bases from which the reserved country could launch an invasion, for `ReservedCountryNaming` (K15). They hang on the first navy of the game, the one of nobody. Behind the closed gate, in any part of the capture: it
+/// needs nothing that another part has read.
+///
+///     let neighbours = Neighbours { launch_bases: .Some(collector.naval.launch_bases(at)), land_theatres: tables.reserved_count }
+///
+/// `.NativeNull`: the game has no such navy. `.Unavailable`: it couldn't be read.
+///
+/// **Cost,** while the game waits: about six reads, and three for each base. Nothing is kept, in Rust neither.
+pub fn launch_bases(at: collector.observe.events.market.At) -> record.tables.domains.presentation.LaunchNavalBases needs { engine.memory.Game } {
+    // The first place in the list belongs to nobody.
+    let navy = engine.naval.CountryNavalMovementInputsReader.new(at.game).observe_navy(0) catch { engine.memory.Refused { .. } => return .Unavailable }
+    let found: Vec<engine.country.LaunchNavalBase> = []
+    match navy.capture_launch(mut found).provider {
+        .Ok(.NativeNull) => .NativeNull
+        .Ok(.Bases(_)) => .Bases([record.tables.domains.presentation.LaunchNavalBase { base_province: base.base_province, country: base.country } for base in found])
+        .Err(_) => .Unavailable
+    }
+}
