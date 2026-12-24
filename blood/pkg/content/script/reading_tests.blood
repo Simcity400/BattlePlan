@@ -110,6 +110,34 @@ test "scopes" {
     assert content.script.scopes.mask_accepts(0, { _ => false }) && !content.script.scopes.mask_accepts(4, { kind => kind == .State }) && content.script.scopes.mask_accepts(6, { kind => kind == .State })
 }
 
+/// What the key of the first field stands for: who is asked first, and whether a scope is still possible.
+priv fn stands_for(text: str) -> str {
+    let (words, items) = (sample_words(), sample_items(text))
+    let told = try content.script.trigger_keys.dispatch<u32, str, str>(words, content.script.trigger_keys.Key.of(items[0]),
+        { name, quoted => if name == b"GER" { .Scope(.Country("GER")) } else if name == b"maybe" || quoted { .Unknown("nobody knows") } else { .NotScope } },
+        { name => if name == b"lost" { fail content.Refused { why: "nobody counts" } } else if name == b"made_fort" || name == b"maybe" { .Some(7) } else { .None } },
+        { name => if name == b"made_rule" { .Some("the rule") } else { .None } })
+    match told {
+        .Ok(own) => {
+            let what = match own.dispatch { .Coded => "coded", .Scope(target) => "scope ${target.text()}", .Count(count) => "count $count", .Scripted(name) => name.clone(), .Absent => "absent" }
+            if own.unless_scope is .Some(why) { "$what unless $why" } else { what }
+        }
+        .Err(refused) => "!${refused.why}"
+    }
+}
+test "a key is the game's own, then a scope if it opens, then a count, then a trigger of the content" {
+    assert stands_for("Has_War = yes") == "coded" && stands_for("has_war = { }") == "coded"
+    assert stands_for("GER = { }") == "scope GER" && stands_for("GER = yes") == "absent"
+    assert stands_for("made_fort = 3") == "count 7" && stands_for("maybe = { }") == "count 7 unless nobody knows" && stands_for("maybe = 3") == "count 7"
+    assert stands_for("made_rule = yes") == "the rule" && stands_for("nothing = yes") == "absent" && stands_for("lost = 1") == "!nobody counts"
+    // A name in quotes is no word of the game, so neither its triggers nor counts are asked.
+    assert stands_for("\"made_rule\" = { }") == "the rule unless nobody knows"
+}
+test "a text of conditions is read with the content's names" {
+    let read = content.script.triggers.read(sample_words(), "made_rule = yes GER = { has_war = no } nothing = { a = 1 }", sample_names())
+    assert shown(read.items) == "made_rule=yes GER(has_war=no) nothing()"
+}
+
 test "a trigger that calls itself is told by its way" {
     let template = content.script.scripted_trigger_grammar.Template { name: std.bytes.of_str("Made_Rule"), body: .Ok([]) }
     let stack: Vec<Vec<u8>> = [std.bytes.of_str("other"), std.bytes.of_str("made_rule"), std.bytes.of_str("third")]

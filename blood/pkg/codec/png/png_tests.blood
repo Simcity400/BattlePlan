@@ -42,3 +42,30 @@ test "written files are the png crate's" {
         }
     }
 }
+
+test "a picture gets its room once" {
+    let pixels = Vec.filled(1000 * 1000 * 4, 7u8)
+    let file = write(1000, 1000, .Rgba, pixels, .Fastest, false)?
+    let before = std.perf.heap_bytes()
+    let picture = read(file, Reading {})?
+    let made = std.perf.heap_bytes() - before
+    assert picture.pixels == pixels
+    assert made < pixels.len() * 3 / 2
+}
+
+test "a small file that claims to be a large picture gets no room" {
+    for interlaced in [0u8, 1] {
+        let file = write(100, 100, .Rgba, Vec.filled(40_000, 0u8), .Fastest, false)?
+        // Width, height and interlacing in the first chunk, and its checksum behind it.
+        let head = std.bytes.Bytes.new()
+        head.push_u32_be(12_000)
+        head.push_u32_be(8_000)
+        for i in 0..8u64 { file[16 + i] = head.view_of()[i] }
+        file[28] = interlaced
+        let sum = std.hash.crc32(file[12..29])
+        for i in 0..4u64 { file[29 + i] = (sum >> (24 - 8 * i.to_u32())).to_u8() }
+        let before = std.perf.heap_bytes()
+        assert (try read(file, Reading {})) is .Err(_)
+        assert std.perf.heap_bytes() - before < 2_000_000
+    }
+}

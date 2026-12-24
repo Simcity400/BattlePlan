@@ -1,10 +1,39 @@
 /// Reads of the trace one by one, to compare how the two players answer.
 namespace parity_z6
 
+/// Where a question is asked: at the capture of an hour, or at the event with this number.
 @derive(Copy)
-struct Question { hour: i32, address: u64, length: u64 }
+enum Place { Hour(i32), Event(u64) }
 
-/// Each line is `hour address length` and the answer it should get, which is not looked at.
+@derive(Copy)
+struct Question { place: Place, address: u64, length: u64 }
+
+fn Place.parse(word: str) -> Option<Place> {
+    if std.text.starts_with(word, "@") {
+        let number = std.num.parse_u64(word[1..]) ?? { return .None }
+        return .Some(.Event(number))
+    }
+    let hour = std.num.parse_i32(word) ?? { return .None }
+    .Some(.Hour(hour))
+}
+
+fn Place.text(place: Place) -> str {
+    match place {
+        .Hour(hour) => "$hour"
+        .Event(number) => "@$number"
+    }
+}
+
+fn Place.is_at(place: Place, step: engine.trace.Step) -> bool {
+    let is_capture = step.kind == .GateClosed && step.what == 1
+    match place {
+        .Hour(hour) => is_capture && step.hour == hour
+        .Event(number) => !is_capture && step.kind != .Loose && step.number == number
+    }
+}
+
+/// Each line is `hour address length` or `@event address length`, and the answer it should get, which is not
+/// looked at.
 fn Question.all(asked: str) -> Vec<Question> fails { Failure } {
     let questions: Vec<Question> = []
     for line in std.text.split(asked, "\n") {
@@ -12,7 +41,7 @@ fn Question.all(asked: str) -> Vec<Question> fails { Failure } {
         let words = std.text.split(line, " ")
         if words.len() < 3 { fail Failure { text: "not a question: $line" } }
         questions.push(Question {
-            hour: std.num.parse_i32(words[0]) ?? { fail Failure { text: "not a question: $line" } }
+            place: Place.parse(words[0]) ?? { fail Failure { text: "not a question: $line" } }
             address: std.num.parse_u64(words[1]) ?? { fail Failure { text: "not a question: $line" } }
             length: std.num.parse_u64(words[2]) ?? { fail Failure { text: "not a question: $line" } }
         })
@@ -32,16 +61,15 @@ fn push_answers(mut lines: std.bytes.Bytes, file: Vec<u8>, questions: [Question]
 priv fn push_answers_to_hole(mut lines: std.bytes.Bytes, questions: [Question], mut at: u64) needs { engine.memory.Memory, engine.trace.Replay } fails { Failure } {
     while at < questions.len() {
         let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
-        let .Some(step) = next else { fail Failure { text: "the trace has no capture of hour ${questions[at].hour}" } }
-        if step.kind != .GateClosed || step.what != 1 { continue }
-        while at < questions.len() && questions[at].hour == step.hour {
+        let .Some(step) = next else { fail Failure { text: "the trace has no place ${questions[at].place.text()}" } }
+        while at < questions.len() && questions[at].place.is_at(step) {
             let question = questions[at]
             at += 1
             let bytes = Vec.zeroed_u8(question.length)
             let before = engine.trace.Replay.told()
             let known = engine.memory.Memory.copy(question.address, mut bytes[..])
             let after = engine.trace.Replay.told()
-            lines.push_str("${question.hour} ${question.address} ${question.length} ")
+            lines.push_str("${question.place.text()} ${question.address} ${question.length} ")
             if known {
                 lines.push_str(if after.exact > before.exact { "here " } else { "earlier " })
                 for byte in bytes { lines.push_str(std.text.fmt_hex_u64(byte.to_u64(), 2)) }
@@ -50,7 +78,7 @@ priv fn push_answers_to_hole(mut lines: std.bytes.Bytes, questions: [Question], 
             } else if after.refused_earlier > before.refused_earlier {
                 lines.push_str("refused earlier")
             } else {
-                lines.push_str(if is_hole(try engine.trace.Replay.next(), question) { "not in the trace\n" } else { "went on\n" })
+                lines.push_str(if is_hole(try engine.trace.Replay.next(), question, step) { "not in the trace\n" } else { "went on\n" })
                 return
             }
             lines.push_str("\n")
@@ -58,9 +86,9 @@ priv fn push_answers_to_hole(mut lines: std.bytes.Bytes, questions: [Question], 
     }
 }
 
-priv fn is_hole(next: Result<Option<engine.trace.Step>, engine.trace.Halt>, question: Question) -> bool {
+priv fn is_hole(next: Result<Option<engine.trace.Step>, engine.trace.Halt>, question: Question, step: engine.trace.Step) -> bool {
     match next {
-        .Err(.NotHeld { address, length, hour, .. }) => address == question.address && length == question.length && hour == question.hour
+        .Err(.NotHeld { address, length, number, hour }) => address == question.address && length == question.length && number == step.number && hour == step.hour
         _ => false
     }
 }
