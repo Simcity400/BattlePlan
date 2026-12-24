@@ -1,0 +1,123 @@
+namespace script.triggers
+
+priv fn given_of(world: World, facts: Facts, words: content.script.Vocabulary, code: Code) -> Given { Given { world, facts, words, battle: .None, code } }
+/// The answer of a trigger in these scopes.
+priv fn holds(mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str { answer(e.evaluate(given, sample_items(text), scopes)) }
+
+test "an evaluator goes on where another one stood" {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = given_of(world, facts, words, code)
+    let ger = Scopes.of(.Country(GER))
+    let e = Evaluator.new()
+    e.begin_description(given, ger)
+    e.store_temp(std.bytes.of_str("x"), 300_000)
+    let later = Evaluator.resuming(e.session())
+    assert holds(mut later, given, "check_variable = { x = 3 }", ger) == "yes"
+    // Alone each question starts with nothing.
+    let alone = Evaluator.new()
+    assert holds(mut alone, given, "check_variable = { x = 3 }", ger).contains("has no script variables row")
+    e.refuse_writer("somebody wrote it")
+    assert holds(mut e, given, "check_variable = { x = 3 }", ger).contains("somebody wrote it")
+    let stale = Evaluator.with_temps(.Inherited)
+    assert stale.temp_value("x") is .Some(.Err(_)) && alone.temp_value("x") is .None
+}
+
+test "whether the game would show anything for a block" {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = given_of(world, facts, words, code)
+    let e = Evaluator.new()
+    assert (e.has_children(given, sample_items("always = yes")) ?? false) && !(e.has_children(given, sample_items("made_up = yes")) ?? true) && !(e.has_children(given, []) ?? true)
+}
+
+test "targets that a description saves are gone when it ends" {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = given_of(world, facts, words, code)
+    let e = Evaluator.new()
+    let _ = e.bind(EventScopes.new([EventScope.of(.Country(GER)), EventScope.of(.State(3))]))
+    let first = e.event_scopes(0)?
+    let second = e.event_scopes(1)?
+    e.begin_description(given, first)
+    e.save_tooltip_target(given, "own", first)?
+    e.save_global_tooltip_target(given, "land", second)?
+    assert holds(mut e, given, "event_target:own = { tag = GER } event_target:land = { is_owned_by = ENG }", first) == "yes"
+    e.end_description(first)?
+    assert holds(mut e, given, "event_target:own = { tag = GER }", first) == "no"
+    assert (try e.save_tooltip_target(given, "own", Scopes.of(.Country(GER)))) is .Err(why) && why.message == "description target needs caller scope graph"
+}
+
+test "a graph beside the evaluator: where a named scope leads, and one for a text that stands in none" {
+    let graph = EventScopes.new([EventScope.of(.Country(GER)), EventScope.of(.Country(ENG))])
+    graph.scopes[0].r#from = .Scope(1)
+    let at = graph.step(0, .Keyword(.From), .Country(ENG))?
+    assert object_scope(graph.scopes[at].this) == .Country(ENG) && graph.scopes[at].prev == .Scope(0)
+    let next = graph.step(0, .Country("FRA"), .Country(FRA))?
+    assert graph.scopes[next].this == .Country(FRA) && graph.scopes[next].prev == .Scope(0)
+    let standing = EventScopes.standing(Scopes { r#from: .Some(.State(2)), prev: .None, ..Scopes.of(.Country(GER)) })
+    assert standing.scopes.len() == 2 && standing.scopes[0].root == .Itself && standing.scopes[0].r#from == .Scope(1) && standing.scopes[0].prev == .Unknown
+    // The seed of a new scope is 1, and its first number is the game's.
+    assert (EventScope.of(.Country(GER)).random_draw() ?? 0) == scoped_draw(1, 0x5ea6_ba9e).to_u32()
+}
+
+test "trucks and random numbers that an effect writes into a variable" {
+    let rows = sample_rows()
+    let trains: record.tables.domains.land.TrainInventoryRow = blank(0, 11)
+    trains.required_trucks_raw = .Value(.Some(250_000))
+    trains.allocated_trucks = .Value(.Some(4))
+    trains.required_trains = .Value(.Some(9))
+    rows.train_inventory.push(trains)
+    let seeds: record.tables.domains.politics.ScriptVariablesRow = record.rows.Row.blank(pair(1, 11))
+    seeds.seed = .Value(.Some(7))
+    rows.script_variables.push(seeds)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = given_of(world, facts, words, code)
+    let ger = Scopes.of(.Country(GER))
+    let e = Evaluator.new()
+    e.begin_description(given, ger)
+    for (text, wanted) in [("x = { var = n type = truck need = yes }", 300_000i64), ("x = { var = n type = truck }", 400_000), ("x = { var = n type = train need = yes }", 900_000)] {
+        let told = try e.description_supply_temp(given, sample_items(text)[0], ger, .Ok(100_000))
+        assert if told is .Err(why) { why.message.clone() } else { "" } == ""
+        assert if e.temp_value("n") is .Some(.Ok(value)) { value } else { -1 } == wanted
+    }
+    assert (try e.description_supply_temp(given, sample_items("x = { var = n type = train }")[0], ger, .Ok(0))) is .Err(_)
+}
+
+test "a character's name comes before a number of the same spelling" {
+    let rows = sample_rows()
+    let hans: record.tables.domains.intelligence.CharacterRow = blank(0, 77)
+    hans.country = 11
+    hans.name_token_id = 103
+    rows.characters.push(hans)
+    let place: record.tables.domains.intelligence.CountryCharacterRow = blank(11, 0)
+    place.character = .Some(77)
+    rows.country_characters.push(place)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = given_of(world, facts, words, code)
+    let e = Evaluator.new()
+    assert (try e.admit_parse_character(given, "hans", Scopes.of(.Country(GER)))) is .Err(why) && why.message.starts_with("hans: live character 77 changes")
+    assert (try e.admit_parse_character(given, "nobody", Scopes.of(.Country(GER)))) is .Ok(_) && (try e.admit_parse_character(given, "hans", Scopes.of(.Country(ENG)))) is .Ok(_)
+}
+
+test "what the world says without a trigger" {
+    let rows = sample_rows()
+    let known: record.tables.domains.politics.ResearchTechnologyRow = blank(11, 5)
+    rows.research_technologies.push(known)
+    let world = World.of(rows)
+    let notes = Notes.new()
+    assert (world.research_status(mut notes, GER, 5) ?? false) && !(world.research_status(mut notes, GER, 6) ?? true) && !(world.research_status(mut notes, ENG, 5) ?? true)
+    assert world.state_controller(mut notes, 2) == .Some(ENG) && world.state_controller(mut notes, 99) is .None
+}

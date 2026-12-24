@@ -232,7 +232,6 @@ pub fn Evaluator.unbind(mut e: Evaluator, move before: Bound) -> Option<EventSco
 pub struct Bound { priv graph: Option<EventScopes>, priv id: u64 }
 
 priv const NO_GRAPH: str = "scope graph is missing"
-priv fn Evaluator.graph_refusal(mut e: Evaluator, refused: content.Refused) -> Failure { e.notes.refuse(refused.why) }
 
 /// Takes the graph out to change it. Whoever takes it puts it back.
 priv fn Evaluator.take_graph(mut e: Evaluator, missing: str) -> EventScopes fails { Failure } {
