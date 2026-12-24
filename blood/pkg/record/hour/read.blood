@@ -313,11 +313,12 @@ priv struct Need { plan: u64, source: u64, section: u64 }
 /// Reads and decodes every column that is not kept, those of one section one after the other and the largest sections first, so that each is
 /// unpacked once and let go of again. In the order of the plans and their sources.
 priv fn read_needs(on: record.file.Recording, kept: Kept, plans: Vec<Plan>) -> Vec<Result<record.file.Plane, record.file.Refused>> needs { record.file.Reading, std.tasks.Tasks } {
-    let (needs_of, later): (Vec<Need>, Vec<record.file.Extent>) = ([], [])
+    let (needs_of, later, firsts): (Vec<Need>, Vec<record.file.Extent>, Vec<record.file.Extent>) = ([], [], [])
     for i in 0..plans.len() {
         for j in 0..plans[i].sources.len() {
             let .Epoch(place) = plans[i].sources[j] else { continue }
             needs_of.push(Need { plan: i, source: j, section: place.parts[0].section.extent.offset })
+            firsts.push(place.parts[0].section.extent)
             // Parts that a run got while it was written lie together with those of many columns, so they are read beforehand.
             for part in record.file.parts_due(place.parts, plans[i].at.hour)[1..] { later.push(part.section.extent) }
         }
@@ -327,8 +328,7 @@ priv fn read_needs(on: record.file.Recording, kept: Kept, plans: Vec<Plan>) -> V
     let sections = kept.with(on, later)
     let jobs = jobs_of(plans, needs_of)
     let next = std.sync.Atomic.new(0u64)
-    let readers = std.num.min(std.num.min(std.tasks.Tasks.width(), record.file.READERS), jobs.len())
-    let read = std.tasks.run_workers(readers) { _worker => read_jobs(on.container, plans, needs_of, jobs, sections, next) }
+    let read = std.tasks.run_workers(record.file.readers_for(record.file.raw_bytes_of(firsts), jobs.len())) { _worker => read_jobs(on.container, plans, needs_of, jobs, sections, next) }
     let _ = std.sync.Atomic.into_inner(move next)
     for own in move read { for (at, plane) in move own { out[at.to_u64()] = move plane } }
     out
