@@ -184,6 +184,10 @@ fn resolve(out: &mut String, parts: &[&str], work: &Path, classes: &mut Classes)
     for note in &own.notes { writeln!(out, "line {}", unsystem(note)).unwrap(); }
     for one in &own.changed { writeln!(out, "changed {one}").unwrap(); }
     writeln!(out, "exact {}", refused(own.clone().exact(), |_| "yes".into())).unwrap();
+    let mut warnings = vec!["DLC old changed since the recording (content hash mismatch)".to_owned(), "kept".to_owned()];
+    warnings.extend(own.notes.first().cloned());
+    own.append_changed_to(&mut warnings);
+    writeln!(out, "warnings {:?}", warnings.iter().map(|line| unsystem(line)).collect::<Vec<_>>()).unwrap();
     show_layers(out, &own.layers);
     keys(classes, &own.layers, out);
     answers(out, &own.layers, work, 40);
@@ -222,6 +226,17 @@ fn over(out: &mut String, parts: &[&str], work: &Path, classes: &mut Classes) ->
         if let Some(defines) = stack.presentation_defines() { writeln!(out, "defines {}", defines.reads_visual_defines()).unwrap(); answers(out, defines, work, 7); }
         answers(out, &stack, work, 40);
         pieces(out, &stack.with_own_overlay_diagnostics());
+    }
+    for pick in parts[5].split(';') {
+        for one in chosen(pick) {
+            writeln!(out, "pick aircraft {}", one.id).unwrap();
+            let (scoped, plan) = visual::mount_aircraft_catalogue(&stack, &options, &one, &[], &go)?;
+            show_plan(out, &plan);
+            show_layers(out, scoped.presentation());
+            keys(classes, &scoped, out);
+            answers(out, scoped.presentation(), work, 1);
+            writeln!(out, "defines {}", scoped.presentation_defines().is_some()).unwrap();
+        }
     }
     Ok(())
 }

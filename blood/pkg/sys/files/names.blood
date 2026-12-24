@@ -1,15 +1,6 @@
 /// What only Windows itself can say about a path: its true name, and which kind of link it is.
 namespace sys.files
 
-pub shareable extern service Native {
-    @target(os = "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
-    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
-    @target(os = "windows") fn true_name(handle: u64, mut into: [u16], how: u32) -> u32 = "GetFinalPathNameByHandleW"
-    @target(os = "windows") fn find(@ptr path: [u16], @ptr mut into: [u8]) -> u64 = "FindFirstFileW"
-    @target(os = "windows") fn end_find(handle: u64) -> i32 = "FindClose"
-    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
-}
-
 const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
 
 /// The path as Windows' own functions take it: with the mark for long paths where it is one.

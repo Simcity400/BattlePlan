@@ -52,8 +52,6 @@ def main():
     rust = work / "hashes.exe"
     subprocess.run(["rustc", "+1.100.1", "--edition", "2024", "-C", "linker=lld-link", "-O", str(Path(__file__).with_name("hashes.rs")), f"@{work / 'args.txt'}", "-o", str(rust)], check=True)
     own = os.environ | {name: str(work / "data") for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
-
-    # An installation of our own, because files in it change and go.
     game, player, mods = work / "game", work / "player", work / "mods"
     shutil.copytree(args.work / "stacks/game", game)
     for name in ("whole", "order_a", "order_b"):
@@ -90,7 +88,6 @@ def main():
             x, y = (rows(work / "cache" / who / case / NAME) for who in ("rust", "blood"))
             compared += len(x or {})
             wrong += [(key, (x or {}).get(key), (y or {}).get(key)) for key in sorted({*(x or {}), *(y or {})}) if (x or {}).get(key) != (y or {}).get(key)]
-            # The lock file only tells that a program has saved: Rust saves once more what Blood wrote, to note which files have one name.
             left = [sorted(p.name for p in (work / "cache" / who / case).glob("*") if p.name != "content-hashes.lock") for who in ("rust", "blood")]
             wrong += [] if left[0] == left[1] else [left]
         different += len(wrong)
@@ -109,8 +106,6 @@ def main():
         (work / "rows.txt").write_text("".join("\t".join(map(str, line)) + "\n" for line in lines), encoding="utf-8", newline="\n")
         for folder in folders(case):
             subprocess.run([rust, "craft", work / "rows.txt", folder / NAME], check=True, env=own)
-
-    # A folder stands where the file belongs: it can't be saved. And the files of earlier versions go.
     for folder in folders("blocked"):
         (folder / NAME).mkdir()
     for folder in folders("earlier"):
@@ -120,8 +115,6 @@ def main():
     for line in step("new", [(case, game, player, how) for case, how in (("fresh", "once"), ("fresh", "once"), ("earlier", "once"), ("held", "held"), ("held", "once"), ("blocked", "once"))]):
         if line.startswith("files"):
             print("   ", line)
-
-    # Each goes on from the other's file, and from files with a damaged byte, a cut, a tail, a row twice, a wrong flag.
     theirs = {who: (work / "cache" / who / "fresh" / NAME).read_bytes() for who in ("rust", "blood")}
     cases = ["swapped"]
     for folder, data in zip(folders("swapped"), (theirs["blood"], theirs["rust"])):
@@ -139,15 +132,12 @@ def main():
     for name, lines in (("twice", held + held[:1]), ("flag", [(held[0][0], 2, *held[0][2:])] + held[1:]), ("two-names", [(row[0], 0, *row[2:]) for row in held])):
         cases.append(name)
         craft(lines, name)
-    # A wrong digest is believed as long as the stamp fits, and no longer: that is what the stamp is for.
     lie = "ab" * 32
     craft([(*row[:7], lie) for row in held], "believed")
     for at, name in enumerate(("length", "volume", "identity", "modified", "changed")):
         craft([(*row[: 2 + at], row[2 + at] + 1, *row[3 + at : 7], lie) for row in held], name)
         cases.append(name)
     step("found", [(case, game, player, "once") for case in [*cases, "believed"]])
-
-    # A file changes and keeps its length and date; an archive changes; a mod is taken away. On a drive that isn't there everything stays.
     for case in ("changed", "uninstalled"):
         for folder in folders(case):
             (folder / NAME).write_bytes(whole)
@@ -170,7 +160,6 @@ def main():
     for line in step("changed", [("changed", game, player, "once"), ("changed", game, player, "once")]):
         if line.startswith("files"):
             print("   ", line)
-    # Before 1677 Blood knows no dates: such a file counts by its other marks, and its row reads otherwise than Rust's.
     subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item -LiteralPath '{mods / 'whole/common/ideas/new.txt'}').LastWriteTimeUtc = [DateTime]::FromFileTimeUtc(10000000)"], check=True)
     for line in step("impossible date", [("changed", game, player, "once"), ("changed", game, player, "once")], compare_rows=False):
         if line.startswith("files"):
