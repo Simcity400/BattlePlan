@@ -1,0 +1,50 @@
+namespace collector.observe.changes.strikes
+
+priv const PART_ONE: [u64; 6] = [STRIKE | 60_000 << 32, 1 | 2 << 32, 3 | 1 << 32, 1201 | 44 << 32, 5 | 6 << 32, 7 | 8 << 32]
+priv fn events(told: [[u64; 6]]) -> Vec<collector.core.Event> {
+    [collector.core.Event { number: 1, hook: teller(), thread: 1, fields, world: 1 } for fields in told]
+}
+priv const HOUR: collector.observe.changes.HourOfEvents = collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked: true }
+
+test "a strike names each part that nobody looks at" {
+    provide { collector.memory.Keeping } {
+        let all = read(events([PART_ONE]), HOUR, OtherFamilies { war_support: true, buildings: true, equipment: true }, 4)
+        assert all.numbered == 1
+        let some = read(events([PART_ONE]), HOUR, OtherFamilies { war_support: false, buildings: true, equipment: false }, 4)
+        let .Ok(rows) = some.rows else { return assert false }
+        assert rows.len() == 3 && some.numbered == 3 && [row.id for row in rows] == [4u64, 5, 6]
+        assert rows[1].item == .Refused(PartRefused { part: .WarSupport, reason: "war support writer not forwarded" })
+        assert rows[2].item == .Refused(PartRefused { part: .Equipment, reason: "equipment destruction writers not forwarded" })
+        let .Strike(at) = rows[0].item else { return assert false }
+        assert at.hour == 60_000 && at.strike.province == 1201 && at.strike.state == 44 && at.strike.controller == 8 && at.strike.launcher == engine.events.CountryIdentity { reference: 1, id: 2, instance: 3 }
+    }
+}
+
+test "equipment belongs to a strike only on the strike's own thread, while a writer runs" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        variant_lost(false, 7, 11, 100)
+        assert collector.observe.events.notes.Told.taken().is_empty()
+        collector.slots.Local.StrikeGame.store(0x1000)
+        variant_lost(false, 7, 11, 100)
+        assert collector.observe.events.notes.Told.taken().is_empty()
+        let kept: [u64; 2] = [0, 0]
+        assert equipment_before(.None, mut kept)
+        variant_lost(true, 7, 11, 100)
+        equipment_seen()
+        variant_lost(true, 7, 12, 100)
+        assert equipment_after(kept)
+        let told = collector.observe.events.notes.Told.taken()
+        assert told == [[EQUIPMENT | 1 << 8 | 7 << 32, 11, 100, 0, 0, 0]]
+        // Nobody wrote into a pool: then the equipment of this strike isn't known.
+        assert equipment_before(.None, mut kept) && equipment_after(kept)
+        let refused = events(collector.observe.events.notes.Told.taken())
+        let heard = read(refused, HOUR, OtherFamilies { war_support: true, buildings: true, equipment: true }, 0)
+        let .Ok(rows) = heard.rows else { return assert false }
+        assert rows[0].item == .Refused(PartRefused { part: .Equipment, reason: "equipment destruction did not observe a strike's pool writer" })
+        is_over()
+        // A strike that can't be read costs the hour.
+        assert falls(0x5000, 0x6000)
+        let broken = read(events(collector.observe.events.notes.Told.taken()), HOUR, OtherFamilies { war_support: true, buildings: true, equipment: true }, 0)
+        assert broken.rows == .Err("nuclear strike game state unreadable")
+    }
+}

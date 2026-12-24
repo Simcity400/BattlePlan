@@ -1,0 +1,138 @@
+/// A unit as K2 to K19 write one, from what its hook says to what the hour tells: the capital of every country. The game is made up, all else
+/// is what the DLL has at hand (`Reading`).
+namespace collector.core
+
+/// Beside the hooks. In the DLL a callback says `CAPITALS.touch(mut call, country)`.
+priv const CAPITALS: collector.timing.Watch = collector.timing.Watch.of(.CapitalMarks)
+priv const TABLE: record.tables.Table = .Politics
+/// The unit's own number for the table, for the faults of its log.
+priv const NEEDS_CAPITALS: u32 = 1
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+struct CapitalRow { @record.rows.Row(key_shift: 0) country: u32, state: i32 }
+
+/// What the unit keeps, in a `Root` of its own.
+struct Capitals {
+    log: collector.raw.Log
+    held: collector.projection.Rows<CapitalRow>
+    withheld: collector.memory.Withheld
+    /// The look of the last frame that was staged, and whether this hour was copied.
+    looked: u32
+    is_copied: bool
+}
+fn Capitals.new() -> Capitals { Capitals { log: collector.raw.Log.new(), held: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing(), looked: 0, is_copied: false } }
+
+/// All countries, by the reader of `pkg/engine`.
+priv fn countries(world: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(world)?
+    let found: Vec<engine.memory.Country> = []
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { found.push(country) } }
+    found
+}
+priv fn capital_of(country: engine.memory.Country) -> engine.memory.Object<engine.country.Country> { engine.memory.Object { address: country.pointer } }
+priv fn read_rows(world: u64) -> Vec<CapitalRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<CapitalRow> = []
+    for country in countries(world)? { rows.push(CapitalRow { country: country.id, state: capital_of(country).expect(engine.country.Country.CAPITAL, "country capital unreadable")? }) }
+    rows
+}
+
+/// Behind the closed gate: copies what the rows are made from, unless no hook has touched a country.
+fn Capitals.walk(mut unit: Capitals, world: u64) needs { Reading } {
+    let touched: Vec<u64> = []
+    unit.is_copied = !CAPITALS.touched(unit.looked, mut touched) || !touched.is_empty()
+    if !unit.is_copied { return }
+    unit.log.start()
+    let found: Result<Vec<engine.memory.Country>, engine.memory.Refused> = .Ok([])
+    provide { engine.memory.Memory.Noting() } {
+        found = unit.withheld.reading(TABLE, { => try countries(world) })
+        unit.log.add(collector.raw.Noted.taken())
+    }
+    if found is .Ok(all) { for country in all { let _ = unit.log.take(country.pointer + engine.country.Country.CAPITAL.offset, 4, NEEDS_CAPITALS) } }
+}
+/// The gate is open again: reads out of the copy, and tells what changed.
+fn Capitals.tell(mut unit: Capitals, world: u64, at: collector.projection.Moment) -> collector.projection.Told<CapitalRow> needs { Reading } {
+    if !unit.is_copied { if unit.held.carried(at, [1]) is .Some(on) { return .Same { on } } }
+    unit.log.prepare()
+    let read = provide { engine.memory.Memory.Kept(unit.log) } { try read_rows(world) }
+    match read {
+        .Ok(rows) => {
+            let told = unit.held.tell(at, .Rows(rows.len()), rows.clone())
+            unit.held.vouch([1])
+            told
+        }
+        .Err(refused) => unit.held.missed(TABLE, at, false, refused.why)
+    }
+}
+
+priv const WORLD: u64 = 0x10000
+/// Two countries, 3 and 5, with these capitals, in slots 1 and 2 behind that of nobody.
+priv fn game(capitals: [i32; 2], links: u32) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = []
+    let list = std.bytes.Bytes.new()
+    for at in [0u64, 0x40000, 0x50000] { list.push_u64_le(at) }
+    let own = std.bytes.Bytes.new()
+    for slot in [0u32, 1, 2, 1, 0, 2, 0, 0] { own.push_u32_le(slot) }
+    stretches.push(engine.memory.Stretch { address: 0x20000, bytes: list.into_vec() })
+    stretches.push(engine.memory.Stretch { address: 0x30000, bytes: own.into_vec() })
+    for (field, data, count) in [(engine.world.GameState.COUNTRIES.offset, 0x20000u64, 3u32), (engine.world.GameState.COUNTRY_LINKS.offset, 0x30000, links)] {
+        let header = std.bytes.Bytes.new()
+        header.push_u64_le(data)
+        header.push_u32_le(count)
+        header.push_u32_le(count)
+        stretches.push(engine.memory.Stretch { address: WORLD + field, bytes: header.into_vec() })
+    }
+    for i in 0u64..2 {
+        let country = 0x40000 + i * 0x10000
+        let head = std.bytes.Bytes.new()
+        head.push_u64_le(engine.country.Country.VTABLE_RVA.at)
+        head.push_u32_le(3 + i.to_u32() * 2)
+        stretches.push(engine.memory.Stretch { address: country, bytes: head.into_vec() })
+        let state = std.bytes.Bytes.new()
+        state.push_u32_le(capitals[i].to_u32())
+        stretches.push(engine.memory.Stretch { address: country + engine.country.Country.CAPITAL.offset, bytes: state.into_vec() })
+    }
+    engine.memory.Image.new(move stretches)
+}
+
+/// One hour of the game, as K17 will play it to the unit. In the DLL the first line is `begin_look()`.
+priv fn hour(mut unit: Capitals, at: collector.projection.Moment, move image: engine.memory.Image, sites: exe.sites.Synthetic) -> collector.projection.Told<CapitalRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
+        let look = collector.timing.Marking.look()
+        unit.walk(WORLD)
+        let told = unit.tell(WORLD, at)
+        // The frame is staged.
+        unit.looked = look
+        told
+    }
+}
+
+test "a unit goes from its hook to its table with what a reader has at hand" {
+    let unit = Capitals.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    let sites = exe.sites.Synthetic {}
+    let table = std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32()
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(table, 100) == 1
+        let all: Vec<CapitalRow> = [CapitalRow { country: 3, state: 7 }, CapitalRow { country: 5, state: 9 }]
+        assert hour(mut unit, stretch.at(TABLE, 10), game([7, 9], 8), sites) == .Whole(all.clone())
+        // Nobody is touched, so nobody looks: a world that can't be read isn't noticed.
+        assert hour(mut unit, stretch.at(TABLE, 11), engine.memory.Image.new([]), sites) == .Same { on: 10 }
+        CAPITALS.touch_also(0x50000)
+        assert hour(mut unit, stretch.at(TABLE, 12), game([7, 4], 8), sites) == .Changed { on: 11, rows: [CapitalRow { country: 5, state: 4 }], gone: [], kept: [] }
+        // The list is torn in one hour. That costs this hour, and the next is told whole.
+        CAPITALS.touch_also(0x40000)
+        assert hour(mut unit, stretch.at(TABLE, 13), game([7, 4], 4), sites) is .Unavailable(_)
+        CAPITALS.touch_also(0x40000)
+        all[1].state = 4
+        assert hour(mut unit, stretch.at(TABLE, 14), game([7, 4], 8), sites) == .Whole(all)
+        assert (provide { exe.sites.Sites.Synthetic(sites) } { unit.withheld.told() }) == []
+        // A build that withholds what the reader of countries needs.
+        CAPITALS.touch_also(0x40000)
+        let other = exe.sites.Synthetic { withheld: .Some(engine.country.Country.VTABLE_RVA) }
+        assert hour(mut unit, stretch.at(TABLE, 15), game([7, 4], 8), other) is .Unavailable(_)
+        let told = provide { exe.sites.Sites.Synthetic(other) } { unit.withheld.told() }
+        assert told.len() == 1 && told[0].0 == TABLE
+        collector.timing.Marking.close(table)
+    }
+}

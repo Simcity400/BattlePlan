@@ -1,0 +1,195 @@
+/// Which states the columns of a run get when it is laid out for good. `record.layout.Cutter` decides it anew for the whole run:
+/// where it asks for one an epoch ends, and epochs that are shorter than they need to be are joined.
+namespace record.write
+
+/// An epoch as the file has it.
+struct SourceEpoch {
+    entry: record.file.EpochEntry
+    parts: Vec<record.file.EpochPart>
+}
+
+/// An epoch as it will be. It takes hours of the epochs from number `from` up to `to` of its column.
+@derive(Copy)
+struct Cut {
+    first: i32
+    through: i32
+    rows: u32
+    changes: u32
+    raw: u64
+    from: u64
+    to: u64
+}
+
+struct Cuts {
+    /// Where the epochs of a column lie in `cuts`, by its name. Its place may change until the run is laid out.
+    priv places: Map<u64, (u64, u64)>
+    priv cuts: Vec<Cut>
+    /// What the states take in the file beyond the first one of each column, which it can't do without.
+    added: u64
+    /// The same for the states that the file has, as each would be packed now.
+    had: u64
+}
+
+fn Cuts.none() -> Cuts { Cuts { places: Map.new(), cuts: [], added: 0, had: 0 } }
+
+fn Cuts.of(cuts: Cuts, table: record.file.TableId, field: record.file.Field) -> Option<[Cut]> from { cuts } {
+    let .Some((from, to)) = cuts.places.get_cloned(column_name(table, field)) else { return .None }
+    .Some(cuts.cuts.view_of()[from..to])
+}
+
+/// What an epoch takes in the directory.
+priv const ENTRY_BYTES: u64 = 60
+/// A column that nobody reads all the time gets a state when it pays off so many times over.
+priv const UNREAD: u64 = 16
+
+/// Decides about every column of a run, its tables side by side.
+fn plan_cuts(container: record.file.Container, directory: record.file.RunDirectory, kappa: u64) -> Cuts needs { Writing } fails { NotWritten } {
+    let tables: Vec<u64> = [at for at in 0..directory.tables.len() if directory.tables[at].shape == .State]
+    let planned = std.tasks.par_map_dynamic(tables, 1) { at => try plan_table(container, directory.tables[at], kappa) }
+    let all = Cuts.none()
+    for made in move planned { all.take((move made)?) }
+    all
+}
+
+/// Adds what was decided about another table.
+priv fn Cuts.take(mut cuts: Cuts, more: Cuts) {
+    let before = cuts.cuts.len()
+    for key in more.places.keys_view() { if more.places.get_cloned(key) is .Some((from, to)) { let _ = cuts.places.insert(key, (from + before, to + before)) } }
+    cuts.cuts.append_copy(more.cuts)
+    cuts.added += more.added
+    cuts.had += more.had
+}
+
+/// All epochs of a column in the order of their hours.
+fn all_epochs(container: record.file.Container, column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker) -> Vec<SourceEpoch> needs { record.file.Reading } fails { record.file.Refused } {
+    let all: Vec<SourceEpoch> = []
+    for year in 0..=column.years.len() {
+        let epochs = container.epochs_written(column, year, column.years.len(), mut unpacker)?
+        for entry in epochs.entries { all.push(SourceEpoch { entry, parts: epochs.parts_of(entry).to_vec() }) }
+    }
+    all.sort_by_key { held => held.entry.first }
+    all
+}
+
+priv fn plan_table(container: record.file.Container, table: record.file.TableDirectory, kappa: u64) -> Cuts needs { record.file.Reading } fails { NotWritten } {
+    let presses = Presses.new()
+    defer presses.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let cuts = Cuts.none()
+    for column in 0..table.columns.len() {
+        let held = table.columns[column]
+        if held.field == .Slot { continue }
+        let epochs = all_epochs(container, held, mut unpacker) catch { why => fail .Held(why) }
+        if epochs.is_empty() { continue }
+        let is_read = record.layout.reader_of(record.file.Column { table: table.table, field: held.field }) != .Nobody
+        let from = cuts.cuts.len()
+        cuts.cut_column(container, epochs, held.kind, if is_read { kappa } else { kappa * UNREAD }, mut presses, mut unpacker)?
+        let _ = cuts.places.insert(column_name(table.table, held.field), (from, cuts.cuts.len()))
+    }
+    cuts
+}
+
+priv fn Cuts.cut_column(mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { NotWritten } {
+    let from: u64 = 0
+    while from < epochs.len() {
+        // Where hours are missing between two epochs nothing can be joined.
+        let to = from + 1
+        while to < epochs.len() && epochs[to].entry.first == epochs[to - 1].entry.last { to += 1 }
+        cuts.cut_chain(container, epochs, from, to, kind, kappa, mut presses, mut unpacker)?
+        from = to
+    }
+}
+
+/// Cuts epochs that follow each other without a gap.
+priv fn Cuts.cut_chain(
+    mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], from: u64, to: u64, kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker,
+) needs { record.file.Reading } fails { NotWritten } {
+    let replay = Replay.of(container, epochs[from], kind, LIVE_RULES.rare, mut unpacker) catch { why => fail .Held(why) }
+    let last = epochs[to - 1].entry.last
+    let (state, stored) = replay.state(mut presses)?
+    let cutter = record.layout.Cutter.after(stored, kappa)
+    let cut = Cut { first: epochs[from].entry.first, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: state, from, to: from + 1 }
+    for number in from..to {
+        if number > from {
+            let _ = replay.follow(container, epochs[number], mut unpacker) catch { why => fail .Held(why) }
+            cuts.had += stored + ENTRY_BYTES
+            if cut.first == epochs[number].entry.first { cut.from = number }
+            cut.to = number + 1
+        }
+        let next: u64 = 0
+        for hour in epochs[number].entry.first + 1..=epochs[number].entry.last {
+            let (bytes, changes) = (0u64, 0u64)
+            if next < replay.run.hours.len() && replay.run.hours[next] == hour {
+                let before = replay.next
+                bytes = replay.hour(next) catch { why => fail .Held(why) }
+                changes = replay.next - before
+                next += 1
+            }
+            cut.raw += bytes
+            cut.changes += changes.to_u32()
+            if !cutter.hour(bytes, changes) || hour == last { continue }
+            cut.through = hour
+            cuts.cuts.push(cut)
+            replay.column.open_epoch(hour, 0)
+            let (new, packed) = replay.state(mut presses)?
+            stored = packed
+            cuts.added += stored + ENTRY_BYTES
+            cutter = record.layout.Cutter.after(stored, kappa)
+            cut = Cut { first: hour, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: new, from: number, to: number + 1 }
+        }
+    }
+    cut.through = last
+    cuts.cuts.push(cut)
+}
+
+/// How long a state of the cells as they are now would be, and how much of the file it would take.
+priv fn Replay.state(mut replay: Replay, mut presses: Presses) -> (u64, u64) needs { codec.zstd.Library } fails { NotWritten } {
+    let raw = replay.column.snapshot() catch { why => fail .Held(why) }
+    // Nobody asks for the state again, so what the next changes overwrite is not kept.
+    replay.column.epoch.is_saved = true
+    let length = raw.len()
+    (length, presses.press(.Live, raw)?.bytes.len())
+}
+
+/// Gives a table the epochs that were decided on. The epochs of a year stand on a page of their own when a column has more than two.
+fn Laying.recut_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, first: i32, mut laid: LaidTable, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let pages: Vec<LaidList> = []
+    let recent: Vec<LaidList> = []
+    for column in 0..table.columns.len() {
+        let epochs: Vec<LaidEpoch> = []
+        let sources = all_epochs(container, table.columns[column], mut unpacker)?
+        if laying.cuts.of(table.table, table.columns[column].field) is .Some(cuts) {
+            for cut in cuts { epochs.push(cut.epoch(sources)) }
+        } else {
+            for source in sources { epochs.push(LaidEpoch { entry: source.entry, parts: source.parts.clone(), is_done: false, sources: [], raw: 0 }) }
+        }
+        let is_short = epochs.len() <= 2
+        let rest = LaidList { column, year: .None, epochs: [] }
+        for epoch in move epochs {
+            let year = record.file.year_of(first, epoch.entry.first).to_u64()
+            if is_short { rest.epochs.push(epoch) } else if pages.len() > 0 && pages[pages.len() - 1].column == column && pages[pages.len() - 1].year == .Some(year) {
+                pages[pages.len() - 1].epochs.push(epoch)
+            } else { pages.push(LaidList { column, year: .Some(year), epochs: [epoch] }) }
+        }
+        recent.push(rest)
+    }
+    laid.pages = pages.len()
+    laid.lists = pages
+    laid.lists.append_move(recent)
+    // How long an epoch is that shares a section now.
+    for list in mut laid.lists {
+        for epoch in mut list.epochs {
+            if epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_) { epoch.raw = std.num.max(laying.raw_length(container, epoch.parts[0].section, mut unpacker)?, 1) }
+        }
+    }
+}
+
+/// The epoch, made out of those of the file, or the one of the file when it stays as it is.
+priv fn Cut.epoch(cut: Cut, sources: [SourceEpoch]) -> LaidEpoch {
+    let source = sources[cut.from]
+    if cut.to == cut.from + 1 && source.entry.first == cut.first && source.entry.last == cut.through {
+        return LaidEpoch { entry: source.entry, parts: source.parts.clone(), is_done: false, sources: [], raw: 0 }
+    }
+    LaidEpoch { entry: new_entry(cut.first, cut.through, true, cut.rows, cut.changes), parts: [], is_done: false, sources: sources[cut.from..cut.to].to_vec(), raw: cut.raw }
+}

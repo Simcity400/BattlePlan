@@ -1,0 +1,83 @@
+namespace collector.observe.events.windows
+
+test "each way out of the questions is the answer of the one it left by" {
+    let asked = PAST_AI | PAST_VIEWER | IS_NEW | OPEN_TEST
+    let ways: [(u64, bool, Option<record.tables.base.WindowVerdict>); 10] = [
+        (0, false, .Some(.AiControlled)), (0, true, .Some(.HiddenOrAiControlled)), (PAST_AI, false, .Some(.NotViewingCountry)), (asked | WITHOUT_SENDER, false, .Some(.SenderExcluded))
+        (asked | HAS_TRIGGER, false, .Some(.PlayerRestrictedOptionTrigger)), (PAST_AI | PAST_VIEWER, false, .Some(.ExistingInstance)), (asked, false, .Some(.AlreadyOpen))
+        (asked | ASKED_FOR, false, .Some(.Requested)), (PAST_AI | PAST_VIEWER | IS_NEW, false, .None), (asked | ASKED_FOR | REFUSED, false, .None)
+    ]
+    for (bits, is_hidden, verdict) in ways { assert verdict_of(bits, is_hidden) == verdict }
+}
+
+test "one firing never answers for another" {
+    provide { collector.slots.Native } {
+        collector.slots.Local.EventWindowFrame.store(0)
+        pass(10, PAST_AI)
+        pass(20, PAST_VIEWER)
+        assert passed(20) == PAST_VIEWER && passed(10) == 0
+        collector.slots.Local.EventWindowFrame.store(0)
+    }
+}
+
+test "a restricted player gets major events whose options have no trigger" {
+    let event: u64 = 0x1000
+    let bytes = Vec.zeroed_u8(0x600)
+    std.bytes.store_u64_le_slice(mut bytes, engine.events.Event.OPTIONS.offset, event + 0x500)
+    std.bytes.store_u32_le_slice(mut bytes, engine.events.Event.OPTION_COUNT.offset, 1)
+    std.bytes.store_u64_le_slice(mut bytes, 0x500, event + 0x100)
+    assert restriction_in(event, bytes) == .Some(NOT_MAJOR)
+    bytes[engine.events.Event.MAJOR.offset] = 1
+    assert restriction_in(event, bytes) == .Some(0)
+    bytes[0x100 + engine.events.Event.OPTION_TRIGGER_COUNT.offset] = 2
+    assert restriction_in(event, bytes) == .Some(HAS_TRIGGER)
+    bytes.truncate(0x400)
+    assert restriction_in(event, bytes) is .None
+}
+priv fn restriction_in(event: u64, bytes: Vec<u8>) -> Option<u64> { provide { engine.memory.Memory.Recorded(engine.memory.Image.at(event, bytes.clone())) } { (try restriction(event)).ok() } }
+
+priv fn shown(instance: u32) -> record.tables.base.EventPresentation {
+    record.tables.base.EventPresentation {
+        native_hour: .Some(5), instance, event_kind: 9, event_id: 1, actor: 2, rebuild: false, kind: .News, shown: .Some(true), option_count: 1, token: .Value([]), title: .NotRecorded, description: .NotRecorded
+        picture: .NotRecorded, options: .Value([])
+    }
+}
+priv fn text(words: str) -> record.rows.Recorded<Vec<u8>> { .Value(std.bytes.of_str(words)) }
+priv fn Windows.fill(mut windows: Windows, world: u64, window: u64, instance: u32, done_in: u64) {
+    windows.play(world, Piece { window, step: .Title { is_rebuilt: false, is_window: true, text: text("title") } })
+    windows.play(world, Piece { window, step: .Picture(text("picture")) })
+    windows.play(world, Piece { window, step: .Option(record.tables.base.OfferedOption { ordinal: .Some(0), label: .Some(std.bytes.of_str("yes")) }) })
+    windows.play(world, Piece { window, step: .Description(text("words")) })
+    windows.play(done_in, Piece { window, step: .Commit(.Ok(shown(instance))) })
+}
+
+test "a window is put together from its steps, and a piece of another one is none of it" {
+    let windows = Windows.new()
+    windows.play(1, Piece { window: 7, step: .Description(text("nobody's")) })
+    assert windows.refused == 1
+    windows.fill(1, 7, 10, 1)
+    let row = windows.take(1, [], .None, .None)
+    assert row.presentations.len() == 1 && row.presentations[0].title == text("title") && row.presentations[0].description == text("words") && row.presentations[0].options is .Value(options) && options.len() == 1
+    assert row.presentations_unrecorded is .None && row.verdicts == .Ok([])
+    // A frame that is lost: the next one has it again.
+    assert windows.take(1, [], .None, .None).presentations.len() == 1
+    windows.settled()
+    assert windows.take(1, [], .None, .None).presentations.is_empty()
+    windows.play(1, Piece { window: 8, step: .Commit(.Ok(shown(11))) })
+    assert windows.take(1, [], .None, .None).presentations_unrecorded is .Some(why) && std.text.from_utf8_lossy(why) == OTHER_WINDOW
+}
+
+test "a frame takes the windows of its own world, and says what that world lost" {
+    let windows = Windows.new()
+    windows.fill(1, 7, 10, 1)
+    windows.fill(2, 7, 20, 2)
+    windows.fill(2, 7, 21, 3)
+    windows.fill(3, 7, 30, 3)
+    let second = windows.take(2, [], .None, .None)
+    assert [one.instance for one in second.presentations] == [20u32] && second.presentations_unrecorded is .Some(why) && std.text.from_utf8_lossy(why) == WORLD_CHANGED
+    windows.settled()
+    assert windows.of_other_worlds == 1
+    let third = windows.take(3, [], .Some("a site is withheld"), .None)
+    assert [one.instance for one in third.presentations] == [30u32] && third.presentations_unrecorded is .None && third.verdicts is .Err(_)
+    assert windows.take(3, [], .None, .Some("")).presentations_unrecorded is .Some(why) && std.text.from_utf8_lossy(why) == NOT_ARMED
+}

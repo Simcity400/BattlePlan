@@ -1,0 +1,59 @@
+/// Lays a finished recording out anew. R3's `digests` of both files must be equal.
+namespace parity_r4
+
+fn treat_file(path: str, into: str, options: [str], mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    let done = try treat_into(container, into, options)
+    container.close()
+    let treated = (move done)?
+    out.push_str("${treated.before} bytes became ${treated.after}, ${treated.states} of them for states beyond the first of each column at ${treated.kappa} tenths of a nanosecond a byte\n")
+    0
+}
+
+priv fn treat_into(container: record.file.Container, into: str, options: [str]) -> record.write.Treated needs { record.write.Writing } fails { record.write.NotWritten } {
+    let _ = try std.sys.Fs.remove(into)
+    let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
+    // The Rust app of format 1 kept its results in the recording. Today they are worked out by other rules.
+    let outdated: Vec<str> = [form.name.clone() for form in container.root.forms if container.format < 6 && !form.name.starts_with("recorder.")]
+    record.write.treat(container, move fd, [], outdated, shares_of(options), { => true })?
+}
+
+/// How sections are shared, to try others: raw kilobytes together and apart, `column` or `time`, raw bytes of a bundle.
+priv fn shares_of(options: [str]) -> record.write.Shares {
+    let shares = record.write.SHARES
+    if options.len() > 1 { shares.together = (std.num.parse_u64(options[1]) ?? 0) * 1_024 }
+    if options.len() > 2 { shares.apart = (std.num.parse_u64(options[2]) ?? 0) * 1_024 }
+    if options.len() > 3 { shares.by_column = options[3] == "column" }
+    if options.len() > 4 { shares.bundled = std.num.parse_u64(options[4]) ?? 0 }
+    if options.len() > 5 { shares.builds = if options[5] == "everything" { .Everything } else if options[5] == "rows" { .Rows } else { .Openings } }
+    if options.len() > 6 { shares.unread = (std.num.parse_u64(options[6]) ?? 0) * 1_024 }
+    if options.len() > 7 { shares.kappa = record.layout.KAPPA * (std.num.parse_u64(options[7]) ?? 1) }
+    shares
+}
+
+fn tighten_file(path: str, into: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    let done = try tighten_into(container, into)
+    container.close()
+    done?
+    let size = std.sys.Fs.read(into) catch { error => fail .File(error) }
+    out.push_str("tightened as Rust does it: ${size.len()} bytes\n")
+    0
+}
+
+priv fn tighten_into(container: record.file.Container, into: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let _ = try std.sys.Fs.remove(into)
+    let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
+    record.write.tighten(container, move fd, { => true })?
+}
+
+/// Whether a treated recording tells the same as the one that it was made from.
+fn say_same(path: str, treated: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    let other = record.file.Container.open(treated, .Today) catch { why => fail .Held(why) }
+    defer other.close()
+    record.write.tells_the_same(container, other, { => true })?
+    out.push_str("every cell of both is the same at every hour\n")
+    0
+}

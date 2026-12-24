@@ -14,6 +14,27 @@ slots.txt   one line for each number that a hook, an export or a thread of the D
 hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. They become
             blood/pkg/collector/native/hooks.def, folder by folder in the order of their names, and those of
             blood/pkg/collector/core last: hooks are placed in this order, and the batch and the hour come last.
+            The kinds, and what a line says (apps/collector/native/shells.c makes the C frames from them):
+                FAMILY(name, "its name in the status", OPTIONAL or "why nothing works without it", USES(other), ..)
+                MARKS(name, family, USES(other), ..)             a table whose rows its hooks mark, and those of the others. Nobody
+                                                                 vouches for it when one of them isn't there. A family that nobody has
+                                                                 written yet gets a FAMILY line without hooks, and counts as not there
+                HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry
+                CALL(..the same..)                               one five-byte call of a function
+                CALL_SEEN(..the same..)                          the same, and `before` may ask for the registers that a function gives
+                                                                 back as they were (`collector.core.seen_register`)
+                INDIRECT(.., site, slot, result, count, (types)) a call through the table in RAX, `call [rax+slot]`
+                COUNTED(name, family, marks, duty, asks, site)   a function's entry; its end is never seen
+                COUNTED_CALL(..the same..), PUSH_FRAME(..the same..)    the same over a call, and for the one prologue that
+                                                                 needs unwind data
+                TAP(..the same..)                                a place in the middle of a function
+            marks is NO_MARKS or a table; duty is LOOKS, WRITES, VOIDS, or, for the kinds that see no end, INSIDE; asks is
+            BEFORE, AFTER, BOTH or NEITHER, for the kinds that see no end NOTICE or NEITHER. For each callback asked for the
+            folder of the piece has `pub fn NAME_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked }`,
+            or `NAME_after`, or `NAME_notice(mut notice: collector.core.Notice)`. Their doors into the DLL become
+            blood/apps/collector/callbacks.blood. The names of the MARKS and FAMILY lines become the cases of `Marks` and
+            `Family` in blood/pkg/collector/timing/names.blood, and those of the hooks the cases of `Hook`, by which a reader knows
+            whose an event is (`Event.hook`).
 
 reach.txt   how an agent reaches what a person can press or set. A block begins with `enum` or `struct` and the full name of
             the type; then a line for each case or field: its name, and one of
@@ -81,7 +102,7 @@ def slots(packages, out):
 
 
 def hooks(packages, out):
-    seen, parts = {}, []
+    seen, parts, families, order = {}, [], {}, []
     found = list(pieces(packages, "hooks.def", out))
     for path, lines in sorted(found, key=lambda piece: piece[0].parent == packages / "collector" / "core"):
         for place, line in lines:
@@ -89,8 +110,58 @@ def hooks(packages, out):
             if not hook:
                 raise Refused(f"{place}: a line of hooks.def is KIND(name, ..) and stands on one line")
             once(seen, hook[1], place)
+            family = line.partition("(")[2].split(",")[1].strip() if not line.startswith(("FAMILY(", "MARKS(")) else None
+            if family and family in families and families[family] != len(order) - 1:
+                raise Refused(f"{place}: the lines of the family {family} stand together, for they are placed together")
+            if family:
+                families[family] = len(order)
+                order.append(family)
         parts.append("\n".join(line for _, line in lines) + "\n")
     return f"/* {MADE.format('hooks.def')} */\n{''.join(parts)}" if seen else None
+
+
+def camel(name):
+    return "".join(part[:1].upper() + part[1:] for part in name.split("_"))
+
+
+def names(packages, out):
+    """Blood's names for the tables and the families of hooks.def. A case's place in its enum is its number in C."""
+    joined = hooks(packages, packages / "collector" / "native" / "hooks.def")
+    if joined is None:
+        return None
+    text = f"/// {MADE.format('hooks.def')}\nnamespace collector.timing\n"
+    for kind, what in (("Marks", "The tables that hooks mark."), ("Family", "The families of hooks.")):
+        found = [HOOK.match(line)[1] for line in joined.splitlines() if line.startswith(f"{kind.upper()}(")]
+        cases = "".join(f"    {camel(name)}\n" for name in found)
+        text += f"\n/// {what}\n@derive(Copy, Eq, std.arena.Ordinal)\npub enum {kind} {{\n{cases}}}\npub const {kind}.COUNT: u32 = {len(found)}\n"
+    lines = [line.partition("(")[2].split(",") for line in joined.splitlines() if HOOK.match(line) and not line.startswith(("FAMILY(", "MARKS("))]
+    cases = "".join(f"    {camel(line[0].strip())}\n" for line in lines)
+    owners = "".join(f"        .{camel(line[0].strip())} => .{camel(line[1].strip())}\n" for line in lines)
+    return text + (f"\n/// The hooks, by their number in C.\n@derive(Copy, Eq, std.arena.Ordinal)\npub enum Hook {{\n{cases}}}\npub const Hook.COUNT: u32 = {len(lines)}\n"
+                   f"/// The hook that told an event.\npub fn Hook.of(number: u32) -> Hook {{ std.arena.Ordinal.of(number.to_u64()) }}\n"
+                   f"pub fn Hook.family(hook: Hook) -> Family {{\n    match hook {{\n{owners}    }}\n}}\n")
+
+
+ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
+PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.core.Words, collector.core.Rehearsal"
+
+
+def callbacks(packages, out):
+    """The doors through which C asks the callbacks that hooks.def names. Only the DLL's own package can have exports."""
+    doors = []
+    for path, lines in pieces(packages, "hooks.def", packages / "collector" / "native" / "hooks.def"):
+        namespace = ".".join(path.parent.relative_to(packages).parts)
+        for place, line in lines:
+            words = [word.strip() for word in line.partition("(")[2].split(",")]
+            if line.startswith(("FAMILY(", "MARKS(")) or not HOOK.match(line):
+                continue
+            if len(words) < 6 or words[4] not in ASKED:
+                raise Refused(f"{place}: the fifth word of a hook says which callbacks it has: {', '.join(ASKED)}")
+            for when in ASKED[words[4]]:
+                name, given = f"{words[0]}_{when}", ("notice", "Notice") if when == "notice" else ("call", "Call")
+                doors.append(f"\n@export(\"core_{name}\")\npub fn {name}(mut {given[0]}: collector.core.{given[1]}) -> u32 {{\n"
+                             f"    provide {{ {PROVIDED} }} {{ yes({namespace}.{name}(mut {given[0]})) }}\n}}\n")
+    return f"/// {MADE.format('hooks.def')}\nnamespace collector_dll\n{''.join(doors)}" if doors else None
 
 
 def text(words):
@@ -157,8 +228,8 @@ def shows(packages, out):
         raise Refused(f"{script.parent.name}/{script.name}: {unread}") from None
 
 
-JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "app/reach/tables.blood": reach,
-          "../apps/parity/C4/shows.blood": shows}
+JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "collector/timing/names.blood": names, "../apps/collector/callbacks.blood": callbacks,
+          "app/reach/tables.blood": reach, "../apps/parity/C4/shows.blood": shows}
 
 
 def join(packages):

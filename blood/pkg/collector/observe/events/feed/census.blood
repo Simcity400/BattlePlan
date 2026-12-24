@@ -1,0 +1,322 @@
+/// The whole lists, read behind the closed gate: the events that wait and those that have fired, and of each country the events that are to
+/// come and its decisions. That happens in the first hour of a world, and again for whatever can't be followed any more.
+///
+/// The gate is closed, so no list changes while it is read. Rust reads them beside the running game, and needs a mark of every writer
+/// (`Cut`), a copy of the store for each country (`PreparedOwner`) and a second look at every list. The rows are written down by the same
+/// functions that the hooks use, so both say the same of the same object.
+namespace collector.observe.events.feed
+
+/// What reads the lists.
+bundle Looking = {
+    engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native,
+    collector.observe.events.notes.Telling
+}
+
+/// Takes something that was written down for the store. The pages are free again at once.
+priv fn opened(mut note: collector.observe.events.notes.Note, mut pages: Vec<u64>) -> collector.observe.events.notes.Written needs { collector.memory.Keeping } fails { engine.memory.Refused } {
+    let .Some(kept) = note.close() else { return refused("no memory for a list of the game")? }
+    collector.observe.events.notes.Written.open(kept, mut pages)
+}
+priv fn free(pages: [u64]) needs { collector.memory.Keeping } { for page in pages { collector.memory.let_go(page) } }
+priv fn told_of(scripted: Scripted, mut kept: Kept) -> Told needs { Looking } fails { engine.memory.Refused } {
+    let note = collector.observe.events.notes.Note.new()
+    put_scripted(mut note, scripted)
+    let pages: Vec<u64> = []
+    let written = opened(mut note, mut pages)?
+    let told = take_told(mut written, mut kept)
+    free(pages)
+    told
+}
+priv fn picture_of(decision: u64, list: u8, mut kept: Kept) -> Picture needs { Looking } fails { engine.memory.Refused } {
+    let note = collector.observe.events.notes.Note.new()
+    put_picture(mut note, decision, .Some(list))
+    let pages: Vec<u64> = []
+    let written = opened(mut note, mut pages)?
+    let picture = take_picture(mut written, mut kept.texts)
+    free(pages)
+    picture
+}
+priv fn named_of(text: engine.memory.TextAt, target: Option<u32>, root: Option<u32>, mut kept: Kept) -> Named needs { Looking } fails { engine.memory.Refused } {
+    let note = collector.observe.events.notes.Note.new()
+    put_named(mut note, .Ok(text), target, root)
+    let pages: Vec<u64> = []
+    let written = opened(mut note, mut pages)?
+    let named_as = take_named(mut written, mut kept.texts)
+    free(pages)
+    named_as
+}
+
+/// The events that wait and those that have fired, unless they are known. A mistake is told, and they are read again only in another world or
+/// when everything is.
+fn Store.read_registry(mut store: Store, hour: i32) needs { Looking } {
+    if store.has_registry { return }
+    store.has_registry = true
+    store.is_registry_whole = false
+    store.refused_inside = 0
+    match (try store.read_lists(hour)) {
+        .Ok(_) => store.is_registry_whole = store.refused_inside == 0
+        .Err(refusal) => store.reject(refusal.why)
+    }
+}
+priv fn Store.read_lists(mut store: Store, hour: i32) needs { Looking } fails { engine.memory.Refused } {
+    let game = store.world ?? 0
+    let (world, now) = world_now()?
+    if now != hour { return refused("event registry baseline hour differs")? }
+    let state = world.state_pointer()
+    store.registry_state = .Some(state)
+    let _ = store.script(game, state_told(hour, .PendingBaseline, .None))
+    let waiting: Vec<engine.events.ScriptEventRegistryPending> = []
+    let read = try engine.events.ScriptEventRegistry.walk_pending(state) { row => waiting.push(row) }
+    for row in waiting {
+        let told = told_of(pending(mut world, hour, row)?, mut store.kept)?
+        let _ = store.script(game, move told)
+    }
+    read?
+    let _ = store.script(game, state_told(hour, .PendingReady, .None))
+    let _ = store.script(game, state_told(hour, .FiredBaseline, .None))
+    let members: Vec<u64> = []
+    let walked = try engine.events.ScriptEventRegistry.walk_fired(state) { definition => members.push(definition) }
+    for definition in members {
+        let told = told_of(fired(hour, definition, .FiredMember)?, mut store.kept)?
+        let _ = store.script(game, move told)
+    }
+    walked?
+    let _ = store.script(game, state_told(hour, .FiredReady, .None))
+}
+
+/// Looks through all countries, if some of them aren't known. `is_full`: the recording wants every country looked at.
+fn Store.read_countries(mut store: Store, hour: i32, is_full: bool) needs { Looking } {
+    if is_full { store.need_recovery() }
+    let game = store.world ?? 0
+    if !store.is_recovering() || store.failure.is_some() || !store.is_observed(game) { return }
+    let .Some(state) = store.registry_state else { return }
+    if store.decisions.reset(game) { store.need_recovery() }
+    let epoch = store.recovery
+    match (try engine.country.CountryReader.new(state)) {
+        .Err(_) => {}
+        .Ok(countries) => {
+            let is_whole = true
+            for slot in 1..countries.count() {
+                match (try countries.at(slot)) {
+                    .Ok(.Some(country)) => store.read_country(game, state, hour, country)
+                    .Ok(.None) => {}
+                    .Err(_) => is_whole = false
+                }
+            }
+            if is_whole && store.failure.is_none() { store.recovered = std.num.max(store.recovered, epoch) }
+        }
+    }
+}
+priv fn Store.read_country(mut store: Store, game: u64, state: u64, hour: i32, country: engine.memory.Country) needs { Looking } {
+    if store.failure.is_some() { return }
+    store.decisions.census(country.pointer, country.id)
+    if store.decisions.is_certified(country.pointer) { store.renew_power(game, hour, country) } else { store.read_decisions(game, state, hour, country) }
+    if store.failure.is_some() { return }
+    let known = store.delayed.owner(country.canonical_slot)
+    if known.country != country.pointer || known.id != country.id || !known.is_ready { store.read_coming(game, hour, country) }
+}
+
+/// The country as its own events name it.
+priv fn name_of_owner(country: engine.memory.Country) -> Option<engine.events.CountryIdentity> needs { engine.memory.Memory } {
+    let life = engine.memory.read<u32>(country.pointer.wrapping_add(engine.country.Country.SURRENDER_TARGET.offset))?
+    .Some(engine.events.CountryIdentity { reference: country.id, id: country.id, instance: life })
+}
+
+/// A balance of political power that nobody could follow is read again.
+priv fn Store.renew_power(mut store: Store, game: u64, hour: i32, country: engine.memory.Country) needs { Looking } {
+    if store.decisions.has_power(country.pointer) { return }
+    match (try power_of(country.pointer)) {
+        .Ok(power) => store.decisions.keep_power(country.pointer, power)
+        .Err(refusal) => store.refuse_country_decisions(game, hour, country, refusal.why)
+    }
+}
+priv fn power_of(country: u64) -> Option<i64> needs { Looking } fails { engine.memory.Refused } {
+    let owner = engine.events.PoliticsSites.country_owner(country)?
+    let .Some(status) = owner.politics else { return .None }
+    let .Some(power) = engine.memory.read<i64>(status.wrapping_add(engine.parts.PoliticalStatus.POLITICAL_POWER.offset)) else { return refused("decision political balance baseline unreadable")? }
+    .Some(power)
+}
+priv fn Store.refuse_country_decisions(mut store: Store, game: u64, hour: i32, country: engine.memory.Country, why: str) needs { Looking } {
+    store.need_recovery()
+    let .Some(owner) = name_of_owner(country) else { return }
+    let _ = store.decisions.owner(country.pointer, named(owner))
+    if (try store.refuse_decisions(game, hour, country.pointer, named(owner), why)) is .Err(refusal) { store.reject(refusal.why) }
+}
+
+/// A country's decisions as they were read, before the store takes any of them.
+struct Listed {
+    owner: engine.events.CountryIdentity
+    power: Option<i64>
+    held: Vec<(u64, u8, u32, Picture)>
+    drawn: Vec<(u32, i32, Named)>
+    targets: Vec<(u8, Vec<Candidate>)>
+    ignored: Vec<Named>
+}
+priv fn Store.read_decisions(mut store: Store, game: u64, state: u64, hour: i32, country: engine.memory.Country) needs { Looking } {
+    match (try list_decisions(state, hour, country, mut store.kept)) {
+        .Err(refusal) => store.refuse_country_decisions(game, hour, country, refusal.why)
+        .Ok(listed) => {
+            let done = try store.take_listed(game, hour, country.pointer, listed)
+            if done is .Err(refusal) { store.reject(refusal.why) }
+        }
+    }
+}
+priv fn list_decisions(state: u64, hour: i32, country: engine.memory.Country, mut kept: Kept) -> Listed needs { Looking } fails { engine.memory.Refused } {
+    let (world, now) = world_now()?
+    if world.state_pointer() != state || now != hour { return refused("decision baseline world/hour differs")? }
+    let owner = world.country_object(country.pointer)?
+    let power = power_of(country.pointer)?
+    let .Some(status) = engine.memory.read<u64>(country.pointer.wrapping_add(engine.country.Country.DECISION_STATUS.offset)) else { return refused("decision baseline status unreadable")? }
+    if !is_of(status, engine.events.DecisionStatus.VTABLE_RVA) { return refused("decision baseline status identity differs")? }
+    let listed = Listed { owner, power, held: [], drawn: [], targets: [], ignored: [] }
+    // A text that breaks off refuses the country too, but whatever ends the reading before that has the word.
+    let broken: Option<str> = .None
+    for list in 0u8..6 {
+        let array = engine.events.DecisionRuntime.array(status, list)?
+        for ordinal in 0..array.count {
+            let .Some(at) = array.element(ordinal, 8) else { return refused("decision baseline ordinal differs")? }
+            let .Some(decision) = engine.memory.read<u64>(at) else { return refused("decision baseline pointer unreadable")? }
+            let picture = picture_of(decision, list, mut kept)?
+            check_picture(picture, mut broken)?
+            listed.held.push((decision, list, ordinal, move picture))
+        }
+    }
+    let stride = engine.events.DecisionStatus.RANDOM_ITEM_STRIDE
+    let random = list_of(status.wrapping_add(engine.events.DecisionStatus.RANDOM_ITEMS.offset), stride, "decision random baseline header unreadable")?
+    for ordinal in 0..random.count {
+        let .Some(at) = random.element(ordinal, stride) else { return refused("decision random baseline ordinal differs")? }
+        let .Some(definition) = engine.memory.read<u64>(at.wrapping_add(engine.events.DecisionStatus.RANDOM_ITEM_DEFINITION.offset)) else { return refused("decision random definition unreadable")? }
+        let .Some(target) = engine.memory.read<u32>(at.wrapping_add(engine.events.DecisionStatus.RANDOM_ITEM_TARGET.offset)) else { return refused("decision random target unreadable")? }
+        let .Some(count) = engine.memory.read<i32>(at.wrapping_add(engine.events.DecisionStatus.RANDOM_ITEM_SEED.offset)) else { return refused("decision random count unreadable")? }
+        let name = named_of(engine.memory.TextAt.read(beside(definition, engine.events.Decision.TOKEN.offset, "decision random token overflow")?)?, .None, .None, mut kept)?
+        check_named(name, mut broken)?
+        listed.drawn.push((target, count, move name))
+    }
+    for kind in 0u8..4 {
+        let rows = list_targets(mut world, status, kind, mut broken, mut kept)?
+        listed.targets.push((kind, move rows))
+    }
+    let tokens = list_of(country.pointer.wrapping_add(engine.events.DecisionRuntime.IGNORED_TOKENS.offset), 40, "decision ignored-token baseline unreadable")?
+    for ordinal in 0..tokens.count {
+        let .Some(at) = tokens.element(ordinal, 40) else { return refused("decision ignored-token ordinal differs")? }
+        let name = named_of(engine.memory.TextAt.read(at)?, .None, .None, mut kept)?
+        check_named(name, mut broken)?
+        listed.ignored.push(move name)
+    }
+    if broken is .Some(why) { return refused(why)? }
+    listed
+}
+priv fn list_targets(mut world: engine.events.EventFeedSitesProvenanceWorld, status: u64, kind: u8, mut broken: Option<str>, mut kept: Kept) -> Vec<Candidate> needs { Looking } fails { engine.memory.Refused } {
+    let stride = engine.events.DecisionRuntime.CANDIDATE_STRIDE
+    let list = list_of(status.wrapping_add(engine.events.DecisionRuntime.CANDIDATE_HEADERS[kind].offset), stride, "decision candidate baseline header unreadable")?
+    let rows: Vec<Candidate> = []
+    for ordinal in 0..list.count {
+        let .Some(at) = list.element(ordinal, stride) else { return refused("decision candidate baseline ordinal differs")? }
+        let .Some(definition) = engine.memory.read<u64>(at.wrapping_add(engine.events.DecisionRuntime.CANDIDATE_DEFINITION.offset)) else { return refused("decision candidate definition unreadable")? }
+        let .Some(target) = engine.memory.read<u32>(at) else { return refused("decision candidate target unreadable")? }
+        let .Some(root) = engine.memory.read<u32>(at.wrapping_add(engine.events.DecisionRuntime.CANDIDATE_ROOT.offset)) else { return refused("decision candidate root unreadable")? }
+        let _ = world.country(root)?
+        let text = engine.memory.TextAt.read(definition.wrapping_add(engine.events.Decision.TOKEN.offset))?
+        let name = named_of(text, if kind == 0 || kind == 2 { .Some(target) } else { .None }, .Some(root), mut kept)?
+        check_named(name, mut broken)?
+        rows.push(Candidate { target, named: move name })
+    }
+    rows
+}
+priv fn check_text(text: Result<collector.observe.events.notes.Span, engine.memory.Refused>, mut broken: Option<str>) { if text is .Err(refusal) && broken.is_none() { broken = .Some(refusal.why.clone()) } }
+priv fn check_named(name: Named, mut broken: Option<str>) fails { engine.memory.Refused } {
+    match name.token {
+        .Err(refusal) => return refused(refusal.why)?
+        .Ok(text) => check_text(text, mut broken)
+    }
+    if name.target is .Err(refusal) { return refused(refusal.why)? }
+}
+priv fn check_picture(picture: Picture, mut broken: Option<str>) fails { engine.memory.Refused } {
+    match picture.row {
+        .Err(refusal) => return refused(refusal.why)?
+        .Ok(row) => {
+            match row.token {
+                .Err(refusal) => return refused(refusal.why)?
+                .Ok(text) => check_text(text, mut broken)
+            }
+            if row.target is .Err(refusal) { return refused(refusal.why)? }
+        }
+    }
+}
+
+priv fn Store.take_listed(mut store: Store, game: u64, hour: i32, country: u64, listed: Listed) needs { Looking } fails { engine.memory.Refused } {
+    let at = Standing { country, owner: listed.owner, hour }
+    let owner = named(listed.owner)
+    store.decisions.clear_owner(country, owner)
+    store.decisions.keep_power(country, listed.power)
+    store.mark(game, .Ok(at), record.tables.domains.events.DecisionChange { operation: .Baseline, container: 0 }, .None, .None)?
+    for (decision, list, ordinal, picture) in listed.held {
+        store.select(game, at, decision, record.tables.domains.events.DecisionChange { operation: .Store, container: list, ordinal }, .Some(picture.clone()), true, Set {})?
+    }
+    for (target, count, name) in listed.drawn {
+        store.mark(game, .Ok(at), record.tables.domains.events.DecisionChange { operation: .RandomSet, container: 0, ordinal: target }, .Some(name.clone()), .Some(count))?
+    }
+    for (kind, rows) in listed.targets { store.candidates(game, .Ok(at), kind, rows)? }
+    for name in listed.ignored {
+        store.mark(game, .Ok(at), record.tables.domains.events.DecisionChange { operation: .Ignore, container: 0, flags: record.tables.domains.events.DecisionChange.IGNORED }, .Some(name.clone()), .None)?
+    }
+    store.mark(game, .Ok(at), record.tables.domains.events.DecisionChange { operation: .Ready, container: 0 }, .None, .None)?
+    store.decisions.certify(country, owner)
+}
+
+/// The events that are to come to a country.
+priv fn Store.read_coming(mut store: Store, game: u64, hour: i32, country: engine.memory.Country) needs { Looking } {
+    let slot = country.canonical_slot
+    let before = store.delayed.owner(slot)
+    let was_refused = before.country == country.pointer && before.id == country.id && before.is_refused
+    store.delayed.keep(slot, DelayedOwner { country: country.pointer, id: country.id, is_ready: false, is_refused: was_refused })
+    let named_as = name_of_owner(country)
+    let read: Result<Vec<(u64, Told)>, engine.memory.Refused> = .Err(engine.memory.Refused { why: "delayed-event country surrender target unreadable" })
+    if named_as is .Some(owner) { read = try list_coming(hour, country, owner, mut store.kept) }
+    match read {
+        .Err(refusal) => {
+            store.need_recovery()
+            if named_as is .Some(owner) { store.refuse_delayed(game, hour, named(owner), .Some(slot), refusal.why) }
+        }
+        .Ok(coming) => {
+            let owner = named(named_as ?? engine.events.CountryIdentity { reference: country.id, id: country.id, instance: 0 })
+            let begun = state_told(hour, if coming.is_empty() { .DelayedEmpty } else { .DelayedBaseline }, .None)
+            begun.plain.target = owner
+            let _ = store.script(game, move begun)
+            if !coming.is_empty() {
+                for (event, told) in coming { store.delayed_stored(game, event, country.pointer, country.id, .Ok(told.clone())) }
+                let ready = state_told(hour, .DelayedReady, .None)
+                ready.plain.target = owner
+                let _ = store.script(game, move ready)
+            }
+            store.delayed.keep(slot, DelayedOwner { country: country.pointer, id: country.id, is_ready: true, is_refused: false })
+        }
+    }
+}
+priv fn list_coming(hour: i32, country: engine.memory.Country, owner: engine.events.CountryIdentity, mut kept: Kept) -> Vec<(u64, Told)> needs { Looking } fails { engine.memory.Refused } {
+    let array = engine.events.ScriptEventRegistry.delayed_array(country.pointer)?
+    let coming: Vec<(u64, Told)> = []
+    if array.count == 0 { return coming }
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let broken: Option<str> = .None
+    for ordinal in 0..array.count {
+        let row = engine.events.ScriptEventRegistry.delayed_at(array, ordinal)?
+        let told = told_of(read_delayed(mut world, hour, owner, row)?, mut kept)?
+        check_text(told.token, mut broken)
+        if told.scopes is .Err(refusal) && broken.is_none() { broken = .Some(refusal.why.clone()) }
+        coming.push((row.pointer, move told))
+    }
+    if broken is .Some(why) { return refused(why)? }
+    coming
+}
+
+/// The hooks know the owner of every decision and coming event that the store knows, and of no other.
+fn Aids.follow(mut aids: Aids, store: Store) {
+    aids.owners.clear()
+    let decisions = store.decisions.slots.keys_view()
+    let slots = store.decisions.slots.values_view()
+    for i in 0..decisions.len() { let _ = aids.owners.insert(decisions[i], slots[i].owner) }
+    let events = store.delayed.slots.keys_view()
+    let coming = store.delayed.slots.values_view()
+    for i in 0..events.len() { let _ = aids.owners.insert(events[i], coming[i].object) }
+}
