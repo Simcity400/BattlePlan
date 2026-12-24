@@ -54,12 +54,6 @@ priv fn text_or(address: u64, why: str) -> Vec<u8> needs { engine.memory.Game } 
 @inline
 priv fn the<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
 
-/// A field that Postern 1.20.2 moved, because it lies behind a unit's strength.
-@inline
-priv fn behind_strength<Of, T>(field: engine.memory.Field<Of, T>) -> engine.memory.Field<Of, T> needs { engine.memory.Game } {
-    engine.memory.Field { offset: exe.sites.after_strength(field.offset) }
-}
-
 /// The list in a field, or a refusal that carries `invalid` when no list can lie there.
 priv fn naval_list<Of, T>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, stride: u64, invalid: str) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 16] = [0; 16]

@@ -31,8 +31,8 @@ const RaidInstance.END_DATE: engine.memory.Field<RaidInstance, u64> = engine.mem
 const RaidInstance.END_HOUR: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x1a0 }
 const RaidInstance.END_PERSISTENT_VTABLE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x1a8 }
 const RaidInstance.END_PRESENT: engine.memory.Field<RaidInstance, u8> = engine.memory.Field { offset: 0x1b0 }
-priv const RaidInstance.SHOW_FOR_COUNTRIES: engine.memory.Field<RaidInstance, engine.memory.List> = engine.memory.Field { offset: 0x1b8 }
-priv const RaidInstance.COMPLETION_COUNTRY: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x1d0 }
+const RaidInstance.SHOW_FOR_COUNTRIES: engine.memory.Field<RaidInstance, engine.memory.List> = engine.memory.Field { offset: 0x1b8 }
+const RaidInstance.COMPLETION_COUNTRY: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x1d0 }
 
 pub const RaidInstance.END_DATE_VTABLE_WITHHELD: str = "raid end date vtable withheld"
 pub const RaidInstance.END_DATE_VTABLE_MISMATCH: str = "raid end date vtable mismatch"

@@ -93,11 +93,11 @@ priv fn push_searchers(mut collector: TaskForcePortMissionCollector, force: engi
     let listed = force.list(TASK_SEARCHED_BY, 8)?
     let start = collector.searchers.len()
     let length = listed.count.to_u64()
-    let _ = try listed.pointers("port searchers unreadable") { _, reference =>
+    let read = try listed.pointers("port searchers unreadable") { _, reference =>
         let row = searcher_row(mut collector, reference)
         collector.searchers.push(row)
     }
-    while collector.searchers.len() < start + length { collector.searchers.push(TaskForcePortMissionSearcher {}) }
+    if read.is_err() { for _ in collector.searchers.len()..start + length { collector.searchers.push(TaskForcePortMissionSearcher {}) } }
     .Some(engine.memory.Span { start, length })
 }
 priv fn searcher_row(mut collector: TaskForcePortMissionCollector, reference: u64) -> TaskForcePortMissionSearcher needs { engine.memory.Game } {
@@ -156,6 +156,6 @@ priv fn push_avoided(mut collector: TaskForcePortMissionCollector, force: engine
         let read = try engine.army.NameGroupMember.copy_string(header, mut collector.bytes, AVOIDED_REASONS)
         collector.avoided.push(read.ok())
     }
-    while collector.avoided.len() < start + length { collector.avoided.push(.None) }
+    for _ in collector.avoided.len()..start + length { collector.avoided.push(.None) }
     .Some(engine.memory.Span { start, length })
 }

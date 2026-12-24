@@ -1,11 +1,8 @@
-# What unit E3 is compared by. `python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR` runs it,
-# with `--short --seeds N --rate N` for damaged memory. The Rust side is `world.rs`, built there against the crates of the
-# recorder's checkout (branch blood/Z6-recorder), so `blood.py compare` has no program for it.
 unit = "E3"
 folders = ["pkg/engine/world"]
 rust = "world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT OUT"
 blood = "parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT"
-inputs = "Z6's recorded runs of the game"
+inputs = "Z6's recorded runs of the game; blood/apps/parity/E3/compare.py runs both sides, and says how the Rust side is built"
 
 [[case]]
 kind = "trace"

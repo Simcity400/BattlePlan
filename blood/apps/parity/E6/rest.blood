@@ -12,11 +12,54 @@ fn push_characters(state: u64, mut out: str) needs { engine.memory.Game } {
         .Err(refused) => out.push("advisors !${refused.why}\n")
     }
     say(mut out, "advice", try engine.equipment.Advisor.modifier_demand(state))
+    let opened = try engine.equipment.CharacterManagerRoster.read(state)
+    if opened is .Ok(roster) { push_roster(roster, mut out) }
     let entries: Vec<engine.equipment.CharacterManagerEntry> = []
     let visited = try engine.equipment.CharacterManager.visit(state) { entry => entries.push(entry) }
     say(mut out, "roster", (visited, entries.len()))
     let files = Files { known: Map.new() }
     for entry in entries { push_character(entry, mut files, mut out) }
+}
+
+priv fn push_reference(mut out: str, read: Result<engine.equipment.CharacterView, engine.memory.Refused>) {
+    match read {
+        .Ok(character) => out.push(" ${character.pointer} ${character.id}")
+        .Err(refused) => out.push(" !${refused.why}")
+    }
+}
+priv fn push_roster(roster: engine.equipment.CharacterManagerRoster, mut out: str) needs { engine.memory.Game } {
+    let index: u32 = 0
+    let is_behind = false
+    while !is_behind {
+        if index >= roster.count() {
+            index = roster.count()
+            is_behind = true
+        }
+        out.push("one character $index")
+        push_reference(mut out, try roster.r#view(index))
+        out.push("\n")
+        index += 301
+    }
+    let cursor = roster.cursor()
+    let pointers = roster.cursor()
+    let has_next = true
+    while has_next {
+        let read = try cursor.next()
+        out.push("next character")
+        match read {
+            .Ok(.Some(character)) => out.push(" ${character.pointer} ${character.id}")
+            .Ok(.None) => {
+                out.push(" -")
+                has_next = false
+            }
+            .Err(refused) => {
+                out.push(" !${refused.why}")
+                has_next = false
+            }
+        }
+        (try pointers.next_occurrence()).e6_cells(mut out)
+        out.push("\n")
+    }
 }
 
 priv fn part(bytes: [u8], start: u64, length: u64) -> Text { text(bytes[start..start + length]) }
@@ -37,7 +80,7 @@ priv fn push_character(entry: engine.equipment.CharacterManagerEntry, mut files:
     say(mut out, "named", (walk.outcome.clone(), walk.bytes_len))
     for row in rows {
         out.push("named")
-        row.lined(mut out)
+        row.e6_cells(mut out)
         for (start, length) in [(row.name_start, row.name_len), (row.token_start, row.token_len), (row.template_file_start, row.template_file_len)] { put_text(mut out, bytes[start..start + length]) }
         out.push("\n")
         files.known.insert(row.template, (row.template_identity, bytes[row.template_file_start..row.template_file_start + row.template_file_len].to_vec()))
@@ -47,7 +90,7 @@ priv fn push_character(entry: engine.equipment.CharacterManagerEntry, mut files:
         .Ok(header) => put_text(mut out, header)
         .Err(refused) => out.push(" !${refused.why}")
     }
-    (try engine.equipment.Character.identity(entry.pointer)).lined(mut out)
+    (try engine.equipment.Character.identity(entry.pointer)).e6_cells(mut out)
     out.push("\n")
     for with_modifiers in [true, false] {
         let advisors: Vec<engine.equipment.AdvisorRow> = []
@@ -58,7 +101,7 @@ priv fn push_character(entry: engine.equipment.CharacterManagerEntry, mut files:
         say(mut out, "advisor", (told.outcome.clone(), told.bytes_len))
         for row in advisors {
             out.push("advisor")
-            row.lined(mut out)
+            row.e6_cells(mut out)
             for (start, length) in [(row.key_start, row.key_len), (row.idea_start, row.idea_len), (row.slot_start, row.slot_len), (row.modifier_start, row.modifier_len), (row.tooltip_start, row.tooltip_len)] { put_text(mut out, words[start..start + length]) }
             out.push("\n")
         }
@@ -69,7 +112,7 @@ priv fn push_character(entry: engine.equipment.CharacterManagerEntry, mut files:
         let used: u64 = 0
         let seen = try engine.equipment.Scientist.visibility(scientist, mut names, mut used)
         out.push("scientist")
-        seen.lined(mut out)
+        seen.e6_cells(mut out)
         out.push(" $used")
         put_text(mut out, names[..if seen.is_ok() { std.num.min(used, names.len()) } else { 0 }])
         out.push("\n")
@@ -94,8 +137,8 @@ impl engine.equipment.VariableCarry for Half {
     }
 }
 
-impl Lined for engine.equipment.VariablesScope {
-    fn lined(value: engine.equipment.VariablesScope, mut out: str) {
+impl E6Cells for engine.equipment.VariablesScope {
+    fn e6_cells(value: engine.equipment.VariablesScope, mut out: str) {
         out.push(match value {
             .Global => " 0"
             .Country(id) => " 1 $id"
@@ -111,7 +154,7 @@ priv fn push_scopes(mut out: str, tag: str, walk: engine.equipment.ScopeWalk, sc
         say(mut out, tag, scope)
         for i in scope.entries_start..scope.entries_start + scope.entries_len {
             out.push("variable")
-            rows[i].lined(mut out)
+            rows[i].e6_cells(mut out)
             put_text(mut out, names[rows[i].name_start.to_u64()..rows[i].name_start.to_u64() + rows[i].name_len.to_u64()])
             out.push("\n")
         }
@@ -141,8 +184,8 @@ fn push_variables(state: u64, mut kept: Kept, mut out: str) needs { engine.memor
     for i in 0..containers.len() {
         out.push("head")
         put_text(mut out, heads[i].header())
-        heads[i].seed().lined(mut out)
-        heads[i].store(.Global, containers[i]).lined(mut out)
+        heads[i].seed().e6_cells(mut out)
+        heads[i].store(.Global, containers[i]).e6_cells(mut out)
         out.push("\n")
     }
     let after = kept.entries.clone()
@@ -152,6 +195,13 @@ fn push_variables(state: u64, mut kept: Kept, mut out: str) needs { engine.memor
     kept.entries.clear()
     let global_names: Vec<u8> = []
     let global = engine.equipment.Variables.walk_head_buffer(heads[0], mut kept.entries, mut global_names)
+    let rows: Vec<engine.equipment.VariablesRow> = []
+    let own_names: Vec<u8> = []
+    let fresh = engine.equipment.VariablesFresh {}
+    match (try engine.equipment.Variables.read_store_carried(.Global, containers[0], mut rows, mut own_names, mut fresh)) {
+        .Ok((stored, seed)) => say(mut out, "store", (stored.outcome.count(), stored.bytes_len, seed))
+        .Err(refused) => out.push("store !${refused.why}\n")
+    }
     say(mut out, "globals", (global.outcome.clone(), global.bytes_len))
 }
 
@@ -173,7 +223,7 @@ priv fn push_icons(mut out: str, tag: str, walk: engine.equipment.IconWalk, icon
     out.push("icon parts")
     put_text(mut out, icons.bytes)
     put_text(mut out, icons.names)
-    every(icons.variants).lined(mut out)
+    every(icons.variants).e6_cells(mut out)
     out.push("\n")
     for count in icons.counts { say(mut out, "battalions", count) }
 }
@@ -216,7 +266,7 @@ fn push_templates(state: u64, mut out: str) needs { engine.memory.Game } {
         let own: Vec<u8> = []
         let named = try engine.equipment.ReferencedDivisionTemplate.copy_names(template, mut own)
         out.push("names")
-        (try engine.equipment.ReferencedDivisionTemplate.identity(template)).lined(mut out)
+        (try engine.equipment.ReferencedDivisionTemplate.identity(template)).e6_cells(mut out)
         match named {
             .Ok(spans) => out.push(" ${spans[0].start} ${spans[0].len} ${spans[1].start} ${spans[1].len}")
             .Err(refused) => out.push(" !${refused.why}")
@@ -232,8 +282,8 @@ priv fn push_flags(mut out: str, tag: str, manager: u64) needs { engine.memory.G
     let rows: Vec<game.values.script_flag.Row> = []
     let read = try engine.equipment.FlagManager.walk(manager, mut rows)
     out.push(tag)
-    outcome(read, rows.len()).lined(mut out)
-    engine.equipment.FlagManager.daily_expiry_writes(manager).lined(mut out)
+    outcome(read, rows.len()).e6_cells(mut out)
+    engine.equipment.FlagManager.daily_expiry_writes(manager).e6_cells(mut out)
     if engine.equipment.FlagManager.read_header(manager) is .Some(header) { put_text(mut out, header) } else { out.push(" -") }
     out.push("\n")
     if read.is_ok() { for row in rows { say(mut out, "flag", (row.token, row.set_hour, row.value, row.remaining_days)) } }
@@ -269,20 +319,20 @@ priv fn push_references(designs: [engine.equipment.RegistryRow], mut kept: Kept,
     let scoped = engine.equipment.ScopedResolver.new()
     for handle in handles {
         out.push("reference $handle")
-        (try engine.equipment.ReferenceRegistry.resolve(handle)).lined(mut out)
-        (try engine.equipment.ReferenceRegistry.entry_count(handle.to_u32())).lined(mut out)
-        (try scoped.resolve(handle)).lined(mut out)
+        (try engine.equipment.ReferenceRegistry.resolve(handle)).e6_cells(mut out)
+        (try engine.equipment.ReferenceRegistry.entry_count(handle.to_u32())).e6_cells(mut out)
+        (try scoped.resolve(handle)).e6_cells(mut out)
         out.push("\nreference held")
-        kept.tables.holds(handle).lined(mut out)
+        kept.tables.holds(handle).e6_cells(mut out)
         let found = try kept.tables.resolve(handle)
-        found.lined(mut out)
-        kept.tables.holds(handle).lined(mut out)
+        found.e6_cells(mut out)
+        kept.tables.holds(handle).e6_cells(mut out)
         out.push("\n")
         let first = try kept.tables.first_cell(handle)
         let .Ok(.Some((header, cell, _))) = first else { continue }
         out.push("reference cell $cell")
         let bucket: [u8; 24] = [0; 24]
-        if engine.memory.read_bytes(cell, mut bucket) { (try kept.tables.resolve_gathered(header, handle, bucket)).lined(mut out) } else { out.push(" -") }
+        if engine.memory.read_bytes(cell, mut bucket) { (try kept.tables.resolve_gathered(header, handle, bucket)).e6_cells(mut out) } else { out.push(" -") }
         out.push("\n")
     }
     if kept.hours % 5 == 4 { kept.tables.clear() }
@@ -326,9 +376,9 @@ priv fn push_programs(state: u64, all: [engine.memory.Country], mut out: str) ne
         say(mut out, "agency", try engine.equipment.IntelligenceAgencyRoot.root(country))
         let status = try engine.equipment.ProgramStatus.from_country(country, reader)
         out.push("programs")
-        status.lined(mut out)
+        status.e6_cells(mut out)
         match status {
-            .Ok(found) => (try engine.equipment.ProgramStatus.programs(found)).lined(mut out)
+            .Ok(found) => (try engine.equipment.ProgramStatus.programs(found)).e6_cells(mut out)
             .Err(refused) => out.push(" !${refused.why}")
         }
         out.push("\n")
@@ -344,8 +394,8 @@ priv fn push_programs(state: u64, all: [engine.memory.Country], mut out: str) ne
         say(mut out, "program batch", (count, refused))
         for i in 0..count {
             out.push("program")
-            found[i].country.lined(mut out)
-            found[i].status.lined(mut out)
+            found[i].country.e6_cells(mut out)
+            found[i].status.e6_cells(mut out)
             // A batch that stops early leaves the rest to be read one by one.
             let own: [u8; 104] = [0; 104]
             let block = found[i].block

@@ -77,3 +77,45 @@ fn Made.air_wars(mut made: Made, count: u32) {
     }
 }
 fn air_at(slot: u32) -> u64 { 0x300_0000 + slot.to_u64() * 0x1000 }
+
+/// The game's table of the objects of one type, in which each is found by its reference.
+fn Made.references(mut made: Made, objects: [(u64, u64)]) {
+    let kind = objects[0].0.to_u32()
+    let table = 0x700_0000 + kind.to_u64() * 0x1000
+    let entries = table + 0x100
+    // Eight places, five more for those that had to move on, and the mark at the end.
+    made.zeros(entries, 14 * engine.parts.ReferenceBucket.STRIDE)
+    made.u8(entries + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    let distances: [u8; 13] = [0; 13]
+    let held: [(u64, u64); 13] = [(0, 0); 13]
+    for object in objects {
+        let hash = ((object.0 << 32) | (object.0 >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+        let at = (((hash >> 32) ^ hash) & 7)
+        let moving = object
+        let distance: u8 = 1
+        while distances[at] != 0 {
+            if distances[at] < distance {
+                let (other, its) = (held[at], distances[at])
+                held[at] = moving
+                distances[at] = distance
+                moving = other
+                distance = its
+            }
+            at += 1
+            distance += 1
+        }
+        held[at] = moving
+        distances[at] = distance
+    }
+    for i in 0..13u64 {
+        let entry = entries + i * engine.parts.ReferenceBucket.STRIDE
+        made.u8(entry + engine.parts.ReferenceBucket.DISTANCE.offset, distances[i])
+        made.u64(entry + engine.parts.ReferenceBucket.TYPE.offset, held[i].0)
+        made.u64(entry + engine.parts.ReferenceBucket.OBJECT.offset, held[i].1)
+    }
+    made.u64(BASE + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind.to_u64() * 8, table)
+    made.u64(table + engine.equipment.ReferenceRegistry.ENTRIES, entries)
+    made.u32(table + engine.equipment.ReferenceRegistry.COUNT.offset, objects.len().to_u32())
+    made.u32(table + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.u8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+}

@@ -202,7 +202,7 @@ priv fn push_source_base(raid: u64, game_state: u64, mut sink: OperandSink) need
     } else if kind == game.values.raids.source.KIND_CARRIER || kind == game.values.raids.source.KIND_SUBMARINE {
         if engine.equipment.ReferenceRegistry.resolve(tip(source, 0x10)?)? is .Some(ship) {
             tip_table(ship, engine.ship.Ship.VTABLE_RVA)?
-            base = tip(ship, exe.sites.after_strength(engine.ship.Ship.CARRIER_AIR_BASE.offset))?
+            base = tip(ship, engine.ship.Ship.CARRIER_AIR_BASE.now().offset)?
         }
     } else { return }
     let base_kind: i64 = -1
@@ -240,7 +240,7 @@ priv fn push_wing_places(wing: u64, game_state: u64, province: u64, mut sink: Op
     if state != 0 { push_base_area(land_base_province(game_state, base, state)?, mut sink)? }
     let .Some(ship) = engine.equipment.ReferenceRegistry.resolve(host)? else { return }
     tip_table(ship, engine.ship.Ship.VTABLE_RVA)?
-    let task: u64 = tip(ship, exe.sites.after_strength(engine.ship.Ship.TASK_FORCE.offset))?
+    let task: u64 = tip(ship, engine.ship.Ship.TASK_FORCE.now().offset)?
     tip_table(task, engine.ship.TaskForce.VTABLE_RVA)?
     sink.push(game.values.raids.operands.CONTEXT, game.values.raids.operands.CARRIER_MISSION, tip<i32>(task, 0x374)?.to_i64())
     if state != 0 { return }

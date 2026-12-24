@@ -59,7 +59,7 @@ priv fn push_owners(state: u64, roots: [u64], slots: [u64], mut out: str) needs 
         out.push("task forces $slot")
         match done {
             .Ok(_) => out.push(" 0")
-            .Err(refused) => refused.why.cells(mut out)
+            .Err(refused) => refused.why.tell(mut out)
         }
         out.push("\n")
     }
@@ -80,7 +80,7 @@ priv fn push_windows(histories: [u64], mut out: str) needs { engine.memory.Game 
     say_done(mut out, "windows", done)
 }
 
-priv fn push_menu_windows(windows: [engine.air.MenuHistoryWindow; 3], mut out: str) { for window in windows { window.cells(mut out) } }
+priv fn push_menu_windows(windows: [engine.air.MenuHistoryWindow; 3], mut out: str) { for window in windows { window.tell(mut out) } }
 priv fn is_same_record(a: engine.air.MenuHistoryRecord, b: engine.air.MenuHistoryRecord) -> bool { a.level == b.level && a.slot == b.slot && a.values == b.values }
 priv fn is_same_menu(a: engine.air.MenuHistory, b: engine.air.MenuHistory) -> bool {
     if a.records.len() != b.records.len() { return false }
@@ -136,7 +136,7 @@ priv fn push_menus(histories: [u64], mut kept: Vec<(u64, engine.air.MenuHistory)
             out.push("menu moved $nth")
             match moved {
                 .Ok(_) => out.push(" 0")
-                .Err(refused) => refused.why.cells(mut out)
+                .Err(refused) => refused.why.tell(mut out)
             }
             push_menu_windows(menu.windows, mut out)
             out.push(" ${menu.records.len()}\n")
@@ -160,7 +160,7 @@ priv fn push_menu_after(menu: engine.air.MenuHistory, history: u64, fresh: [(u64
     }
     let is_fresh = false
     for i in 0..fresh.len() { if fresh[i].0 == history && is_same_menu(fresh[i].1, menu) { is_fresh = true } }
-    is_fresh.cells(mut out)
+    is_fresh.tell(mut out)
     out.push("\n")
 }
 
@@ -223,7 +223,7 @@ fn push_fights(state: u64, hour: i32, mut reader: engine.air.AirRegionCombatData
             out.push("located")
             for (owner, address) in [(root.country, root.address), (root.country, root.address + 8), (60_000u32, root.address)] {
                 let found = try engine.air.AirRegionCombatData.locate(state, owner, address)
-                found.cells(mut out)
+                found.tell(mut out)
             }
             out.push("\n")
             reader.forget_variants()

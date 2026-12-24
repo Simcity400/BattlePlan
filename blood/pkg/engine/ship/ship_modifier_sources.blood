@@ -154,7 +154,7 @@ priv fn leader_class(leader: u64, subunit: u32, classes: LeaderClasses) -> u64 n
     for index in 0..list.count {
         let entry = element_or(list, index, classes.stride, NO_ELEMENT)?
         let of = naval(the<LeaderClass>(entry), LeaderClass.SUBUNIT)?
-        if before is .Some(last) && last >= of { fail engine.memory.Refused { why: "naval commander class order invalid" } }
+        if before.is_some() && (before ?? 0) >= of { fail engine.memory.Refused { why: "naval commander class order invalid" } }
         before = .Some(of)
         if of == subunit.to_i32() { found = .Some(weapon_part(entry, LeaderClass.VALUE)?) }
     }

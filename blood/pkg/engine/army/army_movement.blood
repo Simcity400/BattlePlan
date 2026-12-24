@@ -89,9 +89,9 @@ priv const CATEGORY_MODIFIER_KEY: u64 = 0x60
 pub fn Army.movement_speed_keys(template: u64, mut keys: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let battalion = Army.movement_priority_unit(template)?
     let found: Vec<u32> = []
-    let own = presented<u32>(object<SubUnitDefinition>(battalion).address_of(moved(SubUnitDefinition.SPEED_MODIFIER_KEY)))?
+    let own = presented<u32>(object<SubUnitDefinition>(battalion).address_of(SubUnitDefinition.SPEED_MODIFIER_KEY.now()))?
     if own != 0 { found.push(own) }
-    let categories = presented_list(object<SubUnitDefinition>(battalion).address_of(moved(SubUnitDefinition.CATEGORIES)), 8)?
+    let categories = presented_list(object<SubUnitDefinition>(battalion).address_of(SubUnitDefinition.CATEGORIES.now()), 8)?
     categories.pointers(PRESENTATION) { _, category =>
         let key = presented<u32>(category.wrapping_add(CATEGORY_MODIFIER_KEY))?
         if key != 0 { found.push(key) }

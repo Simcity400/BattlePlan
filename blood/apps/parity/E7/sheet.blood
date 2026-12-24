@@ -2,80 +2,82 @@
 namespace parity_e7
 
 /// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
-trait Cells { fn cells(value: Self, mut out: str) }
-impl Cells for u8 { fn cells(value: u8, mut out: str) { out.push(" $value") } }
-impl Cells for i8 { fn cells(value: i8, mut out: str) { out.push(" $value") } }
-impl Cells for u32 { fn cells(value: u32, mut out: str) { out.push(" $value") } }
-impl Cells for i32 { fn cells(value: i32, mut out: str) { out.push(" $value") } }
-impl Cells for u64 { fn cells(value: u64, mut out: str) { out.push(" $value") } }
-impl Cells for i64 { fn cells(value: i64, mut out: str) { out.push(" $value") } }
-impl Cells for bool { fn cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// Its name is its own, because the compiler looks at the traits of every comparison.
+trait Told { fn tell(value: Self, mut out: str) }
+impl Told for u8 { fn tell(value: u8, mut out: str) { out.push(" $value") } }
+impl Told for i8 { fn tell(value: i8, mut out: str) { out.push(" $value") } }
+impl Told for u32 { fn tell(value: u32, mut out: str) { out.push(" $value") } }
+impl Told for i32 { fn tell(value: i32, mut out: str) { out.push(" $value") } }
+impl Told for u64 { fn tell(value: u64, mut out: str) { out.push(" $value") } }
+impl Told for i64 { fn tell(value: i64, mut out: str) { out.push(" $value") } }
+impl Told for bool { fn tell(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
 /// A text stands only for why something is missing.
-impl Cells for str {
-    fn cells(value: str, mut out: str) {
+impl Told for str {
+    fn tell(value: str, mut out: str) {
         out.push(" !")
         out.push(value)
     }
 }
-impl<T: Cells> Cells for Option<T> { fn cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.cells(mut out) } else { out.push(" -") } } }
-impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
-    fn cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+impl<T: Told> Told for Option<T> { fn tell(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.tell(mut out) } else { out.push(" -") } } }
+impl<T: Told> Told for Result<T, engine.memory.Refused> {
+    fn tell(value: Result<T, engine.memory.Refused>, mut out: str) {
         match value {
-            .Ok(inner) => inner.cells(mut out)
-            .Err(refused) => refused.why.cells(mut out)
+            .Ok(inner) => inner.tell(mut out)
+            .Err(refused) => refused.why.tell(mut out)
         }
     }
 }
-impl<A: Cells, B: Cells> Cells for (A, B) {
-    fn cells(value: (A, B), mut out: str) {
-        value.0.cells(mut out)
-        value.1.cells(mut out)
+impl<A: Told, B: Told> Told for (A, B) {
+    fn tell(value: (A, B), mut out: str) {
+        value.0.tell(mut out)
+        value.1.tell(mut out)
     }
 }
-impl<A: Cells, B: Cells, C: Cells> Cells for (A, B, C) {
-    fn cells(value: (A, B, C), mut out: str) {
-        value.0.cells(mut out)
-        value.1.cells(mut out)
-        value.2.cells(mut out)
+impl<A: Told, B: Told, C: Told> Told for (A, B, C) {
+    fn tell(value: (A, B, C), mut out: str) {
+        value.0.tell(mut out)
+        value.1.tell(mut out)
+        value.2.tell(mut out)
     }
 }
-impl Cells for engine.memory.List { fn cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
-impl Cells for engine.memory.Span { fn cells(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
-impl Cells for engine.memory.TextAt { fn cells(value: engine.memory.TextAt, mut out: str) { out.push(" ${value.length}") } }
-impl Cells for engine.memory.Outcome {
-    fn cells(value: engine.memory.Outcome, mut out: str) {
+impl Told for engine.memory.List { fn tell(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl Told for engine.memory.Span { fn tell(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
+impl Told for engine.memory.TextAt { fn tell(value: engine.memory.TextAt, mut out: str) { out.push(" ${value.length}") } }
+impl Told for engine.memory.Outcome {
+    fn tell(value: engine.memory.Outcome, mut out: str) {
         match value {
             .Rows(rows) => out.push(" $rows")
             .Partial { rows, unread } => out.push(" $rows without $unread")
-            .Unavailable(why) => why.cells(mut out)
+            .Unavailable(why) => why.tell(mut out)
         }
     }
 }
 /// A step that has no answer but that it was done.
+@derive(Copy)
 struct Done {}
-impl Cells for Done { fn cells(_value: Done, mut out: str) { out.push(" 0") } }
+impl Told for Done { fn tell(_value: Done, mut out: str) { out.push(" 0") } }
 
-fn each<T: Cells>(mut out: str, values: [T]) { for value in values { value.cells(mut out) } }
+fn each<T: Told>(mut out: str, values: [T]) { for value in values { value.tell(mut out) } }
 
 /// A line of one value.
-fn say<T: Cells>(mut out: str, tag: str, value: T) {
+fn say<T: Told>(mut out: str, tag: str, value: T) {
     out.push(tag)
-    value.cells(mut out)
+    value.tell(mut out)
     out.push("\n")
 }
-fn say_two<A: Cells, B: Cells>(mut out: str, tag: str, one: A, two: B) {
+fn say_two<A: Told, B: Told>(mut out: str, tag: str, one: A, two: B) {
     out.push(tag)
-    one.cells(mut out)
-    two.cells(mut out)
+    one.tell(mut out)
+    two.tell(mut out)
     out.push("\n")
 }
-fn all<T: Cells>(mut out: str, tag: str, outcome: engine.memory.Outcome, rows: [T]) {
+fn all<T: Told>(mut out: str, tag: str, outcome: engine.memory.Outcome, rows: [T]) {
     say(mut out, tag, outcome)
     if outcome is .Unavailable(_) { return }
     for row in rows { say(mut out, tag, row) }
 }
 /// The rows of a reader that says only whether it failed.
-fn listed<T: Cells>(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, rows: [T]) {
+fn listed<T: Told>(mut out: str, tag: str, done: Result<(), engine.memory.Refused>, rows: [T]) {
     match done {
         .Ok(_) => {
             say(mut out, tag, rows.len())
@@ -107,249 +109,249 @@ fn say_text(mut out: str, tag: str, bytes: [u8]) {
     out.push("\n")
 }
 
-impl Cells for engine.air.AirBaseRow {
-    fn cells(row: engine.air.AirBaseRow, mut out: str) {
-        row.id.cells(mut out)
-        row.state.cells(mut out)
-        row.province.cells(mut out)
+impl Told for engine.air.AirBaseRow {
+    fn tell(row: engine.air.AirBaseRow, mut out: str) {
+        row.id.tell(mut out)
+        row.state.tell(mut out)
+        row.province.tell(mut out)
         out.push(" ${row.host} ${row.capacity} ${row.kind}")
     }
 }
-impl Cells for engine.air.RegistrationRow { fn cells(row: engine.air.RegistrationRow, mut out: str) { out.push(" ${row.base} ${row.slot} ${row.capacity_raw} ${row.wings_start} ${row.wings_len}") } }
-impl Cells for engine.air.CountryOccurrence { fn cells(row: engine.air.CountryOccurrence, mut out: str) { out.push(" ${row.country} ${row.slot}") } }
-impl Cells for engine.air.CarrierPool {
-    fn cells(row: engine.air.CarrierPool, mut out: str) {
+impl Told for engine.air.RegistrationRow { fn tell(row: engine.air.RegistrationRow, mut out: str) { out.push(" ${row.base} ${row.slot} ${row.capacity_raw} ${row.wings_start} ${row.wings_len}") } }
+impl Told for engine.air.CountryOccurrence { fn tell(row: engine.air.CountryOccurrence, mut out: str) { out.push(" ${row.country} ${row.slot}") } }
+impl Told for engine.air.CarrierPool {
+    fn tell(row: engine.air.CarrierPool, mut out: str) {
         out.push(" ${row.type_index} ${row.subunit_index} ${row.wings_start} ${row.wings_len}")
-        row.fuel.current.cells(mut out)
-        row.fuel.maximum.cells(mut out)
-        row.fuel.current_failure.cells(mut out)
-        row.fuel.maximum_failure.cells(mut out)
+        row.fuel.current.tell(mut out)
+        row.fuel.maximum.tell(mut out)
+        row.fuel.current_failure.tell(mut out)
+        row.fuel.maximum_failure.tell(mut out)
     }
 }
-impl Cells for engine.air.RaidReference {
-    fn cells(value: engine.air.RaidReference, mut out: str) {
-        value.raw.cells(mut out)
-        value.resolves.cells(mut out)
+impl Told for engine.air.RaidReference {
+    fn tell(value: engine.air.RaidReference, mut out: str) {
+        value.raw.tell(mut out)
+        value.resolves.tell(mut out)
     }
 }
-impl Cells for engine.equipment.AirWingFuelInputs {
-    fn cells(value: engine.equipment.AirWingFuelInputs, mut out: str) {
-        value.base_fuel.cells(mut out)
-        value.current_type.cells(mut out)
-        value.effective_aircraft.cells(mut out)
-        value.context_mode.cells(mut out)
-        value.capacity_class.cells(mut out)
-        value.override_resolved.cells(mut out)
+impl Told for engine.equipment.AirWingFuelInputs {
+    fn tell(value: engine.equipment.AirWingFuelInputs, mut out: str) {
+        value.base_fuel.tell(mut out)
+        value.current_type.tell(mut out)
+        value.effective_aircraft.tell(mut out)
+        value.context_mode.tell(mut out)
+        value.capacity_class.tell(mut out)
+        value.override_resolved.tell(mut out)
     }
 }
-impl Cells for engine.air.AirWingRow {
-    fn cells(row: engine.air.AirWingRow, mut out: str) {
+impl Told for engine.air.AirWingRow {
+    fn tell(row: engine.air.AirWingRow, mut out: str) {
         out.push(" ${row.id} ${row.owner} ${row.owner_pointer} ${row.owner_slot} ${row.pool_ordinal} ${row.country_override} ${row.air_base} ${row.base_override} ${row.planes}")
-        row.acquired_manpower.cells(mut out)
-        row.exile_country.cells(mut out)
-        row.mission_mask.cells(mut out)
-        row.mission_region.cells(mut out)
+        row.acquired_manpower.tell(mut out)
+        row.exile_country.tell(mut out)
+        row.mission_mask.tell(mut out)
+        row.mission_region.tell(mut out)
         out.push(" ${row.region_pointer} ${row.base_range_raw} ${row.ace} ${row.mission_active} ${row.eligibility_veto} ${row.eligibility_counter} ${row.eligibility_limit}")
-        row.attached_orders_group.cells(mut out)
-        row.attached_group_pointer.cells(mut out)
-        row.name.cells(mut out)
-        row.pool_subunit.cells(mut out)
-        row.raid_reference.cells(mut out)
-        row.strategic_bombing_raw.cells(mut out)
-        row.replacement_setting.cells(mut out)
-        row.map_flags.cells(mut out)
-        row.fuel_inputs.cells(mut out)
+        row.attached_orders_group.tell(mut out)
+        row.attached_group_pointer.tell(mut out)
+        row.name.tell(mut out)
+        row.pool_subunit.tell(mut out)
+        row.raid_reference.tell(mut out)
+        row.strategic_bombing_raw.tell(mut out)
+        row.replacement_setting.tell(mut out)
+        row.map_flags.tell(mut out)
+        row.fuel_inputs.tell(mut out)
     }
 }
-impl Cells for engine.air.AirWingSource {
-    fn cells(value: engine.air.AirWingSource, mut out: str) {
-        value.pointer.cells(mut out)
-        value.pool.cells(mut out)
-        value.row.cells(mut out)
+impl Told for engine.air.AirWingSource {
+    fn tell(value: engine.air.AirWingSource, mut out: str) {
+        value.pointer.tell(mut out)
+        value.pool.tell(mut out)
+        value.row.tell(mut out)
     }
 }
-impl Cells for engine.air.CumulativeRow { fn cells(row: engine.air.CumulativeRow, mut out: str) { out.push(" ${row.id} ${row.accidents} ${row.experience}") } }
-impl Cells for engine.air.WingMembership { fn cells(row: engine.air.WingMembership, mut out: str) { out.push(" ${row.wing} ${row.group}") } }
-impl Cells for engine.air.WingRow {
-    fn cells(row: engine.air.WingRow, mut out: str) {
-        row.id.cells(mut out)
-        row.planes.cells(mut out)
-        row.stat_raw.cells(mut out)
-        row.mission_index.cells(mut out)
+impl Told for engine.air.CumulativeRow { fn tell(row: engine.air.CumulativeRow, mut out: str) { out.push(" ${row.id} ${row.accidents} ${row.experience}") } }
+impl Told for engine.air.WingMembership { fn tell(row: engine.air.WingMembership, mut out: str) { out.push(" ${row.wing} ${row.group}") } }
+impl Told for engine.air.WingRow {
+    fn tell(row: engine.air.WingRow, mut out: str) {
+        row.id.tell(mut out)
+        row.planes.tell(mut out)
+        row.stat_raw.tell(mut out)
+        row.mission_index.tell(mut out)
     }
 }
-impl Cells for engine.air.AirRegionalMissionRow { fn cells(row: engine.air.AirRegionalMissionRow, mut out: str) { out.push(" ${row.wing} ${row.ordinal}") } }
-impl Cells for engine.air.LoopHistoryRow {
-    fn cells(row: engine.air.LoopHistoryRow, mut out: str) {
+impl Told for engine.air.AirRegionalMissionRow { fn tell(row: engine.air.AirRegionalMissionRow, mut out: str) { out.push(" ${row.wing} ${row.ordinal}") } }
+impl Told for engine.air.LoopHistoryRow {
+    fn tell(row: engine.air.LoopHistoryRow, mut out: str) {
         out.push(" ${row.country} ${row.area} ${row.year_slot} ${row.year_window_wrapped}")
         each(mut out, row.channels)
     }
 }
-impl Cells for engine.air.MenuHistoryWindow {
-    fn cells(value: engine.air.MenuHistoryWindow, mut out: str) {
+impl Told for engine.air.MenuHistoryWindow {
+    fn tell(value: engine.air.MenuHistoryWindow, mut out: str) {
         out.push(" ${value.capacity} ${value.current}")
-        value.wrapped.cells(mut out)
+        value.wrapped.tell(mut out)
     }
 }
-impl Cells for engine.air.WindowState {
-    fn cells(value: engine.air.WindowState, mut out: str) {
+impl Told for engine.air.WindowState {
+    fn tell(value: engine.air.WindowState, mut out: str) {
         out.push(" ${value.history} ${value.capacity} ${value.current}")
-        value.wrapped.cells(mut out)
+        value.wrapped.tell(mut out)
     }
 }
-impl Cells for engine.air.AirLossSitesSnapshot {
-    fn cells(value: engine.air.AirLossSitesSnapshot, mut out: str) { out.push(" ${value.country} ${value.area} ${value.enemy} ${value.cause} ${value.family_base} ${value.fields[0]} ${value.fields[1]}") }
+impl Told for engine.air.AirLossSitesSnapshot {
+    fn tell(value: engine.air.AirLossSitesSnapshot, mut out: str) { out.push(" ${value.country} ${value.area} ${value.enemy} ${value.cause} ${value.family_base} ${value.fields[0]} ${value.fields[1]}") }
 }
-impl Cells for engine.air.AirLossSitesChange {
-    fn cells(value: engine.air.AirLossSitesChange, mut out: str) { out.push(" ${value.country} ${value.area} ${value.daily_slot} ${value.enemy} ${value.cause} ${value.fields[0]} ${value.fields[1]}") }
+impl Told for engine.air.AirLossSitesChange {
+    fn tell(value: engine.air.AirLossSitesChange, mut out: str) { out.push(" ${value.country} ${value.area} ${value.daily_slot} ${value.enemy} ${value.cause} ${value.fields[0]} ${value.fields[1]}") }
 }
-impl Cells for engine.air.AirLossSitesGathered {
-    fn cells(value: engine.air.AirLossSitesGathered, mut out: str) {
+impl Told for engine.air.AirLossSitesGathered {
+    fn tell(value: engine.air.AirLossSitesGathered, mut out: str) {
         out.push(" ${value.area} ${value.game} ${value.hour} ${value.family}")
-        value.snapshot.cells(mut out)
-        value.opponent.cells(mut out)
+        value.snapshot.tell(mut out)
+        value.opponent.tell(mut out)
     }
 }
-impl Cells for engine.air.RosterRow { fn cells(row: engine.air.RosterRow, mut out: str) {
-    row.country.cells(mut out)
-    row.eligible.cells(mut out)
+impl Told for engine.air.RosterRow { fn tell(row: engine.air.RosterRow, mut out: str) {
+    row.country.tell(mut out)
+    row.eligible.tell(mut out)
 } }
-impl Cells for engine.air.AirParticipantVectorsRow { fn cells(row: engine.air.AirParticipantVectorsRow, mut out: str) { out.push(" ${row.country} ${row.kind} ${row.ordinal} ${row.other}") } }
-impl Cells for engine.air.AirParticipantVectorsStaged {
-    fn cells(value: engine.air.AirParticipantVectorsStaged, mut out: str) {
+impl Told for engine.air.AirParticipantVectorsRow { fn tell(row: engine.air.AirParticipantVectorsRow, mut out: str) { out.push(" ${row.country} ${row.kind} ${row.ordinal} ${row.other}") } }
+impl Told for engine.air.AirParticipantVectorsStaged {
+    fn tell(value: engine.air.AirParticipantVectorsStaged, mut out: str) {
         out.push(" ${value.slot} ${value.country} ${value.diplomacy}")
         each(mut out, value.counts)
         each(mut out, value.sources)
     }
 }
-impl Cells for engine.air.AirRegionCombatDataRoot { fn cells(value: engine.air.AirRegionCombatDataRoot, mut out: str) { out.push(" ${value.country} ${value.area} ${value.address}") } }
-impl Cells for engine.world.CountryRaidStatusRow {
-    fn cells(row: engine.world.CountryRaidStatusRow, mut out: str) { out.push(" ${row.canonical_slot} ${row.country} ${row.eligible_start} ${row.eligible_len} ${row.used_start} ${row.used_len}") }
+impl Told for engine.air.AirRegionCombatDataRoot { fn tell(value: engine.air.AirRegionCombatDataRoot, mut out: str) { out.push(" ${value.country} ${value.area} ${value.address}") } }
+impl Told for engine.world.CountryRaidStatusRow {
+    fn tell(row: engine.world.CountryRaidStatusRow, mut out: str) { out.push(" ${row.canonical_slot} ${row.country} ${row.eligible_start} ${row.eligible_len} ${row.used_start} ${row.used_len}") }
 }
-impl Cells for engine.world.RaidTargetRow {
-    fn cells(row: engine.world.RaidTargetRow, mut out: str) {
+impl Told for engine.world.RaidTargetRow {
+    fn tell(row: engine.world.RaidTargetRow, mut out: str) {
         out.push(" ${row.province} ${row.leader_province} ${row.state} ${row.building_type} ${row.building_location} ${row.building_flags} ${row.building_country} ${row.leader_reference}")
-        row.leader_country.cells(mut out)
-        row.leader_refused.cells(mut out)
+        row.leader_country.tell(mut out)
+        row.leader_refused.tell(mut out)
     }
 }
-impl Cells for engine.air.RaidInstanceRow {
-    fn cells(row: engine.air.RaidInstanceRow, mut out: str) {
+impl Told for engine.air.RaidInstanceRow {
+    fn tell(row: engine.air.RaidInstanceRow, mut out: str) {
         out.push(" ${row.reference_type} ${row.id} ${row.parent_slot} ${row.ordinal} ${row.phase} ${row.outcome}")
         let from = row.source
-        from.kind.cells(mut out)
+        from.kind.tell(mut out)
         out.push(" ${from.kind_present} ${from.province} ${from.ship_reference_type} ${from.ship_reference_id} ${from.country} ${from.building_type} ${from.building_location} ${from.building_country}")
         out.push(" ${row.unit} ${row.air_wing}")
-        row.target.cells(mut out)
+        row.target.tell(mut out)
         out.push(" ${row.raid_type} ${row.detected} ${row.show_for_start} ${row.show_for_len} ${row.travelled} ${row.preparation_hours}")
     }
 }
-impl Cells for engine.air.CooldownRow {
-    fn cells(row: engine.air.CooldownRow, mut out: str) {
+impl Told for engine.air.CooldownRow {
+    fn tell(row: engine.air.CooldownRow, mut out: str) {
         out.push(" ${row.owner_slot} ${row.ordinal} ${row.raid_type}")
-        row.scope.cells(mut out)
-        row.days.cells(mut out)
+        row.scope.tell(mut out)
+        row.days.tell(mut out)
     }
 }
-impl Cells for engine.air.RaidSpeedInputsRow {
-    fn cells(row: engine.air.RaidSpeedInputsRow, mut out: str) {
+impl Told for engine.air.RaidSpeedInputsRow {
+    fn tell(row: engine.air.RaidSpeedInputsRow, mut out: str) {
         out.push(" ${row.reference_type} ${row.id} ${row.phase} ${row.outcome}")
-        row.end_hour.cells(mut out)
-        row.wing_max_speed.cells(mut out)
-        row.army_max_speed.cells(mut out)
+        row.end_hour.tell(mut out)
+        row.wing_max_speed.tell(mut out)
+        row.army_max_speed.tell(mut out)
         out.push(" ${row.transport_start} ${row.transport_len} ${row.transport_from_country} ${row.transport_fallback} ${row.ace_present} ${row.ace_alive} ${row.ace_speed} ${row.ace_type_speed}")
-        row.ace_wing_planes.cells(mut out)
-        row.ace_owner.cells(mut out)
-        row.wing_country.cells(mut out)
+        row.ace_wing_planes.tell(mut out)
+        row.ace_owner.tell(mut out)
+        row.wing_country.tell(mut out)
     }
 }
-impl Cells for engine.air.RaidEquipmentRow {
-    fn cells(row: engine.air.RaidEquipmentRow, mut out: str) {
+impl Told for engine.air.RaidEquipmentRow {
+    fn tell(row: engine.air.RaidEquipmentRow, mut out: str) {
         out.push(" ${row.reference_type} ${row.id} ${row.phase}")
-        row.end_hour.cells(mut out)
+        row.end_hour.tell(mut out)
         out.push(" ${row.items_start} ${row.items_len} ${row.archetypes_start} ${row.archetypes_len} ${row.nukes}")
     }
 }
-impl Cells for engine.air.RaidLaunchInputsCountryRow {
-    fn cells(row: engine.air.RaidLaunchInputsCountryRow, mut out: str) {
-        row.canonical_slot.cells(mut out)
-        row.volunteer_stockpile_planes.cells(mut out)
+impl Told for engine.air.RaidLaunchInputsCountryRow {
+    fn tell(row: engine.air.RaidLaunchInputsCountryRow, mut out: str) {
+        row.canonical_slot.tell(mut out)
+        row.volunteer_stockpile_planes.tell(mut out)
         each(mut out, row.modifiers)
-        row.autonomous.cells(mut out)
+        row.autonomous.tell(mut out)
         out.push(" ${row.reservations_start} ${row.reservations_len}")
     }
 }
-impl Cells for engine.air.CommandPowerRow {
-    fn cells(row: engine.air.CommandPowerRow, mut out: str) { out.push(" ${row.canonical_slot} ${row.allocated_raw} ${row.maximum} ${row.maximum_factor} ${row.ace_effectiveness} ${row.ace_bonuses}") }
+impl Told for engine.air.CommandPowerRow {
+    fn tell(row: engine.air.CommandPowerRow, mut out: str) { out.push(" ${row.canonical_slot} ${row.allocated_raw} ${row.maximum} ${row.maximum_factor} ${row.ace_effectiveness} ${row.ace_bonuses}") }
 }
-impl Cells for engine.air.ArchetypeRow { fn cells(row: engine.air.ArchetypeRow, mut out: str) { out.push(" ${row.canonical_slot} ${row.archetype} ${row.units}") } }
-impl Cells for engine.air.SiteRow {
-    fn cells(row: engine.air.SiteRow, mut out: str) {
+impl Told for engine.air.ArchetypeRow { fn tell(row: engine.air.ArchetypeRow, mut out: str) { out.push(" ${row.canonical_slot} ${row.archetype} ${row.units}") } }
+impl Told for engine.air.SiteRow {
+    fn tell(row: engine.air.SiteRow, mut out: str) {
         out.push(" ${row.canonical_slot} ${row.ordinal} ${row.list} ${row.base}")
-        row.container_capacity_raw.cells(mut out)
+        row.container_capacity_raw.tell(mut out)
     }
 }
-impl Cells for engine.air.RaidLaunchInputsAceRow {
-    fn cells(row: engine.air.RaidLaunchInputsAceRow, mut out: str) {
+impl Told for engine.air.RaidLaunchInputsAceRow {
+    fn tell(row: engine.air.RaidLaunchInputsAceRow, mut out: str) {
         out.push(" ${row.ace} ${row.canonical_slot} ${row.wing} ${row.alive} ${row.range} ${row.type_range}")
         if row.normalization is .Some(terms) { each(mut out, terms) } else { out.push(" -") }
         if row.fuel_modifier is .Some(terms) { each(mut out, terms) } else { out.push(" -") }
         if row.combat_modifiers is .Some(terms) { each(mut out, terms) } else { out.push(" -") }
-        row.type_speed_modifier_raw.cells(mut out)
-        row.type_combat_flags.cells(mut out)
+        row.type_speed_modifier_raw.tell(mut out)
+        row.type_combat_flags.tell(mut out)
     }
 }
-impl Cells for engine.air.RaidTooltipOperandsRow { fn cells(row: engine.air.RaidTooltipOperandsRow, mut out: str) { out.push(" ${row.raid} ${row.ordinal} ${row.kind} ${row.key} ${row.raw}") } }
-impl Cells for engine.air.GameScoreInputsCountryRow {
-    fn cells(row: engine.air.GameScoreInputsCountryRow, mut out: str) {
+impl Told for engine.air.RaidTooltipOperandsRow { fn tell(row: engine.air.RaidTooltipOperandsRow, mut out: str) { out.push(" ${row.raid} ${row.ordinal} ${row.kind} ${row.key} ${row.raw}") } }
+impl Told for engine.air.GameScoreInputsCountryRow {
+    fn tell(row: engine.air.GameScoreInputsCountryRow, mut out: str) {
         out.push(" ${row.country} ${row.canonical_slot}")
-        row.army_count.cells(mut out)
-        row.navy_count.cells(mut out)
-        row.land_count.cells(mut out)
+        row.army_count.tell(mut out)
+        row.navy_count.tell(mut out)
+        row.land_count.tell(mut out)
         out.push(" ${row.fleet_start} ${row.fleet_len}")
     }
 }
-impl Cells for engine.air.FleetCount {
-    fn cells(row: engine.air.FleetCount, mut out: str) {
-        row.fleet.cells(mut out)
-        row.task_forces.cells(mut out)
+impl Told for engine.air.FleetCount {
+    fn tell(row: engine.air.FleetCount, mut out: str) {
+        row.fleet.tell(mut out)
+        row.task_forces.tell(mut out)
     }
 }
-impl Cells for engine.air.AirSite {
-    fn cells(row: engine.air.AirSite, mut out: str) {
-        row.base.cells(mut out)
-        row.access.cells(mut out)
+impl Told for engine.air.AirSite {
+    fn tell(row: engine.air.AirSite, mut out: str) {
+        row.base.tell(mut out)
+        row.access.tell(mut out)
     }
 }
-impl Cells for engine.air.AceDeath { fn cells(value: engine.air.AceDeath, mut out: str) { out.push(" ${value.killer_ace} ${value.killer_country}") } }
-impl Cells for engine.air.AcePortrait {
-    fn cells(value: engine.air.AcePortrait, mut out: str) {
-        value.cached.cells(mut out)
-        value.culture.cells(mut out)
-        value.fallback.cells(mut out)
+impl Told for engine.air.AceDeath { fn tell(value: engine.air.AceDeath, mut out: str) { out.push(" ${value.killer_ace} ${value.killer_country}") } }
+impl Told for engine.air.AcePortrait {
+    fn tell(value: engine.air.AcePortrait, mut out: str) {
+        value.cached.tell(mut out)
+        value.culture.tell(mut out)
+        value.fallback.tell(mut out)
     }
 }
-impl Cells for engine.air.AcePresentation {
-    fn cells(value: engine.air.AcePresentation, mut out: str) {
+impl Told for engine.air.AcePresentation {
+    fn tell(value: engine.air.AcePresentation, mut out: str) {
         out.push(" ${value.gender} ${value.pool_index}")
-        value.definition.cells(mut out)
-        value.portrait.cells(mut out)
+        value.definition.tell(mut out)
+        value.portrait.tell(mut out)
     }
 }
-impl Cells for engine.air.AceRow {
-    fn cells(row: engine.air.AceRow, mut out: str) {
+impl Told for engine.air.AceRow {
+    fn tell(row: engine.air.AceRow, mut out: str) {
         out.push(" ${row.id} ${row.country} ${row.ordinal} ${row.aircraft_type_mask} ${row.assigned_wing} ${row.alive} ${row.handled} ${row.kill_type}")
-        row.death.cells(mut out)
-        row.name.cells(mut out)
-        row.surname.cells(mut out)
-        row.callsign.cells(mut out)
-        row.presentation.cells(mut out)
+        row.death.tell(mut out)
+        row.name.tell(mut out)
+        row.surname.tell(mut out)
+        row.callsign.tell(mut out)
+        row.presentation.tell(mut out)
     }
 }
-impl Cells for engine.air.CommandInputsHeader { fn cells(value: engine.air.CommandInputsHeader, mut out: str) { out.push(" ${value.vtable} ${value.player} ${value.sequence}") } }
-impl Cells for engine.air.CommandInputsPlayer {
-    fn cells(value: engine.air.CommandInputsPlayer, mut out: str) {
+impl Told for engine.air.CommandInputsHeader { fn tell(value: engine.air.CommandInputsHeader, mut out: str) { out.push(" ${value.vtable} ${value.player} ${value.sequence}") } }
+impl Told for engine.air.CommandInputsPlayer {
+    fn tell(value: engine.air.CommandInputsPlayer, mut out: str) {
         out.push(" ${value.key} ${value.country}")
-        value.name.cells(mut out)
+        value.name.tell(mut out)
     }
 }

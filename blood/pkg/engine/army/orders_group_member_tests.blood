@@ -129,3 +129,85 @@ test "what no signal touched is not read again, and what one touched is" {
         }
     }
 }
+
+/// Once `armed`, the game takes the divisions off their order right behind the reading of those assigned to it: `gone` is
+/// set, the list is empty from then on, and the army has another stamp.
+layer TakenOff(armed: view std.cell.Cell<bool>, gone: view std.cell.Cell<bool>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let is_read = engine.memory.Memory.copy(address, mut to)
+        if address == HIS_ORDER + 0x210 {
+            if gone.get() { for i in 0..to.len() { to[i] = 0 } }
+            if armed.get() { gone.set(true) }
+        }
+        is_read
+    }
+    ..
+}
+layer StampOfGone(gone: view std.cell.Cell<bool>): MembershipSignals {
+    fn group(_group: u64) -> Option<(u64, u64)> { .Some((1, if gone.get() { 2 } else { 1 })) }
+}
+
+test "an order taken away while an army is read is not kept for any of its divisions" {
+    let second: u64 = 0x1800
+    let scene = member_of_army()
+    scene.assigned(OWN, 0x98, 0)
+    scene.list(HIS_ORDER + 0x210, ASSIGNED, 2)
+    scene.u64(ASSIGNED + 8, second + 0xb8)
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(HOST, 1) }, DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(second, 2) }]
+    let armed: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let gone: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let cache = MembershipCache.new()
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        provide { TakenOff(armed, gone), StampOfGone(gone) } {
+            assert cache.has_orders(seeds) == [.Ok(true), .Ok(true)]
+            armed.set(true)
+            // Both had their order when this pass read it.
+            assert cache.has_orders(seeds) == [.Ok(true), .Ok(true)] && gone.get()
+            for _ in 0..3 { assert cache.has_orders(seeds) == [.Ok(false), .Ok(false)] }
+        }
+    }
+}
+
+test "an answer is kept only for the same division in the same army, found to be one or not as before" {
+    let scene = member_of_army()
+    scene.assigned(OWN, 0x98, 0)
+    let nothing = Scene.new(0x1000, 8)
+    let gone: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let seed = DivisionSeed { orders_group: .Some(OWN), selected: .Some(ArmyLeaderSelected { is_army: true, leader: .None, handle: .None, block: .Ok(.None), training: .None }), ..DivisionSeed.of(HOST, 1) }
+    let known: Vec<DivisionSeed> = [seed.clone()]
+    let others: Vec<DivisionSeed> = [DivisionSeed { selected: .None, ..seed.clone() }, DivisionSeed { pointer: HOST + 0x100, ..seed.clone() }, DivisionSeed { orders_group: .Some(UPPER), ..seed.clone() }]
+    provide { exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, StampOfGone(gone) } {
+        for changed in others {
+            let other: Vec<DivisionSeed> = [changed.clone()]
+            let cache = MembershipCache.new()
+            for _ in 0..2 { provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(known) == [.Ok(true)] } }
+            provide { engine.memory.Memory.Recorded(nothing.image()) } {
+                assert cache.has_orders(known) == [.Ok(true)]
+                assert cache.has_orders(other)[0].is_err()
+                assert cache.has_orders(known)[0].is_err()
+            }
+            // What is known of the armies outlives a refusal: one more reading is enough.
+            provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(known) == [.Ok(true)] }
+            provide { engine.memory.Memory.Recorded(nothing.image()) } { assert cache.has_orders(known) == [.Ok(true)] }
+        }
+    }
+}
+
+test "the stamp of another army group is not taken for that of the one before" {
+    let another: u64 = 0x3800
+    let scene = member_of_army()
+    scene.table(another, engine.parts.ArmyGroup.VTABLE_RVA)
+    scene.u64(another + 8, 0xffff_fffd_0000_0035)
+    scene.u64(OWN + 0x1b8, UPPER)
+    let gone: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(HOST, 1) }]
+    let cache = MembershipCache.new()
+    provide { exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, StampOfGone(gone) } {
+        provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(seeds) == [.Ok(false)] }
+        // All stamps are alike, but the first pass that meets the new group has none of it from before its reading.
+        scene.u64(OWN + 0x1b8, another)
+        provide { engine.memory.Memory.Recorded(scene.image()) } { assert cache.has_orders(seeds) == [.Ok(false)] }
+        scene.assigned(another, 0x98, 0)
+        provide { engine.memory.Memory.Recorded(scene.image()) } { for _ in 0..2 { assert cache.has_orders(seeds) == [.Ok(true)] } }
+    }
+}

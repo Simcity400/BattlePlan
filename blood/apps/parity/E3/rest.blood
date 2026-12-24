@@ -164,7 +164,7 @@ fn push_definitions(mut kept: Kept, mut out: str) needs { engine.memory.Game } {
         .Ok(found) => {
             out.push("named")
             all<Option<u32>>(mut out, found.0)
-            found.1.put_world(mut out)
+            found.1.e3_cells(mut out)
             out.push("\n")
         }
     }
@@ -225,7 +225,7 @@ priv fn push_accumulator(country: engine.memory.Country, nth: u64, mut kept: Kep
             else if way == 3 { try engine.world.ModifierAccumulator.lookup_many_at_keeping(at, sorted, mut found) { bytes => heard += bytes.len() } }
             else { lookup_in(at, sorted, mut found) }
         out.push("looked up many $way")
-        read.put_world(mut out)
+        read.e3_cells(mut out)
         if read.is_ok() { add(mut out, (every<engine.memory.ModifierValue>(found), heard)) } else { out.push(" -") }
         out.push("\n")
     }
@@ -423,7 +423,9 @@ fn push_small(base: u64, state: u64, places: [Place], mut out: str) needs { engi
     }
     out.push("strategic region")
     add(mut out, (try engine.world.StrategicRegion.id(0), try engine.world.StrategicRegion.id(base)))
-    for offset in [0u64, 0x60, 0x68, 0xe8] { add(mut out, engine.world.StrategicRegion.postern_offset(offset)) }
+    // The fields up to the runtime slot stay where they were, and what lies from 0x68 on has moved.
+    let first_moved = engine.memory.Moved<engine.world.StrategicRegion, u64> { original: engine.world.StrategicRegion.POSTERN_INSERT.offset }
+    for offset in [0u64, engine.world.StrategicRegion.RUNTIME_SLOT.offset, first_moved.now().offset, engine.world.StrategicRegion.NAVAL_DOMINANCE.now().offset] { add(mut out, offset) }
     out.push("\n")
     for i in 0..places.len() { if i % 150 == 0 { say(mut out, "blown", (places[i].id, try engine.world.WeatherManager.movement_modifiers(state, places[i].pointer))) } }
     let attacks: Vec<(i32, i64)> = []
@@ -443,7 +445,7 @@ priv fn push_air_slots(state: u64, mut out: str) needs { engine.memory.Game } {
         match slot {
             .Domain(count) => add(mut line, (count, Option<u32>.None))
             .Slot { slot, root } => {
-                slot.put_world(mut line)
+                slot.e3_cells(mut line)
                 if root is .Some(root) { add(mut line, (root.address, root.country, root.canonical_slot)) } else { line.push(" -") }
             }
         }

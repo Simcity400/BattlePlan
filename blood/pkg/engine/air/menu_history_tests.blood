@@ -78,7 +78,7 @@ priv fn put_history(mut made: Made, at: u64) {
         for slot in 0..capacity.to_u64() {
             let record = window + 0x200 + slot * 0x400
             made.u64(window + 0x100 + slot * 8, record)
-            made.list(record + engine.parts.LoopHistoryRecordFields.VALUES, record + 0x40, 89)
+            made.list(record + engine.parts.LoopHistoryRecordFields.VALUES.offset, record + 0x40, 89)
             made.u64(record + engine.parts.LoopHistoryRecordFields.HISTORY.offset, at)
             made.zeros(record + 0x40, 89 * 8)
             made.u64(record + 0x40 + 5 * 8, level * 100 + slot)
@@ -93,7 +93,8 @@ test "histories are read whole, and one that is refused does not stop the rest" 
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
         let scratch = MenuHistoryScratch.new()
         let seen: Vec<u64> = []
-        MenuHistory.capture([0x10_0000, 0x20_0000, 0x30_0000], mut scratch) { at, move result =>
+        let three: [u64; 3] = [0x10_0000, 0x20_0000, 0x30_0000]
+        MenuHistory.capture(three, mut scratch) { at, move result =>
             seen.push(at)
             if at == 1 { assert why(result) == MenuHistory.REFUSALS[4] }
             else {
@@ -108,7 +109,8 @@ test "histories are read whole, and one that is refused does not stop the rest" 
         }?
         assert seen == [0u64, 1, 2]
         let days: Vec<i64> = []
-        MenuHistory.capture_current([0x10_0000, 0x20_0000], mut scratch) { _, move result =>
+        let two: [u64; 2] = [0x10_0000, 0x20_0000]
+        MenuHistory.capture_current(two, mut scratch) { _, move result =>
             let .Ok(current) = result else { assert false; return }
             days.push(current.values[5])
         }?
@@ -125,7 +127,8 @@ priv fn refusal_after(change: (mut Made) -> ()) -> str {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
         let scratch = MenuHistoryScratch.new()
         let refusal = ""
-        let ended = try { MenuHistory.capture([0x10_0000], mut scratch) { _, move result => refusal = why(result) }? }
+        let one: [u64; 1] = [0x10_0000]
+        let ended = try { MenuHistory.capture(one, mut scratch) { _, move result => refusal = why(result) }? }
         assert ended.is_ok()
         refusal
     }

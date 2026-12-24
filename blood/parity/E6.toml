@@ -1,0 +1,13 @@
+# What unit E6 is compared by. `python blood/apps/parity/E6/compare.py` says how; the traces are those of unit Z6.
+
+[[case]]
+kind = "trace"
+what = "every reader of engine.equipment over the recorded day, 26 hours, and over 45 and 25 more games whose words are changed or missing"
+rust = "blood/apps/parity/E6/equipment.rs"
+blood = "parity_e6 GAME_FILE TRACE CAPTURES SEEDS RATE OUT"
+
+[[case]]
+kind = "vectors"
+what = "operations, pools, projects, categories, the registry, parties, what factions share, names, war goals and figures of wings in 500 made-up games, each damaged 60 times"
+rust = "blood/apps/parity/E6/made.rs"
+blood = "parity_e6 made GAMES SEEDS RATE OUT"

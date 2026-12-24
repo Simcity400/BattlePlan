@@ -1,29 +1,24 @@
 /// The memory of the trace in which some words have changed or are gone, always the same ones for a seed.
 namespace parity_e3
 
-/// Reads that the Rust side made in one hour and the trace could not answer, by where they begin. A read of ours that holds a
-/// whole one of them, or that lies in one, is refused like it. Any other read that the trace does not hold ends the comparison.
-/// `reach` is for each of them how far it and those before it go.
-struct Holes { starts: Vec<u64>, lengths: Vec<u64>, reach: Vec<u64> }
+/// Reads that the Rust side made in one hour and the trace could not answer, by where they begin, and each byte that was
+/// missing in them. A read of ours that holds a whole one of them is refused like it. Any other read that the trace does not
+/// hold ends the comparison.
+struct Holes { starts: Vec<u64>, lengths: Vec<u64> }
 
 /// The holes of each of `hours`. A line has an hour, an address and a length, in rising order.
 fn holes_of(text: str, hours: u64) -> Vec<Holes> {
-    let all = [Holes { starts: [], lengths: [], reach: [] } for _ in 0..hours]
+    let all = [Holes { starts: [], lengths: [] } for _ in 0..hours]
     let numbers = [std.num.parse_u64(word) ?? 0 for word in game.text.words(text)]
     for line in 0..numbers.len() / 3 {
         let hour = numbers[line * 3]
-        let (start, length) = (numbers[line * 3 + 1], numbers[line * 3 + 2])
-        let before: u64 = if all[hour].reach.is_empty() { 0 } else { all[hour].reach[all[hour].reach.len() - 1] }
-        all[hour].starts.push(start)
-        all[hour].lengths.push(length)
-        all[hour].reach.push(std.num.max(before, start.saturating_add(length)))
+        all[hour].starts.push(numbers[line * 3 + 1])
+        all[hour].lengths.push(numbers[line * 3 + 2])
     }
     all
 }
 priv fn Holes.is_missing(holes: Holes, address: u64, length: u64) -> bool {
     let at = std.slice.partition_point(holes.starts.view_of()) { start => start < address }
-    let begun = if at < holes.starts.len() && holes.starts[at] == address { at + 1 } else { at }
-    if begun > 0 && holes.reach[begun - 1] >= address + length { return true }
     while at < holes.starts.len() && holes.starts[at] < address + length {
         if holes.starts[at] + holes.lengths[at] <= address + length { return true }
         at += 1

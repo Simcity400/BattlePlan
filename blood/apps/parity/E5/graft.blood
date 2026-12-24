@@ -1,0 +1,49 @@
+/// Objects and bytes that the Rust side put into the memory of the recorded run, for what no recorded run holds.
+namespace parity_e5
+
+/// The objects lie where the game has nothing, in rising order like the changed bytes.
+struct Graft { starts: Vec<u64>, objects: Vec<Vec<u8>>, places: Vec<u64>, values: Vec<u8> }
+priv const AREA_START: u64 = 0x5000_0000_0000
+priv const AREA_END: u64 = 0x5100_0000_0000
+
+fn Graft.new() -> Graft { Graft { starts: [], objects: [], places: [], values: [] } }
+fn Graft.read_all(file: [u8]) -> Vec<Graft> {
+    let grafts: Vec<Graft> = []
+    let at: u64 = 8
+    for _ in 0..std.bytes.load_u64_le(file, 0) {
+        let graft = Graft.new()
+        let objects = std.bytes.load_u64_le(file, at)
+        at += 8
+        for _ in 0..objects {
+            let length = std.bytes.load_u64_le(file, at + 8)
+            graft.starts.push(std.bytes.load_u64_le(file, at))
+            graft.objects.push(file[at + 16..at + 16 + length].to_vec())
+            at += 16 + length
+        }
+        let changed = std.bytes.load_u64_le(file, at)
+        at += 8
+        for _ in 0..changed {
+            graft.places.push(std.bytes.load_u64_le(file, at))
+            graft.values.push(file[at + 8])
+            at += 9
+        }
+        grafts.push(move graft)
+    }
+    grafts
+}
+fn Graft.fill(graft: Graft, address: u64, mut to: [u8]) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if address >= AREA_START && address < AREA_END {
+        let past = std.slice.partition_point(graft.starts.view_of()) { start => start <= address }
+        if past == 0 { return false }
+        let from = address - graft.starts[past - 1]
+        if from + length > graft.objects[past - 1].len() { return false }
+        for i in 0..length { to[i] = graft.objects[past - 1][from + i] }
+        return true
+    }
+    let first = std.slice.partition_point(graft.places.view_of()) { place => place < address }
+    let end = std.slice.partition_point(graft.places.view_of()) { place => place < address + length }
+    if !engine.memory.Memory.copy(address, mut to) && end - first != length { return false }
+    for i in first..end { to[graft.places[i] - address] = graft.values[i] }
+    true
+}

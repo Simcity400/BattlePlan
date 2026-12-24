@@ -1,10 +1,4 @@
-//! What the Rust readers of ships, fleets, task forces, transports and sea battles make of a recorded run of the game.
-//! usage: ships GAME_FILE TRACE CAPTURES SEEDS RATE OUT
-//!        ships made GAMES SEEDS RATE OUT            made-up sea battles, which go into `games` beside OUT
-//! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
-//! Standard error names every read that the trace cannot answer: the hour, counted from 0, the address and the length.
-//! `mod pages` and `mod trace` are those of the crate trace-replay, `naval_details_fixtures` that of collector-naval-details.
+mod grafts;
 mod made;
 #[allow(dead_code)]
 mod naval_details_fixtures;
@@ -18,10 +12,9 @@ use engine_native::{
 };
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, walk::{Buffer, Outcome}};
 use engine_trace::format::Kind;
-use std::{collections::HashMap, error::Error, io::Write as _};
+use std::{collections::HashMap, error::Error, io::Write as _, sync::atomic::{AtomicU64, Ordering}};
 use trace::{MORE, Reader, Replayed};
 
-/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
 pub trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { out.push_str(&format!(" {self}")) } })* } }
 whole!(u8, u16, i16, u32, i32, u64, i64, usize);
@@ -91,9 +84,6 @@ macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.pu
 
 fn span(names: &[u8], span: Option<cname_group_member::Span>) -> Option<Text<'_>> { span.map(|span| Text(&names[span.0..span.0 + span.1])) }
 
-// ---- memory with damage ----
-
-/// The memory of `inner` in which some words have changed, always the same ones for a seed. With an odd seed some are gone.
 struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
@@ -136,8 +126,6 @@ impl<M: Memory> Memory for Damaged<'_, M> {
     fn prefetch(&self, _address: usize, _len: usize) {}
 }
 
-// ---- what is kept between hours ----
-
 #[derive(Default)]
 struct Motion {
     held: Vec<ctask_force::HeldCensus>,
@@ -147,24 +135,32 @@ struct Motion {
     leaders: ctask_force::FleetLeaders,
 }
 
-/// `kept` is a run in which everything is said to stand, so that whatever was read in the last hour serves again.
 struct Kept { kept: Motion, bare: Motion, ships: HashMap<u64, cship::HeldShip>, power: [cship::NavalPowerCache; 2] }
 
 fn nothing(_: usize) -> Option<(u64, u64)> { None }
 fn stands(at: usize) -> Option<(u64, u64)> { (at % 32 != 0).then_some((at as u64, 7)) }
 
-fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &mut Kept, out: &mut String) {
-    census(memory, base, state, kept, out);
+const STEADY: u64 = u64::MAX;
+static CREW_CALLS: AtomicU64 = AtomicU64::new(STEADY);
+
+fn quiet() -> Option<(u64, u64)> {
+    let call = CREW_CALLS.load(Ordering::Relaxed);
+    if call == STEADY { return Some((4, 4)) }
+    CREW_CALLS.store(call + 1, Ordering::Relaxed);
+    (call % 11 != 7).then_some((call / 5, 4))
+}
+
+fn hour<M: Memory>(memory: &Damaged<'_, M>, base: usize, state: usize, hour: i32, kept: &mut Kept, out: &mut String) {
+    CREW_CALLS.store(if memory.seed == 0 { 0 } else { STEADY }, Ordering::Relaxed);
+    let places = census(memory, base, state, kept, out);
     counters(memory, base, state, hour, kept, out);
     visits(memory, base, state, out);
     battles(memory, base, state, out);
     navies(memory, base, state, out);
-    speeds(memory, base, state, out);
+    speeds(memory, base, state, &places, out);
 }
 
-// ---- fleets, task forces and ships ----
-
-fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<u32> {
     let (mut fleets, mut tasks, mut ships, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut ship_names, mut overrides, mut lens) = (Vec::new(), Vec::new(), [0; 4]);
     let [name_len, name_required, override_len, override_required] = &mut lens;
@@ -179,7 +175,7 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
             cfleet::CensusVisit::TaskForce { pointer, handle } => line!(&mut seen, "census task", pointer, handle),
             cfleet::CensusVisit::TaskForceFields(fields) => line!(&mut seen, "census fields", fields),
         },
-        cfleet::ShipNaming { ship_names: &mut ship_names, name_len, name_required, ship_overrides: &mut overrides, override_len, override_required, quiet: || None },
+        cfleet::ShipNaming { ship_names: &mut ship_names, name_len, name_required, ship_overrides: &mut overrides, override_len, override_required, quiet },
     ).capture;
     out.push_str(&seen);
     line!(out, "fleets", walk.fleets, walk.task_forces, walk.ships);
@@ -189,8 +185,8 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     let mut order = String::new();
     for r in &ships[..rows(walk.ships)] { ship(&mut order, "ship", r, &ship_names, &overrides) }
     out.push_str(&order);
-    // `visit` gets a row before its reader's failure can take it away, so what it saw is a list of its own.
     line!(out, "visited", pointers.len());
+    let places = tasks[..rows(walk.task_forces)].iter().map(|r| r.province).take(40).collect();
 
     let (mut fleets, mut tasks, mut ships, mut names, mut count) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize);
     let walk = cfleet::walk_timed_with_names(memory, base, state, &mut fleets, &mut tasks, &mut ships, |_| 0, |_, _| count += 1, &mut names).capture;
@@ -230,7 +226,6 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
         let maximum = cship::read_maximum_organisation_memo(memory, base, pointer, &mut organisation);
         line!(out, "organisation", maximum);
         let own = organisation.organisation_operands(pointer);
-        // After a refusal the memo may already hold the task force that was being read. Whoever uses it checks whose it is.
         if maximum.is_ok() { line!(out, "operands", own.as_ref().map(|own| own.has_criticals()), own.as_ref().map(|own| own.modifier_guard()), organisation.country(), organisation.weather().map(|w| w.task())) }
         let task = plain.task_force_at(memory, row_task(memory, pointer));
         line!(out, "task", task, plain.game_state());
@@ -262,7 +257,6 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
                 plain.same_variants(before), plain.held_variants_unchanged(memory, before));
             fields.visit_held(memory, before);
             line!(out, "visited held", fields.held().same(&now), fields.same_variants(before), fields.task_force());
-            // The designs may have changed all the same, so what is said to stand must not serve the ships after this one.
             let mut certified = cship::ShipFields::new(base);
             certified.enable_naval_power();
             certified.visit_held_certified(memory, before);
@@ -276,6 +270,7 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
     plain.gather_task_forces(memory, &wanted, &mut answers);
     for answer in answers { line!(out, "gathered", answer) }
     leaders(memory, base, &fleets[..rows(walk.fleets)], out);
+    places
 }
 
 fn row_task(memory: &impl Memory, ship: usize) -> usize {
@@ -314,7 +309,6 @@ fn presentation(out: &mut String, p: &naval_commander_inputs::Presentation) {
     line!(out, "texts", Text(&p.portrait_text[..p.portrait_text_len]), Text(&p.role_trait_text[..p.role_trait_text_len]));
 }
 
-/// `timed` is where the caller's list of timed traits began.
 fn commander(out: &mut String, r: &naval_commander_inputs::Row, timed: usize) {
     line!(out, "commander", r.commander, r.country, r.category, r.experience, r.skills, r.skill_definitions, r.next_skill, Text(&r.name[..r.name_len]), Text(&r.description[..r.description_len]),
         r.timed_traits[0] - timed, r.timed_traits[1], r.learning_threshold, r.modifier_feature_flags, r.modifier_callback_kind);
@@ -325,8 +319,6 @@ fn commander(out: &mut String, r: &naval_commander_inputs::Row, timed: usize) {
     for r in &r.tooltips[..r.tooltips_len] { line!(out, "tooltip", r.source, r.bucket, r.key, r.text_start, r.text_len) }
     line!(out, "texts", Text(&r.trait_text[..r.trait_text_len]), Text(&r.learning_text[..r.learning_text_len]), Text(&r.tooltip_text[..r.tooltip_text_len]));
 }
-
-// ---- counters, motion, missions and stays in port ----
 
 fn counters<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &mut Kept, out: &mut String) {
     for run in 0..4 {
@@ -375,7 +367,6 @@ fn counters<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &
         let motion = motion.finish(failed);
         let mission = mission.finish(failed);
         let rows = |outcome| match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 };
-        // Rust reads 64 fleets at once, so which ones it had visited before a refusal is chance. The caller drops them.
         if !matches!(walk.fleets, Outcome::Unavailable { .. }) { out.push_str(&areas) }
         line!(out, "counters", walk.fleets, walk.task_forces, motion.outcome, mission.outcome);
         if wide {
@@ -413,7 +404,6 @@ fn counters<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &
             paths[r.ordinary_start..r.ordinary_start + r.ordinary_len + r.alternate_len].iter().for_each(|id| id.put(out));
             out.push('\n');
         }
-        // What the collector's store does between two hours.
         log.sort_unstable_by_key(ctask_force::HeldCensus::identity);
         log.dedup_by_key(|census| census.identity());
         if matches!(motion.outcome, Outcome::Rows { .. }) { motion_kept.held = log.into_iter().filter(|census| certify(census.receiver) == Some(census.certificate)).collect() }
@@ -451,8 +441,6 @@ fn visits<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     }
 }
 
-// ---- sea battles ----
-
 fn battles<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let (mut combats, mut members, mut groups) = (Vec::new(), Vec::new(), Vec::new());
     let walk = cnaval_combat::walk_timed(memory, base, state, &mut combats, &mut members, &mut groups, |_| 0).capture;
@@ -486,7 +474,6 @@ fn battles<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let (planes_len, kills_len, commanders_len, timed_len, units_len) = (buffers.planes_len, buffers.plane_kills_len, buffers.commander_inputs_len, buffers.commander_timed_traits_len, buffers.side_units_len);
     let (countries_len, sea_len, damage_len, types_len, wings_len) = (buffers.summary_countries_len, buffers.custom_sea_len, buffers.damage_sources_len, buffers.wing_types_len, buffers.plane_wings_len);
     line!(out, "details", walk.combats, walk.participants);
-    // After a refusal the lists hold whatever was read before it.
     if let Outcome::Unavailable { .. } = walk.combats { return }
     for r in &details[..rows(walk.combats)] {
         line!(out, "battle", r.combat, r.native_combat, r.province, r.day, r.duration, r.progress, r.custom_sea, r.custom_sea_error.map(Err::<u8, _>));
@@ -540,8 +527,6 @@ fn plane(out: &mut String, r: &naval_air_details::Row) {
         r.country, r.date, r.flags, r.variant, r.naval_hits, r.air_hits, r.kills, r.efficiency);
 }
 
-// ---- navies and transports ----
-
 fn navies<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let mut modes = Vec::new();
     let end = cstrategic_navy::access_modes_buffer(memory, base, state, Buffer::Growing(&mut modes));
@@ -563,12 +548,12 @@ fn navies<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     }
 }
 
-fn speeds<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
+fn speeds<M: Memory>(memory: &M, base: usize, state: usize, places: &[u32], out: &mut String) {
     let mut regions = Vec::new();
-    for province in (1..).step_by(97).take(60) {
+    for province in (1..).step_by(97).take(60).chain(places.iter().copied()) {
         let found = transports::province_region(memory, base, state, province);
         line!(out, "province", province, found.map(|r| (r.id, r.pointer)));
-        if let Ok(region) = found && !regions.contains(&region) { regions.push(region) }
+        if let Ok(region) = found && !regions.contains(&region) && regions.len() < 9 { regions.push(region) }
     }
     if let Some(&region) = regions.first() { regions.push(transports::TransportRegion { id: region.id, pointer: region.pointer + 8 }) }
     let wanted: Vec<usize> = (0..regions.len()).collect();
@@ -585,9 +570,6 @@ fn speeds<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     cache.finish();
 }
 
-// ---- the run ----
-
-/// Every reader of the battles over made-up games, and over each again with damage.
 fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
     let accepts = |made: &made::Made| {
         let mut text = String::new();
@@ -618,8 +600,8 @@ fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dy
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [what, games, seeds, rate, out] = &args[..] && what == "made" { return made_games(games.parse()?, seeds.parse()?, rate.parse()?, out) }
-    let [exe, trace, captures, seeds, rate, out] = &args[..] else { return Err("usage: ships GAME_EXE TRACE CAPTURES SEEDS RATE OUT".into()) };
-    let (captures, seeds, rate): (u32, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?);
+    let [exe, trace, captures, grafts, seeds, rate, out] = &args[..] else { return Err("usage: ships GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE OUT".into()) };
+    let (captures, grafts, seeds, rate): (u32, u64, u64, u64) = (captures.parse()?, grafts.parse()?, seeds.parse()?, rate.parse()?);
     let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
     let file = std::fs::read(trace)?;
     let mut reader = Reader::new(&file)?;
@@ -649,6 +631,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                 to.write_all(text.as_bytes())?;
                 memory.told.borrow_mut().holes.clear();
             }
+            let mut file = grafts.to_le_bytes().to_vec();
+            for graft in 1..=grafts {
+                let made = grafts::graft(&memory, base, state, graft);
+                grafts::write(&made, &mut file);
+                for seed in 0..=seeds {
+                    let mut text = if seed == 0 { format!("graft {graft}\n") } else { format!("seed {}\n", graft * 1000 + seed) };
+                    hour(&Damaged { inner: &made, seed, rate }, base, state, step.hour, &mut kept, &mut text);
+                    to.write_all(text.as_bytes())?;
+                }
+            }
+            memory.told.borrow_mut().holes.clear();
+            std::fs::write(std::path::Path::new(out).with_file_name("grafts"), file)?;
             break;
         }
     }

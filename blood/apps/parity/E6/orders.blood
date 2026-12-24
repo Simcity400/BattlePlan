@@ -8,10 +8,10 @@ priv fn push_plans(mut out: str, tag: str, walk: engine.equipment.PlanWalk, plan
     say(mut out, tag, walk)
     for row in plans.rows {
         out.push(tag)
-        row.lined(mut out)
-        every(plans.assigned[row.assigned_start..row.assigned_start + row.assigned_len]).lined(mut out)
-        every(plans.links[row.predecessors_start..row.predecessors_start + row.predecessors_len]).lined(mut out)
-        every(plans.links[row.successors_start..row.successors_start + row.successors_len]).lined(mut out)
+        row.e6_cells(mut out)
+        every(plans.assigned[row.assigned_start..row.assigned_start + row.assigned_len]).e6_cells(mut out)
+        every(plans.links[row.predecessors_start..row.predecessors_start + row.predecessors_len]).e6_cells(mut out)
+        every(plans.links[row.successors_start..row.successors_start + row.successors_len]).e6_cells(mut out)
         out.push("\n")
         for (start, length) in row.names { if length != 0 { say(mut out, "order name", text(plans.names[start..start + length])) } }
     }
@@ -90,13 +90,15 @@ priv fn push_equipment(mut out: str, hosts: [u64], assigned: [u64]) needs { engi
         let read = try engine.equipment.EquipmentVariantPool.walk_divisions_where(sources, { source => is_all || (source.division >> 32) % 2 == 0 }, mut rows)
         table(mut out, tag, read, rows)
     }
+    let counted = try engine.equipment.EquipmentVariantPool.count_divisions(sources)
+    say(mut out, "equipment count", counted)
     for i in 0..std.num.min(sources.len(), 200) {
         let pool = sources[i].pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset)
         let entries = try engine.equipment.EquipmentVariantPool.entries(pool)
         out.push("pool")
-        entries.lined(mut out)
-        (try engine.equipment.EquipmentVariantPool.allocation_entries(pool)).lined(mut out)
-        (try engine.equipment.EquipmentVariantPool.model_selection(pool)).lined(mut out)
+        entries.e6_cells(mut out)
+        (try engine.equipment.EquipmentVariantPool.allocation_entries(pool)).e6_cells(mut out)
+        (try engine.equipment.EquipmentVariantPool.model_selection(pool)).e6_cells(mut out)
         out.push("\n")
         let .Ok(list) = entries else { continue }
         let rows: Vec<engine.equipment.EquipmentEntryRow> = []

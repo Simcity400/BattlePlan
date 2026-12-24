@@ -154,7 +154,7 @@ priv fn read_country<C: AirRegionalMissionCarry>(countries: engine.country.Count
         areas.window(first, count, 4)?.push_numbers(mut ids, "active mission regions unreadable")?
         for area in ids {
             place.area = .Some(area)
-            if previous is .Some(last) && area <= last { return refused("active mission regions out of order")? }
+            if previous is .Some(last) { if area <= last { return refused("active mission regions out of order")? } }
             previous = .Some(area)
             let missing = "active mission region vector missing or invalid"
             let missions = need(engine.memory.List.read(need(by_area.element(area, engine.memory.List.STRIDE), missing)?, 8), missing)?

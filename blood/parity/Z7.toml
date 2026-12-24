@@ -33,6 +33,12 @@ rust = ["reference", "content", "defines,buildings,wargoals", "--game", "{game:v
 blood = ["content", "defines,buildings,wargoals", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 
 [[case]]
+name = "texts-of-the-spanish-ideas"
+kind = "texts"
+rust = ["reference", "texts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "common/ideas/spain", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["texts", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--only", "common/ideas/spain", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
 name = "passes-of-europe"
 kind = "passes"
 passes = "map world,post copy"
@@ -51,3 +57,10 @@ name = "reply-with-histories"
 kind = "replies"
 rust = ["battleplan-cli", "recording", "branches", "{recording:joined7}"]
 blood = ["recording", "branches", "{recording:joined7}"]
+
+[[case]]
+name = "pictures-of-two-widgets"
+kind = "pictures"
+rust = ["battleplan-cli", "dev", "widgets", "{recording:fixture8}", "--widget", "economy/1", "--widget", "economy/7", "--game", "{game:vanilla}", "--user", "{user:vanilla}"]
+blood = ["widgets", "{recording:fixture8}", "--widget", "economy/1", "--widget", "economy/7", "--game", "{game:vanilla}", "--user", "{user:vanilla}"]
+files = ["*.png"]
