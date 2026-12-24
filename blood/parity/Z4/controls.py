@@ -247,7 +247,7 @@ CONTROLS = {
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [
         ("native/files.c", "        if (!at && core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
     "holds-the-game-until-told": ("tell-writes", "the gate is open", "the gate opens only when the hour is told", [
-        ("native/gate.c", "    u32 closing = atomic_exchange(&reads_behind, 0);\n    if (!closing) return;\n", "    u32 closing = atomic_load(&reads_behind);\n    if (closing || !closing) return;\n")]),
+        ("native/gate.c", "    u32 closing = atomic_exchange(&reads_behind, 0);\n    if (!closing) return;\n", "    u32 closing = atomic_load(&reads_behind);\n    if (atomic_load(&core_gate) || !closing) return;\n")]),
     "a-load-takes-what-was-read": ("tell-load", "the hour that was read before the load is recorded", "an hour counts for the world that there is when it was told", [
         ("native/ledger.c", "same = here || atomic_load(&read_world) == capture->world;", "same = here;")]),
     "shuts-it-while-told": ("tell-next", "nobody waits", "the next hour shuts the gate although the reader is busy", [
