@@ -75,3 +75,7 @@ approved = false
 [[allowed]]
 what = "Of two actions on the clock of one kind at the same tick ours names the first as the one who changed it, Rust the one that its search meets first"
 approved = false
+
+[[allowed]]
+what = "A record of the spool with several faults can be refused in other words, because R1's and R2's readers look at a nested cell in another order than Rust. What is refused, and where, is the same, and the comparison lists the words: 10 of 303,547 lines about 6,210 records whose sum was made right after a byte was changed"
+approved = false
