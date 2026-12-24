@@ -248,8 +248,8 @@ priv fn Projects.take_over(mut projects: Projects, move read: ReadCountry, mut c
                 .Kept => project.variables = std.mem.replace(mut old[next].variables, .None)
                 .Unknown => is_same = is_same && old[next].variables.is_none()
                 .Read(new) => {
-                    is_same = is_same && (if old[next].variables is .Some(before) { before == new } else { false })
                     project.variables = .Some(move new)
+                    is_same = is_same && project.variables == old[next].variables
                 }
             }
             kept = kept_of(old[next].row, row, is_same)
