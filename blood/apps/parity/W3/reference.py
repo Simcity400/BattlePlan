@@ -11,7 +11,7 @@ Seven faults of the Rust app are repaired in the other checkout first (REPAIRED)
 taken out, the head of a row of net or paired bars still counts it: after a change of figures the old bar stays behind the new one, and a row with
 few marks ends the app with a panic. The line between ranked rows and a followed one stays where it was when only the line moves. And while something
 that fades out lies under the pointer the widget is built after every step, which shows all that moves at its goal for one frame. A click on a
-node of a flow that fades out opens it, though it is not there any more. Meters go on with the number of places that suited the
+row of bars or a node of a flow that fades out opens it, though it is not there any more. Meters go on with the number of places that suited the
 figures of their first hour. An empty body keeps the size of its letters when only the zoom changes. And where shares have a second line the headings between them are drawn
 into the row above.
 
@@ -27,7 +27,9 @@ HERE = Path(__file__).resolve().parent
 OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "widget-core/src/project.rs", "widget-core/src/pose.rs", "scene-marks/src/builder.rs"]
 CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-bars", "widget-card", "widget-flow"]
 
+GONE = "            if matches!(&e, ListEvent::Activate(t) if widget_core::Rows::position(&layout.rows(model), t).is_none()) {\n                continue;\n            }\n"
 REPAIRED = [
+    ("widget-bars/src/family.rs", "        for e in events {\n", "        for e in events {\n" + GONE),
     ("widget-bars/src/layout.rs", "    let old: Vec<(&Arc<str>, Span0)> = all.iter().copied().filter(|(_, s)| !s.gone).collect();", "    let mut all = all;\n    all.sort_by(|a, b| a.0.cmp(b.0));\n    let old: Vec<(&Arc<str>, Span0)> = all.iter().copied().filter(|(_, s)| !s.gone).collect();"),
     ("widget-bars/src/layout.rs", "    let main_h = if g.share_detail { (", "    let main_h = if g.share_detail && !is_section(t, cols, i) { ("),
     ("widget-bars/src/layout.rs", "        placed.marks.retain(|m| !matches!(m, Mark::Rule { role, .. } if *role == gap));\n",
@@ -48,7 +50,7 @@ REPAIRED = [
             if F::settle(model, &laid.layout, &self.state) == before { self.state = before } else { self.dirty = true }
         }
 """),
-    ("widget-flow/src/family.rs", "        for e in events {\n            match e {", "        for e in events {\n            if matches!(&e, ListEvent::Activate(t) if widget_core::Rows::position(&layout.rows(model), t).is_none()) {\n                continue;\n            }\n            match e {"),
+    ("widget-flow/src/family.rs", "        for e in events {\n", "        for e in events {\n" + GONE),
     ("widget-card/src/meter/layout.rs", "|p| p.cols.clone());", "|p| Cols { form: Cols::of(t).form, ..p.cols.clone() });"),
     ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash", "[body.x0, body.y0, body.x1, body.y1, cx.ty(TypeRole::Title).size].map(f32::to_bits)).hash"),
 ]

@@ -1,0 +1,117 @@
+/// The marks of one part of a card on their way, and how its words, figures and pictures are written.
+namespace widget.card
+
+priv enum CardMark {
+    Words { at: draw.marks.Point, line: draw.text.Line, ink: draw.marks.Rgba }
+    Fill { rect: draw.marks.Rect, radius: f32, ink: draw.marks.Rgba }
+    Ring { rect: draw.marks.Rect, width: f32, ink: draw.marks.Rgba }
+    Line { from: draw.marks.Point, to: draw.marks.Point, width: f32, ink: draw.marks.Rgba }
+    Picture { rect: draw.marks.Rect, art: value.Art, radius: f32 }
+    Emblem { rect: draw.marks.Rect, art: value.Art }
+    Sign { rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba }
+    Wedge { area: draw.marks.Area, ink: draw.marks.Rgba }
+    /// What follows turns over around a point when a change changes its direction, until `Unflip`.
+    Flip { about: draw.marks.Point, is_up: bool }
+    Unflip
+    Meter(widget.meter.MeterLaid)
+}
+/// A part laid out: its marks and the facts they show, each with its number among all of them, and what is said of it.
+priv struct CardLaid { marks: Vec<(u64, CardMark)> = [], shows: Vec<(str, widget.family.Shown)> = [], seen: widget.core.Seen, name: str = "", printed: str = "", spoken: str = "" }
+
+priv struct CardPen { laid: CardLaid, count: u64 = 0 }
+priv fn new_pen() -> CardPen { CardPen { laid: CardLaid { seen: widget.core.Seen.new() } } }
+priv fn put(mut pen: CardPen, move mark: CardMark) {
+    pen.laid.marks.push((pen.count, mark))
+    pen.count += 1
+}
+priv fn put_meter(mut pen: CardPen, move row: widget.meter.MeterLaid) {
+    for own in row.shows { pen.laid.shows.push((own.1.clone(), own.2)) }
+    put(mut pen, .Meter(row))
+}
+priv fn tell(mut pen: CardPen, fact: str, shown: widget.family.Shown) {
+    pen.laid.shows.push((fact.clone(), shown))
+    pen.count += 1
+}
+priv fn of_fact(fact: str) -> widget.core.Of { if fact == "title" || fact == "label" { widget.core.Of.name() } else if fact == "sub" { widget.core.Of.sub() } else { widget.core.Of.field(fact) } }
+/// A line whose middle is at `y`.
+priv fn put_line(mut pen: CardPen, x: f32, y: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {
+    let base = widget.core.baseline(y, 0.0, line)
+    put(mut pen, .Words { at: draw.marks.Point { x: x.round(), y: base }, line, ink })
+}
+/// Which letters words are written in. `is_right`: they end where their room ends.
+@derive(Copy)
+priv struct Hand { font: draw.style.TypeRole, ink: draw.marks.Rgba, is_right: bool = false }
+/// Writes words into their room. Answers where they begin and end.
+priv fn put_words(mut pen: CardPen, x: f32, width: f32, y: f32, text: value.format.Formatted, fact: str, hand: Hand, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure } {
+    let line = cx.fit_whole(text.drawn, hand.font, width)
+    if line.glyphs.is_empty() {
+        if text.look.is_missing() { tell(mut pen, fact, widget.family.Shown.of(text.look)) }
+        return (x, x)
+    }
+    if !line.truncated { pen.laid.seen.shows(of_fact(fact), text.drawn) }
+    let from = if hand.is_right { x + width - line.width } else { x }
+    let to = from + line.width
+    put_line(mut pen, from, y, line, if text.look.is_missing() { cx.ink(cx.styles.card.missing_ink) } else { hand.ink })
+    tell(mut pen, fact, widget.family.Shown.of(text.look))
+    (from, to)
+}
+/// The word for something that is missing, in its place. Answers where it begins and ends.
+priv fn put_missing(mut pen: CardPen, slot: draw.marks.Rect, text: value.format.Formatted, is_right: bool, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure } {
+    let line = cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some(slot.width().max(0.0)))
+    let from = if is_right { slot.x1 - line.width } else { slot.x0 }
+    let to = from + line.width
+    put_line(mut pen, from, slot.centre().y, line, cx.ink(cx.styles.missing.not_applicable_ink))
+    (from, to)
+}
+priv fn put_figure(mut pen: CardPen, slot: draw.marks.Rect, text: value.format.Formatted, fact: str, hand: Hand, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure } {
+    if !text.look.is_missing() { return put_words(mut pen, slot.x0, slot.width(), slot.centre().y, text, fact, hand, cx) }
+    let span = put_missing(mut pen, slot, text, hand.is_right, cx)
+    tell(mut pen, fact, widget.family.Shown.of(text.look))
+    span
+}
+priv fn put_art(mut pen: CardPen, rect: draw.marks.Rect, art: value.Art, radius: f32, fact: str) needs { draw.icons.Atlas } {
+    put(mut pen, .Picture { rect, art: art.clone(), radius })
+    tell(mut pen, fact, if widget.core.unshown(art) is .Some(_) { .Missing } else { .Exact })
+}
+/// A picture, on a plate if the card's pictures have one.
+priv fn put_picture(mut pen: CardPen, rect: draw.marks.Rect, art: value.Art, has_plate: bool, cx: widget.core.Cx) needs { draw.icons.Atlas } {
+    if !has_plate { put_art(mut pen, rect, art, cx.styles.card.art_radius, "art"); return }
+    let f = cx.styles.frame
+    put(mut pen, .Fill { rect, radius: f.art_plate_radius, ink: widget.core.mix(cx.ink(f.art_plate), cx.ink(.SurfaceCanvas), cx.styles.card.art_plate_canvas_opacity) })
+    put_art(mut pen, rect, art, f.art_plate_radius, "art")
+}
+/// The triangle before a change.
+priv fn put_triangle(mut pen: CardPen, x: f32, y: f32, is_up: bool, cx: widget.core.Cx) {
+    let st = cx.styles.card
+    let middle = x + half(st.triangle_width)
+    let (flat, tip) = (y + half(st.triangle_height), y - half(st.triangle_height))
+    let ink = cx.ink(if is_up { st.gain_mark } else { st.loss_mark })
+    put(mut pen, .Flip { about: draw.marks.Point { x: middle, y }, is_up })
+    put(mut pen, .Wedge { area: draw.marks.Area { x0: x, x1: middle, top0: flat, top1: tip, bottom: flat }, ink })
+    put(mut pen, .Wedge { area: draw.marks.Area { x0: middle, x1: x + st.triangle_width, top0: tip, top1: flat, bottom: flat }, ink })
+    put(mut pen, .Unflip)
+}
+priv fn put_state(mut pen: CardPen, x: f32, width: f32, y: f32, state: (StateMark, value.Value<value.Text>), cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    let rect = draw.marks.Rect.from_size(x, (y - half(st.state_dot)).round(), st.state_dot, st.state_dot)
+    let radius = half(st.state_dot)
+    let dot: CardMark = match state.0 {
+        .Running => .Fill { rect, radius, ink: cx.ink(st.running_mark) }
+        .Done => .Fill { rect, radius, ink: cx.ink(st.done_mark) }
+        .Waiting => .Ring { rect, width: st.state_ring, ink: cx.ink(st.waiting_mark) }
+        .Ended => .Ring { rect, width: st.state_ring, ink: cx.ink(st.ended_mark) }
+    }
+    put(mut pen, dot)
+    let lead = st.state_dot + st.state_gap
+    let _ = put_words(mut pen, x + lead, width - lead, y, said_of(state.1, "State"), "state", Hand { font: st.state_font, ink: cx.ink(if state.0 is .Ended { st.ended_mark } else { st.state_ink }) }, cx)
+}
+priv fn put_divider(mut pen: CardPen, x0: f32, x1: f32, height: f32, cx: widget.core.Cx) {
+    let y = height - half(cx.hairline())
+    put(mut pen, .Line { from: draw.marks.Point { x: x0, y }, to: draw.marks.Point { x: x1, y }, width: cx.hairline(), ink: cx.ink(cx.styles.card.item_divider) })
+}
+priv fn half(x: f32) -> f32 { draw.marks.midpoint(x, 0.0) }
+priv fn line_height(font: draw.style.TypeRole, cx: widget.core.Cx) -> f32 { cx.letters(font).line_height }
+/// The columns of a meter that is only a track with or without its figure.
+priv fn bare_columns(figure: f32, height: f32, is_open: bool) -> widget.meter.MeterColumns { widget.meter.MeterColumns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name: 0.0, figure, note: 0.0, height, has_sub: false, is_joined: false, is_open } }
+/// The span to lay a bare meter out in so that its track covers this one.
+priv fn track_span(x0: f32, x1: f32, figure: f32, cx: widget.core.Cx) -> (f32, f32) { (x0 - cx.styles.meter.name_gap, if figure > 0.0 { x1 } else { x1 + cx.styles.meter.figure_gap }) }

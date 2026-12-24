@@ -1,0 +1,378 @@
+/// The rows of a card laid out: headings, items as rows, large or as tiles, lists and meters.
+namespace widget.card
+
+/// Where the columns of the items are. A column that has no room is not there. `cue`: the room for the sign that a click opens
+/// something. `notes`: descriptions are written below the items.
+@derive(Eq)
+priv struct CardGeo {
+    size: widget.core.Size
+    x0: f32
+    x1: f32
+    item_height: f32
+    has_flags: bool
+    art: Option<(f32, f32)>
+    has_subs: bool
+    has_places: bool
+    date_w: f32
+    is_date_short: bool
+    figure_w: f32
+    state_w: f32
+    meter_w: f32
+    /// Tracks stand below the titles.
+    is_stacked: bool
+    gutter: (f32, f32)
+    span: (f32, f32)
+    meter_room: f32
+    meter_figure: f32
+    meter_widths: widget.meter.MeterWidths = widget.meter.MeterWidths {}
+    item_meter_figure: f32
+    tile_names: widget.core.FlagSet = .Named
+    meter_names: widget.core.FlagSet = .Named
+    notes: bool
+    cue: f32 = 0.0f32
+}
+@derive(Copy, Eq)
+priv struct CardSlot { top: f32 = 0.0f32, height: f32 = 0.0f32, x0: f32 = 0.0f32, x1: f32 = 0.0f32 }
+
+priv fn beside(width: f32, gap: f32) -> f32 { if width > 0.0 { width + gap } else { 0.0 } }
+priv fn left_width(g: CardGeo, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.card
+    let flag: f32 = if g.has_flags { st.item_flag_w + st.gap } else { 0.0 }
+    flag + if g.art is .Some(size) { size.0 + st.gap } else { 0.0 }
+}
+/// The room for the title of an item.
+priv fn title_width(g: CardGeo, has_meter: bool, cx: widget.core.Cx) -> f32 {
+    let gap = cx.styles.card.gap
+    let meter: f32 = if has_meter && !g.is_stacked { g.meter_w + gap } else { 0.0 }
+    (g.x1 - g.x0 - g.cue - left_width(g, cx) - (beside(g.state_w, gap) + beside(g.date_w, gap) + beside(g.figure_w, gap) + meter)).max(0.0)
+}
+priv fn sub_room(g: CardGeo, has_meter: bool, has_art: bool, cx: widget.core.Cx) -> f32 { (title_width(g, has_meter, cx) - if has_art { cx.styles.card.sub_flag_w + cx.styles.card.sub_flag_gap } else { 0.0 }).max(0.0) }
+/// Several lines, if one is not enough and there are words to break at.
+priv fn wrapped(text: value.format.Formatted, font: draw.style.TypeRole, width: f32, most: u32, cx: widget.core.Cx) -> Vec<draw.text.Line> needs { draw.text.Measure } {
+    let room = width.max(0.0)
+    if text.look.is_missing() || !text.drawn.contains(" ") || room <= 0.0 || cx.width(text.drawn, font) <= room { return [] }
+    let lines = cx.wrap_clamped(text.drawn, font, room, most.to_u64())
+    if lines.len() > 1 { lines } else { [] }
+}
+priv fn title_lines(item: Item, width: f32, cx: widget.core.Cx) -> Vec<draw.text.Line> needs { draw.text.Measure, value.missing.Met } { let st = cx.styles.card; wrapped(said_of(item.title, "Name"), st.title_font, width, st.title_max_lines_count, cx) }
+priv fn sub_lines(item: Item, width: f32, cx: widget.core.Cx) -> Vec<draw.text.Line> needs { draw.text.Measure, value.missing.Met } { let st = cx.styles.card; if item.sub is .Some(sub) { wrapped(said_of(sub, "Detail"), st.sub_font, width, st.note_max_lines_count, cx) } else { [] } }
+priv fn note_lines(note: value.Value<value.Text>, width: f32, cx: widget.core.Cx) -> Vec<draw.text.Line> needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    let text = said_of(note, "Description")
+    if width <= 0.0 || text.drawn.is_empty() { [] } else { cx.wrap_clamped(text.drawn, st.sub_font, width, st.note_max_lines_count.to_u64()) }
+}
+priv fn note_height(lines: u64, cx: widget.core.Cx) -> f32 { if lines == 0 { 0.0 } else { (lines.to_f32() * line_height(cx.styles.card.sub_font, cx) + cx.styles.card.note_pad_bottom).ceil() } }
+priv fn lead_bar(g: CardGeo, cx: widget.core.Cx) -> f32 { let st = cx.styles.card; if g.notes { st.lead_bar_height.max(cx.styles.meter.track_open_height) } else { st.lead_bar_height } }
+priv fn lead_art(g: CardGeo, has_art: bool, cx: widget.core.Cx) -> f32 { let st = cx.styles.card; if g.size is .Tiny { st.lead_art_tiny } else if g.size is .Medium | .Wide && g.notes && has_art { st.lead_art_open } else { st.lead_art } }
+
+/// All that laying a row out reads. `later`: its meter at the next hour. `head`: the label of its figures that the heading has.
+priv struct RowTask { given: view CardGiven, i: u64, g: view CardGeo, slot: CardSlot, meter: Option<widget.meter.MeterFacts>, later: Option<widget.meter.MeterFacts>, is_folded: bool, is_ruled: bool, head: Option<str>, said: Option<str>, is_undated: bool, is_unfigured: bool }
+priv fn meter_row_of(t: RowTask) -> Option<widget.meter.MeterRow> { if t.given.now.meter_at[t.i] is .Some(at) { .Some(t.given.now.meters.rows[at].clone()) } else { .None } }
+
+priv fn draw_row(t: RowTask, cx: widget.core.Cx) -> CardLaid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let pen = new_pen()
+    match t.given.now.rows[t.i].of {
+        .Section { title, count } => draw_section(mut pen, t, title, count, cx)
+        .Item(item) => match item.look {
+            .Row => draw_item(mut pen, t, item, cx)
+            .Lead => draw_lead(mut pen, t, item, cx)
+            .Tile | .Mark => draw_tile(mut pen, t, item, cx)
+        }
+        .List { items, none } => draw_list(mut pen, t, items, none, cx)
+        .Meter(_) => draw_meter(mut pen, t, cx)
+    }
+    pen.laid
+}
+
+priv fn draw_section(mut pen: CardPen, t: RowTask, title: value.Value<value.Text>, count: Option<value.Value<value.Text>>, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    let (g, slot) = (t.g, t.slot)
+    if t.is_ruled { put(mut pen, .Fill { rect: draw.marks.Rect.of(slot.x0.round(), 0.0, slot.x1.round(), cx.hairline()), radius: 0.0, ink: cx.ink(st.section_rule) }) }
+    let y = half(slot.height)
+    let quiet = Hand { font: st.tally_font, ink: cx.ink(st.chevron_ink) }
+    // What all items say stands above their column.
+    let shared: Option<draw.text.Line> = .None
+    if !t.is_folded { if t.said is .Some(words) { shared = .Some(cx.shape(words, st.tally_font, .None)) } else if t.head is .Some(words) { if g.figure_w > 0.0 { shared = .Some(cx.shape(words, st.tally_font, .None)) } } }
+    let edge = slot.x1 - beside(g.state_w, st.gap) - beside(g.date_w, st.gap)
+    let right = slot.x1
+    if shared is .Some(line) { right = edge - line.width - st.tally_gap }
+    let count_w: f32 = 0.0
+    if count is .Some(own) { count_w = cx.width(said_of(own, "Count").drawn, st.tally_font) + st.tally_gap }
+    let x = put_words(mut pen, slot.x0, (right - slot.x0 - count_w - st.fold_gap - st.chevron_size).max(0.0), y, said_of(title, "Title"), "title", Hand { font: st.section_font, ink: cx.ink(st.section_ink) }, cx).1
+    if count is .Some(own) { x = put_words(mut pen, x + st.tally_gap, (right - x - st.tally_gap).max(0.0), y, said_of(own, "Count"), "count", quiet, cx).1 }
+    let sign = draw.marks.Rect.from_size((x + st.fold_gap).min(slot.x1 - st.chevron_size), (y - half(st.chevron_size)).round(), st.chevron_size, st.chevron_size)
+    put(mut pen, .Sign { rect: sign, icon: if t.is_folded { .ChevronRight } else { .ChevronDown }, ink: quiet.ink })
+    if shared is .Some(line) { if edge - line.width >= sign.x1 + st.tally_gap { let from = edge - line.width; put_line(mut pen, from, y, line, quiet.ink) } }
+    pen.laid.name = said_of(title, "Title").spoken.clone()
+    let said: Vec<str> = [pen.laid.name.clone()]
+    if count is .Some(own) { said.push(said_of(own, "Count").spoken.clone()) }
+    pen.laid.spoken = join_said(said)
+}
+
+/// What a screen reader says of an item. A heading that says the date or the figure of all does not take it from here.
+priv fn finish_item(mut pen: CardPen, t: RowTask, item: Item, printed: str) needs { value.missing.Met } {
+    let told = item.clone()
+    if t.is_undated { told.date = .None }
+    if t.is_unfigured { told.figure = .None }
+    pen.laid.name = said_of(item.title, "Name").spoken.clone()
+    pen.laid.printed = printed.clone()
+    pen.laid.spoken = item_speech(told, t.meter, meter_row_of(t), t.given.now.meters.spec)
+}
+priv fn draw_lead(mut pen: CardPen, t: RowTask, item: Item, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    let (g, slot) = (t.g, t.slot)
+    let art = lead_art(g, item.art is .Some(_), cx)
+    let band = lead_bar(g, cx)
+    let mid = st.lead_pad_top + half(slot.height - st.lead_pad_top - st.lead_pad_bottom - (st.lead_bar_gap + band))
+    let x = slot.x0
+    if item.flag is .Some(flag) {
+        put_art(mut pen, draw.marks.Rect.from_size(x, (mid - half(st.item_flag_h)).round(), st.item_flag_w, st.item_flag_h), flag, cx.flag_radius(), "row flag")
+        x += st.item_flag_w + st.lead_gap
+    }
+    if item.art is .Some(own) {
+        put_picture(mut pen, draw.marks.Rect.from_size(x, (mid - half(art)).round(), art, art), own, t.given.now.spec.has_plates, cx)
+        x += art + st.lead_gap
+    }
+    let right = slot.x1
+    let printed = ""
+    let large = Hand { font: st.lead_figure_font, ink: cx.ink(st.hero_ink), is_right: true }
+    if t.meter is .Some(facts) { if meter_row_of(t) is .Some(row) {
+        let spec = t.given.now.meters.spec
+        let said = widget.meter.meter_printed(facts, row, spec)
+        if facts.figure_text().look.is_missing() { right = put_missing(mut pen, draw.marks.Rect.of(right - st.figure_min_width, mid - half(art), right, mid + half(art)), facts.figure_text(), true, cx).0 - st.lead_gap } else {
+            let line = cx.shape(said.drawn, st.lead_figure_font, .None)
+            let w = line.width
+            put_line(mut pen, right - w, mid, line, large.ink)
+            pen.laid.seen.shows(widget.core.Of.field(widget.meter.FACT_VALUE), said.drawn)
+            right -= w.max(cx.width("100%", st.lead_figure_font)) + st.lead_gap
+        }
+        tell(mut pen, FACT_FIGURE, said.shown)
+        printed = said.drawn.clone()
+        let centre = slot.height - st.lead_pad_bottom - band + half(band)
+        // Another thing may be told now under the same key.
+        let later: Option<widget.meter.MeterFacts> = if is_same_name(t, row) { t.later.clone() } else { .None }
+        let laid = widget.meter.place_meter(row, facts, later, track_span(slot.x0, slot.x1, 0.0, cx), bare_columns(0.0, centre + centre, g.notes), spec, cx)
+        let track = laid.track_only()
+        put_meter(mut pen, track)
+    } } else if item.figure is .Some(figure) { if !t.is_unfigured {
+        let text = figure_text(figure, false)
+        right = put_figure(mut pen, draw.marks.Rect.of(x, mid - half(art), right, mid + half(art)), text, FACT_FIGURE, large, cx).0 - st.lead_gap
+        printed = text.drawn.clone()
+    } }
+    let state: Option<(StateMark, value.Value<value.Text>)> = if t.meter is .Some(_) { .None } else { item.state.clone() }
+    let has_second = item.sub is .Some(_) || state is .Some(_)
+    let _ = put_words(mut pen, x, right - x, if has_second { mid - half(line_height(st.sub_font, cx)) } else { mid }, said_of(item.title, "Name"), "title", Hand { font: st.lead_font, ink: cx.ink(st.title_ink) }, cx)
+    let second = mid + half(line_height(st.lead_font, cx))
+    if state is .Some(own) { put_state(mut pen, x, right - x, second, own, cx) } else if item.sub is .Some(sub) { let _ = put_words(mut pen, x, right - x, second, said_of(sub, "Detail"), "sub", Hand { font: st.sub_font, ink: cx.ink(st.sub_tertiary_ink) }, cx) }
+    finish_item(mut pen, t, item, printed)
+}
+priv fn is_same_name(t: RowTask, row: widget.meter.MeterRow) -> bool {
+    let .Some(next) = t.given.next else { return false }
+    let .Some(at) = next.meters.position(row.key) else { return false }
+    next.meters.rows[at].who.name == row.who.name
+}
+
+priv fn draw_tile(mut pen: CardPen, t: RowTask, item: Item, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    let slot = t.slot
+    let mid = half(slot.height)
+    let x = slot.x0
+    let is_flag = false
+    if item.flag is .Some(flag) {
+        is_flag = flag.is_flag()
+        put_art(mut pen, draw.marks.Rect.from_size(x, (mid - half(st.item_flag_h)).round(), st.item_flag_w, st.item_flag_h), flag, cx.flag_radius(), "row flag")
+        x += st.item_flag_w + st.tile_gap
+    } else if item.art is .Some(art) {
+        put_art(mut pen, draw.marks.Rect.from_size(x, (mid - half(st.tile_art_h)).round(), st.tile_art_w, st.tile_art_h), art, 0.0, "art")
+        x += st.tile_art_w + st.tile_gap
+    }
+    let title = said_of(item.title, "Name")
+    let room = slot.x1 - x - st.tile_gap
+    if !(item.look is .Mark || t.g.size is .Tiny) {
+        let is_told = !is_flag || cx.fit_beside(title.drawn, st.list_font, room, true, t.g.tile_names) is .Some(_)
+        if is_told { let _ = put_words(mut pen, x, room, mid, title, "title", Hand { font: st.list_font, ink: cx.ink(st.sub_ink) }, cx) }
+    }
+    finish_item(mut pen, t, item, "")
+}
+
+/// An item in columns: flag, picture, title with a second line, track, figure, date, state.
+priv fn draw_item(mut pen: CardPen, t: RowTask, item: Item, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    let (g, slot) = (t.g, t.slot)
+    let has_meter = t.meter is .Some(_)
+    let room = title_width(g, has_meter, cx)
+    let notes: Vec<draw.text.Line> = []
+    if item.note is .Some(note) { if g.notes && !said_of(note, "Description").look.is_missing() { notes = note_lines(note, room, cx) } }
+    let sub_h = line_height(st.sub_font, cx)
+    let place: Option<value.Value<value.Text>> = if g.has_places { item.place.clone() } else { .None }
+    let subs: Vec<draw.text.Line> = if g.notes && g.has_subs && place is .None { sub_lines(item, sub_room(g, has_meter, item.sub_art is .Some(_), cx), cx) } else { [] }
+    let more = subs.len().saturating_sub(1).to_f32() * sub_h
+    let height = slot.height - note_height(notes.len(), cx) - more
+    let is_stacked = has_meter && g.is_stacked
+    let full = half(height)
+    let mid = if is_stacked { full - st.title_up } else { full }
+    let x = slot.x0
+    if g.has_flags {
+        if item.flag is .Some(flag) { put_art(mut pen, draw.marks.Rect.from_size(x, draw.marks.midpoint(height, -st.item_flag_h).round(), st.item_flag_w, st.item_flag_h), flag, cx.flag_radius(), "row flag") }
+        x += st.item_flag_w + st.gap
+    }
+    if g.art is .Some(size) {
+        if item.art is .Some(art) { put_picture(mut pen, draw.marks.Rect.from_size(x, draw.marks.midpoint(height, -size.1).round(), size.0, size.1), art, t.given.now.spec.has_plates, cx) }
+        x += size.0 + st.gap
+    }
+    let right = slot.x1 - g.cue
+    if g.cue > 0.0 { if t.given.now.rows[t.i].detail is .Some(detail) { if t.given.around.offers(detail) {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        let from = slot.x1 - cue.width
+        put_line(mut pen, from, full, cue, cx.ink(cx.styles.legend.hidden_ink))
+    } } }
+    if g.state_w > 0.0 {
+        if item.state is .Some(state) { put_state(mut pen, right - g.state_w, g.state_w, full, state, cx) }
+        right -= g.state_w + st.gap
+    }
+    let is_date_below = g.has_subs && item.sub is .Some(_) && t.given.now.spec.has_plates && g.size is .Tiny | .Compressed && !has_meter
+    if g.date_w > 0.0 {
+        if item.date is .Some(date) { if !t.is_undated {
+            let (top, bottom): (f32, f32) = if is_date_below { (mid + st.sub_down - half(sub_h), mid + st.sub_down - half(sub_h) + sub_h) } else { (0.0, height) }
+            let _ = put_figure(mut pen, draw.marks.Rect.of(right - g.date_w, top, right, bottom), if g.is_date_short { date_short(date) } else { date_text(date) }, FACT_DATE, Hand { font: st.date_font, ink: cx.ink(st.date_ink), is_right: true }, cx)
+        } }
+        right -= g.date_w + st.gap
+    }
+    let printed = ""
+    if g.figure_w > 0.0 { if item.figure is .Some(figure) { if !t.is_unfigured {
+        let text = figure_text(figure, t.head is .Some(_))
+        let _ = put_figure(mut pen, draw.marks.Rect.of(right - g.figure_w, 0.0, right, height), text, FACT_FIGURE, Hand { font: st.figure_font, ink: cx.ink(st.figure_ink), is_right: true }, cx)
+        printed = text.drawn.clone()
+        right -= g.figure_w + st.gap
+    } } }
+    let title_x1 = right
+    if t.meter is .Some(facts) { if meter_row_of(t) is .Some(row) {
+        let span = (right - g.meter_w, right)
+        let tall = height
+        if is_stacked {
+            let band = lead_bar(g, cx)
+            span = track_span(x, right, g.item_meter_figure, cx)
+            let y = height - st.lead_pad_bottom - half(band - cx.styles.meter.track_height.min(band))
+            tall = y + y
+        } else { title_x1 = span.0 - st.gap }
+        let laid = widget.meter.place_meter(row, facts, t.later, span, bare_columns(g.item_meter_figure, tall, g.notes), t.given.now.meters.spec, cx)
+        let own = laid.without_name()
+        pen.laid.seen.extend(own.seen)
+        if printed.is_empty() { printed = own.printed.clone() }
+        put_meter(mut pen, own)
+    } }
+    let width = (title_x1 - x).max(0.0)
+    let ink = cx.ink(if item.state is .Some(state) && state.0 is .Ended { st.muted_ink } else { st.title_ink })
+    let has_second = g.has_subs && (item.sub is .Some(_) || item.sub_art is .Some(_) || place is .Some(_))
+    let title = said_of(item.title, "Name")
+    let lines: Vec<draw.text.Line> = if g.size is .Medium | .Wide { title_lines(item, width, cx) } else { [] }
+    let second = mid + st.sub_down
+    if lines.is_empty() {
+        let _ = put_words(mut pen, x, if is_date_below && g.date_w > 0.0 { width + g.date_w + st.gap } else { width }, if has_second { mid - st.title_up } else { mid }, title, "title", Hand { font: st.title_font, ink }, cx)
+    } else {
+        let title_h = line_height(st.title_font, cx)
+        let all = lines.len().to_f32() * title_h + lines.len().saturating_sub(1).to_f32() * st.wrap_line_gap
+        let y0 = mid - half(if has_second { all + st.wrap_line_gap + sub_h } else { all })
+        if !lines[lines.len() - 1].truncated { pen.laid.seen.shows(widget.core.Of.name(), title.drawn) }
+        for k in 0..lines.len() { put_line(mut pen, x, y0 + half(title_h) + k.to_f32() * (title_h + st.wrap_line_gap), lines[k].clone(), ink) }
+        tell(mut pen, "title", widget.family.Shown.of(title.look))
+        second = y0 + all + st.wrap_line_gap + half(sub_h)
+    }
+    if has_second { draw_second(mut pen, item, place, subs, x, width, second, cx) }
+    for k in 0..notes.len() { put_line(mut pen, x, height + more + half(sub_h) + k.to_f32() * sub_h, notes[k].clone(), cx.ink(st.sub_ink)) }
+    put_divider(mut pen, slot.x0, slot.x1, slot.height, cx)
+    finish_item(mut pen, t, item, printed)
+}
+/// The second line of an item: a small flag, what it is, and where.
+priv fn draw_second(mut pen: CardPen, item: Item, place: Option<value.Value<value.Text>>, lines: [draw.text.Line], x: f32, width: f32, y: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.card
+    let ink = cx.ink(st.sub_tertiary_ink)
+    let at = x
+    if item.sub_art is .Some(art) {
+        put_art(mut pen, draw.marks.Rect.from_size(at, (y - half(st.sub_flag_h)).round(), st.sub_flag_w, st.sub_flag_h), art, cx.flag_radius(), "owner flag")
+        at += st.sub_flag_w + st.sub_flag_gap
+    }
+    let where: Option<value.format.Formatted> = if place is .Some(own) { .Some(said_of(own, "Place")) } else { .None }
+    let .Some(own_sub) = item.sub else {
+        if where is .Some(text) { let _ = put_words(mut pen, at, x + width - at, y, text, FACT_PLACE, Hand { font: st.sub_font, ink }, cx) }
+        return
+    }
+    let sub = said_of(own_sub, "Detail")
+    let text = sub.clone()
+    if where is .Some(own) { if !sub.look.is_missing() && !own.look.is_missing() { text.drawn = "${sub.drawn}$SUB_JOIN${own.drawn}" } }
+    if !lines.is_empty() {
+        if !lines[lines.len() - 1].truncated { pen.laid.seen.shows(widget.core.Of.sub(), text.drawn) }
+        for k in 0..lines.len() { put_line(mut pen, at, y + k.to_f32() * line_height(st.sub_font, cx), lines[k].clone(), ink) }
+        tell(mut pen, "sub", widget.family.Shown.of(text.look))
+    } else { let _ = put_words(mut pen, at, x + width - at, y, text, "sub", Hand { font: st.sub_font, ink }, cx) }
+    if where is .Some(own) { if pen.laid.seen.has(widget.core.Of.sub(), text.drawn) {
+        pen.laid.seen.shows(widget.core.Of.sub(), sub.drawn)
+        pen.laid.seen.shows(widget.core.Of.field(FACT_PLACE), own.drawn)
+        tell(mut pen, FACT_PLACE, .Exact)
+    } }
+}
+
+priv fn put_gutter(mut pen: CardPen, t: RowTask, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    if t.given.now.rows[t.i].gutter is .Some(text) { let _ = put_words(mut pen, t.g.gutter.0, t.g.gutter.1 - t.g.gutter.0, half(t.slot.height), said_of(text, "Label"), "gutter", Hand { font: st.gutter_font, ink: cx.ink(st.gutter_ink) }, cx) }
+}
+priv fn draw_list(mut pen: CardPen, t: RowTask, items: [value.Value<value.Text>], none: value.Value<value.Text>, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.card
+    let row = t.given.now.rows[t.i]
+    let mid = half(t.slot.height)
+    put_gutter(mut pen, t, cx)
+    let (x, x1) = t.g.span
+    if items.is_empty() {
+        if list_missing(row, none) is .Some(why) {
+            let _ = put_missing(mut pen, draw.marks.Rect.of(x, 0.0, x1, t.slot.height), why, false, cx)
+            tell(mut pen, "items", widget.family.Shown.of(why.look))
+        } else { let _ = put_words(mut pen, x, x1 - x, mid, said_of(none, "None"), "items", Hand { font: st.list_font, ink: cx.ink(st.none_ink) }, cx) }
+    } else {
+        let room = (x1 - x).max(0.0)
+        let said = items_text(items, items_that_fit(items, room, cx))
+        let line = cx.fit_whole(said, st.list_font, room)
+        if !line.truncated && !line.glyphs.is_empty() { pen.laid.seen.shows(widget.core.Of.field("items"), said) }
+        put_line(mut pen, x, mid, line, cx.ink(st.list_ink))
+        tell(mut pen, "items", .Exact)
+    }
+    pen.laid.name = list_label(row)
+    pen.laid.spoken = list_speech(row, items, none)
+}
+/// As many items as fit in one line, but at least one.
+priv fn items_that_fit(items: [value.Value<value.Text>], room: f32, cx: widget.core.Cx) -> u64 needs { draw.text.Measure, value.missing.Met } {
+    let font = cx.styles.card.list_font
+    if cx.width(items_text(items, items.len()), font) <= room { return items.len() }
+    let (low, high) = (1u64, items.len())
+    while low + 1 < high {
+        let middle = low + (high - low) / 2
+        if cx.width(items_text(items, middle), font) <= room { low = middle } else { high = middle }
+    }
+    low
+}
+/// The columns of a meter that is a row of its own, all with the same names' room.
+priv fn meter_columns(row: widget.meter.MeterRow, spec: widget.meter.MeterSpec, g: CardGeo, height: f32, cx: widget.core.Cx) -> widget.meter.MeterColumns needs { draw.text.Measure } {
+    let pair_art = if row.pair is .Some(pair) { pair.art is .Some(_) } else { false }
+    let presence = widget.meter.Presence { media: row.who.art is .Some(_) || pair_art, pair: row.pair is .Some(_), note: row.note is .Some(_) }
+    let own = widget.meter.MeterColumns.fit(presence, widget.meter.MeterWidths {}, g.meter_room, spec, cx)
+    let fits: f32 = if own.media.1 > height { height / own.media.1 } else { 1.0 }
+    let media = (own.media.0 * fits, own.media.1 * fits)
+    let ms = cx.styles.meter
+    let room = (g.span.1 - g.span.0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - g.meter_figure
+    widget.meter.MeterColumns { media, pair: own.pair, note: own.note, name: g.meter_widths.name_column(room, cx), names: g.meter_names, ..bare_columns(g.meter_figure, height, g.notes) }
+}
+priv fn draw_meter(mut pen: CardPen, t: RowTask, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let .Some(facts) = t.meter else { return }
+    let .Some(row) = meter_row_of(t) else { return }
+    let spec = t.given.now.meters.spec
+    put_gutter(mut pen, t, cx)
+    let laid = widget.meter.place_meter(row, facts, t.later, t.g.span, meter_columns(row, spec, t.g, t.slot.height, cx), spec, cx)
+    pen.laid.seen.extend(laid.seen)
+    pen.laid.printed = laid.printed.clone()
+    let said: Vec<str> = []
+    if t.given.now.rows[t.i].gutter is .Some(text) { said.push(said_of(text, "Label").spoken.clone()) }
+    said.push(laid.spoken.clone())
+    pen.laid.spoken = join_said(said)
+    put_meter(mut pen, laid)
+    put_divider(mut pen, t.g.x0, t.g.x1, t.slot.height, cx)
+    pen.laid.name = row_name(t.given.now, t.i)
+}

@@ -29,6 +29,8 @@ pub struct MeterFacts {
     chip: Option<value.Value<value.Text>>
 }
 
+/// The figure as it is written, or why there is none.
+pub fn MeterFacts.figure_text(facts: MeterFacts) -> view value.format.Formatted { facts.figure.text }
 /// How far along a track that ends at `max` a figure is.
 priv fn place_on(at: value.Value<value.number.Fixed>, max: value.Value<value.number.Fixed>) -> value.Value<value.number.Ratio> {
     let flat: value.Value<value.number.Ratio> = value.not_applicable(value.Reason.of(FLAT_TRACK))
@@ -93,7 +95,7 @@ pub fn meter_printed(facts: MeterFacts, row: MeterRow, spec: MeterSpec) -> Meter
     MeterPrinted { drawn: value.missing.slashed(drawn, alike(facts.max, facts.form)), spoken: if end.look.is_missing() { text.spoken.clone() } else { "${text.spoken} of ${end.spoken}" }, shown }
 }
 /// Why the track is not filled, where the figure is known.
-priv fn fill_text(facts: MeterFacts) -> Option<value.format.Formatted> needs { value.missing.Met } {
+pub fn fill_text(facts: MeterFacts) -> Option<value.format.Formatted> needs { value.missing.Met } {
     if facts.figure.figure.figure() is .None || facts.fill.figure() is .Some(_) { return .None }
     (try value.format.format_share_value(facts.fill, value.format.Options { about: FILL })).ok()
 }

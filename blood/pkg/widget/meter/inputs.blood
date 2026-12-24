@@ -44,7 +44,7 @@ priv fn row_click(given: MetersGiven, i: u64) -> Vec<widget.family.Intent> {
 /// What is drawn, for scripts.
 pub fn MetersLayout.drawn_facts(l: MetersLayout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
-    for p in l.visible { for own in p.row.shows { out.push(widget.family.Drawn { subject: p.key.text.clone(), fact: own.0.clone(), shown: own.1 }) } }
+    for p in l.visible { for own in p.row.shows { out.push(widget.family.Drawn { subject: p.key.text.clone(), fact: own.1.clone(), shown: own.2 }) } }
     out.sort()
     out
 }

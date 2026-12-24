@@ -41,13 +41,13 @@ pub struct MeterWidths { figure: f32 = 0.0f32, name: f32 = 0.0f32, least: f32 = 
 priv const JOIN: str = " · "
 priv const PAIRED: str = "→"
 /// The name in the column of names, if its flag stands before it.
-priv fn flagged_name(row: MeterRow) -> Option<value.Value<value.Text>> {
+pub fn flagged_name(row: MeterRow) -> Option<value.Value<value.Text>> {
     let art = if row.pair is .Some(own) { own.art.clone() } else { row.who.art.clone() }
     if !(art is .Some(own) && own.is_flag()) { return .None }
     .Some(if row.pair is .Some(own) { own.name.clone() } else { row.who.name.clone() })
 }
 priv fn column_name(row: MeterRow) -> str needs { value.missing.Met } { widget.family.name_text(if row.pair is .Some(own) { own.name } else { row.who.name }).drawn }
-priv fn figure_width(facts: MeterFacts, row: MeterRow, spec: MeterSpec, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+pub fn figure_width(facts: MeterFacts, row: MeterRow, spec: MeterSpec, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
     let text = facts.figure.text
     if text.look.is_missing() { cx.width(text.drawn, cx.styles.missing.not_applicable_font) } else { cx.width(meter_printed(facts, row, spec).drawn, cx.styles.meter.figure_font) }
 }
@@ -82,7 +82,7 @@ priv fn least_track(room: f32, cx: widget.core.Cx) -> f32 {
     let f = cx.styles.frame
     f.named_plot_least.min((room * f.plot_least_ratio).floor()).max(f.plot_least)
 }
-priv fn MeterWidths.name_column(own: MeterWidths, room: f32, cx: widget.core.Cx) -> f32 {
+pub fn MeterWidths.name_column(own: MeterWidths, room: f32, cx: widget.core.Cx) -> f32 {
     let keep = least_track(room, cx)
     let is_named = !own.flags || cx.names && own.least.ceil() <= room - keep
     widget.core.label_beside(room, if is_named { own.name.max(own.sub) } else { own.sub }, if own.flags { keep } else { cx.styles.frame.plot_least })
@@ -117,10 +117,31 @@ pub enum MeterMark {
     Picture { rect: draw.marks.Rect, art: value.Art, radius: f32, is_alone: bool }
     Sign { rect: draw.marks.Rect, icon: draw.icons.Icon, ink: draw.marks.Rgba }
 }
-/// A row's marks, each with its number among its marks and facts, and what is said of it. `shows`: which facts are drawn.
-pub struct MeterLaid { pub marks: Vec<(u64, MeterMark)> = [], pub shows: Vec<(str, widget.family.Shown)> = [], pub seen: widget.core.Seen, pub name: str = "", pub printed: str = "", pub spoken: str = "" }
+/// A row's marks and the facts they show, each with its number among all of them, and what is said of it.
+pub struct MeterLaid { pub marks: Vec<(u64, MeterMark)> = [], pub shows: Vec<(u64, str, widget.family.Shown)> = [], pub seen: widget.core.Seen, pub name: str = "", pub printed: str = "", pub spoken: str = "" }
 /// Whether some of its words are cut or left out.
 pub fn MeterLaid.is_cut(own: MeterLaid) -> bool { for mark in own.marks { if mark.1 is .Words { line, .. } { if line.truncated || line.glyphs.is_empty() { return true } } }; false }
+
+/// The track of a row, for something that writes its figure itself.
+pub fn MeterLaid.track_only(own: MeterLaid) -> MeterLaid { own.kept({ mark => mark is .Track { .. } | .Fill { .. } | .Rule { .. } }, { fact => fact == FACT_FILL || fact.starts_with(FACT_TICK) }) }
+/// The row without names and pictures, for something that has them already.
+pub fn MeterLaid.without_name(own: MeterLaid) -> MeterLaid { own.kept({ mark => !(mark is .Words { line, .. } && line.glyphs.is_empty()) }, { fact => !(fact == "name" || fact == "pair" || fact == "sub" || fact == "art" || fact == "pair art") }) }
+/// Only some of its marks and facts, numbered anew.
+priv fn MeterLaid.kept(own: MeterLaid, keeps: MeterMark -> bool, tells: str -> bool) -> MeterLaid {
+    let out = MeterLaid { seen: widget.core.Seen.new(), name: own.name.clone(), printed: own.printed.clone(), spoken: own.spoken.clone() }
+    out.seen.extend(own.seen)
+    let (m, s, n) = (0u64, 0u64, 0u64)
+    while m < own.marks.len() || s < own.shows.len() {
+        if s >= own.shows.len() || m < own.marks.len() && own.marks[m].0 < own.shows[s].0 {
+            if keeps(own.marks[m].1) { out.marks.push((n, own.marks[m].1.clone())); n += 1 }
+            m += 1
+        } else {
+            if tells(own.shows[s].1) { out.shows.push((n, own.shows[s].1.clone(), own.shows[s].2)); n += 1 }
+            s += 1
+        }
+    }
+    out
+}
 
 /// A row on its way.
 priv struct MeterPen { row: MeterLaid, height: f32, names: widget.core.FlagSet, count: u64 = 0 }
@@ -130,7 +151,7 @@ priv fn MeterPen.push(mut pen: MeterPen, move mark: MeterMark) {
     pen.count += 1
 }
 priv fn MeterPen.shows(mut pen: MeterPen, fact: str, shown: widget.family.Shown) {
-    pen.row.shows.push((fact.clone(), shown))
+    pen.row.shows.push((pen.count, fact.clone(), shown))
     pen.count += 1
 }
 priv fn MeterPen.text(mut pen: MeterPen, x: f32, dy: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {

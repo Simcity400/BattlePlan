@@ -1,0 +1,163 @@
+/// Draws laid out cards. The flag, the person, each figure of the head and each row are parts of their own; rows glide to new
+/// places.
+namespace widget.card
+
+priv fn card_list_key() -> draw.marks.Key { draw.marks.Key.of(("card", "list")) }
+priv fn head_slot() -> draw.marks.Key { draw.marks.Key.of(("card", "head")) }
+priv fn row_slot(key: value.RowKey) -> draw.marks.Key { draw.marks.Key.of(("card", "row", key.text.clone())) }
+
+priv fn feed_laid(laid: CardLaid, mut d: draw.marks.Digest) {
+    draw.marks.Keyed.feed((laid.name.clone(), laid.printed.clone(), laid.spoken.clone()), mut d)
+    for own in laid.marks {
+        d.u64(own.0)
+        match own.1 {
+            .Words { at, line, ink } => { draw.marks.Keyed.feed((0u8, at.x, at.y, ink), mut d); widget.family.feed_line(line, mut d) }
+            .Fill { rect, radius, ink } => draw.marks.Keyed.feed((1u8, rect, radius, ink), mut d)
+            .Ring { rect, width, ink } => draw.marks.Keyed.feed((2u8, rect, width, ink), mut d)
+            .Line { from, to, width, ink } => draw.marks.Keyed.feed(((from.x, from.y), (to.x, to.y), width, ink), mut d)
+            .Picture { rect, art, radius } => draw.marks.Keyed.feed((3u8, rect, art.handle.clone(), radius), mut d)
+            .Emblem { rect, art } => draw.marks.Keyed.feed((4u8, rect, art.handle.clone()), mut d)
+            .Sign { rect, icon, ink } => draw.marks.Keyed.feed((5u8, rect, icon.at(), ink), mut d)
+            .Wedge { area, ink } => draw.marks.Keyed.feed(((area.x0, area.x1), (area.top0, area.top1), area.bottom, ink), mut d)
+            .Flip { about, is_up } => draw.marks.Keyed.feed((6u8, about.x, about.y, is_up), mut d)
+            .Unflip => d.u8(7)
+            .Meter(row) => widget.meter.feed_meter_row(row, mut d)
+        }
+    }
+}
+/// `within`: the slot that these marks are on.
+priv fn draw_marks(marks: [(u64, CardMark)], key: draw.marks.Key, within: draw.marks.Key, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    for own in marks {
+        let k = key.child(own.0)
+        match own.1 {
+            .Words { at, line, ink } => out.text(k, at, line, ink)
+            .Fill { rect, radius, ink } => out.rect(k, rect, draw.marks.RectStyle.filled(ink).with_radius(radius))
+            .Ring { rect, width, ink } => out.rect(k, rect, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(half(rect.width())).with_stroke(width, ink))
+            .Line { from, to, width, ink } => out.line(k, from, to, width, ink)
+            .Picture { rect, art, radius } => widget.core.draw_art(mut out, k, rect, art, widget.core.ArtStyle { radius }, cx)
+            .Emblem { rect, art } => widget.core.draw_emblem(mut out, k, rect, art, cx)
+            .Sign { rect, icon, ink } => widget.core.draw_icon(mut out, k, rect, icon, ink, cx)
+            .Wedge { area, ink } => out.area(k, area, .Solid(ink), false)
+            .Flip { about, is_up } => { let _ = moves.ease(mut out, widget.core.Eased.flipped(key.child("flip"), within, about, if is_up { 1.0 } else { -1.0 })) }
+            .Unflip => { let _ = out.select_slot(within) }
+            .Meter(row) => widget.meter.draw_meter_row(row, k, .Some(within), mut out, mut moves, cx)
+        }
+    }
+}
+
+/// Lays out and draws the body of `w`. `given.data` is `card.picture()`.
+pub fn build_card(mut w: widget.core.Widget, given: widget.core.WidgetGiven, card: CardGiven, mut laid: Option<CardLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_card(card, room, move before, look) }
+    }, { out, moves, rails, l, _, look => draw_card(card, l, mut out, mut moves, mut rails, look) })
+}
+pub fn draw_card(given: CardGiven, l: CardLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_body(given, l, mut out, mut moves, mut rails, cx) }
+    widget.core.Due {}
+}
+priv fn draw_body(given: CardGiven, l: CardLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.card
+    let card = given.now
+    if is_blank(card) {
+        moves.show_hour(mut out, card.hour)
+        widget.core.draw_nothing(mut out, mut moves.pulses, card.spec.empty, false, widget.core.StateLook {}, l.body, cx)
+        return
+    }
+    let clip = out.clip(l.body.with_y(l.body.y0, l.body.y0 + l.window))
+    out.set_clip(clip)
+    moves.show_hour(mut out, card.hour)
+    moves.glide_in(out, cx.tokens.motion.get(if l.is_folding { st.fold_motion } else { st.slide_motion }).seconds())
+    let _ = out.say_in(draw.acts.Said { key: card_list_key(), role: .List, bounds: l.body, hour: .Clock }, widget.core.region_key())
+    let look = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
+    let offset = l.body.y0 - l.scroll
+    if l.head.height > 0.0 { draw_head(given, l, offset, look, mut out, mut moves, cx) }
+    for row in card.rows { let _ = moves.members.insert(row_slot(row.key)) }
+    for p in l.visible { draw_placed(given, p, offset, look, mut out, mut moves, cx) }
+    widget.core.back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    rails.beside(mut out, draw.marks.Key.of(("card", "rail")), l.body, l.scroll, widget.core.Track.of(l.starts, l.extent, l.viewport), cx)
+}
+priv fn draw_head(given: CardGiven, l: CardLayout, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.card
+    let slot = head_slot()
+    let _ = moves.carry(mut out, widget.core.Moving { key: slot, y: l.head_top, offset })
+    if l.head.flag is .Some(own) {
+        let d = look
+        draw.marks.Keyed.feed((own.0, own.1.clone()), mut d)
+        feed_laid(own.2, mut d)
+        moves.part(mut out, draw.marks.Key.of(("card", "flag")), d.stamp()) { out, moves =>
+            draw_marks(own.2.marks, draw.marks.Key.of(("card", "flag marks")), slot, mut out, mut moves, cx)
+            let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("card", "flag node")), role: .Image, bounds: own.0, name: own.1.clone() }, card_list_key())
+        }
+    }
+    if l.head.profile is .Some(own) {
+        let d = look
+        draw.marks.Keyed.feed(own.0, mut d)
+        feed_laid(own.1, mut d)
+        moves.part(mut out, draw.marks.Key.of(("card", "profile")), d.stamp()) { out, moves =>
+            draw_marks(own.1.marks, draw.marks.Key.of(("card", "profile marks")), slot, mut out, mut moves, cx)
+            let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("card", "profile node")), role: .Label, bounds: own.0, name: own.1.spoken.clone() }, card_list_key())
+        }
+    }
+    for i in 0..l.head.heroes.len() {
+        let hero = l.head.heroes[i]
+        let marks = draw.marks.Key.of(("card", "hero marks", hero.key.clone()))
+        // Only a figure with more to say lights up.
+        if hero.is_hovered && !hero.is_focused { if hero_card(given, l, i).adds() {
+            let _ = out.select_slot(slot)
+            widget.core.draw_hover_band(mut out, marks.child("lit"), slot, hero.rect, st.hover_band, cx)
+            let _ = out.select_slot(slot)
+        } }
+        let d = look
+        draw.marks.Keyed.feed((hero.rect, hero.is_focused, hero.is_hovered), mut d)
+        feed_laid(hero.laid, mut d)
+        moves.part(mut out, draw.marks.Key.of(("card", "hero group", hero.key.clone())), d.stamp()) { out, moves =>
+            if hero.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), hero.rect, cx) }
+            draw_marks(hero.laid.marks, marks, slot, mut out, mut moves, cx)
+            out.hit(CardTarget.Hero(hero.key.clone()).key(), hero.rect, .Named)
+            let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("card", "hero node", hero.key.clone())), role: .ListItem, bounds: hero.rect, name: hero.laid.name.clone(), value: .Some(draw.acts.SpokenValue { printed: hero.laid.printed.clone(), spoken: hero.laid.spoken.clone() }) }, card_list_key())
+        }
+    }
+    if l.head.playback is .Some(own) {
+        let (track, share) = own
+        let split = (track.x0 + track.width() * share).round().clamp(track.x0, track.x1)
+        let radius = half(track.height())
+        if split < track.x1 { out.rect(slot.child("paused"), track.with_x(split, track.x1), draw.marks.RectStyle.filled(cx.ink(st.label_ink)).with_radius(radius)) }
+        if split > track.x0 { out.rect(slot.child("playing"), track.with_x(track.x0, split), draw.marks.RectStyle.filled(cx.ink(st.running_mark)).with_radius(radius)) }
+    }
+}
+priv fn draw_placed(given: CardGiven, p: CardPlaced, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let inset = cx.hairline()
+    let slot = row_slot(p.key)
+    let marks = draw.marks.Key.of(("card", "marks", p.key.text.clone()))
+    // Another thing told under the same key does not roll its figures from those of the last one.
+    if look_of(given.now.rows[p.index]) is .Some(.Lead) { marks = marks.child(p.laid.name.clone()) }
+    let _ = moves.slide(mut out, widget.core.Slide.row(slot, p.slot.top, offset))
+    let rect = draw.marks.Rect.of(p.slot.x0, 0.0, p.slot.x1, p.slot.height)
+    if p.is_hovered && !p.is_focused { widget.core.draw_hover_band(mut out, marks.child("lit"), slot, if p.slot.height > inset + inset { rect.with_y(inset, p.slot.height - inset) } else { rect }, cx.styles.card.hover_band, cx) }
+    let stand_in: Option<value.Art> = if p.index == 0 { given.now.spec.lead_placeholder.clone() } else { .None }
+    let d = look
+    draw.marks.Keyed.feed((rect, p.is_focused, p.is_hovered, p.is_folded), mut d)
+    feed_laid(p.laid, mut d)
+    if stand_in is .Some(art) { d.text(art.handle) }
+    moves.part(mut out, draw.marks.Key.of(("card", "group", p.key.text.clone())), d.stamp()) { out, moves =>
+        if p.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), rect, cx) }
+        if stand_in is .Some(art) { draw_stand_in(art, p.laid.marks, marks.child("placeholder"), mut out, cx) }
+        draw_marks(p.laid.marks, marks, slot, mut out, mut moves, cx)
+        out.hit(CardTarget.Row(p.key.clone()).key(), rect, .Named)
+        let said = draw.acts.Said { key: draw.marks.Key.of(("card", "node", p.key.text.clone())), role: if p.is_section { .Button } else { .ListItem }, bounds: rect, name: if p.is_section { p.laid.spoken.clone() } else { p.laid.name.clone() } }
+        said.value = .Some(if p.is_section { draw.acts.SpokenValue { printed: "", spoken: if p.is_folded { "Folded" } else { "Open" } } } else { draw.acts.SpokenValue { printed: p.laid.printed.clone(), spoken: p.laid.spoken.clone() } })
+        let _ = out.say_in(said, card_list_key())
+    }
+}
+/// Draws another picture where the first one has not come yet.
+priv fn draw_stand_in(art: value.Art, marks: [(u64, CardMark)], key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C64 } {
+    for own in marks {
+        let .Picture { rect, art: picture, radius } = own.1 else { continue }
+        if picture.is_flag() || picture.handle == art.handle { continue }
+        let size = draw.icons.pixels(rect)
+        if draw.icons.Atlas.sprite(art.handle, size) is .None { out.is_waiting = true } else if draw.icons.Atlas.sprite(picture.handle, size) is .None && draw.icons.is_shown(art.handle) { widget.core.draw_art(mut out, key, rect, art, widget.core.ArtStyle { radius }, cx) }
+        return
+    }
+}
