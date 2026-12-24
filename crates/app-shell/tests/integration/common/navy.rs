@@ -5,10 +5,10 @@ use dashboard_base::test_fixtures::{NamedCountry, named_frame};
 use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
 use replay_data::rows::{
-    AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
+    AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirMissionInputRow, AirWingRow, CachedModifier, CampaignRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
     LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatResultDetailsRow, NavalCombatSideDetails, NavalResultShip, NavalResultSideDetails, NavalResultSourceRow,
     NavalShipModifierSource, NavalShipModifierTerm, NavalShipWeaponContext, PORTRAIT_LARGE, UnitLeaderRow,
-    NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalMissionCommanderRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
+    NavalCombatParticipantRow, NavalCombatPlane, NavalCombatRow, NavalCombatShipRow, NavalMissionCommanderRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
     ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow, VariantStatsRow,
     WeatherRegionRow, WingEquipmentRow,
 };
@@ -348,6 +348,11 @@ const AIR: &[(&str, &str)] = &[
     ("BIGGEST_SPEED_FACTOR_DIFF", "2.2"),
     ("TOP_SPEED_DAMAGE_BONUS_FACTOR", "0.023"),
     ("AIR_WING_MAX_STATS_SPEED", "1130"),
+    ("AIR_WING_MAX_STATS_ATTACK", "100"),
+    ("AIR_WING_MAX_STATS_DEFENCE", "100"),
+    ("DISRUPTION_DEFENCE_SPEED_FACTOR", "1"),
+    ("DISRUPTION_DEFENCE_ATTACK_FACTOR", "0.5"),
+    ("DISRUPTION_DEFENCE_DEFENCE_FACTOR", "0.5"),
     ("NAVAL_STRIKE_TARGETTING_TO_AMOUNT", "0.23"),
     ("NAVAL_STRIKE_DAMAGE_TO_STR", "1.23"),
     ("NAVAL_STRIKE_DAMAGE_TO_ORG", "1.63"),
@@ -1106,7 +1111,12 @@ const LAST_SUNK: u64 = 25;
 const RAIDER: Afloat = Afloat { ship: 26, side: 1, variant: PERCH, name: RAIDER_NAME };
 const RAIDERS: u64 = 13;
 const DECK: u64 = 51;
-const WINGS: [u64; 3] = [71, 72, 73];
+pub const WINGS_IN_ORDER: [u64; 3] = [73, 71, 72];
+pub const ASHORE: u64 = 75;
+const SPARE: u64 = 74;
+const WINGS: [u64; 5] = [71, 72, 73, SPARE, ASHORE];
+const AIRFIELD: u64 = 52;
+const NAVAL_STRIKE: u32 = 1 << 4;
 const WING_PLANES: i32 = 10;
 
 fn frame(hour: i32) -> DecodedFrame {
@@ -1211,7 +1221,17 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 .collect(),
         ),
         TableRows::AirBases(vec![AirBaseRow { id: DECK, host: RAIDER.ship, capacity: 36, ..Default::default() }]),
-        TableRows::AirWings(WINGS.map(|id| AirWingRow { id, owner: rival, air_base: DECK, planes: WING_PLANES, ..Default::default() }).to_vec()),
+        TableRows::AirWings(WINGS.map(|id| AirWingRow { id, owner: rival, air_base: if id == ASHORE { AIRFIELD } else { DECK }, planes: WING_PLANES, ..Default::default() }).to_vec()),
+        TableRows::AirMissionInputs(vec![AirMissionInputRow {
+            wing: ASHORE,
+            current_type: Recorded::Value(Some(NAVAL_STRIKE)),
+            effective_aircraft: Recorded::Value(Some(WING_PLANES)),
+            patrol_disruption_raw: Recorded::Value(Some(4_331_250)),
+            patrol_attack_raw: Recorded::Value(Some(20 * SCALE)),
+            patrol_defence_raw: Recorded::Value(Some(10 * SCALE)),
+            patrol_speed_raw: Recorded::Value(Some(565 * SCALE)),
+            ..Default::default()
+        }]),
         TableRows::WingEquipment(WINGS.map(|wing| WingEquipmentRow { wing, ordinal: 0, variant: KITE, amount_raw: i64::from(WING_PLANES) * SCALE }).to_vec()),
         TableRows::VariantDefinitions(
             [
@@ -1253,11 +1273,20 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         ]);
     }
     if (RAID_FROM..=RAID_TO).contains(&hour) {
+        let flown = WINGS_IN_ORDER.into_iter().chain([ASHORE]).zip(0..);
+        let flights = flown.map(|(wing, index)| NavalCombatPlane { index, carrier_member_present: u8::from(wing != ASHORE), wings: [vec![wing], vec![wing]], date: RAID_FROM, ..Default::default() }).collect();
         let raider = NavalCombatParticipantRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED };
         let convoys = (0..RAID_CONVOYS - u32::from(hour == RAID_FROM)).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
         rows.extend([
             TableRows::NavalCombats(vec![NavalCombatRow { id: RAID, province: SEA, ..Default::default() }]),
-            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow { combat: RAID, province: SEA, duration: hour - RAID_FROM, custom_sea_error: 1, ..Default::default() }]),
+            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow {
+                combat: RAID,
+                province: SEA,
+                duration: hour - RAID_FROM,
+                custom_sea_error: 1,
+                sides: [NavalCombatSideDetails { planes: flights, ..Default::default() }, Default::default()],
+                ..Default::default()
+            }]),
             TableRows::NavalCombatParticipants(std::iter::once(raider).chain(convoys).collect()),
             TableRows::NavalCombatShips(vec![NavalCombatShipRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED, variant: PERCH, ..Default::default() }]),
         ]);

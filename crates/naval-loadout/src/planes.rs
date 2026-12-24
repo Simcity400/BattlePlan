@@ -126,6 +126,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modu
         let_in: None,
         joins: None,
         leaves: None,
+        idle: Vec::new(),
         ace: None,
     })
 }

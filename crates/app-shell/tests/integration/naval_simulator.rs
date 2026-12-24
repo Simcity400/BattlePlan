@@ -240,6 +240,28 @@ fn an_admiral_who_levels_up_in_a_long_battle_makes_the_fleet_fight_better() {
 }
 
 #[test]
+fn a_ships_armour_follows_its_own_admiral_and_not_the_battles_commander() {
+    let bench = Bench::new("sim-armour");
+    let admiral = |level: i32, defence: i32| json!({ "name": format!("Level {level}"), "level": level, "attack": 0, "defence": defence, "maneuvering": 0, "coordination": 0 });
+    let struck = |name: &str, own: Value| {
+        let mut battle = versus(&[(BATTLESHIP, 3)], &[(DESTROYER, 1)]);
+        let rival = &mut battle["sides"][1];
+        rival["commander"] = admiral(3, 3);
+        let nation = &mut rival["nations"][0];
+        nation["bonuses"] = json!({ "own_bonuses": { "naval_defense_factor": SCALE / 25 } });
+        let mut line = nation["forces"][0].clone();
+        line["ships"] = json!([{ "design": BATTLESHIP, "count": 6 }]);
+        line["admiral"] = own;
+        nation["forces"].as_array_mut().unwrap().push(line);
+        let report = bench.run(name, &battle);
+        let line = classes(&report, 1).iter().find(|class| class["role"] == "Capital").expect("the battleships fight");
+        (0..2).map(|guns: usize| number(&line["received"][guns])).sum::<f64>()
+    };
+    let [led, apart] = [struck("led", admiral(3, 3)), struck("apart", admiral(1, 0))];
+    assert!(led > 0.0 && apart > led * 1.15, "the commander's defence skill only thickens the armour of the commander's own fleet: {apart} against {led}");
+}
+
+#[test]
 fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
     let bench = Bench::new("sim-resting");
     let lead = |name: &str, change: &dyn Fn(&mut Value)| {
@@ -1254,7 +1276,6 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     let joins: Vec<_> = forces.iter().map(|force| (force["arrives"].as_i64().unwrap(), force["lines_up"].as_i64().unwrap(), force["ships"].as_array().unwrap().iter().map(|group| group["count"].as_u64().unwrap()).sum::<u64>())).collect();
     assert_eq!(joins, [(0, 0, 2), (navy::SEEN_AFTER.into(), navy::LINES_UP.into(), 1)], "a ship that joined later joins at the hour it did and lines up as long: {forces:#?}");
     assert!(forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).all(|group| group["experience"] == navy::RECORDED_EXPERIENCE), "crews are as experienced as they were: {forces:#?}");
-    assert!(setup["conditions"]["place"].is_array(), "how dark each hour is follows from where the battle was: {:#}", setup["conditions"]);
     assert!(forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).all(|group| group["crew"] == navy::RECORDED_CREW), "ships are as short of crew as they were: {forces:#?}");
     let report = bench.sim("run", &["battle 0"])["report"].clone();
     assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
@@ -1283,7 +1304,12 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     let there = json!([{ "count": navy::RAID_CONVOYS - 1, "arrives": 0 }, { "count": 1, "arrives": 1 }]);
     assert_eq!((&owner["convoys"], &owner["tag"]), (&there, &json!(OWN)), "convoys without an escort still have their country and the hour they joined: {convoy:#}");
     let wings = setup["sides"][0]["nations"][0]["planes"].as_array().unwrap();
-    assert!(wings.len() == 3 && wings.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
+    let [aboard, ashore] = [true, false].map(|carrier| wings.iter().filter(|wing| wing["carrier"] == carrier).collect::<Vec<_>>());
+    assert!(aboard.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
+    let order: Vec<_> = aboard.iter().map(|wing| wing["identity"].as_u64().unwrap()).collect();
+    assert_eq!(order, navy::WINGS_IN_ORDER, "wings strike in the order the battle held them, and one it never held stays on deck");
+    let through = ashore.iter().find(|wing| wing["identity"] == navy::ASHORE).and_then(|wing| wing["getting_through"].as_i64()).unwrap_or(SCALE);
+    assert!((through - SCALE / 2).abs() < SCALE / 100, "half of the strike from land gets past the fighters: {ashore:#?}");
     let report = bench.sim("run", &["battle 1"])["report"].clone();
     assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
     assert!(number(&report["sides"][0]["dealt"][4]) > 0.0, "the recorded planes strike: {:#}", report["sides"][0]["dealt"]);

@@ -254,6 +254,8 @@ pub struct AirGroup {
     pub joins: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaves: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle: Vec<[i32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ace: Option<String>,
 }

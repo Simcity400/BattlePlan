@@ -1,7 +1,6 @@
 use crate::Notes;
 use crate::country::design;
 use crate::hour::{Held, recorded, text};
-use crate::interceptions::Interceptions;
 use crate::ships::{Afloat, Battle, deck};
 use content_reader_defines::defines::{self, Defines};
 use content_reader_key_names::equipment::Database;
@@ -89,10 +88,10 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, notes: &mut
     }
     let mut hangar = Hangar { start: held.hour, region: battle.region, homes, indices: indices(held), works: Works::of(held), built: BTreeMap::new() };
     for (joins, party) in parties {
-        hangar.fly(battle.seen(held, joins), (joins, &party), battle.interceptions, &mut flown, notes);
+        hangar.fly(battle.seen(held, joins), (joins, &party), battle, &mut flown, notes);
     }
     for groups in flown.values_mut() {
-        let place = |group: &AirGroup| group.identity.and_then(|wing| battle.places.get(&(wing, !group.carrier)));
+        let place = |group: &AirGroup| battle.places.as_ref()?.get(&(group.identity?, !group.carrier));
         groups.sort_by_key(|group| place(group).map_or((true, Default::default()), |&place| (false, place)));
     }
     flown
@@ -114,8 +113,9 @@ struct Hangar<'a> {
 }
 
 impl Hangar<'_> {
-    fn fly(&mut self, held: &Held<'_>, (arrives, party): (i32, &Party<'_>), interceptions: Option<&Interceptions>, flown: &mut BTreeMap<u32, Vec<AirGroup>>, notes: &mut Notes) {
+    fn fly(&mut self, held: &Held<'_>, (arrives, party): (i32, &Party<'_>), battle: &Battle<'_>, flown: &mut BTreeMap<u32, Vec<AirGroup>>, notes: &mut Notes) {
         let Self { start, region, homes, indices, works, built } = self;
+        let interceptions = battle.interceptions;
         let mut missing: BTreeSet<u64> = party.raids.keys().copied().collect();
         let equipment = held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
         for wing in held.noted::<tables::AirWings>("air wings", notes) {
@@ -146,8 +146,11 @@ impl Hangar<'_> {
             for raids in [deck.map(|_| None), sent.map(Some)].into_iter().flatten() {
                 let sent = raids.is_some();
                 let leaves = interceptions.filter(|_| sent).and_then(|interceptions| interceptions.stands_down(wing.id));
-                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, *region, wing.id, *start + raids.unwrap_or(arrives), leaves));
+                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, *region, (wing.id, wing.planes.into()), *start + raids.unwrap_or(arrives), leaves));
                 let fighter = !sent && most.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
+                if !sent && !fighter && battle.places.as_ref().is_some_and(|places| !places.contains_key(&(wing.id, false))) {
+                    continue;
+                }
                 let all: i64 = planes.iter().map(|(_, amount)| amount).sum();
                 let mut stats = [0; 9];
                 for &(plane, amount) in &planes {
@@ -193,6 +196,7 @@ impl Hangar<'_> {
                     ace: ace.clone(),
                     joins: raids,
                     leaves: leaves.map(|hour| hour - *start),
+                    idle: interceptions.filter(|_| !sent).map(|held| held.idle(wing.id, *start)).unwrap_or_default(),
                     getting_through: reaching.filter(|_| !fighter).map_or(SCALE, |[_, striking]| striking),
                     let_in: reaching.filter(|_| sent).map(|[joining, _]| joining),
                 });
