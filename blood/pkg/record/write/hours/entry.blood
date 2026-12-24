@@ -1,0 +1,199 @@
+/// What a recorder leaves in the recording at each commit, so that it can go on after a stop: which run goes on, what its tables
+/// knew beside their rows, and the state of whoever calls it.
+namespace record.write.hours
+
+struct ResumeEntry {
+    /// The run that goes on, and its branch of the campaign.
+    open: Option<(u32, u64)>
+    /// What `StoreExtras` holds.
+    tables: Vec<u8>
+    /// The state of tables that the Rust app worked out hour by hour. This build works out none, and hands it on as it is.
+    forms: Vec<u8>
+    caller: Vec<u8>
+}
+
+/// The entry of a recording without a run that goes on.
+fn ResumeEntry.closed(caller: [u8]) -> ResumeEntry { ResumeEntry { open: .None, tables: [], forms: [], caller: caller.to_vec() } }
+
+priv const FORMAT: u32 = 1
+
+fn ResumeEntry.encode(entry: ResumeEntry) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(41 + entry.tables.len() + entry.forms.len() + entry.caller.len())
+    out.push_u32_le(FORMAT)
+    out.push_byte(if entry.open is .Some(_) { 1 } else { 0 })
+    if entry.open is .Some((run, branch)) {
+        out.push_u32_le(run)
+        out.push_u64_le(branch)
+    }
+    push_part(mut out, entry.tables)
+    push_part(mut out, entry.forms)
+    push_part(mut out, entry.caller)
+    out.into_vec()
+}
+
+priv fn push_part(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u64_le(bytes.len())
+    out.push_bytes(bytes)
+}
+
+/// Reads the body of the section.
+fn ResumeEntry.decode(raw: [u8]) -> ResumeEntry fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    let format = c.u32() catch { _ => fail ends_early() }
+    if format != FORMAT { fail record.file.inconsistent("the recorder's resume entry is of format $format; this build takes up format $FORMAT") }
+    let entry = read_parts(mut c) catch { _ => fail ends_early() }
+    if c.remaining() != 0 { fail record.file.inconsistent("the recorder's resume entry holds bytes past its end") }
+    entry
+}
+
+@cold
+priv fn ends_early() -> record.file.Refused { record.file.inconsistent("the recorder's resume entry ends early") }
+
+priv fn read_parts(mut c: record.file.Cursor) -> ResumeEntry fails { record.file.Refused } {
+    let open: Option<(u32, u64)> = .None
+    if c.u8()? != 0 {
+        let run = c.u32()?
+        open = .Some((run, c.u64()?))
+    }
+    let tables = read_part(mut c)?
+    let forms = read_part(mut c)?
+    ResumeEntry { open, tables, forms, caller: read_part(mut c)? }
+}
+
+priv fn read_part(mut c: record.file.Cursor) -> Vec<u8> fails { record.file.Refused } {
+    let length = c.u64()?
+    let bytes = c.ahead(length)?.to_vec()
+    c.skip(length)?
+    bytes
+}
+
+/// What the store knows of its tables that no cell tells.
+struct StoreExtras {
+    reads: Vec<TableRead>
+    listed: Vec<ListedRows>
+    /// How many rows a log had got before the run took it up.
+    before: Vec<(u32, u64)>
+}
+
+/// When a table was read last, and when it was last read completely.
+struct TableRead {
+    table: u32
+    sampled: Option<i32>
+    last: record.columnar.store.Last
+    /// The hour of the recording that holds the last complete read, for a table that was read in part since.
+    kept_at: Option<i32>
+}
+
+struct ListedRows {
+    table: u32
+    rows: record.columnar.store.Listed
+}
+
+priv fn push_optional(mut out: std.bytes.Bytes, value: Option<i32>) {
+    out.push_byte(if value is .Some(_) { 1 } else { 0 })
+    out.push_u32_le((value ?? 0).to_u32())
+}
+
+/// Writes down what a store knows beside its rows, as the tables of a run stand to it.
+fn HourTables.extras(hours: HourTables, store: record.columnar.store.Store) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let told: Vec<u64> = [placed.store for placed in hours.tables if store.tables[placed.store].sampled is .Some(_) || store.tables[placed.store].last != .Never]
+    out.push_u32_le(told.len().to_u32())
+    for table in told {
+        out.push_u32_le(table.to_u32())
+        push_optional(mut out, store.tables[table].sampled)
+        match store.tables[table].last {
+            .Never => out.push_byte(0)
+            .Read { hour } => {
+                out.push_byte(1)
+                push_optional(mut out, hour)
+            }
+            .Apart { hour, sampled } => {
+                out.push_byte(2)
+                push_optional(mut out, hour)
+                push_optional(mut out, if hours.apart.find_index({ kept => kept.0 == table }) is .Some(at) { .Some(hours.apart[at].1) } else { .None })
+                push_optional(mut out, sampled)
+            }
+        }
+    }
+    let logs: Vec<u64> = [placed.store for placed in hours.tables if store.tables[placed.store].shape.is_log]
+    out.push_u32_le(logs.len().to_u32())
+    for table in logs {
+        let runs = listed_runs(store.tables[table].listed)
+        out.push_u32_le(table.to_u32())
+        out.push_u64_le(runs.len())
+        for (first, end) in runs {
+            out.push_u64_le(first)
+            out.push_u64_le(end)
+        }
+    }
+    let before: Vec<(u64, u64)> = [(placed.store, placed.before) for placed in hours.tables if placed.before > 0]
+    if !before.is_empty() {
+        out.push_u32_le(before.len().to_u32())
+        for (table, rows) in before {
+            out.push_u32_le(table.to_u32())
+            out.push_u64_le(rows)
+        }
+    }
+    out.into_vec()
+}
+
+/// The listed rows as stretches without a gap.
+priv fn listed_runs(listed: record.columnar.store.Listed) -> Vec<(u64, u64)> {
+    let runs: Vec<(u64, u64)> = []
+    let row = listed.next(0)
+    while row != record.columnar.table.NONE {
+        let count = runs.len()
+        if count > 0 && runs[count - 1].1 == row { runs[count - 1].1 = row + 1 } else { runs.push((row, row + 1)) }
+        row = listed.next(row + 1)
+    }
+    runs
+}
+
+fn StoreExtras.decode(raw: [u8]) -> StoreExtras fails { record.file.Refused } {
+    let extras = StoreExtras { reads: [], listed: [], before: [] }
+    if raw.is_empty() { return extras }
+    let c = record.file.Cursor.over(raw)
+    let done = try extras.read(mut c)
+    if done is .Err(why) { fail if why is .Inconsistent { .. } { why } else { record.file.inconsistent("the recorder's table state ends early") } }
+    if c.remaining() != 0 { fail record.file.inconsistent("the recorder's table state holds bytes past its end") }
+    extras
+}
+
+priv fn read_optional(mut c: record.file.Cursor) -> Option<i32> fails { record.file.Refused } {
+    let is_there = c.u8()? != 0
+    let value = c.u32()?.to_i32()
+    if is_there { .Some(value) } else { .None }
+}
+
+priv fn StoreExtras.read(mut extras: StoreExtras, mut c: record.file.Cursor) fails { record.file.Refused } {
+    for _ in 0..c.u32()? {
+        let read = TableRead { table: c.u32()?, sampled: read_optional(mut c)?, last: .Never, kept_at: .None }
+        let tag = c.u8()?
+        if tag == 1 { read.last = .Read { hour: read_optional(mut c)? } }
+        if tag > 1 {
+            let hour = read_optional(mut c)?
+            read.kept_at = read_optional(mut c)?
+            read.last = .Apart { hour, sampled: read_optional(mut c)? }
+        }
+        extras.reads.push(read)
+    }
+    for _ in 0..c.u32()? {
+        let table = c.u32()?
+        let rows = record.columnar.store.Listed.none()
+        let after: u64 = 0
+        for _ in 0..c.u64()? {
+            let first = c.u64()?
+            let end = c.u64()?
+            if end <= first || first < after { fail record.file.inconsistent("log table $table lists its rows out of order") }
+            for row in first..end { rows.append(row) }
+            after = end
+        }
+        extras.listed.push(ListedRows { table, rows })
+    }
+    if c.remaining() == 0 { return }
+    for _ in 0..c.u32()? {
+        let table = c.u32()?
+        extras.before.push((table, c.u64()?))
+    }
+}

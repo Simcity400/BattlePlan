@@ -4,7 +4,7 @@ namespace parity_r4
 struct Failed { message: str }
 
 const USAGE: str = "anew FILE [EVERY]\n    decodes every EVERYth section, writes it again from its cells and compares the bytes
-state FILE\n    how much a writer has to hold at the last hour of each run\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says\nseeds PREFIX FROM TO\n    replays PREFIXn.script and compares with PREFIXn.rust"
+state FILE\n    how much a writer has to hold at the last hour of each run\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says\nseeds PREFIX FROM TO\n    replays PREFIXn.script and compares with PREFIXn.rust\nhours PREFIX FROM TO\n    the same for PREFIXn.hours, which fill the recorder's store hour by hour\ntake-up FILE PREFIX\n    goes on with a recording that is still written, ends it and compares with PREFIX.rust"
 
 /// 0 when everything was equal, 1 when something differs, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -41,6 +41,14 @@ priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes
         "seeds" => {
             if options.len() < 2 { fail Failed { message: USAGE } }
             seeds(path, std.num.parse_u64(options[0]) ?? 0, std.num.parse_u64(options[1]) ?? 0, mut out)?
+        }
+        "hours" => {
+            if options.len() < 2 { fail Failed { message: USAGE } }
+            hour_seeds(path, std.num.parse_u64(options[0]) ?? 0, std.num.parse_u64(options[1]) ?? 0, mut out)?
+        }
+        "take-up" => {
+            if options.is_empty() { fail Failed { message: USAGE } }
+            take_up(path, options[0], mut out)?
         }
         "state" => state(path, mut out) catch { refused => fail Failed { message: refused.text() } }
         _ => fail Failed { message: USAGE }

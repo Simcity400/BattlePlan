@@ -8,12 +8,12 @@ struct Script {
     at: u64
 }
 
-priv fn Script.u8(mut script: Script) -> u8 {
+fn Script.u8(mut script: Script) -> u8 {
     script.at += 1
     script.bytes[script.at - 1]
 }
 
-priv fn Script.flag(mut script: Script) -> bool { script.u8() == 1 }
+fn Script.flag(mut script: Script) -> bool { script.u8() == 1 }
 
 fn Script.num(mut script: Script) -> u64 { num_at(script.bytes, mut script.at) }
 
@@ -29,21 +29,21 @@ priv fn num_at(bytes: [u8], mut at: u64) -> u64 {
     }
 }
 
-priv fn Script.int(mut script: Script) -> i64 { record.file.unzig(script.num()) }
+fn Script.int(mut script: Script) -> i64 { record.file.unzig(script.num()) }
 
 priv fn Script.raw(mut script: Script, count: u64) -> [u8] {
     script.at += count
     script.bytes[script.at - count..script.at]
 }
 
-priv fn Script.blob(mut script: Script) -> [u8] {
+fn Script.blob(mut script: Script) -> [u8] {
     let count = script.num()
     script.raw(count)
 }
 
 priv fn Script.text(mut script: Script) -> str { std.text.from_utf8_slice(script.blob()) ?? "not a text" }
 
-priv fn Script.key(mut script: Script) -> record.file.Key {
+fn Script.key(mut script: Script) -> record.file.Key {
     let bytes = script.raw(16)
     record.file.Key { low: std.bytes.load_u64_le(bytes, 0), high: std.bytes.load_u64_le(bytes, 8) }
 }
@@ -158,7 +158,7 @@ fn pack_small(path: str) needs { record.write.Writing } fails { record.write.Not
     std.sys.Fs.rename(small, path) catch { error => fail .File(error) }
 }
 
-priv fn Script.rule(mut script: Script) -> record.write.CloseRule {
+fn Script.rule(mut script: Script) -> record.write.CloseRule {
     let times = script.num()
     let least = script.num().to_i32()
     record.write.CloseRule { times, least_hours: least, most_hours: script.num().to_i32() }

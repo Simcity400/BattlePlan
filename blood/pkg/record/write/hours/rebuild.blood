@@ -1,0 +1,180 @@
+/// Puts the recorder's store together again from the last hour of a recording, for a recorder that goes on with it.
+namespace record.write.hours
+
+/// The run in the file, and what turns its texts back into the numbers of the store.
+priv struct Rebuilding {
+    first: i32
+    directory: record.file.RunDirectory
+    words: Vec<str>
+    /// The number of a text's first place among the recorder's strings, or of a pinned one.
+    numbers: Map<Vec<u8>, u32>
+    texts: u64
+    text_keys: Vec<record.file.Key>
+}
+
+/// The cells of a column at an hour, or none when the table was not declared yet.
+priv fn cells_at(container: record.file.Container, directory: record.file.RunDirectory, table: u64, field: record.file.Field, hour: i32, mut unpacker: record.file.Unpacker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(at) = directory.tables[table].columns.find_index({ column => column.field == field }) else { fail record.file.inconsistent("a table of the recorder lacks a column") }
+    let column = directory.tables[table].columns[at]
+    let .Some(place) = container.epoch_at(column, directory.first, hour, mut unpacker)? else { return record.file.Plane.with_capacity(column.kind, 0) }
+    let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+    sections.cells_at(place.entry, place.parts, hour)?
+}
+
+/// The numbers that cells give their texts at an hour, where it is not the first one of the text.
+priv fn Rebuilding.numbers_at(rebuilding: Rebuilding, container: record.file.Container, hour: i32, mut unpacker: record.file.Unpacker) -> Map<record.file.Key, u32> needs { record.file.Reading } fails { record.file.Refused } {
+    let alive = cells_at(container, rebuilding.directory, rebuilding.texts, .Alive, hour, mut unpacker)?
+    let ids = cells_at(container, rebuilding.directory, rebuilding.texts, .Value(0), hour, mut unpacker)?
+    let numbers: Map<record.file.Key, u32> = Map.new()
+    for row in 0..alive.len() {
+        if alive.state(row) != .Value { continue }
+        if ids.state(row) != .Value { fail record.file.inconsistent("a recorded text without its id") }
+        if ids.numbers[row] < 0 || ids.numbers[row] > std.u32.MAX.to_i64() { fail record.file.inconsistent("a recorded text id past 32 bits") }
+        numbers.insert(rebuilding.text_keys[row], ids.numbers[row].to_u32())
+    }
+    numbers
+}
+
+priv fn Rebuilding.number_of(rebuilding: Rebuilding, text: [u8]) -> u32 fails { record.file.Refused } {
+    let .Some(number) = rebuilding.numbers.get_cloned(text.to_vec()) else { fail record.file.inconsistent("a recorded text the recorder's strings do not hold") }
+    number
+}
+
+/// Fills `store` with what the run held at its last hour. `pin` gives the texts of writers of derived tables their numbers.
+/// Returns the tables whose last complete read lies in an earlier hour, and that hour.
+fn rebuild_store(container: record.file.Container, run: record.file.RunRef, mut store: record.columnar.store.Store, recorded: [Recorded], extras: StoreExtras, pin: |mut record.columnar.store.Store| -> ()) -> Vec<(u64, i32)> needs { record.write.Writing } fails { record.write.NotWritten } {
+    let unpacker = container.unpacker()
+    let done = try rebuild(container, run, mut store, recorded, extras, pin, mut unpacker)
+    unpacker.close()
+    (move done)?
+}
+
+priv fn rebuild(container: record.file.Container, run: record.file.RunRef, mut store: record.columnar.store.Store, recorded: [Recorded], extras: StoreExtras, pin: |mut record.columnar.store.Store| -> (), mut unpacker: record.file.Unpacker) -> Vec<(u64, i32)> needs { record.write.Writing } fails { record.write.NotWritten } {
+    let strings: Vec<Vec<u8>> = []
+    let rebuilding = open_rebuilding(container, run, mut strings, mut unpacker) catch { why => fail .Held(why) }
+    store.begin_run(run.first)
+    pin(mut store)
+    for id in 0..strings.len() { if !rebuilding.numbers.contains(strings[id]) { rebuilding.numbers.insert(strings[id].clone(), id.to_u32()) } }
+    for id in store.strings.pinned_ids() {
+        let text = (store.strings.get(id) ?? b"").to_vec()
+        if !rebuilding.numbers.contains(text) { rebuilding.numbers.insert(text, id) }
+    }
+    let appends: Vec<[u8]> = [text.view_of() for text in strings]
+    store.begin_hour(run.through, appends) catch { why => fail refused(why) }
+    let now = rebuilding.numbers_at(container, run.through, mut unpacker) catch { why => fail .Held(why) }
+    let apart: Vec<(u64, i32)> = []
+    for table in recorded {
+        let held = rebuilding.table_at(table.declared.table) catch { why => fail .Held(why) }
+        if extras.reads.find_index({ read => read.table.to_u64() == table.store && read.last is .Apart { .. } }) is .Some(at) {
+            let .Some(hour) = extras.reads[at].kept_at else { fail .Held(record.file.inconsistent("table ${table.store} keeps its last complete read with no hour")) }
+            apart.push((table.store, hour))
+        }
+        rebuilding.fill(container, mut store, table.store, held, run.through, now, extras, mut unpacker) catch {
+            record.Invalid { why } => fail .Misused { why }
+            why => fail .Held(why)
+        }
+    }
+    store.end_hour() catch { why => fail refused(why) }
+    store.shed()
+    apart
+}
+
+priv fn open_rebuilding(container: record.file.Container, run: record.file.RunRef, mut strings: Vec<Vec<u8>>, mut unpacker: record.file.Unpacker) -> Rebuilding needs { record.file.Reading } fails { record.file.Refused } {
+    let directory = container.run_directory(run, mut unpacker)?
+    let words = container.lexicon(directory, mut unpacker)?
+    let strings_at = own_table(container, directory, STRINGS)?
+    for block in directory.tables[strings_at].log_blocks {
+        let rows = container.log_rows(directory.tables[strings_at], block, mut unpacker)?
+        for row in 0..rows.born.len() {
+            if rows.columns[0].state(row) != .Value { fail record.file.inconsistent("a recorder's string that holds no text") }
+            strings.push(rows.columns[0].bytes(row).to_vec())
+        }
+    }
+    let texts = own_table(container, directory, TEXTS)?
+    let text_keys = keys_of(container, directory.tables[texts], mut unpacker)?
+    Rebuilding { first: run.first, directory, words, numbers: Map.new(), texts, text_keys }
+}
+
+priv fn keys_of(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Vec<record.file.Key> needs { record.file.Reading } fails { record.file.Refused } {
+    let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+    sections.keys(table.key_blocks)?
+}
+
+/// The place of one of the recorder's own tables in the run.
+priv fn own_table(container: record.file.Container, directory: record.file.RunDirectory, name: str) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(form) = container.root.forms.find_index({ form => form.name == name }) else { fail record.file.inconsistent("the recording holds no $name") }
+    let .Some(at) = directory.tables.find_index({ table => table.table == .Carry(form.to_u16()) }) else { fail record.file.inconsistent("the run holds no $name") }
+    at
+}
+
+priv fn Rebuilding.table_at(rebuilding: Rebuilding, table: record.file.TableId) -> u64 fails { record.file.Refused } {
+    let .Some(at) = rebuilding.directory.tables.find_index({ held => held.table == table }) else { fail record.file.inconsistent("the run holds no ${table_text(table)}") }
+    at
+}
+
+priv fn Rebuilding.status(rebuilding: Rebuilding, held: u64, hour: i32, reason: Option<u32>) -> record.columnar.section.Status fails { record.file.Refused } {
+    if rebuilding.directory.tables[held].standings.is_empty() { return .NotRecorded }
+    match rebuilding.directory.tables[held].standing_at(hour) {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason: word } => .Unavailable { reason: if reason is .Some(id) { id } else { rebuilding.number_of(std.bytes.of_str(rebuilding.words.get_cloned(word.to_u64()) ?? ""))? } }
+        .NotRecorded { .. } | .Withheld { .. } => .NotRecorded
+    }
+}
+
+priv fn Rebuilding.fill(rebuilding: Rebuilding, container: record.file.Container, mut store: record.columnar.store.Store, table: u64, held: u64, through: i32, now: Map<record.file.Key, u32>, extras: StoreExtras, mut unpacker: record.file.Unpacker) needs { record.write.Writing } fails { record.file.Refused, record.Invalid } {
+    let status = rebuilding.status(held, through, now.get_cloned(text_key(table, REASON, 0)))?
+    let known = extras.reads.find_index({ read => read.table.to_u64() == table })
+    let sampled: Option<i32> = if known is .Some(at) { extras.reads[at].sampled } else { .None }
+    if store.tables[table].shape.is_log {
+        store.set_status(table, status, true, sampled, false)?
+        let before = if extras.before.find_index({ log => log.0.to_u64() == table }) is .Some(at) { extras.before[at].1 } else { 0u64 }
+        store.tables[table].count = before + rebuilding.directory.tables[held].rows()
+        if extras.listed.find_index({ log => log.table.to_u64() == table }) is .Some(at) { store.tables[table].listed = extras.listed[at].rows.clone() }
+        return
+    }
+    store.set_status(table, status, true, sampled, false)?
+    rebuilding.fill_rows(container, mut store, table, held, through, now, mut unpacker)?
+    if known is .Some(at) { store.tables[table].last = extras.reads[at].last }
+}
+
+/// Gives a table its rows, each in the slot that it had, and their cells.
+priv fn Rebuilding.fill_rows(rebuilding: Rebuilding, container: record.file.Container, mut store: record.columnar.store.Store, table: u64, held: u64, hour: i32, numbers: Map<record.file.Key, u32>, mut unpacker: record.file.Unpacker) needs { record.write.Writing } fails { record.file.Refused, record.Invalid } {
+    let keys = keys_of(container, rebuilding.directory.tables[held], mut unpacker)?
+    let alive = cells_at(container, rebuilding.directory, held, .Alive, hour, mut unpacker)?
+    let slots = cells_at(container, rebuilding.directory, held, .Slot, hour, mut unpacker)?
+    store.open(table)
+    let live: Vec<(u32, u32)> = []
+    for row in 0..std.num.min(keys.len(), alive.len()) {
+        if alive.state(row) != .Value { continue }
+        if slots.state(row) != .Value { fail record.file.inconsistent("table $table holds a live row without its slot") }
+        if slots.numbers[row] < 0 || slots.numbers[row] > std.u32.MAX.to_i64() { fail record.file.inconsistent("table $table holds a row slot past 32 bits") }
+        let slot = slots.numbers[row].to_u32()
+        store.insert_at(table, slot, uint.U128.from_halves(keys[row].high, keys[row].low))?
+        live.push((row.to_u32(), slot))
+    }
+    for column in 0..store.tables[table].shape.kinds.len() {
+        let cells = cells_at(container, rebuilding.directory, held, .Value(column.to_u16()), hour, mut unpacker)?
+        let kind = store.tables[table].shape.kinds[column]
+        for (row, slot) in live {
+            let at = row.to_u64()
+            if kind == .Bytes && cells.state(at) == .Value {
+                let id = if numbers.get_cloned(text_key(table, column.to_u16(), row)) is .Some(id) { id } else { rebuilding.number_of(cells.bytes(at))? }
+                store.write(table, slot, column, .Text(id))?
+                continue
+            }
+            let value: record.columnar.table.Value = match cells.state(at) {
+                .Value => if cells.kind == .Bytes { .List(cells.bytes(at)) } else { .Number(cells.numbers[at]) }
+                .Missing => .Missing
+                .Unrecorded | .Absent => .Unrecorded
+            }
+            store.write(table, slot, column, value)?
+        }
+    }
+    if store.tables[table].status.is_truncated() {
+        let read = cells_at(container, rebuilding.directory, held, .Read, hour, mut unpacker)?
+        let seen: Vec<u32> = [slot for (row, slot) in live if read.state(row.to_u64()) == .Value && read.numbers[row.to_u64()] == 1]
+        seen.sort_unstable()
+        store.read_rows(table, seen)?
+    }
+}

@@ -12,6 +12,8 @@ pub enum NotWritten {
     Unpacked { why: str }
     /// Whoever writes broke a rule, such as an hour that doesn't follow the one before.
     Misused { why: str }
+    /// The recording was begun by a build that records this table with other columns.
+    OtherTable { table: str }
     /// Somebody asked to stop.
     Stopped
 }
@@ -23,6 +25,7 @@ pub fn NotWritten.text(refused: NotWritten) -> str {
         .TooLong => "a recording section of 4 GiB or more"
         .Unpacked { why } => why.clone()
         .Misused { why } => why.clone()
+        .OtherTable { table } => "This recording was made by a BattlePlan that records its tables differently, so this one cannot continue it: it records $table with other columns than this build does"
         .Stopped => "tightening the recording was stopped"
     }
 }

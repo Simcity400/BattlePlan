@@ -82,28 +82,14 @@ fn Writer.copy_beside(mut writer: Writer, container: record.file.Container, mut 
     }
     let entry = container.named(RESUME_NAME, mut unpacker) catch { why => fail .Held(why) }
     if entry is .Some(raw) {
-        let closed = closed_entry(raw) catch { why => fail .Held(why) }
-        writer.put_named(RESUME_NAME, closed)?
+        let held = record.write.hours.ResumeEntry.decode(raw) catch { why => fail .Held(why) }
+        writer.put_named(RESUME_NAME, record.write.hours.ResumeEntry.closed(held.caller).encode())?
     }
     for held in container.root.named {
         if [RECORDS_NAME, RESUME_NAME, SETTLED_NAME, BEGUN_NAME, TIGHT_NAME].any({ name => held.name == name }) { continue }
         let extent = writer.copy_section(container, held.extent, mut unpacker)?
         writer.name(held.name, extent)
     }
-}
-
-/// The recorder's entry for going on, with its own state and without a run that goes on.
-priv fn closed_entry(raw: [u8]) -> Vec<u8> fails { record.file.Refused } {
-    let state = record.file.state_in(record.file.open_section(.Named, raw)?)?
-    let own = raw[raw.len() - state.remaining()..]
-    let out = std.bytes.Bytes.with_capacity(29 + own.len())
-    out.push_u32_le(1)
-    push_flag(mut out, false)
-    out.push_u64_le(0)
-    out.push_u64_le(0)
-    out.push_u64_le(own.len())
-    out.push_bytes(own)
-    out.into_vec()
 }
 
 /// Copies a section as it is stored. One that builds on another gets to stand on its own.

@@ -1,0 +1,71 @@
+/// Compactions that go on beside the hours. After a commit the recorder asks for the next one, lays it out on a thread of its own
+/// with `record.write.lay_out`, and brings the image to the next commit.
+namespace record.write.hours
+
+pub struct Compactions {
+    /// How many hours are written from one to the next. 0 for none at all.
+    hours: u64
+    /// The most bytes of pieces that the next one may have to take up again.
+    budget: u64
+    /// The bytes before this place never move.
+    floor: u64
+    groups: record.write.Grouping
+    /// The recording's own file.
+    pub path: str
+    /// The revision and the length of the file when the last one began, until a commit names it.
+    begun: Option<(u64, u64)>
+    /// What became of the ones that ended, for the recorder's log.
+    pub ended: Vec<record.write.CompactionEnd>
+}
+
+pub fn Compactions.of(path: str, hours: u64, budget: u64, floor: u64, groups: record.write.Grouping) -> Compactions { Compactions { hours, budget, floor, groups, path: path.clone(), begun: .None, ended: [] } }
+
+/// How a compaction beside the hours is laid out.
+pub fn Compactions.manner(compactions: Compactions) -> record.write.Manner { record.write.Manner { ends: false, groups: compactions.groups, budget: compactions.budget } }
+
+/// Comes after every commit. `laid` is the image of the compaction that the last call returned, if it was laid out: otherwise it is
+/// done here. Returns the next one when it is time for it.
+pub fn Compactions.after_commit(mut compactions: Compactions, mut writer: HourWriter, move laid: Option<record.write.Image>) -> Option<record.write.Begun> needs { record.write.Writing } fails { record.write.NotWritten } {
+    compactions.begun = .None
+    if compactions.hours == 0 || !writer.file.is_at_rest() { return .None }
+    if writer.file.begun()? is .Some(begun) {
+        compactions.install(mut writer, begun, laid)?
+        return .None
+    }
+    if !writer.file.is_compaction_due(compactions.hours)? { return .None }
+    let .Some(begun) = writer.file.begin_compaction(compactions.floor, false)? else { return .None }
+    compactions.begun = .Some((writer.file.revision(), writer.file.len()))
+    writer.file.note_begun(begun)?
+    .Some(begun)
+}
+
+priv fn Compactions.install(mut compactions: Compactions, mut writer: HourWriter, begun: record.write.Begun, move laid: Option<record.write.Image>) needs { record.write.Writing } fails { record.write.NotWritten } {
+    if begun.from < compactions.floor {
+        writer.file.forget_begun()
+        return compactions.ended.push(.Dropped)
+    }
+    let image: Result<record.write.Image, record.write.NotWritten> = if laid is .Some(image) { .Ok(image) } else { try writer.file.lay_out_here(compactions.path, begun, compactions.manner()) }
+    match move image {
+        .Ok(made) => compactions.ended.push(writer.file.compact(made, compactions.floor)?)
+        .Err(why) => {
+            writer.file.forget_begun()
+            compactions.ended.push(.Failed { why: why.text() })
+        }
+    }
+    writer.rebase()
+}
+
+/// Finishes what a recorder before this one left half moved, after a recording was taken up.
+pub fn Compactions.take_up(mut compactions: Compactions, mut writer: HourWriter) needs { record.write.Writing } fails { record.write.NotWritten } {
+    if writer.file.settle(compactions.floor)? { compactions.ended.push(.Installed { length: writer.file.len(), is_settled: true }) }
+    writer.rebase()
+}
+
+/// Lays the end of the recording out for good, once its last run has ended.
+pub fn Compactions.end(mut compactions: Compactions, mut writer: HourWriter) needs { record.write.Writing } fails { record.write.NotWritten } {
+    if compactions.begun is .Some((revision, length)) && revision == writer.file.revision() { writer.file.take_back_begun(length)? }
+    compactions.begun = .None
+    if compactions.hours == 0 || !writer.file.is_at_rest() { return }
+    for ended in writer.file.compact_end(compactions.path, compactions.groups, compactions.budget, compactions.floor)? { compactions.ended.push(ended) }
+    writer.rebase()
+}

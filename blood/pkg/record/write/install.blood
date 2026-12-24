@@ -29,6 +29,12 @@ pub fn Writer.note_begun(mut writer: Writer, begun: Begun) needs { Writing } fai
 
 pub fn Writer.forget_begun(mut writer: Writer) { writer.named.retain { held => held.name != BEGUN_NAME } }
 
+/// Gives a compaction up that no commit names yet. The file was `length` bytes long before it was noted.
+pub fn Writer.take_back_begun(mut writer: Writer, length: u64) needs { Writing } fails { NotWritten } {
+    writer.forget_begun()
+    if writer.len() > length { writer.file.cut(length)? }
+}
+
 /// How many hours the recording has.
 pub fn Writer.hours(writer: Writer) -> u64 {
     let runs = writer.finished.clone()

@@ -89,7 +89,7 @@ priv fn Laying.lay_run(mut laying: Laying, container: record.file.Container, mov
     let first = directory.first
     let rest: Role = if ended { .Final } else { .Block }
     for number in 0..directory.tables.len() {
-        let recovers = !ended && is_recovery(container.root, directory.tables[number].table)
+        let recovers = !ended && is_recovery(container.root.forms, directory.tables[number].table)
         let roles = if recovers { Roles { closed: .Tail, open: .Tail, short: .Tail, rest: .Tail } } else if ended { Roles { closed: .Final, open: .Final, short: .Final, rest: .Final } } else { Roles { closed: .Final, open: .Piece, short: .Log, rest: .Block } }
         let place = RowsPlace { table: number, ended, recovers, roles }
         if directory.tables[number].shape == .Log {
@@ -117,14 +117,13 @@ priv fn Laying.lay_run(mut laying: Laying, container: record.file.Container, mov
     directory
 }
 
-priv fn is_recovery(root: record.file.Root, table: record.file.TableId) -> bool {
+priv fn is_recovery(forms: [record.file.Form], table: record.file.TableId) -> bool {
     let .Carry(form) = table else { return false }
-    if form.to_u64() >= root.forms.len() { return false }
-    for name in RECOVERY_FORMS {
-        if root.forms[form.to_u64()].name == name { return true }
-    }
-    false
+    form.to_u64() < forms.len() && RECOVERY_FORMS.any({ name => forms[form.to_u64()].name == name })
 }
+
+/// The numbers of the run's tables that only a recorder needs that goes on with it.
+fn OpenRun.recovery_tables(run: OpenRun, forms: [record.file.Form]) -> Vec<u32> { [at.to_u32() for at in 0..run.directory.tables.len() if is_recovery(forms, run.directory.tables[at].table)] }
 
 /// Takes the links of a chain over, oldest first, each with the new place of the one before.
 priv fn Laying.lay_chain(mut laying: Laying, container: record.file.Container, chain: record.file.NamedExtent, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {

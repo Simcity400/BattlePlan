@@ -1,0 +1,479 @@
+/// Fills the recorder's store hour by hour as a script says and writes the recording from it. The Rust side (blood/parity/R4/hours.rs)
+/// makes the scripts and does the same with the Rust app's store and writer: both must write the same file, say the same of
+/// every hour and hold the same after a recording was taken up again.
+namespace parity_r4
+
+const KINDS: [record.rows.Kind; 17] = [
+    .U8, .I8, .U16, .I16, .U32, .I32, .U64, .I64, .Bool, .OptionalI32, .OptionalU32, .OptionalI64, .OptionalU64, .Bytes, .U32List, .U64List, .Opaque
+]
+
+/// What a script says of its tables.
+struct Asked {
+    rules: record.write.CloseRules
+    cadence: record.write.hours.Cadence
+    /// How many hours lie between two compactions, and how many bytes of pieces one may leave.
+    every: u64
+    budget: u64
+    recorded: Vec<record.write.hours.Recorded>
+    shapes: Vec<record.columnar.store.TableShape>
+}
+
+priv fn Script.asked(mut script: Script) -> Asked {
+    let rules = record.write.CloseRules { hourly: script.rule(), daily: script.rule(), rare: script.rule() }
+    let cadence = record.write.hours.Cadence { hours: script.num().to_i32(), bytes: script.num() }
+    let asked = Asked { rules, cadence, every: script.num(), budget: script.num(), recorded: [], shapes: [] }
+    for store in 0..script.num() {
+        let table: record.file.TableId = .Recorded(script.num().to_u16())
+        let is_log = script.flag()
+        let tag = script.u8()
+        let slot = script.num().to_u32()
+        let refresh: record.file.Refresh = match tag { 0 => .Hourly, 1 => .Daily { slot }, 2 => .Sliced, _ => .Static }
+        let capture: record.file.CaptureMode = if script.flag() { .Map } else { .Full }
+        let keeps_last = script.flag()
+        let kinds: Vec<record.rows.Kind> = []
+        for _ in 0..script.num() { kinds.push(KINDS[script.u8().to_u64()]) }
+        asked.recorded.push(record.write.hours.Recorded.of(store, table, kinds, is_log, refresh, capture))
+        asked.shapes.push(record.columnar.store.TableShape { name: "table $store", columns: [], kinds, is_log, keeps_last, freezes: true })
+    }
+    asked
+}
+
+/// A cell of a script: 0 a number, 1 bytes, 2 missing, 3 unrecorded, 4 not written at all.
+priv struct RawCell {
+    tag: u8
+    number: i64
+    from: u64
+    to: u64
+}
+
+priv fn Script.raw_cell(mut script: Script) -> RawCell {
+    let cell = RawCell { tag: script.u8(), number: 0, from: 0, to: 0 }
+    if cell.tag == 0 { cell.number = script.int() }
+    if cell.tag == 1 {
+        let length = script.num()
+        cell.from = script.at
+        script.at += length
+        cell.to = script.at
+    }
+    cell
+}
+
+priv fn value_of(kind: record.rows.Kind, cell: RawCell, bytes: [u8]) -> record.columnar.table.Value from { bytes } {
+    if cell.tag == 2 { return .Missing }
+    if cell.tag > 2 { return .Unrecorded }
+    if kind == .Bytes { return .Text(cell.number.to_u32()) }
+    if kind.is_number() { .Number(cell.number) } else { .List(bytes[cell.from..cell.to]) }
+}
+
+/// Where the replay of a script stands.
+priv struct Stage {
+    store: record.columnar.store.Store
+    beside: record.write.hours.Compactions
+    begun: Option<record.write.Begun>
+    hour: i32
+    pins: Vec<(u32, Vec<u8>)>
+    /// The first part is written by a recorder with tables of its own, which only the Rust side has.
+    is_foreign: bool
+    parts: u64
+}
+
+priv fn wrong(why: record.Invalid) -> record.write.NotWritten { .Misused { why: why.why.clone() } }
+
+/// Replays one script. False when it holds nothing for this side.
+priv fn play_hours(script_path: str, path: str, part: str, mut out: std.bytes.Bytes) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let bytes = std.sys.Fs.read(script_path) catch { error => fail .File(error) }
+    let script = Script { bytes, at: 0 }
+    let asked = script.asked()
+    let _ = try std.sys.Fs.remove(path)
+    let stage = Stage { store: record.columnar.store.Store.new(asked.shapes), beside: asked.beside(path), begun: .None, hour: 0, pins: [], is_foreign: script.bytes[script.at] == 15, parts: 0 }
+    let is_new = true
+    let is_done = false
+    while !is_done {
+        is_done = hours_stretch(mut script, asked, path, part, is_new, mut stage, mut out)?
+        is_new = false
+    }
+    dump(mut stage.store, mut out)
+    !stage.is_foreign
+}
+
+priv fn Asked.beside(asked: Asked, path: str) -> record.write.hours.Compactions { record.write.hours.Compactions.of(path, asked.every, asked.budget, 0, .ByTable) }
+
+/// Goes on until the recording is to be taken up again. True at the script's end.
+priv fn hours_stretch(mut script: Script, asked: Asked, path: str, part: str, is_new: bool, mut stage: Stage, mut out: std.bytes.Bytes) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let writer = if is_new {
+        let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+        record.write.hours.HourWriter.create(move fd, asked.rules, asked.cadence, asked.recorded.clone())?
+    } else { again(asked, path, mut stage, mut out)? }
+    defer writer.close()
+    while script.at < script.bytes.len() {
+        let op = script.u8()
+        if op == 13 {
+            if script.u8() == 2 {
+                stage.parts += 1
+                stage.is_foreign = false
+                out = std.bytes.Bytes.new()
+                let bytes = std.sys.Fs.read("$part${stage.parts}") catch { error => fail .File(error) }
+                std.sys.Fs.write(path, bytes) catch { error => fail .File(error) }
+            }
+            return false
+        }
+        hours_act(op, mut script, asked, mut writer, mut stage, mut out)?
+    }
+    true
+}
+
+/// Takes the recording up again with a store of its own.
+priv fn again(asked: Asked, path: str, mut stage: Stage, mut out: std.bytes.Bytes) -> record.write.hours.HourWriter needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let opened = try record.file.Container.open(path, .Today)
+    let container = match move opened {
+        .Ok(container) => move container
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Held(why)
+        }
+    }
+    let number = container.revision().number
+    let resumed = try record.write.hours.HourWriter.resume(move fd, container, asked.rules, asked.cadence, asked.recorded.clone())
+    container.close()
+    let writer = (move resumed)?
+    out.push_str("taken up $number caller ${writer.found.len()}\n")
+    stage.beside = asked.beside(path)
+    stage.begun = .None
+    let done = try taken_up(asked, path, mut writer, mut stage, mut out)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer
+}
+
+priv fn taken_up(asked: Asked, path: str, mut writer: record.write.hours.HourWriter, mut stage: Stage, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+    stage.beside.take_up(mut writer)?
+    tell(mut stage.beside, mut out)
+    if writer.open() is .None { return }
+    stage.store = record.columnar.store.Store.new(asked.shapes)
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    let pins = stage.pins.clone()
+    let rebuilt = try writer.rebuild(container, mut stage.store) { mut store => { for (id, text) in pins { let _ = try store.strings.pin(id, text) } } }
+    container.close()
+    match (move rebuilt)? {
+        .GoesOn => {
+            dump(mut stage.store, mut out)
+            stage.begun = stage.beside.after_commit(mut writer, .None)?
+            tell(mut stage.beside, mut out)
+        }
+        .Retires => out.push_str("retires\n")
+    }
+}
+
+priv fn tell(mut beside: record.write.hours.Compactions, mut out: std.bytes.Bytes) {
+    for ended in beside.ended { out.push_str("${ended.text()}\n") }
+    beside.ended = []
+}
+
+priv fn Script.store_table(mut script: Script, asked: Asked) -> u64 {
+    let table = script.num()
+    assert table < asked.shapes.len()
+    table
+}
+
+/// Finds the slot of a key.
+priv fn slot_of(store: record.columnar.store.Store, table: u64, key: record.file.Key) -> u32 { store.rows(table).find(uint.U128.from_halves(key.high, key.low)).to_u32() }
+
+priv fn hours_act(op: u8, mut script: Script, asked: Asked, mut writer: record.write.hours.HourWriter, mut stage: Stage, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+    match op {
+        1 => {
+            let run = script.num().to_u32()
+            let branch = script.num()
+            stage.hour = script.int().to_i32()
+            stage.pins = []
+            writer.begin_run(run, branch, record.file.RunStart { first: stage.hour, branch: .Some(branch), ..record.file.RunStart.nowhere() })?
+            stage.store.begin_run(stage.hour)
+        }
+        10 => {
+            for table in 0..asked.shapes.len() { if asked.shapes[table].keeps_last { stage.store.tables[table].note_last(true) } }
+            stage.store.end_hour() catch { why => fail wrong(why) }
+            writer.hour(mut stage.store, stage.hour)?
+            out.push_str(if writer.is_due() { "hour ${stage.hour} due 1\n" } else { "hour ${stage.hour} due 0\n" })
+            stage.hour += 1
+        }
+        11 => {
+            writer.commit(stage.store, script.blob())?
+            // The Rust side lays an image out on another thread and waits for it here.
+            let image: Option<record.write.Image> = if stage.begun is .Some(begun) { .Some(writer.file.lay_out_here(stage.beside.path, begun, stage.beside.manner())?) } else { .None }
+            stage.begun = stage.beside.after_commit(mut writer, image)?
+            tell(mut stage.beside, mut out)
+        }
+        12 => {
+            writer.finish_run(script.blob())?
+            stage.beside.end(mut writer)?
+            stage.begun = .None
+            tell(mut stage.beside, mut out)
+        }
+        14 => {
+            let id = script.num().to_u32()
+            let text = script.blob().to_vec()
+            stage.store.strings.pin(id, text) catch { why => fail wrong(why) }
+            stage.pins.push((id, text))
+        }
+        15 => ()
+        _ => fill(op, mut script, asked, mut stage) catch { why => fail wrong(why) }
+    }
+}
+
+/// The steps that fill the store.
+priv fn fill(op: u8, mut script: Script, asked: Asked, mut stage: Stage) needs { record.write.Writing } fails { record.Invalid } {
+    match op {
+        2 => {
+            let texts: Vec<Vec<u8>> = []
+            for _ in 0..script.num() { texts.push(script.blob().to_vec()) }
+            let appends: Vec<[u8]> = [text.view_of() for text in texts]
+            stage.store.begin_hour(stage.hour, appends)?
+        }
+        3 => {
+            let table = script.store_table(asked)
+            let tag = script.u8()
+            let value = script.num().to_u32()
+            let status: record.columnar.section.Status = match tag { 0 => .NotRecorded, 1 => .Complete, 2 => .Truncated { missing: value }, _ => .Unavailable { reason: value } }
+            let was_read = script.flag()
+            let sampled: Option<i32> = if was_read { .Some(stage.hour) } else { stage.store.tables[table].sampled }
+            stage.store.set_status(table, status, was_read, sampled, script.flag())?
+        }
+        4 => {
+            let table = script.store_table(asked)
+            let given = script.num()
+            let key = script.key()
+            let wide = uint.U128.from_halves(key.high, key.low)
+            stage.store.open(table)
+            let slot = if given == 0 { stage.store.insert(table, wide)? } else { given.to_u32() - 1 }
+            if given > 0 { stage.store.insert_at(table, slot, wide)? }
+            for column in 0..asked.shapes[table].kinds.len() {
+                let cell = script.raw_cell()
+                if cell.tag != 4 { stage.store.write(table, slot, column, value_of(asked.shapes[table].kinds[column], cell, script.bytes))? }
+            }
+        }
+        5 => {
+            let table = script.store_table(asked)
+            let key = script.key()
+            let column = script.num()
+            let cell = script.raw_cell()
+            stage.store.open(table)
+            let slot = slot_of(stage.store, table, key)
+            stage.store.write(table, slot, column, value_of(asked.shapes[table].kinds[column], cell, script.bytes))?
+        }
+        6 => {
+            let table = script.store_table(asked)
+            let key = script.key()
+            stage.store.open(table)
+            let slot = slot_of(stage.store, table, key)
+            stage.store.delete(table, slot)?
+        }
+        7 => {
+            let table = script.store_table(asked)
+            stage.store.open(table)
+            let slots: Vec<u32> = []
+            for _ in 0..script.num() { slots.push(slot_of(stage.store, table, script.key())) }
+            slots.sort_unstable()
+            stage.store.read_rows(table, slots)?
+        }
+        8 => {
+            let table = script.store_table(asked)
+            let key = script.key()
+            let cells: Vec<RawCell> = []
+            for _ in 0..asked.shapes[table].kinds.len() { cells.push(script.raw_cell()) }
+            stage.store.open(table)
+            append(mut stage.store, table, key, asked.shapes[table].kinds, cells, script.bytes)?
+        }
+        9 => {
+            let table = script.store_table(asked)
+            let first = script.num()
+            stage.store.open(table)
+            stage.store.forget(table, first, script.num())?
+        }
+        _ => fail record.Invalid { why: "the script holds a step $op that nobody knows" }
+    }
+}
+
+priv fn append(mut store: record.columnar.store.Store, table: u64, key: record.file.Key, kinds: [record.rows.Kind], cells: [RawCell], bytes: [u8]) fails { record.Invalid } {
+    let values: Vec<record.columnar.table.Value> = Vec.with_capacity(kinds.len())
+    for column in 0..kinds.len() { values.push(value_of(kinds[column], cells[column], bytes)) }
+    let _ = store.append(table, uint.U128.from_halves(key.high, key.low), values)?
+}
+
+priv fn hour_text(hour: Option<i32>) -> str { if hour is .Some(at) { "$at" } else { "-" } }
+
+priv fn hex_text(number: u64) -> str {
+    let text = std.bytes.Bytes.new()
+    let digits: u64 = 1
+    while digits < 16 && number >> (digits * 4) != 0 { digits += 1 }
+    for at in 0..digits { text.push_byte(b"0123456789abcdef"[number >> ((digits - 1 - at) * 4) & 15]) }
+    text.to_str() ?? ""
+}
+
+/// As Rust prints a list.
+priv fn push_list(mut text: std.bytes.Bytes, items: [u64]) {
+    text.push_str("[")
+    for i in 0..items.len() { text.push_str(if i == 0 { "${items[i]}" } else { ", ${items[i]}" }) }
+    text.push_str("]")
+}
+
+priv fn fnv(bytes: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3) }
+    hash
+}
+
+/// A line for each table of the store, with a digest of all that it holds.
+fn dump(mut store: record.columnar.store.Store, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    for table in 0..store.tables.len() {
+        store.thaw(table)
+        let text = table_dump(store, table)
+        out.push_str("table $table ${hex_text(fnv(text.view_of()))} ${text.len()}\n")
+    }
+}
+
+priv fn table_dump(store: record.columnar.store.Store, table: u64) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.new()
+    text.push_str(match store.tables[table].status {
+        .NotRecorded => "none"
+        .Complete => "complete"
+        .Truncated { missing } => "part-$missing"
+        .Unavailable { reason } => "refused-$reason"
+    })
+    text.push_str(" at ${hour_text(store.tables[table].sampled)} last ")
+    text.push_str(match store.tables[table].last {
+        .Never => "never"
+        .Read { hour } => "read-${hour_text(hour)}"
+        .Apart { hour, sampled } => "apart-${hour_text(hour)}-${hour_text(sampled)}"
+    })
+    if store.tables[table].shape.is_log {
+        text.push_str(" count ${store.tables[table].count} listed ")
+        let rows: Vec<u64> = []
+        let row = store.tables[table].listed.next(0)
+        while row != record.columnar.table.NONE {
+            rows.push(row)
+            row = store.tables[table].listed.next(row + 1)
+        }
+        push_list(mut text, rows)
+        return text
+    }
+    text.push_str(" view ")
+    let view: Vec<u64> = if store.tables[table].view() is .Some(slots) { [slot.to_u64() for slot in slots] } else { [] }
+    push_list(mut text, view)
+    let slot = store.rows(table).next(0)
+    while slot != record.columnar.table.NONE {
+        let key = store.rows(table).key(slot)
+        text.push_str("\n$slot ")
+        text.push_str(if key.high_u64() == 0 { hex_text(key.low_u64()) } else { "${hex_text(key.high_u64())}${pad16(hex_text(key.low_u64()))}" })
+        for column in 0..store.tables[table].shape.kinds.len() {
+            match store.rows(table).value(slot, column) {
+                .Unrecorded => text.push_str(" ?")
+                .Missing => text.push_str(" -")
+                .Number(number) => text.push_str(" $number")
+                .Text(id) => text.push_str(" #$id")
+                .List(bytes) => {
+                    text.push_str(" ")
+                    let items: Vec<u64> = [byte.to_u64() for byte in bytes]
+                    push_list(mut text, items)
+                }
+            }
+        }
+        slot = store.rows(table).next(slot + 1)
+    }
+    text
+}
+
+priv fn pad16(text: str) -> str { "${"0000000000000000"[text.len()..]}$text" }
+
+/// The scripts are PREFIXn.hours, Rust's files PREFIXn.rust and what it said PREFIXn.trace.
+fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+    let (same, bytes, foreign) = (0u64, 0u64, 0u64)
+    for seed in from..to {
+        let path = "$prefix$seed.out"
+        let said = std.bytes.Bytes.new()
+        let played = try play_hours("$prefix$seed.hours", path, "$prefix$seed.part", mut said)
+        if played is .Err(why) {
+            out.push_str("$seed: ${why.text()}\n")
+            continue
+        }
+        if played is .Ok(false) {
+            foreign += 1
+            continue
+        }
+        let ours = std.sys.Fs.read(path) catch { error => fail Failed { message: std.text.show(error) } }
+        let rust = std.sys.Fs.read("$prefix$seed.rust") catch { error => fail Failed { message: std.text.show(error) } }
+        let trace = std.sys.Fs.read("$prefix$seed.trace") catch { error => fail Failed { message: std.text.show(error) } }
+        if ours == rust && said.view_of() == trace {
+            same += 1
+            bytes += ours.len()
+            let _ = try std.sys.Fs.remove(path)
+            continue
+        }
+        let at: u64 = 0
+        while at < ours.len() && at < rust.len() && ours[at] == rust[at] { at += 1 }
+        out.push_str("$seed: differs at $at, ${ours.len()} bytes and ${rust.len()} from Rust; ${first_line_apart(said.view_of(), trace)}\n")
+    }
+    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $foreign for the Rust side alone\n")
+    if same + foreign == to - from { 0 } else { 1 }
+}
+
+priv fn first_line_apart(ours: [u8], rust: [u8]) -> str {
+    let at: u64 = 0
+    while at < ours.len() && at < rust.len() && ours[at] == rust[at] { at += 1 }
+    if at == ours.len() && at == rust.len() { return "both said the same" }
+    "ours says '${line_of(ours, at)}' and Rust '${line_of(rust, at)}'"
+}
+
+priv fn line_of(text: [u8], at: u64) -> str {
+    let from = std.num.min(at, text.len())
+    while from > 0 && text[from - 1] != '\n' { from -= 1 }
+    let to = std.num.min(at, text.len())
+    while to < text.len() && text[to] != '\n' { to += 1 }
+    std.text.from_utf8_lossy(text[from..to])
+}
+
+/// Goes on with a recording that the Rust app was still writing, with every table of this build, and ends its run at once.
+fn take_up(path: str, prefix: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+    let ours = "$prefix.out"
+    let bytes = std.sys.Fs.read(path) catch { error => fail Failed { message: std.text.show(error) } }
+    std.sys.Fs.write(ours, bytes) catch { error => fail Failed { message: std.text.show(error) } }
+    let said = std.bytes.Bytes.new()
+    end_run(ours, mut said) catch { why => fail Failed { message: why.text() } }
+    let made = std.sys.Fs.read(ours) catch { error => fail Failed { message: std.text.show(error) } }
+    let rust = std.sys.Fs.read("$prefix.rust") catch { error => fail Failed { message: std.text.show(error) } }
+    let trace = std.sys.Fs.read("$prefix.trace") catch { error => fail Failed { message: std.text.show(error) } }
+    let is_same = made == rust && said.view_of() == trace
+    out.push_str("${if is_same { "the same" } else { "differs" }}: ${made.len()} bytes and ${rust.len()} from Rust; ${first_line_apart(said.view_of(), trace)}\n")
+    if is_same { 0 } else { 1 }
+}
+
+priv fn end_run(path: str, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    let done = try end_run_of(container, path, mut out)
+    container.close()
+    (move done)?
+}
+
+priv fn end_run_of(container: record.file.Container, path: str, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+    if container.root.open.is_empty() { fail .Misused { why: "no run goes on" } }
+    let unpacker = container.unpacker()
+    let read = try container.run_directory(container.root.open[0], mut unpacker)
+    unpacker.close()
+    let directory = match move read { .Ok(held) => held, .Err(why) => fail .Held(why) }
+    let is_map = directory.tables.any({ table => table.capture == .Map })
+    let recorded = record.write.hours.recorded_tables(if is_map { .Map } else { .Full })
+    let shapes: Vec<record.columnar.store.TableShape> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        shapes.push(record.columnar.store.TableShape { name: table.name(), columns: [], kinds: [column.kind for column in table.columns()], is_log: table.is_log(), keeps_last: !table.is_log(), freezes: true })
+    }
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.hours.HourWriter.resume(move fd, container, record.write.LIVE_RULES, record.write.hours.RECORDING, recorded)?
+    defer writer.close()
+    let store = record.columnar.store.Store.new(shapes)
+    let rebuilt = writer.rebuild(container, mut store) { _ => () }?
+    out.push_str(if rebuilt is .GoesOn { "goes on\n" } else { "retires\n" })
+    dump(mut store, mut out)
+    writer.finish_run(b"")?
+}

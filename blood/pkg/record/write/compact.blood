@@ -1,40 +1,70 @@
-/// A compaction in one go. A recorder that must not wait for it takes the steps apart: `begin_compaction` and `note_begun` after a
-/// commit, `lay_out` on another thread, `install` and `settle` after the next commit.
+/// Compactions of a recording that is being written. A recorder that must not wait for one takes the steps apart, as
+/// `record.write.hours.Compactions` does.
 namespace record.write
 
-/// How many hours are written between two compactions.
+/// How many hours a recorder writes from one compaction to the next.
 pub const COMPACTED_HOURS: u64 = 168
 
-/// Whether it is time for a compaction: enough hours came since the last one.
-pub fn Writer.is_compaction_due(writer: Writer) -> bool needs { Writing } fails { NotWritten } {
-    if !writer.is_at_rest() { return false }
-    let settled = writer.settled()?
-    settled.revision != writer.revision && writer.hours().saturating_sub(settled.hours) >= COMPACTED_HOURS
+/// What became of a compaction.
+pub enum CompactionEnd {
+    /// The file is this long now, unless its old end is only given back at the next one.
+    Installed { length: u64, is_settled: bool }
+    Dropped
+    Failed { why: str }
 }
 
-/// Lays out what `begun` names, installs it and moves it down. `path` is the recording's own file. False when the recording has
-/// changed too much since then; the next compaction takes it up.
-pub fn Writer.compact(mut writer: Writer, path: str, begun: Begun, manner: Manner, floor: u64) -> bool needs { Writing } fails { NotWritten } {
+pub fn CompactionEnd.text(ended: CompactionEnd) -> str {
+    match ended {
+        .Installed { length, is_settled } => if is_settled { "compacted while recording: $length bytes" } else { "compacted while recording: $length bytes, its old tail is given back at the next compaction" }
+        .Dropped => "a compaction was dropped: the recording changed shape while it was laid out; the next one takes it up"
+        .Failed { why } => "a compaction failed ($why); the recording is left as it was and the next one tries again"
+    }
+}
+
+/// Whether it is time for a compaction: so many hours came since the last one.
+pub fn Writer.is_compaction_due(writer: Writer, hours: u64) -> bool needs { Writing } fails { NotWritten } {
+    if !writer.is_at_rest() { return false }
+    let settled = writer.settled()?
+    settled.revision != writer.revision && writer.hours().saturating_sub(settled.hours) >= hours
+}
+
+/// Whether everything lies as the last compaction of a session leaves it.
+priv fn Writer.is_laid_out(writer: Writer) -> bool needs { Writing } fails { NotWritten } {
+    let settled = writer.settled()?
+    settled.moving is .None && settled.revision == writer.revision && settled.hours == writer.hours()
+}
+
+/// Lays out what `begun` names while everybody waits. `path` is the recording's own file.
+pub fn Writer.lay_out_here(mut writer: Writer, path: str, begun: Begun, manner: Manner) -> Image needs { Writing } fails { NotWritten } {
     writer.file.flush()?
     let container = record.file.Container.open_until(path, begun.length) catch { why => fail .Held(why) }
     let laid = try lay_out(container, begun, manner) { => true }
     container.close()
-    if !writer.install((move laid)?)? {
-        writer.forget_begun()
-        return false
-    }
-    let _ = writer.settle(floor)?
-    true
+    (move laid)?
 }
 
-/// Lays the end of a recording out for good, once the session is over and everything is committed.
-pub fn Writer.compact_end(mut writer: Writer, path: str, groups: Grouping, floor: u64) needs { Writing } fails { NotWritten } {
-    let _ = writer.settle(floor)?
-    // The first round may find no room to move its image down, and the second one makes it.
-    for _ in 0..2u64 {
-        let settled = writer.settled()?
-        if settled.moving is .None && settled.revision == writer.revision && settled.hours == writer.hours() { return }
-        let .Some(begun) = writer.begin_compaction(floor, true)? else { return }
-        let _ = writer.compact(path, begun, Manner { ends: true, groups, budget: PIECES }, floor)?
+/// Installs an image and moves it down, or gives it up when the recording has changed too much since it began.
+pub fn Writer.compact(mut writer: Writer, move image: Image, floor: u64) -> CompactionEnd needs { Writing } fails { NotWritten } {
+    if !writer.install(image)? {
+        writer.forget_begun()
+        return .Dropped
     }
+    let is_settled = writer.settle(floor)?
+    .Installed { length: writer.len(), is_settled }
+}
+
+/// Lays the end of a recording out for good, once the session is over and everything is committed. One that had begun is given up.
+pub fn Writer.compact_end(mut writer: Writer, path: str, groups: Grouping, budget: u64, floor: u64) -> Vec<CompactionEnd> needs { Writing } fails { NotWritten } {
+    let ended: Vec<CompactionEnd> = []
+    let had_begun = writer.begun()? is .Some(_)
+    if had_begun { writer.forget_begun() }
+    if writer.settle(floor)? { ended.push(.Installed { length: writer.len(), is_settled: true }) }
+    // The first round may find no room to move its image down, and the second one makes it.
+    for round in 0..2u64 {
+        if (round > 0 || !had_begun) && writer.is_laid_out()? { break }
+        let .Some(begun) = writer.begin_compaction(floor, true)? else { break }
+        let image = writer.lay_out_here(path, begun, Manner { ends: true, groups, budget })?
+        ended.push(writer.compact(image, floor)?)
+    }
+    ended
 }
