@@ -1,0 +1,159 @@
+/// Draws laid out flows. Each node and each ribbon is a part of its own, on a slot that goes to its new place; heads and
+/// legend are two more.
+namespace widget.flow
+
+priv fn flow_list_key() -> draw.marks.Key { draw.marks.Key.of(("flow", "list")) }
+
+priv fn feed_flow_look(cx: widget.core.Cx, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut d) }
+priv fn feed_edges(edges: draw.marks.Tween<draw.marks.BandEdges>, mut d: draw.marks.Digest) {
+    let (a, b) = (edges.from, edges.to)
+    draw.marks.Keyed.feed((a.a0, a.a1, a.b0, a.b1), mut d)
+    draw.marks.Keyed.feed((b.a0, b.a1, b.b0, b.b1), mut d)
+}
+priv fn feed_marks(marks: [Numbered], mut d: draw.marks.Digest) {
+    for own in marks {
+        d.u64(own.at)
+        match own.mark {
+            .Bar { rect, radius, ink } => draw.marks.Keyed.feed((rect.from, rect.to, radius, ink), mut d)
+            .Band { x, edges, curvature, ink } => { draw.marks.Keyed.feed((1u8, x, curvature, ink), mut d); feed_edges(edges, mut d) }
+            .Stripes { x, edges, curvature } => { draw.marks.Keyed.feed((2u8, x, curvature), mut d); feed_edges(edges, mut d) }
+            .Total { x, y, width, ink } => draw.marks.Keyed.feed((x, y, width, ink), mut d)
+            .Words { at, line, ink } => { draw.marks.Keyed.feed((3u8, at.x, at.y, ink), mut d); widget.family.feed_line(line, mut d) }
+            .Picture { rect, art, radius } => draw.marks.Keyed.feed((4u8, rect, art.handle.clone(), radius), mut d)
+            .Follow(at) => draw.marks.Keyed.feed((5u8, (at.from.x, at.from.y), (at.to.x, at.to.y)), mut d)
+            .Halt => d.u8(6)
+        }
+    }
+}
+priv fn flow_part_stamp(p: FlowPlaced, look: draw.marks.Stamp) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((look.bits, p.area, p.ring, p.rect), mut d)
+    d.u64(p.made_of.bits)
+    draw.marks.Keyed.feed((p.name.clone(), p.printed.clone(), p.spoken.clone()), mut d)
+    if p.enter is .Some(own) { draw.marks.Keyed.feed((own.from, own.tint is .Some(_)), mut d); if own.tint is .Some(c) { draw.marks.Keyed.feed((c[0], c[1], c[2]), mut d) } }
+    feed_marks(p.marks, mut d)
+    d.stamp()
+}
+
+/// The colour a mark begins with, and which marks do.
+@derive(Copy)
+priv struct Tinted { ink: draw.marks.Rgba, tint: [f32; 3] }
+/// `within`: the slot of the node or ribbon, on which bars and bands go to their new shape by themselves.
+priv fn draw_marks(marks: [Numbered], key: draw.marks.Key, within: Option<draw.marks.Key>, tinted: Option<Tinted>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let is_following = false
+    for own in marks {
+        let k = key.child(own.at)
+        let on: Option<draw.marks.Key> = if is_following { .None } else { within }
+        match own.mark {
+            .Bar { rect, radius, ink } => {
+                if on is .Some(slot) { ease(widget.core.Eased.rect(k.child("eased"), slot, rect), ink, tinted, mut out, mut moves, cx) }
+                out.moving_rect(k, rect, draw.marks.RectStyle.filled(ink).with_radius(radius))
+                if on is .Some(slot) { let _ = out.select_slot(slot) }
+            }
+            .Band { x, edges, curvature, ink } => {
+                if on is .Some(slot) { ease(widget.core.Eased.band(k.child("eased"), slot, edges), ink, tinted, mut out, mut moves, cx) }
+                out.moving_band(k, x, edges, draw.marks.BandStyle { paint: .Solid(ink), curvature })
+                if on is .Some(slot) { let _ = out.select_slot(slot) }
+            }
+            .Stripes { x, edges, curvature } => {
+                if on is .Some(slot) { let _ = moves.ease(mut out, widget.core.Eased.band(k.child("eased"), slot, edges)) }
+                out.moving_band(k, x, edges, draw.marks.BandStyle { paint: .Hatch(cx.stripes(0.0)), curvature })
+                if on is .Some(slot) { let _ = out.select_slot(slot) }
+            }
+            .Total { x, y, width, ink } => out.line(k, draw.marks.Point { x: x.0, y }, draw.marks.Point { x: x.1, y }, width, ink)
+            .Words { at, line, ink } => out.text(k, at, line, ink)
+            .Picture { rect, art, radius } => widget.core.draw_art(mut out, k, rect, art, widget.core.ArtStyle { radius }, cx)
+            .Follow(at) => if within is .Some(slot) {
+                let _ = moves.ease(mut out, widget.core.Eased.shifted(k.child("eased"), slot, at))
+                is_following = true
+            }
+            .Halt => if is_following { if within is .Some(slot) { let _ = out.select_slot(slot); is_following = false } }
+        }
+    }
+}
+/// A mark that takes the place of another one has first that one's colour.
+priv fn ease(move eased: widget.core.Eased, ink: draw.marks.Rgba, tinted: Option<Tinted>, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
+    if tinted is .Some(own) { if own.ink == ink {
+        eased.enter = .Some(eased.to.from)
+        eased.phases = .Some(widget.core.Phases { via: eased.to.from, tint: own.tint, tint_first: true, first: cx.tokens.motion.layout, second: cx.tokens.motion.instant })
+    } }
+    let _ = moves.ease(mut out, eased)
+}
+
+/// Lays out and draws the body of `w`. `given.data` is `flow.picture()`.
+pub fn build_flow(mut w: widget.core.Widget, given: widget.core.WidgetGiven, mut flow: Given, mut laid: Option<Layout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    w.build(given, mut laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_flow(flow, room, move before, look) }
+    }, { out, moves, _, l, _, look => draw_flow(flow, l, mut out, mut moves, look) })
+    if laid is .Some(own) { flow.order = own.order.clone() }
+}
+pub fn draw_flow(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { draw_flow_body(given, l, mut out, mut moves, cx) }
+    widget.core.Due {}
+}
+priv fn draw_flow_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let spec = given.now.spec
+    let is_empty = l.plan.entries.is_empty()
+    if is_empty && (l.legend is .None || spec.hidden.is_empty()) {
+        moves.show_hour(mut out, given.now.hour)
+        widget.core.draw_nothing(mut out, mut moves.pulses, .Some(value.body.Empty { label: spec.none.clone() }), false, widget.core.StateLook {}, l.body, cx)
+        return
+    }
+    let look = draw.marks.Digest.new()
+    feed_flow_look(cx, mut look)
+    if l.legend is .Some(rect) {
+        let key = draw.marks.Key.of(("flow", "legend"))
+        let d = look
+        draw.marks.Keyed.feed((rect, l.legend_at is .Side), mut d)
+        widget.family.feed_entries(l.entries, mut d)
+        out.part(key, d.stamp()) { out => widget.core.draw_legend(mut out, key.child("entries"), rect, l.entries, .None, l.legend_at, cx) }
+        let places = widget.core.legend_places(l.entries, rect, .None, l.legend_at, cx)
+        widget.family.say_entries(mut out, draw.marks.Key.of(("flow", "legend-entry")), l.entries, places, { id => Target.Legend(id.clone()).key() })
+    }
+    if is_empty { return }
+    if !l.heads.is_empty() {
+        let key = draw.marks.Key.of(("flow", "headers"))
+        let ink = cx.ink(cx.styles.flow.header_ink)
+        let d = look
+        draw.marks.Keyed.feed(ink, mut d)
+        for own in l.heads { draw.marks.Keyed.feed((own.at.x, own.at.y), mut d); widget.family.feed_line(own.line, mut d) }
+        out.part(key, d.stamp()) { out => for i in 0..l.heads.len() { out.text(key.child("marks").child(i), l.heads[i].at, l.heads[i].line, ink) } }
+    }
+    let seen = l.body.with_y(l.top, l.top + l.viewport)
+    let clip = out.clip(seen)
+    out.set_clip(clip)
+    moves.show_hour(mut out, given.now.hour)
+    let _ = out.say_in(draw.acts.Said { key: flow_list_key(), role: .List, bounds: seen, hour: .Clock }, widget.core.region_key())
+    for key in l.present { let _ = moves.members.insert(key) }
+    for p in l.links { draw_placed(p, l.top, look.stamp(), mut out, mut moves, cx) }
+    for p in l.nodes { draw_placed(p, l.top, look.stamp(), mut out, mut moves, cx) }
+    widget.core.back_to_body(mut out)
+    out.set_clip(draw.marks.ClipId.SHEET)
+}
+priv fn draw_placed(p: FlowPlaced, top: f32, look: draw.marks.Stamp, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let slot = p.group.child("slide")
+    let slide = widget.core.Slide { offset: draw.marks.Point { x: 0.0, y: top }, leave: .Some(widget.core.Leave.into_rect(p.group, collapsed(p.rect, cx), p.rect)), ..widget.core.Slide { key: slot } }
+    if p.enter is .Some(own) { slide.enter = widget.core.Slide.growing(slot, own.from, p.rect).enter }
+    if p.is_receded { slide.opacity = cx.styles.breakdown.dim_opacity * if p.is_ribbon { cx.styles.flow.unfollowed_opacity } else { 1.0 } }
+    let motion = cx.tokens.motion
+    let fades = draw.marks.Fades { enter: motion.hover.seconds(), exit: motion.hover_out.seconds() }
+    out.pace(slot, fades)
+    let _ = moves.slide(mut out, slide)
+    let lit = p.group.child("lit")
+    if !p.lit.is_empty() { widget.core.hover_slot(mut out, lit, .Some(slot), cx) }
+    moves.part(mut out, p.group, flow_part_stamp(p, look)) { out, moves =>
+        let _ = out.select_slot(slot)
+        if p.area is .Some(rect) { out.hit(p.target.key(), rect, .Named) }
+        let tinted: Option<Tinted> = .None
+        if p.enter is .Some(own) { if own.tint is .Some(tint) { if placed_ink(p) is .Some(ink) { tinted = .Some(Tinted { ink, tint }) } } }
+        let before = out.own(.Some(draw.marks.Owner { key: p.target.key() }))
+        draw_marks(p.marks, p.group.child("marks"), .Some(slot), tinted, mut out, mut moves, cx)
+        let _ = out.own(before)
+        if p.ring is .Some(rect) { widget.core.draw_focus(mut out, p.group.child("ring"), rect, cx) }
+        let _ = out.say_in(draw.acts.Said { key: p.group.child("node"), role: .ListItem, bounds: p.rect, name: p.name.clone(), value: .Some(draw.acts.SpokenValue { printed: p.printed.clone(), spoken: p.spoken.clone() }) }, flow_list_key())
+    }
+    if !p.lit.is_empty() {
+        let _ = out.select_slot(lit)
+        draw_marks(p.lit, lit.child("marks"), .None, .None, mut out, mut moves, cx)
+    }
+}

@@ -1,0 +1,478 @@
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index f8d0301..125f3bc 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -39,6 +39,7 @@ typedef enum WGPUNativeSType
+     WGPUSType_PrimitiveStateExtras = 0x0003000A,
+     /** Identifies @ref WGPUSamplerDescriptorExtras. */
+     WGPUSType_SamplerDescriptorExtras = 0x0003000B,
++    WGPUSType_PipelineDescriptorExtras = 0x0003FF01,
+     WGPUNativeSType_Force32 = 0x7FFFFFFF
+ } WGPUNativeSType;
+ 
+@@ -1241,6 +1242,44 @@ typedef struct WGPUNativeLimits
+  */
+ typedef uint64_t WGPUSubmissionIndex;
+ 
++/** A card that a virtual machine lends; webgpu.h has no word for it. */
++static const uint32_t WGPUNativeAdapterType_VirtualGPU = 5;
++
++typedef struct WGPUPipelineCacheImpl* WGPUPipelineCache WGPU_OBJECT_ATTRIBUTE;
++
++typedef struct WGPUPipelineCacheDescriptor
++{
++    WGPUChainedStruct const * nextInChain;
++    WGPUStringView label;
++    /** What @ref wgpuPipelineCacheGetData gave earlier. What the driver does not take is left out without an error. */
++    size_t dataSize;
++    WGPU_NULLABLE void const * data;
++} WGPUPipelineCacheDescriptor;
++
++/** Chained in WGPURenderPipelineDescriptor and WGPUComputePipelineDescriptor. */
++typedef struct WGPUPipelineDescriptorExtras
++{
++    WGPUChainedStruct chain;
++    WGPUPipelineCache cache;
++} WGPUPipelineDescriptorExtras;
++
++typedef struct WGPUAllocationReport
++{
++    WGPUStringView name;
++    uint64_t offset;
++    uint64_t size;
++} WGPUAllocationReport;
++
++/** The card's memory that this device holds. */
++typedef struct WGPUAllocatorReport
++{
++    uint64_t allocatedBytes;
++    /** With what lies free in blocks that were taken from the system. */
++    uint64_t reservedBytes;
++    size_t allocationCount;
++    WGPUAllocationReport const * allocations;
++} WGPUAllocatorReport;
++
+ typedef struct WGPUFault
+ {
+     /** `NoError` when nothing has failed since the last question. */
+@@ -1519,6 +1558,25 @@ extern "C"
+ 
+     void wgpuFaultFreeMembers(WGPUFault fault);
+ 
++    WGPUPipelineCache wgpuDeviceCreatePipelineCache(WGPUDevice device, WGPUPipelineCacheDescriptor const *descriptor);
++
++    /**
++     * The number of bytes the cache holds now, which are copied to `data` if `capacity` has room for all of them.
++     * 0 where the device keeps none or is lost. Pipelines that are made meanwhile add to it, so ask until they fit.
++     */
++    size_t wgpuPipelineCacheGetData(WGPUPipelineCache cache, size_t capacity, void *data);
++    void wgpuPipelineCacheAddRef(WGPUPipelineCache cache);
++    void wgpuPipelineCacheRelease(WGPUPipelineCache cache);
++
++    /** What a device of `adapter` can do with a format: the bits of wgpu_types::TextureFormatFeatureFlags, or 0. */
++    WGPUFlags wgpuDeviceGetTextureFormatFlags(WGPUDevice device, WGPUAdapter adapter, WGPUTextureFormat format);
++
++    WGPUBool wgpuAdapterIsSurfaceSupported(WGPUAdapter adapter, WGPUSurface surface);
++
++    /** False where the backend cannot say. Otherwise free the report with @ref wgpuAllocatorReportFreeMembers. */
++    WGPUBool wgpuDeviceGetAllocatorReport(WGPUDevice device, WGPUAllocatorReport *report);
++    void wgpuAllocatorReportFreeMembers(WGPUAllocatorReport report);
++
+     /**
+      * What was made and not released yet, as `2 buffer, 1 texture`. Free it with @ref wgpuStringFree.
+      * Handles of buffers, textures, views, samplers, shader modules, layouts, bind groups, pipelines, query sets and
+diff --git a/src/conv.rs b/src/conv.rs
+index 9ff8419..de399b3 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -1988,7 +1988,9 @@ pub fn map_adapter_type(device_type: wgt::DeviceType) -> native::WGPUAdapterType
+         wgt::DeviceType::Other => native::WGPUAdapterType_Unknown,
+         wgt::DeviceType::IntegratedGpu => native::WGPUAdapterType_IntegratedGPU,
+         wgt::DeviceType::DiscreteGpu => native::WGPUAdapterType_DiscreteGPU,
+-        wgt::DeviceType::VirtualGpu => native::WGPUAdapterType_CPU, // close enough?
++        wgt::DeviceType::VirtualGpu => {
++            native::WGPUNativeAdapterType_VirtualGPU as native::WGPUAdapterType
++        }
+         wgt::DeviceType::Cpu => native::WGPUAdapterType_CPU,
+     }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index 0810643..1bd40ab 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -22,7 +22,7 @@ use std::{
+ };
+ use utils::{
+     get_base_device_limits_from_adapter_limits, make_slice, str_into_string_view,
+-    string_view_into_label, string_view_into_str, texture_format_has_depth,
++    string_view_into_label, string_view_into_str,
+ };
+ use wgc::{
+     command::{bundle_ffi, ComputePass, RenderPass},
+@@ -251,6 +251,18 @@ impl Drop for WGPUQuerySetImpl {
+     }
+ }
+ 
++pub struct WGPUPipelineCacheImpl {
++    context: Arc<Context>,
++    id: id::PipelineCacheId,
++}
++impl Drop for WGPUPipelineCacheImpl {
++    fn drop(&mut self) {
++        if !thread::panicking() {
++            self.context.pipeline_cache_drop(self.id);
++        }
++    }
++}
++
+ pub struct WGPUQueueImpl {
+     queue: Arc<QueueId>,
+     error_sink: ErrorSink,
+@@ -706,6 +718,17 @@ impl WebGpuError for EmptyBinding {
+     }
+ }
+ 
++/// A pass was given a number that is no word of its kind.
++#[derive(Debug, thiserror::Error)]
++#[error("the {0} names nothing")]
++struct UnknownWord(&'static str);
++
++impl WebGpuError for UnknownWord {
++    fn webgpu_error_type(&self) -> ErrorType {
++        ErrorType::Validation
++    }
++}
++
+ fn handle_error(
+     sink: &impl Reports,
+     source: impl WebGpuError + Send + Sync + 'static,
+@@ -1000,7 +1023,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+             );
+         }
+         Err(err) => {
+-            let message = format_error("Validation Error", &err);
++            let message = err.to_string();
+             callback(
+                 native::WGPURequestDeviceStatus_Error,
+                 std::ptr::null_mut(),
+@@ -1361,6 +1384,14 @@ pub unsafe extern "C" fn wgpuCommandEncoderBeginRenderPass(
+         }
+     });
+ 
++    let unknown = |what| {
++        handle_error(
++            error_sink,
++            UnknownWord(what),
++            None,
++            "wgpuCommandEncoderBeginRenderPass",
++        )
++    };
+     let desc = wgc::command::RenderPassDescriptor {
+         label: string_view_into_label(descriptor.label),
+         color_attachments: Cow::Owned(
+@@ -1379,9 +1410,14 @@ pub unsafe extern "C" fn wgpuCommandEncoderBeginRenderPass(
+                                 color_attachment.loadOp,
+                                 conv::map_color(&color_attachment.clearValue),
+                             )
+-                            .expect("invalid load op for render pass color attachment"),
+-                            store_op: conv::map_store_op(color_attachment.storeOp)
+-                                .expect("invalid store op for render pass color attachment"),
++                            .unwrap_or_else(|| {
++                                unknown("load op");
++                                wgt::LoadOp::Load
++                            }),
++                            store_op: conv::map_store_op(color_attachment.storeOp).unwrap_or_else(|| {
++                                unknown("store op");
++                                wgt::StoreOp::Store
++                            }),
+                             depth_slice: (color_attachment.depthSlice
+                                 != native::WGPU_DEPTH_SLICE_UNDEFINED)
+                                 .then_some(color_attachment.depthSlice),
+@@ -2224,8 +2260,14 @@ pub unsafe extern "C" fn wgpuDeviceCreateComputePipeline(
+             // As the wgpu crate does.
+             zero_initialize_workgroup_memory: true,
+         },
+-        // TODO(wgpu.h)
+-        cache: None,
++        cache: match descriptor.nextInChain.as_ref() {
++            Some(chain) if chain.sType == native::WGPUSType_PipelineDescriptorExtras => {
++                let extras = &*(chain as *const native::WGPUChainedStruct)
++                    .cast::<native::WGPUPipelineDescriptorExtras>();
++                extras.cache.as_ref().map(|cache| cache.id)
++            }
++            _ => None,
++        },
+     };
+ 
+     let (compute_pipeline_id, error) =
+@@ -2434,18 +2476,11 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
+             let format = conv::map_texture_format(desc.format)
+                 .expect("invalid texture format for depth stencil state");
+ 
+-            // Validation per spec.
+-            if texture_format_has_depth(format) {
+-                if desc.depthWriteEnabled == native::WGPUOptionalBool_Undefined {
+-                    panic!("Depth write not specified for depth format")
+-                }
+-            } else if desc.depthWriteEnabled == native::WGPUOptionalBool_True {
+-                panic!("Depth write enabled for non-depth format")
+-            }
+-
+             wgt::DepthStencilState {
+                 format,
+-                depth_write_enabled: Some(desc.depthWriteEnabled == native::WGPUOptionalBool_True),
++                depth_write_enabled: (desc.depthWriteEnabled
++                    != native::WGPUOptionalBool_Undefined)
++                    .then_some(desc.depthWriteEnabled == native::WGPUOptionalBool_True),
+                 // TODO: Is validation correct if we return always for undefined depth compare?
+                 depth_compare: Some(
+                     conv::map_compare_function(desc.depthCompare)
+@@ -2516,8 +2551,14 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
+             }),
+         // TODO(wgpu.h)
+         multiview_mask: None,
+-        // TODO(wgpu.h)
+-        cache: None,
++        cache: match descriptor.nextInChain.as_ref() {
++            Some(chain) if chain.sType == native::WGPUSType_PipelineDescriptorExtras => {
++                let extras = &*(chain as *const native::WGPUChainedStruct)
++                    .cast::<native::WGPUPipelineDescriptorExtras>();
++                extras.cache.as_ref().map(|cache| cache.id)
++            }
++            _ => None,
++        },
+     };
+ 
+     let (render_pipeline_id, error) = context.device_create_render_pipeline(device_id, &desc, None);
+@@ -3082,7 +3123,7 @@ pub unsafe extern "C" fn wgpuInstanceRequestAdapter(
+             );
+         }
+         Err(err) => {
+-            let message = format_error("Validation Error", &err);
++            let message = err.to_string();
+             callback(
+                 match err {
+                     wgt::RequestAdapterError::NotFound {
+@@ -3168,6 +3209,145 @@ pub unsafe extern "C" fn wgpuPipelineLayoutRelease(pipeline_layout: native::WGPU
+     pipeline_layout.release();
+ }
+ 
++// PipelineCache methods
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceCreatePipelineCache(
++    device: native::WGPUDevice,
++    descriptor: Option<&native::WGPUPipelineCacheDescriptor>,
++) -> native::WGPUPipelineCache {
++    let device = device.as_ref().expect("invalid device");
++    let descriptor = descriptor.expect("invalid descriptor");
++    let data = make_slice(descriptor.data.cast::<u8>(), descriptor.dataSize);
++
++    let desc = wgc::pipeline::PipelineCacheDescriptor {
++        label: string_view_into_label(descriptor.label),
++        data: (!data.is_empty()).then_some(Cow::Borrowed(data)),
++        fallback: true,
++    };
++    let (id, error) = device
++        .context
++        .device_create_pipeline_cache(device.id, &desc, None);
++    if let Some(cause) = error {
++        handle_error(
++            &device.error_sink,
++            cause,
++            desc.label,
++            "wgpuDeviceCreatePipelineCache",
++        );
++    }
++
++    Handle::new(WGPUPipelineCacheImpl {
++        context: device.context.clone(),
++        id,
++    })
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuPipelineCacheGetData(
++    cache: native::WGPUPipelineCache,
++    capacity: usize,
++    data: *mut c_void,
++) -> usize {
++    let cache = cache.as_ref().expect("invalid pipeline cache");
++    let held = cache
++        .context
++        .pipeline_cache_get_data(cache.id)
++        .unwrap_or_default();
++    if !held.is_empty() && held.len() <= capacity {
++        std::ptr::copy_nonoverlapping(held.as_ptr(), data.cast::<u8>(), held.len());
++    }
++    held.len()
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuPipelineCacheAddRef(cache: native::WGPUPipelineCache) {
++    cache.keep();
++}
++#[no_mangle]
++pub unsafe extern "C" fn wgpuPipelineCacheRelease(cache: native::WGPUPipelineCache) {
++    cache.release();
++}
++
++// What a card offers
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceGetTextureFormatFlags(
++    device: native::WGPUDevice,
++    adapter: native::WGPUAdapter,
++    format: native::WGPUTextureFormat,
++) -> native::WGPUFlags {
++    let device = device.as_ref().expect("invalid device");
++    let adapter = adapter.as_ref().expect("invalid adapter");
++    let Some(format) = conv::map_texture_format(format) else {
++        return 0;
++    };
++
++    let features = device.context.device_features(device.id);
++    let format_features =
++        if features.contains(wgt::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
++            adapter
++                .context
++                .adapter_get_texture_format_features(adapter.id, format)
++        } else {
++            format.guaranteed_format_features(features)
++        };
++    format_features.flags.bits().into()
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAdapterIsSurfaceSupported(
++    adapter: native::WGPUAdapter,
++    surface: native::WGPUSurface,
++) -> native::WGPUBool {
++    let adapter = adapter.as_ref().expect("invalid adapter");
++    let surface = surface.as_ref().expect("invalid surface");
++    adapter
++        .context
++        .adapter_is_surface_supported(adapter.id, surface.id)
++        .into()
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceGetAllocatorReport(
++    device: native::WGPUDevice,
++    report: Option<&mut native::WGPUAllocatorReport>,
++) -> native::WGPUBool {
++    let device = device.as_ref().expect("invalid device");
++    let report = report.expect("invalid return pointer \"report\"");
++    let Some(held) = device.context.device_generate_allocator_report(device.id) else {
++        return false.into();
++    };
++
++    let allocations: Box<[_]> = held
++        .allocations
++        .iter()
++        .map(|allocation| native::WGPUAllocationReport {
++            name: utils::str_into_owned_string_view(&allocation.name),
++            offset: allocation.offset,
++            size: allocation.size,
++        })
++        .collect();
++    *report = native::WGPUAllocatorReport {
++        allocatedBytes: held.total_allocated_bytes,
++        reservedBytes: held.total_reserved_bytes,
++        allocationCount: allocations.len(),
++        allocations: Box::into_raw(allocations).cast(),
++    };
++    true.into()
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuAllocatorReportFreeMembers(report: native::WGPUAllocatorReport) {
++    let allocations = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
++        report.allocations.cast_mut(),
++        report.allocationCount,
++    ));
++    for allocation in &allocations {
++        utils::drop_string_view(allocation.name);
++    }
++}
++
+ // QuerySet methods
+ 
+ #[no_mangle]
+@@ -3969,10 +4149,19 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderSetIndexBuffer(
+         );
+     }
+ 
++    let Ok(index_format) = conv::map_index_format(index_format) else {
++        return handle_error(
++            &pass.error_sink,
++            UnknownWord("index format"),
++            None,
++            "wgpuRenderPassEncoderSetIndexBuffer",
++        );
++    };
++
+     match pass.context.render_pass_set_index_buffer(
+         encoder,
+         buffer_id,
+-        conv::map_index_format(index_format).expect("invalid index format"),
++        index_format,
+         offset,
+         match size {
+             0 => panic!("invalid size"),
+@@ -4359,7 +4548,7 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+             // A surface without a configuration belongs to no device that could be told.
+             log::error!("wgpuSurfaceGetCurrentTexture: the surface is not configured");
+             surface_texture.status = native::WGPUSurfaceGetCurrentTextureStatus_Error;
+-            surface_texture.texture = std::ptr::null();
++            surface_texture.texture = Handle::NULL;
+             return;
+         }
+     };
+@@ -4394,12 +4583,12 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+                     surface_id: Some(surface.id),
+                     has_surface_presented: surface.has_surface_presented.clone(),
+                 }),
+-                None => std::ptr::null_mut(),
++                None => Handle::NULL,
+             };
+         }
+         Err(cause) => {
+             surface_texture.status = native::WGPUSurfaceGetCurrentTextureStatus_Error;
+-            surface_texture.texture = std::ptr::null();
++            surface_texture.texture = Handle::NULL;
+             handle_error(
+                 &surface_data.error_sink,
+                 cause,
+diff --git a/src/places.rs b/src/places.rs
+index c7242a3..cd638a9 100644
+--- a/src/places.rs
++++ b/src/places.rs
+@@ -61,6 +61,8 @@ impl<T> fmt::Debug for Handle<T> {
+ }
+ 
+ impl<T: Object> Handle<T> {
++    pub const NULL: Self = Handle(0, PhantomData);
++
+     pub fn new(object: T) -> Self {
+         let places = T::places();
+         places.held.fetch_add(1, Ordering::Relaxed);
+diff --git a/src/utils.rs b/src/utils.rs
+index 8e487ed..f6b24c2 100644
+--- a/src/utils.rs
++++ b/src/utils.rs
+@@ -92,14 +92,6 @@ pub fn get_base_device_limits_from_adapter_limits(adapter_limits: &wgt::Limits)
+     }
+ }
+ 
+-pub fn texture_format_has_depth(format: wgt::TextureFormat) -> bool {
+-    format == wgt::TextureFormat::Depth16Unorm
+-        || format == wgt::TextureFormat::Depth24Plus
+-        || format == wgt::TextureFormat::Depth24PlusStencil8
+-        || format == wgt::TextureFormat::Depth32Float
+-        || format == wgt::TextureFormat::Depth32FloatStencil8
+-}
+-
+ /// Follow a chain of next pointers and automatically resolve them to the underlying structs.
+ ///
+ /// # Syntax:

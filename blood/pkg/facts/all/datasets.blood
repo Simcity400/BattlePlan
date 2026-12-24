@@ -251,6 +251,26 @@ pub fn Dataset.carry(dataset: Dataset) -> Carry {
     way ?? .Nothing
 }
 
+/// What a table shows in an hour that cannot be told, because the tables it rests on are not there or not whole. Which one is a
+/// dataset's stands in `ways.blood`. A page of the app shows a reason alone wherever there is one; `data read` gives the rows beside it.
+@derive(Copy, Eq)
+pub enum Untold {
+    /// The reason and no rows.
+    Reason
+    /// The rows as they were shown last, and the reason beside them.
+    RowsAndReason
+    /// The rows as they were shown last, and nothing said. Names that were known once stay known.
+    Rows
+    /// Rows whose cells say what is missing, and nothing said for the whole.
+    Cells
+}
+/// Nothing for series, histories and logs. Stops for a dataset whose name the Rust app does not have.
+pub fn Dataset.untold(dataset: Dataset) -> Option<Untold> {
+    let name = dataset.descriptor().name
+    assert way_of(name) is .Some(_)
+    untold_of(name)
+}
+
 /// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
 /// only what is its own, and a later run that goes on from it has no more.
 pub struct Entry { pub brought: Brought, pub lost: bool }
