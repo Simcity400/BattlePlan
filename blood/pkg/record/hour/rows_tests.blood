@@ -1,17 +1,19 @@
 namespace record.hour
 
-/// extremes.recording has one table, 200, with five number columns, 3,000 rows and 400 hours.
-priv fn told(schema: TableSchema, hour: i32, standings: Vec<record.file.StandingRun>) -> str needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+/// Asks for `table` in extremes.recording, whose one table has five number columns, 3,000 rows and 400 hours. It gets the number
+/// of the table `made`.
+priv fn told(table: record.tables.Table, made: record.tables.Table, hour: i32, standings: Vec<record.file.StandingRun>) -> str needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
     defer recording.close()
+    recording.runs[0].directory.tables[0].table = .Recorded(made.id())
     if standings.len() > 0 {
         recording.runs[0].directory.tables[0].standings = standings.clone()
         recording.runs[0].words = ["", "the game was loading"]
     }
     let run = recording.runs[0]
-    match rows(recording, Kept.nothing(), run, [schema.clone()], hour)[0] {
+    match rows(recording, Kept.nothing(), run, [table], hour)[0] {
         .Ok(rows) => {
             let sum: i64 = 0
             for row in rows.rows { sum = sum.wrapping_add(rows.number(4, row.to_u64())) }
@@ -21,23 +23,18 @@ priv fn told(schema: TableSchema, hour: i32, standings: Vec<record.file.Standing
     }
 }
 
-priv fn numbers(name: str, id: u16, count: u64) -> TableSchema { TableSchema { name: name.clone(), id, columns: [SchemaColumn { name: "c$i", kind: .Number } for i in 0..count] } }
-
 test "a table is read at an hour, or says in the app's words why not" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
         // The numbers of the rows add up to 4,498,500, and an even number of lowest numbers to 0.
-        assert told(numbers("Made", 200, 5), 100, [])? == "3000 rows, sum 4498500, row 7 true, row 3000 true"
-        assert told(numbers("Made", 201, 5), 100, [])? == "hour 100 Made is unavailable: Made is not in this session of the recording"
-        assert told(numbers("Made", 200, 6), 100, [])? == "hour 100 Made is unavailable: Made.c5 is not recorded and its row cannot say so"
-        assert told(numbers("Made", 200, 5), 400, [])? == "hour 400 Made is unavailable: damaged: no epoch of Made holds hour 400"
-        let later = numbers("Made", 200, 6)
-        later.columns[5].may_lack = true
-        assert told(later, 100, [])? == "3000 rows, sum 4498500, row 7 true, row 3000 true"
-        let text = numbers("Made", 200, 5)
-        text.columns[2].kind = .Bytes
-        assert told(text, 100, [])? == "hour 100 Made is unavailable: changed table: Made column 2 was recorded as Number; this build's schema expects Bytes"
+        assert told(.ProvinceSupply, .ProvinceSupply, 100, [])? == "3000 rows, sum 4498500, row 7 true, row 3000 true"
+        assert told(.Cryptology, .ProvinceSupply, 100, [])? == "hour 100 Cryptology is unavailable: Cryptology is not in this session of the recording"
+        assert told(.ProvinceSupply, .ProvinceSupply, 400, [])? == "hour 400 ProvinceSupply is unavailable: damaged: no epoch of ProvinceSupply holds hour 400"
+        // Both of these have a sixth column. Only a row of the second one can say that it is not recorded.
+        assert told(.NavalCombats, .NavalCombats, 100, [])? == "hour 100 NavalCombats is unavailable: NavalCombats.registry_ordinal is not recorded and its row cannot say so"
+        assert told(.ResearchSlots, .ResearchSlots, 100, [])? == "3000 rows, sum 4498500, row 7 true, row 3000 true"
+        assert told(.Characters, .Characters, 100, [])? == "hour 100 Characters is unavailable: changed table: Characters column 4 was recorded as Number; this build's schema expects Bytes"
     }
 }
 
@@ -53,10 +50,9 @@ test "a table that is not whole at an hour says so from there until it is whole 
             record.file.StandingRun { from: 300, standing: .NotRecorded { reason: 1 } }
             record.file.StandingRun { from: 350, standing: .Complete }
         ]
-        let made = numbers("Made", 200, 5)
-        for hour in [99i32, 350, 399] { assert told(made, hour, standings)?.starts_with("3000 rows") }
-        for hour in [100i32, 199] { assert told(made, hour, standings)? == "hour $hour Made is truncated (3 missing rows)" }
-        for hour in [200i32, 249, 250, 299] { assert told(made, hour, standings)? == "hour $hour Made is unavailable: the game was loading" }
-        for hour in [300i32, 349] { assert told(made, hour, standings)? == "hour $hour Made is not recorded in a full recording" }
+        for hour in [99i32, 350, 399] { assert told(.ProvinceSupply, .ProvinceSupply, hour, standings)?.starts_with("3000 rows") }
+        for hour in [100i32, 199] { assert told(.ProvinceSupply, .ProvinceSupply, hour, standings)? == "hour $hour ProvinceSupply is truncated (3 missing rows)" }
+        for hour in [200i32, 249, 250, 299] { assert told(.ProvinceSupply, .ProvinceSupply, hour, standings)? == "hour $hour ProvinceSupply is unavailable: the game was loading" }
+        for hour in [300i32, 349] { assert told(.ProvinceSupply, .ProvinceSupply, hour, standings)? == "hour $hour ProvinceSupply is not recorded in a full recording" }
     }
 }
