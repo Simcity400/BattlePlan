@@ -110,11 +110,12 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
         .Ok(rows) => record.hour.log_at(on, out.tables[table].table, moment.at, 0, rows)
         .Err(refused) => record.hour.LogAt { standing: .Unreadable(record.hour.Damage { epoch: .None, why: .Some(refused) }), rows: [], keys: [], born: [], columns: [] }
     }
-    let record.hour.LogAt { standing, keys, columns, .. } = move log
+    let record.hour.LogAt { standing, keys, born, columns, .. } = move log
     let from = out.tables[table].from
     out.stand(on, table, moment, move standing)
     let alive = no_plane()
-    for row in 0..keys.len() { alive.put_number(row, 0) }
+    // As in a state: 1 for a row that was born in the first hour of the run.
+    for row in 0..keys.len() { alive.put_number(row, born[row].to_i64() - run.directory.first.to_i64() + 1) }
     out.columns[from].take(moment, .Some(alive))
     out.columns[from + 1].take(moment, .None)
     for at in places {

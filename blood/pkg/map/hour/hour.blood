@@ -61,7 +61,7 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
     let alive = hour.numbers_of(held.from)
     let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
     let .Some(moment) = hour.moment() else { fail withheld("no hour is shown") }
-    let rows: Option<RunRows> = if held.is_log { .None } else { hour.history.rows.in_run(id, moment.at.run) }
+    let rows: Option<RunRows> = if held.is_log { .None } else { hour.history.rows.in_run(id, moment.at.run)? }
     let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
     TableAt { columns: hour.columns, history: hour.history, place, alive, read, rows, count, missing }
 }
