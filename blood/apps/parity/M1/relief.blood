@@ -63,8 +63,12 @@ priv fn relief_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
         }
     }
     if failed is .Some(why) { fail Broken { why: why.clone() } }
+    relief_back(mut card, basis, parts, mut out)?
+}
+
+/// Reads the ground's pictures back, by name, as the Rust side sorts them.
+priv fn relief_back(mut card: wgpu.Card, basis: map.world.Basis, parts: map.world.Parts, mut out: Out) needs { All } fails { Broken } {
     let made = parts.world(basis).relief() catch { map.hour.Withheld { why } => fail Broken { why } }
-    // By name, as the Rust side sorts them.
     let names: std.BTreeMap<str, map.base.CardPicture> = std.BTreeMap.new()
     for at in 0..map.world.PAINTS_IN_ALL {
         let paint = std.arena.Ordinal.of<map.world.Paint>(at)
@@ -199,4 +203,63 @@ fn load_list(basis: map.world.Basis, ask: map.world.LoadAsk, library: str, folde
     card.close()
     for line in lines { std.sys.Stdio.eprintln(line) }
     out.lines("load list", lines)
+}
+
+/// The same pictures as `relief`, loaded by a task with a hand of its own on the card while this one goes on drawing, as the map opens.
+fn beside(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let done = try beside_on(mut card, basis, ask, shaders, mut out)
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+    let held = wgpu.held_objects()
+    if !held.is_empty() { fail Broken { why: "left on the card: $held" } }
+}
+
+priv fn beside_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let parts = map.world.Parts.nothing()
+    defer parts.release()
+    let hand = card.again()
+    let arrivals = std.sync.Channel.unbounded<map.world.Arrival>()
+    let (drawn, failed): (u64, Option<str>) = (0, .None)
+    let (why, _) = map.world.beside({ => loaded(map.world.LoadGiven { basis, card: hand, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, arrivals) }, { =>
+        loop {
+            // The pictures of the map go on meanwhile; the parts that arrived are put in between two of them.
+            if (try a_picture(mut card, drawn)) is .Err(fault) { failed = .Some(fault.why.clone()) }
+            drawn += 1
+            match move arrivals.try_recv() {
+                .Ok(arrival) => parts.arrive(mut card, move arrival) catch {
+                    content.Failure { why, .. } => failed = .Some(why)
+                    wgpu.CardFault { why, .. } => failed = .Some(why)
+                }
+                .Err(.Empty) => {}
+                .Err(.Closed) => break
+            }
+        }
+    })
+    hand.close()
+    std.sync.Channel.close_drain(move arrivals) { move arrival => arrival.discard() }
+    if why is .Some(own) { fail Broken { why: own.clone() } }
+    if failed is .Some(own) { fail Broken { why: own.clone() } }
+    std.sys.Stdio.eprintln("$drawn pictures were sent while the ground was loaded")
+    if drawn < 2 { fail Broken { why: "nothing was drawn meanwhile" } }
+    relief_back(mut card, basis, parts, mut out)?
+}
+
+priv fn loaded(given: map.world.LoadGiven, arrivals: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { map.world.Loading, map.world.PartReader } {
+    let read = try map.world.read_parts(given, [.Relief], arrivals)
+    arrivals.close()
+    if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
+}
+
+/// A picture of one colour, sent as the map sends its own.
+priv fn a_picture(mut card: wgpu.Card, turn: u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let given = map.base.Uploads.new(card)
+    let made = given.texels(card, "a picture", [64, 64], .Rgba8Unorm, 0, Vec.filled(64 * 64 * 4, turn.to_u8())) catch {
+        wgpu.CardFault { why, lost } => {
+            given.discard()
+            fail wgpu.CardFault { why, lost }
+        }
+    }
+    defer made.release()
+    given.send(mut card)?
 }

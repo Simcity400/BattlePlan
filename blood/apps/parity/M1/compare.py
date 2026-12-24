@@ -4,7 +4,7 @@
     python blood/apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR [--dxc DLL]
         [--recording FILE --hours FILE --names FILE] [KIND ...]
 
-KIND is `basis:STACK`, `facts:STACK`, `relief:STACK:QUALITY`, `hours:STACK` or `uploads`; STACK is a user folder below --stacks or one that is made below WORK/stacks:
+KIND is `basis:STACK`, `facts:STACK`, `relief:STACK:QUALITY`, `beside:STACK:QUALITY` (as relief, while another task draws), `hours:STACK` or `uploads`; STACK is a user folder below --stacks or one that is made below WORK/stacks:
 `odd` (pictures of odd forms, a region that comes twice), `torn` (a cut picture), `pow2` (a setting), `broken` (a define for movement, one for
 weather and one for labels that are no numbers, a state that comes twice), `typo` (a region with a province number of nine digits) and `visual` (a mod
 that is only shown: shaders, texts, a picture, heights).
@@ -26,7 +26,7 @@ import subprocess
 import sys
 import time
 
-KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:pow2", "basis:broken", "basis:typo", "basis:visual", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "relief:pow2:0", "relief:torn:0", "relief:visual:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd"]
+KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:pow2", "basis:broken", "basis:typo", "basis:visual", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "relief:pow2:0", "relief:torn:0", "relief:visual:0", "beside:vanilla:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd"]
 CAMERAS = 4000
 
 
@@ -220,7 +220,7 @@ def main():
     for kind in args.kinds or KINDS:
         what, stack, *rest = (kind + ":vanilla" if kind == "uploads" else kind).split(":")
         user = args.stacks / stack if (args.stacks / stack).is_dir() else args.work / "stacks" / stack
-        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
+        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "beside": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
         last = [str(one) for one in last if one]
         name = kind.replace(":", "-") + (f"-{args.recording.stem}-{args.hours.stem}" if what == "hours" else "")
         rust, blood = args.work / f"{name}-{rust_id}.rust", args.work / f"{name}.blood"
@@ -229,11 +229,11 @@ def main():
                 continue
             begun = time.monotonic()
             shown = dict(env, M1_VISUAL="mod/look.mod") if stack == "visual" else env
-            done = subprocess.run([*started, str(program), what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=shown, capture_output=True, text=True, errors="replace", timeout=1500)
+            done = subprocess.run([*started, str(program), "relief" if what == "beside" and program == args.rust else what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=shown, capture_output=True, text=True, errors="replace", timeout=1500)
             if done.returncode:
                 print(f"{kind}: {program.name} ended with {done.returncode}: {done.stderr[-1500:]}")
                 sys.exit(1)
-            held = [line for line in done.stderr.splitlines() if "kilobytes at most" in line or "thousand cycles" in line]
+            held = [line for line in done.stderr.splitlines() if any(word in line for word in ("kilobytes at most", "thousand cycles", "were sent"))]
             print(f"{kind}: {program.name} ran {time.monotonic() - begun:.0f} s", *held, sep="\n  ")
         left, right = list(pieces(rust)), list(pieces(blood))
         if [one[0] for one in left] != [one[0] for one in right]:

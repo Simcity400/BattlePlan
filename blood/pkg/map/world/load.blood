@@ -245,6 +245,17 @@ pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Ar
     given.basis.admit()?
 }
 
+/// Runs `load` on another thread while `go_on` runs here, and answers both. A task of its own (`fork`) cannot be lent what has to be closed,
+/// such as the basis, a card or the shaders; a callback can. So whoever loads beside the pictures does it through this. `load` only reads
+/// what it captures, `go_on` may change what it likes. What has to be closed is no answer either: a new basis goes through a channel.
+pub fn beside<L: std.Portable, T>(load: () -> L, go_on: () -> T) -> (L, T) needs { std.tasks.Tasks } {
+    scope {
+        let loading = fork { load() }
+        let done = go_on()
+        (std.tasks.Task.join_ok(move loading), done)
+    }
+}
+
 /// What one thread does until there is nothing left.
 priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
     loop {
