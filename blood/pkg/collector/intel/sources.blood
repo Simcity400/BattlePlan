@@ -442,8 +442,9 @@ fn Sources.hear(mut sources: Sources, given: Given, events: [collector.core.Even
     given.hooks.intel_sources && (given.at.is_forced || !sources.is_known) && sources.rest.holds(given).is_none()
 }
 
-/// Behind the closed gate. `roots` are those of all countries, when they were read in this hour. `networks` are all of them when the census is `.Read`.
-fn Sources.walk(mut sources: Sources, given: Given, roots: Option<Vec<Root>>, census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary]) needs { collector.core.Reading } {
+/// Behind the closed gate. `roots` are those of all countries, or empty when they weren't read in this hour: the reserved country is always among them. `networks` are all of them when the census is
+/// `.Read`.
+fn Sources.walk(mut sources: Sources, given: Given, roots: [Root], census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary]) needs { collector.core.Reading } {
     sources.failure = .None
     if !given.hooks.intel_sources {
         sources.drop_all()
@@ -472,13 +473,13 @@ fn Sources.walk(mut sources: Sources, given: Given, roots: Option<Vec<Root>>, ce
     sources.sight.saw(given.at.look)
 }
 
-priv fn Sources.follow(mut sources: Sources, given: Given, is_anew: bool, steps: [SourceEvent], roots: Option<Vec<Root>>, census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary]) needs { collector.core.Reading } fails { engine.memory.Refused } {
+priv fn Sources.follow(mut sources: Sources, given: Given, is_anew: bool, steps: [SourceEvent], roots: [Root], census: NetworkCensus, networks: [engine.intel.CountryIntelNetworkSummary]) needs { collector.core.Reading } fails { engine.memory.Refused } {
     if census is .Missing || (is_anew && census is .NotRead) { return refused("intel source network reference membership unavailable")? }
     for owner in mut sources.owners { owner.is_fresh = false }
     let touched: Vec<u64> = []
     let has_touches = if sources.sight.staged is .Some(look) { REFERENCES.touched(look, mut touched) } else { false }
     touched.sort()
-    if roots is .Some(read) { sources.meet(read, is_anew)? } else if is_anew {
+    if !roots.is_empty() { sources.meet(roots, is_anew)? } else if is_anew {
         let read = roots_now(given.at.game)?
         sources.meet(read, true)?
     }
@@ -533,7 +534,7 @@ priv fn Sources.meet(mut sources: Sources, now: [Root], is_anew: bool) needs { e
     let old = std.mem.take(mut sources.owners)
     for owner in move old {
         let id = owner.root.owner
-        let at = roots.partition_point { one => one.owner < id }
+        let at = std.slice.partition_point(roots) { one => one.owner < id }
         if at == roots.len() || roots[at].owner != id { sources.gone.push(id) }
         held.insert(id.to_u64(), move owner)
     }
@@ -551,7 +552,7 @@ priv fn Sources.meet(mut sources: Sources, now: [Root], is_anew: bool) needs { e
 priv fn SourceOwner.was_read(owner: SourceOwner) -> bool { owner.links[0].address != 0 }
 
 /// Reads the references of ours that a hook has touched, or all of them when nobody can say which.
-priv fn Sources.read_touched(mut sources: Sources, touched: [u64], has_touches: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn Sources.read_touched(mut sources: Sources, touched: Vec<u64>, has_touches: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for i in 0..sources.owners.len() {
         for kind in 0u64..3 {
             let link = sources.owners[i].links[kind]
@@ -570,7 +571,7 @@ priv fn Sources.read_touched(mut sources: Sources, touched: [u64], has_touches: 
 }
 
 /// Pushes the rows that are new or other than before, and a cover for each key that changed. Both lists rise by their keys.
-fn push_changes<R: record.rows.Row + std.Eq + std.Copy>(before: [R], now: [R], mut rows: Vec<R>, mut covers: Vec<collector.projection.Range>) {
+fn push_changes<R: record.rows.Row + std.Eq + std.Clone>(before: [R], now: [R], mut rows: Vec<R>, mut covers: Vec<collector.projection.Range>) {
     let (i, k): (u64, u64) = (0, 0)
     while i < before.len() || k < now.len() {
         let old: Option<uint.U128> = if i < before.len() { .Some(record.rows.Row.key(before[i])) } else { .None }
@@ -580,7 +581,7 @@ fn push_changes<R: record.rows.Row + std.Eq + std.Copy>(before: [R], now: [R], m
         let is_same = is_old && is_new && before[i] == now[k]
         if !is_same {
             covers.push(collector.projection.Range.one(if is_old { record.rows.Row.key(before[i]) } else { record.rows.Row.key(now[k]) }))
-            if is_new { rows.push(now[k]) }
+            if is_new { rows.push(now[k].clone()) }
         }
         if is_old { i += 1 }
         if is_new { k += 1 }

@@ -43,7 +43,7 @@ struct Variables {
     failure: Option<str>
 }
 /// What the last walk found, until it is told.
-priv struct News {
+struct News {
     /// Stores that were read with their names, by their places. Their rows in `Variables.stores` are those of before.
     named: Vec<Got>
     /// Values that changed under the same name: the place of the store and that of the variable in it.
@@ -53,7 +53,7 @@ priv struct News {
     /// Scopes that are gone.
     gone: Vec<(u8, u32)>
 }
-priv fn News.none() -> News { News { named: [], values: [], scopes: [], gone: [] } }
+fn News.none() -> News { News { named: [], values: [], scopes: [], gone: [] } }
 
 fn Variables.new() -> Variables {
     Variables {
@@ -66,7 +66,7 @@ fn Variables.forget(mut variables: Variables) {
     variables.drop_stores()
     for keys in mut variables.keys { keys.forget() }
 }
-priv fn Variables.drop_stores(mut variables: Variables) {
+fn Variables.drop_stores(mut variables: Variables) {
     variables.stores.clear()
     variables.by_container.clear()
     variables.owners = Owners.nobody()
@@ -88,7 +88,7 @@ fn Variables.walk(mut variables: Variables, at: collector.observe.events.market.
     variables.news = News.none()
     let touches = Touches { writes: [], names: [], has_writes: false, has_names: false }
     let is_quiet = false
-    let since = if at.is_forced { .None } else { variables.sight.staged }
+    let since: Option<u32> = if at.is_forced { .None } else { variables.sight.staged }
     if since is .Some(look) {
         touches.has_writes = WRITES.touched(look, mut touches.writes)
         touches.has_names = NAMES.touched(look, mut touches.names)
@@ -96,7 +96,7 @@ fn Variables.walk(mut variables: Variables, at: collector.observe.events.market.
         touches.names.sort()
         is_quiet = touches.has_writes && touches.has_names && variables.has_same_owners(at.game, look)
     }
-    let done = if is_quiet { variables.read_touched(touches) } else { .Some(false) }
+    let done: Option<bool> = if is_quiet { variables.read_touched(touches) } else { .Some(false) }
     if done == .Some(false) {
         // What was read before the one that can't be isn't known as a change any more.
         if is_quiet { variables.tells_whole = true }
@@ -129,7 +129,7 @@ priv fn place_in(places: [(u64, u32)], container: u64) -> Option<u32> {
 priv fn Variables.read_touched(mut variables: Variables, touches: Touches) -> Option<bool> needs { collector.core.Reading, collector.workers.Crews } {
     let places: Vec<u32> = []
     for store in touches.writes {
-        let at = variables.by_container.partition_point { one => one.0 < store }
+        let at = std.slice.partition_point(variables.by_container) { one => one.0 < store }
         while at < variables.by_container.len() && variables.by_container[at].0 == store {
             places.push(variables.by_container[at].1)
             at += 1
@@ -232,7 +232,7 @@ priv fn Variables.read_scopes(mut variables: Variables, game: u64, touches: Touc
         let is_carried = false
         let has_names = false
         let is_known = false
-        let at = by_container.partition_point { one => one.0 < container }
+        let at = std.slice.partition_point(by_container) { one => one.0 < container }
         while at < by_container.len() && by_container[at].0 == container {
             let held = by_container[at].1.to_u64()
             at += 1

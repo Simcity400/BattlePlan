@@ -81,10 +81,10 @@ fn Knowledge.walk(mut knowledge: Knowledge, given: Given, events: [collector.cor
     let summaries: Vec<engine.intel.CountryIntelNetworkSummary> = []
     let (census, is_reset) = knowledge.walk_networks(given, is_asked, mut states, mut summaries, mut reads, mut times, mut withheld)
 
-    let roots: Option<Vec<Root>> = .None
+    let roots: Vec<Root> = []
     let is_whole = walk_country_intel(given, mut reads, mut roots, mut times, mut withheld)
-    if is_whole && has_sources { read_for(mut times, mut withheld, .IntelContributions) { knowledge.sources.walk(given, roots, census, summaries) } }
-    if is_whole && has_insides { read_for(mut times, mut withheld, .IntelNetworkAuxiliaries) { knowledge.auxiliaries.walk(given, census, summaries, states, is_reset) } }
+    if is_whole && has_sources { times.timed(.IntelContributions) { mut _within => withheld.reading(.IntelContributions, { => knowledge.sources.walk(given, roots, census, summaries) }) } }
+    if is_whole && has_insides { times.timed(.IntelNetworkAuxiliaries) { mut _within => withheld.reading(.IntelNetworkAuxiliaries, { => knowledge.auxiliaries.walk(given, census, summaries, states, is_reset) }) } }
     knowledge.reads = move reads
     knowledge.times = move times
     knowledge.withheld = move withheld
@@ -97,21 +97,14 @@ priv fn Knowledge.walk_operatives(mut knowledge: Knowledge, given: Given, events
     let game = given.at.game
     let rows: Vec<engine.intel.StrategicOperativesRow> = []
     let entries: Vec<engine.intel.StrategicOperativesEntry> = []
-    let result = read_for(mut times, mut withheld, .StrategicOperatives) { try engine.intel.StrategicOperatives.walk(game, mut rows, mut entries) }
-    let census: Option<(Option<engine.memory.List>, Vec<Seat>)> = .None
-    let outcome: engine.memory.Outcome = .Rows(rows.len())
-    match result {
-        .Ok(objects) => {
-            let seats: Vec<Seat> = [Seat { object: row.native_pointer, country: row.country, slot: row.slot } for row in rows]
-            census = .Some((objects, move seats))
-        }
-        .Err(refusal) => {
-            rows.clear()
-            outcome = .Unavailable(refusal.why.clone())
-        }
-    }
+    let result = times.timed(.StrategicOperatives) { mut _within => withheld.reading(.StrategicOperatives, { => try engine.intel.StrategicOperatives.walk(game, mut rows, mut entries) }) }
+    let is_read = result.is_ok()
+    if !is_read { rows.clear() }
+    let outcome: engine.memory.Outcome = if result is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(rows.len()) }
+    let objects: Option<engine.memory.List> = if result is .Ok(list) { list } else { .None }
+    let seats: Vec<Seat> = [Seat { object: row.native_pointer, country: row.country, slot: row.slot } for row in rows]
     if given.is_due(.StrategicOperatives) { reads.strategic = .Some(Read { outcome, rows: move rows, parts: move entries }) }
-    if has_propaganda { read_for(mut times, mut withheld, .PropagandaEfforts) { knowledge.propaganda.walk(given, events, census) } }
+    if has_propaganda { times.timed(.PropagandaEfforts) { mut _within => withheld.reading(.PropagandaEfforts, { => knowledge.propaganda.walk(given, events, is_read, objects, seats) }) } }
 }
 
 /// Reads the networks when a hook told of one, once a day, and when `is_asked`. Answers what came of it, and whether a country may have been made anew since the walk before. Then its networks
@@ -127,7 +120,7 @@ priv fn Knowledge.walk_networks(mut knowledge: Knowledge, given: Given, is_asked
     let is_vouched = if since is .Some(look) { collector.observe.changes.countries.COUNTRY_RESETS.touched(look, mut resets) } else { false }
     let is_refreshed = is_scheduled || !is_vouched || !resets.is_empty()
     let cache = std.mem.replace(mut knowledge.cache, engine.intel.SummaryCache.new())
-    let walk = read_for(mut times, mut withheld, .IntelNetworks) { engine.intel.CountryIntelNetwork.walk_with_cached_summaries(game, mut states, mut summaries, mut cache, is_refreshed) }
+    let walk = times.timed(.IntelNetworks) { mut _within => withheld.reading(.IntelNetworks, { => engine.intel.CountryIntelNetwork.walk_with_cached_summaries(game, mut states, mut summaries, mut cache, is_refreshed) }) }
     knowledge.cache = move cache
     let is_whole = walk.states is .Rows(_) && walk.summaries is .Rows(_)
     if is_whole { knowledge.network_sight.saw(given.at.look) } else { knowledge.network_sight = Sight.none() }
@@ -168,18 +161,18 @@ priv fn push_slots(run: SlotRun, mut rows: Vec<engine.country.CountryIntelRow>, 
 /// So many threads read what countries know, each some of them. Rust's number: more of them wait for the same memory.
 priv const INTEL_SHARES: u64 = 4
 
-/// `roots` become those of all countries, when all of them were read. False when a thread that helped has trapped.
-priv fn walk_country_intel(given: Given, mut reads: KnowledgeReads, mut roots: Option<Vec<Root>>, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+/// `roots` become those of all countries, when all of them were read, and stay empty otherwise. False when a thread that helped has trapped.
+priv fn walk_country_intel(given: Given, mut reads: KnowledgeReads, mut roots: Vec<Root>, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     if !given.is_due(.CountryIntel) { return true }
     let game = given.at.game
     let rows: Vec<engine.country.CountryIntelRow> = []
     let seen: Vec<Root> = []
-    let done = read_for(mut times, mut withheld, .CountryIntel) { read_country_intel(game, mut rows, mut seen) }
+    let done = times.timed(.CountryIntel) { mut _within => withheld.reading(.CountryIntel, { => read_country_intel(game, mut rows, mut seen) }) }
     let .Some(capture) = move done else { return false }
     let is_whole = capture.outcome is .Rows(_)
     if is_whole && capture.vector_count is .Ok(count) {
         reads.sample = .Some(record.tables.domains.presentation.ReservedCountryIntelSample { sample_hour: given.at.hour, vector_count: count })
-        roots = .Some(move seen)
+        roots = move seen
     }
     reads.country_intel = .Some(Read { outcome: capture.outcome.clone(), rows: move rows, parts: [] })
     true
@@ -272,19 +265,20 @@ priv fn summary_row(row: engine.intel.CountryIntelNetworkSummary) -> record.tabl
 /// Fills in the tables of this part.
 fn Knowledge.tell(mut knowledge: Knowledge, given: Given, stretch: collector.projection.Stretch, mut told: Tables) {
     let reads = std.mem.replace(mut knowledge.reads, KnowledgeReads {})
+    let KnowledgeReads { strategic, networks, summaries, country_intel, sample } = move reads
     let (hour, is_forced) = (given.at.hour, given.at.is_forced)
-    if reads.strategic is .Some(found) {
+    if move strategic is .Some(found) {
         told.strategic_operatives = knowledge.strategic.tell_noted(stretch.at(.StrategicOperatives, hour), found.outcome, found.rows, { row, mut record => strategic_note(row, found.parts, mut record) }, { row => strategic_row(row, found.parts) })
     }
     if given.keeps(.PropagandaEfforts) { told.propaganda = knowledge.propaganda.tell(stretch.at(.PropagandaEfforts, hour), is_forced) }
-    told.networks = knowledge.networks.tell(stretch.at(.IntelNetworks, hour), reads.networks) { row, _none => network_row(row) }
-    told.network_summaries = knowledge.summaries.tell(stretch.at(.IntelNetworkSummaries, hour), reads.summaries) { row, _none => summary_row(row) }
+    told.networks = knowledge.networks.tell(stretch.at(.IntelNetworks, hour), move networks) { row, _none => network_row(row) }
+    told.network_summaries = knowledge.summaries.tell(stretch.at(.IntelNetworkSummaries, hour), move summaries) { row, _none => summary_row(row) }
     if given.keeps(.IntelNetworkAuxiliaries) { told.network_auxiliaries = knowledge.auxiliaries.tell(stretch.at(.IntelNetworkAuxiliaries, hour), is_forced) }
     let moment = stretch.at(.CountryIntel, hour)
-    if reads.country_intel.is_some() { knowledge.sample = if reads.sample is .Some(sample) { .Some((moment.branch, sample)) } else { .None } }
-    told.country_intel = knowledge.country_intel.tell(moment, reads.country_intel) { row, _none =>
+    if country_intel.is_some() { knowledge.sample = if sample is .Some(taken) { .Some((moment.branch, taken)) } else { .None } }
+    told.country_intel = knowledge.country_intel.tell(moment, move country_intel) { row, _none =>
         record.tables.domains.intelligence.CountryIntelRow { owner_country: row.owner_country, target_index: row.target_index, army: row.army, air: row.air, civilian: row.civilian, navy: row.navy }
     }
-    if knowledge.sample is .Some((branch, sample)) && branch == moment.branch { told.country_intel_sample = .Some(sample) }
+    if knowledge.sample is .Some((branch, taken)) && branch == moment.branch { told.country_intel_sample = .Some(taken) }
     knowledge.sources.tell(given, stretch, mut told)
 }

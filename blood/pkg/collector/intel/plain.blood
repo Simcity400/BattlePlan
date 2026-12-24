@@ -80,25 +80,20 @@ fn PlainTables.forget(mut tables: PlainTables) {
     tables.effects.forget()
 }
 
-/// Runs a reader for its table: how long it took, and what this build of the game withholds from it.
-fn read_for<T>(mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld, table: record.tables.Table, work: () -> T from { work }) -> T needs { exe.sites.Sites, std.sys.Clock } {
-    times.timed(table) { mut _within => withheld.reading(table) { work() } }
-}
-
 /// Behind the closed gate.
+///
+/// Every reader runs within `times`, for how long its table took, and within `withheld`, for what this build of the game withholds from it.
 fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.core.Reading } {
     let game = given.at.game
     let reads = PlainReads {}
+    let times = std.mem.replace(mut tables.times, collector.timing.TableTimes.new())
+    let withheld = std.mem.replace(mut tables.withheld, collector.memory.Withheld.nothing())
     if given.is_due(.Capitulation) {
         let rows: Vec<engine.country.CapitulationRow> = []
         let recipients: Vec<u32> = []
         let surrender: Vec<engine.intel.SurrenderInputs> = []
         let keys = std.mem.replace(mut tables.surrender, engine.intel.ModifierKeys.new())
-        let result = read_for(mut tables.times, mut tables.withheld, .Capitulation) {
-            let walk = try engine.country.DiplomacyStatus.walk_capitulation(game, mut rows, mut recipients)
-            if walk.is_ok() { surrender = surrender_of(game, rows, mut keys) }
-            walk
-        }
+        let result = times.timed(.Capitulation) { mut _within => withheld.reading(.Capitulation, { => try read_capitulation(game, mut rows, mut recipients, mut surrender, mut keys) }) }
         tables.surrender = move keys
         reads.capitulation = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move recipients })
         reads.surrender = move surrender
@@ -106,13 +101,13 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
     if given.is_due(.Subjects) {
         let rows: Vec<engine.country.RelationSubjectRow> = []
         let names: Vec<u8> = []
-        let walk = read_for(mut tables.times, mut tables.withheld, .Subjects) { engine.country.RelationSubject.walk_owned(game, mut rows, mut names) }
+        let walk = times.timed(.Subjects) { mut _within => withheld.reading(.Subjects, { => engine.country.RelationSubject.walk_owned(game, mut rows, mut names) }) }
         reads.subjects = .Some(Read { outcome: walk.outcome.clone(), rows: move rows, parts: move names })
     }
     if given.is_due(.Autonomy) {
         let rows: Vec<engine.politics.CurrentAutonomyStatusRow> = []
         let names: Vec<u8> = []
-        let result = read_for(mut tables.times, mut tables.withheld, .Autonomy) { try engine.politics.CurrentAutonomyStatus.walk(game, mut rows, mut names) }
+        let result = times.timed(.Autonomy) { mut _within => withheld.reading(.Autonomy, { => try engine.politics.CurrentAutonomyStatus.walk(game, mut rows, mut names) }) }
         reads.autonomy = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move names })
     }
     if given.is_due(.IntelligenceAgencies) || given.is_due(.AgencyUpgradeLevels) {
@@ -120,7 +115,7 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
         let names: Vec<u8> = []
         let upgrades: Vec<engine.intel.AgencyUpgradeLevelsRow> = []
         let catalog = std.mem.replace(mut tables.catalog, engine.intel.AgencyUpgradeLevelsCatalog.new())
-        let walk = read_for(mut tables.times, mut tables.withheld, .IntelligenceAgencies) { engine.intel.IntelligenceAgency.walk_with_upgrades(game, mut rows, mut names, mut upgrades, mut catalog) }
+        let walk = times.timed(.IntelligenceAgencies) { mut _within => withheld.reading(.IntelligenceAgencies, { => engine.intel.IntelligenceAgency.walk_with_upgrades(game, mut rows, mut names, mut upgrades, mut catalog) }) }
         tables.catalog = move catalog
         if given.is_due(.IntelligenceAgencies) { reads.agencies = .Some(Read { outcome: walk.agencies.clone(), rows: move rows, parts: move names }) }
         if given.is_due(.AgencyUpgradeLevels) { reads.upgrades = .Some(Read { outcome: walk.upgrades.outcome.clone(), rows: move upgrades, parts: [] }) }
@@ -128,27 +123,27 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
     if given.is_due(.OperativeMemberships) {
         let rows: Vec<engine.intel.OperativeLeaderRow> = []
         let names: Vec<u8> = []
-        let walk = read_for(mut tables.times, mut tables.withheld, .OperativeMemberships) { engine.intel.OperativeLeader.walk(game, mut rows, mut names) }
+        let walk = times.timed(.OperativeMemberships) { mut _within => withheld.reading(.OperativeMemberships, { => engine.intel.OperativeLeader.walk(game, mut rows, mut names) }) }
         let outcome = walk.outcome.clone()
         if walk.outcome is .Unavailable(why) && walk.failed_membership is .Some((id, roster, kind)) { outcome = .Unavailable("$why; operative=$id roster=$roster kind=$kind refused_reads=1") }
         reads.operatives = .Some(Read { outcome, rows: move rows, parts: move names })
     }
     if given.is_due(.CapturedOperativeReferences) {
         let rows: Vec<engine.intel.CapturedOperativeRow> = []
-        let result = read_for(mut tables.times, mut tables.withheld, .CapturedOperativeReferences) { try engine.intel.IntelligenceAgency.walk_captured_operatives(game, mut rows) }
+        let result = times.timed(.CapturedOperativeReferences) { mut _within => withheld.reading(.CapturedOperativeReferences, { => try engine.intel.IntelligenceAgency.walk_captured_operatives(game, mut rows) }) }
         reads.captured = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
     }
-    if given.is_due(.OperativeMissions) { tables.walk_missions(given, mut reads) }
+    if given.is_due(.OperativeMissions) { tables.walk_missions(given, mut reads, mut times, mut withheld) }
     if given.is_due(.Cryptology) {
         let rows: Vec<engine.intel.CryptologyRow> = []
-        let result = read_for(mut tables.times, mut tables.withheld, .Cryptology) { try engine.intel.Cryptology.walk(game, mut rows) }
+        let result = times.timed(.Cryptology) { mut _within => withheld.reading(.Cryptology, { => try engine.intel.Cryptology.walk(game, mut rows) }) }
         reads.cryptology = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
     }
     if given.is_due(.AgencyOperationBuffers) {
         let rows: Vec<engine.intel.AgencyOperationBuffersRow> = []
         let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
         let speed = std.mem.replace(mut tables.speed, engine.intel.AgencyOperationBuffers.speed_key())
-        let result = read_for(mut tables.times, mut tables.withheld, .AgencyOperationBuffers) { try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed) }
+        let result = times.timed(.AgencyOperationBuffers) { mut _within => withheld.reading(.AgencyOperationBuffers, { => try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed) }) }
         tables.speed = move speed
         reads.buffers = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move entries })
     }
@@ -157,7 +152,7 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
         let assigned: Vec<engine.equipment.OperationAssignedOperativeRow> = []
         let descriptions: Vec<u8> = []
         let parts: Vec<engine.equipment.OperationInstancePart> = []
-        let walk = read_for(mut tables.times, mut tables.withheld, .Operations) { engine.intel.CountryOperationManager.walk(game, mut rows, mut assigned, mut descriptions, mut parts) }
+        let walk = times.timed(.Operations) { mut _within => withheld.reading(.Operations, { => engine.intel.CountryOperationManager.walk(game, mut rows, mut assigned, mut descriptions, mut parts) }) }
         reads.operations = .Some(Read { outcome: walk.outcome.clone(), rows: move rows, parts: move descriptions })
         reads.operation_parts = move parts
         if given.is_due(.OperationAssignments) { reads.assignments = .Some(Read { outcome: walk.assignments.clone(), rows: move assigned, parts: [] }) }
@@ -165,15 +160,22 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
     if given.is_due(.OperationTokens) {
         let rows: Vec<engine.intel.CountryOperationTokenManagerRow> = []
         let tokens: Vec<u32> = []
-        let result = read_for(mut tables.times, mut tables.withheld, .OperationTokens) { try engine.intel.CountryOperationTokenManager.walk(game, mut rows, mut tokens) }
+        let result = times.timed(.OperationTokens) { mut _within => withheld.reading(.OperationTokens, { => try engine.intel.CountryOperationTokenManager.walk(game, mut rows, mut tokens) }) }
         reads.tokens = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move tokens })
     }
     if given.is_due(.IncomingDiplomaticActions) {
         let rows: Vec<engine.events.IncomingDiplomaticActionQueueRow> = []
-        let result = read_for(mut tables.times, mut tables.withheld, .IncomingDiplomaticActions) { try engine.events.IncomingDiplomaticActionQueue.walk(game, mut rows) }
+        let result = times.timed(.IncomingDiplomaticActions) { mut _within => withheld.reading(.IncomingDiplomaticActions, { => try engine.events.IncomingDiplomaticActionQueue.walk(game, mut rows) }) }
         reads.actions = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
     }
     tables.reads = move reads
+    tables.times = move times
+    tables.withheld = move withheld
+}
+
+priv fn read_capitulation(game: u64, mut rows: Vec<engine.country.CapitulationRow>, mut recipients: Vec<u32>, mut surrender: Vec<engine.intel.SurrenderInputs>, mut keys: engine.intel.ModifierKeys) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    engine.country.DiplomacyStatus.walk_capitulation(game, mut rows, mut recipients)?
+    surrender = surrender_of(game, rows, mut keys)
 }
 
 /// How near each country of these rows is to giving up. What can't be read of one is missing there.
@@ -186,18 +188,15 @@ priv fn surrender_of(game: u64, rows: [engine.country.CapitulationRow], mut keys
     found
 }
 
-priv fn PlainTables.walk_missions(mut tables: PlainTables, given: Given, mut reads: PlainReads) needs { collector.core.Reading } {
+priv fn PlainTables.walk_missions(mut tables: PlainTables, given: Given, mut reads: PlainReads, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     let rows: Vec<engine.intel.OperativeMissionsRow> = []
     let bytes: Vec<u8> = []
     let stamps: Vec<[u64; 2]> = []
     let root_out = std.mem.replace(mut tables.root_out, engine.intel.OperativeMissions.root_out_key())
     let effects = std.mem.replace(mut tables.effects, Effects.new())
     let (game, look) = (given.at.game, given.at.look)
-    let walk = read_for(mut tables.times, mut tables.withheld, .OperativeMissions) {
-        let done = engine.intel.OperativeMissions.walk(game, mut rows, mut bytes, mut root_out)
-        stamps = effects.walk(game, look, rows)
-        done
-    }
+    let walk = times.timed(.OperativeMissions) { mut _within => withheld.reading(.OperativeMissions, { => engine.intel.OperativeMissions.walk(game, mut rows, mut bytes, mut root_out) }) }
+    times.timed(.OperativeMissions) { mut _within => withheld.reading(.OperativeMissions, { => stamps = effects.walk(game, look, rows) }) }
     tables.root_out = move root_out
     tables.effects = move effects
     let outcome = walk.outcome.clone()
@@ -268,8 +267,8 @@ priv fn operation_row(row: engine.equipment.OperationInstanceRow, descriptions: 
     })
 }
 priv const BAD_PARTS: str = "operation parts lie outside captured arena or out of order"
-priv fn PlainTables.tell_operations(mut tables: PlainTables, moment: collector.projection.Moment, read: Option<Read<engine.equipment.OperationInstanceRow, u8>>, parts: [engine.equipment.OperationInstancePart]) -> collector.projection.Told<record.tables.domains.intelligence.OperationRow> {
-    let .Some(found) = read else { return .NotRead }
+priv fn PlainTables.tell_operations(mut tables: PlainTables, moment: collector.projection.Moment, move read: Option<Read<engine.equipment.OperationInstanceRow, u8>>, parts: [engine.equipment.OperationInstancePart]) -> collector.projection.Told<record.tables.domains.intelligence.OperationRow> {
+    let .Some(found) = move read else { return .NotRead }
     let rows: Vec<record.tables.domains.intelligence.OperationRow> = Vec.with_capacity(found.outcome.count())
     for i in 0..found.outcome.count() {
         let row = operation_row(found.rows[i], found.parts, parts)
@@ -301,44 +300,48 @@ priv fn mission_row(row: engine.intel.OperativeMissionsRow, bytes: [u8], stamps:
         map_selected: .Value(row.map_selected), map_warning: .Value(row.map_warning), active_effect: .Value(effects.value(row.id, false, stamps[0])), pending_effect: .Value(effects.value(row.id, true, stamps[1]))
     }
 }
-priv fn PlainTables.tell_missions(mut tables: PlainTables, moment: collector.projection.Moment, reads: PlainReads) -> collector.projection.Told<record.tables.domains.intelligence.OperativeMissionRow> {
-    let .Some(found) = reads.missions else { return .NotRead }
+priv fn PlainTables.tell_missions(mut tables: PlainTables, moment: collector.projection.Moment, move read: Option<Read<engine.intel.OperativeMissionsRow, u8>>, stamps: [[u64; 2]]) -> collector.projection.Told<record.tables.domains.intelligence.OperativeMissionRow> {
+    let .Some(found) = move read else { return .NotRead }
     let places: Vec<u64> = Vec.from_fn(found.rows.len()) { i => i }
-    tables.missions.tell_noted(moment, found.outcome, places, { i, mut record => mission_note(found.rows[i], found.parts, reads.effects[i], mut record) }, { i => mission_row(found.rows[i], found.parts, reads.effects[i], tables.effects) })
+    let missions = std.mem.replace(mut tables.missions, collector.projection.Held.new())
+    let told = missions.tell_noted(moment, found.outcome, places, { i, mut record => mission_note(found.rows[i], found.parts, stamps[i], mut record) }, { i => mission_row(found.rows[i], found.parts, stamps[i], tables.effects) })
+    tables.missions = move missions
+    told
 }
 
 /// Fills in the tables of this part.
 fn PlainTables.tell(mut tables: PlainTables, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut told: Tables) {
     let reads = std.mem.replace(mut tables.reads, PlainReads {})
+    let PlainReads { capitulation, surrender, subjects, autonomy, agencies, upgrades, buffers, operatives, captured, missions, effects, cryptology, operations, operation_parts, assignments, tokens: token_lists, actions } = move reads
     let hour = at.hour
-    if reads.capitulation is .Some(found) {
+    if move capitulation is .Some(found) {
         let rows: Vec<record.tables.domains.politics.CapitulationRow> = Vec.with_capacity(found.outcome.count())
-        for i in 0..found.outcome.count() { rows.push(capitulation_row(found.rows[i], found.parts, reads.surrender[i])) }
+        for i in 0..found.outcome.count() { rows.push(capitulation_row(found.rows[i], found.parts, surrender[i])) }
         told.capitulation = tables.capitulation.kept.tell(stretch.at(.Capitulation, hour), found.outcome, move rows)
     }
-    told.subjects = tables.subjects.tell(stretch.at(.Subjects, hour), reads.subjects) { row, names =>
+    told.subjects = tables.subjects.tell(stretch.at(.Subjects, hour), move subjects) { row, names =>
         record.tables.domains.politics.SubjectRow { overlord: row.overlord, subject: row.subject, start_hour: row.start_hour, end_hour: row.end_hour, cancel: row.cancel, autonomy_ratio: row.autonomy_ratio, state: text_of(names, row.state) }
     }
-    told.autonomy = tables.autonomy.tell(stretch.at(.Autonomy, hour), reads.autonomy) { row, names =>
+    told.autonomy = tables.autonomy.tell(stretch.at(.Autonomy, hour), move autonomy) { row, names =>
         let previous: Option<Vec<u8>> = if row.previous is .Some(name) { .Some(text_of(names, name)) } else { .None }
         let next: Option<Vec<u8>> = if row.next is .Some(name) { .Some(text_of(names, name)) } else { .None }
         record.tables.domains.politics.AutonomyRow { subject: row.subject, score: row.score, lower_score: row.lower_score, upper_score: row.upper_score, last_modified_bits: row.last_modified_bits, state: text_of(names, row.state), previous: move previous, next: move next }
     }
-    told.agencies = tables.agencies.tell(stretch.at(.IntelligenceAgencies, hour), reads.agencies) { row, names => agency_row(row, names) }
-    told.agency_upgrades = tables.upgrades.tell(stretch.at(.AgencyUpgradeLevels, hour), reads.upgrades) { row, _none =>
+    told.agencies = tables.agencies.tell(stretch.at(.IntelligenceAgencies, hour), move agencies) { row, names => agency_row(row, names) }
+    told.agency_upgrades = tables.upgrades.tell(stretch.at(.AgencyUpgradeLevels, hour), move upgrades) { row, _none =>
         record.tables.domains.intelligence.AgencyUpgradeLevelRow { country: row.country, ordinal: row.ordinal, definition_pointer: row.definition_pointer, branch_pointer: row.branch_pointer, upgrade_token: row.upgrade_token, branch_token: row.branch_token, level: row.level, identity_status: row.identity_status }
     }
-    told.agency_buffers = tables.buffers.tell(stretch.at(.AgencyOperationBuffers, hour), reads.buffers) { row, entries => buffer_row(row, entries) }
-    told.operatives = tables.operatives.tell(stretch.at(.OperativeMemberships, hour), reads.operatives) { row, names => operative_row(row, names) }
-    told.captured_operatives = tables.captured.tell(stretch.at(.CapturedOperativeReferences, hour), reads.captured) { row, _none => record.tables.domains.intelligence.CapturedOperativeReferenceRow { country: row.country, ordinal: row.ordinal, operative: row.operative, owner: row.owner } }
-    told.operative_missions = tables.tell_missions(stretch.at(.OperativeMissions, hour), reads)
-    told.cryptology = tables.cryptology.tell(stretch.at(.Cryptology, hour), reads.cryptology) { row, _none =>
+    told.agency_buffers = tables.buffers.tell(stretch.at(.AgencyOperationBuffers, hour), move buffers) { row, entries => buffer_row(row, entries) }
+    told.operatives = tables.operatives.tell(stretch.at(.OperativeMemberships, hour), move operatives) { row, names => operative_row(row, names) }
+    told.captured_operatives = tables.captured.tell(stretch.at(.CapturedOperativeReferences, hour), move captured) { row, _none => record.tables.domains.intelligence.CapturedOperativeReferenceRow { country: row.country, ordinal: row.ordinal, operative: row.operative, owner: row.owner } }
+    told.operative_missions = tables.tell_missions(stretch.at(.OperativeMissions, hour), move missions, effects)
+    told.cryptology = tables.cryptology.tell(stretch.at(.Cryptology, hour), move cryptology) { row, _none =>
         record.tables.domains.intelligence.CryptologyRow { owner_country: row.owner_country, target_country: row.target_country, amount_raw: row.amount_raw, bonus_days: row.bonus_days, bonus_active: row.bonus_active, decrypting: row.decrypting, ordinal: .Value(row.ordinal) }
     }
-    told.operations = tables.tell_operations(stretch.at(.Operations, hour), reads.operations, reads.operation_parts)
-    told.operation_assignments = tables.assignments.tell(stretch.at(.OperationAssignments, hour), reads.assignments) { row, _none => record.tables.domains.intelligence.OperationAssignmentRow { operation: row.operation, ordinal: row.ordinal, operative: row.operative, selection: row.selection } }
-    told.operation_tokens = tables.tokens.tell(stretch.at(.OperationTokens, hour), reads.tokens) { row, tokens => record.tables.domains.intelligence.OperationTokensRow { owner: row.owner, target: row.target, tokens: tokens[row.tokens_start..row.tokens_start + row.tokens_len].to_vec() } }
-    told.incoming_actions = tables.actions.tell(stretch.at(.IncomingDiplomaticActions, hour), reads.actions) { row, _none =>
+    told.operations = tables.tell_operations(stretch.at(.Operations, hour), move operations, operation_parts)
+    told.operation_assignments = tables.assignments.tell(stretch.at(.OperationAssignments, hour), move assignments) { row, _none => record.tables.domains.intelligence.OperationAssignmentRow { operation: row.operation, ordinal: row.ordinal, operative: row.operative, selection: row.selection } }
+    told.operation_tokens = tables.tokens.tell(stretch.at(.OperationTokens, hour), move token_lists) { row, tokens => record.tables.domains.intelligence.OperationTokensRow { owner: row.owner, target: row.target, tokens: tokens[row.tokens_start..row.tokens_start + row.tokens_len].to_vec() } }
+    told.incoming_actions = tables.actions.tell(stretch.at(.IncomingDiplomaticActions, hour), move actions) { row, _none =>
         record.tables.domains.politics.IncomingDiplomaticActionRow { country: row.country, ordinal: row.ordinal, handle: row.handle, status: row.status, action_type: row.action_type, actor: row.actor, original_actor: row.original_actor, recipient: row.recipient, original_recipient: row.original_recipient, hour: row.hour, last_command_hour: row.last_command_hour }
     }
 }

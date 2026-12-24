@@ -66,7 +66,7 @@ fn Relations.walk(mut relations: Relations, given: Given) -> bool needs { collec
     let table = if active[1] { TABLES[1] } else { TABLES[0] }
     let times = std.mem.replace(mut relations.times, collector.timing.TableTimes.new())
     let withheld = std.mem.replace(mut relations.withheld, collector.memory.Withheld.nothing())
-    let is_whole = read_for(mut times, mut withheld, table) { relations.read(given.at, active) }
+    let is_whole = times.timed(table) { mut _within => withheld.reading(table, { => relations.read(given.at, active) }) }
     relations.times = move times
     relations.withheld = move withheld
     is_whole
@@ -76,14 +76,14 @@ priv fn Relations.read(mut relations: Relations, at: collector.observe.events.ma
     relations.scan(at.game, mut selection)
     // Without the opinions nobody follows the touches, and then every country is read, as in Rust.
     let touched: Vec<u64> = []
-    let since = if at.is_forced || !active[0] { .None } else { relations.sight.staged }
+    let since: Option<u32> = if at.is_forced || !active[0] { .None } else { relations.sight.staged }
     let is_vouched = if since is .Some(look) { collector.observe.changes.relations.OPINIONS.touched(look, mut touched) } else { false }
     let marks: Vec<engine.country.RelationStatusBaselineMark> = Vec.with_capacity(touched.len())
     let has_owners = is_vouched
     if is_vouched {
         for status in touched {
             let mark = mark_of(status)
-            let owner = if mark is .Some(known) { relations.owner_of(known.diplomacy) } else { .None }
+            let owner: Option<u32> = if mark is .Some(known) { relations.owner_of(known.diplomacy) } else { .None }
             if mark is .Some(known) && owner is .Some(country) {
                 selection.select(country)
                 marks.push(known)
@@ -114,7 +114,7 @@ priv fn Relations.walk_owners(mut relations: Relations, game: u64, active: [bool
     let prepared = engine.country.RelationStatus.prepare_shards(game, active, mut relations.baseline, observed, { owner => selection.contains(owner) }, lanes, mut shards) catch { ended => return .Some(ended.clone()) }
     // Without anybody to read, the first still says so.
     shards.truncate(std.num.max(prepared.shard_count, 1))
-    let done = if shards.len() <= 1 {
+    let done: Option<Vec<engine.country.WalkShard>> = if shards.len() <= 1 {
         for shard in mut shards { shard.capture() }
         .Some(move shards)
     } else { collector.workers.Crew.Readers.map<engine.country.WalkShard, engine.country.WalkShard>(collector.workers.Crews.intel_relations(), move shards) }

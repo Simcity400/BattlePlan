@@ -40,9 +40,9 @@ struct Read<T, P> { outcome: engine.memory.Outcome, rows: Vec<T>, parts: Vec<P> 
 struct Plain<R> { kept: collector.projection.Rows<R> }
 fn Plain.new<R>() -> Plain<R> { Plain { kept: collector.projection.Rows.new() } }
 fn Plain.forget<R>(mut plain: Plain<R>) { plain.kept.forget() }
-/// `read` is `.None` in an hour in which nobody looked.
-fn Plain.tell<T, P, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut plain: Plain<R>, moment: collector.projection.Moment, read: Option<Read<T, P>>, row: (T, [P]) -> R) -> collector.projection.Told<R> {
-    let .Some(found) = read else { return .NotRead }
+/// `read` is `.None` in an hour in which nobody looked. It is moved, for a pattern copies what it is only shown.
+fn Plain.tell<T, P, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut plain: Plain<R>, moment: collector.projection.Moment, move read: Option<Read<T, P>>, row: (T, [P]) -> R) -> collector.projection.Told<R> {
+    let .Some(found) = move read else { return .NotRead }
     let count = found.outcome.count()
     let rows: Vec<R> = Vec.with_capacity(count)
     for i in 0..count { rows.push(row(found.rows[i], found.parts)) }

@@ -40,10 +40,11 @@ fn Variables.tell(mut variables: Variables, moments: [collector.projection.Momen
 /// `.None` when a store has a name twice, or when there are no more numbers: telling all says what is wrong.
 priv fn Variables.tell_changes(mut variables: Variables, moments: [collector.projection.Moment; 3]) -> Option<Told> {
     let known = variables.names.count()
-    let numbered: Vec<(u32, Vec<engine.equipment.VariablesRow>)> = Vec.with_capacity(variables.news.named.len())
-    for got in variables.news.named {
+    let news = std.mem.replace(mut variables.news, News.none())
+    let numbered: Vec<(u32, Vec<engine.equipment.VariablesRow>)> = Vec.with_capacity(news.named.len())
+    let is_sound = true
+    for got in news.named {
         let rows: Vec<engine.equipment.VariablesRow> = Vec.with_capacity(got.rows.len())
-        let is_sound = true
         for row in got.rows {
             let .Some(number) = variables.names.number(name_in(got, row)) else {
                 is_sound = false
@@ -51,13 +52,15 @@ priv fn Variables.tell_changes(mut variables: Variables, moments: [collector.pro
             }
             rows.push(engine.equipment.VariablesRow { name_start: number, name_len: row.name_len, value_raw: row.value_raw })
         }
-        if !is_sound || has_twice(rows) {
-            variables.names.cut(known)
-            return .None
-        }
+        if has_twice(rows) { is_sound = false }
+        if !is_sound { break }
         numbered.push((got.place, move rows))
     }
-    let news = std.mem.replace(mut variables.news, News.none())
+    if !is_sound {
+        variables.names.cut(known)
+        variables.news = move news
+        return .None
+    }
     let values: Vec<record.tables.domains.politics.ScriptVariableValueRow> = []
     let value_covers: Vec<collector.projection.Range> = [collector.intel.scope_range(one.0, one.1) for one in news.gone]
     for (place, at) in news.values {
@@ -162,7 +165,8 @@ priv fn Variables.unsound(variables: Variables) -> Option<str> {
 
 /// Gives the names of all variables their numbers for a table that is told whole. `keeps_order`: names that are still used stay in the order they had.
 priv fn Variables.number_anew(mut variables: Variables, keeps_order: bool) {
-    let named = std.mem.replace(mut variables.news, News.none()).named
+    let news = std.mem.replace(mut variables.news, News.none())
+    let News { named, .. } = move news
     let is_named: Vec<bool> = Vec.filled(variables.stores.len(), false)
     for got in named { is_named[got.place.to_u64()] = true }
     let old = std.mem.replace(mut variables.names, Names.new())

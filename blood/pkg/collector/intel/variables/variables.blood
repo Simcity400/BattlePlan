@@ -63,17 +63,15 @@ pub fn reset_global_variables_before(mut call: collector.core.Call) -> bool need
 
 /// A script is over. It gives the store it worked on its seed for chance back, and leaves the names as they are.
 priv fn context_ends(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
-    match try engine.events.ScriptVariableMutations.context_store(call.arguments[0]) {
-        .Ok(.Some(store)) => {
-            STORES.touch_also(store)
-            WRITES.touch_also(store)
-        }
-        .Ok(.None) => {}
-        .Err(_) => {
-            STORES.touch_every()
-            WRITES.touch_every()
-            NAMES.touch_every()
-        }
+    let found = try engine.events.ScriptVariableMutations.context_store(call.arguments[0])
+    if found is .Err(_) {
+        STORES.touch_every()
+        WRITES.touch_every()
+        NAMES.touch_every()
+    }
+    if found is .Ok(.Some(store)) {
+        STORES.touch_also(store)
+        WRITES.touch_also(store)
     }
     true
 }

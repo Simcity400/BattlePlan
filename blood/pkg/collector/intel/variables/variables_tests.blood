@@ -1,6 +1,6 @@
 namespace collector.intel.variables
 
-priv fn name(id: u32, text: str) -> record.tables.domains.politics.ScriptVariableNameRow { record.tables.domains.politics.ScriptVariableNameRow { id, name: std.bytes.of_str(text).to_vec() } }
+priv fn name(id: u32, text: str) -> record.tables.domains.politics.ScriptVariableNameRow { record.tables.domains.politics.ScriptVariableNameRow { id, name: std.bytes.of_str(text).clone() } }
 priv fn value(kind: u8, id: u32, var_id: u32, value_raw: i64) -> record.tables.domains.politics.ScriptVariableValueRow { record.tables.domains.politics.ScriptVariableValueRow { scope_kind: kind, scope_id: id, var_id, value_raw } }
 priv fn owner(kind: u8, id: u32, seed: u32) -> record.tables.domains.politics.ScriptVariablesRow { record.tables.domains.politics.ScriptVariablesRow { scope_kind: kind, scope_id: id, entries: [], seed: .Value(.Some(seed)) } }
 

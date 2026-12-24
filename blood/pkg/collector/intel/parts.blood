@@ -38,26 +38,40 @@ priv fn worked_off(move part: Part) -> Part needs { collector.core.Reading, coll
 
 priv fn Part.work(mut part: Part) needs { collector.core.Reading, collector.workers.Crews } {
     let given = part.given
-    if std.mem.replace(mut part.knowledge, .None) is .Some(knowledge) {
-        part.is_whole = knowledge.walk(given, part.events)
-        part.knowledge = .Some(move knowledge)
+    let times = std.mem.replace(mut part.times, collector.timing.TableTimes.new())
+    let withheld = std.mem.replace(mut part.withheld, collector.memory.Withheld.nothing())
+    let knowledge = std.mem.replace(mut part.knowledge, .None)
+    if move knowledge is .Some(held) {
+        let own = move held
+        part.is_whole = own.walk(given, part.events)
+        part.knowledge = .Some(move own)
     }
-    if std.mem.replace(mut part.variables, .None) is .Some(variables) {
-        part.is_whole = read_for(mut part.times, mut part.withheld, .ScriptVariables) { variables.walk(given.at) }
-        part.variables = .Some(move variables)
+    let variables = std.mem.replace(mut part.variables, .None)
+    if move variables is .Some(held) {
+        let own = move held
+        part.is_whole = times.timed(.ScriptVariables) { mut _within => withheld.reading(.ScriptVariables, { => own.walk(given.at) }) }
+        part.variables = .Some(move own)
     }
-    if std.mem.replace(mut part.relations, .None) is .Some(relations) {
-        part.is_whole = relations.walk(given)
-        part.relations = .Some(move relations)
+    let relations = std.mem.replace(mut part.relations, .None)
+    if move relations is .Some(held) {
+        let own = move held
+        part.is_whole = own.walk(given)
+        part.relations = .Some(move own)
     }
-    if std.mem.replace(mut part.plain, .None) is .Some(plain) {
-        plain.walk(given)
-        part.plain = .Some(move plain)
+    let plain = std.mem.replace(mut part.plain, .None)
+    if move plain is .Some(held) {
+        let own = move held
+        own.walk(given)
+        part.plain = .Some(move own)
     }
-    if std.mem.replace(mut part.flags, .None) is .Some(flags) {
-        read_for(mut part.times, mut part.withheld, .ScriptFlags) { flags.walk(given.at) }
-        part.flags = .Some(move flags)
+    let flags = std.mem.replace(mut part.flags, .None)
+    if move flags is .Some(held) {
+        let own = move held
+        times.timed(.ScriptFlags) { mut _within => withheld.reading(.ScriptFlags, { => own.walk(given.at) }) }
+        part.flags = .Some(move own)
     }
+    part.times = move times
+    part.withheld = move withheld
 }
 
 /// Does all of them. `.None` when one has trapped: then what they held is lost with the recording.

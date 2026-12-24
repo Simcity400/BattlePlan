@@ -99,7 +99,7 @@ priv fn Effects.tree(mut effects: Effects, look: u32, root: u64, key: u32, value
     let header: [u8; 16] = [0; 16]
     if !engine.memory.read_bytes(root, mut header) { return .None }
     let round = effects.round
-    let before = (try effects.trees.remove((root, key))).ok()
+    let before = effects.trees.remove((root, key))
     let .Some(old) = move before else {
         let nodes = printed(root, key, value)
         let made = effects.new_stamp()

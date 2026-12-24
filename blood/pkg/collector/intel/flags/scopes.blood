@@ -40,7 +40,7 @@ priv fn Flags.drop_scopes(mut flags: Flags) {
 fn Flags.walk(mut flags: Flags, at: collector.observe.events.market.At) needs { collector.core.Reading } {
     flags.failure = .None
     let touched: Vec<u64> = []
-    let since = if at.is_forced { .None } else { flags.sight.staged }
+    let since: Option<u32> = if at.is_forced { .None } else { flags.sight.staged }
     let is_vouched = if since is .Some(look) { MANAGERS.touched(look, mut touched) } else { false }
     touched.sort()
     if since is .Some(look) && is_vouched && flags.has_same_owners(at.game, look) && flags.read_touched(touched) {
@@ -72,7 +72,7 @@ priv fn Flags.has_same_owners(flags: Flags, game: u64, since: u32) -> bool needs
 /// Reads the managers of ours among those that were touched. False when one can't be read: then all owners are gone through, and say what is wrong.
 priv fn Flags.read_touched(mut flags: Flags, touched: [u64]) -> bool needs { collector.core.Reading } {
     for manager in touched {
-        let place = flags.by_manager.partition_point { one => one.0 < manager }
+        let place = std.slice.partition_point(flags.by_manager) { one => one.0 < manager }
         while place < flags.by_manager.len() && flags.by_manager[place].0 == manager {
             let scope = flags.by_manager[place].1
             let rows: Vec<game.values.script_flag.Row> = []
@@ -106,7 +106,7 @@ priv fn OwnerWalk.scope(mut walk: OwnerWalk, kind: u8, id: u32, manager: u64) ne
     walk.next.push(Scope { kind, id, manager, rows: move rows })
 }
 priv fn OwnerWalk.take_over(mut walk: OwnerWalk, kind: u8, id: u32, manager: u64) -> bool {
-    let place = walk.by_manager.partition_point { one => one.0 < manager }
+    let place = std.slice.partition_point(walk.by_manager) { one => one.0 < manager }
     while place < walk.by_manager.len() && walk.by_manager[place].0 == manager {
         let at = walk.by_manager[place].1.to_u64()
         place += 1

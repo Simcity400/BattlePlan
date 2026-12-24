@@ -53,8 +53,8 @@ priv fn Propaganda.lose(mut propaganda: Propaganda, why: str) {
 
 fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
 
-/// Behind the closed gate. `census` is the game's list of all of them and those that have a country, by their slots, or `.None` when they couldn't be read.
-fn Propaganda.walk(mut propaganda: Propaganda, given: Given, events: [collector.core.Event], census: Option<(Option<engine.memory.List>, Vec<Seat>)>) needs { collector.core.Reading } {
+/// Behind the closed gate. `objects` is the game's list of all of them, and `roster` those that have a country, by their slots. `is_read`: they could be read.
+fn Propaganda.walk(mut propaganda: Propaganda, given: Given, events: [collector.core.Event], is_read: bool, objects: Option<engine.memory.List>, roster: [Seat]) needs { collector.core.Reading } {
     propaganda.failure = .None
     propaganda.is_changed = false
     let steps: Vec<(u64, bool)> = []
@@ -65,7 +65,7 @@ fn Propaganda.walk(mut propaganda: Propaganda, given: Given, events: [collector.
         propaganda.heard = .Some(event.number)
         if event.world == given.at.world { steps.push((event.fields[0], event.fields[1] != 0)) }
     }
-    let .Some((objects, roster)) = census else {
+    if !is_read {
         propaganda.lose("propaganda strategic census incomplete")
         return
     }
@@ -190,7 +190,7 @@ fn History.take_day(mut history: History, capacity: u32, length: u32, effort: en
     // A full ring of equal days looks the same after one more.
     let is_same = length.to_u64() == count && history.days.all({ day => day.effort == effort })
     if is_same { return has_changed }
-    if length.to_u64() == count { let _ = history.days.drop_front(1) }
+    if length.to_u64() == count { history.days.drop_front(1) }
     if history.next == std.u64.MAX { return refused("propaganda history sequence exhausted")? }
     history.days.push(Day { sequence: history.next, effort })
     history.next += 1
