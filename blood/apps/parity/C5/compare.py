@@ -275,10 +275,10 @@ ODD_RAIDS = {
     "r_factors": "success_factors = { success = { base = 0.5 Experience = { weight = 1 other = 2 } own = { formula = { modifier = { factor = 2 } } weight = 3 enable = { always = yes } } own2 = { formula = { base = 1 } } } success = { radar = 5 } }",
     "r_factors2": "target_loc_key = { a }", "r_factors3": "target_loc_key = k1 success_factors = { success = { strength = { reference = 2 start_weight = 1 start_reference = 3 } } } days_to_prepare = 12x",
     "r_nuke": "nuke_type = Thermonuclear_Bomb command_power = 1.234567 max_distance = abc",
-    "r_told": 'days_to_prepare = 4 target_loc_key = "\xff" days_to_prepare = 5', "r_told2": 'success_factors = { success = { base = 2 strength = { weight = 1 } "\xff" = { weight = 1 } radar = { weight = 1 } } } days_to_prepare = 6',
+    "r_told": 'days_to_prepare = 4 target_loc_key = "\xe9" days_to_prepare = 5', "r_told2": 'success_factors = { success = { base = 2 strength = { weight = 1 } "\xe9" = { weight = 1 } radar = { weight = 1 } } } days_to_prepare = 6',
 }
 CATEGORY_FILES = {
-    "common/modifier_definitions/zz_odd.txt": b'"\xff" = { }\n',
+    "common/units/zz_odd.txt": "sub_units = { made_odd = { odd b = 1 } }\n",
     "common/state_category/zz_a.txt": "state_categories = { MEGALOPOLIS = { color = { 1 2 3 } } made_one = { color = { 0.5 0.25 1 } local_building_slots = 3 } Made_Two = { local_building_slots = 1 } }\n",
     "common/state_category/zz_b.txt": "state_categories = { made_lost = { nobody_knows { 1 } color = { 9 9 9 } } }\n",
     "common/state_category/zz_c.txt": "state_categories = {\n made_other = { color = { 7 7 7 } nobody_knows_either { a = b } } }\n",
