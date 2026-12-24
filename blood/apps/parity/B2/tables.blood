@@ -311,7 +311,7 @@ pub fn pin(file: [u8]) -> str needs { std.tasks.Tasks } fails { exe.Invalid } {
 }
 
 /// What is read of a folder in which something is missing or damaged.
-priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } {
     let out = "${std.path.file_name(folder) ?? ""}\n"
     let paths = exe.tables.files_of(folder)
     for path in paths { out.push("  ${path[folder.len() + 1..]}\n") }
