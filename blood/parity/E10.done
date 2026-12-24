@@ -1,44 +1,49 @@
-commit     1aea8de000, with the joined branch (8d53f7b77c) and blood/E2 to blood/E7 merged last
-reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
-compiler   the pin of blood/toolchain/pin.toml; the tests and check of the three folders and of the comparison also with the patched
-           one (8f883a1). Programs were built with the pin
-reader     nobody has read it yet
+commit     d1be89e196, with the joined branch of 24 December, 16:20 (E2 to E8) merged; both programs were built there
+reference  19f46a0997; the Rust side is the example `naval` of trace-replay on blood/E10-reference, from blood/Z6-recorder 92e1b11778
+compiler   the pin of blood/toolchain/pin.toml; tests and the check of the whole tree also with the patched one (8f883a1)
+where      Boat, the Windows programs of both sides
+reader     one review of 222ee84fbf; what it found is repaired here, and nobody has read the repairs yet
 
-python blood/apps/parity/E10/compare.py OUT GAME_FILE day.trace 26 --seeds 60 --rate 300 --grafts 30 --graft-seeds 16
-    --graft-rate 60 --games 20 --battle-rate 800 --ship, a release build
-    battles: 40981 lines in 340 hours, made-up games and damaged memories; places that differ: 0 ; refused by both, with another reason: 0
-    trace: 3764462 lines in 86 hours, made-up games and damaged memories; places that differ: 0 ; refused by both, with another reason: 0
-    made: 3348706 lines in 510 hours, made-up games and damaged memories; places that differ: 0 ; refused by both, with another reason: 68 {'influences': 68}
-The 68 are a reader of unit E5, see [[allowed]] in E10.toml. With the change proposed there the made part is equal byte for byte.
+python blood/apps/parity/E10/compare.py OUT PART INPUT.. --rust naval.exe --blood parity_e10.exe, a release build
+    battles 20 16 800                           85794 lines in 680 hours; places that differ: 0 ; with another reason: 0
+    trace .. 26 60 300                        3767810 lines in  86 hours; places that differ: 0 ; with another reason: 0
+    made .. 26 1-8 16 60                      1934329 lines in 266 hours; places that differ: 0 ; with another reason: 0
+    made .. 26 9-16 60 40                     3717961 lines in 636 hours; places that differ: 0 ; with another reason: 0
+    made .. 26 17-24 60 40                    3579075 lines in 620 hours; places that differ: 0 ; with another reason: 0 ; where Rust had no memory: 1
+    made .. 26 25-30 60 40                    3079170 lines in 508 hours; places that differ: 0 ; with another reason: 0
+python blood/apps/parity/E10/compare.py OUT --cells
+    172 kinds of line, 14774205 with values, 1387138 refused; 613 reasons
+    every kind of line and every value has been shown
+The 68 other reasons of the first round are gone: engine/ship/naval_ship_modifier_inputs.blood reads each source with its terms, as Rust does.
 
-python tools/blood.py test pkg/engine/naval pkg/engine/fuel pkg/engine/raids
-    also with --guard, with BLOOD_RT_SCRUB=1, with BLOOD_CPU=generic and with the patched compiler   picked=130 passed=130 failed=0
-python tools/blood.py check pkg/engine/naval pkg/engine/fuel pkg/engine/raids apps/parity/E10    ok: check
-python tools/blood.py check                                             one refusal, in apps/parity/E4/main.blood:36 (unit E4)
-lint: only advice: names that repeat their folder, large records that copy (both from E1's signatures), one failure left unsaid in the
-    comparison's own search for objects
-The tests ran on Linux. On Windows ran the comparison, not the tests.
+memory: a list that says it has 262,144 elements and more makes no part ask for 1 MB more than the sound game: two lists of each kind that the
+    made-up games hold, one at a time, in four games, and one word in nine that damage meets. In the tests every list of every made-up world
+    says 4 million and 2 billion.
 
-wrong values: 40, one in each file with a reader, all in one build. The comparison finds all 40. In its first form it missed nine. Two
-of them changed nothing and gave way to others; for the other seven the made-up games never got that far (designs of convoys, results
-with every flag, refits, handles to nothing, planes that train on carriers, stats of a mission, numbers beyond 16 bits). Now they do.
-Three more showed in a few damaged games only: for two (owners of facilities, modifiers of resources) the games were widened, the third
-(a province numbered 0) gave way to another.
+python tools/blood.py test pkg/engine/naval pkg/engine/raids pkg/engine/fuel       picked=146 passed=146 failed=0
+    also with --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and the patched compiler; pkg/engine/ship with both compilers: 107 passed
+python tools/blood.py check, the whole tree, both compilers                        ok: check
+lint: only advice: names that repeat their folder, large records that copy, three failures left unsaid in the comparison itself
 
-fields that 1.20.2 moved: every use of after_strength, postern_fields and native_stat_index in the five crates has its counterpart,
-and the recorded game is build 1.20.2.1. The stats that Rust reads by a fixed number (0x13, 0x14, 0x2f, 0x30) lie before the one that
-was added (62), so they did not move.
+wrong values: 55, at least one in each file with a reader, in three builds, because some hide others. All 55 were found by lines or by the
+    memory. Among them those of the review: another axis of the light, another threshold, the counts, both keys of modifiers, the number of
+    aces; a page of provinces read in part; a field of a ship without its shift for 1.20.2 (only the battles of the new layout show it); and
+    room made by a count (34 MB for one torn list, 606 MB for the bases of one country).
+    One more changed nothing and gave way to another.
 
-refusals: 650 texts in the code; 649 stand word for word in the Rust crates, and for the last one (the census of the states) Rust has
-an error without words. 428 were seen in compared answers, 16 more in unit tests. 87 need an address that overflows or a place that a
-build does not have. 119 were seen nowhere; 19 of them can never be seen, because the walk leaves the country or the menu out and says
-nothing (supply from the air, menus of the air scores), as in Rust.
+refused every time in the recorded day, so that only made-up memory shows a value: `operands` (15,910 of task forces), `launch` (37,151),
+    `reached` (2,406), `rockets` (13,256). The recorded run does not hold what they read. In the made-up games they have 17,883, 10,810,
+    1,762,620 and 8,638 lines with values.
+not in the recorded day: sea battles, results and all that is in them, transports, agents, overridden numbers, light by the hour, bases for a
+    launch, officers, nights of a region. Sunk ships, convoys, raids in progress and accidents are empty there.
+only 0 there: 76 numbers of what a wing asks fuel for, modifiers of leaders, weather and trees.
+
+refusals: 652 texts in the code; 465 were seen in compared answers, 9 more stand in unit tests. 85 need an address that overflows or a place
+    that a build does not have. 93 were seen nowhere; 19 of them can never be seen, because the walk leaves the country or the menu out and
+    says nothing (supply from the air, menus of the air scores), as in Rust.
 
 functions: no public one is reached by nothing. By unit tests only: the keys of seven rows, SunkShipInfo.read_one.
-only made-up memory reaches: sea battles, results and what is in them, transports, sunk ships and convoys, missions of fleets with
-targets, raids and their targets, counter-intelligence, overridden resources, planes that train on carriers. The recorded day has none.
-
 catch_unwind: none in the five crates.
 Not ported, because they are about what is gone: tests of growing buffers, of capacities, of how often something is read, and
 the_ship_join_names_each_tree_scope, which belongs to game.values.
-speed: not timed.
+speed: not timed. The lists that the air scores made for each empty score are gone, whatever that gains.
