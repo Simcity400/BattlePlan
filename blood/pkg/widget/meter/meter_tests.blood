@@ -53,3 +53,24 @@ test "one heading alone stays open, and the same key twice is refused" {
     let refused = try { let _ = Meters.of(1, Spec { label: "x" }, [heading("h"), heading("h")])?; "" } catch { Refused { row, .. } => row.text.clone() }
     assert refused == "h"
 }
+priv const MANY_WORDS: str = "A note of so many words that no column of notes has the room for all of them, whatever it does"
+/// The layout of a track with this note, after `earlier`. A second one keeps the column of the notes as wide as it can be.
+priv fn noted(note: str, move earlier: Option<Layout>) -> Layout needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let kit = widget.family.Kit.new()
+    let row = track("a", widget.family.counted(1), widget.family.counted(2))
+    row.note = .Some(widget.family.named(note))
+    row.short_note = .Some(widget.family.named("Now"))
+    let wide = track("b", widget.family.counted(1), widget.family.counted(2))
+    wide.note = .Some(widget.family.named(MANY_WORDS))
+    let given = Given { now: made([row, wide]), stamp: draw.marks.Stamp { bits: note.len() } }
+    let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 500.0, 200.0), measure: .None, foot: .None, list: widget.core.ListState {}, across: 0.0 }
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } { lay_meters(given, room, move earlier, kit.cx()).1 }
+}
+test "a note that became short stays short" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let long = noted(MANY_WORDS, .None)
+        assert long.columns.note > 0.0 && long.columns.is_short
+        assert !noted("Brief", .None).columns.is_short
+        assert noted("Brief", .Some(long)).columns.is_short
+    }
+}
