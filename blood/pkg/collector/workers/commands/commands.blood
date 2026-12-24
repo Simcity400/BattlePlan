@@ -298,10 +298,8 @@ priv fn Commands.name(mut commands: Commands, player: Player, text: Option<engin
     let name_length = if text is .Some(name) { name.length } else { 0 }
     let tag_length = if tag is .Some(country) { country.length } else { 0 }
     let start = commands.names.len()
-    // A length that is torn asks for no memory. A name that has no room gets it for the next time.
-    let longest: u64 = 0x1_0000
-    if name_length > longest || tag_length > longest { fail lost("command player name invalid") }
-    if start + name_length + tag_length > commands.name_room {
+    // A name that has no room gets it for the next time, twice as much as there was: a length that is torn asks for no more.
+    if name_length > commands.name_room - start || tag_length > commands.name_room - start - name_length {
         commands.name_room *= 2
         fail lost("command player allocation failed")
     }
