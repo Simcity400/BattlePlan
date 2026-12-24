@@ -35,7 +35,11 @@ pub fn SpriteSet.of(move registry: content.gui.native.resources.Registry) -> Spr
 }
 pub fn SpriteSet.withhold(mut set: SpriteSet, catalogue: content.layers.reach.Catalogue) {
     if catalogue.is_clear() { return }
-    for name in set.spelled() { if (try catalogue.key(name)) is .Err(refused) { set.refusals.insert(name.clone(), refused.why) } }
+    for name in set.spelled() {
+        // What its own declaration already refuses keeps that reason.
+        if set.refusals.contains(name) { continue }
+        if (try catalogue.key(name)) is .Err(refused) { set.refusals.insert(name.clone(), refused.why) }
+    }
     for (key, why) in catalogue.keys() { if !set.refusals.contains(key) { set.refusals.insert(key.clone(), "$key is withheld: $why") } }
     if (try catalogue.miss()) is .Err(refused) { set.misses = .Some(refused.why) }
 }

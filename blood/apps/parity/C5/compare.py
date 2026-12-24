@@ -5,15 +5,22 @@ the first lines differ.
     python blood/apps/parity/C5/compare.py --rust OUT/c5.exe --names DIR --work DIR --game GAME [--blood PROGRAM [--wrong]] [KIND[:STACK] ...]
     python blood/apps/parity/C5/compare.py --wrong-tree COPY
 
-blood/C5-reference holds the Rust files of this folder as an example of the crate aircraft-catalogue, oracle.rs as main.rs.
+blood/C5-reference holds the Rust files of this folder as an example of the crate aircraft-catalogue, oracle.rs as main.rs;
+reference.py lays them there (`python blood/apps/parity/C5/reference.py CHECKOUT`).
 --wrong-tree copies blood/ to COPY with the wrong values of WRONG in it; --wrong says which of them the answers of the
 program built there show. DIR of --names is unit C2's work folder: the game's tables and the names of each stack's content,
 as its oracle writes them, and `stacks` with the user folders `vanilla` and `campaign`. KIND: settings documents pure rest
-moves content raids pools sprites aircraft
-`sprites:unproven-..` read a recording's own files from WORK/pack.bin, a pack as unit C1's comparison makes them (pack-0.bin).
-All other stacks are made here, from the game's files or from nothing.
+moves content raids categories pools sprites aircraft
+`sprites:unproven-..` read a recording's own files from WORK/pack.bin, a pack as unit C1's comparison makes them (pack-0.bin);
+`unproven-made` reads a small game made here, which the Rust side records itself. All other stacks are made here, from the
+game's files or from nothing. What is made here is made once: after a change to it begin a new WORK. A Rust answer stays until
+another program is given; beside each stands which one wrote it.
+
+The example must have the features of serde_json that the app has, which reference.py sees to: without `float_roundtrip` it
+takes a number for a volume that the app refuses, and 4 lines of `documents` differ.
 """
 import argparse
+import hashlib
 import itertools
 import os
 from pathlib import Path
@@ -26,7 +33,7 @@ HERE = Path(__file__).parent
 KINDS = ["settings", "documents", "pure", "rest", "moves", "moves:vanilla-odd", "moves:campaign", "moves:campaign-odd", "content", "content:campaign",
     "sprites", "sprites:campaign", "sprites:unproven-mods", "sprites:unproven-5", "sprites:unproven-9", "aircraft", "aircraft:campaign", "aircraft:planes"]
 KINDS += [f"{kind}:broken-{seed}" for kind, seeds in (("content", range(1, 7)), ("sprites", range(1, 4)), ("aircraft", range(1, 3))) for seed in seeds]
-KINDS += ["moves:isles", "moves:isles-odd", "pools:pools-good", "pools:pools-bad", "raids:raids", "raids:raids-plain", "raids:raids-odd", "aircraft:gone"]
+KINDS += ["moves:isles", "moves:isles-odd", "moves:isles-far", "categories:categories", "sprites:unproven-made", "pools:pools-good", "pools:pools-bad", "raids:raids", "raids:raids-plain", "raids:raids-odd", "aircraft:gone"]
 
 
 MADE_MOD = {
@@ -153,7 +160,7 @@ def laid_over(work, name, files, title="Made"):
     (user / "dlc_load.json").write_text('{"enabled_mods":["mod/made.mod"],"disabled_dlcs":[]}')
 
 
-def islands(work, name, width, height, odd, seed):
+def islands(work, name, width, height, odd, seed, lengths=(100000, 250000, 371666, 500000, 785000)):
     """A map of islands with lakes and straits. Every other island is reached only over the sea; with `odd` some ways have no
     length, none at all or one below nothing."""
     path, chance = work / f"map-{name}.txt", random.Random(seed)
@@ -172,7 +179,7 @@ def islands(work, name, width, height, odd, seed):
             to = ids.get(((x + dx) % width, y + dy))
             if to:
                 strange = odd and chance.randrange(60) == 0
-                edges[at].append((to, chance.choice(["-", 0, -7] if strange else [100000, 250000, 371666, 500000, 785000])))
+                edges[at].append((to, chance.choice(["-", 0, -7] if strange else lengths)))
     for (x, y), at in ids.items():
         far = ((x + 4) % width, y)
         if land[(x, y)] and x % 6 == 2 and land[far] and chance.randrange(2) == 0:
@@ -268,6 +275,34 @@ ODD_RAIDS = {
     "r_factors": "success_factors = { success = { base = 0.5 Experience = { weight = 1 other = 2 } own = { formula = { modifier = { factor = 2 } } weight = 3 enable = { always = yes } } own2 = { formula = { base = 1 } } } success = { radar = 5 } }",
     "r_factors2": "target_loc_key = { a }", "r_factors3": "target_loc_key = k1 success_factors = { success = { strength = { reference = 2 start_weight = 1 start_reference = 3 } } } days_to_prepare = 12x",
     "r_nuke": "nuke_type = Thermonuclear_Bomb command_power = 1.234567 max_distance = abc",
+    "r_told": 'days_to_prepare = 4 target_loc_key = "\xe9" days_to_prepare = 5', "r_told2": 'success_factors = { success = { base = 2 strength = { weight = 1 } "\xe9" = { weight = 1 } radar = { weight = 1 } } } days_to_prepare = 6',
+}
+CATEGORY_FILES = {
+    "common/units/zz_odd.txt": "sub_units = { made_odd = { odd b = 1 } }\n",
+    "common/state_category/zz_a.txt": "state_categories = { MEGALOPOLIS = { color = { 1 2 3 } } made_one = { color = { 0.5 0.25 1 } local_building_slots = 3 } Made_Two = { local_building_slots = 1 } }\n",
+    "common/state_category/zz_b.txt": "state_categories = { made_lost = { nobody_knows { 1 } color = { 9 9 9 } } }\n",
+    "common/state_category/zz_c.txt": "state_categories = {\n made_other = { color = { 7 7 7 } nobody_knows_either { a = b } } }\n",
+    "common/state_category/zz_d.txt": "state_categories = { made_TWO = { color = { 4 5 6 } } MADE_ONE = { color = { 0 0 1 } } }\n",
+}
+MADE_GAME = {
+    "hoi4.exe": "exe", "dlc/readme.txt": "", "common/readme.txt": "",
+    "interface/base.gfx": """spriteTypes = {
+    spriteType = { name = "GFX_Base_broken" texturefile = "gfx/a.dds" noOfFrames = -2 }
+    spriteType = { name = "GFX_Base_good" texturefile = "gfx/b.dds" noOfFrames = 3 }
+    spriteType = { name = "GFX_alone_broken" texturefile = "gfx/c.dds" noOfFrames = -3 }
+    spriteType = { name = "gfx_low_broken" texturefile = "gfx/d.dds" noOfFrames = -4 }
+    spriteType = { name = "GFX_Low_Broken" texturefile = "gfx/e.dds" }
+    spriteType = { name = "GFX_Large_broken" texturefile = "gfx/f.dds" noOfFrames = -5 }
+    spriteType = { name = "gfx_large_broken" texturefile = "gfx/g.dds" }
+    spriteType = { name = "GFX_mended" noOfFrames = -6 } spriteType = { name = "GFX_mended" texturefile = "gfx/h.dds" }
+    spriteType = { name = "GFX_spoiled" texturefile = "gfx/i.dds" } spriteType = { name = "GFX_spoiled" noOfFrames = -7 }
+    spriteType = { name = "GFX_plain" texturefile = "gfx/j.dds" }
+}
+""",
+}
+MADE_GAME_MOD = {
+    "interface/a_mod.gfx": 'spriteTypes = { spriteType = { name = "GFX_BASE_broken" texturefile = "gfx/k.dds" } spriteType = { name = "GFX_Base_broken" texturefile = "gfx/k.dds" } spriteType = { name = "GFX_base_good" } spriteType = { name = "GFX_Mod_broken" noOfFrames = -8 } }\n',
+    "interface/z_mod.gfx": 'spriteTypes = { spriteType = { name = "GFX_mod_new" texturefile = "gfx/l.dds" noOfFrames = 2 } spriteType = { name = "GFX_Spoiled" texturefile = "gfx/l.dds" } }\n',
 }
 
 
@@ -284,15 +319,23 @@ def made_cases(work, game, run):
     """What the game's own files never do. `run` makes the Rust side's answer that the pools take their names from."""
     islands(work, "isles", 30, 18, False, 20261224)
     islands(work, "isles-odd", 36, 24, True, 20261225)
+    islands(work, "isles-far", 30, 18, False, 20261226, (100000, 900000000, 1700000000, 2147483647))
     vanilla = work / "pools-vanilla.rust"
     if not vanilla.exists():
-        run("pools", vanilla, "vanilla")
+        run("pools", "vanilla")
     path = "gfx/interface/equipmentdesigner/graphic_db/zz_made.txt"
     laid_over(work, "pools-good", {path: pools(vanilla, 1, 0)})
     laid_over(work, "pools-bad", {path: pools(vanilla, 2, 6)})
     laid_over(work, "raids", {"common/raids/zz.txt": TWICE, "common/raids/categories/zz.txt": CATEGORIES})
     laid_over(work, "raids-plain", {"common/raids/zz.txt": PLAIN})
     laid_over(work, "raids-odd", {f"common/raids/zz_{name}.txt": f"types = {{\n {name} = {{ {body} }}\n}}\n".encode("latin-1") for name, body in ODD_RAIDS.items()} | {"common/raids/categories/zz.txt": CATEGORIES})
+    laid_over(work, "categories", CATEGORY_FILES)
+    laid_over(work, "refused", MADE_GAME_MOD)
+    for name, text in MADE_GAME.items():
+        path = work / "made-game" / name
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
     if not (work / "stacks/gone").exists():
         laid_over(work, "gone", taken_away(game), "Parity gone")
         (work / "stacks/gone/dlc_load.json").write_text('{"enabled_mods":[],"disabled_dlcs":[]}')
@@ -306,20 +349,25 @@ WRONG = [
     ("units/area.blood", "area nonsea index outside", "area nonsea index out of", "moves:vanilla-odd", "selected", "index out of"),
     ("units/transport.blood", "if raw_weight > 0 { 1i64 }", "if raw_weight > 0 { 2i64 }", "moves:vanilla-odd", "message", None),
     ("units/cursor.blood", "if owner_raw.to_i32() > 0 { return .FriendlyMove }", "if owner_raw.to_i32() < 0 { return .FriendlyMove }", "moves:vanilla-odd", "pointer", None),
+    ("units/naval_path.blood", "(value / 100_000).to_u16().to_i64()", "(value / 100_000)", "moves:isles-far", "far", None),
     ("units/naval_path.blood", "UNREACHED: i64 = 6_553_500_000", "UNREACHED: i64 = 6_553_500_001", "moves:vanilla-odd", "far", None),
     ("units/abilities.blood", "${sprite}_animated", "${sprite}_animate", "content", "ability ", 1),
     ("units/state_categories.blood", "if !field.keyword_is(\"color\") { continue }", "if field.keyword_is(\"color\") { continue }", "content", "category ", None),
+    ("units/state_categories.blood", "if database.gap is .None { database.gap = .Some(why.clone()) }", "database.gap = .Some(why.clone())", "categories:categories", "category ", 1),
     ("graphics/equipment_graphics.blood", "Pool { id, weight: 100_000,", "Pool { id, weight: 100_001,", "content", "models ", None),
     ("graphics/equipment_graphics.blood", "own.weight > candidate.weight", "own.weight >= candidate.weight", "pure", "legacy", None),
     ("graphics/limits.blood", ".All => all_hold(", ".All => any_holds(", "pools:pools-good", "continents", None),
     ("graphics/aircraft.blood", "entity registration diagnostics: ", "entity registration diagnostic: ", "aircraft", "recorded warning", None),
     ("graphics/gfx.blood", "interface/*.gfx declares no sprite ", "interface/*.gfx declares not sprite ", "sprites", "none", 4),
+    ("graphics/gfx.blood", "        if set.refusals.contains(name) { continue }\n", "", "sprites:unproven-made", "withheld GFX_Base_broken", 1),
+    ("graphics/gfx.blood", "names.retain { name => !set.is_refused(name) }", "names.retain { name => !set.refusals.contains(name) }", "sprites:unproven-made", "names", None),
     ("graphics/context.blood", "if coastal.contains(province) { break }", "if coastal.contains(province) { continue }", "content:broken-1", "continent ", None),
     ("focus/focus.blood", "definition.icons.cases.len() > 0 && ", "definition.icons.cases.len() > 1 && ", "content", "focus ", 4),
     ("raids/raids.blood", "start_offset_raw: 0, scale_raw: 100_000", "start_offset_raw: 1, scale_raw: 100_000", "content", "raid ", 8),
     ("raids/reader.blood", 'if word == "min" || word == "max" { return .One }', 'if word == "min" { return .One }', "content:broken-1", "raid note", None),
     ("raids/raids.blood", "it is declared more than once", "it is declared again", "raids:raids", "raid uncertain", "it is declared again"),
     ("raids/tooltips.blood", "weight: 0, reference: 100_000,", "weight: 0, reference: 100_001,", "content", "raid ", 11),
+    ("raids/tooltips.blood", 'content.raids.text(item.value, "target_loc_key")', 'content.raids.text(item.value, "target_loc_kay")', "raids:raids-odd", "raid r_told", "target_loc_kay"),
     ("raids/names.blood", "resolve_any(key, order, ordered)", "resolve_any(key, order, !ordered)", "content", "name ", None),
     ("settings/keys.blood", "if place == 2 { 0 } else { 1 }", "if place == 2 { 1 } else { 0 }", "settings", "keys", None),
     ("settings/settings.blood", "GUI_SCALE_MIN: f32 = 0.5f32", "GUI_SCALE_MIN: f32 = 0.6f32", "settings", "display", None),
@@ -401,8 +449,15 @@ def main():
     for seed in range(1, 7):
         broken_stack(args.work, args.game, seed)
     environment = {**os.environ, "LOCALAPPDATA": str((args.work / "local").resolve()), "APPDATA": str((args.work / "config").resolve()), "BATTLEPLAN_CACHE": str((args.work / "local/cache").resolve())}
-    def run_rust(name, out, stack):
-        subprocess.run([rust, name, args.work, args.game, out, stack], check=True, env=environment)
+    program = hashlib.sha256(rust.read_bytes()).hexdigest()
+    def run_rust(name, stack):
+        """The answers of this very program; those of another one are made again."""
+        theirs = args.work / f"{name}-{stack}.rust"
+        written_by = theirs.with_suffix(".by")
+        if not (theirs.exists() and written_by.exists() and written_by.read_text() == program):
+            subprocess.run([rust, name, args.work, args.game, theirs, stack], check=True, env=environment)
+            written_by.write_text(program)
+        return theirs
     made_cases(args.work, args.game, run_rust)
     if not (args.work / "settings.bin").exists():
         subprocess.run([rust, "inputs", args.work, args.game, args.work / "inputs.txt"], check=True, env=environment)
@@ -410,9 +465,7 @@ def main():
     for kind in args.kinds or ({kind: None for _, _, _, kind, _, _ in WRONG} if args.wrong else KINDS):
         name, _, stack = kind.partition(":")
         stack = stack or "vanilla"
-        theirs, ours = args.work / f"{name}-{stack}.rust", args.work / f"{name}-{stack}.blood"
-        if not theirs.exists() or theirs.stat().st_mtime < rust.stat().st_mtime:
-            run_rust(name, theirs, stack)
+        theirs, ours = run_rust(name, stack), args.work / f"{name}-{stack}.blood"
         if args.blood:
             run = subprocess.run([args.blood, name, args.work, args.game, ours, stack, args.names], env=environment, timeout=900 if args.wrong else None)
             if run.returncode:
