@@ -55,9 +55,9 @@ test "an hour that is shown again is as it was, in one view and in two" {
                 }
                 let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, stretches: [stretch(1_000, 9_760)], joins: [], gaps: [], live: false }
                 let (pair, alone) = (Pair.of(history, wanted), HourColumns.of(history, wanted))
-                let (chosen, differs) = (alone.choose(wanted), Vec<Differs>.new())
+                let chosen = alone.choose(wanted)
                 for hour in [1_209i32, 1_210, 1_209, 1_210, 1_210, 1_210, 1_500, 1_209, 1_500, 1_500, 1_500, last, last + 1, last, last + 1, first, last + 1] {
-                    pair.go(on, history, Near.nothing(), line, hour, chosen, mut differs)?
+                    pair.go(on, history, Near.nothing(), line, hour, chosen)?
                     show(on, history, Near.nothing(), moment(1, hour), chosen, mut alone)
                     let cells: u64 = 0
                     let (one, two) = (pair.shown.differences(history, on, chosen, mut cells), alone.differences(history, on, chosen, mut cells))
