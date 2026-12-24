@@ -82,7 +82,7 @@ priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
 }
 
 /// Everything that needs no hook yet.
-priv fn prepare(module: u64) -> Session needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Fs, std.sys.Clock, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { Failure } {
+priv fn prepare(module: u64) -> Session needs { Win, Reading, std.sys.Fs, std.Unsafe, std.mem.Arena } fails { Failure } {
     let session = read_session(module)?
     // Without the name another collector owns this process, and its files are not ours to write.
     claim_process(session.start.identity.process_start)?
@@ -155,7 +155,7 @@ pub enum Answer {
 }
 
 /// One hour, or a world that nobody has read. Whatever was carried from another world is void, before anybody can use it.
-pub fn read(capture: Capture) -> Answer needs { engine.memory.Memory, Core, Rehearsal, collector.slots.Native } {
+pub fn read(capture: Capture) -> Answer needs { Reading } {
     rehearse(.Read)
     if collector.slots.Slot.CollectorWorld.load() != capture.world {
         collector.capture.forget()
@@ -165,7 +165,7 @@ pub fn read(capture: Capture) -> Answer needs { engine.memory.Memory, Core, Rehe
 }
 
 /// The first step: from the recorder's files to hooks that stand and are watched.
-pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> bool needs { std.Unsafe, std.mem.Arena, std.sys.Fs, std.sys.Clock, Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, collector.hook.Machinery } {
+pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> bool needs { std.Unsafe, std.mem.Arena, std.sys.Fs, Win, Reading, collector.hook.Machinery } {
     let refusals: Vec<Refusal> = []
     {
         if hook_bytes != std.mem.size_of<collector.hook.Hook>() { fail Failure { why: "the hooks' memory in C has another shape" } }
@@ -211,7 +211,7 @@ pub fn write(frame: [u8]) -> bool needs { Win, Core, Rehearsal, collector.slots.
 }
 
 /// The last step before the DLL goes. Nobody is in our code any more. What the last status needs goes with the heap.
-pub fn release(hooks: [collector.hook.Hook]) -> bool needs { Core, Rehearsal, collector.slots.Native, collector.hook.Machinery } {
+pub fn release(hooks: [collector.hook.Hook]) -> bool needs { Core, Rehearsal, collector.slots.Native, collector.timing.Marking, collector.hook.Machinery } {
     rehearse(.Runtime)
     let entry = NO_ENTRY
     for family in 0u32..Core.families() {

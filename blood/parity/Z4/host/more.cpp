@@ -1014,7 +1014,50 @@ static void undone() {
     check_game();
 }
 
+static double told_of(const std::string &status, const char *family, const char *field) {
+    size_t at = status.find("\"" + std::string(family) + "\":{\"kind\":"), end = status.find('}', at);
+    size_t value = at == std::string::npos ? at : status.find("\"" + std::string(field) + "\":", at);
+    return value == std::string::npos || value > end ? -1 : atof(status.c_str() + value + strlen(field) + 3);
+}
+static void times() {
+    constexpr uint64_t HOURS = 100, SPIN = 300, ASKED = 3 * 4096 + 1;
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    auto spin = [](ULONGLONG us) { for (ULONGLONG t = microseconds(); microseconds() - t < us;) YieldProcessor(); };
+    Commands update{[&] { spin(SPIN); }, 0}, batch{[&] { game_hourly(&game_world, &update); note_hour(); }, 1};
+    ULONGLONG began = microseconds();
+    for (uint64_t i = 0; i < HOURS; i++) game_batch(&batch);
+    for (uint64_t i = 0; i < ASKED; i++) forecast(i % ROWS);
+    r.settle();
+    r.rehearse(AT_READ, WAIT, 1);
+    game_batch(&batch);
+    double hourly_most = (double)(microseconds() - began) * 1000;
+    check(wait_until([&] { return r.reached(AT_READ) != 0; }), "a capture holds the gate shut");
+    std::thread writer([] { set_stock(5, 1, 0); });
+    wait_until([&] { return r.look().waiting != 0; });
+    Sleep(100);
+    r.rehearse(AT_READ, NOTHING, 0);
+    writer.join();
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    std::string status = r.status();
+    auto told = [&](const char *family, const char *field) { return told_of(status, family, field); };
+    double original = told("hourly", "estimated_original_ns"), ours = told("hourly", "estimated_detour_ns");
+    check(told("hourly", "calls") == HOURS + 1 && told("hourly", "sampled_calls") == HOURS + 1, "every update is timed: %.0f of %.0f", told("hourly", "sampled_calls"), told("hourly", "calls"));
+    check(original > (HOURS + 1) * SPIN * 990. && original < hourly_most * 1.01 && ours > 0 && ours < original, "the game's own work is told apart from ours: %.0f ns, ours %.0f", original, ours);
+    check(told("forecasts", "calls") == ASKED && told("forecasts", "sampled_calls") == 4, "one call in 4,096 is timed: %.0f of %.0f", told("forecasts", "sampled_calls"), told("forecasts", "calls"));
+    check(told("forecasts", "approximate_net_detour_ns") <= told("forecasts", "estimated_detour_ns"), "what the clock costs is taken off");
+    double waited = atof(status.c_str() + status.find("\"writer_wait_ns\":") + 17), stocks = told("stocks", "estimated_detour_ns");
+    check(told("stocks", "calls") == 1 && told("stocks", "capture_waits") == 1 && waited > 90e6 && stocks >= 0 && stocks < 50e6, "the wait is nobody's work: %.0f ns waited, ours %.0f", waited, stocks);
+    check(has(status, "\"looks\":{\"kind\":\"tap\",") && has(status, "\"forts\":{\"kind\":\"mixed\",") && has(status, "\"strikes\":{\"kind\":\"detour\","), "each family says what kind of hooks it has");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    check_game();
+}
+
 const std::vector<Scenario> more_scenarios = {
+    {L"times", times},
     {L"blind", blind}, {L"first-frame", first_frame}, {L"double-world", double_world}, {L"last-hour", last_hour}, {L"backlog", backlog}, {L"opens-first", opens_first}, {L"still-inside", still_inside}, {L"undone", undone},
     {L"witness-hook", [] { witness_hour(false); }}, {L"witness-reading", [] { witness_hour(true); }}, {L"trap-standing", [] { trap_standing(false); }}, {L"trap-look", [] { trap_standing(true); }},
     {L"foreign", foreign}, {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},

@@ -70,6 +70,10 @@ pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.regis
 /// waiting, no lock that another thread may hold for long.
 pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Words, Rehearsal }
 
+/// What a capture may use, and every reader in it: the game's memory, what the hooks told, a clock for the times of the tables. Take
+/// this name for `needs` and not its parts.
+pub bundle Reading = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Core, Rehearsal, std.sys.Clock }
+
 /// The words for a failure that a callback is about to answer false for.
 pub shareable extern service Words {
     priv fn explain(cause: u32, text: [u8]) = "core_explain"
