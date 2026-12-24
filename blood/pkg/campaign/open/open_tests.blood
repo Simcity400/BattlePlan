@@ -86,15 +86,10 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         assert opened.entries.len() > before && opened.is_ready(.ProductionLines) && opened.is_ready(losses)
         opened.answers(line, hour, [losses, .ProductionLines], mut given)?
         assert given[1].missing is .Some(told) && told.why == "Countries are not available at this hour"
-        // Making ready what is ready adds nothing, and letting go of the sections changes no answer.
+        // Making ready what is ready adds nothing.
         let count = opened.entries.len()
         opened.prepare([losses, .ProductionLines])?
         assert opened.entries.len() == count
-        opened.release()
-        assert opened.kept.bytes() == 0
-        let again: Vec<facts.kit.Answer> = []
-        opened.answers(line, hour, [losses, .ProductionLines], mut again)?
-        assert again[0].shows_the_same(given[0]) && again[1].shows_the_same(given[1])
-        assert opened.keys(line, losses, again[0]).spelled.is_empty() && opened.names(line, losses, again[0], []).held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
+        assert opened.keys(line, losses, given[0]).spelled.is_empty() && opened.names(line, losses, given[0], []).held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
     }
 }

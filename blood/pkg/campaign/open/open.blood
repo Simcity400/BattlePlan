@@ -105,8 +105,6 @@ pub fn Campaign.show(mut campaign: Campaign, page: [facts.all.Dataset]) needs { 
     }
     campaign.kept.keep(campaign.recording, columns)
 }
-/// Lets go of everything that can be read again.
-pub fn Campaign.release(mut campaign: Campaign) { campaign.kept = record.hour.Kept.nothing() }
 
 /// The tables at the hours at which a line leaves a run. All datasets that are made ready together rest on them, so they are
 /// read once.
