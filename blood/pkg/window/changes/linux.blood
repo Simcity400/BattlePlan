@@ -26,14 +26,14 @@ const FOLDER: u32 = 0x4000_0000
 const ONLY_FOLDERS: u32 = 0x0100_0000
 const WATCHED: u32 = CLOSE_WRITE | MOVED_FROM | MOVED_TO | CREATE | DELETE | DELETE_SELF | MOVE_SELF
 
-priv fn open_on_linux(folder: str) -> Watch needs { Linux, std.sys.Fs } fails { Failed } {
+priv fn open_on_linux(folder: str, below: bool) -> Watch needs { Linux, std.sys.Fs } fails { Failed } {
     if !(std.os.target() is .Linux) { fail Failed { why: "not Linux" } }
     // Closed in programs we start, and never waits when there is nothing to read.
     let list = Linux.open(0x8_0000 | 0x800)
     if list < 0 { fail Failed { why: "inotify gave no list" } }
     let stopped = Linux.event(0, 0x8_0000 | 0x800)
-    let watch = Watch { folder: folder.clone(), handle: list.to_u64(), changed: 0, stopped: stopped.to_u64(), room: 0 }
-    let refused: Option<str> = if stopped < 0 { .Some(folder.clone()) } else { watch.add_all(folder) }
+    let watch = Watch { folder: folder.clone(), below, handle: list.to_u64(), changed: 0, stopped: stopped.to_u64(), room: 0 }
+    let refused: Option<str> = if stopped < 0 { .Some(folder.clone()) } else { watch.add_all() }
     if refused is .Some(place) {
         let Watch { .. } = move watch
         let _ = Linux.close(list)
@@ -43,15 +43,16 @@ priv fn open_on_linux(folder: str) -> Watch needs { Linux, std.sys.Fs } fails { 
     watch
 }
 
-/// Watches the folder and all below it. One that is watched already stays as it is; one that went away meanwhile is no loss.
+/// Watches the folder and what else belongs to it. One that is watched already stays as it is; one that went away meanwhile is no loss.
 /// The answer is a folder that is there and that the system will not watch, because a limit is reached or the person may not
 /// read it: what happens in it would go by without a word.
-priv fn Watch.add_all(watch: Watch, folder: str) -> Option<str> needs { Linux, std.sys.Fs } {
-    if !(std.os.target() is .Linux) { return .Some(folder.clone()) }
-    let waiting: Vec<str> = [folder.clone()]
+priv fn Watch.add_all(watch: Watch) -> Option<str> needs { Linux, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .Some(watch.folder.clone()) }
+    let waiting: Vec<str> = [watch.folder.clone()]
     while (try waiting.pop()).ok() is .Some(next) {
         let added = provide { std.mem.Arena } { Linux.add(watch.handle.to_i32(), (try std.ffi.CStr.from_str(next)).ok() ?? c"", WATCHED | ONLY_FOLDERS) }
-        if added < 0 && (next == folder || (std.sys.Fs.exists(next) ?? true)) { return .Some(next) }
+        if added < 0 && (next == watch.folder || (std.sys.Fs.exists(next) ?? true)) { return .Some(next) }
+        if !watch.below { break }
         for entry in std.sys.Fs.list(next) ?? [] {
             if entry.kind is .Dir { waiting.push("$next/${entry.name}") }
         }
@@ -79,7 +80,7 @@ priv fn next_on_linux(watch: Watch) -> Option<Change> needs { Linux, std.sys.Fs 
             at += 16 + std.bytes.load_u32_le(bytes, at + 12).to_u64()
         }
         // A folder that came has folders in it perhaps, and after too much nobody knows what came.
-        if all & TOO_MUCH != 0 { lost = watch.add_all(watch.folder).is_some() }
+        if all & TOO_MUCH != 0 { lost = watch.add_all().is_some() }
         if lost { return .Some(.Lost) }
         if all != 0 { return .Some(.Listing) }
     }

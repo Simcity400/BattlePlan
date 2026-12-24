@@ -24,6 +24,10 @@ pub shareable extern service Look {
     /// Windows would say it at once, because the real one is on the desktop of the person. The same file drops a file on the window as the file manager
     /// would, and says what an input method writes. The answer is how many of its imports were found, in SDL and in this program.
     fn play_a_hand(@ptr module: [u16]) -> u32 = "parity_x7_hand"
+    /// Whether the screen saver would come over the window with this handle, as Windows asks a window: 1 when the question is left to
+    /// Windows. After `play_a_hand` nobody passes it on, and that is tried first with a command that Windows does not know: -1, and nothing
+    /// was asked, when that one gets by.
+    fn saver(window: u64) -> i32 = "parity_x7_saver"
     /// Where the pointer was to be kept last, and how many devices report to the program by themselves.
     fn kept(mut area: window.win32.Rect) -> u32 = "parity_x7_kept"
     /// Puts a registry file of ours in the place of the person's settings, for this program only. 0 when that fails.

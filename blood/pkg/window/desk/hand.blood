@@ -264,6 +264,7 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
     std.hot.box_put(hand.ear, move ear)
     window.access.close(reader)
     window.sdl.Sdl.destroy_window(handle)
+    hand.share_out_input_methods()
     hand.tell(.Closed(id))
 }
 
@@ -357,8 +358,9 @@ priv fn Hand.write_anew(hand: Hand, at: u64) needs { window.System } {
     }
 }
 
-/// Each window has an input method only while one of its text fields asked for it. SDL gives it to its first window whenever
-/// any window opens or gets the keyboard, so this comes after both.
+/// Each window has an input method only while one of its text fields asked for it. SDL gives it to its first window whenever any
+/// window opens or gets the keyboard, and takes it from that one when any window closes that has the keyboard. So this comes after
+/// all three.
 priv fn Hand.share_out_input_methods(hand: Hand) needs { window.win32.Win32 } {
     if !(std.os.target() is .Windows) { return }
     for i in 0..hand.windows.len() {

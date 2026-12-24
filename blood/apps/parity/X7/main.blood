@@ -42,7 +42,8 @@ pub fn main() -> u8 {
         if what == "themes" && Look.own_settings(window.win32.wide(given[1])) == 0 { say("no settings of our own"); return 2 }
         if std.os.target() is .Windows {
             if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
-            if what == "keys" && given.len() > 1 && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 9 { say("somebody finds no fingers of ours"); return 2 }
+            let played = (what == "keys" && given.len() > 1) || what == "shapes" || what == "popout"
+            if played && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 9 { say("somebody finds no fingers of ours"); return 2 }
         }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
@@ -143,7 +144,7 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
     bell.ask(asks, .Open { window: MAIN, wish })
     let handle = opened(told, loud)
     let full = settled(asks, told, bell, loud, false)
-    if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full") }
+    if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full, screen saver ${Look.saver(handle)}") }
     for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
         say("-- $step")
         match step {
@@ -159,7 +160,7 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
             _ => {}
         }
         full = settled(asks, told, bell, loud, full)
-        if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full") } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
+        if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full, screen saver ${Look.saver(handle)}") } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
     }
 }
 
@@ -320,6 +321,9 @@ priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
         ("the first one comes to the front", window.Ask.ToFront(MAIN))
         ("a text field in it asks too", window.Ask.Write { window: MAIN, at: .Some(caret) })
         ("the other lets go", window.Ask.Write { window: other, at: .None })
+        // So that nobody gets the keyboard which the other one has when it closes.
+        ("the other comes to the front", window.Ask.ToFront(other))
+        ("the first is put away", window.Ask.Hide(MAIN))
         ("the other is closed", window.Ask.Close(other))
         ("the first lets go", window.Ask.Write { window: MAIN, at: .None })
     ]

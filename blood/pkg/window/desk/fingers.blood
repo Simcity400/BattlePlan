@@ -1,15 +1,22 @@
 /// Fingers and pens on Windows, read from the messages that tell of them, by winit's rules. Whoever leaves such a message to
 /// Windows gets the same tap once more as the mouse. So does a window that is registered for touch, as SDL registers each of
 /// its own. So `listen_to_pointer` takes the window off that list, `pointed` answers the messages, and SDL hears of no finger.
+///
+/// Windows takes a finger away for a gesture of its own, a dialog, or when the screen breaks off. winit says nothing then, and the
+/// Rust app waits for that finger from there on: no later one is the pointer. Here it is `Touch.Lost`.
 namespace window.desk
 
 /// `WM_POINTERUPDATE`, `WM_POINTERDOWN` and `WM_POINTERUP` are the numbers from the first to the last of these.
 const POINTERUPDATE: u32 = 0x245
 const POINTERUP: u32 = 0x247
+/// `WM_POINTERCAPTURECHANGED`: nothing more will come of the finger, or as good as nothing.
+const POINTERTAKEN: u32 = 0x24c
 /// `POINTER_FLAG_DOWN`, `POINTER_FLAG_UPDATE` and `POINTER_FLAG_UP`.
 const WENT_DOWN: u32 = 0x1_0000
 const CHANGED: u32 = 0x2_0000
 const WENT_UP: u32 = 0x4_0000
+/// `POINTER_FLAG_CANCELED`: it did not go up by itself, so what it began is not to be completed.
+const CANCELED: u32 = 0x8000
 
 /// Passes on what became of the pointer with this number and of all that changed together with it.
 priv fn fingers(ear: u64, native: u64, number: u32) needs { window.win32.Win32 } {
@@ -23,7 +30,10 @@ priv fn fingers(ear: u64, native: u64, number: u32) needs { window.win32.Win32 }
         // The newest comes first.
         for back in 0..seen.len() {
             let one = seen[seen.len() - 1 - back]
-            let touch: window.input.Touch = if one.flags & WENT_DOWN != 0 { .Down } else if one.flags & WENT_UP != 0 { .Up } else if one.flags & CHANGED != 0 { .Moved } else { continue }
+            let touch: window.input.Touch = if one.flags & WENT_DOWN != 0 { .Down }
+                else if one.flags & WENT_UP != 0 { if one.flags & CANCELED != 0 { .Lost } else { .Up } }
+                else if one.flags & CHANGED != 0 { .Moved }
+                else { continue }
             let .Some((x, y)) = window.win32.place_in(native, one) else { continue }
             held.windows[at].reader.touch(one.number.to_u64(), touch, x, y, scale, mut events)
         }
@@ -32,4 +42,17 @@ priv fn fingers(ear: u64, native: u64, number: u32) needs { window.win32.Win32 }
     }
     std.hot.box_put(ear, move held)
     let _ = window.win32.Win32.skip_frame(number)
+}
+
+/// Windows took the pointer with this number away. One that was not down, such as a pen above the window, began nothing.
+priv fn taken_away(ear: u64, native: u64, number: u32) {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return }
+    for at in 0..held.windows.len() {
+        if held.windows[at].native != native { continue }
+        let events: Vec<window.input.Event> = []
+        held.windows[at].reader.touch(number.to_u64(), .Lost, 0.0, 0.0, 1.0, mut events)
+        let id = held.windows[at].id
+        for event in move events { held.tell(.Input { window: id, event }) }
+    }
+    std.hot.box_put(ear, move held)
 }

@@ -55,6 +55,11 @@ pub fn pointed(native: u64, message: u32, wide: u64, long: i64, _id: u64, ear: u
             fingers(ear, native, (wide & 0xffff).to_u32())
             return 0
         }
+        // Left to Windows, this may come back as the mouse too.
+        if message == POINTERTAKEN {
+            taken_away(ear, native, (wide & 0xffff).to_u32())
+            return 0
+        }
         if message >= STARTCOMPOSITION && message <= COMPOSITION && input_method(ear, native, message, long.to_u32()) { return 0 }
         if message == SYSCOMMAND {
             match answers(wide, long, fills_the_screen(ear, native)) {

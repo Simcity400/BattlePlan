@@ -17,7 +17,8 @@ pub enum Button { Primary, Secondary, Middle, Back, Forward }
 @derive(Copy, Eq)
 pub enum WheelUnit { Lines, Points }
 
-/// What became of a finger. `Lost`: the system took it away, so whatever it began counts for nothing.
+/// What became of a finger. `Lost`: the system took it away, so whatever it began counts for nothing. No `Button` tells then that
+/// the press of the first finger is over, because that would be a click.
 @derive(Copy, Eq)
 pub enum Touch { Down, Moved, Up, Lost }
 
@@ -138,15 +139,21 @@ pub fn Reader.scrolled(reader: Reader, scroll: Scroll, mut out: Vec<Event>) {
     }
 }
 
-/// The place is in pixels, and counts for nothing when the finger goes: it is told where it was last.
+/// The place is in pixels. Only Windows knows it when a finger goes up; else one that goes is told where it was last, and so is the
+/// button, everywhere. One that was taken away and goes up afterwards was told already.
 pub fn Reader.touch(mut reader: Reader, finger: u64, touch: Touch, x: f32, y: f32, scale: f32, mut out: Vec<Event>) {
     let at = Point { x: x / scale, y: y / scale }
     let goes = touch is .Up || touch is .Lost
+    let down = false
     for one in mut reader.fingers {
         if one.0 != finger { continue }
-        if goes { at = one.1 } else { one.1 = at }
+        down = true
+        if goes && !(reader.windows && touch is .Up) { at = one.1 } else { one.1 = at }
     }
-    if goes { reader.fingers.retain { one => one.0 != finger } }
+    if goes {
+        if !down { return }
+        reader.fingers.retain { one => one.0 != finger }
+    }
     if touch is .Down { reader.fingers.push((finger, at)) }
     out.push(.Finger { finger, touch, at })
     if reader.finger is .Some(held) && held != finger { return }

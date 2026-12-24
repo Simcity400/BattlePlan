@@ -13,6 +13,7 @@ pub shareable extern service Windows {
     fn allocate(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
     fn free(memory: u64) -> u64 = "GlobalFree"
     fn put(to: u64, @ptr from: [u64], bytes: u64) = "RtlMoveMemory"
+    fn take(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
     fn last_error() -> u32 = "GetLastError"
 }
 
@@ -23,13 +24,15 @@ const REPORT: u32 = 16_384
 const OVERLAPPED: u64 = 32
 /// Names of files and folders, attributes, size, last write, creation and security.
 const EVERYTHING: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x100
+/// `FILE_ACTION_MODIFIED`. The others are that something came, went or got another name.
+const WRITTEN: u32 = 3
 
-priv fn open_on_windows(folder: str) -> Watch needs { Windows } fails { Failed } {
+priv fn open_on_windows(folder: str, below: bool) -> Watch needs { Windows } fails { Failed } {
     // To list a folder, shared with everybody, only if it is there; opens folders, and lets calls go on by themselves.
     let handle = Windows.open(window.win32.wide(folder), 0x1, 0x7, 0, 3, 0x4200_0000, 0)
     if handle == NONE || handle == 0 { fail Failed { why: "Windows error ${Windows.last_error()}" } }
     let (changed, stopped, room) = (Windows.event(0, 1, 0, 0), Windows.event(0, 1, 0, 0), Windows.allocate(0x40, OVERLAPPED + REPORT.to_u64()))
-    let watch = Watch { folder: folder.clone(), handle, changed, stopped, room }
+    let watch = Watch { folder: folder.clone(), below, handle, changed, stopped, room }
     if changed == 0 || stopped == 0 || room == 0 || !watch.arm() {
         let why = "Windows error ${Windows.last_error()}"
         watch.close_early()
@@ -48,21 +51,50 @@ priv fn Watch.arm(watch: Watch) -> bool needs { Windows } {
     let _ = Windows.reset_event(watch.changed)
     // `OVERLAPPED` without anything but its event.
     Windows.put(watch.room, [0, 0, 0, watch.changed], OVERLAPPED)
-    Windows.report(watch.handle, watch.room + OVERLAPPED, REPORT, 1, EVERYTHING, 0, watch.room, 0) != 0
+    Windows.report(watch.handle, watch.room + OVERLAPPED, REPORT, if watch.below { 1 } else { 0 }, EVERYTHING, 0, watch.room, 0) != 0
 }
 
-priv fn next_on_windows(watch: Watch) -> Option<Change> needs { Windows } {
-    let woken = Windows.wait(2, [watch.stopped, watch.changed], 0, 0xffff_ffff)
-    if woken != 1 { return .None }
-    let bytes: u32 = 0
-    if Windows.result(watch.handle, watch.room, mut bytes, 0) == 0 {
-        // 1022 says that too much happened to report. Anything else means that the folder went away.
-        if Windows.last_error() != 1022 {
-            let _ = Windows.reset_event(watch.changed)
-            return .Some(.Lost)
+priv fn next_on_windows(watch: Watch) -> Option<Change> needs { Windows, std.sys.Fs } {
+    loop {
+        let woken = Windows.wait(2, [watch.stopped, watch.changed], 0, 0xffff_ffff)
+        if woken != 1 { return .None }
+        let bytes: u32 = 0
+        if Windows.result(watch.handle, watch.room, mut bytes, 0) == 0 {
+            // 1022 says that too much happened to report. Anything else means that the folder went away.
+            if Windows.last_error() != 1022 {
+                let _ = Windows.reset_event(watch.changed)
+                return .Some(.Lost)
+            }
+            bytes = 0
         }
+        let elsewhere = !watch.below && watch.only_inside_its_folders(bytes)
+        if !watch.arm() { return .Some(.Lost) }
+        if !elsewhere { return .Some(.Listing) }
     }
-    .Some(if watch.arm() { .Listing } else { .Lost })
+}
+
+/// Whether the report tells only of what happened inside folders of the folder. Windows does so even when it is asked for the folder
+/// alone: something that comes or goes in a folder changes its time, and that counts as a change of the folder above. In doubt the
+/// answer is no: an empty report means that more happened than fits, and a name that is no text cannot be looked at.
+priv fn Watch.only_inside_its_folders(watch: Watch, length: u32) -> bool needs { Windows, std.sys.Fs } {
+    if length == 0 || length > REPORT { return false }
+    let report: Vec<u8> = [0 for _ in 0..length]
+    Windows.take(mut report, watch.room + OVERLAPPED, length.to_u64())
+    let between = if watch.folder.ends_with("\\") || watch.folder.ends_with("/") { "" } else { "\\" }
+    let at: u64 = 0
+    // Each entry: how far it is to the next, what happened, the length of the name, and the name.
+    while at + 12 <= report.len() {
+        let (next, what) = (std.bytes.load_u32_le(report, at).to_u64(), std.bytes.load_u32_le(report, at + 4))
+        let units = std.bytes.load_u32_le(report, at + 8).to_u64() / 2
+        if what != WRITTEN || at + 12 + units * 2 > report.len() { return false }
+        let name: Vec<u16> = [std.bytes.load_u16_le(report, at + 12 + unit * 2) for unit in 0..units]
+        let place = "${watch.folder}$between${window.win32.narrow(name)}"
+        let looked = try std.sys.Fs.stat(place)
+        if !(looked is .Ok(stat) && stat.kind is .Dir) { return false }
+        if next == 0 { return true }
+        at += next
+    }
+    false
 }
 
 priv fn close_on_windows(handle: u64, changed: u64, stopped: u64, room: u64) needs { Windows } {

@@ -10,8 +10,9 @@ reaches it as the messages Windows itself would send, so both programs of the co
     move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y
     leave                        the pointer is gone; for a program with hand.c only then
     swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart; sent, because Windows merges posted moves
-    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which turns 0xBE40 and 0xBE41 into what Windows sends: Windows posts no finger that it doesn't know
-    pen down|moved|up X Y        a pen, which is over the window before it is down
+    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which turns 0xBE40 and 0xBE41 into what Windows sends: Windows posts no finger that it doesn't know. Far to the left or above it is on another screen
+    finger N lost                Windows takes it away; `finger N canceled X Y`: it goes up because it broke off
+    pen down|moved|up X Y        a pen, which is over the window before it is down; `lost` and `canceled` as well
     frame N .. frame end         the fingers between come in one message, N at a time, the oldest first; one that `rests` has not changed
     drop X Y NAME                a new file of this name is dropped on the window, by a program with hand.c; its folder prints as FOLDER
     method begins|ends           an input method starts or stops writing, for a program with hand.c and an open text field
@@ -46,7 +47,7 @@ NAMED = {
 }
 EXTENDED = {"LEFT", "UP", "RIGHT", "DOWN", "INSERT", "DELETE", "HOME", "END", "PRIOR", "NEXT", "APPS", "DIVIDE", "LWIN", "RCTRL", "RALT", "PADENTER", "BROWSER_BACK"}
 SIDES = {"SHIFT": 0xA0, "RSHIFT": 0xA1, "CTRL": 0xA2, "RCTRL": 0xA3, "ALT": 0xA4, "RALT": 0xA5}
-TOUCHED = {"moved": 0, "down": 1, "up": 2, "rests": 3}
+TOUCHED = {"moved": 0, "down": 1, "up": 2, "rests": 3, "canceled": 4}
 PEN = 0x120
 BUTTONS = {"left": (0x201, 1, 0), "right": (0x204, 2, 0), "middle": (0x207, 16, 0), "back": (0x20B, 32, 1), "forward": (0x20B, 64, 2)}
 
@@ -185,8 +186,12 @@ def play(window, script, folder, out, tells):
             user32.PostMessageW(window, 0x20A if what == "wheel" else 0x20E, (int(rest[0]) & 0xFFFF) << 16 | held, place(at.x, at.y))
         elif what in ("finger", "pen"):
             number, how, *at = rest if what == "finger" else [PEN, *rest]
+            if how == "lost":
+                apart.made(user32.PostMessageW(window, 0xBE42, int(number), 0), line)
+                settle(window)
+                continue
             x, y = (round(part * 100) for part in on_screen(window, *at))
-            apart.made(user32.PostMessageW(window, 0xBE40, int(number) | TOUCHED[how] << 16, y << 32 | x), line)
+            apart.made(user32.PostMessageW(window, 0xBE40, int(number) | TOUCHED[how] << 16, y << 32 | x & 0xFFFFFFFF), line)
             if across is None:
                 apart.made(user32.PostMessageW(window, 0xBE41, 1, 0), line)
         elif what == "frame":
