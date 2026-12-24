@@ -48,7 +48,12 @@ pub fn is_engagement_refused(required_flag: u8, engagement_rule: i32, mission: u
 /// Where the picture of a leader lies.
 pub fn leader_picture_path(tag: [u8], picture: [u8]) -> Option<Vec<u8>> {
     if tag.is_empty() || picture.is_empty() { return .None }
-    .Some([std.bytes.of_str("gfx/leaders/").to_vec(), tag.to_vec(), [0x2f], picture.to_vec()].flatten())
+    let path = std.bytes.Bytes.new()
+    path.push_str("gfx/leaders/")
+    path.push_bytes(tag)
+    path.push_str("/")
+    path.push_bytes(picture)
+    .Some(std.bytes.Bytes.into_vec(move path))
 }
 
 /// The number of a mission or of a picture.
