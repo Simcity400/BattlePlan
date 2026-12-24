@@ -61,7 +61,7 @@ test "the first division that is wrong says why there is no table" {
             // The last one is wrong as well, but nobody comes that far.
             world.u64(A3 + engine.army.Unit.HANDLE.offset, 0)
             let told = hour(mut divisions, world.image(), 10)
-            assert told.divisions == .Unavailable(why)
+            assert told.divisions == .Unavailable(why.clone())
             assert told.counts == .Unavailable("division coverage census incomplete")
             assert divisions.sources().len() == 0
         }
