@@ -54,4 +54,5 @@ template <class F> void replace_import(HMODULE module, const char *name, F with,
 
 struct Scenario { const wchar_t *name; void (*run)(); };
 extern const std::vector<Scenario> more_scenarios, still_scenarios;
+void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile);
 int burn(DWORD parent, DWORD times), hog(DWORD parent, DWORD processor);

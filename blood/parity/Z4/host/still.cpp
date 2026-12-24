@@ -11,7 +11,7 @@ int burn(DWORD parent, DWORD times) {
     WaitForSingleObject(game, (DWORD)BURNS_MS);
     ExitProcess(0);
 }
-constexpr DWORD HOGS_MS = 20000;
+constexpr DWORD HOGS_MS = 40000;
 int hog(DWORD parent, DWORD processor) {
     HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, parent);
     SetThreadAffinityMask(GetCurrentThread(), 1ull << processor);
@@ -166,7 +166,6 @@ static bool limit_priorities() {
     return SetInformationJobObject(job, JobObjectBasicLimitInformation, &limits, sizeof limits) && AssignProcessToJobObject(job, GetCurrentProcess());
 }
 
-static void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile);
 constexpr DWORD LONG_ENOUGH = 200000;
 static void full(bool limited) {
     const char *where = limited ? "limited" : "free";
@@ -228,7 +227,7 @@ static DWORD WINAPI waking_suspend(HANDLE thread) {
     }
     return real_suspend(thread);
 }
-static void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile) {
+void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile) {
     HANDLE lock = CreateFileW((r.replay + L"\\finalize.lock").c_str(), GENERIC_READ, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
     r.prepare({});
     r.inject();
@@ -255,11 +254,38 @@ static void woken() {
     check_game();
 }
 
+static DWORD last_processor() {
+    DWORD_PTR ours = 0, all = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &ours, &all);
+    return 63 - (DWORD)__builtin_clzll(ours);
+}
+static void kept_from_running() {
+    constexpr int SLEEPERS = 8;
+    check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
+    DWORD processor = last_processor();
+    HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::vector<std::thread> sleepers;
+    for (int i = 0; i < SLEEPERS; i++) {
+        sleepers.emplace_back([&] { WaitForSingleObject(never, INFINITE); });
+        SetThreadPriority(sleepers.back().native_handle(), THREAD_PRIORITY_IDLE);
+        SetThreadAffinityMask(sleepers.back().native_handle(), 1ull << processor);
+    }
+    Sleep(300);
+    Recorder r(dll, folder);
+    std::unique_ptr<FullProcessor> hog;
+    hold_the_attach(r, [&] { hog = std::make_unique<FullProcessor>(L"hog " + std::to_wstring(processor)); });
+    bool ready = r.wait_ready(LONG_ENOUGH);
+    check(ready && hog->still_burns(), "ready although %d threads that sleep would get no turn to say where they are", SLEEPERS);
+    hog->end();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr, has(r.status(), "\"batch_publication\":\"proven\"") ? "proven" : "unproven");
+    SetEvent(never);
+    for (auto &sleeper : sleepers) sleeper.join();
+    check_game();
+}
 static void queued() {
     check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
-    SYSTEM_INFO computer;
-    GetSystemInfo(&computer);
-    DWORD processor = computer.dwNumberOfProcessors - 1;
+    DWORD processor = last_processor();
     Likeness game(0);
     std::atomic<bool> stop{false};
     std::thread stuck([&] { while (!stop) YieldProcessor(); });
@@ -280,6 +306,38 @@ static void queued() {
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr, has(r.status(), "\"batch_publication\":\"proven\"") ? "proven" : "unproven");
     check(game.end(), "each thread of the game goes on");
+    check_game();
+}
+
+static unsigned long long number_after(const std::string &text, const char *name) {
+    size_t at = text.find(name);
+    return at == std::string::npos ? ~0ull : strtoull(text.c_str() + at + strlen(name), nullptr, 10);
+}
+static void reading(bool limited) {
+    if (limited) check(limit_priorities() && !raising_works(), "the game lies in a job where nobody can be raised");
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    FullProcessor processor(L"burn 3");
+    ULONGLONG longest = 0;
+    for (int i = 0; i < 15; i++) {
+        quiet_hour();
+        ULONGLONG from = microseconds();
+        r.settle();
+        longest = max(longest, microseconds() - from);
+    }
+    check(processor.still_burns() && longest < 3000000, "on a full computer an hour is read soon, though nobody waits for it: after %.0f ms at the latest", longest / 1e3);
+    for (int i = 0; i < 200; i++) play_hour();
+    r.settle();
+    processor.end();
+    r.settle_status();
+    std::string status = r.status();
+    unsigned long long beside = number_after(status, "\"beside\":"), waited = number_after(status, "\"writer_wait_max_ns\":");
+    check(limited ? beside == 0 : beside > 0, "%s", limited ? "the game's own thread reads, for a reader couldn't be raised" : "the hours are read beside the game");
+    check(waited < 2000000000ull, "none of the game's threads waits long for the reader: %.1f ms at the longest", (double)waited / 1e6);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
     check_game();
 }
 
@@ -328,4 +386,4 @@ static void late(bool in_the_list) {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-queued", queued}};
+const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-queued", queued}, {L"still-asleep", kept_from_running}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

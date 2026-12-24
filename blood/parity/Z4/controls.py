@@ -2,7 +2,7 @@
 builds and runs them."""
 
 CONTROLS = {
-    "no-gate": ("play", "no value is torn", "writers don't wait at the gate", [
+    "no-gate": ("parked", "the game's thread and another one wait at the gate", "writers don't wait at the gate", [
         ("native/shells.c", "while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {", "while (0) {")]),
     "no-look-at-writers": ("play", "no value is torn", "a capture doesn't wait for writers under way", [
         ("native/gate.c", "if (t != core_own && atomic_load(&t->inside)) return 1;", "if (t != core_own && !t) return 1;")]),
@@ -135,8 +135,12 @@ CONTROLS = {
         ("unseen.blood", "Core.admit(if sees_batches() { 1 } else { 0 })", "Core.admit(1)")]),
     "stays-on-the-core": ("cores", "the reader is kept off both halves of the core", "the reader runs wherever Windows likes", [
         ("native/cores.c", "if (sets[i].core != core) others[n++]", "if (sets[i].core != core && !count) others[n++]")]),
-    "keeps-the-reader-fast": ("cores", "the reader is slow again", "a reader that somebody waited for stays raised", [
-        ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n", "")]),
+    "keeps-the-reader-fast": ("cores", "the reader goes before nobody any more", "a reader that somebody waited for stays raised", [
+        ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "")]),
+    "lowers-the-reader": ("still-reading", "an hour is read soon, though nobody waits for it", "the reader runs below normal, as in Rust", [
+        ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n")]),
+    "reads-beside-at-any-price": ("still-reading-limited", "the game's own thread reads", "a reader that can't be raised reads beside the game", [
+        ("native/gate.c", "    if (can_be_raised()) return 1;\n", "    if (can_be_raised() || reader) return 1;\n")]),
     "counts-no-exceptions": ("exceptions", "the status counts the game's own exceptions", "nobody watches for exceptions", [
         ("native/exceptions.c", "    handler = AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)(void *)pages);\n", "    (void)handler;\n")]),
     "parks-the-game": ("trap-nested", "the game's own thread plays on", "a trap that Blood has no way out of stops its thread for good", [
@@ -164,7 +168,7 @@ CONTROLS = {
     "counts-the-backlog-as-lost": ("backlog", "hours that wait for it aren't lost", "an hour that isn't written yet counts as lost", [
         ("native/ledger.c", "    u64 pending = hours.open ? ", "    u64 pending = hours.open > 1 ? ")]),
     "lowers-before-it-opens": ("opens-first", "the gate was open before it gave its priority up", "the reader gives its priority up behind the closed gate", [
-        ("native/gate.c", "    open_gate();\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n    core_reach(AT_LOWERED);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n    core_reach(AT_LOWERED);\n    open_gate();\n")]),
+        ("native/gate.c", "    open_gate();\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_reach(AT_LOWERED);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_reach(AT_LOWERED);\n    open_gate();\n")]),
     "counts-out-early": ("still-inside", "the DLL stays as long as a call is in its last steps", "a call counts as out before our part behind it", [
         ("native/shells.c", "        after(&call, rules); \\\n        count_out(&call, FAMILY_##family); \\\n", "        count_out(&call, FAMILY_##family); \\\n        after(&call, rules); \\\n")]),
     "leaves-the-counter-asked": ("exceptions", "is still asked", "the exception counter stays registered with Windows", [
@@ -177,7 +181,7 @@ CONTROLS = {
         ("hookup.blood", "    take_back(mut hooks, out)?\n", "    take_back(mut hooks, out)?\n    for family in out {\n        let (first, end) = lines_of(family)?\n        for i in first..end { let _ = hooks[i].remove() }\n        Core.family_stands(family, 0)\n    }\n")]),
     "a-stop-for-each-family": ("still-full", "all hooks are placed in one stop", "the game stands still once for every family", [
         ("hookup.blood", "    swap(mut hooks, mut groups, true)\n", "    for i in 0..groups.len() { swap(mut hooks, mut groups[i..i + 1], true) }\n")]),
-    "asks-every-thread": ("still-limited", "ready before the processor had time again", "sleeping threads have to say where they are too, and nobody can be raised", [
+    "asks-every-thread": ("still-asleep", "ready although 8 threads that sleep", "sleeping threads have to say where they are too, and nobody can be raised", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = true\n")]),
     "raises-nobody": ("still-full", "ready before the processor had time again", "every thread has to say where it is, at its own priority", [
         ("hook/publication.blood", "    t.is_asked = !still_sleeps(t)\n", "    t.is_asked = true\n"),
@@ -194,9 +198,9 @@ CONTROLS = {
         ("hook/publication.blood", "            if Stand.may_change() == 0 { return .TooLong }\n", "            let _ = Stand.may_change()\n")]),
     "keeps-them-raised": ("still-full", "each thread has its own priority again", "whoever was raised to answer stays raised", [
         ("native/stand.c", "        if (atomic_load(&held[i].raised)) SetThreadPriority(thread, held[i].own);\n", "")]),
-    "stops-again-at-once": ("busy-family", "the game loses no more than a fiftieth of its time", "a try that failed is made again after a millisecond", [
+    "stops-again-at-once": ("busy-family", "the game loses no more than a hundredth of its time", "a try that failed is made again after a millisecond", [
         ("hookup.blood", "RUNS_FOR_EACH_STOP / 1000 + 1)", "RUNS_FOR_EACH_STOP / 1_000_000_000 + 1)")]),
-    "looks-at-every-stack": ("still-limited", "nobody waits for the driver's threads", "who sleeps has to say where he stands before the hooks count", [
+    "looks-at-every-stack": ("still-asleep", "ready although 8 threads that sleep", "who sleeps has to say where he stands before the hooks count", [
         ("unseen.blood", "    if sleeps_elsewhere(thread, w) { return", "    if sleeps_elsewhere(thread, w) && w.ours.begin == 0 { return")]),
     "forgets-who-sleeps-inside": ("straggler", "its half-done change was never read", "a sleeping thread is in no hooked function, whatever its stack says", [
         ("unseen.blood", "{ if collector.hook.is_in(w.writers, word) || collector.hook.is_in(w.batch, word) { return false } }", "{}")]),
@@ -205,7 +209,7 @@ CONTROLS = {
         ("native/walk.c", "own < THREAD_PRIORITY_TIME_CRITICAL && SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL)", "own == THREAD_PRIORITY_TIME_CRITICAL + 1")]),
     "takes-open-for-closed": ("undone", "that page is closed again too", "a page of the game that didn't close stays writable", [
         ("hook/publication.blood", "        if hooks[i].protection == 0 { hooks[i].protection = was_before(hooks, hooks[i].site, before) }\n", "        hooks[i].protection = before\n")]),
-    "takes-a-shared-page-for-open": ("sleeper", "each page of its code is closed again", "a family forgets that another one has opened the same page", [
+    "takes-a-shared-page-for-open": ("standing", "each page of its code is closed again", "a family forgets that another one has opened the same page", [
         ("hook/publication.blood", "    if before != EXECUTE_READ_WRITE && before != EXECUTE_WRITE_COPY { return before }\n", "    if before != 0 { return before }\n")]),
     "sees-a-batch-that-went": ("undone", "and that batches were unproven", "batches count as seen although their hook was taken out again", [
         ("unseen.blood", "{ Core.family_is_there(family) != 0 && Core.family_refused(family) == 0 }", "{ Core.family_is_there(family) != 0 }")]),

@@ -62,8 +62,8 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
-    still-late still-late-list still-woken still-queued still-full still-limited""".split()
-FILLS_THE_PROCESSOR = ("still-full", "still-limited")
+    still-late still-late-list still-woken still-queued still-asleep still-full still-limited still-reading still-reading-limited""".split()
+FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
 SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "2"))

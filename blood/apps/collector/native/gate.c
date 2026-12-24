@@ -84,7 +84,7 @@ static void read_hour(u32 placement) {
     }
     AcquireSRWLockExclusive(&hurry);
     open_gate();
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     core_reach(AT_LOWERED);
     ReleaseSRWLockExclusive(&hurry);
 }
@@ -132,14 +132,28 @@ static DWORD WINAPI run_reader(void *unused) {
     }
 }
 
+static void end_reader(DWORD patience) {
+    atomic_store(&work, STOP);
+    WakeByAddressSingle(&work);
+    WaitForSingleObject(reader, patience);
+}
+static int can_be_raised(void) {
+    SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
+    int can = GetThreadPriority(reader) == THREAD_PRIORITY_ABOVE_NORMAL;
+    SetThreadPriority(reader, THREAD_PRIORITY_NORMAL);
+    return can;
+}
 void core_cores_read(void);
 u32 core_reader_start(void) {
     core_cores_read();
     atomic_store(&work, ASLEEP);
     reader = core_thread(run_reader);
     if (!reader) return 0;
-    SetThreadPriority(reader, THREAD_PRIORITY_BELOW_NORMAL);
-    return 1;
+    if (can_be_raised()) return 1;
+    end_reader(INFINITE);
+    CloseHandle(reader);
+    reader = NULL;
+    return 0;
 }
 void core_admit(u32 batches) {
     atomic_store(&batches_seen, batches);
@@ -155,10 +169,7 @@ void core_reader_stop(void) {
     for (u64 since = GetTickCount64(); atomic_load(&core_gate); Sleep(1)) {
         if (atomic_load(&core_gone) && GetTickCount64() - since > GONE_PATIENCE) open_gate();
     }
-    if (!reader) return;
-    atomic_store(&work, STOP);
-    WakeByAddressSingle(&work);
-    WaitForSingleObject(reader, core_patience());
+    if (reader) end_reader(core_patience());
 }
 void core_reader_close(void) { if (reader) CloseHandle(reader); }
 void core_gate_ends(void) {

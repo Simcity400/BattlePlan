@@ -300,6 +300,12 @@ static void refused_family() {
     }
     check_game();
 }
+static decltype(&GetThreadContext) quick_context;
+static std::atomic<DWORD> answers_late;
+static BOOL WINAPI later_context(HANDLE thread, CONTEXT *context) {
+    if (GetThreadId(thread) == answers_late) Sleep(10);
+    return quick_context(thread, context);
+}
 static void busy_family() {
     Recorder r(dll, folder);
     std::atomic<bool> stop{false};
@@ -312,17 +318,20 @@ static void busy_family() {
     here = there;
     here.Rip = (DWORD64)(void *)game_forecast + 1;
     SetThreadContext(thread, &here);
-    check(r.attach(), "ready although a thread stands in the way of one hook");
+    answers_late = GetThreadId(thread);
+    hold_the_attach(r, [&] { replace_import(r.module, "GetThreadContext", later_context, quick_context); });
+    check(r.wait_ready(), "ready although a thread stands in the way of one hook");
+    answers_late = 0;
     check(original.same(FORECAST) && !original.same(STRIKE) && has(r.status(), "\"family\":\"forecasts\",\"site\":\"forecast\",\"stage\":\"publication\",\"cause\":\"the hooks can't be placed: a thread stayed in the way\""), "its family stays out by name, the others stand");
     std::string progress = r.file(L"progress");
     size_t first = progress.find(" install "), placed = progress.find("hooks_placed stops=");
-    unsigned long long stops = 0, stood = 0, began = 0, ended = 0;
+    unsigned long long stops = 0, stood = 0, last = 0, began = 0, ended = 0;
     if (first != std::string::npos && placed != std::string::npos) {
-        sscanf(progress.c_str() + placed, "hooks_placed stops=%llu total_us=%llu", &stops, &stood);
+        sscanf(progress.c_str() + placed, "hooks_placed stops=%llu total_us=%llu longest_us=%llu", &stops, &stood, &last);
         began = strtoull(progress.c_str() + progress.rfind('\n', first) + 1, nullptr, 10);
         ended = strtoull(progress.c_str() + progress.rfind('\n', placed) + 1, nullptr, 10);
     }
-    check(stops > 1 && ended > began && stood * 50 < (ended - began) * 1000, "while we wait for it the game loses no more than a fiftieth of its time: %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
+    check(stops > 1 && ended > began && (stood - last) * 100 < (ended - began) * 1000, "while we wait for it the game loses no more than a hundredth of its time: %.1f of %llu ms, in %llu stops", (double)stood / 1e3, ended - began, stops);
     SetThreadContext(thread, &there);
     ResumeThread(thread);
     stop = true;
@@ -502,7 +511,7 @@ static void cores() {
         player.play(200);
     }
     r.settle();
-    check(r.look().reader_priority == THREAD_PRIORITY_BELOW_NORMAL, "after 200 hours with threads that waited for it, the reader is slow again");
+    check(r.look().reader_priority == THREAD_PRIORITY_NORMAL, "after 200 hours with threads that waited for it, the reader goes before nobody any more");
     Sleep(1100);
     std::string status = r.status();
     unsigned long long away = 0, beside = 0;
@@ -855,7 +864,7 @@ static void opens_first() {
     r.rehearse(AT_GATE, NOTHING, 0);
     check(wait_until([&] { return r.reached(AT_LOWERED) != 0; }), "it has read it, and is slow again");
     Look l = r.look();
-    check(!l.gate && l.reader_priority == THREAD_PRIORITY_BELOW_NORMAL, "the gate was open before it gave its priority up, so nobody waits for a slow reader");
+    check(!l.gate && l.reader_priority == THREAD_PRIORITY_NORMAL, "the gate was open before it gave its priority up, so nobody waits for a slow reader");
     r.rehearse(AT_LOWERED, NOTHING, 0);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
