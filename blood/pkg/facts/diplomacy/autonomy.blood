@@ -1,0 +1,52 @@
+/// `diplomacy.autonomy-levels`: every subject with its overlord and where it stands on the ladder to independence. `diplomacy.autonomy`: the
+/// same over time. `diplomacy.autonomy-tiers`: the rungs of that ladder, with their numbers.
+namespace facts.diplomacy
+
+const RELATION_START: facts.kit.Field = facts.kit.SUBJECTS.field("start_hour")
+const RELATION_END: facts.kit.Field = facts.kit.SUBJECTS.field("end_hour")
+const RELATION_CANCEL: facts.kit.Field = facts.kit.SUBJECTS.field("cancel")
+const SCORE: facts.kit.Field = facts.kit.AUTONOMY.field("score")
+const LOWER_SCORE: facts.kit.Field = facts.kit.AUTONOMY.field("lower_score")
+const UPPER_SCORE: facts.kit.Field = facts.kit.AUTONOMY.field("upper_score")
+const LEVEL: facts.kit.Field = facts.kit.AUTONOMY.field("state")
+const LINKED_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+
+/// The figures, in their places. Scores and bounds are hundred-thousandths, the progress thousandths of a percent.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AutonomyFigure { Subject, Overlord, Score, Lower, Upper, Progress }
+pub fn AutonomyFigure.place(figure: AutonomyFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+pub fn autonomy_levels_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [RELATION_START, RELATION_END, RELATION_CANCEL, SCORE, LOWER_SCORE, UPPER_SCORE, LEVEL, LINKED_SLOT]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// A row's key is the overlord's and the subject's number in the game. The answer ends to hold where the next relation does, also when no
+/// table changes in that hour.
+pub fn autonomy_levels(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// The name of the level and the game's word for it.
+pub fn autonomy_levels_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `17>42`: overlord and subject, by their numbers in the game.
+pub fn autonomy_levels_key(key: facts.kit.RowKey) -> str { "${key.high}>${key.low}" }
+
+/// The progress of each subject through its level, a line for each slot, in thousandths of a percent.
+pub struct AutonomyDrawing { holders: facts.sweep.Holders, next_end: i32 }
+pub fn AutonomyDrawing.new() -> AutonomyDrawing { AutonomyDrawing { holders: facts.sweep.Holders.nothing(), next_end: std.i32.MAX } }
+impl facts.sweep.Drawing for AutonomyDrawing {
+    fn looks_at(_drawing: AutonomyDrawing) -> Vec<facts.kit.Field> { [RELATION_START, RELATION_END, RELATION_CANCEL, SCORE, LOWER_SCORE, UPPER_SCORE, facts.kit.TAG_HOLDERS.rows()] }
+    fn put_lines(mut _drawing: AutonomyDrawing, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) { sys.missing() }
+}
+/// `#5`: the slot, which is all that the key of such a line is.
+pub fn autonomy_key(key: facts.kit.RowKey) -> str { "#${key.low}" }
+
+/// The number of a level: its place among those that the game's files define, from 1 on, or a number from its word where they do not have
+/// it. `NO_LEVEL`: the game keeps none for the subject. `LEVEL_UNREAD`: it was not recorded.
+pub fn level_number(token: str) -> u32 needs { facts.kit.Content } { sys.missing() }
+pub const NO_LEVEL: u32 = 0
+pub const LEVEL_UNREAD: u32 = 4_294_967_295
+
+pub const AUTONOMY_TIERS_READS: [facts.kit.Field; 1] = [LEVEL]
+/// A row for every level that the game's files define or that a subject has at the hour; its key is the number.
+pub fn autonomy_tiers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// The name, the game's word and the colour.
+pub fn autonomy_tiers_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

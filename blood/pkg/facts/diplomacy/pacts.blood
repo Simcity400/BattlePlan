@@ -1,0 +1,42 @@
+/// `diplomacy.pacts`: agreements between two countries from when until when, and `diplomacy.pact-kinds`: what the kinds are called.
+///
+/// A span's key is the first slot times 2^48, the second times 2^32 and the kind, which is the game's own number for it; its lane is both
+/// slots. An offer stands under what it offers, the other way round, and an agreement that both have alike stands once, the lower slot first.
+namespace facts.diplomacy
+
+const FIRST_COUNTRY: facts.kit.Field = facts.kit.RELATION_TUPLES.field("first_country")
+const SECOND_COUNTRY: facts.kit.Field = facts.kit.RELATION_TUPLES.field("second_country")
+const PACT_START: facts.kit.Field = facts.kit.RELATION_TUPLES.field("start_hour")
+const PACT_END: facts.kit.Field = facts.kit.RELATION_TUPLES.field("end_hour")
+
+@derive(Eq, record.rows.Value)
+pub struct PactSpans { pub spans: facts.kit.SpanRows }
+impl facts.sweep.Lasting for PactSpans {
+    fn name() -> str { "pacts" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: PactSpans, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+/// The countries and the kind out of the key of a span.
+pub fn pact_countries(key: u64) -> (u32, u32) { ((key >> 48).to_u32(), ((key >> 32) & 0xffff).to_u32()) }
+pub fn pact_kind(key: u64) -> u32 { key.to_u32() }
+/// The hour in which it runs out, if the game has one, out of the `id` of a span.
+pub fn pact_expires(id: i64) -> Option<i32> { let hour = (id >> 32).to_i32(); if hour > 0 { .Some(hour) } else { .None } }
+
+pub struct PactSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook }
+pub fn PactSweep.new() -> PactSweep { PactSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new() } }
+pub fn PactSweep.found(mut _sweep: PactSweep) -> PactSpans { sys.missing() }
+impl facts.sweep.Sweep for PactSweep {
+    fn reads(_sweep: PactSweep) -> Vec<facts.kit.Field> { [FIRST_COUNTRY, SECOND_COUNTRY, PACT_START, PACT_END, LINKED_SLOT, facts.shared.LITERAL, facts.kit.TAG_HOLDERS.rows()] }
+    fn hour(mut _sweep: PactSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: PactSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: PactSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: PactSweep, _through: i32) { sys.missing() }
+}
+
+pub const PACT_KIND_READS: [facts.kit.Field; 2] = [facts.kit.RELATION_TUPLES.rows(), facts.shared.LITERAL]
+/// A row for each of the game's own kinds, and for each other one that an agreement has at the hour. The key is the kind's number.
+pub fn pact_kinds(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// The name, a note where the app names the kind in its own words, and the colour.
+pub fn pact_kinds_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `#4711`. The key of a level of autonomy looks the same.
+pub fn number_key(key: facts.kit.RowKey) -> str { "#${key.low}" }

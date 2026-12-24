@@ -1,0 +1,69 @@
+/// `diplomacy.peace-log`: every peace that was made, and below it what was handed to whom.
+///
+/// A settlement is never changed afterwards, so a row lies in the run that saw it and needs nothing from any other.
+namespace facts.diplomacy
+
+/// What is handed over, in the order in which it is listed.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Term { State, Puppet, Government, Release, Ship, Other }
+/// `State`, `Puppet`.
+pub fn Term.words(term: Term) -> str { sys.missing() }
+/// `item`: the state's number, the country's slot, or the reason why nobody can say what it was, as `of` tells. Sides as in
+/// `FoundPeace.sides`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTerm { pub term: u8, pub to: u32, pub from: Option<u32>, pub of: u8, pub item: u32 }
+/// A country at the hour of the peace: its slot, or 2^32 - 1 where nobody held one.
+@derive(Eq, record.rows.Value)
+pub struct FoundPeace {
+    /// The hour that saw it, and the one in which it was made.
+    pub at: i32
+    pub hour: i32
+    /// 0: told in full. 1: its terms were not recorded, for the reason in `why`, a place in `PeaceDeals.texts`. 2: nothing of it can be read.
+    pub state: u8
+    pub why: u32
+    /// The winners and then the losers, in the order of the settlement.
+    pub sides: Vec<u32>
+    pub winners: u32
+    pub terms: Vec<FoundTerm>
+}
+@derive(Eq, record.rows.Value)
+pub struct PeaceDeals { pub log: facts.kit.LogRows, pub peaces: Vec<FoundPeace>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for PeaceDeals {
+    fn name() -> str { "peace-deals" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: PeaceDeals, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const PEACE_READS: [facts.kit.Field; 8] = [
+    facts.kit.PEACE_SETTLEMENTS.field("hour"), facts.kit.PEACE_SETTLEMENTS.field("winners"), facts.kit.PEACE_SETTLEMENTS.field("losers"), facts.kit.PEACE_SETTLEMENTS.field("actions")
+    facts.kit.PEACE_SETTLEMENTS.field("transfers"), facts.kit.PEACE_SETTLEMENTS.field("subjects"), facts.kit.PEACE_SETTLEMENTS.field("failure"), facts.kit.PEACE_SETTLEMENTS.field("omitted")
+]
+pub struct PeaceSweep { holders: facts.sweep.Holders, book: facts.sweep.LogBook }
+pub fn PeaceSweep.new() -> PeaceSweep { PeaceSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.LogBook.new() } }
+pub fn PeaceSweep.found(mut _sweep: PeaceSweep) -> PeaceDeals { sys.missing() }
+impl facts.sweep.Sweep for PeaceSweep {
+    fn reads(_sweep: PeaceSweep) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [field for field in PEACE_READS]
+        fields.push(facts.kit.TAG_HOLDERS.rows())
+        fields
+    }
+    fn hour(mut _sweep: PeaceSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: PeaceSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: PeaceSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: PeaceSweep, _through: i32) { sys.missing() }
+}
+
+/// The figures of a row: when, how many countries, and the country again, by which rows are chosen (`facts.kit.Filter`, column
+/// `PEACE_COUNTRY` of the descriptor).
+pub const PEACE_DATE: u64 = 0
+pub const PEACE_SIDES: u64 = 1
+pub const PEACE_COUNTRY: u8 = 8
+/// Puts a peace and what was handed over in it at the end of an answer, and returns how many rows these are. `run`: the one that `found` is of.
+pub fn put_peace(found: PeaceDeals, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+
+/// Countries and states are called what they were called when the peace was made: the run and the hour at which the names of a row are read.
+pub fn peace_named_at(answer: facts.kit.Answer, row: u64) -> record.file.RunHour { sys.missing() }
+pub const PEACE_NAME_READS: [facts.kit.Field; 4] = [facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name"), facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]]
+/// The names of rows whose hour that of the tables is: four texts, what it is, the winner or who got it, the loser or who gave it, and what
+/// was handed over; and the flags of both countries.
+pub fn peace_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

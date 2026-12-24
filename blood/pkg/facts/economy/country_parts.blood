@@ -1,0 +1,28 @@
+/// `economy.resource-series` and `economy.fuel-branches`: a line for each resource of a country, or for each branch that uses fuel. Each
+/// reading is worked out from two columns of one row, so no single column holds it.
+namespace facts.economy
+
+const SPECIAL_TOTAL: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("special_total")
+const PRODUCTION_DEMAND: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("production_demand")
+const REQUESTED: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("requested_raw")
+const RECEIVED: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("received_raw")
+
+/// `ResourceNet`: the balance as the game's trade screen shows it, in whole units a day. `FuelShare`: how much of what it asked for a
+/// branch got, in ten-thousandths of a percent; a branch that asked for nothing has no line.
+@derive(Copy, Eq)
+pub enum CountryPart { ResourceNet, FuelShare }
+pub fn CountryPart.reads(part: CountryPart) -> Vec<facts.kit.Field> {
+    match part {
+        .ResourceNet => [SPECIAL_TOTAL, PRODUCTION_DEMAND, facts.kit.TAG_HOLDERS.rows()]
+        .FuelShare => [REQUESTED, RECEIVED, facts.kit.TAG_HOLDERS.rows()]
+    }
+}
+
+/// A line's key is the country's slot times 2^32 and the number of the resource or the branch. In an hour in which only some rows moved it
+/// puts in only theirs.
+pub struct CountryParts { pub of: CountryPart, holders: facts.sweep.Holders }
+pub fn CountryParts.new(of: CountryPart) -> CountryParts { CountryParts { of, holders: facts.sweep.Holders.nothing() } }
+impl facts.sweep.Drawing for CountryParts {
+    fn looks_at(drawing: CountryParts) -> Vec<facts.kit.Field> { drawing.of.reads() }
+    fn put_lines(mut _drawing: CountryParts, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) { sys.missing() }
+}

@@ -100,6 +100,30 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         .OccupationReserve => drawn_rows(tables, ask)
         // A log is asked for its pages (`pages`).
         .EventChoices => return not_ready(ask)
+        .FuelBranches | .ResourceSeries | .Autonomy => drawn_rows(tables, ask)
+        .FuelConsumers => facts.economy.fuel_consumers(tables, ask.at)
+        .FuelDay => facts.economy.fuel_day(tables, ask.at)
+        .LendLease => facts.economy.market(.LendLease, tables, ask.at)
+        .LendLeaseBalance => facts.economy.lend_lease_balance(tables, ask.at)
+        .Licences => facts.economy.licences(tables, ask.at)
+        .MarketContracts => facts.economy.market(.Contracts, tables, ask.at)
+        .MarketInventory => facts.economy.market(.Inventory, tables, ask.at)
+        .MarketRequests => facts.economy.market(.Requests, tables, ask.at)
+        .ResourceNames => facts.economy.resource_list(tables, ask.at)
+        .Resources => facts.economy.resources(tables, ask.at, ask.which)
+        .Trade => facts.economy.trade(tables, ask.at)
+        .AutonomyLevels => facts.diplomacy.autonomy_levels(tables, ask.at)
+        .AutonomyTiers => facts.diplomacy.autonomy_tiers(tables, ask.at)
+        .PactKinds => facts.diplomacy.pact_kinds(tables, ask.at)
+        .Relations => facts.diplomacy.relations(tables, ask.at, ask.which)
+        .Volunteers => facts.diplomacy.volunteers(tables, ask.at)
+        .WarGoals => facts.diplomacy.war_goals(tables, ask.at, ask.which)
+        // Logs again, and histories, which are asked for their spans.
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => return not_ready(ask)
+        // The rates of the hours before, added up, and the hour's own: `trade` and `licences` with the running totals.
+        .LicenceTotals | .TradeTotals => sys.missing()
+        // `facts.players.apm`, `player_apm`, `clock` and `clock_changes`, with what the packets of the run told.
+        .PlayersApm { .. } | .PlayerApm { .. } | .CampaignClock | .ClockChanges => sys.missing()
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
@@ -161,6 +185,27 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
             .EventChoices => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
+            .FuelConsumers => facts.economy.fuel_consumers_names(answer, unnamed)
+            .LendLease => facts.economy.market_names(.LendLease, out.hours[hour], answer, unnamed)
+            .Licences | .LicenceTotals => facts.economy.licences_names(out.hours[hour], answer, unnamed)
+            .MarketContracts => facts.economy.market_names(.Contracts, out.hours[hour], answer, unnamed)
+            .MarketInventory => facts.economy.market_names(.Inventory, out.hours[hour], answer, unnamed)
+            .MarketRequests => facts.economy.market_names(.Requests, out.hours[hour], answer, unnamed)
+            .Resources | .ResourceNames => facts.economy.resource_names(out.hours[hour], answer, unnamed)
+            .CampaignClock => facts.players.clock_names(answer, unnamed)
+            .ClockChanges => facts.players.clock_changes_names(answer, unnamed)
+            .AutonomyLevels => facts.diplomacy.autonomy_levels_names(answer, unnamed)
+            .AutonomyTiers => facts.diplomacy.autonomy_tiers_names(answer, unnamed)
+            .PactKinds => facts.diplomacy.pact_kinds_names(out.hours[hour], answer, unnamed)
+            .WarGoals => facts.diplomacy.war_goals_names(out.hours[hour], answer, unnamed)
+            .FuelBranches | .FuelDay | .ResourceSeries | .Trade | .TradeTotals | .Autonomy | .Relations | .Volunteers => facts.kit.Names.of(0, 0)
+            .CivilWars | .Pacts | .Subjects => facts.kit.Names.of(0, 0)
+            // Each row is named at an hour of its own: `facts.economy.deal_named_at` and `facts.diplomacy.peace_named_at` say at which.
+            .MarketLedger | .PeaceLog => sys.missing()
+            // The country's name, colour, flag and tag, which belong to `facts.shared`.
+            .LendLeaseBalance => sys.missing()
+            // `facts.players.apm_names`, with what the packets of the run told.
+            .PlayersApm { .. } | .PlayerApm { .. } => sys.missing()
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
     }
@@ -184,6 +229,33 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
         }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
         .EventChoices => []
+        .FuelBranches | .ResourceSeries => [slot_key(answer, row.to_u64()) for row in rows]
+        .FuelConsumers => [facts.economy.fuel_consumers_key(answer.keys[row.to_u64()]) for row in rows]
+        .FuelDay => [facts.economy.fuel_day_key(answer.keys[row.to_u64()]) for row in rows]
+        .LendLease => [facts.economy.market_row_key(.LendLease, answer, row.to_u64()) for row in rows]
+        .Licences | .LicenceTotals => [facts.economy.licences_key(answer.keys[row.to_u64()]) for row in rows]
+        .MarketContracts => [facts.economy.market_row_key(.Contracts, answer, row.to_u64()) for row in rows]
+        .MarketInventory => [facts.economy.market_row_key(.Inventory, answer, row.to_u64()) for row in rows]
+        .MarketRequests => [facts.economy.market_row_key(.Requests, answer, row.to_u64()) for row in rows]
+        .ResourceNames => [facts.economy.resource_list_key(answer.keys[row.to_u64()]) for row in rows]
+        .Resources => [facts.economy.resources_key(answer.keys[row.to_u64()]) for row in rows]
+        .Trade | .TradeTotals => [facts.economy.trade_key(answer.keys[row.to_u64()]) for row in rows]
+        .PlayersApm { .. } => [facts.players.apm_key(answer.keys[row.to_u64()], false) for row in rows]
+        .PlayerApm { .. } => [facts.players.apm_key(answer.keys[row.to_u64()], true) for row in rows]
+        .CampaignClock => [facts.players.clock_key(answer.keys[row.to_u64()]) for row in rows]
+        .ClockChanges => [facts.players.clock_changes_key(answer, row.to_u64()) for row in rows]
+        .Autonomy => [facts.diplomacy.autonomy_key(answer.keys[row.to_u64()]) for row in rows]
+        .AutonomyLevels => [facts.diplomacy.autonomy_levels_key(answer.keys[row.to_u64()]) for row in rows]
+        .AutonomyTiers | .PactKinds => [facts.diplomacy.number_key(answer.keys[row.to_u64()]) for row in rows]
+        .Relations => [facts.diplomacy.relations_key(answer.keys[row.to_u64()]) for row in rows]
+        .Volunteers => [facts.diplomacy.volunteers_key(answer.keys[row.to_u64()]) for row in rows]
+        .WarGoals => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            [facts.diplomacy.war_goals_key(holding, answer.keys[row.to_u64()]) for row in rows]
+        }
+        // `TAG#slot`, which is for `facts.shared` to spell.
+        .LendLeaseBalance => sys.missing()
+        .MarketLedger | .PeaceLog | .CivilWars | .Pacts | .Subjects => []
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

@@ -1,0 +1,24 @@
+/// `players.apm` and `players.player-apm`: how many orders a minute the players of each country gave since the run began, and each player.
+namespace facts.players
+
+/// The figures of `players.apm`, in their places: the rate in millionths, orders, orders during pauses, and seconds in millionths. Behind
+/// them the slot, and for a player its number.
+pub const RATE: u64 = 0
+pub const ORDERS: u64 = 1
+pub const PAUSED_ORDERS: u64 = 2
+pub const SECONDS: u64 = 3
+pub const SLOT: u64 = 4
+pub const PART: u64 = 5
+
+/// A row for each country with a player whose time was measured; its key is the slot.
+pub fn apm(played: Played, at: record.file.RunHour, paused: Paused) -> facts.kit.Answer { sys.missing() }
+/// A row for each player and country that it played; the key is the slot and the player's number.
+pub fn player_apm(played: Played, at: record.file.RunHour, paused: Paused) -> facts.kit.Answer { sys.missing() }
+/// `#5`, or `#5:2` for a player.
+pub fn apm_key(key: facts.kit.RowKey, of_player: bool) -> str { if of_player { "#${key.high}:${key.low}" } else { "#${key.high}" } }
+/// For `players.apm` nothing: what a country is called is another dataset's to say. For `players.player-apm` the player's name, with a number
+/// behind it where several have the same.
+pub fn apm_names(played: Played, answer: facts.kit.Answer, rows: [u32], of_player: bool) -> facts.kit.Names { sys.missing() }
+
+/// Draws the lines of `players.apm` through hours of a run: one for each country, by its slot, in thousandths of an order a minute.
+pub fn put_apm_lines(played: Played, first: i32, last: i32, paused: Paused, axis: Axis, mut out: facts.kit.Points) { sys.missing() }

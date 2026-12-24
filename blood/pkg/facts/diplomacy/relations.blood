@@ -1,0 +1,25 @@
+/// `diplomacy.relations`: what each country thinks of each other one.
+///
+/// A row's key is the slot of the one and that of the other. Each country has a row of its own as well, with `NO_OTHER` for the second: it
+/// says whether its opinions were read. Pairs grow with the square of the countries, so ask with `Which.countries`: then only the rows of those
+/// countries are gone through.
+namespace facts.diplomacy
+
+const OPINION: facts.kit.Field = facts.kit.RELATION_OPINIONS.field("opinion")
+pub const NO_OTHER: u64 = 4_294_967_295
+
+/// The figures, in their places.
+pub const OPINION_FROM: u64 = 0
+pub const OPINION_TO: u64 = 1
+pub const OPINION_OF: u64 = 2
+
+/// Of `SliceReads` only which rows are there: the hour in them changes all the time and says nothing here, and an answer would hold for one
+/// hour only.
+pub fn relations_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [OPINION, LINKED_SLOT, facts.kit.SLICE_READS.rows()]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+pub fn relations(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// `5>12`, or `5` for a country's own row.
+pub fn relations_key(key: facts.kit.RowKey) -> str { sys.missing() }

@@ -1,0 +1,37 @@
+/// `diplomacy.civil-wars`: which countries were at civil war with each other from when until when, and who took whom in at the end.
+///
+/// A span is one of two things. Two sides at war: the key is the lower slot times 2^32 and the higher one, the lane the lower. A side that
+/// was annexed: the key has its highest bit set, then the annexed slot and the annexer's, the lane is the annexer, and it lasts one hour.
+namespace facts.diplomacy
+
+const CIVIL_WAR_TARGET: facts.kit.Field = facts.kit.COUNTRY_CIVIL_WARS.field("target")
+const OWNED_STATES: facts.kit.Field = facts.kit.COUNTRY_COUNTER_INPUTS.field("owned_state_count")
+const FEED_READ: facts.kit.Field = facts.kit.FEED_EVENTS.field("read_hour")
+const FEED_KIND: facts.kit.Field = facts.kit.FEED_EVENTS.field("kind")
+const FEED_ACTOR: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_slot")
+const FEED_TARGET: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_slot")
+
+@derive(Eq, record.rows.Value)
+pub struct CivilWarSpans { pub spans: facts.kit.SpanRows }
+impl facts.sweep.Lasting for CivilWarSpans {
+    fn name() -> str { "civil-wars" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: CivilWarSpans, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+/// What a span tells. `War`: two sides, the lower slot first.
+@derive(Copy, Eq)
+pub enum CivilWarSpan { War(u32, u32), Annexed { annexer: u32, annexed: u32 } }
+pub fn CivilWarSpan.of(key: u64) -> CivilWarSpan {
+    if key >> 63 == 0 { .War((key >> 32).to_u32(), key.to_u32()) } else { .Annexed { annexer: key.to_u32(), annexed: ((key >> 32) & 0x7fff_ffff).to_u32() } }
+}
+
+pub struct CivilWarSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook }
+pub fn CivilWarSweep.new() -> CivilWarSweep { CivilWarSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new() } }
+pub fn CivilWarSweep.found(mut _sweep: CivilWarSweep) -> CivilWarSpans { sys.missing() }
+impl facts.sweep.Sweep for CivilWarSweep {
+    fn reads(_sweep: CivilWarSweep) -> Vec<facts.kit.Field> { [CIVIL_WAR_TARGET, OWNED_STATES, FEED_READ, FEED_KIND, FEED_ACTOR, FEED_TARGET, facts.kit.TAG_HOLDERS.rows()] }
+    fn hour(mut _sweep: CivilWarSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: CivilWarSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: CivilWarSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: CivilWarSweep, _through: i32) { sys.missing() }
+}

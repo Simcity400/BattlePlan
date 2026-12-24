@@ -1,0 +1,48 @@
+/// What the players of a run did, hour by hour: the orders that they gave and the time that they were there.
+///
+/// It is told by the packets with which the game sends every order, and not by a table of the hour. The recorder keeps each packet as it
+/// comes, often after the hour that it tells of was written, so there is no finding in the file: it is put together when a recording is
+/// opened. Everything stands here already added up from the run's first hour on, so that a question about an hour only looks it up.
+namespace facts.players
+
+/// `LeftOut`: orders given while the game ran, over the time that it ran. `Counted`: every order, over all the time that somebody was there.
+@derive(Copy, Eq, Hash)
+pub enum Paused { LeftOut, Counted }
+pub fn Paused.choice(paused: Paused) -> str { if paused == .LeftOut { "left-out" } else { "counted" } }
+/// What a point of the lines is. `Real`: the rate over the last minute of play. `Game`: that of its own hour.
+@derive(Copy, Eq, Hash)
+pub enum Axis { Real, Game }
+pub fn Axis.choice(axis: Axis) -> str { if axis == .Real { "real" } else { "game" } }
+
+/// Orders of some hours: those given while the game ran and while it was paused, and those of which nobody knows whose they were, whether
+/// they were orders of a player at all, or, given during a pause, either of it.
+@derive(Copy, Eq)
+pub struct Orders { pub running: u64, pub paused: u64, pub unresolved: u64, pub unclassified: u64, pub paused_unresolved: u64 }
+/// How long somebody was there while the game ran, and in all. `is_whole`: no time and no order is missing. `paused_whole`: the same for
+/// what was done during pauses.
+@derive(Copy, Eq)
+pub struct Presence { pub running: game.model.apm.Minutes, pub present: game.model.apm.Minutes, pub is_whole: bool, pub paused_whole: bool }
+/// What a country or a player had done by the end of an hour, counted from the run's first. `is_measured`: any time was measured at all.
+@derive(Copy, Eq)
+pub struct Tally { pub hour: i32, pub orders: Orders, pub presence: Presence, pub is_measured: bool, pub overflows: bool }
+
+/// Whose tallies they are: a country's slot, and for a player its number in the run, by the order in which they came.
+@derive(Copy, Eq, Ord)
+pub struct Actor { pub slot: u32, pub part: Option<u32> }
+
+/// `refused`: why nothing is known of any hour, because no orders were recorded or because they cannot be read.
+pub struct Played {
+    pub refused: Option<str>
+    actors: Vec<Actor>
+    /// By actor and hour, only for hours in which something was added; where those of each actor begin.
+    tallies: Vec<Tally>
+    firsts: Vec<u64>
+    /// The hours that nobody saw, and those with a break in the clock.
+    unseen: Vec<(i32, i32)>
+    breaks: Vec<i32>
+    /// From which hour on a player bears which name, and countries that no slot can be given, with the reason.
+    names: Vec<(u32, i32, str)>
+    unplaced: Vec<(i32, u32, str)>
+}
+/// What an actor had done by the end of an hour, or nothing before it came.
+pub fn Played.tally(played: Played, actor: u64, hour: i32) -> Option<Tally> { sys.missing() }

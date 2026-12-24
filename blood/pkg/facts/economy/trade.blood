@@ -1,0 +1,37 @@
+/// `economy.trade`: what one country delivers to another in a day of each resource, and how much industry the other gives up for it.
+///
+/// A row's key is the slot of the exporter and that of the importer. Each country has a row of its own as well, with `NO_SLOT` for the
+/// importer: it says that its trade was read. A pair belongs to two countries, so `Which.Of` finds none: ask for all of them.
+namespace facts.economy
+
+const DELIVERED: facts.kit.Field = facts.kit.TRADE_FLOWS.field("delivered")
+const DEAL_FACTORIES: facts.kit.Field = facts.kit.TRADE_FLOWS.field("factories")
+const POWER: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("power_raw")
+const MODIFIER_TREES: facts.kit.Field = facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("trees")
+const CANONICAL_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+
+/// The places of the figures that every answer has. The last two are hundred-thousandths a day.
+pub const TRADE_FROM: u64 = 0
+pub const TRADE_TO: u64 = 1
+pub const TRADE_DELIVERED: u64 = 2
+pub const TRADE_PAID: u64 = 3
+/// The columns of the descriptor that stand for one figure for each resource: units delivered and industry paid. Their keys go on with the
+/// resource's word, `part:steel` and `ic:steel`. `Answer.parts` has first all of the one and then all of the other.
+pub const TRADE_UNIT_PARTS: u64 = 4
+pub const TRADE_PAID_PARTS: u64 = 5
+
+/// What the industry of a country is reckoned from (`facts.shared`).
+const OUTPUT_READS: [facts.kit.Field; 2] = [POWER, MODIFIER_TREES]
+pub fn trade_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [DELIVERED, DEAL_FACTORIES, CANONICAL_SLOT]
+    for field in OUTPUT_READS { fields.push(field) }
+    for field in resource_list_reads() { fields.push(field) }
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// Needs the game's files for what a civilian factory puts out.
+pub fn trade(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// The names, colours and pictures of the resource columns, for `economy.trade-totals` too.
+pub fn trade_part_names(tables: facts.kit.Tables, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
+/// `5>12`, or `5` for a country's own row.
+pub fn trade_key(key: facts.kit.RowKey) -> str { sys.missing() }

@@ -1,0 +1,21 @@
+/// `economy.fuel-consumers`: the fuel that the army, the air force and the navy of each country ask for in a day, and what they get.
+///
+/// A row's key is the country's slot and the number of the branch. Behind the countries stand rows for the branches themselves, with
+/// `NO_SLOT` for the country: they have names and no figures.
+namespace facts.economy
+
+const PRIORITY: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("priority")
+/// Stands for the country in rows that are about no country.
+pub const NO_SLOT: u64 = 4_294_967_295
+
+/// The places of the figures. The first two are hundred-thousandths of a fuel unit a day.
+pub const FUEL_REQUESTED: u64 = 0
+pub const FUEL_RECEIVED: u64 = 1
+pub const FUEL_PRIORITY: u64 = 2
+
+pub fn fuel_consumers_reads() -> Vec<facts.kit.Field> { [REQUESTED, RECEIVED, PRIORITY, facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]] }
+pub fn fuel_consumers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// The name, the colour and the picture of a branch; nothing for the rows of countries.
+pub fn fuel_consumers_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `5/1`: the slot and the branch, or `branch#1`.
+pub fn fuel_consumers_key(key: facts.kit.RowKey) -> str { sys.missing() }

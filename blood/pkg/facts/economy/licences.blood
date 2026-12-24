@@ -1,0 +1,32 @@
+/// `economy.licences`: which country builds which design of another under licence, what it pays for that and how much it makes.
+///
+/// A row's key: `high` is the licensee's slot times 2^32 and the giver's slot, `low` the design. Behind them stand, with `NO_SLOT` for the
+/// giver, the designs that somebody builds under a licence of which nobody can say whose it is.
+namespace facts.economy
+
+const LICENCE_READS: [facts.kit.Field; 9] = [
+    facts.kit.PRODUCTION_LICENSE_RECORDS.field("giver"), facts.kit.PRODUCTION_LICENSE_RECORDS.field("lended_cic"), facts.kit.PRODUCTION_LICENSE_RECORDS.field("required_cic")
+    facts.kit.PRODUCTION_LICENSE_RECORDS.field("parent"), facts.kit.PRODUCTION_LICENSE_RECORDS.field("equipment")
+    facts.kit.PRODUCTION_LINES.field("country"), facts.kit.PRODUCTION_LINES.field("variant"), facts.kit.PRODUCTION_LINES.field("speed_raw")
+    facts.kit.PRODUCTION_LINE_MODIFIERS.field("licensed")
+]
+
+/// The figures, in their places. The last two are hundred-thousandths of industry a day.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum LicenceFigure { From, To, Licences, Owed, Paid, PaidIndustry, Production }
+pub fn LicenceFigure.place(figure: LicenceFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+pub fn licences_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in LICENCE_READS]
+    for field in OUTPUT_READS { fields.push(field) }
+    fields.push(CANONICAL_SLOT)
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// Needs the game's files for what a civilian factory puts out.
+pub fn licences(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Two texts, the design and why nobody can say whose licence it is, and the design's picture. For `economy.licence-totals` too. They need
+/// `facts.shared.design_reads()`.
+pub fn licences_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `5>12>4294967352`: giver, licensee and design. `?>12>4294967352` where the giver is not known.
+pub fn licences_key(key: facts.kit.RowKey) -> str { sys.missing() }

@@ -1,0 +1,33 @@
+/// `diplomacy.war-goals`: the war goals that each country holds and those that it is justifying.
+///
+/// A row's key: `high` is the owner's slot, `low` has 1 in its upper half for a goal that is held and 0 for one that is being justified, and
+/// its number in the game's list below that.
+namespace facts.diplomacy
+
+const GOAL_READS: [facts.kit.Field; 22] = [
+    facts.kit.COUNTRY_WARGOALS.field("handle"), facts.kit.COUNTRY_WARGOALS.field("actor"), facts.kit.COUNTRY_WARGOALS.field("recipient"), facts.kit.COUNTRY_WARGOALS.field("goal_type")
+    facts.kit.COUNTRY_WARGOALS.field("expires"), facts.kit.WARGOAL_JUSTIFICATIONS.field("actor"), facts.kit.WARGOAL_JUSTIFICATIONS.field("recipient")
+    facts.kit.WARGOAL_JUSTIFICATIONS.field("goal_type"), facts.kit.WARGOAL_JUSTIFICATIONS.field("total_cost_raw"), facts.kit.WARGOAL_JUSTIFICATIONS.field("daily_cost_raw")
+    facts.kit.WARGOAL_JUSTIFICATIONS.field("progress_raw"), facts.kit.WARGOAL_JUSTIFICATIONS.field("start"), facts.kit.WARGOAL_JUSTIFICATIONS.field("end")
+    facts.kit.WARGOAL_JUSTIFICATIONS.field("pay_upfront"), facts.kit.WARGOAL_TARGETS.field("value"), facts.kit.WAR_OWNED_RELATIONS.field("first_country")
+    facts.kit.WAR_OWNED_RELATIONS.field("second_country"), facts.kit.WAR_OWNED_RELATIONS.field("retired"), facts.kit.COUNTRIES.field("political_power_raw"), LINKED_SLOT
+    facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]
+]
+/// The figures, in their places. The first says whether the goal is held. Hours, 1 and 0, and points in hundred-thousandths.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum GoalFigure { Held, Expires, Available, AtWar, Progress, Cost, Completion, Paused }
+pub fn GoalFigure.place(figure: GoalFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+pub fn war_goals_reads() -> Vec<facts.kit.Field> { [field for field in GOAL_READS] }
+/// What the names need besides: the word of the goal, and names that somebody gave a state.
+pub const WAR_GOALS_NAME_READS: [facts.kit.Field; 7] = [
+    facts.kit.WARGOAL_TARGETS.field("value"), facts.shared.LITERAL, facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name"), LINKED_SLOT
+    facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]
+]
+/// `which`: with some countries only their goals are worked out. A justification without an end date is told anew in every hour, because its
+/// completion is reckoned from the hour.
+pub fn war_goals(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// Three texts, the goal, the country it is against and what it is after (`Alsace · Liberate Poland`), and that country's flag.
+pub fn war_goals_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/goal/0`, `GER#1/justify/0`.
+pub fn war_goals_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { sys.missing() }

@@ -1,0 +1,37 @@
+/// `diplomacy.subjects`: which country was whose subject from when until when, and on which level.
+///
+/// A span's key is the overlord's slot times 2^32 and the subject's; its lane is the overlord. Another level is another span. The number of a
+/// level follows from the game's files, so the finding keeps the word for it: a span's `id` there has a place in `levels` in its upper half.
+namespace facts.diplomacy
+
+@derive(Eq, record.rows.Value)
+pub struct SubjectSpans {
+    pub spans: facts.kit.SpanRows
+    /// The game's words for the levels. The first two places stand for no level and for one that was not recorded.
+    pub levels: Vec<Vec<u8>>
+}
+impl facts.sweep.Lasting for SubjectSpans {
+    fn name() -> str { "subjects" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: SubjectSpans, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+/// The spans of a run as the Rust app numbers them: `id` has `level_number` in its upper half and the hour in which the relation began in its
+/// lower one. For `facts.kit.Spans.over`, which puts the runs of a line together.
+pub fn SubjectSpans.numbered(found: SubjectSpans) -> facts.kit.SpanRows needs { facts.kit.Content } { sys.missing() }
+/// The level and the first hour of the relation out of such an `id`.
+pub fn subject_level(id: i64) -> u32 { (id >> 32).to_u32() }
+pub fn subject_since(id: i64) -> i32 { id.to_i32() }
+pub fn overlord_of(key: u64) -> u32 { (key >> 32).to_u32() }
+pub fn subject_of(key: u64) -> u32 { key.to_u32() }
+
+pub struct SubjectSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook, next_end: i32 }
+pub fn SubjectSweep.new() -> SubjectSweep { SubjectSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new(), next_end: std.i32.MAX } }
+pub fn SubjectSweep.found(mut _sweep: SubjectSweep) -> SubjectSpans { sys.missing() }
+impl facts.sweep.Sweep for SubjectSweep {
+    fn reads(_sweep: SubjectSweep) -> Vec<facts.kit.Field> { [RELATION_START, RELATION_END, RELATION_CANCEL, LEVEL, facts.kit.TAG_HOLDERS.rows()] }
+    fn hour(mut _sweep: SubjectSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    /// A relation ends in its last hour also when no table changes then.
+    fn wake(sweep: SubjectSweep) -> i32 { sweep.next_end }
+    fn remembers(_sweep: SubjectSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: SubjectSweep, _through: i32) { sys.missing() }
+}

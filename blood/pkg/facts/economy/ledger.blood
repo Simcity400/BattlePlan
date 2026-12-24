@@ -1,0 +1,55 @@
+/// `economy.market-ledger`: every request and every contract of the market that the recording saw, with what was delivered and paid for it.
+///
+/// The rows of each run are put together from what its sweep saw (`MarketDeals`), run after run, as in `politics.event-choices`: a deal that
+/// was open when a game was saved goes on in the run that loaded it, if the game still held it there.
+namespace facts.economy
+
+/// The figures of a row, in their places. `Country` is there to look rows up by and says nothing. The amounts and the price are
+/// hundred-thousandths.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum DealFigure { Date, Seller, Buyer, Delivered, Contracted, Paid, Events, Country, ContractId, Price, Design, DesignDelivered }
+pub fn DealFigure.place(figure: DealFigure) -> u64 { std.arena.Ordinal.index(figure) }
+/// By which column of the descriptor rows are chosen, for `facts.kit.Filter`.
+pub const DEAL_COUNTRY: u8 = 10
+
+/// How a deal stands, or what a row below it tells.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum DealStep { RequestPosted, ContractStarted, ContractEnded, RequestEnded, Delivered, Payment, Unavailable, Terms }
+/// In the app's words: `Contract Started`.
+pub fn DealStep.words(step: DealStep) -> str { sys.missing() }
+
+/// The rows of a run, with what the run did to those of the runs before it.
+pub struct DealLog { pub log: facts.kit.LogRows, start: Dealing }
+/// Everything that goes from hour to hour, and from a run into the next: the deals that are open, what was delivered and paid for each, and
+/// what nobody can say of them.
+pub struct Dealing { next: u64 }
+pub fn Dealing.nothing() -> Dealing { sys.missing() }
+/// The run goes on from the one before.
+pub fn Dealing.joins(mut dealing: Dealing, seam: facts.kit.Seam) { sys.missing() }
+/// Whole hours were not recorded from `hour` on: what was open keeps what it had, and the run begins it anew from its terms.
+pub fn Dealing.breaks_off(mut dealing: Dealing, hour: i32) { sys.missing() }
+
+/// The hours of a run that a line is told of. `ends`: its recording came to its end in the last one.
+@derive(Copy)
+pub struct DealSpan { pub run: u32, pub first: i32, pub last: i32, pub ends: bool }
+/// The rows of a run, which begins as `start` says.
+pub fn deal_log(found: MarketDeals, span: DealSpan, move start: Dealing) -> DealLog { sys.missing() }
+/// How things stood at the end of an hour of a run.
+pub fn deals_at(found: MarketDeals, log: DealLog, span: DealSpan) -> Dealing { sys.missing() }
+
+/// A deal and the rows below it as they are at an hour, with the words of whichever run said them.
+pub struct DealNow { row: u32 }
+pub fn DealNow.of(log: DealLog, row: u32) -> DealNow { sys.missing() }
+/// Takes in what a later run changed, by the place of the change in `log.amended`.
+pub fn DealNow.change(mut now: DealNow, log: DealLog, at: u32) { sys.missing() }
+/// Puts the deal and the rows below it into an answer, and returns how many rows these are. `found`, `log`: of the run that saw it begin.
+pub fn DealNow.put(now: DealNow, found: MarketDeals, log: DealLog, run: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+
+/// A design is called what it was called when the deal was made, so its names are read at an hour of their own: the run and the hour for a
+/// row, or nothing for one that names no design.
+pub fn deal_named_at(answer: facts.kit.Answer, row: u64) -> Option<record.file.RunHour> { sys.missing() }
+/// The names of rows whose hour that of the tables is: two texts, the design (`Panzer III, +2 More` for several) and the status, and the
+/// design's picture. They need `facts.shared.design_reads()`.
+pub fn deal_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// How the deal of a row stands, or what the row below it tells; nothing where that is not known.
+pub fn deal_step(answer: facts.kit.Answer, row: u64) -> Option<DealStep> { sys.missing() }

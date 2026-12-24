@@ -1,0 +1,83 @@
+/// The finding behind the market ledger: what a run saw of requests and contracts, in the order in which it happened. One that is open when a
+/// game is saved goes on in the run that loads it, so the rows of the ledger are put together from the findings of all runs of a line when
+/// somebody looks (`ledger.blood`).
+namespace facts.economy
+
+/// A country as a deal names it. `state` 0: it stands in `slot`. 1: nobody is named. 2: it cannot be told, for the reason in `why`, a place in
+/// `MarketDeals.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DealSide { pub state: u8, pub slot: u32, pub why: u32 }
+/// A design of the terms. `price`: nothing where the terms name none for it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DealItem { pub variant: u64, pub amount: i64, pub price: Option<i64> }
+/// What the terms of a request or a contract said at an hour. `buyer`: as the terms have it.
+@derive(Eq, record.rows.Value)
+pub struct DealTerms { pub items: Vec<DealItem>, pub buyer: DealSide }
+
+/// `at`: the hour that saw it. `hour`: when it happened. `what`: as the recording numbers it, or `TERMS_SEEN` for terms that nobody had
+/// announced and `TERMS_GONE` for those that are not there any more. `agreement`: the game's number, which a save keeps. `terms`: a place in
+/// `MarketDeals.terms`. `named_at`: the first hour from this one on in which the design could be named.
+@derive(Copy, Eq, record.rows.Value)
+pub struct DealEvent {
+    pub at: i32
+    pub hour: i32
+    pub what: u8
+    pub is_request: bool
+    pub agreement: Option<u64>
+    pub seller_id: Option<u32>
+    pub seller: DealSide
+    pub buyer: DealSide
+    pub variant: Option<u64>
+    pub amount: Option<i64>
+    pub total: Option<i64>
+    pub flags: Option<i64>
+    pub ordinal: Option<i64>
+    pub terms: Option<u32>
+    pub named_at: i32
+}
+pub const TERMS_SEEN: u8 = 0
+pub const TERMS_GONE: u8 = 255
+
+/// What the terms held in an hour, by the seller's number in the game and the agreement's.
+@derive(Eq, record.rows.Value)
+pub struct OpenDeals { pub hour: i32, pub deals: Vec<OpenDeal> }
+@derive(Copy, Eq, record.rows.Value)
+pub struct OpenDeal { pub seller: u32, pub agreement: u64, pub is_request: bool }
+
+@derive(Eq, record.rows.Value)
+pub struct MarketDeals {
+    pub events: Vec<DealEvent>
+    pub terms: Vec<DealTerms>
+    /// The hours in which events could not be told.
+    pub dark: Vec<facts.kit.DarkHours>
+    /// The first hour in which the terms were whole. A run that goes on from another looks here for what was open.
+    pub open_at_start: Option<OpenDeals>
+    pub texts: Vec<Vec<u8>>
+}
+impl facts.sweep.Lasting for MarketDeals {
+    fn name() -> str { "market-deals" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: MarketDeals, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const EVENT_READS: [facts.kit.Field; 12] = [
+    facts.kit.MARKET_EVENTS.field("occurrence"), facts.kit.MARKET_EVENTS.field("hour"), facts.kit.MARKET_EVENTS.field("agreement"), facts.kit.MARKET_EVENTS.field("country")
+    facts.kit.MARKET_EVENTS.field("receiver"), facts.kit.MARKET_EVENTS.field("kind"), facts.kit.MARKET_EVENTS.field("mode"), facts.kit.MARKET_EVENTS.field("ordinal")
+    facts.kit.MARKET_EVENTS.field("variant"), facts.kit.MARKET_EVENTS.field("amount_raw"), facts.kit.MARKET_EVENTS.field("total_raw"), facts.kit.MARKET_EVENTS.field("flags")
+]
+pub struct DealSweep { holders: facts.sweep.Holders, found: MarketDeals }
+pub fn DealSweep.new() -> DealSweep { DealSweep { holders: facts.sweep.Holders.nothing(), found: MarketDeals { events: [], terms: [], dark: [], open_at_start: .None, texts: [] } } }
+pub fn DealSweep.found(mut _sweep: DealSweep) -> MarketDeals { sys.missing() }
+impl facts.sweep.Sweep for DealSweep {
+    fn reads(_sweep: DealSweep) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [field for field in EVENT_READS]
+        for field in [TERMS_BUYER, TERMS_EQUIPMENT, TERMS_PRICES, CANONICAL_SLOT] { fields.push(field) }
+        fields.push(facts.kit.VARIANT_DEFINITIONS.rows())
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut _sweep: DealSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: DealSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: DealSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: DealSweep, _through: i32) { sys.missing() }
+}

@@ -1,0 +1,41 @@
+/// `economy.fuel-day`: what each country gained and burned in the last fuel day that was read, and where from.
+///
+/// The game keeps gains and what the branches got in hundred-thousandths, and what is burned, changed and lent in 32,768ths. What is burned
+/// otherwise is reckoned from both and exact, so it has fifteen decimals; above 9,223 units of fuel it stands in `Figures.large`.
+namespace facts.economy
+
+/// The figures, in their places.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum DayFigure {
+    /// The hour at which the day was read. Nothing where no day was.
+    ReadHour
+    Gained, Burned
+    /// What the day changed: the own gain and what was lent to the country, less everything burned.
+    Net
+    GainBase, GainStates, GainOil, GainOther
+    /// The whole own gain, where nobody knows what it is made of.
+    Unidentified
+    LentToIt
+    ReceivedArmy, ReceivedAir, ReceivedNavy
+    LentByIt
+    BurnedOtherwise
+}
+pub fn DayFigure.place(figure: DayFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+/// The columns that a day is reckoned from, in the order of `DayFigure` as far as they have one.
+const DAY_READS: [facts.kit.Field; 17] = [
+    facts.kit.FUEL_DAYS.field("read_hour"), facts.kit.FUEL_DAYS.field("gained"), facts.kit.FUEL_DAYS.field("burned"), facts.kit.FUEL_DAYS.field("received_army")
+    facts.kit.FUEL_DAYS.field("received_air"), facts.kit.FUEL_DAYS.field("received_navy"), facts.kit.FUEL_DAYS.field("other"), facts.kit.FUEL_DAYS.field("gain_base")
+    facts.kit.FUEL_DAYS.field("gain_states"), facts.kit.FUEL_DAYS.field("gain_oil"), facts.kit.FUEL_DAYS.field("gain_negative_cost"), facts.kit.FUEL_DAYS.field("own_gain_quantity")
+    facts.kit.FUEL_DAYS.field("incoming"), facts.kit.FUEL_DAYS.field("outgoing"), facts.kit.FUEL_DAYS.field("flat"), facts.kit.FUEL_DAYS.field("left_out"), facts.kit.FUEL_DAYS.field("awards_reason")
+]
+pub fn fuel_day_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in DAY_READS]
+    fields.push(facts.kit.COUNTRY_FUEL.rows())
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// A row for each country that somebody holds and that has fuel at all; its key is the slot.
+pub fn fuel_day(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// `5`: the slot.
+pub fn fuel_day_key(key: facts.kit.RowKey) -> str { "${key.high}" }

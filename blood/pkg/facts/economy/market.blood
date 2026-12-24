@@ -1,0 +1,71 @@
+/// `economy.market-inventory`, `-contracts` and `-requests` and `economy.lend-lease`: what stands between two countries at an hour, a row for
+/// each design that it is about.
+///
+/// The four differ in their columns and are otherwise alike: one table with an entry for each deal, whose lists of designs are taken apart.
+/// Entries that cannot be read are left out and counted in `population`.
+namespace facts.economy
+
+@derive(Copy, Eq)
+pub enum MarketList { Inventory, Contracts, Requests, LendLease }
+
+const STOCK: facts.kit.Field = facts.kit.COUNTRY_MARKET.field("inventory")
+const STOCK_LEVELS: facts.kit.Field = facts.kit.COUNTRY_MARKET.field("prices")
+const TERMS_BUYER: facts.kit.Field = facts.kit.MARKET_CONTRACT_TERMS.field("buyer")
+const TERMS_EQUIPMENT: facts.kit.Field = facts.kit.MARKET_CONTRACT_TERMS.field("equipment")
+const TERMS_PRICES: facts.kit.Field = facts.kit.MARKET_CONTRACT_TERMS.field("prices")
+const TERMS_LEVELS: facts.kit.Field = facts.kit.MARKET_CONTRACT_TERMS.field("price_levels")
+const PURCHASE_READS: [facts.kit.Field; 6] = [
+    facts.kit.PURCHASE_CONTRACTS.field("seller"), facts.kit.PURCHASE_CONTRACTS.field("buyer"), facts.kit.PURCHASE_CONTRACTS.field("convoys_assigned")
+    facts.kit.PURCHASE_CONTRACTS.field("convoys_total"), facts.kit.PURCHASE_CONTRACTS.field("collected_raw"), facts.kit.PURCHASE_CONTRACTS.field("completed_deliveries")
+]
+const LEASE_READS: [facts.kit.Field; 13] = [
+    facts.kit.LEND_LEASE_AGREEMENTS.field("receiver"), facts.kit.LEND_LEASE_AGREEMENTS.field("active_since"), facts.kit.LEND_LEASE_AGREEMENTS.field("last_delivery")
+    facts.kit.LEND_LEASE_AGREEMENTS.field("monthly"), facts.kit.LEND_LEASE_AGREEMENTS.field("percentage"), facts.kit.LEND_LEASE_AGREEMENTS.field("once")
+    facts.kit.LEND_LEASE_AGREEMENTS.field("delivered"), facts.kit.LEND_LEASE_AGREEMENTS.field("sunk"), facts.kit.LEND_LEASE_AGREEMENTS.field("fuel_daily_raw")
+    facts.kit.LEND_LEASE_AGREEMENTS.field("fuel_percentage_raw"), facts.kit.LEND_LEASE_AGREEMENTS.field("fuel_sent_raw"), facts.kit.LEND_LEASE_AGREEMENTS.field("fuel_sunk_raw")
+    facts.kit.LEND_LEASE_AGREEMENTS.field("last_fuel_delivered_raw")
+]
+pub fn MarketList.reads(list: MarketList) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = match list {
+        .Inventory => [STOCK, STOCK_LEVELS]
+        .Contracts => [TERMS_BUYER, TERMS_EQUIPMENT, TERMS_PRICES]
+        .Requests => [TERMS_BUYER, TERMS_EQUIPMENT, TERMS_LEVELS]
+        .LendLease => [field for field in LEASE_READS]
+    }
+    if list == .Contracts { for field in PURCHASE_READS { fields.push(field) } }
+    fields.push(CANONICAL_SLOT)
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+
+/// The places of the figures of each list. Amounts of equipment are hundred-thousandths of a piece; what lend-lease delivered and lost has
+/// fifteen decimals, because fuel stands in the same columns.
+pub const STOCK_AMOUNT: u64 = 0
+pub const CONTRACT_PRICE: u64 = 0
+pub const CONTRACT_CONVOYS: u64 = 1
+pub const CONTRACT_CONVOYS_NEEDED: u64 = 2
+pub const CONTRACT_COLLECTED: u64 = 3
+pub const CONTRACT_DELIVERIES: u64 = 4
+pub const REQUEST_AMOUNT: u64 = 0
+pub const LEASE_MONTHLY: u64 = 0
+pub const LEASE_DELIVERED: u64 = 1
+pub const LEASE_LOST: u64 = 2
+pub const LEASE_LAST: u64 = 3
+pub const LEASE_SINCE: u64 = 4
+/// The pieces of a delivery that is made once; nothing for any other schedule.
+pub const LEASE_ONCE: u64 = 5
+
+pub fn market(list: MarketList, tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// First the seller, the buyer of a request or the giver of an aid: its name, its colour, its flag and its tag. Then the name and the flag of
+/// the other country, where the list has one, the name and the picture of the design, and the price level, where the list has that. They need
+/// `facts.shared.design_reads()`.
+pub fn market_names(list: MarketList, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// As the Rust app spells them: `12:4294967352`, a second one of the same design `12:4294967352#1`; the number of a contract or an agreement,
+/// with `/` or `:` and the design where it has several; `:fuel` and `:terms` for what an agreement has besides.
+pub fn market_row_key(list: MarketList, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// The two countries of a row, by their slots; nothing for one that nobody holds and for the other side of an inventory. A view that shows
+/// only some countries looks here and at no name.
+pub fn market_sides(list: MarketList, answer: facts.kit.Answer, row: u64) -> (Option<u32>, Option<u32>) { sys.missing() }
+/// Whether a row is about a design, and not about fuel or an agreement without anything in it.
+pub fn is_design(answer: facts.kit.Answer, row: u64) -> bool { sys.missing() }

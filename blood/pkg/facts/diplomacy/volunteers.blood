@@ -1,0 +1,17 @@
+/// `diplomacy.volunteers`: how many divisions a country has sent to another as volunteers and as expeditionary forces.
+///
+/// A row's key is the slot of the sender and that of the host. A sender whose hosts were not all recorded has a row of its own as well, with
+/// `NO_OTHER` for the host.
+namespace facts.diplomacy
+
+const AID_DIVISIONS: facts.kit.Field = facts.kit.MILITARY_AID.field("divisions")
+pub const VOLUNTEERS_READS: [facts.kit.Field; 1] = [AID_DIVISIONS]
+
+/// The figures, in their places.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AbroadFigure { From, To, Divisions, Volunteers, Expeditionaries }
+pub fn AbroadFigure.place(figure: AbroadFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+pub fn volunteers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// `5>12`, or `5` for a sender's own row.
+pub fn volunteers_key(key: facts.kit.RowKey) -> str { sys.missing() }

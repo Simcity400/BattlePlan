@@ -1,0 +1,21 @@
+/// `economy.lend-lease-balance`: what each country has got and given as lend-lease in its wars. A country without a history has got and given
+/// nothing, and that is known.
+namespace facts.economy
+
+const HISTORY_READS: [facts.kit.Field; 4] = [
+    facts.kit.WAR_LEND_LEASE_HISTORIES.field("industry_received"), facts.kit.WAR_LEND_LEASE_HISTORIES.field("industry_sent")
+    facts.kit.WAR_LEND_LEASE_HISTORIES.field("fuel_received"), facts.kit.WAR_LEND_LEASE_HISTORIES.field("fuel_sent")
+]
+/// The figures, in their places, in hundred-thousandths.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AidFigure { IndustryReceived, IndustrySent, FuelReceived, FuelSent }
+pub fn AidFigure.place(figure: AidFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+pub fn lend_lease_balance_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in HISTORY_READS]
+    fields.push(CANONICAL_SLOT)
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// A row for each slot that is held; its key is the slot. What a country is called and how its key is spelled is `facts.shared`'s to say.
+pub fn lend_lease_balance(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }

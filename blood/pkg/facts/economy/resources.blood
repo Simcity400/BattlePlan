@@ -1,0 +1,40 @@
+/// `economy.resources`: what each country produces, trades and uses of each resource in a day, as the game's trade screen shows it, and
+/// `economy.resource-names`: the resources that the recording knows.
+///
+/// A row's key is the country's slot and the resource's number. Behind the countries stand rows for the resources themselves, with
+/// `NO_SLOT` for the country: they have names and no figures.
+namespace facts.economy
+
+const PRODUCED: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("produced")
+const ADJUSTMENT: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("adjustment")
+const IMPORTED: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("imported")
+const USED: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("used")
+const TO_EXPORT: facts.kit.Field = facts.kit.COUNTRY_RESOURCES.field("to_export")
+const RESOURCE_TOKEN: facts.kit.Field = facts.kit.RESOURCE_DEFINITIONS.field("token")
+
+/// The figures, in their places: the slot and the resource's number, which only their own rows have, and whole units a day. What goes
+/// out is below 0.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ResourceFigure { Slot, Resource, Produced, Imported, Exported, SpecialProjects, Production, Net }
+pub fn ResourceFigure.place(figure: ResourceFigure) -> u64 { std.arena.Ordinal.index(figure) }
+
+/// The words that name the resources of an hour, for both datasets.
+pub fn resource_list_reads() -> Vec<facts.kit.Field> { [RESOURCE_TOKEN, facts.shared.LITERAL] }
+pub fn resources_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [PRODUCED, ADJUSTMENT, IMPORTED, USED, SPECIAL_TOTAL, PRODUCTION_DEMAND, TO_EXPORT, RESOURCE_TOKEN]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+/// `which`: with some countries only their rows are worked out. The rows of the resources are not among them: `resource_list` has these.
+pub fn resources(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// `5/3`: the slot and the resource, or `r:3`.
+pub fn resources_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// The resources that are defined at the hour, by their numbers.
+pub fn resource_list(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// `r#3`.
+pub fn resource_list_key(key: facts.kit.RowKey) -> str { "r#${key.low}" }
+
+/// The name, the colour and the picture of each resource, for the rows of either dataset; nothing for the rows of countries. Two resources
+/// with one word are numbered in the order of their numbers, so all that are defined are looked at.
+pub fn resource_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
