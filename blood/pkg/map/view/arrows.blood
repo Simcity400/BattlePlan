@@ -15,6 +15,8 @@ pub struct Arrows {
     pub radar: Result<SignLook, str>
     pub air_range: Result<SignLook, str>
     pub air_transfer: Result<SignLook, str>
+    /// The arrows that show where selected units go.
+    pub moving: MovingLooks
     /// By type, then by `Ribbon.choice`. A type that nothing is drawn with has none.
     looks: Vec<Vec<Option<ArrowPictures>>>
     /// Every picture once, however many types name it.
@@ -202,7 +204,7 @@ priv fn read_arrows(basis: map.world.Basis, layers: content.layers.Layers) -> Re
     let looks: Vec<Vec<Option<[u64; 2]>>> = Vec.filled(types.rows.len(), [])
     let out = ReadArrows { types, orders, execution: map.view.ribbons.ExecutionDefines.read(basis.rules), raids, names, pictures, spare: [], looks, signs, notes: [] }
     out.place_looks(layers, basis.decode)
-    out.notes.push(UNHASHED)
+    out.notes.push(UNHASHED.clone())
     out
 }
 
@@ -293,9 +295,10 @@ pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mu
         .Err(failure) => fail failure
     }
     for line in read.notes { notes.push(line.clone()) }
+    let moving = MovingLooks.load(given, mut uploads)?
     let out = Arrows {
         types: read.types.clone(), orders: read.orders, execution: read.execution.clone(), raids: read.raids.clone(), effect
-        radar: .Err(""), air_range: .Err(""), air_transfer: .Err(""), looks: [], held: []
+        radar: .Err(""), air_range: .Err(""), air_transfer: .Err(""), moving, looks: [], held: []
     }
     errdefer out.release()
     // A picture may be a mask here and a pattern there, and a card reads the two in different ways.
@@ -365,11 +368,14 @@ fn techniques_in(document: content.parser.Document) -> Vec<str> {
         }
         // Of two types with one name the first counts.
         if !seen.insert(name.clone()) || !drawn.contains(name) { continue }
-        for own in [technique.clone(), "${technique}Seethrough"] { if !out.contains(own) { out.push(own) } }
+        for own in [technique.clone(), "${technique}Seethrough"] { if !out.contains(own) { out.push(own.clone()) } }
     }
     for ask in SIGNS { if (try sign_type(document, ask.symbol)) is .Ok(kind) && !out.contains(kind.technique) { out.push(kind.technique.clone()) } }
     out
 }
 
 /// Gives back what it holds on the card.
-pub fn Arrows.release(part: Arrows) needs { wgpu.Gpu } { for picture in part.held { picture.release() } }
+pub fn Arrows.release(part: Arrows) needs { wgpu.Gpu } {
+    part.moving.release()
+    for picture in part.held { picture.release() }
+}

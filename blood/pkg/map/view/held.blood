@@ -93,7 +93,7 @@ pub fn Held.at_first(on: record.file.Recording, options: map.layers.run.MapOptio
 /// that it knows it does nothing.
 pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.layers.run.Limits) {
     if held.asked.len() == 1 && held.asked[0] == options { return }
-    held.asked = [options.to_owned()]
+    held.asked = [options.clone()]
     held.far.add_all(map.layers.run.LayerSet.of(options, ABOVE_ALL, limits).wanted(.Every))
     held.all.add_all(map.layers.run.LayerSet.of(options, EVERYWHERE, limits).wanted(.Every))
     if !held.history.lacks(held.far).is_empty() { held.wait_for(.Far) }
@@ -101,7 +101,7 @@ pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.
 }
 
 /// The columns that the history does not hold.
-priv fn map.hour.History.lacks(history: map.hour.History, wanted: map.hour.Wanted) -> Vec<record.file.Column> {
+fn map.hour.History.lacks(history: map.hour.History, wanted: map.hour.Wanted) -> Vec<record.file.Column> {
     let out: Vec<record.file.Column> = []
     for table in wanted.tables {
         for field in table.fields {

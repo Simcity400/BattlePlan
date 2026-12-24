@@ -113,7 +113,7 @@ priv fn HourSlot.choose(mut slot: HourSlot, history: map.hour.History, ask: Hour
             return
         }
     }
-    slot.asked = [SlotAsked { options: ask.options.to_owned(), camera: ask.camera, limits: limits.clone(), own: version }]
+    slot.asked = [SlotAsked { options: ask.options.to_owned(), camera: ask.camera, limits: limits.to_owned(), own: version }]
     slot.set = map.layers.run.LayerSet.of(ask.options, ask.camera, limits)
     let (front, beside) = (slot.set.wanted(.Front), slot.set.wanted(.Beside))
     if ask.own is .Some(own) {

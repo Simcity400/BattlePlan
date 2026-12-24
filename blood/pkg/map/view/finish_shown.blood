@@ -473,6 +473,15 @@ fn FinishView.lost(mut own: FinishView) {
     own.is_fresh = true
 }
 
+/// Lets go of the targets, whose memory the card keeps for as long as a pass is tied to them. Before they are released: a picture that is made later may get
+/// the number of one that is gone, and `bind` could not tell the two apart.
+fn FinishView.untie(mut own: FinishView) needs { wgpu.Gpu } {
+    for tied in mut own.passes { tied.release() }
+    for tied in mut own.blurs { tied.release() }
+    own.copier.untie()
+    own.is_fresh = true
+}
+
 /// Ties the copier to the scene of these targets.
 fn FinishView.see(mut own: FinishView, card: wgpu.Card, targets: Targets) needs { wgpu.Gpu } fails { wgpu.CardFault } { own.copier.see(card, targets.picture(.Scene).view_)? }
 
@@ -556,9 +565,13 @@ fn Copier.draw(copier: Copier, is_shown: bool, mut pass: wgpu.RenderPass) needs 
     pass.draw(3, 1, 0, 0)
 }
 
-fn Copier.release(mut copier: Copier) needs { wgpu.Gpu } {
+fn Copier.untie(mut copier: Copier) needs { wgpu.Gpu } {
     for own in copier.seen { own.1.release() }
     copier.seen.clear()
+}
+
+fn Copier.release(mut copier: Copier) needs { wgpu.Gpu } {
+    copier.untie()
     for pipeline in copier.pipelines { pipeline.release() }
     copier.sampler.release()
     copier.layout.release()

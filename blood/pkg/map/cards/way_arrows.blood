@@ -1,0 +1,42 @@
+/// The ways of selected units, as M18 declares them, so that the view can draw their arrows. M18's own file takes the place of this one.
+namespace map.cards
+
+/// How the arrow of a unit looks, by what the unit does.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum WayStyle { Retreat, Withdraw, NavalMission, Support, Attack, Transport, FollowOrders, Move }
+/// Its name in the game's files, such as `retreatArrow`.
+pub fn WayStyle.name(style: WayStyle) -> str {
+    match style {
+        .Retreat => "retreatArrow"
+        .Withdraw => "withdrawArrow"
+        .NavalMission => "navalMissionArrow"
+        .Support => "supportArrow"
+        .Attack => "attackArrow"
+        .Transport => "transportArrow"
+        .FollowOrders => "followOrdersArrow"
+        .Move => "moveArrow"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct WayArrow {
+    pub unit: map.base.Unit
+    pub province: u32
+    pub style: WayStyle
+    /// Where its points begin and end in `WayArrows.points`.
+    pub start: u32
+    pub end: u32
+    /// How long the way is, how far of it is filled, and where the unit stands on it.
+    pub length: f32
+    pub filled: f32
+    pub free: f32
+}
+
+/// The arrows of an hour. Keep it from picture to picture: its lists are used again.
+pub struct WayArrows {
+    pub arrows: Vec<WayArrow>
+    pub points: Vec<[f32; 3]>
+    /// Why an arrow is missing, or how much of its way.
+    pub refusals: Vec<str>
+}
+pub fn WayArrows.new() -> WayArrows { WayArrows { arrows: [], points: [], refusals: [] } }

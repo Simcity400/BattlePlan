@@ -140,7 +140,7 @@ priv fn Canvas.size(canvas: Canvas, shape: ViewShape) -> [u32; 2] {
     }
 }
 
-priv fn Canvas.format(canvas: Canvas) -> wgpu.TextureFormat {
+fn Canvas.format(canvas: Canvas) -> wgpu.TextureFormat {
     match canvas {
         .Samples | .Scene | .Bright | .GlowAcross | .Glow | .NoGlow => map.base.SCENE_FORMAT
         .Depth | .SeaBedDepth | .LightDepth => map.base.DEPTH_FORMAT
@@ -158,7 +158,7 @@ priv fn Canvas.samples(canvas: Canvas, shape: ViewShape) -> u32 { if canvas is .
 priv fn Canvas.is_there(canvas: Canvas, shape: ViewShape) -> bool { canvas != .Samples || shape.quality.samples > 1 }
 
 /// Whether something reads it as a picture, besides that it is drawn into.
-priv fn Canvas.usage(canvas: Canvas) -> u64 {
+fn Canvas.usage(canvas: Canvas) -> u64 {
     match canvas {
         .Samples | .Depth | .SeaBedDepth | .ShadowDepth | .LightDepth => wgpu.TextureUsage.RENDER_ATTACHMENT
         .Scene | .Ground => wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC
@@ -166,7 +166,7 @@ priv fn Canvas.usage(canvas: Canvas) -> u64 {
     }
 }
 
-priv fn Canvas.name(canvas: Canvas) -> str {
+fn Canvas.name(canvas: Canvas) -> str {
     match canvas {
         .Samples => "map scene (multisampled float)"
         .Depth => "map depth (multisampled)"
