@@ -1,0 +1,70 @@
+/// The aircraft of a small made-up game: which models are any, what draws them and where they come from.
+namespace content.aircraft
+
+const PLANES: str = "equipments = { made_plane = { is_archetype = yes type = fighter sprite = made_plane } made_plane_1 = { archetype = made_plane } made_gun = { is_archetype = yes type = infantry } }"
+const POOLS: str = "default = { made_plane = { pool = { models = { pooled_entity gone_entity bare_mesh } } } made_gun = { pool = { models = { gun_entity } } } }"
+const MODELS: str = "entity = { name = made_plane_entity pdxmesh = plane_mesh } entity = { name = GER_made_plane_1_entity pdxmesh = plane_mesh } entity = { name = pooled_entity pdxmesh = no_mesh } entity = { name = gun_entity pdxmesh = plane_mesh } entity = { clone = made_plane_entity name = child_entity }"
+const MESHES: str = "objectTypes = { pdxmesh = { name = plane_mesh file = \"gfx/models/plane.mesh\" } pdxmesh = { name = bare_mesh file = \"gfx/models/bare.mesh\" } }"
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+/// The sample's words with the kind of equipment that flies.
+priv fn made_words() -> content.script.Vocabulary fails { content.Refused } {
+    let own = content.script.sample_words()
+    let auxiliary = own.auxiliary.clone()
+    auxiliary.category_names = .Ok([("infantry", 1), ("fighter", 1u64 << 10)])
+    content.script.Vocabulary.new(own.keywords.clone(), own.registries.clone(), .Ok(auxiliary), own.variables.clone())
+}
+priv fn line(entry: content.aircraft.model.AircraftEntry) -> str {
+    let kind = match entry.kind { .Entity => "entity", .Mesh => "mesh", .Unregistered => "unknown" }
+    let refusal = if entry.refusal is .Some(own) { own.reason.clone() } else { "drawn" }
+    let origin = if entry.origin is .Some(own) { match own { .Game { .. } => "game", .Mod { name, .. } => name.clone() } } else { "nowhere" }
+    "${entry.name} $kind ${entry.country ?? "-"} $origin: $refusal"
+}
+priv fn lines(index: content.aircraft.model.CatalogueIndex) -> str {
+    let all: Vec<str> = []
+    for at in 0..index.len() { all.push(line(index.entry(at))) }
+    std.text.join(all, " | ")
+}
+priv fn made_index(layers: content.layers.Layers, designs: RecordedDesigns) -> RecordingIndex needs { content.Reading, sys.maths.C } {
+    RecordingIndex.build(designs, layers, try content.names.key_name_products.KeyNameProducts.read(layers, .Err(content.Failure.content("no defines"))), .None)
+}
+test "a model is an aircraft's by a pool, by its name, by a design or as a clone; one that shown mods take away is drawn from the recorded files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-aircraft")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        // A mod whose empty files take the place of the game's, with an aircraft of its own.
+        put("$root/user/mod/gone.mod", "name=\"Gone\"\npath=\"$root/gone\"\n")?
+        put("$root/gone/descriptor.mod", "name=\"Gone\"\n")?
+        put("$root/gone/gfx/entities/made.asset", "entity = { name = made_plane_1_entity pdxmesh = other_mesh }")?
+        put("$root/gone/gfx/entities/made.gfx", "objectTypes = { pdxmesh = { name = other_mesh file = \"gfx/models/other.mesh\" } }")?
+        let words = made_words()?
+        let mount = content.map.made_mount(root, [("map/continent.txt", "continents = { Europe }"), ("common/units/equipment/made.txt", PLANES), ("common/country_tags/made.txt", "GER = \"countries/Germany.txt\""), ("gfx/interface/equipmentdesigner/graphic_db/made.txt", POOLS), ("gfx/entities/made.asset", MODELS), ("gfx/entities/made.gfx", MESHES), ("gfx/models/bare.mesh", "mesh")])?
+        mount.words = words
+        defer { let _ = mount.close() }
+        let rows = DesignRows.default()
+        rows.note("made_plane_1", "gun_entity", [[70u8, 49], [255], [32]])
+        rows.note("made_plane_1", "gun_entity", [[70u8, 50]])
+        rows.note("made_plane_1", "", [])
+        rows.note("no_such_plane", "other_entity", [])
+        let designs = rows.designs("r1", std.BTreeMap.new(), "l_english", ["told", "told"])
+        assert designs.designs.len() == 2 && designs.designs[0].variants == ["F1", "F2"] && designs.recorded_language == "english"
+        let index = made_index(mount.layers(), designs)
+        assert index.warnings == ["told", "told"]
+        let own = lines(index.recorded_catalogue)
+        assert own == "bare_mesh mesh - game: drawn | child_entity entity - game: drawn | GER_made_plane_1_entity entity GER game: drawn | gun_entity entity - game: drawn | made_plane_entity entity - game: drawn | gone_entity unknown - nowhere: no descriptor registers it | pooled_entity entity - game: no pdxmesh no_mesh is registered"
+        assert index.recorded_catalogue.warnings()[1] == "1 recorded design types are not in the content, so whether their saved models are aircraft is unknown: no_such_plane"
+        // Shown as it was recorded it is the same list.
+        assert lines(index.presented(PresentationInput.recorded(mount.layers(), .None, "French"))) == own
+        let options = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "$root/cache" }
+        let never = content.layers.Stop.new()
+        let there = content.layers.visual.installed(options, never)?
+        assert there.len() == 1
+        let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id: there[0].id.clone(), name: "Gone" }], [], never)?
+        let shown = lines(index.presented(PresentationInput.recorded(mount.layers(), .None, "english")))
+        // A pool or a design still leads to it; what was an aircraft by its name alone is gone with its file.
+        assert shown == "bare_mesh mesh - game: drawn | gun_entity entity - game: drawn | made_plane_1_entity entity - Gone: drawn | gone_entity unknown - nowhere: no descriptor registers it | pooled_entity unknown - nowhere: no descriptor registers it"
+    }
+}

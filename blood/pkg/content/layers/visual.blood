@@ -1,7 +1,7 @@
 /// Installed mods shown over a recording's own artwork.
 namespace content.layers.visual
 
-@derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash, std.Json)
 pub struct Choice { pub id: str, pub name: str }
 @derive(Eq)
 pub struct InstalledMod { pub id: str, pub name: str, pub recorded_id: str, pub source: str, pub problem: Option<str> }

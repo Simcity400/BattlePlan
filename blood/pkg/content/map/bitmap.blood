@@ -1,0 +1,80 @@
+/// The map's bitmaps as the game's own loader stores them.
+namespace content.map.bitmap
+
+/// Rows from the bottom, one, two or three bytes a pixel.
+pub struct NativeBitmap {
+    pub width: u64
+    pub height: u64
+    pub bits: u16
+    /// Bytes from one pixel to the next.
+    pub components: u64
+    /// Bytes from one row to the next.
+    pub pitch: u64
+    priv rows: [u8]
+    /// The rows as the game writes them over each other, where the file pads them.
+    priv written: Vec<u8>
+}
+
+pub fn NativeBitmap.decode(data: [u8]) -> NativeBitmap from { data } fails { content.Failure } {
+    if data.len() < 54 { fail content.Failure.content("BMP is shorter than the native 54-byte header") }
+    if data[0] != 'B' || data[1] != 'M' { fail content.Failure.content("BMP has no BM signature") }
+    let width = std.bytes.load_i32_le(data, 18).to_i64()
+    let height = std.bytes.load_i32_le(data, 22).to_i64()
+    let bits = std.bytes.load_u16_le(data, 28)
+    let components: i64 = match bits {
+        1 | 8 => 1
+        16 => 2
+        24 => 3
+        _ => fail content.Failure.content("the native map loader rejects $bits-bit BMP")
+    }
+    if std.bytes.load_i32_le(data, 30) != 0 { fail content.Failure.content("the native map loader does not decode compressed BMP rows") }
+    if width <= 0 || height <= 0 { fail content.Failure.content("the native map layout of a ${width}x$height BMP is unsettled") }
+    let row = width * components
+    let pitch = if bits == 1 { row >> 3 } else { row }
+    let padded = if bits == 1 { (row + 3) >> 3 } else { (row + 3) & ~3 }
+    let advance = if pitch < 1 { padded } else { pitch }
+    let end = stored(pitch, advance, padded, height) catch { std.Overflow {} => -1 }
+    if end < 0 { fail content.Failure.content("a ${width}x$height $bits-bit BMP exceeds the native row storage") }
+    let start = if bits == 24 { 54 } else { std.bytes.load_u32_le(data, 10).to_u64() }
+    let (step, held, count) = (advance.to_u64(), padded.to_u64(), height.to_u64())
+    if start + held * count > data.len() { fail content.Failure.content("BMP is short of its native pixel rows") }
+    let rows: [u8] = data[start..start + held * count]
+    if bits == 24 || held == step {
+        return NativeBitmap { width: width.to_u64(), height: count, bits, components: components.to_u64(), pitch: held, rows, written: [] }
+    }
+    let written: Vec<u8> = Vec.zeroed_u8(end.to_u64())
+    if held > 0 { for y in 0..count { written.copy_from_slice(y * step, rows, y * held, held) } }
+    NativeBitmap { width: width.to_u64(), height: count, bits, components: components.to_u64(), pitch: step, rows, written }
+}
+/// How many bytes the game writes, or -1 if its own storage is smaller.
+priv fn stored(pitch: i64, advance: i64, padded: i64, height: i64) -> i64 fails { std.Overflow } {
+    let allocation = pitch.checked_mul(height)?.checked_add(7)?
+    let written = advance.checked_mul(height - 1)?.checked_add(padded)?
+    if allocation <= std.i32.MAX.to_i64() && allocation >= written { written } else { -1 }
+}
+
+pub fn NativeBitmap.bytes(bitmap: NativeBitmap) -> [u8] from { bitmap } { if bitmap.written.is_empty() { bitmap.rows } else { bitmap.written } }
+
+pub fn NativeBitmap.stores_rows(bitmap: NativeBitmap) -> bool { bitmap.pitch != 0 }
+
+/// Fails if reading three bytes at every pixel would leave the stored rows.
+pub fn NativeBitmap.require_rgb(bitmap: NativeBitmap) fails { content.Failure } {
+    // Both sides are positive and below 2^31, so nothing here can overflow.
+    let end = (bitmap.height - 1) * bitmap.pitch + (bitmap.width - 1) * bitmap.components + 3
+    if end > bitmap.bytes().len() { fail outside() }
+}
+pub fn outside() -> content.Failure { content.Failure.content("pixel reads outside the native bitmap storage") }
+
+/// The byte of a pixel, or `.None` outside the stored rows.
+pub fn NativeBitmap.byte(bitmap: NativeBitmap, x: u64, y: u64) -> Option<u8> {
+    let at = y * bitmap.pitch + x * bitmap.components
+    let bytes = bitmap.bytes()
+    if at < bytes.len() { .Some(bytes[at]) } else { .None }
+}
+
+/// The bytes of a row, three for the last pixel too.
+pub fn NativeBitmap.row(bitmap: NativeBitmap, y: u64) -> [u8] from { bitmap } {
+    let start = y * bitmap.pitch
+    let bytes = bitmap.bytes()
+    bytes[start..start + (bitmap.width - 1) * bitmap.components + 3]
+}

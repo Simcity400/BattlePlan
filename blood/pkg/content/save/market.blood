@@ -68,3 +68,138 @@ pub struct LeaseTerms {
     pub fuel_sunk: i64
     pub last_fuel_delivered: i64
 }
+
+priv fn runtime(fields: content.save.Fields) -> Option<Runtime> fails { content.Failure } {
+    let .Some(meta) = fields.block("contract_meta")? else { return .None }
+    let history = meta.required_block("history")?
+    let route = fields.required_block("delivery_route_handler")?
+    let client = route.required_block("convoy_client")?
+    let variables: Vec<(Vec<u8>, content.parser.Decimal)> = []
+    let variable_state: Option<[u32; 2]> = .None
+    let saved = fields.required_block("variables")?
+    for at in 0..saved.len() {
+        let name = saved.key_at(at, "market contract variable lacks name")?
+        if name == b"random" && saved.items[at].value.items() is .Some(inside) {
+            let words = content.save.Fields { items: inside }
+            if words.len() != 2 || words.items[0].key is .Some(_) || words.items[1].key is .Some(_) { fail content.save.invalid("market variable random state needs two words") }
+            let state: [u32; 2] = [words.int_at(0)?, words.int_at(1)?]
+            if variable_state is .Some(_) { fail content.save.invalid("duplicate market variable random state") }
+            variable_state = .Some(state)
+        } else {
+            variables.push((name.to_vec(), saved.decimal_at(at)?))
+        }
+    }
+    .Some(Runtime {
+        route_equipment: content.save.production.required_pool(client, "equipments")?
+        route_length: client.required_int("length")?
+        route_type: client.required_int("type")?
+        route_request: client.required_int("request")?
+        route_country: client.required("country")?
+        route_sunk_convoys: content.save.economy.amount(route, "sunk_convoys")?
+        period_days: fields.required_int("days")?
+        meta_cic: content.save.economy.amount(meta, "cic")?
+        meta_convoys: content.save.economy.amount(meta, "convoys")?
+        meta_efficiency: content.save.economy.amount(meta, "efficiency_due_to_lost_convoys")?
+        history_factory: content.save.economy.amount(history, "factory_cic_progress")?
+        history_equipment: content.save.economy.amount(history, "equipment_transfer_progress")?
+        history_collected: content.save.economy.amount(history, "collected")?
+        variables
+        variable_state
+    })
+}
+priv fn levels(fields: content.save.Fields) -> Vec<Level> fails { content.Failure } {
+    let list: Vec<Level> = []
+    let saved = fields.required_block("levels")?
+    for at in 0..saved.len() {
+        saved.unnamed(at, "market price pair must be unkeyed")?
+        let pair = saved.inside(at)?
+        if pair.len() != 2 || pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail content.save.invalid("market price pair must hold reference and level") }
+        let variant = pair.handle_at(0)?
+        list.push(Level { variant, level: pair.scalar_at(1)?.to_vec() })
+    }
+    list
+}
+priv fn subsidies(fields: content.save.Fields) -> Vec<Subsidy> fails { content.Failure } {
+    let list: Vec<Subsidy> = []
+    let .Some(entries) = fields.block("subsidies")? else { return list }
+    for at in 0..entries.len() {
+        entries.unnamed(at, "market subsidy entry must be unkeyed")?
+        let entry = entries.inside(at)?
+        let targets = entry.words("targets", "market subsidy target must be unkeyed")?
+        let trigger = entry.bytes("trigger")?
+        if targets is .Some(_) && trigger is .Some(_) { fail content.save.invalid("market subsidy contains both alternatives") }
+        list.push(Subsidy { cic: content.save.economy.amount(entry, "cic")?, archetype: entry.required("archetype")?, targets, trigger })
+    }
+    list
+}
+pub fn country(fields: content.save.Fields) -> Option<CountryMarket> fails { content.Failure } {
+    let .Some(market) = fields.block("equipment_market")? else { return .None }
+    let automation = market.required_block("market_request_automation")?.required_block("option")?
+    let auto_send_market_access = automation.needed_flag("auto_send_market_access", "market automation flag absent")?
+    .Some(CountryMarket {
+        inventory: content.save.production.required_pool(market.required_block("market_stockpile")?, "equipments")?
+        prices: levels(market.required_block("price_levels")?)?
+        subsidies: subsidies(market.required_block("subsidies")?)?
+        auto_send_market_access
+    })
+}
+priv fn definition(id: u64, request: bool, fields: content.save.Fields) -> Terms fails { content.Failure } {
+    let draft = fields.required_block("contract_draft")?
+    Terms {
+        runtime: .None
+        request
+        id
+        seller: draft.required("seller")?
+        buyer: draft.required("buyer")?
+        speed: draft.required_int("speed")?
+        equipment: content.save.production.required_pool(draft, "equipments")?
+        prices: content.save.production.required_pool(fields, "prices")?
+        levels: levels(fields.required_block("price_levels")?)?
+        subsidies: subsidies(draft.required_block("subsidies")?)?
+    }
+}
+pub fn terms(root: content.save.Fields) -> Option<Vec<Terms>> fails { content.Failure } {
+    let .Some(market) = root.block("equipment_market")? else { return .None }
+    let list: Vec<Terms> = []
+    let contracts = market.required_block("contracts")?
+    for at in 0..contracts.len() {
+        if !contracts.items[at].has_key(b"purchase_contract") { fail content.save.invalid("unexpected market contract") }
+        let fields = contracts.inside(at)?
+        let id = fields.required_handle("id", "market contract lacks id")?
+        let row = definition(id, false, fields.required_block("contract_definition")?)?
+        row.runtime = runtime(fields)?
+        list.push(row)
+    }
+    let requests = market.required_block("requests")?
+    if requests.len() == 0 || requests.items[0].key is .Some(_) { fail content.save.invalid("market requests lacks sparse size") }
+    let _: u32 = requests.int_at(0)?
+    for at in 1..requests.len() {
+        requests.unnamed(at, "market request sparse entry must be unkeyed")?
+        let holder = requests.inside(at)?
+        let _: u32 = holder.required_int("index")?
+        let .Some(entries) = holder.block("value")? else { continue }
+        for place in 0..entries.len() {
+            entries.unnamed(place, "market request must be unkeyed")?
+            let fields = entries.inside(place)?
+            let id = fields.required_handle("id", "market request lacks id")?
+            list.push(definition(id, true, fields.required_block("contract_definition")?)?)
+        }
+    }
+    .Some(list)
+}
+priv fn fuel(fields: content.save.Fields, key: str) -> i64 fails { content.Failure } { content.save.economy.FuelQuantity.parse(fields.required(key)?)?.raw()? }
+pub fn lease(fields: content.save.Fields) -> Option<LeaseTerms> fails { content.Failure } {
+    if fields.value("equipment_need")? is .None { return .None }
+    .Some(LeaseTerms {
+        monthly: content.save.production.required_pool(fields, "equipment_need")?
+        percentage: content.save.production.required_pool(fields, "percentage_need")?
+        once: content.save.production.required_pool(fields, "once_need")?
+        active_since: fields.required_hour("active_since")?
+        last_delivery: fields.required_hour("last_delivery_date")?
+        fuel_daily: fuel(fields, "fuel_daily")?
+        fuel_percentage: content.save.economy.amount(fields, "fuel_percentage")?
+        fuel_sent: fuel(fields, "fuel_sent")?
+        fuel_sunk: fuel(fields, "fuel_sunk")?
+        last_fuel_delivered: fuel(fields, "last_fuel_delivered")?
+    })
+}
