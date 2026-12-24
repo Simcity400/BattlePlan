@@ -33,10 +33,13 @@ struct SettledCampaign {
     has_failed: bool
 }
 
+/// `order.now.left` are the campaigns that were left before: the collector has heard of those already.
 fn Writing.of(order: WriteOrder) -> Writing {
+    let left: Vec<str> = []
+    for own in order.now.left { if own.is_admitted && !left.contains(own.campaign) { left.push(own.campaign.clone()) } }
     Writing {
         root: order.root.clone(), places: publish.session.Places { session: order.session.clone(), recordings: order.recordings.clone() }, settings: order.settings.clone(), asks: order.saves.is_some(), now: order.now.clone()
-        is_resting: false, is_promoted: false, names_asked: order.now.wants_names, requests: [], left: [], game_saves: [], loans: Loans.none(), closing: [], settled: [], recordings: [], told_pause: false
+        is_resting: false, is_promoted: false, names_asked: order.now.wants_names, requests: [], left, game_saves: [], loans: Loans.none(), closing: [], settled: [], recordings: [], told_pause: false
     }
 }
 priv fn Writing.saves(writing: Writing) -> bool { !writing.asks || writing.now.saves_by_itself }
@@ -56,8 +59,10 @@ priv fn Writing.take_orders(mut writing: Writing, inbox: Inbox, pace: record.ses
             .SetAside(choices) => for choice in choices { writing.requests.push(choice.clone()) }
             .Promote => writing.promote(pace)
             .Rest => {
+                // What comes behind it is for the end.
                 writing.promote(pace)
                 writing.is_resting = true
+                return
             }
             _ => std.sys.Stdio.eprintln("The recorder's helper was told something out of turn while it writes a session.")
         }
@@ -408,6 +413,7 @@ fn write_session(order: WriteOrder, move taken: Taken, inbox: Inbox) needs { Hel
 }
 priv fn run_session(order: WriteOrder, move taken: Taken, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) needs { Helping } {
     let writing = Writing.of(order)
+    give_back_left_over(order.session)
     let read = try session_identity(order.session)
     let identity: Option<record.identity.Identity> = if read is .Ok(own) { .Some(own.clone()) } else { .None }
     let facts: Result<str, str> = .Err("the session's configuration can't be read")

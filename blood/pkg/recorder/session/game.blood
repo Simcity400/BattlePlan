@@ -205,20 +205,3 @@ priv fn Probe.loaded_once(probe: Probe) -> Option<LoadedCampaign> needs { Lookin
         agreed(clock, clock)
     }
 }
-
-priv fn there(campaign: str, load: i64, hour: i32) -> Option<LoadedCampaign> { .Some(LoadedCampaign { at: CampaignLoad { campaign: campaign.clone(), load }, hour }) }
-
-test "a save is the same loading before and after" {
-    let watch = SaveWatch.new()
-    assert watch.observe(true, there("a", 1, 10)) == .None
-    assert watch.observe(false, there("a", 1, 10)) == .None
-    assert watch.observe(false, .None) == .None
-    assert watch.observe(true, there("a", 1, 11)) == .Some(GameSaved { campaign: "a", hour: 11 })
-    assert watch.observe(true, there("a", 1, 11)) == .None
-    let _ = watch.observe(false, there("a", 1, 12))
-    assert watch.observe(true, there("a", 2, 12)) == .None
-    let _ = watch.observe(false, .None)
-    assert watch.observe(true, there("a", 2, 12)) == .None
-    let _ = watch.observe(false, there("a", 2, 12))
-    assert watch.observe(true, .None) == .None
-}

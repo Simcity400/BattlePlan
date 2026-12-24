@@ -91,8 +91,3 @@ pub fn session_folders(root: str) -> Vec<str> needs { Files } {
     let .Ok(entries) = listed else { return [] }
     [path_in(sessions, entry.name) for entry in entries if entry.kind is .Dir]
 }
-
-test "a session lies two folders below its root" {
-    assert root_of("C:/r/sessions/7-1")? == "C:/r"
-    assert game_claim(4, 9) == "Local\\BattlePlan.Game.4.9"
-}

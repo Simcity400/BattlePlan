@@ -21,14 +21,25 @@ pub enum Trouble {
     /// It never began.
     NotStarted
 }
+const LEFT_WHILE_CHECKING: str = "game exited while content identity was being gathered"
+const LEFT_BEFORE_A_CAMPAIGN: str = "game exited before a campaign was loaded"
+
+/// By the words of the failure, in this order. `started`: the collector was ready once.
+fn trouble(why: str, started: bool) -> Trouble {
+    if why.contains("withheld: the game build is unrecognised") { return .UnknownBuild }
+    if why == COLLECTOR_LOADED || why == GAME_CLAIMED { return .AnotherRecorder }
+    if why.starts_with("recording completion is partial") || (started && why.contains("spool retained")) { return .Unfinished }
+    if why.contains("Paradox user folder") || why.contains("Paradox user directory") { return .UserFolder }
+    if started { .Stopped } else { .NotStarted }
+}
 
 /// Why a recording did not begin, or did not end as it should.
 @derive(Eq)
 pub struct Failed { pub trouble: Trouble, pub why: str }
 /// Whether the next try, with the game as it is, may go better. Never after hours were recorded.
-pub fn Failed.tries_again(failed: Failed) -> bool { sys.missing() }
+pub fn Failed.tries_again(failed: Failed) -> bool { failed.trouble == .NotStarted || failed.trouble == .AnotherRecorder }
 /// The game ended before a campaign was loaded, which is no fault worth telling somebody who has just quit it.
-pub fn Failed.is_game_left(failed: Failed) -> bool { sys.missing() }
+pub fn Failed.is_game_left(failed: Failed) -> bool { failed.why == LEFT_WHILE_CHECKING || failed.why == LEFT_BEFORE_A_CAMPAIGN }
 
 /// Which loads of campaigns go into the recording.
 pub enum Loads {
@@ -110,7 +121,12 @@ pub enum Undiscarded {
     /// It was another one.
     Another
 }
-pub fn Undiscarded.reason(undiscarded: Undiscarded) -> str { sys.missing() }
+pub fn Undiscarded.reason(undiscarded: Undiscarded) -> str {
+    match undiscarded {
+        .Unread => "the campaign in progress couldn\u{2019}t be identified"
+        .Another => "another campaign was loaded before Discard reached the recorder"
+    }
+}
 
 /// A recording that was there already and could not be gone on with.
 @derive(Eq)
@@ -120,6 +136,11 @@ pub struct NotContinued {
     pub reason: str
     /// Whether going on in a new file is the way out.
     pub new_file: bool
+}
+/// What the collector noted about it. Nothing when it noted none, or when the note can't be read whole.
+fn not_continued(places: publish.session.Places) -> Option<NotContinued> needs { std.sys.Fs } {
+    let named = read_status(path_in(places.session, record.witness.NOT_CONTINUED_FILE_NAME))?
+    .Some(NotContinued { folder: places.recordings.clone(), campaign: game.json.text_at(named, "campaign")?, reason: game.json.text_at(named, "reason")?, new_file: game.json.bool_at(named, "new_file")? })
 }
 
 /// A recording that ended as it should.
@@ -143,6 +164,10 @@ pub struct Captured {
     /// Where the reports lie of a recording that failed and was discarded.
     pub failure_report: Option<str>
 }
+/// Somebody asked for the end before anything was in the game.
+priv fn Captured.nothing() -> Captured {
+    Captured { detach_requested: true, process_exited: false, recordings: [], discarded: false, undiscarded: .None, rerouted: false, not_continued: .None, omitted: [], waiting: [], unrenamed: [], failure_report: .None }
+}
 
 /// What `record` comes back with. `leaving` is there when a session was begun and ended, also when it failed.
 pub struct Ended {
@@ -155,24 +180,621 @@ pub struct Ended {
 }
 
 /// Records the game until it ends, until `control` says stop, or until something fails, and returns when everything is saved: that can be
-/// hours, so it has a thread of its own. It takes over what a recorder left that stopped while the game ran. `game` is opened with
+/// hours, so it has a thread of its own. It takes over what a recorder left that stopped while the game ran. `process` is opened with
 /// `.Inject`. `probe` is the one for this game; without one, on a build whose data is withheld, the collector is loaded before anybody
 /// knows of a campaign.
 ///
-/// While the game runs it wakes when the game, the collector or `control` has something to say, and every two seconds for `Owner`.
+/// While the game runs it looks at the game, the collector and `control` ten times a second, and every two seconds it asks `Owner`.
 ///
 ///     let opened = publish.games.Process.open_game(found, .Inject)?
-///     let .Some(game) = move opened else { return }                          // it has ended meanwhile
+///     let .Some(process) = move opened else { return }                       // it has ended meanwhile
 ///     control.reset()
-///     let ended = recorder.session.record(move game, .Some(probe), made, folders, control)
+///     let ended = recorder.session.record(move process, .Some(probe), made, folders, control)
 ///     if ended.leaving is .Some(leaving) { leaving.finish()? }                // on a thread of its own
-pub fn record(move game: publish.games.Process, probe: Option<view Probe>, made: Recording, folders: sys.process.Folders, control: Control) -> Ended needs { System, Owner } {
-    game.close()
-    sys.missing()
+pub fn record(move process: publish.games.Process, probe: Option<view Probe>, made: Recording, folders: sys.process.Folders, control: Control) -> Ended needs { System, Owner } {
+    record_with(move process, probe, made, Demands.usual(), folders, control)
+}
+/// The same with what `dev record` can ask for besides.
+fn record_with(move process: publish.games.Process, probe: Option<view Probe>, made: Recording, demands: Demands, folders: sys.process.Folders, control: Control) -> Ended needs { System, Owner } {
+    let known = Known { started: false, last_load: .None, leaving: .None }
+    let done = try record_claimed(process, probe, made, demands, folders, control, mut known)
+    process.close()
+    let result: Result<Captured, Failed> = match move done {
+        .Ok(captured) => .Ok(move captured)
+        .Err(refused) => .Err(Failed { trouble: trouble(refused.why, known.started), why: refused.why.clone() })
+    }
+    Ended { result: move result, leaving: known.leaving, started: known.started, last_load: known.last_load }
+}
+/// What is known of a recording also when it fails.
+priv struct Known { started: bool, last_load: Option<CampaignLoad>, leaving: Option<Leaving> }
+
+/// What stays the same during a recording.
+priv struct Around { process: view publish.games.Process, probe: Option<view Probe>, made: view Recording, demands: view Demands, folders: view sys.process.Folders, control: view Control, recorder: view Recorder, target: ProcessOf }
+
+priv fn record_claimed(process: publish.games.Process, probe: Option<view Probe>, made: Recording, demands: Demands, folders: sys.process.Folders, control: Control, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let target = ProcessOf.of(process)
+    let recorder = Recorder.of(made.version)?
+    if control.loadings().holds(target.pid, target.start_time) { fail failed(STILL_LOADING) }
+    let taken = publish.games.Claim.take(game_claim(target.pid, target.start_time))?
+    let .Some(claim) = move taken else { fail failed(GAME_CLAIMED) }
+    let around = Around { process, probe, made, demands, folders, control, recorder, target }
+    let done = try record_whole(around, mut known)
+    claim.release()
+    (move done)?
+}
+priv fn record_whole(around: Around, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let loaded = loaded_collectors(around.process)?
+    let left = inherited(around.made.root, around.target, loaded, around.recorder)?
+    match move left {
+        .Nothing => ()
+        .TakeOver(orphan) => {
+            say("Taking over the recording left by a recorder that stopped: ${orphan.session}")
+            Owner.connecting()
+            take_over(around.made.root, orphan, around.recorder.itself)?
+            let Orphan { session, recordings, configured } = move orphan
+            return record_taken(around, Session { folder: session, configured: move configured }, recordings, mut known)?
+        }
+        .Restart(orphan, reason) => {
+            say("Ending the recording left by a recorder that stopped, then recording afresh: $reason.")
+            end_orphan(around.made.root, around.process, orphan, reason, around.folders)?
+            if !loaded_collectors(around.process)?.is_empty() { fail failed(COLLECTOR_LOADED) }
+        }
+    }
+    recover_before_attachment(around.made.root, around.made.target, around.target, around.folders, around.control)?
+    prepare_destination(around.made.target, .None)?
+    let crew = Crew.start(around.gather_order()?)?
+    let done = try record_new(around, mut crew, mut known)
+    crew.close()
+    (move done)?
 }
 
-/// The collector on its way out of the game, after everything is saved. No other recording of this game may begin before `finish` came back.
-pub struct Leaving { priv session: str }
-/// Waits until the collector is gone, ten seconds at most, notes that in the session, and removes the files of a session that was
-/// discarded. Fails when it stays: then the game has to be quit before it can be recorded again.
-pub fn Leaving.finish(leaving: Leaving) needs { System } fails { publish.Failed } { sys.missing() }
+/// Goes on with a session whose collector is in the game. However this ends, the collector is asked to leave.
+priv fn record_taken(around: Around, session: Session, recordings: str, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let done = try go_on(around, session, recordings, mut known)
+    session.let_go()
+    (move done)?
+}
+priv fn go_on(around: Around, session: Session, recordings: str, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let events = Events.of(session.configured)?
+    defer events.close()
+    prepare_destination(recordings, .Some(session.folder.clone()))?
+    let crew = Crew.start(around.gather_order()?)?
+    let done = try go_on_with(around, session, recordings, events, mut crew, mut known)
+    crew.close()
+    (move done)?
+}
+priv fn go_on_with(around: Around, session: Session, recordings: str, events: Events, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let _ = await_gathered(around, mut crew, .Some(events))?
+    attach_and_record(around, session, recordings, events, true, mut crew, mut known)?
+}
+priv fn record_new(around: Around, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let .Some(gathered) = await_gathered(around, mut crew, .None)? else { return Captured.nothing() }
+    if !wait_for_campaign(around)? { return Captured.nothing() }
+    Owner.connecting()
+    let (session, events) = begin_session(around.made.root, around.made.target, around.target, around.recorder.library, gathered, around.demands)?
+    let done = try attach_and_record(around, session, around.made.target, events, false, mut crew, mut known)
+    session.let_go()
+    events.close()
+    (move done)?
+}
+/// Asks the collector to leave, also one that only now arrives in the game.
+priv fn Session.let_go(session: Session) needs { System } {
+    let _ = try cancel(session.configured.cancel_file(session.folder))
+    if game.json.text_at(session.configured.value, "detach_event") is .Some(name) { let _ = try set_event(name) }
+}
+
+priv fn Around.gather_order(around: Around) -> GatherOrder needs { System } fails { publish.Failed } {
+    let .Some(game_dir) = game.text.parent_path(around.process.path) else { fail failed("game executable has no folder") }
+    let cache = if around.demands.cache is .Some(own) { own.clone() } else { cache_dir(around.folders)? }
+    GatherOrder { program: around.process.path.clone(), installation: Installation { game_dir, user_dir: around.made.user.clone(), cache_dir: cache, why: .None }, recorder_version: around.made.version.clone() }
+}
+priv fn Around.loaded(around: Around) -> Option<LoadedCampaign> needs { System } { if around.probe is .Some(probe) { probe.loaded() } else { .None } }
+/// Tells the log when other games run than the last time.
+priv fn Around.notice_others(around: Around, mut others: publish.games.OtherGames) needs { System } {
+    let found = try publish.games.game_processes()
+    let .Ok(games) = found else { return }
+    if others.notice(around.target.pid, games, { at => publish.games.local_clock(at) }) is .Some(notice) { std.sys.Stdio.eprintln(notice) }
+}
+
+priv const POLL: u64 = 100 * MILLISECOND
+priv const COLLECTOR_POLL: u64 = 50 * MILLISECOND
+priv const LOOK_EVERY: u64 = 2 * SECOND
+priv const PRINT_EVERY: u64 = 60 * SECOND
+priv const PATIENCE_TOLD: u64 = 10 * SECOND
+
+/// Waits until the helper knows the installation. Nothing when somebody asked for the end before that. A collector that is in the game
+/// already is asked to leave then, and its session goes on to its end.
+priv fn await_gathered(around: Around, mut crew: Crew, inside: Option<view Events>) -> Option<GatheredNews> needs { System } fails { publish.Failed } {
+    say("Verifying game, DLC and enabled mod hashes in the background...")
+    let others = publish.games.OtherGames.nothing()
+    let next_others: u64 = 0
+    let is_leaving = false
+    loop {
+        if !is_leaving && around.control.is_stopping() {
+            let .Some(events) = inside else { return .None }
+            events.detach.set()?
+            is_leaving = true
+        }
+        match crew.hear(POLL) {
+            .Some(.Gathered(found)) => {
+                for line in found.lines { say(line) }
+                return .Some(found)
+            }
+            .Some(.Failed(why)) => fail failed(why)
+            _ => if !crew.is_alive() { fail failed(crew.why_lost()) }
+        }
+        if around.process.has_exited()? { fail failed(LEFT_WHILE_CHECKING) }
+        let now = std.sys.Clock.now()
+        if now >= next_others {
+            next_others = now + LOOK_EVERY
+            around.notice_others(mut others)
+        }
+    }
+}
+/// Waits until a campaign is loaded and shown. False when somebody asked for the end before that.
+priv fn wait_for_campaign(around: Around) -> bool needs { System } fails { publish.Failed } {
+    let .Some(probe) = around.probe else {
+        say("The loaded campaign can\u{2019}t be read on this build; connecting now.")
+        return true
+    }
+    if probe.idler_refusal() is .Some(why) {
+        say("The loaded campaign can\u{2019}t be read on this build ($why); connecting now.")
+        return true
+    }
+    let is_told = false
+    loop {
+        if around.process.has_exited()? { fail failed(LEFT_BEFORE_A_CAMPAIGN) }
+        if around.control.is_stopping() { return false }
+        if probe.is_campaign_shown() { return true }
+        if !is_told { say("Waiting for a campaign to load before attaching.") }
+        is_told = true
+        std.sys.Clock.sleep(std.time.nanos(POLL))
+    }
+}
+
+/// Loads the collector unless it is there already, and records until the end is written down.
+priv fn attach_and_record(around: Around, session: Session, recordings: str, events: Events, is_taken: bool, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let course = Course.begin(around, publish.session.Places { session: session.folder.clone(), recordings: recordings.clone() })?
+    // The helper packs the game's facts while the collector gets ready.
+    crew.write(course.write_order(around)?)
+    let library = path_in(session.folder, COLLECTOR)
+    if !is_taken { around.process.inject(library, around.control.loadings(), { => around.control.is_stopping() })? }
+    await_ready(around, session, events)?
+    if step_summary(session.folder, "attach_started", "ready") is .Some(summary) { say("Collector attach $summary") }
+    if !is_taken { write_active(around.made.root, around.recorder.itself, session.configured.start, session.folder, library, session.configured.text("detach_event")?, session.configured.text("done_event")?)? }
+    say("Recording process ${around.target.pid}. Spool: ${session.folder}")
+    known.started = true
+    if course.asks { Owner.recording(course.progress(.None, .None)) }
+    if around.probe.is_none() { say("Game saves aren't watched, so recordings keep their temporary names: this build's data can't be read") }
+    around.control.accept_requests()
+    course.follow(around, session, events, mut crew, mut known)?
+    course.end(around, session, events, mut crew, mut known)?
+}
+/// Waits for the collector for as long as it gets on.
+priv fn await_ready(around: Around, session: Session, events: Events) needs { System } fails { publish.Failed } {
+    let error_path = path_in(session.folder, COLLECTOR_ERROR)
+    let began = std.sys.Clock.now()
+    let wait = CollectorWait.new(began, READY_STALL)
+    let next_told = began + PATIENCE_TOLD
+    while !events.ready.is_set()? {
+        if live_failure(session.folder, session.configured.start.id, session.configured.start.process_start_time)? is .Some(witness) {
+            publish_failure_status(session.folder, witness)?
+            events.detach.set()?
+            return
+        }
+        if is_there(error_path) { fail failed(collector_error(session.folder, text_in(error_path) ?? "its error file can't be read")) }
+        if around.process.has_exited()? { fail failed("game exited before collector became ready") }
+        let now = std.sys.Clock.now()
+        if wait.ended(now, CollectorStamp.of(session.folder)) is .Some(ended) { fail failed("collector readiness timed out ${ended.describe(session.folder)}; detach requested; spool retained") }
+        if around.control.is_stopping() { events.detach.set()? }
+        if now >= next_told {
+            say("Preparing collector and prior campaign history before hourly sampling...")
+            next_told = now + PATIENCE_TOLD
+        }
+        std.sys.Clock.sleep(std.time.nanos(COLLECTOR_POLL))
+    }
+}
+
+/// When somebody asked for the end, by our clock or by the counter that `dev detach` left, and how busy the computer had been until then.
+@derive(Copy)
+priv struct StopMoment { ours: Option<u64>, theirs: Option<u64>, load: Option<Load> }
+priv fn StopMoment.of(control: Control, session: str) -> StopMoment needs { System } {
+    let told = game.text.trim(text_in(path_in(session, "stop.request")) ?? "").to_owned()
+    let counter: Option<u64> = (try std.num.parse_u64(told)).ok()
+    StopMoment { ours: control.stopped_at(), theirs: if counter == .Some(0) { .None } else { counter }, load: system_load() }
+}
+priv fn StopMoment.seconds(moment: StopMoment, frequency: u64) -> Option<f64> needs { System } {
+    if moment.ours is .Some(at) { .Some(std.sys.Clock.now().saturating_sub(at).to_f64() / 1e9) } else { counter_seconds(moment.theirs, frequency) }
+}
+
+/// A recording on its way.
+priv struct Course {
+    places: publish.session.Places
+    /// Somebody is asked about loads and told how it stands.
+    asks: bool
+    admission: Admission
+    /// The load that was seen last.
+    current: Option<CampaignLoad>
+    names: std.BTreeMap<str, str>
+    recordings: std.BTreeMap<str, str>
+    /// Loads that couldn't be let in, and why.
+    failures: Vec<str>
+    requested_detach: bool
+    rerouted: bool
+    stop: Option<StopMoment>
+    /// Whether the campaign was looked up when somebody asked for the end, and which it was.
+    was_read_at_stop: bool
+    read_at_stop: Option<str>
+}
+priv fn Course.begin(around: Around, places: publish.session.Places) -> Course needs { System } fails { publish.Failed } {
+    let course = Course { places: places.clone(), asks: false, admission: Admission.resume(places)?, current: .None, names: std.BTreeMap.new(), recordings: std.BTreeMap.new(), failures: [], requested_detach: false, rerouted: false, stop: .None, was_read_at_stop: false, read_at_stop: .None }
+    if around.made.loads is .Asked { opening, first_asked_for } {
+        course.asks = true
+        if publish.session.session_admissions(places.session)?.is_none() { publish.session.begin_admissions(places, first_asked_for)? }
+        if opening is .Some(at) {
+            course.admission.admit_opening(at)?
+            course.current = .Some(at.clone())
+        }
+    }
+    course
+}
+priv fn Course.loaded_campaign(course: Course) -> Option<str> { if course.current is .Some(at) { .Some(at.campaign.clone()) } else { .None } }
+priv fn Course.looked(course: Course, left: Vec<CampaignLeft>) -> Looked needs { Owner } {
+    if course.asks { Looked { loaded: course.loaded_campaign(), saves_by_itself: Owner.saves_by_itself(), wants_names: Owner.wants_names(), left } } else { Looked { loaded: .None, saves_by_itself: true, wants_names: false, left } }
+}
+priv fn Course.write_order(course: Course, around: Around) -> WriteOrder needs { System, Owner } fails { publish.Failed } {
+    let now = course.looked([])
+    WriteOrder {
+        root: around.made.root.clone(), session: course.places.session.clone(), recordings: course.places.recordings.clone(), settings: settings_path(around.folders)?, installation: around.gather_order()?.installation.clone()
+        saves: if course.asks { .Some(now.saves_by_itself) } else { .None }, now
+    }
+}
+priv fn Course.progress(course: Course, status: Option<std.json.Value>, loaded: Option<LoadedCampaign>) -> Progress { Progress { places: course.places.clone(), status: status.clone(), loaded: loaded.clone(), names: course.names.clone(), recordings: course.recordings.clone() } }
+
+/// What the helper says while it writes.
+priv fn Course.take(mut course: Course, news: News) needs { std.sys.Stdio, Owner } {
+    match news {
+        .Names(names) => course.names = by_campaign(names)
+        .Recordings(recordings) => course.recordings = by_campaign(recordings)
+        .SetAside(told) => tell_set_aside(told)
+        .Saving => Owner.saving()
+        .Failed(why) => std.sys.Stdio.eprintln("The recorder's helper: $why")
+        _ => ()
+    }
+}
+priv fn by_campaign(rows: [OfCampaign]) -> std.BTreeMap<str, str> {
+    let map: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for row in rows { let _ = map.insert(row.campaign.clone(), row.text.clone()) }
+    map
+}
+priv fn tell_set_aside(told: SetAsideNews) needs { Owner } {
+    let waiting: Option<Vec<Waiting>> = .None
+    if told.waiting is .Some(rows) { waiting = .Some([Waiting { campaign: row.campaign.clone(), hours: row.hours, first_hour: row.first_hour, last_hour: row.last_hour, is_saving: row.is_saving } for row in rows]) }
+    Owner.set_aside(waiting, [became(one) for one in told.done])
+}
+priv fn became(one: SettledNews) -> SetAside {
+    if one.failed is .Some(why) { return .Failed { campaign: one.campaign.clone(), failed: Failed { trouble: trouble(why, true), why: why.clone() } } }
+    if one.discarded { .Discarded { campaign: one.campaign.clone() } } else { .Saved { campaign: one.campaign.clone(), recording: one.recording.clone() } }
+}
+
+/// The game has this load now. The one before, when that is of another campaign.
+priv fn Course.move_to(mut course: Course, at: CampaignLoad) -> Option<CampaignLeft> {
+    let .Some(before) = std.mem.replace(mut course.current, .Some(at.clone())) else { return .None }
+    if before.campaign == at.campaign { return .None }
+    .Some(CampaignLeft { campaign: before.campaign.clone(), load: before.load, is_admitted: course.admission.admitted.holds(before.campaign) })
+}
+
+/// Follows the game until somebody wants the end, or until it, the collector or a load that belongs elsewhere brings it.
+priv fn Course.follow(mut course: Course, around: Around, session: Session, events: Events, mut crew: Crew, mut known: Known) needs { System, Owner } fails { publish.Failed } {
+    let start = session.configured.start.clone()
+    let error_path = path_in(session.folder, COLLECTOR_ERROR)
+    let others = publish.games.OtherGames.nothing()
+    let saves = SaveWatch.new()
+    let (next_others, next_print, next_look): (u64, u64, u64) = (0, 0, 0)
+    loop {
+        // Waits here, for the helper at most a tenth of a second.
+        if crew.hear(POLL) is .Some(news) { course.take(news) }
+        if around.probe is .Some(probe) && saves.poll(probe) is .Some(saved) {
+            say("Game saved campaign ${saved.campaign} at hour ${saved.hour}; its recording takes its final name.")
+            crew.tell(.GameSaved(saved))
+        }
+        if around.control.is_stopping() || events.detach.is_set()? { course.requested_detach = true }
+        if course.requested_detach && course.stop.is_none() { course.note_stop(around, mut crew, mut known) }
+        if around.process.has_exited()? { return }
+        if live_failure(session.folder, start.id, start.process_start_time)? is .Some(witness) {
+            publish_failure_status(session.folder, witness)?
+            std.sys.Stdio.eprintln("Collector capture failed at hour ${shown_hour(witness.failed_hour)} (phase ${witness.phase}, code ${witness.code}); detaching and recovering the committed prefix.")
+            course.requested_detach = true
+        }
+        if course.requested_detach {
+            events.detach.set()?
+            return
+        }
+        if events.done.is_set()? {
+            course.requested_detach = true
+            return
+        }
+        let now = std.sys.Clock.now()
+        if now >= next_others {
+            next_others = now + LOOK_EVERY
+            around.notice_others(mut others)
+        }
+        if now >= next_print {
+            next_print = now + PRINT_EVERY
+            print_status(session.folder)
+        }
+        if course.asks && now >= next_look {
+            course.look(around, mut crew, mut known)
+            next_look = std.sys.Clock.now() + LOOK_EVERY
+        }
+        if is_there(error_path) { course.requested_detach = true }
+        if course.requested_detach {
+            events.detach.set()?
+            return
+        }
+    }
+}
+/// Every two seconds, for whoever asked for the recording. A load that belongs elsewhere asks for the end.
+priv fn Course.look(mut course: Course, around: Around, mut crew: Crew, mut known: Known) needs { System, Owner } {
+    let status = read_status(path_in(course.places.session, "status.json"))
+    let loaded = around.loaded()
+    let left: Vec<CampaignLeft> = []
+    if loaded is .Some(now) {
+        let at = now.at.clone()
+        known.last_load = .Some(at.clone())
+        if course.move_to(at) is .Some(gone) { left.push(gone) }
+        let session = course.places.session.clone()
+        match (try course.admission.check(at, { => Owner.admit(at.campaign, publish.session.recorded_before_load(session, at.campaign, at.load)) })) {
+            .Ok(decision) => if decision is .Refused {
+                say("Load ${at.load} of campaign ${at.campaign} is not recorded in this session; detaching.")
+                course.requested_detach = true
+                course.rerouted = true
+            }
+            .Err(refused) => {
+                std.sys.Stdio.eprintln("Load ${at.load} of campaign ${at.campaign} could not be admitted: ${refused.why}")
+                course.failures.push(refused.why.clone())
+                course.requested_detach = true
+            }
+        }
+    }
+    crew.look(course.looked(left))
+    if course.requested_detach { return }
+    Owner.recording(course.progress(status, loaded))
+    crew.choose(around.control.take_requests())
+}
+/// Somebody wants the end: what is loaded at this moment is what they mean.
+priv fn Course.note_stop(mut course: Course, around: Around, mut crew: Crew, mut known: Known) needs { System, Owner } {
+    course.stop = .Some(StopMoment.of(around.control, course.places.session))
+    if around.control.is_stopping() && course.asks {
+        course.was_read_at_stop = true
+        if around.loaded() is .Some(now) {
+            known.last_load = .Some(now.at.clone())
+            course.read_at_stop = .Some(now.at.campaign.clone())
+            let left: Vec<CampaignLeft> = []
+            if course.move_to(now.at) is .Some(gone) { left.push(gone) }
+            crew.look(course.looked(left))
+        }
+    }
+    crew.promote()
+}
+
+priv fn seconds_since(began: u64) -> f64 needs { std.sys.Clock } { std.sys.Clock.now().saturating_sub(began).to_f64() / 1e9 }
+
+/// How long the parts of the end took, for the report.
+priv struct Times { detach: Option<f64>, join: f64 }
+
+/// From the game's last hour to the record of the session.
+priv fn Course.end(mut course: Course, around: Around, session: Session, events: Events, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    if course.requested_detach && course.stop.is_none() { course.stop = .Some(StopMoment.of(around.control, session.folder)) }
+    crew.promote()
+    crew.rest()
+    let join = course.settle_down(around, session, events, mut crew)?
+    let process_exited = around.process.has_exited()?
+    let is_spool_final = process_exited || events.done.is_set()?
+    let refusal = not_continued(course.places)
+    if refusal is .Some(refused) && refused.new_file { course.rerouted = true }
+    print_status(session.folder)
+    let stop = around.control.seal()
+    if stop.is_some() || events.detach.is_set()? { course.requested_detach = true }
+    if course.requested_detach && course.stop.is_none() { course.stop = .Some(StopMoment.of(around.control, session.folder)) }
+    let detach: Option<f64> = if course.stop is .Some(moment) { moment.seconds(session.configured.start.qpc_frequency) } else { .None }
+    let was_read: Option<bool> = if course.was_read_at_stop { .Some(course.read_at_stop.is_some()) } else { .None }
+    let current = in_progress(course.loaded_campaign(), was_read, status_campaign(session.folder))
+    if was_read == .Some(false) && course.current.is_some() && current.is_none() { say("The campaign in progress could not be read when Stop was chosen, so Stop neither saves nor discards one.") }
+    let lock = finalization_lock(course.places.recordings)?
+    let ended = try course.end_locked(around, session, FoundAtEnd { process_exited, is_spool_final, refusal, ending: ending_of(stop), current }, Times { detach, join }, mut crew, mut known)
+    lock.release()
+    (move ended)?
+}
+priv fn ending_of(stop: Option<Stop>) -> Option<Ending> {
+    let .Some(asked) = stop else { return .None }
+    .Some(match asked { .Save(campaign) => Ending { discard: false, campaign: campaign.clone() }, .Discard(campaign) => Ending { discard: true, campaign: .Some(campaign.clone()) } })
+}
+
+/// Waits until the helper writes no more hours and the collector has let go. How long the helper took, in seconds.
+priv fn Course.settle_down(mut course: Course, around: Around, session: Session, events: Events, mut crew: Crew) -> f64 needs { System, Owner } fails { publish.Failed } {
+    let began = std.sys.Clock.now()
+    let is_done = around.process.has_exited()?
+    let has_waited = !is_done
+    if !is_done { events.detach.set()? }
+    let wait = CollectorWait.new(began, DONE_STALL)
+    let joined: Option<f64> = .None
+    while !is_done || joined.is_none() {
+        if joined.is_none() {
+            if crew.hear(COLLECTOR_POLL) is .Some(news) { if news is .Rested(_) { joined = .Some(seconds_since(began)) } else { course.take(news) } }
+            if joined.is_none() && !crew.is_alive() { joined = .Some(seconds_since(began)) }
+        } else {
+            std.sys.Clock.sleep(std.time.nanos(COLLECTOR_POLL))
+        }
+        if is_done { continue }
+        is_done = events.done.is_set()? || around.process.has_exited()?
+        if is_done { continue }
+        if wait.ended(std.sys.Clock.now(), CollectorStamp.of(session.folder)) is .Some(ended) {
+            while joined.is_none() && crew.is_alive() { if crew.hear(SECOND) is .Some(news) { if news is .Rested(_) { joined = .Some(0.0) } else { course.take(news) } } }
+            fail course.give_up(around, ended.describe(session.folder), mut crew)
+        }
+    }
+    if has_waited && step_summary(session.folder, "detach_requested", "done") is .Some(summary) { say("Collector detach $summary") }
+    joined ?? 0.0
+}
+priv fn with_lost_decisions(timed_out: str, decisions: [Choice]) -> str {
+    if decisions.is_empty() { return timed_out.clone() }
+    let lost = decisions.to_vec()
+    lost.sort_by { a, b => a.campaign.cmp(b.campaign) }
+    let named = ["${if own.discard { "Discard" } else { "Save" }} of campaign ${own.campaign}" for own in lost]
+    "$timed_out; not carried out, so choose again once the session is taken up: ${std.text.join(named, ", ")}"
+}
+/// The collector doesn't let go. Its journals may still grow, so nothing is saved; only a wish to discard is carried out as far as it goes.
+priv fn Course.give_up(mut course: Course, around: Around, waited: str, mut crew: Crew) -> publish.Failed needs { System, Owner } {
+    let decisions = crew.take_choices()
+    for own in around.control.end_requests() { decisions.push(own.clone()) }
+    let timed_out = with_lost_decisions("detach timed out $waited; collector may still be loaded", latest_choices(decisions))
+    match discard_target(ending_of(around.control.seal()), course.read_at_stop) {
+        .None => failed("$timed_out; spool retained and not finalized")
+        .Some(.Err(undiscarded)) => failed("$timed_out; spool retained and not finalized, and nothing was discarded: ${undiscarded.reason()}")
+        .Some(.Ok(campaign)) => {
+            let others_admitted = course.asks && course.admission.campaigns().any({ own => own != campaign })
+            let done = try course.discard_by_helper(HeldOrder { campaign, others_admitted }, mut crew)
+            failed(match done {
+                .Ok(_) => "$timed_out; the session is discarded: its recording is as it was before it, and its journal goes once the game exits"
+                .Err(refused) => "$timed_out; Discard is recorded but not carried out yet, and is finished when the session is next taken up: ${refused.why}"
+            })
+        }
+    }
+}
+priv fn Course.discard_by_helper(mut course: Course, held: HeldOrder, mut crew: Crew) needs { System, Owner } fails { publish.Failed } {
+    if !crew.is_alive() { crew.begin_again()? }
+    crew.tell(.DiscardHeld(held))
+    while crew.is_alive() {
+        match crew.hear(SECOND) {
+            .Some(.Done) => return
+            .Some(.Failed(why)) => fail failed(why)
+            .Some(news) => course.take(news)
+            .None => ()
+        }
+    }
+    fail failed(crew.why_lost())
+}
+
+/// What was found when the collector had let go.
+priv struct FoundAtEnd { process_exited: bool, is_spool_final: bool, refusal: Option<NotContinued>, ending: Option<Ending>, current: Option<str> }
+
+priv fn Course.end_locked(mut course: Course, around: Around, session: Session, found: FoundAtEnd, times: Times, mut crew: Crew, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
+    let start = session.configured.start.clone()
+    let terminal = terminal_outcome(session.folder, start.id, start.process_start_time, course.requested_detach, found.process_exited, found.is_spool_final)
+    for why in course.failures { terminal.issues.push("a load could not be admitted, so it is not published: $why") }
+    let decisions = crew.take_choices()
+    for own in around.control.end_requests() { decisions.push(own.clone()) }
+    for warning in terminal.warnings { std.sys.Stdio.eprintln("Collector warning: $warning") }
+    if terminal.witness is .Some(witness) && (try publish_failure_status(session.folder, witness)) is .Err(refused) { terminal.issues.push("terminal status publication failed: ${refused.why}") }
+    if !terminal.recovery_allowed {
+        let status = game.json.object([
+            ("state", game.json.of_text("incomplete")), ("session", game.json.of_u64(start.id)), ("partial", game.json.of_bool(true)), ("capture_failed", game.json.of_bool(terminal.capture_failed)), ("failure_code", std.json.Value.Null)
+            ("failed_hour", std.json.Value.Null), ("drain_complete", of_optional_bool(terminal.drain_complete)), ("error", game.json.of_text(std.text.join(terminal.issues, "; ")))
+        ])
+        if (try publish.session.write_json(path_in(session.folder, "status.json"), status)) is .Err(refused) { terminal.issues.push("incomplete status publication failed: ${refused.why}") }
+    }
+    let order = FinishOrder {
+        decisions, admitted: if course.asks { .Some(course.admission.campaigns()) } else { .None }, ending: found.ending.clone(), was_read_at_stop: course.was_read_at_stop, read_at_stop: course.read_at_stop.clone(), current: found.current.clone()
+        saves_by_itself: if course.asks { .Some(Owner.saves_by_itself()) } else { .None }, terminal, requested_detach: course.requested_detach, process_exited: found.process_exited, nothing_recorded_is_ok: course.asks
+        is_refusal_noted: is_refusal_noted(session.folder), is_refusal_read: found.refusal.is_some()
+    }
+    let finished = course.finish_by_helper(order, mut crew)?
+    course.write_down(around, session, found, times, finished, mut known)?
+}
+
+/// Tells whoever waits for the end in another program that the helper is at work: that program sees only this one and the session's
+/// files. Looked at every ten seconds.
+priv struct Pulse { seen: Option<Activity>, looked: u64, told: u64 }
+priv const PULSE_EVERY: u64 = 10 * SECOND
+priv fn Pulse.beat(mut pulse: Pulse, session: str, pid: Option<u32>) needs { System } {
+    let now = std.sys.Clock.now()
+    if now.saturating_sub(pulse.looked) < PULSE_EVERY { return }
+    pulse.looked = now
+    let .Some(own) = pid else { return }
+    let opened = try publish.games.Process.open(own, .Look)
+    match move opened {
+        .Ok(process) => {
+            let seen = activity_of(process)
+            process.close()
+            if seen.is_none() || seen == pulse.seen { return }
+            pulse.seen = seen
+            pulse.told += 1
+            let _ = try append_count(path_in(session, "finalization-pass-work"), pulse.told)
+        }
+        .Err(_) => ()
+    }
+}
+
+/// Has the helper end the session, and answers what it asks meanwhile. One that ends over it gets one successor; when that ends too, the
+/// session keeps its hours and is ended when it is next taken up.
+priv fn Course.finish_by_helper(mut course: Course, order: FinishOrder, mut crew: Crew) -> FinishedNews needs { System, Owner } fails { publish.Failed } {
+    let pulse = Pulse { seen: .None, looked: std.sys.Clock.now(), told: 0 }
+    for _ in 0..2u32 {
+        if !crew.is_alive() { crew.begin_again()? }
+        crew.tell(.Finish(order.clone()))
+        while crew.is_alive() {
+            match crew.hear(SECOND) {
+                .Some(.Finished(finished)) => return finished
+                .Some(.Failed(why)) => fail failed(why)
+                .Some(.Undecided(loads)) => {
+                    let answer = course.decide(loads)
+                    crew.tell(answer)
+                }
+                .Some(news) => course.take(news)
+                .None => ()
+            }
+            pulse.beat(course.places.session, crew.pid())
+        }
+    }
+    fail failed("${crew.why_lost()}; spool retained")
+}
+priv fn Course.decide(mut course: Course, loads: [LoadNews]) -> Order needs { System, Owner } {
+    for own in loads {
+        let at = CampaignLoad { campaign: own.campaign.clone(), load: own.load }
+        let recorded = own.recorded
+        let checked = try course.admission.check(at, { => Owner.admit(at.campaign, recorded) })
+        if checked is .Err(refused) { return .Undecidable(refused.why.clone()) }
+    }
+    .Decided
+}
+
+/// Writes the session's record. From here on nobody has to take it up again.
+priv fn Course.write_down(course: Course, around: Around, session: Session, found: FoundAtEnd, times: Times, finished: FinishedNews, mut known: Known) -> Captured needs { System } fails { publish.Failed } {
+    let completed = finished.completed.clone()
+    note_restarts(session.folder, mut completed)
+    let presence = CollectorPresence { process_exited: found.process_exited, collector_loaded: if found.process_exited { .Some(false) } else { .None } }
+    let lock = completion_lock(session.folder)?
+    completion_presence(session.folder, mut completed, presence, !found.process_exited)
+    let written = try publish.session.write_session_end(course.places, .Completed, completed)
+    lock.release()
+    written?
+    let _ = try std.sys.Fs.remove(path_in(session.folder, WAITING_FILE))
+    remove_active(path_in(around.made.root, ACTIVE_FILE), session.folder)?
+    known.leaving = .Some(Leaving.of(session.folder, session.configured.start, found.process_exited))
+    if !finished.is_plain { course.report_times(session, times, finished) }
+    if finished.failed is .Some(why) { fail failed(why) }
+    let undiscarded: Option<Undiscarded> = if discard_target(found.ending, course.read_at_stop) is .Some(.Err(why)) { .Some(why) } else { .None }
+    let omitted: Vec<publish.session.Omission> = []
+    for own in finished.omitted { omitted.push(publish.session.Omission { campaign: own.campaign.clone(), load: own.load, hours: own.hours, refusal: if own.refusal is .Some(name) { publish.session.Refusal.parse(name) } else { .None } }) }
+    Captured {
+        detach_requested: course.requested_detach, process_exited: found.process_exited, recordings: finished.recordings.clone(), discarded: finished.discarded, undiscarded, rerouted: course.rerouted, not_continued: found.refusal.clone()
+        omitted, waiting: finished.waiting.clone(), unrenamed: finished.unrenamed.clone(), failure_report: finished.failure_report.clone()
+    }
+}
+/// How long the end took, into the log and into `finalization-status.json`.
+priv fn Course.report_times(course: Course, session: Session, times: Times, finished: FinishedNews) needs { System } {
+    let is_whole = finished.failed.is_none()
+    let (ready, busy): (Option<f64>, Option<f64>) = (.None, .None)
+    if course.stop is .Some(moment) {
+        if is_whole { ready = moment.seconds(session.configured.start.qpc_frequency) }
+        busy = busy_since(moment.load)
+    }
+    let members: Vec<(str, std.json.Value)> = [("save_ready", game.json.of_bool(is_whole)), ("stop_to_save_ready_s", of_seconds(ready)), ("detach_s", of_seconds(times.detach)), ("join_s", game.json.of_f64(times.join))]
+    for phase in ["drain_s", "pack_s", "write_s", "readback_s", "publication_s"] { members.push((phase.clone(), game.json.copy_at(finished.phases, phase))) }
+    members.push(("machine_cpu_busy_percent", of_seconds(busy)))
+    members.push(("phase_accounting", game.json.of_text("coordinator wall intervals after promotion; detach and join overlap packing; unobserved phases are null")))
+    let report = game.json.object(move members)
+    say("Stop to save-ready: ${sys.json.text(report)}")
+    if (try publish.session.write_json(path_in(session.folder, "finalization-status.json"), report)) is .Err(refused) { std.sys.Stdio.eprintln("Finalization diagnostics unavailable: ${refused.why}") }
+}

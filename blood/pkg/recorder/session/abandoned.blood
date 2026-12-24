@@ -13,13 +13,8 @@ pub struct AbandonedPass {
 /// session when there is nothing to do.
 pub fn end_abandoned_sessions(root: str, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } { end_sessions(root, .None, folders, control) }
 
-/// A game by both of its numbers.
-@derive(Copy, Eq)
-struct GameOf { pid: u32, start_time: u64 }
-fn GameOf.session(start: record.records.Session) -> GameOf { GameOf { pid: start.process_id, start_time: start.process_start_time } }
-
 /// `claimed` is the game that the caller has for itself.
-fn end_sessions(root: str, claimed: Option<GameOf>, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } {
+fn end_sessions(root: str, claimed: Option<ProcessOf>, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } {
     let pass = AbandonedPass { errors: [], unsettled: [] }
     let ending = EndingHelper { helper: .None, installation: KnownInstallation.nothing() }
     for session in session_folders(root) {
@@ -63,7 +58,7 @@ priv fn EndingHelper.ask(mut ending: EndingHelper, order: Order) -> EndNews need
     }
 }
 
-priv fn end_abandoned(root: str, session: str, claimed: Option<GameOf>, folders: sys.process.Folders, control: Control, mut ending: EndingHelper) -> EndNews needs { System } fails { publish.Failed } {
+priv fn end_abandoned(root: str, session: str, claimed: Option<ProcessOf>, folders: sys.process.Folders, control: Control, mut ending: EndingHelper) -> EndNews needs { System } fails { publish.Failed } {
     let completed = path_in(session, COMPLETED_FILE)
     let is_completed = is_file(completed)
     let held: std.json.Value = if is_completed { read_status(completed) ?? .Null } else { .Null }
@@ -75,7 +70,7 @@ priv fn end_abandoned(root: str, session: str, claimed: Option<GameOf>, folders:
     if !unload_pending && !cleanup_pending && is_completed { return .Settled }
     if !is_file(path_in(session, CONFIGURATION)) { return .Settled }
     let configured = configured(session)?
-    let own = GameOf.session(configured.start)
+    let own = ProcessOf.session(configured.start)
     if claimed == .Some(own) { return end_claimed(root, session, configured, unload_pending || cleanup_pending, true, folders, control, mut ending)? }
     let taken = publish.games.Claim.take(game_claim(own.pid, own.start_time))?
     // Somebody records this game: the session is theirs.
@@ -95,7 +90,7 @@ priv fn end_claimed(root: str, session: str, configured: Configured, is_leaving:
 }
 
 /// Whether the game of a session still runs.
-fn is_game_alive(game: GameOf) -> bool needs { Looking } fails { publish.Failed } {
+fn is_game_alive(game: ProcessOf) -> bool needs { Looking } fails { publish.Failed } {
     if !publish.games.is_game_present(game.pid, game.start_time)? { return false }
     let opened = try publish.games.Process.open(game.pid, .Look)
     match move opened {
@@ -110,7 +105,7 @@ fn is_game_alive(game: GameOf) -> bool needs { Looking } fails { publish.Failed 
 }
 /// Nothing while the collector is in the game, or may still turn up there.
 priv fn collector_gone(session: str, start: record.records.Session, control: Control) -> Option<CollectorPresence> needs { System } fails { publish.Failed } {
-    let own = GameOf.session(start)
+    let own = ProcessOf.session(start)
     if !is_game_alive(own)? { return .Some(CollectorPresence.exited()) }
     if control.loadings().holds(own.pid, own.start_time) { return .None }
     let opened = try publish.games.Process.open(own.pid, .Look)
@@ -134,12 +129,12 @@ fn prepare_destination(recordings: str, session: Option<str>) needs { System } f
 }
 
 /// Before a new recording: no hours of this very game may wait elsewhere, and no discard in the folder that is recorded into.
-fn recover_before_attachment(root: str, recordings: str, game: GameOf, folders: sys.process.Folders, control: Control) needs { System } fails { publish.Failed } {
+fn recover_before_attachment(root: str, recordings: str, game: ProcessOf, folders: sys.process.Folders, control: Control) needs { System } fails { publish.Failed } {
     let pass = end_sessions(root, .Some(game), folders, control)
     for error in pass.errors { std.sys.Stdio.eprintln("An earlier session could not be ended: $error") }
     for session in pass.unsettled {
         let read = try configured(session)
-        let is_of_this_game = if read is .Ok(configured) { GameOf.session(configured.start) == game } else { false }
+        let is_of_this_game = if read is .Ok(configured) { ProcessOf.session(configured.start) == game } else { false }
         if !is_of_this_game { continue }
         let written = try publish.session.written_campaigns(session)
         let has_hours = if written is .Ok(campaigns) { !campaigns.is_empty() } else { true }
@@ -161,13 +156,13 @@ fn end_session(order: EndOrder, exit: record.settings.Exit) -> EndNews needs { H
     prepare_destination(places.recordings, .Some(order.session.clone()))?
     let taken = try_alone(path_in(places.recordings, "finalize.lock"))?
     let .Some(lock) = move taken else { return .Busy }
-    let ended = try end_held(order, places, configured.start, exit)
+    let done = try end_held(order, places, configured.start, exit)
     lock.release()
-    let is_discarding = ended?
-    let .Settled = is_discarding.news else { return is_discarding.news }
-    if is_discarding.removes { discard_session(order.session)? }
-    .Settled
+    let ended = done?
+    if ended.removes { discard_session(order.session)? }
+    ended.news
 }
+/// `removes`: the session holds nothing, so its files go.
 priv struct HeldEnd { news: EndNews, removes: bool }
 
 priv fn end_held(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {

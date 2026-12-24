@@ -117,6 +117,21 @@ fn Loans.retake(mut loans: Loans, request: HistoryRequest, is_stopped: () -> boo
     loans.forget(request)
 }
 
+/// Gives back what a helper or a recorder that stopped had borrowed. Nobody else will, and the collector lends a campaign only once.
+fn give_back_left_over(session: str) needs { Files } {
+    let folder = path_in(session, HISTORY_REQUESTS)
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if !entry.name.ends_with(".request") { continue }
+        let token = "${entry.name[..entry.name.len() - ".request".len()]}"
+        let text = text_in(path_in(folder, entry.name)) ?? ""
+        for action in ["lend", "release"] {
+            if !text.starts_with("$token $action ") { continue }
+            let request = HistoryRequest { folder: folder.clone(), token: token.clone(), action: action.clone(), campaign: "${text[token.len() + action.len() + 2..]}" }
+            let _ = try request.give_back()
+        }
+    }
+}
+
 /// Has the collector let go of a campaign. The loan stays in `loans` also when this fails, unless nothing was asked at all.
 fn Loans.release(mut loans: Loans, session: str, campaign: str, is_stopped: () -> bool) needs { Files, std.sys.Clock } fails { publish.Failed } {
     if loans.lent(session, campaign) is .Some(earlier) { loans.retake(earlier, is_stopped)? }
@@ -145,45 +160,3 @@ fn Closing.is_settled(closing: Closing) -> bool needs { Files, std.sys.Clock, st
     true
 }
 fn Closing.tell(closing: Closing, why: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("Campaign ${closing.campaign} saves after the next hour: $why") }
-
-priv fn scratch(name: str) -> str needs { std.sys.Fs, sys.places.Native } {
-    let folder = std.path.join(std.path.temp_dir(), "recorder-$name-${sys.places.process()}")
-    let _ = try std.sys.Fs.remove_tree(folder)
-    folder
-}
-
-test "a loan is asked for, answered and given back" {
-    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
-        let session = scratch("loan")
-        let loans = Loans.none()
-        let request = loans.publish(session, "release", "abc")?
-        assert loans.lent(session, "abc") == .Some(request.clone())
-        assert text_in(request.path("request")) == .Some("${request.token} release abc")
-        assert (try loans.publish(session, "lend", "abc")) is .Err(refused) && refused.why == "campaign abc still has an unresolved history return"
-        assert request.answer(false).is_none()
-        std.sys.Fs.write(request.path("ack"), std.bytes.of_str("${request.token} ok"))?
-        request.wait(false, { => false })?
-        std.sys.Fs.write(request.path("returned"), std.bytes.of_str("${request.token} ok"))?
-        loans.retake(request, { => false })?
-        assert loans.lent(session, "abc").is_none()
-        std.sys.Fs.remove_tree(session)?
-    }
-}
-
-test "a refusal is told, and a capture that ends gives up the request but not the return" {
-    assert said("7-1 refused the hour is being written", "7-1") is .Some(.Err(refused)) && refused.why == "the hour is being written"
-    assert said("8-1 ok", "7-1").is_none() && said("7-1 what", "7-1").is_none()
-    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
-        let session = scratch("stopped")
-        let loans = Loans.none()
-        assert (try loans.release(session, "abc", { => true })) is .Err(refused) && refused.why == "release cancelled: the capture ended first"
-        assert loans.lent(session, "abc").is_some()
-        let .Some(request) = loans.lent(session, "abc") else { return }
-        assert (try loans.retake(request, { => true })) is .Err(_)
-        assert is_there(request.path("return")) && loans.lent(session, "abc").is_some()
-        std.sys.Fs.write(path_in(request.folder, "detached"), [])?
-        loans.retake(request, { => true })?
-        assert loans.lent(session, "abc").is_none()
-        std.sys.Fs.remove_tree(session)?
-    }
-}

@@ -4,10 +4,12 @@ Package {
     name: "recorder"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]   // `Env` also for the fonts that `facts` measures texts with
     // Its tests open a recording and provide codec.zstd.Library.
-    ffi: Ffi { symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency"] }
+    ffi: Ffi { symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimes", "GetProcessTimes", "GetProcessIoCounters"] }
     deps: [
+        Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "codec", allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
         Dep { name: "lua", allow_ffi: true }
         Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }

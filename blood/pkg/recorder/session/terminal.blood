@@ -251,32 +251,3 @@ fn status_campaign(session: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(campaign) = game.json.text_at(status, "campaign") else { return .None }
     if record.witness.is_campaign_uuid(std.bytes.of_str(campaign)) { .Some(campaign) } else { .None }
 }
-
-priv fn status(text: str) -> Option<std.json.Value> { (try game.json.read(std.bytes.of_str(text))).ok() }
-
-test "a clean end has nothing to say" {
-    let terminal = classify_terminal(7, true, false, status("{\"session\":7,\"state\":\"detached\",\"drain_complete\":true,\"hours\":3}"), .None)
-    assert terminal.issues.is_empty() && terminal.warnings.is_empty() && terminal.drain_complete == .Some(true) && terminal.recovery_allowed
-}
-
-test "an end without a drain is partial, and so is another session's" {
-    let gone = classify_terminal(7, true, true, .None, .None)
-    assert gone.issues == ["game exited after detach was requested without confirmation of a completed collector drain"]
-    let other = classify_terminal(7, false, true, status("{\"session\":8,\"state\":\"detached\",\"drain_complete\":true}"), .None)
-    assert other.issues.is_empty() && other.warnings == ["collector terminal status has a missing or different session id"] && other.drain_complete == .None
-    let asked = classify_terminal(7, true, false, status("{\"session\":8}"), .Some("  boom \n"))
-    assert asked.issues == ["collector terminal error: boom", "collector terminal status has a missing or different session id", "collector ended without confirming a completed final queue drain and spool sync"]
-}
-
-test "truncated tables are named, the most truncated first" {
-    let text = "{\"session\":7,\"hours\":90,\"truncated_hours\":12,\"truncated_table_hours\":{\"a\":1,\"b\":9,\"c\":1,\"d\":2,\"e\":3,\"f\":4}}"
-    let terminal = classify_terminal(7, false, true, status(text), .None)
-    assert terminal.warnings == ["12 of 90 recorded hours have a table the collector could not read whole: b in 9, f in 4, e in 3, d in 2, a in 1, and 1 more; the recording marks those tables as truncated, or at a keyframe unavailable, at those hours"]
-}
-
-test "a failed collector's status keeps what it had written" {
-    let witness = Witnessed { session: 7, process_start_time: 9, failed_hour: .Some(12), phase: 3, code: 1, drain_complete: false }
-    let kept = failure_status(status("{\"session\":7,\"hours\":4}"), witness)
-    assert game.json.u64_at(kept, "hours") == .Some(4) && game.json.text_at(kept, "state") == .Some("capture_failed") && i64_at(kept, "failed_hour") == .Some(12)
-    assert game.json.u64_at(failure_status(status("{\"session\":8,\"hours\":4}"), witness), "hours") == .None
-}

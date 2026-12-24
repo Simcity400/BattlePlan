@@ -69,7 +69,7 @@ priv fn treated(files: [str], folders: sys.process.Folders) -> u64 needs { Syste
 test "every call of the recorder's window compiles" {
     let is_run = false
     if is_run {
-        provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles } {
+        provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
             let folders = sys.process.Folders.from_env()
             let control = Control.new()
             defer control.close()

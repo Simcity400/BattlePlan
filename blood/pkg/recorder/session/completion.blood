@@ -79,7 +79,7 @@ fn note_restarts(session: str, mut completed: std.json.Value) needs { std.sys.Fs
     if read_status(path_in(session, publish.session.RESTARTS_FILE)) is .Some(restarts) { let _ = game.json.put(mut completed, "recorder_restarts", restarts) }
 }
 
-fn names_session(active: std.json.Value, session: str) -> bool { game.json.text_at(active, "session_dir") == .Some(session.clone()) }
+fn names_session(active: std.json.Value, session: str) -> bool { if game.json.text_at(active, "session_dir") is .Some(held) { record.settings.same_path(held, session) } else { false } }
 /// Takes away the note that this session is being recorded, unless it is another session's by now.
 fn remove_active(active: str, session: str) needs { Files } fails { publish.Failed } {
     let .Some(held) = read_status(active) else { return }
@@ -185,21 +185,4 @@ fn prune_failure_reports(reports: str, kept: u64) needs { Files } fails { publis
     }
     found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
     for at in 0..found.len().saturating_sub(kept) { std.sys.Fs.remove_tree(found[at].1) catch { refused => fail refused_at(found[at].1, refused) } }
-}
-
-test "the record says whether the collector is gone" {
-    provide { std.sys.Host } {
-        let completed = game.json.object([("warnings", game.json.of_texts(["one", COLLECTOR_UNLOAD_WARNING, "collector stays loaded: why"]))])
-        completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .Some(false) }, false)
-        assert texts_at(completed, "warnings") == ["one"] && is_true(completed, "detached") && game.json.bool_at(completed, "unload_pending") == .Some(false)
-        completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .None }, false)
-        assert texts_at(completed, "warnings") == ["one", COLLECTOR_UNLOAD_WARNING] && !is_true(completed, "detached") && game.json.copy_at(completed, "collector_loaded") is .Null
-        completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .None }, true)
-        assert texts_at(completed, "warnings") == ["one"] && is_true(completed, "unload_pending")
-    }
-}
-
-test "only the note of this session is taken away" {
-    assert names_session(game.json.object([("session_dir", game.json.of_text("C:/r/sessions/1"))]), "C:/r/sessions/1")
-    assert !names_session(game.json.object([("session_dir", game.json.of_text("C:/r/sessions/2"))]), "C:/r/sessions/1")
 }

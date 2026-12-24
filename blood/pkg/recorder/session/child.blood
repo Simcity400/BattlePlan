@@ -23,6 +23,7 @@ fn Helper.start() -> Helper needs { System } fails { publish.Failed } {
     Helper { child: move child, came: std.bytes.Bytes.new() }
 }
 
+fn Helper.pid(helper: Helper) -> u32 { helper.child.pid() }
 /// False when it has ended. That is told by the next `hear`, too.
 fn Helper.tell(mut helper: Helper, order: Order) -> bool { (try helper.child.write_all(std.bytes.of_str(order_line(order)))).is_ok() }
 

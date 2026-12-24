@@ -12,7 +12,8 @@ fn Taken.close(move taken: Taken) {
 /// `english` for `l_english`.
 fn plain_language(language: str) -> str { if language.starts_with("l_") { "${language[2..]}" } else { language.clone() } }
 
-fn take_content(order: GatherOrder) -> (Taken, GatheredNews) needs { Helping } fails { publish.Failed } {
+/// Mounts and hashes the installation, tenths of a second when nothing is new in it. `quit` breaks the hashing off.
+fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, GatheredNews) needs { Helping } fails { publish.Failed } {
     let began = std.sys.Clock.now()
     let installed = exe.tables.Tables.from_executable(order.program) catch { refused => fail failed("Cannot prepare game tables: ${words_for(order.program, refused)}") }
     let lines: Vec<str> = []
@@ -22,7 +23,7 @@ fn take_content(order: GatherOrder) -> (Taken, GatheredNews) needs { Helping } f
     if (try installed.tables.version.get_view()) is .Ok(named) { version = named.to_owned() }
     let options = content.layers.GatherOptions { game_dir: order.installation.game_dir.clone(), user_dir: order.installation.user_dir.clone(), cache_dir: order.installation.cache_dir.clone(), dlc_order: .None }
     let memory = content.layers.Memory.new()
-    let gathered = try content.layers.gather_with(options, .None, mut memory)
+    let gathered = try content.layers.gather_with(options, .Some(quit), mut memory)
     match move gathered {
         .Err(failure) => fail failed(failure.why)
         .Ok(made) => {

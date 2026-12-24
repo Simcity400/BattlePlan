@@ -79,24 +79,3 @@ fn step_summary(session: str, from_: str, to: str) -> Option<str> needs { std.sy
     let .Some(text) = text_in(path_in(session, COLLECTOR_PROGRESS)) else { return .None }
     steps_between(text, from_, to)
 }
-
-test "a wait ends when nothing moves, or after a quarter of an hour" {
-    let wait = CollectorWait.new(0, 180 * SECOND)
-    let still = CollectorStamp { steps: .None, status: .None }
-    assert wait.ended(179 * SECOND, still) == .None
-    assert wait.ended(180 * SECOND, still) == .Some(.Stalled(180 * SECOND))
-    let now: u64 = 0
-    let busy = CollectorWait.new(0, 180 * SECOND)
-    for step in 1u64..9 {
-        now += 100 * SECOND
-        assert busy.ended(now, CollectorStamp { steps: .Some(step), status: .None }) == .None
-    }
-    assert busy.ended(900 * SECOND, CollectorStamp { steps: .Some(9), status: .None }) == .Some(.Capped)
-}
-
-test "steps say where the time went" {
-    let text = "10 attach_started\n1510 sites located\nnonsense\n1600 hooks placed\n4000 ready\n9000 done\n"
-    assert last_step(text) == .Some("done at 9.0 s") && last_step("nothing here") == .None
-    assert steps_between(text, "attach_started", "ready") == .Some("took 4.0 s; slowest steps: ready 2.4 s, sites located 1.5 s, hooks placed 0.1 s")
-    assert steps_between(text, "ready", "attach_started") == .None
-}

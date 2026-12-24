@@ -315,6 +315,8 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     for campaign in finalized.saved_campaigns.to_vec_cloned() {
         if (try unlist_waiting_sessions(root, places.recordings, campaign, .Some(places.session.clone()))) is .Err(refused) { std.sys.Stdio.eprintln("Campaign $campaign is saved, and still listed as waiting: ${refused.why}") }
     }
+    // Not while somebody plays: then the pass over finished recordings does it.
+    if order.process_exited { add_findings(finalized.recordings, inbox.stop) }
     if !waiting.is_empty() {
         let how = if asks { "." } else { "; `battleplan-cli dev finalize \"${places.session}\" --out \"${places.recordings}\"` saves them." }
         say("${waiting.len()} campaign(s) wait to be saved in ${places.session}$how")
@@ -327,6 +329,23 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     FinishedNews {
         completed: game.json.object(move members), failed: partial_failure(terminal, places.session), recordings: saved, omitted: omission_news(finalized.omitted), waiting
         unrenamed: finalized.unrenamed.clone(), discarded: discarded.is_some(), is_plain: false, failure_report: .None, phases: phases_json(lent.pace)
+    }
+}
+
+/// Puts into recordings that were saved what their next opening would have to work out. They are whole without it, so a failure is only
+/// told. The looks of the map are left to the pass, because they need the game's defines and so another mount.
+priv fn add_findings(recordings: [str], stop: record.write.Stop) needs { Helping } {
+    for path in recordings { if (try add_findings_to(path, stop)) is .Err(refused) { std.sys.Stdio.eprintln("$path is saved, and opening it works its findings out: ${refused.why}") } }
+}
+priv fn add_findings_to(path: str, stop: record.write.Stop) needs { Helping } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail failed(why.text()) }
+    let made = try recorder.after.work_out(on, .None, stop)
+    on.close()
+    match move made {
+        .Ok(worked) => if !worked.is_empty() { let _ = publish.live.revise(path, worked.added())? }
+        .Err(why) => fail failed(why.text())
     }
 }
 

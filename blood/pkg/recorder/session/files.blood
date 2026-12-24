@@ -45,14 +45,14 @@ fn read_status(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
 // What a JSON value holds, beside the functions of `game.json`.
 fn i64_at(value: std.json.Value, key: str) -> Option<i64> { value.get_view(key)?.as_i64() }
 fn is_true(value: std.json.Value, key: str) -> bool { game.json.bool_at(value, key) == .Some(true) }
-/// The items of a list under a key. Empty when there is none.
-fn list_at(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+/// The items of a list. Empty when it is none.
+fn items_of(value: std.json.Value) -> Vec<std.json.Value> {
     let items: Vec<std.json.Value> = []
-    let .Some(held) = value.get_view(key) else { return items }
-    if !(held is .List { .. }) { return items }
-    for at in 0..held.len() { if held.at_view(at) is .Some(item) { items.push(item.to_owned()) } }
+    if !(value is .List { .. }) { return items }
+    for at in 0..value.len() { if value.at_view(at) is .Some(item) { items.push(item.to_owned()) } }
     items
 }
+fn list_at(value: std.json.Value, key: str) -> Vec<std.json.Value> { if value.get_view(key) is .Some(held) { items_of(held) } else { [] } }
 fn has_list(value: std.json.Value, key: str) -> bool { if value.get_view(key) is .Some(held) { held is .List { .. } } else { false } }
 /// The texts of a list; what is no text is passed over.
 fn texts_at(value: std.json.Value, key: str) -> Vec<str> {
