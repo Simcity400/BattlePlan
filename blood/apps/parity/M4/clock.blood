@@ -99,6 +99,7 @@ fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNa
         stage.build(basis)
         let (.Some(first), .Some(second)) = (stage.layers.slot(.Viewer), stage.layers.slot(.Vision)) else { continue }
         if first.fault is .Some(_) { continue }
+        clock.time("frame: the rows of 60 tables at a new hour") { => rows_read(on, kept, at) }
         let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
         let viewer: view map.reads.Viewer = first.out.viewer[0]
         clock_orders(stage.hour(), frame, mut clock)
@@ -108,6 +109,11 @@ fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNa
         clock_ways(basis, frame, rules, mut clock)
         clock_planes(stage.hour(), frame, viewer, rules, mut targets, mut clock)
     }
+}
+
+priv fn rows_read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour) -> u64 needs { All } {
+    let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
+    if frame.table(.Divisions) is .Some(held) { held.keys.len() } else { 0 }
 }
 
 priv fn clock_orders(hour: map.hour.Hour, frame: record.derive.Frame, mut clock: Clock) {
@@ -147,8 +153,13 @@ priv fn clock_windows(frame: record.derive.Frame, viewer: map.reads.Viewer, visi
         if read is .Ok(all) { for division in moving { plus(mut sum, (all.of_division(division).ok() ?? 77).to_u64()) } }
         sum
     }
-    let battles = rows_of<record.tables.domains.land.LandCombatRow>(frame)
-    clock.time("battles: a window for each battle") { =>
+    let every = rows_of<record.tables.domains.land.LandCombatRow>(frame)
+    clock_battles("battles: the window of one battle", if every.is_empty() { [] } else { [every[every.len() / 2].clone()] }, frame, viewer, vision, rules, mut clock)
+    clock_battles("battles: all battles", every, frame, viewer, vision, rules, mut clock)
+}
+
+priv fn clock_battles(name: str, battles: Vec<record.tables.domains.land.LandCombatRow>, frame: record.derive.Frame, viewer: map.reads.Viewer, vision: map.reads.Vision, rules: Rules, mut clock: Clock) {
+    clock.time(name) { =>
         let sum: u64 = 0
         for battle in battles {
             plus(mut sum, match (try map.reads.combat.progress_of(frame, battle.id)) { .Ok(.Some(.Ok(own))) => own.to_u64(), _ => 999 })
@@ -317,9 +328,10 @@ priv fn clock_planes(hour: map.hour.Hour, frame: record.derive.Frame, viewer: ma
     let areas = rules.areas.provinces.keys_cloned()
     clock.time("air: 12 bases against every region") { =>
         let sum: u64 = 0
+        let measured = map.reads.air.AreaGeometry.all(rules.land, rules.areas.provinces)
         for at in 0..areas.len() {
             let .Some(members) = rules.areas.provinces.get_view(areas[at]) else { continue }
-            let geometry = map.reads.air.AreaGeometry.of(rules.land, members.view_of())
+            let .Some(geometry) = measured.get_cloned(areas[at]) else { continue }
             for i in 0..12u64 {
                 let from_ = rules.land.centroids.get_cloned(places[mixed(at * 13 + i) % places.len()]) ?? [0, 0]
                 if geometry.is_reached(rules.land, members.view_of(), if i % 2 == 0 { .State(from_) } else { .Host(from_) }, (mixed(at * 17 + i) % 100_000_000).to_i64()) { plus(mut sum, 1) }
