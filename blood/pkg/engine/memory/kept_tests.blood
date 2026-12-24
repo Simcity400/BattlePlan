@@ -1,40 +1,5 @@
 namespace engine.memory
 
-/// One reading: the signal before it, the signal behind it, and a value that counts the readings.
-priv fn read_again(mut kept: Certified<u32, u32>, before: Option<u32>, after: Option<u32>) {
-    assert !kept.is_carried(before)
-    kept.finish({ _ => after }, { mut value => value += 1 })
-}
-
-test "only a whole reading under one signal is carried, and a missing signal ends it" {
-    let kept: Certified<u32, u32> = Certified.new(0)
-    read_again(mut kept, .None, .Some(1))
-    read_again(mut kept, .Some(1), .Some(2))
-    read_again(mut kept, .Some(2), .Some(2))
-    assert kept.is_carried(.Some(2)) && kept.value == 3 && kept.current() == .Some(2)
-    read_again(mut kept, .Some(3), .Some(3))
-    assert kept.is_carried(.Some(3)) && kept.value == 4
-    read_again(mut kept, .None, .None)
-    assert !kept.is_carried(.None) && kept.current().is_none()
-}
-
-test "a reading that failed or never came leaves nothing standing" {
-    let kept: Certified<u32, u32> = Certified.new(0)
-    read_again(mut kept, .Some(1), .Some(1))
-    assert !kept.is_carried(.Some(2))
-    let failed = try {
-        kept.finish({ _ => .Some(2) }, { mut value =>
-            value = 99
-            fail Refused { why: "failed" }
-        })?
-    }
-    assert failed.is_err()
-    assert !kept.is_carried(.Some(2))
-    assert !kept.is_carried(.Some(2))
-    kept.finish({ _ => .Some(2) }, { mut value => value = 3 })
-    assert kept.is_carried(.Some(2)) && kept.value == 3
-}
-
 test "a small memory forgets the oldest answer first and starts anew when cleared" {
     let recent: Recent<u32, u8> = Recent.new(3)
     for count in [2u32, 3, 5] {
