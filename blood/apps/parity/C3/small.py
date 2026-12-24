@@ -1,5 +1,6 @@
 """Small made-up games for the kind `small` of compare.py: a map of 24 provinces, together with a few short files of the
-real game. In each of them something else is missing, empty or damaged, so that every reader meets every way to fail."""
+real game. In each of them something else is missing, empty or damaged, so that every reader meets every way to fail.
+Below `shown` lie visual mods for the first of them, with files that are whole, damaged or taken from another place."""
 from pathlib import Path
 import os
 import random
@@ -37,6 +38,7 @@ TAKEN = [
     ("localisation/languages.yml", 1, 10 ** 5), ("localisation/english/*.yml", 1, 5000), ("music/*.asset", 1, 10 ** 5), ("music/*.txt", 1, 10 ** 5),
     ("sound/falloff.asset", 1, 10 ** 5), ("sound/compressor.asset", 1, 10 ** 5), ("sound/category.asset", 1, 10 ** 5), ("sound/pistol_sounds.asset", 1, 10 ** 5),
 ]
+REFUSED = b'\nbitmapfonts = { textcolors = { \xe9 = { 1 2 3 } } }\n'
 WORDS = [b"-1", b"1oil", b"-x", b'""', b"no", b"yes", b"{", b"}", b"= {", b"=", b"@x", b"99999999999", b"0.0", b"-0.0", b"1e9", b"NaN", b"255", b"\xff", b"map/nothing_here.bmp"]
 
 
@@ -54,6 +56,11 @@ def province(x, y):
 
 def colour(number):
     return bytes([number * 9 % 256, 255 - number * 3, number])
+
+
+def flag(width, height, blue):
+    """A picture of 32 bits a pixel, as the game's flags are."""
+    return struct.pack("<BBB5xHHHHBB", 0, 0, 2, 0, 0, width, height, 32, 8) + bytes([blue, 60, 90, 255]) * (width * height)
 
 
 def made_files():
@@ -77,6 +84,12 @@ def made_files():
         "sound/combat_sounds/made.txt": "made_shots = { sound_effect = made_effect units = { infantry artillery } divisions_range = { 2 -1 } } made_roar = { sound_effect = made_other units = { armor } divisions_range = { 1 5 } }\n",
         "sound/made.asset": 'sound = { name = "made_shot" file = "shot.wav" volume = 0.5 } soundeffect = { name = "made_effect" sounds = { weighted_sound = { sound = "made_shot" weight = 3 } } volume = 0.8 max_audible = 2 }\n',
     }
+    files["interface/made.gfx"] = """spriteTypes = { spriteType = { name = "GFX_made" texturefile = "gfx/interface/made.tga" noOfFrames = 2 }
+spriteType = { name = "GFX_wide" texturefile = "gfx//interface\\made_wide.tga" } spriteType = { name = "GFX_none" texturefile = "gfx/interface/none.dds" } }
+"""
+    files["interface/made.gui"] = """guiTypes = { containerWindowType = { name = "made_window" size = { width = 100 height = 50 }
+iconType = { name = "made_icon" spriteType = "GFX_made" } buttonType = { name = "made_button" quadTextureSprite = "GFX_wide" } } }
+"""
     for number, (told, provinces, history) in STATES.items():
         files[f"history/states/{number}-Made.txt"] = f"state = {{ id = {number} {told} history = {{ {history} }} provinces = {{ {' '.join(map(str, provinces))} }} }}\n"
     for number, provinces in AREAS.items():
@@ -90,6 +103,7 @@ def made_files():
     files["map/heightmap.bmp"] = picture(8, WIDTH, HEIGHT, lambda x, y: byte(90 + x + y))
     files["map/trees.bmp"] = picture(8, WIDTH // 2, HEIGHT // 2, lambda x, y: byte(x % 5))
     files["map/cities.bmp"] = picture(8, WIDTH, HEIGHT, lambda x, y: byte(15 if x % 7 == 0 else 0))
+    files["gfx/interface/made.tga"], files["gfx/interface/made_wide.tga"] = flag(4, 4, 10), flag(16, 2, 200)
     files["map/world_normal.bmp"] = picture(24, WIDTH // 2, HEIGHT // 2, lambda x, y: bytes([255, 128 + x, 128 - y]))
     return files
 
@@ -122,6 +136,7 @@ def chosen(files):
     for key, file in KEYS.items():
         line = f'{key} = "{file}"\n'.encode()
         cases += [{"map/default.map": files["map/default.map"].replace(line, new)} for new in (b"", f'{key} = "nothing_here.txt"\n'.encode(), f"{key} = {{ a }}\n".encode())]
+    cases.append({"interface/made.gfx": files["interface/made.gfx"] + REFUSED})
     return cases
 
 
@@ -134,6 +149,37 @@ def damaged(text, chance, broken):
         at = chance.randrange(0, len(words), 2)
         words[at] = chance.choice([b"", words[at] + b" " + words[at], chance.choice(WORDS), words[chance.randrange(0, len(words), 2)]])
     return b"".join(words)
+
+
+def visual_mods(files, into, broken, count):
+    """Mods that lay some of the files of `interface` and `gfx` over the first game."""
+    chance, art = random.Random(53), sorted(path for path in files if path.startswith(("gfx/", "interface/")))
+    for at in range(count):
+        folder, changed = into / f"{at:04}", chance.sample(art, chance.randint(1, 5))
+        for path in changed:
+            target, text = folder / "look" / path, files[path]
+            how = chance.randrange(6)
+            if how == 0:
+                text = text[:len(text) // 2]
+            elif how == 1:
+                text = files[chance.choice(art)]
+            elif how == 2 and path.endswith(".gfx"):
+                text += REFUSED
+            elif how > 2:
+                text = damaged(text, chance, broken)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text)
+        (folder / "user/mod").mkdir(parents=True)
+        (folder / "user/mod/look.mod").write_text(f'name="Look"\nsupported_version="1.*"\npath="{(folder / "look").as_posix()}"\n')
+        player(folder / "user")
+        (folder / "changed.txt").write_text("\n".join(changed) + "\n")
+    (into / "list.txt").write_text("".join(f"{at:04}\n" for at in range(count)))
+
+
+def player(folder):
+    folder.mkdir(exist_ok=True)
+    (folder / "settings.txt").write_text('language="l_english"\n')
+    (folder / "dlc_load.json").write_text('{"disabled_dlcs": [], "enabled_mods": []}')
 
 
 def games(game, into, broken, count):
@@ -165,8 +211,7 @@ def games(game, into, broken, count):
                 os.link(base / path, target)
         (folder / "game/dlc").mkdir(parents=True, exist_ok=True)
         (folder / "game/dlc/readme.txt").write_text("")
-        (folder / "user").mkdir()
-        (folder / "user/settings.txt").write_text('language="l_english"\n')
-        (folder / "user/dlc_load.json").write_text('{"disabled_dlcs": [], "enabled_mods": []}')
+        player(folder / "user")
         (folder / "changed.txt").write_text("\n".join(sorted(changed)) + "\n")
+    visual_mods(files, into / "shown", broken, count // 2)
     listed.write_text("".join(f"{at:04}\n" for at in range(len(cases))))

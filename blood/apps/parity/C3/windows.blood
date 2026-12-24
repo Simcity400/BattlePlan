@@ -354,7 +354,7 @@ fn told_guis(name: str, all: content.gui.native.Guis, mut out: std.bytes.Bytes) 
         for refusal in own.refusals() { out.push_str("$name $file !${one_line(refusal.text())}\n") }
     }
 }
-/// Equal elements are one: each knows its number in its file.
+/// Rust compares them as values, too.
 fn same(found: Option<view content.gui.native.Element>, template: content.gui.native.Element) -> bool { found is .Some(own) && own == template }
 fn content_upper(text: str) -> Vec<u8> { [if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte } for byte in std.bytes.of_str(text)] }
 fn or_failure(text: Result<str, content.Failure>) -> str { match text { .Ok(own) => one_line(own), .Err(failure) => "!${one_line(failure.why)}" } }
