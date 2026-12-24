@@ -25,7 +25,7 @@ static size_t sample_room;
 static Stage *stages;
 static size_t stage_count, stage_room;
 static Threads before, now;
-static uint64_t start_thread, start_wall, start_process, stage_wall, stage_process, stage_away, stage_timer;
+static uint64_t start_thread, start_wall, start_process, stage_wall, stage_process, stage_timer;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
 
@@ -332,7 +332,10 @@ uint32_t pace_operation(void) { return turn.operation; }
 uint32_t pace_input(void) { return turn.input; }
 uint32_t pace_rounds(void) { return turn.warm + turn.count; }
 
-static Sample *current(void) { return turn.round <= turn.warm ? NULL : &samples[turn.round - turn.warm - 1]; }
+static Sample *current(void) {
+    if (!turn.running || turn.round <= turn.warm || turn.round - turn.warm > turn.count) return NULL;
+    return &samples[turn.round - turn.warm - 1];
+}
 
 static void end_stage(uint64_t wall) {
     Stage stage = {.wall = wall - stage_wall, .timer = stage_timer, .total = process_clock() - stage_process};
@@ -376,10 +379,8 @@ void pace_start(void) {
 
 void pace_mark(void) {
     if (!turn.marks) return;
-    uint64_t wall = wall_clock();
-    end_stage(wall);
+    end_stage(wall_clock());
     begin_stage();
-    stage_away += wall_clock() - wall;
 }
 
 void pace_timer(uint64_t ns) { stage_timer += ns; }
@@ -391,12 +392,11 @@ void pace_stop(void) {
     Sample *one = current();
     if (one) {
         one->thread = thread - start_thread;
-        one->wall = wall - start_wall - stage_away;
+        one->wall = wall - start_wall;
         one->process = process - start_process;
     } else if (turn.round == turn.warm) {
         stage_count = 0;
     }
-    stage_away = 0;
 }
 
 void pace_answer(uint64_t digest) {

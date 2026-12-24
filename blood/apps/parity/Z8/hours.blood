@@ -41,6 +41,14 @@ pub fn Asked.open(asked: Asked, mut unpacker: record.file.Unpacker) -> record.fi
     record.file.Recording.open(asked.path, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
 }
 
+pub fn Asked.every_column(asked: Asked) -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = []
+    for wish in asked.columns {
+        for field in wish.fields { columns.push(record.file.Column { table: wish.table, field }) }
+    }
+    columns
+}
+
 /// The line that ends with a run, as the Rust side asks for it.
 pub fn line_of(histories: record.hour.Histories, run: u32) -> record.hour.Line fails { Failed } {
     histories.line(run.to_u64(), []) catch { refused => fail Failed { why: refused.text() } }

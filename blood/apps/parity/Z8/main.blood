@@ -10,6 +10,7 @@
 ///     7  is 4 after 14 ms of rest
 ///     8  does work whose size is known, of the kind INPUT (known.blood)
 ///     9  takes INPUT MiB of the card's memory and keeps them
+///     10 is 2 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2
 namespace z8
 
 pub struct Failed { why: str }
@@ -43,7 +44,7 @@ priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace
     let next = pace.next()
     while next is .Some(turn) {
         next = match turn.operation {
-            2 => read_on(asked, turn)?
+            2 | 10 => read_on(asked, turn)?
             4 | 5 | 6 | 7 | 9 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
             8 => {
                 for at in 0..turn.rounds { known_round(turn.input, at, mut kept) }
@@ -71,7 +72,7 @@ priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.
     }
 }
 
-/// Answers the turns of operation 2 in one open recording. Gives back the first turn that is another's.
+/// Answers the turns of operation 2 or 10 in one open recording. Gives back the first turn that is another's.
 priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -80,6 +81,7 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
     recording.hold_epochs()
     let histories = record.hour.Histories.of(recording, mut unpacker)
     let kept = record.hour.Kept.nothing()
+    if first.operation == 10 { kept.keep(recording, asked.every_column()) }
     let turn = first
     loop {
         for i in 0..turn.rounds {
@@ -91,7 +93,7 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
             pace.answer(digest(read))
         }
         let next = pace.next()
-        if next is .Some(other) && other.operation == 2 { turn = other } else { return next }
+        if next is .Some(other) && other.operation == first.operation { turn = other } else { return next }
     }
 }
 
@@ -111,7 +113,7 @@ priv fn draw(name: str, shader: str, first: pace.Turn) -> Option<pace.Turn> need
             }
         }
         let next = pace.next()
-        if next is .Some(other) && other.operation >= 4 && other.operation != 8 { turn = other } else { return next }
+        if next is .Some(other) && other.operation >= 4 && other.operation != 8 && other.operation != 10 { turn = other } else { return next }
     }
 }
 

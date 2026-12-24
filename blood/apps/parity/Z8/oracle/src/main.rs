@@ -49,7 +49,7 @@ fn main() {
                     pace::stop();
                     pace::answer(hours::digest(&planes));
                 }
-                2 => {
+                2 | 10 => {
                     let at = asked.hours[(turn.input + round) % asked.hours.len()];
                     let (reader, lines) = held.get_or_insert_with(|| {
                         let reader = asked.open();
