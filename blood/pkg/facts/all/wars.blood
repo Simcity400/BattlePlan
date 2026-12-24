@@ -266,16 +266,36 @@ priv fn transfers_descriptor() -> Descriptor {
     }
 }
 
+/// Every dataset of wars, for whoever goes through all of them. One with choices stands here with those that it has if nobody chooses.
+fn every_wars() -> Vec<Dataset> {
+    [
+        .CasualtyBreakdown, .CasualtyPairs, .CasualtyTotals, .FactionGoals, .FactionHistory, .FactionNames, .FactionPools, .FactionRules
+        .FactionStrength(facts.wars.Strength { measure: .Factories, count: .Free, territory: .States, rule: .Controlled }), .Factions, .OccupiedStates, .Occupiers, .Scoreboard
+        .TerritoryTransfers, .WarContributions, .WarLabels, .WarParticipants
+    ]
+}
+/// What of the desk a dataset of wars and its names need.
+fn wars_desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .FactionGoals | .FactionNames => [.Words]
+        .FactionPools => [.Holding, .Vacant, .Words, .Resources]
+        .FactionRules => [.Holding, .Vacant, .Words]
+        .Factions => [.Holding, .Vacant, .Words, .Factions]
+        _ => [.Holding, .Vacant]
+    }
+}
 /// Whose row it is. Pairs belong to the country that dealt; states, goals and pools to none.
 fn wars_country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
     match dataset {
         .CasualtyTotals | .Factions | .Occupiers | .Scoreboard | .TerritoryTransfers => .Some(key.high.to_u32())
         .CasualtyPairs => match facts.wars.pair_row(key) { .Country(who) => .Some(who.slot), .Dealt { by, .. } => .Some(by.slot) }
-        .CasualtyBreakdown => .Some((key.high >> 32).to_u32())
+        .CasualtyBreakdown => facts.wars.breakdown_country(key)
         .WarContributions => .Some(key.low.to_u32())
         _ => .None
     }
 }
+/// The other country of a row that has two: of a pair the one that took.
+fn wars_other_country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> { if dataset is .CasualtyPairs && facts.wars.pair_row(key) is .Dealt { to, .. } { .Some(to.slot) } else { .None } }
 
 fn wars_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
@@ -298,8 +318,15 @@ fn wars_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         _ => { assert false; [] }
     }
 }
-/// The same columns hold what the names are made from: an answer and its names are made from one read.
-fn wars_name_reads(dataset: Dataset) -> Vec<facts.kit.Field> { match dataset { .FactionHistory | .FactionStrength(_) | .Occupiers | .WarParticipants => [], _ => wars_reads(dataset) } }
+/// What the names of rows are looked up in, beside the desk. Most of them are made from the row's ids alone.
+fn wars_name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .CasualtyPairs | .CasualtyTotals | .Factions | .OccupiedStates | .Scoreboard | .WarContributions => facts.wars.holder_reads()
+        .CasualtyBreakdown | .WarLabels => facts.wars.war_labels_reads()
+        .FactionGoals | .FactionNames | .FactionPools | .FactionRules => [facts.shared.LITERAL]
+        _ => []
+    }
+}
 fn wars_key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .Factions | .Scoreboard | .WarContributions => [field for field in facts.kit.HOLDING_READS]
@@ -355,15 +382,17 @@ fn breakdown_of(found: [Found], run: u32) -> Option<facts.wars.BreakdownFound> f
 fn wars_begins(dataset: Dataset, run: u32, from: i32, found: [Found]) -> Brought needs { facts.kit.Content } {
     match dataset {
         .CasualtyBreakdown => .Breakdown(Box.new(facts.wars.BreakdownEntry.first(from, breakdown_of(found, run))))
-        .CasualtyPairs | .CasualtyTotals => .Casualties(Box.new(facts.wars.CasualtyEntry.first(from)))
+        .CasualtyPairs | .CasualtyTotals => .Casualties(Box.new(facts.wars.CasualtyEntry.first(from, casualties_of(found, run))))
         .FactionNames => .FactionNames(Box.new(facts.wars.FactionNamesEntry.first(from, faction_names_of(found, run))))
         .FactionRules => .FactionRules(Box.new(facts.wars.FactionRulesEntry.first(from)))
         .Scoreboard => .Scoreboard(Box.new(facts.wars.scoreboard_entry()))
         .TerritoryTransfers => .Transfers(Box.new(facts.wars.TransfersEntry.first(from, peace_of(found, run))))
-        .WarContributions | .WarLabels | .WarParticipants => .Wars(Box.new(facts.wars.WarsEntry.first(from, overview_of(found, run))))
+        .WarContributions | .WarLabels | .WarParticipants => .Wars(Box.new(facts.wars.WarsEntry.first(from, overview_of(found, run), wars_wanted(dataset))))
         _ => .Nothing
     }
 }
+/// What of the wars that have ended a dataset shows: their names, or the figures of their members.
+priv fn wars_wanted(dataset: Dataset) -> facts.wars.WarsWanted { facts.wars.WarsWanted { labels: dataset is .WarLabels, shares: dataset is .WarContributions } }
 fn wars_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
     match dataset {
         .CasualtyBreakdown => {
@@ -374,7 +403,7 @@ fn wars_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Ha
         .CasualtyPairs | .CasualtyTotals => {
             let .Casualties(entry) = before else { return .None }
             let .Some(own) = casualties_of(found, over.at.run) else { return .None }
-            .Some(.Casualties(Box.new(entry.view().handed_on(tables, over, own))))
+            .Some(.Casualties(Box.new(entry.view().handed_on(tables, over, own, casualties_of(found, into)))))
         }
         .FactionNames => {
             let .FactionNames(entry) = before else { return .None }
@@ -391,13 +420,12 @@ fn wars_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Ha
         }
         .TerritoryTransfers => {
             let .Transfers(entry) = before else { return .None }
-            let .Some(own) = peace_of(found, over.at.run) else { return .None }
-            .Some(.Transfers(Box.new(entry.view().handed_on(over, own, peace_of(found, into)))))
+            .Some(.Transfers(Box.new(entry.view().handed_on(over, peace_of(found, into)))))
         }
         .WarContributions | .WarLabels | .WarParticipants => {
             let .Wars(entry) = before else { return .None }
             let .Some(own) = overview_of(found, over.at.run) else { return .None }
-            .Some(.Wars(Box.new(entry.view().handed_on(over, own, overview_of(found, into)))))
+            .Some(.Wars(Box.new(entry.view().handed_on(tables, over, own, overview_of(found, into), wars_wanted(dataset)))))
         }
         _ => .None
     }
@@ -407,86 +435,102 @@ fn wars_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Ha
 /// series are drawn (`answers.blood`).
 fn wars_answer(tables: facts.kit.Tables, found: [Found], brought: Brought, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
     let run = ask.at.run
+    let desk = facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at)
     match ask.dataset {
         .CasualtyBreakdown => {
             let .Breakdown(entry) = brought else { return .None }
             let .Some(own) = breakdown_of(found, run) else { return .None }
-            .Some(facts.wars.casualty_breakdown(tables, ask.at, own, entry.view(), ask.which))
+            .Some(facts.wars.casualty_breakdown(tables, desk, ask.at, own, entry.view(), ask.which))
         }
         .CasualtyPairs => {
             let .Casualties(entry) = brought else { return .None }
             let .Some(own) = casualties_of(found, run) else { return .None }
-            .Some(facts.wars.casualty_pairs(tables, ask.at, own, entry.view()))
+            .Some(facts.wars.casualty_pairs(tables, desk, ask.at, own, entry.view()))
         }
         .CasualtyTotals => {
             let .Casualties(entry) = brought else { return .None }
             let .Some(own) = casualties_of(found, run) else { return .None }
-            .Some(facts.wars.casualty_totals(tables, ask.at, own, entry.view()))
+            .Some(facts.wars.casualty_totals(tables, desk, ask.at, own, entry.view()))
         }
         .FactionGoals => .Some(facts.wars.faction_goals(tables, ask.at))
         .FactionNames => {
             let .FactionNames(entry) = brought else { return .None }
             .Some(facts.wars.faction_names(ask.at, entry.view()))
         }
-        .FactionPools => .Some(facts.wars.faction_pools(tables, ask.at))
+        .FactionPools => .Some(facts.wars.faction_pools(tables, desk, ask.at))
         .FactionRules => {
             let .FactionRules(entry) = brought else { return .None }
             let .Some(own) = faction_rules_of(found, run) else { return .None }
-            .Some(facts.wars.faction_rules(tables, ask.at, own, entry.view()))
+            .Some(facts.wars.faction_rules(tables, desk, ask.at, own, entry.view()))
         }
-        .Factions => .Some(facts.wars.factions(tables, ask.at))
-        .OccupiedStates => .Some(facts.wars.occupied_states(tables, ask.at))
+        .Factions => .Some(facts.wars.factions(tables, desk, ask.at))
+        .OccupiedStates => .Some(facts.wars.occupied_states(tables, desk, ask.at))
         .Scoreboard => {
             let .Scoreboard(entry) = brought else { return .None }
-            .Some(facts.wars.scoreboard(tables, ask.at, entry.view()))
+            .Some(facts.wars.scoreboard(tables, desk, ask.at, entry.view()))
         }
         .TerritoryTransfers => {
             let .Transfers(entry) = brought else { return .None }
-            .Some(facts.wars.territory_transfers(tables, ask.at, entry.view()))
+            .Some(facts.wars.territory_transfers(ask.at, entry.view()))
         }
         .WarContributions => {
             let .Wars(entry) = brought else { return .None }
             let .Some(own) = overview_of(found, run) else { return .None }
-            .Some(facts.wars.war_contributions(tables, ask.at, own, entry.view()))
+            .Some(facts.wars.war_contributions(tables, desk, ask.at, own, entry.view()))
         }
         .WarLabels => {
             let .Wars(entry) = brought else { return .None }
             let .Some(own) = overview_of(found, run) else { return .None }
-            .Some(facts.wars.war_labels(tables, ask.at, own, entry.view()))
+            .Some(facts.wars.war_labels(ask.at, own, entry.view()))
+        }
+        _ => .None
+    }
+}
+/// The history of one run, for the two datasets that are asked for spans (`facts.kit.Spans.over` puts the runs together).
+fn wars_span_rows(dataset: Dataset, found: Found, brought: Brought) -> Option<facts.kit.SpanRows> {
+    match dataset {
+        .FactionHistory => if found.faction_history is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .WarParticipants => {
+            let .Wars(entry) = brought else { return .None }
+            if found.war_overview is .Some(own) { .Some(entry.view().participants(own)) } else { .None }
         }
         _ => .None
     }
 }
 fn wars_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let desk = facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at)
     match dataset {
-        .CasualtyBreakdown => facts.wars.casualty_breakdown_names(tables, answer, rows)
-        .CasualtyPairs | .CasualtyTotals => facts.wars.casualty_names(tables, answer, rows)
-        .FactionGoals => facts.wars.faction_goal_names(tables, answer, rows)
-        .FactionNames => facts.wars.faction_name_names(tables, answer, rows)
-        .FactionPools => facts.wars.faction_pool_names(tables, answer, rows)
-        .FactionRules => facts.wars.faction_rule_names(tables, answer, rows)
-        .Factions => facts.wars.faction_member_names(tables, answer, rows)
-        .OccupiedStates => facts.wars.occupied_state_names(tables, answer, rows)
-        .Scoreboard => facts.wars.scoreboard_names(tables, answer, rows)
-        .TerritoryTransfers => facts.wars.territory_transfer_names(tables, answer, rows)
-        .WarContributions => facts.wars.war_contribution_names(tables, answer, rows)
+        .CasualtyBreakdown => facts.wars.casualty_breakdown_names(tables, desk, answer, rows)
+        .CasualtyPairs | .CasualtyTotals => facts.wars.casualty_names(desk, answer, rows)
+        .FactionGoals => facts.wars.faction_goal_names(tables, desk, answer, rows)
+        .FactionNames => facts.wars.faction_name_names(desk, answer, rows)
+        .FactionPools => facts.wars.faction_pool_names(tables, desk, answer, rows)
+        .FactionRules => facts.wars.faction_rule_names(tables, desk, answer, rows)
+        .Factions => facts.wars.faction_member_names(desk, answer, rows)
+        .OccupiedStates => facts.wars.occupied_state_names(desk, answer, rows)
+        .Scoreboard => facts.wars.scoreboard_names(desk, answer, rows)
+        .TerritoryTransfers => facts.wars.territory_transfer_names(answer, rows)
+        .WarContributions => facts.wars.war_contribution_names(desk, answer, rows)
         .WarLabels => facts.wars.war_label_names(tables, answer, rows)
         _ => facts.kit.Names.of(0, 0)
     }
 }
 fn wars_keys(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
+    // Only keys with a tag in them ask who holds what.
+    let spells_tags = dataset is .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .Factions | .Scoreboard | .WarContributions
+    let desk = facts.shared.Desk.of(tables, if spells_tags { [facts.shared.DeskPart.Holding] } else { [] }, answer.at)
     match dataset {
-        .CasualtyBreakdown => { let holding = facts.kit.Holding.at(tables); [facts.wars.casualty_breakdown_key(holding, answer, row.to_u64()) for row in rows] }
-        .CasualtyPairs | .CasualtyTotals => { let holding = facts.kit.Holding.at(tables); [facts.wars.casualty_key(holding, answer, row.to_u64()) for row in rows] }
+        .CasualtyBreakdown => [facts.wars.casualty_breakdown_key(desk, answer, row.to_u64()) for row in rows]
+        .CasualtyPairs | .CasualtyTotals => [facts.wars.casualty_key(desk, answer, row.to_u64()) for row in rows]
         .FactionGoals => [facts.wars.faction_goal_key(answer.keys[row.to_u64()]) for row in rows]
         .FactionNames => [facts.wars.faction_name_key(answer.keys[row.to_u64()]) for row in rows]
         .FactionPools => [facts.wars.faction_pool_key(answer.keys[row.to_u64()]) for row in rows]
         .FactionRules => [facts.wars.faction_rule_key(answer, row.to_u64()) for row in rows]
-        .Factions => { let holding = facts.kit.Holding.at(tables); [facts.wars.faction_member_key(holding, answer, row.to_u64()) for row in rows] }
+        .Factions => [facts.wars.faction_member_key(desk, answer.keys[row.to_u64()]) for row in rows]
         .OccupiedStates => [facts.wars.occupied_state_key(answer.keys[row.to_u64()]) for row in rows]
-        .Scoreboard => { let holding = facts.kit.Holding.at(tables); [facts.wars.scoreboard_key(holding, answer, row.to_u64()) for row in rows] }
+        .Scoreboard => [facts.wars.scoreboard_key(desk, answer.keys[row.to_u64()]) for row in rows]
         .TerritoryTransfers => [facts.wars.territory_transfer_key(answer, row.to_u64()) for row in rows]
-        .WarContributions => { let holding = facts.kit.Holding.at(tables); [facts.wars.war_contribution_key(holding, answer, row.to_u64()) for row in rows] }
+        .WarContributions => [facts.wars.war_contribution_key(desk, answer, row.to_u64()) for row in rows]
         .WarLabels => [facts.wars.war_label_key(answer, row.to_u64()) for row in rows]
         // Series are asked for their lines; at a single hour a line is `#SLOT:PART`, or the number of a faction.
         .Occupiers => ["#${answer.keys[row.to_u64()].high}:${answer.keys[row.to_u64()].low}" for row in rows]

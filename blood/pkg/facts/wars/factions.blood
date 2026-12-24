@@ -1,12 +1,8 @@
-/// `wars.factions`, `wars.faction-goals` and `wars.faction-pools`: who is in which faction, what the faction wants, and what its members put
-/// together. The hour tells all of it.
+/// `wars.factions`: who is in which faction. The hour tells all of it. The goals of factions stand in `faction_goals.blood`, what their
+/// members put together in `faction_pools.blood`.
 ///
-/// A faction is called by its number in the game, which stands in the key of each row. As text it is `faction#7`.
+/// A faction is called by its number in the game, which stands in the key of each row. As text it is `faction#7` (`facts.shared.faction_key`).
 namespace facts.wars
-
-pub fn faction_text(faction: u64) -> str { sys.missing() }
-/// The number in `faction#7`, or nothing.
-pub fn faction_of_text(text: str) -> Option<u64> { sys.missing() }
 
 pub fn factions_reads() -> Vec<facts.kit.Field> {
     let fields = holder_reads()
@@ -15,77 +11,80 @@ pub fn factions_reads() -> Vec<facts.kit.Field> {
     fields.push(facts.shared.LITERAL)
     fields
 }
-/// A row for each member: `key.high` its slot, `key.low` the number of its faction. It has no figures. Texts: the name, the tag, the faction
-/// and the faction's name; pictures: the flag and that of the faction's leader. In a frame: the members of all factions, about a hundred.
-pub fn factions(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
 pub const FACTIONS_NAME: u64 = 0
 pub const FACTIONS_TAG: u64 = 1
 pub const FACTIONS_FACTION: u64 = 2
 pub const FACTIONS_FACTION_NAME: u64 = 3
 pub const FACTIONS_FLAG: u64 = 0
 pub const FACTIONS_LEADER_FLAG: u64 = 1
-pub fn faction_member_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The ids of a row: the member's slot, the faction, and the slot of its leader.
+priv const FACTION_IDS: u64 = 3
+
+@derive(Copy)
+priv struct MemberSeat { slot: u32, faction: u64 }
+/// A row for each member: `key.high` its slot, `key.low` the number of its faction. It has no figures. Texts: the name, the tag, the faction
+/// and the faction's name; pictures: the flag and that of the faction's leader. In a frame: the members of all factions, about a hundred.
+pub fn factions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [])
+    for table in [facts.kit.FACTION_MEMBERS, facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS] {
+        if !tables.at(table).complete() {
+            answer.missing = .Some(tables.at(table).stand.refused("Faction memberships are"))
+            return answer
+        }
+    }
+    if desk.holding().refused is .Some(_) {
+        answer.missing = .Some(value.missing.Missing.whole("Faction memberships are not known at this hour"))
+        return answer
+    }
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    let seats: Vec<MemberSeat> = []
+    // A faction with two leaders has none that could be shown.
+    let leaders: Map<u64, Option<u32>> = Map.new()
+    let lost: i64 = 0
+    for row in members.rows() {
+        let faction = (members.number(MEMBER_FIELDS[0], row) ?? 0).to_u64()
+        if faction == 0 { continue }
+        let .Some(slot) = desk.standing_slot(tables, members.key(row).low.to_u32()) else { lost += 1; continue }
+        if members.number(MEMBER_FIELDS[1], row) == .Some(0) {
+            let leader: Option<u32> = if leaders.contains(faction) { .None } else { .Some(slot) }
+            leaders.insert(faction, leader)
+        }
+        seats.push(MemberSeat { slot, faction })
+    }
+    // Of two that stand in one slot the last counts.
+    seats.sort_by_key { seat => seat.slot }
+    for place in 0..seats.len() {
+        let seat = seats[place]
+        if place + 1 < seats.len() && seats[place + 1].slot == seat.slot { continue }
+        answer.keys.push(facts.kit.RowKey { high: seat.slot.to_u64(), low: seat.faction })
+        answer.ids.push(.Number(seat.slot.to_u64()))
+        answer.ids.push(.Number(seat.faction))
+        let leader = leaders.get_cloned(seat.faction) ?? .None
+        answer.ids.push(if leader is .Some(slot) { .Number(slot.to_u64()) } else { .Nothing })
+    }
+    if lost > 0 {
+        let them = if lost == 1 { "it" } else { "them" }
+        answer.population.refused = .Some(value.Reason.of("${facts.shared.counted_words(lost, "faction member is", "faction members are")} not shown: the recording gives no country link or holder for $them at this hour"))
+    }
+    answer
+}
+priv const LEADER_SPOT: facts.shared.CountrySpots = facts.shared.CountrySpots { name: .None, tag: .None, paint: .None, art: .Some(FACTIONS_LEADER_FLAG) }
+/// The members of a faction share its name, so it is made once for all of them.
+pub fn faction_member_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(4, 2, 1, 0)
+    let called: Map<u64, value.Value<value.Text>> = Map.new()
+    for row in rows {
+        let at = row.to_u64() * FACTION_IDS
+        let faction = number_id(answer, at + 1)
+        facts.shared.name_country(desk, .Some(number_id(answer, at).to_u32()), answer.at.hour, .FIRST, mut names)
+        let leader: Option<u32> = if answer.ids[at + 2] is .Number(slot) { .Some(slot.to_u32()) } else { .None }
+        facts.shared.name_country(desk, leader, answer.at.hour, LEADER_SPOT, mut names)
+        if !called.contains(faction) { called.insert(faction, desk.factions().name(faction, desk.words())) }
+        names.texts[FACTIONS_FACTION].push(.Some(facts.shared.plain_text(facts.shared.faction_key(faction))))
+        names.texts[FACTIONS_FACTION_NAME].push(called.get_cloned(faction))
+    }
+    names.held = names.held.and(desk.held([.Factions, .Words]))
+    names
+}
 /// `GER#1`
-pub fn faction_member_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
-
-pub fn faction_goals_reads() -> Vec<facts.kit.Field> {
-    let fields: Vec<facts.kit.Field> = [field for field in GOAL_FIELDS]
-    fields.push(facts.shared.LITERAL)
-    fields
-}
-/// In which list of the faction a goal stands. `Manifest` is the one goal that the faction holds as its manifest.
-@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
-pub enum GoalList { Held, Completed, Cancelled, Manifest }
-@derive(Copy, Eq)
-pub struct GoalRow { pub faction: u64, pub list: GoalList, pub ordinal: u32 }
-/// Two shifts, free in a loop.
-pub fn goal_row(key: facts.kit.RowKey) -> GoalRow { sys.missing() }
-/// How far a goal is, or that it is done or given up. The words that the game shows are the text `GOALS_STATE`.
-@derive(Copy, Eq, Hash, std.arena.Ordinal)
-pub enum GoalState { InProgress, Completed, Cancelled, Completing, Cancelling }
-/// The state of a goal, out of the row's ids, or nothing where it was not recorded; free in a loop.
-pub fn goal_state(answer: facts.kit.Answer, row: u64) -> Option<GoalState> { sys.missing() }
-/// The only figure: percent in thousandths. Texts: the faction, the goal, its state, its term and its description; one picture.
-pub const GOALS_PROGRESS: u64 = 0
-pub const GOALS_FACTION: u64 = 0
-pub const GOALS_NAME: u64 = 1
-pub const GOALS_STATE: u64 = 2
-pub const GOALS_TERM: u64 = 3
-pub const GOALS_DESCRIPTION: u64 = 4
-/// The goals of all factions by faction, list and place, and a row for each manifest. In a frame: some hundred rows.
-pub fn faction_goals(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
-/// A description that depends on the state of the world is right for its hour only (`Names.only_now`).
-pub fn faction_goal_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `faction#7/held#0`, `faction#7/completed#2`, `faction#7/cancelled#0`, `faction#7/manifest`.
-pub fn faction_goal_key(key: facts.kit.RowKey) -> str { sys.missing() }
-
-pub fn faction_pools_reads() -> Vec<facts.kit.Field> {
-    let fields = holder_reads()
-    take_fields(mut fields, POOL_FIELDS)
-    fields.push(facts.shared.LITERAL)
-    fields
-}
-/// What a row of a pool is: the whole pool, or what one member, resource or doctrine adds to it. `Unread`: a row that belongs to no faction
-/// and says why a table could not be told.
-@derive(Copy, Eq, Ord)
-pub enum PoolPart { Manpower, ManpowerOf(u32), Resource(u32), Research, ResearchOf(u32), Doctrine(u32) }
-@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
-pub enum PoolTable { Manpower, Resources, Research, Unlocks, Doctrine }
-///     if facts.wars.pool_row(answer.keys[row]) is .Of { faction, part } { .. }
-@derive(Copy, Eq)
-pub enum PoolRow { Of { faction: u64, part: PoolPart }, Unread(PoolTable) }
-/// Two shifts, free in a loop.
-pub fn pool_row(key: facts.kit.RowKey) -> PoolRow { sys.missing() }
-/// The figures: persons, and an amount in hundred thousandths. Texts: the faction, the pool, the name and the tag.
-pub const POOLS_MANPOWER: u64 = 0
-pub const POOLS_AMOUNT: u64 = 1
-pub const POOLS_FACTION: u64 = 0
-pub const POOLS_POOL: u64 = 1
-pub const POOLS_NAME: u64 = 2
-pub const POOLS_TAG: u64 = 3
-/// By faction and part, and last the rows of tables that could not be told. In a frame: about as many rows as members and resources of all
-/// factions together, some hundreds.
-pub fn faction_pools(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
-pub fn faction_pool_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `faction#7/manpower`, `faction#7/manpower#3`, `faction#7/resource#1`, `faction#7/research`, `faction#7/doctrine#0`, `pool/unlocks`.
-pub fn faction_pool_key(key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn faction_member_key(desk: facts.shared.Desk, key: facts.kit.RowKey) -> str { facts.shared.country_key(desk.holding(), key.high.to_u32()) }

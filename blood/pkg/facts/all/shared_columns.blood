@@ -38,6 +38,7 @@ fn stat_panels_descriptor() -> Descriptor { sys.missing() }
 pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
     match dataset {
         .Army { .. } | .Countries | .Factories => [.Holding, .Vacant]
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .WarContributions => wars_desk_parts(dataset)
         _ => []
     }
 }

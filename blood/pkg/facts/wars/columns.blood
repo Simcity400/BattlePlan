@@ -124,6 +124,29 @@ fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: Option<game.number.W
 }
 fn plus(sum: Option<game.number.Wide>, more: Option<i64>) -> Option<game.number.Wide> { if sum is .Some(own) && more is .Some(units) { .Some(own.wrapping_add(game.number.Wide.from_i64(units))) } else { .None } }
 
+/// A recorded number that has to be a slot, a word of the game or the like. One that cannot be is taken as not recorded.
+fn small(raw: Option<i64>) -> Option<u32> {
+    let number = raw?
+    if number < 0 || number > std.u32.MAX.to_i64() { .None } else { .Some(number.to_u32()) }
+}
+/// A recorded list of numbers, or nothing when it breaks off inside one.
+fn numbers_of(bytes: [u8]) -> Option<Vec<u32>> {
+    if bytes.len() % 4 != 0 { return .None }
+    let numbers: Vec<u32> = Vec.with_capacity(bytes.len() / 4)
+    for at in 0..bytes.len() / 4 { numbers.push(std.bytes.load_u32_le(bytes, at * 4)) }
+    .Some(numbers)
+}
+/// A text of the game as a name, or nothing when it is blank.
+fn text_or_nothing(text: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(text)) is .Ok(own) { .Some(.Known(own)) } else { .None } }
+fn unnamed(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// What stands for a name that is not known: the reason, once for all rows that share it.
+fn why_not(mut answer: facts.kit.Answer, why: str) -> facts.kit.NameId { .Said(answer.say(.NotRecorded, value.Reason.of(why))) }
+/// The reason behind such an id, as the name that is shown.
+fn name_of_said(answer: facts.kit.Answer, said: u16) -> value.Value<value.Text> {
+    let saying: view facts.kit.Saying = answer.sayings[said.to_u64() - 1]
+    if saying.remark == .NotApplicable { value.not_applicable(saying.reason) } else { value.not_recorded(saying.reason) }
+}
+
 fn take_fields(mut fields: Vec<facts.kit.Field>, more: [facts.kit.Field]) { for field in more { fields.push(field) } }
 /// Who holds which slot, and whether a country stands in it. Nearly every dataset of wars needs it.
 fn holder_reads() -> Vec<facts.kit.Field> {

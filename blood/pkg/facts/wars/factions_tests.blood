@@ -1,0 +1,117 @@
+/// What is found about factions, on a made-up campaign: Germany (number 1, slot 5) leads faction 7, and Italy (number 2, slot 6) is in it.
+namespace facts.wars
+
+priv const CLUB: u64 = 7
+/// How things stand from an hour on. `rule`: the word of the first rule of the faction. `second`: whether it has another one.
+@derive(Copy)
+priv struct Club { hour: i32, italy: bool = true, readable: bool = true, rule: i64 = 40, second: bool = false, name: str = "Axis" }
+
+priv fn number(own: i64) -> facts.kit.Made { .Number(own) }
+priv fn club_tables(scene: Club, fields: [facts.kit.Field]) -> Vec<facts.kit.TableAt> {
+    let stand: facts.kit.Stand = if scene.readable { .Complete } else { .InPart }
+    let members = facts.kit.made_table(MEMBER_FIELDS, stand, [(facts.kit.key(0, 1), [number(CLUB.to_i64()), number(0)]), (facts.kit.key(0, 2), [number(CLUB.to_i64()), number(1)])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [number(5)]), (facts.kit.key(0, 2), [number(6)])])
+    let rules = facts.kit.made_table([RULE_FIELDS[0]], stand, [(facts.kit.key(0, CLUB << 32), [number(scene.rule)]), (facts.kit.key(0, (CLUB << 32) | 1), [number(50)])])
+    let factions = facts.kit.made_table(FACTION_FIELDS, stand, [(facts.kit.key(0, CLUB), [facts.kit.text(scene.name), .Missing])])
+    let wanted = facts.kit.wanted(fields)
+    let made: Vec<facts.kit.TableAt> = []
+    if wanted.any({ table => table.table == facts.kit.FACTION_MEMBERS.id }) { made.push(if scene.italy { move members } else { facts.kit.without(move members, 1) }) }
+    if wanted.any({ table => table.table == facts.kit.COUNTRY_LINKS.id }) { made.push(move links) }
+    if wanted.any({ table => table.table == facts.kit.FACTION_RULES.id }) { made.push(if scene.second { move rules } else { facts.kit.without(move rules, 1) }) }
+    if wanted.any({ table => table.table == facts.kit.FACTIONS.id }) { made.push(move factions) }
+    facts.kit.standing(scene.hour, fields, move made).held.clone()
+}
+/// Leads a sweep through the scenes. The run ends with hour `through`.
+priv fn go_through<S: facts.sweep.Sweep>(mut sweep: S, scenes: [Club], through: i32) {
+    let fields = sweep.reads()
+    let past = facts.sweep.Past.starting(club_tables(scenes[0], fields))
+    for scene in scenes {
+        past.becomes(scene.hour, scenes[0].hour, club_tables(scene, fields))
+        sweep.hour(mut past)
+        past.forget(scene.hour)
+    }
+    sweep.end(through)
+}
+/// The line leaves a run after hour `last` and goes on at `from` in another one.
+priv fn joined(last: i32, from: i32) -> facts.kit.Handover {
+    facts.kit.Handover { at: record.file.RunHour { run: 0, hour: last }, from, whole: true, joined: from == last + 1, seam: .Some(facts.kit.Seam { last, first: from, handed: last }) }
+}
+
+test "a membership is a span, and what nobody could tell is dark and ends all of them" {
+    let sweep = FactionHistorySweep.new()
+    go_through(mut sweep, [Club { hour: 100 }, Club { hour: 110, italy: false }, Club { hour: 120, readable: false }, Club { hour: 130 }], 140)
+    let found = sweep.found()
+    let spans = [(span.key, span.first, span.last, span.lane, span.id, span.began) for span in found.spans.spans]
+    assert spans == [(5, 100, 119, CLUB, 1i64, false), (6, 100, 109, CLUB, 0i64, false), (5, 130, facts.kit.STILL, CLUB, 1i64, false), (6, 130, facts.kit.STILL, CLUB, 0i64, false)]
+    assert [(hours.first, hours.last) for hours in found.spans.dark] == [(120, 129)]
+    assert facts.sweep.Lasting.is_sound(found, 100, 140)
+}
+
+test "a country that comes to a faction later is known to have begun then" {
+    let sweep = FactionHistorySweep.new()
+    go_through(mut sweep, [Club { hour: 100, italy: false }, Club { hour: 110 }], 140)
+    let found = sweep.found()
+    assert found.spans.spans.len() == 2
+    assert found.spans.spans[1].key == 6 && found.spans.spans[1].first == 110 && found.spans.spans[1].began
+}
+
+test "a rule stands since the hour it was new, or since nobody knows when after hours that were not read" {
+    let sweep = FactionRulesSweep.new()
+    go_through(mut sweep, [Club { hour: 100 }, Club { hour: 110, rule: 41, second: true }, Club { hour: 120, rule: 41, second: true, readable: false }, Club { hour: 130, rule: 41, second: true }], 140)
+    let found = sweep.found()
+    assert [(rule.a, rule.first, rule.last, rule.token) for rule in found.rules] == [(0u32, 100, 109, .Some(40u32)), (0, 110, 119, .Some(41)), (0, 130, facts.kit.STILL, .Some(41)), (1, 110, 119, .Some(50)), (1, 130, facts.kit.STILL, .Some(50))]
+    assert facts.sweep.Lasting.is_sound(found, 100, 140)
+    let entry = FactionRulesEntry.first(100)
+    assert [entry.since(found, rule) for rule in found.rules] == [Since.Opening(100), .Known(110), .Unrecorded, .Known(110), .Unrecorded]
+}
+
+test "a rule keeps its date over a load, and over hours that nobody recorded only what is there on both sides" {
+    let first = FactionRulesSweep.new()
+    go_through(mut first, [Club { hour: 100 }, Club { hour: 110, rule: 41 }], 115)
+    let left = first.found()
+    for from in [116, 130] {
+        let next = FactionRulesSweep.new()
+        go_through(mut next, [Club { hour: from, rule: 41, second: true }], 140)
+        let found = next.found()
+        let entry = FactionRulesEntry.first(100).handed_on(joined(115, from), left)
+        assert entry.since(found, found.rules[0]) == .Known(110)
+        assert entry.since(found, found.rules[1]) == (if from == 116 { Since.Known(116) } else { .Unrecorded })
+    }
+}
+
+test "a faction's names are found once each, by hour" {
+    let sweep = FactionNamesSweep.new()
+    go_through(mut sweep, [Club { hour: 100 }, Club { hour: 105, readable: false }, Club { hour: 110 }, Club { hour: 120, name: "New Order" }], 140)
+    let found = sweep.found()
+    assert [(name.hour, name.faction, name.text) for name in found.names] == [(100, CLUB, .Some(0u32)), (120, CLUB, .Some(1u32))]
+    assert std.text.from_utf8_lossy(found.texts[1]) == "New Order"
+    assert facts.sweep.Lasting.is_sound(found, 100, 140) && !facts.sweep.Lasting.is_sound(found, 110, 140)
+}
+
+test "keys are spelled as the Rust app spells them" {
+    assert faction_name_row(facts.kit.RowKey { high: 7, low: 0 }).run is .None
+    assert faction_name_row(facts.kit.RowKey { high: 7, low: 3 }).run == .Some(2)
+    assert goal_row(facts.kit.RowKey { high: 7, low: (3u64 << 32) | 5 }) == (GoalRow { faction: 7, list: .Manifest, ordinal: 5 })
+    assert pool_row(facts.kit.RowKey { high: 7, low: (1u64 << 32) | 3 }) == PoolRow.Of { faction: 7, part: .ManpowerOf(3) }
+    assert pool_row(facts.kit.RowKey { high: std.u64.MAX, low: 3 }) == PoolRow.Unread(.Unlocks)
+    assert faction_pool_key(facts.kit.RowKey { high: std.u64.MAX, low: 3 }) == "pool/unlocks"
+    assert faction_pool_key(facts.kit.RowKey { high: 7, low: (5u64 << 32) | 1 }) == "faction#7/doctrine#1"
+    assert faction_goal_key(facts.kit.RowKey { high: 7, low: (1u64 << 32) | 2 }) == "faction#7/completed#2"
+}
+
+test "goals stand by faction and list, with the manifest behind them" {
+    let entries = facts.kit.made_table([GOAL_FIELDS[0], GOAL_FIELDS[1], GOAL_FIELDS[2]], .Complete, [
+        (facts.kit.key(0, 7u64 << 40), [number(12), number(0), number(45_500)])
+        (facts.kit.key(0, (7u64 << 40) | (1u64 << 32)), [number(13), number(1), number(0)])
+        (facts.kit.key(0, 9u64 << 40), [number(12), number(9), number(92_233_720_124_192)])
+    ])
+    let status = facts.kit.made_table([GOAL_FIELDS[3]], .Complete, [(facts.kit.key(0, 7), [number(14)]), (facts.kit.key(0, 9), [.Missing])])
+    let tables = facts.kit.standing(50, faction_goals_reads(), [entries, status])
+    let answer = faction_goals(tables, record.file.RunHour { run: 0, hour: 50 })
+    assert [faction_goal_key(key) for key in answer.keys] == ["faction#7/held#0", "faction#7/completed#0", "faction#7/manifest", "faction#9/held#0", "faction#9/manifest"]
+    assert answer.figures[GOALS_PROGRESS].units[0] == 45_500 && answer.figures[GOALS_PROGRESS].said[0] == 0
+    assert goal_state(answer, 0) == .Some(.InProgress) && goal_state(answer, 1) == .Some(.Completed) && goal_state(answer, 3) is .None
+    assert answer.figure(GOALS_PROGRESS, 1).reason() is .Some(done) && done.text() == "A completed goal holds no progress"
+    assert answer.figure(GOALS_PROGRESS, 3).reason() is .Some(unmeasured) && unmeasured.text() == "This goal has no progress measure"
+    assert name_of_said(answer, if answer.ids[14 - 1] is .Said(said) { said } else { 1 }).reason() is .Some(none) && none.text() == "The faction holds no manifest"
+}

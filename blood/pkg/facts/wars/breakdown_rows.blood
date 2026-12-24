@@ -153,7 +153,7 @@ priv fn BreakdownEntry.lives_at(entry: BreakdownEntry, table: facts.kit.TableAt,
 }
 /// Whether a row was read in the hour of its table. That is `facts.kit.TableAt.witnessed` of blood/F1; until it is merged every row that is
 /// there counts as read.
-priv fn was_read(table: facts.kit.TableAt, row: u32) -> bool { table.holds(row) }
+fn was_read(table: facts.kit.TableAt, row: u32) -> bool { table.holds(row) }
 
 /// A row before it is put into the answer. `value`: the figure with what is said about it. `beside`: what stands beside the name.
 priv struct PartRow { owner: u32, kind: u64, war: WarBucket, enemy: u32, slot: u32, value: PartSum, doubt: str, beside: str, last: Option<i32>, called_at: Option<i32>, order: u64 }

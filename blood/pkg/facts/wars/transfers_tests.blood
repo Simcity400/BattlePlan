@@ -1,0 +1,70 @@
+/// Peace on a made-up campaign: at hour 200 Germany (number 1, slot 5) loses state 64 to Italy (number 2, slot 6), and at hour 300 it gets
+/// state 65 back.
+namespace facts.wars
+
+/// `rows`: how many of the two outcomes are there. `readable`: whether the table of outcomes is whole.
+@derive(Copy)
+priv struct Peace { hour: i32, rows: u64, readable: bool = true }
+priv fn outcome(state: i64, from: (i64, i64), to: (i64, i64), after: i64, points: facts.kit.Made) -> Vec<facts.kit.Made> {
+    [.Number(1), .Missing, .Number(after - 1), .Number(0), .Number(0), .Number(state), .Number(from.0), .Number(from.1), .Number(to.0), .Number(to.1), points.clone()]
+}
+priv fn peace_tables(scene: Peace) -> Vec<facts.kit.TableAt> {
+    let outcomes = facts.kit.made_table(OUTCOME_FIELDS, if scene.readable { .Complete } else { .InPart }, [
+        (facts.kit.key(0, 200u64 << 32), outcome(64, (5, 1), (6, 2), 200, .Number(10)))
+        (facts.kit.key(0, 300u64 << 32), outcome(65, (6, 2), (5, 1), 300, .Missing))
+    ])
+    for row in scene.rows..2u64 { outcomes = facts.kit.without(move outcomes, row) }
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ITA")])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 1), [.Number(5)]), (facts.kit.key(0, 2), [.Number(6)])])
+    facts.kit.standing(scene.hour, facts.sweep.Sweep.reads(PeaceSweep.new()), [outcomes, holders, links]).held.clone()
+}
+priv fn found_in(scenes: [Peace], through: i32) -> PeaceRows {
+    let sweep = PeaceSweep.new()
+    let past = facts.sweep.Past.starting(peace_tables(scenes[0]))
+    for scene in scenes {
+        past.becomes(scene.hour, scenes[0].hour, peace_tables(scene))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(scene.hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+    sweep.found()
+}
+/// Each row as people read it: its key, what was won, what was lost, the balance.
+priv fn shown(entry: TransfersEntry, hour: i32) -> Vec<(str, i64, i64, i64)> {
+    let answer = territory_transfers(record.file.RunHour { run: 0, hour }, entry)
+    [(territory_transfer_key(answer, row), answer.figures[TRANSFERS_GAINED].units[row], answer.figures[TRANSFERS_LOST].units[row], answer.figures[TRANSFERS_NET].units[row]) for row in 0..answer.keys.len()]
+}
+
+test "what changed hands counts from the hour in which the recorder wrote it" {
+    let found = found_in([Peace { hour: 100, rows: 0 }, Peace { hour: 200, rows: 1 }, Peace { hour: 300, rows: 2 }], 400)
+    assert facts.sweep.Lasting.is_sound(found, 100, 400) && found.short is .None
+    let entry = TransfersEntry.first(100, .Some(found))
+    assert shown(entry, 199).is_empty()
+    assert shown(entry, 200) == [("GER#5", 0i64, 1i64, -1i64), ("ITA#6", 1, 0, 1)]
+    assert shown(entry, 350) == [("GER#5", 1i64, 1i64, 0i64), ("ITA#6", 1, 1, 0)]
+    let early = territory_transfers(record.file.RunHour { run: 0, hour: 250 }, entry)
+    assert early.held == (record.hour.Held { from: 200, until: 300 })
+    assert early.figure(TRANSFERS_VICTORY_POINTS, 0).exact() is .Some(_)
+    // The second state came without its points.
+    assert territory_transfers(record.file.RunHour { run: 0, hour: 300 }, entry).figure(TRANSFERS_VICTORY_POINTS, 0).is_absent()
+}
+
+test "after hours that nobody recorded, or could tell, all counts are lower bounds" {
+    let found = found_in([Peace { hour: 100, rows: 0 }, Peace { hour: 150, rows: 0, readable: false }, Peace { hour: 151, rows: 0 }, Peace { hour: 200, rows: 1 }], 210)
+    assert found.short == .Some(150)
+    let entry = TransfersEntry.first(100, .Some(found))
+    let answer = territory_transfers(record.file.RunHour { run: 0, hour: 205 }, entry)
+    assert answer.figure(TRANSFERS_GAINED, 1) is .Part { bound, .. } && bound == .AtLeast
+    assert answer.figure(TRANSFERS_NET, 1).is_absent()
+
+    let whole = found_in([Peace { hour: 100, rows: 0 }, Peace { hour: 200, rows: 1 }], 210)
+    let later = found_in([Peace { hour: 290, rows: 1 }, Peace { hour: 300, rows: 2 }], 400)
+    for (from, is_short) in [(211, false), (295, true)] {
+        let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 210 }, from, whole: true, joined: from == 211, seam: .Some(facts.kit.Seam { last: 210, first: from, handed: 210 }) }
+        let next = TransfersEntry.first(100, .Some(whole)).handed_on(over, .Some(later))
+        let there = territory_transfers(record.file.RunHour { run: 1, hour: 320 }, next)
+        // A row that both runs have counts once.
+        assert there.figures[TRANSFERS_GAINED].units == [1i64, 1] && there.figures[TRANSFERS_LOST].units == [1i64, 1]
+        assert (there.figures[TRANSFERS_GAINED].said[0] != 0) == is_short
+    }
+}

@@ -1,0 +1,215 @@
+/// Which law stands in an occupied state, and what its garrison needs and has. Both rest on tables of their own, and each says for itself
+/// when it cannot be told.
+namespace facts.wars
+
+/// Who occupies whom in which state, by slot.
+@derive(Copy, Eq, Hash)
+struct Occupation { by: u32, of: u32, state: u32 }
+priv const NOT_PLACED: str = "This state's occupation law is not known because its controller or occupied country is not known"
+priv const NOT_UTF8: str = "This occupation law's name could not be read from the recording"
+priv const NO_SETTINGS: str = "The occupier's occupation settings are missing"
+
+priv const OWN_LAW: facts.kit.Field = OCCUPIED_FIELDS[10]
+priv const HAS_DEFAULT: facts.kit.Field = OCCUPIED_FIELDS[11]
+priv const DEFAULT_LAW: facts.kit.Field = OCCUPIED_FIELDS[12]
+priv const GROUP_LAWS: facts.kit.Field = OCCUPIED_FIELDS[13]
+priv const FALLBACK_LAW: facts.kit.Field = OCCUPIED_FIELDS[14]
+priv const GARRISON_OF: facts.kit.Field = OCCUPIED_FIELDS[15]
+priv const REQUIRED: facts.kit.Field = OCCUPIED_FIELDS[16]
+priv const GARRISON: facts.kit.Field = OCCUPIED_FIELDS[17]
+priv const STRENGTH_OF_GARRISON: facts.kit.Field = OCCUPIED_FIELDS[18]
+priv const STRENGTH_REASON: facts.kit.Field = OCCUPIED_FIELDS[19]
+priv const ASSIGNED_TO: facts.kit.Field = OCCUPIED_FIELDS[20]
+priv const ASSIGNED: facts.kit.Field = OCCUPIED_FIELDS[21]
+priv const IS_RULING: facts.kit.Field = OCCUPIED_FIELDS[22]
+priv const PARTY_GROUP: facts.kit.Field = OCCUPIED_FIELDS[23]
+
+/// A law by the word of the game, or why it is not known: one of the two is empty.
+@derive(Eq)
+priv struct LawWord { law: str, why: str }
+priv fn law_word(bytes: [u8]) -> LawWord { if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { LawWord { law: text.to_owned(), why: "" } } else { LawWord { law: "", why: NOT_UTF8 } } }
+priv fn law_unknown(why: str) -> LawWord { LawWord { law: "", why: why.clone() } }
+/// What an occupier has set. `default`: empty for none. `failure`: why the laws for single countries are not known, or nothing. `groups`: by
+/// the slot of the occupied country, its law, which is empty where the occupier chose none.
+priv struct Settings { fallback: LawWord, default: LawWord, failure: str, groups: Map<u32, LawWord> }
+
+/// What laws are looked up in. `own`: the row of a state that has a law of its own. `of`: by the occupier's slot its rows of settings, whose
+/// lists are only unpacked for those that occupy something. `governments`: by slot the group of the ruling party.
+struct Laws { own: Map<Occupation, u32>, of: Map<u32, Vec<u32>>, read: Map<u32, u64>, settings: Vec<Settings>, governments: Vec<Map<u32, str>> }
+fn Laws.at(tables: facts.kit.Tables) -> Laws {
+    let laws = Laws { own: Map.new(), of: Map.new(), read: Map.new(), settings: [], governments: [] }
+    let own: view facts.kit.TableAt = tables.at(facts.kit.STATE_OCCUPATION_LAWS)
+    for row in own.rows() {
+        let key = own.key(row)
+        if linked_slot(tables, .Some((key.high & 0xffff_ffff).to_i64())) is .Some(by) && linked_slot(tables, .Some((key.low >> 32).to_i64())) is .Some(of) { laws.own.insert(Occupation { by, of, state: key.low.to_u32() }, row) }
+    }
+    let settings: view facts.kit.TableAt = tables.at(facts.kit.OCCUPATION_SETTINGS)
+    for row in settings.rows() { if linked_slot(tables, .Some(settings.key(row).low.to_i64())) is .Some(slot) { laws.of.push_entry(slot, row) } }
+    laws
+}
+/// The place of what an occupier has set, unpacked when it is asked for the first time. Nothing for one that has set nothing.
+priv fn Laws.settings_of(mut laws: Laws, tables: facts.kit.Tables, slot: u32) -> Option<u64> {
+    if laws.read.get_cloned(slot) is .Some(place) { return .Some(place) }
+    let rows = laws.of.get_cloned(slot)?
+    let table: view facts.kit.TableAt = tables.at(facts.kit.OCCUPATION_SETTINGS)
+    let settings = read_settings(tables, table, rows[0])
+    if rows.len() > 1 { settings.failure = "This country's occupation settings were recorded twice, so which applies is not known" }
+    laws.read.insert(slot, laws.settings.len())
+    laws.settings.push(settings)
+    .Some(laws.settings.len() - 1)
+}
+priv fn read_settings(tables: facts.kit.Tables, table: facts.kit.TableAt, row: u32) -> Settings {
+    let settings = Settings { fallback: law_unknown("The default occupation law was not recorded"), default: law_unknown(""), failure: "", groups: Map.new() }
+    if table.recorded(FALLBACK_LAW, row) && table.bytes(FALLBACK_LAW, row) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(told) { settings.fallback = if told is .Some(law) { law_word(law) } else { law_unknown("The default occupation law could not be read") } }
+    }
+    if table.number(HAS_DEFAULT, row) == .Some(1) { settings.default = law_word(table.bytes(DEFAULT_LAW, row) ?? []) }
+    settings.failure = "The law set for this occupied country is not recorded"
+    if !table.recorded(GROUP_LAWS, row) { return settings }
+    let .Some(bytes) = table.bytes(GROUP_LAWS, row) else { return settings }
+    let at: u64 = 0
+    let read: Result<Option<Vec<record.tables.domains.politics.OccupationGroupLaw>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let .Ok(told) = read else { return settings }
+    let .Some(groups) = told else { settings.failure = "The occupation laws for this country could not be read"; return settings }
+    settings.failure = ""
+    for group in groups {
+        let .Some(of) = linked_slot(tables, .Some(group.occupied.to_i64())) else { settings.failure = "The occupation laws name a country that is not known"; continue }
+        if settings.groups.contains(of) { settings.failure = "The occupation laws name one country twice, so which applies is not known" }
+        settings.groups.insert(of, if group.law is .Some(law) { law_word(law) } else { law_unknown("") })
+    }
+    settings
+}
+
+/// The four ids of a law: its word, why it is not known, or `ASKS_CONTENT`. In that case the occupier's default law follows, which its
+/// government may not be allowed to have, then the group of its ruling party or why that is not known, and the law that stands otherwise.
+priv const ASKS_CONTENT: u64 = 0
+fn Laws.put_law_ids(mut laws: Laws, tables: facts.kit.Tables, who: Option<Occupation>, mut answer: facts.kit.Answer) {
+    let own: view facts.kit.TableAt = tables.at(facts.kit.STATE_OCCUPATION_LAWS)
+    let settings: view facts.kit.TableAt = tables.at(facts.kit.OCCUPATION_SETTINGS)
+    let .Some(at) = who else { put_law(law_unknown(NOT_PLACED), mut answer); return }
+    let place = laws.settings_of(tables, at.by)
+    // Why the law for this country is not known; empty when it is, or when none was set.
+    let failure: str = if !settings.complete() { settings.refusal().why } else if place is .Some(held) { laws.settings[held].failure.clone() } else { NO_SETTINGS }
+    if failure.is_empty() && !laws.settings[place ?? 0].groups.contains(at.of) { put_law(laws.settings[place ?? 0].fallback, mut answer); return }
+    if !own.complete() { put_law(law_unknown(own.refusal().why), mut answer); return }
+    if laws.own.get_cloned(at) is .Some(row) { put_law(law_word(own.bytes(OWN_LAW, row) ?? []), mut answer); return }
+    if !failure.is_empty() { put_law(law_unknown(failure), mut answer); return }
+    let set: view Settings = laws.settings[place ?? 0]
+    let chosen = set.groups.get_cloned(at.of) ?? law_unknown("")
+    if !chosen.law.is_empty() || !chosen.why.is_empty() { put_law(chosen, mut answer); return }
+    if !set.default.why.is_empty() { put_law(set.default, mut answer); return }
+    if set.default.law.is_empty() { put_law(law_unknown("The occupier set no law for this occupied country and its default law was not recorded"), mut answer); return }
+    let (default, fallback) = (set.default.clone(), set.fallback.clone())
+    answer.ids.push(.Number(ASKS_CONTENT))
+    put_word(default, mut answer)
+    let government = laws.government_of(tables, at.by)
+    let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    if government is .Some(group) { put_word(LawWord { law: group, why: "" }, mut answer) } else if !parties.complete() { put_word(law_unknown(parties.refusal().why), mut answer) } else { answer.ids.push(.Nothing) }
+    put_word(fallback, mut answer)
+}
+priv fn put_word(law: LawWord, mut answer: facts.kit.Answer) {
+    let id: facts.kit.NameId = if law.why.is_empty() { answer.word(law.law) } else { why_not(mut answer, law.why) }
+    answer.ids.push(id)
+}
+priv fn put_law(law: LawWord, mut answer: facts.kit.Answer) {
+    put_word(law, mut answer)
+    for _ in 0..3u64 { answer.ids.push(.Nothing) }
+}
+/// The parties are gone through once, and only when a default law makes somebody ask.
+priv fn Laws.government_of(mut laws: Laws, tables: facts.kit.Tables, slot: u32) -> Option<str> {
+    if laws.governments.is_empty() {
+        let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+        let governments: Map<u32, str> = Map.new()
+        for row in parties.rows() {
+            if (parties.number(IS_RULING, row) ?? 0) == 0 { continue }
+            let .Some(country) = linked_slot(tables, .Some((parties.key(row).low >> 32).to_i64())) else { continue }
+            let .Some(token) = parties.bytes(PARTY_GROUP, row) else { continue }
+            if (try std.text.from_utf8_slice(token)) is .Ok(group) { governments.insert(country, group.to_owned()) }
+        }
+        laws.governments.push(governments)
+    }
+    laws.governments[0].get_cloned(slot)
+}
+/// The name of the law whose ids stand from `at` on.
+fn law_name(answer: facts.kit.Answer, at: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if !(answer.ids[at] is .Number(_)) { return word_as_law(answer, at) }
+    let law = word_id(answer, at + 1)
+    let government: Option<str> = if answer.ids[at + 2] is .Word(_) { .Some(word_id(answer, at + 2)) } else { .None }
+    match facts.kit.Content.occupation_law(law) {
+        .Err(why) => unnamed(why)
+        .Ok(.None) => unnamed("The occupier's default law is not in the recording's game content")
+        .Ok(.Some(admission)) => match admission.of(government) {
+            .Some(true) => facts.kit.text_of(law)
+            .Some(false) => word_as_law(answer, at + 3)
+            .None => if admission is .Governments(_) {
+                if answer.ids[at + 2] is .Said(said) { name_of_said(answer, said) } else { unnamed("The occupier's default law is admitted by its government, and its ruling party is not recorded at this hour") }
+            } else { unnamed("The occupier's default law applies to this state where its admission rules allow it, and those name conditions other than the recorded DLC set and the occupier's government, which are not evaluated here") }
+        }
+    }
+}
+priv fn word_as_law(answer: facts.kit.Answer, at: u64) -> value.Value<value.Text> needs { facts.kit.Content } { if answer.ids[at] is .Said(said) { name_of_said(answer, said) } else { facts.kit.text_of(word_id(answer, at)) } }
+
+/// The garrisons of the hour, by who occupies whom: the row of each, and how much manpower was assigned. `unplaced`: states to which a
+/// country sent manpower that nobody can place.
+struct Garrisons { rows: Map<Occupation, u32>, assigned: Map<Occupation, i64>, unplaced: Set<u32> }
+fn Garrisons.at(tables: facts.kit.Tables) -> Garrisons {
+    let garrisons = Garrisons { rows: Map.new(), assigned: Map.new(), unplaced: Set.new() }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.STATE_GARRISONS)
+    for row in table.rows() {
+        let key = table.key(row)
+        if linked_slot(tables, .Some((key.low >> 32).to_i64())) is .Some(by) && linked_slot(tables, table.number(GARRISON_OF, row)) is .Some(of) { garrisons.rows.insert(Occupation { by, of, state: key.low.to_u32() }, row) }
+    }
+    let sent: view facts.kit.TableAt = tables.at(facts.kit.STATE_ASSIGNED_MANPOWER)
+    for row in sent.rows() {
+        let key = sent.key(row)
+        let state = (key.low >> 32).to_u32()
+        if linked_slot(tables, .Some((key.high & 0xffff_ffff).to_i64())) is .Some(by) && linked_slot(tables, sent.number(ASSIGNED_TO, row)) is .Some(of) {
+            let who = Occupation { by, of, state }
+            let sum = (garrisons.assigned.get_cloned(who) ?? 0).saturating_add(sent.number(ASSIGNED, row) ?? 0)
+            garrisons.assigned.insert(who, sum)
+        } else { let _ = garrisons.unplaced.insert(state) }
+    }
+    garrisons
+}
+/// The four figures of a garrison: what it needs, how strong it is, the manpower it asks for and the manpower it got.
+fn Garrisons.put_figures(garrisons: Garrisons, tables: facts.kit.Tables, who: Option<Occupation>, mut answer: facts.kit.Answer) {
+    garrisons.put_needs(tables, who, mut answer)
+    let sent: view facts.kit.TableAt = tables.at(facts.kit.STATE_ASSIGNED_MANPOWER)
+    let assigned: facts.kit.Figure = if !sent.complete() { facts.kit.Figure.missing(sent.refusal().why) } else if who is .Some(at) {
+        if garrisons.unplaced.contains(at.state) { facts.kit.Figure.missing("Some assigned manpower names a country that is not known") } else { .Known(garrisons.assigned.get_cloned(at) ?? 0) }
+    } else { facts.kit.Figure.missing(NOT_PLACED) }
+    answer.push(OCCUPIED_ASSIGNED_MANPOWER, assigned)
+}
+priv fn Garrisons.put_needs(garrisons: Garrisons, tables: facts.kit.Tables, who: Option<Occupation>, mut answer: facts.kit.Answer) {
+    let columns = [OCCUPIED_GARRISON, OCCUPIED_GARRISON_STRENGTH, OCCUPIED_REQUIRED_MANPOWER]
+    let table: view facts.kit.TableAt = tables.at(facts.kit.STATE_GARRISONS)
+    let why: str = if !table.complete() { table.refusal().why } else if who is .None { NOT_PLACED } else { "" }
+    if !why.is_empty() {
+        for column in columns { answer.push(column, facts.kit.Figure.missing(why)) }
+        return
+    }
+    let found: Option<u32> = if who is .Some(at) { garrisons.rows.get_cloned(at) } else { .None }
+    let .Some(row) = found else {
+        for column in columns { answer.push(column, .None { remark: .NotApplicable, why: "The game keeps no garrison for this state at this hour" }) }
+        return
+    }
+    put_percent(OCCUPIED_GARRISON, table.number(GARRISON, row), GARRISON_UNREAD, mut answer)
+    answer.push(OCCUPIED_GARRISON_STRENGTH, garrison_strength(tables, table.key(row).low))
+    put_percent(OCCUPIED_REQUIRED_MANPOWER, table.number(REQUIRED, row), GARRISON_UNREAD, mut answer)
+}
+priv const GARRISON_UNREAD: str = "The state's garrison figure was not recorded at this hour"
+/// `key`: the country and the state of the garrison, by which its strength is recorded too.
+fn garrison_strength(tables: facts.kit.Tables, key: u64) -> facts.kit.Figure {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.GARRISON_STRENGTHS)
+    if !table.complete() { return facts.kit.Figure.missing(table.refusal().why) }
+    let .Some(row) = table.find(0, key) else { return facts.kit.Figure.missing("The recording holds no garrison strength for this state at this hour") }
+    let strength: Option<i64> = if table.recorded(STRENGTH_OF_GARRISON, row) { table.number(STRENGTH_OF_GARRISON, row) } else { .None }
+    if strength is .Some(share) && (table.number(STRENGTH_REASON, row) ?? 0) == 0 {
+        // The recorder keeps shares of one, people read percent.
+        if (try share.checked_mul(100)) is .Ok(units) { return .Known(units) }
+        return facts.kit.Figure.missing("The garrison's strength was not recorded at this hour")
+    }
+    facts.kit.Figure.missing("Garrison strength needs the garrison's equipment and manpower, which were not recorded in full")
+}

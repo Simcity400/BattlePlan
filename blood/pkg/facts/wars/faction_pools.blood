@@ -1,0 +1,345 @@
+/// `wars.faction-pools`: the manpower, resources, research and doctrines that the members of a faction put together. Each pool is read by
+/// itself: one whose table is not whole says so in a row of its own, and the others stay.
+namespace facts.wars
+
+pub fn faction_pools_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, POOL_FIELDS)
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+priv const GIVER: facts.kit.Field = POOL_FIELDS[0]
+priv const GIVEN: facts.kit.Field = POOL_FIELDS[1]
+priv const RESOURCE_WORD: facts.kit.Field = POOL_FIELDS[2]
+priv const RESOURCE_AMOUNT: facts.kit.Field = POOL_FIELDS[3]
+priv const HAS_MANPOWER: facts.kit.Field = POOL_FIELDS[4]
+priv const HAS_RESEARCH: facts.kit.Field = POOL_FIELDS[5]
+priv const DEFINED_WORD: facts.kit.Field = POOL_FIELDS[6]
+priv const SCIENTIST_BASE: facts.kit.Field = POOL_FIELDS[7]
+priv const RESEARCHERS: facts.kit.Field = POOL_FIELDS[8]
+priv const DOCTRINE_WORD: facts.kit.Field = POOL_FIELDS[9]
+priv const RESERVED_TAG: facts.kit.Field = POOL_FIELDS[10]
+
+/// What a row of a pool is: the whole pool, or what one member, resource or doctrine adds to it.
+@derive(Copy, Eq, Ord)
+pub enum PoolPart { Manpower, ManpowerOf(u32), Resource(u32), Research, ResearchOf(u32), Doctrine(u32) }
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum PoolTable { Manpower, Resources, Research, Unlocks, Doctrine }
+/// `Unread`: a row that belongs to no faction and says why a table could not be told.
+///
+///     if facts.wars.pool_row(answer.keys[row]) is .Of { faction, part } { .. }
+@derive(Copy, Eq)
+pub enum PoolRow { Of { faction: u64, part: PoolPart }, Unread(PoolTable) }
+
+/// The kinds of rows, in the order in which those of one faction stand.
+priv const WHOLE_MANPOWER: u64 = 0
+priv const OF_MEMBER: u64 = 1
+priv const OF_RESOURCE: u64 = 2
+priv const WHOLE_RESEARCH: u64 = 3
+priv const OF_RESEARCHER: u64 = 4
+priv const OF_DOCTRINE: u64 = 5
+/// The upper half of the keys of tables that could not be told: they come after all factions.
+priv const UNREAD: u64 = std.u64.MAX
+priv fn pool_key(faction: u64, kind: u64, ordinal: u32) -> facts.kit.RowKey { facts.kit.RowKey { high: faction, low: (kind << 32) | ordinal.to_u64() } }
+priv fn unread_key(table: PoolTable) -> facts.kit.RowKey { facts.kit.RowKey { high: UNREAD, low: std.arena.Ordinal.index(table) } }
+/// Two shifts, free in a loop.
+pub fn pool_row(key: facts.kit.RowKey) -> PoolRow {
+    if key.high == UNREAD { return .Unread(std.arena.Ordinal.of(key.low)) }
+    let ordinal = key.low.to_u32()
+    let part: PoolPart = match key.low >> 32 {
+        WHOLE_MANPOWER => .Manpower
+        OF_MEMBER => .ManpowerOf(ordinal)
+        OF_RESOURCE => .Resource(ordinal)
+        WHOLE_RESEARCH => .Research
+        OF_RESEARCHER => .ResearchOf(ordinal)
+        _ => .Doctrine(ordinal)
+    }
+    .Of { faction: key.high, part }
+}
+
+/// The figures: persons, and an amount in hundred thousandths. Texts: the faction, the pool, the name and the tag.
+pub const POOLS_MANPOWER: u64 = 0
+pub const POOLS_AMOUNT: u64 = 1
+pub const POOLS_FACTION: u64 = 0
+pub const POOLS_POOL: u64 = 1
+pub const POOLS_NAME: u64 = 2
+pub const POOLS_TAG: u64 = 3
+priv const POOL_SPOTS: facts.shared.CountrySpots = facts.shared.CountrySpots { name: .Some(POOLS_NAME), tag: .Some(POOLS_TAG), paint: .Some(0), art: .Some(0) }
+
+priv const LOCKED: str = "This faction has not unlocked its manpower pool at this hour"
+priv const RESEARCH_LOCKED: str = "This faction has not unlocked its research sharing pool at this hour"
+priv const NO_RESEARCH_ROW: str = "Faction research sharing was not recorded at this hour"
+priv const NO_RESERVED: str = "Country zero has no unique reserved name"
+priv const NO_DOCTRINE_SPELLING: str = "This doctrine's name was not recorded"
+
+/// A row on its way into the answer. `who`: a slot, a resource or a word of the game, or why there is none. The figures as
+/// `Answer.push_said` takes them.
+@derive(Copy)
+priv struct PoolLine { key: facts.kit.RowKey, who: facts.kit.NameId, manpower: (i64, u16), amount: (i64, u16) }
+priv const EMPTY: (i64, u16) = (0, facts.kit.NOTHING)
+priv fn no_figure(mut answer: facts.kit.Answer, remark: facts.kit.Remark, why: str) -> (i64, u16) { (0, answer.say(remark, value.Reason.of(why))) }
+priv fn figure_or(mut answer: facts.kit.Answer, raw: Option<i64>, why: str) -> (i64, u16) { if raw is .Some(units) { (units, 0) } else { no_figure(mut answer, .NotRecorded, why) } }
+
+/// By faction and part, and last the rows of tables that could not be told. In a frame: about as many rows as members and resources of all
+/// factions together, some hundreds.
+pub fn faction_pools(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [0, 5])
+    let lines: Vec<PoolLine> = []
+    let unlocks: view facts.kit.TableAt = tables.at(facts.kit.FACTION_UNLOCKS)
+    if !unlocks.complete() {
+        let why = no_figure(mut answer,.NotRecorded, unlocks.stand.refused("Faction pool unlocks are").why)
+        lines.push(PoolLine { key: unread_key(.Unlocks), who: .Nothing, manpower: why, amount: why })
+    }
+    put_manpower(tables, desk, mut lines, mut answer)
+    put_resources(tables, desk, mut lines, mut answer)
+    put_research(tables, desk, mut lines, mut answer)
+    put_doctrines(tables, mut lines, mut answer)
+    lines.sort_by_key { line => line.key }
+    for line in lines {
+        answer.keys.push(line.key)
+        // What the names are made from: the faction, what kind of row it is, and who.
+        answer.ids.push(if line.key.high == UNREAD { .Nothing } else { .Number(line.key.high) })
+        answer.ids.push(.Number(if line.key.high == UNREAD { line.key.low } else { line.key.low >> 32 }))
+        answer.ids.push(line.who)
+        answer.push_said(POOLS_MANPOWER, line.manpower.0, line.manpower.1)
+        answer.push_said(POOLS_AMOUNT, line.amount.0, line.amount.1)
+    }
+    answer
+}
+priv const POOL_IDS: u64 = 3
+
+/// Which factions have unlocked a pool; empty when that table is not whole. By faction.
+priv fn unlocked(tables: facts.kit.Tables, field: facts.kit.Field) -> std.BTreeMap<u64, bool> {
+    let unlocks: view facts.kit.TableAt = tables.at(facts.kit.FACTION_UNLOCKS)
+    let open: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    if unlocks.complete() { for row in unlocks.rows() { open.insert(unlocks.key(row).low, (unlocks.number(field, row) ?? 0) != 0) } }
+    open
+}
+/// The faction and the place in its list that a row of a pool is about.
+fn place_in_pool(key: record.file.Key) -> (u64, u32) { ((key.high << 32) | (key.low >> 32), key.low.to_u32()) }
+
+priv fn put_manpower(tables: facts.kit.Tables, desk: facts.shared.Desk, mut lines: Vec<PoolLine>, mut answer: facts.kit.Answer) {
+    let manpower: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MANPOWER)
+    if !manpower.complete() {
+        let why = no_figure(mut answer,.NotRecorded, manpower.stand.refused("Faction manpower pool is").why)
+        lines.push(PoolLine { key: unread_key(.Manpower), who: .Nothing, manpower: why, amount: why })
+        return
+    }
+    let open = unlocked(tables, HAS_MANPOWER)
+    let sums: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    open.for_each { faction, _ => sums.insert(faction, 0) }
+    for row in manpower.rows() {
+        let (faction, ordinal) = place_in_pool(manpower.key(row))
+        let given = manpower.number(GIVEN, row)
+        let sum = (sums.get_cloned(faction) ?? 0).saturating_add(given ?? 0)
+        sums.insert(faction, sum)
+        if open.get_cloned(faction) == .Some(false) { continue }
+        let country = small(manpower.number(GIVER, row))
+        let who: facts.kit.NameId = if country is .Some(number) { member_id(tables, desk, number, mut answer) } else { why_not(mut answer, "This contributor was not recorded at this hour") }
+        let figure = figure_or(mut answer,given, "This contribution was not recorded at this hour")
+        lines.push(PoolLine { key: pool_key(faction, OF_MEMBER, ordinal), who, manpower: figure, amount: EMPTY })
+    }
+    let locked = no_figure(mut answer,.NotApplicable, LOCKED)
+    sums.for_each { faction, sum =>
+        lines.push(PoolLine { key: pool_key(faction, WHOLE_MANPOWER, 0), who: .Nothing, manpower: if open.get_cloned(faction) == .Some(false) { locked } else { (sum, 0) }, amount: EMPTY })
+    }
+}
+/// The slot of a member, or the tag that the game keeps for country 0, or why neither is known.
+priv fn member_id(tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32, mut answer: facts.kit.Answer) -> facts.kit.NameId {
+    if country == 0 {
+        let reserved: view facts.kit.TableAt = tables.at(facts.kit.RESERVED_COUNTRY_NAMING)
+        if !reserved.complete() { return why_not(mut answer, reserved.refusal().why) }
+        let rows = reserved.rows()
+        if rows.len() != 1 { return why_not(mut answer, NO_RESERVED) }
+        let bytes = reserved.bytes(RESERVED_TAG, rows[0]) ?? []
+        if bytes.is_empty() { return why_not(mut answer, NO_RESERVED) }
+        let .Ok(tag) = try std.text.from_utf8_slice(bytes) else { return why_not(mut answer, "The reserved country's name could not be read from the recording") }
+        return answer.word(tag)
+    }
+    if desk.holding().refused is .Some(missing) { return why_not(mut answer, missing.why) }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !links.complete() { return why_not(mut answer, links.refusal().why) }
+    let .Some(slot) = facts.kit.slot_of(links, country) else { return why_not(mut answer, "This country is not known at this hour") }
+    if is_told(desk, slot) { .Number(slot.to_u64()) } else { why_not(mut answer, "This country was not held at this hour") }
+}
+
+priv fn put_resources(tables: facts.kit.Tables, desk: facts.shared.Desk, mut lines: Vec<PoolLine>, mut answer: facts.kit.Answer) {
+    let resources: view facts.kit.TableAt = tables.at(facts.kit.FACTION_RESOURCES)
+    if !resources.complete() {
+        let why = no_figure(mut answer,.NotRecorded, resources.stand.refused("Faction resources pool is").why)
+        lines.push(PoolLine { key: unread_key(.Resources), who: .Nothing, manpower: EMPTY, amount: why })
+        return
+    }
+    for row in resources.rows() {
+        let (faction, ordinal) = place_in_pool(resources.key(row))
+        let raw = resources.number(RESOURCE_AMOUNT, row)
+        // The first place stands for no resource.
+        if ordinal == 0 && raw == .Some(0) { continue }
+        let who = resource_id(tables, desk, ordinal, resources.number(RESOURCE_WORD, row), mut answer)
+        let figure = figure_or(mut answer,raw, "This pooled amount was not recorded at this hour")
+        lines.push(PoolLine { key: pool_key(faction, OF_RESOURCE, ordinal), who, manpower: EMPTY, amount: figure })
+    }
+}
+priv fn resource_id(tables: facts.kit.Tables, desk: facts.shared.Desk, ordinal: u32, word: Option<i64>, mut answer: facts.kit.Answer) -> facts.kit.NameId {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.RESOURCE_DEFINITIONS)
+    if !definitions.complete() { return why_not(mut answer, definitions.refusal().why) }
+    let .Some(row) = definitions.find(0, ordinal.to_u64()) else { return why_not(mut answer, "This resource's definition was not recorded at this hour") }
+    if word is .None || definitions.number(DEFINED_WORD, row) != word { return why_not(mut answer, "This resource does not match its recorded definition") }
+    if desk.resources().find(ordinal) is .Some(_) { .Number(ordinal.to_u64()) } else { why_not(mut answer, desk.resources().missing_why()) }
+}
+
+priv fn put_research(tables: facts.kit.Tables, desk: facts.shared.Desk, mut lines: Vec<PoolLine>, mut answer: facts.kit.Answer) {
+    let research: view facts.kit.TableAt = tables.at(facts.kit.FACTION_RESEARCH)
+    if !research.complete() {
+        let why = no_figure(mut answer,.NotRecorded, research.stand.refused("Faction research pool is").why)
+        lines.push(PoolLine { key: unread_key(.Research), who: .Nothing, manpower: EMPTY, amount: why })
+        return
+    }
+    let open = unlocked(tables, HAS_RESEARCH)
+    // By faction the row that tells of all of it, if there is one.
+    let headers: std.BTreeMap<u64, Option<u32>> = std.BTreeMap.new()
+    open.for_each { faction, _ => headers.insert(faction, .None) }
+    for row in research.rows() {
+        let (faction, ordinal) = place_in_pool(research.key(row))
+        if ordinal == 0 { headers.insert(faction, .Some(row)) }
+    }
+    let pools: Vec<(u64, Option<u32>)> = []
+    headers.for_each { faction, row => pools.push((faction, row)) }
+    for (faction, header) in pools {
+        let key = pool_key(faction, WHOLE_RESEARCH, 0)
+        if open.get_cloned(faction) == .Some(false) {
+            let why = no_figure(mut answer,.NotApplicable, RESEARCH_LOCKED)
+            lines.push(PoolLine { key, who: .Nothing, manpower: EMPTY, amount: why })
+            continue
+        }
+        let .Some(row) = header else {
+            let why = no_figure(mut answer,.NotRecorded, NO_RESEARCH_ROW)
+            lines.push(PoolLine { key, who: .Nothing, manpower: EMPTY, amount: why })
+            continue
+        }
+        let base = figure_or(mut answer,research.number(SCIENTIST_BASE, row), "This faction's scientist base was not recorded at this hour")
+        lines.push(PoolLine { key, who: .Nothing, manpower: EMPTY, amount: base })
+        let .Some(bytes) = research.bytes(RESEARCHERS, row) else { continue }
+        let .Some(countries) = numbers_of(bytes) else {
+            let who = why_not(mut answer, "The research sharing members could not be read from the recording")
+            lines.push(PoolLine { key: pool_key(faction, OF_RESEARCHER, 0), who, manpower: EMPTY, amount: EMPTY })
+            continue
+        }
+        for place in 0..countries.len() {
+            let who = member_id(tables, desk, countries[place], mut answer)
+            lines.push(PoolLine { key: pool_key(faction, OF_RESEARCHER, place.to_u32()), who, manpower: EMPTY, amount: EMPTY })
+        }
+    }
+}
+
+priv fn put_doctrines(tables: facts.kit.Tables, mut lines: Vec<PoolLine>, mut answer: facts.kit.Answer) {
+    let doctrines: view facts.kit.TableAt = tables.at(facts.kit.FACTION_DOCTRINE)
+    if !doctrines.complete() {
+        let why = no_figure(mut answer,.NotRecorded, doctrines.stand.refused("Faction doctrine pool is").why)
+        lines.push(PoolLine { key: unread_key(.Doctrine), who: .Nothing, manpower: EMPTY, amount: why })
+        return
+    }
+    for row in doctrines.rows() {
+        let (faction, ordinal) = place_in_pool(doctrines.key(row))
+        let word = small(doctrines.number(DOCTRINE_WORD, row))
+        let who: facts.kit.NameId = if word is .Some(number) { .Number(number.to_u64()) } else { why_not(mut answer, NO_DOCTRINE_SPELLING) }
+        lines.push(PoolLine { key: pool_key(faction, OF_DOCTRINE, ordinal), who, manpower: EMPTY, amount: EMPTY })
+    }
+}
+
+/// By `PoolTable`: the pool that a table which could not be told belongs to.
+priv const UNREAD_POOLS: [str; 5] = ["manpower", "resources", "research", "manpower", "doctrine"]
+/// By the kinds of rows.
+priv const KIND_POOLS: [str; 6] = ["manpower", "manpower", "resources", "research", "research", "doctrine"]
+pub fn faction_pool_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(4, 1, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * POOL_IDS
+        let kind = number_id(answer, at + 1)
+        if answer.ids[at] is .Number(faction) {
+            names.texts[POOLS_FACTION].push(.Some(facts.shared.plain_text(facts.shared.faction_key(faction))))
+            names.texts[POOLS_POOL].push(.Some(facts.shared.plain_text(KIND_POOLS[kind])))
+        } else {
+            names.texts[POOLS_FACTION].push(.None)
+            names.texts[POOLS_POOL].push(.Some(facts.shared.plain_text(UNREAD_POOLS[kind])))
+        }
+        let is_member = kind == OF_MEMBER || kind == OF_RESEARCHER
+        match answer.ids[at + 2] {
+            .Nothing => put_no_name(POOL_SPOTS, mut names)
+            .Said(said) => {
+                let why = name_of_said(answer, said)
+                put_pool_name(why, .None, if is_member { .Some(why.clone()) } else { .None }, mut names)
+            }
+            .Word(word) => put_reserved(answer.words[word.to_u64()].clone(), mut names)
+            .Number(number) => if is_member { facts.shared.name_country(desk, .Some(number.to_u32()), answer.at.hour, POOL_SPOTS, mut names) } else if kind == OF_RESOURCE {
+                if desk.resources().find(number.to_u32()) is .Some(resource) { put_pool_name(resource.name(), resource.art(), .None, mut names) } else { put_no_name(POOL_SPOTS, mut names) }
+            } else { put_doctrine(tables, number.to_u32(), mut names) }
+        }
+    }
+    names.held = names.held.and(desk.held([.Resources, .Words]))
+    names
+}
+/// Resources have a place among the colours for series, which `Names.paints` cannot say yet (`needs` of F9: `facts.kit.PartPaint`).
+priv fn put_pool_name(name: value.Value<value.Text>, art: Option<facts.kit.Art>, tag: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
+    names.texts[POOLS_NAME].push(.Some(name.clone()))
+    names.texts[POOLS_TAG].push(tag.clone())
+    names.paints[0].push(.None)
+    names.arts[0].push(art.clone())
+}
+/// The country that the game keeps for nobody is called by its tag's text, or by its tag.
+priv fn put_reserved(tag: str, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let own: Option<str> = if facts.kit.Content.text(tag) is .Text(text) { .Some(text) } else { .Some(tag.clone()) }
+    let name = if facts.kit.Content.withheld(tag) is .Some(_) { facts.kit.text_of(tag) } else { value.text_or(own, value.Reason.of(NO_RESERVED)) }
+    put_pool_name(name, .Some(facts.shared.flag([tag], tag)), .Some(facts.shared.plain_text(tag)), mut names)
+}
+priv fn put_doctrine(tables: facts.kit.Tables, word: u32, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let told = facts.shared.spelling(tables, word)
+    let spelling: str = match told {
+        .Err(why) => { put_pool_name(unnamed(why), .None, .None, mut names); return }
+        .Ok(.None) => { put_pool_name(unnamed(NO_DOCTRINE_SPELLING), .None, .None, mut names); return }
+        .Ok(.Some(own)) => own.clone()
+    }
+    let art: Option<facts.kit.Art> = .None
+    let name = match facts.kit.Content.doctrine_folder(spelling) {
+        .Ok(.Some(folder)) => {
+            let own = match folder.name_key {
+                .Ok(.Some(key)) => facts.kit.text_of(key)
+                .Ok(.None) => facts.kit.text_of(spelling)
+                .Err(why) => unnamed(why)
+            }
+            if folder.icon is .Ok(.Some(sprite)) {
+                let short: str = if own.measured() is .Some(text) { text.text().to_owned() } else { spelling.clone() }
+                art = .Some(facts.kit.Art.sprite(sprite, short))
+            }
+            own
+        }
+        .Ok(.None) => facts.kit.text_of(spelling)
+        .Err(why) => if why == facts.rules.NOT_OPENED { facts.kit.text_of(spelling) } else { unnamed(why) }
+    }
+    put_pool_name(without_script(name, "Doctrine $spelling"), art, .None, mut names)
+}
+/// A text with something in it that the game works out for whoever looks is no name.
+fn without_script(name: value.Value<value.Text>, what: str) -> value.Value<value.Text> {
+    let .Some(text) = name.measured() else { return name.clone() }
+    let shown = text.text().to_owned()
+    let .Some(open) = (try shown.find("[")).ok() else { return name.clone() }
+    let rest: view str = shown[open..]
+    let end = if (try rest.find("]")).ok() is .Some(close) { close + 1 } else { rest.len() }
+    unnamed("$what holds the scripted expression \"${rest[..end]}\", which the game evaluates for the faction and viewer at the hour")
+}
+
+priv const TABLE_WORDS: [str; 5] = ["manpower", "resources", "research", "unlocks", "doctrine"]
+/// `faction#7/manpower`, `faction#7/manpower#3`, `faction#7/resource#1`, `faction#7/research`, `faction#7/doctrine#0`, `pool/unlocks`.
+pub fn faction_pool_key(key: facts.kit.RowKey) -> str {
+    match pool_row(key) {
+        .Unread(table) => "pool/${TABLE_WORDS[std.arena.Ordinal.index(table)]}"
+        .Of { faction, part } => "${facts.shared.faction_key(faction)}/${match part {
+            .Manpower => "manpower"
+            .ManpowerOf(place) => "manpower#$place"
+            .Resource(place) => "resource#$place"
+            .Research => "research"
+            .ResearchOf(place) => "research#$place"
+            .Doctrine(place) => "doctrine#$place"
+        }}"
+    }
+}

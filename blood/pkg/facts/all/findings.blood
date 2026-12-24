@@ -3,9 +3,11 @@ namespace facts.all
 
 @derive(Copy, Eq)
 pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Casualties, FactionHistory, FactionNames, FactionRules, OwnWars, PeaceRows, WarOverview }
-/// Every finding, for whoever puts them into a recording. Those of wars are not among them while their sweeps are not written: whoever
-/// asked for one would end the program.
-pub const FINDINGS: [Finding; 3] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices]
+/// Every finding, for whoever puts them into a recording.
+pub const FINDINGS: [Finding; 10] = [
+    Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Casualties, Finding.FactionHistory, Finding.FactionNames, Finding.FactionRules, Finding.OwnWars
+    Finding.PeaceRows, Finding.WarOverview
+]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {

@@ -1,0 +1,206 @@
+/// `wars.faction-goals`: what each faction wants, what it has reached and given up, and the goal that it holds as its manifest.
+namespace facts.wars
+
+pub fn faction_goals_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in GOAL_FIELDS]
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+priv const GOAL_TOKEN: facts.kit.Field = GOAL_FIELDS[0]
+priv const GOAL_STATUS: facts.kit.Field = GOAL_FIELDS[1]
+priv const GOAL_PROGRESS: facts.kit.Field = GOAL_FIELDS[2]
+priv const GOAL_MANIFEST: facts.kit.Field = GOAL_FIELDS[3]
+
+/// In which list of the faction a goal stands. `Manifest` is the one goal that the faction holds as its manifest.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum GoalList { Held, Completed, Cancelled, Manifest }
+@derive(Copy, Eq)
+pub struct GoalRow { pub faction: u64, pub list: GoalList, pub ordinal: u32 }
+priv const LISTS: u64 = 4
+priv fn goal_key(faction: u64, list: GoalList, ordinal: u32) -> facts.kit.RowKey { facts.kit.RowKey { high: faction, low: (std.arena.Ordinal.index(list) << 32) | ordinal.to_u64() } }
+/// Two shifts, free in a loop.
+pub fn goal_row(key: facts.kit.RowKey) -> GoalRow { GoalRow { faction: key.high, list: std.arena.Ordinal.of((key.low >> 32) % LISTS), ordinal: key.low.to_u32() } }
+
+/// How far a goal is, or that it is done or given up. The words that the game shows are the text `GOALS_STATE`.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum GoalState { InProgress, Completed, Cancelled, Completing, Cancelling }
+priv const STATE_WORDS: [str; 5] = ["In Progress", "Completed", "Cancelled", "Completing", "Cancelling"]
+
+/// The ids of a row: the faction, the word of the goal or why there is none, and the number of its state or why that is not known.
+priv const GOAL_IDS: u64 = 3
+/// The state of a goal, out of the row's ids, or nothing where it was not recorded; free in a loop.
+pub fn goal_state(answer: facts.kit.Answer, row: u64) -> Option<GoalState> {
+    if answer.ids[row * GOAL_IDS + 2] is .Number(state) && state < STATE_WORDS.len() { .Some(std.arena.Ordinal.of(state)) } else { .None }
+}
+/// The only figure: percent in thousandths. Texts: the faction, the goal, its state, its term and its description; one picture.
+pub const GOALS_PROGRESS: u64 = 0
+pub const GOALS_FACTION: u64 = 0
+pub const GOALS_NAME: u64 = 1
+pub const GOALS_STATE: u64 = 2
+pub const GOALS_TERM: u64 = 3
+pub const GOALS_DESCRIPTION: u64 = 4
+
+/// What the game writes for a goal whose progress it does not measure.
+priv const UNMEASURED: i64 = 92_233_720_124_192
+priv const NO_MEASURE: str = "This goal has no progress measure"
+priv const DONE: str = "A completed goal holds no progress"
+priv const DROPPED: str = "A cancelled goal holds no progress"
+priv const PROGRESS_NOT_RECORDED: str = "The goal's progress was not recorded at this hour"
+priv const STATE_NOT_RECORDED: str = "The goal's state was not recorded at this hour"
+priv const NO_GOAL_TOKEN: str = "The recording names no definition for this goal"
+priv const NO_MANIFEST: str = "The faction holds no manifest"
+priv const MANIFEST_NOT_RECORDED: str = "The faction's manifest was not recorded at this hour"
+
+/// The goals of all factions by faction, list and place, and a row for each manifest. In a frame: some hundred rows.
+pub fn faction_goals(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [3])
+    let goals: view facts.kit.TableAt = tables.at(facts.kit.FACTION_GOAL_ENTRIES)
+    let status: view facts.kit.TableAt = tables.at(facts.kit.FACTION_GOAL_STATUS)
+    if !goals.complete() {
+        answer.missing = .Some(goals.stand.refused("Faction goals are"))
+        return answer
+    }
+    // Both tables are by faction, and a manifest stands behind the faction's goals.
+    let manifests: Vec<u32> = if status.complete() { status.rows() } else { [] }
+    let next: u64 = 0
+    let last: Option<u64> = .None
+    for row in goals.rows() {
+        let key = goals.key(row)
+        let faction = (key.high << 24) | (key.low >> 40)
+        let kind = (key.low >> 32) & 255
+        if kind >= 3 { continue }
+        if last is .Some(before) && before != faction && !status.complete() { put_unread_manifest(status, before, mut answer) }
+        while next < manifests.len() && status.key(manifests[next]).low < faction { put_manifest(status, manifests[next], mut answer); next += 1 }
+        last = .Some(faction)
+        put_goal(goals, row, goal_key(faction, std.arena.Ordinal.of(kind), key.low.to_u32()), mut answer)
+    }
+    if last is .Some(before) && !status.complete() { put_unread_manifest(status, before, mut answer) }
+    while next < manifests.len() { put_manifest(status, manifests[next], mut answer); next += 1 }
+    answer
+}
+priv fn put_goal(goals: facts.kit.TableAt, row: u32, key: facts.kit.RowKey, mut answer: facts.kit.Answer) {
+    let list = goal_row(key).list
+    answer.keys.push(key)
+    answer.ids.push(.Number(key.high))
+    let token: facts.kit.NameId = if small(goals.number(GOAL_TOKEN, row)) is .Some(word) { .Number(word.to_u64()) } else { why_not(mut answer, NO_GOAL_TOKEN) }
+    answer.ids.push(token)
+    let state: facts.kit.NameId = match list {
+        .Completed => .Number(1)
+        .Cancelled => .Number(2)
+        _ => {
+            let recorded = goals.number(GOAL_STATUS, row)
+            if recorded is .Some(number) && number >= 0 && number < STATE_WORDS.len().to_i64() { .Number(number.to_u64()) } else { why_not(mut answer, if recorded is .Some(other) { "State $other is not one this app knows" } else { STATE_NOT_RECORDED }) }
+        }
+    }
+    answer.ids.push(state)
+    let raw = goals.number(GOAL_PROGRESS, row)
+    answer.push(GOALS_PROGRESS, match list {
+        .Completed => .None { remark: .NotApplicable, why: DONE }
+        .Cancelled => .None { remark: .NotApplicable, why: DROPPED }
+        _ => if raw is .Some(units) { if units == UNMEASURED { .None { remark: .NotApplicable, why: NO_MEASURE } } else { .Known(units) } } else { facts.kit.Figure.missing(PROGRESS_NOT_RECORDED) }
+    })
+}
+priv fn put_manifest(status: facts.kit.TableAt, row: u32, mut answer: facts.kit.Answer) {
+    let word = status.number(GOAL_MANIFEST, row)
+    let token: facts.kit.NameId = if word is .Some(_) {
+        if small(word) is .Some(own) { .Number(own.to_u64()) } else { why_not(mut answer, NO_GOAL_TOKEN) }
+    } else if status.recorded(GOAL_MANIFEST, row) { .Said(answer.say(.NotApplicable, value.Reason.of(NO_MANIFEST))) } else { why_not(mut answer, MANIFEST_NOT_RECORDED) }
+    put_manifest_row(status.key(row).low, token, mut answer)
+}
+/// Which manifests there are is not known: each faction that has goals says so.
+priv fn put_unread_manifest(status: facts.kit.TableAt, faction: u64, mut answer: facts.kit.Answer) {
+    let token = why_not(mut answer, status.stand.refused("Faction goal statuses are").why)
+    put_manifest_row(faction, token, mut answer)
+}
+priv fn put_manifest_row(faction: u64, token: facts.kit.NameId, mut answer: facts.kit.Answer) {
+    answer.keys.push(goal_key(faction, .Manifest, 0))
+    answer.ids.push(.Number(faction))
+    answer.ids.push(token)
+    answer.ids.push(.Nothing)
+    answer.push(GOALS_PROGRESS, .Nothing)
+}
+
+/// What the game's files say of a goal. `script`: a description that depends on the state of the world, before it is worked out.
+@derive(Eq)
+priv struct GoalWords { name: value.Value<value.Text>, art: Option<facts.kit.Art>, term: Option<value.Value<value.Text>>, description: Option<value.Value<value.Text>>, spelling: str, script: Option<str> }
+priv fn GoalWords.missing(why: str) -> GoalWords { GoalWords { name: unnamed(why), art: .None, term: .None, description: .None, spelling: "", script: .None } }
+priv fn GoalWords.read(tables: facts.kit.Tables, words: facts.shared.Words, token: u32) -> GoalWords needs { facts.kit.Content } {
+    let told = facts.shared.spelling(tables, token)
+    let spelling: str = match told {
+        .Err(why) => return GoalWords.missing(why)
+        .Ok(.None) => return GoalWords.missing("This goal's name was not recorded")
+        .Ok(.Some(word)) => word.clone()
+    }
+    let goal = GoalWords.missing("This faction goal is not in the recording's game content")
+    match facts.kit.Content.faction_goal_details(spelling, words.spellings()) {
+        .Err(why) => goal.name = unnamed(why)
+        .Ok(.None) => ()
+        .Ok(.Some(details)) => {
+            goal.name = match details.name {
+                .Ok(name) => text_or_nothing(name) ?? unnamed("The goal's definition in the recording's content gives it no name")
+                .Err(why) => unnamed(why)
+            }
+            let (term, called) = (details.term.clone() ?? "", details.term_name.clone() ?? "")
+            goal.term = if !called.is_empty() { text_or_nothing(called) } else if term.is_empty() { .None } else { .Some(unnamed("This goal's term name is not in this recording.")) }
+            match details.description {
+                .Err(why) => goal.description = .Some(unnamed(why))
+                .Ok(.None) => ()
+                .Ok(.Some(text)) => if details.description_scripted { goal.script = .Some(text.clone()) } else { goal.description = text_or_nothing(text) }
+            }
+        }
+    }
+    if facts.kit.Content.faction_goal_icon(spelling) is .Ok(.Some(sprite)) {
+        let short: str = if goal.name.measured() is .Some(name) { name.text().to_owned() } else { spelling.clone() }
+        goal.art = .Some(facts.kit.Art.sprite(sprite, short))
+    }
+    goal.spelling = spelling
+    goal
+}
+/// Factions want the same goals, so each is looked up once. A description that depends on the state of the world is right for its hour only
+/// (`Names.only_now`).
+pub fn faction_goal_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 1)
+    let read: Map<u32, u64> = Map.new()
+    let goals: Vec<GoalWords> = []
+    for place in 0..rows.len() {
+        let at = rows[place].to_u64() * GOAL_IDS
+        let faction = number_id(answer, at)
+        names.texts[GOALS_FACTION].push(.Some(facts.shared.plain_text(facts.shared.faction_key(faction))))
+        names.texts[GOALS_STATE].push(match answer.ids[at + 2] {
+            .Number(state) => .Some(facts.shared.plain_text(STATE_WORDS[state]))
+            .Said(said) => .Some(name_of_said(answer, said))
+            _ => .None
+        })
+        if answer.ids[at + 1] is .Said(said) {
+            names.texts[GOALS_NAME].push(.Some(name_of_said(answer, said)))
+            names.texts[GOALS_TERM].push(.None)
+            names.texts[GOALS_DESCRIPTION].push(.None)
+            names.arts[0].push(.None)
+            continue
+        }
+        let token = number_id(answer, at + 1).to_u32()
+        if !read.contains(token) {
+            read.insert(token, goals.len())
+            goals.push(GoalWords.read(tables, desk.words(), token))
+        }
+        let goal: view GoalWords = goals[read.get_cloned(token) ?? 0]
+        names.texts[GOALS_NAME].push(.Some(goal.name.clone()))
+        names.texts[GOALS_TERM].push(goal.term.clone())
+        names.arts[0].push(goal.art.clone())
+        if goal.script is .Some(script) {
+            names.only_now(place)
+            names.texts[GOALS_DESCRIPTION].push(match facts.kit.Content.expand_for(.Faction(faction), answer.at.hour, goal.spelling, script) {
+                .Ok(shown) => text_or_nothing(game.text.trim(shown))
+                .Err(_) => .Some(unnamed("This faction goal's description is not known"))
+            })
+        } else { names.texts[GOALS_DESCRIPTION].push(goal.description.clone()) }
+    }
+    names.held = names.held.and(desk.held([.Words]))
+    names
+}
+priv const LIST_WORDS: [str; 3] = ["held", "completed", "cancelled"]
+/// `faction#7/held#0`, `faction#7/completed#2`, `faction#7/cancelled#0`, `faction#7/manifest`.
+pub fn faction_goal_key(key: facts.kit.RowKey) -> str {
+    let goal = goal_row(key)
+    if goal.list == .Manifest { "${facts.shared.faction_key(goal.faction)}/manifest" } else { "${facts.shared.faction_key(goal.faction)}/${LIST_WORDS[std.arena.Ordinal.index(goal.list)]}#${goal.ordinal}" }
+}

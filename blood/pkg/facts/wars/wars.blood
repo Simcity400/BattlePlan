@@ -217,7 +217,7 @@ priv fn put_fallen(answer: facts.kit.Answer, at: u64, mut names: facts.kit.Names
     put_noted((place >> 1).to_u32(), tag, place & 1 == 1, (hours >> 32).to_u32().to_i32(), LABEL_SPOTS, mut names)
 }
 /// Name, colour, flag and tag of a country as it was at an hour that is noted. `shared`: another slot had its tag then.
-priv fn put_noted(slot: u32, tag: str, shared: bool, hour: i32, spots: facts.shared.CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
+fn put_noted(slot: u32, tag: str, shared: bool, hour: i32, spots: facts.shared.CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let identity = facts.kit.Content.country(tag, .Some(slot), hour)
     if spots.name is .Some(at) { names.texts[at].push(.Some(identity.name)) }
     if spots.paint is .Some(at) { names.paints[at].push(identity.paint) }

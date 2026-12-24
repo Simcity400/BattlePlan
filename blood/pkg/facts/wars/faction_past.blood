@@ -1,5 +1,5 @@
-/// What factions were: `wars.faction-history`, who was in which faction from when until when, `wars.faction-names`, what each was called, and
-/// `wars.faction-rules`, since when it has its rules and upgrades.
+/// What factions were: `wars.faction-history`, who was in which faction from when until when, and `wars.faction-names`, what each was called.
+/// Since when a faction has its rules and upgrades stands in `faction_rules.blood`.
 namespace facts.wars
 
 /// The memberships of one run. A span's `key` is the member's slot, its `lane` the number of the faction, its `id` 1 for the leader and 0
@@ -9,17 +9,62 @@ pub struct FactionHistory { pub spans: facts.kit.SpanRows }
 impl facts.sweep.Lasting for FactionHistory {
     fn name() -> str { "faction-history" }
     fn version() -> u32 { 1 }
-    fn is_sound(found: FactionHistory, first: i32, through: i32) -> bool { sys.missing() }
+    fn is_sound(found: FactionHistory, first: i32, through: i32) -> bool { facts.sweep.is_sound_history(found.spans, first, through) }
 }
-pub struct FactionHistorySweep { book: facts.sweep.SpanBook }
-pub fn FactionHistorySweep.new() -> FactionHistorySweep { sys.missing() }
-pub fn FactionHistorySweep.found(mut sweep: FactionHistorySweep) -> FactionHistory { sys.missing() }
+/// `leads`: 1 for the leader, else 0.
+@derive(Copy, Eq)
+priv struct Membership { slot: u32, faction: u64, leads: i64 }
+/// `placed`: who was where in the last hour that was looked at, by slot.
+pub struct FactionHistorySweep { book: facts.sweep.SpanBook, placed: Vec<Membership>, rows: facts.kit.SpanRows }
+pub fn FactionHistorySweep.new() -> FactionHistorySweep { FactionHistorySweep { book: facts.sweep.SpanBook.new(), placed: [], rows: facts.kit.SpanRows.nothing() } }
+pub fn FactionHistorySweep.found(mut sweep: FactionHistorySweep) -> FactionHistory { FactionHistory { spans: std.mem.replace(mut sweep.rows, facts.kit.SpanRows.nothing()) } }
+priv const HISTORY_TABLES: [facts.kit.Table; 2] = [facts.kit.FACTION_MEMBERS, facts.kit.COUNTRY_LINKS]
 impl facts.sweep.Sweep for FactionHistorySweep {
-    fn reads(sweep: FactionHistorySweep) -> Vec<facts.kit.Field> { sys.missing() }
-    fn hour(mut sweep: FactionHistorySweep, mut past: facts.sweep.Past) { sys.missing() }
-    fn wake(sweep: FactionHistorySweep) -> i32 { sys.missing() }
-    fn remembers(sweep: FactionHistorySweep) -> i32 { sys.missing() }
-    fn end(mut sweep: FactionHistorySweep, through: i32) { sys.missing() }
+    fn reads(sweep: FactionHistorySweep) -> Vec<facts.kit.Field> { let _ = sweep.placed.len(); faction_history_reads() }
+    fn hour(mut sweep: FactionHistorySweep, mut past: facts.sweep.Past) {
+        let moved = past.whole
+        let why: Option<str> = .None
+        for table in HISTORY_TABLES {
+            if past.moved(table) || past.moves(table).stood { moved = true }
+            if why is .None && !past.at(table).complete() { why = .Some(past.at(table).refusal().why) }
+        }
+        let anew = sweep.book.go_to(past.hour, why)
+        if why is .Some(_) { sweep.placed = []; return }
+        if !moved && !anew { return }
+        let now = memberships(past.tables)
+        for one in sweep.placed { if place_of_member(now, one.slot) is .None { sweep.book.ended(one.slot.to_u64()) } }
+        for one in now {
+            let before = place_of_member(sweep.placed, one.slot)
+            if before is .Some(at) && sweep.placed[at] == one { continue }
+            // What is there when somebody looks for the first time may have begun long before.
+            sweep.book.holds(one.slot.to_u64(), one.faction, one.leads, !past.whole && !anew)
+        }
+        sweep.placed = now
+    }
+    fn wake(sweep: FactionHistorySweep) -> i32 { let _ = sweep.placed.len(); std.i32.MAX }
+    fn remembers(sweep: FactionHistorySweep) -> i32 { let _ = sweep.placed.len(); std.i32.MAX }
+    fn end(mut sweep: FactionHistorySweep, through: i32) { sweep.rows = sweep.book.finish(through) }
+}
+priv fn place_of_member(members: [Membership], slot: u32) -> Option<u64> {
+    let at = members.partition_point({ own => own.slot < slot })
+    if at < members.len() && members[at].slot == slot { .Some(at) } else { .None }
+}
+/// Who is in which faction, by slot. Nobody asks here whether a country stands in the slot. Of two members in one slot the last counts.
+priv fn memberships(tables: facts.kit.Tables) -> Vec<Membership> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let all: Vec<Membership> = []
+    for row in table.rows() {
+        let faction = (table.number(MEMBER_FIELDS[0], row) ?? 0).to_u64()
+        let country = table.key(row).low.to_u32()
+        if faction == 0 || country == 0 { continue }
+        let .Some(slot) = facts.kit.slot_of(links, country) else { continue }
+        all.push(Membership { slot, faction, leads: if table.number(MEMBER_FIELDS[1], row) == .Some(0) { 1 } else { 0 } })
+    }
+    all.sort_by_key { one => one.slot }
+    let members: Vec<Membership> = []
+    for at in 0..all.len() { if at + 1 == all.len() || all[at + 1].slot != all[at].slot { members.push(all[at]) } }
+    members
 }
 pub fn faction_history_reads() -> Vec<facts.kit.Field> {
     let fields: Vec<facts.kit.Field> = [field for field in MEMBER_FIELDS]
@@ -27,106 +72,206 @@ pub fn faction_history_reads() -> Vec<facts.kit.Field> {
     fields
 }
 
-/// From this hour on a faction had this name of its own, if any, or was called as its template says: `stored` and `template` are places in
-/// `FactionNames.texts`. `unspelled`: why the word of its template is not known, such a place too, or the template's number.
+/// What a faction is called rests on: the name that the game stored, or nothing that stands there, a template with its word, a template
+/// whose word the recording does not have, or words that could not be read in that hour.
+priv const STORED: u8 = 0
+priv const NO_TEMPLATE: u8 = 1
+priv const TEMPLATE: u8 = 2
+priv const UNSPELLED: u8 = 3
+priv const UNREAD_WORDS: u8 = 4
+/// From this hour on a faction was called by this. `kind` as above. `text`: a place in `FactionNames.texts`: the stored name, the word of
+/// the template, or why words could not be read.
 @derive(Copy, Eq, record.rows.Value)
-pub struct FoundFactionName { pub hour: i32, pub faction: u64, pub stored: Option<u32>, pub template: Option<u32>, pub unspelled: Option<u32> }
+pub struct FoundFactionName { pub hour: i32, pub faction: u64, pub kind: u8, pub text: Option<u32> }
 /// What one run tells of the names of factions, by hour and faction. What a template is called is the game's content.
 @derive(Eq, record.rows.Value)
 pub struct FactionNames { pub names: Vec<FoundFactionName>, pub texts: Vec<Vec<u8>> }
+pub fn FactionNames.nothing() -> FactionNames { FactionNames { names: [], texts: [] } }
 impl facts.sweep.Lasting for FactionNames {
     fn name() -> str { "faction-names" }
     fn version() -> u32 { 1 }
-    fn is_sound(found: FactionNames, first: i32, through: i32) -> bool { sys.missing() }
+    fn is_sound(found: FactionNames, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [name.hour for name in found.names]
+        facts.sweep.in_hours(hours, first, through) && found.names.all({ name => name.kind <= UNREAD_WORDS && (name.text is .Some(_)) == needs_text(name.kind) && (name.text ?? 0).to_u64() < std.num.max(found.texts.len(), 1) })
+    }
 }
-pub struct FactionNamesSweep { found: FactionNames }
-pub fn FactionNamesSweep.new() -> FactionNamesSweep { sys.missing() }
-pub fn FactionNamesSweep.found(mut sweep: FactionNamesSweep) -> FactionNames { sys.missing() }
+priv fn needs_text(kind: u8) -> bool { kind == STORED || kind == TEMPLATE || kind == UNREAD_WORDS }
+
+/// `last`: by faction the place in `found.names` of what it is called now.
+pub struct FactionNamesSweep { found: FactionNames, last: Map<u64, u64> }
+pub fn FactionNamesSweep.new() -> FactionNamesSweep { FactionNamesSweep { found: FactionNames.nothing(), last: Map.new() } }
+pub fn FactionNamesSweep.found(mut sweep: FactionNamesSweep) -> FactionNames { std.mem.replace(mut sweep.found, FactionNames.nothing()) }
 impl facts.sweep.Sweep for FactionNamesSweep {
-    fn reads(sweep: FactionNamesSweep) -> Vec<facts.kit.Field> { sys.missing() }
-    fn hour(mut sweep: FactionNamesSweep, mut past: facts.sweep.Past) { sys.missing() }
-    fn wake(sweep: FactionNamesSweep) -> i32 { sys.missing() }
-    fn remembers(sweep: FactionNamesSweep) -> i32 { sys.missing() }
-    fn end(mut sweep: FactionNamesSweep, through: i32) { sys.missing() }
+    fn reads(sweep: FactionNamesSweep) -> Vec<facts.kit.Field> { let _ = sweep.last.len(); faction_names_reads() }
+    fn hour(mut sweep: FactionNamesSweep, mut past: facts.sweep.Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.FACTIONS)
+        if !table.complete() { return }
+        let moved = past.whole
+        for one in [facts.kit.FACTIONS, facts.kit.LEXICAL_TOKENS] { if past.moved(one) || past.moves(one).stood { moved = true } }
+        if !moved { return }
+        for row in table.rows() {
+            let faction = table.key(row).low
+            if faction == 0 { continue }
+            let stored = table.bytes(FACTION_FIELDS[0], row) ?? []
+            let (kind, text): (u8, Vec<u8>) = if stored.is_empty() { template_of(past.tables, small(table.number(FACTION_FIELDS[1], row))) } else { (STORED, stored.to_vec()) }
+            let before = sweep.last.get_cloned(faction)
+            // Words that cannot be read take no name away.
+            if kind == UNREAD_WORDS && before is .Some(_) { continue }
+            let place: Option<u32> = if needs_text(kind) { .Some(place_of_bytes(mut sweep.found.texts, text)) } else { .None }
+            if before is .Some(at) && sweep.found.names[at].kind == kind && sweep.found.names[at].text == place { continue }
+            sweep.last.insert(faction, sweep.found.names.len())
+            sweep.found.names.push(FoundFactionName { hour: past.hour, faction, kind, text: place })
+        }
+    }
+    fn wake(sweep: FactionNamesSweep) -> i32 { let _ = sweep.last.len(); std.i32.MAX }
+    fn remembers(sweep: FactionNamesSweep) -> i32 { let _ = sweep.last.len(); std.i32.MAX }
+    fn end(mut sweep: FactionNamesSweep, through: i32) { let _ = (sweep.last.len(), through) }
 }
+priv fn template_of(tables: facts.kit.Tables, token: Option<u32>) -> (u8, Vec<u8>) {
+    let .Some(word) = token else { return (NO_TEMPLATE, []) }
+    match facts.shared.spelling(tables, word) {
+        .Ok(.Some(spelling)) => (TEMPLATE, std.bytes.of_str(spelling))
+        .Ok(.None) => (UNSPELLED, [])
+        .Err(why) => (UNREAD_WORDS, std.bytes.of_str(why))
+    }
+}
+fn place_of_bytes(mut texts: Vec<Vec<u8>>, bytes: [u8]) -> u32 {
+    if texts.find_index({ held => held.view_of() == bytes }) is .Some(at) { return at.to_u32() }
+    texts.push(bytes.to_vec())
+    texts.len().to_u32() - 1
+}
+
+/// A name that a faction had from an hour on. `shown`: how it reads, where nothing but the game's files is needed to say so.
+@derive(Eq)
+priv struct LineName { hour: i32, kind: u8, text: Vec<u8>, shown: str }
+@derive(Eq)
+priv struct LineFaction { faction: u64, names: Vec<LineName> }
 /// The names of all factions up to the end of a run, already in words: two that read alike are one, and only the game's content says so.
 /// Worked out once for each run of a line.
-pub struct FactionNamesEntry { from: i32 }
-pub fn FactionNamesEntry.first(from: i32, found: Option<view FactionNames>) -> FactionNamesEntry needs { facts.kit.Content } { sys.missing() }
-pub fn FactionNamesEntry.handed_on(entry: FactionNamesEntry, over: facts.kit.Handover, next: Option<view FactionNames>) -> FactionNamesEntry needs { facts.kit.Content } { sys.missing() }
+pub struct FactionNamesEntry { factions: Vec<LineFaction> }
+/// `found`: what was found in the run that the line comes to, which counts from hour `from` on.
+pub fn FactionNamesEntry.first(from: i32, found: Option<view FactionNames>) -> FactionNamesEntry needs { facts.kit.Content } {
+    let entry = FactionNamesEntry { factions: [] }
+    if found is .Some(own) { entry.take_in(from, own) }
+    entry
+}
+/// The names up to the hour in which the line leaves a run, and those of the run it comes to.
+pub fn FactionNamesEntry.handed_on(entry: FactionNamesEntry, over: facts.kit.Handover, next: Option<view FactionNames>) -> FactionNamesEntry needs { facts.kit.Content } {
+    let left = hour_left(over)
+    let factions: Vec<LineFaction> = []
+    for one in entry.factions {
+        let names: Vec<LineName> = [name.clone() for name in one.names if name.hour <= left]
+        if !names.is_empty() { factions.push(LineFaction { faction: one.faction, names }) }
+    }
+    let after = FactionNamesEntry { factions }
+    if next is .Some(own) { after.take_in(over.from, own) }
+    after
+}
+/// The last hour of the run before that the line went through.
+fn hour_left(over: facts.kit.Handover) -> i32 { if over.seam is .Some(seam) { seam.handed } else { over.at.hour } }
+priv fn FactionNamesEntry.take_in(mut entry: FactionNamesEntry, from: i32, found: FactionNames) needs { facts.kit.Content } {
+    for at in 0..found.names.len() {
+        let name = found.names[at]
+        // Of the names before the first hour that counts only the last does, as if it were seen in that hour.
+        if name.hour < from && found.names.view_of()[at + 1..].any({ later => later.faction == name.faction && later.hour <= from }) { continue }
+        let text: Vec<u8> = if name.text is .Some(place) { found.texts[place.to_u64()].clone() } else { [] }
+        entry.add(name.faction, LineName { hour: std.num.max(name.hour, from), kind: name.kind, shown: shown_name(name.faction, name.kind, text), text })
+    }
+}
+priv fn FactionNamesEntry.add(mut entry: FactionNamesEntry, faction: u64, move name: LineName) {
+    let at = entry.factions.view_of().partition_point({ held => held.faction < faction })
+    if at == entry.factions.len() || entry.factions[at].faction != faction {
+        entry.factions.insert(at, LineFaction { faction, names: [move name] }) catch { _ => assert false }
+        return
+    }
+    if name.kind == UNREAD_WORDS { return }
+    let count = entry.factions[at].names.len()
+    if entry.factions[at].names[count - 1].reads_like(name) { return }
+    entry.factions[at].names.push(move name)
+}
+priv fn LineName.reads_like(name: LineName, other: LineName) -> bool { if name.shown.is_empty() || other.shown.is_empty() { name.kind == other.kind && name.text == other.text } else { name.shown == other.shown } }
+/// How a name reads, or nothing where it is told by the faction's number and a reason. The words of the hour are not asked: they only matter
+/// for templates that name a word which the recording does not have.
+priv fn shown_name(faction: u64, kind: u8, text: [u8]) -> str needs { facts.kit.Content } {
+    if kind != STORED && kind != TEMPLATE { return "" }
+    let words = facts.shared.Words { spellings: game.values.lexicon.Spellings.new(), refused: .None }
+    let name = name_from(faction, kind, text, words)
+    if name.exact() is .Some(own) { own.text().to_owned() } else { "" }
+}
+priv fn name_from(faction: u64, kind: u8, text: [u8], words: facts.shared.Words) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let told = std.text.from_utf8_lossy(text)
+    let none: [u8] = []
+    facts.shared.faction_name(faction, if kind == STORED { text } else { none }, match kind {
+        TEMPLATE => .Ok(.Some(told))
+        UNSPELLED => .Err("This faction's name was not recorded, so it is shown by number")
+        UNREAD_WORDS => .Err(told)
+        _ => .Ok(.None)
+    }, words)
+}
+
 pub fn faction_names_reads() -> Vec<facts.kit.Field> {
     let fields: Vec<facts.kit.Field> = [field for field in FACTION_FIELDS]
     fields.push(facts.shared.LITERAL)
     fields
 }
-/// The only figure: the hour since which a faction had the name, `Nothing` in the row of its latest.
+/// The only figure: the hour since which a faction had the name, `Nothing` in the row of its latest. The texts: the name and the faction.
 pub const FACTION_NAMES_SINCE: u64 = 0
+pub const FACTION_NAMES_NAME: u64 = 0
+pub const FACTION_NAMES_FACTION: u64 = 1
 /// Which name of which faction: its latest, or the one it had as the so many-th.
 @derive(Copy, Eq)
 pub struct NameRow { pub faction: u64, pub run: Option<u32> }
 /// Free in a loop.
-pub fn faction_name_row(key: facts.kit.RowKey) -> NameRow { sys.missing() }
+pub fn faction_name_row(key: facts.kit.RowKey) -> NameRow { NameRow { faction: key.high, run: if key.low == 0 { .None } else { .Some(key.low.to_u32() - 1) } } }
+/// The ids of a row: the faction, the kind of its name, and its text. A stored name that is no text has `NOT_TEXT` as its kind.
+priv const NAME_IDS: u64 = 3
+priv const NOT_TEXT: u64 = 5
 /// For each faction its latest name and then every name it had. In a frame: a search by halves for each faction in the entry; the answer
-/// holds until the next name, so nearly every hour of a drag costs a comparison of hours.
-pub fn faction_names(at: record.file.RunHour, entry: FactionNamesEntry) -> facts.kit.Answer { sys.missing() }
-/// The name is made from the row's ids; the tables are those of the hour.
-pub fn faction_name_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// holds until the next name, so nearly every hour of a drag costs a comparison of hours. Hours in which nobody can tell the names change
+/// nothing.
+pub fn faction_names(at: record.file.RunHour, entry: FactionNamesEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [0])
+    let held = record.hour.Held.EVER
+    for place in 0..entry.factions.len() {
+        let one: view LineFaction = entry.factions[place]
+        let count = one.names.view_of().partition_point({ name => name.hour <= at.hour })
+        if count < one.names.len() { held.until = std.num.min(held.until, one.names[count].hour) }
+        if count == 0 { continue }
+        held.from = std.num.max(held.from, one.names[count - 1].hour)
+        put_name_row(facts.kit.RowKey { high: one.faction, low: 0 }, one.names[count - 1], mut answer)
+        answer.push(FACTION_NAMES_SINCE, .Nothing)
+        for run in 0..count {
+            put_name_row(facts.kit.RowKey { high: one.faction, low: run + 1 }, one.names[run], mut answer)
+            answer.push(FACTION_NAMES_SINCE, .Known(one.names[run].hour.to_i64()))
+        }
+    }
+    answer.held = held
+    answer
+}
+priv fn put_name_row(key: facts.kit.RowKey, name: LineName, mut answer: facts.kit.Answer) {
+    answer.keys.push(key)
+    answer.ids.push(.Number(key.high))
+    let read = try std.text.from_utf8_slice(name.text.view_of())
+    answer.ids.push(.Number(if name.kind == STORED && read is .Err(_) { NOT_TEXT } else { name.kind.to_u64() }))
+    let word = answer.word(std.text.from_utf8_lossy(name.text))
+    answer.ids.push(word)
+}
+/// The name is made from the row's ids, with the words of the hour.
+pub fn faction_name_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 0)
+    for row in rows {
+        let at = row.to_u64() * NAME_IDS
+        let (faction, kind) = (number_id(answer, at), number_id(answer, at + 1))
+        // No text has this byte.
+        let bytes: Vec<u8> = if kind == NOT_TEXT { [255] } else { std.bytes.of_str(word_id(answer, at + 2)) }
+        names.texts[FACTION_NAMES_NAME].push(.Some(name_from(faction, if kind == NOT_TEXT { STORED } else { kind.to_u8() }, bytes, desk.words())))
+        names.texts[FACTION_NAMES_FACTION].push(.Some(facts.shared.plain_text(facts.shared.faction_key(faction))))
+    }
+    names.held = names.held.and(desk.held([.Words]))
+    names
+}
 /// `faction#7`, `faction#7/at/0`.
-pub fn faction_name_key(key: facts.kit.RowKey) -> str { sys.missing() }
-
-/// Which rule or upgrade. `Member`: one that a member brought in, by its account, its slot and the group of the upgrade.
-@derive(Copy, Eq, Ord, Hash)
-pub enum RulePlace { Rule(u32), Programme(u32), Minimum(u32), Member { account: u32, slot: u32, group: u32 }, Doctrine(u32) }
-/// The rules or upgrades of one kind were all read from `first` to `last` without a break: what is new in such hours began then.
-@derive(Copy, Eq, record.rows.Value)
-pub struct FoundWhole { pub kind: u8, pub first: i32, pub last: i32 }
-/// From this hour on a faction had this in a place: a word of the game, or a programme by its project and its number. `kind`, `a`, `b`, `c`:
-/// the `RulePlace`. `last`: the last hour it was there, or `facts.kit.STILL`.
-@derive(Copy, Eq, record.rows.Value)
-pub struct FoundRule { pub first: i32, pub last: i32, pub faction: u64, pub kind: u8, pub a: u32, pub b: u32, pub c: u32, pub token: Option<u32>, pub reference: u64 }
-/// What one run tells of the rules and upgrades of factions.
-@derive(Eq, record.rows.Value)
-pub struct FactionRules { pub rules: Vec<FoundRule>, pub whole: Vec<FoundWhole> }
-impl facts.sweep.Lasting for FactionRules {
-    fn name() -> str { "faction-rules" }
-    fn version() -> u32 { 1 }
-    fn is_sound(found: FactionRules, first: i32, through: i32) -> bool { sys.missing() }
+pub fn faction_name_key(key: facts.kit.RowKey) -> str {
+    let row = faction_name_row(key)
+    if row.run is .Some(run) { "${facts.shared.faction_key(row.faction)}/at/$run" } else { facts.shared.faction_key(row.faction) }
 }
-pub struct FactionRulesSweep { found: FactionRules }
-pub fn FactionRulesSweep.new() -> FactionRulesSweep { sys.missing() }
-pub fn FactionRulesSweep.found(mut sweep: FactionRulesSweep) -> FactionRules { sys.missing() }
-impl facts.sweep.Sweep for FactionRulesSweep {
-    fn reads(sweep: FactionRulesSweep) -> Vec<facts.kit.Field> { sys.missing() }
-    fn hour(mut sweep: FactionRulesSweep, mut past: facts.sweep.Past) { sys.missing() }
-    fn wake(sweep: FactionRulesSweep) -> i32 { sys.missing() }
-    fn remembers(sweep: FactionRulesSweep) -> i32 { sys.missing() }
-    fn end(mut sweep: FactionRulesSweep, through: i32) { sys.missing() }
-}
-/// Since when each rule and upgrade stood that was there when the line left the run before.
-pub struct FactionRulesEntry { from: i32 }
-pub fn FactionRulesEntry.first(from: i32) -> FactionRulesEntry { sys.missing() }
-pub fn FactionRulesEntry.handed_on(entry: FactionRulesEntry, over: facts.kit.Handover, found: FactionRules) -> FactionRulesEntry { sys.missing() }
-pub fn faction_rules_reads() -> Vec<facts.kit.Field> {
-    let fields = holder_reads()
-    take_fields(mut fields, RULE_FIELDS)
-    fields.push(facts.shared.LITERAL)
-    fields
-}
-/// The figures: the hour since which it stands, and 1 where nobody saw it begin. Texts: the faction, the section and the name; one list, the
-/// parts of the line below the name.
-pub const RULES_SINCE: u64 = 0
-pub const RULES_HELD_BEFORE: u64 = 1
-pub const RULES_FACTION: u64 = 0
-pub const RULES_SECTION: u64 = 1
-pub const RULES_NAME: u64 = 2
-/// `RulesUnread` and `UpgradesUnread` say in their name why the rules or some upgrades could not be told; they belong to no faction.
-@derive(Copy, Eq)
-pub enum RuleRow { RulesUnread, UpgradesUnread, Of { faction: u64, place: RulePlace } }
-/// Looks into the row's ids; free in a loop.
-pub fn rule_row(answer: facts.kit.Answer, row: u64) -> RuleRow { sys.missing() }
-/// First what could not be told, then rules, programmes, minimums, the members' upgrades and doctrines, each by faction. In a frame: about a
-/// hundred rows, with a search by halves in the finding for each.
-pub fn faction_rules(tables: facts.kit.Tables, at: record.file.RunHour, found: FactionRules, entry: FactionRulesEntry) -> facts.kit.Answer { sys.missing() }
-pub fn faction_rule_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// `faction#7/rule#0`, `faction#7/programme#0`, `faction#7/minimum#12`, `faction#7/member#3#1#12`, `faction#7/doctrine#0`, `status/rules`.
-pub fn faction_rule_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
