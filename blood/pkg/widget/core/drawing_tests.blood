@@ -356,8 +356,11 @@ test "a list in a body is dragged, wheeled and walked, and glides by itself" {
         assert w.list.scroll.at() == from + 24.0 && w.list.hover is .Some(_) && w.list.hover != was
         // A place that the rows do not know is not pointed at, and does not keep the widget awake.
         let corner = w.whole ?? draw.marks.Rect {}
-        assert w.move_to(given, draw.marks.Point { x: corner.x1 - 4.0, y: corner.y0 + 4.0 }) is .Body { .. } && w.pointing.under == .Some(draw.marks.Key { bits: 999 })
-        assert rest_lines(mut w, given, kit, 40) < 20 && w.list.hover is .None
+        let nowhere = draw.marks.Point { x: corner.x1 - 4.0, y: corner.y0 + 4.0 }
+        assert w.move_to(given, nowhere) is .Body { .. } && w.pointing.under == .Some(draw.marks.Key { bits: 999 })
+        let _ = w.obey(.Move { at: nowhere, over: w.pointing.under }, rows, f)
+        let woken = rest_lines(mut w, given, kit, 40)
+        assert woken > 0 && woken < 20 && w.list.hover is .None
         // A list that became short goes back to its beginning and has no rail.
         build_lines(mut w, WidgetGiven { data: .Some(draw.marks.Stamp { bits: 2 }), ..given.clone() }, kit, 2)
         assert w.list.scroll.at() == 0.0 && w.rails.all.len() == 1
@@ -588,7 +591,7 @@ test "after a jump in time a sheet at rest sleeps, and between the ends of a cue
         let waits: Vec<f32> = []
         // The lower row overtakes, and a year later both stand where they stood.
         for hour in [10i32, 11, 8770] {
-            kept.build(hour, draw.marks.Fades.NONE, kit.cx(), { given, out, moves =>
+            kept.build(hour, draw.marks.Fades { enter: 0.4, exit: 0.4 }, kit.cx(), { given, out, moves =>
                 moves.show_hour(mut out, given)
                 for i in 0..2u64 {
                     let row = draw.marks.Key { bits: i + 1 }
@@ -597,11 +600,17 @@ test "after a jump in time a sheet at rest sleeps, and between the ends of a cue
                     out.rect(row.child("bar"), draw.marks.Rect.of(0.0, 0.0, 50.0, 18.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 }))
                     let _ = moves.rank(mut out, Ranked { row, place: place.to_u32(), up: row.child("up"), down: row.child("down") })
                 }
+                // Something that is new at each hour fades in longer than the cue does.
+                let fresh = draw.marks.Key.of(("fresh", given.to_u32()))
+                let slot = out.slot(fresh, draw.marks.Transform.IDENTITY)
+                out.set_slot(slot)
+                out.rect(fresh, draw.marks.Rect.of(60.0, 0.0, 70.0, 18.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 1 }))
                 Due {}
             })
+            assert kept.next_frame() == .Some(0.0)
             let steps: u64 = 0
             while kept.next_frame() is .Some(after) {
-                if after > 0.0 { waits.push(after) }
+                if after > 0.0 { waits.push(after); assert kept.sheet.is_settled() }
                 let _ = kept.step(FrameTime { dt: after.max(0.016), ..STEP }, kit.cx())
                 steps += 1
                 assert steps < 1000

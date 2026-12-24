@@ -513,13 +513,8 @@ pub enum Card { Nothing, Own(Tooltip), Stop(u64), Pointed }
 pub fn Widget.card(w: Widget, given: WidgetGiven, keys: Option<str>) -> Card needs { value.missing.Met } {
     if w.pointing.drag is .Some(_) || w.pointing.hushed is .Some(_) { return .Nothing }
     if w.frame_tip(given, keys) is .Some(tip) { return .Own(tip) }
-    // A title that is not cut has no card, and beside it none of the body is shown either.
-    if w.pointing.hover is .Some(control) { match control {
-        .Title => return .Nothing
-        .Expand => if given.frame.expand is .Some(_) { return .Nothing }
-        .Back => if given.frame.back is .Some(_) { return .Nothing }
-        _ => {}
-    } }
+    // A way back that the body draws itself has no card, and none of the body is shown beside it.
+    if w.pointing.hover == .Some(.Back) { return .Nothing }
     let is_gliding = w.glides_in is .Some(_)
     if w.choices is .Some(_) { return if w.choice_tip is .Some(tip) && !is_gliding { .Own(tip.clone()) } else { .Nothing } }
     if !shows_body(w, given) || w.is_empty { return .Nothing }
