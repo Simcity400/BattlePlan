@@ -1,0 +1,30 @@
+/// One case for each rule of pictures.
+namespace draw.icons
+
+test "every icon is drawn, and its handle names it" {
+    let drawings = Drawings.new()
+    assert drawings.grid == 24.0 && drawings.stroke == 1.75
+    for icon in Icon.ALL {
+        assert !drawings.parts(icon).is_empty()
+        assert Icon.from_handle(icon.art().handle) == .Some(icon) && Icon.from_name(icon.name()) == .Some(icon)
+    }
+    assert Icon.from_handle("plane") is .None
+}
+
+test "a picture that is not recorded says why" {
+    let missing = Art.missing("the flag", FLAG_NOT_RECORDED)
+    assert missing.why_missing() == .Some("Flag Not Recorded") && missing.is_flag() && missing.short == "the flag"
+    assert !(Art { handle: "icon:plane", short: "plane" }).is_flag()
+}
+
+test "a picture fits into its box, with its empty edge outside" {
+    let box = draw.marks.Rect.of(0.0, 0.0, 40.0, 20.0)
+    assert contained(box, [10, 10]) == draw.marks.Rect.of(10.0, 0.0, 30.0, 20.0)
+    let look = ArtLook { size: [10, 10], luminance: 0.5, opaque: false, content: [0, 0, 10, 5] }
+    assert trimmed(box, look) == draw.marks.Rect.of(0.0, 0.0, 40.0, 40.0)
+    assert snapped(draw.marks.Rect.of(0.6, 0.4, 0.7, 9.9)) == draw.marks.Rect.of(1.0, 0.0, 2.0, 10.0)
+}
+
+test "an empty atlas shows nothing and says so" {
+    provide { Atlas.Empty() } { assert !is_shown("icon:plane") && Atlas.sprite("icon:plane", [8, 8]) is .None && Atlas.revision() == 0 }
+}
