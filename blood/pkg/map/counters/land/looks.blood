@@ -1,0 +1,52 @@
+/// What the counters of an hour show of templates, leaders and army groups (land.rs: `TemplateIcons`, `AbilityInputs`, `hq_portraits`; the colours
+/// that `OrdersIndex.marker` gives). It belongs to the layer of the counters: M15 holds it there and names its columns.
+///
+/// ```
+/// pub struct Counters { .., pub looks: map.counters.land.StackLooks }
+/// // in Counters.build
+/// out.looks.build(given)?
+/// ```
+namespace map.counters.land
+
+pub struct StackLooks {
+    /// By number, rising.
+    templates: Vec<TemplateLook>
+    /// The names of the units that templates are drawn as, each once.
+    names: Vec<str>
+    /// By number of the headquarters, rising.
+    portraits: Vec<(u64, map.reads.counters.Portrait)>
+    /// By leader and country, rising, then in the order in which they were begun.
+    abilities: Vec<AbilityLook>
+    /// Whether all running abilities are known. Otherwise no counter shows any.
+    are_abilities_known: bool
+    /// By number of the group, rising: only groups of the country that looks.
+    markers: Vec<GroupMarker>
+    /// Another number whenever any of these is another.
+    pub version: u64
+    rows: Vec<u32>
+    values: Vec<Vec<i64>>
+}
+
+/// How a division template is drawn: the name of a unit by its place in `names`, and the picture that the player chose, if any.
+@derive(Copy)
+struct TemplateLook { template: u64, name: u32, custom_icon: i32, custom_icon_nato: u8 }
+
+/// `country` is the slot, `number` and `ordinal` are the ability's in the recording, `token` is its place among the abilities of the files.
+@derive(Copy)
+struct AbilityLook { leader: u64, country: u32, number: u32, ordinal: u32, token: Option<u32> }
+
+/// The colour that the marker of a group's divisions has: for those of its own orders, of its parent's, and where nobody can tell.
+@derive(Copy)
+struct GroupMarker { group: u64, colours: [MarkerColour; 3] }
+@derive(Copy, Eq)
+enum MarkerColour { Without, Colour([f32; 4]), Unreadable }
+
+pub fn StackLooks.nothing() -> StackLooks { StackLooks { templates: [], names: [], portraits: [], abilities: [], are_abilities_known: false, markers: [], version: 0, rows: [], values: [] } }
+
+/// The columns that `build` reads, of DivisionTemplateIcons, ActiveAbilities, OrdersGroups, OrdersGroupPlans, LeaderPortraits, CharacterPortraits,
+/// UnitLeaders and CountryLinks. The layer that holds it names them.
+pub fn StackLooks.reads() -> Vec<record.file.Column> { sys.missing() }
+
+/// Needs the layer `Viewer`. A part whose columns are the same as at the last hour stays as it is, and all of them do in most hours. Otherwise it
+/// goes once over its table. Aim: 20 microseconds for all templates of a late war, no memory but for a leader or a name that is new.
+pub fn StackLooks.build(mut looks: StackLooks, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

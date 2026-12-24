@@ -1,0 +1,44 @@
+/// What the pointer finds on counters and battles on land. The rectangles are those of the picture as it was laid out: when the camera has moved since,
+/// whoever asks takes back the shift first (`Batch.push_of`, `Batch.hit`), as for all icons.
+namespace map.counters.land
+
+/// A counter with all of its window. `unit.plate` is the part that selects its units.
+pub struct LandHit {
+    pub unit: map.gui.sprites.UnitHit
+    /// Whether it stands for a whole country, and whether it shows no more than that somebody is there.
+    pub is_coarse: bool
+    pub is_hidden: bool
+}
+
+/// A part of a counter that has a card of its own. `counter` is a place in `LandHits.counters`.
+@derive(Copy)
+pub struct LandPartHit {
+    pub counter: u32
+    pub control: map.cards.LandControl
+    pub rect: [f32; 4]
+    /// The element, for the words that the game's file gives it.
+    pub spot: map.gui.files.Spot
+}
+
+/// All of a picture. Empty without `Picture.wants_hits`: nobody needs it while the time is dragged.
+pub struct LandHits {
+    /// Behind the first `count` lie counters of earlier pictures, whose rooms are used again.
+    held: Vec<LandHit>
+    count: u64
+    parts: Vec<LandPartHit>
+}
+pub fn LandHits.nothing() -> LandHits { LandHits { held: [], count: 0, parts: [] } }
+
+/// In the order of drawing: of two that lie equally high the later one counts.
+pub fn LandHits.counters(hits: LandHits) -> [LandHit] from { hits } { hits.held[0..hits.count] }
+/// The parts of all counters, counter behind counter.
+pub fn LandHits.all_parts(hits: LandHits) -> [LandPartHit] from { hits } { hits.parts }
+
+/// What the card of a counter is about, or of one of its parts (`part` is a place in `all_parts`). When the pointer comes to rest, never in the loop
+/// of a picture: it makes lists of its own. `timing` stays empty: the counters do not work out arrival times any more, M18 does from the units.
+///
+/// ```
+/// let counters = stacks.hits.counters()
+/// if counters[at].unit.contains(point) { let ask = map.cards.Ask.Land(stacks.hits.ask(at.to_u32(), .None, basis.interface)) }
+/// ```
+pub fn LandHits.ask(hits: LandHits, counter: u32, part: Option<u32>, interface: map.gui.files.Interface) -> map.cards.LandAsk { sys.missing() }
