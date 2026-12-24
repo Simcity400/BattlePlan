@@ -25,7 +25,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
 sys.path.append(str(HERE.parent / "Z5"))
-import run as z5_run  # noqa: E402
+import run as z5_run
 
 KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind group layout", "pipeline layout", "bind group", "compute pipeline"]
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
