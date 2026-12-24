@@ -1,0 +1,275 @@
+/// The finding and what is shown of it, on a made-up campaign: Germany (slot 5) has one army, which stands under a group and
+/// loses equipment in March 1939, and Italy (slot 6) never fights.
+namespace facts.land
+
+priv const GERMANS: u32 = 1
+priv const ITALIANS: u32 = 2
+priv const FIRST: u64 = 77u64 << 32
+priv const GROUP: u64 = 900
+/// The hour at which day number `of` of March 1939 begins; 32 is the first of April.
+fn march(of: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of - 1) * 24 }
+
+/// How things stand from an hour on. `fights`: the log still has the army's month, the one that is `later` months after March,
+/// with `units` lost in it. `italy`: somebody holds its slot.
+@derive(Copy)
+struct Scene {
+    hour: i32, fights: bool = true, units: i64 = 100, later: i32 = 0, readable: bool = true, germans_play: bool = true, players_read: bool = true, is_group: bool = false, italy: bool = true
+    /// The army has no order any more, whatever it was.
+    gone: bool = false
+}
+
+priv fn number(value: i64) -> facts.kit.Made { .Number(value) }
+priv fn on_the_second(later: i32) -> facts.kit.Made { number(game.time.month_first_hour(SPRING + later).to_i64() + 24) }
+fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
+    let name = std.bytes.Bytes.new()
+    let spelled: Option<Vec<u8>> = .Some(std.bytes.of_str("Nord"))
+    record.rows.Value.put(spelled, mut name) catch { _ => assert false }
+    let whole: facts.kit.Stand = if scene.readable { .Complete } else { .Unavailable }
+    let log = facts.kit.made_table([facts.kit.COMBAT_LOG_GROUPS.rows()], whole, [(facts.kit.key(GERMANS.to_u64(), FIRST), [])])
+    let months = facts.kit.made_table([MONTH_DATE], .Complete, [(facts.kit.key(GERMANS.to_u64() << 8, 77u64 << 40), [on_the_second(scene.later)])])
+    let listed = facts.kit.made_table([LISTED_DATE, LISTED_AMOUNT], .Complete, [(facts.kit.key(GERMANS.to_u64() << 24, (77u64 << 56) | 3), [on_the_second(scene.later), number(scene.units)])])
+    let players = facts.kit.made_table([PLAYER], if scene.players_read { .Complete } else { .InPart }, [(facts.kit.key(0, 1), [number(GERMANS.to_i64())]), (facts.kit.key(0, 2), [number(ITALIANS.to_i64())])])
+    if !scene.fights {
+        log = facts.kit.without(move log, 0)
+        months = facts.kit.without(move months, 0)
+        listed = facts.kit.without(move listed, 0)
+    }
+    if !scene.germans_play { players = facts.kit.without(move players, 0) }
+    let made: Vec<facts.kit.TableAt> = [log, months, listed, players]
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, GERMANS), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, ITALIANS), [facts.kit.text("ITA")])])
+    made.push(if scene.italy { holders } else { facts.kit.without(move holders, 1) })
+    made.push(facts.kit.made_table([LINKED], .Complete, [(facts.kit.key(0, GERMANS.to_u64()), [number(5)]), (facts.kit.key(0, ITALIANS.to_u64()), [number(6)])]))
+    let orders = facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, FIRST), [number(if scene.is_group { 1 } else { 0 }), number(GROUP.to_i64()), .Missing]), (facts.kit.key(0, GROUP), [number(1), number(0), .Bytes(name.into_vec())])])
+    made.push(if scene.gone { facts.kit.without(move orders, 0) } else { move orders })
+    made.push(facts.kit.made_table([READ_HOUR], .Complete, [(facts.kit.key(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | GERMANS.to_u64()), [number(march(60).to_i64())])]))
+    made.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, [(facts.kit.key(0, (3u64 << 32) | DESIGN_REFERENCE), [number(8)])]))
+    made.push(facts.kit.made_table([WORD], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("rifle")])]))
+    let fields = losses_reads()
+    for field in LOGGING_READS { fields.push(field) }
+    facts.kit.standing(scene.hour, fields, move made).held.clone()
+}
+
+/// Leads the sweep through the scenes, with the hours that it asks for in between.
+fn find_in(scenes: [Scene], through: i32) -> EquipmentLosses {
+    let first = scenes[0].hour
+    let past = facts.sweep.Past.starting(tables_of(scenes[0]))
+    let sweep = LossSweep.new()
+    for at in 0..scenes.len() {
+        let until = if at + 1 < scenes.len() { scenes[at + 1].hour } else { through + 1 }
+        let hour = scenes[at].hour
+        while hour < until {
+            past.becomes(hour, first, tables_of(scenes[at]))
+            facts.sweep.Sweep.hour(mut sweep, mut past)
+            past.forget(hour)
+            hour = facts.sweep.Sweep.wake(sweep)
+        }
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+    LossSweep.found(move sweep)
+}
+
+/// A row as people read it: its key, its figure and what is said about it.
+fn told(found: EquipmentLosses, scene: Scene, entry: LossEntry, stack: Stack) -> Vec<(str, i64, str)> needs { facts.kit.Content } {
+    rows_of(losses(facts.kit.Tables { hour: scene.hour, held: tables_of(scene) }, record.file.RunHour { run: 0, hour: scene.hour }, found, entry, .Combat, stack))
+}
+fn rows_of(answer: facts.kit.Answer) -> Vec<(str, i64, str)> {
+    let rows: Vec<(str, i64, str)> = []
+    for row in 0..answer.keys.len() {
+        let said = answer.figures[AMOUNT].said[row]
+        rows.push((losses_key(answer, row), answer.figures[AMOUNT].units[row], if said == 0 { "" } else { answer.sayings[said.to_u64() - 1].reason.text().to_owned() }))
+    }
+    rows
+}
+priv fn whole_line() -> LossEntry { LossEntry.first(march(1)) }
+const SPRING: i32 = 1939 * 12 + 2
+
+test "a month keeps what the log held in the last hour that had it, however it is split" {
+    let after = Scene { hour: march(7), fights: false }
+    let found = find_in([Scene { hour: march(1) }, Scene { hour: march(5) + 3, units: 157 }, after], march(60))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for hour in [march(7), march(20), march(31) + 23, march(40)] {
+            let scene = Scene { hour, ..after }
+            assert told(found, scene, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 157i64, "")
+            assert told(found, scene, whole_line(), .ArmyGroup)[0] == ("s5/m$SPRING/g$GROUP", 157i64, "")
+        }
+        // An hour earlier the log still tells it itself.
+        assert told(found, Scene { hour: march(6), units: 157 }, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 157i64, "")
+    }
+}
+
+test "when the log can't be read any more, what it held is kept and a quiet month is not known" {
+    let found = find_in([Scene { hour: march(1) }, Scene { hour: march(9), readable: false }, Scene { hour: march(35), fights: false }], march(60))
+    assert [(end.hour, end.held.len()) for end in found.own.ends][0] == (march(9) - 1, 2)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let rows = told(found, Scene { hour: march(35), fights: false }, whole_line(), .Type)
+        assert rows[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "")
+        // April is read since its fourth day only.
+        assert rows[1] == ("s5/m${SPRING + 1}/", 0i64, Doubt.ReadLate.text())
+        assert rows[2] == ("s6/m$SPRING/", 0i64, Doubt.LastHourUnread.text())
+    }
+}
+
+test "that nobody played a country later in the month says nothing about what had left the log before" {
+    let last = Scene { hour: march(10), fights: false, germans_play: false }
+    let found = find_in([Scene { hour: march(1) }, Scene { hour: march(7), fights: false }, last], march(30))
+    assert found.own.marks == [FoundMark { hour: march(10), month: SPRING, slot: 5, unread: false }]
+    provide { facts.kit.Plain(.Ok(12)) } { assert told(found, last, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "") }
+    // While the log has the month, the figure is a lower bound from then on.
+    let still = Scene { hour: march(10), germans_play: false }
+    let live = find_in([Scene { hour: march(1) }, still], march(30))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        assert told(live, Scene { hour: march(9) }, whole_line(), .Type)[0].2 == "" && told(live, still, whole_line(), .Type)[0].2 == Doubt.NotLogged.text()
+    }
+}
+
+test "an army that becomes a group leaves the log, and one that a group becomes enters it" {
+    // Nothing of the log itself moves in either hour.
+    let found = find_in([Scene { hour: march(1), is_group: true }, Scene { hour: march(3) }, Scene { hour: march(6), is_group: true }], march(30))
+    assert [(month.hour, month.month) for month in found.own.months] == [(march(6) - 1, SPRING)]
+    provide { facts.kit.Plain(.Ok(12)) } { assert told(found, Scene { hour: march(9), is_group: true }, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "") }
+}
+
+test "a group that is dissolved counts in the log from then on, until the log lets it go" {
+    let found = find_in([Scene { hour: march(1), is_group: true }, Scene { hour: march(3), is_group: true, gone: true }, Scene { hour: march(4), is_group: true, gone: true, fights: false }], march(30))
+    assert [(month.hour, month.month) for month in found.own.months] == [(march(4) - 1, SPRING)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for scene in [Scene { hour: march(3), is_group: true, gone: true }, Scene { hour: march(9), is_group: true, gone: true, fights: false }] {
+            assert told(found, scene, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "")
+        }
+    }
+}
+
+test "whose fights are logged may be unknown, which is not the same as not logged" {
+    let scene = Scene { hour: march(1), players_read: false }
+    let found = find_in([scene], march(30))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let rows = told(found, scene, whole_line(), .Type)
+        assert rows[0] == ("s5/m$SPRING/t:rifle_type", 100i64, Doubt.LoggingUnread.text()) && rows[1] == ("s6/m$SPRING/", 0i64, Doubt.LoggingUnread.text())
+    }
+}
+
+test "a line that enters a run an hour late has only the marks from then on" {
+    let found = find_in([Scene { hour: march(1), germans_play: false }, Scene { hour: march(1) + 1 }], march(30))
+    let scene = Scene { hour: march(3) }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        assert told(found, scene, whole_line(), .Type)[0].2 == Doubt.NotLogged.text()
+        assert told(found, scene, LossEntry.first(march(1) + 1), .Type)[0].2 == ""
+        // Nobody played Germany in that hour either.
+        let never = find_in([Scene { hour: march(1), germans_play: false }], march(30))
+        assert told(never, Scene { germans_play: false, ..scene }, LossEntry.first(march(1) + 1), .Type)[0].2 == Doubt.NotLogged.text()
+    }
+}
+
+test "a month without a fight is known only while the game keeps its log past the month's end" {
+    let scene = Scene { hour: march(3) }
+    let found = find_in([scene], march(30))
+    provide { facts.kit.Plain(.Ok(12)) } { assert told(found, Scene { hour: march(4) }, LossEntry.first(march(1)), .Type)[1].2 == Doubt.ReadLate.text() }
+    let early = find_in([Scene { hour: march(1) }], march(30))
+    provide { facts.kit.Plain(.Ok(12)) } { assert told(early, scene, whole_line(), .Type)[1] == ("s6/m$SPRING/", 0i64, "") }
+    provide { facts.kit.Plain(.Ok(0)) } { assert told(early, scene, whole_line(), .Type)[1].2 == Doubt.RetentionShort.text() }
+    provide { facts.kit.Plain(.Err("no such file")) } { assert told(early, scene, whole_line(), .Type)[1].2 == Doubt.RetentionUnread.text() }
+}
+
+test "the next run goes on from what was shown, and a closed month stays as it is" {
+    let first = find_in([Scene { hour: march(1), units: 40 }], march(33))
+    let left = record.file.RunHour { run: 0, hour: march(33) }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let tables = facts.kit.Tables { hour: march(33), held: tables_of(Scene { hour: march(33), units: 40 }) }
+        let before = losses_handed_on(tables, left, first, whole_line(), .Combat, .Type)
+        assert before.since == .Some(march(1)) && before.shown.len() == 4
+        // The next run's log says something else about March, which was over.
+        let second = find_in([Scene { hour: march(34), units: 999 }], march(60))
+        let entry = LossEntry { from: march(34), before, joined: true }
+        let rows = told(second, Scene { hour: march(36), units: 999 }, entry, .Type)
+        assert rows.len() == 4 && rows[0] == ("s5/m$SPRING/t:rifle_type", 40i64, "") && rows[1] == ("s5/m${SPRING + 1}/", 0i64, "")
+        // With an hour missed between them, April was not read from its first day.
+        let missed = LossEntry { joined: false, ..entry }
+        assert told(second, Scene { hour: march(36), units: 999 }, missed, .Type)[1].2 == Doubt.ReadLate.text()
+    }
+}
+
+test "a part that only a later run knows is not taken for one of the runs before" {
+    // In March nobody knows the group of the army, from April on it stands under one.
+    let spring = Scene { hour: march(1), units: 40, gone: true }
+    let first = find_in([spring], march(33))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let there = facts.kit.Tables { hour: march(33), held: tables_of(Scene { hour: march(33), ..spring }) }
+        let before = losses_handed_on(there, record.file.RunHour { run: 0, hour: march(33) }, first, whole_line(), .Combat, .ArmyGroup)
+        let april = Scene { hour: march(34), later: 1, units: 7 }
+        let second = find_in([april], march(40))
+        let entry = LossEntry { from: march(34), before, joined: true }
+        let rows = [("s5/m$SPRING/unresolved", 40i64, ""), ("s5/m${SPRING + 1}/g$GROUP", 7i64, ""), ("s6/m$SPRING/", 0i64, ""), ("s6/m${SPRING + 1}/", 0i64, "")]
+        assert told(second, Scene { hour: march(36), ..april }, entry, .ArmyGroup) == rows
+        // The run after that has both from before.
+        let later = facts.kit.Tables { hour: march(40), held: tables_of(Scene { hour: march(40), ..april }) }
+        let both = losses_handed_on(later, record.file.RunHour { run: 1, hour: march(40) }, second, entry, .Combat, .ArmyGroup)
+        let third = Scene { hour: march(41), fights: false }
+        assert told(find_in([third], march(50)), third, LossEntry { from: march(41), before: both, joined: true }, .ArmyGroup) == rows
+    }
+}
+
+test "a load within a month leaves it known when no hour is missing, and doubted when some are" {
+    let first = find_in([Scene { hour: march(1), units: 40 }], march(10))
+    let left = record.file.RunHour { run: 0, hour: march(10) }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let before = losses_handed_on(facts.kit.Tables { hour: march(10), held: tables_of(Scene { hour: march(10), units: 40 }) }, left, first, whole_line(), .Combat, .Type)
+        // The next run read the last hour of the first again, and the line comes into it an hour later.
+        let again = find_in([Scene { hour: march(10), units: 40 }, Scene { hour: march(12), units: 55 }], march(20))
+        let entry = LossEntry { from: march(10) + 1, before, joined: true }
+        let known = told(again, Scene { hour: march(15), units: 55 }, entry, .Type)
+        assert known == [("s5/m$SPRING/t:rifle_type", 55i64, ""), ("s6/m$SPRING/", 0i64, "")]
+        // Three hours that no run read.
+        let later = find_in([Scene { hour: march(10) + 4, units: 55 }], march(20))
+        entry.from = march(10) + 4
+        entry.joined = false
+        let doubted = told(later, Scene { hour: march(15), units: 55 }, entry, .Type)
+        assert doubted == [("s5/m$SPRING/t:rifle_type", 55i64, Doubt.ReadLate.text()), ("s6/m$SPRING/", 0i64, Doubt.ReadLate.text())]
+    }
+}
+
+test "a month that ended between two runs keeps its figure, and without a fight it is not known" {
+    let first = find_in([Scene { hour: march(1) }], march(10))
+    let left = record.file.RunHour { run: 0, hour: march(10) }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let before = losses_handed_on(facts.kit.Tables { hour: march(10), held: tables_of(Scene { hour: march(10) }) }, left, first, whole_line(), .Combat, .Type)
+        // The next run begins in April, and its log is empty.
+        let scene = Scene { hour: march(40), fights: false }
+        let second = find_in([scene], march(60))
+        let rows = told(second, scene, LossEntry { from: march(40), before, joined: false }, .Type)
+        assert rows.len() == 4 && rows[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "")
+        assert rows[2] == ("s6/m$SPRING/", 0i64, Doubt.LastHourUnread.text())
+        assert rows[1].2 == Doubt.ReadLate.text() && rows[3].2 == Doubt.ReadLate.text()
+    }
+}
+
+test "a run whose first hours were not whole does not go on from its parent" {
+    let side = FoundSide { stretches: [FoundStretch { first: 104, last: 900 }], marks: [], ends: [], months: [] }
+    let before = LossTotals.nothing()
+    before.since = .Some(5)
+    let entry = LossEntry { from: 100, before, joined: true }
+    assert side.since_at(200, entry) == .Some(104)
+    side.stretches[0].first = 99
+    assert side.since_at(200, entry) == .Some(5) && side.since_at(901, entry) is .None
+    entry.joined = false
+    assert side.since_at(200, entry) == .Some(100)
+}
+
+test "a campaign that begins within a month misses none of it, also in an hour that does not say when it began" {
+    let found = find_in([Scene { hour: march(5) }], march(30))
+    let line = LossEntry.first(march(5))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let tables = facts.kit.Tables { hour: march(9), held: tables_of(Scene { hour: march(9) }) }
+        let at = record.file.RunHour { run: 0, hour: march(9) }
+        assert months_told_late(losses(tables, at, found, line, .Combat, .Type)) == [SPRING, SPRING]
+        tables.start = .Some(march(5))
+        assert months_told_late(losses(tables, at, found, line, .Combat, .Type)).is_empty()
+    }
+    assert may_be_late([march(1), march(5)], SPRING) && !may_be_late([march(1), march(5)], SPRING + 1) && !may_be_late([march(1)], SPRING)
+}
+
+test "an answer holds only as long as the finding says the same" {
+    let side = FoundSide { stretches: [], marks: [FoundMark { hour: march(4), month: SPRING, slot: 5, unread: false }, FoundMark { hour: march(9), month: SPRING, slot: 6, unread: false }], ends: [], months: [] }
+    assert side.held_around(march(4) - 1) == (record.hour.Held { from: march(1), until: march(4) })
+    assert side.held_around(march(4)) == (record.hour.Held { from: march(4), until: march(9) })
+    assert side.held_around(march(20)) == (record.hour.Held { from: march(9), until: march(32) })
+}

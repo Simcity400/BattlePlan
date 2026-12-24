@@ -1,0 +1,49 @@
+/// The list of ways against what the Rust app said of each of its datasets: name, kind, seed, how it is stored, by which route it
+/// is answered, into which runs it passes, whether it takes up the hour of a load, and what it showed in hours without its tables.
+namespace facts.all
+
+/// What the app's own words about a dataset mean here.
+priv fn meant(cells: [str]) -> Option<Carry> {
+    let (name, seed, stored, route, takes) = (cells[0].clone(), cells[2].clone(), cells[3].clone(), cells[4].clone(), cells[6] == "takes")
+    if ["land.equipment-losses-months", "land.losses-month-totals", "production.spending-month-totals"].any({ month => month == name }) { return .Some(.Shown) }
+    if name == "land.battle-details" { return .Some(.Listed) }
+    if route == "walked" { return .Some(if seed == "BranchStart" { .Shown } else { .Nothing }) }
+    if stored == "nothing" || stored == "rows" { return if seed == "RunCarried" { .Some(.Counted) } else if seed == "Hour" || seed == "HourBefore" { .Some(.Nothing) } else { .None } }
+    // The form's own word comes before the seed.
+    if stored.contains(" Union ") { return .Some(.Shown) }
+    if stored.contains(" Concatenate ") { return .Some(.Listed) }
+    if stored.contains(" Local ") { return .Some(.Nothing) }
+    if stored.contains(" None ") && seed == "BranchStart" { .Some(.Carried { takes_load_hour: takes }) } else { .None }
+}
+
+priv fn shown(said: str) -> Option<Untold> {
+    match said {
+        "reason" | "reason, read in the source" => .Some(.Reason)
+        "rows and reason" => .Some(.RowsAndReason)
+        "rows" => .Some(.Rows)
+        "cells" => .Some(.Cells)
+        _ => .None
+    }
+}
+
+test "every dataset of the app has its way, and it is the one that its form and its seed say" {
+    let told = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/facts/all/ways.tsv")? }
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for text in game.text.lines(told) {
+        let line: str = text.to_owned()
+        let cells = line.split("\t")
+        if cells[0] == "dataset" { continue }
+        count += 1
+        if way_of(cells[0]) is .None || meant(cells) != way_of(cells[0]) || shown(cells[8]) != untold_of(cells[0]) { wrong.push(cells[0].clone()) }
+    }
+    assert std.text.join(wrong, " ") == ""
+    assert count == 183 && count == WAYS.len() + ALONE.len()
+    assert way_of("production.no-such-dataset") is .None && untold_of("production.no-such-dataset") is .None
+    // Two that gather names: one gives its reason, one says nothing. And one that nothing passes into keeps its rows all the same.
+    assert untold_of("land.leader-command-names") == .Some(Untold.Reason) && untold_of("production.type-names") == .Some(Untold.Rows) && untold_of("research.project-names") == .Some(Untold.RowsAndReason)
+    assert untold_of("politics.feed") is .None && way_of("politics.feed") is .Some(_)
+    // The ones that a look at the seed alone gets wrong.
+    assert way_of("research.technologies") == .Some(Carry.Shown) && way_of("production.type-names") == .Some(Carry.Shown) && way_of("politics.feed") == .Some(Carry.Listed)
+    assert Dataset.ProductionLines.carry() == .Counted && (Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Enemy, stack: facts.land.Stack.Type }).carry() == .Shown
+}

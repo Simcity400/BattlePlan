@@ -160,18 +160,19 @@ priv fn packed(mut out: std.bytes.Bytes, count: u32, gap: u32, holes: bool) need
 /// Vertices of a line of text: a place, a place in the picture and two colours.
 priv fn text_lines(mut out: std.bytes.Bytes, count: u64) needs { sys.process.Native, std.sys.Stdio } fails { Broken } {
     let bytes = some_bytes(count * 28)
+    let given = [std.bytes.load_u32_le(bytes, at * 4) for at in 0..count * 7]
     let inputs: Vec<shade.VertexInput> = []
     for (semantic, components) in [("POSITION", 3u32), ("TEXCOORD0", 2u32), ("COLOR", 4u32), ("COLOR1", 4u32)] { inputs.push(shade.VertexInput { location: inputs.len().to_u32(), semantic: semantic.clone(), components, kind: .Real }) }
     let packing = shade.Packing.of(.Text, inputs) catch { shade.ShaderFault { why } => fail Broken { why } }
-    let (spent, turns, held): (Vec<u64>, u64, Vec<u8>) = ([], std.num.max(60000 / count, 1), [])
+    let (spent, turns, held): (Vec<u64>, u64, Vec<u32>) = ([], std.num.max(60000 / count, 1), [])
     for _ in 0..ROUNDS {
         let from = cycles()
         for _ in 0..turns {
             held.clear()
-            packing.put(bytes, 28, count, mut held) catch { shade.ShaderFault { why } => fail Broken { why } }
+            packing.put(given, 7, count, .None, mut held) catch { shade.ShaderFault { why } => fail Broken { why } }
         }
         spent.push(cycles() - from)
     }
     told(mut out, "window-$count", spent, turns, 0)
-    std.sys.Stdio.eprintln("${held.len()} bytes")
+    std.sys.Stdio.eprintln("${held.len() * 4} bytes")
 }

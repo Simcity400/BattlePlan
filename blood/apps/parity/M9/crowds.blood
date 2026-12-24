@@ -75,7 +75,7 @@ fn crowds(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
     let input = Input.open(bench.args[5])?
     for turn in 0..input.u() {
         out.push("scene $turn")
-        let scene = Scene.read(bench, mut input, mut out)?
+        let scene = Scene.read(bench, mut input, true, mut out)?
         for at in 0..scene.steps {
             let step = input.step(bench, mut scene)
             out.push("step $at")

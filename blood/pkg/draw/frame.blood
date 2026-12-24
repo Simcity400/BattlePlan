@@ -163,6 +163,22 @@ pub fn Frame.paint<R>(mut frame: Frame, card: wgpu.Card, what: (mut wgpu.RenderP
     }
     what(mut frame.passes[0])
 }
+/// Lets a pipeline of somebody else draw into the picture, in the same pass as the page: above what was drawn before, below the shapes that come
+/// after. `what` is called once for each of `areas`, with the pass cut to it, and sets its pipeline, groups and viewport anew each time. Whatever it
+/// leaves behind, the next to draw finds the viewport of the whole picture. `Target.format` is what the pipeline has to draw, without depth.
+///
+/// The map: `frame.paint_cuts(card) { mut pass, cut => view_.paint(mut pass, at, [cut.x0, cut.y0, cut.x1, cut.y1]) }` for its `Step.Other`.
+pub fn Frame.paint_cuts(mut frame: Frame, card: wgpu.Card, what: (mut wgpu.RenderPass, Area) -> ()) needs { wgpu.Gpu } {
+    let (target, areas) = (frame.target(), std.mem.take(mut frame.areas))
+    frame.paint(card) { mut pass =>
+        for area in areas {
+            pass.set_scissor(area.x0, area.y0, area.width(), area.height())
+            what(mut pass, area)
+        }
+        pass.set_viewport(0.0, 0.0, target.width.to_f32(), target.height.to_f32(), 0.0, 1.0)
+    }
+    frame.areas = move areas
+}
 /// Takes commands that were finished ahead. They come after everything so far.
 pub fn Frame.append(mut frame: Frame, move commands: wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     errdefer commands.discard()
