@@ -1,0 +1,100 @@
+/// A recorded figure or text, or the reason why there is none.
+namespace value
+
+/// Whether a reason is a short label or a whole explanation.
+@derive(Copy, Eq)
+pub enum Wording { Label, Explanation }
+/// The text given for a reason or a value is empty or all blanks.
+@derive(Copy, Eq)
+pub struct Blank {}
+
+/// Why something is missing or incomplete. Never blank.
+@derive(Eq)
+pub struct Reason { priv text: str, priv wording: Wording }
+pub const NO_VALUE: str = "No value"
+pub const NOT_READ: str = "Not read yet"
+/// An explanation; "No value" for a blank text.
+pub fn Reason.of(text: str) -> Reason { Reason.explaining(text) ?? Reason { text: NO_VALUE, wording: .Label } }
+pub fn Reason.explaining(text: str) -> Reason fails { Blank } { worded(text, .Explanation)? }
+pub fn Reason.label(text: str) -> Reason fails { Blank } { worded(text, .Label)? }
+priv fn worded(text: str, wording: Wording) -> Reason fails { Blank } {
+    if game.text.trim(text).is_empty() { fail Blank {} }
+    Reason { text: text.clone(), wording }
+}
+pub fn Reason.text(reason: Reason) -> view str { reason.text }
+pub fn Reason.wording(reason: Reason) -> Wording { reason.wording }
+
+/// A recorded text that says something.
+@derive(Eq)
+pub struct Text { priv text: str }
+pub fn Text.of(text: str) -> Text fails { Blank } {
+    if game.text.trim(text).is_empty() { fail Blank {} }
+    Text { text: text.clone() }
+}
+pub fn Text.text(text: Text) -> view str { text.text }
+
+/// What is known of an incomplete value: only a part of it, or what it is at least.
+@derive(Copy, Eq)
+pub enum Bound { Partial, AtLeast }
+/// Why there is no value. In a sum of several the first of this list is what is said.
+@derive(Copy, Eq, Ord)
+pub enum Gap { Pending, NotRecorded, NotApplicable }
+/// A `value.number.Fixed`, a `value.number.Ratio` or a `Text`. What comes from a recording is never a bare figure: 0 is
+/// recorded, no value is not 0.
+@derive(Eq)
+pub enum Value<T> {
+    Known(T)
+    Part { value: T, reason: Reason, bound: Bound }
+    Absent { gap: Gap, reason: Reason }
+}
+
+/// All the ways a value can stand there, as replies and tests name them.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum Kind { Known, Zero, Partial, AtLeast, NotRecorded, NotApplicable, Pending }
+
+pub fn part<T: std.Copy>(value: T, reason: Reason, bound: Bound) -> Value<T> { .Part { value: value.clone(), reason: reason.clone(), bound } }
+pub fn not_recorded<T>(reason: Reason) -> Value<T> { .Absent { gap: .NotRecorded, reason: reason.clone() } }
+pub fn not_applicable<T>(reason: Reason) -> Value<T> { .Absent { gap: .NotApplicable, reason: reason.clone() } }
+pub fn pending<T>(reason: Reason) -> Value<T> { .Absent { gap: .Pending, reason: reason.clone() } }
+
+/// The figure or the text, also of an incomplete value.
+pub fn Value.measured<T>(value: Value<T>) -> Option<view T> {
+    match value {
+        .Known(known) => .Some(known)
+        .Part { value: known, .. } => .Some(known)
+        .Absent { .. } => .None
+    }
+}
+/// The figure itself.
+pub fn Value.figure<T: std.Copy>(value: Value<T>) -> Option<T> {
+    match value {
+        .Known(x) => .Some(x.clone())
+        .Part { value: x, .. } => .Some(x.clone())
+        .Absent { .. } => .None
+    }
+}
+/// The same, but nothing for an incomplete value.
+pub fn Value.exact<T>(value: Value<T>) -> Option<view T> { if value is .Known(known) { .Some(known) } else { .None } }
+pub fn Value.is_absent<T>(value: Value<T>) -> bool { value is .Absent { .. } }
+pub fn Value.reason<T>(value: Value<T>) -> Option<view Reason> {
+    match value {
+        .Known(_) => .None
+        .Part { reason, .. } => .Some(reason)
+        .Absent { reason, .. } => .Some(reason)
+    }
+}
+
+/// A recorded name, or `reason` when there is none or it is blank.
+pub fn text_or(raw: Option<str>, reason: Reason) -> Value<Text> {
+    let .Some(text) = raw else { return not_recorded(reason) }
+    if (try Text.of(text)) is .Ok(said) { .Known(said) } else { not_recorded(reason) }
+}
+/// The same value in other words. Blank words change nothing, and neither does it say more than was known.
+pub fn relabelled(value: Value<Text>, words: str) -> Value<Text> {
+    let .Ok(text) = try Text.of(words) else { return value.clone() }
+    match value {
+        .Known(_) => .Known(text)
+        .Part { reason, bound, .. } => .Part { value: text, reason: reason.clone(), bound }
+        .Absent { .. } => value.clone()
+    }
+}
