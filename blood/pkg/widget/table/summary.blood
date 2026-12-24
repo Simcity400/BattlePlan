@@ -67,7 +67,7 @@ priv fn draw_summary(mut out: draw.marks.Out, model: Model, body: draw.marks.Rec
         x = end
         labels.push(SummaryLabel { colour, short: cx.shape(label, .Label, .None), long: cx.shape(detailed, .Label, .None) })
     }
-    let _ = out.say(draw.acts.Said { key, role: .Label, bounds: draw.marks.Rect.from_size(left, body.y0, width, height), name: said, hour: .Clock })
+    let _ = out.say_in(draw.acts.Said { key, role: .Label, bounds: draw.marks.Rect.from_size(left, body.y0, width, height), name: said, hour: .Clock }, widget.core.region_key())
     if labels.is_empty() { return }
     let dot = st.track_open_height
     let prefix = dot + cx.space(.Xs)

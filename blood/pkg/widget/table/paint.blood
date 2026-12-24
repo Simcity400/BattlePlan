@@ -184,7 +184,7 @@ priv fn say_table(mut out: draw.marks.Out, model: Model, laid: Laid, bottom: f32
     if model.spec.paged is .Some(paged) { rows = rows.saturating_add(paged.newer).saturating_add(paged.older) }
     let top = if laid.head is .Some(band) { band.y0 } else { laid.rows_top }
     let is_tree = model.rows.any({ row => row.info.is_branch })
-    let _ = out.say(draw.acts.Said { key: table_key(), role: .Table, bounds: draw.marks.Rect.of(laid.body.x0, top, laid.body.x1, bottom), name: model.spec.title.clone() ?? "Table", grid: .Some(.Table { rows: rows.to_u32(), columns: laid.fit().cols.len().to_u32(), tree: is_tree }), hour: .Clock })
+    let _ = out.say_in(draw.acts.Said { key: table_key(), role: .Table, bounds: draw.marks.Rect.of(laid.body.x0, top, laid.body.x1, bottom), name: model.spec.title.clone() ?? "Table", grid: .Some(.Table { rows: rows.to_u32(), columns: laid.fit().cols.len().to_u32(), tree: is_tree }), hour: .Clock }, widget.core.region_key())
 }
 /// Says a line and its cells. `index`: its number among all rows.
 priv fn say_line(mut out: draw.marks.Out, laid: Laid, own: Placed, index: Option<u32>) {

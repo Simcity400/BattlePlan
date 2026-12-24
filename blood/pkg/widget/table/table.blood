@@ -8,7 +8,7 @@ namespace widget.table
 
 /// What a table shows: its model now and at the next hour, and what the page knows.
 @derive(Copy)
-pub struct Source { pub model: view Model, pub next: Option<view Model>, pub around: view widget.family.Around }
+pub struct Source { pub model: view Model, pub next: view Option<Model>, pub around: view widget.family.Around }
 pub struct Table { pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv serial: u64 }
 pub fn Table.new() -> Table { Table { widget: widget.core.Widget.new(), laid: .None, state: TableState {}, serial: 0 } }
 /// What stands for all that the table is drawn from, as `WidgetGiven.data`. `model`: another one for every other model, next model

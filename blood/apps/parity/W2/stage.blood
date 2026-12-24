@@ -1,0 +1,400 @@
+/// The twin of reference_drive.rs: does to a table what the Rust side wrote down, and says what it sees.
+namespace parity.w2
+
+/// A table with what a page holds for it. `count`: the how manieth model it has. `turns`: how often the look has changed.
+/// `is_retimed`: only the hour went on since the last step; then Rust looks once more.
+priv struct Stage {
+    table: widget.table.Table
+    given: widget.core.WidgetGiven
+    model: Option<widget.table.Model>
+    next: Option<widget.table.Model>
+    around: widget.family.Around
+    count: u64
+    look: u64
+    turns: u64
+    is_first: bool
+    is_retimed: bool
+}
+priv fn no_stage() -> Stage {
+    Stage { table: widget.table.Table.new(), given: a_place("", .None, .None, false, 100.0, 100.0), model: .None, next: .None, around: widget.family.Around {}, count: 0, look: 0, turns: 0, is_first: true, is_retimed: false }
+}
+priv fn a_place(title: str, measure: Option<str>, icon_art: Option<value.Art>, pane: bool, width: f32, height: f32) -> widget.core.WidgetGiven {
+    widget.core.WidgetGiven {
+        frame: widget.core.Frame { title: title.clone(), icon: icon_art.clone(), measure: measure.clone(), time: .Some(widget.core.TimeChip { time: .Campaign, is_static: false }), pane }
+        body: .Picture
+        subject: value.body.Subject { subject: title.clone(), things: "divisions", loading_label: .None, pinned: false }
+        width
+        height
+    }
+}
+priv const SOFT: draw.marks.Fades = draw.marks.Fades { enter: 0.1f32, exit: 0.12f32 }
+priv fn fades(on: bool) -> draw.marks.Fades { if on { SOFT } else { draw.marks.Fades.NONE } }
+
+priv fn play(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Coming, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
+    let s = no_stage()
+    loop {
+        let what = g.n()
+        if what == 0 { return }
+        let cx = widget.core.Cx { look: s.turns, ..a_look(looks, s.look) }
+        match what {
+            1 => begin(mut g, mut out, mut s)
+            2 => show(mut g, mut out, mut s)
+            3 => resize(mut g, mut out, mut s, cx)
+            4 => choose(mut g, mut s)
+            5 => s.given.zoom = g.real()
+            6 => s.given.names = g.yes()
+            7 => s.given.has_foot = g.yes()
+            8 => { s.look = 1 - s.look; s.turns += 1 }
+            9 => Coming.come()
+            10 => Coming.change()
+            11 => {
+                renew(mut s, mut out, g.yes(), cx, design)
+                see(mut s, mut out, true)
+            }
+            12 => act(mut g, mut out, mut s, cx)
+            13 => retime(mut s, mut out, g.int(), cx)
+            _ => beat(mut g, mut out, mut s, cx, design)
+        }
+    }
+}
+priv fn begin(mut g: Given, mut out: str, mut s: Stage) needs { Coming } {
+    let name = g.text()
+    s = no_stage()
+    s.look = g.n()
+    let width = g.real()
+    let height = g.real()
+    let title = g.text()
+    let measure = g.maybe(text)
+    let picture = g.maybe(art)
+    s.given = a_place(title, measure, picture, g.yes(), width, height)
+    s.around.withheld = g.many(text)
+    s.around.collected = g.many(text)
+    out.push("table $name\n")
+    Coming.begin()
+}
+priv fn show(mut g: Given, mut out: str, mut s: Stage) {
+    let own = table_of(mut g)
+    let next: Option<Result<widget.table.Model, str>> = if g.yes() { .Some(table_of(mut g)) } else { .None }
+    let later: Option<widget.table.Model> = .None
+    match own {
+        .Err(why) => out.push("refused $why\n")
+        .Ok(model) => {
+            if next is .Some(said) { match said {
+                .Err(why) => { out.push("refused $why\n"); return }
+                .Ok(own_next) => later = .Some(own_next)
+            } }
+            s.model = .Some(model)
+            s.next = later
+            s.count += 1
+        }
+    }
+}
+priv fn resize(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx) {
+    let width = g.real()
+    let height = g.real()
+    let is_expanded = g.yes()
+    let column: Option<f32> = .None
+    if is_expanded {
+        column = s.table.widget.wanted_column(s.given, (width, height), cx)
+        out.push("plate ${p(column)}\n")
+    }
+    s.given.is_expanded = is_expanded
+    s.given.column = column
+    s.given.width = width
+    s.given.height = height
+    s.table.state.expand(is_expanded)
+}
+priv fn row_choice(mut g: Given) -> (str, bool) {
+    let key = g.text()
+    (key, g.yes())
+}
+priv fn column_order(mut g: Given) -> (str, value.Direction) {
+    let key = g.text()
+    (key, direction(g.yes()))
+}
+priv fn choose(mut g: Given, mut s: Stage) {
+    let sort = g.maybe(column_order)
+    let choices = read_choices(mut g)
+    choices.is_opened = s.table.state.choices.is_opened
+    let open: Map<str, bool> = Map.new()
+    for own in g.many(row_choice) { let _ = open.insert(own.0.clone(), own.1) }
+    let top = g.maybe(count)
+    let is_same = sort == s.table.state.sort && choices == s.table.state.choices && top == s.table.state.top && open_text(open) == open_text(s.table.state.open)
+    if is_same { return }
+    s.table.state.sort = sort
+    s.table.state.choices = choices
+    s.table.state.open = open
+    s.table.state.top = top
+    s.table.state.revision += 1
+}
+/// Tells the widget what the table is drawn from now, as a page does before it asks whether anything is to be built.
+priv fn restamp(mut s: Stage) needs { value.missing.Met } {
+    if s.model is .Some(model) {
+        s.given.data = .Some(s.table.stamp(draw.marks.Stamp.of(s.count)))
+        s.given.foot = widget.table.table_foot(model, s.table.state)
+        s.given.heading = widget.table.body_heading(model)
+    } else { s.given.data = .None }
+}
+priv fn hour_of(s: Stage) -> i32 { if s.model is .Some(model) { model.hour } else { 0 } }
+priv fn is_kept(mut s: Stage, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas, value.missing.Met } {
+    restamp(mut s)
+    let hour = hour_of(s)
+    s.table.widget.keep(s.given, hour, cx)
+}
+priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
+    if is_kept(mut s, cx) { return }
+    let title = s.given.frame.title.clone()
+    let _ = value.missing.Gathered.taken()
+    value.missing.Gathered.begin(title)
+    if s.model is .Some(model) {
+        s.table.build(s.given, widget.table.Source { model, next: s.next, around: s.around }, fades(soft), cx, design)
+    }
+    value.missing.Gathered.end()
+    if !s.is_first { return }
+    s.is_first = false
+    for group in value.missing.Gathered.taken().groups() { out.push(" u ${group.reason} ${std.text.join(["${datum.data}${p(datum.first_hour)}" for datum in group.data], ",")}\n") }
+}
+priv fn retime(mut s: Stage, mut out: str, hour: i32, cx: widget.core.Cx) needs { draw.icons.Atlas, value.missing.Met } {
+    let by = hour - hour_of(s)
+    if std.mem.replace(mut s.model, .None) is .Some(model) {
+        model.hour = hour
+        s.model = .Some(model)
+    }
+    if std.mem.replace(mut s.next, .None) is .Some(model) {
+        model.hour += by
+        s.next = .Some(model)
+    }
+    let is_retimed = is_kept(mut s, cx)
+    s.is_retimed = is_retimed
+    // Another model for Rust, so also for ours.
+    if !is_retimed { s.count += 1 }
+    out.push("hour $is_retimed\n")
+}
+priv fn beat(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
+    let dt = g.real()
+    let fraction = g.real()
+    let interval = g.real()
+    let playing = g.yes()
+    let reduced = g.yes()
+    let reset = g.yes()
+    let is_soft = g.yes()
+    restamp(mut s)
+    let (looked, meant) = s.table.widget.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset }, cx)
+    let _ = obey(mut s, meant, cx)
+    if s.is_retimed { looked = true }
+    s.is_retimed = false
+    let due = first_of(s.table.widget.kept.pose.due(), s.table.widget.glides_in)
+    renew(mut s, mut out, is_soft, cx, design)
+    out.push("frame $looked ${if s.table.widget.pointing.drag is .Some(_) { "drag" } else { p(due) }}\n")
+    see(mut s, mut out, false)
+}
+/// The sooner of two.
+priv fn first_of(a: Option<f32>, b: Option<f32>) -> Option<f32> {
+    let .Some(x) = a else { return b }
+    if b is .Some(y) { .Some(x.min(y)) } else { a }
+}
+
+priv const NAVS: [widget.core.Nav; 11] = [.Up, .Down, .Left, .Right, .Home, .End, .PageUp, .PageDown, .Activate, .Menu, .Escape]
+priv fn place(mut g: Given) -> draw.marks.Point {
+    let x = g.real()
+    draw.marks.Point { x, y: g.real() }
+}
+priv fn act(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C } {
+    restamp(mut s)
+    let f = cx.styles.frame
+    let is_wheel = false
+    let meant: widget.core.Meant = .Nothing
+    match g.n() {
+        0 => { let at = place(mut g); meant = s.table.widget.move_to(s.given, at) }
+        1 => meant = s.table.widget.leave(s.given)
+        2 => { let at = place(mut g); let button = button(mut g); meant = s.table.widget.press(s.given, at, button, f) }
+        3 => { let at = place(mut g); let button = button(mut g); meant = s.table.widget.release(s.given, at, button) }
+        4 => {
+            is_wheel = true
+            let at = place(mut g)
+            let by = place(mut g)
+            let kind = g.n()
+            let turns = g.int()
+            let step: widget.core.WheelStep = match kind { 0 => .Free, 1 => .Notches(turns), _ => .Pages(turns) }
+            meant = s.table.widget.wheel(s.given, at, by, step, f)
+        }
+        5 => {
+            let which = g.n()
+            let letter = g.n().to_u32()
+            let nav: widget.core.Nav = if which == 99 { .Char(std.text.Char(letter)) } else { NAVS[which] }
+            let shift = g.yes()
+            let ctrl = g.yes()
+            let alt = g.yes()
+            let now = g.n()
+            meant = s.table.widget.key(s.given, nav, widget.core.Mods { shift, ctrl, alt }, now, f)
+        }
+        6 => { let on = g.yes(); meant = s.table.widget.focus(s.given, on, f) }
+        7 => { let key = draw.marks.Key { bits: g.n() }; meant = s.table.widget.activate(s.given, key, f) }
+        _ => { let _ = s.table.widget.tab(g.yes()) }
+    }
+    let said = obey(mut s, meant, cx)
+    if is_wheel { out.push("used ${said.1}\n") }
+    out.push("did ${std.text.join(said.0, ";")} ${keyed_text(s.table.widget.pointing.keyed)}\n")
+    see_state(mut s, mut out, true)
+}
+priv fn button(mut g: Given) -> widget.core.Button { if g.yes() { .Primary } else { .Secondary } }
+/// Does what is meant as a page would. Answers what was asked of the page, and whether the wheel was used.
+priv fn obey(mut s: Stage, meant: widget.core.Meant, cx: widget.core.Cx) -> (Vec<str>, bool) needs { value.missing.Met, sys.maths.C } {
+    match meant {
+        .Nothing => ([], false)
+        .Used => ([], true)
+        .Control(control) => ([control_text(control)], false)
+        .IconMenu(at) => (["icon ${at.x.round().to_i32()} ${at.y.round().to_i32()}"], false)
+        .Action(action) => (["do ${action.label()}"], false)
+        .Body { input, then } => {
+            let (said, is_used) = obey_input(mut s, input, cx)
+            if then is .Some(own) {
+                let more = obey_input(mut s, own, cx)
+                for text in more.0 { said.push(text.clone()) }
+                if more.1 { is_used = true }
+            }
+            (said, is_used)
+        }
+    }
+}
+priv fn obey_input(mut s: Stage, input: widget.core.Input, cx: widget.core.Cx) -> (Vec<str>, bool) needs { value.missing.Met, sys.maths.C } {
+    let .Some(model) = s.model else { return ([], false) }
+    let done = s.table.obey(widget.table.Source { model, next: s.next, around: s.around }, input, cx)
+    let said: Vec<str> = []
+    for intent in done.intents {
+        // A window of details keeps to itself where a row leads.
+        if s.given.frame.pane && intent is .Drill(_) { continue }
+        said.push(intent_text(intent))
+    }
+    (said, done.is_used)
+}
+priv fn intent_text(intent: widget.family.Intent) -> str {
+    match intent {
+        .Action(action) => if action is .Pick(pick) { "pick ${pick.option} ${set_text(pick.set)} ${pick.label}" } else { "do ${action.label()}" }
+        .Menu => "Menu"
+        .Drill(into) => "drill ${into.name} ${std.text.join(into.ids, "/")}"
+        .OpenDetail(open) => "open ${open.window} ${open.subject} ${if open.source is .Some(r) { four(r) } else { "-" }} ${p(open.hour)}"
+        .Copy(words) => "copy ${p(words)}"
+        .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
+        .Collect { into, option, key } => "collect $into $option $key"
+        .ChooseColumns => "columns"
+    }
+}
+priv fn set_text(set: value.body.Set) -> str { match set { .Choice(choice) => choice.clone(), .Toggle(on) => "$on", .Every => "every" } }
+priv fn control_text(control: widget.core.Control) -> str {
+    match control {
+        .Grip => "Grip", .Icon => "Icon", .Title => "Title", .Measure => "Measure", .Country => "Country", .ViewMenu => "ViewMenu", .Time => "Time", .Back => "Back", .Menu => "Menu", .Expand => "Expand"
+        .Crumb(step) => "Crumb($step)", .Total => "Total", .Scope => "Scope"
+    }
+}
+priv fn keyed_text(keyed: Option<widget.core.KeyStop>) -> str {
+    let .Some(stop) = keyed else { return "-" }
+    match stop { .Panel => "panel", .Control(control) => control_text(control), .Body(at) => "body $at" }
+}
+
+priv fn key_text(key: Option<draw.marks.Key>) -> str { if key is .Some(own) { "+${own.bits}" } else { "-" } }
+priv fn open_text(open: Map<str, bool>) -> str {
+    let keys = open.keys()
+    keys.sort()
+    std.text.join(["$key${p(open.lookup(key) ?? false)}" for key in keys], " ")
+}
+priv fn choices_text(x: widget.table.Choices) -> str {
+    let columns = ["${own.0}${p(own.1.shown)}${p(own.1.names)}${p(wide(own.1.width))}" for own in x.columns]
+    "<${std.text.join(x.order, ",")} ${std.text.join(columns, ",")} ${x.is_opened}>"
+}
+priv fn wide(x: Option<u16>) -> Option<u32> { if x is .Some(own) { .Some(own.to_u32()) } else { .None } }
+/// `is_posed`: after a step; only then a card says what a click does with what lies there now.
+priv fn see_state(mut s: Stage, mut out: str, is_posed: bool) needs { value.missing.Met, sys.maths.C } {
+    let list = s.table.widget.list
+    out.push(" l ${key_text(list.hover)} ${key_text(list.focus)} ${p(list.keyboard)}${p(list.focused)} ${p(list.scroll.at())} ${p(s.table.widget.across)}\n")
+    let own = s.table.state
+    let sort = if own.sort is .Some(x) { "${x.0}${p(x.1 is .Descending)}" } else { "-" }
+    let anchor = if own.anchor is .Some(x) { "${x.key} ${p(x.top)} ${p(x.scroll)} ${p(x.newest)}" } else { "-" }
+    let resizing = if own.resizing is .Some(x) { "${x.column} ${p(x.from)} ${p(x.width)}" } else { "-" }
+    let dragging = if own.dragging is .Some(x) { "${x.column} ${p(x.has_moved)}" } else { "-" }
+    let top = if own.top is .Some(x) { "$x" } else { "-" }
+    out.push(" z $sort ${own.cell ?? "-"} ${p(own.seen)} $anchor $top [${open_text(own.open)}] ${choices_text(own.choices)} $resizing $dragging\n")
+    if !is_posed { return }
+    let tip: Option<widget.core.Tooltip> = .None
+    if s.model is .Some(model) {
+        tip = s.table.card(s.given, widget.table.Source { model, next: s.next, around: s.around }, .None)
+    }
+    out.push(" t ${if tip is .Some(x) { tip_text(x) } else { "-" }}\n")
+}
+priv fn see(mut s: Stage, mut out: str, whole: bool) needs { value.missing.Met, sys.maths.C } {
+    see_state(mut s, mut out, !whole)
+    let foot = s.table.widget.foot
+    let scope = if foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
+    out.push(" f $scope | ${p(foot.all)} ${p(foot.share)} ${foot.total is .Some(_)} | ${p(s.table.widget.view.shown)}\n")
+    if whole { if s.model is .Some(model) { if s.table.laid is .Some(laid) {
+        let n = laid.natural
+        out.push(" w ${p(n.width)} ${p(n.height)} ${n.grows} ${p(n.aspect)} ${p(n.every)} ${n.stretches}\n")
+        for own in widget.table.drawn_facts(model, laid) { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
+    } } }
+    see_sheet(mut s.table.widget.kept.sheet, mut out, whole)
+}
+priv fn see_sheet(mut sheet: draw.marks.Sheet, mut out: str, whole: bool) needs { sys.maths.C } {
+    out.push(" c ${std.text.join([four(clip) for clip in sheet.clips()], " ")}\n")
+    for item in sheet.draw_list() {
+        let mark = MarkMemory { mark: item.0 }
+        let sum: u64 = 0xcbf2_9ce4_8422_2325
+        add_words(mut sum, mark.words)
+        add_words(mut sum, slot_words(item.1))
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(sum, 0)}\n")
+    }
+    if whole {
+        for node in sheet.spoken() { out.push(" n ${node_text(node)}\n") }
+        let keys: Vec<u64> = [key.bits for key in sheet.hit_keys()]
+        keys.sort()
+        keys.dedup()
+        for key in keys { out.push(" h $key ${if sheet.extent(draw.marks.Key { bits: key }) is .Some(r) { four(r) } else { "-" }}\n") }
+    }
+    let count = sheet.mark_count()
+    out.push(" s $count ${draw.marks.faults_text(sheet.faults())}\n")
+}
+priv fn node_text(node: draw.acts.Spoken) -> str {
+    let own = node.said
+    let grid = if own.grid is .Some(grid) { match grid {
+        .Table { rows, columns, tree } => "table $rows $columns $tree"
+        .Row { index, level, expanded } => "row $index ${p(level)} ${p(expanded)}"
+    } } else { "-" }
+    let said: Option<(str, str)> = if own.value is .Some(v) { .Some((v.printed.clone(), v.spoken.clone())) } else { .None }
+    "${own.key.bits} ${role_text(own.role)} ${four(own.bounds)} ${p(own.name)} ${p(own.label)} ${p(said)} ${p(node.hour)} ${p(node.parent)} $grid ${p(own.pressed)}"
+}
+priv fn role_text(role: draw.acts.Role) -> str {
+    match role {
+        .Table => "Table", .Row => "Row", .Cell => "Cell", .ColumnHeader => "ColumnHeader", .List => "List", .ListItem => "ListItem", .Chart => "Chart", .Series => "Series", .Point => "Point", .Group => "Group"
+        .Label => "Label", .Image => "Image", .Button => "Button", .Region => "Region", .Status => "Status", .Alert => "Alert"
+    }
+}
+
+priv fn art_text(art: Option<value.Art>) -> str { if art is .Some(own) { "${own.handle}:${own.short}" } else { "-" } }
+priv fn pair_text(pair: Option<widget.core.Pair>) -> str { if pair is .Some(own) { "${own.from}>${own.to}" } else { "-" } }
+priv fn value_text(x: widget.core.TipValue) -> str {
+    match x {
+        .Figure(words) => "F$words"
+        .WithCount { count, figure } => "C$count/$figure"
+        .NotRecorded => "N"
+        .NotApplicable => "A"
+        .Pending => "P"
+        .Text(words) => "T$words"
+        .List(list) => "L${std.text.join(["${item.0}*${item.1}" for item in list.items], ",")} ${list.more}"
+        .Pair(pair) => "R${pair.from}>${pair.to}"
+        .Comparison { heads, figures, .. } => "V${heads.0},${heads.1}/${figures.0},${figures.1}"
+    }
+}
+priv const TONE_NAMES: [str; 6] = ["Default", "Accent", "Warning", "Positive", "Negative", "Muted"]
+priv fn row_text(x: widget.core.TipRow) -> str {
+    let of = if x.of is .Some(own) { "${if own.row is .Some(key) { key.text.clone() } else { "" }}.${own.field}.${own.part ?? ""}" } else { "-" }
+    let flags = "${p(x.indent)}${p(x.divider)}${p(x.strong)}${p(x.seen)}"
+    let arts = "${art_text(x.art)}|${art_text(x.label_icon)}|${art_text(x.pair_art)}|${pair_text(x.pair)}"
+    "${x.label}|${value_text(x.tip)}|${TONE_NAMES[std.arena.Ordinal.index(x.tone)]}|${p(x.hour)}|$flags|$arts|$of|${p(x.date)}|${x.aside is .Some(_)}|${std.text.join(x.cells, ",")}|${x.mix.len()}|${x.swatch is .Some(_)}"
+}
+priv fn click_text(click: widget.core.Click) -> str { match click { .OverTime => "OverTime", .Drill => "Drill", .Detail => "Detail", .Hide => "Hide", .Show => "Show", .Columns => "Columns" } }
+priv fn tip_text(x: widget.core.Tooltip) -> str {
+    let click = if x.click is .Some(own) { click_text(own) } else { "-" }
+    let flags = "${p(x.title_seen)}${p(x.hour_seen)}${p(x.inside)}${p(x.names_all)}"
+    let out = "${x.title}|${p(x.sub)}|${p(x.hour)}|$click|${four(x.anchor)}|$flags|${art_text(x.art)}|${art_text(x.pair_art)}|${pair_text(x.pair)}|${p(x.keys)}"
+    for row in x.rows { out.push("\n  r ${row_text(row)}") }
+    out
+}

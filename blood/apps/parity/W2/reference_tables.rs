@@ -9,10 +9,10 @@ use widget_core::model::{Darkness, Paint, RowKey};
 use widget_core::tooltip::Tone as TipTone;
 use widget_core::value::{Bound, Direction, Reason};
 use widget_core::{Art, Drillable, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_models::table::model::{Media, PairCell, Stored, Summary, SummaryPart};
+use widget_models::table::model::{Gap, LogLook, Media, PairCell, Restates, Stored, Summary, SummaryPart, Visibility};
 use widget_models::table::{
-    Band, BarsMode, Collect, Detail, Empty, Feed, Figure, FlagList, Fold, Gap, Glyph, Group, HeadGroup, Icons, Kind, LogLook, Look, MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, Restates, RowInfo, Segment, StatusMark, Subject, TableCell, TableSpec, TipFigure, TipLine,
-    Tone, Visibility, Who, Width,
+    Band, BarsMode, Collect, Detail, Empty, Feed, Figure, FlagList, Fold, Glyph, Group, HeadGroup, Icons, Kind, Look, MarkCell, Narrow, NarrowMode, Order, Paged, Pane, Part, Ranks, RowInfo, Segment, StatusMark, Subject, TableCell, TableSpec, TipFigure, TipLine,
+    Tone, Who, Width,
 };
 
 const COUNTRIES: [(&str, &str); 24] = [
@@ -380,6 +380,9 @@ fn some_columns(d: &mut Draws, shape: Shape) -> Vec<RawColumn> {
             }
             if kind == Kind::Share {
                 format = Format::Percent2;
+            }
+            if !matches!(kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill | Kind::Pair) {
+                format = Format::Integer;
             }
             if shape == Shape::Subjects && at > 0 {
                 let label = pick(d, &THINGS);

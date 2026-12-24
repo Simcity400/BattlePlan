@@ -7,10 +7,10 @@ use widget_core::tooltip::Tone as TipTone;
 use widget_core::value::{Bound, Direction, Reason};
 use widget_core::{Art, Drillable, Fixed, Format, Text, TextValue, Value};
 use widget_models::table::build::{ColumnMut, TableBuilder};
-use widget_models::table::model::{Extras, Media, WinRate};
+use widget_models::table::model::{Extras, LogLook, Media, Restates, Visibility, WinRate};
 use widget_models::table::{
-    BarsMode, Choices, Col, Detail, Feed, GroupId, PaneId, Figure, FigureCell, FlagList, Fold, HeadGroup, Icon, Icons, Kind, LogLook, Look, MarkCell, Narrow, NarrowMode, Order, Ranks, Restates, RowInfo, Segment, Status, StatusMark, Store, Subject, TableCell, TableModel, TableSpec, TipFigure,
-    TipLine, Tone, Visibility, Who, Width, kind,
+    BarsMode, Choices, Col, Detail, Feed, Figure, FigureCell, FlagList, Fold, HeadGroup, Icon, Icons, Kind, Look, MarkCell, Narrow, NarrowMode, Order, Ranks, RowInfo, Segment, Status, StatusMark, Store, Subject, TableCell, TableModel, TableSpec, TipFigure,
+    TipLine, Tone, Who, Width, kind,
 };
 
 #[derive(Default)]
@@ -532,7 +532,7 @@ pub const KINDS: [Kind; 17] = [
     Kind::Figure, Kind::OutOf, Kind::Track, Kind::Share, Kind::TwoWay, Kind::Shaded, Kind::Skill, Kind::Text, Kind::Who, Kind::Flags, Kind::Icons, Kind::Date, Kind::WinRate, Kind::Status, Kind::Action, Kind::Pair, Kind::Mark,
 ];
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RawColumn {
     pub key: Arc<str>,
     pub label: Arc<str>,
@@ -540,14 +540,14 @@ pub struct RawColumn {
     pub look: Look,
     pub absent: Option<Value>,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RawRow {
     pub key: String,
     pub named: bool,
     pub info: RowInfo,
     pub cells: Vec<Option<TableCell>>,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RawTable {
     pub hour: i32,
     pub log: Option<Option<u32>>,
@@ -615,8 +615,10 @@ impl RawTable {
                 kind => AnyCol::Figure(declared(b.figure_as(&c.key, &c.label, c.format.clone(), kind), c)),
             })
             .collect();
-        let groups: Vec<GroupId> = self.spec.groups.iter().map(|own| b.group_with_art(&own.key, own.label.clone(), own.order, own.art.clone())).collect();
-        let panes: Vec<PaneId> = self.spec.panes.iter().map(|own| b.pane(&own.key, own.title.clone(), own.art.clone())).collect();
+        b.spec = TableSpec { looks: b.spec.looks.clone(), media: self.spec.media.or(b.spec.media), ..self.spec.clone() };
+        for (at, own) in self.columns.iter().enumerate() {
+            b.looks[at + 1] = own.look.clone();
+        }
         for row in &self.rows {
             let mut to = b.row(&row.key);
             if row.named {
@@ -647,71 +649,13 @@ impl RawTable {
                     _ => panic!("a cell of another kind than its column"),
                 };
             }
-            if let Some(at) = row.info.group {
-                to = to.group(groups[usize::from(at)]);
-            }
-            if let Some(at) = row.info.pane {
-                to = to.pane(panes[usize::from(at)]);
-            }
-            put_info(to, &row.info);
+            let _ = to;
+            let held = b.rows.last_mut().unwrap();
+            let name = held.info.name.clone();
+            *held.info = RowInfo { name, ..row.info.clone() };
         }
-        let mut model = b.build().map_err(|e| e.to_string())?.into_model();
-        let looks = std::iter::once(model.spec().looks[0].clone()).chain(self.columns.iter().map(|own| own.look.clone())).collect();
-        model.spec.0 = TableSpec { looks, media: self.spec.media.or(model.spec().media), ..self.spec.clone() };
-        Ok(model)
+        Ok(b.build().map_err(|e| e.to_string())?.into_model())
     }
-}
-fn put_info(mut to: widget_models::table::RowMut<'_>, info: &RowInfo) {
-    if let Some(parent) = &info.parent {
-        to = to.parent(parent.as_str());
-    }
-    if info.branch {
-        to = to.branch();
-    }
-    if info.open {
-        to = to.open();
-    }
-    if info.total {
-        to = to.total();
-    }
-    if info.muted {
-        to = to.muted();
-    }
-    if info.live {
-        to = to.live();
-    }
-    if let Some(hour) = info.hour {
-        to = to.hour(hour);
-    }
-    if let Some(hour) = info.reveal {
-        to = to.reveal(hour);
-    }
-    if let Some(own) = &info.detail {
-        to = to.detail(&own.detail, &own.name, &own.subject);
-    }
-    if let Some(own) = &info.country {
-        to = to.country(own);
-    }
-    if let Some(own) = &info.tip_title {
-        to = to.tip_title(own);
-    }
-    if let Some(own) = &info.tip_note {
-        to = to.tip_note(own);
-    }
-    if !info.tips.is_empty() {
-        to = to.tips(info.tips.to_vec());
-    }
-    if let Some(names) = &info.band {
-        to = to.band(names.iter().map(|name| &**name));
-    }
-    if let Some(own) = &info.collect {
-        to = to.collect(&own.into, &own.option);
-    }
-    let _ = match info.fold {
-        Some(Fold::More(shown)) => to.shows_more(shown),
-        Some(Fold::Fewer) => to.shows_fewer(),
-        None => to,
-    };
 }
 pub fn figure_of(own: &FigureCell) -> Figure {
     Figure {

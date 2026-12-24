@@ -1,31 +1,33 @@
 /// Gathers what each line of a table is drawn from, and draws those of which something has changed.
 namespace widget.table
 
-/// Places lines one after the other. `old`: those of the last layout; one that was drawn from the same things is taken over, if what
-/// is the same for all rows has not changed either (`is_same`). `open`: which rows are open on a page. `next_ranks`: the rank of
-/// each row at the next hour, `nexts` the column of the next table for each that has bars, and `next_shown` which of its rows
-/// are shown. `serial` counts the drawings.
-pub struct LinePen {
+/// What all lines are drawn from. `open`: which rows are open on a page. `next_ranks`: the rank of each row at the next hour,
+/// `nexts` the column of the next table for each that has bars, and `next_shown` which of its rows are shown.
+pub struct LinesGiven {
     pub given: TableGiven
     pub ordered: Ordered
     pub rules: RowRules
     pub series: widget.core.Dealt<str>
-    pub families: Families
     pub open: Option<Map<str, bool>>
     pub next_ranks: Vec<Option<u32>>
     pub nexts: Vec<Option<u64>>
     pub next_shown: Option<Vec<bool>>
     pub hover: Option<Target>
     pub focus: Option<Target>
+}
+/// Places lines one after the other. `old`: those of the last layout; one that was drawn from the same things is taken over, if what
+/// is the same for all rows has not changed either (`is_same`). `serial` counts the drawings.
+pub struct LinePen {
+    pub families: Families
     pub old: Vec<Placed>
     pub is_same: bool
     pub serial: u64
     pub placed: Vec<Placed>
     pub next_old: u64
 }
-pub fn LinePen.place(mut pen: LinePen, pane: PaneGeo, line: u64, first_line: u64, top: f32, height: f32, is_ghost: bool, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let model = pen.given.model
-    let entry = pen.ordered.lines[line]
+pub fn LinePen.place(mut pen: LinePen, from: LinesGiven, pane: PaneGeo, line: u64, first_line: u64, top: f32, height: f32, is_ghost: bool, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let model = from.given.model
+    let entry = from.ordered.lines[line]
     let key = line_key(model, entry)
     let feed = model.spec.feed()
     let given = LineGiven { x: pane.x, width: pane.width, height, level: entry.level, is_ghost }
@@ -34,12 +36,12 @@ pub fn LinePen.place(mut pen: LinePen, pane: PaneGeo, line: u64, first_line: u64
     let nexts: Vec<Option<Cell>> = []
     if entry.row() is .Some(row) {
         hour = model.rows[row].info.hour
-        if feed is .Some(own) { pen.give_event(mut given, line, first_line, row, own, cx.styles.table) } else {
-            pen.give_row(mut given, pane.index, line, first_line, row)
-            nexts = pen.next_cells(row)
+        if feed is .Some(own) { from.give_event(mut given, line, first_line, row, own, cx.styles.table) } else {
+            from.give_row(mut pen.families, mut given, pane.index, line, first_line, row)
+            nexts = from.next_cells(row)
         }
     } else {
-        given.is_focused = pen.focus == .Some(target.clone())
+        given.is_focused = from.focus == .Some(target.clone())
         give_divider(mut given, model, entry, feed is .Some(_))
     }
     if pen.find(key, pane.index) is .Some(at) {
@@ -51,7 +53,7 @@ pub fn LinePen.place(mut pen: LinePen, pane: PaneGeo, line: u64, first_line: u64
             return
         }
     }
-    let at = LinePlace { model, rules: pen.rules, series: pen.series, given, cx }
+    let at = LinePlace { model, rules: from.rules, series: from.series, given, cx }
     let drawing = LineDrawing {}
     let own_row: Option<Row> = .None
     if entry.row() is .Some(row) {
@@ -103,15 +105,15 @@ priv fn give_divider(mut given: LineGiven, model: Model, entry: Entry, is_feed: 
 }
 /// Whether this place is the row or a part of it.
 priv fn is_on_row(target: Option<Target>, key: str) -> bool { if target is .Some(own) { own.row() == .Some(key.clone()) } else { false } }
-pub fn LinePen.give_event(pen: LinePen, mut given: LineGiven, line: u64, first_line: u64, row: u64, feed: Feed, st: draw.style.TableStyle) {
-    let model = pen.given.model
+pub fn LinesGiven.give_event(from: LinesGiven, mut given: LineGiven, line: u64, first_line: u64, row: u64, feed: Feed, st: draw.style.TableStyle) {
+    let model = from.given.model
     let key = model.rows[row].key
-    given.is_hovered = is_on_row(pen.hover, key) || is_on_row(pen.focus, key)
-    given.is_focused = pen.focus == .Some(.Row(key.clone()))
-    given.acts = row_acts(model, row, pen.given.around)
+    given.is_hovered = is_on_row(from.hover, key) || is_on_row(from.focus, key)
+    given.is_focused = from.focus == .Some(.Row(key.clone()))
+    given.acts = row_acts(model, row, from.given.around)
     given.hour = .Some(model.rows[row].info.hour ?? model.hour)
-    if feed is .Day && (pen.rules.density is .Compact || given.width >= st.feed_wide_min) { given.date = .Some(begins_day(model, pen.ordered, line, first_line)) }
-    given.has_rule = st.show_dividers && line + 1 < pen.ordered.lines.len() && (feed is .Cards || begins_day(model, pen.ordered, line + 1, line))
+    if feed is .Day && (from.rules.density is .Compact || given.width >= st.feed_wide_min) { given.date = .Some(begins_day(model, from.ordered, line, first_line)) }
+    given.has_rule = st.show_dividers && line + 1 < from.ordered.lines.len() && (feed is .Cards || begins_day(model, from.ordered, line + 1, line))
 }
 /// The day of a row without a parent, and whether its event goes on.
 priv fn line_day(model: Model, line: Entry) -> Option<(i32, bool)> {
@@ -119,53 +121,53 @@ priv fn line_day(model: Model, line: Entry) -> Option<(i32, bool)> {
     let .Some(row) = line.row() else { return .None }
     if model.rows[row].info.hour is .Some(hour) { .Some((day_number(hour), model.rows[row].info.is_live)) } else { .None }
 }
-pub fn LinePen.give_row(mut pen: LinePen, mut given: LineGiven, pane: u64, line: u64, first_line: u64, row: u64) needs { value.missing.Met } {
-    let model = pen.given.model
-    let state = pen.given.state
-    let around = pen.given.around
-    let entry = pen.ordered.lines[line]
+pub fn LinesGiven.give_row(from: LinesGiven, mut families: Families, mut given: LineGiven, pane: u64, line: u64, first_line: u64, row: u64) needs { value.missing.Met } {
+    let model = from.given.model
+    let state = from.given.state
+    let around = from.given.around
+    let entry = from.ordered.lines[line]
     let info = model.rows[row].info
     let key = model.rows[row].key
-    let (start, end) = pen.ordered.panes[pane]
+    let (start, end) = from.ordered.panes[pane]
     let is_by_date = if model.spec.log is .Some(log) { log.by_date } else { false }
     let day = line_day(model, entry)
-    let is_same_day = is_by_date && day is .Some(_) && line > start && line_day(model, pen.ordered.lines[line - 1]) == day
-    given.is_new_day = line == first_line || pen.rules.fit.is_stacked || !is_same_day
+    let is_same_day = is_by_date && day is .Some(_) && line > start && line_day(model, from.ordered.lines[line - 1]) == day
+    given.is_new_day = line == first_line || from.rules.fit.is_stacked || !is_same_day
     let after = line + 1
-    while after < end && pen.ordered.lines[after].level > 1 { after += 1 }
-    let is_day_end = day is .Some(_) && (after >= end || line_day(model, pen.ordered.lines[after]) != day)
-    given.has_rule = line + 1 < end && (if is_by_date { is_day_end || info.is_live } else { pen.ordered.lines[line + 1].level <= 1 })
+    while after < end && from.ordered.lines[after].level > 1 { after += 1 }
+    let is_day_end = day is .Some(_) && (after >= end || line_day(model, from.ordered.lines[after]) != day)
+    given.has_rule = line + 1 < end && (if is_by_date { is_day_end || info.is_live } else { from.ordered.lines[line + 1].level <= 1 })
     given.rank = entry.rank
-    given.is_tied = entry.rank > 0 && (line > 0 && shares_rank(pen.ordered.lines[line - 1], entry) || line + 1 < pen.ordered.lines.len() && shares_rank(pen.ordered.lines[line + 1], entry))
-    given.is_unranked = pen.rules.fit.rank_width > 0.0 && pen.ordered.unranked is .Some(_) && entry.level == 1 && !info.is_total
-    if row < pen.next_ranks.len() { given.next_rank = pen.next_ranks[row] }
-    if info.is_branch && pen.families.opens(row) { given.open = .Some(if pen.open is .Some(open) { open.lookup(key) ?? false } else { model.is_open(row, state.open) }) }
+    given.is_tied = entry.rank > 0 && (line > 0 && shares_rank(from.ordered.lines[line - 1], entry) || line + 1 < from.ordered.lines.len() && shares_rank(from.ordered.lines[line + 1], entry))
+    given.is_unranked = from.rules.fit.rank_width > 0.0 && from.ordered.unranked is .Some(_) && entry.level == 1 && !info.is_total
+    if row < from.next_ranks.len() { given.next_rank = from.next_ranks[row] }
+    if info.is_branch && families.opens(row) { given.open = .Some(if from.open is .Some(open) { open.lookup(key) ?? false } else { model.is_open(row, state.open) }) }
     given.is_followed = model.spec.emphasis && model.spec.followed == .Some(key.clone())
-    given.is_hovered = is_on_row(pen.hover, key)
-    given.is_on_button = pen.hover == .Some(.Collect(key.clone()))
-    given.is_focused = is_on_row(pen.focus, key)
-    if given.is_focused && state.cell is .Some(cell) { for col in pen.rules.fit.cols { if model.columns[col.column].key == cell { given.cell_focus = .Some(col.column) } } }
-    given.series = pen.series.slot(key)
+    given.is_hovered = is_on_row(from.hover, key)
+    given.is_on_button = from.hover == .Some(.Collect(key.clone()))
+    given.is_focused = is_on_row(from.focus, key)
+    if given.is_focused && state.cell is .Some(cell) { for col in from.rules.fit.cols { if model.columns[col.column].key == cell { given.cell_focus = .Some(col.column) } } }
+    given.series = from.series.slot(key)
     given.is_heading = model.is_heading(row)
-    if pen.families.parent[row] is .Some(_) {
-        for i in 0..pen.rules.fit.cols.len() {
-            let column = pen.rules.fit.cols[i].column
-            let repeats = pen.families.repeats(model, row, column)
+    if families.parent[row] is .Some(_) {
+        for i in 0..from.rules.fit.cols.len() {
+            let column = from.rules.fit.cols[i].column
+            let repeats = families.repeats(model, row, column)
             given.quiet.push(repeats)
         }
     }
-    if pen.rules.tree is .Some(_) { given.depth = model.depth(row) }
+    if from.rules.tree is .Some(_) { given.depth = model.depth(row) }
     if info.collect is .Some(collect) { given.collects = .Some(around.collects(collect.into, collect.option, key)) }
     given.acts = row_acts(model, row, around)
-    for col in pen.rules.fit.cols { if own_format(model.rows[row].cells[col.column]) is .Some(format) { given.forms.push(own_form(model, row, col.column, format)) } }
+    for col in from.rules.fit.cols { if own_format(model.rows[row].cells[col.column]) is .Some(format) { given.forms.push(own_form(model, row, col.column, format)) } }
 }
 priv fn shares_rank(line: Entry, other: Entry) -> bool { line.is_root() && line.rank == other.rank }
 /// The cells of the next hour that the bars of a row grow into.
-pub fn LinePen.next_cells(pen: LinePen, row: u64) -> Vec<Option<Cell>> {
+pub fn LinesGiven.next_cells(from: LinesGiven, row: u64) -> Vec<Option<Cell>> {
     let out: Vec<Option<Cell>> = []
-    let .Some(next) = pen.given.next else { return out }
-    let .Some(own) = next.place(pen.given.model.rows[row].key) else { return out }
-    if pen.next_shown is .Some(all) { if !all[own] { return out } }
-    for column in pen.nexts { out.push(if column is .Some(at) { .Some(next.rows[own].cells[at].clone()) } else { .None }) }
+    let .Some(next) = from.given.next else { return out }
+    let .Some(own) = next.place(from.given.model.rows[row].key) else { return out }
+    if from.next_shown is .Some(all) { if !all[own] { return out } }
+    for column in from.nexts { out.push(if column is .Some(at) { .Some(next.rows[own].cells[at].clone()) } else { .None }) }
     out
 }

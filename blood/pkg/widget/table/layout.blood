@@ -113,12 +113,16 @@ pub fn Laid.target_of(laid: Laid, model: Model, key: draw.marks.Key) -> Option<T
     }
     for beside in [Target.Fresh, Target.Columns] { if beside.key() == key { return .Some(beside.clone()) } }
     if laid.head_target(model, key) is .Some(target) { return .Some(target) }
-    for line in laid.order.lines { let target = model.line_target(line); if target.key() == key { return .Some(target) } }
-    for line in laid.order.lines {
+    walked_target(model, laid.order.lines, key)
+}
+/// The same without a layout: a line, or a part of a row. This takes long and is only for what is not drawn.
+priv fn walked_target(model: Model, lines: [Entry], key: draw.marks.Key) -> Option<Target> {
+    for line in lines { let target = model.line_target(line); if target.key() == key { return .Some(target) } }
+    for line in lines {
         let .Some(row) = line.row() else { continue }
         let own = model.rows[row].key
         for target in [Target.Toggle(own.clone()), .Collect(own.clone())] { if target.key() == key { return .Some(target.clone()) } }
-        for col in laid.rules.fit.cols { let target = Target.Cell { row: own.clone(), column: model.columns[col.column].key.clone() }; if target.key() == key { return .Some(target) } }
+        for column in model.columns { let target = Target.Cell { row: own.clone(), column: column.key.clone() }; if target.key() == key { return .Some(target) } }
     }
     .None
 }
@@ -161,7 +165,7 @@ pub fn Laid.placed_row(laid: Laid, model: Model, key: str) -> Option<u64> {
 
 /// What a table is laid out from. `next`: the same table at the next hour.
 @derive(Copy)
-pub struct TableGiven { pub model: view Model, pub next: Option<view Model>, pub state: view TableState, pub around: view widget.family.Around }
+pub struct TableGiven { pub model: view Model, pub next: view Option<Model>, pub state: view TableState, pub around: view widget.family.Around }
 
 /// The rows of the shown lines of all panes.
 priv fn shown_lines(ordered: Ordered, panes: [PaneGeo]) -> Vec<u64> {
@@ -467,8 +471,8 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     let most_x: f32 = if fit.content - fit.room >= 1.0 { fit.content - fit.room } else { 0.0 }
     let scroll_x = room.across.clamp(0.0, most_x)
 
-    let hover = resolved(before, model, ordered, fit, room.list.hover)
-    let focus: Option<Target> = if room.list.keyboard { resolved(before, model, ordered, fit, room.list.focus) } else { .None }
+    let hover = resolved(before, model, ordered, room.list.hover)
+    let focus: Option<Target> = if room.list.keyboard { resolved(before, model, ordered, room.list.focus) } else { .None }
     let focused_line = target_line(model, ordered, focus)
     let followed: Option<u64> = .None
     if spec.followed is .Some(key) { if model.place(key) is .Some(row) { followed = ordered.at[row] } }
@@ -563,7 +567,8 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         old = was.placed
     }
     serial += 1
-    let pen = LinePen { given, ordered, rules, series, families, open: if defaults is .Some(_) { .Some(open) } else { .None }, next_ranks, nexts, next_shown, hover, focus, old, is_same, serial, placed: [], next_old: 0 }
+    let from = LinesGiven { given, ordered, rules, series, open: if defaults is .Some(_) { .Some(open) } else { .None }, next_ranks, nexts, next_shown, hover, focus }
+    let pen = LinePen { families, old, is_same, serial, placed: [], next_old: 0 }
     let overscan = st.overscan_rows_count.to_u64()
     for i in 0..rows.panes.len() {
         let pane = rows.panes[i]
@@ -584,7 +589,7 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
             if top >= scroll + whole { after += 1; if after > overscan { break } }
             if covered is .Some(over) && own_place is .Some(place) {
                 if over.0 == row {
-                    pen.place(pane, pane.line(place), first_line, over.1, pane.height(place), false, cx)
+                    pen.place(from, pane, pane.line(place), first_line, over.1, pane.height(place), false, cx)
                     let n = pen.placed.len() - 1
                     pen.placed[n].is_held = true
                     if place != row { pen.placed[n].gap = .Some(widget.core.rank_line((pane.x, pane.x + pane.width), pane.height(place), place < row, cx)) }
@@ -592,12 +597,12 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
                 }
                 if place == row { continue }
             }
-            pen.place(pane, pane.line(row), first_line, top, pane.height(row), false, cx)
+            pen.place(from, pane, pane.line(row), first_line, top, pane.height(row), false, cx)
         }
-        if pane.ghost is .Some(line) { if pane.extent() < scroll + whole + base { pen.place(pane, line, first_line, pane.extent(), base, true, cx) } }
+        if pane.ghost is .Some(line) { if pane.extent() < scroll + whole + base { pen.place(from, pane, line, first_line, pane.extent(), base, true, cx) } }
     }
     serial = pen.serial
-    let laid = Laid { body, hour: model.hour, order: pen.ordered, rules: pen.rules, series: pen.series, foot, panes: rows.panes, titles, titled, has_titles: has_title, head, heads, notice, rows_top, viewport: seen_h, whole, extent, tops, scroll, most_x, placed: pen.placed, navigable, fresh, more, natural, top: rows.top, chosen, defaults, chrome, chrome_serial, list: room.list.clone() }
+    let laid = Laid { body, hour: model.hour, order: from.ordered, rules: from.rules, series: from.series, foot, panes: rows.panes, titles, titled, has_titles: has_title, head, heads, notice, rows_top, viewport: seen_h, whole, extent, tops, scroll, most_x, placed: pen.placed, navigable, fresh, more, natural, top: rows.top, chosen, defaults, chrome, chrome_serial, list: room.list.clone() }
     let list = room.list.clone()
     if model.is_log() { list.scroll.shift(scroll - at) }
     let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
@@ -605,12 +610,10 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     (said, laid)
 }
 /// The place a key of the list stands for, as long as it is still there.
-priv fn resolved(before: Option<Laid>, model: Model, ordered: Ordered, fit: Fit, key: Option<draw.marks.Key>) -> Option<Target> {
+priv fn resolved(before: Option<Laid>, model: Model, ordered: Ordered, key: Option<draw.marks.Key>) -> Option<Target> {
     let .Some(own) = key else { return .None }
     if before is .Some(was) { if was.target_of(model, own) is .Some(target) { return .Some(target) } }
-    for line in ordered.lines { let target = model.line_target(line); if target.key() == own { return .Some(target) } }
-    let _ = fit
-    .None
+    walked_target(model, ordered.lines, own)
 }
 priv fn target_line(model: Model, ordered: Ordered, target: Option<Target>) -> Option<u64> {
     if target is .Some(own) { if own.row() is .Some(key) { if model.place(key) is .Some(row) { return ordered.at[row] } } }
