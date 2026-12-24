@@ -12,7 +12,7 @@ priv fn admits(exit: Exit, what: What) -> str {
 }
 
 /// Asked by a task: a test that waits itself runs only without the memory checks.
-priv fn soon_empty(exit: Exit) -> bool needs { std.tasks.Tasks } {
+priv fn soon_empty(exit: Exit) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
     scope {
         let waits = fork { exit.empty_within(1_000_000) }
         waits.join_ok()
@@ -20,7 +20,7 @@ priv fn soon_empty(exit: Exit) -> bool needs { std.tasks.Tasks } {
 }
 
 test "nothing new starts while the program closes, and what runs may finish" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
         let exit = Exit.new()
         errdefer exit.close()
         let work = exit.admit(.Recording)?
@@ -39,7 +39,7 @@ test "nothing new starts while the program closes, and what runs may finish" {
 }
 
 test "whoever waits is told when the last work ends" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
         let exit = Exit.new()
         errdefer exit.close()
         let work = exit.admit(.Change)?

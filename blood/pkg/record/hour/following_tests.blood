@@ -243,6 +243,7 @@ test "a recording that was written anew is told by name and opened again" {
         assert !on.container.still_holds()
         let planes = read(on, Kept.nothing(), [stocks()], [record.file.RunHour { run: 1, hour: 5_000 }])
         let .Unreadable(damage) = planes[0].standing else { assert false; return }
+        assert (try on.container.fact_part("made up", 6, 4, mut unpacker)) is .Err(record.file.Refused.Superseded { .. })
         assert damage.told_of("Stocks", 5_000) == "revision rewritten: The recorder rewrote the recording after its revision ${on.container.root.revision} was opened; open its newest revision"
         let .Some(newer) = on.newer(mut unpacker)? else { assert false; return }
         defer newer.close()
@@ -254,13 +255,32 @@ test "a recording that was written anew is told by name and opened again" {
 }
 
 /// Row `row` of both logs of the first run at an hour, as they were written: one is born every 31 hours, and every third one from
-/// the sixth on changes the numbers of the row four before it and the text of the last one. The first log has large and negative
-/// numbers, the second one small ones and texts.
+/// the sixth on changes the numbers of the rows 4, 7 and 31 before it and the texts of the last one and of the one 4 before it. So a
+/// cell is changed up to three times, within a commit and beyond, and the last change up to the hour counts. The first log has large
+/// and negative numbers, the second one small ones and texts.
 priv fn log_row(row: u64, hour: i32) -> str {
     let born = 1_023 + 31 * row.to_i64()
-    let (by_fourth, by_next) = (born + 4 * 31, born + 31)
-    let (large, small) = if (row + 4) % 3 == 0 && by_fourth <= hour.to_i64() { (-by_fourth, 242 + by_fourth % 7) } else { (born * born, born % 241) }
-    let text = if (row + 1) % 3 == 0 && row + 1 > 3 && by_next <= hour.to_i64() { "told anew in hour $by_next" } else { "entry of hour $born" }
+    let (large, small, text): (i64, i64, str) = (born * born, born % 241, "entry of hour $born")
+    if row % 3 == 2 {
+        let at = born + 31
+        if at <= hour.to_i64() && row > 2 { text = "told anew in hour $at" }
+        at = born + 4 * 31
+        if at <= hour.to_i64() {
+            large = -at
+            small = 242 + at % 7
+            text = "told once more in hour $at"
+        }
+        at = born + 7 * 31
+        if at <= hour.to_i64() {
+            large = 3 * at
+            small = 249 + at % 3
+        }
+        at = born + 31 * 31
+        if at <= hour.to_i64() {
+            large = 7 - at
+            small = 252 + at % 4
+        }
+    }
     "$row $born $large, $row $born $small $text"
 }
 
@@ -286,7 +306,7 @@ test "a log is read as it stood at an hour" {
         defer on.close()
         let .Some(run) = on.run(1) else { assert false; return }
         let .Some(table) = run.directory.table(.Recorded(474)) else { assert false; return }
-        for (hour, count) in [(FIRST, 0u64), (1_022, 0), (1_023, 1), (1_053, 1), (1_054, 2), (1_208, 6), (1_209, 7), (1_301, 9), (1_302, 10), (9_760, 282), (LAST, 293)] {
+        for (hour, count) in [(FIRST, 0u64), (1_022, 0), (1_023, 1), (1_053, 1), (1_054, 2), (1_208, 6), (1_209, 7), (1_301, 9), (1_302, 10), (2_045, 33), (2_046, 34), (9_760, 282), (LAST, 293)] {
             assert logs_are_right(on, hour, 0, std.u64.MAX, count) && on.born_by(table, hour, true, mut unpacker)? == count
         }
         assert on.born_by(table, 1_054, false, mut unpacker)? == 1 && on.born_by(table, 1_055, false, mut unpacker)? == 2

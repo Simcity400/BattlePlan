@@ -4,8 +4,8 @@ places = "INPUTS holds the reference recordings, HOURS are blood/parity/hours, G
 rust = "crates/parity-r7 out of blood/parity/R7/reference (blood/parity/R7/compare.py says how)"
 build = "python tools/blood.py build parity_r7.main -o OURS"
 run = "python blood/parity/R7/compare.py RUST OURS GAME_EXE NAMES COMMAND ARG .."
-wrong = "python blood/parity/R7/wrong.py"
-inputs = "Every rule is asked by the columns that its own list of reads names, so that a rule that reads more than it says is found. What the game's files would say (terrain, crossings, texts, sub-units) is made up the same way on both sides"
+wrong = "python blood/parity/R7/wrong.py: `apply` and `check` for the answers, `tests` for what only the unit tests can show"
+inputs = "Every topic is asked with a frame that holds the lists of the rules it calls and nothing else, so that a rule which reads more than its list names is found, whatever another rule reads; what only the questions look at lies in a second frame. What the game's files would say (terrain, crossings, texts, sub-units) is made up the same way on both sides"
 
 [[case]]
 kind = "vectors"
@@ -30,3 +30,19 @@ what = "`pure SEED COUNT`: 40 rounds a seed of made-up operands: dominance, nava
 [[case]]
 kind = "bytes"
 what = "`files WORK INPUTS`: 300 settings files and 300 folder files, whole and damaged, read, changed and written; every pair of works on the exit; replacing and publishing; names, campaigns, unsaved ones, locks, deletion. WORK must be byte for byte the same on both sides"
+
+[[case]]
+kind = "vectors"
+what = "`order.py` behind both programs while they answer `files`, under Wine: every new file that takes another's place was flushed after its last write"
+
+[[allowed]]
+topic = "damaged rows (no recording of the comparison has one)"
+reason = "The Rust app refuses a whole table for one nested value that can't be decoded. Ours refuses by name every answer that touches the row, among them every list, sum and count over the table, and gives the other rows. So more of a damaged recording can be read, and nothing is left out without a sign"
+test = "frame_tests.blood: a damaged value refuses its row and everything made of the whole table, and no other row"
+agreed = "2026-12-24"
+
+[[allowed]]
+topic = "a frame that was read without a column of a rule's list (no recording, a mistake of our own program)"
+reason = "In the Rust app such a column reads as its default. Ours refuses by name: `hour 100 Divisions is unavailable: its column template was not selected`"
+test = "frame_tests.blood: a column that nobody read is refused by its name, never told as 0, and one in the tests of each folder"
+agreed = "2026-12-24"

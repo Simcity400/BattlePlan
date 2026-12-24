@@ -1,11 +1,11 @@
 /// Modifiers, factories, fuel, battles, wings: the questions of `rules.rs`.
 namespace parity_r7
 
-fn tell_rules(mut tell: Tell, at: str, frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) {
+fn tell_rules(mut tell: Tell, at: str, frame: record.derive.Frame, beside: record.derive.Frame, names: record.derive.modifiers.ModifierNames) {
     let links = (try record.derive.Links.read(frame)).ok() ?? record.derive.Links.of([])
     if tell.wants("spelling") { tell.topic(at, "spelling", spelling(frame, names)) }
     if tell.wants("registry") { tell.topic(at, "registry", registry(frame)) }
-    if tell.wants("factories") { tell.topic(at, "factories", factories(frame)) }
+    if tell.wants("factories") { tell.topic(at, "factories", factories(frame, beside)) }
     if tell.wants("fuel") { tell.topic(at, "fuel", fuel(frame)) }
     if tell.wants("land") { tell.topic(at, "land", land(frame)) }
     if tell.wants("histories") { tell.topic(at, "histories", histories(frame)) }
@@ -97,15 +97,19 @@ priv fn cells_of(row: record.tables.domains.economy.CountryFactoriesRow) -> Vec<
         row.civilian_license_exports.to_i64(), row.civilian_trade_exports.to_i64(), row.consumer_goods.to_i64(), row.special_projects.to_i64(), row.license_imports.to_i64(), row.trade_imports.to_i64(), row.contract_payments.to_i64(),
     ]
 }
-priv fn factories(frame: record.derive.Frame) -> Lines {
+/// Shifted by one the columns are those of the table, the key aside: then only what the rule names is there.
+priv fn factories(frame: record.derive.Frame, beside: record.derive.Frame) -> Lines {
     let out = Lines.new()
-    let read: Result<Vec<record.tables.domains.economy.CountryFactoriesRow>, record.Invalid> = try frame.complete()
+    let own: Vec<record.tables.domains.economy.CountryFactoriesRow> = (try frame.complete<record.tables.domains.economy.CountryFactoriesRow>()).ok() ?? []
+    let read: Result<Vec<record.tables.domains.economy.CountryFactoriesRow>, record.Invalid> = try beside.complete()
     match read {
         .Err(refused) => out.refused(refused)
-        .Ok(rows) => for row in rows {
-            let cells = cells_of(row)
+        .Ok(rows) => for at in 0..rows.len() {
+            let row = rows[at]
+            let shifted = [cells_of(row), if at < own.len() { cells_of(own[at]) } else { [] }]
             for skipped in [std.u64.MAX, made(row.country.to_u64(), 1) % 40] {
                 for shift in 0..2u64 {
+                    let cells = shifted[shift].view_of()
                     for mode in 0..record.derive.economy.FACTORY_MODES.len() {
                         let kinds: Vec<str> = []
                         for kind in 0..3u64 { kinds.push(maybe(record.derive.economy.factory_count({ column => cell_of(cells, skipped, shift, column) }, kind, mode))) }

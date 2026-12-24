@@ -166,17 +166,22 @@ pub fn Exit.wait_sealed(exit: Exit) {
     sink.release()
     changed.release()
 }
-/// Waits until a moment at which nothing goes on, at most so many nanoseconds. False when none came.
-pub fn Exit.empty_within(exit: Exit, limit: u64) -> bool {
+/// Waits until nothing goes on, at most so many nanoseconds. Whether that is so when it returns.
+pub fn Exit.empty_within(exit: Exit, limit: u64) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now().saturating_add(limit)
     let changed: std.sync.Channel<bool> = std.sync.Channel.new(1)
     let sink = changed.sink()
-    let empty: bool = exit.state.with { mut state =>
-        let now = state.is_empty()
-        if !now { state.empty_waiters.push(sink.share()) }
-        now
+    let empty = false
+    loop {
+        empty = exit.state.with { mut state =>
+            let now = state.is_empty()
+            if !now { state.empty_waiters.push(sink.share()) }
+            now
+        }
+        // Something new may have begun before this thread came to look.
+        if empty || !(changed.recv_timeout(until.saturating_sub(std.sys.Clock.now())) is .Ok(_)) { break }
     }
-    if !empty { empty = changed.recv_timeout(limit) is .Ok(_) }
     sink.release()
     changed.release()
-    empty
+    empty || exit.state.with { mut state => state.is_empty() }
 }

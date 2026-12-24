@@ -70,3 +70,59 @@ test "numbers are told as Rust tells them" {
     assert hex(0) == "0x0" && hex(666) == "0x29a" && hex(std.u64.MAX) == "0xffffffffffffffff"
     assert small_letters(std.bytes.of_str("Ab\u{c9}")) == std.bytes.of_str("ab\u{c9}")
 }
+
+test "a column that nobody read is refused by its name, never told as 0" {
+    let needs = gathered([Reads { table: .WarRelations, columns: "first_casualties cancel" }])
+    let frame = Frame.empty(100)
+    assert why_of(try checked(frame, needs)) == "hour 100 WarRelations is unavailable: table was not selected"
+    let held = Held.of_rows([war(3, 4)], .Complete, .None)?
+    held.mask = mask_of(Reads { table: .WarRelations, columns: "cancel" })
+    frame.put(move held)
+    assert why_of(try checked(frame, needs)) == "hour 100 WarRelations is unavailable: its column first_casualties was not selected"
+    frame.put(Held.of_rows([war(3, 4)], .Complete, .None)?)
+    assert why_of(try checked(frame, needs)) == "answered"
+    // Whoever has no rows to show lacks nothing: the table refuses in its own words.
+    frame.put(Held.without(.WarRelations, .NotRecorded { capture: .Map }))
+    assert why_of(try checked(frame, needs)) == "answered"
+    let bare = Frame.without_rows(100, [Reads { table: .WarRelations, columns: "*" }])
+    assert why_of(try checked(bare, needs)) == "answered" && bare.is_complete(.WarRelations)
+}
+priv fn checked(frame: Frame, needs: [Wanted]) -> bool fails { record.Invalid } {
+    frame.check_reads(needs)?
+    true
+}
+
+priv fn right(country: u32) -> record.tables.domains.politics.RelationLinkRow { record.tables.domains.politics.RelationLinkRow { country, target_index: 1, links: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, transport_subject: .Value(.None) } }
+priv fn right_of(frame: Frame, country: u32) -> Result<Option<record.tables.domains.politics.RelationLinkRow>, record.Invalid> { try frame.find(pair_key(country, 1)) }
+priv fn all_rights(frame: Frame) -> Result<Vec<record.tables.domains.politics.RelationLinkRow>, record.Invalid> { try frame.complete() }
+priv fn rights_there(frame: Frame) -> Result<Available<record.tables.domains.politics.RelationLinkRow>, record.Invalid> { try frame.available() }
+
+test "a damaged value refuses its row and everything made of the whole table, and no other row" {
+    let held = Held.of_rows([right(3), right(5), right(9)], .Complete, .None)?
+    let place = mask_of(Reads { table: .RelationLinks, columns: "transport_subject" })
+    let column: u64 = 0
+    while place >> column & 1 == 0 { column += 1 }
+    held.columns[column].set(1, .Value, 0, [0xff, 0xff, 0xff]) catch { _ => assert false }
+    let frame = Frame.empty(100)
+    frame.put(move held)
+    assert right_of(frame, 3) is .Ok(.Some(_)) && right_of(frame, 9) is .Ok(.Some(_))
+    assert right_of(frame, 5) is .Err(_) && all_rights(frame) is .Err(_) && rights_there(frame) is .Err(_)
+    let links = Links.of([(3, 1), (5, 2), (9, 3)])
+    assert (try record.derive.visibility.AccessLinks.read(frame, links)) is .Err(_)
+}
+
+test "an original tag in a strange form counts as not recorded" {
+    let encoded = std.bytes.Bytes.new()
+    let tag: Option<Vec<u8>> = .Some(std.bytes.of_str("GER"))
+    record.rows.Value.put(tag, mut encoded)?
+    for wanted in [true, false] {
+        let plane = record.file.Plane.with_capacity(.Bytes, 2)
+        let strange: [u8; 2] = [0xff, 0x01]
+        for row in 0..2u64 {
+            plane.push_unrecorded()
+            plane.set(row, .Value, 0, if row == 0 { encoded.view_of() } else { strange[..] }) catch { _ => assert false }
+        }
+        let told = without_strange_tags(.CountryAppearance, if wanted { "original_tag" } else { "cosmetic_tag" }, move plane)
+        assert told.state(0) == .Value && told.bytes(0) == encoded.view_of() && (told.state(1) == .Unrecorded) == wanted
+    }
+}

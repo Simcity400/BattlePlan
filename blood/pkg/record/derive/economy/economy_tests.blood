@@ -1,0 +1,48 @@
+namespace record.derive.economy
+
+/// A row whose civilian factories are in use for five things. In whole factories: 5 built, 1 damaged, 1 for the overlord and 1 for
+/// others, and 1, 2, 3, 4 and 5 for the consumers.
+priv fn cell_of(column: u64) -> Option<i64> {
+    if column >= 33 { return .Some(column.to_i64() - 34) }
+    match column % FACTORY_GROUP {
+        FACTORY_TOTAL => .Some(20 * 100_000)
+        FACTORY_DAMAGED => .Some(100_000)
+        FACTORY_TO_OVERLORD | FACTORY_TO_OTHERS => .Some(1)
+        _ => .Some(1_000_000_000)
+    }
+}
+test "factories are built, free, shown on top and damaged" {
+    assert factory_count({ at => cell_of(at) }, 0, 1) == .Some(20) && factory_count({ at => cell_of(at) }, 0, 0) == .Some(17) && factory_count({ at => cell_of(at) }, 2, 3) == .Some(1)
+    // Goods, contracts, projects and both kinds of imports take civilian ones, but not on the top bar.
+    assert factory_count({ at => cell_of(at) }, 2, 2) == .Some(17) && factory_count({ at => cell_of(at) }, 2, 0) == .Some(2)
+    assert factory_channel({ at => cell_of(at) }, 1, 0b101) == .Some(40) && factory_channel({ at => cell_of(at) }, 1, 0) == .Some(0)
+    assert factory_count({ at => if at == 23 { .None } else { cell_of(at) } }, 2, 0) is .None && factory_count({ at => if at == 23 { .Some(std.i64.MAX) } else { cell_of(at) } }, 2, 1) is .None
+}
+
+test "the columns that factories take are those of both lists" {
+    let asked: Vec<u64> = []
+    for column in 0..64u64 {
+        let needed = false
+        for kind in 0..3u64 { for mode in 0..4u64 { if factory_count({ at => if at == column { .None } else { cell_of(at) } }, kind, mode) is .None { needed = true } } }
+        if needed { asked.push(column) }
+    }
+    let listed = FACTORY_READS.to_vec()
+    listed.sort()
+    let named = record.derive.mask_of(FACTORY_COLUMNS)
+    let by_name = [column for column in 0..64u64 if named >> column & 1 == 1]
+    assert asked == listed && by_name == listed
+}
+
+priv fn unit(rate: Option<i64>) -> record.tables.domains.economy.FuelDemandUnit { record.tables.domains.economy.FuelDemandUnit { reference: 1, parent: 0, ordinal: 0, owners: .None, rate_raw: rate, reason: [], name: .None, name_reason: [], group: .None, group_reason: [] } }
+priv fn why_of(answer: Result<i64, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+test "each branch burns the sum of its units, or says alone why it is unknown" {
+    let pack: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
+    pack.divisions = [unit(.Some(5)), unit(.Some(7))]
+    pack.task_forces = [unit(.Some(5)), unit(.None)]
+    pack.air_reason = std.bytes.of_str("cut")
+    let rates = fuel_rates(pack)
+    assert rates.army is .Ok(sum) && sum == 12
+    assert why_of(rates.navy) == "fuel current cached-unit rate unavailable" && why_of(rates.air) == "fuel current air-site census incomplete"
+    pack.reason = std.bytes.of_str("other")
+    assert why_of(fuel_rates(pack).army) == "fuel current demand read identity unavailable"
+}

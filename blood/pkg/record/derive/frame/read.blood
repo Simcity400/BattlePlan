@@ -25,7 +25,8 @@ pub fn read_frame(on: record.file.Recording, kept: record.hour.Kept, reads: [Rea
 @derive(Copy)
 pub struct Wanted { pub table: record.tables.Table, pub mask: u64 }
 
-/// The columns of all `reads`, each table once. A name that the table doesn't have stops the program.
+/// The columns of all `reads`, each table once. As a constant beside a list this is worked out while compiling, and a name that the
+/// table doesn't have does not compile.
 pub fn gathered(reads: [Reads]) -> Vec<Wanted> {
     let tables: Vec<Wanted> = []
     for read in reads {
@@ -87,7 +88,7 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
             held.push(record.file.Plane.with_capacity(.Number, 0))
             next += 1
         }
-        if described[next].name == TOLD_ORIGINAL_TAG && table is .CountryAppearance | .ReservedCountryNaming { held.push(without_strange_tags(move plane)) } else { held.push(move plane) }
+        held.push(without_strange_tags(table, described[next].name, move plane))
         next += 1
     }
     if unsayable(held, places, described, wanted.mask) is .Some(bad) {
@@ -130,7 +131,8 @@ priv fn stand_of(table: record.tables.Table, planes: record.hour.Planes) -> Stan
 }
 
 /// Some recorders wrote the original tag in another form. Such a cell counts as not recorded, and the rest of its row stands.
-priv fn without_strange_tags(move plane: record.file.Plane) -> record.file.Plane {
+fn without_strange_tags(table: record.tables.Table, column: str, move plane: record.file.Plane) -> record.file.Plane {
+    if column != TOLD_ORIGINAL_TAG || !(table is .CountryAppearance | .ReservedCountryNaming) { return move plane }
     for row in 0..plane.len() {
         if plane.state(row) != .Value { continue }
         if !is_optional_text(plane.bytes(row)) { plane.clear(row, .Unrecorded, 0) }

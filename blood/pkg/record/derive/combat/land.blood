@@ -1,6 +1,11 @@
 /// How a land battle stands.
 namespace record.derive.combat
 
+/// Where the operands of `land_progress` stand.
+pub const LAND_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .LandCombats, columns: "attackers defenders" }
+    record.derive.Reads { table: .Divisions, columns: "organisation" }
+]
 const SCALE: i64 = 100_000
 
 /// The attacker's share of the organisation that both sides have left.

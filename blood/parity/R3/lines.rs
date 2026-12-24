@@ -86,6 +86,59 @@ fn tell_line(out: &mut String, reader: &Reader, branch: Branch, choices: &Choice
     }
 }
 
+fn opens_with(reader: &Reader, choices: &Choices) -> String {
+    let mut lines = Vec::new();
+    for branch in reader.branches().tips(choices) {
+        match reader.line(branch.id, choices) {
+            Ok(line) if line.stretches.is_empty() => {}
+            Ok(line) => lines.push((branch.id, line)),
+            Err(refused) => return format!("refused: {refused}"),
+        }
+    }
+    let latest = reader.branches().runs.iter().filter(|run| run.last >= run.first).map(|run| run.id).max();
+    let main = lines.iter().find(|(_, line)| line.stretches.iter().any(|stretch| Some(stretch.run) == latest)).or(lines.first());
+    main.map_or_else(|| "nothing".to_owned(), |(id, _)| format!("branch {id}"))
+}
+
+fn tell_births(out: &mut String, reader: &Reader, branch: Branch) {
+    use std::fmt::Write as _;
+    let Ok(line) = reader.line(branch.id, &Choices::default()) else { return };
+    let (Some(head), Some(tail)) = (line.stretches.first(), line.stretches.last()) else { return };
+    let held = |table: TableId| line.stretches.iter().filter_map(|stretch| reader.run(stretch.run)?.table(table)).collect::<Vec<_>>();
+    let logs: Vec<TableId> = replay_data::rows::TableId::ALL
+        .iter()
+        .map(|&table| TableId::from(table))
+        .filter(|&table| !held(table).is_empty() && held(table).iter().all(|table| table.log && table.refused.is_none()))
+        .collect();
+    let mut asked = vec![(head.first - 2, tail.last + 2)];
+    for (index, stretch) in line.stretches.iter().enumerate() {
+        let (first, last, read) = (stretch.first, stretch.last, line.readings_from(index));
+        asked.extend([(first, last), (first, first), (last, last), (read, read), (last - 40, last + 40), (first - 3, first + 40), (first + 1, last)]);
+    }
+    for (from, to) in asked {
+        if from > to {
+            continue;
+        }
+        let generation = Generation::default();
+        let mut batch = reader.batch(&generation);
+        let slots: Vec<_> = logs.iter().map(|&table| (table, batch.born_if_held(&line, table, from..=to))).collect();
+        let mut answers = batch.run(None);
+        write!(out, "  branch {} births {from} to {to}:", branch.id).unwrap();
+        for (table, slot) in slots {
+            let recorded = table.recorded().expect("a recorded table");
+            match answers.take(slot) {
+                Err(refusal) => write!(out, " {recorded:?} {refusal:?}").unwrap(),
+                Ok(births) => {
+                    for (stretch, rows) in &births.stretches {
+                        write!(out, " {recorded:?} run {} {}..{}", stretch.run.0, rows.start, rows.end).unwrap();
+                    }
+                }
+            }
+        }
+        out.push('\n');
+    }
+}
+
 fn histories(reader: &Reader) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -104,9 +157,12 @@ fn histories(reader: &Reader) -> String {
     for branch in branches.tips(&Choices::default()) {
         tell_line(&mut out, reader, branch, &Choices::default());
     }
+    writeln!(out, "the app opens with {}", opens_with(reader, &Choices::default())).unwrap();
     writeln!(out, "each run as a tip").unwrap();
     for run in &branches.runs {
-        tell_line(&mut out, reader, Branch { id: u64::from(run.id.0), tip: run.id }, &Choices::default());
+        let branch = Branch { id: u64::from(run.id.0), tip: run.id };
+        tell_line(&mut out, reader, branch, &Choices::default());
+        tell_births(&mut out, reader, branch);
     }
     for run in &branches.runs {
         let others = run.candidates.iter().chain(&run.parent).copied().map(Some).chain([None]);
@@ -118,6 +174,7 @@ fn histories(reader: &Reader) -> String {
             for branch in branches.tips(&choices) {
                 tell_line(&mut out, reader, branch, &choices);
             }
+            writeln!(out, "the app opens with {}", opens_with(reader, &choices)).unwrap();
         }
     }
     out

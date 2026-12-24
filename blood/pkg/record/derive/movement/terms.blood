@@ -23,8 +23,9 @@ priv fn is_land<G: Geography>(map: G, province: u32) -> Option<bool> {
     .Some(flags & game.values.native.province.LAND_FLAG != 0)
 }
 
-/// What this file looks at.
-pub const READS: [record.derive.Reads; 24] = [
+/// What this file looks at, the rows of the division with it.
+pub const READS: [record.derive.Reads; 25] = [
+    record.derive.Reads { table: .Divisions, columns: "roster_owner logical_owner expeditionary_owner province template organisation orders_group" }
     record.derive.Reads { table: .Provinces, columns: "state controller fort_positive" }
     record.derive.Reads { table: .States, columns: "movement_infrastructure railway_infrastructure" }
     record.derive.Reads { table: .DivisionStatus, columns: "supply_ratio move_flags supply_grace_maximum supply_grace_remaining weather_factor movement_stats out_of_supply_days commander_modifiers supply_ratio_exact supply_grace_exact combat_movement organisation_exact maximum_organisation_exact commander_width_factor" }
@@ -50,6 +51,7 @@ pub const READS: [record.derive.Reads; 24] = [
     record.derive.Reads { table: .DivisionTransportSpeeds, columns: "*" }
     record.derive.Reads { table: .DivisionMovement, columns: "*" }
 ]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
 
 pub const TRANSPORT_NOT_RECORDED: str = "the division moves by sea at its owner's transport speed, which DivisionTransportSpeeds does not hold for the edge's strategic region"
 pub const SUPPLY_DAYS_ZERO: str = "the supply-days define is zero, so the out-of-supply penalty reads the received supply at zero days out of supply, which is recorded only at its display step"
@@ -71,7 +73,8 @@ pub struct HourTerms {
 }
 
 /// Needs `READS`.
-pub fn HourTerms.read(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> HourTerms from { frame } {
+pub fn HourTerms.read(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> HourTerms from { frame } fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let links = try record.derive.Links.read(frame)
     let wars = try wars_of(frame, links)
     let air = try air_readable(frame, links)
