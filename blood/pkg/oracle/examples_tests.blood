@@ -68,7 +68,7 @@ fn compare_all(past: Past, captured: Captured, save: content.save.Save, mut repo
 /// A check that follows its table from hour to hour.
 fn hours_with_rows(past: Past, captured: Captured) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
     let hours: u64 = 0
-    past.visit(captured.branch, 5, captured.frame.hour, [.ProductionLineOutput, .ProductionLines]) { frame =>
+    past.visit(captured.branch, 5, captured.frame.hour, [.ProductionLineOutput, .ProductionLines], []) { frame =>
         if daily_read(frame, .ProductionLines) && frame.is_complete(.ProductionLines) { hours += 1 }
         true
     }?

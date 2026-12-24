@@ -27,13 +27,15 @@ pub fn Past.whole_hour(past: Past, branch: u64, hour: i32) -> Seen needs { recor
 /// Only these tables; the frame has no others.
 pub fn Past.tables_at(past: Past, branch: u64, hour: i32, tables: [record.tables.Table]) -> Seen needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } { sys.missing() }
 
-/// Shows `see` the tables at the hours of a branch from `first` to `last`, both included, rising, until it answers false.
+/// Shows `see` the recorded hours of a branch from `first` to `last`, both included, rising, until it answers false. The frames have the
+/// tables of `read` and of `beside`.
 ///
-/// An hour in which none of the tables was read and none changed is left out, because it says what the hour before said; the first hour
-/// always comes. The Rust app decodes and shows every hour. A check that counts hours, or looks for a missing one, asks `tables_at`.
+/// Only the hours in which every table of `read` was read (`daily_read`) come. Which those are stands in the directory and the recorder's
+/// notes, so the hours between cost nothing; for tables that are read once a day that leaves one hour of 24. With an empty `read` every
+/// hour comes, as from the Rust app, which decodes every hour and lets the check look away.
 ///
-///     past.visit(captured.branch, since, captured.frame.hour, [.ProductionLineOutput, .ProductionLines]) { frame =>
+///     past.visit(captured.branch, since, captured.frame.hour, [.ProductionLineOutput, .ProductionLines], []) { frame =>
 ///         census.observe(frame, mut report)?
 ///         true
 ///     }?
-pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, tables: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } { sys.missing() }
+pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, read: [record.tables.Table], beside: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } { sys.missing() }
