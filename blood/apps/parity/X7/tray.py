@@ -93,6 +93,27 @@ def serve(desktop, ready):
         user32.DispatchMessageW(ctypes.byref(message))
 
 
+def menu(window, wanted):
+    """Waits until the program shows its menu, or no longer does. One that has ended shows none."""
+    thread, state = user32.GetWindowThreadProcessId(window, None), (wintypes.DWORD * 18)()
+    until = time.monotonic() + 30
+    while time.monotonic() < until:
+        state[0] = 72
+        shown = bool(user32.GetGUIThreadInfo(thread, ctypes.byref(state)) and state[1] & 4)
+        if shown == wanted:
+            return
+        time.sleep(0.02)
+    raise SystemExit(f"Traceback: the menu was {'never shown' if wanted else 'never closed'}")
+
+
+def quiet():
+    """Returns when the program has said nothing for half a second."""
+    count = -1
+    while count != len(said):
+        count = len(said)
+        time.sleep(0.5)
+
+
 def main(command):
     station = user32.GetProcessWindowStation()
     name = f"X7-{kernel32.GetCurrentProcessId()}"
@@ -134,11 +155,13 @@ def main(command):
         for what, keys in [("menu, first entry", [0x28, 0x0D]), ("menu, Escape", [0x1B]), ("menu, Save under Stop", [0x28, 0x28, 0x28, 0x27, 0x0D]), ("menu, last entry", [0x26, 0x0D])]:
             said.append(f"-- {what}")
             user32.PostMessageW(window, 0x8001, 600 << 16 | 700, 1 << 16 | 0x7B)
-            time.sleep(0.3)
+            menu(window, True)
             for key in keys:
                 user32.PostMessageW(window, 0x100, key, 1)
                 time.sleep(0.1)
-            time.sleep(0.3)
+            menu(window, False)
+            drive.settle(window)
+            quiet()
     code = apart.wait(process, 10)
     listener.join(5)
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
