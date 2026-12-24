@@ -1,0 +1,57 @@
+namespace content.weather
+
+@derive(Eq)
+pub struct EffectPair {
+    pub name: str
+    pub entity: Vec<EffectParticle>
+    pub fading_entity: Vec<EffectParticle>
+    pub parents: [Option<EffectParent>; 2]
+    pub withheld: Option<str>
+}
+
+@derive(Eq)
+pub struct WeatherSound {
+    pub effect: str
+    pub time: f32
+}
+
+@derive(Eq)
+pub struct ProvinceModifierRules {
+    pub temperature: [[i64; 2]; 4]
+    pub ground_snow: [[i64; 2]; 2]
+    pub snow_gain_max: i64
+}
+
+@derive(Eq, Default)
+pub struct TemperatureRange {
+    pub lower: i64
+    pub upper: i64
+    pub modifier: Option<str>
+}
+
+@derive(Eq)
+pub struct TemperatureRanges {
+    pub ranges: [TemperatureRange; 4]
+    pub notes: Vec<str>
+}
+
+@derive(Eq)
+pub struct EffectParticle {
+    pub particle: content.map.particles.Particle
+    pub delay: f32
+}
+
+@derive(Eq)
+pub struct EffectParent {
+    pub name: str
+    pub radius: f32
+    pub sounds: Vec<WeatherSound>
+}
+
+pub fn province_modifier_rules(layers: content.layers.Layers) -> ProvinceModifierRules needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn temperature_ranges(layers: content.layers.Layers, identifiers: (content.layers.Layers, [str]) -> content.script.modifiers.Identifiers fails E) -> TemperatureRanges needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn effects(layers: content.layers.Layers, catalog: content.map.particles.Catalog) -> std.BTreeMap<(u64, bool), Vec<EffectPair>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ProvinceModifierRules.reachable_temperature_modifiers(province_modifier_rules: ProvinceModifierRules) -> Vec<Option<view str>> from { province_modifier_rules } { sys.missing() }
+pub fn ProvinceModifierRules.reachable_ground_snow_modifiers(province_modifier_rules: ProvinceModifierRules) -> Vec<Option<view str>> from { province_modifier_rules } { sys.missing() }
+pub fn ProvinceModifierRules.temperature_modifier(province_modifier_rules: ProvinceModifierRules, temperature: i64) -> Option<view str> from { province_modifier_rules } { sys.missing() }
+pub fn ProvinceModifierRules.ground_snow_modifier(province_modifier_rules: ProvinceModifierRules, snow: i64, permanent_snow: i64) -> Option<view str> from { province_modifier_rules } { sys.missing() }

@@ -1,0 +1,9 @@
+namespace content.settings.presentation
+
+@derive(Eq, Ord, Hash, Default)
+pub struct Presentation {
+    pub visual_mods: Vec<content.layers.visual.Choice>
+    pub revision: str
+}
+
+pub fn Presentation.is_empty(presentation: Presentation) -> bool { sys.missing() }

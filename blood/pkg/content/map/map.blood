@@ -1,0 +1,41 @@
+namespace content.map
+
+@derive(Copy, Eq)
+pub enum ProvinceKind {
+    Land
+    Sea
+    Lake
+}
+
+@derive(Eq)
+pub struct ProvinceDefinition {
+    pub id: u32
+    pub rgb: [u8; 3]
+    pub kind: ProvinceKind
+    pub continent: u8
+}
+
+@derive(Eq)
+pub struct MapData {
+    pub width: u32
+    pub height: u32
+    pub province_ids: Vec<u32>
+    pub definitions: std.BTreeMap<u32, ProvinceDefinition>
+    pub country_colors: CountryColors
+}
+
+@derive(Eq, Default)
+pub struct CountryColors {
+    pub use_overlord_color: std.BTreeMap<Vec<u8>, bool>
+}
+
+@derive(Eq)
+pub struct Definitions {
+    pub provinces: std.BTreeMap<u32, ProvinceDefinition>
+}
+
+pub fn read_definitions(input: [u8]) -> Definitions fails { content.Failure } { sys.missing() }
+pub fn province_terrains(input: [u8]) -> std.BTreeMap<u32, Vec<u8>> fails { content.Failure } { sys.missing() }
+pub fn read_country_colors(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> CountryColors needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn load_definitions(layers: content.layers.Layers) -> std.BTreeMap<u32, ProvinceDefinition> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn load(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> MapData needs { content.Reading } fails { content.Failure } { sys.missing() }

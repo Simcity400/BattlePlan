@@ -1,0 +1,13 @@
+namespace content.texts.wargoals
+
+pub struct Database {
+    pub names: Vec<Vec<u8>>
+    pub notes: Vec<str>
+}
+
+pub struct Names {}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Names needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database, name } fails { content.Refused } { sys.missing() }
+pub fn Names.prefix(names: Names, token: str) -> view str from { names, token } fails { content.Refused } { sys.missing() }

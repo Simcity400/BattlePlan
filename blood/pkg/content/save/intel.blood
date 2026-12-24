@@ -1,0 +1,278 @@
+namespace content.save.intel
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub countries: std.BTreeMap<Vec<u8>, Country>
+    pub global_variables: Option<Variables>
+    pub state_variables: Option<std.BTreeMap<u32, Option<Variables>>>
+    pub strategic_operatives: Option<std.BTreeMap<u32, StrategicOperative>>
+}
+
+@derive(Eq, Default)
+pub struct Country {
+    pub sources: Option<content.save.intel_sources.Sources>
+    pub radar_source: Option<content.save.intel_sources.Reference>
+    pub token_source: Option<content.save.intel_sources.Reference>
+    pub agency: Option<Agency>
+    pub diplomacy: Option<Diplomacy>
+    pub flags: Option<Vec<Flag>>
+    pub variables: Option<Variables>
+    pub operation_tokens: Option<OperationTokenManager>
+    pub incoming_actions: Option<Vec<IncomingAction>>
+    pub operations: Option<Operations>
+}
+
+@derive(Eq, Default)
+pub struct Variables {
+    pub entries: Vec<Variable>
+    pub seed: Option<u32>
+    pub reserved_entries: u64
+}
+
+@derive(Eq, Default)
+pub struct OperativeEntry {
+    pub id: u64
+    pub name: Option<Vec<u8>>
+    pub skill: Option<i32>
+    pub experience: Option<content.parser.Decimal>
+    pub nationalities: Vec<Vec<u8>>
+    pub captured: Option<Vec<u8>>
+    pub capture_date: Option<content.parser.GameDate>
+    pub cooldown_reason: Option<Vec<u8>>
+    pub cooldown_start_date: Option<content.parser.GameDate>
+    pub cooldown_end_date: Option<content.parser.GameDate>
+    pub state: Option<Vec<u8>>
+    pub operation: Option<u64>
+    pub mission_present: bool
+    pub mission_name: Option<Vec<u8>>
+    pub mission_target: Option<Vec<u8>>
+    pub mission_state: Option<i32>
+    pub mission_ideology: Option<Vec<u8>>
+    pub gfx: Option<Vec<u8>>
+    pub codename: Option<content.save.units.DivisionName>
+}
+
+@derive(Eq, Default)
+pub struct IntelNetworkEntry {
+    pub auxiliary: content.save.intel_network_auxiliary.Network
+    pub target: Vec<u8>
+    pub source: Option<content.save.intel_sources.Reference>
+    pub coverage: Option<NetworkCoverage>
+    pub strength_sum: Option<content.parser.Decimal>
+    pub strength_sum_over_cores: Option<content.parser.Decimal>
+    pub state_strength_max: Option<content.parser.Decimal>
+    pub state_ids: Vec<i32>
+    pub strengths: Vec<content.parser.Decimal>
+    pub gains: Vec<content.parser.Decimal>
+    pub gains_from_operatives: Vec<content.parser.Decimal>
+    pub gains_from_adjacency: Vec<content.parser.Decimal>
+    pub local_quiet: Vec<bool>
+    pub subnetworks: Vec<SavedSubnetwork>
+    pub selectors: Vec<i32>
+}
+
+@derive(Eq, Default)
+pub struct StrategicOperative {
+    pub index: u32
+    pub networks: Vec<IntelNetworkEntry>
+    pub mission_activity: Option<content.parser.Decimal>
+    pub operation_activity: Option<content.parser.Decimal>
+    pub trade_influence: Option<Vec<(Vec<u8>, content.parser.Decimal)>>
+    pub diplomatic_pressure: Option<Vec<SavedPressure>>
+    pub recent_propaganda_effort: Vec<PropagandaEffort>
+    pub propaganda_weekly_drift: PropagandaEffort
+}
+
+@derive(Eq)
+pub struct Agency {
+    pub name: Option<Vec<u8>>
+    pub created: bool
+    pub upgrade_progress: content.parser.Decimal
+    pub upgrade: Option<Vec<u8>>
+    pub upgrades: Vec<AgencyUpgradeLevel>
+    pub defense: content.parser.Decimal
+    pub active_count: i32
+    pub unknown_f0: u32
+    pub admission_ceiling: i32
+    pub operatives: Vec<OperativeEntry>
+    pub captured: Vec<CapturedOperativeReference>
+    pub recruitment: Option<Recruitment>
+    pub cryptology: Option<Cryptology>
+}
+
+@derive(Eq, Default)
+pub struct Diplomacy {
+    pub subjects: Option<Vec<Subject>>
+    pub autonomy: Option<Autonomy>
+    pub capitulated: Option<bool>
+    pub capitulated_date: Option<content.parser.GameDate>
+    pub last_surrender_date: Option<content.parser.GameDate>
+    pub faction_join_date: Option<content.parser.GameDate>
+    pub legitimacy: Option<content.parser.Decimal>
+    pub exile_host: Option<Vec<u8>>
+    pub exile_army_leaders: Option<i32>
+}
+
+@derive(Eq)
+pub struct Flag {
+    pub name: Vec<u8>
+    pub value: i16
+    pub date: content.parser.GameDate
+    pub remaining_days: Option<i16>
+}
+
+@derive(Eq)
+pub struct OperationTokenManager {
+    pub operation_assets: Option<Vec<OperationTokens>>
+}
+
+@derive(Eq)
+pub struct IncomingAction {
+    pub ordinal: u32
+    pub id: u64
+    pub kind: Vec<u8>
+    pub action_type: i32
+    pub initiator_matters: Option<bool>
+    pub actor: Vec<u8>
+    pub original_actor: Vec<u8>
+    pub recipient: Vec<u8>
+    pub original_recipient: Vec<u8>
+    pub date: content.parser.GameDate
+    pub last_command_date: content.parser.GameDate
+}
+
+@derive(Eq, Default)
+pub struct Operations {
+    pub priority: Option<i32>
+    pub finished: Option<Vec<content.parser.Item>>
+    pub running: Option<Vec<OperationInstance>>
+}
+
+@derive(Eq)
+pub struct Variable {
+    pub name: Vec<u8>
+    pub value: content.parser.Decimal
+}
+
+@derive(Copy, Eq, Default)
+pub struct NetworkCoverage {
+    pub core_states: i32
+    pub controlled_states: i32
+    pub owned_worth: i32
+}
+
+@derive(Eq)
+pub struct SavedSubnetwork {
+    pub strength: content.parser.Decimal
+    pub gain_factor: content.parser.Decimal
+    pub strength_target: content.parser.Decimal
+    pub target_from_operatives: content.parser.Decimal
+    pub target_from_counterintelligence: content.parser.Decimal
+    pub quiet: bool
+}
+
+@derive(Eq)
+pub struct SavedPressure {
+    pub country: Vec<u8>
+    pub opinion: i64
+    pub tension: i64
+}
+
+@derive(Copy, Eq, Default)
+pub struct PropagandaEffort {
+    pub stability: i64
+    pub war_support: i64
+}
+
+@derive(Eq)
+pub struct AgencyUpgradeLevel {
+    pub token: Vec<u8>
+    pub level: i32
+}
+
+@derive(Eq)
+pub struct CapturedOperativeReference {
+    pub country: Option<Vec<u8>>
+    pub operative: u64
+}
+
+@derive(Eq, Default)
+pub struct Recruitment {
+    pub recruitable: Vec<OperativeEntry>
+    pub not_to_spy_master: Vec<OperativeEntry>
+    pub other_rosters: Vec<(Vec<u8>, Vec<OperativeEntry>)>
+}
+
+@derive(Eq, Default)
+pub struct Cryptology {
+    pub targets: Option<Vec<CryptologyTarget>>
+    pub intel_source_country: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Subject {
+    pub roster_owner: Vec<u8>
+    pub target: Vec<u8>
+    pub first: Vec<u8>
+    pub second: Vec<u8>
+    pub state: Option<Vec<u8>>
+    pub autonomy_ratio: content.parser.Decimal
+    pub start_date: Option<content.parser.GameDate>
+    pub end_date: Option<content.parser.GameDate>
+    pub cancel: bool
+}
+
+@derive(Eq)
+pub struct Autonomy {
+    pub progress: content.parser.Decimal
+    pub state: Vec<u8>
+    pub previous: Option<Vec<u8>>
+    pub next: Option<Vec<u8>>
+    pub last_modified: content.parser.GameDate
+}
+
+@derive(Eq)
+pub struct OperationTokens {
+    pub target: Vec<u8>
+    pub names: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct OperationInstance {
+    pub definition: Vec<u8>
+    pub id: u64
+    pub target: Vec<u8>
+    pub target_province: Option<u32>
+    pub date: Option<content.parser.GameDate>
+    pub duration: Option<i32>
+    pub phases: Option<Vec<Vec<u8>>>
+    pub operative_slots: Option<Vec<OperationSlot>>
+    pub civilian_factories: Option<content.parser.Decimal>
+    pub total: Option<content.parser.Decimal>
+    pub resources: Option<Vec<OperationResource>>
+    pub equipment: Option<content.save.air.EquipmentPool>
+    pub terminal: bool
+    pub bonus: bool
+    pub detected: bool
+    pub effect_description: Option<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct CryptologyTarget {
+    pub target: Vec<u8>
+    pub amount: Option<content.parser.Decimal>
+    pub date: Option<content.parser.GameDate>
+    pub decryption: Option<bool>
+}
+
+@derive(Eq, Default)
+pub struct OperationSlot {
+    pub operative: Option<u64>
+    pub mission: Option<Vec<content.parser.Item>>
+}
+
+@derive(Eq)
+pub enum OperationResource {
+    Equipment { archetype: Vec<u8>, amount: content.parser.Decimal }
+    Factories { amount: i32, days: i32 }
+}

@@ -1,0 +1,80 @@
+/// What a modifier's number means in a recording, and what the game makes of its raw value.
+namespace record.derive.modifiers
+
+const FEATURE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }])
+
+/// How a raw value counts.
+@derive(Copy, Eq)
+pub enum Effective { Zero, Clamped, Stored }
+pub fn Effective.of(rule: Effective, raw: i64) -> i64 {
+    match rule {
+        .Zero => 0
+        .Clamped => std.num.clamp(raw, 0, 100_000)
+        .Stored => raw
+    }
+}
+
+/// The definitions of an hour by their number and by their name.
+pub struct Registry {
+    /// By number.
+    definitions: std.BTreeMap<u32, record.tables.domains.politics.ModifierDefinitionRow>
+    /// By name in small letters.
+    by_name: Map<Vec<u8>, u32>
+    dlc_mask: Option<u32>
+}
+
+/// Needs `READS`.
+pub fn Registry.read(frame: record.derive.Frame) -> Registry fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    let definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
+    frame.check_complete(.LexicalTokens)?
+    let features: Result<Vec<record.tables.domains.presentation.SimulationFeatureRow>, record.Invalid> = try frame.complete()
+    let mask: Option<u32> = if features is .Ok(rows) && !rows.is_empty() { .Some(rows[0].dlc_mask) } else { .None }
+    let registry = Registry { definitions: std.BTreeMap.new(), by_name: Map.new(), dlc_mask: mask }
+    for definition in move definitions {
+        if definition.token != 0 {
+            let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(definition.token.to_u64())?
+            let .Some(held) = word else { fail record.Invalid { why: "modifier definition ${definition.index} has no lexical token ${definition.token}" } }
+            registry.by_name.insert(record.derive.small_letters(held.literal), definition.index)
+        }
+        registry.definitions.insert(definition.index, move definition)
+    }
+    registry
+}
+
+pub fn Registry.named(registry: Registry, name: str) -> view record.tables.domains.politics.ModifierDefinitionRow from { registry } fails { record.Invalid } {
+    let .Some(index) = registry.by_name.get_cloned(record.derive.small_letters(std.bytes.of_str(name))) else { fail record.Invalid { why: "modifier $name has no recorded definition" } }
+    registry.indexed(index)?
+}
+pub fn Registry.indexed(registry: Registry, index: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { registry } fails { record.Invalid } {
+    let .Some(definition) = registry.definitions.get_view(index) else { fail record.Invalid { why: "modifier definition $index is missing" } }
+    definition
+}
+/// Whether the modifier counts with the DLCs of the campaign.
+pub fn Registry.eligible(registry: Registry, definition: record.tables.domains.politics.ModifierDefinitionRow) -> bool fails { record.Invalid } {
+    if definition.feature_selector == 0 { return true }
+    if definition.eligibility == 0 { return false }
+    let .Some(flags) = registry.dlc_mask else { fail record.Invalid { why: "modifier ${definition.index} is feature-gated and this hour's SimulationFeatures.dlc_mask is unavailable" } }
+    definition.feature_selector & flags != 0
+}
+pub fn Registry.rule(registry: Registry, definition: record.tables.domains.politics.ModifierDefinitionRow) -> Effective fails { record.Invalid } {
+    if !registry.eligible(definition)? { .Zero } else if definition.flags & game.values.modifiers.CLAMP_MAXIMUM != 0 { .Clamped } else { .Stored }
+}
+pub fn Registry.effective(registry: Registry, definition: record.tables.domains.politics.ModifierDefinitionRow, raw: i64) -> i64 fails { record.Invalid } { registry.rule(definition)?.of(raw) }
+
+/// The same for a single modifier whose definition is at hand. Nothing recorded counts 0.
+pub fn effective(definition: record.tables.domains.politics.ModifierDefinitionRow, features: Option<u32>, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    let .Some(value) = raw else { return 0 }
+    let flags: u32 = 0
+    if definition.feature_selector != 0 && definition.eligibility != 0 {
+        let .Some(mask) = features else { fail record.Invalid { why: "a feature-gated modifier needs the recorded DLC feature mask" } }
+        flags = mask
+    }
+    game.values.modifiers.Operands { flags: definition.flags, selector: definition.feature_selector, eligibility_flags: flags }.effective(value)
+}
+/// The DLCs of the campaign, where the hour has them in one row and somebody read them.
+pub fn features_of(frame: record.derive.Frame) -> Option<u32> {
+    if (try frame.check_reads(FEATURE_NEEDS)).is_err() { return .None }
+    let row: Option<record.tables.domains.presentation.SimulationFeatureRow> = (try frame.single<record.tables.domains.presentation.SimulationFeatureRow>()).ok() ?? .None
+    if row is .Some(held) { .Some(held.dlc_mask) } else { .None }
+}

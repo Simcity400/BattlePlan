@@ -1,0 +1,75 @@
+/// How much a task force counts for the dominance of a sea region.
+namespace record.derive.naval
+
+const SCALE: i64 = 100_000
+const REFUSED: i64 = 0xffff_ffff
+
+/// The game divides no number within one step of the ends of its range.
+fn divisible(numerator: i64) -> bool { numerator.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd }
+/// Wraps as the game does. The lowest number by -1 stays the lowest.
+fn divided(numerator: i64, denominator: i64) -> i64 { if denominator == -1 { 0i64.wrapping_sub(numerator) } else { numerator / denominator } }
+fn times(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / SCALE }
+priv fn share_or_zero(numerator: i64, denominator: i64) -> i64 {
+    if denominator == 0 { return 0 }
+    if divisible(numerator) { divided(numerator.wrapping_mul(SCALE), denominator) } else { REFUSED }
+}
+
+@derive(Copy, Eq)
+pub struct DominanceDefines {
+    pub range_neutral: i64
+    pub speed_neutral: i64
+    pub carrier_size: i64
+    pub heavy_gun_attack: i64
+    pub strike_force_fraction: i64
+    pub strike_multiregion_decay: i64
+    pub naval_base: i64
+    pub air_base: i64
+    pub radar: i64
+}
+/// `fixed` gives a define by its group and name.
+pub fn DominanceDefines.read<E>(fixed: (str, str) -> i64 fails E) -> DominanceDefines fails E {
+    DominanceDefines {
+        range_neutral: std.num.max(fixed("NNavy", "DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL")?, 0)
+        speed_neutral: std.num.max(fixed("NNavy", "DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL")?, 0)
+        carrier_size: std.num.max(fixed("NNavy", "DOMINANCE_PER_SHIP_PER_CARRIER_SIZE")?, 0)
+        heavy_gun_attack: std.num.max(fixed("NNavy", "DOMINANCE_PER_SHIP_PER_HEAVY_GUN_ATTACK")?, 0)
+        strike_force_fraction: fixed("NNavy", "NAVAL_DOMINANCE_STRIKE_FORCE_FRACTION")?
+        strike_multiregion_decay: std.num.clamp(fixed("NNavy", "NAVAL_DOMINANCE_STRIKE_FORCE_MULTIREGION_DECAY")?, 0, SCALE)
+        naval_base: std.num.max(fixed("NNavy", "NAVAL_BASE_DOMINANCE_FACTOR")?, 0)
+        air_base: std.num.max(fixed("NNavy", "AIR_BASE_DOMINANCE_FACTOR")?, 0)
+        radar: std.num.max(fixed("NNavy", "RADAR_DOMINANCE_FACTOR")?, 0)
+    }
+}
+
+/// `raw` is a ship's weight, range, speed, carrier size and heavy attack.
+pub fn ship_power(raw: [i64; 5], defines: DominanceDefines) -> i64 {
+    let range = share_or_zero(raw[1].wrapping_sub(defines.range_neutral), times(defines.range_neutral, 200_000))
+    let speed = share_or_zero(raw[2].wrapping_sub(defines.speed_neutral), times(defines.speed_neutral, 200_000))
+    let (carrier, attack) = (times(raw[3], defines.carrier_size), times(raw[4], defines.heavy_gun_attack))
+    times(speed.wrapping_add(attack).wrapping_add(carrier).wrapping_add(range).wrapping_add(SCALE), raw[0])
+}
+/// What a strike force gives to each of the regions that it reaches.
+pub fn strike_effect(power: i64, accessible_regions: i32, defines: DominanceDefines) -> i64 {
+    let share = times(power, defines.strike_force_fraction)
+    let decay = times(accessible_regions.wrapping_sub(1).to_i64().wrapping_mul(SCALE), defines.strike_multiregion_decay)
+    times(SCALE.wrapping_sub(decay), share)
+}
+
+@derive(Copy, Eq)
+pub struct BuildingCounts { pub naval_base: i32, pub air_base: i32, pub radar: i32 }
+/// For naval bases, air bases and radar.
+pub fn BuildingCounts.modifiers(counts: BuildingCounts, defines: DominanceDefines) -> [i64; 3] {
+    [counts.naval_base.to_i64().wrapping_mul(defines.naval_base), counts.air_base.to_i64().wrapping_mul(defines.air_base), counts.radar.to_i64().wrapping_mul(defines.radar)]
+}
+pub fn building_factor(modifiers: [i64; 3]) -> i64 {
+    let air = times(modifiers[1].wrapping_add(SCALE), SCALE)
+    times(modifiers[0].wrapping_add(SCALE), times(modifiers[2].wrapping_add(SCALE), air))
+}
+
+@derive(Copy, Eq)
+pub struct DominanceSources { pub patrol: i64, pub strike_multiplier: i64, pub enemy_raiding: i64, pub building_multiplier: i64, pub target: i64 }
+pub fn dominance_sources(patrol: i64, friendly_strike: i64, enemy_raiding: i64, enemy_strike: i64, building_multiplier: i64) -> DominanceSources {
+    let raiding = times(SCALE.wrapping_add(enemy_strike), enemy_raiding)
+    let target = times(building_multiplier.wrapping_add(friendly_strike), patrol)
+    DominanceSources { patrol, strike_multiplier: SCALE.wrapping_add(friendly_strike), enemy_raiding: raiding, building_multiplier, target: std.num.max(target.wrapping_sub(raiding), target) }
+}

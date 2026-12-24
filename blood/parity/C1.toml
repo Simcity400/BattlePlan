@@ -1,0 +1,129 @@
+unit = "C1"
+folders = ["pkg/content/parser", "pkg/content/image", "pkg/content/layers", "pkg/content/defines_values"]
+inputs = "python blood/apps/parity/C1/stacks.py WORK GAME MOD, then WORK/oracle.exe cut-packs WORK RECORDING .., then python blood/apps/parity/C1/more.py WORK GAME WORK/oracle.exe and python blood/apps/parity/C1/changes.py WORK"
+compare = "python blood/apps/parity/C1/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM [KIND ..]"
+hashes = "python blood/apps/parity/C1/hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME"
+note = "The Rust side links the app's own content crates and answers in the same words. `--without-tables` is for a branch without unit C2."
+
+[[case]]
+kind = "numbers, grammar"
+what = "words and texts, drawn and of the game's files, as numbers, dates, tokens and documents"
+
+[[case]]
+kind = "textures, pictures, sizes, cursors"
+what = "the game's and the campaign mod's pictures decoded, cut, damaged, and with headers that claim odd or huge sizes"
+
+[[case]]
+kind = "helpers"
+what = "paths, ids, tokens, coverage of a catalogue, the fields of a document, texture formats: the small functions that readers share"
+
+[[case]]
+kind = "defines"
+what = "the scripts of the game and the mod as every kind of value"
+
+[[case]]
+kind = "mounts"
+what = "installations, whole, broken, with links, and in a Steam library: layers, digests, notes, and some seventy requests asked in every way of every layer"
+
+[[case]]
+kind = "packs, recorded"
+what = "the files that recordings carry, real, damaged and made up, and the stacks that are mounted from them"
+
+[[case]]
+kind = "visual"
+what = "the player's mods over recorded layers"
+
+[[case]]
+kind = "extra"
+what = "which stacks have equal keys; the names of DLC; packs as the recorder writes them; the layers as the game loaded them; recordings looked for in other installations; mods with junctions and symbolic links; a Steam folder written in other letters; the log of reads; artwork that falls back; a mod mounted for its aircraft"
+
+[[case]]
+kind = "changes"
+what = "files that change under a mount: replaced in place, moved over, behind a second name, in archives and archives themselves, folders that come and go, refused by the system, behind junctions and symbolic links; twenty-three changes to a game and a player's folder under each kind of mount, looked at, heard of, and heard of with the folders named as Windows writes them; layers that are missing and come back; links that are led elsewhere; folders outside the content identity that were asked or listed; and what the next mount says. The Rust side has its own watcher. Ours is told only of what happens in the folders that the mount named, by their true places"
+
+[[case]]
+kind = "places"
+what = "the mod that a path of Windows means on another system; the app's functions are cut out of its source, because it compiles them only for Linux"
+
+[[case]]
+kind = "hashes"
+what = "the file of content hashes, each side going on from the other's; against main from #2137 on"
+
+[[allowed]]
+where = "the words of the system in a failure"
+why = "Blood has its own words for a file that is missing or refused; the comparison puts <system> in their place on both sides, also in the reasons that go into a pack."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "changes: `settle`"
+why = "Rust believes the stamps of a folder's listing, which Windows brings up to date only when a writer closes the file. Blood asks each file and notices it one mount earlier. The step compares what both say once it is settled."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "Mount.validate"
+why = "It says which file or folder changed, in its own words, which nobody is shown; compared is whether the mount stands. A folder counts by the names in it, not by its date, so a file that came and went again does not end a mount. After an archive was replaced under an own mount, Rust refuses every lookup that passes it; ours answers from the layers below where the new archive does not have the file, and validate then says on both sides that the mount is over."
+approved = true
+agreed = "2026-12-24, on the condition that validate and admit notice what Rust notices, which the kind changes shows since then"
+
+[[allowed]]
+where = "visual: the warning that the defines of visual mods are not shown"
+why = "Rust's text holds a run of blanks from a broken line of its source; ours has one."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "extra: the key of the base game alone"
+why = "Rust works it out after it has let go of the list of installed files, so the same layer has one key in a stack and another alone. Ours is the same. Both sides count these keys apart."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "Layers.context_digest and art_stack_key with visual mods over a recording that carries its files; no case shows it"
+why = "For the same reason Rust's key leaves the installed artwork out: after a picture of a recorded mod was replaced, the stack with the visual mods had the key of before, though it showed the new picture. Whatever is saved under that key is out of date. Ours changes. Tried by hand with the steps of `changes`: pack, mount, looks, again, mount, looks."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "changes: the reason of a second read that found other bytes"
+why = "Rust says `content product changed within its generation: ..`, ours `content file changed since it was read: ..` with the path. The comparison puts the same words in the place of both."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "changes: `linked-listing` and `linked-missing`, one line each"
+why = "A folder outside the recording's content identity is a link, a reader has listed it or asked it for a file that it does not have, and that file comes where the link leads. Rust's `admit` does not hear of it and says that the mount stands, though its `validate` says that it is over. Ours hears it. compare.py knows the lines of this and the following entries, case by case, and complains if one is not met."
+approved = true
+agreed = "2026-12-24, decisions.md 20:15"
+
+[[allowed]]
+where = "changes: `mod-returns`, `mod-folder-returns`, `mods-return`, `workshop-item-returns`, `workshop-returns`, looked at (one line) and heard of (two)"
+why = "A recorded mod that is missing gets installed while the recording is open: its descriptor comes, or the folder that the descriptor names, or the Workshop's folder with the mod in it. Rust notices a missing DLC that comes, but not a mod, and goes on showing placeholders until the recording is opened again (a fault). Ours says that the mount is over, so that the next one has the mod."
+approved = true
+agreed = "2026-12-24, decisions.md 20:15"
+
+[[allowed]]
+where = "changes: `integrated-returns`, looked at (one line) and heard of (two)"
+why = "The same with a DLC that comes with the game: while its folder is missing Rust refuses its files, and does not notice that it is there again, as after Steam has repaired the game. Ours does."
+approved = true
+
+[[allowed]]
+where = "changes: `relinked-mod-*`, `relinked-look`, `unlinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
+why = "The own folder of a mod or of a visual mod, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder or takes it away while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
+approved = true
+
+[[allowed]]
+where = "changes: `relinked-unread`, `relinked-one-dlc`, two lines each"
+why = "A link is led elsewhere, and nothing that was read lies behind it: a folder of a mod outside the content identity that nobody asked for, or the folder of one DLC, which neither side shows as long as it is a link. Rust says that the mount is over, because the folder that holds the link has another date. Ours goes by the names in it and stands: a new mount would hold the same."
+approved = true
+
+[[allowed]]
+where = "changes: `listed-overwritten-*`, two lines each"
+why = "A reader has listed a folder outside the content identity, and a file in it that nobody has read is written anew. Rust says that the mount is over, ours that it stands, because the names are what the reader got. Whoever reads the file gets it as it is then, and from then on every change of it counts (`uncovered`, `read-later`). Nothing old is shown, and a needless mount is saved."
+approved = true
+
+[[allowed]]
+where = "changes: `exe-mounted-twice`, two lines"
+why = "The program mounts a second time, so that it knows the digest of hoi4.exe and does not read it again; then the game is updated. Rust notes the executable only when it reads it, so the second mount stands. Ours notes it always and is over, as the first mount is on both sides."
+approved = true

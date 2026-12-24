@@ -1,0 +1,59 @@
+/// Dates in save files.
+namespace content.parser
+
+@derive(Copy, Eq)
+pub struct GameDate { pub year: i32, pub month: u8, pub day: u8, pub hour: u8 }
+
+priv const MONTH_DAYS: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+pub fn GameDate.parse(bytes: [u8]) -> GameDate fails { content.Failure } {
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.invalid("save date is not ASCII") }
+    let parts = text.split(".")
+    if parts.len() != 4 { fail content.Failure.invalid("save date must contain year.month.day.hour") }
+    let date = GameDate {
+        year: whole(parts[0], -2147483648, 2147483647, "invalid save year")?.to_i32()
+        month: whole(parts[1], 0, 255, "invalid save month")?.to_u8()
+        day: whole(parts[2], 0, 255, "invalid save day")?.to_u8()
+        hour: whole(parts[3], 0, 255, "invalid save hour")?.to_u8()
+    }
+    let _ = date.engine_hour()?
+    date
+}
+/// A number as Rust's `parse` takes it: digits, with a sign before them where the type has one.
+priv fn whole(text: str, low: i64, high: i64, why: str) -> i64 fails { content.Failure } {
+    let bytes: [u8] = text
+    let (negative, from) = sign(bytes)
+    if from == bytes.len() || negative && low == 0 || !all_digits(bytes[from..]) { fail content.Failure.invalid(why.clone()) }
+    let value = atoll(bytes)
+    if value < low || value > high { fail content.Failure.invalid(why.clone()) }
+    value
+}
+
+/// Hours since the game's first one.
+pub fn GameDate.engine_hour(date: GameDate) -> i32 fails { content.Failure } {
+    if date.year < 0 || date.year >= 99_998 { fail content.Failure.invalid("oracle supports save years 0 through 99997; BCE dates are unsupported") }
+    if date.month < 1 || date.month > 12 { fail content.Failure.invalid("save month must be 1 through 12") }
+    let month = (date.month - 1).to_u64()
+    if date.day == 0 || date.day > MONTH_DAYS[month] { fail content.Failure.invalid("save day is outside the engine's fixed non-leap calendar") }
+    if date.hour < 1 || date.hour > 24 { fail content.Failure.invalid("save hour must be 1 through 24") }
+    let days = date.year.to_i64() * 365 + date.day.to_i64() - 1
+    for at in 0..month { days += MONTH_DAYS[at].to_i64() }
+    let hour = 43_800_000 + days * 24 + date.hour.to_i64() - 1
+    if hour > std.i32.MAX.to_i64() { fail content.Failure.invalid("save date exceeds the engine hour representation") }
+    hour.to_i32()
+}
+pub fn GameDate.text(date: GameDate) -> str { "${date.year}.${date.month}.${date.day}.${date.hour}" }
+
+@derive(Copy, Eq)
+pub enum SavedDate {
+    Calendar(GameDate)
+    Invalid
+}
+pub const SavedDate.INVALID_HOUR: i32 = 43_791_240
+
+pub fn SavedDate.parse(bytes: [u8]) -> SavedDate fails { content.Failure } {
+    if bytes == b"-1.1.1.1" { .Invalid } else { .Calendar(GameDate.parse(bytes)?) }
+}
+pub fn SavedDate.engine_hour(date: SavedDate) -> i32 fails { content.Failure } {
+    match date { .Calendar(date) => date.engine_hour()?, .Invalid => SavedDate.INVALID_HOUR }
+}
