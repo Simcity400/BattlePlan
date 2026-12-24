@@ -1,0 +1,43 @@
+/// Planes: from a design to a wing of a setup.
+namespace simulator.loadout
+
+/// What a plane is asked to do. The order of the cases is that in which a catalogue lists them.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Task { Fighter, NavalBomber, DiveBomber, Patrol }
+/// The order in which a plane that could do several is tried.
+pub const Task.ALL: [Task; 4] = [.Patrol, .Fighter, .NavalBomber, .DiveBomber]
+/// The category of the planes for it, as a mask.
+pub fn Task.mask(task: Task, own: Content) -> u64 fails { content.Refused } { sys.missing() }
+
+/// A design of a plane. Bonuses are stats by their numbers.
+@derive(Copy)
+pub struct Drawing {
+    pub key: view str
+    /// The module in each slot.
+    pub modules: view std.BTreeMap<str, str>
+    pub upgrades: view std.BTreeMap<str, u8>
+    /// What the country adds, and what the maker does.
+    pub bonuses: [(u64, i64)]
+    pub designer: [(u64, i64)]
+}
+
+/// A wing without planes of this design: what it can do from its modules, and its stats for that. `sent`: it was sent against ships, so it
+/// strikes whatever it was drawn for. `unhelped` says how much of each stat a bonus of one whole would add.
+///
+/// Works the design out twice, some tens of microseconds (estimated). Nothing is kept: whoever tries many modules asks many times.
+///
+///     let none: std.BTreeMap<str, u8> = std.BTreeMap.new()
+///     let group = own.air_group("Swordfish", Drawing { key: plane, modules, upgrades: none, bonuses: [], designer: [] }, false)?
+///     group.planes = 12
+pub fn Content.air_group(own: Content, name: str, drawing: Drawing, sent: bool) -> naval.setup.AirGroup fails { content.Refused } { sys.missing() }
+/// Whether it can fly from a carrier, by itself or by its archetype.
+pub fn Content.flies_from_carriers(own: Content, plane: content.names.equipment.Equipment) -> bool { sys.missing() }
+
+// A recorded side, once for each wing: first `helped`, then `measured`.
+
+/// What the country's bonuses for equipment add to a wing, by the names of the stats and without those that are 0. It goes into
+/// `AirGroup.helped`, and says later how much of it was in the recorded stats already.
+pub fn helped(own: Content, bonuses: Bonuses, group: naval.setup.AirGroup) -> std.BTreeMap<str, i64> fails { content.Refused } { sys.missing() }
+/// Takes the stats that a recording saw in flight (`AirGroup.flown`) and what the country's bonuses for wings added to them out again.
+/// Without recorded ones nothing happens.
+pub fn measured(own: Content, bonuses: Bonuses, mut group: naval.setup.AirGroup) { sys.missing() }
