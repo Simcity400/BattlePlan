@@ -1,0 +1,32 @@
+/// Reading the rows of an hour out of a recording: what is taken over from another hour, and a table that has not all of its rows.
+namespace script.triggers
+
+/// Rows of CountryLinks out of extremes.recording, whose fifth column holds the number of each of its 3,000 rows.
+priv fn links_at(hour: i32) -> Rows needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    defer recording.close()
+    recording.runs[0].directory.tables[0].table = .Recorded(record.tables.Table.CountryLinks.id())
+    let own: Vec<record.file.ColumnDirectory> = []
+    for column in recording.runs[0].directory.tables[0].columns {
+        if column.field == .Alive { own.push(column.clone()) }
+        if column.field == .Value(4) { own.push(record.file.ColumnDirectory { field: .Value(0), ..column.clone() }) }
+    }
+    recording.runs[0].directory.tables[0].columns = own
+    recording.runs[0].directory.tables[0].standings = [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: 100, standing: .Truncated { missing: 3 } }]
+    recording.runs[0].words = ["", "the game was loading"]
+    let run = recording.runs[0].directory.run
+    Rows.read(recording, record.hour.Kept.nothing(), record.file.RunHour { run, hour }, 0)
+}
+test "a table with missing rows keeps those that were read" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let whole = links_at(99)?
+        let cut = links_at(100)?
+        assert whole.is_complete(.CountryLinks) && whole.country_links.len() == 3000 && whole.country_links[7].canonical_slot == 7
+        assert cut.state(.CountryLinks) == .Truncated { missing: 3 }
+        assert cut.country_links.len() == 3000 && cut.country_links == whole.country_links
+    }
+}
