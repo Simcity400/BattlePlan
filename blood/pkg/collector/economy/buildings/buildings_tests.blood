@@ -1,0 +1,150 @@
+namespace collector.economy.buildings
+
+priv const GAME: u64 = 0x10000
+priv const STATE: u64 = 0x20000
+priv const PROVINCE: u64 = 0x21000
+priv const LISTS: u64 = 0x22000
+priv const STATE_STATUS: u64 = STATE + engine.world.State.BUILDING_STATUS.offset
+priv const PROVINCE_STATUS: u64 = PROVINCE + engine.world.Province.BUILDING_STATUS.offset
+
+/// A place on the map with buildings of the kinds 100, 101, .. and these levels. Only the first one works.
+priv fn put_place(mut made: collector.observe.changes.Made, status: u64, flags: u32, number: u32, lists: u64, levels: [i16]) {
+    made.put_64(status, engine.world.ProvinceBuildings.VTABLE_RVA.at)
+    made.put_32(status + engine.world.ProvinceBuildings.FLAGS.offset, flags)
+    made.put_32(status + engine.world.ProvinceBuildings.ID.offset, number)
+    made.put_32(status + engine.world.ProvinceBuildings.COUNTRY.offset, 7)
+    let buildings: Vec<u64> = [lists + 0x1000 + i * 0x400 for i in 0..levels.len()]
+    made.put_list(status + engine.world.ProvinceBuildings.BUILDINGS.offset, lists, buildings)
+    made.put_list(status + engine.world.ProvinceBuildings.ACTIVE_BUILDINGS.offset, lists + 0x100, buildings[..std.num.min(buildings.len(), 1)])
+    let indices = status + engine.world.ProvinceBuildings.BUILDING_INDICES.offset
+    made.put_64(indices, lists + 0x200)
+    made.put_32(indices + 8, levels.len().to_u32())
+    made.put_32(indices + 12, levels.len().to_u32())
+    for i in 0..levels.len() {
+        made.put_32(lists + 0x200 + i * 4, i.to_u32())
+        let building = buildings[i]
+        let template = 0x60000 + i * 0x400
+        made.put_64(building, engine.world.Building.VTABLE_RVA.at)
+        made.put_32(building + engine.world.Building.TYPE_ID.offset, 100 + i.to_u32())
+        made.put_16(building + engine.world.Building.LEVEL.offset, levels[i].to_u16())
+        made.put_16(building + engine.world.Building.HEALTHY_LEVEL.offset, levels[i].to_u16())
+        made.put_64(building + engine.world.Building.PARTIAL_HEALTH.offset, 0)
+        made.put_64(building + engine.world.Building.BUILDING_STATUS.offset, status)
+        made.put_64(building + engine.world.Building.TEMPLATE.offset, template)
+        made.put_32(template + engine.parts.BuildingTemplate.TYPE_ID.offset, 100 + i.to_u32())
+        made.put_32(template + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, i.to_u32())
+    }
+}
+/// State 1 with these buildings, and province 1, at sea, with those.
+priv fn world(of_state: [i16], of_province: [i16]) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(GAME + engine.world.GameState.STATES.offset, LISTS, [0, STATE])
+    made.put_list(GAME + engine.world.GameState.PROVINCES.offset, LISTS + 0x40, [0, PROVINCE])
+    made.put_64(STATE, engine.world.State.VTABLE_RVA.at)
+    made.put_32(STATE + engine.world.State.ID.offset, 1)
+    made.put_64(PROVINCE, engine.world.Province.VTABLE_RVA.at)
+    made.put_32(PROVINCE + engine.world.Province.ID.offset, 1)
+    made.put_64(PROVINCE + engine.world.Province.STATE.offset, 0)
+    put_place(mut made, STATE_STATUS, game.values.native.province_buildings.STATE_FLAG, 1, 0x30000, of_state)
+    put_place(mut made, PROVINCE_STATUS, game.values.native.province_buildings.PROVINCE_FLAG, 1, 0x40000, of_province)
+    made.image()
+}
+priv fn row(kind: u32, level: i16, status_flags: u32) -> record.tables.domains.economy.BuildingRow {
+    record.tables.domains.economy.BuildingRow { location: 1, building_type: kind, ordinal: kind - 100, status_flags, country: 7, level, healthy_level: level, partial_health: 0, active: kind == 100 }
+}
+priv fn in_state(kind: u32, level: i16) -> record.tables.domains.economy.BuildingRow { row(kind, level, game.values.native.province_buildings.STATE_FLAG) }
+
+priv fn hour(mut buildings: Buildings, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> BuildingTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }), engine.memory.Known.Nothing } {
+        buildings.read(at, mut times)
+        let told = buildings.tell(at, stretch, mut times)
+        buildings.settled()
+        told
+    }
+}
+
+test "only a place that a hook has touched is read again, and only it is told" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let _ = collector.observe.changes.begin([BUILDINGS])
+        let buildings = Buildings.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let first = hour(mut buildings, world([3, 5], []), 1, stretch)
+        assert first.states == .Whole([in_state(100, 3), in_state(101, 5)]) && first.provinces == .Whole([])
+        // Nobody says that anything changed, so nobody sees it.
+        let quiet = hour(mut buildings, world([4, 5], []), 2, stretch)
+        assert quiet.states == .Same { on: 1 } && quiet.provinces == .Same { on: 1 }
+        BUILDINGS.touch_also(STATE_STATUS)
+        let changed = hour(mut buildings, world([4, 5], [9]), 3, stretch)
+        assert changed.states == .Changed { on: 2, rows: [in_state(100, 4), in_state(101, 5)], gone: [], kept: [] } && changed.provinces == .Same { on: 2 }
+        // Another number of buildings, in both places at once.
+        BUILDINGS.touch_also(PROVINCE_STATUS)
+        BUILDINGS.touch_also(STATE_STATUS)
+        let both = hour(mut buildings, world([4], [9]), 4, stretch)
+        assert both.states == .Changed { on: 3, rows: [in_state(100, 4)], gone: [uint.U128.from_u64(1 << 32 | 101)], kept: [] }
+        assert both.provinces == .Changed { on: 3, rows: [row(100, 9, game.values.native.province_buildings.PROVINCE_FLAG)], gone: [], kept: [] }
+        // The status of something that isn't on the map.
+        BUILDINGS.touch_also(0x999000)
+        assert hour(mut buildings, world([1], [1]), 5, stretch).states == .Same { on: 4 }
+        // The recording lacks the last hour of one table: that one is told whole, out of what stands.
+        stretch.refuse(.StateBuildings, 5)
+        let again = hour(mut buildings, world([1], [1]), 6, stretch)
+        assert again.states == .Whole([in_state(100, 4)]) && again.provinces == .Same { on: 5 }
+        // Nobody vouches: all of it is read.
+        BUILDINGS.touch_every()
+        let whole = hour(mut buildings, world([1], [1]), 7, stretch)
+        assert whole.states == .Whole([in_state(100, 1)]) && whole.provinces is .Whole(_)
+        buildings.forget()
+        assert hour(mut buildings, world([2], [1]), 9, stretch).states == .Whole([in_state(100, 2)])
+        collector.observe.changes.end([BUILDINGS])
+    }
+}
+
+test "a place that can't be read costs its table, and the map is read again in the next hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let buildings = Buildings.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let none = hour(mut buildings, engine.memory.Image.new([]), 1, stretch)
+        assert none.states == .Unavailable("building state array unreadable or invalid") && none.provinces == .Unavailable("building state array unreadable or invalid")
+        assert hour(mut buildings, world([3], []), 2, stretch).states == .Whole([in_state(100, 3)])
+    }
+}
+
+test "rows that nobody uses any more are thrown out" {
+    let store = Store.new()
+    let location = engine.world.ProvinceBuildingsLocation { province: false, status: 5, header: [0; 60], buildings: 1 }
+    store.places.push(Place { location, first: 0, count: 0 })
+    store.places.push(Place { location, first: 0, count: 0 })
+    let two = [engine.world.BuildingRow { level: 1 }, engine.world.BuildingRow { level: 2 }]
+    store.replace(1, location, two)
+    for i in 0u64..6000 {
+        store.replace(0, location, two[..1 + i % 2])
+        store.tidy()
+    }
+    assert store.live == 4 && store.rows.len() <= store.live * 2 + SPARE_ROWS
+    let rows: Vec<record.tables.domains.economy.BuildingRow> = []
+    store.push_rows(1, mut rows)
+    store.push_rows(0, mut rows)
+    assert [one.level for one in rows] == [1, 2, 1, 2]
+}
+
+priv fn count_quiet(watches: [collector.timing.Watch], since: u32) -> u64 needs { collector.timing.Marking } {
+    let quiet: u64 = 0
+    for watch in watches { if watch.is_quiet(since) { quiet += 1 } }
+    quiet
+}
+test "once the map was edited, whatever hangs on it counts as touched in every hour" {
+    provide { collector.slots.Native, collector.timing.Marking, exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } {
+        let watches = [BUILDINGS, collector.observe.changes.territory.STATES, collector.observe.changes.territory.MODIFIER_STATES, collector.observe.changes.air_bases.AIR_BASES, collector.observe.changes.raids.PANEL_STATES]
+        let look = collector.observe.changes.begin(watches)
+        assert sees_all(look) && count_quiet(watches, look) == 5
+        collector.slots.Slot.MapWasEdited.store(1)
+        for _ in 0..3 {
+            look = collector.timing.Marking.look()
+            assert !sees_all(look) && count_quiet(watches, look) == 0
+        }
+        collector.slots.Slot.MapWasEdited.store(0)
+        collector.observe.changes.end(watches)
+    }
+}

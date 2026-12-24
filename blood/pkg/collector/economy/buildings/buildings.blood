@@ -1,0 +1,228 @@
+/// The buildings of every state and province (Rust: `construction.rs` with `building_store.rs`, and `building_changes.rs`).
+///
+/// **What vouches for them:** the family `building_changes` (changes.blood). Its hooks lie in every function that gives a building another level or health, makes one, reads the buildings of a place from a save or empties
+/// them, and each touches the place's status by its address. A status that nobody touched isn't read again. When the map is being edited, or a hook can't be placed, all are read.
+namespace collector.economy.buildings
+
+/// Both are read every hour, also for a map recording.
+pub const TABLES: [record.tables.Table; 2] = [.StateBuildings, .ProvinceBuildings]
+pub struct BuildingTables {
+    pub states: collector.projection.Told<record.tables.domains.economy.BuildingRow>
+    pub provinces: collector.projection.Told<record.tables.domains.economy.BuildingRow>
+}
+
+/// The status of a place as it was read, and its rows in the store, from `first` on.
+@derive(Copy)
+struct Place { location: engine.world.ProvinceBuildingsLocation, first: u64, count: u64 }
+/// Every place of the map with its buildings. The rows of a place that is read again go behind the others, and those that nobody uses any more are thrown out when they are too many.
+struct Store {
+    /// The states, then the provinces, each in the order of the map.
+    places: Vec<Place>
+    by_status: Map<u64, u64>
+    rows: Vec<engine.world.BuildingRow>
+    /// How many of the rows belong to a place.
+    live: u64
+    /// The heads of the lists of states and provinces, from which the places were read.
+    roots: Option<[[u8; 16]; 2]>
+}
+fn Store.new() -> Store { Store { places: [], by_status: Map.new(), rows: [], live: 0, roots: .None } }
+priv fn Store.clear(mut store: Store) {
+    store.places.clear()
+    store.by_status = Map.new()
+    store.rows.clear()
+    store.live = 0
+    store.roots = .None
+}
+
+/// Takes down what the walk over the whole map finds. Nothing is carried over: the walk is made when nobody vouches, or when the map's own lists were made anew, and then nothing stands.
+impl engine.world.ProvinceBuildingsCarry for Store {
+    fn plan(mut own: Store, location: engine.world.ProvinceBuildingsLocation) -> (u64, bool) {
+        own.places.push(Place { location, first: 0, count: 0 })
+        (own.places.len() - 1, false)
+    }
+    fn carry(mut _own: Store, _token: u64, mut _output: [engine.world.BuildingRow]) { }
+    fn read(mut own: Store, token: u64, rows: [engine.world.BuildingRow]) {
+        own.places[token].first = own.rows.len()
+        own.places[token].count = rows.len()
+        for row in rows { own.rows.push(row) }
+    }
+}
+/// Reads the whole map. Answers how the states and the provinces ended.
+priv fn Store.walk(mut store: Store, game: u64, roots: Option<[[u8; 16]; 2]>) -> engine.world.ProvinceBuildingsWalk needs { engine.memory.Game } {
+    store.clear()
+    let states: Vec<engine.world.BuildingRow> = []
+    let provinces: Vec<engine.world.BuildingRow> = []
+    let ends = engine.world.ProvinceBuildings.walk_carried(game, mut states, mut provinces, mut store)
+    store.live = store.rows.len()
+    for i in 0..store.places.len() { let _ = store.by_status.insert(store.places[i].location.status, i) }
+    store.roots = roots
+    ends
+}
+/// The rows of a place that was read again.
+fn Store.replace(mut store: Store, place: u64, location: engine.world.ProvinceBuildingsLocation, rows: [engine.world.BuildingRow]) {
+    store.live = store.live - store.places[place].count + rows.len()
+    // Most changes are to the health of a building: the rows stay where they are.
+    if store.places[place].count != rows.len() {
+        store.places[place].first = store.rows.len()
+        for row in rows { store.rows.push(row) }
+    } else {
+        let first = store.places[place].first
+        for i in 0..rows.len() { store.rows[first + i] = rows[i] }
+    }
+    store.places[place].count = rows.len()
+    store.places[place].location = location
+}
+const SPARE_ROWS: u64 = 4096
+fn Store.tidy(mut store: Store) {
+    if store.rows.len() <= store.live * 2 + SPARE_ROWS { return }
+    let old = std.mem.take(mut store.rows)
+    let rows: Vec<engine.world.BuildingRow> = Vec.with_capacity(store.live)
+    for place in mut store.places {
+        let first = rows.len()
+        for i in 0..place.count { rows.push(old[place.first + i]) }
+        place.first = first
+    }
+    store.rows = move rows
+}
+fn Store.push_rows(store: Store, place: u64, mut rows: Vec<record.tables.domains.economy.BuildingRow>) {
+    let one = store.places[place]
+    for i in one.first..one.first + one.count { rows.push(row_of(store.rows[i])) }
+}
+priv fn row_of(row: engine.world.BuildingRow) -> record.tables.domains.economy.BuildingRow {
+    record.tables.domains.economy.BuildingRow {
+        location: row.location, building_type: row.building_type, ordinal: row.ordinal, status_flags: row.status_flags, country: row.country, level: row.level, healthy_level: row.healthy_level, partial_health: row.partial_health, active: row.active
+    }
+}
+
+pub struct Buildings {
+    priv looked: collector.economy.Looked
+    priv store: Store
+    /// How the last walk over the whole map ended.
+    priv ends: engine.world.ProvinceBuildingsWalk
+    /// Whether this hour has read the whole map. If not, the places that it has read again.
+    priv is_whole: bool
+    priv changed: Vec<u64>
+    priv touched: Vec<u64>
+    priv held_states: collector.projection.Keys
+    priv held_provinces: collector.projection.Keys
+    pub withheld: collector.memory.Withheld
+}
+pub fn Buildings.new() -> Buildings {
+    Buildings {
+        looked: collector.economy.Looked.never(), store: Store.new(), ends: engine.world.ProvinceBuildingsWalk { states: .Rows(0), provinces: .Rows(0) }, is_whole: false, changed: [], touched: []
+        held_states: collector.projection.Keys.new(), held_provinces: collector.projection.Keys.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+/// Behind the closed gate. **An hour in which nothing was touched** costs two reads, the heads of the lists of states and provinces, and both tables are `.Same`. Otherwise each touched status is read
+/// again, with the crew when they are many. All are read in the first hour, after `forget`, in a forced hour, and when nobody vouches.
+pub fn Buildings.read(mut buildings: Buildings, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    times.timed(.StateBuildings) { mut _inner => buildings.look(at) }
+}
+priv fn Buildings.look(mut buildings: Buildings, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } {
+    buildings.looked.begin(at)
+    buildings.changed.clear()
+    buildings.touched.clear()
+    buildings.is_whole = false
+    let has_all = sees_all(at.look) && BUILDINGS.touched(buildings.looked.since(), mut buildings.touched)
+    let roots = engine.world.ProvinceBuildings.roots(at.game)
+    if has_all && buildings.looked.stands && !at.is_forced && roots.is_some() && roots == buildings.store.roots {
+        if refresh(mut buildings.store, buildings.touched, mut buildings.changed, mut buildings.withheld) { return }
+    }
+    buildings.changed.clear()
+    buildings.is_whole = true
+    walk_all(mut buildings.store, mut buildings.ends, at.game, roots, mut buildings.withheld)
+    buildings.looked.stands = buildings.ends.states is .Rows(_) && buildings.ends.provinces is .Rows(_)
+}
+priv fn walk_all(mut store: Store, mut ends: engine.world.ProvinceBuildingsWalk, game: u64, roots: Option<[[u8; 16]; 2]>, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    withheld.reading(.StateBuildings, { => ends = store.walk(game, roots) })
+}
+
+/// What a job of the crew is given, and what comes of it: the places as they are now, and their rows one behind the other. `.None` when one of them isn't what it was.
+priv struct Part { held: Vec<engine.world.ProvinceBuildingsLocation> }
+priv struct Refreshed { fresh: Vec<engine.world.ProvinceBuildingsLocation>, rows: Vec<engine.world.BuildingRow> }
+/// From so many on it is worth waking somebody, and so many places make a job (Rust: `refresh_parallel`).
+priv const MANY: u64 = 32
+priv const JOB: u64 = 16
+
+/// Reads the touched places again. A touched status that isn't one of the map's is left out: somebody else keeps it. False when one of them is no longer what it was; then the whole map is read.
+priv fn refresh(mut store: Store, touched: [u64], mut changed: Vec<u64>, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    for status in touched { if (try store.by_status.get(status)) is .Ok(place) { changed.push(place) } }
+    if changed.is_empty() { return true }
+    changed.sort()
+    let held: Vec<engine.world.ProvinceBuildingsLocation> = [store.places[place].location for place in changed]
+    let parts: Vec<Refreshed> = []
+    if held.len() >= MANY && collector.economy.is_helped() {
+        let given: Vec<Part> = []
+        let first: u64 = 0
+        while first < held.len() {
+            let last = std.num.min(first + JOB, held.len())
+            given.push(Part { held: held[first..last].to_vec() })
+            first = last
+        }
+        let .Some(done) = collector.workers.Crew.Readers.map<Part, Option<Refreshed>>(collector.workers.Crews.buildings_part(), move given) else { return false }
+        for one in move done { if move one is .Some(part) { parts.push(move part) } else { return false } }
+    } else {
+        let .Some(all) = withheld.reading(.StateBuildings, { => refreshed(held) }) else { return false }
+        parts.push(move all)
+    }
+    let next: u64 = 0
+    for part in parts {
+        let from: u64 = 0
+        for location in part.fresh {
+            store.replace(changed[next], location, part.rows[from..from + location.buildings])
+            from += location.buildings
+            next += 1
+        }
+    }
+    store.tidy()
+    true
+}
+priv fn refreshed(held: [engine.world.ProvinceBuildingsLocation]) -> Option<Refreshed> needs { engine.memory.Game } {
+    let fresh = held.to_vec()
+    let rows: Vec<engine.world.BuildingRow> = []
+    let read = try engine.world.ProvinceBuildings.refresh(held, mut fresh, mut rows)
+    if read is .Ok(_) { .Some(Refreshed { fresh, rows }) } else { .None }
+}
+/// One job of the crew. The place that a build withholds is told by the reader's own walk, which follows when a job answers nothing.
+@c_fn("collector_buildings_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, engine.memory.Known.Nothing } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Part, Option<Refreshed>>(job, { move part => refreshed(part.held) }) } } ?? 0
+    }
+}
+
+/// Costs as much as was read, not as much as there is.
+pub fn Buildings.tell(mut buildings: Buildings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> BuildingTables needs { collector.economy.Afterwards } {
+    let ends: [Option<engine.memory.Outcome>; 2] = if buildings.is_whole { [.Some(buildings.ends.states.clone()), .Some(buildings.ends.provinces.clone())] } else { [.None, .None] }
+    BuildingTables {
+        states: tell_places(mut buildings.held_states, .StateBuildings, stretch.at(.StateBuildings, at.hour), at.is_forced, false, ends[0], buildings.store, buildings.changed)
+        provinces: tell_places(mut buildings.held_provinces, .ProvinceBuildings, stretch.at(.ProvinceBuildings, at.hour), at.is_forced, true, ends[1], buildings.store, buildings.changed)
+    }
+}
+/// `end` is there when the whole map was read. Otherwise only the changed places are told, or all of them out of the store when the recording doesn't have the last hour.
+priv fn tell_places(mut held: collector.projection.Keys, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, are_provinces: bool, end: Option<engine.memory.Outcome>, store: Store, changed: [u64]) -> collector.projection.Told<record.tables.domains.economy.BuildingRow> {
+    if end is .Some(.Unavailable(why)) { return held.missed(table, moment, is_forced, why) }
+    let rows: Vec<record.tables.domains.economy.BuildingRow> = []
+    if end is .Some(_) || !held.stands(moment) {
+        for place in 0..store.places.len() { if store.places[place].location.province == are_provinces { store.push_rows(place, mut rows) } }
+        return held.tell_whole(moment, .Rows(rows.len()), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = []
+    for place in changed {
+        let location = store.places[place].location
+        if location.province != are_provinces { continue }
+        covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.BuildingRow>(number_of(location)))
+        store.push_rows(place, mut rows)
+    }
+    held.tell(moment, covers, move rows)
+}
+/// The number of the state or province. It stands behind the flags in the bytes that were copied.
+priv fn number_of(location: engine.world.ProvinceBuildingsLocation) -> u32 { std.bytes.load_u32_le(location.header, engine.world.ProvinceBuildings.ID.offset - engine.world.ProvinceBuildings.FLAGS.offset) }
+
+pub fn Buildings.settled(mut buildings: Buildings) { buildings.looked.settled() }
+pub fn Buildings.forget(mut buildings: Buildings) {
+    buildings.looked = collector.economy.Looked.never()
+    buildings.held_states.forget()
+    buildings.held_provinces.forget()
+}

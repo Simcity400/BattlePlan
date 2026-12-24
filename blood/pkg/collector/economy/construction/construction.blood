@@ -1,0 +1,251 @@
+/// What is being built, what the states hold, and who occupies them and how (Rust: `construction.rs` and `construction/owned.rs`). `StateResistance` is told with the states (world, K14), as in Rust.
+///
+/// **What vouches for them:** nobody. They are read once a day, at three o'clock, and then as a whole.
+namespace collector.economy.construction
+
+pub const TABLES: [record.tables.Table; 9] = [
+    .StateBaseResources, .BuildingConstruction, .RailwayConstruction, .OccupationSettings, .StateOccupationLaws, .StateGarrisons, .StateAssignedManpower, .CountryOccupationReserveManpower
+    .CountryCollaboration
+]
+pub struct ConstructionTables {
+    pub base_resources: collector.projection.Told<record.tables.domains.economy.StateBaseResourceRow>
+    pub buildings: collector.projection.Told<record.tables.domains.economy.BuildingConstructionRow>
+    pub railways: collector.projection.Told<record.tables.domains.economy.RailwayConstructionRow>
+    pub settings: collector.projection.Told<record.tables.domains.politics.OccupationSettingsRow>
+    pub laws: collector.projection.Told<record.tables.domains.politics.StateOccupationLawRow>
+    pub garrisons: collector.projection.Told<record.tables.domains.politics.StateGarrisonRow>
+    pub assigned_manpower: collector.projection.Told<record.tables.domains.politics.StateAssignedManpowerRow>
+    pub reserve_manpower: collector.projection.Told<record.tables.domains.politics.CountryOccupationReserveManpowerRow>
+    pub collaboration: collector.projection.Told<record.tables.domains.politics.CountryCollaborationRow>
+}
+
+/// The queues of all countries. `routes` are the provinces of the railways, one behind the other.
+priv struct Queues { buildings: Vec<engine.production.BuildingProductionLineRow>, railways: Vec<engine.production.RailwayProductionLineRow>, routes: Vec<u32>, ends: engine.production.BuildingProductionLineWalk }
+struct Occupations { tables: engine.projects.OccupationTables, ends: engine.projects.OccupationOutcomes }
+
+/// The parts of the walk that don't need one another, the longest first.
+@derive(Copy, Eq)
+priv enum Part { Occupations, Queues, Collaborations }
+priv struct Errand { game: u64, part: Part }
+/// What the walk has found. A thread that helps brings its own part, and what this build withholds from it.
+priv struct Walked {
+    resources: Option<collector.economy.Found<engine.production.StateResourceEntryRow>>
+    queues: Option<Queues>
+    occupations: Option<Occupations>
+    collaborations: Option<collector.economy.Found<engine.intel.CountryCollaborationDataRow>>
+    withheld: collector.memory.Withheld
+}
+priv fn Walked.nothing() -> Walked { Walked { resources: .None, queues: .None, occupations: .None, collaborations: .None, withheld: collector.memory.Withheld.nothing() } }
+priv fn Walked.add(mut walked: Walked, move other: Walked) {
+    let Walked { resources, queues, occupations, collaborations, withheld } = move other
+    if resources.is_some() { walked.resources = move resources }
+    if queues.is_some() { walked.queues = move queues }
+    if occupations.is_some() { walked.occupations = move occupations }
+    if collaborations.is_some() { walked.collaborations = move collaborations }
+    walked.withheld.add(withheld)
+}
+
+pub struct Construction {
+    /// What this hour has read, and nothing in the 23 others.
+    priv walked: Option<Walked>
+    priv lines: Vec<record.tables.domains.economy.BuildingConstructionRow>
+    priv railways: Vec<record.tables.domains.economy.RailwayConstructionRow>
+    priv queue_ends: Option<[engine.memory.Outcome; 2]>
+    priv held: ConstructionHeld
+    pub withheld: collector.memory.Withheld
+}
+priv struct ConstructionHeld {
+    base_resources: collector.projection.Rows<record.tables.domains.economy.StateBaseResourceRow>
+    buildings: collector.projection.Rows<record.tables.domains.economy.BuildingConstructionRow>
+    railways: collector.projection.Rows<record.tables.domains.economy.RailwayConstructionRow>
+    settings: collector.projection.Rows<record.tables.domains.politics.OccupationSettingsRow>
+    laws: collector.projection.Rows<record.tables.domains.politics.StateOccupationLawRow>
+    garrisons: collector.projection.Rows<record.tables.domains.politics.StateGarrisonRow>
+    assigned_manpower: collector.projection.Rows<record.tables.domains.politics.StateAssignedManpowerRow>
+    reserve_manpower: collector.projection.Rows<record.tables.domains.politics.CountryOccupationReserveManpowerRow>
+    collaboration: collector.projection.Rows<record.tables.domains.politics.CountryCollaborationRow>
+}
+priv fn ConstructionHeld.new() -> ConstructionHeld {
+    ConstructionHeld {
+        base_resources: collector.projection.Rows.new(), buildings: collector.projection.Rows.new(), railways: collector.projection.Rows.new(), settings: collector.projection.Rows.new(), laws: collector.projection.Rows.new()
+        garrisons: collector.projection.Rows.new(), assigned_manpower: collector.projection.Rows.new(), reserve_manpower: collector.projection.Rows.new(), collaboration: collector.projection.Rows.new()
+    }
+}
+pub fn Construction.new() -> Construction { Construction { walked: .None, lines: [], railways: [], queue_ends: .None, held: ConstructionHeld.new(), withheld: collector.memory.Withheld.nothing() } }
+
+/// Every building under construction, and every railway, from `tell` until the next `read`. For whoever counts what the construction of the hour has made (K15).
+pub fn Construction.buildings(construction: Construction) -> [record.tables.domains.economy.BuildingConstructionRow] from { construction } { construction.lines.view_of() }
+pub fn Construction.railways(construction: Construction) -> [record.tables.domains.economy.RailwayConstructionRow] from { construction } { construction.railways.view_of() }
+/// How reading them went, the buildings and the railways. `.None` when they weren't due.
+pub fn Construction.queue_outcomes(construction: Construction) -> Option<[engine.memory.Outcome; 2]> { construction.queue_ends.clone() }
+
+/// Behind the closed gate. Nothing in 23 of 24 hours. In the one it reads the states' own resources, the building queues, the occupations with their laws and garrisons, and the collaborations, in parts that the crew
+/// shares. The readers read each object in one or two blocks, so running them here holds the game no longer than Rust's copy, which takes every field for itself.
+///
+/// All of the time counts for `StateBaseResources`, as in Rust.
+pub fn Construction.read(mut construction: Construction, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    construction.walked = .None
+    construction.lines.clear()
+    construction.railways.clear()
+    construction.queue_ends = .None
+    if !record.tables.Table.StateBaseResources.should_walk(at.hour, at.is_forced) { return }
+    let walked = times.timed(.StateBaseResources) { mut _inner => walk_all(at.game) }
+    construction.withheld.add(walked.withheld)
+    construction.walked = .Some(move walked)
+}
+priv fn walk_all(game: u64) -> Walked needs { collector.core.Reading, collector.workers.Crews } {
+    let all = Walked.nothing()
+    let parts: [Part; 3] = [.Occupations, .Queues, .Collaborations]
+    if collector.economy.is_helped() {
+        let errands: Vec<Errand> = [Errand { game, part } for part in parts]
+        // One that trapped has ended the recording, and this capture is given up. What is missing then says so.
+        if collector.workers.Crew.Readers.map<Errand, Walked>(collector.workers.Crews.construction_part(), move errands) is .Some(done) { for one in move done { all.add(move one) } }
+        return all
+    }
+    for part in parts { all.add(walk_part(game, part)) }
+    all
+}
+@c_fn("collector_construction_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, engine.memory.Known.Nothing } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Walked>(job, { move errand => walk_part(errand.game, errand.part) }) } } ?? 0
+    }
+}
+priv fn walk_part(game: u64, part: Part) -> Walked needs { engine.memory.Game } {
+    let walked = Walked.nothing()
+    match part {
+        .Queues => {
+            let resources: collector.economy.Found<engine.production.StateResourceEntryRow> = collector.economy.Found.nothing()
+            walked.withheld.reading(.StateBaseResources, { =>
+                let read = try engine.production.StateResourceEntry.walk(game, mut resources.rows)
+                resources.ends(read)
+            })
+            walked.resources = .Some(move resources)
+            walked.queues = .Some(walked.withheld.reading(.BuildingConstruction, { => read_queues(game) }))
+        }
+        .Occupations => { walked.occupations = .Some(walked.withheld.reading(.OccupationSettings, { => read_occupations(game) })) }
+        .Collaborations => {
+            let found: collector.economy.Found<engine.intel.CountryCollaborationDataRow> = collector.economy.Found.nothing()
+            walked.withheld.reading(.CountryCollaboration, { =>
+                let read = try engine.intel.CountryCollaborationStatus.walk_buffer(game, mut found.rows)
+                found.ends(read)
+            })
+            walked.collaborations = .Some(move found)
+        }
+    }
+    walked
+}
+priv fn read_queues(game: u64) -> Queues needs { engine.memory.Game } {
+    let buildings: Vec<engine.production.BuildingProductionLineRow> = []
+    let railways: Vec<engine.production.RailwayProductionLineRow> = []
+    let routes: Vec<u32> = []
+    let ends = engine.production.BuildingProductionLine.walk(game, mut buildings, mut railways, mut routes)
+    Queues { buildings, railways, routes, ends }
+}
+priv fn read_occupations(game: u64) -> Occupations needs { engine.memory.Game } {
+    let tables = engine.projects.OccupationTables.new()
+    let ends = engine.projects.CountryOccupationStatus.walk(game, mut tables)
+    Occupations { tables, ends }
+}
+
+priv const NOBODY: str = "construction capture not supplied"
+
+pub fn Construction.tell(mut construction: Construction, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ConstructionTables needs { collector.economy.Afterwards } {
+    // What was read is told once.
+    let .Some(walked) = std.mem.replace(mut construction.walked, .None) else {
+        return ConstructionTables { base_resources: .NotRead, buildings: .NotRead, railways: .NotRead, settings: .NotRead, laws: .NotRead, garrisons: .NotRead, assigned_manpower: .NotRead, reserve_manpower: .NotRead, collaboration: .NotRead }
+    }
+    let ends: [engine.memory.Outcome; 2] = [.Unavailable(NOBODY), .Unavailable(NOBODY)]
+    if walked.queues is .Some(queues) {
+        ends = [queues.ends.buildings.clone(), queues.ends.railways.clone()]
+        construction.lines = [building_row(one) for one in queues.buildings]
+        construction.railways = [railway_row(one, queues.routes) for one in queues.railways]
+    }
+    let tables = tell_all(mut construction.held, walked, ends, construction.lines, construction.railways, at.hour, stretch)
+    construction.queue_ends = .Some(ends)
+    tables
+}
+priv fn tell_all(mut held: ConstructionHeld, walked: Walked, ends: [engine.memory.Outcome; 2], lines: [record.tables.domains.economy.BuildingConstructionRow], railways: [record.tables.domains.economy.RailwayConstructionRow], hour: i32, stretch: collector.projection.Stretch) -> ConstructionTables {
+    let lost: engine.memory.Outcome = .Unavailable(NOBODY)
+    let buildings = held.buildings.tell(stretch.at(.BuildingConstruction, hour), ends[0], lines.to_vec())
+    let of_railways = held.railways.tell(stretch.at(.RailwayConstruction, hour), ends[1], railways.to_vec())
+    let base_resources = held.base_resources.tell(stretch.at(.StateBaseResources, hour), if walked.resources is .Some(found) { found.end.clone() } else { lost.clone() }, if walked.resources is .Some(found) {
+        [record.tables.domains.economy.StateBaseResourceRow { state: one.state, resource: one.resource, ordinal: one.ordinal, amount: one.amount } for one in found.rows]
+    } else { [] })
+    let collaboration = held.collaboration.tell(stretch.at(.CountryCollaboration, hour), if walked.collaborations is .Some(found) { found.end.clone() } else { lost.clone() }, if walked.collaborations is .Some(found) {
+        [record.tables.domains.politics.CountryCollaborationRow { source: one.source, target: one.target, progress: one.progress } for one in found.rows]
+    } else { [] })
+    let .Some(occupations) = walked.occupations else {
+        return ConstructionTables {
+            base_resources, buildings, railways: of_railways, collaboration
+            settings: held.settings.tell(stretch.at(.OccupationSettings, hour), lost, [])
+            laws: held.laws.tell(stretch.at(.StateOccupationLaws, hour), lost, [])
+            garrisons: held.garrisons.tell(stretch.at(.StateGarrisons, hour), lost, [])
+            assigned_manpower: held.assigned_manpower.tell(stretch.at(.StateAssignedManpower, hour), lost, [])
+            reserve_manpower: held.reserve_manpower.tell(stretch.at(.CountryOccupationReserveManpower, hour), lost, [])
+        }
+    }
+    let found = occupations.tables
+    ConstructionTables {
+        base_resources, buildings, railways: of_railways, collaboration
+        settings: held.settings.tell(stretch.at(.OccupationSettings, hour), occupations.ends.settings, [settings_row(one, occupations) for one in found.settings])
+        laws: held.laws.tell(stretch.at(.StateOccupationLaws, hour), occupations.ends.laws, [record.tables.domains.politics.StateOccupationLawRow {
+            controller: one.controller, occupied: one.occupied, state: one.state, name: found.names[one.name_start..one.name_start + one.name_len].to_vec()
+        } for one in found.laws])
+        garrisons: held.garrisons.tell(stretch.at(.StateGarrisons, hour), occupations.ends.garrisons, [garrison_row(one, found.equipment) for one in found.garrisons])
+        assigned_manpower: held.assigned_manpower.tell(stretch.at(.StateAssignedManpower, hour), occupations.ends.manpower, [record.tables.domains.politics.StateAssignedManpowerRow {
+            controller: one.controller, state: one.state, ordinal: one.ordinal, occupied: one.occupied, source_country: one.source_country, amount: one.amount
+        } for one in found.manpower])
+        reserve_manpower: held.reserve_manpower.tell(stretch.at(.CountryOccupationReserveManpower, hour), occupations.ends.reserve_manpower, [record.tables.domains.politics.CountryOccupationReserveManpowerRow {
+            country: one.country, ordinal: one.ordinal, source_country: one.source_country, amount: one.amount
+        } for one in found.reserve_manpower])
+    }
+}
+priv fn building_row(one: engine.production.BuildingProductionLineRow) -> record.tables.domains.economy.BuildingConstructionRow {
+    record.tables.domains.economy.BuildingConstructionRow {
+        id: one.id, country: one.country, queue_ordinal: one.queue_ordinal, active_factories: one.active_factories, cost: one.cost, speed: one.speed, produced: one.produced, priority: one.priority, amount: one.amount
+        created_hour: one.created_hour, building_type: one.building_type, target_flags: one.target_flags, target_location: one.target_location, target_state: one.target_state, target_country: one.target_country
+        repair_levels: one.repair_levels
+    }
+}
+fn railway_row(one: engine.production.RailwayProductionLineRow, routes: [u32]) -> record.tables.domains.economy.RailwayConstructionRow {
+    record.tables.domains.economy.RailwayConstructionRow {
+        id: one.id, country: one.country, queue_ordinal: one.queue_ordinal, active_factories: one.active_factories, cost: one.cost, speed: one.speed, produced: one.produced, priority: one.priority, amount: one.amount
+        created_hour: one.created_hour, base_level: one.base_level, target_level: one.target_level, cancelled: one.completed, current_segment: one.current_segment, remaining_cost: one.remaining_cost
+        route: routes[one.route_start..one.route_start + one.route_len].to_vec()
+    }
+}
+/// The laws for single countries and the law that counts where no other does belong to every row. Where one of them couldn't be read, the rows say so in its place.
+fn settings_row(one: engine.projects.CountryOccupationStatusRow, occupations: Occupations) -> record.tables.domains.politics.OccupationSettingsRow {
+    let found = occupations.tables
+    let groups: Option<Vec<record.tables.domains.politics.OccupationGroupLaw>> = .None
+    if occupations.ends.group_laws is .Rows(_) {
+        groups = .Some([record.tables.domains.politics.OccupationGroupLaw {
+            occupied: law.occupied, scope_country: law.scope_country, law: if law.present != 0 { .Some(found.names[law.name_start..law.name_start + law.name_len].to_vec()) } else { .None }
+        } for law in found.group_laws if law.controller == one.country])
+    }
+    record.tables.domains.politics.OccupationSettingsRow {
+        country: one.country, garrison_template: one.garrison_template, default_law_present: one.default_law_present, law: found.names[one.law_start..one.law_start + one.law_len].to_vec()
+        occupied: .Value(if one.occupied is .Some(span) { .Some(found.occupied[span.start..span.start + span.count].to_vec()) } else { .None })
+        group_laws: .Value(groups)
+        fallback_law: .Value(if occupations.ends.fallback_law is .Some(span) { .Some(span.of(found.names).to_vec()) } else { .None })
+    }
+}
+fn garrison_row(one: engine.projects.StateGarrisonDataRow, equipment: [engine.projects.StateGarrisonDataEquipmentRow]) -> record.tables.domains.politics.StateGarrisonRow {
+    let inputs = record.tables.domains.politics.GarrisonEquipmentInputs { rows: [], failure: .None }
+    if one.equipment is .Some((start, count)) {
+        inputs.rows = [record.tables.domains.politics.GarrisonEquipment {
+            equipment_token: kind.equipment_token, archetype_token: kind.archetype_token, archetype_active: kind.archetype_active, required_raw: kind.required_raw, required_lookup_raw: kind.required_lookup_raw
+            allocated_raw: kind.allocated_raw, weight_raw: kind.weight_raw
+        } for kind in equipment[start..start + count]]
+    } else {
+        inputs.failure = .Some(std.bytes.of_str(one.equipment_failure ?? "garrison equipment capture not supplied"))
+    }
+    record.tables.domains.politics.StateGarrisonRow {
+        controller: one.controller, state: one.state, occupied: one.occupied, required_manpower: one.required_manpower, strength_ratio: one.strength_ratio, garrison_required: one.garrison_required
+        serialized_flag: one.serialized_flag, equipment: .Value(inputs)
+    }
+}
+
+pub fn Construction.settled(mut construction: Construction) { }
+pub fn Construction.forget(mut construction: Construction) { construction.held = ConstructionHeld.new() }

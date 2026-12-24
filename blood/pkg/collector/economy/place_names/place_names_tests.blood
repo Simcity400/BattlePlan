@@ -1,0 +1,50 @@
+namespace collector.economy.place_names
+
+priv const GAME: u64 = 0x10000
+priv const PROVINCES: u64 = 0x20000
+priv const PROVINCE: u64 = 0x30000
+
+/// One province, number 1, with this name of its own, or none.
+priv fn game(name: str) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(GAME + engine.world.GameState.PROVINCES.offset, PROVINCES, [0, PROVINCE])
+    made.put_64(PROVINCE, engine.world.Province.VTABLE_RVA.at)
+    made.put_32(PROVINCE + engine.world.Province.ID.offset, 1)
+    let text = PROVINCE + engine.world.Province.NAME_OVERRIDE.offset
+    for word in 0u64..4 { made.put_64(text + word * 8, 0) }
+    let bytes = std.bytes.of_str(name)
+    for i in 0..bytes.len() { made.put_8(text + i, bytes[i]) }
+    made.put_64(text + engine.memory.Text.LENGTH.offset, bytes.len())
+    made.put_64(text + engine.memory.Text.CAPACITY.offset, 15)
+    made.image()
+}
+priv fn hour(mut names: PlaceNames, move image: engine.memory.Image, hour: i32, is_forced: bool, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.presentation.ProvinceNameRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        names.read(at, mut times)
+        let told = names.tell(at, stretch, mut times)
+        names.settled()
+        told
+    }
+}
+priv fn row(name: str) -> record.tables.domains.presentation.ProvinceNameRow { record.tables.domains.presentation.ProvinceNameRow { province: 1, name: std.bytes.of_str(name) } }
+
+test "names are read when somebody was renamed, and stand otherwise" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.world_inputs.PROVINCE_NAMES
+        let _ = collector.observe.changes.begin([watch])
+        let names = PlaceNames.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        assert hour(mut names, game("Original"), 1, false, stretch) == .Whole([row("Original")])
+        assert hour(mut names, game("Unseen"), 2, false, stretch) == .Same { on: 1 }
+        assert hour(mut names, game("Unseen"), 3, true, stretch) == .Changed { on: 2, rows: [row("Unseen")], gone: [], kept: [] }
+        watch.touch_also(0)
+        assert hour(mut names, game(""), 4, false, stretch) == .Changed { on: 3, rows: [], gone: [uint.U128.from_u64(1)], kept: [] }
+        assert hour(mut names, game("Unseen"), 5, false, stretch) == .Same { on: 4 }
+        collector.observe.changes.end([watch])
+        // Nobody vouches any more, so every hour looks, and one that can't is told so.
+        assert hour(mut names, engine.memory.Image.new([]), 6, false, stretch) == .Unavailable("province names array unreadable or invalid")
+        assert hour(mut names, game("Original"), 7, false, stretch) == .Whole([row("Original")])
+    }
+}

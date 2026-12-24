@@ -1,0 +1,108 @@
+namespace collector.economy.tension
+
+priv const GAME: u64 = 0x10000
+priv const MANAGER: u64 = 0x20000
+priv const SOURCES: u64 = 0x21000
+priv const COUNTRIES: u64 = 0x22000
+priv const FIRST: u64 = 0x30000
+priv const SECOND: u64 = 0x31000
+
+/// The tension as `session/tests.rs` lays it: two sources, of which the second gives no reason, and two countries.
+priv fn world(total: i64) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(GAME + engine.world.GameState.WORLD_THREAT.offset, MANAGER)
+    for at in 0u64..8 { made.put_64(MANAGER + at * 8, 0) }
+    made.put_64(MANAGER, 0x29f3048)
+    made.put_64(MANAGER + 8, total.to_u64())
+    made.put_list(MANAGER + engine.world.WorldThreat.SOURCES.offset, SOURCES, [FIRST, SECOND])
+    made.put_list(MANAGER + engine.world.WorldThreat.COUNTRY_AGGREGATES.offset, COUNTRIES, [std.i64.MIN.to_u64(), 0])
+    put_source(mut made, FIRST, std.i64.MIN, "Peace")
+    put_source(mut made, SECOND, 0, "")
+    made
+}
+priv fn put_source(mut made: collector.observe.changes.Made, at: u64, current: i64, reason: str) {
+    for word in 0u64..12 { made.put_64(at + word * 8, 0) }
+    made.put_64(at, 0x29f2ff8)
+    made.put_32(at + 0x08, std.u32.MAX)
+    made.put_32(at + 0x0c, 7)
+    made.put_64(at + 0x10, current.to_u64())
+    made.put_64(at + 0x18, std.i64.MAX.to_u64())
+    made.put_64(at + 0x20, (-1i64).to_u64())
+    made.put_32(at + 0x30, std.i32.MIN.to_u32())
+    let bytes = std.bytes.of_str(reason)
+    let text = at + engine.world.ThreatSource.REASON.offset
+    for i in 0..bytes.len() { made.put_8(text + i, bytes[i]) }
+    made.put_64(text + engine.memory.Text.LENGTH.offset, bytes.len())
+    made.put_64(text + engine.memory.Text.CAPACITY.offset, 15)
+}
+priv fn source(ordinal: u32, current_raw: i64, reason: str) -> record.tables.domains.politics.ThreatSourceRow {
+    record.tables.domains.politics.ThreatSourceRow { ordinal, country: std.u32.MAX, second_country: 7, current_raw, final_raw: std.i64.MAX, daily_raw: -1, date: std.i32.MIN, reason: std.bytes.of_str(reason) }
+}
+priv fn world_row(total_raw: i64) -> record.tables.domains.politics.WorldTensionRow { record.tables.domains.politics.WorldTensionRow { total_raw, source_count: 2, country_aggregate_count: 2 } }
+
+/// One hour, from the closed gate to the staged frame.
+priv fn hour(mut tension: Tension, move image: engine.memory.Image, hour: i32, is_forced: bool, stretch: collector.projection.Stretch) -> TensionTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        tension.read(at, mut times)
+        let told = tension.tell(at, stretch, mut times)
+        tension.settled()
+        told
+    }
+}
+
+test "the tension is read when it was summed up, and stands otherwise" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.world_inputs.WORLD_TENSION
+        let _ = collector.observe.changes.begin([watch])
+        let tension = Tension.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let first = hour(mut tension, world(-125_682).image(), 1, false, stretch)
+        assert first.world == .Whole([world_row(-125_682)])
+        assert first.sources == .Whole([source(0, std.i64.MIN, "Peace"), source(1, 0, "")])
+        assert first.countries == .Whole([record.tables.domains.politics.ThreatCountryAggregateRow { country_slot: 0, total_raw: std.i64.MIN }, record.tables.domains.politics.ThreatCountryAggregateRow { country_slot: 1, total_raw: 0 }])
+        // Nobody sums up, so nobody looks: that nothing can be read isn't noticed.
+        let quiet = hour(mut tension, engine.memory.Image.new([]), 2, false, stretch)
+        assert quiet.world == .Same { on: 1 } && quiet.sources == .Same { on: 1 } && quiet.countries == .Same { on: 1 }
+        // The recording refused a table: it is told whole from what stands, still without a look.
+        stretch.refuse(.ThreatSources, 2)
+        let again = hour(mut tension, engine.memory.Image.new([]), 3, false, stretch)
+        assert again.sources == .Whole([source(0, std.i64.MIN, "Peace"), source(1, 0, "")]) && again.world == .Same { on: 2 }
+        watch.touch_also(0)
+        let other = world(7)
+        put_source(mut other, SECOND, 5, "Coup")
+        let summed = hour(mut tension, other.image(), 4, false, stretch)
+        assert summed.world == .Changed { on: 3, rows: [world_row(7)], gone: [], kept: [] }
+        assert summed.sources == .Changed { on: 3, rows: [source(1, 5, "Coup")], gone: [], kept: [] } && summed.countries == .Same { on: 3 }
+        // A recording that wants everything read again gets it, touched or not.
+        assert hour(mut tension, world(8).image(), 5, true, stretch).world == .Changed { on: 4, rows: [world_row(8)], gone: [], kept: [] }
+        // A frame that was lost takes everything back.
+        tension.forget()
+        assert hour(mut tension, world(9).image(), 7, false, collector.projection.Stretch.from_hour(1, 7)).world == .Whole([world_row(9)])
+        collector.observe.changes.end([watch])
+    }
+}
+
+test "what can't be read costs its own tables, and is tried again in the next hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let tension = Tension.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let broken = world(1)
+        broken.put_64(MANAGER, 0)
+        let none = hour(mut tension, broken.image(), 1, false, stretch)
+        assert none.world == .Unavailable("world threat vtable mismatch") && none.sources == .Unavailable("world threat vtable mismatch") && none.countries == .Unavailable("world threat vtable mismatch")
+        // One source is no source: that takes the sources, and neither the sum nor the countries.
+        let torn = world(1)
+        torn.put_64(FIRST, 0)
+        let without = hour(mut tension, torn.image(), 2, false, stretch)
+        assert without.world == .Whole([world_row(1)]) && without.sources == .Unavailable("threat source vtable mismatch") && without.countries is .Whole(_)
+        let whole = hour(mut tension, world(1).image(), 3, false, stretch)
+        assert whole.world == .Same { on: 2 } && whole.sources is .Whole(_) && whole.countries == .Same { on: 2 }
+        // More sources than there is memory for them ask for none.
+        let many = world(1)
+        many.put_32(MANAGER + engine.world.WorldThreat.SOURCES.offset + 8, 0x40_0000)
+        many.put_32(MANAGER + engine.world.WorldThreat.SOURCES.offset + 12, 0x40_0000)
+        assert hour(mut tension, many.image(), 4, false, stretch).sources is .Unavailable(_)
+    }
+}

@@ -1,0 +1,92 @@
+namespace collector.economy.construction
+
+priv const GAME: u64 = 0x10000
+priv const COUNTRIES: u64 = 0x20000
+priv const LINKS: u64 = 0x21000
+priv const STATES: u64 = 0x22000
+priv const COUNTRY: u64 = 0x30000
+priv const STATE: u64 = 0x40000
+priv const TEMPLATE: u64 = 0x42000
+
+/// One country without a queue or an occupation of its own that could be read, and a state with this much steel.
+priv fn world(amount: i64) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, COUNTRIES, [0, COUNTRY])
+    made.put_64(GAME + engine.world.GameState.COUNTRY_LINKS.offset, LINKS)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 8, 2)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 12, 2)
+    made.put_32(LINKS, 0)
+    made.put_32(LINKS + 4, 1)
+    made.put_64(COUNTRY, engine.country.Country.VTABLE_RVA.at)
+    made.put_32(COUNTRY + engine.country.Country.ID.offset, 1)
+    made.put_list(GAME + engine.world.GameState.STATES.offset, STATES, [0, STATE])
+    made.put_64(STATE, engine.world.State.VTABLE_RVA.at)
+    made.put_32(STATE + engine.world.State.ID.offset, 1)
+    made.put_64(STATE + engine.world.State.TEMPLATE.offset, TEMPLATE)
+    made.put_64(TEMPLATE, engine.parts.StateTemplate.VTABLE_RVA.at)
+    made.put_32(TEMPLATE + engine.parts.StateTemplate.ID.offset, 1)
+    let resources = TEMPLATE + engine.parts.StateTemplate.RESOURCES.offset
+    made.put_64(resources, TEMPLATE + 0x800)
+    made.put_32(resources + 8, 1)
+    made.put_32(resources + 12, 1)
+    made.put_64(TEMPLATE + 0x800, amount.to_u64())
+    made.put_64(TEMPLATE + 0x808, 3)
+    made
+}
+priv fn hour(mut construction: Construction, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> ConstructionTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        construction.read(at, mut times)
+        construction.tell(at, stretch, mut times)
+    }
+}
+
+test "it is read at three o'clock and at no other hour, and each part fails for itself" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let construction = Construction.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 2)
+        assert hour(mut construction, world(5).image(), 2, stretch).base_resources == .NotRead && construction.queue_outcomes().is_none()
+        let read = hour(mut construction, world(5).image(), 3, stretch)
+        assert read.base_resources is .Whole(rows) && rows.len() == 1 && rows[0].state == 1
+        // The country has no production status, so there are no queues, and its occupation can't be read either.
+        assert read.buildings is .Unavailable(_) && read.railways is .Unavailable(_) && read.settings is .Unavailable(_) && read.garrisons is .Unavailable(_) && read.collaboration is .Unavailable(_)
+        assert construction.queue_outcomes() is .Some(ends) && ends[0] is .Unavailable(_) && ends[1] is .Unavailable(_)
+        // Who asks an hour later hears that nobody looked, and not what was there.
+        assert hour(mut construction, world(5).image(), 4, stretch).buildings == .NotRead && construction.queue_outcomes().is_none()
+        assert hour(mut construction, world(5).image(), 27, stretch).base_resources == .Same { on: 3 }
+        assert hour(mut construction, world(6).image(), 51, stretch).base_resources is .Changed { .. }
+    }
+}
+
+test "the rows take their words, routes and lists out of what lies beside them" {
+    let line = engine.production.RailwayProductionLineRow.default()
+    line.route_start = 1
+    line.route_len = 2
+    line.completed = 1
+    let railway = railway_row(line, [4, 5, 6, 7])
+    assert railway.route == [5, 6] && railway.cancelled == 1
+    let found = engine.projects.OccupationTables.new()
+    found.names = std.bytes.of_str("civilmartialharsh")
+    found.occupied = [7, 8, 9]
+    found.group_laws = [
+        engine.projects.GroupLawRow { controller: 1, occupied: 3, scope_country: .Some(3), present: 1, name_start: 5, name_len: 7 }
+        engine.projects.GroupLawRow { controller: 2, occupied: 3, scope_country: .None, present: 0, name_start: 0, name_len: 0 }
+        engine.projects.GroupLawRow { controller: 2, occupied: 4, scope_country: .None, present: 1, name_start: 12, name_len: 5 }
+    ]
+    let ends = engine.projects.OccupationOutcomes {
+        settings: .Rows(1), laws: .Rows(0), group_laws: .Rows(3), garrisons: .Rows(0), manpower: .Rows(0), reserve_manpower: .Rows(0), fallback_law: .Some(engine.memory.Span { start: 0, length: 5 })
+    }
+    let one = engine.projects.CountryOccupationStatusRow { country: 2, garrison_template: .None, default_law_present: 1, law_start: 0, law_len: 5, occupied: .Some(engine.country.RosterSpan { start: 1, count: 2 }), occupied_reason: .None }
+    let row = settings_row(one, Occupations { tables: move found, ends })
+    assert row.law == std.bytes.of_str("civil") && row.occupied == .Value(.Some([8, 9])) && row.fallback_law == .Value(.Some(std.bytes.of_str("civil")))
+    assert row.group_laws is .Value(.Some(laws)) && laws.len() == 2 && laws[0].law.is_none() && laws[1].law == .Some(std.bytes.of_str("harsh")) && laws[1].occupied == 4
+}
+
+test "a garrison whose equipment can't be read says why, in Rust's words" {
+    let known = engine.projects.StateGarrisonDataRow { controller: 1, occupied: 2, state: 3, required_manpower: 4, strength_ratio: 5, garrison_required: 6, serialized_flag: 1, equipment: .None, equipment_failure: .None }
+    assert garrison_row(known, []).equipment is .Value(inputs) && inputs.failure == .Some(std.bytes.of_str("garrison equipment capture not supplied"))
+    let kind = engine.projects.StateGarrisonDataEquipmentRow { equipment_token: 1, archetype_token: 2, archetype_active: 1, required_raw: 3, required_lookup_raw: 4, allocated_raw: 5, weight_raw: 6 }
+    known.equipment = .Some((1, 1))
+    assert garrison_row(known, [kind, engine.projects.StateGarrisonDataEquipmentRow { required_raw: 30, ..kind }]).equipment is .Value(inputs) && inputs.failure.is_none() && inputs.rows.len() == 1 && inputs.rows[0].required_raw == 30
+}

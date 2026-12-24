@@ -1,0 +1,373 @@
+/// What armies plan: the lines and arrows of their orders, how an army is drawn, the fronts, and how far an invasion is prepared (Rust: `collector-plans`).
+///
+/// The orders themselves belong to production (K8), whose walk comes first. Everything here goes by what that walk has found, so when it fails all four tables fail with its words.
+///
+///     plans.read(at, orders.walked(), orders.plan_parts(), mut times)          // behind the closed gate, after the walk over the orders
+///     let transports = try plans.transports(at, orders.walked(), seeds, census)   // still there, once the divisions are known; for the divisions (K5)
+///     let tables = plans.tell(at, stretch, mut times)
+///
+/// **What vouches for them:** nobody. All four are read every hour, also for a map recording (fronts and invasions not there).
+///
+/// **What is kept as in Rust:** the plans are read along with the orders, part by part, and only joined here; a plan, an army or a front whose numbers, lists and names are those of the last hour gets no new row. **What is better:** the crew shares
+/// the fronts, which Rust reads in one piece.
+namespace collector.economy.plans
+
+pub const TABLES: [record.tables.Table; 4] = [.ArmyOrderPlans, .OrdersGroupPlans, .Fronts, .InvasionPreparations]
+pub struct PlanTables {
+    pub orders: collector.projection.Told<record.tables.domains.land.ArmyOrderPlanRow>
+    pub groups: collector.projection.Told<record.tables.domains.land.OrdersGroupPlanRow>
+    pub fronts: collector.projection.Told<record.tables.domains.land.FrontRow>
+    pub invasions: collector.projection.Told<record.tables.domains.land.InvasionPreparationRow>
+}
+
+/// Some of the fronts, with lists that hold nothing but their part.
+priv struct FrontPart { rows: Vec<engine.land.FrontRow>, sections: Vec<engine.land.FrontSectionRow>, pairs: Vec<u32> }
+priv struct Fronts { parts: Vec<FrontPart>, end: engine.memory.Outcome }
+priv fn Fronts.nothing() -> Fronts { Fronts { parts: [], end: .Rows(0) } }
+
+pub struct Plans {
+    /// The plans of all orders, those of the armies, and who carries them out, in the form in which `transports` hands them on.
+    priv sources: engine.land.SourceView
+    priv order: engine.equipment.PlanOrder
+    /// What the rows of the plans point into: neighbours, names, and the fronts that an army group hands on.
+    priv links: Vec<u32>
+    priv names: Vec<u8>
+    priv sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>
+    priv scratch: engine.equipment.OrderInstanceChildFrontsScratch
+    priv group_names: Vec<u8>
+    priv execution: engine.land.OrderExecutionPrepared
+    priv memo: engine.world.DefinitionMemo
+    priv fronts: Fronts
+    priv invasions: collector.economy.Found<engine.land.InvasionPreparationsRow>
+    /// Why the orders couldn't be read.
+    priv why: Option<str>
+    priv held: PlansHeld
+    pub withheld: collector.memory.Withheld
+}
+priv struct PlansHeld {
+    orders: collector.projection.Held<PlanNote>
+    groups: collector.projection.Held<[u32; 4]>
+    fronts: collector.projection.Held<u8>
+    invasions: collector.projection.Rows<record.tables.domains.land.InvasionPreparationRow>
+}
+priv fn PlansHeld.new() -> PlansHeld { PlansHeld { orders: collector.projection.Held.new(), groups: collector.projection.Held.new(), fronts: collector.projection.Held.new(), invasions: collector.projection.Rows.new() } }
+pub fn Plans.new() -> Plans {
+    Plans {
+        sources: engine.land.SourceView { plans: [], source: .Rows(0), groups: [], group_source: .Rows(0), primary: [], assigned: [], assigned_source: .Rows(0), hosts: engine.equipment.AssignedSources {} }
+        order: engine.equipment.PlanOrder {}, links: [], names: [], sections: [], scratch: engine.equipment.OrderInstanceChildFrontsScratch {}, group_names: [], execution: engine.land.OrderExecutionPrepared.new()
+        memo: engine.world.DefinitionMemo.try_with_capacity(3), fronts: Fronts.nothing(), invasions: collector.economy.Found.nothing(), why: .None, held: PlansHeld.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
+priv fn Plans.clear(mut plans: Plans) {
+    plans.sources.plans.clear()
+    plans.sources.groups.clear()
+    plans.sources.primary.clear()
+    plans.sources.assigned.clear()
+    plans.links.clear()
+    plans.names.clear()
+    plans.sections.clear()
+    plans.group_names.clear()
+    plans.execution.reset()
+    plans.memo.clear()
+    plans.fronts = Fronts.nothing()
+    plans.why = .None
+}
+
+/// Behind the closed gate. `parts` are the plans that were read along with the parts of the walk; without any the plans of all orders are read here. Then each army once, each front that a plan names once, in parts that the crew shares, and what an
+/// invasion or a paradrop waits for.
+pub fn Plans.read(mut plans: Plans, at: collector.observe.events.market.At, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart], mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
+    plans.clear()
+    if orders.source is .Unavailable(why) {
+        plans.why = .Some(why.clone())
+        return
+    }
+    let countries = engine.country.NativeReferenceContext.new(at.game)
+    read_groups(mut plans.sources, mut plans.group_names, orders, mut times, mut plans.withheld)
+    read_orders(mut plans.sources, mut plans.order, mut plans.links, mut plans.names, orders, parts, mut times, mut plans.withheld)
+    read_execution(mut plans.sources, plans.order, mut plans.execution, mut plans.sections, mut plans.scratch, orders, countries, at.game, mut times, mut plans.withheld)
+    plans.fronts = times.timed(.Fronts) { mut _inner => read_fronts(plans.sources, mut plans.withheld) }
+    read_invasions(mut plans.invasions, plans.memo, orders, countries, at.game, mut times, mut plans.withheld)
+}
+priv fn read_groups(mut sources: engine.land.SourceView, mut names: Vec<u8>, orders: engine.land.OrderExecutionOrders, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let ended = times.timed(.OrdersGroupPlans) { mut _inner => withheld.reading(.OrdersGroupPlans, { => walk_groups(mut sources.groups, mut sources.primary, mut names, orders) }) }
+    sources.group_source = ended
+}
+priv fn walk_groups(mut groups: Vec<engine.army.PlanRow>, mut primary: Vec<u32>, mut names: Vec<u8>, orders: engine.land.OrderExecutionOrders) -> engine.memory.Outcome needs { engine.memory.Game } {
+    let read = try engine.army.OrdersGroup.walk_plans(orders.roots, orders.root_source, orders.visits, orders.source, mut groups, mut primary, mut names)
+    engine.memory.Outcome.of(read, mut groups, 0)
+}
+priv fn read_orders(
+    mut sources: engine.land.SourceView, mut order: engine.equipment.PlanOrder, mut links: Vec<u32>, mut names: Vec<u8>, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart], mut times: collector.timing.TableTimes
+    mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    times.timed(.ArmyOrderPlans) { mut _inner => withheld.reading(.ArmyOrderPlans, { => walk_orders(mut sources, mut order, mut links, mut names, orders, parts) }) }
+}
+priv fn walk_orders(mut sources: engine.land.SourceView, mut order: engine.equipment.PlanOrder, mut links: Vec<u32>, mut names: Vec<u8>, orders: engine.land.OrderExecutionOrders, parts: [engine.equipment.PlanPart]) needs { engine.memory.Game } {
+    let hosts: Option<engine.equipment.AssignedSources> = .Some(std.mem.replace(mut sources.hosts, engine.equipment.AssignedSources {}))
+    let walk = if parts.is_empty() {
+        engine.equipment.OrderInstance.walk_plans_ordered_with_sources(orders.roots, orders.visits, orders.lists, orders.source, mut sources.plans, mut sources.assigned, mut links, mut names, mut order, mut hosts)
+    } else { engine.equipment.OrderInstance.stitch_plans(parts, orders.source, mut sources.plans, mut sources.assigned, mut links, mut names, mut order, mut hosts) }
+    sources.hosts = move hosts ?? engine.equipment.AssignedSources {}
+    sources.assigned_source = match walk.outcome {
+        .Rows(_) => .Rows(sources.assigned.len())
+        .Unavailable(why) => .Unavailable(why.clone())
+        .Partial { .. } => .Unavailable("plan assigned source incomplete")
+    }
+    sources.source = walk.outcome.clone()
+}
+/// Whether an invasion or a paradrop has a way, and which fronts an army group hands on. Both go into the rows of the plans.
+priv fn read_execution(
+    mut sources: engine.land.SourceView, order: engine.equipment.PlanOrder, mut execution: engine.land.OrderExecutionPrepared, mut sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>
+    mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, orders: engine.land.OrderExecutionOrders, countries: engine.country.NativeReferenceContext, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    times.timed(.ArmyOrderPlans) { mut _inner => withheld.reading(.ArmyOrderPlans, { => complete_orders(mut sources, order, mut execution, mut sections, mut scratch, orders, countries, game) }) }
+}
+priv fn complete_orders(
+    mut sources: engine.land.SourceView, order: engine.equipment.PlanOrder, mut execution: engine.land.OrderExecutionPrepared, mut sections: Vec<engine.equipment.OrderInstanceChildFrontsSection>
+    mut scratch: engine.equipment.OrderInstanceChildFrontsScratch, orders: engine.land.OrderExecutionOrders, countries: engine.country.NativeReferenceContext, game: u64
+) needs { engine.memory.Game } {
+    execution.capture_orders(game, orders, order, mut sources.plans[..], sources.source, countries)
+    if !(sources.source is .Rows(_)) { return }
+    let areas = engine.equipment.OrderInstanceChildFronts.walk_areas(game, orders.roots, orders.visits, orders.rows, orders.geometry, orders.source, mut sources.plans[..], order.rows(), orders.lists.census(), mut scratch)
+    let _ = engine.equipment.OrderInstanceChildFronts.walk_groups(orders.roots, mut sources.plans[..], mut sections, mut scratch, areas)
+}
+priv fn read_invasions(
+    mut found: collector.economy.Found<engine.land.InvasionPreparationsRow>, memo: engine.world.DefinitionMemo, orders: engine.land.OrderExecutionOrders, countries: engine.country.NativeReferenceContext, game: u64
+    mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld
+) needs { collector.core.Reading } {
+    found.rows.clear()
+    times.timed(.InvasionPreparations) { mut _inner =>
+        withheld.reading(.InvasionPreparations, { =>
+            let read = try engine.land.InvasionPreparations.walk(game, orders.visits, orders.lists.census(), orders.source, memo, countries, mut found.rows)
+            found.ends(read)
+        })
+    }
+}
+
+/// So many fronts are one job.
+priv const JOB: u64 = 16
+priv struct Errand { handles: Vec<u64> }
+priv struct Share { part: Result<FrontPart, engine.memory.Refused>, withheld: collector.memory.Withheld }
+/// Reads every front that a plan is bound to, once.
+priv fn read_fronts(sources: engine.land.SourceView, mut all: collector.memory.Withheld) -> Fronts needs { collector.core.Reading, collector.workers.Crews } {
+    let fronts = Fronts.nothing()
+    let bound = try engine.land.Front.bound(sources.plans, sources.source)
+    if bound is .Err(refused) {
+        fronts.end = .Unavailable(refused.why.clone())
+        return fronts
+    }
+    let single: Vec<u64> = []
+    for handle in bound.ok() ?? [] { if single.is_empty() || single[single.len() - 1] != handle { single.push(handle) } }
+    let shares: Vec<Share> = []
+    if single.len() <= JOB || !collector.economy.is_helped() { shares.push(share_of(single)) }
+    else {
+        let errands: Vec<Errand> = []
+        let first: u64 = 0
+        while first < single.len() {
+            let last = std.num.min(first + JOB, single.len())
+            errands.push(Errand { handles: single[first..last].to_vec() })
+            first = last
+        }
+        // One that trapped has ended the recording, and this capture is given up.
+        let .Some(done) = collector.workers.Crew.Readers.map<Errand, Share>(collector.workers.Crews.plans_part(), move errands) else {
+            fronts.end = .Unavailable("front acquisition failed")
+            return fronts
+        }
+        shares = move done
+    }
+    let count: u64 = 0
+    for share in move shares {
+        let Share { part, withheld } = move share
+        all.add(withheld)
+        match move part {
+            .Ok(own) => {
+                count += own.rows.len()
+                fronts.parts.push(move own)
+            }
+            .Err(refused) => {
+                fronts.parts.clear()
+                fronts.end = .Unavailable(refused.why.clone())
+                return fronts
+            }
+        }
+    }
+    fronts.end = .Rows(count)
+    fronts
+}
+@c_fn("collector_plans_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, engine.memory.Known.Nothing } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Errand, Share>(job, { move errand => share_of(errand.handles) }) } } ?? 0
+    }
+}
+priv fn share_of(handles: [u64]) -> Share needs { engine.memory.Game } {
+    let withheld = collector.memory.Withheld.nothing()
+    let part = withheld.reading(.Fronts, { => try walk_fronts(handles) })
+    Share { part: move part, withheld: move withheld }
+}
+priv fn walk_fronts(handles: [u64]) -> FrontPart needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let part = FrontPart { rows: [], sections: [], pairs: [] }
+    engine.land.Front.walk(handles, mut part.rows, mut part.sections, mut part.pairs)?
+    part
+}
+
+/// What each division brings that is to go by ship or by plane, by its handle and rising: for `DivisionMovement`. Behind the closed gate, after `read` with the same orders. `seeds` are all divisions, and `census` says whether they are.
+/// Reads only divisions that an invasion or a paradrop names; an hour without one costs a walk over the rows of the plans. A refusal is one of all divisions; one that can't be read alone has no `inputs`.
+pub fn Plans.transports(mut plans: Plans, at: collector.observe.events.market.At, orders: engine.land.OrderExecutionOrders, seeds: [engine.army.DivisionSeed], census: engine.memory.Outcome) -> Vec<engine.land.UnitRow> needs { collector.core.Reading } fails { engine.memory.Refused } {
+    if plans.why is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    // Whoever lacks something is told what by the walk itself.
+    if census == .Rows(seeds.len()) && has_all(plans.sources, orders) && !orders.rows.any({ row => row.order_type == engine.equipment.OrderInstance.TYPE_INVASION || row.order_type == engine.equipment.OrderInstance.TYPE_PARADROP }) { return [] }
+    let read = read_transports(mut plans.execution, plans.sources, at.game, orders, seeds, census, mut plans.withheld)
+    match move read {
+        .Ok(units) => units
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+priv fn has_all(sources: engine.land.SourceView, orders: engine.land.OrderExecutionOrders) -> bool {
+    let hosts = try sources.hosts.outcome()
+    sources.source == .Rows(sources.plans.len()) && orders.source == .Rows(orders.rows.len()) && sources.plans.len() == orders.rows.len() && hosts is .Ok(count) && count == sources.assigned.len()
+}
+priv fn read_transports(
+    mut execution: engine.land.OrderExecutionPrepared, sources: engine.land.SourceView, game: u64, orders: engine.land.OrderExecutionOrders, seeds: [engine.army.DivisionSeed], census: engine.memory.Outcome, mut withheld: collector.memory.Withheld
+) -> Result<Vec<engine.land.UnitRow>, engine.memory.Refused> needs { collector.core.Reading } {
+    let countries = engine.country.NativeReferenceContext.new(game)
+    withheld.reading(.DivisionMovement, { => try execution.capture_units(game, seeds, census, orders, sources, countries) })
+}
+
+/// What a plan is made from, but for its lists and names.
+@derive(Copy, Eq)
+priv struct PlanNote {
+    front: u64
+    front_valid: u8
+    section: u32
+    segment_start: i32
+    segment_end: i32
+    blitz: u8
+    withdraw: u8
+    fallback: u8
+    virtual_order: u8
+    has_child: u8
+    owner_override: u64
+    invasion_transports: Option<i32>
+    child_fronts: Option<(i32, Option<u32>, Option<i32>)>
+    execution: Option<engine.equipment.OrderExecutionInputs>
+}
+
+/// A plan, an army or a front whose bytes and lists are those of the hour before gets no new row.
+pub fn Plans.tell(mut plans: Plans, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlanTables needs { collector.economy.Afterwards } {
+    let hour = at.hour
+    if plans.why is .Some(why) {
+        return PlanTables {
+            orders: plans.held.orders.missed(.ArmyOrderPlans, stretch.at(.ArmyOrderPlans, hour), at.is_forced, why), groups: plans.held.groups.missed(.OrdersGroupPlans, stretch.at(.OrdersGroupPlans, hour), at.is_forced, why)
+            fronts: plans.held.fronts.missed(.Fronts, stretch.at(.Fronts, hour), at.is_forced, why), invasions: plans.held.invasions.missed(.InvasionPreparations, stretch.at(.InvasionPreparations, hour), at.is_forced, why)
+        }
+    }
+    PlanTables {
+        orders: tell_orders(mut plans.held.orders, stretch.at(.ArmyOrderPlans, hour), plans.sources, plans.links, plans.names, plans.sections)
+        groups: tell_groups(mut plans.held.groups, stretch.at(.OrdersGroupPlans, hour), plans.sources, plans.group_names)
+        fronts: tell_fronts(mut plans.held.fronts, stretch.at(.Fronts, hour), plans.fronts)
+        invasions: collector.economy.tell_found(mut plans.held.invasions, stretch.at(.InvasionPreparations, hour), plans.invasions) { one => invasion_row(one) }
+    }
+}
+priv fn tell_orders(
+    mut held: collector.projection.Held<PlanNote>, moment: collector.projection.Moment, sources: engine.land.SourceView, links: [u32], names: [u8], sections: [engine.equipment.OrderInstanceChildFrontsSection]
+) -> collector.projection.Told<record.tables.domains.land.ArmyOrderPlanRow> {
+    held.tell_noted(moment, sources.source, sources.plans, { one, mut note =>
+        note.number(one.assigned_len)
+        for handle in sources.assigned[one.assigned_start..one.assigned_start + one.assigned_len] { note.number(handle) }
+        note.ids(links[one.predecessors_start..one.predecessors_start + one.predecessors_len])
+        note.ids(links[one.successors_start..one.successors_start + one.successors_len])
+        for i in 0u64..6 { note.text(names[one.names[i].0..one.names[i].0 + one.names[i].1]) }
+        if one.child_fronts is .Some(fronts) {
+            if fronts.sections is .Some((start, length)) {
+                note.number(length)
+                for section in sections[start..start + length] {
+                    note.number(section.group)
+                    note.number(section.segment_start.to_u32().to_u64() | section.segment_end.to_u32().to_u64() << 32)
+                }
+            }
+        }
+        (one.key(), .Some(PlanNote {
+            front: one.front, front_valid: one.front_valid, section: one.section, segment_start: one.segment_start, segment_end: one.segment_end, blitz: one.blitz, withdraw: one.withdraw, fallback: one.fallback, virtual_order: one.virtual_order
+            has_child: one.has_child, owner_override: one.owner_override, invasion_transports: one.invasion_transports
+            child_fronts: if one.child_fronts is .Some(fronts) { .Some((fronts.area_province_count, fronts.count, fronts.group_child_count)) } else { .None }, execution: one.execution
+        }))
+    }, { one => order_row(one, sources.assigned, links, names, sections) })
+}
+fn order_row(one: engine.equipment.PlanRow, assigned: [u64], links: [u32], names: [u8], sections: [engine.equipment.OrderInstanceChildFrontsSection]) -> record.tables.domains.land.ArmyOrderPlanRow {
+    record.tables.domains.land.ArmyOrderPlanRow {
+        owner_group: one.owner_group, instance: one.instance, front: one.front, front_valid: one.front_valid, section: one.section, segment_start: one.segment_start, segment_end: one.segment_end, blitz: one.blitz, withdraw: one.withdraw
+        fallback: one.fallback, virtual_order: one.virtual_order, has_child: one.has_child, owner_override: one.owner_override
+        assigned_divisions: assigned[one.assigned_start..one.assigned_start + one.assigned_len].to_vec(), predecessors: links[one.predecessors_start..one.predecessors_start + one.predecessors_len].to_vec()
+        successors: links[one.successors_start..one.successors_start + one.successors_len].to_vec()
+        name_prefix: name_of(one, 0, names), name: name_of(one, 1, names), name_first: name_of(one, 2, names), name_second: name_of(one, 3, names), name_unique: name_of(one, 4, names), name_postfix: name_of(one, 5, names)
+        child_fronts: .Value(child_fronts_of(one, sections)), invasion_transports: .Value(one.invasion_transports), execution: .Value(execution_of(one))
+    }
+}
+priv fn name_of(one: engine.equipment.PlanRow, place: u64, names: [u8]) -> Vec<u8> { names[one.names[place].0..one.names[place].0 + one.names[place].1].to_vec() }
+priv fn child_fronts_of(one: engine.equipment.PlanRow, sections: [engine.equipment.OrderInstanceChildFrontsSection]) -> Option<record.tables.domains.land.OrderChildFrontInputs> {
+    let .Some(fronts) = one.child_fronts else { return .None }
+    let own: Option<Vec<record.tables.domains.land.OrderChildFront>> = if fronts.sections is .Some((start, length)) {
+        .Some([record.tables.domains.land.OrderChildFront { group: section.group, segment_start: section.segment_start, segment_end: section.segment_end } for section in sections[start..start + length]])
+    } else { .None }
+    .Some(record.tables.domains.land.OrderChildFrontInputs { area_province_count: fronts.area_province_count, count: fronts.count, group_child_count: fronts.group_child_count, sections: own })
+}
+priv fn execution_of(one: engine.equipment.PlanRow) -> Option<record.tables.domains.land.OrderExecutionInputs> {
+    let .Some(execution) = one.execution else { return .None }
+    let paradrop: Option<record.tables.domains.land.ParadropPreparationInputs> = .None
+    if execution.paradrop is .Some(drop) {
+        let terms: Option<record.tables.domains.land.ParadropPreparationTerms> = if drop.terms is .Some(own) {
+            .Some(record.tables.domains.land.ParadropPreparationTerms { target: own.target, country_term: own.country_term, relation_term: own.relation_term, leader_term: own.leader_term, days_term: own.days_term })
+        } else { .None }
+        paradrop = .Some(record.tables.domains.land.ParadropPreparationInputs { progress: drop.progress, terms })
+    }
+    .Some(record.tables.domains.land.OrderExecutionInputs { route_is_ok: execution.route_is_ok, paradrop })
+}
+
+priv fn tell_groups(mut held: collector.projection.Held<[u32; 4]>, moment: collector.projection.Moment, sources: engine.land.SourceView, names: [u8]) -> collector.projection.Told<record.tables.domains.land.OrdersGroupPlanRow> {
+    held.tell_noted(moment, sources.group_source, sources.groups, { one, mut note =>
+        note.ids(sources.primary[one.primary_start..one.primary_start + one.primary_len])
+        note.ids(sources.primary[one.fallback_start..one.fallback_start + one.fallback_len])
+        note.text(names[one.name_start..one.name_start + one.name_len])
+        (uint.U128.from_u64(one.group), .Some([one.red, one.green, one.blue, one.alpha]))
+    }, { one =>
+        record.tables.domains.land.OrdersGroupPlanRow {
+            group: one.group, red: one.red, green: one.green, blue: one.blue, alpha: one.alpha, primary_orders: sources.primary[one.primary_start..one.primary_start + one.primary_len].to_vec()
+            fallback_orders: sources.primary[one.fallback_start..one.fallback_start + one.fallback_len].to_vec(), name: names[one.name_start..one.name_start + one.name_len].to_vec()
+        }
+    })
+}
+priv fn tell_fronts(mut held: collector.projection.Held<u8>, moment: collector.projection.Moment, fronts: Fronts) -> collector.projection.Told<record.tables.domains.land.FrontRow> {
+    let places: Vec<(u64, u64)> = []
+    for part in 0..fronts.parts.len() { for i in 0..fronts.parts[part].rows.len() { places.push((part, i)) } }
+    held.tell_noted(moment, fronts.end, places, { at, mut note =>
+        let part = fronts.parts[at.0]
+        let one = part.rows[at.1]
+        for section in part.sections[one.section_start..one.section_start + one.section_len] {
+            note.number(section.id.to_u64())
+            note.ids(part.pairs[section.pair_start..section.pair_start + section.pair_len])
+        }
+        (uint.U128.from_u64(one.front), .Some(0u8))
+    }, { at => front_row(fronts.parts[at.0], at.1) })
+}
+/// `section_ends` says for each section where its provinces end in the list of all.
+priv fn front_row(part: FrontPart, place: u64) -> record.tables.domains.land.FrontRow {
+    let one = part.rows[place]
+    let row = record.tables.domains.land.FrontRow { front: one.front, section_ids: [], section_ends: [], province_pairs: [] }
+    for section in part.sections[one.section_start..one.section_start + one.section_len] {
+        row.section_ids.push(section.id)
+        for province in part.pairs[section.pair_start..section.pair_start + section.pair_len] { row.province_pairs.push(province) }
+        row.section_ends.push(row.province_pairs.len().to_u32())
+    }
+    row
+}
+priv fn invasion_row(one: engine.land.InvasionPreparationsRow) -> record.tables.domains.land.InvasionPreparationRow {
+    let none = record.rows.Retired { value: 0u8 }
+    record.tables.domains.land.InvasionPreparationRow {
+        owner_group: one.owner_group, instance: one.instance, progress: one.progress, target: one.target, country_term: one.country_term, relation_term: one.relation_term, relation_bonus: one.relation_bonus, leader_term: one.leader_term
+        leader_applies: one.leader_applies, days_term: one.days_term, unit_owner: one.unit_owner, zero_war_present: none, zero_war_retired: none, zero_co_belligerent: none, co_belligerents: record.rows.Retired { value: [] }
+    }
+}
+
+pub fn Plans.settled(mut plans: Plans) { }
+pub fn Plans.forget(mut plans: Plans) { plans.held = PlansHeld.new() }

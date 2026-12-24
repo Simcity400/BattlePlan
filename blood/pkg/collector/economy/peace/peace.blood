@@ -1,0 +1,201 @@
+/// Peace conferences: what everybody asks for while one runs, and how it was carried out when it is over (Rust: `peace_bids.rs`, `peace_settlements.rs` and `tables.rs` of `collector-peace`).
+///
+/// **What vouches for them:** nobody for the conferences that run; they are read every hour, and there is mostly none. How one ends is heard: the family `peace_settlements` has its hook where the game carries it
+/// out, for afterwards the conference is gone. The hook copies all of it.
+namespace collector.economy.peace
+
+pub const TABLES: [record.tables.Table; 2] = [.PeaceSettlements, .PeaceBids]
+/// The families whose events are played here. The hook puts the conference on a shelf and tells no event; the name is there so that one is never called unheard.
+pub const HEARS: [collector.timing.Family; 1] = [.PeaceSettlements]
+/// Both have the same kind of row. A settlement that couldn't be read is a row that says why.
+pub struct PeaceTables {
+    pub settlements: collector.projection.Told<record.tables.domains.wars.PeaceSettlementRow>
+    pub bids: collector.projection.Told<record.tables.domains.wars.PeaceSettlementRow>
+}
+
+/// One conference on a shelf. What belongs to it begins there in each of the shelf's lists, and ends where the next one begins.
+@derive(Copy)
+priv struct Starts { winners: u64, losers: u64, actions: u64, transfers: u64, subjects: u64 }
+priv struct Conference { sequence: u64, hour: Option<i32>, id: Option<u64>, failure: Option<str>, starts: Starts }
+/// Conferences, one behind the other.
+struct Shelf {
+    conferences: Vec<Conference>
+    parts: engine.events.PeaceSettlementOutput
+    /// How many were ever carried out before the next one. It numbers the rows, so it goes on from shelf to shelf.
+    next: u64
+}
+fn Shelf.new() -> Shelf { Shelf { conferences: [], parts: engine.events.PeaceSettlementOutput.new(), next: 0 } }
+/// Room for what the end of a world war comes to, so that the hook takes no memory. A larger conference makes room itself, because it can't be read a second time.
+fn Shelf.with_room() -> Shelf {
+    let shelf = Shelf.new()
+    shelf.conferences.reserve(16)
+    shelf.parts.winners.reserve(512)
+    shelf.parts.losers.reserve(512)
+    shelf.parts.actions.reserve(2048)
+    shelf.parts.transfers.reserve(2048)
+    shelf.parts.subjects.reserve(512)
+    shelf.parts.name_bytes.reserve(65_536)
+    shelf
+}
+fn Shelf.clear(mut shelf: Shelf) {
+    shelf.conferences.clear()
+    shelf.parts.winners.clear()
+    shelf.parts.losers.clear()
+    shelf.parts.actions.clear()
+    shelf.parts.transfers.clear()
+    shelf.parts.subjects.clear()
+    shelf.parts.name_bytes.clear()
+}
+priv fn Shelf.starts(shelf: Shelf) -> Starts {
+    Starts { winners: shelf.parts.winners.len(), losers: shelf.parts.losers.len(), actions: shelf.parts.actions.len(), transfers: shelf.parts.transfers.len(), subjects: shelf.parts.subjects.len() }
+}
+
+/// The conference at an address is being carried out.
+fn Shelf.settle(mut shelf: Shelf, conference: u64) needs { engine.memory.Game } {
+    let hour = game_hour()
+    let starts = shelf.starts()
+    let read = engine.events.PeaceSettlement.copy_to(conference, mut shelf.parts)
+    let failure = read.failure
+    if failure.is_none() && hour.is_none() { failure = .Some("peace finalizer hour unreadable") }
+    shelf.conferences.push(Conference { sequence: shelf.next, hour, id: read.id, failure, starts })
+    shelf.next += 1
+}
+priv fn game_hour() -> Option<i32> needs { engine.memory.Game } {
+    let game = engine.memory.read<u64>(exe.sites.at(engine.world.GameState.SINGLETON_RVA)?)?
+    engine.memory.read<i32>(game.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset))
+}
+/// What was asked for so far in the conference at an address.
+priv fn Shelf.ask(mut shelf: Shelf, conference: u64, hour: i32, sequence: u64) needs { engine.memory.Game } {
+    let starts = shelf.starts()
+    let read = engine.events.PeaceSettlement.copy_bids(conference, mut shelf.parts)
+    shelf.conferences.push(Conference { sequence, hour: .Some(hour), id: read.id, failure: read.failure, starts })
+}
+
+/// What the hook has seen since the last capture.
+const SETTLED: collector.slots.Root<Shelf> = collector.slots.Root.at(.PeaceSettled)
+/// Before the hooks are placed. False: no memory.
+pub fn open() -> bool needs { collector.slots.Native } { SETTLED.open(Shelf.with_room()) }
+pub fn close() needs { collector.slots.Native } { SETTLED.close() }
+
+pub struct Peace {
+    /// The settlements of this hour, or of one whose frame isn't staged yet. The hook fills another shelf meanwhile, and gets this one back empty.
+    priv settled: Shelf
+    /// How many were carried out in hours that the recording doesn't have.
+    priv missing: u64
+    priv settled_end: engine.memory.Outcome
+    priv asked: Shelf
+    priv asked_end: engine.memory.Outcome
+    priv held_settled: collector.projection.Rows<record.tables.domains.wars.PeaceSettlementRow>
+    priv held_asked: collector.projection.Rows<record.tables.domains.wars.PeaceSettlementRow>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Peace.new() -> Peace {
+    Peace {
+        settled: Shelf.with_room(), missing: 0, settled_end: .Rows(0), asked: Shelf.new(), asked_end: .Rows(0), held_settled: collector.projection.Rows.new(), held_asked: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+/// Behind the closed gate. `hour` is about the family `peace_settlements`. **An hour without a conference** costs one read. One that runs is read every hour with everything that was asked for in it.
+pub fn Peace.read(mut peace: Peace, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.PeaceSettlements) { mut _inner => peace.take(hour) }
+    peace.asked.clear()
+    peace.asked_end = times.timed(.PeaceBids) { mut _inner => read_asked(mut peace.asked, mut peace.withheld, at) }
+}
+priv fn Peace.take(mut peace: Peace, hour: collector.observe.changes.HourOfEvents) needs { collector.slots.Native } {
+    // Whatever stands here still was in a frame that nobody staged.
+    peace.missing += peace.settled.conferences.len()
+    peace.settled.clear()
+    let is_taken = SETTLED.with { mut shelf => take_all(mut shelf, mut peace.settled) }
+    if !hour.is_hooked || is_taken is .None {
+        peace.settled_end = .Unavailable("peace finalizer hook is not enabled")
+        return
+    }
+    if !hour.is_unbroken {
+        peace.missing += peace.settled.conferences.len()
+        peace.settled.clear()
+    }
+    peace.settled_end = engine.memory.Outcome.counted(peace.settled.conferences.len(), std.num.min(peace.missing, std.u32.MAX.to_u64()).to_u32())
+}
+/// Exchanges the two shelves. The numbers go on with the one that the hook has.
+priv fn take_all(mut shelf: Shelf, mut empty: Shelf) {
+    empty.next = shelf.next
+    std.mem.swap(mut shelf, mut empty)
+}
+priv fn read_asked(mut asked: Shelf, mut withheld: collector.memory.Withheld, at: collector.observe.events.market.At) -> engine.memory.Outcome needs { collector.core.Reading } {
+    match withheld.reading(.PeaceBids, { => try ask_all(mut asked, at) }) {
+        .Ok(_) => .Rows(asked.conferences.len())
+        .Err(refused) => .Unavailable(refused.why.clone())
+    }
+}
+priv fn ask_all(mut asked: Shelf, at: collector.observe.events.market.At) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(roster) = engine.memory.List.read(at.game.wrapping_add(engine.world.GameState.PEACE_CONFERENCES_DATA.offset), 8) else { fail engine.memory.Refused { why: "peace bid roster unreadable or invalid" } }
+    for index in 0..roster.count {
+        let .Some(conference) = engine.memory.read<u64>(roster.element(index, 8) ?? 0) else { fail engine.memory.Refused { why: "peace bid roster pointer unreadable" } }
+        asked.ask(conference, at.hour, index.to_u64())
+    }
+}
+
+/// Settlements out of an hour that isn't recorded are told as missing (`.Partial`), not left out.
+pub fn Peace.tell(mut peace: Peace, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PeaceTables needs { collector.economy.Afterwards } {
+    PeaceTables {
+        settlements: peace.held_settled.tell(stretch.at(.PeaceSettlements, at.hour), peace.settled_end, peace.settled.rows())
+        bids: peace.held_asked.tell(stretch.at(.PeaceBids, at.hour), peace.asked_end, peace.asked.rows())
+    }
+}
+fn Shelf.rows(shelf: Shelf) -> Vec<record.tables.domains.wars.PeaceSettlementRow> {
+    let rows: Vec<record.tables.domains.wars.PeaceSettlementRow> = []
+    for i in 0..shelf.conferences.len() {
+        let ends = if i + 1 < shelf.conferences.len() { shelf.conferences[i + 1].starts } else { shelf.starts() }
+        rows.push(row_of(shelf.conferences[i], ends, shelf.parts))
+    }
+    rows
+}
+priv fn row_of(conference: Conference, ends: Starts, parts: engine.events.PeaceSettlementOutput) -> record.tables.domains.wars.PeaceSettlementRow {
+    let starts = conference.starts
+    record.tables.domains.wars.PeaceSettlementRow {
+        sequence: conference.sequence
+        conference: conference.id
+        hour: conference.hour
+        winners: parts.winners[starts.winners..ends.winners].to_vec()
+        losers: parts.losers[starts.losers..ends.losers].to_vec()
+        actions: [action_of(one, parts.name_bytes) for one in parts.actions[starts.actions..ends.actions]]
+        transfers: [record.tables.domains.wars.SettledPeaceTransfer { state: one.state, taker: one.taker, automatic: one.automatic } for one in parts.transfers[starts.transfers..ends.transfers]]
+        subjects: [record.tables.domains.wars.SettledPeaceSubject { overlord: one.overlord, subject: one.subject } for one in parts.subjects[starts.subjects..ends.subjects]]
+        failure: if conference.failure is .Some(why) { .Some(std.bytes.of_str(why)) } else { .None }
+        omitted: 0
+    }
+}
+priv fn action_of(one: engine.events.PeaceSettlementAction, names: [u8]) -> record.tables.domains.wars.SettledPeaceAction {
+    let asked = one.operands
+    record.tables.domains.wars.SettledPeaceAction {
+        country: one.country, turn: one.turn, ordinal: one.ordinal, token: asked.token, taker: asked.taker, giver: asked.giver, negotiator: asked.negotiator, status: asked.status, cost: asked.cost
+        form: std.arena.Ordinal.index(asked.form).to_u8(), state: asked.state, flags: asked.flags, country_operand: asked.country_operand, puppet_auxiliary: asked.puppet_auxiliary, ship: asked.ship, ratio: asked.ratio
+        name_key: if asked.name_key is .Some(key) { .Some(until_zero(key).to_vec()) } else { .None }
+        cached_name: .Some(one.name.of(names).to_vec())
+    }
+}
+priv fn until_zero(key: [u8]) -> [u8] {
+    let length: u64 = 0
+    while length < key.len() && key[length] != 0 { length += 1 }
+    key[..length]
+}
+
+/// Also lets go of the copies that the hook has made: from the next hour on they are told no more.
+pub fn Peace.settled(mut peace: Peace) needs { collector.memory.Keeping } {
+    // An hour that couldn't tell them keeps the number of those that are missing for the next one.
+    if peace.settled_end is .Unavailable(_) { peace.missing += peace.settled.conferences.len() } else { peace.missing = 0 }
+    peace.settled.clear()
+}
+pub fn Peace.forget(mut peace: Peace) {
+    peace.held_settled.forget()
+    peace.held_asked.forget()
+}
+
+pub fn peace_carried_out_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    let conference = notice.register(.R13)
+    let _ = SETTLED.with { mut shelf => provide { engine.memory.Known.Nothing } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { shelf.settle(conference) } }
+    } }
+    true
+}
