@@ -7,26 +7,105 @@ namespace map.layers.infrastructure
 pub struct IntelShown {
     /// One texel a cell, the fog in its fourth channel. `picture.view_` is `map.ground.ViewPictures.fog`, and stays the same.
     pub picture: map.base.CardPicture
+    /// The settings of the program, the hour's bytes, and how many groups of it have to run.
+    buffers: Vec<wgpu.Buffer>
+    group: wgpu.BindGroup
+    written: wgpu.TextureView
+    /// What the picture shows.
+    fog: ShownFog = ShownFog {}
+}
+
+/// What a view knows of its picture without the card.
+struct ShownFog {
+    bytes: Vec<u32> = []
+    is_drawn: bool = false
+    /// Whether the card has to work the picture out anew. A new view has none yet.
+    is_due: bool = true
+    /// Whether the commands of the last picture ran anything.
+    runs: bool = false
 }
 
 /// Makes the picture without any fog.
-pub fn IntelShown.open(cells: IntelCells, card: wgpu.Card) -> IntelShown needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+pub fn IntelShown.open(cells: IntelCells, card: wgpu.Card) -> IntelShown needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let size = wgpu.Extent { width: cells.grid[0], height: cells.grid[1] }
+    let texture = card.new_texture(wgpu.TextureAsk { label: "IntelMap", size, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING | wgpu.TextureUsage.COPY_SRC })?
+    errdefer texture.release()
+    let seen = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer seen.release()
+    let written = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, usage: wgpu.TextureUsage.STORAGE_BINDING })?
+    errdefer written.release()
+    let buffers = fog_buffers(cells, card)?
+    errdefer release_buffers(buffers)
+    let group = card.new_group(cells.program.group, [
+        wgpu.Entry { binding: 0, bound: .Buffer(buffers[0].whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(cells.buffers[0].whole()) }, wgpu.Entry { binding: 2, bound: .Buffer(cells.buffers[1].whole()) }
+        wgpu.Entry { binding: 3, bound: .Buffer(buffers[1].whole()) }, wgpu.Entry { binding: 4, bound: .View(written) }
+    ])?
+    IntelShown { picture: map.base.CardPicture { texture, view_: seen, size, mips: 1, format: .Rgba8Unorm }, buffers, group, written }
+}
 
-pub fn IntelShown.release(shown: IntelShown) needs { wgpu.Gpu } { sys.missing() }
+priv fn fog_buffers(cells: IntelCells, card: wgpu.Card) -> Vec<wgpu.Buffer> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let out: Vec<wgpu.Buffer> = []
+    for own in [("fog settings", 32u64, wgpu.BufferUsage.UNIFORM), ("fog provinces", words_for(cells.provinces.to_u64()) * 4, wgpu.BufferUsage.STORAGE), ("fog groups", 16u64, wgpu.BufferUsage.INDIRECT)] {
+        match (try card.new_buffer(wgpu.BufferAsk { label: own.0.clone(), size: own.1, usage: own.2 | wgpu.BufferUsage.COPY_DST })) {
+            .Ok(buffer) => out.push(buffer)
+            .Err(fault) => {
+                release_buffers(out)
+                fail fault
+            }
+        }
+    }
+    out
+}
+
+priv fn release_buffers(buffers: [wgpu.Buffer]) needs { wgpu.Gpu } { for buffer in buffers { buffer.release() } }
+
+pub fn IntelShown.release(shown: IntelShown) needs { wgpu.Gpu } {
+    shown.group.release()
+    shown.written.release()
+    shown.picture.release()
+    release_buffers(shown.buffers)
+}
 
 /// Takes another hour, or none where the layer is refused or not shown: then no fog is drawn. Whether the picture will be another one.
 ///
 /// A frame: one comparison of 13 KB, and a copy when they differ.
-pub fn IntelShown.take(mut shown: IntelShown, intel: Option<view Intel>) -> bool { sys.missing() }
+pub fn IntelShown.take(mut shown: IntelShown, intel: Option<view Intel>) -> bool { if intel is .Some(own) { shown.fog.take(own.bytes, own.is_drawn) } else { shown.fog.take([], false) } }
+
+fn ShownFog.take(mut fog: ShownFog, bytes: [u32], is_drawn: bool) -> bool {
+    // Without fog the bytes say nothing.
+    if is_drawn == fog.is_drawn && (!is_drawn || bytes == fog.bytes) { return false }
+    fog.is_drawn = is_drawn
+    fog.bytes.clear()
+    if is_drawn { fog.bytes.append_copy(bytes) }
+    fog.is_due = true
+    true
+}
 
 /// Puts what changed among the writes.
 ///
 /// A frame: nothing when the picture stays, else 13 KB.
-pub fn IntelShown.prepare(mut shown: IntelShown, cells: IntelCells, mut writes: map.base.Writes) { sys.missing() }
+pub fn IntelShown.prepare(mut shown: IntelShown, cells: IntelCells, mut writes: map.base.Writes) {
+    if shown.fog.is_due {
+        writes.put(shown.buffers[0], 0, [cells.grid[0], cells.grid[1], cells.provinces, if cells.land.is_wide { 0u32 } else { 1u32 }, if shown.fog.is_drawn { 1u32 } else { 0u32 }, 0, 0, 0])
+        if shown.fog.is_drawn { writes.put(shown.buffers[1], 0, shown.fog.bytes) }
+        writes.put(shown.buffers[2], 0, [(cells.grid[0] + 7) / 8, (cells.grid[1] + 7) / 8, 1, 0])
+        shown.fog.is_due = false
+        shown.fog.runs = true
+    } else if shown.fog.runs {
+        writes.put(shown.buffers[2], 0, [0u32, 0u32, 0u32, 0u32])
+        shown.fog.runs = false
+    }
+}
 
 /// Has the card work the picture out. The commands are the same for every hour, so a list finished ahead stays right: without a change they
 /// run nothing.
-pub fn IntelShown.run(shown: IntelShown, cells: IntelCells, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { sys.missing() }
+pub fn IntelShown.run(shown: IntelShown, cells: IntelCells, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let pass = encoder.compute("intel fog compute")
+    pass.set_pipeline(cells.program.pipeline)
+    pass.set_group(0, shown.group, [])
+    pass.dispatch_indirect(shown.buffers[2], 0)
+    pass.end()
+}
 
 /// What was prepared last never reached the card: the next picture brings everything.
-pub fn IntelShown.lost(mut shown: IntelShown) { sys.missing() }
+pub fn IntelShown.lost(mut shown: IntelShown) { shown.fog.is_due = true }

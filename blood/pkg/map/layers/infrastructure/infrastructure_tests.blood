@@ -1,0 +1,161 @@
+namespace map.layers.infrastructure
+
+priv fn made_map(width: u32, height: u32, move ids: Vec<u32>, lands: [u32], seas: [u32]) -> content.map.MapData {
+    let definitions: std.BTreeMap<u32, content.map.ProvinceDefinition> = std.BTreeMap.new()
+    for id in lands { definitions.insert(id, content.map.ProvinceDefinition { id, rgb: [0, 0, 0], kind: .Land, continent: 1 }) }
+    for id in seas { definitions.insert(id, content.map.ProvinceDefinition { id, rgb: [0, 0, 0], kind: .Sea, continent: 0 }) }
+    content.map.MapData { width, height, province_ids: move ids, definitions, country_colors: content.map.CountryColors { use_overlord_color: std.BTreeMap.new() } }
+}
+
+test "a cell of the fog is the mean of its land" {
+    let ids: Vec<u32> = Vec.from_fn(72) { at => if at % 12 < 6 { 1u32 } else if at % 12 < 9 { 2u32 } else { 3u32 } }
+    let made = made_map(12, 6, move ids, [1, 2], [3])
+    assert greatest_province(made) == 3
+    let (narrow, wide) = (CellLand.of(made, false)?, CellLand.of(made, true)?)
+    assert narrow.offsets == [0u32, 1, 2] && narrow.entries == [1u32 | 36 << 16, 2 | 18 << 16]
+    assert wide.offsets == [0u32, 1, 2] && wide.entries == [1u32, 36, 2, 18]
+    let intel = Intel { is_drawn: true }
+    pack([.None, .Some(0), .Some(155), .Some(0)], 4, mut intel.bytes)
+    // The second cell lacks 100 of 255 on half of its pixels, for the sea does not count.
+    assert narrow.fog(0, intel) == 255 && narrow.fog(1, intel) == 50
+    assert wide.fog(0, intel) == 255 && wide.fog(1, intel) == 50
+    assert narrow.fog(0, Intel.nothing()) == 0
+}
+
+test "the cells of the fog begin in the south" {
+    let ids: Vec<u32> = Vec.from_fn(72) { at => if at < 36 { 2u32 } else { 1u32 } }
+    let land = CellLand.of(made_map(6, 12, move ids, [1, 2], []), false)?
+    assert land.entries == [1u32 | 36 << 16, 2 | 36 << 16]
+}
+
+test "how well provinces are seen, four in a word" {
+    let made = Intel { is_drawn: true }
+    pack([.Some(1), .None, .Some(3), .Some(4), .Some(5)], 6, mut made.bytes)
+    assert made.bytes == [1u32 | 255 << 8 | 3 << 16 | 4 << 24, 5 | 0xffff_ff00]
+    assert [made.province(id) for id in [0u32, 1, 3, 4, 5, 6, 8]] == [1u8, 255, 4, 5, 255, 255, 255]
+    made.is_drawn = false
+    assert made.province(0) == 255
+}
+
+test "the fog fades with the camera's height" {
+    assert fog_fade([400.0f32, 100.0f32], 300.0f32) == 1.0f32 && fog_fade([400.0f32, 100.0f32], 350.0f32) == 0.25f32 && fog_fade([400.0f32, 100.0f32], 500.0f32) == 0.0f32
+}
+
+test "a view takes another hour's fog only when it looks another way" {
+    let fog = ShownFog {}
+    assert fog.is_due
+    fog.is_due = false
+    let without = fog.take([1], false)
+    assert !without && !fog.is_due
+    let first = fog.take([1, 2], true)
+    assert first && fog.is_due
+    fog.is_due = false
+    let same = fog.take([1, 2], true)
+    assert !same && !fog.is_due
+    let other = fog.take([1, 3], true)
+    let none = fog.take([], false)
+    assert other && none && fog.is_due && fog.bytes.is_empty()
+}
+
+test "the first kind of weather counts, and regions rise" {
+    let kinds: Vec<u32> = Vec.filled(3, NO_WEATHER)
+    mark_kind([0, 1, 0], 0, mut kinds)
+    mark_kind([1, 1, 0], 2, mut kinds)
+    assert kinds == [2u32, 0, NO_WEATHER]
+    let regions: Vec<(u32, u32)> = [(7u32, 1u32), (3u32, 2u32), (9u32, 0u32)]
+    put_in_order(mut regions)
+    assert regions == [(3u32, 2u32), (7u32, 1u32), (9u32, 0u32)]
+}
+
+priv fn some_display() -> record.tables.domains.weather.WeatherDisplay { record.tables.domains.weather.WeatherDisplay { width: 2, height: 2, refresh_interval: 500000, refresh_identity: 9, edges: [1, 2, 3, 4, 5, 6] } }
+
+test "each province gets its snow and mud, and one that the map does not have is told" {
+    let (provinces, known): (Vec<u32>, Vec<bool>) = (Vec.filled(4, 0u32), Vec.filled(4, false))
+    let laid = lay_snow([0, 3, 1], [0, 255, 7], [0, 2, 0], mut provinces, mut known)
+    assert laid == LaidSnow { snowed: 2, muddy: 1, beyond: .None }
+    assert provinces == [0u32, 7, 0, 255 | 2 << 8] && known == [true, true, false, true]
+    let beyond = lay_snow([9, 4, 2], [1, 1, 1], [0, 0, 0], mut provinces, mut known)
+    assert beyond.beyond == .Some(4)
+}
+
+test "the edge of a map of another size is refused" {
+    let edges: Vec<u32> = []
+    let is_laid = lay_edges(some_display(), [2, 2], 3, mut edges)
+    assert is_laid && edges == [1u32 | 4 << 8, 2 | 5 << 8, 3 | 6 << 8]
+    let (of_other_map, of_other_edge) = (lay_edges(some_display(), [2, 3], 4, mut edges), lay_edges(some_display(), [2, 2], 4, mut edges))
+    assert !of_other_map && !of_other_edge
+}
+
+test "the snow of an hour in words" {
+    let summary = SnowSummary { provinces: 13413, is_complete: true, with_snow: .Some(17), shown_snow: 4, shown_mud: 2 }
+    assert summary.line() == "13413 provinces, 17 with snow, 4 drawn snowed, 2 drawn muddy"
+    assert SnowSummary { missing_edges: 1919 }.line() == "0 provinces (incomplete), the snow as it lies not read, 0 drawn snowed, 0 drawn muddy, 1919 retained snow/mud edge cells unavailable"
+}
+
+test "a railway may end wherever one of the numbers says so" {
+    let marks: Vec<bool> = Vec.filled(3, false)
+    mark_set([0, -4, 0], -1, mut marks)
+    assert marks == [false, true, false]
+    mark_set([2, 0, 3], 1, mut marks)
+    assert marks == [false, true, true]
+}
+
+test "of the countries in one slot the lowest number is asked for nodes and the highest for its tag" {
+    let room = TrainRoom.nothing()
+    room.countries = [TrainCountry { number: 3, slot: 1, row: 8 }, TrainCountry { number: 5, slot: 1, row: 2 }, TrainCountry { number: 9, slot: 2, row: 0 }]
+    assert room.first_of(1) == .Some(3) && room.last_of(1) == .Some(TrainCountry { number: 5, slot: 1, row: 2 }) && room.first_of(7) is .None
+    assert room.slot_of(9) == .Some(2) && room.slot_of(4) is .None
+}
+
+test "who has a node with an end of its own in a province, also beyond the map" {
+    let room = TrainRoom.nothing()
+    room.ends.begin()
+    room.ends.add(2, 1)
+    room.ends.settle(4)
+    room.far.push((70000u32, 2u32))
+    assert room.ends_in(2, 1) && !room.ends_in(2, 2) && !room.ends_in(1, 1) && !room.ends_in(3, 1)
+    assert room.ends_in(70000, 2) && !room.ends_in(70000, 1)
+}
+
+test "the bytes of a sparse list lie at their places and end with the list" {
+    let out: Vec<u8> = []
+    lay_out(record.tables.domains.land.SparseBytes { len: 6, runs: [record.tables.domains.land.ByteRun { start: 1, bytes: [1, 2] }, record.tables.domains.land.ByteRun { start: 5, bytes: [7, 8] }] }, mut out)
+    assert out == [0u8, 1, 2, 0, 0, 7]
+}
+
+test "a reference to a country that nobody recorded is told" {
+    let (missing, refused, known): (record.rows.Recorded<Option<i32>>, record.rows.Recorded<Option<i32>>, record.rows.Recorded<Option<i32>>) = (.NotRecorded, .Value(.None), .Value(.Some(7)))
+    assert known_reference(missing, "it") == .Err("original tag reference of it not recorded")
+    assert known_reference(refused, "it") == .Err("original tag reference of it capture refused") && known_reference(known, "it") == .Ok(7)
+}
+
+test "nobody is a friend where the tables do not tell" {
+    let (known, unknown): (Result<Vec<u32>, str>, Result<Vec<u32>, str>) = (.Ok([4, 2]), .Err("Subjects"))
+    assert is_friend(known, 2) == .Some(true) && is_friend(known, 3) == .Some(false) && is_friend(unknown, 2) is .None
+}
+
+test "the last target with a building's scope says whether it is known" {
+    let (one, other) = (target_scope(4, 10, 1, 0), target_scope(4, 10, 3, 0))
+    let targets = [HiddenTarget { scope: one, ordinal: 2, is_seen: false }, HiddenTarget { scope: one, ordinal: 5, is_seen: true }, HiddenTarget { scope: other, ordinal: 1, is_seen: false }]
+    assert told_of(targets, one) == .Some(true) && told_of(targets, other) == .Some(false)
+    assert told_of(targets, target_scope(4, 11, 1, 0)) is .None && told_of([], one) is .None
+    assert is_bit_set([0, 2], 9) && !is_bit_set([0, 2], 8) && !is_bit_set([255], 8)
+}
+
+test "a floating harbour lies where the first one of the supplying country does" {
+    let laid = [LaidHarbour { country: 2, province: 30, ordinal: 7, lies_there: true }, LaidHarbour { country: 2, province: 30, ordinal: 3, lies_there: false }, LaidHarbour { country: 4, province: 30, ordinal: 1, lies_there: true }]
+    assert harbour_lies(.Some(2), .Some(1), true, laid, 30) == .Some(false) && harbour_lies(.Some(4), .Some(3), true, laid, 30) == .Some(true)
+    assert harbour_lies(.Some(4), .Some(3), true, laid, 31) == .Some(false)
+    // Without supply from a harbour nobody has to know which ones were laid.
+    assert harbour_lies(.Some(4), .Some(2), false, laid, 30) == .Some(false) && harbour_lies(.Some(0), .Some(1), false, laid, 30) == .Some(false)
+    assert harbour_lies(.Some(4), .Some(1), false, laid, 30) is .None && harbour_lies(.None, .Some(0), true, laid, 30) is .None && harbour_lies(.Some(4), .None, true, laid, 30) is .None
+}
+
+test "a word for a building is found again until the words are forgotten" {
+    let words = BuildingWords.nothing()
+    let first = words.add(12, BuildingWord { kind: 3, is_provincial: true, is_hidden: false, is_unnamed: false, rows: 0 }, "")
+    let second = words.add(77, BuildingWord { kind: NO_KIND, is_provincial: false, is_hidden: false, is_unnamed: true, rows: 0 }, "no such word")
+    assert first == 0 && second == 1 && words.places.held(77) == .Some(1) && words.reasons[1] == "no such word"
+    words.forget()
+    assert words.places.held(77) is .None && words.held.is_empty()
+}
