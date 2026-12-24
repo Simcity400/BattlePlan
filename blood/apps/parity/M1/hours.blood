@@ -483,7 +483,7 @@ priv fn cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: H
         let (best, pieces) = (std.u64.MAX, 0u64)
         for _ in 0..5 {
             let (before, begun) = (std.perf.heap_allocs(), sys.process.Native.thread_cycles())
-            let seen = try map.base.sight.Vision.read(if fog { frames.foggy } else { frames.clear }, index.links, slots, fog, viewer.clone(), .Ok(own.fog))
+            let seen = try map.base.sight.Vision.read(if fog { frames.foggy } else { frames.clear }, index.links, slots, fog, viewer, .Ok(own.fog))
             let took = sys.process.Native.thread_cycles() - begun
             pieces = std.perf.heap_allocs() - before
             if seen is .Ok(_) { best = std.num.min(best, took) }
