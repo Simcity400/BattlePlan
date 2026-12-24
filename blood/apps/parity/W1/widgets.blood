@@ -316,7 +316,7 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
     let f = cx.styles.frame
     let input = ""
     let meant: widget.core.Meant = .Nothing
-    let (was_inside, was_focused, was_keyed) = (s.p.at is .Some(_), s.p.is_focused, s.given.keyed)
+    let (was_inside, was_focused, was_keyed, was_hover) = (s.p.at is .Some(_), s.p.is_focused, s.given.keyed, s.given.hover)
     if what <= 2 {
         input = "move"
         meant = s.p.move_to(mut s.w, mut s.given, at)
@@ -351,8 +351,8 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
         // The Rust app still acts on a control that is gone from the sheet, as long as it remembers it; ours does not.
         if (is_there || !nodes.is_empty()) && (s.w.kept.sheet.hit_keys().contains(key) || !is_control(key)) { meant = s.p.activate(mut s.w, mut s.given, key, f) }
     }
-    // The Rust app builds again when the pointer or the ring comes or goes, also where nothing looks different then.
-    if was_inside != (s.p.at is .Some(_)) || was_focused != s.p.is_focused || was_keyed != s.given.keyed { s.w.is_due = true }
+    // The Rust app builds again when the pointer or the ring comes or goes, also where both are back before the next build.
+    if was_inside != (s.p.at is .Some(_)) || was_focused != s.p.is_focused || was_keyed != s.given.keyed || was_hover != s.given.hover { s.w.is_due = true }
     let said = obey_meant(mut s, input, meant)
     if said == "key" { said = if what == 3 { "leave" } else { "focus $on" } }
     if said == "key wheel" { said = "wheel" }

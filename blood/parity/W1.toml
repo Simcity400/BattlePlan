@@ -169,7 +169,17 @@ what = "widget.core: rows, bars, labels, cues, slots, rings and parts that move 
 [[case]]
 kind = "marks"
 part = "widgets"
-what = "widget.core: 700 whole widgets with a small body of their own through seven changes each: zoom, plates, growth, drawn views, feet, states, faults, held pictures, loading, pointer, presses, keys, focus and screen reader; every mark, spoken node and hover card after every frame; WIDGETS lines"
+what = "widget.core: 700 whole widgets with a small body of their own through seven changes each: zoom, plates, growth, drawn views, feet, states, faults, held pictures, loading, pointer, presses, keys, focus and screen reader; every mark, spoken node and hover card after every frame; 1,624,830 lines"
+
+[[allowed]]
+where = "widget.core: the keyboard's ring after a sheet with a fault"
+why = "The Rust app draws the header of a faulty sheet without the ring and keeps it until something in the header changes (widget-core/src/panel.rs, rebuild). Ours has the ring as soon as the sheet is right again. In the part widgets no widget with the keyboard has a faulty sheet."
+approved = false
+
+[[allowed]]
+where = "widget.core: a screen reader presses a control that is gone from the header"
+why = "The Rust app remembers what earlier sheets had and acts (widget-core/src/out.rs, claim and retain_targets), but only until it tidies up. Ours acts on what is there. The part widgets does not press what is gone."
+approved = false
 
 [[allowed]]
 where = "widget.core: the keyboard's ring on a widget whose light breathes because the campaign plays"
