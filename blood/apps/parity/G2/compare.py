@@ -6,6 +6,7 @@ their data folders there, so neither touches the user's. The updater hears only 
   cases   command lines, requests, answers, refusals and JSON, drawn from the Rust app's contract (inputs.py)
   whole   the contract itself, all help, the tools of MCP; and the contract against crates/app-agent/schema-v3.json
   update  versions, feeds, signatures and the chosen channel (inputs_update.py)
+  crypto  signatures and hashes against libsodium (crypto.py); needs a C compiler and libsodium's archive, in WORK or from its address
   talk    MCP, the channel between processes with each program serving the other, session folders (talk.py)
   feed    the updater at work, setup's folder, the pipe that setup asks (feed.py)
   ends    a session that ends and the window while the app closes (ends.py)
@@ -20,7 +21,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 CONTRACT = HERE.parents[3] / "crates" / "app-agent" / "schema-v3.json"
-PARTS = ("cases", "whole", "update", "talk", "feed", "ends")
+PARTS = ("cases", "whole", "update", "crypto", "talk", "feed", "ends")
 words = [word for word in sys.argv[1:] if word != "--all"]
 rust, blood, work = (Path(word).resolve() for word in words[:3])
 parts = words[3:] or PARTS
@@ -65,6 +66,10 @@ for part in parts:
     elif part == "whole":
         bad = lines(part)
         bad = contract() or bad
+    elif part == "crypto":
+        rfc = work / "rfc8032.txt"
+        bad = (run(sys.executable, HERE / "crypto.py", "lay", work / part, "--from", work, *(["--rfc", rfc] if rfc.is_file() else [])) or run(blood, "crypto", work / part / "crypto.txt", work / part / "crypto.blood")
+               or run(sys.executable, HERE / "crypto.py", "compare", work / part))
     elif part == "ends":
         bad = os.name == "nt" and run(sys.executable, HERE / "ends.py", rust, blood)
     else:

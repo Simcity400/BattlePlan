@@ -59,7 +59,7 @@ pub shareable service Updates {
 }
 
 /// Everything that the updater needs from outside.
-pub bundle Outside = { Host, window.download.Http, window.download.Curl, window.win32.Win32, update.verify.Sodium, update.control.Pipes, sys.errors.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+pub bundle Outside = { Host, window.download.Http, window.download.Curl, window.win32.Win32, update.control.Pipes, sys.errors.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
 
 priv const SECOND: u64 = 1_000_000_000
 priv const FIRST_CHECK: u64 = 15 * SECOND
@@ -96,7 +96,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     }
     fn download() -> State fails { Refused } {
         gate.acquire(1)
-        let begun = begin(inner, sent) { mut inner => begin_download(setup, mut inner, asked) }
+        let begun = tried(sent, inner.with { mut inner => begin_download(setup, mut inner, asked) })
         gate.release(1)
         let done = try download_now(setup, inner, sent, begun?)
         wake.release(1)
@@ -104,7 +104,7 @@ pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
     }
     fn install() fails { Refused } {
         gate.acquire(1)
-        let begun = begin(inner, sent) { mut inner => begin_install(setup, mut inner, asked) }
+        let begun = tried(sent, inner.with { mut inner => begin_install(setup, mut inner, asked) })
         gate.release(1)
         let done = try install_now(setup, inner, sent, begun?)
         wake.release(1)
@@ -190,14 +190,12 @@ priv fn unavailable(inner: Inner) -> Option<Refused> {
     .None
 }
 
-/// Begins something, unless nothing may begin now, and tells the app what came of it.
-priv fn begin<T>(inner: Mutex<Inner>, sent: Mutex<u64>, start: |mut Inner| -> Result<T, Refused>) -> Result<T, Refused> needs { Host } {
-    let (begun, news): (Result<T, Refused>, Option<State>) = inner.with { mut inner =>
-        if unavailable(inner) is .Some(refused) { (Result<T, Refused>.Err(refused), Option<State>.None) } else {
-            let begun = start(mut inner)
-            (begun, Option<State>.Some(snapshot(mut inner)))
-        }
-    }
+/// What came of beginning something, and the state after it. There is no news where nothing could begin.
+priv struct Tried<T> { begun: Result<T, Refused>, news: Option<State> }
+
+/// Tells the app the news.
+priv fn tried<T>(sent: Mutex<u64>, move tried: Tried<T>) -> Result<T, Refused> needs { Host } {
+    let Tried { begun, news } = move tried
     if news is .Some(state) { emit(sent, state) }
     begun
 }
@@ -218,8 +216,13 @@ priv fn forget_offer(mut inner: Inner) {
 /// What a check asks for.
 priv struct Question { saved: Result<Option<Channel>, Unsaved>, channel: Channel }
 
+priv fn begin_check(setup: Setup, mut inner: Inner) -> Tried<Option<Question>> needs { std.sys.Fs, sys.errors.Native } {
+    if unavailable(inner) is .Some(refused) { return Tried { begun: .Err(refused), news: .None } }
+    let begun: Result<Option<Question>, Refused> = .Ok(what_to_check(setup, mut inner))
+    Tried { begun, news: .Some(snapshot(mut inner)) }
+}
 /// `.None`: a version waits to be installed, and nothing needs asking.
-priv fn begin_check(setup: Setup, mut inner: Inner) -> Result<Option<Question>, Refused> needs { std.sys.Fs, sys.errors.Native } {
+priv fn what_to_check(setup: Setup, mut inner: Inner) -> Option<Question> needs { std.sys.Fs, sys.errors.Native } {
     inner.busy = true
     inner.checking = true
     let saved = try load_channel(setup.data_dir)
@@ -227,13 +230,13 @@ priv fn begin_check(setup: Setup, mut inner: Inner) -> Result<Option<Question>, 
     if channel != inner.state.channel {
         inner.state.channel = channel
         forget_offer(mut inner)
-    } else if inner.package.is_some() && saved.is_ok() { return .Ok(.None) }
+    } else if inner.package.is_some() && saved.is_ok() { return .None }
     if inner.update.is_none() {
         inner.state.status = .Checking
         inner.state.error_context = .None
         inner.state.message = .None
     }
-    .Ok(.Some(Question { saved, channel }))
+    .Some(Question { saved, channel })
 }
 
 /// Where a channel's feed lies.
@@ -261,7 +264,7 @@ priv fn offer(setup: Setup, question: Question) -> Option<update.feed.Release> n
 }
 
 priv fn check_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>) -> State needs { Outside } fails { Refused } {
-    let begun = begin(inner, sent) { mut inner => begin_check(setup, mut inner) }
+    let begun = tried(sent, inner.with { mut inner => begin_check(setup, mut inner) })
     let .Some(question) = begun? else { return finish(inner, sent) }
     let channel = question.channel
     let found = try offer(setup, question)
@@ -347,7 +350,12 @@ priv fn reconcile_channel(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -
 /// What is fetched, and whether it is only shown how to do it by hand.
 priv struct Fetch { update: update.feed.Release, manual: bool }
 
-priv fn begin_download(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Fetch, Refused> needs { std.sys.Fs, sys.errors.Native } {
+priv fn begin_download(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Tried<Fetch> needs { std.sys.Fs, sys.errors.Native } {
+    if unavailable(inner) is .Some(refused) { return Tried { begun: .Err(refused), news: .None } }
+    let begun = what_to_fetch(setup, mut inner, asked)
+    Tried { begun, news: .Some(snapshot(mut inner)) }
+}
+priv fn what_to_fetch(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Fetch, Refused> needs { std.sys.Fs, sys.errors.Native } {
     if reconcile_channel(setup, mut inner, asked) is .Some(refused) { return .Err(refused) }
     let waiting = if inner.package.is_some() { Option<update.feed.Release>.None } else { inner.update.clone() }
     let .Some(update) = waiting else { return .Err(Refused { why: "No update is waiting to be downloaded." }) }
@@ -416,7 +424,12 @@ priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, received: u64, total: u64) n
 
 priv struct Ready { package: Vec<u8>, release: update.feed.Release }
 
-priv fn begin_install(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Ready, Refused> needs { std.sys.Fs, sys.errors.Native } {
+priv fn begin_install(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Tried<Ready> needs { std.sys.Fs, sys.errors.Native } {
+    if unavailable(inner) is .Some(refused) { return Tried { begun: .Err(refused), news: .None } }
+    let begun = what_to_install(setup, mut inner, asked)
+    Tried { begun, news: .Some(snapshot(mut inner)) }
+}
+priv fn what_to_install(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Ready, Refused> needs { std.sys.Fs, sys.errors.Native } {
     if reconcile_channel(setup, mut inner, asked) is .Some(refused) { return .Err(refused) }
     let .Some(package) = inner.package.clone() else { return .Err(Refused { why: "No update has been downloaded." }) }
     let .Some(release) = inner.update.clone() else { return .Err(Refused { why: "No verified update is waiting to be installed." }) }
@@ -448,7 +461,7 @@ priv fn install_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, ready: 
     }
 }
 /// Checks the package once more, for it has lain in memory, and gives it to the host.
-priv fn hand_over(setup: Setup, ready: Ready) needs { Host, update.verify.Sodium } fails { Refused } {
+priv fn hand_over(setup: Setup, ready: Ready) needs { Host } fails { Refused } {
     let offered = ready.release.version.clone()
     let version = update.version.Version.parse(offered) catch { update.version.Unversioned { why } => fail Refused { why: "Update $offered isn’t a valid version: $why" } }
     let kind = setup.target.package(setup.made)?

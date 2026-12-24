@@ -5,7 +5,7 @@ priv fn record(id: str, run: u64) -> Record {
 }
 
 priv fn held_again(folder: str) -> bool needs { std.sys.Fs } {
-    let second = hold(folder) catch { _ => return false }
+    let second = hold(folder) catch { std.sys.IoError { .. } => return false }
     let .Some(second) = move second else { return false }
     second.release()
     true

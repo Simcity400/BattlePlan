@@ -6,7 +6,7 @@ from pathlib import Path
 import random
 import sys
 
-from signing import L, Key, b64, wrapped
+from signing import L, Key, b64, number, packed, wrapped
 
 draw = random.Random(20261225)
 cases = []
@@ -151,6 +151,19 @@ for _ in range(200):
     verify(good, DATA[:at] + bytes([DATA[at] ^ 1 << draw.randrange(8)]) + DATA[at + 1:])
 verify(good, DATA[:-1])
 verify(good, DATA + b"\0")
+
+
+class Careless(Key):
+    """Signs with the random number 0, which gives the secret key away and is a right signature all the same."""
+
+    def sign(self, message):
+        point = packed((0, 1, 1, 0))
+        return point + (number(point, self.public, message) % L * self.a % L).to_bytes(32, "little")
+
+
+careless = Careless(b"careless")
+verify(careless.signed(DATA, VERSION), held=careless)
+verify(careless.signed(DATA, VERSION), DATA + b"x", held=careless)
 for text in ("", "=", "====", "A", "AA", "AAA", "AAAA", "AA==", "AAA=", "AB==", "AAB=", "A===", "AA=A", "AAAA====", "AAAA=", "AA==AAAA", "+/+/", "-_-_", "AAAA\n", " AAAA", "é===", "Zm9v", "Zm8=", "Zg==", "Zh==", "Zm9="):
     add("base64", text=text)
 for _ in range(500):

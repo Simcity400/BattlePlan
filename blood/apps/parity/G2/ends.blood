@@ -50,12 +50,13 @@ fn end_session(title: str) needs { window.win32.Win32, update.session.Callbacks,
     let _ = Mutex.into_inner(move asked)
     say("closed")
 }
-fn hear(told: std.sync.Channel<update.session.Told>, asked: Mutex<Vec<u64>>) needs { std.sys.Stdio } {
+fn hear(told: std.sync.Channel<update.session.Told>, asked: Mutex<Vec<u64>>) needs { sys.errors.Native, std.sys.Stdio } {
     loop {
         match (try told.recv()) {
             .Ok(.Drafts { query }) => say("drafts ${asked.with { mut asked => asked.push(query); asked.len() }}")
             .Ok(.Retired) => say("retired")
             .Ok(.Ends) => say("ends")
+            .Ok(.Untold { code }) => std.sys.Stdio.eprintln(update.session.untold(code))
             .Err(_) => { return }
         }
     }

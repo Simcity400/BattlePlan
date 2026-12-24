@@ -28,7 +28,7 @@ pub shareable extern service Native {
 pub shareable extern service Callbacks { @c_symbol("update_saving") fn procedure() -> std.ffi.CFn<u64> }
 
 /// All of that. `main` provides it.
-pub bundle System = { Native, Callbacks, window.win32.Win32, sys.errors.Native, std.sys.Stdio }
+pub bundle System = { Native, Callbacks, window.win32.Win32, sys.errors.Native }
 
 /// Work shorter than this is not worth a window, in nanoseconds.
 priv const UNSEEN: u64 = 300_000_000
@@ -39,7 +39,7 @@ priv const WIDTH: i32 = 420
 priv const HEIGHT: i32 = 130
 
 /// Runs work, and shows the window if it takes longer than a moment.
-pub fn shown_if_slow<T>(title: str, text: str, work: () -> T from { work }) -> T needs { System, std.tasks.Tasks } {
+pub fn shown_if_slow<T>(title: str, text: str, work: () -> T from { work }) -> T needs { System, std.tasks.Tasks, std.sys.Stdio } {
     let done = std.sync.WaitFlag.new()
     let result = scope {
         let watching = fork { if !done.wait_timeout(UNSEEN) { while_shown(title, text) { _ => let _ = done.wait_timeout(0xffff_ffff_ffff) } } }
@@ -53,7 +53,7 @@ pub fn shown_if_slow<T>(title: str, text: str, work: () -> T from { work }) -> T
 }
 
 /// Waits until everything is done, with the window if that takes longer than a moment or if there is something to tell.
-pub fn wait_until_empty(title: str, notices: [str]) needs { Work, System, std.tasks.Tasks, std.sys.Clock } {
+pub fn wait_until_empty(title: str, notices: [str]) needs { Work, System, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
     if notices.is_empty() && Work.is_done_within(UNSEEN) { return }
     let shown = std.sys.Clock.now()
     while_shown(title, lines(notices)) { saving =>
@@ -81,7 +81,7 @@ pub fn Saving.say(saving: Saving, text: str) needs { Native } {
 }
 
 /// Opens the window, runs the work and closes the window again. A window that Windows refuses does not keep the work.
-pub fn while_shown<T>(title: str, text: str, work: Saving -> T from { work }) -> T needs { System, std.tasks.Tasks } {
+pub fn while_shown<T>(title: str, text: str, work: Saving -> T from { work }) -> T needs { System, std.tasks.Tasks, std.sys.Stdio } {
     let (saving, opened) = (Saving { line: Atomic.new(0u64), window: Atomic.new(0u64) }, std.sync.WaitFlag.new())
     let result = scope {
         // A window belongs to the thread that makes it, and that thread has to take its messages.
@@ -97,7 +97,7 @@ pub fn while_shown<T>(title: str, text: str, work: Saving -> T from { work }) ->
     result
 }
 
-priv fn show(title: str, text: str, saving: Saving, opened: std.sync.WaitFlag) needs { System } {
+priv fn show(title: str, text: str, saving: Saving, opened: std.sync.WaitFlag) needs { System, std.sys.Stdio } {
     if std.os.target() is .Windows {
         let instance = window.win32.Win32.module(.None)
         let name = window.win32.wide("BattlePlanSaving")

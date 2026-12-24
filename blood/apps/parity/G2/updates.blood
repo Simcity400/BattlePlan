@@ -3,8 +3,9 @@ namespace parity_g2
 
 const MADE: update.Made = update.Made { version: "0.1.1-nightly.20261220.5000", releases: .None, min_native: "0.1.1-nightly.20261202.0" }
 
-/// Reads its orders from files in the folder that `G2_FOLDER` names, and says what it is asked.
-layer Told: update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+/// Reads its orders from files in the folder where the program was started, and says what it is asked. `exact`: with the number of
+/// each state. Every percent of a download is a state, and how many there are depends on how the bytes come in.
+layer Told(exact: bool): update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let last: Mutex<Last> = Mutex.new<Last>(nothing_yet())
 
     fn install_blocked() -> Option<str> { order("blocked") }
@@ -24,7 +25,7 @@ layer Told: update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
         order("warning")
     }
     fn publish(state: update.State) {
-        let line = shown_state(state)
+        let line = shown_state(state, exact)
         let news = last.with { mut last =>
             assert state.revision > last.revision
             last.revision = state.revision
@@ -43,26 +44,25 @@ fn order(name: str) -> Option<str> needs { std.sys.Fs } {
     text
 }
 
-fn shown_state(state: update.State) -> str {
+fn shown_state(state: update.State, exact: bool) -> str {
     let value = game.json.read(std.bytes.of_str(std.json.encode(state))) ?? .Null
-    // Each percent of a download is a revision, and how many are seen depends on how the bytes come in.
-    if std.os.args().any({ word => word == "download" }) { let _ = game.json.put(mut value, "revision", .Null) }
+    if !exact { let _ = game.json.put(mut value, "revision", .Null) }
     let _ = game.json.put(mut value, "checkedAt", yes(state.checked_at.is_some()))
     let _ = game.json.put(mut value, "downloadPercent", yes(state.download_percent.is_some()))
     sys.json.text(value)
 }
 fn said(answer: Result<str, str>) -> str { match answer { .Ok(text) => "Ok(${game.text.quoted(text)})", .Err(why) => "Err(${game.text.quoted(why)})" } }
-fn of_state(answer: Result<update.State, update.Refused>) -> str { match answer { .Ok(state) => said(.Ok(shown_state(state))), .Err(update.Refused { why }) => said(.Err(why.clone())) } }
+fn of_state(answer: Result<update.State, update.Refused>, exact: bool) -> str { match answer { .Ok(state) => said(.Ok(shown_state(state, exact))), .Err(update.Refused { why }) => said(.Err(why.clone())) } }
 
-fn run_updates(steps: Vec<str>) needs { update.Updates, std.sys.Fs, std.sys.Stdio } {
-    say("begins ${shown_state(update.Updates.state())}")
+fn run_updates(steps: Vec<str>, exact: bool) needs { update.Updates, std.sys.Fs, std.sys.Stdio } {
+    say("begins ${shown_state(update.Updates.state(), exact)}")
     for step in steps {
         let words = step.split(" ")
         let answer = match words[0] {
-            "check" => of_state(try update.Updates.check())
-            "download" => of_state(try update.Updates.download())
+            "check" => of_state(try update.Updates.check(), exact)
+            "download" => of_state(try update.Updates.download(), exact)
             "install" => match (try update.Updates.install()) { .Ok(_) => said(.Ok("installed")), .Err(update.Refused { why }) => said(.Err(why.clone())) }
-            "channel" => of_state(try update.Updates.set_channel(if words[1] == "nightly" { .Nightly } else { .Stable }))
+            "channel" => of_state(try update.Updates.set_channel(if words[1] == "nightly" { .Nightly } else { .Stable }), exact)
             "file" => {
                 if words.len() > 2 {
                     let text = std.text.join(words.slice(2, words.len()), " ")
@@ -70,7 +70,7 @@ fn run_updates(steps: Vec<str>) needs { update.Updates, std.sys.Fs, std.sys.Stdi
                     said(.Ok("written"))
                 } else { let _ = try std.sys.Fs.remove(words[1]); said(.Ok("gone")) }
             }
-            _ => said(.Ok(shown_state(update.Updates.state())))
+            _ => said(.Ok(shown_state(update.Updates.state(), exact)))
         }
         say("$step: $answer")
     }

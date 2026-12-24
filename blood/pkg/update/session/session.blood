@@ -20,7 +20,10 @@ pub enum Told {
     /// The session ends. Take nothing new, save what there is, then `Done.set`: until then Windows waits, and so does the
     /// window's thread.
     Ends
+    /// Windows wasn't told why the session waits. `untold` says it in words, for the log.
+    Untold { code: u32 }
 }
+pub fn untold(code: u32) -> str needs { sys.errors.Native } { "Windows wasn’t told why the session waits: ${sys.errors.text(code)}" }
 
 @derive(Copy, Eq)
 pub enum Drafts { Clean, Unsaved, Unknown }
@@ -113,7 +116,7 @@ pub fn Follower.release(move follower: Follower) {
 
 @c_fn("update_followed")
 pub fn followed(at: u64, message: u32, wide: u64, long: i64, id: u64, held: u64) -> i64 {
-    provide { window.win32.Win32, Native, Callbacks, sys.errors.Native, std.sys.Stdio } {
+    provide { window.win32.Win32, Native, Callbacks } {
         if message == QUERY_END || message == DRAFTS || message == END {
             let done = take_in(held, at, message, wide, long)
             if done is .Some(done) {
@@ -130,7 +133,7 @@ pub fn followed(at: u64, message: u32, wide: u64, long: i64, id: u64, held: u64)
 }
 
 /// Hears a message. `.Some`: the session ends, and the thread has to wait.
-priv fn take_in(held: u64, at: u64, message: u32, wide: u64, long: i64) -> Option<Done> needs { Native, sys.errors.Native, std.sys.Stdio } {
+priv fn take_in(held: u64, at: u64, message: u32, wide: u64, long: i64) -> Option<Done> needs { Native } {
     let .Claimed { value: follow } = std.hot.try_box_claim<Follow>(held) else { return .None }
     hear(mut follow, at, message, wide, long)
     let (waits, done) = (follow.waits, follow.done)
@@ -138,18 +141,18 @@ priv fn take_in(held: u64, at: u64, message: u32, wide: u64, long: i64) -> Optio
     std.hot.box_put(held, move follow)
     if waits { .Some(done) } else { .None }
 }
-priv fn hear(mut follow: Follow, at: u64, message: u32, wide: u64, long: i64) needs { Native, sys.errors.Native, std.sys.Stdio } {
+priv fn hear(mut follow: Follow, at: u64, message: u32, wide: u64, long: i64) needs { Native } {
     let saving = follow.saving.with_mutex { mut held => held.clone() }
     if message == QUERY_END {
         follow.query += 1
-        if saving != "" { block(at, saving) }
+        if saving != "" { block(follow.told, at, saving) }
         let _ = follow.told.send(.Drafts { query: follow.query })
         return
     }
     if message == DRAFTS {
         if wide != follow.query { return }
         let drafts = if long == 1 { UNSAVED } else if long == 2 { UNCHECKED } else { "" }
-        if saving == "" && drafts == "" { unblock(at) } else { block(at, reason(saving, drafts)) }
+        if saving == "" && drafts == "" { unblock(at) } else { block(follow.told, at, reason(saving, drafts)) }
         return
     }
     follow.query += 1
@@ -162,8 +165,8 @@ priv fn hear(mut follow: Follow, at: u64, message: u32, wide: u64, long: i64) ne
 /// Both reasons as one text.
 pub fn reason(saving: str, drafts: str) -> str { if saving != "" && drafts != "" { "$saving $drafts." } else { "$saving$drafts" } }
 
-priv fn block(at: u64, why: str) needs { Native, sys.errors.Native, std.sys.Stdio } {
-    if std.os.target() is .Windows && Native.block(at, window.win32.wide(why)) == 0 { std.sys.Stdio.eprintln("Windows wasn’t told why the session waits: ${sys.errors.text(Native.last_error())}") }
+priv fn block(told: std.sync.Sink<Told>, at: u64, why: str) needs { Native } {
+    if std.os.target() is .Windows && Native.block(at, window.win32.wide(why)) == 0 { let _ = told.send(.Untold { code: Native.last_error() }) }
 }
 priv fn unblock(at: u64) needs { Native } { if std.os.target() is .Windows { let _ = Native.unblock(at) } }
 

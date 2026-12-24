@@ -9,22 +9,24 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
             "cases" => cases(word[1], word[2])?
             "whole" => whole(word[1])?
             "place" => place()
-            "update" => provide { update.verify.Sodium } { update_cases(word[1], word[2])? }
+            "update" => update_cases(word[1], word[2])?
+            "crypto" => crypto_cases(word[1], word[2])?
             "updates" => {
                 let source = MADE.source()
                 say("disabled ${if MADE.build(source).disabled() is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }}")
                 let steps = words.slice(2, words.len())
-                provide { update.verify.Sodium, update.control.Pipes, update.install.Shell, window.win32.Win32, window.Downloads, Told } {
+                let exact = !steps.any({ step => step == "download" })
+                provide { update.control.Pipes, update.install.Shell, window.win32.Win32, window.Downloads, Told(exact) } {
                     let setup = update.Setup {
                         role: .Dashboard, made: MADE, source, data_dir: word[1].clone(), ways: window.download.Ways.from_env(), target: update.install.Target.current(word[1]), ask_other_app: false
                         saved: try update.load_channel(word[1])
                     }
-                    provide { update.Updates.Live(move setup) } { run_updates(steps) }
+                    provide { update.Updates.Live(move setup) } { run_updates(steps, exact) }
                 }
             }
             "texts" => update_texts()
             "stage" => provide { update.install.Shell } { stage(word[2], word[3]) }
-            "control" => provide { update.control.Pipes, Told } { control(word[1]) }
+            "control" => provide { update.control.Pipes, Told(true) } { control(word[1]) }
             "query" => provide { update.control.Pipes } { say(if update.control.ask(word[1], "The app") is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }) }
             "session" => provide { window.win32.Win32, update.session.Callbacks, update.session.Native, update.saving.Native } { end_session(word[1]) }
             "saving" => provide { update.saving.System, Ordered } { provide { Working } { close_slowly(word[1], word[2], words.slice(3, words.len())) } }

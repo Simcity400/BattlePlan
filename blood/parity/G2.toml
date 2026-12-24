@@ -20,7 +20,7 @@ what = "the contract, every help text, every tool of MCP, every command's entry 
 [[case]]
 kind = "vectors"
 part = "update"
-what = "versions, their order, feeds right, broken and cut at every byte, signatures right, forged and with single bits changed, the chosen channel"
+what = "versions, their order, feeds right, broken and cut at every byte, signatures right, forged, careless and with single bits changed, the chosen channel"
 
 [[case]]
 kind = "run"
@@ -41,6 +41,11 @@ what = "what a window answers when Windows ends the session, and the window whil
 where = "update.download: what follows `couldn’t be reached: `, `couldn’t start: ` and `was cut off: `"
 why = "these are the words of the network library, which is ureq in the Rust app and WinHTTP or libcurl here. feed.py leaves them out."
 
+[[case]]
+kind = "vectors"
+part = "crypto"
+what = "Blood's own Ed25519, BLAKE2b and SHA-256 against libsodium 1.0.20: the vectors of RFC 8032, right signatures over 314 lengths, every bit of a signature, a key and a message changed, points and numbers at every edge, points of small order"
+
 [[allowed]]
-where = "update.verify: keys and signatures that no honest signer makes"
-why = "libsodium also refuses points of small order and points that are not written the one right way, where the check of the crate minisign-verify only refuses the neutral point. No case shows it: the app has one key of its own, and it is none of these."
+where = "update.verify: a key with a part of small order"
+why = "std.crypto refuses such keys, where libsodium and the Rust app take one of their signatures now and then. Nobody makes such a key by accident, and the app's own key is none: its order was worked out."

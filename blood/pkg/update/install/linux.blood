@@ -42,7 +42,7 @@ pub fn Image.at(path: str) -> Image needs { std.os.Libc, std.sys.Fs, sys.errors.
 }
 /// Its first 20 bytes, or none of them.
 priv fn first_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
-    let file = std.sys.Fs.open(path, .Read) catch { _ => return [] }
+    let .Ok(file) = move (try std.sys.Fs.open(path, .Read)) else { return [] }
     let bytes = std.sys.Fs.read_exact_at(file, 0, 20) ?? []
     std.sys.Fs.close_quiet(move file)
     bytes
