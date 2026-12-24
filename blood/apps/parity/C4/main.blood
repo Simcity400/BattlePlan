@@ -7,7 +7,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: save INPUT OUT | edits INPUT EDITS OUT | content GAME USER CACHE NAMES OUT TABLES | further GAME USER CACHE SAVE OUT TABLES")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
         try {
             match args[0] {
                 "save" => whole(args[1], args[2])?

@@ -78,7 +78,7 @@ made_last = { include = made_child initial_trait = { delete_included_values = { 
 made_orphan = { include = nowhere delete_included_values = { initial_trait } }"#
 priv fn bonus_list(own: content.military.mio_traits.TraitName) -> str { std.text.join(["${bonus.name}=${bonus.value}" for bonus in own.bonuses], " ") }
 test "trees of traits: what one organisation takes over from another" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [("common/military_industrial_organization/organizations/a.txt", TREES), ("common/military_industrial_organization/organizations/b.txt", "Made_Base = { icon = GFX_later }")])?
@@ -118,7 +118,7 @@ test "trees of traits: what one organisation takes over from another" {
 }
 
 test "operations, their tokens and phases: the first definition of a name counts" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [
@@ -148,7 +148,7 @@ test "operations, their tokens and phases: the first definition of a name counts
 }
 
 test "traits of country leaders by name and by number" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [
@@ -173,7 +173,7 @@ test "traits of country leaders by name and by number" {
 }
 
 test "traits of scientists: an empty name is none" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [("common/scientist_traits/a.txt", "made_trait = { name = \"\" modifier = { made_mod = 1 } } named = { name = N } NAMED = { name = AGAIN }"), ("common/scientist_traits/b.txt", "cut = { name = C available = { made_unread = { a = 1 } } }"), ("common/scientist_traits/c.txt", "late = { }")])?
@@ -185,7 +185,7 @@ test "traits of scientists: an empty name is none" {
 }
 
 test "medals are looked up by their place and their name together" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.join("whole")?, [("common/unit_medals/a.txt", "unit_medals = { made_medal = { icon = GFX_m frame = 3 unit_modifiers = { made_mod = 1 } leader_modifiers = { other_mod = 2 } officer_xp = 5 one_time_effect = { give_points = 1 } } second = { frame = x } }")])?
@@ -207,7 +207,7 @@ test "groups that share technology have an id" {
     assert groups.len() == 2 && groups[0].token == "Made_Group" && groups[0].name == "N" && notes.is_empty()
     let nameless = try content.military.technology_sharing.parse(words, "technology_sharing_group = { name = N }", names)
     assert nameless is .Err(failure) && failure.why == "technology-sharing group has no representable id (count: 1)"
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [("common/technology_sharing/a.txt", "technology_sharing_group = { id = Made_Group name = N }"), ("common/technology_sharing/b.txt", "technology_sharing_group = { id = made_group name = LATER }")])?
@@ -222,7 +222,7 @@ priv const PROJECTS: str = r#"Made_Project = { specialization = made_field icon 
 second_project = { complexity = constant:made_ranges.hard } third_project = { complexity = { min = 5 max = 2 } complexity = { max = 9 } } fourth_project = { complexity = { min = 0 max = 0 } }"#
 priv const REWARDS: str = "common_reward = { narrative = { name = N desc = D } option = { token = first_option narrative = { desc = FIRST } iteration_output = { country_effects = { give_points = 1 } scientist_effects = { give_points = 2 } } } option = { token = second_option } }"
 test "special projects: rewards, times and how hard they are" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [
@@ -264,7 +264,7 @@ test "the game lists its fields of research as they lie in its table" {
 priv const FOLDERS: str = "Land_Folder = { name = MADE_LAND tab_gfx = GFX_land } air_folder = { name = { localization_key = X } } sea_folder = { name = a|b } plain = { name = PLAIN }"
 priv const GRAND: str = "made_grand = { folder = Land_Folder name = GRAND icon = GFX_g xp_type = army xp_cost = 50 enable_tactic = own_tactic made_mod = 1 Made_Crew = { made_speed = 1 } tracks = { nowhere_track made_track } milestones = { { required_progress = 0.5 enable_tactic = first_tactic other_mod = 1 } { } } available = { always = yes } }"
 test "doctrines: folders, tracks, milestones and rewards" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), [
@@ -314,7 +314,7 @@ priv fn made_technologies(more: [(str, str)]) -> Vec<(str, str)> {
     files
 }
 test "technologies: their places, folders and the equipment they stand for" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), made_technologies([("common/technologies/b.txt", "technologies = { cut = { allow = { made_unread = { a = 1 } } } }"), ("common/technologies/c.txt", "technologies = { bent = { folder = { name = x position = { 1 2 3 } } } }"), ("common/technologies/d.txt", "technologies = { last = { } }")]))?
@@ -342,7 +342,7 @@ test "technologies: their places, folders and the equipment they stand for" {
     }
 }
 test "what a technology gives" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.path(), made_technologies([("common/technologies/b.txt", "technologies = { odd = { on_research_complete = { limit = { has_war = yes } give_points = 1 } } }")]))?
@@ -366,7 +366,7 @@ test "what a technology gives" {
 }
 
 test "which technology allows a piece of equipment" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = content.politics.made_game(folder.join("whole")?, made_technologies([]))?

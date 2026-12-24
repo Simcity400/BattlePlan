@@ -27,7 +27,7 @@ pub struct Range {
 }
 
 /// The rules a range may set, from the game's program.
-pub fn rules(tables: exe.auxiliary.AuxiliaryTables) -> Vec<exe.auxiliary.Rule> fails { content.Refused } {
+pub fn rules(tables: exe.auxiliary.Tables) -> Vec<exe.auxiliary.Rule> fails { content.Refused } {
     let rules = tables.rules.get_view() catch { withheld => fail content.script.refused(withheld) }
     rules.to_owned()
 }

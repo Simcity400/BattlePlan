@@ -2,7 +2,7 @@
 namespace content.politics
 
 test "levels of autonomy stand from the least free on" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.join("whole")?, [
@@ -89,7 +89,7 @@ priv const DECISIONS: str = r#"made_category = {
 made_balance_category = { third_decision = { } }
 unknown_category = { lost = { } }"#
 test "decisions stand in categories that are defined, each once" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let files: Vec<(str, str)> = [("common/decisions/categories/made.txt", CATEGORIES), ("common/decisions/a.txt", DECISIONS), ("common/bop/made.txt", "made_balance = { decision_category = Made_Balance_Category }")]
@@ -128,7 +128,7 @@ test "decisions stand in categories that are defined, each once" {
 }
 
 test "a dynamic modifier keeps what the game knows and names the rest" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let whole = made_game(folder.join("whole")?, [("common/dynamic_modifiers/a.txt", "made_dynamic = { icon = GFX_made enable = { always = yes } remove_trigger = { always = no } fixed_bonus = 0.5 made_mod = my_variable attacker_modifier = yes } odd_dynamic = { nothing = 0.1 other_mod = 2 }"), ("common/dynamic_modifiers/b.txt", "odd_dynamic = { nothing = 0.1 fixed_bonus = 3 }")])?
@@ -157,7 +157,7 @@ test "a dynamic modifier keeps what the game knows and names the rest" {
 
 priv const TEMPLATES: str = "made_template = { name = made_name icon = GFX_first icon = GFX_second goals = { made_goal inner_goal = { category = long_term } } } other_template = { name = { localization_key = MADE_KEY WHO = who_key COUNT = token:always } goals = { inner_goal = { } } }"
 test "goals of factions, their own files first and then the templates" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/factions/templates/made.txt", TEMPLATES), ("common/factions/goals/made.txt", "Made_Goal = { name = goal_name category = Short_Term group = made_group allowed = { always = yes } allowed = { has_war = no } ratio_progress = { total_amount = 5 min = 1 total_amount = 6 progress_sections = { one = { min = 1 } } } complete_effect = { give_points = 1 } is_manifest = yes auto_complete = maybe } odd_goal = { category = never }")])?
@@ -183,7 +183,7 @@ test "goals of factions, their own files first and then the templates" {
 }
 
 test "upgrades of a faction and the group that names them" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/factions/member_upgrades/made.txt", "up_one = { name = UP_ONE bonus = 0.1 upgrade_cost = 5 } up_two = { bonus = 0.2 } up_five = { }"), ("common/factions/member_upgrades/member_groups/made.txt", "made_group = { name = GROUP upgrade_type = made_type upgrades = { up_two up_three = { bonus = 1 } } } second_group = { upgrades = { up_one up_four = { } } } third_group = { upgrades = { up_one = { } } } nameless = { upgrade_type = made_type upgrades = { up_five } }")])?
@@ -198,7 +198,7 @@ test "upgrades of a faction and the group that names them" {
 }
 
 test "laws of occupation: the picture's frame, and what suppression changes" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let files: Vec<(str, str)> = [("common/occupation_laws/a.txt", "made_law = { icon = GFX_strip:3 tooltip = made_tip visible = { always = yes } state_modifier = { fixed_bonus = 1 } suppressed_state_modifier = { } } second_law = { icon = 5 } third_law = { }"), ("common/occupation_laws/b.txt", "third_law = { icon = GFX_other }")]
@@ -217,7 +217,7 @@ test "laws of occupation: the picture's frame, and what suppression changes" {
 }
 
 test "modifiers of resistance need a kind that is no quoted text" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.join("whole")?, [("common/resistance_compliance_modifiers/a.txt", "made_res = { type = core_resistance_modifier threshold = 25 margin = 5 icon = GFX_a:2 state_modifier = { fixed_bonus = 1 } on_enable = { give_points = 1 } } odd = { type = \"core_resistance_modifier\" } made_comp = { type = State_Compliance_Modifier }"), ("common/resistance_compliance_modifiers/b.txt", "made_res = { type = state_resistance_modifier }")])?
@@ -235,7 +235,7 @@ test "modifiers of resistance need a kind that is no quoted text" {
 }
 
 test "opinions are held between the least and the most trust" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/opinion_modifiers/a.txt", "opinion_modifiers = { made_opinion = { value = 50 } strong = { value = 500 } trading = { value = -5 trade = yes } aimed = { target = yes value = 5 } wide = { value = 65541 } floor = { value = -90 min_trust = -20 } made_opinion = { value = 7 } word = { value = x } }"), ("common/opinion_modifiers/b.txt", "opinion_modifiers = { lost = { value = \"\" } }"), ("common/opinion_modifiers/c.txt", "opinion_modifiers = { late = { value = 1 } }")])?
@@ -253,7 +253,7 @@ test "opinions are held between the least and the most trust" {
 
 priv fn made_rules() -> Vec<exe.auxiliary.Rule> { [exe.auxiliary.Rule { name: "made_right", label: "", is_default: true, fulfilled: true }, exe.auxiliary.Rule { name: "other_right", label: "", is_default: false, fulfilled: true }] }
 test "the ranges of a balance of power: its own first, then those of its sides" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/bop/made.txt", "Made_Balance = { initial_value = 0.1 left_side = l right_side = r side = { id = l range = { id = left min = -1 max = -0.1 } range = { } } range = { id = middle min = -0.1 max = 0.1 modifier = { fixed_bonus = 0.1 nothing = 1 } rule = { made_right = no other_right = maybe unknown_right = yes } on_activate = { give_points = 1 } } side = { id = r range = { id = middle } } } made_balance = { } full = { range = { id = only } }")])?
@@ -264,7 +264,7 @@ test "the ranges of a balance of power: its own first, then those of its sides" 
     }
 }
 test "a range is only sure if its name is the only one" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/bop/made.txt", "Made_Balance = { initial_value = 0.1 left_side = l right_side = r side = { id = l range = { id = left min = -1 max = -0.1 } range = { } } range = { id = middle min = -0.1 max = 0.1 modifier = { fixed_bonus = 0.1 nothing = 1 } rule = { made_right = no other_right = maybe unknown_right = yes } on_activate = { give_points = 1 } } side = { id = r range = { id = middle } } } full = { range = { id = only } }")])?
@@ -283,7 +283,7 @@ test "a range is only sure if its name is the only one" {
 }
 
 test "static modifiers: a later definition replaces an earlier one" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let files: Vec<(str, str)> = [("common/modifiers/a.txt", "made_static = { fixed_bonus = 0.5 made_mod = 1 } made_static = { fixed_bonus = 0.7 } keyed = { key = other fixed_bonus = 1 } plain = { nothing = 3 made_mod = 2 }")]
@@ -309,7 +309,7 @@ test "static modifiers: a later definition replaces an earlier one" {
 }
 
 test "names of a country, and the pair that a seed draws" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { X Y Z } } } GER = { male = { names = { Only } surnames = { One } } } GER_x = { female = { names = { F } surnames = { G } } } SOV = { male = { names = { Lone } } }"), ("common/names/b.txt", "GER = { male = { names = { Later } surnames = { Two } } } default = { male = { surnames = { } } }")])?
@@ -336,7 +336,7 @@ priv fn made_ideas(more: [(str, str)]) -> Vec<(str, str)> {
     files
 }
 test "ideas by group; a later file changes them in their place" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.join("whole")?, made_ideas([]))?
@@ -366,7 +366,7 @@ test "ideas by group; a later file changes them in their place" {
     }
 }
 test "ideas behind a place that cannot be read are not sure" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), made_ideas([("common/ideas/c.txt", "ideas = { made_new = { kept_idea = { } } made_other = { near_idea = { } lost_idea = { available = { made_unread = { a = 1 } } } } }"), ("common/ideas/d.txt", "ideas = { made_new = { last_idea = { } } unknown_group = { hidden_idea = { } } }")]))?
@@ -382,7 +382,7 @@ priv fn name_of(ideas: content.politics.ideas.IdeaContent, lists: content.politi
     match content.politics.idea_names.idea_name(ideas, lists, texts, token, country)? { .Key(key) => key, .Generated(name) => "*$name" }
 }
 test "an advisor without a name gets one drawn, unless a text names him" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), made_ideas([("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { X Y Z } } } GER_x = { male = { names = { F } surnames = { G } } }")]))?
@@ -415,7 +415,7 @@ test "an advisor without a name gets one drawn, unless a text names him" {
 }
 
 test "constants of the content, by their path" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = made_game(folder.path(), [("common/script_constants/a.txt", "made_numbers = { schema = { any_key = yes data = int } first = 5 second = 6 }"), ("common/script_constants/b.txt", "made_numbers = { schema = { any_key = yes data = int } second = 7 }")])?
