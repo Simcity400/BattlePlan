@@ -1,0 +1,74 @@
+/// Which countries get another capital, ruling party, set of laws, or other shares of their parties (Rust: `political_status_changes.rs`). A row is
+/// a country's number; Rust keeps one mark for all countries together, which `Watch.is_quiet` answers.
+namespace collector.observe.changes.political_status
+
+/// Capital, ruling party, ideas and the last election.
+pub const STRUCTURE: collector.timing.Watch = collector.timing.Watch.of(.PoliticsStructure)
+/// How popular each party is.
+pub const POPULARITIES: collector.timing.Watch = collector.timing.Watch.of(.Popularities)
+
+priv fn touch(receiver: engine.events.CountryInputMutationsReceiver, first: u64, has_structure: bool, has_popularity: bool) needs { collector.observe.changes.Naming } {
+    let found = engine.events.CountriesReached.new()
+    let is_named = collector.observe.changes.countries.named(receiver, first, 0, mut found)
+    for (watch, is_meant) in [(STRUCTURE, has_structure), (POPULARITIES, has_popularity)] {
+        if !is_meant { continue }
+        if is_named { for i in 0..found.len() { watch.touch_also(found.at(i).to_u64()) } } else { watch.touch_every() }
+    }
+}
+/// The ruling party changes, and in one of the functions the shares of all parties with it.
+fn status_changed(status: u64, has_popularity: bool) needs { collector.observe.changes.Naming } {
+    touch(.PoliticalStatus, status, true, has_popularity)
+    collector.observe.changes.countries.ruling_party_changed(status)
+}
+fn ideas_changed(status: u64) needs { collector.observe.changes.Naming } {
+    touch(.PoliticalStatus, status, true, false)
+    collector.observe.changes.countries.ideas_changed(status)
+}
+fn party_changed(party: u64) needs { collector.observe.changes.Naming } {
+    touch(.Party, party, false, true)
+    collector.observe.changes.countries.popularity_changed(party)
+}
+
+/// For `countries.country_reset`. `.None`: nobody can say which.
+pub fn country_reset(number: Option<u32>) needs { collector.timing.Marking } {
+    collector.observe.changes.touch_row(STRUCTURE, number)
+    collector.observe.changes.touch_row(POPULARITIES, number)
+}
+/// Around the daily update of a country's politics (politics, K9): `daily_begins` before the game's function, whose answer goes to `daily_ends` after it. It nearly
+/// always moves the shares and seldom holds an election.
+pub fn daily_begins(status: u64) -> u64 needs { collector.observe.changes.Naming } {
+    touch(.PoliticalStatus, status, false, true)
+    election_of(status)
+}
+pub fn daily_ends(status: u64, before: u64) needs { collector.observe.changes.Naming } { if before == UNKNOWN || election_of(status) != before { touch(.PoliticalStatus, status, true, false) } }
+/// No date looks like this one, which has more than 32 bits.
+priv const UNKNOWN: u64 = 1 << 40
+priv fn election_of(status: u64) -> u64 needs { engine.memory.Memory } {
+    let politics: engine.memory.Object<engine.parts.PoliticalStatus> = engine.memory.Object { address: status }
+    if politics.read(engine.parts.PoliticalStatus.LAST_ELECTION) is .Some(date) { date.to_u32().to_u64() } else { UNKNOWN }
+}
+
+/// The capital that a country has and the one that it had before.
+priv fn capitals_of(country: u64) -> Option<u64> needs { engine.memory.Memory } { engine.memory.read<u64>(country.wrapping_add(engine.country.Country.CAPITAL.offset)) }
+priv fn capital_changed(country: u64) needs { engine.memory.Memory, collector.timing.Marking } {
+    collector.observe.changes.touch_row(STRUCTURE, engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset)))
+}
+/// The game sets the same capital again and again.
+pub fn set_capital_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    call.row = collector.politics.row_of(call.arguments[0])
+    if capitals_of(call.arguments[0]) is .Some(both) { call.kept = [both, 1] } else { capital_changed(call.arguments[0]) }
+    true
+}
+pub fn set_capital_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if call.kept[1] != 0 && capitals_of(call.arguments[0]) != .Some(call.kept[0]) { capital_changed(call.arguments[0]) }
+    true
+}
+
+pub fn set_politics_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { status_changed(call.arguments[0], false); true }
+pub fn force_ruling_party_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { status_changed(call.arguments[0], true); true }
+pub fn set_ruling_party_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { status_changed(call.arguments[0], false); true }
+pub fn set_ideas_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { ideas_changed(call.arguments[0]); true }
+pub fn add_popularity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { party_changed(call.arguments[0]); true }
+pub fn set_popularity_redistributing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { party_changed(call.arguments[0]); true }
+pub fn set_political_party_popularity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { party_changed(call.arguments[0]); true }
+pub fn set_popularities_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { party_changed(call.arguments[0]); true }

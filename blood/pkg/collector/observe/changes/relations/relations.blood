@@ -1,0 +1,98 @@
+/// What stands between two countries: opinions, wars and the other relations (Rust: `opinion_changes.rs`, `war_changes.rs`, and what
+/// `war_participation` hears from them).
+namespace collector.observe.changes.relations
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// The status of one country towards another, by its address: its opinion or one of its relations.
+pub const OPINIONS: collector.timing.Watch = collector.timing.Watch.of(.Opinions)
+/// Whether any war began, ended or got other sides.
+pub const WARS: collector.timing.Watch = collector.timing.Watch.of(.Wars)
+/// The war in a status, by the war's address, when another one takes its place.
+pub const WAR_RELATIONS: collector.timing.Watch = collector.timing.Watch.of(.WarRelations)
+/// The diplomacy of a country, by its address, when a status in it was replaced. What it lost in earlier wars is read again then.
+pub const WAR_HISTORIES: collector.timing.Watch = collector.timing.Watch.of(.WarHistories)
+
+/// A status gets another war or none. Call it before and after, so that both are touched. (Rust: `lifetime_changed` for ReplaceRelation, StatusReset, StatusLoad.)
+pub fn war_replaced(status: u64) needs { collector.observe.changes.Touching } {
+    let object: engine.memory.Object<engine.country.RelationStatus> = engine.memory.Object { address: status }
+    if object.read(engine.country.RelationStatus.WAR_RELATION) is .Some(war) { if war != 0 { WAR_RELATIONS.touch_also(war) } } else { WAR_RELATIONS.touch_every() }
+    history_changed(status)
+}
+priv fn history_changed(status: u64) needs { collector.observe.changes.Touching } {
+    let object: engine.memory.Object<engine.country.RelationStatus> = engine.memory.Object { address: status }
+    if object.read(engine.country.RelationStatus.DIPLOMACY_STATUS) is .Some(diplomacy) { WAR_HISTORIES.touch_also(diplomacy) } else { WAR_HISTORIES.touch_every() }
+}
+/// The diplomacy of a country is emptied (relations between countries, K13), with every war and status in it.
+pub fn diplomacy_reset(diplomacy: u64) needs { collector.timing.Marking } {
+    WARS.touch_also(ONLY)
+    WAR_HISTORIES.touch_also(diplomacy)
+}
+
+priv fn opinion_of(status: u64) -> Option<i32> needs { engine.memory.Memory } {
+    let object: engine.memory.Object<engine.country.RelationStatus> = engine.memory.Object { address: status }
+    object.read(engine.country.RelationStatus.OPINION)
+}
+/// Runs for every pair of countries once a day and mostly comes out as before.
+pub fn recompute_opinion_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    if opinion_of(call.arguments[0]) is .Some(opinion) { call.kept = [opinion.to_u32().to_u64(), 1] } else { OPINIONS.touch_also(call.arguments[0]) }
+    true
+}
+pub fn recompute_opinion_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    if call.kept[1] != 0 && opinion_of(call.arguments[0]) != .Some(call.kept[0].to_u32().to_i32()) { OPINIONS.touch_also(call.arguments[0]) }
+    true
+}
+pub fn reset_relation_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let status = call.arguments[0]
+    OPINIONS.touch_also(status)
+    WARS.touch_also(ONLY)
+    war_replaced(status)
+    collector.observe.changes.occupation.OCCUPATION.touch_also(status)
+    collector.observe.changes.countries.relation_changed(status)
+    true
+}
+pub fn reset_relation_status_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    war_replaced(call.arguments[0])
+    true
+}
+/// A save gives a status its values one by one. Who else hangs on them isn't known until the world stands.
+pub fn load_relation_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    OPINIONS.touch_every()
+    WARS.touch_also(ONLY)
+    war_replaced(call.arguments[0])
+    true
+}
+pub fn load_relation_status_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    war_replaced(call.arguments[0])
+    true
+}
+/// Two countries get to know each other: the matrix of all pairs grows.
+pub fn construct_relation_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    OPINIONS.touch_every()
+    WARS.touch_also(ONLY)
+    if call.arguments[1] != 0 { WAR_HISTORIES.touch_also(call.arguments[1]) }
+    true
+}
+/// One of the fifteen other kinds of relation is put into a status or taken out.
+fn slot_changed(status: u64) needs { collector.observe.changes.Naming } {
+    OPINIONS.touch_also(status)
+    WARS.touch_also(ONLY)
+    history_changed(status)
+    collector.observe.changes.countries.relation_changed(status)
+}
+
+pub fn air_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn attache_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn boost_party_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn subject_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn docking_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn embargo_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn equipment_purchase_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn guarantee_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn improve_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn lend_lease_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn licence_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn market_access_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn military_access_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn blockade_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
+pub fn non_aggression_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { slot_changed(call.arguments[0]); true }
