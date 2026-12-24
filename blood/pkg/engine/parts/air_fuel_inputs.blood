@@ -1,0 +1,7 @@
+namespace engine.parts
+
+/// It lies in the definition of a sub-unit, behind the stat that Postern 1.20.2 added.
+@derive(Copy)
+pub struct AirFuelInputs {}
+
+pub const AirFuelInputs.SUBTYPE_CAPACITIES: engine.memory.Moved<AirFuelInputs, i32> = engine.memory.Moved { original: 0x600 }

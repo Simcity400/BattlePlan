@@ -1,0 +1,246 @@
+/// A made-up executable, as the tables that are read out of one. Whatever a test does not name is there and holds nothing.
+namespace exe.synthetic
+
+/// The bytes that stand for `hoi4.exe` where nobody reads them.
+pub const DEFAULT_EXECUTABLE: str = "synthetic executable"
+
+/// A part of the tables that a made-up executable can withhold.
+@derive(Copy, Eq)
+pub enum Part { Version, Keywords, Registries, Auxiliary, Variables, Numeric, Commands, Folding, Cursors }
+
+/// Built step by step: `Executable.empty().word("army").trigger("has_war", 1, .Assign, 0).build()`.
+pub struct Executable {
+    priv identity: exe.build.Identity
+    priv version: str
+    priv keywords: std.BTreeMap<u32, str>
+    /// From the word in small letters to its number.
+    priv ids: std.Map<str, u32>
+    /// The number for the next word that is given none.
+    priv next_id: u32
+    priv modifiers: Vec<str>
+    priv is_pinned: bool
+    priv unproven: Vec<game.values.fixed_tokens.FixedToken>
+    priv registries: exe.registries.RegistryTables
+    priv auxiliary: exe.auxiliary.Tables
+    priv variables: exe.variables.VariableTables
+    priv commands: Vec<exe.commands.Kind>
+    priv folding: Vec<(u32, u32)>
+    priv cursors: Vec<exe.cursors.CursorSlot>
+    priv withheld: Vec<(Part, str)>
+}
+
+pub fn Executable.empty() -> Executable {
+    Executable {
+        identity: exe.build.Identity.of(DEFAULT_EXECUTABLE)
+        version: "synthetic"
+        keywords: std.BTreeMap.new()
+        ids: std.Map.new()
+        next_id: 0x10_0000
+        modifiers: []
+        is_pinned: false
+        unproven: []
+        registries: exe.registries.RegistryTables.empty()
+        auxiliary: exe.auxiliary.Tables.empty()
+        variables: exe.variables.VariableTables.empty()
+        commands: []
+        folding: []
+        cursors: []
+        withheld: []
+    }
+}
+/// One in which these words and all modifiers stand at the places of the reference build.
+pub fn Executable.fixed_layout(tokens: [game.values.fixed_tokens.FixedToken]) -> Executable {
+    let made = Executable.empty().pinned()
+    for token in tokens { made.put_keyword(token.id(), "synthetic_token_${token.id()}") }
+    for i in 0..exe.build.FIXED_MODIFIER_GAP { made.modifiers.push("synthetic_modifier_$i") }
+    made
+}
+
+/// The bytes whose digest names it.
+pub fn Executable.executable(move made: Executable, bytes: [u8]) -> Executable {
+    made.identity = exe.build.Identity.of(bytes)
+    made
+}
+pub fn Executable.version(move made: Executable, text: str) -> Executable {
+    made.version = text.clone()
+    made
+}
+
+/// A word with the number the game gives it. A number has one word and a word one number.
+pub fn Executable.keyword(move made: Executable, id: u32, name: str) -> Executable {
+    made.put_keyword(id, name)
+    made
+}
+/// A word with a number of its own.
+pub fn Executable.word(move made: Executable, name: str) -> Executable {
+    let _ = made.id_of(name)
+    made
+}
+pub fn Executable.words(move made: Executable, names: [str]) -> Executable {
+    for name in names { let _ = made.id_of(name) }
+    made
+}
+pub fn Executable.token(made: Executable, name: str) -> Option<u32> { (try made.ids.get(std.text.ascii_lower_str(name))).ok() }
+
+priv fn Executable.id_of(mut made: Executable, name: str) -> u32 {
+    if made.token(name) is .Some(id) { return id }
+    let id = made.next_id
+    made.add_keyword(id, name)
+    id
+}
+priv fn Executable.put_keyword(mut made: Executable, id: u32, name: str) {
+    if made.keywords.get_view(id) is .Some(kept) {
+        assert kept == name
+        return
+    }
+    assert made.token(name).is_none()
+    made.add_keyword(id, name)
+}
+priv fn Executable.add_keyword(mut made: Executable, id: u32, name: str) {
+    if id >= made.next_id { made.next_id = id + 1 }
+    made.ids.insert(std.text.ascii_lower_str(name), id)
+    let _ = made.keywords.insert(id, name.clone())
+}
+
+priv fn Executable.word_at(made: Executable, id: u32) -> str {
+    let .Some(name) = made.keywords.get_view(id) else { return "" }
+    name.clone()
+}
+
+pub fn Executable.modifiers(move made: Executable, names: [str]) -> Executable {
+    for name in names { made.modifiers.push(name.clone()) }
+    made
+}
+/// Its modifiers stand where the reference build has them.
+pub fn Executable.pinned(move made: Executable) -> Executable {
+    made.is_pinned = true
+    made
+}
+/// This word is not proven to be the one of the reference build. All others are.
+pub fn Executable.unproven(move made: Executable, token: game.values.fixed_tokens.FixedToken) -> Executable {
+    made.unproven.push(token)
+    made
+}
+
+pub fn Executable.trigger(move made: Executable, name: str, scopes: u32, reader: exe.registries.TriggerReader, key_reader: u64) -> Executable {
+    let id = made.id_of(name)
+    made.put_trigger(id, scopes, reader, key_reader)
+    made
+}
+pub fn Executable.trigger_at(move made: Executable, id: u32, name: str, scopes: u32, reader: exe.registries.TriggerReader, key_reader: u64) -> Executable {
+    made.put_keyword(id, name)
+    made.put_trigger(id, scopes, reader, key_reader)
+    made
+}
+/// A trigger is declared once.
+priv fn Executable.put_trigger(mut made: Executable, id: u32, scopes: u32, reader: exe.registries.TriggerReader, key_reader: u64) {
+    let at: u64 = 0
+    while at < made.registries.triggers.len() && made.registries.triggers[at].0 < id { at += 1 }
+    assert at == made.registries.triggers.len() || made.registries.triggers[at].0 != id
+    put_at(mut made.registries.triggers, at, (id, made.word_at(id)))
+    put_at(mut made.registries.trigger_classes, at, (id, scopes, reader))
+    put_at(mut made.registries.trigger_key_readers, at, (id, key_reader))
+}
+priv fn put_at<T>(mut rows: Vec<T>, at: u64, move row: T) { assert (try rows.insert(at, move row)).is_ok() }
+
+pub fn Executable.effect(move made: Executable, name: str, value_reader: u64, key_reader: u64, class: u64) -> Executable {
+    let id = made.id_of(name)
+    made.put_effect(id, value_reader, key_reader, class, own_class_name(class))
+    made
+}
+/// An effect whose class has the effect's name.
+pub fn Executable.named_effect_class(move made: Executable, name: str, class: u64) -> Executable {
+    let id = made.id_of(name)
+    made.put_effect(id, 0, 0, class, name)
+    made
+}
+pub fn Executable.effect_at(move made: Executable, id: u32, name: str, value_reader: u64, key_reader: u64, class: u64) -> Executable {
+    made.put_keyword(id, name)
+    made.put_effect(id, value_reader, key_reader, class, own_class_name(class))
+    made
+}
+priv fn own_class_name(class: u64) -> str {
+    let number = exe.build.hexadecimal(class)
+    "synthetic_effect_class_${number[2..]}"
+}
+/// An effect is declared once.
+priv fn Executable.put_effect(mut made: Executable, id: u32, value_reader: u64, key_reader: u64, class: u64, class_name: str) {
+    let at: u64 = 0
+    while at < made.registries.effects.len() && made.registries.effects[at].0 < id { at += 1 }
+    assert at == made.registries.effects.len() || made.registries.effects[at].0 != id
+    put_at(mut made.registries.effects, at, (id, made.word_at(id)))
+    put_at(mut made.registries.effect_classes, at, (id, value_reader, key_reader))
+    put_at(mut made.registries.effect_identities, at, (id, class_name.clone(), class))
+}
+
+pub fn Executable.auxiliary(move made: Executable, change: (mut exe.auxiliary.Tables) -> ()) -> Executable {
+    change(mut made.auxiliary)
+    made
+}
+pub fn Executable.variables(move made: Executable, change: (mut exe.variables.VariableTables) -> ()) -> Executable {
+    change(mut made.variables)
+    made
+}
+pub fn Executable.command(move made: Executable, vtable: u32, name: str, token: exe.commands.Token, target: exe.commands.Target) -> Executable {
+    made.commands.push(exe.commands.Kind { vtable, name: name.clone(), token, target: target.clone() })
+    made
+}
+/// A letter with a mark, by its number in Unicode, and the plain letter it is written as.
+pub fn Executable.folds(move made: Executable, point: u32, letter: u8) -> Executable {
+    made.folding.push((point, letter.to_u32()))
+    made
+}
+pub fn Executable.cursors(move made: Executable, paths: [str]) -> Executable {
+    for path in paths { made.cursors.push(exe.cursors.CursorSlot.validated(path)) }
+    made
+}
+pub fn Executable.withhold(move made: Executable, part: Part, reason: str) -> Executable {
+    made.withheld.push((part, reason.clone()))
+    made
+}
+
+/// The tables. Without keywords there are no registries and no auxiliary tables either.
+pub fn Executable.build(move made: Executable) -> exe.tables.Tables {
+    let Executable { identity, version, keywords, modifiers, is_pinned, unproven, registries, auxiliary, variables, commands, folding, cursors, withheld, .. } = move made
+    let names: Vec<(u32, str)> = []
+    keywords.for_each { id, name => names.push((id, name.clone())) }
+    commands.sort_by { a, b => a.vtable.cmp(b.vtable) }
+    let tables = exe.tables.Tables {
+        identity
+        version: exe.Part.of(version)
+        keywords: exe.Part.of(exe.keywords.KeywordTables.synthetic(move names, move modifiers, is_pinned, unproven))
+        registries: exe.Part.of(move registries)
+        auxiliary: exe.Part.of(move auxiliary)
+        variables: exe.Part.of(move variables)
+        numeric: exe.Part.of(exe.numeric.Tables { properties: [] })
+        commands: exe.Part.of(exe.commands.CommandTables { kinds: move commands, objects: [] })
+        folding: exe.Part.of(folding_of(folding))
+        cursors: exe.Part.of(exe.cursors.CursorTable.from_slots(move cursors, []))
+    }
+    for (part, reason) in withheld {
+        let without = exe.tables.Tables.without(identity, reason)
+        match part {
+            .Version => { tables.version = without.version }
+            .Keywords => { tables.keywords = without.keywords }
+            .Registries => { tables.registries = without.registries }
+            .Auxiliary => { tables.auxiliary = without.auxiliary }
+            .Variables => { tables.variables = without.variables }
+            .Numeric => { tables.numeric = without.numeric }
+            .Commands => { tables.commands = without.commands }
+            .Folding => { tables.folding = without.folding }
+            .Cursors => { tables.cursors = without.cursors }
+        }
+    }
+    if tables.keywords.withheld() is .Some(withheld) {
+        let without = exe.tables.Tables.without(identity, withheld.for_part("").reason)
+        tables.registries = without.registries
+        tables.auxiliary = without.auxiliary
+    }
+    tables
+}
+/// The pairs must be letters that the game's own table could hold.
+priv fn folding_of(pairs: [(u32, u32)]) -> exe.folding.Table {
+    if (try exe.folding.Table.from_pairs(pairs)) is .Ok(table) { return table }
+    assert false
+    exe.folding.Table { letters: [] }
+}

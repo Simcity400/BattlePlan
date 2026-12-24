@@ -4,5 +4,5 @@ Package {
     name: "game"
     caps: []
     test_caps: [.Fs]
-    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }]
+    deps: [Dep { name: "uint", source: .Blood }]
 }

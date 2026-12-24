@@ -1,0 +1,10 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct ProjectPool {}
+
+pub const ProjectPool.PROJECTS: engine.memory.Field<ProjectPool, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const ProjectPool.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a40e38 }
+
+pub fn ProjectPool.active_pointer(status: u64, token: u32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProjectPool.from_status(status: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

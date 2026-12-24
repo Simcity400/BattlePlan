@@ -1,0 +1,19 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirBaseReference {}
+
+pub const MapAirBaseReference.BASE_BATCH: u64 = 64
+
+@derive(Copy, Eq)
+pub struct BaseReference { pub object: u64, pub state: Option<u32>, pub province: Option<u32>, pub host: u64, pub kind: i32 }
+
+@derive(Copy, Eq)
+pub enum MapAirBaseReferenceHost { Unresolved, NoTaskForce, Owner(u32) }
+
+pub struct MapAirBaseReferencePass {}
+
+pub fn MapAirBaseReferencePass.new() -> MapAirBaseReferencePass needs { exe.sites.Sites } { sys.missing() }
+pub fn MapAirBaseReferencePass.read_base(mut pass: MapAirBaseReferencePass, game_state: u64, handle: u64) -> Option<BaseReference> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirBaseReferencePass.read_bases(mut pass: MapAirBaseReferencePass, game_state: u64, handles: [u64], mut output: [Option<BaseReference>]) -> u64 needs { engine.memory.Game } { sys.missing() }
+pub fn MapAirBaseReferencePass.read_host_owner(mut pass: MapAirBaseReferencePass, handle: u64) -> MapAirBaseReferenceHost needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

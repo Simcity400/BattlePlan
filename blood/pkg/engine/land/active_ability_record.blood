@@ -1,0 +1,33 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct ActiveAbilityRecord {}
+
+pub const ActiveAbilityRecord.CASTER: engine.memory.Field<ActiveAbilityRecord, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const ActiveAbilityRecord.DEFINITION: engine.memory.Field<ActiveAbilityRecord, engine.memory.Place> = engine.memory.Field { offset: 0x0 }
+
+@derive(Eq)
+pub struct ActiveAbilityRecordRow {
+    pub country: u32
+    pub ordinal: u32
+    pub scope_country: u32
+    pub token_start: u64
+    pub token_len: u64
+    pub caster: Option<u64>
+    pub strategic_region: Option<u32>
+    pub division_count: i32
+    pub activation_hour: i32
+    pub phase: u8
+    pub allocate_cost: u8
+    pub allocated_command_power: i64
+    pub duration_hours: i32
+    pub cooldown_hours: i32
+    pub target_kind: i32
+}
+
+@derive(Eq)
+pub struct TokenWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+pub fn ActiveAbilityRecord.demand(array_address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ActiveAbilityRecord.walk_buffer(country: u32, array_address: u64, mut output: Vec<ActiveAbilityRecordRow>, mut tokens: Vec<u8>) -> TokenWalk needs { engine.memory.Game } { sys.missing() }
+pub fn ActiveAbilityRecordRow.key(row: ActiveAbilityRecordRow) -> (u32, u32, u8, u16, u32) { sys.missing() }

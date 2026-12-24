@@ -1,0 +1,53 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct IntelSources {}
+
+pub const IntelSources.ALLIED: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const IntelSources.CHEAT_REFERENCE: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }
+pub const IntelSources.CRYPTOLOGY: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x88 }
+pub const IntelSources.DYNAMIC_ACCUMULATORS: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+pub const IntelSources.DYNAMIC_CONTRIBUTIONS: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+pub const IntelSources.DYNAMIC_POOLS: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const IntelSources.DYNAMIC_POOL_STRIDE: u64 = 0x38
+pub const IntelSources.LIFETIME: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+pub const IntelSources.PRIOR_CONTRIBUTIONS: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const IntelSources.RADAR_REFERENCE: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+pub const IntelSources.STATIC_CONTRIBUTIONS: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const IntelSources.STATIC_POOLS: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const IntelSources.STATIC_POOL_STRIDE: u64 = 0x48
+pub const IntelSources.TOKEN_REFERENCE: engine.memory.Field<IntelSources, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+
+@derive(Copy, Eq)
+pub struct DenseEntry { pub ordinal: u32, pub values: [i64; 4] }
+
+@derive(Eq)
+pub struct DynamicPool { pub values: Vec<IntelSourcesLanes>, pub accumulators: Vec<IntelSourcesLanes> }
+
+@derive(Eq)
+pub struct IntelSourcesDense { pub count: u32, pub entries: Vec<DenseEntry> }
+
+@derive(Copy, Eq)
+pub struct IntelSourcesLanes { pub target: i32, pub values: [i64; 4] }
+
+@derive(Copy, Eq)
+pub struct SourceReference { pub country: u32, pub pool: i32, pub id: i32, pub lifetime: u32 }
+
+@derive(Eq)
+pub struct StaticPool { pub next_id: i32, pub sources: Vec<StaticSource> }
+
+@derive(Eq)
+pub struct StaticSource { pub id: i32, pub removed: u8, pub entries: Vec<IntelSourcesLanes> }
+
+pub fn IntelSources.add_pending(mut pool: DynamicPool, target: i32, values: [i64; 4]) -> bool fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.array(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.contributions(root: u64, offset: u64, mut output: Vec<Vec<IntelSourcesLanes>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.decay_accumulators(mut pool: DynamicPool, subtraction: i64, factor: i64) -> bool { sys.missing() }
+pub fn IntelSources.dense(root: u64, offset: u64, mut output: IntelSourcesDense) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.dynamic_pools(root: u64, mut output: Vec<DynamicPool>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.keyed(object: u64, offset: u64, mut output: Vec<IntelSourcesLanes>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.lane_values(address: u64) -> [i64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.prune_sources(mut pool: StaticPool) -> bool { sys.missing() }
+pub fn IntelSources.reference(object: u64) -> SourceReference needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.set_source(mut source: StaticSource, target: i32, values: [i64; 4]) -> bool fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelSources.static_pools(root: u64, mut output: Vec<StaticPool>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

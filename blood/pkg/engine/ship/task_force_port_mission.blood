@@ -1,0 +1,41 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct TaskForcePortMission {}
+
+@derive(Copy, Eq)
+pub struct EngagementTarget { pub reference: u64, pub resolves: Option<bool> }
+
+pub struct ReferenceAnswer {}
+
+@derive(Copy)
+pub struct TaskForcePortMissionCaptured {
+    pub searching_len: u64
+    pub searching_required: u64
+    pub avoided_len: u64
+    pub avoided_required: u64
+    pub bytes_len: u64
+    pub bytes_required: u64
+    pub reference_required: u64
+}
+
+pub struct TaskForcePortMissionCollector {}
+
+pub struct TaskForcePortMissionDemand { pub searchers: u64, pub avoided: u64, pub bytes: u64, pub references: u64, pub refusal: Option<str> }
+
+@derive(Eq)
+pub struct TaskForcePortMissionInputs {
+    pub sample_hour: i32
+    pub searching: Option<(u64, u64)>
+    pub engagement_target: Option<EngagementTarget>
+    pub avoided_ship_types: Option<(u64, u64)>
+}
+
+@derive(Copy, Eq)
+pub struct TaskForcePortMissionSearcher { pub reference: Option<u64>, pub resolves: Option<bool>, pub roster_owner: Option<u32> }
+
+pub fn TaskForcePortMission.demand(task: u64, mission_kind: u32) -> TaskForcePortMissionDemand needs { engine.memory.Game } { sys.missing() }
+pub fn TaskForcePortMission.reference_slots(occurrences: u64) -> Option<u64> { sys.missing() }
+pub fn TaskForcePortMissionCollector.new(hour: i32, mut searchers: Vec<TaskForcePortMissionSearcher>, mut avoided: Vec<Option<(u64, u64)>>, mut bytes: Vec<u8>, mut answers: Vec<ReferenceAnswer>) -> TaskForcePortMissionCollector needs { engine.memory.Game } { sys.missing() }
+pub fn TaskForcePortMissionCollector.capture(mut collector: TaskForcePortMissionCollector, task: u64, mission_kind: u32, prefix: TaskForceCounterRow) -> TaskForcePortMissionInputs { sys.missing() }
+pub fn TaskForcePortMissionCollector.finish(move collector: TaskForcePortMissionCollector) -> TaskForcePortMissionCaptured { sys.missing() }

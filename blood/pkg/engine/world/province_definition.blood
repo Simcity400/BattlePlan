@@ -1,0 +1,17 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct ProvinceDefinition {}
+
+pub const ProvinceDefinition.ID: engine.memory.Field<ProvinceDefinition, u32> = engine.memory.Field { offset: 0xc4 }
+pub const ProvinceDefinition.NEIGHBOUR_COUNT: engine.memory.Field<ProvinceDefinition, i32> = engine.memory.Field { offset: 0x7c }
+pub const ProvinceDefinition.TERRAIN: engine.memory.Field<ProvinceDefinition, u64> = engine.memory.Field { offset: 0xa8 }
+pub const ProvinceDefinition.TERRAIN_FLAGS: engine.memory.Field<ProvinceDefinition, u8> = engine.memory.Field { offset: 0xd2 }
+
+@derive(Eq)
+pub struct MovementCensus { pub records: u32, pub provinces: Vec<Result<MovementDefinition, engine.memory.Refused>> }
+
+@derive(Eq)
+pub struct MovementDefinition { pub terrain_flags: u8, pub terrain_index: i32, pub neighbours: Vec<engine.parts.ProvinceNeighbourRecord> }
+
+pub fn ProvinceDefinition.read_movement_census() -> MovementCensus needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

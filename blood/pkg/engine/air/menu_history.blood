@@ -1,0 +1,27 @@
+namespace engine.air
+
+pub const MenuHistory.LEVELS: engine.memory.Field<MenuHistory, engine.memory.Place> = engine.memory.Field { offset: 0x3 }
+pub const MenuHistory.REFUSALS: [str; 7] = ["air menu history header unreadable", "air menu history identity invalid", "air menu history window unreadable", "air menu history window invalid", "air menu history record pointer unreadable", "air menu history record identity invalid", "air menu history channels unreadable"]
+
+@derive(Eq)
+pub struct MenuHistory { pub roll_up: i32, pub windows: [MenuHistoryWindow; 3], pub records: Vec<MenuHistoryRecord> }
+
+@derive(Eq)
+pub struct MenuHistoryCurrent { pub roll_up: i32, pub windows: [MenuHistoryWindow; 3], pub values: Vec<i64> }
+
+@derive(Eq)
+pub struct MenuHistoryRecord { pub level: u8, pub slot: u32, pub values: Vec<i64> }
+
+pub struct MenuHistoryScratch {}
+
+@derive(Copy, Eq)
+pub struct MenuHistoryWindow { pub capacity: u32, pub current: u32, pub wrapped: bool }
+
+pub fn MenuHistory.capture(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, Result<MenuHistory, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn MenuHistory.capture_current(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, Result<MenuHistoryCurrent, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn MenuHistory.allocated_bytes(history: MenuHistory) -> u64 { sys.missing() }
+pub fn MenuHistory.set(mut history: MenuHistory, level: u8, slot: u32, move values: Vec<i64>) fails { engine.memory.Refused } { sys.missing() }
+pub fn MenuHistory.advance(mut history: MenuHistory, count: u64) fails { engine.memory.Refused } { sys.missing() }
+pub fn MenuHistory.apply_current(mut history: MenuHistory, current: MenuHistoryCurrent) -> bool fails { engine.memory.Refused } { sys.missing() }
+pub fn MenuHistoryScratch.new() -> MenuHistoryScratch { sys.missing() }
+pub fn MenuHistoryScratch.allocated_bytes(scratch: MenuHistoryScratch) -> u64 { sys.missing() }

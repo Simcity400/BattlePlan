@@ -1,0 +1,27 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct IntelligenceAgency {}
+
+@derive(Copy, Eq)
+pub struct CapturedOperativeRow { pub country: u32, pub ordinal: u32, pub operative: u64, pub owner: Option<u32> }
+
+@derive(Eq)
+pub struct IntelligenceAgencyRow {
+    pub country: u32
+    pub upgrade_progress_raw: i64
+    pub defense_raw: i64
+    pub active_count: i32
+    pub admission_ceiling: i32
+    pub unknown_f0: u32
+    pub created: u8
+    pub name: engine.country.RelationSubjectName
+    pub upgrade: AgencyUpgradeLevelsCurrent
+}
+
+pub struct UpgradeWalk { pub agencies: engine.country.RelationSubjectNameWalk, pub upgrades: AgencyUpgradeLevelsWalk }
+
+pub fn IntelligenceAgency.captured_operative_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelligenceAgency.count(game_state: u64) -> engine.country.RelationSubjectNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn IntelligenceAgency.walk_captured_operatives(game_state: u64, mut output: Vec<CapturedOperativeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelligenceAgency.walk_with_upgrades(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, mut names: Vec<u8>, mut upgrades: Vec<AgencyUpgradeLevelsRow>, mut catalog: AgencyUpgradeLevelsCatalog) -> UpgradeWalk needs { engine.memory.Game } { sys.missing() }

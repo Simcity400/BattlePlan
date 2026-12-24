@@ -1,0 +1,17 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct ProvinceSupplyData {}
+
+@derive(Copy, Eq)
+pub struct ProvinceSupplyDataRow {
+    pub province: u32
+    pub controller_index: u16
+    pub capital_country_index: u16
+    pub supply_node_level: u8
+    pub naval_base_level: u8
+    pub flags: u8
+}
+
+pub fn ProvinceSupplyData.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProvinceSupplyData.walk(game_state: u64, mut output: Vec<ProvinceSupplyDataRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

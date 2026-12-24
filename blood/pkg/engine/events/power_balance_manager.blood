@@ -1,0 +1,26 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PowerBalanceManager {}
+
+pub const PowerBalanceManager.RECORDS: engine.memory.Field<PowerBalanceManager, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+
+pub struct PowerBalanceManagerBuffers {
+    pub records: Vec<PowerBalanceRecordRow>
+    pub members: Vec<MemberRow>
+    pub ranges: Vec<PowerBalanceRangeRow>
+    pub overrides: Vec<PowerBalanceGfxOverrideRow>
+    pub text: Vec<u8>
+}
+
+@derive(Eq)
+pub struct PowerBalanceManagerCensus {
+    pub records: engine.memory.Outcome
+    pub members: engine.memory.Outcome
+    pub ranges: engine.memory.Outcome
+    pub overrides: engine.memory.Outcome
+    pub text_len: u64
+    pub required_text: u64
+}
+
+pub fn PowerBalanceManager.walk(game_state: u64, mut output: PowerBalanceManagerBuffers) -> PowerBalanceManagerCensus needs { engine.memory.Game } { sys.missing() }

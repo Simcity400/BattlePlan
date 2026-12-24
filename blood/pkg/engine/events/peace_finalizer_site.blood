@@ -1,0 +1,7 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PeaceFinalizerSite {}
+
+pub const PeaceFinalizerSite.RETURN_RVA: exe.Rva = exe.Rva { at: 0xeb5090 }
+pub const PeaceFinalizerSite.RVA: exe.Rva = exe.Rva { at: 0xeb5089 }

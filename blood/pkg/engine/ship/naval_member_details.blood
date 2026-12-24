@@ -1,0 +1,90 @@
+namespace engine.ship
+
+pub struct DetailBuffers {
+    pub damage: Vec<engine.army.FexDamageEntryRow>
+    pub air_hits: Vec<NavalCombatAirHitRow>
+    pub naval_hits: Vec<NavalCombatHitRow>
+    pub lengths: [u64; 3]
+    pub required: [u64; 3]
+    pub planes: Vec<NavalAirDetailsRow>
+    pub planes_len: u64
+    pub planes_required: u64
+    pub plane_air_hits: Vec<NavalCombatAirHitRow>
+    pub plane_naval_hits: Vec<NavalCombatHitRow>
+    pub plane_hit_lengths: [u64; 2]
+    pub plane_hit_required: [u64; 2]
+    pub plane_kills: Vec<WingKill>
+    pub plane_kills_len: u64
+    pub plane_kills_required: u64
+    pub weapon_sources: Vec<SourceRow>
+    pub weapon_terms: Vec<ModifierTerm>
+    pub weapon_lengths: [u64; 2]
+    pub weapon_required: [u64; 2]
+    pub doctrine_keys: engine.memory.Recent<u32, [u32; 2]>
+    pub term_metadata: TermMetadata
+    pub source_memo: Option<SourceMemo>
+    pub commander_inputs: Vec<NavalCommanderInputsRow>
+    pub commander_inputs_len: u64
+    pub commander_inputs_required: u64
+    pub commander_timed_traits: Vec<engine.army.TimedTrait>
+    pub commander_timed_traits_len: u64
+    pub side_units: Vec<u64>
+    pub side_units_len: u64
+    pub side_units_required: u64
+    pub summary_countries: Vec<u32>
+    pub summary_countries_len: u64
+    pub custom_sea: Vec<i16>
+    pub custom_sea_len: u64
+    pub custom_sea_required: u64
+    pub damage_sources: Vec<(u32, i64)>
+    pub damage_sources_len: u64
+    pub damage_sources_required: u64
+    pub wing_types: Vec<u32>
+    pub wing_types_len: u64
+    pub wing_types_required: u64
+    pub plane_wings: Vec<u64>
+    pub plane_wings_len: u64
+    pub plane_wings_required: u64
+}
+
+@derive(Eq)
+pub struct NavalMemberDetailsRow {
+    pub native_group: u64
+    pub member: NavalCombatantRow
+    pub member_source: u8
+    pub group_index: u32
+    pub member_index: u32
+    pub convoy: u64
+    pub subunit_index: i32
+    pub formation_type: i32
+    pub build_cost_ic: i64
+    pub cached_strength_ratio: i64
+    pub pride: u8
+    pub is_convoy: u8
+    pub name: Vec<u8>
+    pub type_name: Vec<u8>
+    pub sprite: Vec<u8>
+    pub sunk_by: Vec<u8>
+    pub variant: u64
+    pub arrival_hours: i32
+    pub received_criticals: i32
+    pub evacuation_state: i32
+    pub detection_state: i32
+    pub escape_progress: i64
+    pub escape_speed_base: i64
+    pub last_target: engine.equipment.LastTargetInfoRow
+    pub received_damage: [i64; 6]
+    pub live_ship: u8
+    pub live_convoy: u8
+    pub strength: i64
+    pub organisation: i64
+    pub base_organisation: i64
+    pub maximum_hit_points: i64
+    pub formation_flags: u64
+    pub weapon_context: ContextRow
+    pub damage_entries: [u64; 2]
+    pub air_hits: [[u64; 2]; 2]
+    pub naval_hits: [u64; 2]
+}
+
+pub fn NavalMemberDetailsRow.allocated_bytes(row: NavalMemberDetailsRow) -> u64 { sys.missing() }

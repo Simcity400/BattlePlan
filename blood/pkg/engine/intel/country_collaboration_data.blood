@@ -1,0 +1,4 @@
+namespace engine.intel
+
+@derive(Copy, Eq)
+pub struct CountryCollaborationDataRow { pub source: u32, pub target: u32, pub progress: i64 }

@@ -1,0 +1,7 @@
+namespace engine.equipment
+
+pub struct CategoryCache {}
+
+pub fn CategoryCache.prepare(mut cache: CategoryCache, certificate: Option<(u64, u64, u64)>) { sys.missing() }
+pub fn CategoryCache.allocated_bytes(cache: CategoryCache) -> u64 { sys.missing() }
+pub fn CategoryCache.classify(mut cache: CategoryCache, pointer: u64, mask: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

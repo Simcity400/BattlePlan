@@ -1,0 +1,11 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct TerrainType {}
+
+pub const TerrainType.COMBAT_WIDTH: engine.memory.Field<TerrainType, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
+pub const TerrainType.DATABASE_INDEX: engine.memory.Field<TerrainType, i32> = engine.memory.Field { offset: 0x88 }
+pub const TerrainType.NAME: engine.memory.Field<TerrainType, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
+pub const TerrainType.NULL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c1b88 }
+pub const TerrainType.VALID: engine.memory.Field<TerrainType, u8> = engine.memory.Field { offset: 0x10 }
+pub const TerrainType.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3b470 }

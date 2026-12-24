@@ -1,0 +1,18 @@
+namespace engine.raids
+
+pub struct MapAirSupplyCapture { pub rows: Vec<MapAirSupplySummary> }
+
+@derive(Copy, Eq)
+pub struct MapAirSupplySummary {
+    pub country_pointer: u64
+    pub region_pointer: u64
+    pub country: u32
+    pub area: u32
+    pub severity: i32
+    pub needed: i64
+    pub supplied: i64
+    pub deficit: i64
+}
+
+pub fn MapAirSupplyCapture.allocated_bytes(capture: MapAirSupplyCapture) -> u64 { sys.missing() }
+pub fn MapAirSupplyCapture.read(mut capture: MapAirSupplyCapture, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

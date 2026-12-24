@@ -1,0 +1,83 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct LandCombat {}
+
+pub const LandCombat.ATTACKER: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const LandCombat.ATTACKER_BONUS: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0xa8 }
+pub const LandCombat.BODY: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const LandCombat.BODY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a23898 }
+pub const LandCombat.DAY: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const LandCombat.DEFENDER: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0x30 }
+pub const LandCombat.DEFENDER_BONUS: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+pub const LandCombat.DURATION: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0x44 }
+pub const LandCombat.HANDLE: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0x18 }
+pub const LandCombat.PHASE: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+pub const LandCombat.PROVINCE: engine.memory.Field<LandCombat, u64> = engine.memory.Field { offset: 0x38 }
+pub const LandCombat.STORED_TERRAIN: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+pub const LandCombat.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a237b8 }
+pub const LandCombat.WIDTH_FACTOR: engine.memory.Field<LandCombat, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+
+@derive(Copy, Eq)
+pub struct CoreDemand { pub rows: u64, pub participants: u64 }
+
+pub struct LandCombatMembers { pub pointers: Vec<u64>, pub handles: Vec<u64>, pub attackers: u64 }
+
+@derive(Copy)
+pub struct LandCombatReader { pub provinces: engine.memory.List }
+
+@derive(Copy, Eq)
+pub struct LandCombatRow {
+    pub id: u64
+    pub province: u32
+    pub duration: i32
+    pub day: i32
+    pub attacker_start: u64
+    pub attacker_len: u64
+    pub defender_start: u64
+    pub defender_len: u64
+}
+
+pub struct LandCombatSource {
+    pub pointer: u64
+    pub id: u64
+    pub sides: [u64; 2]
+    pub attackers: engine.memory.List
+    pub defenders: engine.memory.List
+    pub provinces: engine.memory.List
+}
+
+@derive(Copy, Eq)
+pub enum LandCombatVisited { Complete, Scratch { required: u64 } }
+
+@derive(Eq)
+pub struct LandCombatWalk { pub outcome: engine.memory.Outcome, pub participants_len: u64, pub required_participants: u64 }
+
+@derive(Copy, Eq)
+pub struct ModifierContext { pub border_values: [Option<[i64; 3]>; 2] }
+
+pub struct MovementCombatSide { pub land: bool, pub complete: Result<(), engine.memory.Refused> }
+
+pub fn LandCombat.core_demand(game_state: u64) -> CoreDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombat.movement_combat_side(combat: u64, mut attackers: Vec<u64>) -> MovementCombatSide needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombat.movement_combat_word(combat: u64, land: bool) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombat.read_modifiers_context(source: LandCombatSource) -> ModifierContext needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombat.visit_sides(game_state: u64, visit: ([u64; 2]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn LandCombat.visit_units(source: LandCombatSource, members: LandCombatMembers, mut scratch: [u64], visit: (u8, u32, u64, u64, u32, u8) -> ()) -> LandCombatVisited needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombat.walk_members(game_state: u64, mut output: Vec<LandCombatRow>, mut participants: Vec<u64>, mut pointers: Vec<u64>, visit: (LandCombatSource, LandCombatMembers) -> ()) -> LandCombatWalk needs { engine.memory.Game } { sys.missing() }
+pub fn LandCombat.walk_with(game_state: u64, mut output: Vec<LandCombatRow>, mut participants: Vec<u64>, mut classes: Vec<u32>, visit: (LandCombatSource) -> ()) -> LandCombatWalk needs { engine.memory.Game } { sys.missing() }
+pub fn LandCombatMembers.none() -> LandCombatMembers { sys.missing() }
+pub fn LandCombatReader.participant(reader: LandCombatReader, members: LandCombatMembers, side: u64, units: engine.memory.List, index: u32) -> (u64, u64) fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.known_unit(reader: LandCombatReader, members: LandCombatMembers, side: u64, pointer: u64, mut hint: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.array(reader: LandCombatReader, pointer: u64, offset: u64, stride: u64) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.province_id(reader: LandCombatReader, pointer: u64) -> u32 fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.field<T: engine.memory.Raw>(reader: LandCombatReader, pointer: u64, offset: u64) -> T fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.pointer(reader: LandCombatReader, pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.element(reader: LandCombatReader, array: engine.memory.List, index: u32) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.vtable(reader: LandCombatReader, pointer: u64, offset: u64, key: exe.Rva) fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.class(reader: LandCombatReader, pointer: u64) -> Option<bool> fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.header(reader: LandCombatReader, pointer: u64, border_war: bool) -> (u64, engine.memory.List, engine.memory.List) fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.header_with_sides(reader: LandCombatReader, pointer: u64, border_war: bool) -> (u64, engine.memory.List, engine.memory.List, [u64; 2]) fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.row(reader: LandCombatReader, pointer: u64, id: u64) -> LandCombatRow fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.side(reader: LandCombatReader, pointer: u64, combat: u64, border_war: bool, attacker: u8) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatReader.division(reader: LandCombatReader, pointer: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }

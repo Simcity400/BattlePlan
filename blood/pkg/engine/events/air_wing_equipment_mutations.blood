@@ -1,0 +1,23 @@
+namespace engine.events
+
+/// Its offsets are those of an air wing; the ones that Postern 1.20.2 moved are `Moved`.
+@derive(Copy)
+pub struct AirWingEquipmentMutations {}
+
+pub const AirWingEquipmentMutations.ATTACHMENT_COVERAGE: engine.memory.Moved<AirWingEquipmentMutations, engine.memory.Place> = engine.memory.Moved { original: 0x9c0 }
+pub fn AirWingEquipmentMutations.map_mutations() -> [AdvisorMutationsMutationSite; 6] { sys.missing() }
+pub const AirWingEquipmentMutations.MISSION: engine.memory.Field<AirWingEquipmentMutations, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+pub fn AirWingEquipmentMutations.mutations() -> [(AdvisorMutationsMutationSite, AirWingEquipmentMutationsReceiver); 7] { sys.missing() }
+pub const AirWingEquipmentMutations.POOL: engine.memory.Field<AirWingEquipmentMutations, engine.memory.Place> = engine.memory.Field { offset: 0x1d8 }
+pub const AirWingEquipmentMutations.RAID_LIFETIME_KEY: u64 = 1
+pub const AirWingEquipmentMutations.RAID_REFERENCE: engine.memory.Moved<AirWingEquipmentMutations, u64> = engine.memory.Moved { original: 0xa2c }
+pub const AirWingEquipmentMutations.SUBTRACT_VARIANT_RVA: exe.Rva = exe.Rva { at: 0x1098700 }
+pub const AirWingEquipmentMutations.TRAINING_STOP: engine.memory.Field<AirWingEquipmentMutations, engine.memory.Place> = engine.memory.Field { offset: 0x10c }
+
+@derive(Copy, Eq)
+pub enum AirWingEquipmentMutationsReceiver { Wing, Wings, Pool }
+
+pub fn AirWingEquipmentMutations.pools(receiver: AirWingEquipmentMutationsReceiver, first: u64, second: u64) -> [u64; 2] { sys.missing() }
+pub fn AirWingEquipmentMutationsReceiver.handle(receiver: AirWingEquipmentMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn AirWingEquipmentMutationsReceiver.own(receiver: AirWingEquipmentMutationsReceiver) -> AirWingEquipmentMutationsReceiver { sys.missing() }
+pub fn AirWingEquipmentMutationsReceiver.renames(receiver: AirWingEquipmentMutationsReceiver) -> bool { sys.missing() }
