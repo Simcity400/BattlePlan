@@ -1,7 +1,8 @@
 /// Answers what `data read` of the Rust app answers, with names, types and pictures from the content image that app writes
 /// beside its answers. `production.lines` rests on its hour and on what earlier runs summed up;
-/// `land.equipment-losses-months` is a finding over all hours. The Rust app can't open spain1, so long6, the same campaign,
-/// answers for it.
+/// `land.equipment-losses-months` is a finding over all hours; for it the Rust side is the app's own fold, fed every hour of a
+/// history (`--every-hour`), because the app skips hours. That takes long, so long8 answers for long6 and spain1 as well: they are
+/// the same campaign, and the app's lines are the same for long6 and long8. The app can't open spain1 at all.
 Package {
     name: "parity_z10"
     entry: "parity_z10.main"

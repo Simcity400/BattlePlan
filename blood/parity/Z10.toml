@@ -32,15 +32,15 @@ blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--
 name = "losses-long6"
 kind = "answers"
 files = ["land.equipment-losses-months*.txt"]
-rust = ["reference@hourly", "answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long6}"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]
 
 [[case]]
 name = "losses-spain1"
 kind = "answers"
 files = ["land.equipment-losses-months*.txt"]
-rust = ["reference@hourly", "answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.20}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long6}"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]
 
 [[case]]
 name = "lines-uk8"
