@@ -183,9 +183,11 @@ def finished(ask, where, env, out, plans):
 
 
 def waiting(ask, where, env):
-    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels."""
-    (few, one), (many, other) = (z5_run.held_on_card(ask.program, "waiting", latency, **env) for latency in ("1", "3"))
-    say(one == other == 0 and many - few >= 2 * 3840 * 2160 * 4, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
+    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels. It sometimes holds more than it
+    needs and never less, so the least of three measurements counts."""
+    seen = {latency: [z5_run.held_on_card(ask.program, "waiting", latency, **env) for _ in range(3)] for latency in ("1", "3")}
+    few, many = (min(held for held, _ in seen[latency]) for latency in ("1", "3"))
+    say(all(code == 0 for ran in seen.values() for _, code in ran) and many - few >= 2 * 3840 * 2160 * 4, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
 
 
 def pictures(ask, where, env, out):
