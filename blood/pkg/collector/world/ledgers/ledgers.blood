@@ -1,0 +1,50 @@
+/// What happened since the hour before, row by row: aircraft lost, buildings damaged, nuclear strikes, battles that somebody sees anew. And, beside the losses, which countries the game's daily update still goes through
+/// (Rust: `collector-ledger-tables` without its market and its event feed, which K3 tells).
+///
+///     let ledgers = Ledgers.new(last)?                                         // when the recording is opened
+///     ledgers.read(at, mut times)                                              // behind the closed gate: the roster of the daily update
+///     let tables = ledgers.tell(stretch, at, events, hooks, mut times)         // the gate is open again
+///     ..                                                                       // the frame with the tables is staged
+///     ledgers.settled()                                                        // and only then
+///
+/// The hooks of `collector.observe.changes` (K4) have seen it all and told it as events, so the game isn't asked. **An hour is told whole or not at all:** when an event couldn't be read, when the hour before isn't in the recording, or
+/// when the hooks don't stand, the table is unavailable with the reason, and the next hour is told again.
+namespace collector.world.ledgers
+
+/// The highest numbers of the rows that the recording has already, 0 for none. No number is ever given twice in a recording, also not after a break.
+@derive(Copy, Eq)
+pub struct Numbers { pub air_losses: u64, pub bombing: u64, pub strikes: u64 }
+
+/// Which families of hooks stand (`!collector.core.is_refused(..)` with `.AirLosses`, `.BuildingBombing`, `.NuclearStrikes`, `.CombatEngagementRefreshes`), and for the parts of a strike those of three others.
+@derive(Copy)
+pub struct Hooks { pub air_losses: bool, pub bombing: bool, pub strikes: bool, pub engagements: bool, pub others: collector.observe.changes.strikes.OtherFamilies }
+
+pub struct Tables {
+    pub air_losses: collector.projection.Told<record.tables.domains.air.AirLossEventRow>
+    /// Read at every hour: whom the daily update counts losses for.
+    pub roster: collector.projection.Told<record.tables.domains.air.AirDailyRosterRow>
+    pub bombing: collector.projection.Told<record.tables.domains.air.BuildingBombingDamageRow>
+    /// One row a strike. A unit that was looked at before the damage is paired with itself after it, equipment is summed by country, kind and design, and a part that couldn't be read says so in the row.
+    pub strikes: collector.projection.Told<record.tables.domains.events.NuclearStrikeRow>
+    /// Each side of a battle once, with all that made the game look at it again.
+    pub engagements: collector.projection.Told<record.tables.domains.land.CombatEngagementRefreshRow>
+}
+
+pub struct Ledgers {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// Refuses when the numbers have run out.
+pub fn Ledgers.new(last: Numbers) -> Ledgers fails { engine.memory.Refused } { sys.missing() }
+
+/// Behind the closed gate. It costs the list of countries and the game's list of those that its daily update goes through.
+pub fn Ledgers.read(mut ledgers: Ledgers, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// Once for each `read`. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again and get the same numbers.
+///
+/// It costs a look at the family of each event and a row for each of ours.
+pub fn Ledgers.tell(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Ledgers.missed(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// The frame with the last tables is staged: its numbers are given, and the texts that the hooks had kept for it are let go of.
+pub fn Ledgers.settled(mut ledgers: Ledgers) needs { collector.memory.Keeping } { sys.missing() }
+/// Another world, or a lost frame. The numbers go on.
+pub fn Ledgers.forget(mut ledgers: Ledgers) { sys.missing() }

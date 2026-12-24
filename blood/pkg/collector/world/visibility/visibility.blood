@@ -1,0 +1,59 @@
+/// What decides who sees what, and who may go where: eight tables, at every hour (Rust: `collector-visibility`).
+///
+///     let visibility = Visibility.new()                      // when the recording is opened
+///     visibility.read(at, mut times)                         // behind the closed gate
+///     let tables = visibility.tell(stretch, mut times)       // the gate is open again
+///     ..                                                     // the frame with the tables is staged
+///     visibility.settled()                                   // and only then
+namespace collector.world.visibility
+
+pub struct Tables {
+    /// One row: the DLCs, the numbers of the game's defines that movement and battles are worked out from, whether the weather stands still. A number that can't be read is missing in the row, and the row stays.
+    pub features: collector.projection.Told<record.tables.domains.presentation.SimulationFeatureRow>
+    /// `countries.VISIBILITY`, by the country's number: a country that nobody touched keeps its modifier as long as the same country lies at the same place.
+    pub countries: collector.projection.Told<record.tables.domains.presentation.CountryVisibilityRow>
+    /// Networks of spies, state by state. Read at every hour.
+    pub states: collector.projection.Told<record.tables.domains.presentation.StateVisibilityRow>
+    /// Both from one walk over the relations of all countries, at every hour: nobody vouches for the order of enemies.
+    pub links: collector.projection.Told<record.tables.domains.politics.RelationLinkRow>
+    pub wars: collector.projection.Told<record.tables.domains.politics.CountryWarRow>
+    /// `world_inputs.REGION_ACCESS`: while it is quiet nothing is read, and the table is told as it was without a look at its rows.
+    pub naval_access: collector.projection.Told<record.tables.domains.weather.NavalRegionAccessRow>
+    pub local_player: collector.projection.Told<record.tables.domains.presentation.LocalPlayerRow>
+    /// The divisions of the country that is looked at, in the order in which the game draws them. When they can't be read the row says so.
+    pub land_units: collector.projection.Told<record.tables.domains.presentation.LandUnitOrderRow>
+}
+
+/// For `status.json`: how often a single number couldn't be read, though its table was told.
+@derive(Eq, std.Json)
+pub struct Refusals {
+    /// The defines of rivers, night and forts, and those of movement, each in the order of its reader.
+    pub runtime_scalars: Vec<u64>
+    pub movement_defines: Vec<u64>
+    pub instant_decisions: u64
+    pub transport_subjects: u64
+    pub ordered_enemies: u64
+    /// Why the weather's switches couldn't be read in the last hour.
+    pub weather_suspend: Option<str>
+}
+
+pub struct Visibility {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Visibility.new() -> Visibility { sys.missing() }
+
+/// Behind the closed gate.
+///
+/// **Cost, counted and not measured:** the relations are the largest piece, for they are walked for every country. Then the modifier of each network of spies, a question to a watch for each country, and the list of the player's
+/// divisions.
+pub fn Visibility.read(mut visibility: Visibility, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`.
+pub fn Visibility.tell(mut visibility: Visibility, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Visibility.missed(mut visibility: Visibility, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// The frame with the last tables is staged.
+pub fn Visibility.settled(mut visibility: Visibility) { sys.missing() }
+/// Another world, or a lost frame.
+pub fn Visibility.forget(mut visibility: Visibility) { sys.missing() }
+
+pub fn Visibility.refusals(visibility: Visibility) -> Refusals { sys.missing() }

@@ -1,0 +1,46 @@
+/// The doctrines of every country and the tactics that it has unlocked with them: eight tables, at every hour (Rust: `doctrines` and `country_tactic_unlocks` of `collector-slow-tables`).
+///
+///     let doctrines = Doctrines.new()                          // when the recording is opened
+///     doctrines.read(at, events, is_hooked, mut times)         // behind the closed gate
+///     let tables = doctrines.tell(stretch, mut times)          // the gate is open again
+///     ..                                                       // the frame with the tables is staged
+///     doctrines.settled()                                      // and only then
+///
+/// **What vouches.** `observe.changes.doctrines.DOCTRINES` names the part that changed: a status, a folder, a track, what a track gains, costs, grants or equipment. Only that part is read, and its rows are told with `Keys`. Rust keeps all
+/// rows twice for this, in the reader and in the spool; here they are kept once, by their keys.
+///
+/// **The days of a grant** aren't told day by day. A row says how many were left when it was read, and the country's row counts how often the game has let a day go by. That count comes from the events of `doctrine_daily_grants`, and
+/// can't be read from the game later. So the reader needs the hour's events, and an hour of which some are missing makes it read all grants again and count from there.
+namespace collector.world.doctrines
+
+pub struct Tables {
+    /// Nobody vouches for them: read at every hour, a list for each country.
+    pub tactics: collector.projection.Told<record.tables.domains.land.CountryTacticUnlockRow>
+    pub countries: collector.projection.Told<record.tables.domains.wars.DoctrineCountryRow>
+    pub folders: collector.projection.Told<record.tables.domains.wars.DoctrineFolderRow>
+    pub tracks: collector.projection.Told<record.tables.domains.wars.DoctrineTrackRow>
+    pub leaders: collector.projection.Told<record.tables.domains.wars.DoctrineLeaderMasteryRow>
+    pub costs: collector.projection.Told<record.tables.domains.wars.DoctrineCostReductionRow>
+    pub grants: collector.projection.Told<record.tables.domains.wars.DoctrineMasteryGrantRow>
+    pub equipment: collector.projection.Told<record.tables.domains.wars.DoctrineEquipmentBonusRow>
+}
+
+pub struct Doctrines {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Doctrines.new() -> Doctrines { sys.missing() }
+
+/// Behind the closed gate. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again. `is_hooked`: the family `doctrine_changes` stands (`collector.core.is_refused` with `.DoctrineChanges`).
+/// Without it the seven tables of doctrines are unavailable, as in Rust, and only the tactics are told.
+///
+/// **Cost, counted and not measured:** the tactics are a list for each country. Of the doctrines an ordinary hour reads what was touched and nothing else: after the daily update every track that gains, with its leaders.
+/// The first hour, one that is forced and one after a gap read everything.
+pub fn Doctrines.read(mut doctrines: Doctrines, at: collector.observe.events.market.At, events: [collector.core.Event], is_hooked: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`. A table of which nothing was read answers `.Same` without a look at its rows.
+pub fn Doctrines.tell(mut doctrines: Doctrines, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Doctrines.missed(mut doctrines: Doctrines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// The frame with the last tables is staged.
+pub fn Doctrines.settled(mut doctrines: Doctrines) { sys.missing() }
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn Doctrines.forget(mut doctrines: Doctrines) { sys.missing() }

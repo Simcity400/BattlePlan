@@ -1,0 +1,21 @@
+/// `ModifierDefinitions`: what every modifier is called and how the game prints it (Rust: `modifier_definitions` of `collector-slow-tables`).
+///
+///     let definitions = Definitions.new()                       // when the recording is opened
+///     definitions.read(at, mut times)                           // behind the closed gate
+///     let told = definitions.tell(stretch, mut times)           // the gate is open again
+///
+/// The game makes the list when it starts, and mods can make it grow later. It is read when the recording wants everything read, and when the head of the list isn't what it was.
+namespace collector.world.definitions
+
+pub struct Definitions {
+    /// The table, if this build of the game withholds something from it.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Definitions.new() -> Definitions { sys.missing() }
+/// Behind the closed gate. In an ordinary hour it costs one read of 16 bytes. Otherwise the whole list, and three texts for each modifier in it.
+pub fn Definitions.read(mut definitions: Definitions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// `.NotRead` in an hour in which the list was the same.
+pub fn Definitions.tell(mut definitions: Definitions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Definitions.missed(mut definitions: Definitions, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> { sys.missing() }
+/// Another world, or a lost frame: the list is read again.
+pub fn Definitions.forget(mut definitions: Definitions) { sys.missing() }

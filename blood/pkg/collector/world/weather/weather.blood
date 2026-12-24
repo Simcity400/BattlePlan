@@ -1,0 +1,52 @@
+/// The weather of the strategic regions and of every province, at every hour (Rust: `collector-weather`).
+///
+///     let weather = Weather.new()                         // when the recording is opened
+///     weather.read(at, mut times)                         // behind the closed gate
+///     let tables = weather.tell(stretch, mut times)       // the gate is open again
+///     ..                                                  // the frame with the tables is staged
+///     weather.settled()                                   // and only then
+///
+/// **What vouches.** The game's hourly update goes through the regions and the provinces like a hand round a clock and writes one stretch of each. Where its two cursors stand says which. When exactly one hour went by, the
+/// lists lie where they lay, the cursors stand where those stretches end, and nobody else wrote (`countries.WEATHER.is_quiet`), everything outside the stretches is as it was. Otherwise all of it is read. The same holds for
+/// the modifiers of a region or a province and for the sea ice of a region. What snow and mud look like is written for all provinces: two bytes each, read at every hour. The static modifiers of provinces run by the day and
+/// are read whole at midnight.
+///
+/// **Temperatures** are not told hour by hour. A row says what the game held when a pass began, and province 0 says what the update has done since (`TemperaturePass`), so that the viewer works them out. The reader proves for each hour that the
+/// game did just that, and begins a new pass when it didn't, or when the pass is as long as it may be.
+namespace collector.world.weather
+
+pub struct Tables {
+    pub regions: collector.projection.Told<record.tables.domains.weather.WeatherRegionRow>
+    /// Province 0 also has what belongs to none: the grid of the display, the daylight and the pass of temperatures. So its row is told at every hour.
+    pub provinces: collector.projection.Told<record.tables.domains.weather.WeatherProvinceRow>
+}
+
+/// For `status.json`: in how many hours the stretches were enough, and in how many everything was read.
+@derive(Copy, Eq, std.Json)
+pub struct Counts { pub hours_in_part: u64, pub hours_whole: u64 }
+
+pub struct Weather {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Weather.new() -> Weather { sys.missing() }
+
+/// Behind the closed gate.
+///
+/// **Cost, counted and not measured.** An ordinary hour copies the stretches (as many provinces and regions as `PROVINCES_PER_UPDATE` and `REGIONS_PER_UPDATE` say), two bytes for every province and the edge of the display's grid.
+/// The first hour, one that is forced and one after a foreign write copy eight fields of every province and all modifiers, midnight every province's static modifiers.
+pub fn Weather.read(mut weather: Weather, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// The tables of the hour that was read last. Once for each `read`.
+///
+/// **Cost:** the two display bytes of every province are compared eight at a time with those of the hour before. A row is made for province 0, for the provinces of the stretch and for those whose bytes differ, if they differ.
+pub fn Weather.tell(mut weather: Weather, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Weather.missed(mut weather: Weather, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// The frame with the last tables is staged.
+pub fn Weather.settled(mut weather: Weather) { sys.missing() }
+/// Another world, or a lost frame: everything is read and told anew, and a new pass of temperatures begins.
+pub fn Weather.forget(mut weather: Weather) { sys.missing() }
+
+pub fn Weather.counts(weather: Weather) -> Counts { sys.missing() }
+/// Why the grid of the display couldn't be read in the last hour, for `status.json`. The provinces are told without it.
+pub fn Weather.display_failure(weather: Weather) -> Option<str> { sys.missing() }

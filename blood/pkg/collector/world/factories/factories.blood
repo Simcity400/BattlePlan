@@ -1,0 +1,33 @@
+/// Factories, what states can build, and what every country has in store: four tables (Rust: `country_factories`, `state_building_inputs` and `logistics` of `collector-slow-tables`).
+///
+///     let factories = Factories.new()                       // when the recording is opened
+///     factories.read(at, mut times)                         // behind the closed gate
+///     let tables = factories.tell(stretch, mut times)       // the gate is open again
+namespace collector.world.factories
+
+pub struct Tables {
+    /// At every hour: the factories of each country by kind, and what uses them. Nobody vouches for the counts. Which national projects and building sites use civilian factories is only looked up for a country in which some do.
+    pub factories: collector.projection.Told<record.tables.domains.economy.CountryFactoriesRow>
+    /// Once a day, at 14, whole.
+    pub building_inputs: collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow>
+    /// Both once a day, at midnight, whole. `available_raw` is what K2's hooks have caught (`collector.workers.balance`).
+    pub logistics: collector.projection.Told<record.tables.domains.economy.LogisticsEquipmentRow>
+    pub availability: collector.projection.Told<record.tables.domains.economy.EquipmentAvailabilityRow>
+}
+
+pub struct Factories {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Factories.new() -> Factories { sys.missing() }
+
+/// Behind the closed gate.
+///
+/// **Cost, counted and not measured:** at every hour the counts of three kinds of factories for each country, and for one with projects or building sites its tree of modifiers and its lines. At midnight every kind of equipment of every
+/// country, twice; at 14 nine modifiers for each state. A list that is needed once a day gives its room back afterwards.
+pub fn Factories.read(mut factories: Factories, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.balance.Balances } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`.
+pub fn Factories.tell(mut factories: Factories, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Factories.missed(mut factories: Factories, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// Another world, or a lost frame.
+pub fn Factories.forget(mut factories: Factories) { sys.missing() }

@@ -1,0 +1,32 @@
+/// What the map shows of players, battles, ships and armies (Rust: `collector-map-capture`, `collector-army-icons`, and `map_spool.rs` of the spool, which made the rows). Each struct is a part of its own.
+///
+/// Nobody vouches for these tables, in Rust neither: battles, ships and players change at places that no hook of ours sees. So everything is copied at every hour, along the path of the hour before
+/// (`collector.raw.Log`), and what costs is made once the gate is open: rows are compared, and only those that differ are made.
+namespace collector.world.map
+
+pub struct CombatTables {
+    pub land: collector.projection.Told<record.tables.domains.land.LandCombatRow>
+    pub naval: collector.projection.Told<record.tables.domains.naval.NavalCombatRow>
+    pub participants: collector.projection.Told<record.tables.domains.naval.NavalCombatParticipantRow>
+}
+
+/// The battles on land and at sea and who fights in them. What a battle is made of in detail is in `collector.workers.battles` (land) and with K12 (sea).
+pub struct Combats {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Combats.new() -> Combats { sys.missing() }
+
+/// Behind the closed gate. `goes_along` is called for every battle on land that was read, in the game's order, while the game stands: the progress of battles (K15) reads what it needs there. Answers how the walk over the
+/// battles on land went, which K15 wants to know at the end. If it isn't `.Rows`, `goes_along` hasn't seen all.
+///
+///     progress.begin()
+///     let land = combats.read(at, mut times) { battle => progress.visit(battle) }
+///     progress.finish(land)
+///
+/// **Cost, counted and not measured:** the plain fields of each battle and of its two sides, and for each division or ship in it a pointer and who that is. In peace two empty lists.
+pub fn Combats.read(mut combats: Combats, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes, goes_along: (engine.army.LandCombatSource) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`. The members of a battle are a record of its note, so a battle as it was costs a comparison.
+pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> CombatTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Combats.missed(mut combats: Combats, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> CombatTables { sys.missing() }
+pub fn Combats.forget(mut combats: Combats) { sys.missing() }

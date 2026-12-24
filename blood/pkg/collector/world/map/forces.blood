@@ -1,0 +1,40 @@
+/// Every country's fleets, their task forces and their ships.
+namespace collector.world.map
+
+pub struct ForceTables {
+    pub fleets: collector.projection.Told<record.tables.domains.naval.FleetRow>
+    pub task_forces: collector.projection.Told<record.tables.domains.naval.TaskForceRow>
+    pub ships: collector.projection.Told<record.tables.domains.naval.ShipRow>
+}
+
+pub struct Forces {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Forces.new() -> Forces { sys.missing() }
+
+/// What the walk comes across.
+pub enum Met { Ship { address: u64, row: engine.ship.ShipRow }, Other(engine.ship.CensusVisit) }
+
+/// Behind the closed gate. This is the one walk over everything that floats, and two others go along with it: repairs and management (K12), the models of ships (K10). `goes_along` is called for every country, fleet and task force
+/// before what belongs to it, and for every ship, while the game stands. Ships are read 64 at a time, so a ship may come after the task force behind its own; its row says whose it is. Answers how the three tables went, which both want
+/// to know at the end.
+///
+///     let went = forces.read(at, mut times) { met => match met {
+///         .Ship { address, row } => { management.ship(address, row); models.ship(address, row) }
+///         .Other(visit) => { management.visit(visit); if visit is .TaskForceFields(fields) { models.task_force(fields) } }
+///     } }
+///     management.finish(went)
+///     models.finish(went.ships)
+///
+/// It is one callback and not two, because both kinds of visit change the same things.
+///
+/// **Cost, counted and not measured:** the plain fields of every fleet, task force and ship, and the text of its name. It grows with the ships of the world, and nothing of it is left out in a quiet hour. What goes along costs what its unit says.
+pub fn Forces.read(mut forces: Forces, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes, goes_along: (Met) -> ()) -> engine.ship.FleetCapture needs { collector.core.Reading } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`. The names of a ship are a record of its note, so a ship as it was costs a comparison.
+pub fn Forces.tell(mut forces: Forces, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ForceTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Forces.missed(mut forces: Forces, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> ForceTables { sys.missing() }
+pub fn Forces.forget(mut forces: Forces) { sys.missing() }
+
+/// The ships that the last `read` found, in the game's order, lent until the next one. They count only when `went.ships` was `.Rows`.
+pub fn Forces.ships(forces: Forces) -> [engine.ship.ShipRow] from { forces } { sys.missing() }

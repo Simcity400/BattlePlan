@@ -1,0 +1,8 @@
+FAMILY(map_fake_divisions, "map_events.fake_division_revealed", OPTIONAL)
+FAMILY(map_railway_guns, "map_events.railway_gun_overrun", OPTIONAL)
+FAMILY(map_bombardments, "map_events.critical_shore_bombardment", OPTIONAL)
+FAMILY(map_generals, "map_events.general_captured", OPTIONAL)
+FAMILY(map_paradrops, "map_events.paradrop_landing", OPTIONAL)
+FAMILY(map_resistance, "map_events.resistance_activity", OPTIONAL)
+FAMILY(map_buildings, "map_events.building_damage", OPTIONAL)
+FAMILY(map_refreshes, "map_events.scripted_map_refresh", OPTIONAL)

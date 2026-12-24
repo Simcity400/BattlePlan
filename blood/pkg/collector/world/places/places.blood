@@ -1,0 +1,34 @@
+/// Places on the map, at every hour: naval bases, floating harbours, the flags of special facilities, the event targets that scripts have saved for everybody, and the sounds of battles (Rust: `collector-map-tables`).
+///
+///     let places = Places.new()                                                             // when the recording is opened
+///     let bases = places.read(at, mut times) { address, base => repairs.visit(address, base) }   // behind the closed gate
+///     repairs.finish(bases)
+///     let tables = places.tell(stretch, mut times)                                          // the gate is open again
+///
+/// Nobody vouches for these tables, and they are small. Rows are compared, and a table that is as it was is told as such.
+namespace collector.world.places
+
+pub struct Tables {
+    /// The names of the countries that may use a base are read once and kept as long as the game's list of tags is the same. Only that of country 0 is read at every hour, for a script may change it.
+    pub bases: collector.projection.Told<record.tables.domains.presentation.NavalBaseRow>
+    pub harbours: collector.projection.Told<record.tables.domains.presentation.FloatingHarborDeploymentRow>
+    /// One row a province. When several facilities stand in one, the first that the game names counts.
+    pub facilities: collector.projection.Told<record.tables.domains.presentation.FacilityMapFlagRow>
+    pub event_targets: collector.projection.Told<record.tables.domains.politics.GlobalSavedEventTargetRow>
+    pub battle_sounds: collector.projection.Told<record.tables.domains.presentation.BattleSoundRow>
+}
+
+pub struct Places {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Places.new() -> Places { sys.missing() }
+/// Behind the closed gate. `goes_along` is called for every naval base with its address, in the game's order and while the game stands: the repairs (K12) read theirs there. Answers how the walk over the bases went.
+///
+/// **Cost, counted and not measured:** the plain fields of every base and four bytes for each country that may use it. The other four lists are as long as there are harbours, facilities, saved targets and battles.
+pub fn Places.read(mut places: Places, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes, goes_along: (u64, engine.naval.NavalBaseRow) -> ()) -> engine.memory.Outcome needs { collector.core.Reading } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`.
+pub fn Places.tell(mut places: Places, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Places.missed(mut places: Places, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// Another world, or a lost frame.
+pub fn Places.forget(mut places: Places) { sys.missing() }

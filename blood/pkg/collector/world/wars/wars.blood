@@ -1,0 +1,28 @@
+/// Who is at war with whom, since when, and what it has cost both: `WarRelations`, at every hour (Rust: `acquisition_wars.rs`).
+///
+///     let wars = Wars.new()                             // when the recording is opened
+///     wars.read(at, mut times)                          // behind the closed gate
+///     let told = wars.tell(stretch, mut times)          // the gate is open again
+///     ..                                                // the frame with the table is staged
+///     wars.settled()                                    // and only then
+///
+/// **What vouches.** `relations.WARS`: whether any war began, ended or got other sides. While it is quiet and the countries are the same ones at the same places, only the casualties are read. Nobody tells of those.
+namespace collector.world.wars
+
+pub struct Wars {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Wars.new() -> Wars { sys.missing() }
+
+/// Behind the closed gate.
+///
+/// **Cost, counted and not measured:** in a quiet hour the list of countries and 32 bytes for each war. Otherwise the kind of every relation that any country has, and each war from both ends.
+pub fn Wars.read(mut wars: Wars, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The table of the hour that was read last. Once for each `read`. It costs a comparison for each war.
+pub fn Wars.tell(mut wars: Wars, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Wars.missed(mut wars: Wars, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> { sys.missing() }
+/// The frame with the last table is staged.
+pub fn Wars.settled(mut wars: Wars) { sys.missing() }
+/// Another world, or a lost frame.
+pub fn Wars.forget(mut wars: Wars) { sys.missing() }

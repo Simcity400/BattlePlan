@@ -1,0 +1,27 @@
+/// The theatres that factions have drawn on the map, and the advisers that factions have hired, at every hour (Rust: `faction_theatres` of `collector-slow-tables`).
+///
+///     let theatres = Theatres.new()                         // when the recording is opened
+///     theatres.read(at, mut times)                          // behind the closed gate
+///     let tables = theatres.tell(stretch, mut times)        // the gate is open again
+///
+/// Nobody vouches for them. Names, countries and regions are the record of a row's note, so one that is as it was costs a comparison.
+namespace collector.world.theatres
+
+pub struct Tables {
+    pub theatres: collector.projection.Told<record.tables.domains.land.FactionTheatreRow>
+    /// Their names alone. Their modifiers are `FactionAdvisorModifiers` (K9).
+    pub advisers: collector.projection.Told<record.tables.domains.intelligence.FactionAdvisorRow>
+}
+
+pub struct Theatres {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Theatres.new() -> Theatres { sys.missing() }
+/// Behind the closed gate. It costs two lists for each faction, and for each theatre its plain fields, two texts and three lists.
+pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The tables of the hour that was read last. Once for each `read`.
+pub fn Theatres.tell(mut theatres: Theatres, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Theatres.missed(mut theatres: Theatres, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+/// Another world, or a lost frame.
+pub fn Theatres.forget(mut theatres: Theatres) { sys.missing() }

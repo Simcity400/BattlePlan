@@ -1,0 +1,42 @@
+/// `MapEvents`: what the map shows for a moment and nobody can read afterwards. A false division is found out, a railway gun is overrun, a general is captured, paratroopers land, the resistance strikes, a building is hit, a coast is
+/// bombarded, a mod's map mode is drawn anew (Rust: `collector-map-events`).
+///
+///     let map_events = MapEvents.new(epoch, last_sequence)?                                // when the recording is opened
+///     let told = map_events.tell(stretch, at, events, stands, mut times)                   // once the gate is open. There is no `read`: the hooks have copied everything
+///     ..                                                                                   // the frame with the table is staged
+///     map_events.settled()                                                                 // and only then
+///
+/// One row an hour. It says from when to when it was watched, what happened, and for each of the eight kinds whether it was watched the whole time or why not. **A kind that can't be watched takes no other with it:** each is a family of
+/// hooks of its own, and an event that couldn't be read counts as missed for its kind alone.
+///
+/// Rust's lanes, spills, seals and admissions (`lanes.rs`, 865 lines) are the core's events and `collector.memory.keep`. The faults `Capacity`, `Unwind` and `InFlight` can't come up any more: without memory or after an escaped exception the
+/// recording ends, and behind the gate no hook is under way. The recording keeps their bits.
+namespace collector.world.events
+
+/// The families of hooks.def in the order of `MapEventFamily`. Until the hooks are written each stands there without any and counts as not there.
+///
+///     let stands: [bool; 8] = [false; 8]
+///     for i in 0u64..8 { stands[i] = !collector.core.is_refused(std.arena.Ordinal.index(families()[i]).to_u32()) }
+pub fn families() -> [collector.timing.Family; 8] {
+    [.MapFakeDivisions, .MapRailwayGuns, .MapBombardments, .MapGenerals, .MapParadrops, .MapResistance, .MapBuildings, .MapRefreshes]
+}
+
+/// For `status.json`: what one kind has told since the attach.
+@derive(Eq, std.Json)
+pub struct Count { pub family: str, pub told: u64, pub missed: u64, pub last_refusal: Option<str> }
+
+pub struct MapEvents { priv held: collector.projection.Rows<record.tables.domains.events.MapEventsRow> }
+/// `epoch` and `last_sequence` are the highest that the recording has (`MapEventsRow.epoch`, and `next_sequence` less one), 0 for none. Refuses when the numbers have run out.
+pub fn MapEvents.new(epoch: u64, last_sequence: u64) -> MapEvents fails { engine.memory.Refused } { sys.missing() }
+
+/// The row of the hour. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again, and those of a world that is gone are passed over. `stands` says for each of `families` whether its hooks do.
+///
+/// It costs a look at the family of each event, and for each of ours its note. The row is told at every hour, for it says that nothing happened.
+pub fn MapEvents.tell(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, events: [collector.core.Event], stands: [bool; 8], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> needs { collector.memory.Keeping, std.sys.Clock } { sys.missing() }
+pub fn MapEvents.missed(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> { sys.missing() }
+/// The frame with the last row is staged: its numbers are given, and the notes of its events are let go of. Without it the next row says that some was lost.
+pub fn MapEvents.settled(mut held: MapEvents) needs { collector.memory.Keeping } { sys.missing() }
+/// Another world, or a lost frame: a new epoch begins, and the next row says that the watch began anew.
+pub fn MapEvents.forget(mut held: MapEvents) { sys.missing() }
+
+pub fn MapEvents.counts(held: MapEvents) -> Vec<Count> { sys.missing() }
