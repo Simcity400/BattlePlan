@@ -56,8 +56,14 @@ priv const NEEDED: [record.tables.Table; 17] = [
 @derive(Copy)
 priv struct Turn { slot: u32, number: u32, friend: bool }
 
+/// What the rules say when somebody sees a province beside his own that the recording does not have. No fog is drawn then. The game's own
+/// map always has all provinces; the recordings of some mods lack a few, at every hour.
+priv const UNHELD: str = "visibility neighbour controller"
+
 /// The rooms of the fold. Nothing in them outlives an hour but the memory.
 struct Fold {
+    /// Whether such a province was found.
+    unheld: bool
     /// In which step the hour turned out not to be plain.
     doubt: str
     /// By slot the place in `turns`.
@@ -102,7 +108,7 @@ priv struct ZeroSight {
 
 fn Fold.new() -> Fold {
     Fold {
-        doubt: "", turn_of: [], turns: [], attaches: [], holder: [], holder_slot: [], bytes: [], shown: [], step: 0
+        unheld: false, doubt: "", turn_of: [], turns: [], attaches: [], holder: [], holder_slot: [], bytes: [], shown: [], step: 0
         held: Buckets.new(), occupied: Buckets.new(), stacks: Buckets.new(), ports: Buckets.new(), sweeps: Buckets.new(), by_state: Buckets.new(), cutoffs: PairMemo.new()
         zero: ZeroSight { is_read: false, is_known: false, sees: [], faction: 0, count: 0 }, rows: [], one: [], two: [], three: [], four: [], marks: [], text: []
     }
@@ -163,6 +169,12 @@ fn Fold.read(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, rules: UnitRul
     if !fold.read_radar(given)? { return false }
     fold.doubt = "how far somebody sees"
     if !fold.show(given)? { return false }
+    if fold.unheld {
+        seen.visibility_gap = .Some(UNHELD)
+        seen.provinces.clear()
+        seen.landing.clear()
+        return true
+    }
     fill(mut seen.provinces, fold.bytes.len(), Option<u8>.None)
     for province in 0..fold.bytes.len() { if fold.holder_slot[province] != NOT_THERE { seen.provinces[province] = .Some(fold.bytes[province]) } }
     true
@@ -177,6 +189,7 @@ priv fn Fold.begin(mut fold: Fold, viewer: Viewer) -> bool {
     fold.attaches.clear()
     fold.cutoffs.clear()
     fold.zero.is_read = false
+    fold.unheld = false
     fold.step = 0
     true
 }
@@ -523,12 +536,14 @@ priv fn Fold.read_radar(mut fold: Fold, given: Given) -> bool fails { map.hour.W
     true
 }
 
-/// Goes through the turns as the game does.
+/// Goes through the turns as the game does. Where a province is not there it goes on to the end of the step, so that nothing else is
+/// overlooked that would refuse the hour with other words.
 priv fn Fold.show(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
     for at in 0..fold.turns.len() {
         let turn = fold.turns[at]
         if !turn.friend {
             if !fold.show_guests(given, turn)? { return false }
+            if fold.unheld { return true }
             continue
         }
         fold.step += 1
@@ -536,13 +551,16 @@ priv fn Fold.show(mut fold: Fold, given: Given) -> bool fails { map.hour.Withhel
             let province = fold.held.items[i]
             if !fold.reveal(given, province, 150) { return false }
         }
+        if fold.unheld { return true }
         if turn.slot == given.viewer.ours && !fold.show_volunteers(given)? { return false }
+        if fold.unheld { return true }
         if !fold.add_networks(given, at, turn)? { return false }
         fold.step += 1
         for i in fold.stacks.first[at].to_u64()..fold.stacks.first[at + 1].to_u64() {
             let province = fold.stacks.items[i]
             if !fold.reveal(given, province, 250) { return false }
         }
+        if fold.unheld { return true }
         fold.step += 1
         for i in fold.ports.first[at].to_u64()..fold.ports.first[at + 1].to_u64() {
             let place = fold.ports.items[i].to_u64()
@@ -551,6 +569,7 @@ priv fn Fold.show(mut fold: Fold, given: Given) -> bool fails { map.hour.Withhel
             fold.shown[place] = fold.step
             if !fold.beside(given, place, 250) { return false }
         }
+        if fold.unheld { return true }
         if !fold.add_radar(given, at, turn)? { return false }
     }
     true
@@ -578,8 +597,8 @@ priv fn Fold.beside(mut fold: Fold, given: Given, place: u64, base: i32) -> bool
         let other = fold.holder_slot[next]
         if other == own { continue }
         if other == NOT_THERE {
-            fold.doubt = "the province $next, which nobody holds"
-            return false
+            fold.unheld = true
+            continue
         }
         let cut = fold.cutoff(given, own, other)
         if cut == UNKNOWN { return false }

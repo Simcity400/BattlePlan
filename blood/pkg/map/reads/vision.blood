@@ -11,8 +11,9 @@ pub struct Vision {
     landing_at: Vec<u32>
     /// By slot: 1 for whoever sees what we see, 2 for whom we fight.
     sides: Vec<u8>
-    /// Whether the rows alone tell what is seen of a unit. Otherwise `seen` is asked, which knows what is missing.
-    priv is_settled: bool
+    /// Whether the rows alone tell what is seen of divisions and of ships. Otherwise `seen` is asked, which knows what is missing.
+    priv land_settled: bool
+    priv navy_settled: bool
     /// Whether the hour was plain enough to be read straight from its columns.
     pub is_plain: bool
     priv fold: Fold
@@ -22,7 +23,7 @@ priv const NO_LEVEL: i8 = -1
 priv const SHARES: u8 = 1
 priv const FIGHTS: u8 = 2
 
-pub fn Vision.nothing() -> Vision { Vision { seen: map.base.sight.Vision.nothing(), land_levels: [], navy_levels: [], landing_at: [], sides: [], is_settled: false, is_plain: false, fold: Fold.new() } }
+pub fn Vision.nothing() -> Vision { Vision { seen: map.base.sight.Vision.nothing(), land_levels: [], navy_levels: [], landing_at: [], sides: [], land_settled: false, navy_settled: false, is_plain: false, fold: Fold.new() } }
 
 pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.unit_rules()?, given.options.fog)? }
 
@@ -52,7 +53,8 @@ fn seen_by_rules(hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, fog: boo
 /// What many ask alike, once by row and once by slot.
 priv fn Vision.settle(mut vision: Vision, hour: map.hour.Hour) fails { map.hour.Withheld } {
     let seen: view map.base.sight.Vision = vision.seen
-    vision.is_settled = seen.fog && seen.undecided is .None && seen.visibility_gap is .None && seen.truncated.is_empty()
+    vision.navy_settled = seen.fog && seen.undecided is .None && seen.truncated.is_empty()
+    vision.land_settled = vision.navy_settled && seen.visibility_gap is .None
     let most: u64 = 0
     for slot in seen.shares { most = std.num.max(most, slot.to_u64() + 1) }
     for slot in seen.wars { most = std.num.max(most, slot.to_u64() + 1) }
@@ -98,7 +100,7 @@ pub fn Vision.fights(vision: Vision, slot: u32) -> bool { slot.to_u64() < vision
 /// among the Divisions of the hour, so nothing has to be looked for.
 @inline
 pub fn Vision.land_sight(vision: Vision, row: u64, unit: u64, owner: u32, province: u32) -> map.base.sight.Sight {
-    if !vision.is_settled || row >= vision.land_levels.len() { return vision.seen.sees_land(unit, owner, province) }
+    if !vision.land_settled || row >= vision.land_levels.len() { return vision.seen.sees_land(unit, owner, province) }
     if owner == vision.seen.ours { return .Full }
     let level: i8 = if vision.shares(owner) { 3 } else { vision.land_levels[row] }
     let at = if vision.landing_at[row] != 0 { vision.landing_at[row] } else { province }
@@ -113,7 +115,7 @@ pub fn Vision.seen_from(vision: Vision, row: u64, province: u32) -> u32 { if row
 /// How much is seen of a task force, as `seen.navy_byte` says it. `row` is its row among the TaskForces of the hour.
 @inline
 pub fn Vision.navy_byte(vision: Vision, row: u64, unit: u64, owner: u32) -> u16 {
-    if !vision.is_settled || row >= vision.navy_levels.len() { return vision.seen.navy_byte(unit, owner) }
+    if !vision.navy_settled || row >= vision.navy_levels.len() { return vision.seen.navy_byte(unit, owner) }
     if owner == vision.seen.ours { return 255 }
     map.base.sight.navy_byte_of(if vision.shares(owner) { 3 } else { vision.navy_levels[row] }, vision.seen.unit_modifier)
 }

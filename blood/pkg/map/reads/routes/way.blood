@@ -1,0 +1,292 @@
+/// The curve that a unit goes along, and where on it the unit stands.
+namespace map.reads.routes
+
+/// What the ways of units run over.
+@derive(Copy)
+pub struct RouteWorld {
+    pub ways: view content.map.movement.MovementMap
+    pub heights: map.base.HeightField
+    /// How wide the map is, which begins anew at its end.
+    pub width: f32
+}
+pub fn RouteWorld.is_land(world: RouteWorld, province: u32) -> bool { world.ways.terrain(province) is .Some(ground) && ground.flags & 1 != 0 }
+
+/// A point of the curve and how far it is from the beginning.
+@derive(Copy, Eq)
+pub struct Sample { pub at: [f32; 3], pub arc: f32 }
+
+/// The memory in which curves are worked out. It stays with whoever asks.
+pub struct WayRoom {
+    priv controls: Vec<[f32; 3]>
+    priv samples: Vec<Sample>
+}
+pub fn WayRoom.new() -> WayRoom { WayRoom { controls: [], samples: [] } }
+
+/// So far along its way a unit stands.
+pub const SETTLED_ARC: f32 = 1.0
+/// How far the curve goes on behind both ends, as a share of the last step.
+priv const EXTENSION: f32 = 0.25
+pub const SUBDIVISIONS: u32 = 20
+/// From here two points count as one: the bits of about 0.001.
+priv const NEAR: f32 = std.f32.from_bits(0x3a83_126f)
+priv const SHORT_SEGMENT: f32 = 1e-4
+
+/// A point of the curve through four, between the second and the third.
+@inline
+pub fn catmull_rom(p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3], t: f32) -> [f32; 3] {
+    let (t2, t3) = (t * t, t * t * t)
+    let a = ((t2 + t2) - t3) - t
+    let b = (3.0f32 * t3 - 5.0f32 * t2) + 2.0f32
+    let c = (4.0f32 * t2 - 3.0f32 * t3) + t
+    let d = t3 - t2
+    let out: [f32; 3] = [0.0; 3]
+    for axis in 0..3u64 { out[axis] = (p0[axis] * a + p1[axis] * b + c * p2[axis] + d * p3[axis]) * 0.5f32 }
+    out
+}
+
+/// The point as it lies nearest to another, over the seam of the map or not.
+@inline
+pub fn unwrapped(width: f32, point: [f32; 3], near: [f32; 3]) -> [f32; 3] {
+    let out = point
+    let half = width * 0.5f32
+    while out[0] - near[0] > half { out[0] -= width }
+    while near[0] - out[0] > half { out[0] += width }
+    out
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    (dy * dy + dx * dx + dz * dz).sqrt()
+}
+
+/// Puts the points through which the way of a unit goes into `room` and answers how many steps could not be placed. With `near_only` no
+/// more than what decides where the unit is until it reaches the next province. `place` gives where units stand in a province.
+priv fn control_points(world: RouteWorld, province: u32, path: [u32], near_only: bool, place: u32 -> Option<[f32; 3]>, mut points: Vec<[f32; 3]>) -> u64 {
+    points.clear()
+    let .Some(start) = place(province) else { return 0 }
+    let (skipped, from_, anchor, from_is_next): (u64, u32, [f32; 3], bool) = (0, province, start, false)
+    let next_at: Option<u64> = .None
+    for index in 0..path.len() {
+        if near_only && next_at is .Some(at) && points.len() >= at + 3 { break }
+        let hop = path[index]
+        let (crossed, reached) = (world.ways.route_crossing(from_, hop), place(hop))
+        if crossed is .None || reached is .None {
+            skipped += 1
+            continue
+        }
+        let goal = reached ?? start
+        let (is_first, is_last) = (index == 0, index + 1 == path.len())
+        let a: [f32; 3] = [anchor[0], 0.0, anchor[2]]
+        let b = unwrapped(world.width, [goal[0], 0.0, goal[2]], a)
+        if is_first { points.push([a[0] + (a[0] - b[0]) * EXTENSION, 0.0, a[2] + (a[2] - b[2]) * EXTENSION]) }
+        if from_is_next { next_at = .Some(points.len()) }
+        let before = if points.is_empty() { a } else { points[points.len() - 1] }
+        points.push(unwrapped(world.width, a, before))
+        if (crossed ?? .None) is .Some(border) {
+            let last = points[points.len() - 1]
+            points.push(unwrapped(world.width, [border[0].to_f32(), 0.0, border[1].to_f32()], last))
+        }
+        if is_last {
+            if is_first { next_at = .Some(points.len()) }
+            let last = points[points.len() - 1]
+            let end = unwrapped(world.width, b, last)
+            points.push(end)
+            points.push([end[0] + (b[0] - a[0]) * EXTENSION, 0.0, end[2] + (b[2] - a[2]) * EXTENSION])
+        }
+        from_ = hop
+        anchor = goal
+        from_is_next = is_first
+    }
+    skipped
+}
+
+/// The points of the curve through `control`, which lies between its second point and its last but one.
+pub fn spline(control: [[f32; 3]], subdivisions: u32, mut out: Vec<Sample>) {
+    out.clear()
+    if control.len() < 4 {
+        for point in control {
+            let arc: f32 = if out.is_empty() { 0.0 } else { out[out.len() - 1].arc + distance(out[out.len() - 1].at, point) }
+            out.push(Sample { at: point, arc })
+        }
+        return
+    }
+    let parts = std.num.max(subdivisions, 1)
+    let step = 1.0f32 / parts.to_f32()
+    let arc: f32 = 0.0
+    for at in 0..control.len() - 3 {
+        let (p0, p1, p2, p3) = (control[at], control[at + 1], control[at + 2], control[at + 3])
+        for part in 0..parts {
+            let t = part.to_f32() / parts.to_f32()
+            let here = catmull_rom(p0, p1, p2, p3, t)
+            out.push(Sample { at: here, arc })
+            arc += distance(here, catmull_rom(p0, p1, p2, p3, t + step))
+        }
+        if at + 4 == control.len() {
+            let end = catmull_rom(p0, p1, p2, p3, 1.0)
+            arc += distance(catmull_rom(p0, p1, p2, p3, 1.0f32 - step), end)
+            out.push(Sample { at: end, arc })
+        }
+    }
+}
+
+/// The first point of the curve that lies at `point`, or its last one.
+priv fn sample_at(width: f32, samples: [Sample], point: [f32; 3]) -> u64 {
+    for at in 0..samples.len() {
+        let near = unwrapped(width, point, samples[at].at)
+        let (dx, dz) = (near[0] - samples[at].at[0], near[2] - samples[at].at[2])
+        if dx * dx + dz * dz < NEAR { return at }
+    }
+    samples.len().saturating_sub(1)
+}
+
+/// The end of the piece of the curve in which `arc` lies, when it lies before the sample `last`.
+priv fn piece_of(samples: [Sample], last: u64, arc: f32) -> Option<u64> {
+    if last == 0 || last >= samples.len() { return .None }
+    for at in 1..last + 1 { if samples[at].arc > arc { return .Some(at) } }
+    .Some(last)
+}
+
+/// Where a unit is on its way and which way it looks.
+@derive(Copy, Eq)
+pub struct Motion { pub at: [f32; 3], pub heading: f32 }
+
+priv fn motion_in(samples: [Sample], piece: u64, arc: f32, width: f32, ends: [[f32; 3]; 2]) -> Motion needs { sys.maths.C } {
+    let (before, after) = (samples[piece - 1], samples[piece])
+    let span = after.arc - before.arc
+    let at = after.at
+    if !(span <= SHORT_SEGMENT) {
+        let share = (arc - before.arc) / span
+        for axis in 0..3u64 { at[axis] = before.at[axis] + (after.at[axis] - before.at[axis]) * share }
+    }
+    let (dx, dz) = (after.at[0] - before.at[0], after.at[2] - before.at[2])
+    if dx * dx + dz * dz > NEAR { return Motion { at, heading: sys.maths.C.atan2(dz, dx) } }
+    let next = unwrapped(width, ends[1], ends[0])
+    let (ex, ez) = (next[0] - ends[0][0], next[2] - ends[0][2])
+    Motion { at, heading: if ex == 0.0f32 && ez == 0.0f32 { 0.0 } else { sys.maths.C.atan2(ez, ex) } }
+}
+
+/// Puts the curve on the ground. No when a point of it is no number.
+priv fn on_ground(world: RouteWorld, mut samples: Vec<Sample>) -> bool {
+    for at in 0..samples.len() {
+        let (x, z) = (samples[at].at[0], samples[at].at[2])
+        if !x.is_finite() || !z.is_finite() { return false }
+        samples[at].at[1] = world.heights.native_height(x, z)
+    }
+    true
+}
+
+/// Where a unit stands at an hour: at its place, or a little on its way.
+@derive(Copy, Eq)
+pub struct Position { pub standing: [f32; 3], pub motion: Option<Motion> }
+pub fn Position.still(standing: [f32; 3]) -> Position { Position { standing, motion: .None } }
+pub fn Position.at(position: Position) -> [f32; 3] { if position.motion is .Some(own) { own.at } else { position.standing } }
+
+/// Where a unit with this picture stands. Nothing when its province has no place for it.
+pub fn UnitRoute.position(route: UnitRoute, province: u32, kind: u32, world: RouteWorld, place: (u32, u32) -> Option<[f32; 3]>, mut room: WayRoom) -> Option<Position> needs { sys.maths.C } {
+    let .Some(standing) = route.standing(province, world.is_land(province), kind, place) else { return .None }
+    if route.shown_path().is_empty() || stands_in_battle(route.class, kind, route.combat_role, route.combat_count) { return .Some(Position.still(standing)) }
+    let class = route.class
+    let ends = room.curve(province, route.shown_path(), true, world, { id => place(id, class.standstill(world.is_land(id))) })
+    .Some(Position { standing, motion: if ends is .Some(own) { room.motion_at(own, world.width, SETTLED_ARC) } else { .None } })
+}
+
+/// Works out the curve of a way and answers where it begins and where the next province is. Nothing when there is none.
+priv fn WayRoom.curve(mut room: WayRoom, province: u32, path: [u32], near_only: bool, world: RouteWorld, place: u32 -> Option<[f32; 3]>) -> Option<[[f32; 3]; 2]> {
+    room.samples.clear()
+    let .Some(start) = place(province) else { return .None }
+    let next: [f32; 3] = if path.is_empty() { [0.0; 3] } else { place(path[0]) ?? [0.0; 3] }
+    let _ = control_points(world, province, path, near_only, place, mut room.controls)
+    if room.controls.len() >= 4 {
+        spline(room.controls, SUBDIVISIONS, mut room.samples)
+        if !on_ground(world, mut room.samples) {
+            room.samples.clear()
+            return .None
+        }
+    }
+    .Some([start, next])
+}
+priv fn WayRoom.motion_at(room: WayRoom, ends: [[f32; 3]; 2], width: f32, arc: f32) -> Option<Motion> needs { sys.maths.C } {
+    let .Some(piece) = piece_of(room.samples, sample_at(width, room.samples, ends[1]), arc) else { return .None }
+    .Some(motion_in(room.samples, piece, arc, width, ends))
+}
+
+/// How many steps of a way the files cannot place, for the report.
+pub fn UnitRoute.skipped_steps(route: UnitRoute, province: u32, world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> u64 { control_points(world, province, route.shown_path(), true, place, mut room.controls) }
+
+/// A whole way, for an arrow: its points, the steps that could not be placed, and how long it is to the next province and to the end.
+pub struct RouteControls { pub controls: Vec<[f32; 3]>, pub skipped: u64, pub next_arc: f32, pub total_arc: f32 }
+pub fn route_controls(province: u32, path: [u32], world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> RouteControls {
+    let skipped = control_points(world, province, path, false, place, mut room.controls)
+    spline(room.controls, SUBDIVISIONS, mut room.samples)
+    let next: [f32; 3] = if path.is_empty() { [0.0; 3] } else { place(path[0]) ?? [0.0; 3] }
+    let at = sample_at(world.width, room.samples, next)
+    let count = room.samples.len()
+    RouteControls { controls: room.controls.clone(), skipped, next_arc: if at < count { room.samples[at].arc } else { 0.0 }, total_arc: if count > 0 { room.samples[count - 1].arc } else { 0.0 } }
+}
+
+/// How a unit goes along its whole way, for what is drawn on it.
+@derive(Copy, Eq)
+pub struct RouteSample {
+    pub motion: Option<Motion>
+    /// How many points the curve has.
+    pub points: u64
+    pub next_arc: f32
+    /// How far the unit has come between the sizes of the two provinces.
+    pub scale_share: f32
+}
+pub const NO_WAY: RouteSample = RouteSample { motion: .None, points: 0, next_arc: 0.0, scale_share: 0.0 }
+pub fn RouteSample.scale_between(sample: RouteSample, from_: f32, to: f32) -> f32 { (to - from_) * sample.scale_share + from_ }
+
+/// Nothing when the province has no place, or a point of the curve is no number.
+pub fn route_sample(province: u32, path: [u32], world: RouteWorld, place: u32 -> Option<[f32; 3]>, mut room: WayRoom) -> Option<RouteSample> needs { sys.maths.C } {
+    let .Some(ends) = room.curve(province, path, false, world, place) else { return .None }
+    if room.samples.is_empty() { return .Some(NO_WAY) }
+    let next_arc = room.samples[sample_at(world.width, room.samples, ends[1])].arc
+    // The unit itself is looked for beside the place of its province, over the seam or not.
+    let near = [ends[0], unwrapped(world.width, ends[1], ends[0])]
+    .Some(RouteSample {
+        motion: room.motion_at([ends[0], near[1]], world.width, SETTLED_ARC), points: room.samples.len(), next_arc
+        scale_share: if next_arc == 0.0f32 { 1.0 } else { (SETTLED_ARC / next_arc).clamp(0.0f32, 1.0f32) }
+    })
+}
+
+/// Where a task force is shown, and why its way could not be drawn.
+@derive(Copy, Eq)
+pub struct ForcePlacement {
+    pub kind: u32
+    pub position: Position
+    /// Its size where it stands, and where it goes next.
+    pub scales: [f32; 2]
+    pub sample: Option<RouteSample>
+    pub lost: Option<LostWay>
+}
+@derive(Copy, Eq)
+pub enum LostWay { NoWays, NotPlaced }
+pub fn LostWay.reason(lost: LostWay) -> str {
+    match lost {
+        .NoWays => "the content movement map is not loaded"
+        .NotPlaced => "the content movement map cannot place its route (a province without terrain, neighbours or a stack anchor, or a first step to a province that is not a neighbour)"
+    }
+}
+pub const NO_FORCE_PLACE: str = "task-force province has no unit-stack anchor"
+
+/// `is_land` tells of any province, also where the ways are not known; `scale` gives how large a stack of a kind is drawn in a province.
+/// Nothing (`NO_FORCE_PLACE`) when the province has no place for it.
+pub fn place_task_force(province: u32, route: UnitRoute, world: Option<RouteWorld>, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, scale: (u32, u32) -> f32, mut room: WayRoom) -> Option<ForcePlacement> needs { sys.maths.C } {
+    let class = map.base.CounterClass.TaskForce
+    let path = route.shown_path()
+    let sample: Option<RouteSample> = if path.is_empty() { .Some(NO_WAY) } else if world is .Some(own) { route_sample(province, path, own, { id => place(id, class.standstill(is_land(id))) }, mut room) } else { .None }
+    let placed: Option<u32> = .None
+    if world is .Some(own) && sample is .Some(drawn) { placed = route.stack_kind_on_way(province, own.ways, drawn.points) }
+    let here = is_land(province)
+    let plain = StackKindInputs.plain(class, route.combat_role)
+    plain.combat_count = route.combat_count
+    plain.terrain_flags = if here { 1 } else { 0 }
+    let kind = placed ?? stack_kind(plain)
+    let position: Option<Position> = if world is .Some(own) { route.position(province, kind, own, place, mut room) } else { .None }
+    if position is .None && route.standing(province, here, kind, place) is .Some(standing) { position = .Some(Position.still(standing)) }
+    let .Some(found) = position else { return .None }
+    let next: f32 = if path.is_empty() { 1.0 } else { scale(path[0], class.standstill(is_land(path[0]))) }
+    let lost: Option<LostWay> = if placed is .Some(_) || path.is_empty() { .None } else if world is .None { .Some(.NoWays) } else { .Some(.NotPlaced) }
+    .Some(ForcePlacement { kind, position: found, scales: [scale(province, class.standstill(here)), next], sample, lost })
+}
