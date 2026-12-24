@@ -8,11 +8,11 @@ blood = "python blood/parity/Z4/run.py"
 
 [[case]]
 kind = "scenarios"
-what = "73 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale and lost values, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+what = "85 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
 
 [[case]]
 kind = "controls"
-what = "69 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+what = "86 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
 
 [[case]]
 kind = "hooks"
@@ -38,12 +38,22 @@ inputs = "battleplan-cli of the reference commit, RUST_CLI"
 what = "`dev finalize` reads a session of ours that was called off, and one that ran out of memory; all it misses is the campaign journal, which K19 writes"
 
 [[case]]
+kind = "stand-in"
+inputs = "a folder that `game.py build` made, Z4_BUILT, for the case with today's recorder"
+what = "the script of the first game runs, all nine steps, with a program that only pretends to be the game: that they pass when nothing is wrong; what must stop or fail it (a wrong reading or place, a crash after the last step, a missing hour, a silent trap, a recorder started meanwhile, a killed script, a run that takes too long, a failed try of today's own recorder); and 9 of its safeguards taken out once each"
+
+[[case]]
 kind = "game"
-what = "blood/parity/Z4/game.py, B1 to B8. Not run: the first game run is the lead's decision"
+what = "blood/parity/Z4/game.py, B1 to B9. Not run: the first game run is the lead's decision"
 
 [[allowed]]
 where = "status.json, `state` of a DLL that must stay"
 why = "It says `pinned` where Rust says `detach_refused`: here the recording is always finished first. Today's recorder decides by the events and `drain_complete`."
+approved = false
+
+[[allowed]]
+where = "a world without an hour of its own that can't be read"
+why = "Rust reads it once and counts one lost hour of an unknown date. Here it is asked for again at each batch return until its first update, and then counted apart (`capture.worlds_unread`), so that `dropped_frames` holds hours only. A recording that has nothing else ends with an error in both."
 approved = false
 
 [[allowed]]

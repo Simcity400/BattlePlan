@@ -1004,6 +1004,7 @@ static void poor_for_good() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
+    wait_until([&] { return read_recording(r.replay).sessions.at(0).frames.size() >= 10; }, 30000);
     const wchar_t *from = _wgetenv(L"REFUSE_FROM");
     {
         Crowd crowd(2);
@@ -1018,7 +1019,7 @@ static void poor_for_good() {
     for (int i = 0; i < 20; i++) play_hour();
     Recording all = read_recording(r.replay);
     Verdict v = judge(all.sessions.at(0));
-    check(count_wrong(all.sessions[0], v) == 0 && v.frames > 0, "nothing wrong is recorded in %zu frames", v.frames);
+    check(count_wrong(all.sessions[0], v) == 0 && v.frames >= 10, "nothing wrong is recorded in %zu frames", v.frames);
     check_game();
 }
 

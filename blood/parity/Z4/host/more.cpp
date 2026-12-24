@@ -771,8 +771,9 @@ static void double_world() {
     check_game();
 }
 
-static void last_hour() {
-    Recorder r(dll, folder);
+static bool last_hour_in_time(const std::wstring &where) {
+    Recorder r(dll, where);
+    truth.hours.clear();
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
     r.settle();
@@ -783,12 +784,15 @@ static void last_hour() {
         game_batch(&batch);
     });
     while (!inside) Sleep(1);
+    ULONGLONG since = GetTickCount64();
     SetEvent(r.detach);
     check(wait_until([&] { return has(r.file(L"progress"), " hourly_restored 1\n"); }), "called off in the middle of an update");
     Sleep(50);
     go = true;
     game.join();
+    bool in_time = GetTickCount64() - since < 700;
     check(r.wait_done() && r.wait_gone(), "done and gone");
+    if (!in_time) { printf("NOTE the test itself was too slow, once more\n"); return false; }
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
@@ -796,6 +800,12 @@ static void last_hour() {
     check(!s.frames.empty() && !s.frames.back().events.empty() && has(r.file(L"progress"), " final_hour_read 1\n"), "with what happened in it, and the steps say that it was read");
     check_session(s, v, 0);
     check_game();
+    return true;
+}
+static void last_hour() {
+    bool in_time = false;
+    for (int turn = 0; turn < 10 && !in_time; turn++) in_time = last_hour_in_time(folder + L"\\" + std::to_wstring(turn));
+    check(in_time, "one of the turns was fast enough to say something");
 }
 
 static void backlog() {
@@ -824,9 +834,12 @@ static void opens_first() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
     for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
-    r.rehearse(AT_LOWERED, WAIT, 1);
+    r.rehearse(AT_GATE, WAIT, 1);
     quiet_hour();
-    check(wait_until([&] { return r.reached(AT_LOWERED) != 0; }), "the reader is slow again after an hour");
+    check(wait_until([&] { return r.reached(AT_GATE) != 0; }), "the reader is about to read an hour");
+    r.rehearse(AT_LOWERED, WAIT, 1);
+    r.rehearse(AT_GATE, NOTHING, 0);
+    check(wait_until([&] { return r.reached(AT_LOWERED) != 0; }), "it has read it, and is slow again");
     Look l = r.look();
     check(!l.gate && l.reader_priority == THREAD_PRIORITY_BELOW_NORMAL, "the gate was open before it gave its priority up, so nobody waits for a slow reader");
     r.rehearse(AT_LOWERED, NOTHING, 0);
