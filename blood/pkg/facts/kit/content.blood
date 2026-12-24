@@ -30,6 +30,122 @@ pub shareable service Content {
     /// The hour at which a new game starts.
     fn first_hour() -> Option<i32>
     fn define(group: str, name: str) -> Result<i32, str>
+
+    // What follows is told as the Rust app's source of definitions tells it, one function for one of its own, so that a comparison can
+    // answer from what that app said. Everything here is asked while names are made, never while figures are.
+    /// Whether the texts have the key itself, whatever can be made of it.
+    fn declares_text(key: str) -> bool
+    /// The same as `text`, `withheld`, `scripted` and `elided` for a text with blanks (`facts.shared.text_with`).
+    fn text_filled(key: str, fills: [facts.rules.Fill]) -> Looked
+    fn withheld_filled(key: str, fills: [facts.rules.Fill]) -> Option<str>
+    fn scripted_filled(key: str, fills: [facts.rules.Fill]) -> Option<str>
+    fn elided_filled(key: str, fills: [facts.rules.Fill]) -> Option<str>
+    /// Whether the text cannot do without a word for this blank.
+    fn needs_fill(key: str, name: str, fills: [facts.rules.Fill]) -> bool
+    fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str>
+    /// The picture of a national focus that the game chooses from the state of the world.
+    fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str>
+
+    /// How a country is called and looks at an hour. Without a slot the only country that has the tag then.
+    fn country(tag: str, slot: Option<u32>, hour: i32) -> facts.rules.Identity
+    /// The hours around an hour in which no country gets another name, colour or flag.
+    fn countries_held(hour: i32) -> record.hour.Held
+    /// The first hour from `first` to `last` in which the tag stands for a country and not for a place that is kept free.
+    fn country_from(tag: str, slot: u32, first: i32, last: i32) -> Option<i32>
+    /// The first hour after `hour`, up to `through`, in which the country in the slot is gone, or in which it looks another way.
+    fn country_gone_after(tag: str, slot: u32, hour: i32, through: i32) -> Option<i32>
+    fn country_changed_after(tag: str, slot: u32, hour: i32, through: i32) -> Option<i32>
+
+    fn define_fixed5(group: str, name: str) -> Result<i64, str>
+    fn define_text(group: str, name: str) -> Result<str, str>
+    fn define_numbers(group: str, name: str) -> Result<Vec<f64>, str>
+    fn define_fixed5_list(group: str, name: str) -> Result<Vec<i64>, str>
+    fn static_modifier(name: str, effect: str) -> Result<i64, str>
+
+    fn idea(token: str) -> Result<Option<facts.rules.Idea>, str>
+    fn idea_category(slot: str) -> Result<Option<str>, str>
+    fn idea_categories() -> Result<facts.rules.IdeaCategories, str>
+    fn idea_category_info(name: str) -> Result<Option<facts.rules.IdeaCategory>, str>
+    fn idea_name(query: facts.rules.IdeaQuery) -> Result<Option<facts.rules.IdeaName>, str>
+    fn idea_description_key(token: str) -> Result<Option<str>, str>
+    fn idea_icon(token: str, character: Option<str>, tag: Option<str>) -> Result<Option<facts.rules.IconAsset>, str>
+    fn decision(token: str) -> Result<Option<facts.rules.Decision>, str>
+    fn decision_name_key(token: str, tag: str, cosmetic: str, ruling_group: str) -> Result<Option<str>, str>
+    fn decision_icon(token: str) -> Result<Option<str>, str>
+    /// The key of its name.
+    fn focus(token: str) -> Result<Option<str>, str>
+    fn focus_details(token: str, continuous: bool, tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str>
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str>
+    fn ace_event(token: str) -> Result<bool, str>
+    fn ideology(token: str) -> Result<Option<facts.rules.Ideology>, str>
+    fn autonomy_tiers() -> Result<Vec<str>, str>
+    fn occupation_law(token: str) -> Result<Option<facts.rules.Admission>, str>
+    fn power_balance(token: str) -> Result<Option<facts.rules.PowerBalance>, str>
+    fn ability_name_key(token: str) -> Result<Option<str>, str>
+    fn war_goal_name_prefix(goal: str) -> Result<str, str>
+    fn country_name_with(chain: [facts.rules.NamingLook], suffix: str) -> Result<str, str>
+
+    /// `words`: the numbers under which the recording has the words of the game at this hour.
+    fn faction_template(template: str, words: game.values.lexicon.Spellings) -> Result<Option<str>, str>
+    fn faction_goal(goal: str, words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.Goal>, str>
+    fn faction_goal_details(goal: str, words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.GoalDetails>, str>
+    fn faction_goal_icon(goal: str) -> Result<Option<str>, str>
+    fn faction_upgrade_name_key(token: str) -> Result<Option<str>, str>
+    fn faction_upgrade_group_name_key(token: str) -> Result<Option<str>, str>
+
+    fn operation(token: str) -> Result<Option<facts.rules.Operation>, str>
+    fn agency_upgrades() -> Result<Vec<facts.rules.AgencyBranch>, str>
+
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str>
+    fn strategic_area_empty(id: u32) -> Result<bool, str>
+    /// The least naval dominance that a kind of sea asks for.
+    fn terrain_dominance(name: str) -> Result<Option<i64>, str>
+    /// The key of its name.
+    fn state(id: u32) -> Result<Option<Result<str, str>>, str>
+    fn province_area(province: u32) -> Result<Option<u32>, str>
+    fn province_state(province: u32) -> Result<Option<u32>, str>
+    fn province_terrain(province: u32) -> Result<Option<str>, str>
+    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str>
+
+    fn building(token: str) -> Result<Option<facts.rules.Building>, str>
+    fn buildings() -> Result<Vec<(str, facts.rules.Building)>, str>
+    fn factory_buildings() -> Result<Vec<facts.rules.FactoryBuilding>, str>
+    fn sprite(name: str) -> Result<Option<facts.rules.Sprite>, str>
+    fn button_tooltip(window: str, button: str) -> Result<Option<str>, str>
+    fn window_icon(window: str, icon: str) -> Result<Option<str>, str>
+    fn window_icon_frame(window: str, containers: [str], icon: str) -> Result<(str, u32), str>
+
+    fn sub_unit(token: str) -> Result<Option<facts.rules.SubUnit>, str>
+    fn sub_unit_name(index: u32) -> Result<Option<str>, str>
+    fn unit_group(sub_unit: str) -> facts.rules.UnitGroup
+    fn unit_category_mask(name: str) -> Result<Option<u64>, str>
+    fn air_archetype_order(archetype: str) -> Result<Option<u32>, str>
+    fn equipment_logistics(archetype: str) -> Result<facts.rules.EquipmentLogistics, str>
+    fn archetypes_in_category(category: str) -> Result<Option<Vec<str>>, str>
+    fn equipment_stat(index: u32) -> Result<Option<facts.rules.EquipmentStat>, str>
+    fn equipment_rank(query: facts.rules.RankQuery) -> Result<Option<facts.rules.EquipmentRank>, str>
+    fn equipment_reworkable(token: str, target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str>
+    fn equipment_type_icon(archetype: str, tag: Option<str>) -> Result<Option<str>, str>
+
+    fn division_name_group(group: [u8], order: i32, ordered: bool) -> Result<str, str>
+    fn medal(ordinal: i32, token: str) -> Result<Option<facts.rules.Medal>, str>
+    fn character_info(token: str) -> Result<Option<facts.rules.CharacterInfo>, str>
+    fn advisor_character(idea: str) -> Result<Option<facts.rules.AdvisorRole>, str>
+    fn leader_trait(ordinal: u32) -> Result<Option<facts.rules.LeaderTrait>, str>
+    fn leader_trait_name_key(token: str, tag: str) -> Result<Option<str>, str>
+    fn leader_trait_required(token: str) -> Result<Option<i32>, str>
+    fn leader_trait_values() -> Result<Vec<facts.rules.LeaderTraitValues>, str>
+    fn leader_skill_values() -> Result<Vec<facts.rules.LeaderSkillValues>, str>
+    fn leader_skill_cost(skill: i32, category: i32) -> Result<Option<i32>, str>
+
+    fn research_folders() -> Result<Vec<facts.rules.ResearchFolder>, str>
+    fn technology_details(token: str, index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str>
+    fn doctrine_folders() -> Result<Vec<str>, str>
+    fn doctrine_folder(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str>
+    fn doctrine_grand(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str>
+    fn doctrine_track_name_key(grand: str, track: u64) -> Result<Option<str>, str>
+    fn doctrine_sub(token: str) -> Result<Option<facts.rules.DoctrineSub>, str>
+    fn special_project(token: str, tag: Option<str>) -> Result<Option<facts.rules.SpecialProject>, str>
 }
 
 @derive(Eq)

@@ -1,0 +1,70 @@
+/// Pictures of pairs of countries: who sends whom what, as a flow or as a matrix.
+namespace views.shared
+
+/// A pair out of a dataset whose rows are pairs. `row`: its place in the answer.
+@derive(Copy, Eq)
+pub struct CountryPair { pub from: u32, pub to: u32, pub row: u32 }
+/// The pairs of an answer by both slots, and each country's own row where the dataset has one (`owners`). `from` and `to` are the figures
+/// with the slots; a row without a second one is a country's own.
+///
+/// It is a pass over the rows, and a dataset of pairs may have very many: a view that shows few countries asks for theirs alone (`Which`).
+pub struct Pairs { pub pairs: Vec<CountryPair>, pub owners: Vec<(u32, u32)> }
+pub fn pairs_of(answer: facts.kit.Answer, from: u64, to: u64) -> Pairs { sys.missing() }
+/// The row of a pair. A search.
+pub fn Pairs.find(pairs: Pairs, from: u32, to: u32) -> Option<u32> { sys.missing() }
+
+/// What a flow shows: what goes now, or what has gone from one hour to another.
+@derive(Copy, Eq)
+pub enum FlowPeriod { Rate, Total { since: Option<i32>, until: Option<i32> } }
+pub fn flow_period(options: Options) -> FlowPeriod { sys.missing() }
+/// Which countries a flow shows, from the options that all flows have. `between`: only what goes between the chosen ones.
+pub struct FlowChoice { pub countries: Vec<str>, pub between: bool, pub top: Option<u32>, pub follow: Option<str>, pub hidden: Vec<str>, pub drilled: Option<str>, pub legend: widget.core.LegendAt }
+pub fn flow_choice(options: Options) -> FlowChoice { sys.missing() }
+
+/// `heads`: over the left and the right side. `verbs`: "sends", "receives". `drill`: the title of one country's own flow, " Trade".
+pub struct FlowLook { pub heads: (str, str), pub verbs: (str, str), pub unread: str, pub tint: widget.flow.Tint = .Own, pub drill: Option<str> = .None, pub has_legend: bool = false, pub none: str = "Nothing Flows", pub label: str, pub format: value.format.Format, pub unit: str }
+/// An amount between two countries, with its parts in the order of `Flows.parts`.
+pub struct FlowPair { pub from: u32, pub to: u32, pub amount: value.Value<value.number.Fixed>, pub parts: Vec<value.Value<value.number.Fixed>> = [] }
+/// `unlinked`: what a country sends or gets that cannot be given to a pair, by its slot, and the words for it.
+pub struct Flows { pub parts: Vec<widget.flow.Part> = [], pub pairs: Vec<FlowPair>, pub unlinked: Vec<(u32, value.Value<value.number.Fixed>, str)> = [] }
+/// The flows of a dataset of pairs. `figure`: the amount, `parts`: the key of the family of its parts.
+pub fn flows_of(on: Ground, look: FlowLook, ask_at: u64, pairs: Pairs, figure: u64, parts: Option<str>, mut work: Work) -> Flows needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// Takes hidden parts out of the amounts.
+pub fn Flows.hide(mut flows: Flows, hidden: [str]) { sys.missing() }
+/// The picture: the largest countries on both sides, the others together, or one country in the middle when it was opened.
+///
+/// In a frame: nothing while the answer stands; else a pass over the pairs, and the names of the countries that are drawn.
+pub fn flow_of(on: Ground, look: FlowLook, choice: FlowChoice, move flows: Flows) -> widget.flow.Flow fails { Fault } { sys.missing() }
+
+/// By what the countries of a matrix are ranked: a figure of another question, the traffic of their pairs, or a figure of their own rows.
+pub enum MatrixRank { Owner(u64), Traffic, Answer { ask: u64, figure: u64, none: str } }
+/// `unread`: what is said of a pair that was not recorded, `unheld`: of a tag that no country has. `facts`: columns for the hover card.
+/// `back`: the words for what goes the other way. `total`: a column at the edge. `drill`: a cell opens into the parts of this family.
+pub struct MatrixLook {
+    pub figure: u64
+    pub scale: widget.heat.Scale
+    pub unread: str
+    pub unheld: str
+    pub rank: MatrixRank
+    pub facts: Vec<str> = []
+    pub label: Option<str> = .None
+    pub back: Option<str> = .None
+    pub total: Option<widget.matrix.Margin> = .None
+    pub drill: Option<(widget.matrix.CellDrill, str)> = .None
+    pub status: Option<MatrixStatus> = .None
+    pub axes: (str, str)
+}
+/// Cells that are a word instead of a figure. `of`: which category a row of the answer is, or nothing for its figure.
+pub struct MatrixStatus { pub categories: Vec<widget.heat.Category>, pub of: fn(facts.kit.Answer, u32) -> Option<str> }
+/// In a frame: nothing while the answer stands; else a pass over the pairs and a cell for each two of the shown countries.
+pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pairs: Pairs, mut work: Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+
+// For a matrix that a view makes itself.
+/// The slots with the highest figures, as many as are asked for or fit into the widget, and what is said when all have nothing.
+pub fn topped(candidates: [u32], figures: std.BTreeMap<u32, value.Value<value.number.Fixed>>, options: Options) -> (Vec<u32>, Option<value.body.Empty>) { sys.missing() }
+/// The sum of what goes through a country, with nothing counted twice. A lower bound where something is missing.
+pub fn traffic_of(amounts: [value.Value<value.number.Fixed>], unread: str) -> value.Value<value.number.Fixed> { sys.missing() }
+/// Puts the keys that were dragged into place first and leaves the others in their order: places in `keys`.
+pub fn arranged(keys: [str], by_hand: [str]) -> Vec<u64> { sys.missing() }
+/// How many were asked for, where the widget shows more because it has room.
+pub fn asked_for(options: Options) -> Option<u32> { sys.missing() }

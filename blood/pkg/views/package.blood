@@ -1,7 +1,20 @@
-/// How each widget shows what a recording says: which datasets it asks, its options, and what its family draws of the answers.
-/// Each family of datasets has a folder, `all` lists every view.
+/// What each of the 213 views asks of a recording, and the picture it makes of the answers. `shared` has everything that two families of
+/// views need, each family has a folder, and `all` the list of all of them.
+///
+/// A view reads no recording and knows no page: it is given its options and the answers, and gives back a model of `widget`.
 Package {
     name: "views"
-    caps: []
-    deps: [Dep { name: "sys" }]
+    caps: [.Env, .Fs, .Scheduler]
+    // The tests provide codec.zstd.Library and C's maths.
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "value" }
+        Dep { name: "draw", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "widget", caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
 }
