@@ -4,4 +4,472 @@ namespace oracle.state.visibility
 /// Groups "Air volunteer stockpile" and "visibility" (with one inside for each table). `essential_caps` is, by the name of an archetype,
 /// the most that a kind of raid needs of it. Which archetypes are planes is worked out here from `equipment`; the Rust app does that where
 /// it calls the check.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>, mut report: oracle.Report) {
+    let archetypes = Archetypes { read: .None }
+    let _ = report.attempt("Air volunteer stockpile") { mut report => try compare_volunteer_stockpile(captured, save, equipment, mut archetypes, mut report) }
+    let _ = report.attempt("visibility") { mut report => try compare_inputs(captured, save, essential_caps, mut archetypes, mut report) }
+}
+
+/// The archetype of each variant, by handle. Two groups ask, and the rows of the designs are large, so they are read once.
+priv struct Archetypes { read: Option<Result<std.BTreeMap<u64, u32>, record.Invalid>> }
+priv fn Archetypes.known(mut archetypes: Archetypes, captured: oracle.Captured) -> view std.BTreeMap<u64, u32> from { archetypes } fails { record.Invalid } {
+    if archetypes.read is .None { archetypes.read = .Some(try archetypes_of(captured)) }
+    let .Some(read) = archetypes.read else { fail oracle.invalid("") }
+    record.derive.kept(read)?
+}
+priv fn archetypes_of(captured: oracle.Captured) -> std.BTreeMap<u64, u32> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.VariantDefinitionRow> = captured.frame.complete()?
+    let known: std.BTreeMap<u64, u32> = std.BTreeMap.new()
+    for row in rows { known.insert(row.id, row.archetype_token) }
+    known
+}
+
+priv fn compare_inputs(captured: oracle.Captured, save: content.save.Save, essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>, mut archetypes: Archetypes, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let whole = true
+    if !report.attempt_table(.LocalPlayer) { mut report => try compare_local_player(captured, save, countries, mut report) } { whole = false }
+    if !report.attempt("visibility RelationLinks") { mut report => try compare_links(captured, save, countries, tokens, mut report) } { whole = false }
+    if !report.attempt("visibility NavalRegionAccess") { mut report => try compare_naval_access(captured, save, countries, mut report) } { whole = false }
+    if !report.attempt("visibility AceRangeInputs") { mut report => try compare_ace_inputs(captured, save, countries, mut report) } { whole = false }
+    if !report.attempt("visibility StockpileArchetypes") { mut report => try compare_stockpiles(captured, save, countries, tokens, essential_caps, mut archetypes, mut report) } { whole = false }
+    if !report.attempt("visibility inputs") { mut report => try record_inputs(captured, mut report) } { whole = false }
+    if !whole { fail oracle.invalid("fog-rebuild input comparison incomplete; see per-table errors") }
+}
+
+/// How the recording spells the kind of a relation.
+priv fn relation_word(tokens: oracle.Tokens, token: game.values.fixed_tokens.FixedToken) -> view Vec<u8> from { tokens } fails { record.Invalid } {
+    let .Some(spelling) = tokens.word(token.id()) else { fail oracle.invalid("the recorded lexical dictionary has no spelling for relation type ${record.derive.hex(token.id().to_u64())}") }
+    if !token.spells(spelling) { fail oracle.invalid(token.mismatch()) }
+    spelling
+}
+/// A kind of saved relation that gives a right. `is_turned` when the saved second country is the one that has it.
+priv struct Right { word: Vec<u8>, bit: u8, is_turned: bool }
+priv fn rights(tokens: oracle.Tokens) -> Vec<Right> fails { record.Invalid } {
+    let attache = relation_word(tokens, .AttacheRelation)?
+    let air = relation_word(tokens, .AirBaseAccessRelation)?
+    let offered_air = relation_word(tokens, .OfferAirBaseAccessRelation)?
+    let access = relation_word(tokens, .MilitaryAccessRelation)?
+    let offered_access = relation_word(tokens, .OfferMilitaryAccessRelation)?
+    let docking = relation_word(tokens, .DockingRightsRelation)?
+    let offered_docking = relation_word(tokens, .OfferDockingRightsRelation)?
+    [
+        Right { word: attache.clone(), bit: record.tables.domains.politics.RelationLinkRow.ATTACHE, is_turned: true }
+        Right { word: air.clone(), bit: record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS, is_turned: false }
+        Right { word: offered_air.clone(), bit: record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS, is_turned: true }
+        Right { word: access.clone(), bit: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, is_turned: false }
+        Right { word: offered_access.clone(), bit: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, is_turned: true }
+        Right { word: docking.clone(), bit: record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS, is_turned: false }
+        Right { word: offered_docking.clone(), bit: record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS, is_turned: true }
+    ]
+}
+priv fn add_links(mut links: std.BTreeMap<(Vec<u8>, Vec<u8>), u8>, move pair: (Vec<u8>, Vec<u8>), bits: u8) {
+    let earlier = links.remove(pair) ?? 0
+    links.insert(pair, earlier | bits)
+}
+priv fn compare_links(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = captured.frame.complete()?
+    compare_subject_access(rows, captured.frame.hour, mut report)
+    let known = rights(tokens)?
+    let expected: std.BTreeMap<(Vec<u8>, Vec<u8>), u8> = std.BTreeMap.new()
+    for relation in save.relation_tuples {
+        let .Some(at) = known.find_index({ right => right.word == relation.kind }) else { continue }
+        let pair = if known[at].is_turned { (relation.second.clone(), relation.first.clone()) } else { (relation.first.clone(), relation.second.clone()) }
+        add_links(mut expected, pair, known[at].bit)
+    }
+    let actual: std.BTreeMap<(Vec<u8>, Vec<u8>), u8> = std.BTreeMap.new()
+    for row in rows {
+        let country = countries.required_tag(row.country)?
+        let .Some(target) = countries.of_slot(row.target_index) else { fail oracle.invalid("RelationLinks target slot ${row.target_index} has no captured country") }
+        if row.links != 0 { add_links(mut actual, (country.clone(), target.tag.clone()), row.links) }
+    }
+    expected.for_each { pair, saved =>
+        let links = actual.remove(pair) ?? 0
+        if links != saved { report.difference("RelationLinks ${pair_text(pair)}", links, saved) }
+    }
+    actual.for_each { pair, links => report.difference("RelationLinks ${pair_text(pair)}", links, "no saved relation") }
+    report.compared("RelationLinks", expected.len())
+}
+priv fn pair_text(pair: (Vec<u8>, Vec<u8>)) -> str { "${std.text.from_utf8_lossy(pair.0)} -> ${std.text.from_utf8_lossy(pair.1)}" }
+
+impl oracle.Debug for record.tables.base.ZeroSubjectInputs {
+    fn debug(value: Self, mut out: str) {
+        out.push("ZeroSubjectInputs { relation_type: ")
+        oracle.Debug.debug(value.relation_type, mut out)
+        out.push(", parties: ")
+        oracle.Debug.debug(value.parties, mut out)
+        out.push(" }")
+    }
+}
+/// Whether the packets about subjects agree with themselves. The save has nothing beside them.
+priv fn compare_subject_access(rows: [record.tables.domains.politics.RelationLinkRow], hour: i32, mut report: oracle.Report) {
+    let admitted: u64 = 0
+    for row in rows {
+        let .Some(kept) = report.recorded(row.transport_subject, "RelationLinks.transport_subject", { => subject_label(row) }) else { continue }
+        let .Some(packet) = kept else {
+            report.difference(subject_label(row), "capture refused", "current subject status inputs")
+            continue
+        }
+        let _ = report.packet_fresh({ => subject_label(row) }, packet.sample_hour, hour)
+        if packet.complete_owner {
+            let nothing: (Option<u32>, Option<record.tables.base.ZeroSubjectInputs>) = (.None, .None)
+            report.check({ => "${subject_label(row)}.certificate status inputs" }, (packet.target_raw, packet.subject), nothing)
+            report.check({ => "${subject_label(row)}.certificate link flags" }, row.links, 0)
+        } else if packet.target_raw is .None || packet.subject is .None { report.difference(subject_label(row), "incomplete current status operands", "target and subject inputs") }
+        admitted += 1
+        report.limitation("current subject status pointer/type, ordered endpoint admission and sparse owner coverage are unsaved runtime witnesses; historical Subjects dates are not independent acceptance", subject_label(row))
+    }
+    if admitted != 0 { report.compared("RelationLinks current subject admission only; no saved counterpart", admitted) }
+}
+priv fn subject_label(row: record.tables.domains.politics.RelationLinkRow) -> str { "RelationLinks ${row.country} -> ${row.target_index}.transport_subject" }
+
+/// The seas a country has a rule for. The game writes only modes above 0.
+priv fn saved_access_modes(pairs: [(u32, u8)]) -> std.BTreeMap<u32, u8> fails { record.Invalid } {
+    let modes: std.BTreeMap<u32, u8> = std.BTreeMap.new()
+    for (area, mode) in pairs {
+        if mode == 0 || mode >= 128 { fail oracle.invalid("saved navy access region $area mode $mode cannot be emitted by native signed-positive gate") }
+        if modes.contains(area) { fail oracle.invalid("saved navy access has repeated signed-positive region $area") }
+        modes.insert(area, mode)
+    }
+    modes
+}
+priv fn compare_naval_access(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.weather.NavalRegionAccessRow> = captured.frame.complete()?
+    let expected: std.BTreeMap<(Vec<u8>, u32), u8> = std.BTreeMap.new()
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && country.naval_region_access is .Some(pairs) { saved_access_modes(pairs)?.for_each { area, mode => expected.insert((tag.clone(), area), mode) } }
+    }?
+    let compared: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        compared += 1
+        if row.mode == 0 { fail oracle.invalid("NavalRegionAccess has a zero row outside its original nonzero projection") }
+        let saved = expected.remove((tag.clone(), row.area))
+        if saved == .Some(row.mode) { continue }
+        let label = "NavalRegionAccess ${std.text.from_utf8_lossy(tag)} region ${row.area}"
+        if saved is .Some(mode) { report.difference(label, row.mode, mode) } else if row.mode >= 128 {
+            report.limitation("navy access writer omission proves signed nonpositive; exact high-bit raw mode is not saved", label)
+        } else { report.difference(label, row.mode, "no saved mode") }
+    }
+    expected.for_each { key, mode => report.difference("NavalRegionAccess ${std.text.from_utf8_lossy(key.0)} region ${key.1}", "absent", mode) }
+    report.compared("NavalRegionAccess", compared)
+}
+
+priv fn compare_ace_inputs(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.AceRangeInputRow> = captured.frame.complete()?
+    let wing_of: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let wings: std.BTreeSet<u64> = std.BTreeSet.new()
+    for wing in save.air.wings {
+        let _ = wings.insert(wing.id)
+        let .Some(ace) = wing.ace else { continue }
+        if wing_of.contains(ace) { fail oracle.invalid("two saved wings name ace $ace; its assigned wing is ambiguous") }
+        wing_of.insert(ace, wing.id)
+    }
+    let expected: std.BTreeMap<(u32, u64), bool> = std.BTreeMap.new()
+    for ace in save.air.aces {
+        let .Some(country) = countries.of_tag(ace.country) else {
+            report.difference("AceRangeInputs ${std.text.from_utf8_lossy(ace.country)} ace ${ace.id}", "no captured country", "present")
+            continue
+        }
+        let key = (country.canonical_slot, ace.id)
+        if expected.contains(key) { fail oracle.invalid("${std.text.from_utf8_lossy(ace.country)} saves ace ${ace.id} twice") }
+        expected.insert(key, ace.alive)
+    }
+    let compared: u64 = 0
+    for row in rows {
+        let .Some(is_alive) = expected.remove((row.canonical_slot, row.ace)) else {
+            report.difference(ace_label(row), "present", "absent")
+            continue
+        }
+        compared += 1
+        if row.alive != (if is_alive { 1u8 } else { 0u8 }) { report.difference("${ace_label(row)}.alive", row.alive, is_alive) }
+        if wing_of.get_cloned(row.ace) is .Some(wing) {
+            if row.wing != wing { report.difference("${ace_label(row)}.wing", row.wing, wing) }
+        } else if row.wing != 0 {
+            if wings.contains(row.wing) { report.difference("${ace_label(row)}.wing", row.wing, "that saved wing does not name this ace") } else {
+                report.limitation(
+                    "no saved wing names this ace, and its wing reference names no saved wing: the ace block does not carry the ace wing reference, so an unassigned reference's bits (the runtime invalid reference the setter stores) are not saved",
+                    "${ace_label(row)}.wing"
+                )
+            }
+        }
+    }
+    expected.for_each { key, _ => report.difference("AceRangeInputs slot ${key.0} ace ${key.1}", "absent", "present") }
+    report.compared("AceRangeInputs", compared)
+    report.limitation("the ace modifier getter results (key 5 on the ace's own and its type's modifiers) are computed from ace types, not saved", "AceRangeInputs.range, AceRangeInputs.type_range")
+}
+priv fn ace_label(row: record.tables.domains.projects.AceRangeInputRow) -> str { "AceRangeInputs slot ${row.canonical_slot} ace ${row.ace}" }
+
+/// The most that the game keeps of an archetype, in hundred-thousandths, and in whole pieces.
+priv const AMOUNT_LIMIT: i64 = 0x53e2_d620_fb40
+priv const WHOLE_LIMIT: i32 = 922_337_203
+priv const RUNTIME_TOTAL: str = "away from a load an archetype total is its own running sum, clamped at the bound apart from its variants' amounts, and the save keeps only the variants: they do not certify a total that may have reached the bound since the load"
+priv const ORDERED_TOTAL: str = "a load inserting these saved variant amounts could clamp the archetype total at the bound in more than one way, depending on the order of insertion"
+
+/// The last amount of a variant, and the most and the least it had while the save was loaded.
+@derive(Copy)
+priv struct LoadedAmount { last: i64, high: i64, low: i64 }
+/// The variants of one archetype as a load puts them into the stockpile.
+priv struct Loaded { variants: std.BTreeMap<u64, LoadedAmount>, is_repeated: bool }
+priv fn Loaded.nothing() -> Loaded { Loaded { variants: std.BTreeMap.new(), is_repeated: false } }
+priv fn Loaded.insert(mut loaded: Loaded, variant: u64, raw: i64) {
+    let known = loaded.variants.remove(variant)
+    if known.is_some() { loaded.is_repeated = true }
+    let before = known ?? LoadedAmount { last: 0, high: 0, low: 0 }
+    loaded.variants.insert(variant, LoadedAmount { last: raw, high: std.num.max(before.high, raw), low: std.num.min(before.low, raw) })
+}
+/// The archetype's total after the load, unless the order of the variants decides it. The bounds only ever grow, so one that would not fit
+/// in 64 bits is beyond the limit all the same; within the limit no sum can pass them.
+priv fn Loaded.total(loaded: Loaded) -> Option<i64> {
+    let (sum, high, low) = (0i64, 0i64, 0i64)
+    loaded.variants.for_each { _, amount =>
+        sum = sum.wrapping_add(amount.last)
+        high = high.saturating_add(amount.high)
+        low = low.saturating_add(amount.low)
+    }
+    if high <= AMOUNT_LIMIT && low >= 0 - AMOUNT_LIMIT { return .Some(sum) }
+    if loaded.is_repeated { return .None }
+    if low == 0 { return .Some(AMOUNT_LIMIT) }
+    if high == 0 { .Some(0 - AMOUNT_LIMIT) } else { .None }
+}
+
+priv fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>, mut archetypes: Archetypes, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.StockpileArchetypeRow> = captured.frame.complete()?
+    if essential_caps is .Err(reason) {
+        report.limitation("the raid types' essential archetypes are not known: $reason", "StockpileArchetypes")
+        report.compared("StockpileArchetypes", 0)
+        return
+    }
+    let .Ok(caps) = essential_caps else { return }
+    let cap_of: std.BTreeMap<u32, i32> = std.BTreeMap.new()
+    for row in tokens.rows { if caps.get_cloned(row.literal) is .Some(cap) { cap_of.insert(row.token, cap) } }
+    let archetype_of = archetypes.known(captured)?
+    let .Some(saved) = save.production.countries else { fail oracle.invalid("save lacks production country roster") }
+    let expected: std.BTreeMap<(Vec<u8>, u32), Loaded> = std.BTreeMap.new()
+    // The first variant of a country whose archetype nobody knows.
+    let underived: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    saved.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let pool = stockpile_of(country)
+            let .Some(entries) = pool else { fail oracle.invalid("${std.text.from_utf8_lossy(tag)} lacks a serialized stockpile") }
+            for entry in entries {
+                if archetype_of.get_cloned(entry.variant) is .Some(archetype) {
+                    if !cap_of.contains(archetype) { continue }
+                    let own = expected.remove((tag.clone(), archetype)) ?? Loaded.nothing()
+                    own.insert(entry.variant, entry.amount.raw)
+                    expected.insert((tag.clone(), archetype), own)
+                } else if !underived.contains(tag) { underived.insert(tag.clone(), entry.variant) }
+            }
+        }
+    }?
+    let (compared, zero_only, runtime) = (0u64, 0u64, 0u64)
+    for row in rows {
+        let .Some(cap) = cap_of.get_cloned(row.archetype) else {
+            report.difference("StockpileArchetypes slot ${row.canonical_slot} archetype ${row.archetype}", row.units, "no raid type lists this archetype as essential")
+            continue
+        }
+        let .Some(country) = countries.of_slot(row.canonical_slot) else { fail oracle.invalid("StockpileArchetypes slot ${row.canonical_slot} has no captured country") }
+        let label = "StockpileArchetypes ${std.text.from_utf8_lossy(country.tag)} archetype ${row.archetype}"
+        let loaded = expected.remove((country.tag.clone(), row.archetype))
+        let (low, high) = (std.num.min(0 - WHOLE_LIMIT, cap), std.num.min(WHOLE_LIMIT, cap))
+        if row.units < low || row.units > high {
+            compared += 1
+            report.difference(label, row.units, "whole units from $low to $high")
+            continue
+        }
+        if underived.contains(country.tag) { continue }
+        if !saved.contains(country.tag) {
+            report.difference(label, row.units, "no saved country")
+            continue
+        }
+        let total: Option<i64> = if loaded is .Some(own) { own.total() } else { .None }
+        let units: Option<i32> = if total is .Some(amount) { .Some(std.num.min((amount / 100_000).to_i32(), cap)) } else { .None }
+        if !report.load_hour {
+            if units is .Some(own) && own != row.units { report.limitation(RUNTIME_TOTAL, "$label: replay ${row.units}, a load of the saved variants $own") } else { runtime += 1 }
+            continue
+        }
+        if units is .Some(own) {
+            compared += 1
+            if row.units != own { report.difference(label, row.units, own) }
+        } else if loaded.is_some() { report.limitation(ORDERED_TOTAL, label) } else if row.units != 0 {
+            compared += 1
+            report.difference(label, row.units, "no saved variant of this archetype")
+        } else { zero_only += 1 }
+    }
+    expected.for_each { key, loaded =>
+        if !underived.contains(key.0) && countries.of_tag(key.0).is_some() { report.difference("StockpileArchetypes ${std.text.from_utf8_lossy(key.0)} archetype ${key.1}", "absent", "${loaded.variants.len()} saved variants") }
+    }
+    if runtime != 0 { report.limitation(RUNTIME_TOTAL, "StockpileArchetypes: $runtime totals") }
+    underived.for_each { tag, variant =>
+        report.limitation(
+            "a saved stockpile variant has no VariantDefinitions row (a variant created after the table's last daily read), so its archetype and this country's archetype totals are not derived",
+            "StockpileArchetypes ${std.text.from_utf8_lossy(tag)}: variant $variant"
+        )
+    }
+    if zero_only != 0 {
+        report.limitation(
+            "a zero archetype total with no saved variant is kept by variant addition, which never removes an entry, while the saved pool may omit its zero variants (allow_zero_entries=no); its membership is not certified",
+            "StockpileArchetypes: $zero_only zero totals"
+        )
+    }
+    report.compared("StockpileArchetypes", compared)
+}
+/// What lies in the stockpile of a saved country.
+priv fn stockpile_of(country: content.save.production.Country) -> Option<[content.save.production.Equipment]> from { country } {
+    let .Some(production) = country.production else { return .None }
+    let .Some(pool) = production.stockpile else { return .None }
+    .Some(pool.equipment)
+}
+
+priv fn compare_local_player(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.LocalPlayerRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("LocalPlayer must contain exactly one row") }
+    let words = "LocalPlayer: country=${rows[0].country}, observer_country=${rows[0].observer_country}"
+    let .Some(raw) = rows[0].viewing_country() else {
+        report.compared("LocalPlayer", 0)
+        report.limitation("neither client reference is positive; the save names the country database's tag for it, which the recorded links do not resolve", words)
+        return
+    }
+    let tag = countries.required_tag(raw)?
+    if !(save.player is .Some(player) && player == tag) { report.difference("LocalPlayer viewing country", std.text.from_utf8_lossy(tag), oracle.tag_text(oracle.lent(save.player))) }
+    report.compared("LocalPlayer", 1)
+    report.limitation("the save holds only the client's viewing choice; the unchosen reference has no save representation", words)
+}
+
+/// Whether an archetype or one that it stands for is a plane.
+priv fn is_plane(token: u32, tokens: oracle.Tokens, database: content.names.equipment.Database) -> bool fails { record.Invalid } {
+    let .Some(name) = tokens.word(token) else { fail oracle.invalid("volunteer archetype token is missing") }
+    let .Some(first) = database.get(name) else { fail oracle.invalid("volunteer archetype is absent from recorded content") }
+    let current = first
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    loop {
+        if !seen.insert(current) { fail oracle.invalid("volunteer archetype content cycle") }
+        if current >= database.equipment.len() { fail oracle.invalid("volunteer archetype content index invalid") }
+        let kind: view content.names.equipment.Equipment = database.equipment[current]
+        if database.category(kind) & game.values.native.equipment_type.PLANE_MASK != 0 { return true }
+        let .Some(next) = kind.archetype else { return false }
+        if next == current { return false }
+        current = next
+    }
+}
+priv fn compare_volunteer_stockpile(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, mut archetypes: Archetypes, mut report: oracle.Report) fails { record.Invalid } {
+    let database = oracle.required("verified equipment", equipment)?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.projects.RaidCountryInputRow> = captured.frame.complete()?
+    let any = false
+    for row in rows { if row.volunteer_stockpile_planes.require("volunteer stockpile aircraft")?.is_some() { any = true } }
+    if !any {
+        report.compared("RaidCountryInputs.volunteer_stockpile_planes", 0)
+        return
+    }
+    let variants = archetypes.known(captured)?
+    let .Some(saved) = save.production.countries else { fail oracle.invalid("save lacks production countries") }
+    // An archetype is looked up in the content once and not for each country again.
+    let planes: std.BTreeMap<u32, bool> = std.BTreeMap.new()
+    let (compared, runtime) = (0u64, 0u64)
+    for row in rows {
+        let .Value(.Some(actual)) = row.volunteer_stockpile_planes else { continue }
+        let .Some(country) = countries.of_slot(row.canonical_slot) else { fail oracle.invalid("volunteer stockpile country is unresolved") }
+        let entries: Option<[content.save.production.Equipment]> = if saved.get_view(country.tag) is .Some(own) { stockpile_of(own) } else { .None }
+        let .Some(stockpile) = entries else { fail oracle.invalid("volunteer sender has no serialized stockpile") }
+        let loaded: std.BTreeMap<u32, Loaded> = std.BTreeMap.new()
+        for entry in stockpile {
+            let .Some(token) = variants.get_cloned(entry.variant) else { fail oracle.invalid("volunteer stockpile variant definition is missing") }
+            let own = loaded.remove(token) ?? Loaded.nothing()
+            own.insert(entry.variant, entry.amount.raw)
+            loaded.insert(token, own)
+        }
+        let expected: Option<i32> = .Some(0)
+        loaded.for_each { token, own =>
+            if !planes.contains(token) { planes.insert(token, is_plane(token, tokens, database)?) }
+            if planes.get_cloned(token) == .Some(true) {
+                let total = own.total()
+                expected = if expected is .Some(sum) && total is .Some(amount) { .Some(sum.wrapping_add((amount / 100_000).to_i32())) } else { .None }
+            }
+        }?
+        let label = "RaidCountryInputs ${std.text.from_utf8_lossy(country.tag)} volunteer_stockpile_planes"
+        if !report.load_hour {
+            if expected is .Some(own) && own != actual { report.limitation(RUNTIME_TOTAL, "$label: replay $actual, a load of the saved variants $own") } else { runtime += 1 }
+        } else if expected is .Some(own) {
+            compared += 1
+            if actual != own { report.difference(label, actual, own) }
+        } else { report.limitation(ORDERED_TOTAL, label) }
+    }
+    if runtime != 0 { report.limitation(RUNTIME_TOTAL, "RaidCountryInputs.volunteer_stockpile_planes: $runtime totals") }
+    report.compared("RaidCountryInputs.volunteer_stockpile_planes", compared)
+}
+
+/// How many rows a table has that decode, for tables that a save has nothing beside.
+priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(captured: oracle.Captured) -> u64 fails { record.Invalid } {
+    let rows: Vec<T> = captured.frame.complete()?
+    rows.len()
+}
+/// Notes how many rows decoded, and why nothing is compared.
+priv fn note_rows(mut report: oracle.Report, table: str, rows: u64, why: str) {
+    report.compared(table, 0)
+    report.limitation("$why, so this table has no save comparison; the recorded rows decode but are not certified against a save", "$table: $rows decoded rows, zero save comparisons")
+}
+priv fn record_inputs(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let features: Vec<record.tables.domains.presentation.SimulationFeatureRow> = captured.frame.complete()?
+    for row in features {
+        if report.recorded(row.state_array_len, "SimulationFeatures.state_array_len", { => "global state-array extent" }) is .Some(extent) {
+            report.limitation(
+                if extent.is_some() { "text saves omit the physical state-array extent and its null slots; membership cannot certify global.states length" } else { "the native state-array header was unavailable; global.states remains refused" },
+                "SimulationFeatures.state_array_len"
+            )
+        }
+        if report.recorded(row.instant_decisions, "SimulationFeatures.instant_decisions", { => "instant decisions console byte" }) is .Some(instant) {
+            if instant.is_some() { report.limitation("instant_decisions is the session console byte; no established text-save field certifies it", "SimulationFeatures.instant_decisions") } else {
+                report.limitation("instant decisions console byte capture refused", "SimulationFeatures.instant_decisions: other simulation features remain available")
+            }
+        }
+    }
+    report.limitation(
+        "the weather and day-night switches gate the hourly weather/day-night update; the manager serializer does not write these bytes or the held local-hour/night outputs, so a text save cannot certify suspension or recover their held history",
+        "SimulationFeatures.weather_suspend: runtime-only census, no exact text-save comparison"
+    )
+    // All are read before the first is noted: a table that is missing leaves none of the notes.
+    let countries = rows_of<record.tables.domains.presentation.CountryVisibilityRow>(captured)?
+    let states = rows_of<record.tables.domains.presentation.StateVisibilityRow>(captured)?
+    let raids = rows_of<record.tables.domains.projects.RaidCountryInputRow>(captured)?
+    let command = rows_of<record.tables.domains.politics.CountryCommandPowerRow>(captured)?
+    let sites = rows_of<record.tables.domains.projects.RaidAirSiteRow>(captured)?
+    let conflicts = rows_of<record.tables.domains.politics.BorderConflictRow>(captured)?
+    let wars = rows_of<record.tables.domains.politics.CountryWarRow>(captured)?
+    let subunits = rows_of<record.tables.domains.economy.CountryLocalSubunitRow>(captured)?
+    captured.frame.check_complete(.NewDivisionEquipment)?
+    let minted = if captured.frame.table(.NewDivisionEquipment) is .Some(held) { held.len() } else { 0 }
+    note_rows(mut report, "SimulationFeatures", features.len(), "the DLC feature mask, human_ai byte and weather-suspension bytes are running-session inputs with no established text-save join")
+    note_rows(mut report, "CountryVisibility", countries, "the viewer modifier 0x24B is a computed country modifier the save does not write")
+    note_rows(mut report, "StateVisibility", states, "the state modifier 0x4B is a computed state modifier the save does not write")
+    note_rows(mut report, "RaidCountryInputs", raids, "modifier getter results, autonomous flags and convoy reservations are runtime state the save does not write; the rows are sliced and keep their own sample hours")
+    note_rows(mut report, "CountryCommandPower", command, "allocated command power and the getter results of max_command_power, max_command_power_mult, ace_effectiveness_factor and air_ace_bonuses_factor (runtime-only country modifier totals) are runtime state the save does not write")
+    note_rows(mut report, "RaidAirSites", sites, "the country air-site lists and container capacities are rebuilt at load, not saved; the rows are sliced and keep their own sample hours")
+    note_rows(mut report, "BorderConflicts", conflicts, "each province's border-conflict combat set and the orders groups' border-war operands are rebuilt at load, not saved per province")
+    note_rows(mut report, "CountryWars", wars, "the CAN_OCCUPY_NON_WAR rule byte is recomputed from rule sources and the directly read enemy vectors are rebuilt at load; neither is saved")
+    note_rows(mut report, "CountryLocalSubunits", subunits, "country-local sub-unit clones are rebuilt from research on load and their requirement vectors are not saved")
+    note_rows(mut report, "NewDivisionEquipment", minted, "it holds only divisions minted since the daily DivisionEquipment walk, which a full hour's walk covers, so a load hour leaves it empty")
+}
+
+test "a total that the order of the variants decides is not told" {
+    let loaded = Loaded.nothing()
+    loaded.insert(1, 250_000)
+    loaded.insert(2, 0 - 50_000)
+    assert loaded.total() == .Some(200_000)
+    loaded.insert(1, 100_000)
+    assert loaded.is_repeated && loaded.total() == .Some(50_000)
+    loaded.insert(3, std.i64.MAX)
+    assert loaded.total() == .None
+    let large = Loaded.nothing()
+    large.insert(1, std.i64.MAX)
+    large.insert(2, std.i64.MAX)
+    assert large.total() == .Some(AMOUNT_LIMIT) && (AMOUNT_LIMIT / 100_000).to_i32() == WHOLE_LIMIT
+    large.insert(3, 0 - 1)
+    assert large.total() == .None
+}
+test "modes of navies that the game never writes are refused" {
+    assert saved_access_modes([(3, 1), (5, 2)])?.len() == 2
+    assert (try saved_access_modes([(3, 128)])) is .Err(refused) && refused.why == "saved navy access region 3 mode 128 cannot be emitted by native signed-positive gate"
+    assert (try saved_access_modes([(3, 1), (3, 1)])) is .Err(again) && again.why == "saved navy access has repeated signed-positive region 3"
+}

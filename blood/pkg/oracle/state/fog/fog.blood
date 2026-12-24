@@ -2,4 +2,400 @@
 namespace oracle.state.fog
 
 /// Group "fog" with one group inside for each table.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt("fog") { mut report => try compare_all(captured, save, mut report) }
+}
+
+priv fn compare_all(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    // The Rust app works them out for each of the two groups that ask.
+    let theatres = try volunteer_theatres(save)
+    let whole = true
+    if !report.attempt("fog UnitIntel") { mut report => try compare_unit_intel(captured, save, mut report) } { whole = false }
+    if !report.attempt("fog VolunteerHosts") { mut report => try compare_volunteer_hosts(captured, save, countries, mut report) } { whole = false }
+    if !report.attempt("fog StationedUnits") { mut report => try compare_stationed(captured, theatres, mut report) } { whole = false }
+    if !report.attempt("fog TheatreAreas") { mut report => try compare_areas(captured, theatres, mut report) } { whole = false }
+    if !report.attempt("fog RadarCoverage") { mut report => try record_radar(captured, mut report) } { whole = false }
+    if !report.attempt("fog AirBaseRegistrations") { mut report => try record_registrations(captured, mut report) } { whole = false }
+    if !report.attempt("state Air container fuel") { mut report => try compare_container_fuel(captured, save, countries, mut report) } { whole = false }
+    if !report.attempt("fog CarrierAir (recording self-check)") { mut report => try record_carrier(captured, countries, mut report) } { whole = false }
+    if !whole { fail oracle.invalid("fog derivation input comparison incomplete; see per-table errors") }
+}
+
+/// Who sees a unit of the save. A division, a task force or a railway gun has the handle.
+priv fn viewers_of(save: content.save.Save, unit: u64) -> [content.save.units.IntelEntry] from { save } {
+    if save.divisions.get_view(unit) is .Some(division) { return division.country_intel }
+    if save.task_forces.get_view(unit) is .Some(force) { return force.country_intel }
+    if save.railway_guns.get_view(unit) is .Some(gun) { return gun.country_intel }
+    []
+}
+/// The handles of all units of the save, rising.
+priv fn saved_units(save: content.save.Save) -> Vec<u64> fails { record.Invalid } {
+    let units: Vec<u64> = Vec.with_capacity(save.divisions.len() + save.task_forces.len() + save.railway_guns.len())
+    let (forces_shared, guns_shared) = (false, false)
+    save.divisions.for_each { id, _ => units.push(id) }
+    save.task_forces.for_each { id, _ =>
+        if save.divisions.contains(id) { forces_shared = true }
+        units.push(id)
+    }
+    if forces_shared { fail oracle.invalid("saved division and task force share one unit handle") }
+    save.railway_guns.for_each { id, _ =>
+        if save.divisions.contains(id) || save.task_forces.contains(id) { guns_shared = true }
+        units.push(id)
+    }
+    if guns_shared { fail oracle.invalid("saved railway gun shares a unit handle with another unit") }
+    units.sort()
+    units
+}
+priv fn compare_unit_intel(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.UnitIntelRow> = captured.frame.complete()?
+    let groups = oracle.ordered(rows.len(), { at => rows[at].unit }, { at => rows[at].ordinal }, "unit viewer entries")?
+    let units = saved_units(save)?
+    let compared: u64 = 0
+    for unit in units {
+        let expected = viewers_of(save, unit)
+        let own = oracle.group_of(groups, unit)
+        if own.len() != expected.len() {
+            report.difference("unit $unit country_intel.count", own.len(), expected.len())
+            continue
+        }
+        for ordinal in 0..expected.len() {
+            compared += 1
+            let actual = rows[own.from + ordinal]
+            if actual.viewer != expected[ordinal].viewer.to_u32() { report.difference("unit $unit country_intel[$ordinal].viewer", actual.viewer, expected[ordinal].viewer) }
+            if actual.level.to_i32() != expected[ordinal].level { report.difference("unit $unit country_intel[$ordinal].level", actual.level, expected[ordinal].level) }
+        }
+    }
+    for own in groups {
+        let at = units.view_of().partition_point({ unit => unit < own.parent })
+        if at == units.len() || units[at] != own.parent { report.difference("unit ${own.parent} country_intel", "present", "no saved unit") }
+    }
+    report.compared("UnitIntel", compared)
+    report.limitation("the viewer entry's native decay accumulator is not a recorded field; the save's second triple word is parsed but has no captured counterpart", "UnitIntel: viewer and level compare exactly, timer does not")
+    report.limitation("a stored viewer key is a country ordinal in the engine's country array, which no table maps back to a tag; ordinals compare raw against the save's own raw word", "UnitIntel.viewer")
+}
+
+priv fn compare_volunteer_hosts(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.VolunteerHostRow> = captured.frame.complete()?
+    let groups = oracle.ordered(rows.len(), { at => rows[at].country.to_u64() }, { at => rows[at].position }, "volunteer host positions")?
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for place in 0..groups.len() {
+        let .Some(tag) = countries.tag(groups[place].parent.to_u32())? else { fail oracle.invalid("captured volunteer host row has a zero country") }
+        for at in groups[place].from..groups[place].to { let _ = countries.tag(rows[at].host)? }
+        if left.contains(tag) { fail oracle.invalid("two captured volunteer host countries resolve to one tag") }
+        left.insert(tag.clone(), place)
+    }
+    let compared: u64 = 0
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let name = std.text.from_utf8_lossy(tag)
+            let place = left.remove(tag)
+            let own = if place is .Some(at) { groups[at] } else { oracle.Group { parent: 0, from: 0, to: 0 } }
+            if own.len() != country.volunteer_permissions.len() {
+                report.difference("$name received_air_volunteer_permission.count", own.len(), country.volunteer_permissions.len())
+            } else {
+                for position in 0..own.len() {
+                    compared += 1
+                    let actual = rows[own.from + position]
+                    let expected: view content.save.VolunteerPermission = country.volunteer_permissions[position]
+                    let host = countries.tag(actual.host)?
+                    if !(host is .Some(known) && known.view_of() == expected.tag.view_of()) {
+                        let shown: Option<str> = if host is .Some(known) { .Some(std.text.from_utf8_lossy(known)) } else { .None }
+                        report.difference("$name received_air_volunteer_permission[$position].tag", shown, std.text.from_utf8_lossy(expected.tag))
+                    }
+                    if actual.deployed_divisions != expected.count { report.difference("$name received_air_volunteer_permission[$position].count", actual.deployed_divisions, expected.count) }
+                }
+            }
+        }
+    }?
+    left.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)} received_air_volunteer_permission", "present", "no saved country") }
+    report.compared("VolunteerHosts", compared)
+    report.limitation("the directed effective Air volunteer-capacity modifier is a runtime accumulator result without an established saved scalar", "VolunteerHosts.air_capacity_modifier")
+    report.limitation("the host vector stores raw country references and the save writes resolved tags, so two aliases of one country cannot be told apart in the comparison", "VolunteerHosts.host")
+}
+
+/// A theatre of volunteers in the save.
+priv struct VolunteerTheatre { id: u64, units: Vec<u64>, areas: Vec<u32> }
+/// Rising by handle.
+priv fn volunteer_theatres(save: content.save.Save) -> Vec<VolunteerTheatre> fails { record.Invalid } {
+    let .Some(countries) = save.naval_history.theatre_countries else { fail oracle.invalid("save has no theatre roster; volunteer theatre scope cannot be established") }
+    let theatres: Vec<VolunteerTheatre> = []
+    countries.for_each { _, country =>
+        for theatre in country.land {
+            if theatre.volunteers_country.is_some() { theatres.push(VolunteerTheatre { id: theatre.id, units: theatre.units.clone(), areas: theatre.area_representatives.clone() }) }
+        }
+    }
+    theatres.sort_by { a, b => a.id.cmp(b.id) }
+    for at in 1..theatres.len() { if theatres[at - 1].id == theatres[at].id { fail oracle.invalid("saved land theatres share one handle") } }
+    theatres
+}
+/// Names the recorded theatres that the save does not have.
+priv fn tell_strange_theatres(groups: [oracle.Group], theatres: [VolunteerTheatre], what: str, mut report: oracle.Report) {
+    for own in groups {
+        let at = theatres.partition_point({ theatre => theatre.id < own.parent })
+        if at == theatres.len() || theatres[at].id != own.parent { report.difference("theatre ${own.parent} $what", "present", "no saved volunteer theatre") }
+    }
+}
+priv fn compare_stationed(captured: oracle.Captured, saved: Result<Vec<VolunteerTheatre>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.StationedUnitRow> = captured.frame.complete()?
+    let groups = oracle.ordered(rows.len(), { at => rows[at].theatre }, { at => rows[at].ordinal }, "stationed unit positions")?
+    let theatres = record.derive.kept(saved)?
+    let compared: u64 = 0
+    for theatre in theatres {
+        let own = oracle.group_of(groups, theatre.id)
+        if own.len() != theatre.units.len() {
+            report.difference("theatre ${theatre.id} stationed units.count", own.len(), theatre.units.len())
+            continue
+        }
+        for ordinal in 0..own.len() {
+            compared += 1
+            let unit = rows[own.from + ordinal].unit
+            if unit != theatre.units[ordinal] { report.difference("theatre ${theatre.id} stationed units[$ordinal]", unit, theatre.units[ordinal]) }
+        }
+    }
+    tell_strange_theatres(groups, theatres, "stationed units", mut report)
+    report.compared("StationedUnits", compared)
+}
+priv fn compare_areas(captured: oracle.Captured, saved: Result<Vec<VolunteerTheatre>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.TheatreAreaRow> = captured.frame.complete()?
+    let groups = oracle.ordered(rows.len(), { at => rows[at].theatre }, { at => rows[at].ordinal }, "controller area positions")?
+    let theatres = record.derive.kept(saved)?
+    let compared: u64 = 0
+    for theatre in theatres {
+        let own = oracle.group_of(groups, theatre.id)
+        if own.len() != theatre.areas.len() {
+            report.difference("theatre ${theatre.id} controller areas.count", own.len(), theatre.areas.len())
+            continue
+        }
+        for ordinal in 0..own.len() {
+            compared += 1
+            let representative = rows[own.from + ordinal].representative
+            if representative != .Some(theatre.areas[ordinal]) { report.difference("theatre ${theatre.id} controller areas[$ordinal].representative", representative, theatre.areas[ordinal]) }
+        }
+    }
+    tell_strange_theatres(groups, theatres, "controller areas", mut report)
+    report.compared("TheatreAreas", compared)
+    report.limitation("The theatre writer emits one representative province per controller area, never the area's whole membership; the captured province list has no save representation", "TheatreAreas.provinces")
+}
+
+priv fn record_radar(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.RadarCoverageRow> = captured.frame.complete()?
+    report.compared("RadarCoverage", 0)
+    report.limitation(
+        "no inspected country serializer path writes the radar coverage vectors, so this table has no save comparison; the recorded rows decode but are not certified against a save",
+        "RadarCoverage: ${rows.len()} decoded rows, zero save comparisons"
+    )
+}
+priv fn record_registrations(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirBaseRegistrationRow> = captured.frame.complete()?
+    report.compared("AirBaseRegistrations", 0)
+    report.limitation(
+        "The saved country containers do not serialize pool registration order or indexed country slots; state dense-country order and fuel scalars compare separately by the saved base handle and resolved country",
+        "AirBaseRegistrations: ${rows.len()} decoded rows, zero save comparisons"
+    )
+}
+
+/// The fuel of each country at the air bases of states, by the handle of the base.
+priv fn compare_container_fuel(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let bases: Vec<record.tables.domains.air.AirBaseRow> = captured.frame.complete()?
+    let rows: Vec<record.tables.domains.air.AirBaseRegistrationRow> = captured.frame.complete()?
+    let expected = [at for at in 0..save.air.bases.len() if save.air.bases[at].state.is_some()]
+    expected.sort_by { a, b => save.air.bases[a].id.cmp(save.air.bases[b].id) }
+    for at in 1..expected.len() { if save.air.bases[expected[at - 1]].id == save.air.bases[expected[at]].id { fail oracle.invalid("saved state air bases repeat one handle") } }
+    let actual: std.BTreeMap<(u64, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let row: view record.tables.domains.air.AirBaseRegistrationRow = rows[at]
+        let place = expected.view_of().partition_point({ one => save.air.bases[one].id < row.base })
+        if place == expected.len() || save.air.bases[expected[place]].id != row.base { continue }
+        let .Some(packet) = report.recorded(row.carrier, "AirBaseRegistrations.carrier", { => "state fuel country" }) else { continue }
+        let .Some(inputs) = packet else { fail oracle.invalid("state fuel container country unavailable") }
+        if row.slot == 0 {
+            report.limitation("a reserved or unlinked country reference has no authenticated saved tag join", "state air base ${row.base} slot0")
+            continue
+        }
+        let .Some(tag) = countries.tag(inputs.country)? else { fail oracle.invalid("state fuel country resolves to zero") }
+        if actual.contains((row.base, tag.clone())) { fail oracle.invalid("state air-base registrations share one saved country identity") }
+        actual.insert((row.base, tag.clone()), at)
+    }
+    let compared: u64 = 0
+    for one in expected {
+        let base: view content.save.air.AirBase = save.air.bases[one]
+        compare_dense_order(bases, base, countries, mut report)?
+        let visited: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+        for container in base.containers {
+            let label = "state air base ${base.id} country ${std.text.from_utf8_lossy(container.country)}"
+            let _ = visited.insert(container.country.clone())
+            let .Some(at) = actual.get_cloned((base.id, container.country.clone())) else {
+                report.difference(label, "absent", "saved container")
+                continue
+            }
+            if report.recorded(rows[at].fuel_demand_raw, "fuel_demand_raw", { => label.clone() }) is .Some(demand) {
+                report.scalar(label, "fuel_demand_raw", demand, .Some(container.fuel_demand.raw))
+                compared += 1
+            }
+            if report.recorded(rows[at].fuel_allocated_raw, "fuel_allocated_raw", { => label.clone() }) is .Some(allocated) {
+                report.scalar(label, "fuel_allocated_raw", allocated, .Some(container.fuel_allocated.raw))
+                compared += 1
+            }
+        }
+        visited.for_each { tag => let _ = actual.remove((base.id, tag.clone())) }
+    }
+    actual.for_each { key, _ => report.difference("state air base ${key.0} country ${std.text.from_utf8_lossy(key.1)}", "recorded container", "absent from save") }
+    report.compared("AirBaseRegistrations.fuel (save)", compared)
+}
+/// The countries at a base, in the order in which the game has them.
+priv fn compare_dense_order(bases: [record.tables.domains.air.AirBaseRow], base: content.save.air.AirBase, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let at = bases.partition_point({ row => row.id < base.id })
+    if at == bases.len() || bases[at].id != base.id { return }
+    let .Some(packet) = report.recorded(bases[at].carrier, "AirBases.carrier", { => "state dense country order" }) else { return }
+    let .Some(inputs) = packet else { return }
+    let .Some(dense) = inputs.registered_countries else { return }
+    let actual: Vec<Vec<u8>> = Vec.with_capacity(dense.len())
+    for entry in dense { if countries.tag(entry.country)? is .Some(tag) { actual.push(tag.clone()) } }
+    // A country without a tag leaves nothing to compare the order with.
+    if actual.len() != dense.len() { return }
+    let expected = [container.country.clone() for container in base.containers]
+    if actual != expected { report.difference("state air base ${base.id}.countries", actual, expected) }
+    report.compared("AirBases.registered_countries (save)", dense.len())
+}
+
+/// What the carriers' air bases say of themselves, held against the other recorded tables. The save has nothing to say here.
+priv fn record_carrier(captured: oracle.Captured, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.compared("AirBases.carrier", 0)
+    report.compared("AirBaseRegistrations.carrier", 0)
+    report.limitation("carrier recording self-check only: dense/indexed registration joins, raw name availability, fuel availability and ordered wing partitions; zero fresh-save or native comparisons", "AirBases.carrier, AirBaseRegistrations.carrier")
+    report.limitation(
+        "Retained host-name bytes and passive current/max query results have no established text-save comparator and require a matched native witness. State-container demand/allocation and dense country occurrences compare separately with the serialized container list",
+        "registered_countries, host_name, fuel_demand_raw, fuel_allocated_raw, current_fuel_raw, maximum_fuel_raw"
+    )
+    report.limitation(
+        "carrier pool order, empty pools and signed grouping keys are not certified by the save here; member sub-unit index joins below are recording self-checks. military::air_transport separately compares saved wing-pool identity through recorded content; it supplies no invented save join for empty carrier pools",
+        "AirBaseRegistrations.carrier.pools"
+    )
+    let bases: Vec<record.tables.domains.air.AirBaseRow> = captured.frame.complete()?
+    let registrations: Vec<record.tables.domains.air.AirBaseRegistrationRow> = captured.frame.complete()?
+    let repeats = false
+    for at in 1..bases.len() { if bases[at - 1].id == bases[at].id { repeats = true } }
+    for at in 1..registrations.len() { if registrations[at - 1].base == registrations[at].base && registrations[at - 1].slot == registrations[at].slot { repeats = true } }
+    if repeats { fail oracle.invalid("duplicate carrier base or indexed registration key") }
+    let whole = true
+    for base in bases { if !check_carrier_base(base, registrations, countries, mut report) { whole = false } }
+    let wings: Option<Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid>> = .None
+    for registration in registrations { if !check_registration(captured, registration, bases, countries, mut wings, mut report) { whole = false } }
+    if !whole { fail oracle.invalid("carrier recording self-check incomplete") }
+}
+priv fn check_carrier_base(base: record.tables.domains.air.AirBaseRow, registrations: [record.tables.domains.air.AirBaseRegistrationRow], countries: oracle.Countries, mut report: oracle.Report) -> bool {
+    let label = "carrier base ${base.id}"
+    let .Some(packet) = report.recorded(base.carrier, "AirBases.carrier", { => label.clone() }) else { return true }
+    let .Some(inputs) = packet else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier base packet acquisition refused")) } }
+    let whole = true
+    if base.state is .None {
+        if !report.attempt("$label.host_name") { mut report => try has_input(inputs.host_name.is_some(), "host_name", mut report) } { whole = false }
+    }
+    if !report.attempt("$label.registered_countries") { mut report => try check_dense(base.id, label, inputs.registered_countries, registrations, countries, mut report) } { whole = false }
+    whole
+}
+priv fn check_dense(base: u64, label: str, registered: Option<Vec<record.tables.domains.air.AirBaseCountryOccurrence>>, registrations: [record.tables.domains.air.AirBaseRegistrationRow], countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    has_input(registered.is_some(), "registered_countries", mut report)?
+    let .Some(dense) = registered else { return }
+    let joined = true
+    for ordinal in 0..dense.len() {
+        if !report.attempt("$label.registered_countries[$ordinal]") { mut report => try check_occurrence(base, label, dense[ordinal], registrations, countries, mut report) } { joined = false }
+    }
+    if !joined { fail oracle.invalid("carrier dense joins incomplete") }
+}
+priv fn check_occurrence(base: u64, label: str, entry: record.tables.domains.air.AirBaseCountryOccurrence, registrations: [record.tables.domains.air.AirBaseRegistrationRow], countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    check_country(entry.country, entry.slot, countries, mut report)?
+    let at = registrations.partition_point({ row => row.base < base || (row.base == base && row.slot < entry.slot) })
+    if at == registrations.len() || registrations[at].base != base || registrations[at].slot != entry.slot { fail oracle.invalid("dense country has no indexed registration") }
+    let .Some(packet) = report.recorded(registrations[at].carrier, "AirBaseRegistrations.carrier", { => label.clone() }) else { return }
+    let .Some(inputs) = packet else { fail oracle.invalid("dense country indexed packet acquisition refused") }
+    if inputs.country != entry.country { fail oracle.invalid("dense country differs from indexed packet raw country") }
+    report.compared("CarrierAir.dense_join (recording self-check)", 1)
+}
+priv fn check_registration(captured: oracle.Captured, registration: record.tables.domains.air.AirBaseRegistrationRow, bases: [record.tables.domains.air.AirBaseRow], countries: oracle.Countries, mut wings: Option<Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid>>, mut report: oracle.Report) -> bool {
+    let label = "carrier base ${registration.base} slot ${registration.slot}"
+    let at = bases.partition_point({ row => row.id < registration.base })
+    if at == bases.len() || bases[at].id != registration.base { return report.attempt(label) { mut _report => .Err(oracle.invalid("indexed registration has no recorded air base")) } }
+    let of_state = bases[at].state.is_some()
+    let .Some(packet) = report.recorded(registration.carrier, "AirBaseRegistrations.carrier", { => label.clone() }) else { return true }
+    let .Some(inputs) = packet else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier registration packet acquisition refused")) } }
+    let whole = true
+    if !report.attempt("$label.country") { mut report => try check_country(inputs.country, registration.slot, countries, mut report) } { whole = false }
+    // The base of a state keeps these two in the registration, a carrier in its packet.
+    let demand = if of_state { given(report.recorded(registration.fuel_demand_raw, "fuel_demand_raw", { => label.clone() })) } else { .Some(inputs.fuel_demand_raw.is_some()) }
+    if demand is .Some(is_there) { if !report.attempt("$label.fuel_demand_raw") { mut report => try has_input(is_there, "fuel_demand_raw", mut report) } { whole = false } }
+    let allocated = if of_state { given(report.recorded(registration.fuel_allocated_raw, "fuel_allocated_raw", { => label.clone() })) } else { .Some(inputs.fuel_allocated_raw.is_some()) }
+    if allocated is .Some(is_there) { if !report.attempt("$label.fuel_allocated_raw") { mut report => try has_input(is_there, "fuel_allocated_raw", mut report) } { whole = false } }
+    if !report.attempt("$label.pools") { mut report => try check_pools(captured, label, registration.wings, inputs.pools, of_state, mut wings, mut report) } { whole = false }
+    whole
+}
+/// Whether a recorded column has an amount; nothing when the column is not recorded.
+priv fn given(column: Option<view Option<i64>>) -> Option<bool> { if column is .Some(amount) { .Some(amount.is_some()) } else { .None } }
+
+priv fn check_pools(captured: oracle.Captured, label: str, members: [u64], recorded: Option<Vec<record.tables.domains.air.CarrierAirPool>>, of_state: bool, mut wings: Option<Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid>>, mut report: oracle.Report) fails { record.Invalid } {
+    has_input(recorded.is_some(), "pools", mut report)?
+    let .Some(pools) = recorded else { return }
+    let whole = true
+    let consumed: Option<u32> = .Some(0)
+    for ordinal in 0..pools.len() {
+        let pool = pools[ordinal]
+        let own = "$label.pools[$ordinal]"
+        let end = (try pool.wing_start.checked_add(pool.wing_count)).ok()
+        let continues = consumed == .Some(pool.wing_start) && end is .Some(last) && last.to_u64() <= members.len()
+        if !report.attempt("$own.partition") { mut report => try check_partition(continues, mut report) } { whole = false }
+        consumed = end
+        if !of_state {
+            if !report.attempt("$own.current_fuel_raw") { mut report => try has_input(pool.current_fuel_raw.is_some(), "current_fuel_raw", mut report) } { whole = false }
+            if !report.attempt("$own.maximum_fuel_raw") { mut report => try has_input(pool.maximum_fuel_raw.is_some(), "maximum_fuel_raw", mut report) } { whole = false }
+        }
+        if !report.attempt("$own.members") { mut report => try check_members(captured, pool, end, members, mut wings, mut report) } { whole = false }
+    }
+    let is_all = consumed is .Some(last) && last.to_u64() == members.len()
+    if !report.attempt("$label.pools.final_partition") { mut _report => if is_all { .Ok(()) } else { .Err(oracle.invalid("carrier pools do not consume every recorded wing")) } } { whole = false }
+    if !whole { fail oracle.invalid("carrier pool self-check incomplete") }
+}
+priv fn check_partition(continues: bool, mut report: oracle.Report) fails { record.Invalid } {
+    if !continues { fail oracle.invalid("carrier pool range does not continue the ordered wing partition") }
+    report.compared("CarrierAir.partition (recording self-check)", 1)
+}
+/// Whether every wing of a pool is one of its kind. The wings are read when the first pool with a member asks.
+priv fn check_members(captured: oracle.Captured, pool: record.tables.domains.air.CarrierAirPool, end: Option<u32>, members: [u64], mut wings: Option<Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid>>, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(last) = end else { fail oracle.invalid("carrier pool range overflow") }
+    if last.to_u64() > members.len() { fail oracle.invalid("carrier pool range outside recorded wings") }
+    if pool.wing_start == last { return }
+    if wings is .None { wings = .Some(try wings_by_handle(captured)) }
+    let .Some(read) = wings else { return }
+    let known = record.derive.kept(read)?
+    for id in members[pool.wing_start.to_u64()..last.to_u64()] {
+        let at = known.view_of().partition_point({ row => row.id < id })
+        if at == known.len() || known[at].id != id { fail oracle.invalid("carrier member wing $id absent from AirWings") }
+        let .Some(kind) = report.recorded(known[at].pool_subunit, "AirWings.pool_subunit", { => "air wing $id" }) else { continue }
+        let .Some(index) = kind else { fail oracle.invalid("carrier member wing $id pool identity acquisition refused") }
+        if index != pool.subunit_index { fail oracle.invalid("carrier member wing $id pool identity differs from its recorded pool") }
+        report.compared("CarrierAir.member_identity (recording self-check)", 1)
+    }
+}
+priv fn wings_by_handle(captured: oracle.Captured) -> Vec<record.tables.domains.air.AirWingRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirWingRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].id == 0 || (at > 0 && rows[at - 1].id == rows[at].id) { fail oracle.invalid("null or duplicate AirWings handle in carrier member join") } }
+    rows
+}
+
+/// Counts an input that is there and refuses one that the game did not give.
+priv fn has_input(is_there: bool, field: str, mut report: oracle.Report) fails { record.Invalid } {
+    if !is_there { fail oracle.invalid("carrier $field: current acquisition refused") }
+    report.compared("CarrierAir.$field (recording self-check)", 1)
+}
+priv fn check_country(raw: u32, slot: u32, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    if raw == 0 && slot != 0 { fail oracle.invalid("carrier raw zero country must use slot zero") }
+    if raw != 0 {
+        let known = countries.of_number(raw)
+        if known is .None && slot == 0 {
+            report.limitation("carrier slot-zero nonzero raw country has no recorded link; readable native unlinked-reference resolution cannot be certified by this self-check", "country $raw, slot $slot")
+            return
+        }
+        if !(known is .Some(country) && country.canonical_slot == slot) { fail oracle.invalid("carrier raw country does not resolve to its indexed slot") }
+    }
+    report.compared("CarrierAir.country (recording self-check)", 1)
+}

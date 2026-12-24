@@ -53,7 +53,7 @@ pub fn read_save(document: content.save.countries.SaveDocument, captured: Captur
 /// The blocks of the countries as they stand in the save, each once, for checks that read them by themselves.
 pub fn country_items(document: content.save.countries.SaveDocument, captured: Captured) -> Vec<view content.parser.Item> from { document } fails { record.Invalid } {
     let known = try country_emission_layout(captured)
-    if known is .Ok(.Some(layout)) { return document.representative_country_items(layout) catch { content.Failure { why, .. } => fail invalid(why.clone()) } }
+    if known is .Ok(.Some(layout)) { return representative_items(document, layout) catch { content.Failure { why, .. } => fail invalid(why.clone()) } }
     if repeats_a_tag(document)? {
         let why = if known is .Err(refused) { ": ${refused.why}" } else { "" }
         fail invalid("full repeated-country save requires its physical census$why")

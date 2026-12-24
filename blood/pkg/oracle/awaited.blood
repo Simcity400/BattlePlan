@@ -1,0 +1,13 @@
+/// What neighbours still have to give, by its signature only, so that this package loads until then. Each stops the program when it is
+/// asked. Whoever merges the neighbour calls his function instead and deletes the one here; the file goes with the last.
+namespace oracle
+
+/// R7, settled in needs/settled-campaign.md as `Held.gaps(held)`: each column that some rows lack, and how many, in the order of the columns.
+fn gaps_of(_held: record.derive.Held) -> Vec<(str, u64)> { sys.missing() }
+
+/// R7, asked for by Q2: a log in a frame, with the rows that were born in that hour and all their columns (Rust: recording-query/src/logs.rs,
+/// `view`). `read_frame` shows a log as whole and without rows, whatever it holds.
+fn held_of_log(_on: record.file.Recording, _table: record.tables.Table, _at: record.file.RunHour) -> record.derive.Held needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+
+/// C4, settled as `SaveDocument.representative_country_items(..) .. from { save_document }`: today it says that it lends from the layout too.
+fn representative_items(_document: content.save.countries.SaveDocument, _layout: [content.save.countries.CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { _document } fails { content.Failure } { sys.missing() }

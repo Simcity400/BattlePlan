@@ -65,7 +65,7 @@ priv fn Past.frames(past: Past, run: u32, hours: [i32], tables: [record.tables.T
     for hour in 0..hours.len() {
         for table in tables {
             if !table.is_recorded_in(mode) { frames[hour].put(record.derive.Held.without(table, .NotRecorded { capture: mode })) } else if table.is_log() {
-                let held = record.derive.held_of_log(past.recording, table, at[hour])
+                let held = held_of_log(past.recording, table, at[hour])
                 if held.stand == .Complete { held.sampled = past.last_read(own, table, hours[hour]) }
                 frames[hour].put(move held)
             }

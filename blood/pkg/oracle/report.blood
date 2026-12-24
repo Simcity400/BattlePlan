@@ -255,9 +255,7 @@ pub fn Report.record_tables(mut report: Report, captured: Captured) {
             if is_read { daily_now += 1 }
         }
         if frame.table(table) is .Some(held) && held.stand.has_rows() {
-            let lacking = held.field_gaps(frame.hour)
-            for (field, count) in lacking.fields { add_gap(mut gaps, "${table.name()}.$field", count) }
-            for (field, count) in lacking.nested { add_gap(mut gaps, field, count) }
+            for (field, count) in gaps_of(held) { gaps.insert("${table.name()}.$field", count) }
         }
     }
     report.forced_full = daily > 0 && daily == daily_now
@@ -268,10 +266,6 @@ pub fn Report.record_tables(mut report: Report, captured: Captured) {
             report.limitation("explicitly unavailable source remains unverified and makes the overall comparison incomplete; the recorded reason identifies the missing proof or failed read", "${table.name()}: $reason")
         }
     }
-}
-priv fn add_gap(mut gaps: std.BTreeMap<str, u64>, name: str, count: u64) {
-    let earlier = gaps.remove(name) ?? 0
-    gaps.insert(name.clone(), earlier + count)
 }
 /// Whether the hour is the first after a load, which certifies more.
 pub fn Report.set_load_hour(mut report: Report, branch: record.records.BranchStart) { report.load_hour = is_load_hour(branch, report.hour) }
