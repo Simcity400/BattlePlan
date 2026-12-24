@@ -52,7 +52,7 @@ priv fn told_as<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: r
     let out = ""
     for seed in 0..seeds {
         out.push("seed $seed\n")
-        if way <= MASKED { push_listed(table, case, mut cursor, way, pool, hours, mut out)? } else { push_covered(table, case, mut cursor, pool, hours, mut out)? }
+        if way <= MASKED { push_listed(table, case, mut cursor, way, pool, hours, mut out)? } else { push_covered(table, case, mut cursor, seed % 2 != 0, pool, hours, mut out)? }
     }
     out
 }
@@ -150,7 +150,18 @@ priv fn without<R: record.rows.Row>(row: R, kept: u64) -> R from {} {
     } }
 }
 
-priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, pool: [R], hours: u32, mut out: str) fails { Failure } {
+/// Which columns of a row are as the recording has them, a bit for each. None of one that is new.
+priv fn kept_of<R: record.rows.Row>(recorded: [R], row: R) -> u64 {
+    let place = record.rows.find_row(recorded, record.rows.Row.key(row))
+    let .Ok(at) = place else { return 0 }
+    let (before, now) = (columns_of(recorded[at]), columns_of(row))
+    let kept: u64 = 0
+    for i in 0..now.len() { if before[i] == now[i] { kept |= 1u64 << i } }
+    kept
+}
+
+/// With `masked` a part leaves out what of each row is as it was. Rust's part has it, and the recording must hold the same.
+priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, masked: bool, pool: [R], hours: u32, mut out: str) fails { Failure } {
     let keys = collector.projection.Keys.new()
     let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None }
     let clock = Hours.new()
@@ -170,7 +181,9 @@ priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(table: record.tabl
         let given = cursor.words(case)
         let rows: Vec<R> = [pool[one.to_u64()].clone() for one in given]
         let claimed = rows.len()
-        let told = if what == MISSED { keys.missed(table, at, false, REFUSED) } else if is_part { keys.tell(at, covers, move rows) } else { keys.tell_whole(at, .Rows(claimed), move rows) }
+        let kept: Vec<u64> = if masked && is_part { [kept_of(recorded.rows, row) for row in rows] } else { [] }
+        for i in 0..kept.len() { rows[i] = without(rows[i], kept[i]) }
+        let told = if what == MISSED { keys.missed(table, at, false, REFUSED) } else if is_part { keys.tell_masked(at, covers, move rows, move kept) } else { keys.tell_whole(at, .Rows(claimed), move rows) }
         if what == ODD {
             clock.stretch.refuse(table, hour)
             told = .Unavailable(ODD_ROW)

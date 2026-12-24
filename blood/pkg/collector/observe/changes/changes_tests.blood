@@ -68,6 +68,5 @@ test "a refusal costs the hour of its family, and no other" {
         let part = loss([collector.observe.changes.strikes.PART_REFUSED | 2 << 8, refused.fields[1], 0, 0, 0, 0], 3)
         push_texts([collector.core.Event { hook: std.arena.Ordinal.index<collector.timing.Hook>(.NuclearImpact).to_u32(), ..part }, part], mut texts)
         assert texts == [refused.fields[1], refused.fields[1]]
-        collector.memory.let_go(texts[0])
     }
 }

@@ -91,6 +91,8 @@ pub struct SessionStart {
     process: u32
     frequency: u64
     boundary: u8
+    /// Which tables the recording keeps (`record.tables`, `Table.is_recorded_in`).
+    pub mode: record.file.CaptureMode
     pub game_version: str
     pub exe: exe.build.Identity
     collector_sha256: [u8; 32]
@@ -126,6 +128,7 @@ pub fn SessionStart.read(bytes: [u8]) -> SessionStart fails { Failure } {
     let frequency = c.long(bytes)?
     let modes = c.take(bytes, 2)?
     let boundary = modes[0]
+    let .Some(mode) = record.file.CaptureMode.from_tag(modes[1]) else { fail Failure { why: "collector session names an unknown capture mode" } }
     let version_bytes = c.number(bytes)?.to_u64()
     let game_version = std.text.from_utf8_lossy(c.take(bytes, version_bytes)?)
     let sha256 = c.digest(bytes)?
@@ -147,7 +150,7 @@ pub fn SessionStart.read(bytes: [u8]) -> SessionStart fails { Failure } {
     c.skip_text(bytes)?
     c.skip_text(bytes)?
     let collector_sha256 = c.digest(bytes)?
-    SessionStart { identity: Identity { session, process_start }, process, frequency, boundary, game_version, exe: exe.build.Identity { size, sha256 }, collector_sha256 }
+    SessionStart { identity: Identity { session, process_start }, process, frequency, boundary, mode, game_version, exe: exe.build.Identity { size, sha256 }, collector_sha256 }
 }
 
 pub fn read_file(path: str, what: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {

@@ -160,6 +160,48 @@ test "a number that makes no sense takes no memory, and -1 may be anybody" {
     }
 }
 
+/// The look that a stamp holds, or 0.
+priv fn look_in(stamp: Option<(u64, u64)>) -> u64 {
+    let .Some((look, spare)) = stamp else { return 0 }
+    assert spare == 0 && look > 0
+    look
+}
+
+test "a stamp goes up with every touch and never comes back, also when touches are forgotten" {
+    provide { Marking } {
+        let table: Marks = .CapitalMarks
+        let watch = Watch.of(table)
+        watch.touch_every()
+        assert watch.stamp(5) is .None && watch.stamp_of_all() is .None
+        assert Marking.open(std.arena.Ordinal.index(table).to_u32(), 4) == 1
+        let _ = Marking.look()
+        let (last, last_of_all) = (look_in(watch.stamp(5)), look_in(watch.stamp_of_all()))
+        assert last > 0 && last_of_all > 0 && watch.stamp(std.u64.MAX) is .None
+        let without_need: u64 = 0
+        for hour in 0u64..400 {
+            let is_touched = hour % 150 == 7
+            // Hours in which nobody is touched, and many in which twenty new ones come.
+            let some: u64 = if hour % 50 == 0 { 0 } else { 20 }
+            if is_touched { watch.touch_also(5) }
+            for i in 0..some { watch.touch_also(1000 + hour * 20 + i) }
+            let look = Marking.look()
+            let (now, of_all) = (look_in(watch.stamp(5)), look_in(watch.stamp_of_all()))
+            assert now >= last && now <= look.to_u64() && (!is_touched || now > last)
+            assert of_all >= last_of_all && (of_all > last_of_all) == (some > 0 || is_touched)
+            if now > last && !is_touched { without_need += 1 }
+            last = now
+            last_of_all = of_all
+        }
+        // What is older than 96 looks is forgotten in one go, and so not more often than about once in as many.
+        assert without_need <= 5
+        watch.touch_every()
+        let _ = Marking.look()
+        assert look_in(watch.stamp(5)) > last && look_in(watch.stamp_of_all()) > last_of_all
+        watch.close()
+        assert watch.stamp(5) is .None && watch.stamp_of_all() is .None
+    }
+}
+
 test "a unit asks and touches by way of its watch" {
     provide { Marking } {
         let table: Marks = .CapitalMarks

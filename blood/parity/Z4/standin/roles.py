@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import game
 
 SITES = "set_capital world_reset world_construct state_reload straits_reload world_delete batch hourly".split()
-STATE = "magic process hour paused speed crashes_in session save leaves player by_people".split()
+STATE = "magic process hour paused speed crashes_in session save leaves player by_people dll".split()
 FAULT = os.environ.get("STANDIN_FAULT", "")
 COUNTRIES = 59
 
@@ -27,6 +27,10 @@ class Standin:
 
     def __getattr__(self, name):
         return struct.unpack_from("<i", self.memory, 4 * STATE.index(name))[0]
+
+    def here(self):
+        """Where the game keeps its hour, near enough."""
+        return struct.unpack_from("<q", self.memory, 4 * len(STATE))[0]
 
     def put(self, name, value):
         struct.pack_into("<i", self.memory, 4 * STATE.index(name), value)
@@ -56,6 +60,10 @@ def poke(running, places, byte):
         k.WriteProcessMemory(handle, base + at, bytes([byte] * 5), 5, None)
         k.VirtualProtectEx(handle, base + at, 5, before.value, c.byref(before))
     k.CloseHandle(handle)
+
+
+def has_collector(running):
+    return any(name.lower() == "collector.dll" for name, *_ in running.modules())
 
 
 def record(*fields):
@@ -142,6 +150,9 @@ def dev_record(words):
                 return 1
             time.sleep(0.1)
     hooked = list(found.values())[-2:] if flavour == "few" else list(found.values())
+    standin.put("dll", 1)
+    while not has_collector(running) and running.running():
+        time.sleep(0.01)
     poke(running, hooked, 0xE9)
     session.status(state="recording")
     late = FAULT == "late"
@@ -168,6 +179,9 @@ def dev_record(words):
     quits = not running.running()
     if not quits:
         poke(running, hooked, 0x90)
+        standin.put("dll", 0)
+        while has_collector(running) and running.running():
+            time.sleep(0.01)
     lost = 1 if trapped else 0
     if not quits:
         made.append(record(struct.pack("<IQQQIQ", 3, ended, lost, 0, 1 if trapped else 0, 0)))
@@ -198,7 +212,7 @@ def clock(process):
         now = None
         if running.running():
             s = Standin()
-            now = {"game_state": 1, "hour": s.hour, "play_time": 1, "seed": 1, "speed": s.speed, "tick_busy": 0, "play_session_started_at": s.session, "paused": bool(s.paused)}
+            now = {"game_state": s.here(), "hour": s.hour, "play_time": 1, "seed": 1, "speed": s.speed, "tick_busy": 0, "play_session_started_at": s.session, "paused": bool(s.paused)}
             now |= {"eye": [1.0], "look_at": [1.0], "viewport": [1]} if s.hour else {}
         print(json.dumps({"clock": now, "withheld": {}}), flush=True)
     return 0

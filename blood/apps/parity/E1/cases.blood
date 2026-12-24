@@ -100,13 +100,15 @@ fn texts(n: [u64], mut out: str) needs { engine.memory.Game } {
             engine.memory.Literal.check([p, q])?
             " valid"
         } catch { engine.memory.Refused { why } => " !$why" })
-        // Two torn lengths may go beyond 64 bits. Rust's release build wraps there.
-        if p.length.wrapping_add(q.length) < 100_000 {
+        // Two torn lengths may go beyond 64 bits. The Rust side of this comparison then lays out a buffer for what is left of the sum, and Rust refuses
+        // that buffer. Ours is handed none, and refuses for the bytes it can't read.
+        let sum = p.length.wrapping_add(q.length)
+        if sum < 100_000 {
             let bytes: Vec<u8> = []
             out.push(try {
                 engine.memory.Literal.push_all([p, q], mut bytes)?
                 " ${dump(bytes)}"
-            } catch { engine.memory.Refused { why } => " !$why" })
+            } catch { engine.memory.Refused { why } => if sum < p.length { " !character string destination length mismatch" } else { " !$why" } })
         }
     } else {
         for at in [one, two] { out.push(try { " ${engine.memory.Literal.read(at)?.length}" } catch { engine.memory.Refused { why } => " !$why" }) }

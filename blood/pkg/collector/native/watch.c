@@ -104,11 +104,18 @@ void watch_close(uint32_t table) {
 uint32_t watch_is_open(uint32_t table) { return table < WATCHES && watches[table].places != 0; }
 uint64_t watch_places(uint32_t table) { return watches[table].places; }
 
-void watch_touch_all(uint32_t table) { PUT(watches[table].all, GET(coming)); }
+#ifdef REHEARSAL
+void core_touches(void);
+#else
+static void core_touches(void) {}
+#endif
+
+void watch_touch_all(uint32_t table) { core_touches(); PUT(watches[table].all, GET(coming)); }
 void watch_touch(uint32_t table, uint64_t key) {
     Watch *w = &watches[table];
     uint32_t when = GET(coming);
     uint64_t at;
+    core_touches();
     if (!w->places) return;
     if (key == UINT64_MAX) PUT(w->all, when);
     else if (!find_or_add(w, key + 1, &at)) PUT(w->unlisted, when);
@@ -121,11 +128,22 @@ uint32_t watch_look(void) {
         if (watches[table].places) make_room(&watches[table], now);
     return atomic_fetch_add(&coming, 1);
 }
-uint32_t watch_same(uint32_t table, uint64_t key, uint32_t since) {
+static uint32_t later(uint32_t a, uint32_t b) { return a > b ? a : b; }
+uint32_t watch_stamp(uint32_t table, uint64_t key) {
     const Watch *w = &watches[table];
-    if (!w->places || key == UINT64_MAX || GET(w->all) > since) return 0;
+    if (!w->places || key == UINT64_MAX) return 0;
     const Entry *entry = find(w, key + 1);
-    return (GET(entry->name) ? GET(entry->touched) : GET(w->unlisted)) <= since;
+    return later(GET(w->all), GET(entry->name) ? GET(entry->touched) : GET(w->unlisted));
+}
+uint32_t watch_stamp_of_all(uint32_t table) {
+    const Watch *w = &watches[table];
+    uint32_t last = w->places ? later(GET(w->all), GET(w->unlisted)) : 0;
+    for (uint64_t group = 0; group < w->places / GROUP; group++) last = later(last, GET(w->newest[group]));
+    return last;
+}
+uint32_t watch_same(uint32_t table, uint64_t key, uint32_t since) {
+    uint32_t last = watch_stamp(table, key);
+    return last && last <= since;
 }
 uint32_t watch_vouches(uint32_t table, uint32_t since) {
     const Watch *w = &watches[table];

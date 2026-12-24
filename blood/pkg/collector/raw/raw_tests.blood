@@ -264,10 +264,10 @@ test "a read that fails halfway spoils nothing of what the hour before has laid 
         log.start()
         assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x1100, 24, 1) == .Some(24)
     }
-    // The second read goes elsewhere now and leaves its bytes behind where those of 0x1100 were laid.
+    // The second read goes elsewhere now and leaves its bytes behind where those of 0x1100 were laid; at 0x2003 they are other ones.
     provide { Counting(1, 0x2005, singles) } {
         log.start()
-        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x2000, 24, 2) is .None && log.take(0x1100, 24, 1) == .Some(24)
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x2003, 24, 2) is .None && log.take(0x1100, 24, 1) == .Some(24)
     }
     let wanted: Vec<u8> = [((0x1100 + i) * 7 + 1).to_u8() for i in 0u64..24]
     assert log.has_failed(2) && !log.has_failed(1) && log.bytes()[24..] == wanted
