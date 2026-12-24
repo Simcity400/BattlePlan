@@ -33,11 +33,17 @@ fn rest_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str,
     }
     let dlcs: std.BTreeSet<str> = std.BTreeSet.new()
     for name in ["No Step Back", "Graveyard of Empires", "Waking the Tiger"] { let _ = dlcs.insert(name.clone()) }
-    content.names.scripted_triggers.read(layers, names)?.templates.for_each { name, one =>
+    let all = content.names.scripted_triggers.read(layers, names)?
+    all.templates.for_each { name, one =>
         if one.body is .Ok(items) { out.push_str("dlc ${t(name)} | ${if content.script.triggers.dlc_decided(items, dlcs) is .Some(known) { yes(known) } else { "-" }}\n") }
     }
     let texts = asked_blocks("$work/made.bin")?
-    for at in 0u64..6000 { made_rest(mut out, words, names, texts[at], at) }
+    for at in 0u64..6000 {
+        let read = content.script.triggers.read(words, texts[at], names)
+        out.push_str("conditions $at | ${show_read(read)}\n")
+        for item in read.items { out.push_str("dispatched $at | ${dispatched(words, names, all, item)}\n") }
+        made_rest(mut out, words, names, texts[at], at)
+    }
     let list = std.sys.Fs.read_text("$work/packs.list") ?? ""
     for path in list.replace("\r", "").split("\n") { if !path.is_empty() { packed_needs(mut out, layers, products.equipment, path)? } }
 }
@@ -88,6 +94,26 @@ fn made_rest(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: 
         wrapped.push(' ')
         wrapped.push('}')
         out.push_str("settled $at | ${match (try content.script.autonomy_definitions.settled_definitions(words, wrapped, names)) { .Ok(items) => show_items(items), .Err(failure) => refused(failure.why) }}\n")
+    }
+}
+fn known_step(names: content.script.key_names.KeyNames, text: [u8], quoted: bool) -> content.script.trigger_keys.ScopeStep<str> {
+    let read = std.text.from_utf8_slice(text) catch { std.Malformed {} => return .Unknown("no text") }
+    let target = content.script.scopes.parse(read, quoted, { tag => is_country(names, tag) || names.aliases.contains(content.parser.lower(tag)) }, { token => names.characters.contains(content.parser.lower(token)) }, { word => is_prefix(word) })
+    if target is .Unknown(_) { if text.len() % 2 == 0 { .Unknown("nobody knows") } else { .NotScope } } else { .Scope(target) }
+}
+fn some_count(words: content.script.Vocabulary, names: content.script.key_names.KeyNames, text: [u8]) -> Option<content.script.trigger_keys.CountKind> fails { content.Refused } {
+    if text.len() % 11 == 10 { fail content.Refused { why: "nobody counts" } }
+    names.counts.count_kind(words, text)?
+}
+/// What the key of a condition stands for, where some scopes and some counts are not known.
+fn dispatched(words: content.script.Vocabulary, names: content.script.key_names.KeyNames, all: content.script.scripted_trigger_grammar.ScriptedTriggers, item: content.parser.Item) -> str {
+    let told = try content.script.trigger_keys.dispatch<content.script.trigger_keys.CountKind, str, str>(words, content.script.trigger_keys.Key.of(item), { text, quoted => known_step(names, text, quoted) }, { text => some_count(words, names, text)? }, { text => if all.lookup(text) is .Some(template) { .Some(t(template.name)) } else { .None } })
+    match told {
+        .Ok(own) => {
+            let what = match own.dispatch { .Coded => "coded", .Scope(target) => "scope ${one_line(target.text())}", .Count(kind) => kind.text(), .Scripted(name) => "scripted $name", .Absent => "absent" }
+            "$what | ${if own.unless_scope is .Some(why) { why.clone() } else { "-" }}"
+        }
+        .Err(why) => refused(why.why)
     }
 }
 struct Unsure { why: str }
