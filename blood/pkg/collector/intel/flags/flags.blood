@@ -1,11 +1,49 @@
 /// The flags of the scripts: those of the game, of every country, state and character, and those inside other objects.
+///
+/// What the ten hooks touch is here, the table `ScriptFlags` in scopes.blood.
 namespace collector.intel.flags
 
-/// Whose flags may have changed: by the address of their manager, the one that `engine.equipment.FlagManager.walk` is given. It lies inside the country, the character or the
-/// organisation that has them (`Country.FLAG_MANAGER`, `Character.FLAGS`). Every manager of the game is told of, whoever owns it.
+/// Whose flags may have changed: by the address of their manager, the one that `engine.equipment.FlagManager.walk` is given. It lies inside a character or an
+/// organisation (`Character.FLAGS`); the game, a country and a state have a pointer to theirs. Every manager of the game is told of, whoever owns it.
 ///
 ///     if collector.intel.flags.MANAGERS.is_same(manager, held.since) { held.since = look } else { .. engine.equipment.FlagManager.walk(manager, mut rows)? .. }
 ///
 /// The day that passes for a flag with an end is a change of its manager only when it has such a flag, so a quiet object stays quiet over midnight. Otherwise it is asked, and
 /// costs, like `collector.intel.variables.STORES`, but no exception of the game makes it doubtful.
 pub const MANAGERS: collector.timing.Watch = collector.timing.Watch.of(.FlagManagers)
+
+/// Whether any manager was made, loaded, emptied, copied or destroyed. Then somebody may have another one than before, and whoever holds a list of them goes
+/// through their owners again.
+const OWNERS: collector.timing.Watch = collector.timing.Watch.of(.FlagOwners)
+priv const ONLY: u64 = 0
+
+/// `receiver` says what the function is given: the manager, or the list inside it.
+priv fn flags_change(mut call: collector.core.Call, receiver: engine.events.ScriptFlagMutationsReceiver) -> bool needs { collector.timing.Marking } {
+    let manager = engine.events.ScriptFlagMutations.manager(receiver, call.arguments[0])
+    MANAGERS.touch(mut call, manager)
+    true
+}
+priv fn owner_changes(mut call: collector.core.Call, receiver: engine.events.ScriptFlagMutationsReceiver) -> bool needs { collector.timing.Marking } {
+    OWNERS.touch_also(ONLY)
+    flags_change(mut call, receiver)
+}
+
+pub fn set_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { flags_change(mut call, .Manager) }
+pub fn set_playthrough_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { flags_change(mut call, .Manager) }
+pub fn clear_flag_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { flags_change(mut call, .Manager) }
+pub fn read_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
+pub fn clear_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
+pub fn assign_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Rows) }
+pub fn construct_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
+pub fn release_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
+pub fn destroy_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { owner_changes(mut call, .Manager) }
+/// Runs once a day for every manager of the game, and nearly none has a flag that ends.
+pub fn daily_flags_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let manager = call.arguments[0]
+    let writes: Option<bool> = .None
+    provide { engine.memory.Known.Nothing } {
+        writes = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { engine.equipment.FlagManager.daily_expiry_writes(manager) } }
+    }
+    if writes ?? true { MANAGERS.touch_also(manager) }
+    true
+}

@@ -1,0 +1,344 @@
+/// The tables that no hook tells of: those are read whole whenever they are due, as in Rust. Nothing vouches for them, so nothing can go stale.
+namespace collector.intel
+
+/// What was read of them behind the gate. `.None` for a table that nobody looked at in this hour.
+priv struct PlainReads {
+    capitulation: Option<Read<engine.country.CapitulationRow, u32>> = .None
+    /// Beside the rows of `capitulation`.
+    surrender: Vec<engine.intel.SurrenderInputs> = []
+    subjects: Option<Read<engine.country.RelationSubjectRow, u8>> = .None
+    autonomy: Option<Read<engine.politics.CurrentAutonomyStatusRow, u8>> = .None
+    agencies: Option<Read<engine.intel.IntelligenceAgencyRow, u8>> = .None
+    upgrades: Option<Read<engine.intel.AgencyUpgradeLevelsRow, u8>> = .None
+    buffers: Option<Read<engine.intel.AgencyOperationBuffersRow, engine.intel.AgencyOperationBuffersEntry>> = .None
+    operatives: Option<Read<engine.intel.OperativeLeaderRow, u8>> = .None
+    captured: Option<Read<engine.intel.CapturedOperativeRow, u8>> = .None
+    missions: Option<Read<engine.intel.OperativeMissionsRow, u8>> = .None
+    /// Beside the rows of `missions`: the stamps of what each does and will do.
+    effects: Vec<[u64; 2]> = []
+    cryptology: Option<Read<engine.intel.CryptologyRow, u8>> = .None
+    operations: Option<Read<engine.equipment.OperationInstanceRow, u8>> = .None
+    operation_parts: Vec<engine.equipment.OperationInstancePart> = []
+    assignments: Option<Read<engine.equipment.OperationAssignedOperativeRow, u8>> = .None
+    tokens: Option<Read<engine.intel.CountryOperationTokenManagerRow, u32>> = .None
+    actions: Option<Read<engine.events.IncomingDiplomaticActionQueueRow, u8>> = .None
+}
+
+/// What a row of `OperativeMissions` is made from. Its texts stand in the record.
+@derive(Copy, Eq)
+priv struct MissionNote { row: engine.intel.OperativeMissionsRow, effects: [u64; 2] }
+
+struct PlainTables {
+    priv capitulation: Plain<record.tables.domains.politics.CapitulationRow>
+    priv subjects: Plain<record.tables.domains.politics.SubjectRow>
+    priv autonomy: Plain<record.tables.domains.politics.AutonomyRow>
+    priv agencies: Plain<record.tables.domains.intelligence.IntelligenceAgencyRow>
+    priv upgrades: Plain<record.tables.domains.intelligence.AgencyUpgradeLevelRow>
+    priv buffers: Plain<record.tables.domains.intelligence.AgencyOperationBuffersRow>
+    priv operatives: Plain<record.tables.domains.intelligence.OperativeMembershipRow>
+    priv captured: Plain<record.tables.domains.intelligence.CapturedOperativeReferenceRow>
+    priv missions: collector.projection.Held<MissionNote>
+    priv cryptology: Plain<record.tables.domains.intelligence.CryptologyRow>
+    priv operations: Plain<record.tables.domains.intelligence.OperationRow>
+    priv assignments: Plain<record.tables.domains.intelligence.OperationAssignmentRow>
+    priv tokens: Plain<record.tables.domains.intelligence.OperationTokensRow>
+    priv actions: Plain<record.tables.domains.politics.IncomingDiplomaticActionRow>
+    priv reads: PlainReads
+    priv effects: Effects
+    /// Numbers and lists of the game that stay the same for a session, or as long as its own table of them does.
+    priv root_out: engine.world.NamedKey
+    priv speed: engine.world.NamedKey
+    priv surrender: engine.intel.ModifierKeys
+    priv catalog: engine.intel.AgencyUpgradeLevelsCatalog
+    withheld: collector.memory.Withheld
+    times: collector.timing.TableTimes
+}
+fn PlainTables.new() -> PlainTables {
+    PlainTables {
+        capitulation: Plain.new(), subjects: Plain.new(), autonomy: Plain.new(), agencies: Plain.new(), upgrades: Plain.new(), buffers: Plain.new(), operatives: Plain.new()
+        captured: Plain.new(), missions: collector.projection.Held.new(), cryptology: Plain.new(), operations: Plain.new(), assignments: Plain.new(), tokens: Plain.new(), actions: Plain.new()
+        reads: PlainReads {}, effects: Effects.new(), root_out: engine.intel.OperativeMissions.root_out_key(), speed: engine.intel.AgencyOperationBuffers.speed_key()
+        surrender: engine.intel.ModifierKeys.new(), catalog: engine.intel.AgencyUpgradeLevelsCatalog.new(), withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
+    }
+}
+fn PlainTables.forget(mut tables: PlainTables) {
+    tables.capitulation.forget()
+    tables.subjects.forget()
+    tables.autonomy.forget()
+    tables.agencies.forget()
+    tables.upgrades.forget()
+    tables.buffers.forget()
+    tables.operatives.forget()
+    tables.captured.forget()
+    tables.missions.forget()
+    tables.cryptology.forget()
+    tables.operations.forget()
+    tables.assignments.forget()
+    tables.tokens.forget()
+    tables.actions.forget()
+    tables.reads = PlainReads {}
+    tables.effects.forget()
+}
+
+/// Runs a reader for its table: how long it took, and what this build of the game withholds from it.
+fn read_for<T>(mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld, table: record.tables.Table, work: () -> T from { work }) -> T needs { exe.sites.Sites, std.sys.Clock } {
+    times.timed(table) { mut _within => withheld.reading(table) { work() } }
+}
+
+/// Behind the closed gate.
+fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.core.Reading } {
+    let game = given.at.game
+    let reads = PlainReads {}
+    if given.is_due(.Capitulation) {
+        let rows: Vec<engine.country.CapitulationRow> = []
+        let recipients: Vec<u32> = []
+        let surrender: Vec<engine.intel.SurrenderInputs> = []
+        let keys = std.mem.replace(mut tables.surrender, engine.intel.ModifierKeys.new())
+        let result = read_for(mut tables.times, mut tables.withheld, .Capitulation) {
+            let walk = try engine.country.DiplomacyStatus.walk_capitulation(game, mut rows, mut recipients)
+            if walk.is_ok() { surrender = surrender_of(game, rows, mut keys) }
+            walk
+        }
+        tables.surrender = move keys
+        reads.capitulation = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move recipients })
+        reads.surrender = move surrender
+    }
+    if given.is_due(.Subjects) {
+        let rows: Vec<engine.country.RelationSubjectRow> = []
+        let names: Vec<u8> = []
+        let walk = read_for(mut tables.times, mut tables.withheld, .Subjects) { engine.country.RelationSubject.walk_owned(game, mut rows, mut names) }
+        reads.subjects = .Some(Read { outcome: walk.outcome.clone(), rows: move rows, parts: move names })
+    }
+    if given.is_due(.Autonomy) {
+        let rows: Vec<engine.politics.CurrentAutonomyStatusRow> = []
+        let names: Vec<u8> = []
+        let result = read_for(mut tables.times, mut tables.withheld, .Autonomy) { try engine.politics.CurrentAutonomyStatus.walk(game, mut rows, mut names) }
+        reads.autonomy = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move names })
+    }
+    if given.is_due(.IntelligenceAgencies) || given.is_due(.AgencyUpgradeLevels) {
+        let rows: Vec<engine.intel.IntelligenceAgencyRow> = []
+        let names: Vec<u8> = []
+        let upgrades: Vec<engine.intel.AgencyUpgradeLevelsRow> = []
+        let catalog = std.mem.replace(mut tables.catalog, engine.intel.AgencyUpgradeLevelsCatalog.new())
+        let walk = read_for(mut tables.times, mut tables.withheld, .IntelligenceAgencies) { engine.intel.IntelligenceAgency.walk_with_upgrades(game, mut rows, mut names, mut upgrades, mut catalog) }
+        tables.catalog = move catalog
+        if given.is_due(.IntelligenceAgencies) { reads.agencies = .Some(Read { outcome: walk.agencies.clone(), rows: move rows, parts: move names }) }
+        if given.is_due(.AgencyUpgradeLevels) { reads.upgrades = .Some(Read { outcome: walk.upgrades.outcome.clone(), rows: move upgrades, parts: [] }) }
+    }
+    if given.is_due(.OperativeMemberships) {
+        let rows: Vec<engine.intel.OperativeLeaderRow> = []
+        let names: Vec<u8> = []
+        let walk = read_for(mut tables.times, mut tables.withheld, .OperativeMemberships) { engine.intel.OperativeLeader.walk(game, mut rows, mut names) }
+        let outcome = walk.outcome.clone()
+        if walk.outcome is .Unavailable(why) && walk.failed_membership is .Some((id, roster, kind)) { outcome = .Unavailable("$why; operative=$id roster=$roster kind=$kind refused_reads=1") }
+        reads.operatives = .Some(Read { outcome, rows: move rows, parts: move names })
+    }
+    if given.is_due(.CapturedOperativeReferences) {
+        let rows: Vec<engine.intel.CapturedOperativeRow> = []
+        let result = read_for(mut tables.times, mut tables.withheld, .CapturedOperativeReferences) { try engine.intel.IntelligenceAgency.walk_captured_operatives(game, mut rows) }
+        reads.captured = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
+    }
+    if given.is_due(.OperativeMissions) { tables.walk_missions(given, mut reads) }
+    if given.is_due(.Cryptology) {
+        let rows: Vec<engine.intel.CryptologyRow> = []
+        let result = read_for(mut tables.times, mut tables.withheld, .Cryptology) { try engine.intel.Cryptology.walk(game, mut rows) }
+        reads.cryptology = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
+    }
+    if given.is_due(.AgencyOperationBuffers) {
+        let rows: Vec<engine.intel.AgencyOperationBuffersRow> = []
+        let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
+        let speed = std.mem.replace(mut tables.speed, engine.intel.AgencyOperationBuffers.speed_key())
+        let result = read_for(mut tables.times, mut tables.withheld, .AgencyOperationBuffers) { try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed) }
+        tables.speed = move speed
+        reads.buffers = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move entries })
+    }
+    if given.is_due(.Operations) {
+        let rows: Vec<engine.equipment.OperationInstanceRow> = []
+        let assigned: Vec<engine.equipment.OperationAssignedOperativeRow> = []
+        let descriptions: Vec<u8> = []
+        let parts: Vec<engine.equipment.OperationInstancePart> = []
+        let walk = read_for(mut tables.times, mut tables.withheld, .Operations) { engine.intel.CountryOperationManager.walk(game, mut rows, mut assigned, mut descriptions, mut parts) }
+        reads.operations = .Some(Read { outcome: walk.outcome.clone(), rows: move rows, parts: move descriptions })
+        reads.operation_parts = move parts
+        if given.is_due(.OperationAssignments) { reads.assignments = .Some(Read { outcome: walk.assignments.clone(), rows: move assigned, parts: [] }) }
+    }
+    if given.is_due(.OperationTokens) {
+        let rows: Vec<engine.intel.CountryOperationTokenManagerRow> = []
+        let tokens: Vec<u32> = []
+        let result = read_for(mut tables.times, mut tables.withheld, .OperationTokens) { try engine.intel.CountryOperationTokenManager.walk(game, mut rows, mut tokens) }
+        reads.tokens = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move tokens })
+    }
+    if given.is_due(.IncomingDiplomaticActions) {
+        let rows: Vec<engine.events.IncomingDiplomaticActionQueueRow> = []
+        let result = read_for(mut tables.times, mut tables.withheld, .IncomingDiplomaticActions) { try engine.events.IncomingDiplomaticActionQueue.walk(game, mut rows) }
+        reads.actions = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
+    }
+    tables.reads = move reads
+}
+
+/// How near each country of these rows is to giving up. What can't be read of one is missing there.
+priv fn surrender_of(game: u64, rows: [engine.country.CapitulationRow], mut keys: engine.intel.ModifierKeys) -> Vec<engine.intel.SurrenderInputs> needs { collector.core.Reading } {
+    let nothing = engine.intel.SurrenderInputs { held_core: .None, total_core: .None, held_territory: .None, total_territory: .None, modifiers: [.None; 3], collaboration: .None }
+    let found: Vec<engine.intel.SurrenderInputs> = Vec.filled(rows.len(), nothing)
+    let countries = engine.country.CountryReader.new(game) catch { engine.memory.Refused { .. } => return found }
+    let hour = engine.intel.SurrenderHour.new(mut keys)
+    for i in 0..rows.len() { if (try countries.resolve(rows[i].country)) is .Ok(owner) { found[i] = hour.country(.Some(countries), owner) } }
+    found
+}
+
+priv fn PlainTables.walk_missions(mut tables: PlainTables, given: Given, mut reads: PlainReads) needs { collector.core.Reading } {
+    let rows: Vec<engine.intel.OperativeMissionsRow> = []
+    let bytes: Vec<u8> = []
+    let stamps: Vec<[u64; 2]> = []
+    let root_out = std.mem.replace(mut tables.root_out, engine.intel.OperativeMissions.root_out_key())
+    let effects = std.mem.replace(mut tables.effects, Effects.new())
+    let (game, look) = (given.at.game, given.at.look)
+    let walk = read_for(mut tables.times, mut tables.withheld, .OperativeMissions) {
+        let done = engine.intel.OperativeMissions.walk(game, mut rows, mut bytes, mut root_out)
+        stamps = effects.walk(game, look, rows)
+        done
+    }
+    tables.root_out = move root_out
+    tables.effects = move effects
+    let outcome = walk.outcome.clone()
+    if walk.outcome is .Unavailable(why) && walk.failed_operative is .Some((id, roster)) { outcome = .Unavailable("$why; operative=$id roster=$roster refused_reads=1") }
+    reads.missions = .Some(Read { outcome, rows: move rows, parts: move bytes })
+    reads.effects = move stamps
+}
+
+// ---- the gate is open again ----
+
+priv fn capitulation_row(row: engine.country.CapitulationRow, recipients: [u32], input: engine.intel.SurrenderInputs) -> record.tables.domains.politics.CapitulationRow {
+    let goals: Option<Vec<u32>> = .None
+    if row.war_goals is .Some(count) { goals = .Some(recipients[row.war_goals_start..row.war_goals_start + count.to_u64()].to_vec()) }
+    record.tables.domains.politics.CapitulationRow {
+        country: row.country, capitulated: row.capitulated, capitulated_hour: row.capitulated_hour, last_surrender_hour: record.rows.Retired { value: 0 }, faction_join_hour: record.rows.Retired { value: 0 }
+        legitimacy_raw: record.rows.Retired { value: 0 }, exile_army_leaders: record.rows.Retired { value: 0 }, war_goal_recipients: .Value(move goals), cached_held_core_weight: .Value(input.held_core)
+        cached_total_core_weight: .Value(input.total_core), cached_held_territory_weight: .Value(input.held_territory), cached_total_territory_weight: .Value(input.total_territory)
+        surrender_limit_modifier: .Value(input.modifiers[0]), forced_surrender_limit_modifier: .Value(input.modifiers[1]), max_surrender_limit_offset: .Value(input.modifiers[2]), selected_collaboration: .Value(input.collaboration)
+    }
+}
+priv fn agency_row(row: engine.intel.IntelligenceAgencyRow, names: [u8]) -> record.tables.domains.intelligence.IntelligenceAgencyRow {
+    record.tables.domains.intelligence.IntelligenceAgencyRow {
+        country: row.country, upgrade_progress_raw: row.upgrade_progress_raw, defense_raw: row.defense_raw, active_count: row.active_count, admission_ceiling: row.admission_ceiling
+        unknown_f0: row.unknown_f0, name: text_of(names, row.name), created: row.created, upgrade_token: .Value(row.upgrade.upgrade_token), upgrade_branch_token: .Value(row.upgrade.branch_token)
+        upgrade_level: .Value(row.upgrade.level), upgrade_identity_status: .Value(row.upgrade.identity_status), upgrade_time_modifier_raw: .Value(row.upgrade.time_modifier_raw)
+        upgrade_factory_use_raw: .Value(row.upgrade.factory_use_raw), upgrade_factories_available: .Value(row.upgrade.factories_available), upgrade_shared_slots: .Value(row.upgrade.shared_slots)
+    }
+}
+priv fn buffer_row(row: engine.intel.AgencyOperationBuffersRow, entries: [engine.intel.AgencyOperationBuffersEntry]) -> record.tables.domains.intelligence.AgencyOperationBuffersRow {
+    let from: [u64; 6] = [row.entries_start; 6]
+    for i in 0u64..5 { from[i + 1] = from[i] + row.counts[i] }
+    let operations: [Vec<record.tables.domains.intelligence.AgencyBufferedOperation>; 4] = [[], [], [], []]
+    for list in 0u64..4 { for entry in entries[from[list]..from[list + 1]] { operations[list].push(record.tables.domains.intelligence.AgencyBufferedOperation { operation: entry.operation, state: entry.state }) } }
+    let offers: Vec<record.tables.domains.intelligence.AgencyBufferedOffer> = [record.tables.domains.intelligence.AgencyBufferedOffer { definition: entry.definition, country: entry.country, state: entry.state, duration: entry.duration } for entry in entries[from[4]..from[5]]]
+    record.tables.domains.intelligence.AgencyOperationBuffersRow { snapshot: 0, completed: operations[0].clone(), running: operations[1].clone(), ready: operations[2].clone(), unready: operations[3].clone(), offers: .Value(move offers) }
+}
+priv fn operative_row(row: engine.intel.OperativeLeaderRow, names: [u8]) -> record.tables.domains.intelligence.OperativeMembershipRow {
+    record.tables.domains.intelligence.OperativeMembershipRow {
+        id: row.id, roster_country: row.roster_country, roster_kind: row.roster_kind, owner_country: row.owner_country, legacy_description_length: 0, assignment: row.assignment
+        experience_raw: row.experience_raw, skill: row.skill, capturer_country: row.capturer_country, captured_hour: row.captured_hour, action_variant: row.action_variant, ordinal: .Value(row.ordinal)
+        target_country: .Value(row.target_country), operation: .Value(row.operation), name: .Value(text_of(names, row.name)), cooldown_kind: .Value(row.cooldown_kind)
+        cooldown_start_hour: .Value(row.cooldown_start_hour), cooldown_end_hour: .Value(row.cooldown_end_hour)
+    }
+}
+
+/// An operation's parts lie one behind the other: phases, requirements, equipment, sums. `.None` when they don't.
+priv fn operation_row(row: engine.equipment.OperationInstanceRow, descriptions: [u8], parts: [engine.equipment.OperationInstancePart]) -> Option<record.tables.domains.intelligence.OperationRow> {
+    if row.parts_start > parts.len() || row.part_count() > parts.len() - row.parts_start { return .None }
+    let phases: Vec<u32> = []
+    let requirements: Vec<record.tables.domains.intelligence.OperationRequirement> = []
+    let equipment: Vec<record.tables.domains.intelligence.OperationEquipment> = []
+    let totals: Vec<record.tables.domains.intelligence.OperationEquipmentTotal> = []
+    for part in parts[row.parts_start..row.parts_start + row.part_count()] {
+        match part {
+            .Phase(token) => phases.push(token)
+            .Requirement(one) => requirements.push(record.tables.domains.intelligence.OperationRequirement { amount: one.amount, days: one.days, archetype: one.archetype, equipment: one.equipment, uses_time: one.uses_time })
+            .Equipment(one) => equipment.push(record.tables.domains.intelligence.OperationEquipment { variant: one.variant, archetype: one.archetype, amount: one.amount })
+            .EquipmentTotal(one) => totals.push(record.tables.domains.intelligence.OperationEquipmentTotal { archetype: one.archetype, amount: one.amount })
+            .Empty => return .None
+        }
+    }
+    if phases.len() != row.phase_count.to_u64() || requirements.len() != row.requirement_count.to_u64() || equipment.len() != row.equipment_count.to_u64() { return .None }
+    .Some(record.tables.domains.intelligence.OperationRow {
+        id: row.id, owner: row.owner, target: row.target, target_province: row.target_province, definition_token: row.definition_token, preparation_current: row.preparation_current
+        preparation_required: row.preparation_required, flag_40: row.flag_40, auto_repeat: row.auto_repeat, terminal: row.terminal, start_hour: row.start_hour, duration_days: row.duration_days
+        phase_count: row.phase_count, assigned_slots: row.assigned_slots, bonus: .Value(row.bonus), detected: .Value(row.detected), effect_description: .Value(text_of(descriptions, row.effect_description))
+        phases: move phases, requirements: move requirements, equipment: move equipment, equipment_totals: move totals, equipment_allow_zero: row.equipment_allow_zero
+    })
+}
+priv const BAD_PARTS: str = "operation parts lie outside captured arena or out of order"
+priv fn PlainTables.tell_operations(mut tables: PlainTables, moment: collector.projection.Moment, read: Option<Read<engine.equipment.OperationInstanceRow, u8>>, parts: [engine.equipment.OperationInstancePart]) -> collector.projection.Told<record.tables.domains.intelligence.OperationRow> {
+    let .Some(found) = read else { return .NotRead }
+    let rows: Vec<record.tables.domains.intelligence.OperationRow> = Vec.with_capacity(found.outcome.count())
+    for i in 0..found.outcome.count() {
+        let row = operation_row(found.rows[i], found.parts, parts)
+        let .Some(made) = move row else { return tables.operations.kept.tell(moment, .Unavailable(BAD_PARTS), []) }
+        rows.push(move made)
+    }
+    tables.operations.kept.tell(moment, found.outcome, move rows)
+}
+
+priv fn mission_note(row: engine.intel.OperativeMissionsRow, bytes: [u8], effects: [u64; 2], mut record: collector.projection.Record) -> (uint.U128, Option<MissionNote>) {
+    let nowhere = engine.country.RelationSubjectName { start: 0, len: 0 }
+    record.text(bytes[row.ideology.start..row.ideology.start + row.ideology.len])
+    record.text(bytes[row.pending_ideology.start..row.pending_ideology.start + row.pending_ideology.len])
+    record.text(bytes[row.portrait.start..row.portrait.start + row.portrait.len])
+    let own = row
+    own.native_pointer = 0
+    own.ideology = nowhere
+    own.pending_ideology = nowhere
+    own.portrait = nowhere
+    let key = uint.U128.from_u64(row.roster_country.to_u64()).shl(64).bit_or(uint.U128.from_u64(row.id))
+    (key, .Some(MissionNote { row: own, effects }))
+}
+priv fn mission_row(row: engine.intel.OperativeMissionsRow, bytes: [u8], stamps: [u64; 2], effects: Effects) -> record.tables.domains.intelligence.OperativeMissionRow {
+    record.tables.domains.intelligence.OperativeMissionRow {
+        roster_country: row.roster_country, id: row.id, ordinal: row.ordinal, owner_country: row.owner_country, assignment: row.assignment, cooldown_kind: row.cooldown_kind
+        cooldown_start_hour: row.cooldown_start_hour, cooldown_end_hour: row.cooldown_end_hour, variant: row.variant, target_country: row.target_country, target_state: row.target_state
+        ideology: text_of(bytes, row.ideology), pending_variant: row.pending_variant, pending_country: row.pending_country, pending_state: row.pending_state, pending_ideology: text_of(bytes, row.pending_ideology)
+        portrait: text_of(bytes, row.portrait), root_out_country_factor: row.root_out_country_factor, root_out_operative_factor: row.root_out_operative_factor, root_out_nationality: row.root_out_nationality
+        map_selected: .Value(row.map_selected), map_warning: .Value(row.map_warning), active_effect: .Value(effects.value(row.id, false, stamps[0])), pending_effect: .Value(effects.value(row.id, true, stamps[1]))
+    }
+}
+priv fn PlainTables.tell_missions(mut tables: PlainTables, moment: collector.projection.Moment, reads: PlainReads) -> collector.projection.Told<record.tables.domains.intelligence.OperativeMissionRow> {
+    let .Some(found) = reads.missions else { return .NotRead }
+    let places: Vec<u64> = Vec.from_fn(found.rows.len()) { i => i }
+    tables.missions.tell_noted(moment, found.outcome, places, { i, mut record => mission_note(found.rows[i], found.parts, reads.effects[i], mut record) }, { i => mission_row(found.rows[i], found.parts, reads.effects[i], tables.effects) })
+}
+
+/// Fills in the tables of this part.
+fn PlainTables.tell(mut tables: PlainTables, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut told: Tables) {
+    let reads = std.mem.replace(mut tables.reads, PlainReads {})
+    let hour = at.hour
+    if reads.capitulation is .Some(found) {
+        let rows: Vec<record.tables.domains.politics.CapitulationRow> = Vec.with_capacity(found.outcome.count())
+        for i in 0..found.outcome.count() { rows.push(capitulation_row(found.rows[i], found.parts, reads.surrender[i])) }
+        told.capitulation = tables.capitulation.kept.tell(stretch.at(.Capitulation, hour), found.outcome, move rows)
+    }
+    told.subjects = tables.subjects.tell(stretch.at(.Subjects, hour), reads.subjects) { row, names =>
+        record.tables.domains.politics.SubjectRow { overlord: row.overlord, subject: row.subject, start_hour: row.start_hour, end_hour: row.end_hour, cancel: row.cancel, autonomy_ratio: row.autonomy_ratio, state: text_of(names, row.state) }
+    }
+    told.autonomy = tables.autonomy.tell(stretch.at(.Autonomy, hour), reads.autonomy) { row, names =>
+        let previous: Option<Vec<u8>> = if row.previous is .Some(name) { .Some(text_of(names, name)) } else { .None }
+        let next: Option<Vec<u8>> = if row.next is .Some(name) { .Some(text_of(names, name)) } else { .None }
+        record.tables.domains.politics.AutonomyRow { subject: row.subject, score: row.score, lower_score: row.lower_score, upper_score: row.upper_score, last_modified_bits: row.last_modified_bits, state: text_of(names, row.state), previous: move previous, next: move next }
+    }
+    told.agencies = tables.agencies.tell(stretch.at(.IntelligenceAgencies, hour), reads.agencies) { row, names => agency_row(row, names) }
+    told.agency_upgrades = tables.upgrades.tell(stretch.at(.AgencyUpgradeLevels, hour), reads.upgrades) { row, _none =>
+        record.tables.domains.intelligence.AgencyUpgradeLevelRow { country: row.country, ordinal: row.ordinal, definition_pointer: row.definition_pointer, branch_pointer: row.branch_pointer, upgrade_token: row.upgrade_token, branch_token: row.branch_token, level: row.level, identity_status: row.identity_status }
+    }
+    told.agency_buffers = tables.buffers.tell(stretch.at(.AgencyOperationBuffers, hour), reads.buffers) { row, entries => buffer_row(row, entries) }
+    told.operatives = tables.operatives.tell(stretch.at(.OperativeMemberships, hour), reads.operatives) { row, names => operative_row(row, names) }
+    told.captured_operatives = tables.captured.tell(stretch.at(.CapturedOperativeReferences, hour), reads.captured) { row, _none => record.tables.domains.intelligence.CapturedOperativeReferenceRow { country: row.country, ordinal: row.ordinal, operative: row.operative, owner: row.owner } }
+    told.operative_missions = tables.tell_missions(stretch.at(.OperativeMissions, hour), reads)
+    told.cryptology = tables.cryptology.tell(stretch.at(.Cryptology, hour), reads.cryptology) { row, _none =>
+        record.tables.domains.intelligence.CryptologyRow { owner_country: row.owner_country, target_country: row.target_country, amount_raw: row.amount_raw, bonus_days: row.bonus_days, bonus_active: row.bonus_active, decrypting: row.decrypting, ordinal: .Value(row.ordinal) }
+    }
+    told.operations = tables.tell_operations(stretch.at(.Operations, hour), reads.operations, reads.operation_parts)
+    told.operation_assignments = tables.assignments.tell(stretch.at(.OperationAssignments, hour), reads.assignments) { row, _none => record.tables.domains.intelligence.OperationAssignmentRow { operation: row.operation, ordinal: row.ordinal, operative: row.operative, selection: row.selection } }
+    told.operation_tokens = tables.tokens.tell(stretch.at(.OperationTokens, hour), reads.tokens) { row, tokens => record.tables.domains.intelligence.OperationTokensRow { owner: row.owner, target: row.target, tokens: tokens[row.tokens_start..row.tokens_start + row.tokens_len].to_vec() } }
+    told.incoming_actions = tables.actions.tell(stretch.at(.IncomingDiplomaticActions, hour), reads.actions) { row, _none =>
+        record.tables.domains.politics.IncomingDiplomaticActionRow { country: row.country, ordinal: row.ordinal, handle: row.handle, status: row.status, action_type: row.action_type, actor: row.actor, original_actor: row.original_actor, recipient: row.recipient, original_recipient: row.original_recipient, hour: row.hour, last_command_hour: row.last_command_hour }
+    }
+}

@@ -1,0 +1,274 @@
+/// The tables `ScriptVariables`, `ScriptVariableNames` and `ScriptVariableValues`: what the scripts remember of the game, of every country, state and character.
+///
+/// **What it costs.** In an hour in which nobody's store was made or destroyed, the lists of countries and states are compared, and of the stores only those that a hook has
+/// touched are read: their values alone, unless a name went. When a store came or went, or after an exception in the game, the head of every store is read, and still
+/// only touched and changed stores are read whole. From 2,048 variables on several threads share them.
+///
+/// **Seeds.** A store has a seed for chance. A script that ends gives it back, and that is a touch, so a seed is read with its store. One that changes without any hook
+/// is seen when all heads are read, as in Rust.
+///
+/// Rust: `variable_store.rs` with its snapshots, bases and overrides, and in intel.rs the comparison of what two hours say. There every hour has its own copy to share with
+/// the writer; here the stores are held once, and each variable has the number of its name instead of the name.
+namespace collector.intel.variables
+
+struct Store {
+    kind: u8
+    id: u32
+    container: u64
+    /// Where the variables lie and how many there are. When it is another one, something changed.
+    header: [u8; 17]
+    seed: Option<u32>
+    /// In the order in which they lie in the game. `name_start` is the number of the name.
+    rows: Vec<engine.equipment.VariablesRow>
+}
+
+/// Who had stores the last time all were gone through.
+priv struct Owners { global: u64, countries: Vec<(u64, u32)>, states: engine.memory.List, state_pointers: Vec<u64> }
+priv fn Owners.nobody() -> Owners { Owners { global: 0, countries: [], states: engine.memory.List {}, state_pointers: [] } }
+
+struct Variables {
+    stores: Vec<Store>
+    /// The places of the stores by their addresses, rising.
+    priv by_container: Vec<(u64, u32)>
+    priv owners: Owners
+    priv sight: collector.intel.Sight
+    names: Names
+    /// The branch in which the names have these numbers. In another one all are numbered anew.
+    priv branch: Option<u64>
+    /// The scopes, the names, the values.
+    priv keys: [collector.projection.Keys; 3]
+    priv news: News
+    /// `news` doesn't say all that changed.
+    priv tells_whole: bool
+    failure: Option<str>
+}
+/// What the last walk found, until it is told.
+priv struct News {
+    /// Stores that were read with their names, by their places. Their rows in `Variables.stores` are those of before.
+    named: Vec<Got>
+    /// Values that changed under the same name: the place of the store and that of the variable in it.
+    values: Vec<(u32, u32)>
+    /// Stores whose own row changed: they are new, or have another seed.
+    scopes: Vec<u32>
+    /// Scopes that are gone.
+    gone: Vec<(u8, u32)>
+}
+priv fn News.none() -> News { News { named: [], values: [], scopes: [], gone: [] } }
+
+fn Variables.new() -> Variables {
+    Variables {
+        stores: [], by_container: [], owners: Owners.nobody(), sight: collector.intel.Sight.none(), names: Names.new(), branch: .None
+        keys: [collector.projection.Keys.new(), collector.projection.Keys.new(), collector.projection.Keys.new()], news: News.none(), tells_whole: false, failure: .None
+    }
+}
+/// The names keep their numbers: a recording that goes on in the same branch still has them.
+fn Variables.forget(mut variables: Variables) {
+    variables.drop_stores()
+    for keys in mut variables.keys { keys.forget() }
+}
+priv fn Variables.drop_stores(mut variables: Variables) {
+    variables.stores.clear()
+    variables.by_container.clear()
+    variables.owners = Owners.nobody()
+    variables.sight = collector.intel.Sight.none()
+    variables.news = News.none()
+}
+fn Variables.settle(mut variables: Variables) { variables.sight.settle() }
+
+// ---- behind the closed gate ----
+
+/// What the watches say since the last look. Lists rise.
+priv struct Touches { writes: Vec<u64>, names: Vec<u64>, has_writes: bool, has_names: bool }
+priv fn Touches.wrote(touches: Touches, store: u64) -> bool { !touches.has_writes || (try touches.writes.binary_search(store)).is_ok() }
+priv fn Touches.renamed(touches: Touches, store: u64) -> bool { !touches.has_writes || !touches.has_names || (try touches.names.binary_search(store)).is_ok() }
+
+/// False when a thread that helped has trapped.
+fn Variables.walk(mut variables: Variables, at: collector.observe.events.market.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    variables.failure = .None
+    variables.news = News.none()
+    let touches = Touches { writes: [], names: [], has_writes: false, has_names: false }
+    let is_quiet = false
+    let since = if at.is_forced { .None } else { variables.sight.staged }
+    if since is .Some(look) {
+        touches.has_writes = WRITES.touched(look, mut touches.writes)
+        touches.has_names = NAMES.touched(look, mut touches.names)
+        touches.writes.sort()
+        touches.names.sort()
+        is_quiet = touches.has_writes && touches.has_names && variables.has_same_owners(at.game, look)
+    }
+    let done = if is_quiet { variables.read_touched(touches) } else { .Some(false) }
+    if done == .Some(false) {
+        // What was read before the one that can't be isn't known as a change any more.
+        if is_quiet { variables.tells_whole = true }
+        done = variables.read_scopes(at.game, touches)
+    }
+    let .Some(is_read) = done else { return false }
+    if is_read { variables.sight.saw(at.look) }
+    true
+}
+
+/// Whether every scope has the store it had: none of ours was destroyed, no character came, and the lists of countries and states are the same.
+priv fn Variables.has_same_owners(variables: Variables, game: u64, since: u32) -> bool needs { collector.core.Reading } {
+    if !collector.observe.changes.rosters.CHARACTER_ROSTER.is_quiet(since) { return false }
+    let ended: Vec<u64> = []
+    if !ENDS.touched(since, mut ended) { return false }
+    for store in ended { if place_in(variables.by_container, store).is_some() { return false } }
+    if engine.memory.read<u64>(game.wrapping_add(engine.world.GameState.GLOBAL_VARIABLES.offset)) != .Some(variables.owners.global) { return false }
+    if !collector.intel.are_same_countries(game, variables.owners.countries) { return false }
+    if engine.memory.List.read(game.wrapping_add(engine.world.GameState.STATES.offset), 8) != .Some(variables.owners.states) { return false }
+    let is_same = true
+    let read = try variables.owners.states.pointers("state pointers unreadable") { slot, pointer => if variables.owners.state_pointers[slot.to_u64()] != pointer { is_same = false } }
+    read.is_ok() && is_same
+}
+priv fn place_in(places: [(u64, u32)], container: u64) -> Option<u32> {
+    let at = places.partition_point { one => one.0 < container }
+    if at < places.len() && places[at].0 == container { .Some(places[at].1) } else { .None }
+}
+
+/// Reads the stores of ours among those that were touched. `.Some(false)` when one can't be read: then all scopes are gone through, and say what is wrong.
+priv fn Variables.read_touched(mut variables: Variables, touches: Touches) -> Option<bool> needs { collector.core.Reading, collector.workers.Crews } {
+    let places: Vec<u32> = []
+    for store in touches.writes {
+        let at = variables.by_container.partition_point { one => one.0 < store }
+        while at < variables.by_container.len() && variables.by_container[at].0 == store {
+            places.push(variables.by_container[at].1)
+            at += 1
+        }
+    }
+    places.sort()
+    let containers: Vec<u64> = [variables.stores[place.to_u64()].container for place in places]
+    let heads: Vec<engine.equipment.VariablesHead> = Vec.filled(places.len(), engine.equipment.VariablesHead.new())
+    engine.equipment.Variables.read_heads(containers, mut heads)
+    let wanted: Vec<Wanted> = Vec.with_capacity(places.len())
+    for i in 0..places.len() {
+        let place = places[i].to_u64()
+        let .Some(now) = heads[i].store(.Global, containers[i]) else {
+            variables.give_back(move wanted)
+            return .Some(false)
+        }
+        if variables.stores[place].seed != now.seed {
+            variables.stores[place].seed = now.seed
+            variables.news.scopes.push(places[i])
+        }
+        let has_names = variables.stores[place].header == now.header && !variables.stores[place].rows.is_empty() && !touches.renamed(containers[i])
+        variables.stores[place].header = now.header
+        wanted.push(Wanted { place: places[i], head: heads[i], before: std.mem.take(mut variables.stores[place].rows), has_names })
+    }
+    variables.read(move wanted)
+}
+priv fn Variables.give_back(mut variables: Variables, move wanted: Vec<Wanted>) {
+    for one in move wanted {
+        let Wanted { place, before, .. } = move one
+        variables.stores[place.to_u64()].rows = move before
+    }
+}
+/// `.None` when a thread that helped has trapped, `.Some(false)` when a store can't be read. Then its reason is the failure, unless all scopes are gone through after it.
+priv fn Variables.read(mut variables: Variables, move wanted: Vec<Wanted>) -> Option<bool> needs { collector.core.Reading, collector.workers.Crews } {
+    let read = read_stores(move wanted)
+    let .Some(got) = move read else { return .None }
+    got.sort_by_key { one => one.place }
+    let refusal: Option<str> = .None
+    for one in move got {
+        let Got { place, before, rows, names, has_names, refusal: why } = move one
+        if why is .Some(reason) && refusal.is_none() { refusal = .Some(reason.clone()) }
+        if why.is_some() || has_names {
+            for i in 0..rows.len() { if why.is_none() && rows[i].value_raw != before[i].value_raw { variables.news.values.push((place, i.to_u32())) } }
+            variables.stores[place.to_u64()].rows = if why.is_some() { move before } else { move rows }
+            continue
+        }
+        variables.news.named.push(Got { place, before: [], rows: move rows, names: move names, has_names: false, refusal: .None })
+        variables.stores[place.to_u64()].rows = move before
+    }
+    variables.failure = move refusal
+    .Some(variables.failure.is_none())
+}
+
+/// Goes over all scopes as the reader of `pkg/engine` does, and only notes the heads of their stores.
+priv struct Census { found: Vec<Found> }
+priv struct Found { kind: u8, id: u32, store: engine.equipment.VariablesStore, head: engine.equipment.VariablesHead }
+impl engine.equipment.VariableCarry for Census {
+    fn plan(mut own: Census, store: engine.equipment.VariablesStore) -> (u64, Option<(u64, u64)>) {
+        let (kind, id): (u8, u32) = match store.scope {
+            .Global => (collector.intel.GLOBAL_SCOPE, 0)
+            .Country(id) => (collector.intel.COUNTRY_SCOPE, id)
+            .State(id) => (collector.intel.STATE_SCOPE, id)
+            .Character(id) => (collector.intel.CHARACTER_SCOPE, id)
+        }
+        own.found.push(Found { kind, id, store, head: engine.equipment.VariablesHead.new() })
+        (own.found.len() - 1, .None)
+    }
+    fn r#defer(mut own: Census, token: u64, _scope: engine.equipment.VariablesScope, _seed: Option<u32>, head: engine.equipment.VariablesHead) -> bool {
+        own.found[token].head = head
+        true
+    }
+    fn carry(mut _own: Census, _token: u64, mut _entries: [engine.equipment.VariablesRow], mut _names: [u8]) { }
+    fn read(mut _own: Census, _token: u64, _outcome: engine.memory.Outcome, _entries: [engine.equipment.VariablesRow], _names: [u8]) { }
+}
+
+/// All scopes: takes over what the watches vouch for and reads the rest.
+priv fn Variables.read_scopes(mut variables: Variables, game: u64, touches: Touches) -> Option<bool> needs { collector.core.Reading, collector.workers.Crews } {
+    variables.news = News.none()
+    variables.failure = .None
+    let census = Census { found: [] }
+    let scopes: Vec<engine.equipment.ScopeRow> = []
+    let entries: Vec<engine.equipment.VariablesRow> = []
+    let bytes: Vec<u8> = []
+    let walk = engine.equipment.Variables.walk_scopes_carried(game, mut scopes, mut entries, mut bytes, mut census)
+    let refusal: Option<str> = if walk.outcome is .Unavailable(why) { .Some(why.clone()) } else { .None }
+    if refusal.is_none() { if (try variables.meet_owners(game)) is .Err(refused) { refusal = .Some(refused.why.clone()) } }
+    if refusal is .Some(why) {
+        variables.drop_stores()
+        variables.failure = .Some(why.clone())
+        return .Some(false)
+    }
+    let old = std.mem.take(mut variables.stores)
+    let by_container = std.mem.take(mut variables.by_container)
+    let next: Vec<Store> = Vec.with_capacity(census.found.len())
+    let wanted: Vec<Wanted> = []
+    for found in census.found {
+        let place = next.len().to_u32()
+        let container = found.store.container
+        let rows: Vec<engine.equipment.VariablesRow> = []
+        let is_carried = false
+        let has_names = false
+        let is_known = false
+        let at = by_container.partition_point { one => one.0 < container }
+        while at < by_container.len() && by_container[at].0 == container {
+            let held = by_container[at].1.to_u64()
+            at += 1
+            if old[held].container == 0 || old[held].kind != found.kind || old[held].id != found.id { continue }
+            is_known = true
+            rows = std.mem.take(mut old[held].rows)
+            old[held].container = 0
+            if old[held].seed != found.store.seed { variables.news.scopes.push(place) }
+            if old[held].header == found.store.header {
+                is_carried = !touches.wrote(container)
+                has_names = !is_carried && !rows.is_empty() && !touches.renamed(container)
+            }
+            break
+        }
+        if !is_known { variables.news.scopes.push(place) }
+        if !is_carried { wanted.push(Wanted { place, head: found.head, before: std.mem.take(mut rows), has_names }) }
+        next.push(Store { kind: found.kind, id: found.id, container, header: found.store.header, seed: found.store.seed, rows: move rows })
+    }
+    for store in old { if store.container != 0 { variables.news.gone.push((store.kind, store.id)) } }
+    variables.stores = move next
+    variables.by_container = Vec.from_fn(variables.stores.len()) { i => (variables.stores[i].container, i.to_u32()) }
+    variables.by_container.sort()
+    let done = variables.read(move wanted)
+    if done == .Some(false) {
+        let why = std.mem.replace(mut variables.failure, .None)
+        variables.drop_stores()
+        variables.failure = move why
+    }
+    done
+}
+priv fn Variables.meet_owners(mut variables: Variables, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "script variable scope root unreadable"
+    let .Some(global) = engine.memory.read<u64>(game.wrapping_add(engine.world.GameState.GLOBAL_VARIABLES.offset)) else { fail engine.memory.Refused { why: unreadable } }
+    let .Some(states) = engine.memory.List.read(game.wrapping_add(engine.world.GameState.STATES.offset), 8) else { fail engine.memory.Refused { why: "variable state scope array unreadable" } }
+    let countries = collector.intel.countries_now(game)?
+    let state_pointers: Vec<u64> = []
+    states.pointers("variable state scope pointers unreadable") { _slot, pointer => state_pointers.push(pointer) }?
+    variables.owners = Owners { global, countries: move countries, states, state_pointers: move state_pointers }
+}

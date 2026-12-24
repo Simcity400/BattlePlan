@@ -1,0 +1,222 @@
+/// The table `PropagandaEfforts`: what propaganda did to each country's stability and support for war, day by day.
+///
+/// The history of an operative is a ring in the game. A hook tells when a day was put into it, and only that day is read; the days before keep their numbers, so that a day is told once
+/// and not every day all of them. The last row of a slot says how it adds up for a week, or that it is the sum of the others.
+///
+/// **What it costs.** An hour without an event compares one list with the hour before. The first hour, a forced one, and one after something couldn't be followed read all rings.
+///
+/// Rust: `propaganda_changes.rs`. There a history that was lost waits for the first hour of a day; here it is read anew in the next hour.
+namespace collector.intel
+
+@derive(Copy)
+struct Day { sequence: u64, effort: engine.intel.PropagandaHistoryEffort }
+/// Whose history it is: the operative's address, the country, and the slot among all of them.
+@derive(Copy, Eq)
+struct Seat { object: u64, country: u32, slot: u32 }
+struct History {
+    seat: Seat
+    capacity: u32
+    next: u64
+    days: Vec<Day>
+    drift: engine.intel.PropagandaHistoryEffort
+    /// The drift is what the days add up to.
+    is_derived: bool
+    appends: u32
+}
+priv const NOTHING: engine.intel.PropagandaHistoryEffort = engine.intel.PropagandaHistoryEffort { stability: 0, war_support: 0 }
+
+struct Propaganda {
+    priv histories: Vec<History>
+    priv seats: Vec<Seat>
+    priv objects: Option<engine.memory.List>
+    /// Whether the histories say how the game stood an hour ago.
+    priv is_known: bool
+    priv heard: Option<u64>
+    priv is_changed: bool
+    priv kept: collector.projection.Rows<record.tables.domains.intelligence.PropagandaEffortRow>
+    failure: Option<str>
+    lost: u64
+    reasons: std.BTreeMap<str, u64>
+}
+fn Propaganda.new() -> Propaganda { Propaganda { histories: [], seats: [], objects: .None, is_known: false, heard: .None, is_changed: false, kept: collector.projection.Rows.new(), failure: .None, lost: 0, reasons: std.BTreeMap.new() } }
+fn Propaganda.forget(mut propaganda: Propaganda) {
+    propaganda.is_known = false
+    propaganda.kept.forget()
+}
+priv fn Propaganda.lose(mut propaganda: Propaganda, why: str) {
+    propaganda.is_known = false
+    propaganda.lost += 1
+    let before = propaganda.reasons.remove(why) ?? 0
+    propaganda.reasons.insert(why.clone(), before + 1)
+    propaganda.failure = .Some(why.clone())
+}
+
+fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// Behind the closed gate. `census` is the game's list of all of them and those that have a country, by their slots, or `.None` when they couldn't be read.
+fn Propaganda.walk(mut propaganda: Propaganda, given: Given, events: [collector.core.Event], census: Option<(Option<engine.memory.List>, Vec<Seat>)>) needs { collector.core.Reading } {
+    propaganda.failure = .None
+    propaganda.is_changed = false
+    let steps: Vec<(u64, bool)> = []
+    for event in events {
+        let hook = collector.timing.Hook.of(event.hook)
+        if hook != .PropagandaAppended && hook != .PropagandaReset { continue }
+        if propaganda.heard is .Some(last) { if event.number <= last { continue } }
+        propaganda.heard = .Some(event.number)
+        if event.world == given.at.world { steps.push((event.fields[0], event.fields[1] != 0)) }
+    }
+    let .Some((objects, roster)) = census else {
+        propaganda.lose("propaganda strategic census incomplete")
+        return
+    }
+    let is_anew = given.at.is_forced || !propaganda.is_known || !given.hooks.propaganda_changes
+    let result = try propaganda.follow(steps, objects, roster, is_anew)
+    if result is .Err(refusal) { propaganda.lose(refusal.why) } else { propaganda.is_known = true }
+}
+
+priv fn Propaganda.follow(mut propaganda: Propaganda, steps: [(u64, bool)], objects: Option<engine.memory.List>, roster: [Seat], is_anew: bool) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    if !is_anew && propaganda.objects == objects && steps.is_empty() { return }
+    if is_anew { propaganda.is_changed = true }
+    if is_anew || propaganda.objects != objects {
+        propaganda.seats = seats_of(objects, roster)?
+        propaganda.objects = objects
+    }
+    let anew: Vec<bool> = Vec.filled(propaganda.seats.len(), is_anew)
+    if is_anew || !propaganda.has_same_seats() {
+        propaganda.is_changed = true
+        let old = std.mem.take(mut propaganda.histories)
+        let by_slot: Map<u32, History> = Map.new()
+        for history in move old {
+            let slot = history.seat.slot
+            by_slot.insert(slot, move history)
+        }
+        for i in 0..propaganda.seats.len() {
+            let seat = propaganda.seats[i]
+            let history = by_slot.remove(seat.slot) ?? History { seat, capacity: 0, next: 0, days: [], drift: NOTHING, is_derived: false, appends: 0 }
+            if history.seat != seat || history.capacity == 0 { anew[i] = true }
+            history.seat = seat
+            propaganda.histories.push(move history)
+        }
+        let objects_seen: Vec<u64> = [seat.object for seat in propaganda.seats]
+        objects_seen.sort()
+        for i in 1..objects_seen.len() { if objects_seen[i - 1] == objects_seen[i] { return refused("propaganda manager repeats a native object")? } }
+    }
+    for i in 0..propaganda.histories.len() {
+        propaganda.histories[i].appends = 0
+        if anew[i] {
+            propaganda.histories[i].read_all(true)?
+            propaganda.is_changed = true
+        }
+    }
+    if is_anew || steps.is_empty() { return }
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..propaganda.histories.len() { places.insert(propaganda.histories[i].seat.object, i) }
+    for (object, is_reset) in steps {
+        let .Some(at) = places.lookup(object) else { return refused("propaganda writer receiver outside retained manager")? }
+        if anew[at] { continue }
+        if is_reset {
+            if !propaganda.histories[at].days.is_empty() || propaganda.histories[at].drift != NOTHING || !propaganda.histories[at].is_derived { propaganda.is_changed = true }
+            propaganda.histories[at].days.clear()
+            propaganda.histories[at].drift = NOTHING
+            propaganda.histories[at].is_derived = true
+            propaganda.histories[at].appends = 0
+        } else { propaganda.histories[at].appends += 1 }
+    }
+    for i in 0..propaganda.histories.len() {
+        if propaganda.histories[i].appends == 1 {
+            let has_changed = propaganda.histories[i].append()?
+            if has_changed { propaganda.is_changed = true }
+        } else if propaganda.histories[i].appends > 1 {
+            propaganda.histories[i].read_all(false)?
+            propaganda.is_changed = true
+        }
+    }
+}
+
+priv fn Propaganda.has_same_seats(propaganda: Propaganda) -> bool {
+    if propaganda.histories.len() != propaganda.seats.len() { return false }
+    for i in 0..propaganda.seats.len() { if propaganda.histories[i].seat != propaganda.seats[i] { return false } }
+    true
+}
+
+/// Everybody in the game's list, also those that have no country any more.
+priv fn seats_of(objects: Option<engine.memory.List>, roster: [Seat]) -> Vec<Seat> needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let seats: Vec<Seat> = []
+    let .Some(list) = objects else { return seats }
+    let wrong = "propaganda bootstrap object vtable mismatch"
+    let next: u64 = 0
+    for slot in 0..list.count {
+        while next < roster.len() && roster[next].slot < slot { next += 1 }
+        if next < roster.len() && roster[next].slot == slot {
+            seats.push(roster[next])
+            continue
+        }
+        let place = list.element(slot, engine.parts.StrategicOperativeManager.OPERATIVE_STRIDE)
+        let found: Option<u64> = if place is .Some(at) { engine.memory.read<u64>(at) } else { .None }
+        let .Some(object) = found else { return refused("propaganda bootstrap object slot unreadable")? }
+        if object == 0 { continue }
+        let table = exe.sites.at(engine.parts.StrategicOperative.VTABLE_RVA)
+        if table.is_none() || engine.memory.read<u64>(object) != table { return refused(wrong)? }
+        let .Some(country) = engine.memory.read<u32>(object.wrapping_add(engine.parts.StrategicOperative.OWNER.offset)) else { return refused("propaganda bootstrap object owner unreadable")? }
+        seats.push(Seat { object, country, slot })
+    }
+    seats
+}
+
+/// `has_drift`: the game's own sum for a week is right. After several days at once nobody has worked it out yet.
+priv fn History.read_all(mut history: History, has_drift: bool) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let ring = engine.intel.PropagandaHistoryRing.read(history.seat.object)?
+    history.capacity = ring.capacity
+    history.days.clear()
+    for ordinal in 0..ring.len() { history.days.push(Day { sequence: ordinal.to_u64(), effort: ring.effort(ordinal)? }) }
+    history.next = ring.len().to_u64()
+    history.drift = if has_drift { engine.intel.PropagandaHistory.weekly_drift(history.seat.object)? } else { NOTHING }
+    history.is_derived = !has_drift
+}
+/// Takes over the day that came last. Answers whether anything is told differently.
+priv fn History.append(mut history: History) -> bool needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let ring = engine.intel.PropagandaHistoryRing.read(history.seat.object)?
+    let effort = if ring.is_empty() { NOTHING } else { ring.newest()? }
+    history.take_day(ring.capacity, ring.len(), effort)?
+}
+fn History.take_day(mut history: History, capacity: u32, length: u32, effort: engine.intel.PropagandaHistoryEffort) -> bool fails { engine.memory.Refused } {
+    let count = history.days.len()
+    if capacity != history.capacity || (length == 0 && capacity != 1) || length.to_u64() != std.num.min(count + 1, history.capacity.to_u64() - 1) {
+        return refused("propaganda append does not continue retained logical history")?
+    }
+    let has_changed = !history.is_derived
+    history.is_derived = true
+    history.drift = NOTHING
+    // A full ring of equal days looks the same after one more.
+    let is_same = length.to_u64() == count && history.days.all({ day => day.effort == effort })
+    if is_same { return has_changed }
+    if length.to_u64() == count { let _ = history.days.drop_front(1) }
+    if history.next == std.u64.MAX { return refused("propaganda history sequence exhausted")? }
+    history.days.push(Day { sequence: history.next, effort })
+    history.next += 1
+    true
+}
+
+/// The gate is open again.
+fn Propaganda.tell(mut propaganda: Propaganda, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.intelligence.PropagandaEffortRow> {
+    if propaganda.failure is .Some(why) { return propaganda.kept.missed(.PropagandaEfforts, moment, is_forced, why) }
+    if !propaganda.is_changed { if propaganda.kept.carried(moment, [1]) is .Some(on) { return .Same { on } } }
+    let rows: Vec<record.tables.domains.intelligence.PropagandaEffortRow> = []
+    for history in propaganda.histories {
+        let row = record.tables.domains.intelligence.PropagandaEffortRow { slot: history.seat.slot, sequence: 0, stability: 0, war_support: 0, derived_drift: 0, country: history.seat.country }
+        for day in history.days {
+            row.sequence = day.sequence
+            row.stability = day.effort.stability
+            row.war_support = day.effort.war_support
+            rows.push(row)
+        }
+        row.sequence = std.u64.MAX
+        row.stability = history.drift.stability
+        row.war_support = history.drift.war_support
+        row.derived_drift = if history.is_derived { 1 } else { 0 }
+        rows.push(row)
+    }
+    let told = propaganda.kept.tell(moment, .Rows(rows.len()), move rows)
+    propaganda.kept.vouch([1])
+    told
+}

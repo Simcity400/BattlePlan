@@ -1,0 +1,115 @@
+/// What the tests of this unit share: a small game that a test puts together and changes from hour to hour. The program lies at 0, so that a site's address is its `Rva`.
+namespace collector.intel
+
+/// One stretch of memory, full of zeros where nothing was put. It holds country 1, state 1 and character 44, each with a store of variables and a manager of flags, and those of the game.
+struct MadeGame { priv bytes: Vec<u8> }
+const MADE_GAME: u64 = 0x10_0000
+const MADE_COUNTRY: u64 = 0x11_0000
+const MADE_STATE: u64 = 0x12_0000
+const MADE_CHARACTER: u64 = 0x12_4000
+const MADE_CHARACTERS: u64 = 0x12_8000
+/// The stores of the game, the country and the state. Those behind them are for whoever comes later.
+const MADE_STORES: u64 = 0x13_0000
+/// The managers of the flags, in the same order.
+const MADE_FLAGS: u64 = 0x14_0000
+/// Nobody lies from here on.
+const MADE_FREE: u64 = 0x15_0000
+priv const MADE_SIZE: u64 = 0x6_0000
+
+/// These two are known to `pkg/engine` alone.
+priv const STORE_TABLE: u64 = 0x2853318
+priv const FLAGS_TABLE: u64 = 0x29d9d98
+
+fn MadeGame.put(mut made: MadeGame, address: u64, bytes: [u8]) { for i in 0..bytes.len() { made.bytes[address - MADE_GAME + i] = bytes[i] } }
+fn MadeGame.put_8(mut made: MadeGame, address: u64, value: u8) { made.bytes[address - MADE_GAME] = value }
+fn MadeGame.put_32(mut made: MadeGame, address: u64, value: u32) { made.bytes.put_u32_le(address - MADE_GAME, value) }
+fn MadeGame.put_64(mut made: MadeGame, address: u64, value: u64) { made.bytes.put_u64_le(address - MADE_GAME, value) }
+fn MadeGame.put_list(mut made: MadeGame, address: u64, data: u64, elements: [u64]) {
+    made.put_64(address, data)
+    made.put_32(address + 8, elements.len().to_u32())
+    made.put_32(address + 12, elements.len().to_u32())
+    for i in 0..elements.len() { made.put_64(data + i * 8, elements[i]) }
+}
+fn MadeGame.image(made: MadeGame) -> engine.memory.Image { engine.memory.Image.at(MADE_GAME, made.bytes.clone()) }
+
+/// An empty store at `address`. Its nodes lie 0x100 behind it.
+fn MadeGame.put_store(mut made: MadeGame, address: u64, seed: u32) {
+    made.put_64(address, STORE_TABLE)
+    made.put_32(address + 8, seed)
+    made.put_64(address + 0x18, address + 0x100)
+    made.put_32(address + 0x24, 7)
+    made.put_8(address + 0x28, 5)
+    made.put_8(address + 0x100 + 13 * 0x30 + 4, 0xff)
+}
+/// Gives a store these variables, up to seven, and no others.
+fn MadeGame.put_variables(mut made: MadeGame, address: u64, variables: [(str, i64)]) {
+    made.put_32(address + 0x20, variables.len().to_u32())
+    for i in 0u64..7 {
+        let node = address + 0x100 + i * 0x30
+        made.put_32(node, i.to_u32())
+        made.put_8(node + 4, if i < variables.len() { 1 } else { 0 })
+        if i >= variables.len() { continue }
+        let name = std.bytes.of_str(variables[i].0)
+        for at in 0u64..16 { made.put_8(node + 8 + at, if at < name.len() { name[at] } else { 0 }) }
+        made.put_64(node + 0x18, name.len())
+        made.put_64(node + 0x20, 15)
+        made.put_64(node + 0x28, variables[i].1.to_u64())
+    }
+}
+/// A manager with these flags: a token and a value each, set in hour 5.
+fn MadeGame.put_flags(mut made: MadeGame, address: u64, flags: [(u32, i16)]) {
+    made.put_64(address, FLAGS_TABLE)
+    made.put_64(address + 8, address + 0x40)
+    made.put_32(address + 0x10, flags.len().to_u32())
+    made.put_32(address + 0x14, flags.len().to_u32())
+    for i in 0..flags.len() {
+        let at = address + 0x40 + i * 0x30
+        made.put_64(at, 0x279f310)
+        made.put_32(at + 8, flags[i].0)
+        made.put_64(at + 0x10, 0x27963d0)
+        made.put_32(at + 0x18, 5)
+        made.put_64(at + 0x20, 0x2796400)
+        made.put_32(at + 0x28, flags[i].1.to_u16().to_u32() | 0xffff_0000)
+    }
+}
+
+fn MadeGame.new() -> MadeGame {
+    let made = MadeGame { bytes: Vec.zeroed_u8(MADE_SIZE) }
+    made.put_list(MADE_GAME + engine.world.GameState.COUNTRIES.offset, MADE_GAME + 0x4000, [0, MADE_COUNTRY])
+    made.put_64(MADE_GAME + engine.world.GameState.COUNTRY_LINKS.offset, MADE_GAME + 0x4800)
+    made.put_32(MADE_GAME + engine.world.GameState.COUNTRY_LINKS.offset + 8, 2)
+    made.put_32(MADE_GAME + engine.world.GameState.COUNTRY_LINKS.offset + 12, 2)
+    made.put_32(MADE_GAME + 0x4804, 1)
+    made.put_64(MADE_COUNTRY, engine.country.Country.VTABLE_RVA.at)
+    made.put_32(MADE_COUNTRY + engine.country.Country.ID.offset, 1)
+    made.put_list(MADE_GAME + engine.world.GameState.STATES.offset, MADE_GAME + 0x5000, [0, MADE_STATE])
+    made.put_64(MADE_STATE, engine.world.State.VTABLE_RVA.at)
+    made.put_32(MADE_STATE + engine.world.State.ID.offset, 1)
+    made.put_64(MADE_GAME + engine.world.GameState.CHARACTER_MANAGER.offset, MADE_CHARACTERS)
+    made.put_64(MADE_CHARACTERS, engine.equipment.CharacterManager.VTABLE_RVA.at)
+    made.put_list(MADE_CHARACTERS + 0x10, MADE_CHARACTERS + 0x100, [MADE_CHARACTER])
+    made.put_64(MADE_CHARACTER, engine.equipment.Character.VTABLE_RVA.at)
+    made.put_32(MADE_CHARACTER + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(MADE_CHARACTER + engine.equipment.Character.ID.offset, 44)
+    let roots: [u64; 3] = [MADE_GAME + engine.world.GameState.GLOBAL_VARIABLES.offset, MADE_COUNTRY + engine.country.Country.VARIABLES.offset, MADE_STATE + engine.world.State.VARIABLES.offset]
+    let managers: [u64; 3] = [MADE_GAME + engine.world.GameState.GLOBAL_FLAGS.offset, MADE_COUNTRY + engine.country.Country.FLAG_MANAGER.offset, MADE_STATE + engine.world.State.FLAGS.offset]
+    for i in 0u64..3 {
+        made.put_64(roots[i], made_store(i))
+        made.put_store(made_store(i), 70 + i.to_u32())
+        made.put_64(managers[i], made_flags(i))
+        made.put_flags(made_flags(i), [])
+    }
+    // The character's own store is empty, as the game leaves one.
+    let own = MADE_CHARACTER + engine.equipment.Character.VARIABLES.offset
+    made.put_64(own, STORE_TABLE)
+    made.put_64(own + 0x18, 0x30fd1a0)
+    made.put_flags(MADE_CHARACTER + engine.equipment.Character.FLAGS.offset, [])
+    made
+}
+fn made_store(which: u64) -> u64 { MADE_STORES + which * 0x1000 }
+fn made_flags(which: u64) -> u64 { MADE_FLAGS + which * 0x1000 }
+
+/// Where the hour's reading stands in that game.
+fn made_at(hour: i32, look: u32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: MADE_GAME, world: 1, hour, look, is_forced: false } }
+fn all_hooks() -> Hooks { Hooks { operation_outcomes: true, propaganda_changes: true, intel_sources: true, network_auxiliary: true } }
+fn event_of(number: u64, hook: collector.timing.Hook, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(hook).to_u32(), thread: 1, fields, world: 1 } }

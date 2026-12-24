@@ -37,6 +37,10 @@ pub shareable extern service Crews {
     priv fn width(crew: u32, threads: u32) = "crew_width"
     priv fn stop(crew: u32, patience: u32) -> u32 = "crew_stop"
     priv fn report(crew: u32, mut out: CrewReport) = "crew_report"
+    @c_symbol("collector_intel_part") fn intel_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_relations") fn intel_relations() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_slots") fn intel_slots() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_stores") fn intel_stores() -> std.ffi.CFn<fn(u64) -> u32>
 }
 
 /// A clock for callbacks: the ticks of `QueryPerformanceCounter`, 100 ns each in a test on Linux. And who is asking.
