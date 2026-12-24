@@ -168,7 +168,21 @@ pub fn make<'a, M: Memory>(inner: &'a M, base: usize, state: usize, seed: u64) -
     powers(&mut g, &known, &leaders);
     kinds(&mut g);
     ties(&mut g, &known, &roots);
+    stocks(&mut g, player);
     g
+}
+
+fn stocks<M: Memory>(g: &mut Graft<'_, M>, status: usize) {
+    if status == 0 { return }
+    let list = g.read(status + 8);
+    let window = g.read(g.read(list + 15 * 8) + 0x10);
+    let slot = read::<u32>(g, window + 0x24).unwrap_or(0) as usize;
+    let record = g.read(g.read(window + 8) + slot * 8);
+    let Some(values) = Array::read(g, record, 8) else { return };
+    for at in (0..values.count.min(400)).filter_map(|i| values.element(i, 8)) {
+        let amount = match g.r.below(8) { 0..=2 => 0, 3 => g.r.raw(), _ => g.r.below(12) as i64 * 50_000 };
+        g.i64(at, amount);
+    }
 }
 
 fn ties<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], roots: &[corders_group::Root]) {

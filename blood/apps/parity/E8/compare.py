@@ -7,9 +7,9 @@ orders in it.
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout of blood/Z6-recorder in which the crate trace-replay is built for release, with
 the engine crates beside it. OUT gets the programs and both sides' answers. `--ship` builds the Blood side as it is shipped,
-`--only rust|blood` runs one side, `--built` names a Blood side that is there already and `--rust` a Rust side. `--sources` only
-lays the Rust sources into OUT; as crates/trace-replay/examples/land of the recorder, with land.rs named main.rs, they build
-elsewhere too.
+`--only rust|blood` runs one side and `--what trace|made` one of the two parts, `--built` names a Blood side that is there
+already and `--rust` a Rust side. `--sources` only lays the Rust sources into OUT. As crates/trace-replay/examples/land of the
+recorder, with land.rs named main.rs, they build elsewhere too.
 
 One difference is allowed and counted: ncombat_log_cmanager.rs:1171 compares the number of copied fields with a number of
 armies, although each army has two fields. So the Rust side judges an army whose log cannot be read by bytes that are not its
@@ -45,6 +45,7 @@ options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options.add_argument("--built", type=Path)
 options.add_argument("--rust", type=Path)
+options.add_argument("--what", choices=["trace", "made"])
 options.add_argument("--sources", action="store_true")
 options = options.parse_args()
 out = options.out.resolve()
@@ -60,6 +61,8 @@ RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
     "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, (out / "grafts").as_posix()],
 }
+if options.what:
+    RUNS = {options.what: RUNS[options.what]}
 OWN = {**os.environ, **{name: str(out / "own") for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}}
 
 
@@ -121,11 +124,13 @@ def rust():
 
 
 UNREAD = b"log deleted !combat log group unreadable"
+NAMED = {"reserve", "rule", "sum rule"}
 MISJUDGED = {b"log deleted !combat log group vtable mismatch", b"log deleted !combat log group reference is not an orders group"}
 
 
 def agree(what):
-    """Whether both sides wrote the same lines, and which kinds of line there were."""
+    """Whether both sides wrote the same lines, and which kinds of line there were. In the made-up worlds no kind may hold
+    nothing but refusals, because then nothing of it is compared. NAMED are the kinds whose lines begin with a name."""
     want, got = ((out / f"{what}.{side}").read_bytes().split(b"\n") for side in ("rust", "blood"))
     wrong = [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]]
     allowed = {at for at in wrong if len(want) == len(got) and want[at] in MISJUDGED and got[at] == UNREAD}
@@ -137,7 +142,7 @@ def agree(what):
         kinds[name] = kinds.get(name, 0) + 1
         if not line.startswith(b" !", len(name)):
             answered.add(name)
-    refused = sorted(set(kinds) - answered)
+    refused = sorted(set(kinds) - answered - NAMED - {""})
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
     print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the fault of the Rust side allows" if allowed else ""))
     for at in wrong[:12]:
