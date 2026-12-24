@@ -6,8 +6,8 @@ pub struct FrontSection {}
 
 pub const FrontSection.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f2360 }
 pub const FrontSection.ID: engine.memory.Field<FrontSection, u32> = engine.memory.Field { offset: 0x8 }
-priv const FrontSection.FRONT: engine.memory.Field<FrontSection, u64> = engine.memory.Field { offset: 0x10 }
-priv const FrontSection.PAIRS: engine.memory.Field<FrontSection, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+const FrontSection.FRONT: engine.memory.Field<FrontSection, u64> = engine.memory.Field { offset: 0x10 }
+const FrontSection.PAIRS: engine.memory.Field<FrontSection, engine.memory.List> = engine.memory.Field { offset: 0x48 }
 /// A pair is two pointers: a province of our side and the one across.
 priv const PAIR_STRIDE: u64 = 16
 

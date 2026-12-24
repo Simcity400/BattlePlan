@@ -88,7 +88,7 @@ pub struct DoctrineStateFolder { pub token: u32, pub grand: Option<u32>, pub tra
 @derive(Copy)
 pub struct DoctrineStateStatus { pub folders: engine.memory.List }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct DoctrineStateTrack { pub sub: Option<u32>, pub rewards: i32, pub mastery: i64, pub bank: i64, pub daily: i64, pub effective_daily: i64 }
 
 priv const DOCTRINE_OVERFLOW: str = "doctrine address overflow"

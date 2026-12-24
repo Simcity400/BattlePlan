@@ -6,8 +6,8 @@ pub struct Front {}
 
 pub const Front.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f23b0 }
 pub const Front.REFERENCE_TYPE: u32 = 66
-priv const Front.HANDLE: engine.memory.Field<Front, u64> = engine.memory.Field { offset: 0x8 }
-priv const Front.SECTIONS: engine.memory.Field<Front, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+const Front.HANDLE: engine.memory.Field<Front, u64> = engine.memory.Field { offset: 0x8 }
+const Front.SECTIONS: engine.memory.Field<Front, engine.memory.List> = engine.memory.Field { offset: 0x58 }
 
 /// The sections of a front are `section_len` rows from `section_start` on in the list that the walk pushes onto.
 @derive(Copy, Eq, Default)

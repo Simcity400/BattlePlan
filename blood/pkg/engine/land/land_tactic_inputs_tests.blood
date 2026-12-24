@@ -35,7 +35,7 @@ priv fn led(many_theatres: bool) -> engine.ship.MadeGame {
     made
 }
 priv fn above(made: engine.ship.MadeGame) -> Result<u64, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try parent_commander(engine.country.CountryReader.new(0x1000)?, 0x8000) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try { parent_commander(engine.country.CountryReader.new(0x1000)?, 0x8000)? } }
 }
 
 test "the leader above is found in the last theatre and in the last army" {

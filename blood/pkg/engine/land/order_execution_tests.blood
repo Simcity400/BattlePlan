@@ -14,6 +14,8 @@ priv const PASS_GRANDPARENT: u64 = 0xc000
 priv const PASS_THIRD: u64 = 0xd000
 priv const PASS_HANDLE: u64 = (7 << 32) | 53
 priv const PASS_UNIT: u64 = (3 << 32) | 14
+/// Where an order says which province its drop leads to.
+priv const PASS_TARGET: u64 = 0xb8
 /// Where the numbers of a division's stats lie that an order asks for, before Postern 1.20.2.
 priv const PASS_WEIGHT: u64 = PASS_STATS + 0x2b8
 priv const PASS_ELIGIBLE: u64 = PASS_STATS + 0x5b5
@@ -31,10 +33,25 @@ priv fn pass_seed(pointer: u64, division: u64) -> engine.army.DivisionSeed {
     seed.naval_transfer_membership = .Some(0)
     seed
 }
-/// An order of a kind, for province 7 if it is a drop.
-priv fn pass_row(group: u64, instance: u32, order_type: i32) -> engine.equipment.OrderInstanceRow {
-    let target: u32 = if order_type == engine.equipment.OrderInstance.TYPE_PARADROP { 7 } else { 0 }
-    engine.equipment.OrderInstanceRow { owner_group: group, instance, country: 0, order_type, active: 0, paradrop_target: target, path_start: 0, path_len: 0, target_start: 0, target_len: 0 }
+/// An order in the list of an army, both by address. A drop leads to province 7.
+@derive(Copy)
+priv struct PassOrder { at: u64, group: u64, instance: u32, kind: i32 }
+priv fn put_orders(mut made: engine.ship.MadeGame, orders: [PassOrder]) {
+    for one in orders {
+        let list = one.group + engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset
+        let place: u64 = 0
+        for other in orders {
+            if other.at == one.at { break }
+            if other.group == one.group { place += 1 }
+        }
+        made.put_u64(one.group + 0x800 + place * 8, one.at)
+        made.put_list(list, one.group + 0x800, place.to_u32() + 1)
+        made.put_u64(one.at, engine.equipment.OrderInstance.VTABLE_RVA.at)
+        made.put_u64(one.at + engine.equipment.OrderInstance.OWNER.offset, one.group)
+        made.put_u32(one.at + engine.equipment.OrderInstance.ID.offset, one.instance)
+        made.put_i32(one.at + engine.equipment.OrderInstance.TYPE.offset, one.kind)
+        made.put_u32(one.at + PASS_TARGET, if one.kind == engine.equipment.OrderInstance.TYPE_PARADROP { 7 } else { 0 })
+    }
 }
 /// The plan of an order, with `length` divisions from `start` on.
 priv fn pass_plan(group: u64, instance: u32, start: u64, length: u64) -> engine.equipment.PlanRow {
@@ -48,21 +65,28 @@ priv fn pass_plan(group: u64, instance: u32, start: u64, length: u64) -> engine.
 priv fn pass_colour(group: u64, start: u64) -> engine.army.PlanRow {
     engine.army.PlanRow { group, red: 0, green: 0, blue: 0, alpha: 0, primary_start: start, primary_len: 1, fallback_start: 0, fallback_len: 0, name_start: 0, name_len: 0 }
 }
-/// The orders at these addresses, with the place of their army and their number.
-priv fn pass_orders(roots: [(u64, u64)], visits: [(u64, u64, u32)], rows: Vec<engine.equipment.OrderInstanceRow>) -> OrderExecutionOrders {
-    let count = rows.len()
-    OrderExecutionOrders {
-        roots: [engine.army.OrdersGroupRoot { pointer, handle, country: 0 } for (pointer, handle) in roots], root_source: .Rows(roots.len())
-        visits: [engine.equipment.OrderInstanceVisit { pointer, owner, instance } for (pointer, owner, instance) in visits]
-        rows: rows.clone(), source: .Rows(count), geometry: [], lists: engine.equipment.SuccessorLists {}
+/// What the walk over the orders of these armies finds. Each army has an address and a handle.
+priv fn pass_orders(made: engine.ship.MadeGame, armies: [(u64, u64)]) -> OrderExecutionOrders {
+    let roots = [engine.army.OrdersGroupRoot { pointer, handle, country: 0 } for (pointer, handle) in armies]
+    let rows: Vec<engine.equipment.OrderInstanceRow> = []
+    let geometry: Vec<u32> = []
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let walk = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        engine.equipment.OrderInstance.walk_listing_successors_of(mut rows, mut geometry, roots, .Rows(roots.len()), mut visits, mut lists)
     }
+    assert walk.outcome is .Rows(_)
+    OrderExecutionOrders { roots: move roots, root_source: .Rows(armies.len()), visits: move visits, rows: move rows, source: walk.outcome.clone(), geometry: move geometry, lists: move lists }
 }
-priv fn pass_source(plans: Vec<engine.equipment.PlanRow>, groups: Vec<engine.army.PlanRow>, primary: [u32], assigned: [u64], hosts: [u64]) -> SourceView {
+priv fn pass_source(plans: Vec<engine.equipment.PlanRow>, groups: [engine.army.PlanRow], primary: [u32], assigned: [u64], hosts: [u64]) -> SourceView {
     SourceView {
-        plans: plans.clone(), source: .Rows(plans.len()), groups: groups.clone(), group_source: .Rows(groups.len()), primary: primary.to_vec()
+        plans: plans.clone(), source: .Rows(plans.len()), groups: groups.to_vec(), group_source: .Rows(groups.len()), primary: primary.to_vec()
         assigned: assigned.to_vec(), assigned_source: .Rows(assigned.len()), hosts: engine.equipment.AssignedSources { pointers: hosts.to_vec(), failure: .None }
     }
 }
+
+/// The plans of both orders of an army that has no division.
+priv fn idle_plans() -> SourceView { pass_source([pass_plan(PASS_HANDLE, 1, 0, 0), pass_plan(PASS_HANDLE, 2, 0, 0)], [], [], [], []) }
 
 priv const PASS_RESERVED: engine.memory.Country = engine.memory.Country { pointer: PASS_COUNTRY, canonical_slot: 0, id: 0 }
 /// Both passes over these orders. The plans in `source` get their `execution`.
@@ -83,18 +107,20 @@ priv fn run_pass(made: engine.ship.MadeGame, orders: OrderExecutionOrders, mut s
     }
 }
 
-/// A move with the number 1 and a drop with the number 2.
-priv fn two_orders() -> OrderExecutionOrders {
-    pass_orders([(PASS_GROUP, PASS_HANDLE)], [(PASS_DROP, 0, 2), (PASS_SEA, 0, 1)], [pass_row(PASS_HANDLE, 1, engine.equipment.OrderInstance.TYPE_LINE), pass_row(PASS_HANDLE, 2, engine.equipment.OrderInstance.TYPE_PARADROP)].to_vec())
+/// An army whose list has a drop with the number 2 and then an order of this kind with the number 1.
+priv fn put_pair(mut made: engine.ship.MadeGame, kind: i32) {
+    put_orders(mut made, [PassOrder { at: PASS_DROP, group: PASS_GROUP, instance: 2, kind: engine.equipment.OrderInstance.TYPE_PARADROP }, PassOrder { at: PASS_SEA, group: PASS_GROUP, instance: 1, kind }])
 }
+priv fn pair_of(made: engine.ship.MadeGame) -> OrderExecutionOrders { pass_orders(made, [(PASS_GROUP, PASS_HANDLE)]) }
 
 test "a drop without a way is not asked how far it is prepared, wherever its plan stands" {
     let made = engine.ship.MadeGame.new(0x10000)
+    put_pair(mut made, engine.equipment.OrderInstance.TYPE_LINE)
     made.put_i64(PASS_DROP + engine.equipment.OrderInstance.ACCUMULATED_PREPARATION.offset, 5)
     let orders: Vec<Vec<u32>> = [[], [1, 0], [0, 1], [1], [7, 7]]
     for order in orders {
-        let source = pass_source([pass_plan(PASS_HANDLE, 1, 0, 0), pass_plan(PASS_HANDLE, 2, 0, 0)].to_vec(), [].to_vec(), [], [], [])
-        assert run_pass(made, two_orders(), mut source, order.view_of(), [], true)?.is_empty()
+        let source = idle_plans()
+        assert run_pass(made, pair_of(made), mut source, order.view_of(), [], true)?.is_empty()
         assert source.plans[0].execution.is_none()
         assert source.plans[1].execution == .Some(engine.equipment.OrderExecutionInputs { route_is_ok: .Some(0), paradrop: .None })
     }
@@ -102,14 +128,14 @@ test "a drop without a way is not asked how far it is prepared, wherever its pla
 
 test "the progress of a drop stays as the game has it, also without what it depends on" {
     let made = engine.ship.MadeGame.new(0x10000)
+    put_pair(mut made, engine.equipment.OrderInstance.TYPE_LINE)
     made.put_u8(PASS_DROP + engine.equipment.OrderInstance.CONDITION_CACHE.offset, 0xff)
     made.put_i64(PASS_DROP + engine.equipment.OrderInstance.ACCUMULATED_PREPARATION.offset, std.i64.MIN)
-    let plans = [pass_plan(PASS_HANDLE, 1, 0, 0), pass_plan(PASS_HANDLE, 2, 0, 0)].to_vec()
-    let source = pass_source(plans, [].to_vec(), [], [], [])
-    let _ = run_pass(made, two_orders(), mut source, [], [], false)?
+    let source = idle_plans()
+    let _ = run_pass(made, pair_of(made), mut source, [], [], false)?
     assert source.plans[1].execution == .Some(engine.equipment.OrderExecutionInputs { route_is_ok: .Some(0xff), paradrop: .Some(engine.equipment.ParadropPreparationInputs { progress: std.i64.MIN, terms: .None }) })
-    let known = pass_source(plans, [].to_vec(), [], [], [])
-    let _ = run_pass(made, two_orders(), mut known, [], [], true)?
+    let known = idle_plans()
+    let _ = run_pass(made, pair_of(made), mut known, [], [], true)?
     let terms = engine.equipment.ParadropPreparationTerms { target: 0, country_term: 0, relation_term: .None, leader_term: .None, days_term: 0 }
     assert known.plans[1].execution == .Some(engine.equipment.OrderExecutionInputs { route_is_ok: .Some(0xff), paradrop: .Some(engine.equipment.ParadropPreparationInputs { progress: std.i64.MIN, terms: .Some(terms) }) })
 }
@@ -128,9 +154,9 @@ test "stats count only with their method table, and lie eight bytes further in P
             assert stat_of(seed, PARADROP_ELIGIBLE.now()) == .Some(eligible)
         }
     }
-    let other = made
+    let other = made.clone()
     other.put_u64(PASS_STATS, 0)
-    let gone = made
+    let gone = made.clone()
     gone.take_away(PASS_STATS, 8)
     for broken in [other, gone] {
         provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
@@ -141,6 +167,7 @@ test "stats count only with their method table, and lie eight bytes further in P
 
 /// A division in province 7 that is to go by ship and then to jump. The jump is its army's own first order.
 priv fn put_jumper(mut made: engine.ship.MadeGame) {
+    put_pair(mut made, engine.equipment.OrderInstance.TYPE_INVASION)
     made.put_u8(PASS_DROP + engine.equipment.OrderInstance.CONDITION_CACHE.offset, 1)
     made.put_u64(PASS_STATS, engine.army.SubUnitDefinition.VTABLE_RVA.at)
     made.put_u8(PASS_ELIGIBLE, 7)
@@ -155,11 +182,8 @@ priv fn put_jumper(mut made: engine.ship.MadeGame) {
     made.put_u32(PASS_PROVINCE + engine.world.Province.ID.offset, 7)
     made.put_u32(PASS_PLACE + engine.world.ProvinceDefinition.ID.offset, 7)
 }
-priv fn sea_and_drop() -> OrderExecutionOrders {
-    pass_orders([(PASS_GROUP, PASS_HANDLE)], [(PASS_SEA, 0, 1), (PASS_DROP, 0, 2)], [pass_row(PASS_HANDLE, 1, engine.equipment.OrderInstance.TYPE_INVASION), pass_row(PASS_HANDLE, 2, engine.equipment.OrderInstance.TYPE_PARADROP)].to_vec())
-}
 priv fn sea_and_drop_plans(host: u64) -> SourceView {
-    pass_source([pass_plan(PASS_HANDLE, 1, 0, 1), pass_plan(PASS_HANDLE, 2, 1, 1)].to_vec(), [pass_colour(PASS_HANDLE, 0)].to_vec(), [2], [PASS_UNIT, PASS_UNIT], [host, host])
+    pass_source([pass_plan(PASS_HANDLE, 1, 0, 1), pass_plan(PASS_HANDLE, 2, 1, 1)], [pass_colour(PASS_HANDLE, 0)], [2], [PASS_UNIT, PASS_UNIT], [host, host])
 }
 
 test "what a division weighs on a ship and what it brings to a drop are two things" {
@@ -169,22 +193,22 @@ test "what a division weighs on a ship and what it brings to a drop are two thin
     let seeds = [pass_seed(PASS_ARMY, PASS_UNIT)]
     let brought = engine.equipment.DivisionOrderTransportInputs { naval_weight: .Some(std.i64.MAX), paradrop_eligible: .Some(7), paradrop_modifiers: .Some(engine.equipment.ParadropTransportModifiers { country_term: 0, commander_term: .None }) }
     let source = sea_and_drop_plans(PASS_ARMY)
-    assert run_pass(made, sea_and_drop(), mut source, [], seeds, true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
-    let gone = made
+    assert run_pass(made, pair_of(made), mut source, [], seeds, true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
+    let gone = made.clone()
     gone.take_away(PASS_WEIGHT, 8)
     brought.naval_weight = .None
-    assert run_pass(gone, sea_and_drop(), mut source, [], seeds, true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
+    assert run_pass(gone, pair_of(made), mut source, [], seeds, true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
     // A division that is at sea already needs no room.
     let sailing = pass_seed(PASS_ARMY, PASS_UNIT)
     sailing.naval_transfer_membership = .Some(9)
-    assert run_pass(made, sea_and_drop(), mut source, [], [sailing], true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
+    assert run_pass(made, pair_of(made), mut source, [], [sailing], true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
     // One in another province has nothing to jump from.
-    let elsewhere = made
+    let elsewhere = made.clone()
     elsewhere.put_u32(PASS_PROVINCE + engine.world.Province.ID.offset, 8)
     elsewhere.put_u32(PASS_PLACE + engine.world.ProvinceDefinition.ID.offset, 8)
     brought.naval_weight = .Some(std.i64.MAX)
     brought.paradrop_modifiers = .None
-    assert run_pass(elsewhere, sea_and_drop(), mut source, [], seeds, true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
+    assert run_pass(elsewhere, pair_of(made), mut source, [], seeds, true)? == [UnitRow { division: PASS_UNIT, inputs: .Some(brought) }].to_vec()
 }
 
 test "two divisions with one handle bring nothing, and neither does a wrong address" {
@@ -193,11 +217,13 @@ test "two divisions with one handle bring nothing, and neither does a wrong addr
     let source = sea_and_drop_plans(PASS_ARMY)
     let nothing = [UnitRow { division: PASS_UNIT, inputs: .None }].to_vec()
     let alone = pass_seed(PASS_ARMY, PASS_UNIT)
-    let twins = run_pass(made, sea_and_drop(), mut source, [], [alone, pass_seed(PASS_ARMY + 0x100, PASS_UNIT)], true)?
+    let twins = run_pass(made, pair_of(made), mut source, [], [alone.clone(), pass_seed(PASS_ARMY + 0x100, PASS_UNIT)], true)?
     assert twins == nothing
     let wrong = sea_and_drop_plans(PASS_ARMY + 8)
-    assert run_pass(made, sea_and_drop(), mut wrong, [], [alone], true)? == nothing
+    assert run_pass(made, pair_of(made), mut wrong, [], [alone], true)? == nothing
 }
+
+priv fn eligibility(row: UnitRow) -> Option<u8> { row.inputs?.paradrop_eligible }
 
 test "a clean note of another first order is stale" {
     let made = engine.ship.MadeGame.new(0x10000)
@@ -205,11 +231,12 @@ test "a clean note of another first order is stale" {
     let member = PASS_ARMY + engine.army.OrdersGroupMember.HOST_OFFSET.offset
     made.put_u8(member + engine.army.OrdersGroupMember.ORDER_CACHE_DIRTY.offset, 0)
     let seeds = [pass_seed(PASS_ARMY, PASS_UNIT)]
-    for (kept, eligible) in [(PASS_DROP, .Some(7u8)), (PASS_SEA, .None), (0u64, .None)] {
+    let notes: [(u64, Option<u8>); 3] = [(PASS_DROP, .Some(7)), (PASS_SEA, .None), (0, .None)]
+    for (kept, eligible) in notes {
         made.put_u64(member + engine.army.OrdersGroupMember.ROOT_ORDER.offset, kept)
         let source = sea_and_drop_plans(PASS_ARMY)
-        let rows = run_pass(made, sea_and_drop(), mut source, [], seeds, true)?
-        assert rows.len() == 1 && rows[0].inputs?.paradrop_eligible == eligible
+        let rows = run_pass(made, pair_of(made), mut source, [], seeds, true)?
+        assert rows.len() == 1 && eligibility(rows[0]) == eligible
     }
 }
 
@@ -225,8 +252,10 @@ test "the first order is that of the own army, then that of the one above it, an
     for unnamed in 0u64..3 {
         for dropping in unnamed..3 {
             let kinds = [if i == dropping { engine.equipment.OrderInstance.TYPE_PARADROP } else { engine.equipment.OrderInstance.TYPE_LINE } for i in 0u64..3]
-            let rows = [pass_row(handles[i], 1, kinds[i]) for i in 0u64..3]
-            let orders = pass_orders([(PASS_GROUP, handles[0]), (PASS_PARENT, handles[1]), (PASS_GRANDPARENT, handles[2])], [(pointers[0], 0, 1), (pointers[1], 1, 1), (pointers[2], 2, 1)], rows)
+            let armies = [PASS_GROUP, PASS_PARENT, PASS_GRANDPARENT]
+            let listed = [PassOrder { at: pointers[i], group: armies[i], instance: 1, kind: kinds[i] } for i in 0u64..3]
+            put_orders(mut made, listed)
+            let orders = pass_orders(made, [(PASS_GROUP, handles[0]), (PASS_PARENT, handles[1]), (PASS_GRANDPARENT, handles[2])])
             let plans = [pass_plan(handles[i], 1, if i < unnamed { 0 } else { i - unnamed }, if i < unnamed { 0 } else { 1 }) for i in 0u64..3]
             let groups = [pass_colour(handles[i], i) for i in 0u64..3]
             let assigned = [PASS_UNIT for _ in unnamed..3]
@@ -234,7 +263,7 @@ test "the first order is that of the own army, then that of the one above it, an
             let source = pass_source(plans, groups, [1, 1, 1], assigned, hosts)
             let found = run_pass(made, orders, mut source, [], [pass_seed(PASS_ARMY, PASS_UNIT)], true)?
             let is_first = dropping == unnamed && unnamed < 2
-            assert found.len() == 1 && (found[0].inputs?.paradrop_eligible == .Some(7)) == is_first
+            assert found.len() == 1 && (eligibility(found[0]) == .Some(7)) == is_first
         }
     }
 }

@@ -3,9 +3,8 @@ namespace engine.land
 priv fn bare_seed(pointer: u64) -> engine.army.DivisionSeed { engine.army.DivisionSeed.of(pointer, 1) }
 priv fn way_header(data: u64, count: u32) -> [u8; 16] {
     let header: [u8; 16] = [0; 16]
-    std.bytes.store_u64_le(mut header, 0, data)
-    std.bytes.store_u32_le(mut header, 8, count)
-    std.bytes.store_u32_le(mut header, 12, count)
+    for i in 0u64..8 { header[i] = (data >> (i * 8)).to_u8() }
+    for i in 0u64..8 { header[8 + i] = (count >> ((i % 4) * 8).to_u32()).to_u8() }
     header
 }
 
@@ -20,7 +19,7 @@ test "nothing of a design is not looked at, less than nothing is held" {
     assert held.len() == 1 && held[0].source_ordinal == 1 && held[0].amount_raw == -2 && held[0].variant_handle == variant_handle(19)
     // In Postern 1.20.2 the terrains lie eight bytes further.
     for shift in [0u64, 8] {
-        let shifted = made
+        let shifted = made.clone()
         shifted.put_list(0x1000 + 0x3a0 + shift, 0x1800, 1)
         shifted.put_i64(0x1800, 42)
         provide { engine.memory.Memory.Recorded(shifted.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: shift != 0 }), engine.memory.Known.Nothing } {
@@ -42,7 +41,7 @@ test "a division on its way counts for the next province, any other for where it
     seed.ordinary_route = .Some(way_header(0x900, 2))
     seed.location = .Some(0x1800)
     assert selected_equipment(made, seed) == .Ok(0x1000u64)
-    let wrong = made
+    let wrong = made.clone()
     wrong.put_u32(0x1000 + engine.world.Province.ID.offset, 8)
     assert why(selected_equipment(wrong, seed)) == "attrition route province identity mismatch"
     seed.ordinary_route = .Some(way_header(0x900, 0))

@@ -300,7 +300,7 @@ priv fn skill_modifiers(reader: engine.army.LandCombatReader, members: Option<en
         }
     }
     let block = if is_separate { engine.army.ArmyLeader.SEPARATE_HQ_MOVEMENT_MODIFIER.offset } else { engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset }
-    let accumulator = need(plus(leader, block + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR), "land commander modifier address overflow")?
+    let accumulator = need(plus(leader, block + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset), "land commander modifier address overflow")?
     let values = [engine.memory.ModifierValue { raw: 0, present: false }; 2]
     engine.world.ModifierAccumulator.lookup_many_at(accumulator, game.values.native.land_combat.SKILL_HOVER_KEYS, mut values)?
     [values[0].raw, values[1].raw]

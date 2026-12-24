@@ -19,6 +19,8 @@ priv fn fought() -> engine.ship.MadeGame {
     let made = engine.ship.MadeGame.new(0x1_c000)
     made.put_program(engine.world.GameState.SINGLETON_RVA, 0x1000)
     made.put_i32(0x1000 + engine.world.GameState.CURRENT_HOUR.offset, 80)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x1800, 8)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x1900, 8)
     made.put_u64(0x2000, engine.army.LandCombat.VTABLE_RVA.at)
     made.put_u64(0x2000 + engine.army.LandCombat.HANDLE.offset, FOUGHT)
     made.put_u64(0x2000 + engine.army.LandCombat.ATTACKER.offset, 0x3000)

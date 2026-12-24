@@ -8,7 +8,7 @@ pub struct CombatLogManager {}
 pub const CombatLogManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da260 }
 pub const CombatLogManager.GROUPS: engine.memory.Field<CombatLogManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
 pub const CombatLogManager.COUNTRY: engine.memory.Field<CombatLogManager, u32> = engine.memory.Field { offset: 0x20 }
-priv const MANAGER_SIZE: u64 = 0x28
+const MANAGER_SIZE: u64 = 0x28
 /// What the game calls to drop the logs of armies that are gone.
 pub const CombatLogManager.PRUNE_RVA: exe.Rva = exe.Rva { at: 0xd3a9f0 }
 

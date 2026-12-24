@@ -84,17 +84,16 @@ test "without a manager it is quiet, and what is wrong is refused by name" {
     quiet.put_program(SOUND_MANAGER_RVA, 0)
     assert heard(quiet)?.0.len() == 0
     assert why(heard(engine.ship.MadeGame.new(16))) == "battle sound manager pointer unreadable"
-    let one = Noise { node: 0, x: 1, z: 0, radius: 9, sound: 0, provinces: [7u32].to_vec() }
     let province = NOISY_PROVINCES + 0x700
     for (at, value, expected) in [
         (province, 0x1234u64, "battle sound member is not a province"), (NOISE + 0x100, 0, "battle sound member province null"), (0x2000, 0, "battle sound battle pointer null")
         (0x2000, 0x90_0000, "battle sound battle unreadable"), (NOISE + SOUND_PROVINCES + 8, 0x2_0000_0001, "battle sound member array invalid"), (0x100 + SOUND_NODES + 8, 0x2_0000_0001, "battle sound tree header invalid")
     ] {
-        let made = noises([one])
+        let made = noises([Noise { node: 0, x: 1, z: 0, radius: 9, sound: 0, provinces: [7u32].to_vec() }])
         made.put_u64(at, value)
         assert why(heard(made)) == expected
     }
-    let made = noises([one])
+    let made = noises([Noise { node: 0, x: 1, z: 0, radius: 9, sound: 0, provinces: [7u32].to_vec() }])
     made.put_u32(province + engine.world.Province.ID.offset, 0)
     assert why(heard(made)) == "battle sound member province id not positive"
 }

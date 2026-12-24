@@ -143,7 +143,7 @@ priv fn preparation(state: u64, geometry: [u32], row: engine.equipment.OrderInst
     if leader != 0 {
         expect_execution_class(leader, engine.army.ArmyLeader.VTABLE_RVA)?
         if object<engine.army.UnitLeader>(leader).expect(engine.army.UnitLeader.TYPE, EXECUTION_LOST)? != engine.army.UnitLeader.REFERENCE_TYPE { return refuse("execution preparation leader identity mismatch")? }
-        leader_term = .Some(listed_effect(mut lists, leader.wrapping_add(engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR), key)?)
+        leader_term = .Some(listed_effect(mut lists, leader.wrapping_add(engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset), key)?)
     }
     let days_term = listed_effect(mut lists, own, game.values.modifier_keys.AIR_INVASION_PREP_DAYS)?
     engine.equipment.ParadropPreparationTerms { target, country_term, relation_term, leader_term, days_term }

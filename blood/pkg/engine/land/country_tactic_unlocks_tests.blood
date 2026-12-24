@@ -6,7 +6,7 @@ priv fn unlocked() -> engine.ship.MadeGame {
     let made = engine.ship.MadeGame.new(0xa000)
     made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
     made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
-    for (slot, country, id, link) in [(1u64, 0x3000u64, 2u32, 0u32), (3, 0x4000, 3, 3)] {
+    for (slot, country, id, link) in [(1u64, 0x3000u64, 2u32, 1u32), (3, 0x4000, 3, 3)] {
         made.put_u64(0x2000 + slot * 8, country)
         made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
         made.put_u32(country + engine.country.Country.ID.offset, id)

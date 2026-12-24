@@ -8,11 +8,11 @@ pub const ActiveAbilityRecord.STRIDE: u64 = 0x58
 pub const ActiveAbilityRecord.DEFINITION: engine.memory.Field<ActiveAbilityRecord, u64> = engine.memory.Field { offset: 0x0 }
 pub const ActiveAbilityRecord.COUNTRY: engine.memory.Field<ActiveAbilityRecord, u32> = engine.memory.Field { offset: 0x8 }
 pub const ActiveAbilityRecord.CASTER: engine.memory.Field<ActiveAbilityRecord, u64> = engine.memory.Field { offset: 0x10 }
-priv const ActiveAbilityRecord.DIVISION_COUNT: engine.memory.Field<ActiveAbilityRecord, i32> = engine.memory.Field { offset: 0x18 }
-priv const ActiveAbilityRecord.STRATEGIC_REGION: engine.memory.Field<ActiveAbilityRecord, u64> = engine.memory.Field { offset: 0x20 }
-priv const ActiveAbilityRecord.ACTIVATION_HOUR: engine.memory.Field<ActiveAbilityRecord, i32> = engine.memory.Field { offset: 0x30 }
-priv const ActiveAbilityRecord.PHASE: engine.memory.Field<ActiveAbilityRecord, u8> = engine.memory.Field { offset: 0x48 }
-priv const ActiveAbilityRecord.ALLOCATED_COMMAND_POWER: engine.memory.Field<ActiveAbilityRecord, i64> = engine.memory.Field { offset: 0x50 }
+const ActiveAbilityRecord.DIVISION_COUNT: engine.memory.Field<ActiveAbilityRecord, i32> = engine.memory.Field { offset: 0x18 }
+const ActiveAbilityRecord.STRATEGIC_REGION: engine.memory.Field<ActiveAbilityRecord, u64> = engine.memory.Field { offset: 0x20 }
+const ActiveAbilityRecord.ACTIVATION_HOUR: engine.memory.Field<ActiveAbilityRecord, i32> = engine.memory.Field { offset: 0x30 }
+const ActiveAbilityRecord.PHASE: engine.memory.Field<ActiveAbilityRecord, u8> = engine.memory.Field { offset: 0x48 }
+const ActiveAbilityRecord.ALLOCATED_COMMAND_POWER: engine.memory.Field<ActiveAbilityRecord, i64> = engine.memory.Field { offset: 0x50 }
 /// The phases that are known. Others are recorded as they are.
 pub const ActiveAbilityRecord.ACTIVE: u8 = 0
 pub const ActiveAbilityRecord.COOLDOWN: u8 = 1

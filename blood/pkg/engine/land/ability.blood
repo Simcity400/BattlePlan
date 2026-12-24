@@ -6,10 +6,10 @@ pub struct Ability {}
 
 pub const Ability.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a013e8 }
 pub const Ability.TOKEN: engine.memory.Field<Ability, engine.memory.Text> = engine.memory.Field { offset: 0x70 }
-priv const Ability.TARGET_KIND: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0x90 }
-priv const Ability.ALLOCATE_COST: engine.memory.Field<Ability, u8> = engine.memory.Field { offset: 0x94 }
-priv const Ability.DURATION_HOURS: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0xa8 }
-priv const Ability.COOLDOWN_HOURS: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0xac }
+const Ability.TARGET_KIND: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0x90 }
+const Ability.ALLOCATE_COST: engine.memory.Field<Ability, u8> = engine.memory.Field { offset: 0x94 }
+const Ability.DURATION_HOURS: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0xa8 }
+const Ability.COOLDOWN_HOURS: engine.memory.Field<Ability, i32> = engine.memory.Field { offset: 0xac }
 
 /// An ability whose name was checked and not yet read.
 priv struct AbilityDefinition {

@@ -31,7 +31,7 @@ priv fn new_log(armies: [(u32, Vec<Month>)]) -> Log {
 }
 /// The month at a place of an army's list, by the address of the manager's first army.
 priv fn Log.put_manager(mut log: Log, slot: u64, country: u32, armies: [(u32, Vec<Month>)]) {
-    let manager = log.room(CombatLogManager.SIZE)
+    let manager = log.room(MANAGER_SIZE)
     log.made.put_u64(LOGGED_MANAGERS + slot * 8, manager)
     log.made.put_u64(manager, CombatLogManager.VTABLE_RVA.at)
     log.made.put_u32(manager + CombatLogManager.COUNTRY.offset, country)
@@ -69,7 +69,7 @@ priv fn Log.put_months(mut log: Log, at: u64, kind: u64, months: Vec<Month>) {
         put_pool(mut log.made, loss + EquipmentLoss.POOL.offset, data, entries)
     }
 }
-priv fn army_handle(id: u32) -> u64 { (id.to_u64() << 32) | engine.army.OrdersGroup.REFERENCE_TYPE.to_u64() }
+priv fn army_handle(id: u32) -> u64 { (id.to_u64() << 32) | game.values.native.orders_group.REFERENCE_TYPE.to_u64() }
 
 priv fn two_armies() -> Log {
     let first = [
@@ -161,7 +161,8 @@ test "a log whose army is gone is deleted, and says so once" {
     // The army that is left has rows, the one that is gone has none.
     assert rows.len() == 0
     log.made.put_reference(LOGGED_REGISTRY, army_handle(12794), 0x100)
-    assert gone(log.made) == .Ok([].to_vec())
+    let nobody: Vec<u32> = []
+    assert gone(log.made) == .Ok(nobody)
     let all_gone = two_armies()
     provide { engine.memory.Memory.Recorded(all_gone.made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert CombatLogManager.deleted_logs(0x8000, mut rows)? == 7 }
     assert rows.len() == 6 && rows[0] == logged(12793, 0, OCTOBER, 1326, 300_000)
