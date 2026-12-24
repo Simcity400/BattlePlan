@@ -1,0 +1,149 @@
+/// One line for each row. `armies.rs` writes the same ones.
+namespace parity_e2
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+/// Its names are its own: a method of the same name in the comparison of another unit would make every call unclear.
+trait E2Cells { fn e2_cells(value: Self, mut out: str) }
+impl E2Cells for () { fn e2_cells(_value: (), mut _out: str) { } }
+impl E2Cells for u8 { fn e2_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E2Cells for u32 { fn e2_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E2Cells for i32 { fn e2_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E2Cells for u64 { fn e2_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E2Cells for i64 { fn e2_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E2Cells for bool { fn e2_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+impl<T: E2Cells> E2Cells for Option<T> { fn e2_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e2_cells(mut out) } else { out.push(" -") } } }
+impl<T: E2Cells> E2Cells for Vec<T> {
+    fn e2_cells(value: Vec<T>, mut out: str) {
+        value.len().e2_cells(mut out)
+        for inner in value { inner.e2_cells(mut out) }
+    }
+}
+impl<T: E2Cells> E2Cells for Result<T, engine.memory.Refused> {
+    fn e2_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e2_cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<T: E2Cells> E2Cells for Result<T, engine.army.UnitSupplyInputsFailure> {
+    fn e2_cells(value: Result<T, engine.army.UnitSupplyInputsFailure>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e2_cells(mut out)
+            .Err(failure) => failure.e2_cells(mut out)
+        }
+    }
+}
+impl<A: E2Cells, B: E2Cells> E2Cells for (A, B) {
+    fn e2_cells(value: (A, B), mut out: str) {
+        value.0.e2_cells(mut out)
+        value.1.e2_cells(mut out)
+    }
+}
+impl<A: E2Cells, B: E2Cells, C: E2Cells> E2Cells for (A, B, C) {
+    fn e2_cells(value: (A, B, C), mut out: str) {
+        value.0.e2_cells(mut out)
+        value.1.e2_cells(mut out)
+        value.2.e2_cells(mut out)
+    }
+}
+impl E2Cells for engine.memory.List { fn e2_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E2Cells for engine.memory.Span { fn e2_cells(value: engine.memory.Span, mut out: str) { out.push(" ${value.start} ${value.length}") } }
+impl E2Cells for engine.memory.Outcome {
+    fn e2_cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+impl E2Cells for engine.army.UnitSupplyInputsFailure {
+    fn e2_cells(value: engine.army.UnitSupplyInputsFailure, mut out: str) {
+        out.push(match value {
+            .Unreadable => " unreadable"
+            .InvalidOrigins => " invalid"
+            .OriginsChanged => " changed"
+        })
+    }
+}
+impl E2Cells for game.values.strategic_action.StrategicAction {
+    fn e2_cells(value: game.values.strategic_action.StrategicAction, mut out: str) {
+        match value {
+            .Unreached => out.push(" unreached")
+            .Available(inputs) => {
+                inputs.country_modifier.e2_cells(mut out)
+                inputs.state_modifier.e2_cells(mut out)
+                inputs.friendly_state_modifier.e2_cells(mut out)
+            }
+            .Withheld(failure) => {
+                out.push(" !")
+                out.push(failure.reason())
+            }
+        }
+    }
+}
+impl E2Cells for engine.army.MovementBlock {
+    fn e2_cells(value: engine.army.MovementBlock, mut out: str) {
+        value.accumulator.e2_cells(mut out)
+        value.is_separate_hq.e2_cells(mut out)
+    }
+}
+impl E2Cells for engine.army.CommanderBlock { fn e2_cells(value: engine.army.CommanderBlock, mut out: str) { value.number().e2_cells(mut out) } }
+impl E2Cells for engine.army.ArmyLeaderSelected {
+    fn e2_cells(value: engine.army.ArmyLeaderSelected, mut out: str) {
+        value.is_army.e2_cells(mut out)
+        value.leader.e2_cells(mut out)
+        value.handle.e2_cells(mut out)
+        value.block.e2_cells(mut out)
+        value.training.e2_cells(mut out)
+    }
+}
+
+fn all<T: E2Cells>(mut out: str, values: [T]) { for value in values { value.e2_cells(mut out) } }
+
+/// A line of one value.
+fn say<T: E2Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.e2_cells(mut out)
+    out.push("\n")
+}
+fn say_two<A: E2Cells, B: E2Cells>(mut out: str, tag: str, one: A, two: B) {
+    out.push(tag)
+    one.e2_cells(mut out)
+    two.e2_cells(mut out)
+    out.push("\n")
+}
+fn say_three<A: E2Cells, B: E2Cells, C: E2Cells>(mut out: str, tag: str, one: A, two: B, three: C) {
+    out.push(tag)
+    one.e2_cells(mut out)
+    two.e2_cells(mut out)
+    three.e2_cells(mut out)
+    out.push("\n")
+}
+
+/// Some bytes of a list of texts.
+@derive(Eq)
+struct Hex { digits: str }
+impl E2Cells for Hex {
+    fn e2_cells(value: Hex, mut out: str) {
+        out.push(" x")
+        out.push(value.digits)
+    }
+}
+priv const DIGITS: str = "0123456789abcdef"
+fn hex(bytes: [u8]) -> Hex {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    Hex { digits: digits.into_str() ?? "" }
+}
+fn text_at(bytes: [u8], place: engine.memory.Span) -> Hex { hex(bytes[place.start..place.start + place.length]) }
