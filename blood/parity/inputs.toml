@@ -13,6 +13,8 @@ content = "008bba4279"
 digests = "008bba4279"
 cells = "008bba4279"
 answers = "008bba4279"
+texts = "354d4498dc"
+draw = "354d4498dc"
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
