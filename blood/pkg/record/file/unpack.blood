@@ -20,6 +20,8 @@ pub linear struct Unpacker {
     priv own: Option<std.compress.zstd.DecompressScratch>
     /// The stored bytes of the section at hand.
     priv stored: std.bytes.Bytes
+    /// What `Container.read_ahead` has read for the next ones.
+    ahead: Ahead
     /// The section that others were last unpacked on. Those of a tightened recording follow one another by the hundred.
     priv base: Vec<u8>
     priv base_at: Option<Extent>
@@ -29,7 +31,7 @@ pub fn Unpacker.open() -> Unpacker needs { codec.zstd.Library } { Unpacker.with(
 
 pub fn Unpacker.with(decoder: ZstdDecoder) -> Unpacker needs { codec.zstd.Library } {
     let own: Option<std.compress.zstd.DecompressScratch> = if decoder == .Own { .Some(std.compress.zstd.DecompressScratch.new()) } else { .None }
-    Unpacker { zstd: codec.zstd.Unpacker.open(), own, stored: std.bytes.Bytes.new(), base: [], base_at: .None }
+    Unpacker { zstd: codec.zstd.Unpacker.open(), own, stored: std.bytes.Bytes.new(), ahead: Ahead.nothing(), base: [], base_at: .None }
 }
 
 pub fn Unpacker.close(move u: Unpacker) needs { codec.zstd.Library } {
@@ -39,16 +41,25 @@ pub fn Unpacker.close(move u: Unpacker) needs { codec.zstd.Library } {
 
 /// Reads, checks and unpacks the section at `extent` into the start of `room`, which grows where it is too short.
 fn Unpacker.read(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    let ahead = std.mem.replace(mut u.ahead, Ahead.nothing())
+    if ahead.holds(extent) {
+        let done = try u.unpack_section(fd, length, extent, ahead.stored(extent), mut room)
+        u.ahead = move ahead
+        return done?
+    }
+    u.ahead = move ahead
     let stored = std.mem.replace(mut u.stored, std.bytes.Bytes.new())
-    let done = try u.read_through(fd, length, extent, mut stored, mut room)
+    let done = try {
+        read_stored(fd, length, extent, mut stored)?
+        u.unpack_section(fd, length, extent, stored.view_of(), mut room)?
+    }
     u.stored = move stored
     done?
 }
 
-priv fn Unpacker.read_through(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, mut stored: std.bytes.Bytes, mut room: Vec<u8>) needs { Reading } fails { Refused } {
-    read_stored(fd, length, extent, mut stored)?
-    if extent.codec != .ZstdOn { return u.unpack_into(extent.codec, stored.view_of(), extent.raw, mut room)? }
-    let base = base_of(extent, stored.view_of())?
+priv fn Unpacker.unpack_section(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, stored: [u8], mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    if extent.codec != .ZstdOn { return u.unpack_into(extent.codec, stored, extent.raw, mut room)? }
+    let base = base_of(extent, stored)?
     if u.base_at != .Some(base) {
         u.base_at = .None
         let under = std.bytes.Bytes.new()
@@ -59,7 +70,7 @@ priv fn Unpacker.read_through(mut u: Unpacker, fd: std.os.Fd, length: u64, exten
         u.base = move raw
         u.base_at = .Some(base)
     }
-    unpack_frame_on(mut u.zstd, u.own is .Some(_), u.base, stored.view_of()[BASE_BYTES..], extent.raw, mut room)?
+    unpack_frame_on(mut u.zstd, u.own is .Some(_), u.base, stored[BASE_BYTES..], extent.raw, mut room)?
 }
 
 pub fn Unpacker.unpack(mut u: Unpacker, codec: Codec, stored: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { Refused } {

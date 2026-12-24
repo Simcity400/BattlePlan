@@ -76,15 +76,35 @@ pub fn Container.open_until(path: str, length: u64) -> Container needs { Reading
     let container = open_revision(path, .Today)?
     errdefer container.close()
     if container.length != length {
-        let Newest { footer, root, .. } = find_root(container.fd, length)?
-        if footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
-        container.root = Root.decode(root)?
-        container.length = footer.end
-        container.root_bytes = footer.stored + FOOTER_BYTES
-        container.digest = footer.digest
+        let found = find_root(container.fd, length)?
+        if found.footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
+        container.turn_to(found)?
     }
     container.runs = container.all_runs()?
     container
+}
+
+/// The recording at a revision that somebody has seen in it, whatever was written behind that.
+fn Container.open_at_place(path: str, place: RevisionPlace) -> Container needs { Reading } fails { Refused } {
+    let container = open_revision(path, .Today)?
+    errdefer container.close()
+    if container.revision() != place {
+        let is_held = place.length >= HEADER_BYTES + FOOTER_BYTES && ((try holds_revision(container.fd, place.length, place.digest)).ok() ?? false)
+        if !is_held { fail .Superseded { revision: place.number } }
+        container.turn_to(find_root(container.fd, place.length)?)?
+        // Whoever asks for a newer one is to be told of what lies behind.
+        container.newest = (container.revision(), container.damaged_roots)
+    }
+    container.runs = container.all_runs()?
+    container
+}
+
+/// Shows the revision with this root.
+priv fn Container.turn_to(mut container: Container, found: Newest) fails { Refused } {
+    container.root = Root.decode(found.root)?
+    container.length = found.footer.end
+    container.root_bytes = found.footer.stored + FOOTER_BYTES
+    container.digest = found.footer.digest
 }
 
 /// Opens the recording at the revision that is wanted, and reads the entry the recorder goes on from.
@@ -125,12 +145,9 @@ pub fn Container.revision(container: Container) -> RevisionPlace { RevisionPlace
 
 /// Goes back to an earlier revision of the same file. What was written after it is not looked at.
 priv fn Container.go_back(mut container: Container, place: RevisionPlace) needs { Reading } fails { Refused } {
-    let Newest { footer, root, damaged_roots } = find_root(container.fd, place.length)?
-    container.root = Root.decode(root)?
-    container.length = footer.end
-    container.root_bytes = footer.stored + FOOTER_BYTES
-    container.digest = footer.digest
-    container.damaged_roots += damaged_roots
+    let found = find_root(container.fd, place.length)?
+    container.turn_to(found)?
+    container.damaged_roots += found.damaged_roots
     container.runs = container.all_runs()?
     if container.revision() != place { fail inconsistent("the recording changed while it was opened") }
 }
@@ -238,7 +255,7 @@ fn read_at(fd: std.os.Fd, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } f
     bytes.into_vec()
 }
 
-priv fn read_onto(fd: std.os.Fd, at: u64, count: u64, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
+fn read_onto(fd: std.os.Fd, at: u64, count: u64, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
     while bytes.len() < count {
         let (from, left) = (at + bytes.len(), count - bytes.len())
         let got = std.sys.Fs.read_at(fd, from, left, mut bytes) catch { e => fail unreadable(e.kind) }

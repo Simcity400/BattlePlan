@@ -3,7 +3,7 @@ folders = ["pkg/record/file", "pkg/record/held", "pkg/record/hour", "pkg/record/
 places = "TREE is a worktree of the Rust app at 19f46a0997, BIN gets the programs, RECORDING a recording of the reference inputs, REFERENCE the exporter of the Rust app, DIGESTS what it printed for `digests RECORDING`"
 rust = ["python blood/apps/parity/P2/oracle/build.py TREE BIN", "REFERENCE digests RECORDING --out OUT", "looks.exe RECORDING PART PARTS 9000000 6000000 4 20000 35000 50000 [0 RUN]"]
 build = "python tools/blood.py build parity_p2.main --final -o BIN/p2.exe"
-blood = ["p2.exe digests RECORDING", "p2.exe traces RECORDING", "p2.exe damaged RECORDING SEED ROUNDS", "p2.exe kept RECORDING SEED ROUNDS", "p2.exe looks RECORDING worked|odd|held [RUN]", "p2.exe made OUT SEED HOURS", "p2.exe treat COPY [DIE]", "p2.exe ask RECORDING HOURS COLUMNS ROUNDS", "p2.exe cost RECORDING"]
+blood = ["p2.exe digests RECORDING", "p2.exe traces RECORDING", "p2.exe damaged RECORDING SEED ROUNDS", "p2.exe kept RECORDING SEED ROUNDS", "p2.exe looks RECORDING worked|odd|held [RUN]", "p2.exe made OUT SEED HOURS", "p2.exe treat COPY [DIE]", "p2.exe cuts RECORDING SEED COUNT", "p2.exe opened RECORDING", "p2.exe cost RECORDING"]
 inputs = "blood/parity/inputs.toml, and recordings of made-up battles that p2.exe writes from a seed"
 
 [[case]]

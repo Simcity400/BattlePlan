@@ -83,7 +83,7 @@ pub struct Planes {
 }
 
 /// What nobody has read yet.
-priv fn Planes.nothing() -> Planes {
+fn Planes.nothing() -> Planes {
     let empty = record.file.Plane.with_capacity(.Number, 0)
     Planes { table: .Recorded(0), at: record.file.RunHour { run: 0, hour: 0 }, standing: .NotInSession, listed: .None, alive: empty, read: .None, columns: [], held: Held.at(0), same_rows: false, fields: [] }
 }
@@ -142,8 +142,8 @@ priv struct Plan {
     same_rows: bool
 }
 
-/// Brings `planes`, which `read` or this gave for the same wishes in the same recording at one hour, to another hour. Only the columns of
-/// which something may be another there are read again; in most hours that are none. Planes of other wishes are read anew.
+/// Brings `planes`, which `read`, this or `Planes.step` gave for the same wishes in the same recording at one hour, to another hour. Only the
+/// columns of which something may be another there are read again; in most hours that are none. Planes of other wishes are read anew.
 pub fn read_again(on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour, mut planes: Vec<Planes>) needs { record.file.Reading, std.tasks.Tasks } {
     planes.truncate(wishes.len())
     while planes.len() < wishes.len() { planes.push(Planes.nothing()) }

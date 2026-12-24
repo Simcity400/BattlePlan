@@ -157,6 +157,8 @@ priv fn open_and_read(asked: Asked, at: record.file.RunHour) needs { record.file
     defer unpacker.close()
     let recording = asked.open(mut unpacker)?
     defer recording.close()
+    // Whoever opens a campaign takes them at once.
+    let _ = recording.take_links()
     pace.mark()
     pace.wait()
     let line = line_of(record.hour.Histories.of(recording, mut unpacker), at.run)?

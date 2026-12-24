@@ -52,14 +52,31 @@ fn Look.place(look: Look) -> u64 { match look { .Colour => 0, .Crate => 1, .Attr
 /// shows it must take them from the same content, or they are worked out anew at every opening.
 @derive(Copy, Eq)
 pub struct Rules {
-    /// NGraphics: SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD, _LOW_THRESHOLD and _SHOW_THRESHOLD.
     pub supply_very_low: i64
     pub supply_low: i64
     pub supply_show: i64
-    /// NMilitary: BASE_CHANCE_TO_AVOID_HIT, CHANCE_TO_AVOID_HIT_AT_NO_DEF and LAND_COMBAT_ORG_DICE_SIZE.
     pub avoid_with_defence: i64
     pub avoid_without_defence: i64
     pub organisation_die: i32
+}
+
+/// A setting of the game by the names it has in its files.
+pub struct RuleDefine {
+    pub section: str
+    pub name: str
+    /// Whether it is a whole number. The others have five decimals.
+    pub whole: bool
+}
+
+/// The settings in the order in which `Rules.of` takes them.
+pub const RULE_DEFINES: [RuleDefine; 6] = [
+    RuleDefine { section: "NGraphics", name: "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD", whole: false }, RuleDefine { section: "NGraphics", name: "SUPPLY_UNIT_COUNTER_LOW_THRESHOLD", whole: false }
+    RuleDefine { section: "NGraphics", name: "SUPPLY_UNIT_COUNTER_SHOW_THRESHOLD", whole: false }, RuleDefine { section: "NMilitary", name: "BASE_CHANCE_TO_AVOID_HIT", whole: false }
+    RuleDefine { section: "NMilitary", name: "CHANCE_TO_AVOID_HIT_AT_NO_DEF", whole: false }, RuleDefine { section: "NMilitary", name: "LAND_COMBAT_ORG_DICE_SIZE", whole: true }
+]
+
+pub fn Rules.of(numbers: [i64; 6]) -> Rules {
+    Rules { supply_very_low: numbers[0], supply_low: numbers[1], supply_show: numbers[2], avoid_with_defence: numbers[3], avoid_without_defence: numbers[4], organisation_die: numbers[5].to_i32() }
 }
 
 /// The looks of a run, each like an epoch that lasts from its first hour to its last.
@@ -88,18 +105,18 @@ pub fn Looks.unread(looks: Looks, look: Look) -> [Unread] from { looks } { looks
 pub fn Looks.is_whole(looks: Looks) -> bool { !looks.unread.any({ hours => !hours.is_empty() }) }
 
 /// The looks of a run, out of the recording or worked out. `run` is its place among `on.runs`.
-pub fn of_run(on: record.file.Recording, run: u64, rules: Rules, mut unpacker: record.file.Unpacker) -> Looks needs { record.file.Reading, std.tasks.Tasks } {
+pub fn of_run(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     if held_for(on, run, rules, mut unpacker) is .Some(looks) { return looks }
-    work_out(on, run, rules)
+    work_out(on, run, rules, stop)?
 }
 
 /// Works the looks of a run out of its recorded columns. They are read in one pass and held row by row, a few bytes for each change, and
-/// let go of before this returns.
-pub fn work_out(on: record.file.Recording, run: u64, rules: Rules) -> Looks needs { record.file.Reading, std.tasks.Tasks } {
+/// let go of before this returns. It takes up to a second for a long run; `stop` ends it within some hundredths.
+pub fn work_out(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [] }
     for look in LOOKS {
-        let Told { trace, unread } = if look == .Colour { colours(on, run, rules) } else { plain_look(on, run, look, rules) }
+        let Told { trace, unread } = if look == .Colour { colours(on, run, rules, stop)? } else { plain_look(on, run, look, rules, stop)? }
         looks.traces.push(trace)
         looks.unread.push(unread)
     }
