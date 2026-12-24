@@ -80,7 +80,7 @@ fn whole_text(texts: content.texts.localisation.Localisation, key: str, argument
         .Ok(told) => if !notes.is_empty() { .Err(std.text.join(notes, "; ")) } else if game.text.trim(told).is_empty() { .Err("localisation $key gives no text") } else { .Ok(told.clone()) }
     }
 }
-priv fn named(texts: content.texts.localisation.Localisation, key: str, token: str) -> str { match whole_text(texts, key, []) { .Ok(name) => name, .Err(_) => "$token (name unavailable)" } }
+priv fn named_text(texts: content.texts.localisation.Localisation, key: str, token: str) -> str { match whole_text(texts, key, []) { .Ok(name) => name, .Err(_) => "$token (name unavailable)" } }
 priv fn runs_in(text: Result<str, str>) -> Result<Vec<GameRun>, str> {
     match text { .Ok(own) => match (try game_runs(own)) { .Ok(runs) => .Ok(runs), .Err(refused) => .Err(refused.why.clone()) }, .Err(why) => .Err(why.clone()) }
 }
@@ -149,7 +149,7 @@ priv fn totals_of(texts: content.texts.localisation.Localisation, all: content.n
     for (slot, module) in all.default_modules(own)? {
         let (shown, place) = (std.text.from_utf8_lossy(module), std.text.from_utf8_lossy(slot))
         if all.module_design(module) is .None { fail refusal("Default module $shown in slot $place of equipment $token is not in the recorded content, so its stats are withheld") }
-        let source = "Default module ${named(texts, shown, shown)} in ${named(texts, "EQ_MOD_SLOT_${place}_TITLE", place)}"
+        let source = "Default module ${named_text(texts, shown, shown)} in ${named_text(texts, "EQ_MOD_SLOT_${place}_TITLE", place)}"
         if all.module_stats(module) is .Some(group) {
             components.apply_module(group, own)?
             for (index, why) in group.unread { withhold(mut withheld, index, "$source: $why") }
@@ -177,7 +177,7 @@ priv fn StatSheet.whole_equipment(mut sheet: StatSheet, texts: content.texts.loc
     for at in 0..lineage.len() {
         let held: view content.names.equipment.Equipment = lineage[at]
         let name = std.text.from_utf8_lossy(held.name)
-        let set_by: Option<str> = if at != 0 { .Some("Set by ${named(texts, name, name)}") } else { .None }
+        let set_by: Option<str> = if at != 0 { .Some("Set by ${named_text(texts, name, name)}") } else { .None }
         sheet.source = set_by.clone()
         sheet.costs(texts, held.manpower, [])
         sheet.source = .Some(below(set_by, "Production resources"))
@@ -221,7 +221,7 @@ priv fn missions_of(texts: content.texts.localisation.Localisation, missions: [V
     let names: Vec<str> = []
     for mission in missions {
         let token = std.text.from_utf8_lossy(mission)
-        names.push(named(texts, "AIRWING_MISSION_TYPE_${content.texts.localisation.crt_case_text(token, true, false)}", token))
+        names.push(named_text(texts, "AIRWING_MISSION_TYPE_${content.texts.localisation.crt_case_text(token, true, false)}", token))
     }
     "On ${std.text.join(names, ", ")} missions"
 }

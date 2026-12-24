@@ -7,15 +7,16 @@ const NO_GRAPHICS: str = "The recording's equipment graphics are unreadable: "
 /// What the choice rests on besides sprites and equipment.
 struct DesignPictures {
     /// Which technology allows which equipment.
-    enablers: Result<content.military.technology.Enablers, str>
+    enablers: Result<Box<content.military.technology.Enablers>, str>
     pools: content.graphics.equipment_graphics.Content
     dlc: std.BTreeSet<str>
     warnings: Vec<str>
     /// On which continent a state lies. Only old recordings need it, so it is read when one asks.
-    geography: Option<Result<content.graphics.equipment_graphics.context.Content, str>>
-    /// A number for each picture file that there is, rising. Nothing when a layer is missing or changed: then each file is asked for.
-    files: Option<Vec<u64>>
-    /// The files that were asked for.
+    geography: Option<Result<Box<content.graphics.equipment_graphics.context.Content>, str>>
+    /// A number for each picture file that there is, rising. `is_listed`: false when a layer is missing or changed; then each file is
+    /// asked for, and `asked` has what came out.
+    files: Vec<u64>
+    is_listed: bool
     asked: std.BTreeMap<str, Result<bool, str>>
 }
 
@@ -33,7 +34,8 @@ priv fn Given.design_pictures(given: Given) -> DesignPictures needs { Reading } 
     // The pools and the technologies side by side.
     let steps: Vec<u64> = [0, 1]
     let read = std.tasks.par_map_dynamic(steps, 1) { step => if step == 0 { GraphicsPart.Pools(try given.read_pools(default_map)) } else { GraphicsPart.Enablers(given.read_enablers(dlc)) } }
-    let made = DesignPictures { enablers: .Err(NOT_YET.clone()), pools: content.graphics.equipment_graphics.Content.empty(), dlc, warnings: [], geography: .None, files: given.picture_files(), asked: std.BTreeMap.new() }
+    let made = DesignPictures { enablers: .Err(NOT_YET.clone()), pools: content.graphics.equipment_graphics.Content.empty(), dlc, warnings: [], geography: .None, files: [], is_listed: given.lists_pictures(), asked: std.BTreeMap.new() }
+    if made.is_listed { made.files = given.picture_files() }
     for one in move read {
         match move one {
             .Pools(found) => {
@@ -41,7 +43,7 @@ priv fn Given.design_pictures(given: Given) -> DesignPictures needs { Reading } 
                 made.pools = pools
                 made.warnings = warnings
             }
-            .Enablers(found) => { made.enablers = found }
+            .Enablers(found) => { made.enablers = match move found { .Ok(own) => .Ok(Box.new(own)), .Err(why) => .Err(why) } }
         }
     }
     made
@@ -95,14 +97,14 @@ priv fn nothing_known() -> script.triggers.World {
     for table in script.triggers.TABLES { rows.set_state(table, .NotRecorded { capture: .Full }) }
     script.triggers.World.of(move rows)
 }
-/// The picture files, when every layer is at hand and proven. Otherwise a layer that is missing may have had one.
-priv fn Given.picture_files(given: Given) -> Option<Vec<u64>> {
-    if !given.grounds.catalogues.is_empty() || given.files.lacking() is .Some(_) { return .None }
+/// Whether every layer is at hand and proven. Otherwise one that is missing may have had a picture.
+priv fn Given.lists_pictures(given: Given) -> bool { given.grounds.catalogues.is_empty() && given.files.lacking() is .None }
+priv fn Given.picture_files(given: Given) -> Vec<u64> {
     let files: Vec<u64> = []
     for path in given.layers.presentation().art_paths() { if content.layers.is_art(content.parser.lower(path)) { files.push(file_number(path)) } }
     files.sort()
     files.dedup()
-    .Some(files)
+    files
 }
 /// The game does not tell capital letters from small ones, nor the two slashes.
 priv fn file_number(path: [u8]) -> u64 {
@@ -116,7 +118,7 @@ priv fn Given.pictures_with(given: Given, move own: DesignPictures) -> DesignPic
     for path in given.before.asked.pictures { if !own.asked.contains(path) { own.asked.insert(path.clone(), art_there(layers, path)) } }
     if given.before.asked.continents && own.geography is .None {
         let read = try given.geography()
-        own.geography = .Some(match move read { .Ok(found) => .Ok(found), .Err(failure) => .Err(failure.why) })
+        own.geography = .Some(match move read { .Ok(found) => .Ok(Box.new(found)), .Err(failure) => .Err(failure.why) })
     }
     own
 }
@@ -124,7 +126,7 @@ priv fn art_there(layers: content.layers.Layers, path: str) -> Result<bool, str>
     match (try layers.art_file_source(path)) {
         .Ok(.Mounted { .. }) => .Ok(true)
         .Ok(.Missing) => .Ok(false)
-        .Ok(.Unmounted { layer, reason }) => .Err("${layers.layer(layer).display_name()} $NOT_MOUNTED ($reason); $path cannot be resolved without risking a substitute")
+        .Ok(.Unmounted { layer, reason }) => .Err("${layers.layer(layer).name()} $NOT_MOUNTED ($reason); $path cannot be resolved without risking a substitute")
         .Err(failure) => .Err("$path: ${failure.why}")
     }
 }
@@ -175,7 +177,7 @@ priv fn Sources.sprite(sources: Sources, name: str) -> Option<facts.kit.Picture>
 }
 priv fn Sources.file(sources: Sources, path: str) -> Option<facts.kit.Picture> fails { Halt } {
     let held = sources.held()?
-    if held.files is .Some(files) { return if (try files.binary_search(file_number(path))).is_ok() { .Some(.Path(path.clone())) } else { .None } }
+    if held.is_listed { return if (try held.files.binary_search(file_number(path))).is_ok() { .Some(.Path(path.clone())) } else { .None } }
     match held.asked.get_view(path) {
         .Some(.Ok(is_there)) => if is_there { .Some(.Path(path.clone())) } else { .None }
         .Some(.Err(why)) => fail .Because(why.clone())
@@ -263,8 +265,8 @@ priv fn Search.fallback(mut search: Search, sources: Sources, key: str, names: O
         }
     }
     for name in kinds {
-        let enablers = match sources.held()?.enablers { .Ok(own) => own, .Err(why) => fail .Because(why.clone()) }
-        let found = enablers.single(name) catch { refused => fail .Because(refused.why.clone()) }
+        let enablers: Box<content.military.technology.Enablers> = match sources.held()?.enablers { .Ok(own) => own, .Err(why) => fail .Because(why.clone()) }
+        let found = enablers.view().single(name) catch { refused => fail .Because(refused.why.clone()) }
         let .Some(enabler) = found else { continue }
         for suffix in suffixes(is_capital) {
             search.technology(sources, enabler.id, names, suffix)?
@@ -304,7 +306,7 @@ fn Sources.continent_of(sources: Sources, state: u32) -> Result<Option<str>, str
     }
     match read {
         .Err(why) => .Err(why.clone())
-        .Ok(geography) => match (try geography.state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
+        .Ok(geography) => match (try geography.view().state_continent(state)) { .Ok(continent) => .Ok(continent.clone()), .Err(refused) => .Err(refused.why.clone()) }
     }
 }
 priv fn Search.pool(mut search: Search, sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) fails { Halt } {
@@ -452,7 +454,8 @@ fn Content.picture_warnings(own: Content) -> Vec<str> {
 }
 priv fn warnings_of(own: DesignPictures) -> Vec<str> {
     let warnings = own.warnings.clone()
-    if own.enablers is .Ok(enablers) {
+    if own.enablers is .Ok(held) {
+        let enablers: view content.military.technology.Enablers = held.view()
         if !enablers.refused.is_empty() { warnings.push("${enablers.refused.len()} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: ${std.text.join(enablers.refused, "; ")}") }
         if !enablers.unverified.is_empty() { warnings.push("technology equipment enablers are withheld because native technology reading failed: ${std.text.join(enablers.unverified, "; ")}") }
     }

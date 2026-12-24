@@ -143,7 +143,7 @@ struct Made { tag: str, slot: u32, naming: Naming, colour: Option<[u8; 3]>, flag
 pub struct NameBook { made: Map<Vec<u8>, Made>, told: Map<str, Vec<Stood>> }
 pub fn NameBook.new() -> NameBook { NameBook { made: Map.new(), told: Map.new() } }
 
-priv fn key_of(tag: str, is_vacant: bool, raw: [u8]) -> Vec<u8> {
+priv fn look_key(tag: str, is_vacant: bool, raw: [u8]) -> Vec<u8> {
     let key: Vec<u8> = Vec.with_capacity(tag.len() + 2 + raw.len())
     key.push_str(tag)
     key.push_byte(0)
@@ -282,7 +282,7 @@ priv fn AskedLooks.add(mut asked: AskedLooks, run: RunLooks, number: u64, mut sh
         let .Some(tag) = run.tags.get_view(time.number) else { continue }
         let .Some(held) = run.looks.get_view(time.look) else { return false }
         let is_vacant = run.is_vacant(held.look)
-        let key = key_of(tag, is_vacant, held.raw)
+        let key = look_key(tag, is_vacant, held.raw)
         let made: u32 = if asked.places.get_cloned(key) is .Some(place) { place } else {
             let place = asked.all.len().to_u32()
             asked.all.push(AskedLook { key: key.clone(), look: held.look.clone(), tag: tag.to_owned(), is_vacant })

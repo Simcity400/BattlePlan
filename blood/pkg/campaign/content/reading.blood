@@ -365,7 +365,7 @@ fn claim(mut owners: std.BTreeMap<u32, Result<u32, str>>, province: u32, id: u32
 priv fn Given.read_areas(given: Given) -> Piece needs { Reading } {
     let regions = match given.plain("strategic regions", try content.map.regions.read(given.layers)) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()
-    regions.regions.for_each { id, region => for province in region.native_provinces({ _ => true }) { claim(mut of_province, province, id, "strategic regions") } }
+    regions.regions.for_each { id, own => for province in own.native_provinces({ _ => true }) { claim(mut of_province, province, id, "strategic regions") } }
     .Regions(Box.new(Areas { regions, of_province }))
 }
 priv fn Given.read_lands(given: Given) -> Piece needs { Reading } {
