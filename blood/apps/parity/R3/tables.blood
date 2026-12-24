@@ -50,10 +50,21 @@ priv fn tell_standings(mut out: std.bytes.Bytes, recording: record.file.Recordin
             continue
         }
         if held.shape == .Log { rows = recording.born_by(held, at.hour, true, mut unpacker)? - recording.born_by(held, at.hour, false, mut unpacker)? }
-        out.push_str("$head ${standing_text(planes[id].standing, name, at.hour, rows)}\n")
+        if held.shape == .State && planes[id].standing == .Complete && refusal_of_rows(recording, run, id, at.hour) is .Some(reason) {
+            out.push_str("$head unavailable: $reason\n")
+        } else {
+            out.push_str("$head ${standing_text(planes[id].standing, name, at.hour, rows)}\n")
+        }
         let .Some(sampled) = recording.sampled(kept, marks, table, at, floor)? else { continue }
         out.push_str("$head ${sampled_text(held.refresh, sampled, at.hour, marks is .Some(_))}\n")
     }
+}
+
+/// Why a whole table has no rows for this build, whose columns are not those of the recording.
+priv fn refusal_of_rows(recording: record.file.Recording, run: record.file.Run, id: u64, hour: i32) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(table) = record.tables.Table.of(id.to_u16()) else { return .None }
+    let answers = record.hour.rows(recording, record.hour.Kept.nothing(), run, [table], hour)
+    if answers[0] is .Err(.Unavailable { reason, .. }) { .Some(reason.clone()) } else { .None }
 }
 
 priv fn standing_text(standing: record.hour.Standing, name: str, hour: i32, rows: u64) -> str {
