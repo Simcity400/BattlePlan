@@ -98,12 +98,16 @@ priv fn put_entry(mut held: Vec<PoolEntry>, entry: PoolEntry) {
     let _ = try held.insert(place, entry)
 }
 
-/// Looks up the kinds of the designs again.
-priv fn rename_kinds(definitions: record.columnar.table.Table, mut pools: Map<u64, Vec<PoolEntry>>) {
+/// Looks up the kinds of these designs again, which rise.
+priv fn rename_kinds(definitions: record.columnar.table.Table, handles: [u64], mut pools: Map<u64, Vec<PoolEntry>>) {
+    if handles.len() == 0 { return }
+    let (first, last) = (handles[0], handles[handles.len() - 1])
     pools.for_each_mut { _, mut held =>
         let has_moved = false
         for at in 0..held.len() {
-            let kind = if held[at].is_broken { 0u64 } else { kind_of_design(definitions, held[at].handle) }
+            let handle = held[at].handle
+            if handle < first || handle > last || !handles.any({ one => one == handle }) { continue }
+            let kind = if held[at].is_broken { 0u64 } else { kind_of_design(definitions, handle) }
             if kind != held[at].kind { has_moved = true }
             held[at].kind = kind
         }
@@ -431,10 +435,10 @@ priv fn DivisionEquipment.apply(mut writer: DivisionEquipment, hour: derived.kit
         if writer.sums.holders.contains(design) { let _ = designs.insert(design) }
     }
     if !designs.is_empty() { writer.divisions.for_each { id, held => if held.equipped is .Some(own) && own.designs.any({ share => designs.contains(share.design) }) { let _ = replaced.insert(id) } } }
-    if !defined.is_empty() {
-        rename_kinds(hour.table(.VariantDefinitions), mut writer.pool)
-        rename_kinds(hour.table(.VariantDefinitions), mut writer.new_pool)
-    }
+    let handles = [key.low_u64() for key in defined]
+    handles.sort_unstable()
+    rename_kinds(hour.table(.VariantDefinitions), handles, mut writer.pool)
+    rename_kinds(hour.table(.VariantDefinitions), handles, mut writer.new_pool)
     follow_pools(hour, DAILY, mut writer.pool, mut replaced)
     follow_pools(hour, FRESH, mut writer.new_pool, mut replaced)
     writer.follow_divisions(hour, move replaced)?
