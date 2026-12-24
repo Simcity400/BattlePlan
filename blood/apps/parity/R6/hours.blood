@@ -62,12 +62,8 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
     let session_id: u64 = if session is .SessionStart(held) { held.id } else { fail differs("the session comes first") }
     let mode: record.file.CaptureMode = if session is .SessionStart(held) { held.capture_mode } else { .Full }
     let spooled: Vec<bool> = []
-    let keeps: Vec<record.frame.Keeps> = []
-    for _ in 0..record.tables.TABLE_COUNT {
-        spooled.push(given.u8() == 1)
-        keeps.push(match given.u8() { 0 => .Nothing, 1 => .Name, _ => .Rows })
-    }
-    let encoder = record.frame.FrameEncoder.new(1, spooled)
+    for _ in 0..record.tables.TABLE_COUNT { spooled.push(given.u8() == 1) }
+    let frames = record.frame.FrameWriter.new(spooled)
     let run = record.journal.RunWriter.new()
     let hours: u64 = 0
     let ordinal: u32 = 0
@@ -80,21 +76,23 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
         let qpc = given.u64()
         let signal = given.u64().to_i64()
         let witness: Option<record.journal.Witness> = if seen == 0 { .None } else { .Some(record.journal.Witness { qpc, load_signal: if seen == 2 { .Some(signal) } else { .None } }) }
-        let follows = encoder.last() is .Some((last_branch, last)) && last_branch == branch && last + 1 == hour
+        let follows = frames.last() is .Some((last_branch, last)) && last_branch == branch && last + 1 == hour
         let total_ns = given.u64()
         let pool_bytes = given.u64()
         let metrics = record.frame.Metrics { total_ns, table_ns: [], pool_bytes, dropped_frames: given.u64() }
         let tables: Vec<record.frame.TableGiven> = []
+        if restarts { run = record.journal.RunWriter.new() }
         for id in 0..record.tables.TABLE_COUNT {
             metrics.table_ns.push(given.u64())
-            tables.push(given.table(encoder, std.arena.Ordinal.of(id), branch, hour, restarts)?)
+            tables.push(given.table(std.arena.Ordinal.of(id), hour)?)
         }
         let whole = record.frame.HourGiven { branch, hour, mode, tables, metrics }
-        whole.round()
-        let made = encoder.prepare(move whole, restarts, []) { _, why => "refused: $why" } catch { record.frame.Refused { why } => fail Differs { why: "hour $hour: $why" } }
-        if restarts { run = record.journal.RunWriter.new() }
-        let ready = run.prepare(made, encoder) catch { record.Invalid { why } => fail Differs { why: "hour $hour: $why" } }
-        let rotates = restarts || made.is_keyframe()
+        let not_taken = run.admit(mut whole) catch { record.Invalid { why } => fail Differs { why: "hour $hour: $why" } }
+        if !not_taken.is_empty() { fail Differs { why: "hour $hour: ${not_taken[0].0.name()}: ${not_taken[0].1}" } }
+        let made = make_frame(mut frames, run, move whole, restarts)?
+        if !made.not_taken.is_empty() { fail Differs { why: "hour $hour: ${made.not_taken[0].0.name()}: ${made.not_taken[0].1}" } }
+        let ready = run.prepare(made) catch { record.Invalid { why } => fail Differs { why: "hour $hour: $why" } }
+        let rotates = restarts || made.is_keyframe
         let records: Vec<record.spool.Sealed> = []
         if rotates {
             records.push(sealed(session)?)
@@ -106,7 +104,7 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
             spool.finish(0) catch { why => fail Differs { why: why.text() } }
             spool.start(records, true, 0) catch { why => fail Differs { why: "hour $hour: ${why.text()}" } }
         } else { for one in records { spool.append(one, 0) catch { why => fail Differs { why: "hour $hour: ${why.text()}" } } } }
-        let _ = encoder.commit(move made) { table => keeps[std.arena.Ordinal.index(table)] } catch { record.frame.Refused { why } => fail Differs { why: "hour $hour: $why" } }
+        frames.commit(made) catch { record.frame.Refused { why } => fail Differs { why: "hour $hour: $why" } }
         if restarts {
             next_segment(mut journal)?
             journal.run(branch, if follows { record.columnar.section.RUN_WRITE_FAILURE } else { record.columnar.section.RUN_GAP }, hour) catch { why => fail Differs { why: why.text() } }
@@ -127,29 +125,20 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
     hours
 }
 
-priv fn Given.table(mut given: Given, encoder: record.frame.FrameEncoder, table: record.tables.Table, branch: u64, hour: i32, restarts: bool) -> record.frame.TableGiven fails { Differs } {
+priv fn make_frame(mut frames: record.frame.FrameWriter, run: record.journal.RunWriter, move given: record.frame.HourGiven, restarts: bool) -> record.frame.FrameMade needs { codec.zstd.Library } fails { Differs } {
+    let hour = given.hour
+    frames.make(move given, restarts) { table => run.rows(table)? } catch {
+        record.frame.Refused { why } => fail Differs { why: "hour $hour: $why" }
+        record.Invalid { why } => fail Differs { why: "hour $hour: $why" }
+    }
+}
+
+priv fn Given.table(mut given: Given, table: record.tables.Table, hour: i32) -> record.frame.TableGiven fails { Differs } {
     match given.u8() {
         0 => .NotRecorded
-        1 => .Rows(given.rows(table)?)
-        2 => {
-            let .Some(since) = encoder.baseline(table, branch, hour, restarts) else { fail Differs { why: "hour $hour: Rust builds on ${table.name()} and ours does not" } }
-            .Same(since)
-        }
-        3 => {
-            let is_held = given.u8() == 1
-            let since = if is_held { encoder.baseline(table, branch, hour, restarts) } else { encoder.baseline_of_recording(table, branch, hour, restarts) }
-            let .Some(since) = since else { fail Differs { why: "hour $hour: Rust takes ${table.name()} in part and ours does not" } }
-            .Part { since, slice: given.slice(table)?, fill: .None }
-        }
-        6 => {
-            let _ = given.u8()
-            let .Some(since) = encoder.baseline(table, branch, hour, restarts) else { fail Differs { why: "hour $hour: Rust fills ${table.name()} and ours does not" } }
-            let slice = given.slice(table)?
-            let column = given.u8().to_u64()
-            let is_told = given.u8() == 1
-            let value = given.u32().to_i32()
-            .Part { since, slice, fill: .Some(record.frame.ColumnFill { column, value: if is_told { .Some(value) } else { .None } }) }
-        }
+        1 => .Whole(given.rows(table)?)
+        2 => .Same { since: hour - 1 }
+        3 => given.changed(table, hour - 1)?
         4 => {
             let missing = given.u32()
             .Truncated { rows: given.rows(table)?, missing }

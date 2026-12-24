@@ -39,18 +39,11 @@ fn Given.rows(mut given: Given, table: record.tables.Table) -> record.tables.Tab
     rows
 }
 
-fn Given.slice(mut given: Given, table: record.tables.Table) -> record.frame.TableSlice fails { Differs } {
-    let owners: Vec<u32> = []
-    for _ in 0..given.u32() { owners.push(given.u32()) }
-    let ranges: Vec<record.rows.KeyRange> = []
-    for _ in 0..given.u32() {
-        let from = given.key()
-        let until = given.key()
-        ranges.push(record.rows.KeyRange { from, until })
-    }
-    let keys: Vec<uint.U128> = []
-    for _ in 0..given.u32() { keys.push(given.key()) }
+/// Rows that changed, what is gone, and the columns that rows leave out.
+fn Given.changed(mut given: Given, table: record.tables.Table, since: i32) -> record.frame.TableGiven fails { Differs } {
+    let gone: Vec<uint.U128> = []
+    for _ in 0..given.u32() { gone.push(given.key()) }
     let kept: Vec<u64> = []
     for _ in 0..given.u32() { kept.push(given.u64()) }
-    record.frame.TableSlice { owners, ranges, keys, kept, rows: given.rows(table)? }
+    .Changed { since, rows: given.rows(table)?, gone, kept }
 }

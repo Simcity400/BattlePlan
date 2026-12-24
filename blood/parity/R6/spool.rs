@@ -17,7 +17,7 @@ fn spooled(table: TableId) -> bool {
 }
 
 fn is_owned(table: TableId) -> bool {
-    table.index() % 7 == 2 && table != TableId::RailCooldowns
+    spooled(table) && table.index() % 2 == 1 && table != TableId::RailCooldowns
 }
 
 fn rail(r: &mut Random, cooldowns: &mut BTreeMap<u32, i32>, hour: i32) -> TableRows {
@@ -34,10 +34,9 @@ fn rail(r: &mut Random, cooldowns: &mut BTreeMap<u32, i32>, hour: i32) -> TableR
 }
 
 fn retention(table: TableId) -> BaselineRetention {
-    match table.index() % 3 {
-        _ if spooled(table) || is_owned(table) || table == TableId::RailCooldowns => BaselineRetention::Full,
-        0 => BaselineRetention::Full,
-        1 => BaselineRetention::Meta,
+    match table.index() % 2 {
+        _ if spooled(table) => BaselineRetention::Full,
+        0 => BaselineRetention::Meta,
         _ => BaselineRetention::Drop,
     }
 }
@@ -132,17 +131,15 @@ fn slice(r: &mut Random, table: TableId, rows: &TableRows, last: &TableRows, may
     }
 }
 
-fn put_slice(out: &mut Vec<u8>, update: &SliceUpdate) -> io::Result<()> {
+fn put_changed(out: &mut Vec<u8>, told: &TableRows, kept: &[u64], rows: &TableRows, last: &TableRows) -> io::Result<()> {
     let count = |out: &mut Vec<u8>, count: usize| out.extend_from_slice(&(count as u32).to_le_bytes());
-    count(out, update.owners.len());
-    update.owners.iter().for_each(|owner| out.extend_from_slice(&owner.to_le_bytes()));
-    count(out, update.ranges.len());
-    update.ranges.iter().for_each(|range| [range.start, range.end].iter().for_each(|key| out.extend_from_slice(&key.to_le_bytes())));
-    count(out, update.keys.len());
-    update.keys.iter().for_each(|key| out.extend_from_slice(&key.to_le_bytes()));
-    count(out, update.kept_masks.len());
-    update.kept_masks.iter().for_each(|mask| out.extend_from_slice(&mask.to_le_bytes()));
-    put_rows(out, &update.rows)
+    let now = keys(rows);
+    let gone: Vec<u128> = keys(last).into_iter().filter(|key| now.binary_search(key).is_err()).collect();
+    count(out, gone.len());
+    gone.iter().for_each(|key| out.extend_from_slice(&key.to_le_bytes()));
+    count(out, kept.len());
+    kept.iter().for_each(|mask| out.extend_from_slice(&mask.to_le_bytes()));
+    put_rows(out, told)
 }
 
 #[derive(Default)]
@@ -170,7 +167,6 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     field(&mut given, &encode_record(&Record::SessionStart(session.clone()))?);
     for table in TableId::ALL {
         given.push(u8::from(spooled(table)));
-        given.push(match retention(table) { BaselineRetention::Drop => 0, BaselineRetention::Meta => 1, BaselineRetention::Full => 2 });
     }
     let mut journal = JournalWriter::create(&rust, 0, &identity.chain_bytes()?, &capture)?;
     let mut spool = SegmentedSpool::new(FileBackend::ordered(&rust)?);
@@ -224,8 +220,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             forms.0[2] += 1;
                             TableInput::ComparedEqual(token)
                         } else if is_same && chance == 7 && cadence::is_staggered(table) && encoder.can_carry(table, span.branch, hour, restarts) {
-                            given.push(5);
-                            field(&mut given, cadence::SKIPPED_REASON.as_bytes());
+                            given.push(2);
                             forms.0[5] += 1;
                             TableView::Unavailable { reason: cadence::SKIPPED_REASON.to_owned() }.into()
                         } else if chance == 9 && r.below(12) == 0 && rows.len() > 2 && tells_all(&rows) {
@@ -241,8 +236,8 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             let named = differing(&rows, known);
                             let indices = keys(&rows).iter().enumerate().filter(|(_, key)| named.binary_search(key).is_ok()).map(|(at, _)| at).collect();
                             let update = SliceUpdate::keyed(named.clone(), only(&rows, |key| named.binary_search(&key).is_ok())?);
-                            given.extend_from_slice(&[3, 1]);
-                            put_slice(&mut given, &update)?;
+                            given.push(3);
+                            put_changed(&mut given, &update.rows, &[], &rows, known)?;
                             forms.0[9] += 1;
                             last[at] = Some(Arc::new(rows.try_clone()?));
                             TableInput::ComparedChanges { token, indices, rows: only(&rows, |key| named.binary_search(&key).is_ok())? }
@@ -252,10 +247,8 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             filled.fill_optional_i32(3, value)?;
                             let named = differing(&rows, &filled);
                             let update = SliceUpdate::keyed(named.clone(), only(&rows, |key| named.binary_search(&key).is_ok())?);
-                            given.extend_from_slice(&[6, 1]);
-                            put_slice(&mut given, &update)?;
-                            given.extend_from_slice(&[3, u8::from(value.is_some())]);
-                            given.extend_from_slice(&value.unwrap_or(0).to_le_bytes());
+                            given.push(3);
+                            put_changed(&mut given, &rows, &[], &rows, known)?;
                             forms.0[10] += 1;
                             last[at] = Some(Arc::new(rows.try_clone()?));
                             TableInput::UniformOptionalI32 { token, column: 3, value, update: Arc::new(update) }
@@ -271,8 +264,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             last[at] = Some(Arc::new(rows.try_clone()?));
                             if let Some((token, update)) = update {
                                 given.push(3);
-                                given.push(u8::from(!token.is_untracked()));
-                                put_slice(&mut given, &update)?;
+                                put_changed(&mut given, &update.rows, &update.kept_masks, &rows, known.as_ref().expect("it is told in part"))?;
                                 forms.0[3] += 1;
                                 if !update.kept_masks.is_empty() { forms.0[7] += 1 }
                                 if token.is_untracked() { forms.0[8] += 1 }
@@ -565,6 +557,46 @@ fn resealed(folder: &str, seed: u64, count: u64) -> io::Result<()> {
     Ok(())
 }
 
+fn reordered(folder: &str, seed: u64, count: u64) -> io::Result<()> {
+    let folder = Path::new(folder);
+    let mut spools: Vec<String> = fs::read_dir(folder.join("rust"))?.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?;
+    spools.retain(|name| name.starts_with("spool."));
+    spools.sort();
+    let mut all = Vec::new();
+    for name in &spools {
+        let bytes = fs::read(folder.join("rust").join(name))?;
+        let mut at = 0_usize;
+        while at < bytes.len() {
+            let length = 14 + u32::from_le_bytes(bytes[at + 6..at + 10].try_into().unwrap()) as usize;
+            all.push((name.clone(), at, bytes[at..at + length].to_vec()));
+            at += length;
+        }
+    }
+    let r = &mut Random(seed);
+    let (mut cases, mut told) = (String::new(), String::new());
+    for case in 0..count {
+        let first = r.below(all.len() as u64) as usize;
+        let mut chosen: Vec<usize> = (if r.below(3) == 0 { first } else { 0 }..all.len()).take(2 + r.below(14) as usize).collect();
+        for _ in 0..r.below(4) {
+            let at = r.below(chosen.len() as u64) as usize;
+            match r.below(4) {
+                0 if chosen.len() > 1 => { chosen.remove(at); }
+                1 => { let again = chosen[at]; chosen.insert(r.below(chosen.len() as u64 + 1) as usize, again); }
+                2 => { let other = r.below(chosen.len() as u64) as usize; chosen.swap(at, other); }
+                _ => { let other = r.below(all.len() as u64) as usize; chosen.insert(at, other); }
+            }
+        }
+        let bytes: Vec<u8> = chosen.iter().flat_map(|&at| all[at].2.iter().copied()).collect();
+        cases.push_str(&chosen.iter().map(|&at| format!("{}:{}:{}", all[at].0, all[at].1, all[at].2.len())).collect::<Vec<_>>().join(" "));
+        cases.push('\n');
+        told.push_str(&format!("case {case}\n{}{}", spool_told(&bytes)?, tables_told(&bytes)?));
+    }
+    fs::write(folder.join("order"), cases)?;
+    fs::write(folder.join("order.rust"), &told)?;
+    println!("{count} reordered, {} lines", told.lines().count());
+    Ok(())
+}
+
 fn read(folder: &str, out: &str) -> io::Result<()> {
     let folder = Path::new(folder);
     let mut told = journal_told(folder);
@@ -584,6 +616,7 @@ fn run() -> io::Result<()> {
         ["hours", recording, folder, seed, limit] => hours(recording, folder, number(seed)?, number(limit)? as usize),
         ["damaged", folder, seed, count] => damaged(folder, number(seed)?, number(count)?),
         ["resealed", folder, seed, count] => resealed(folder, number(seed)?, number(count)?),
+        ["reordered", folder, seed, count] => reordered(folder, number(seed)?, number(count)?),
         ["read", folder, out] => read(folder, out),
         _ => Err(io::Error::other("hours RECORDING FOLDER SEED HOURS | damaged FOLDER SEED COUNT | read FOLDER OUT")),
     }

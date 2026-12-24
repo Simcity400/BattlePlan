@@ -202,7 +202,11 @@ priv fn skip_changes(table: record.tables.Table, bytes: [u8], mut at: u64) fails
         gone.push(key)
     }
     if !rises(changed) || !rises(gone) { fail record.Invalid { why: "delta keys must be unique and ascending" } }
-    for key in gone { if lists_key(changed, key) { fail record.Invalid { why: "delta both changes and deletes a key" } } }
+    let next: u64 = 0
+    for key in gone {
+        while next < changed.len() && changed[next].lt(key) { next += 1 }
+        if next < changed.len() && changed[next] == key { fail record.Invalid { why: "delta both changes and deletes a key" } }
+    }
 }
 
 priv fn rises(keys: [uint.U128]) -> bool {

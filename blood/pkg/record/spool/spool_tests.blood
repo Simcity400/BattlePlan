@@ -15,37 +15,37 @@ priv fn a_branch(id: u64, first_hour: i32) -> record.records.BranchStart { recor
 
 priv fn a_witness(hour: i32) -> SpoolRecord { .Control(.ClockWitness { session: 11, qpc: hour.to_u64(), hour, load_signal: .Some(4) }) }
 
-priv fn a_frame(mut encoder: record.frame.FrameEncoder, branch: u64, hour: i32, restarts: bool) -> Sealed needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+priv fn a_frame(mut frames: record.frame.FrameWriter, branch: u64, hour: i32, restarts: bool) -> Sealed needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
     let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
     clock.hour = hour
     clock.play_session_started_at = 77
     let given = record.frame.HourGiven { branch, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
-    given.tables[0] = .Rows(.Clock([clock]))
-    let made = encoder.prepare(move given, restarts, []) { _, why => why.clone() }?
+    given.tables[0] = .Whole(.Clock([clock]))
+    let made = frames.make(move given, restarts) { _ => .None }?
     let sealed = Sealed.frame(mut made)?
-    let _ = encoder.commit(move made) { _ => .Rows }?
+    frames.commit(made)?
     sealed
 }
 
-priv fn an_encoder() -> record.frame.FrameEncoder {
+priv fn a_writer() -> record.frame.FrameWriter {
     let spooled = Vec.filled(record.tables.TABLE_COUNT, false)
     spooled[0] = true
-    record.frame.FrameEncoder.new(1, spooled)
+    record.frame.FrameWriter.new(spooled)
 }
 
 /// Two segments: a session with some hours, and the same branch gone on with until the collector lets go.
 priv fn write_two(mut writer: SpoolWriter) needs { std.sys.Fs, codec.zstd.Library } fails { Failed, record.Invalid, record.frame.Refused } {
-    let encoder = an_encoder()
+    let frames = a_writer()
     let context: Vec<Sealed> = [Sealed.record(.SessionStart(a_session()))?, Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(a_witness(FIRST))?]
-    context.push(a_frame(mut encoder, 1, FIRST, false)?)
+    context.push(a_frame(mut frames, 1, FIRST, false)?)
     writer.start(context, true, 0)?
     for hour in FIRST + 1..FIRST + 5 {
         writer.append(Sealed.record(a_witness(hour))?, 1)?
-        writer.append(a_frame(mut encoder, 1, hour, false)?, 1)?
+        writer.append(a_frame(mut frames, 1, hour, false)?, 1)?
     }
     writer.append(Sealed.record(.Gap(record.records.Gap { branch: 1, first_hour: FIRST + 5, last_hour: FIRST + 6, reason: "a reason" }))?, 1)?
     writer.finish(2)?
-    writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut encoder, 1, FIRST + 7, true)?], true, 3)?
+    writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 7, true)?], true, 3)?
     writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .Some(FIRST + 7) }))?, 4)?
     writer.finish(5)?
 }
@@ -95,15 +95,15 @@ test "a spool reads back as it was written, and cut anywhere it keeps what stand
 test "records out of order are refused" {
     provide { std.sys.MemFs, codec.zstd.Library } {
         std.sys.Fs.make_dir_all(FOLDER)?
-        let encoder = an_encoder()
+        let frames = a_writer()
         let writer = SpoolWriter.new(FOLDER, 3)
         defer writer.close()
         assert (try writer.append(Sealed.record(a_witness(FIRST))?, 0)) is .Err(why) && why.text() == "no writable segment; restart with context and a keyframe"
         assert (try writer.start([Sealed.record(a_witness(FIRST))?], false, 0)) is .Err(why) && why.text() == "segment does not begin with session or branch context"
-        assert (try writer.start([a_frame(mut encoder, 1, FIRST, false)?], true, 0)) is .Err(why) && why.text() == "segment start needs closed output and valid context"
+        assert (try writer.start([a_frame(mut frames, 1, FIRST, false)?], true, 0)) is .Err(why) && why.text() == "segment start needs closed output and valid context"
         writer.start([Sealed.record(.SessionStart(a_session()))?], false, 0)?
         assert std.sys.Fs.exists(std.path.join(FOLDER, "spool.0003.h4s"))?
-        assert (try writer.append(a_frame(mut encoder, 1, FIRST + 1, false)?, 0)) is .Err(why) && why.text() == "frame lacks matching branch context"
+        assert (try writer.append(a_frame(mut frames, 1, FIRST + 1, false)?, 0)) is .Err(why) && why.text() == "frame lacks matching branch context"
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "detach before initial keyframe"
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 12, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "record belongs to another session"
         assert !writer.is_sync_due(4_999_999_999) && writer.is_sync_due(5_000_000_000) && !writer.is_sync_due(5_000_000_001)

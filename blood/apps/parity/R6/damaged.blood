@@ -128,6 +128,33 @@ fn compare_resealed(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library }
     same_but_for_words(game_lines(out), game_lines(read_text(std.path.join(folder, "sealed.rust"))?))?
 }
 
+/// Spools whose records are lost, stand there twice or in another order.
+fn compare_reordered(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let names: Vec<str> = []
+    let files: Vec<Vec<u8>> = []
+    let out = ""
+    let number: u64 = 0
+    for line in game_lines(read_text(std.path.join(folder, "order"))?) {
+        let bytes = std.bytes.Bytes.new()
+        for chosen in std.text.split(line, " ") {
+            let parts = std.text.split(chosen, ":")
+            let (at, length) = (std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0)
+            if names.find_index({ name => name == parts[0] }).is_none() {
+                names.push(parts[0].clone())
+                files.push(read_whole(std.path.join(std.path.join(folder, "rust"), parts[0]))?)
+            }
+            let file = names.find_index({ name => name == parts[0] }) ?? 0
+            bytes.push_bytes(files[file][at..at + length])
+        }
+        out.push("case $number\n")
+        tell_spool(bytes.view_of(), mut out)?
+        tell_tables(bytes.view_of(), mut out)?
+        number += 1
+    }
+    let same = same_text(out, read_text(std.path.join(folder, "order.rust"))?)?
+    "$number reordered spools, $same"
+}
+
 /// Where a line begins to give reasons, and how many it gives. What stands before says what is refused.
 priv fn reasons_of(line: str) -> (str, Vec<str>) {
     let reasons: Vec<str> = []

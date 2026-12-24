@@ -31,7 +31,7 @@ pub fn Sealed.record(record_: SpoolRecord) -> Sealed needs { codec.zstd.Library 
 
 /// Takes the bytes of a frame out of the hour that was made.
 pub fn Sealed.frame(mut made: record.frame.FrameMade) -> Sealed fails { record.Invalid } {
-    let head = record.frame.FrameHead { branch: made.given.branch, hour: made.given.hour, is_keyframe: made.is_keyframe(), mode: made.given.mode }
+    let head = record.frame.FrameHead { branch: made.given.branch, hour: made.given.hour, is_keyframe: made.is_keyframe, mode: made.given.mode }
     seal_frame(mut made.bytes)?
     Sealed { bytes: std.mem.replace(mut made.bytes, std.bytes.Bytes.new()).into_vec(), of: .Frame(head) }
 }

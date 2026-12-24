@@ -3,8 +3,8 @@ namespace record.spool
 priv const SEGMENTS: u32 = 3
 
 /// A branch, an hour that needs no other, a witness, an hour.
-priv fn records_of(mut encoder: record.frame.FrameEncoder, first: i32) -> Vec<Sealed> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
-    [Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut encoder, 1, first, true)?, Sealed.record(a_witness(first + 1))?, a_frame(mut encoder, 1, first + 1, false)?]
+priv fn records_of(mut frames: record.frame.FrameWriter, first: i32) -> Vec<Sealed> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    [Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, first, true)?, Sealed.record(a_witness(first + 1))?, a_frame(mut frames, 1, first + 1, false)?]
 }
 
 /// Writes segments of two hours. Whatever the disk refuses is left out, as a collector does that goes on. Returns how many records of
@@ -14,9 +14,9 @@ priv fn write_segments() -> Vec<u64> needs { std.sys.Fs, codec.zstd.Library } fa
     let writer = SpoolWriter.new(FOLDER, 0)
     defer writer.close()
     if (try std.sys.Fs.make_dir_all(FOLDER)).is_err() { return taken }
-    let encoder = an_encoder()
+    let frames = a_writer()
     for segment in 0..SEGMENTS {
-        let records = records_of(mut encoder, FIRST + segment.to_i32() * 2)?
+        let records = records_of(mut frames, FIRST + segment.to_i32() * 2)?
         if (try writer.start(records[..2], true, 0)).is_ok() { taken[segment.to_u64()] = 2 }
         for sealed in records[2..] { if (try writer.append(sealed, 0)).is_ok() { taken[segment.to_u64()] += 1 } }
         let _ = try writer.finish(0)

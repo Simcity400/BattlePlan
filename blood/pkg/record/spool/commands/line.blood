@@ -42,16 +42,11 @@ priv fn load_from_qpc(before: Timeline, after: Timeline, session: u64) -> Option
 /// Counts the commands along a line. Without pieces it is `fallback_branch` alone. The clock's reports are those of the first piece.
 pub fn index_line(sessions: [record.records.Session], controls: [record.records.Control], pieces: [LinePiece], fallback_branch: u64, check: () -> () fails E) -> Index needs { codec.zstd.Library } fails { record.Invalid, E } {
     if pieces.is_empty() { return index(sessions, controls, fallback_branch, check)? }
-    let whole: Option<Index> = .None
-    for at in 0..pieces.len() {
+    let line = index(sessions, controls, pieces[0].branch, check)?
+    line.keep(command_hours(pieces, 0))
+    for at in 1..pieces.len() {
         let held = index(sessions, controls, pieces[at].branch, check)?
-        let (first, last) = command_hours(pieces, at)
-        held.hotjoin_commands.retain({ command => first <= command.hour && command.hour <= last })
-        for i in 0..held.timelines.len() { held.timelines[i].keep(first, last) }
-        let .Some(line) = whole else {
-            whole = .Some(held)
-            continue
-        }
+        held.keep(command_hours(pieces, at))
         if pieces[at].load_session is .Some(session) && !line.timelines.is_empty() && !held.timelines.is_empty() { held.timelines[0].load_from_qpc = load_from_qpc(line.timelines[line.timelines.len() - 1], held.timelines[0], session) }
         let Index { recorded, lost_observations, unattributed_commands, players, hotjoin_commands, timelines, scanned, .. } = move held
         line.recorded = line.recorded || recorded
@@ -61,10 +56,15 @@ pub fn index_line(sessions: [record.records.Session], controls: [record.records.
         for player in move players { line.players.push(player) }
         for command in move hotjoin_commands { line.hotjoin_commands.push(command) }
         for timeline in move timelines { line.timelines.push(timeline) }
-        whole = .Some(line)
     }
-    let .Some(line) = whole else { fail invalid("a line has no pieces") }
     line
+}
+
+/// Leaves out what lies outside these hours.
+priv fn Index.keep(mut index: Index, hours: (i32, i32)) {
+    let (first, last) = hours
+    index.hotjoin_commands.retain({ command => first <= command.hour && command.hour <= last })
+    for timeline in mut index.timelines { timeline.keep(first, last) }
 }
 
 /// Leaves out the players who were seen only after these hours.
