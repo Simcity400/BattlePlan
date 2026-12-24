@@ -1,0 +1,369 @@
+/// The card's half of `Painter`: the app's own pipelines, the buffers, and the passes.
+namespace map.gui.sprites
+
+/// The app's own shader for parts of pictures. Its arithmetic is that of the Rust app's; only the picture has layers here.
+priv const PLAIN: str = "struct SpriteVertex {
+    @location(0) clip_xy: vec2<f32>,
+    @location(1) texcoord: vec2<f32>,
+    @location(2) tint: vec4<f32>,
+    @location(3) cell: vec4<f32>,
+    @location(4) sampling: f32,
+    @location(5) shade: f32,
+    @location(6) layer: u32,
+}
+
+struct SpriteFragment {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texcoord: vec2<f32>,
+    @location(1) tint: vec4<f32>,
+    @location(2) @interpolate(flat) cell: vec4<f32>,
+    @location(3) @interpolate(flat) sampling: f32,
+    @location(4) @interpolate(flat) shade: f32,
+    @location(5) @interpolate(flat) layer: u32,
+}
+
+@group(0) @binding(0) var sprite_texture: texture_2d_array<f32>;
+@group(1) @binding(0) var sprite_sampler: sampler;
+
+@vertex
+fn vertex_main(vertex: SpriteVertex) -> SpriteFragment {
+    var fragment: SpriteFragment;
+    fragment.position = vec4<f32>(vertex.clip_xy, 0.0, 1.0);
+    fragment.texcoord = vertex.texcoord;
+    fragment.tint = vertex.tint;
+    fragment.cell = vertex.cell;
+    fragment.sampling = vertex.sampling;
+    fragment.shade = vertex.shade;
+    fragment.layer = vertex.layer;
+    return fragment;
+}
+
+fn read_sprite(texcoord: vec2<f32>, layer: u32, cell: vec4<f32>, sampling: f32, horizontal: vec2<f32>, vertical: vec2<f32>) -> vec4<f32> {
+    if sampling < 0.5 {
+        return textureSampleLevel(sprite_texture, sprite_sampler, texcoord, layer, 0.0);
+    }
+
+    let dimensions = vec2<f32>(textureDimensions(sprite_texture, 0));
+    let first_corner = min(cell.xy, cell.zw);
+    let last_corner = max(cell.xy, cell.zw);
+    let middle = (first_corner + last_corner) * 0.5;
+    let inset = vec2<f32>(0.5) / dimensions;
+    let lower = min(first_corner + inset, middle);
+    let upper = max(last_corner - inset, middle);
+
+    if sampling <= 1.5 {
+        return textureSampleLevel(sprite_texture, sprite_sampler, clamp(texcoord, lower, upper), layer, 0.0);
+    }
+
+    let footprint = max(abs(horizontal), abs(vertical)) * dimensions;
+    let longest_axis = max(footprint.x, footprint.y);
+    let count = u32(clamp(ceil(longest_axis - 0.001), 1.0, 4.0));
+    let taps_per_axis = f32(count);
+    var total = vec4<f32>(0.0);
+
+    for (var row = 0u; row < count; row += 1u) {
+        let row_center = (f32(row) + 0.5) / taps_per_axis - 0.5;
+        for (var column = 0u; column < count; column += 1u) {
+            let column_center = (f32(column) + 0.5) / taps_per_axis - 0.5;
+            let horizontal_uv = texcoord + horizontal * column_center;
+            let tap = clamp(horizontal_uv + vertical * row_center, lower, upper);
+            total += textureSampleLevel(sprite_texture, sprite_sampler, tap, layer, 0.0);
+        }
+    }
+    return total / f32(count * count);
+}
+
+fn shade_sprite(source: vec4<f32>, tint: vec4<f32>, shade: f32) -> vec4<f32> {
+    if tint.a < 0.0 {
+        let luminance = dot(source.rgb, vec3<f32>(0.212671, 0.715160, 0.072169));
+        return vec4<f32>(luminance * tint.rgb, source.a * abs(tint.a));
+    }
+
+    let tinted = source * tint;
+    let brightened = tinted.rgb + shade * (tinted.rgb + vec3<f32>(0.5));
+    return vec4<f32>(brightened, tinted.a);
+}
+
+@fragment
+fn fragment_main(fragment: SpriteFragment) -> @location(0) vec4<f32> {
+    let horizontal = dpdx(fragment.texcoord);
+    let vertical = dpdy(fragment.texcoord);
+    let source = read_sprite(fragment.texcoord, fragment.layer, fragment.cell, fragment.sampling, horizontal, vertical);
+    return shade_sprite(source, fragment.tint, fragment.shade);
+}
+"
+
+/// Lays a cell of a page over the screen, as pale as its icon.
+priv const COMPOSITE: str = "struct CompositeVertex {
+    @location(0) clip_xy: vec2<f32>,
+    @location(1) texcoord: vec2<f32>,
+    @location(2) alpha: f32,
+}
+
+struct CompositeFragment {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texcoord: vec2<f32>,
+    @location(1) @interpolate(flat) alpha: f32,
+}
+
+@group(0) @binding(0) var page_texture: texture_2d<f32>;
+@group(0) @binding(1) var page_sampler: sampler;
+
+@vertex
+fn vertex_main(vertex: CompositeVertex) -> CompositeFragment {
+    var fragment: CompositeFragment;
+    fragment.position = vec4<f32>(vertex.clip_xy, 0.0, 1.0);
+    fragment.texcoord = vertex.texcoord;
+    fragment.alpha = vertex.alpha;
+    return fragment;
+}
+
+@fragment
+fn fragment_main(fragment: CompositeFragment) -> @location(0) vec4<f32> {
+    return textureSampleLevel(page_texture, page_sampler, fragment.texcoord, 0.0) * fragment.alpha;
+}
+"
+
+/// A colour that is weighted with its opacity already.
+priv const WEIGHTED: wgpu.BlendPart = wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha }
+
+fn Own.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Own needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layers: wgpu.Reads = .Texture { sample: .Float, dimension: .D2Array, multisampled: false }
+    let flat: wgpu.Reads = .Texture { sample: .Float, dimension: .D2, multisampled: false }
+    let pictures = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: layers }])?
+    let samplers = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Sampler(.Filtering) }])?
+    let page = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: flat }, wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Sampler(.Filtering) }])?
+    let linear = card.new_sampler(wgpu.SamplerAsk { address: [.ClampToEdge, .ClampToEdge, .ClampToEdge], mag: .Linear, min: .Linear, mip: .Nearest, lod_min: 0.0, lod_max: 0.0 })?
+    let nearest = card.new_sampler(wgpu.SamplerAsk { address: [.ClampToEdge, .ClampToEdge, .Repeat], mag: .Nearest, min: .Nearest, mip: .Nearest })?
+    let sampler_group = card.new_group(samplers, [wgpu.Entry { binding: 0, bound: .Sampler(linear) }])?
+    let blended = wgpu.Blend { color: wgpu.BlendPart { source: .SrcAlpha, destination: .OneMinusSrcAlpha }, alpha: WEIGHTED }
+    let weighted = wgpu.Blend { color: WEIGHTED, alpha: WEIGHTED }
+    let plain_stream = wgpu.VertexStream { stride: PLAIN_WORDS * 4, attributes: [
+        wgpu.VertexAttribute { format: .Float32x2, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Float32x2, offset: 8, location: 1 }, wgpu.VertexAttribute { format: .Float32x4, offset: 16, location: 2 }
+        wgpu.VertexAttribute { format: .Float32x4, offset: 32, location: 3 }, wgpu.VertexAttribute { format: .Float32, offset: 48, location: 4 }, wgpu.VertexAttribute { format: .Float32, offset: 52, location: 5 }
+        wgpu.VertexAttribute { format: .Uint32, offset: 56, location: 6 }
+    ] }
+    let page_stream = wgpu.VertexStream { stride: 20, attributes: [wgpu.VertexAttribute { format: .Float32x2, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Float32x2, offset: 8, location: 1 }, wgpu.VertexAttribute { format: .Float32, offset: 16, location: 2 }] }
+    let plain = own_pipeline(card, "sprites", PLAIN, [pictures, samplers], plain_stream, wgpu.ColorTarget { format, blend: .Some(blended), mask: 7 })?
+    let plain_on_page = own_pipeline(card, "sprite fade page", PLAIN, [pictures, samplers], plain_stream, wgpu.ColorTarget { format, blend: .Some(blended) })?
+    let composite = own_pipeline(card, "sprite fade composite", COMPOSITE, [page], page_stream, wgpu.ColorTarget { format, blend: .Some(weighted), mask: 7 })?
+    let layered = own_pipeline(card, "sprite fade composite", COMPOSITE, [page], page_stream, wgpu.ColorTarget { format, blend: .Some(weighted) })?
+    Own { pictures, samplers, page, plain, plain_on_page, composite, layered, linear, nearest, sampler_group }
+}
+
+priv fn own_pipeline(card: wgpu.Card, label: str, code: str, groups: [wgpu.BindGroupLayout], stream: wgpu.VertexStream, target: wgpu.ColorTarget) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let module = card.new_wgsl(label, code)?
+    defer module.release()
+    let layout = card.new_layout(groups)?
+    defer layout.release()
+    card.new_render_pipeline(wgpu.RenderAsk { label: label.clone(), layout, vertex: wgpu.Stage { module, entry: "vertex_main" }, streams: [stream.clone()], fragment: .Some(wgpu.Stage { module, entry: "fragment_main" }), targets: [target], cull: .None })?
+}
+
+fn Own.release(own: Own) needs { wgpu.Gpu } {
+    own.plain.release()
+    own.plain_on_page.release()
+    own.composite.release()
+    own.layered.release()
+    own.sampler_group.release()
+    own.linear.release()
+    own.nearest.release()
+    for layout in [own.pictures, own.samplers, own.page] { layout.release() }
+}
+
+/// Makes a buffer that is too small anew, half as large again as what it has to hold. True when it did.
+priv fn Room.fit(mut room: Room, card: wgpu.Card, label: str, bytes: u64) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if bytes <= room.bytes { return false }
+    let size = std.num.min(std.num.max((bytes + bytes / 2 + 255) / 256 * 256, 4096), std.num.max(card.limits.buffer_bytes / 256 * 256, bytes))
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: label.clone(), size, usage: room.usage })?
+    if room.buffer is .Some(old) { old.release() }
+    room.buffer = .Some(buffer)
+    room.bytes = size
+    true
+}
+
+/// Copies what `fill` worked out to the card, at the head of the picture's commands.
+pub fn Painter.write(mut painter: Painter, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if painter.strokes.is_empty() { return }
+    while painter.row_rooms.len() < painter.rows.len() { painter.row_rooms.push(Room { buffer: .None, bytes: 0, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST }) }
+    let moved = false
+    for at in 0..painter.rows.len() { if painter.row_rooms[at].fit(card, "sprite constants", painter.rows[at].len())? { moved = true } }
+    if painter.record_room.fit(card, "sprite records", painter.records.len() * 4)? { moved = true }
+    if painter.uniform_room.fit(card, "sprite uniforms", painter.uniforms.len())? { moved = true }
+    let _ = painter.corner_room.fit(card, "sprite vertices", painter.corners.len())?
+    let _ = painter.plain_room.fit(card, "plain sprite vertices", painter.plain.len() * 4)?
+    let _ = painter.composite_room.fit(card, "sprite page vertices", painter.composites.len() * 4)?
+    if moved { painter.rooms += 1 }
+    painter.bind_constants(card)?
+    let bytes = painter.records.len() * 4 + painter.uniforms.len() + painter.corners.len() + painter.plain.len() * 4 + painter.composites.len() * 4
+    for rows in painter.rows { bytes += rows.len() }
+    let piece = ring.take(card, bytes)?
+    for at in 0..painter.rows.len() { if painter.rows[at].len() > 0 && painter.row_rooms[at].buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_bytes(painter.rows[at]) }
+        encoder.copy_span(span, buffer, 0)
+    } }
+    if painter.records.len() > 0 && painter.record_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_words(painter.records) }
+        encoder.copy_span(span, buffer, 0)
+    }
+    if painter.uniforms.len() > 0 && painter.uniform_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_bytes(painter.uniforms) }
+        encoder.copy_span(span, buffer, 0)
+    }
+    if painter.corners.len() > 0 && painter.corner_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_bytes(painter.corners) }
+        encoder.copy_span(span, buffer, 0)
+    }
+    if painter.plain.len() > 0 && painter.plain_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_words(painter.plain) }
+        encoder.copy_span(span, buffer, 0)
+    }
+    if painter.composites.len() > 0 && painter.composite_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_floats(painter.composites) }
+        encoder.copy_span(span, buffer, 0)
+    }
+    pieces.push_linear(move piece)
+}
+
+/// Binds the buffers for every pen that draws, after they changed.
+priv fn Painter.bind_constants(mut painter: Painter, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    for stroke in painter.strokes {
+        let at: u64 = match stroke.kind { .Joined { pen, .. } | .Single { pen, .. } => pen.to_u64(), _ => continue }
+        let pen: view Pen = painter.pens.all[at]
+        if pen.bound == painter.rooms && pen.constants is .Some(_) { continue }
+        let .Ok(pass) = pen.made else { continue }
+        let entries: Vec<wgpu.Entry> = []
+        for k in 0..pass.blocks.len() {
+            let block: view shade.PassBlock = pass.blocks[k]
+            let room = if pen.joins { painter.row_rooms[pen.areas[k].to_u64()] } else { painter.uniform_room }
+            if room.buffer is .Some(buffer) { entries.push(wgpu.Entry { binding: block.place, bound: .Buffer(wgpu.Span { buffer, at: 0, len: if pen.joins { std.num.min(room.bytes, card.limits.storage_bytes) } else { (block.size.to_u64() + 15) / 16 * 16 } }) }) }
+        }
+        if pen.joins && painter.record_room.buffer is .Some(buffer) { entries.push(wgpu.Entry { binding: pass.rows_place, bound: .Buffer(wgpu.Span { buffer, at: 0, len: std.num.min(painter.record_room.bytes, card.limits.storage_bytes) }) }) }
+        let group = card.new_group(pass.layouts[0], entries)?
+        if pen.constants is .Some(old) { old.release() }
+        painter.pens.all[at].constants = .Some(group)
+        painter.pens.all[at].bound = painter.rooms
+    }
+}
+
+/// The bind group of a stack for the app's own shader.
+fn Painter.plain_group(mut painter: Painter, card: wgpu.Card, art: Art, stack: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if std.slice.any(painter.plain_groups, { own => own.0 == stack }) { return }
+    let group = card.new_group(painter.own.pictures, [wgpu.Entry { binding: 0, bound: .View(painter.stack_view(art, Place { stack, layer: 0 })) }])?
+    painter.plain_groups.push((stack, group))
+}
+
+pub fn Painter.is_empty(painter: Painter) -> bool { painter.strokes.is_empty() }
+
+/// Draws the pictures of texts and the pages of fading icons, which `paint` lays on the screen.
+pub fn Painter.draw_ahead(painter: Painter, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    for at in 0..painter.texts.len() {
+        if painter.texts[at].drawn || !painter.texts[at].used { continue }
+        let pass = encoder.render("text background then alpha MAX glyphs", [wgpu.ColorAttachment { view: painter.texts[at].view_, load: .Clear }], .None)
+        painter.strokes_onto(mut pass, .Text(at.to_u32()), painter.texts[at].size, .None)
+        pass.end()
+    }
+    for at in 0..painter.pages_used {
+        let pass = encoder.render("sprite fade page", [wgpu.ColorAttachment { view: painter.pages[at].view_, load: .Clear }], .None)
+        painter.strokes_onto(mut pass, .Page(at.to_u32()), painter.pages[at].size, .None)
+        pass.end()
+    }
+}
+
+/// Draws all sprites onto the screen of a pass, `size` pixels large.
+pub fn Painter.paint(painter: Painter, mut pass: wgpu.RenderPass, size: [u32; 2], placed: Option<Placed>) needs { wgpu.Gpu } { painter.strokes_onto(mut pass, .Screen, size, placed) }
+
+/// Draws over what a picture shows.
+pub fn Painter.draw(painter: Painter, mut encoder: wgpu.Encoder, onto: wgpu.TextureView, size: [u32; 2]) needs { wgpu.Gpu } {
+    if painter.strokes.is_empty() { return }
+    painter.draw_ahead(mut encoder)
+    let pass = encoder.render("sprites", [wgpu.ColorAttachment { view: onto }], .None)
+    painter.paint(mut pass, size, .None)
+    pass.end()
+}
+
+/// Why the sprites cannot be laid over something later.
+priv fn Painter.check_layer(painter: Painter) fails { content.Refused } {
+    if !painter.is_layer { fail content.Refused { why: "the sprite pass is not drawing a layer" } }
+    if std.slice.any(painter.strokes, { stroke => stroke.kind is .Plain { .. } && stroke.onto == .Screen }) { fail content.Refused { why: "a layer holds a quad without a compiled effect" } }
+}
+
+/// Draws a layer by itself, clear where no sprite lies.
+pub fn Painter.draw_layer(painter: Painter, mut encoder: wgpu.Encoder, onto: wgpu.TextureView, size: [u32; 2]) needs { wgpu.Gpu } fails { content.Refused } {
+    painter.check_layer()?
+    painter.draw_ahead(mut encoder)
+    let pass = encoder.render("sprite layer", [wgpu.ColorAttachment { view: onto, load: .Clear }], .None)
+    painter.paint(mut pass, size, .None)
+    pass.end()
+}
+
+/// Draws a layer right into a larger picture, at its place there.
+pub fn Painter.draw_placed(painter: Painter, mut encoder: wgpu.Encoder, onto: wgpu.TextureView, placed: Placed) needs { wgpu.Gpu } fails { content.Refused } {
+    painter.check_layer()?
+    if placed.size[0] == 0 || placed.size[1] == 0 { return }
+    painter.draw_ahead(mut encoder)
+    let pass = encoder.render("sprite layer in frame", [wgpu.ColorAttachment { view: onto }], .None)
+    pass.set_viewport(placed.origin[0].to_f32(), placed.origin[1].to_f32(), placed.size[0].to_f32(), placed.size[1].to_f32(), 0.0, 1.0)
+    painter.paint(mut pass, placed.size, .Some(placed))
+    pass.end()
+}
+
+/// The strokes of one picture, in their order.
+priv fn Painter.strokes_onto(painter: Painter, mut pass: wgpu.RenderPass, onto: Sheeted, size: [u32; 2], placed: Option<Placed>) needs { wgpu.Gpu } {
+    let scissor: [u32; 4] = [std.u32.MAX, 0, 0, 0]
+    let last: Option<RunKind> = .None
+    for stroke in painter.strokes {
+        if stroke.onto != onto { continue }
+        let cut = stroke.cut ?? [0, 0, size[0], size[1]]
+        if placed is .Some(own) {
+            let .Some(left) = own.cut(cut) else { continue }
+            cut = left
+        }
+        if cut != scissor {
+            pass.set_scissor(cut[0], cut[1], cut[2], cut[3])
+            scissor = cut
+        }
+        match stroke.kind {
+            .Joined { pen, shelf } => {
+                let own: view Pen = painter.pens.all[pen.to_u64()]
+                let .Ok(made) = own.made else { continue }
+                let .Some(buffer) = painter.corner_room.buffer else { continue }
+                if !(last is .Some(.Joined { pen: before, .. }) && before == pen) {
+                    pass.set_pipeline(made.pipeline)
+                    if own.constants is .Some(group) { pass.set_group(0, group, []) }
+                    pass.set_group(2, made.samplers, [])
+                }
+                pass.set_group(1, painter.bound_groups[shelf.to_u64()], [])
+                pass.set_vertex(0, wgpu.Span { buffer, at: stroke.first.to_u64(), len: painter.corners.len() - stroke.first.to_u64() })
+                pass.draw(stroke.count, 1, 0, 0)
+            }
+            .Single { pen, shelf, offsets } => {
+                let own: view Pen = painter.pens.all[pen.to_u64()]
+                let .Ok(made) = own.made else { continue }
+                let .Some(buffer) = painter.corner_room.buffer else { continue }
+                pass.set_pipeline(made.pipeline)
+                if own.constants is .Some(group) { pass.set_group(0, group, offsets[..made.blocks.len()]) }
+                pass.set_group(1, painter.bound_groups[shelf.to_u64()], [])
+                pass.set_group(2, made.samplers, [])
+                pass.set_vertex(0, wgpu.Span { buffer, at: stroke.first.to_u64(), len: painter.corners.len() - stroke.first.to_u64() })
+                pass.draw(stroke.count, 1, 0, 0)
+            }
+            .Plain { stack } => {
+                let .Some(at) = std.slice.find_index(painter.plain_groups, { own => own.0 == stack }) else { continue }
+                let .Some(buffer) = painter.plain_room.buffer else { continue }
+                pass.set_pipeline(if onto == .Screen { painter.own.plain } else { painter.own.plain_on_page })
+                pass.set_group(0, painter.plain_groups[at].1, [])
+                pass.set_group(1, painter.own.sampler_group, [])
+                pass.set_vertex(0, wgpu.Span { buffer, at: 0, len: painter.plain.len() * 4 })
+                pass.draw(stroke.count, 1, stroke.first, 0)
+            }
+            .Composite { page } => {
+                let .Some(buffer) = painter.composite_room.buffer else { continue }
+                pass.set_pipeline(if painter.is_layer { painter.own.layered } else { painter.own.composite })
+                pass.set_group(0, painter.pages[page.to_u64()].group, [])
+                pass.set_vertex(0, wgpu.Span { buffer, at: 0, len: painter.composites.len() * 4 })
+                pass.draw(stroke.count, 1, stroke.first, 0)
+            }
+        }
+        last = .Some(stroke.kind)
+    }
+}

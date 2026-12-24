@@ -35,7 +35,7 @@ struct Drawable {
     compiled: shade.Compiled
     state: shade.State
     /// By `DECLARATIONS`.
-    packings: Vec<Result<shade.Packing, str>>
+    packings: Vec<Packed>
     /// How many bytes a vertex has once it is packed.
     stride: u64
     /// Why its draws are never joined, as lists and as strips.
@@ -44,6 +44,9 @@ struct Drawable {
     /// Whether the game's own draws of it may become one.
     joins: bool
 }
+
+/// How vertices of one layout go into the shader, or why they don't.
+struct Packed { by: shade.Packing, why: Option<str> }
 
 struct Ways { files: Vec<ShaderFile> = [], all: Vec<Way> = [] }
 
@@ -159,10 +162,13 @@ priv fn compile(layers: content.layers.Layers, shaders: shade.Store, file: Shade
 priv fn drawable(shaders: shade.Store, effect: shade.Effect, technique: str) -> Drawable needs { map.world.Loading } fails { shade.ShaderFault } {
     let state = effect.state(technique)?
     let compiled = shaders.compiled(effect, technique)?
-    let packings: Vec<Result<shade.Packing, str>> = []
+    let packings: Vec<Packed> = []
     for declaration in DECLARATIONS {
         let packing = try shade.Packing.of(declaration, compiled.vertex.facts.inputs)
-        packings.push(match packing { .Ok(own) => .Ok(own.clone()), .Err(fault) => .Err(fault.why.clone()) })
+        match move packing {
+            .Ok(by) => packings.push(Packed { by, why: .None })
+            .Err(fault) => packings.push(Packed { by: shade.Packing.of(declaration, [])?, why: .Some(fault.why) })
+        }
     }
     let stride = compiled.vertex.facts.packed_stream().stride
     let (alone, alone_as_strip) = (compiled.why_not_batched(false), compiled.why_not_batched(true))

@@ -1,0 +1,80 @@
+/// What the game has bound when it draws. A draw binds its own constants and pictures; what it leaves out stays from the draw before, as on
+/// the game's own card, until a sprite of the app's own is drawn in between.
+namespace map.gui.sprites
+
+/// The bytes of a constant buffer that were written.
+@derive(Copy, Eq)
+enum Known { Upto(u32), Ranges(Run) }
+
+/// A constant buffer: floats in `Painter.floats`, and zeros behind them up to `visible` bytes.
+@derive(Copy, Eq)
+struct Held { floats: Run, visible: u32, known: Known }
+
+/// A place for a picture.
+@derive(Copy, Eq)
+enum SlotState { Unbound, Null, Picture(map.gui.files.PictureId), Text(u32) }
+
+priv const SLOTS: u64 = 16
+
+@derive(Copy)
+struct Bound {
+    way: Option<u32>
+    bare: bool
+    /// By slot and stage: vertices of slot 0, pixels of slot 0, then the same of slot 1.
+    held: [Option<Held>; 4]
+    slots: [SlotState; 16]
+    /// The shader file whose sampler was bound with each picture.
+    samplers: [Option<u32>; 16]
+}
+
+fn Bound.nothing() -> Bound { Bound { way: .None, bare: false, held: [.None, .None, .None, .None], slots: [.Unbound; 16], samplers: [.None; 16] } }
+
+/// A draw that can be made: with which pen, and its pictures by the places of the pen's textures.
+@derive(Copy)
+struct Ready { pen: u32, pictures: [Place; 4], many: u32 }
+/// So many pictures a shader of the interface may have.
+const MOST_PICTURES: u64 = 4
+
+/// Binds what the draw brings. `text` is the picture that was made of its text.
+fn Bound.take(mut bound: Bound, art: Art, batch: Batch, draw: Draw, constants: Held, extras: [Option<Held>; 2], text: Option<u32>) {
+    let file: Option<u32> = if art.ways.way_of(draw.effect, draw.technique) is .Some(way) {
+        bound.way = .Some(way)
+        bound.bare = false
+        .Some(draw.effect.at)
+    } else {
+        // The draw goes on with the program that was bound before.
+        bound.bare = true
+        .None
+    }
+    bound.held[0] = .Some(constants)
+    if draw.pixel_constants { bound.held[1] = .Some(constants) }
+    for at in 0u64..2 { if extras[at] is .Some(own) { bound.held[2 + at] = .Some(own) } }
+    for at in draw.pictures.start()..draw.pictures.end() {
+        let own = batch.pictures[at]
+        let slot = own.slot.to_u64()
+        if slot >= SLOTS { continue }
+        bound.slots[slot] = if slot == 0 && text is .Some(made) { .Text(made) } else if own.picture is .Some(picture) { .Picture(picture) } else { .Null }
+        if file is .Some(number) && art.ways.files[number.to_u64()].samples(own.slot) { bound.samplers[slot] = .Some(number) }
+    }
+}
+
+/// Whether a file declares a sampler for a slot.
+priv fn ShaderFile.samples(file: ShaderFile, slot: u32) -> bool { if file.effect is .Ok(effect) { effect.program.sampler(slot) is .Some(_) } else { false } }
+
+/// Refuses a draw whose shader reads constants that nobody wrote, or that nobody bound.
+fn Bound.check(bound: Bound, batch: Batch, drawable: Drawable) fails { shade.ShaderFault } {
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        for block in drawable.compiled.half(stage).facts.blocks {
+            let own: Option<Held> = if block.binding < 4 { bound.held[block.binding.to_u64()] } else { .None }
+            let .Some(held) = own else { fail shade.ShaderFault { why: "native constant buffer ${block.binding / 2} has not been bound" } }
+            match held.known {
+                .Upto(end) => {
+                    let covered = true
+                    for read in block.reads { if std.num.min(read.end, held.visible) > end { covered = false } }
+                    if !covered { block.check_written(held.visible, [shade.ByteRange { start: 0, end }])? }
+                }
+                .Ranges(run) => block.check_written(held.visible, batch.known.view_of()[run.start()..run.end()])?
+            }
+        }
+    }
+}

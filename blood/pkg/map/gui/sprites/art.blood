@@ -22,6 +22,7 @@ pub struct Art {
     uncovered: std.BTreeSet<Vec<u8>>
     ways: Ways
     pictures: CardPictures
+    no_animations: Vec<map.gui.files.AnimationRecord> = []
     /// Rises whenever something arrives, so that windows that lacked it are laid out anew.
     pub version: u64
     /// What a person should hear.
@@ -36,8 +37,8 @@ struct Shown {
     second: Option<Sheet>
     masking: Option<Sheet>
     animations: Vec<map.gui.files.AnimationRecord>
-    /// Which texels of its picture let the pointer through, for one that is hit by its texels.
-    alpha: Option<map.gui.files.AlphaMask>
+    /// Which texels of its picture let the pointer through. One, for a sprite that is hit by its texels.
+    alpha: Vec<map.gui.files.AlphaMask>
 }
 
 /// A picture file that was asked for: on the card, or why not.
@@ -54,7 +55,7 @@ fn Art.empty() -> Art {
 
 pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
 
-fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { art.names[sprite.at.to_u64()] }
+pub fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { art.names[sprite.at.to_u64()] }
 fn Art.quoted(art: Art, sprite: map.gui.files.SpriteId) -> str { game.text.quoted(std.text.from_utf8_lossy(art.name(sprite))) }
 
 /// The number of a name that a file declares.
@@ -104,8 +105,18 @@ pub fn Art.take_asked(mut art: Art) -> Vec<map.gui.files.SpriteId> {
 }
 
 pub fn Art.sheet(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { .Some(own.sheet) } else { .None } }
-fn Art.second(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.second } else { .None } }
-fn Art.masking(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.masking } else { .None } }
+pub fn Art.second(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.second } else { .None } }
+pub fn Art.masking(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.masking } else { .None } }
+/// What a layout knows of a sprite.
+pub fn Art.sprite(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> from { art } { if art.shown(sprite) is .Some(own) { .Some(own.info) } else { .None } }
+pub fn Art.animations(art: Art, sprite: map.gui.files.SpriteId) -> [map.gui.files.AnimationRecord] from { art } {
+    if art.shown(sprite) is .Some(own) { own.animations } else { art.no_animations }
+}
+/// Where the pointer goes through a sprite's picture, for one that is hit by its texels.
+pub fn Art.alpha(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.AlphaMask> from { art } {
+    if art.shown(sprite) is .Some(own) && own.alpha.len() > 0 { return .Some(own.alpha[0]) }
+    .None
+}
 fn Art.pair(art: Art, sprite: map.gui.files.SpriteId) -> Option<(Sheet, Sheet)> {
     let own = art.shown(sprite)?
     .Some((own.sheet, own.second?))
@@ -120,11 +131,28 @@ fn Art.mask_of(art: Art, sprite: map.gui.files.SpriteId, path: map.gui.files.Spo
     sheet.picture
 }
 
-fn Art.has_technique(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.has(effect, technique) }
-fn Art.effect_name(art: Art, effect: map.gui.files.EffectId) -> str { art.ways.files[effect.at.to_u64()].name.clone() }
+pub fn Art.has_technique(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.has(effect, technique) }
+pub fn Art.effect_name(art: Art, effect: map.gui.files.EffectId) -> str { art.ways.files[effect.at.to_u64()].name.clone() }
 fn Art.slots(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> u32 { art.ways.slots(effect, technique) }
 fn Art.joins(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.joins(effect, technique) }
 fn Art.variant(art: Art, effect: map.gui.files.EffectId, count: u64) -> map.gui.files.EffectId { art.ways.variant(effect, count) }
+
+/// The number of a shader file that was read. `masked` is the use with a mask over the sprite.
+pub fn Art.effect_of(art: Art, file: [u8], masked: bool) -> Option<map.gui.files.EffectId> { art.ways.find(file, masked) }
+/// The defines that a use of a shader file adds, as messages name them.
+pub fn Art.defines_of(art: Art, effect: map.gui.files.EffectId) -> Vec<str> { if art.ways.files[effect.at.to_u64()].effect is .Ok(own) { own.caller.clone() } else { [] } }
+
+/// The file of a picture.
+pub fn Art.path_of(art: Art, picture: map.gui.files.PictureId) -> Option<Vec<u8>> {
+    for key in art.read.keys_view() { if art.read.get_view(key) is .Some(own) && own.picture == picture && own.missing is .None { return .Some(key.1.clone()) } }
+    .None
+}
+
+/// The picture of a file that was read, as it is shown.
+pub fn Art.picture_named(art: Art, path: [u8]) -> Option<map.gui.files.PictureId> {
+    for from in [0u8, 1u8, 2u8] { if art.read.get_view((from, path.to_vec())) is .Some(own) && own.missing is .None { return .Some(own.picture) } }
+    .None
+}
 
 /// One of the shader files that belong to no sprite.
 pub fn Art.effect(art: Art, file: str) -> map.gui.files.EffectId fails { map.gui.files.NoEffect } {

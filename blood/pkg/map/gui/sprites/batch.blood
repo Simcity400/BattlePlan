@@ -4,61 +4,62 @@ namespace map.gui.sprites
 
 /// A stretch of one of the batch's lists.
 @derive(Copy, Eq)
-struct Run { at: u32 = 0, count: u32 = 0 }
+pub struct Run { pub at: u32 = 0, pub count: u32 = 0 }
 
-fn Run.start(run: Run) -> u64 { run.at.to_u64() }
-fn Run.end(run: Run) -> u64 { run.at.to_u64() + run.count.to_u64() }
+pub fn Run.start(run: Run) -> u64 { run.at.to_u64() }
+pub fn Run.end(run: Run) -> u64 { run.at.to_u64() + run.count.to_u64() }
 priv fn Run.moved(run: Run, by: u64) -> Run { Run { at: run.at + by.to_u32(), count: run.count } }
 fn run_from(at: u64, end: u64) -> Run { Run { at: at.to_u32(), count: (end - at).to_u32() } }
 
 /// Constants for a slot besides the first, and which of their bytes the game writes.
 @derive(Copy, Eq)
-struct Extra { slot: u32, constants: Run, known: Run }
+pub struct Extra { pub slot: u32, pub constants: Run, pub known: Run }
 
 /// A picture for a slot of a shader's pictures. None of it is there: the game binds nothing.
 @derive(Copy, Eq)
-struct Slotted { slot: u32, picture: Option<map.gui.files.PictureId> }
+pub struct Slotted { pub slot: u32, pub picture: Option<map.gui.files.PictureId> }
 
 /// One draw of the game's with a shader of its own.
 @derive(Copy, Eq)
-struct Draw {
-    effect: map.gui.files.EffectId
-    technique: map.gui.files.Technique
-    declaration: shade.Declaration
+pub struct Draw {
+    pub effect: map.gui.files.EffectId
+    pub technique: map.gui.files.Technique
+    pub declaration: shade.Declaration
     /// Whether its vertices are a strip of triangles.
-    strip: bool
+    pub strip: bool
     /// Drawn without the blending that its shader file asks for.
-    default_blend: bool = false
+    pub default_blend: bool = false
     /// Whether the pixel stage gets the constants too.
-    pixel_constants: bool
-    stride: u32
+    pub pixel_constants: bool
+    pub stride: u32
     /// How many draws the game makes of it.
-    sources: u32 = 1
-    vertices: Run
+    pub sources: u32 = 1
+    pub vertices: Run
     /// Floats. Behind `known` bytes of them they are 0, up to `visible` bytes.
-    constants: Run
-    visible: u32
-    pictures: Run
-    extras: Run = Run {}
+    pub constants: Run
+    pub visible: u32
+    pub pictures: Run
+    pub extras: Run = Run {}
     /// The element that it was made of. Two that are none stand for a picture and a chart.
-    path: map.gui.files.Spot
+    pub path: map.gui.files.Spot
     /// The size that a font's places count on, where that is not the window's.
-    viewport: Option<[i32; 2]> = .None
+    pub viewport: Option<[i32; 2]> = .None
     /// The text that is drawn onto a picture of its own first, for slot 0.
-    bake: Option<u32> = .None
+    pub bake: Option<u32> = .None
     /// The sprite that shows the text.
-    text_of: Option<map.gui.files.SpriteId> = .None
+    pub text_of: Option<map.gui.files.SpriteId> = .None
 }
 
 @derive(Copy, Eq)
-struct Bake { size: [u32; 2], draws: Run }
+pub struct Bake { pub size: [u32; 2], pub draws: Run }
 
 /// What a draw of the game covers.
 @derive(Copy, Eq)
 pub struct Exact {
     pub corners: [[f32; 2]; 4]
     pub scissor: Option<[i32; 4]>
-    draw: u32
+    /// Its place among the draws, or `NO_DRAW`.
+    pub draw: u32
 }
 
 /// How a free camera shows an icon: smaller and paler with the distance. Of two the one with the greater rank lies above.
@@ -108,13 +109,13 @@ pub fn icon_offset(icons: u32) -> u64 { icons.to_u64() * CHILD_SLOTS.to_u64() }
 
 pub struct Batch {
     pub quads: Vec<Quad> = []
-    draws: Vec<Draw> = []
-    vertices: Vec<u8> = []
-    constants: Vec<f32> = []
-    pictures: Vec<Slotted> = []
-    extras: Vec<Extra> = []
-    known: Vec<shade.ByteRange> = []
-    bakes: Vec<Bake> = []
+    pub draws: Vec<Draw> = []
+    pub vertices: Vec<u8> = []
+    pub constants: Vec<f32> = []
+    pub pictures: Vec<Slotted> = []
+    pub extras: Vec<Extra> = []
+    pub known: Vec<shade.ByteRange> = []
+    pub bakes: Vec<Bake> = []
     layer: u64 = 0
     anchor: Option<IconAnchor> = .None
     /// An anchor for one element.
@@ -216,7 +217,7 @@ pub fn Batch.append(mut batch: Batch, other: Batch) {
 }
 
 /// A sprite that only marks a place.
-const NO_DRAW: u32 = 0xffff_ffff
+pub const NO_DRAW: u32 = 0xffff_ffff
 
 priv fn Batch.take_draw(mut batch: Batch, other: Batch, draw: Draw) -> Draw {
     let own = draw

@@ -1,0 +1,394 @@
+/// Reads the parts of the Rust side into a layout, and writes the draws that become of them.
+namespace parity_m12
+
+/// The names of the elements that parts were made of, by their places.
+struct Names { paths: Vec<Vec<u8>> }
+fn Names.spot(mut names: Names, path: Vec<u8>) -> map.gui.files.Spot {
+    let at = std.slice.find_index(names.paths, { own => own == path }) ?? names.paths.len()
+    if at == names.paths.len() { names.paths.push(path.clone()) }
+    map.gui.files.Spot { window: 0, at: at.to_u32() }
+}
+
+fn picture_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.PictureId fails { Broken } {
+    let raw = words.next()
+    if raw == ['-'] { return map.gui.files.PictureId.NONE }
+    if raw == ['#'] { return map.gui.files.PictureId.WHITE }
+    let own = Words { line: raw, at: 0 }
+    let path = own.name()
+    art.picture_named(path) ?? fail Broken { why: "no picture ${std.text.from_utf8_lossy(path)}" }
+}
+priv fn sprite_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.SpriteId fails { Broken } {
+    let name = words.name()
+    art.find(name) ?? fail Broken { why: "no sprite ${std.text.from_utf8_lossy(name)}" }
+}
+priv fn geometry_in(mut words: Words) -> map.gui.files.Geometry {
+    let rect = words.four()
+    let rotation = words.f()
+    let pivot = words.two()
+    let local = words.four()
+    map.gui.files.Geometry { rect, rotation, pivot, local }
+}
+priv fn source_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.InlineSource fails { Broken } { if words.is("s") { .Sprite(sprite_in(mut words, art)?) } else { .Picture(picture_in(mut words, art)?) } }
+priv fn viewport_in(mut words: Words) -> Option<[i32; 2]> {
+    if !words.is("v") { return .None }
+    let width = words.i()
+    let height = words.i()
+    .Some([width, height])
+}
+priv fn technique_in(name: str) -> map.gui.files.Technique fails { Broken } {
+    for own in [map.gui.files.Technique.Up, map.gui.files.Technique.Down, map.gui.files.Technique.Over, map.gui.files.Technique.Disable, map.gui.files.Technique.Text, map.gui.files.Technique.TextUp, map.gui.files.Technique.TextDown, map.gui.files.Technique.TextOver, map.gui.files.Technique.TextDisable, map.gui.files.Technique.Color, map.gui.files.Technique.Texture, map.gui.files.Technique.CircularProgressBar, map.gui.files.Technique.LineChart] { if own.name() == name { return own } }
+    fail Broken { why: "no technique $name" }
+}
+priv fn shading_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.Shading fails { Broken } {
+    let file = words.name()
+    let effect: Option<map.gui.files.EffectId> = .None
+    let technique: map.gui.files.Technique = .Up
+    if file != ['-'] {
+        let masked = std.text.from_utf8_lossy(words.name()) == "MASKING"
+        technique = technique_in(words.text())?
+        effect = art.effect_of(file, masked)
+        if effect is .None { fail Broken { why: "no effect ${std.text.from_utf8_lossy(file)}" } }
+    }
+    let since = words.f()
+    let animation = words.f()
+    let time = words.f()
+    let clocked = words.b()
+    map.gui.files.Shading { effect, technique, since, animation, time, clocked }
+}
+priv fn span(from: u64, to: u64) -> map.gui.files.Span { map.gui.files.Span { from: from.to_u32(), to: to.to_u32() } }
+
+priv fn letters_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.files.Layout) -> map.gui.files.Span fails { Broken } {
+    let from = layout.letters.len()
+    for _ in 0..words.u() {
+        let letter = words.u().to_u32()
+        let at = words.two()
+        let color = words.four()
+        let picture = picture_in(mut words, art)?
+        let width = words.i()
+        let height = words.i()
+        let uv = words.four()
+        layout.letters.push(map.gui.files.Letter { letter, at, color, picture, size: [width, height], uv })
+    }
+    span(from, layout.letters.len())
+}
+priv fn tiles_in(mut words: Words, mut layout: map.gui.files.Layout) -> map.gui.files.Span {
+    let from = layout.tiles.len()
+    for _ in 0..words.u() {
+        let rect = words.four()
+        let uv = words.four()
+        layout.tiles.push(map.gui.files.Tile { rect, uv })
+    }
+    span(from, layout.tiles.len())
+}
+priv fn bake_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.files.Layout) -> u32 fails { Broken } {
+    let width = words.i()
+    let height = words.i()
+    let background: Option<map.gui.files.InlineSource> = .None
+    let tiles = span(0, 0)
+    if words.is("b") {
+        background = .Some(source_in(mut words, art)?)
+        tiles = tiles_in(mut words, mut layout)
+    }
+    let letters = letters_in(mut words, art, mut layout)?
+    let border_color = words.u().to_u32()
+    let first = layout.inlined.len()
+    for _ in 0..words.u() {
+        let source = source_in(mut words, art)?
+        let rect = words.four()
+        let uv = words.four()
+        layout.inlined.push(map.gui.files.Inlined { source, rect, uv })
+    }
+    let begin = layout.ends.len()
+    for _ in 0..words.u() {
+        let letter_end = words.u().to_u32()
+        let inline_end = words.u().to_u32()
+        layout.ends.push([letter_end, inline_end])
+    }
+    let shading = shading_in(mut words, art)?
+    layout.bakes.push(map.gui.files.TextBake { size: [width, height], background, tiles, letters, border_color, inlined: span(first, layout.inlined.len()), ends: span(begin, layout.ends.len()), shading })
+    (layout.bakes.len() - 1).to_u32()
+}
+
+/// The kind of a part, and the scale of its letters, which only a moved copy has.
+priv fn kind_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.files.Layout, mut technique: map.gui.files.Technique) -> map.gui.files.PartKind fails { Broken } {
+    let kind = words.text()
+    match kind {
+        "Sprite" => {
+            let sprite = sprite_in(mut words, art)?
+            let geometry = geometry_in(mut words)
+            let uv = words.four()
+            let offsets = words.four()
+            let masked = words.b()
+            .Sprite { sprite, geometry, uv, offsets, masked }
+        }
+        "Tiles" => {
+            let sprite = sprite_in(mut words, art)?
+            let tiles = tiles_in(mut words, mut layout)
+            let native_origin = words.two()
+            let cornered = words.b()
+            .Tiles { sprite, tiles, native_origin, cornered }
+        }
+        "MaskedFlag" => {
+            let sprite = sprite_in(mut words, art)?
+            let flag = picture_in(mut words, art)?
+            let flag_coords = words.four()
+            let rect = words.four()
+            let native_origin = words.two()
+            .MaskedFlag { sprite, flag, flag_coords, rect, native_origin }
+        }
+        "Cell" => {
+            let picture = picture_in(mut words, art)?
+            let masking: Option<map.gui.files.SpriteId> = if words.is("m") { .Some(sprite_in(mut words, art)?) } else { .None }
+            let uv = words.four()
+            let geometry = geometry_in(mut words)
+            .Cell { picture, masking, uv, geometry }
+        }
+        "Progress" => {
+            let sprite = sprite_in(mut words, art)?
+            let geometry = geometry_in(mut words)
+            let one = words.four()
+            let two = words.four()
+            let state = words.f()
+            let first = words.four()
+            let second = words.four()
+            let textured = words.b()
+            .Progress { sprite, geometry, uv: [[one[0], one[1]], [one[2], one[3]], [two[0], two[1]], [two[2], two[3]]], state, colors: [first, second], textured }
+        }
+        "Inline" => {
+            let source = source_in(mut words, art)?
+            let rect = words.four()
+            let uv = words.four()
+            let modulate = words.four()
+            let projection = words.two()
+            let font_viewport = viewport_in(mut words)
+            .Inline { source, rect, uv, modulate, projection, font_viewport }
+        }
+        "Fan" => {
+            let sprite = sprite_in(mut words, art)?
+            let centre = words.two()
+            let radius = words.two()
+            let rotation = words.f()
+            let first = words.i()
+            let second = words.i()
+            .Fan { sprite, centre, radius, rotation, weights: [first, second] }
+        }
+        "Animated" => {
+            let sprite = sprite_in(mut words, art)?
+            let geometry = geometry_in(mut words)
+            let uv = words.four()
+            let offsets = words.four()
+            technique = technique_in(words.text())?
+            let masked = words.b()
+            let from = layout.animations.len()
+            for _ in 0..words.u() {
+                let mask = picture_in(mut words, art)?
+                let picture = picture_in(mut words, art)?
+                let constants: [[f32; 4]; 5] = [[0.0, 0.0, 0.0, 0.0]; 5]
+                for at in 0u64..5 { constants[at] = words.four() }
+                let typed = words.b()
+                layout.animations.push(map.gui.files.AnimationDraw { mask, picture, constants, typed })
+            }
+            .Animated { sprite, geometry, uv, offsets, records: span(from, layout.animations.len()), masked }
+        }
+        "TextSprite" => {
+            let sprite = sprite_in(mut words, art)?
+            let bake = bake_in(mut words, art, mut layout)?
+            let geometry = geometry_in(mut words)
+            let uv = words.four()
+            let offsets = words.four()
+            .TextSprite { sprite, bake, geometry, uv, offsets }
+        }
+        "Text" => {
+            let font = words.name()
+            let letters = letters_in(mut words, art, mut layout)?
+            let _ = words.f()
+            let modulate = words.four()
+            let border_color = words.u().to_u32()
+            let projection = words.two()
+            let font_viewport = viewport_in(mut words)
+            .Text { font: art.find_font(font) ?? map.gui.files.FontId { at: 0 }, letters, modulate, border_color, projection, font_viewport }
+        }
+        _ => fail Broken { why: "a part of the kind $kind" }
+    }
+}
+
+/// Adds the part of a line behind the word `part`.
+fn part_in(mut words: Words, art: map.gui.sprites.Art, mut names: Names, mut layout: map.gui.files.Layout) fails { Broken } {
+    let path = names.spot(words.name())
+    let clip: Option<[i32; 4]> = .None
+    if words.is("c") {
+        let left = words.i()
+        let top = words.i()
+        let right = words.i()
+        let bottom = words.i()
+        clip = .Some([left, top, right, bottom])
+    }
+    let color = words.four()
+    let shading = shading_in(mut words, art)?
+    let technique = shading.technique
+    let kind = kind_in(mut words, art, mut layout, mut technique)?
+    let moved: Option<(f32, [f32; 2])> = .None
+    if words.is("n") {
+        // The part as the window laid it, and what moved it since.
+        let scale = words.f()
+        let offset = words.two()
+        kind = kind_in(mut words, art, mut layout, mut technique)?
+        moved = .Some((scale, offset))
+    }
+    map.gui.sprites.put_part(mut layout, map.gui.sprites.GivenPart { path, kind, clip, color, shading: map.gui.files.Shading { technique, ..shading }, moved })
+}
+
+/// Writes draws down as reference/tell.rs does.
+@derive(Copy)
+struct Teller { art: view map.gui.sprites.Art, names: view Names, batch: view map.gui.sprites.Batch }
+
+fn Teller.picture(teller: Teller, mut line: Line, picture: map.gui.files.PictureId) {
+    if picture == map.gui.files.PictureId.NONE { line.raw("-") } else if picture == map.gui.files.PictureId.WHITE { line.raw("#") } else if teller.art.path_of(picture) is .Some(path) { line.w(path) } else { line.raw("@${picture.at}") }
+}
+fn Teller.viewport(teller: Teller, mut line: Line, own: Option<[i32; 2]>) {
+    if own is .Some(size) {
+        line.raw("v")
+        line.i(size)
+    } else { line.raw("-") }
+}
+priv fn Teller.draw(teller: Teller, mut line: Line, own: map.gui.sprites.Draw) {
+    let batch: view map.gui.sprites.Batch = teller.batch
+    let path = teller.names.paths[own.path.at.to_u64()].clone()
+    if own.text_of is .Some(sprite) {
+        path.push_bytes(" / text sprite ")
+        path.push_bytes(std.bytes.of_str(std.text.from_utf8_lossy(teller.art.name(sprite))))
+    }
+    line.w(path)
+    line.s(teller.art.effect_name(own.effect))
+    line.s(std.text.join(teller.art.defines_of(own.effect), ","))
+    line.s(own.technique.name())
+    line.raw(own.declaration.name())
+    line.n(own.stride.to_u64())
+    line.hex(batch.vertices.view_of()[own.vertices.start()..own.vertices.end()])
+    line.n(own.sources.to_u64())
+    line.n((own.visible / 4).to_u64())
+    line.f(batch.constants.view_of()[own.constants.start()..own.constants.end()])
+    for _ in own.constants.count..own.visible / 4 { line.f([0.0f32]) }
+    line.n((own.constants.count * 4).to_u64())
+    line.b(own.pixel_constants)
+    line.n(own.pictures.count.to_u64())
+    for slot in batch.pictures.view_of()[own.pictures.start()..own.pictures.end()] {
+        line.n(slot.slot.to_u64())
+        if slot.picture is .Some(picture) { teller.picture(mut line, picture) } else { line.raw("null") }
+    }
+    line.n(own.extras.count.to_u64())
+    for extra in batch.extras.view_of()[own.extras.start()..own.extras.end()] {
+        line.n(extra.slot.to_u64())
+        line.n(extra.constants.count.to_u64())
+        line.f(batch.constants.view_of()[extra.constants.start()..extra.constants.end()])
+        line.n(extra.known.count.to_u64())
+        for range in batch.known.view_of()[extra.known.start()..extra.known.end()] {
+            line.n(range.start.to_u64())
+            line.n(range.end.to_u64())
+        }
+    }
+    teller.viewport(mut line, own.viewport)
+    line.raw(if own.strip { "TriangleStrip" } else { "TriangleList" })
+    line.b(own.default_blend)
+    if own.bake is .Some(at) {
+        let bake = batch.bakes[at.to_u64()]
+        line.raw("bake")
+        line.n(bake.size[0].to_u64())
+        line.n(bake.size[1].to_u64())
+        line.n(bake.draws.count.to_u64())
+        for one in batch.draws.view_of()[bake.draws.start()..bake.draws.end()] { teller.draw(mut line, one) }
+    } else { line.raw("-") }
+}
+fn Teller.quad(teller: Teller, own: map.gui.sprites.Quad) -> str {
+    let line = Line.new("quad")
+    teller.picture(mut line, own.picture)
+    line.f(own.rect)
+    line.f(own.uv)
+    line.f(own.color)
+    if own.rotation is .Some(value) { line.f([value]) } else { line.raw("-") }
+    line.n(own.layer)
+    line.f([own.shade])
+    if own.anchor is .Some(anchor) {
+        line.raw("a")
+        line.f(anchor.world)
+        line.f([anchor.cutoff])
+        line.raw(family_name(anchor.family))
+    } else { line.raw("-") }
+    if own.present is .Some(present) {
+        line.raw("p")
+        line.f(present.pivot)
+        line.f([present.scale, present.alpha])
+        line.n(present.rank.to_u64())
+    } else { line.raw("-") }
+    if own.exact is .Some(exact) {
+        line.raw("e")
+        for corner in exact.corners { line.f(corner) }
+        if exact.scissor is .Some(clip) {
+            line.raw("c")
+            line.i(clip)
+        } else { line.raw("-") }
+        if exact.draw == map.gui.sprites.NO_DRAW { line.raw("none") } else { teller.draw(mut line, teller.batch.draws[exact.draw.to_u64()]) }
+    } else { line.raw("-") }
+    line.done()
+}
+fn family_name(family: map.gui.sprites.IconFamily) -> str {
+    match family { .Pins => "Pins", .Bases => "Bases", .Raids => "Raids", .Labels => "Labels", .Columns => "Columns", .Combats => "Combats", .Missions => "Missions", .Occupation => "Occupation", .Intel => "Intel", .Resources => "Resources", .AdjacencyRules => "AdjacencyRules" }
+}
+
+/// Everything that a line names.
+fn wanted_in(line: str, mut wanted: map.gui.sprites.Wanted) {
+    let words = std.text.from_utf8_lossy(std.bytes.of_str(line)).split(" ")
+    let at: u64 = 0
+    while at + 1 < words.len() {
+        let next = Words { line: std.bytes.of_str(words[at + 1]), at: 0 }
+        match words[at] {
+            "Sprite" | "Tiles" | "MaskedFlag" | "Progress" | "Fan" | "Animated" | "TextSprite" | "s" | "m" => { let _ = wanted.sprites.insert(next.name()) }
+            "Text" => { let _ = wanted.fonts.insert(next.name()) }
+            _ => ()
+        }
+        at += 1
+    }
+}
+
+/// Every window's parts, painted into a batch of their own.
+fn quads(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure, Broken } {
+    let wanted = map.gui.sprites.Wanted.nothing()
+    for line in lines { if std.text.starts_with(line, "part ") { wanted_in(line, mut wanted) } }
+    let art = map.gui.sprites.Art.begin(given)
+    art.take(art.read(given, wanted, true)?)
+    for line in art.warnings { std.sys.Stdio.eprintln(line) }
+    let names = Names { paths: [] }
+    let layout = map.gui.files.Layout.new()
+    let batch = map.gui.sprites.Batch.new()
+    let origin: [i32; 2] = [0, 0]
+    for line in lines {
+        let words = Words.of(line)
+        match words.text() {
+            "window" => {
+                out.push(line.clone())
+                let _ = words.name()
+                let x = words.i()
+                let y = words.i()
+                origin = [x, y]
+                layout.clear()
+                names.paths.clear()
+            }
+            "part" => {
+                out.push(line.clone())
+                part_in(mut words, art, mut names, mut layout) catch { Broken { why } => out.push("broken ${word(std.bytes.of_str(why))}") }
+            }
+            "drawn" => {
+                out.push(line.clone())
+                batch.clear()
+                batch.at_layer(map.gui.sprites.layer(3, 7, 2))
+                for part in layout.parts {
+                    map.gui.sprites.emit(layout, part, origin, art, mut batch) catch { map.gui.sprites.Lacking { path, kind, detail } => out.push("refused ${word(std.bytes.of_str("${std.text.from_utf8_lossy(names.paths[path.at.to_u64()])} (${kind.name()}): $detail"))}") }
+                }
+                let teller = Teller { art, names, batch }
+                for quad in batch.quads { out.push(teller.quad(quad)) }
+                out.push("bounds ${if batch.bounds() is .Some(own) { "Some([${own[0]}, ${own[1]}, ${own[2]}, ${own[3]}])" } else { "None" }}")
+            }
+            _ => ()
+        }
+    }
+}

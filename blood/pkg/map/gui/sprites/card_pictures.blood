@@ -13,6 +13,7 @@ struct Stack {
     view_: wgpu.TextureView
     /// What the view gives.
     format: wgpu.TextureFormat
+    mips: u32
     layers: u32
     /// How many of them still hold a picture that somebody knows.
     used: u32
@@ -41,6 +42,13 @@ fn CardPictures.place(pictures: CardPictures, picture: map.gui.files.PictureId) 
 }
 
 fn CardPictures.stack(pictures: CardPictures, place: Place) -> Option<Stack> { pictures.stacks[place.stack.to_u64()] }
+
+/// The stack of a picture, or that of the picture of nothing, which is always there.
+fn CardPictures.shown_stack(pictures: CardPictures, place: Place) -> Stack {
+    if pictures.stack(place) is .Some(own) { return own }
+    assert place != pictures.fixed[0]
+    pictures.shown_stack(pictures.fixed[0])
+}
 
 /// Which pictures can lie in one texture.
 @derive(Copy, Eq)
@@ -128,7 +136,7 @@ priv fn NewPictures.put_stack(mut pictures: NewPictures, card: wgpu.Card, mut up
         if shape.unpacks { uploads.unpack(card, texture, layer.to_u32(), picture, map.base.format_of(picture.format, .Linear)?)? } else { uploads.fill(card, texture, layer.to_u32(), picture, shape.format)? }
         pictures.places[members[layer]] = Place { stack: pictures.stacks.len().to_u32(), layer: layer.to_u32() }
     }
-    pictures.stacks.push(Stack { texture, view_, format: shape.format, layers, used: layers, bytes: shape.bytes() * layers.to_u64() })
+    pictures.stacks.push(Stack { texture, view_, format: shape.format, mips: shape.mips, layers, used: layers, bytes: shape.bytes() * layers.to_u64() })
 }
 
 priv fn one_texel(value: u8) -> content.image.Texture { content.image.Texture { format: .Rgba8, width: 1, height: 1, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [value, value, value, value] }]] } }

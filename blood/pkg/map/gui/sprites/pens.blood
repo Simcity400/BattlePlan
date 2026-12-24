@@ -1,0 +1,155 @@
+/// The pipelines that sprites are drawn with. There is one for every way of a shader file and each thing that is drawn on, made before the
+/// first picture needs it.
+namespace map.gui.sprites
+
+/// What a draw goes onto, which decides how it covers what is there.
+@derive(Copy, Eq)
+enum Onto {
+    /// The screen, which stays solid.
+    Frame
+    /// A picture that is laid over the screen later, so its own opacity has to be right.
+    Layer
+    /// The picture of a text.
+    Text
+    /// The same, for what lies behind the letters: it replaces what is there.
+    Ground
+}
+const ONTOS: u64 = 4
+fn Onto.at(onto: Onto) -> u64 { match onto { .Frame => 0, .Layer => 1, .Text => 2, .Ground => 3 } }
+const TEXT_FORMAT: wgpu.TextureFormat = .Bgra8Unorm
+
+priv const OVER: wgpu.BlendPart = wgpu.BlendPart { operation: .Add, source: .One, destination: .OneMinusSrcAlpha }
+priv const REPLACE: wgpu.BlendPart = wgpu.BlendPart { operation: .Add, source: .One, destination: .Zero }
+priv const SOURCE_OVER: wgpu.BlendPart = wgpu.BlendPart { operation: .Add, source: .SrcAlpha, destination: .OneMinusSrcAlpha }
+priv const COLOR_MASK: u64 = 7
+
+/// How a draw blends, and which channels it writes. A technique that the file lacks (`bare`) blends as the game's default does: not at all.
+fn blend_onto(state: shade.State, onto: Onto, bare: bool) -> (Option<wgpu.Blend>, u64) {
+    let (blend, mask): (Option<wgpu.Blend>, u64) = if bare || onto == .Ground { (.None, wgpu.WRITE_ALL) } else { (state.blend, state.mask) }
+    match onto {
+        .Frame => {
+            let own = blend ?? wgpu.Blend { color: REPLACE, alpha: REPLACE }
+            (.Some(wgpu.Blend { color: own.color, alpha: OVER }), mask)
+        }
+        .Layer => (if blend is .Some(own) { .Some(wgpu.Blend { color: own.color, alpha: OVER }) } else { .None }, wgpu.WRITE_ALL)
+        .Text | .Ground => (blend, mask)
+    }
+}
+
+/// Why a draw cannot go onto a layer: blending it later would give other colours.
+fn why_not_layered(state: shade.State, bare: bool) -> Option<str> {
+    let (blend, mask): (Option<wgpu.Blend>, u64) = if bare { (.None, wgpu.WRITE_ALL) } else { (state.blend, state.mask) }
+    let .Some(own) = blend else { return .Some("it draws without blending, which a composited image cannot reproduce") }
+    if own.color != SOURCE_OVER { return .Some("it blends colour as BlendComponent { src_factor: ${factor_name(own.color.source)}, dst_factor: ${factor_name(own.color.destination)}, operation: ${operation_name(own.color.operation)} }, which a composited image cannot reproduce") }
+    if mask & COLOR_MASK != COLOR_MASK { return .Some("it writes only ${mask_name(mask)} of its colour, which a composited image cannot keep") }
+    .None
+}
+priv fn factor_name(factor: wgpu.BlendFactor) -> str {
+    match factor {
+        .Zero => "Zero", .One => "One", .Src => "Src", .OneMinusSrc => "OneMinusSrc", .SrcAlpha => "SrcAlpha", .OneMinusSrcAlpha => "OneMinusSrcAlpha", .Dst => "Dst", .OneMinusDst => "OneMinusDst"
+        .DstAlpha => "DstAlpha", .OneMinusDstAlpha => "OneMinusDstAlpha", .SrcAlphaSaturated => "SrcAlphaSaturated", .Constant => "Constant", .OneMinusConstant => "OneMinusConstant", _ => "Src1"
+    }
+}
+priv fn operation_name(operation: wgpu.BlendOperation) -> str { match operation { .Add => "Add", .Subtract => "Subtract", .ReverseSubtract => "ReverseSubtract", .Min => "Min", .Max => "Max", .Undefined => "Undefined" } }
+priv fn mask_name(mask: u64) -> str {
+    let names: Vec<str> = []
+    for (bit, name) in [(1u64, "RED"), (2u64, "GREEN"), (4u64, "BLUE"), (8u64, "ALPHA")] { if mask & bit != 0 { names.push(name.clone()) } }
+    "ColorWrites(${std.text.join(names, " | ")})"
+}
+
+/// One pipeline, or why there is none.
+struct Pen {
+    way: u32
+    onto: Onto
+    bare: bool
+    made: Result<shade.Pass, str>
+    /// Many sprites go into one draw.
+    joins: bool
+    /// Drawn as a strip, by a pipeline that joins nothing.
+    strip: bool
+    /// The buffer of rows for each of the pass's constant blocks.
+    areas: Vec<u32>
+    /// Equal for pens that take the same bind groups of pictures.
+    shelf: u32
+    /// The constants of this pen, bound to the buffers of the state `bound`.
+    constants: Option<wgpu.BindGroup> = .None
+    bound: u64 = 0
+}
+
+/// Pipelines, buffers of rows and the pictures bound for them.
+struct Pens {
+    format: wgpu.TextureFormat
+    all: Vec<Pen> = []
+    /// By way and what is drawn on, for lists: a place in `all`, or none yet.
+    places: Vec<Option<u32>> = []
+    /// The bytes from one row to the next in each area of constants.
+    strides: Vec<u32> = []
+    /// What the group of pictures of a shelf looks like: place, kind and whether it is filtered.
+    shelves: Vec<Vec<shade.PassTexture>> = []
+}
+
+/// Makes the pipelines for ways that came since the last time. Letters are drawn onto pictures of texts as well.
+fn Pens.follow(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, art: Art) needs { wgpu.Gpu, sys.maths.C } {
+    let from = pens.places.len() / ONTOS
+    for way in from..art.ways.all.len() {
+        for _ in 0..ONTOS { pens.places.push(.None) }
+        for onto in [Onto.Frame, Onto.Layer] { let _ = pens.pen(card, passes, art, way.to_u32(), onto, false, false) }
+        if std.text.ends_with(art.ways.all[way].label, ":Text") { for onto in [Onto.Text, Onto.Ground] { let _ = pens.pen(card, passes, art, way.to_u32(), onto, false, false) } }
+    }
+}
+
+/// The place of a pen, made now if nobody asked for it before. A strip only has one of its own when its shader cannot join strips.
+fn Pens.pen(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, art: Art, way: u32, onto: Onto, bare: bool, strip: bool) -> u32 needs { wgpu.Gpu, sys.maths.C } {
+    let slot = way.to_u64() * ONTOS + onto.at()
+    let own: view Way = art.ways.all[way.to_u64()]
+    let alone_strip = strip && (match own.made { .Ok(drawable) => drawable.view().alone_as_strip is .Some(_), .Err(_) => false })
+    if !bare && !alone_strip && slot < pens.places.len() && pens.places[slot] is .Some(at) { return at }
+    if bare || alone_strip { if std.slice.find_index(pens.all, { pen => pen.way == way && pen.onto == onto && pen.bare == bare && pen.strip == alone_strip }) is .Some(at) { return at.to_u32() } }
+    let pen = pens.make(card, passes, own, way, onto, bare, alone_strip)
+    pens.all.push(pen)
+    let at = (pens.all.len() - 1).to_u32()
+    if !bare && !alone_strip && slot < pens.places.len() { pens.places[slot] = .Some(at) }
+    at
+}
+
+priv fn Pens.make(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, own: Way, way: u32, onto: Onto, bare: bool, strip: bool) -> Pen needs { wgpu.Gpu, sys.maths.C } {
+    let out = Pen { way, onto, bare, made: .Err(""), joins: false, strip, areas: [], shelf: 0 }
+    let .Ok(held) = own.made else {
+        if own.made is .Err(why) { out.made = .Err(why.clone()) }
+        return out
+    }
+    let drawable: view Drawable = held.view()
+    let (blend, mask) = blend_onto(drawable.state, onto, bare)
+    let format = if onto is .Text | .Ground { TEXT_FORMAT } else { pens.format }
+    let ask = shade.PassAsk { streams: [drawable.compiled.vertex.facts.packed_stream()], targets: [wgpu.ColorTarget { format, blend, mask }], sprites: drawable.alone is .None && !strip, topology: if strip { .TriangleStrip } else { .TriangleList } }
+    let made = try passes.pass(card, drawable.compiled, drawable.state, ask)
+    if made is .Err(_) && ask.sprites {
+        // Its draws can't be joined after all, which is no fault of the shader.
+        ask.sprites = false
+        made = try passes.pass(card, drawable.compiled, drawable.state, ask)
+    }
+    match move made {
+        .Err(fault) => { out.made = .Err(fault.why) }
+        .Ok(pass) => {
+            out.joins = ask.sprites
+            for block in pass.blocks { out.areas.push(if out.joins { pens.area(block.stride ?? block.size) } else { 0 }) }
+            out.shelf = pens.shelf(pass.textures)
+            out.made = .Ok(pass)
+        }
+    }
+    out
+}
+
+priv fn Pens.area(mut pens: Pens, stride: u32) -> u32 {
+    if std.slice.find_index(pens.strides, { own => own == stride }) is .Some(at) { return at.to_u32() }
+    pens.strides.push(stride)
+    (pens.strides.len() - 1).to_u32()
+}
+priv fn Pens.shelf(mut pens: Pens, textures: Vec<shade.PassTexture>) -> u32 {
+    if std.slice.find_index(pens.shelves, { own => own == textures }) is .Some(at) { return at.to_u32() }
+    pens.shelves.push(textures.clone())
+    (pens.shelves.len() - 1).to_u32()
+}
+
+/// Gives back the groups. The pipelines belong to `shade.Passes`.
+fn Pens.release(pens: Pens) needs { wgpu.Gpu } { for pen in pens.all { if pen.constants is .Some(group) { group.release() } } }

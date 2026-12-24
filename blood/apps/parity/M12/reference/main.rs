@@ -60,6 +60,8 @@ impl Read {
     pub fn load(&self, assets: &Assets) -> io::Result<(GuiResources, Vec<GuiSource>)> {
         let (mut gui, mut images) = (self.gui(), Vec::new());
         gui.load(&self.layers, assets, &mut images)?;
+        // Letters are joined only once their shader is known.
+        for effect in gui.effects() { effect.warm() }
         Ok((gui, images))
     }
     pub fn assets<'a>(&'a self, gui: &'a GuiResources) -> GuiAssets<'a> {

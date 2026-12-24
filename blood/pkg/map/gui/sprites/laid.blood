@@ -1,0 +1,18 @@
+/// Parts that somebody else laid out, for windows that are no window of the files and for comparisons.
+namespace map.gui.sprites
+
+/// One part as it lies in its window, and what moved it since: a scale and an offset.
+pub struct GivenPart {
+    pub path: map.gui.files.Spot
+    pub kind: map.gui.files.PartKind
+    pub clip: Option<[i32; 4]>
+    pub color: [f32; 4]
+    pub shading: map.gui.files.Shading
+    pub moved: Option<(f32, [f32; 2])>
+}
+
+/// Adds a part to a layout. What its kind names in the layout's lists has to be there.
+pub fn put_part(mut layout: map.gui.files.Layout, part: GivenPart) {
+    layout.parts.push(map.gui.files.Part { path: part.path, child: .None, background: .None, kind: part.kind, clip: part.clip, color: part.color, shading: part.shading, moved: map.gui.files.NOTHING })
+    if part.moved is .Some(own) { layout.move_from(layout.parts.len() - 1, false, own.0, own.1) }
+}

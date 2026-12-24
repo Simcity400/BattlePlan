@@ -1,0 +1,188 @@
+/// What is loaded for a name, line by line as reference/main.rs writes it.
+namespace parity_m12
+
+priv fn kind_words(mut line: Line, kind: map.gui.files.SpriteKind) {
+    match kind {
+        .Plain => line.s("Plain")
+        .Resizeable => line.s("Resizeable")
+        .Progress { size, steps, colors, horizontal, textured } => {
+            line.s("Progress")
+            line.i(size)
+            line.i([steps])
+            line.f(colors[0])
+            line.f(colors[1])
+            line.b(horizontal)
+            line.b(textured)
+        }
+        .CorneredTile { size, border, tiling_center, looping, rate } => {
+            line.s("CorneredTile")
+            line.i(size)
+            line.i(border)
+            line.b(tiling_center)
+            line.b(looping)
+            line.f([rate ?? -1.0f32])
+        }
+        .Tile { size } => {
+            line.s("Tile")
+            line.i(size)
+        }
+        .LineChart { size } => {
+            line.s("LineChart")
+            line.i(size)
+        }
+        .FrameAnimated { seconds_per_frame, looping, play_on_show, pause } => {
+            line.s("FrameAnimated")
+            line.f([seconds_per_frame, pause])
+            line.b(looping)
+            line.b(play_on_show)
+        }
+        .MaskedShield { mask, small } => {
+            line.s("MaskedShield")
+            line.i(mask)
+            line.b(small)
+        }
+        .PieChart { size } => {
+            line.s("PieChart")
+            line.i([size ?? -1])
+        }
+        .CircularProgress { size, rotation, amount } => {
+            line.s("CircularProgress")
+            line.i([size])
+            line.f([rotation, amount])
+        }
+        .Text { textured } => {
+            line.s("Text")
+            line.b(textured)
+        }
+    }
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let line = Line.new("")
+    line.hex(bytes)
+    std.text.trim_start(line.done())
+}
+
+fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
+    let wanted = map.gui.sprites.Wanted.nothing()
+    for line in lines {
+        let words = Words.of(line)
+        match words.text() {
+            "sprite" => { let _ = wanted.sprites.insert(words.name()) }
+            "font" => { let _ = wanted.fonts.insert(words.name()) }
+            "texture" => { let _ = wanted.textures.insert(words.name()) }
+            _ => ()
+        }
+    }
+    let art = map.gui.sprites.Art.begin(given)
+    art.take(art.read(given, wanted, true)?)
+    let names = Names { paths: [] }
+    let batch = map.gui.sprites.Batch.new()
+    let teller = Teller { art, names, batch }
+    for asked in lines {
+        let words = Words.of(asked)
+        let what = words.text()
+        if what == "sprite" {
+            let name = words.name()
+            let line = Line.new("sprite")
+            line.w(name)
+            let found = art.find(name)
+            let shown: Option<view map.gui.files.SpriteInfo> = if found is .Some(id) { art.sprite(id) } else { .None }
+            if shown is .Some(own) && found is .Some(id) {
+                line.i(own.texture)
+                line.i([own.frames])
+                line.b(own.vertical)
+                line.b(own.masked)
+                line.b(own.animated)
+                kind_words(mut line, own.kind)
+                line.f(own.anchor)
+                match own.effect {
+                    .Ok(effect) => {
+                        line.raw("e")
+                        line.s(art.effect_name(effect))
+                        line.raw("1")
+                    }
+                    .Err(why) => if why == map.gui.sprites.NO_EFFECT { line.raw("e % 0") } else {
+                        line.raw("f")
+                        line.s(why)
+                    }
+                }
+                line.raw(match own.hit { .Frame => "Frame", .Through => "Through", .Alpha => "Alpha" })
+                if own.missing is .Some(why) {
+                    line.raw("m")
+                    line.s(why)
+                } else { line.raw("-") }
+                line.n(own.refusals.len())
+                for refused in own.refusals {
+                    line.s(refused.0.name())
+                    line.s(refused.1)
+                }
+                if art.alpha(id) is .Some(mask) {
+                    line.i([mask.width])
+                    line.raw(hex_of(std.crypto.sha256(mask.transparent)))
+                } else { line.raw("-") }
+                for sheet in [art.sheet(id), art.second(id), art.masking(id)] {
+                    if sheet is .Some(held) {
+                        teller.picture(mut line, held.picture)
+                        line.n(held.frames.to_u64())
+                        line.n(held.size[0].to_u64())
+                        line.n(held.size[1].to_u64())
+                    } else { line.raw("-") }
+                }
+                for record in art.animations(id) {
+                    teller.picture(mut line, record.mask)
+                    teller.picture(mut line, record.picture)
+                    line.i(record.size)
+                }
+            } else { line.raw("none") }
+            out.push(line.done())
+        } else if what == "font" {
+            let name = words.name()
+            let line = Line.new("font")
+            line.w(name)
+            if art.find_font(name) is .Some(id) {
+                let font = art.font(id)
+                line.w(font.name)
+                line.i([told_before(asked, 4), font.line_height, told_before(asked, 6)])
+                for page in font.pages {
+                    if page.missing is .None {
+                        teller.picture(mut line, page.picture)
+                        line.i(page.size)
+                    } else { line.raw("-") }
+                }
+                line.n(font.refusals.len())
+                for refused in font.refusals {
+                    line.s(refused.0.name())
+                    line.s(refused.1)
+                }
+                for letter in [0x41u32, 0x17au32, 0x20acu32, 0x4e00u32] {
+                    if font.own(letter) is .Some(glyph) {
+                        let quad = font.quad(glyph)
+                        line.i(quad.size)
+                        line.f(quad.uv)
+                        if quad.picture == map.gui.files.PictureId.NONE && font.pages[glyph.page.to_u64()].missing is .Some(page) { line.w(page) } else { line.raw("-") }
+                    } else { line.raw("none") }
+                }
+            }
+            out.push(line.done())
+        } else if what == "texture" {
+            let name = words.name()
+            let told = match art.texture_file(name) {
+                .Some(.Loaded(own)) => "[${own.size[0]}, ${own.size[1]}]"
+                .Some(.Failed(why)) => "failed ${word(std.bytes.of_str(why))}"
+                .Some(.Refused(kind, why)) => "${kind.name()} ${word(std.bytes.of_str(why))}"
+                .None => "none"
+            }
+            out.push("texture ${word(name)} $told")
+        }
+    }
+    art.missing().for_each { key, why => out.push("missing ${word(std.bytes.of_str(key.0))} ${word(std.bytes.of_str(why))}") }
+}
+
+/// A number of the other side's line for which nothing here has a use: how many letters a font has, and its base line.
+priv fn told_before(line: str, at: u64) -> i32 {
+    let words = line.split(" ")
+    if words.len() <= at { return 0 }
+    let own = Words.of(words[at - 1])
+    own.i()
+}
