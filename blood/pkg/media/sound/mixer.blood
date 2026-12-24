@@ -176,6 +176,120 @@ fn Voice.advance(mut voice: Voice, length: u64, frames: u64) {
     }
 }
 
+/// How the loudness runs on both sides from the last block's end to this one's.
+@derive(Copy)
+priv struct Ramp { old: (i32, i32), new: (i32, i32), frames: u64 }
+@inline
+priv fn Ramp.left(ramped: Ramp, frame: u64) -> i32 { ramp(ramped.old.0, ramped.new.0, frame, ramped.frames) }
+@inline
+priv fn Ramp.right(ramped: Ramp, frame: u64) -> i32 { ramp(ramped.old.1, ramped.new.1, frame, ramped.frames) }
+
+/// Whole numbers divided by 1,024 and by 16,384, cut towards zero as the processor does it for one of them.
+@inline
+@overflow(wrap)
+priv fn of_block(v: simd<i32, 8>) -> simd<i32, 8> { (v + ((v >> std.simd.i32x8.splat(31)) & std.simd.i32x8.splat(1023))) >> std.simd.i32x8.splat(10) }
+@inline
+@overflow(wrap)
+priv fn of_unity(v: simd<i32, 8>) -> simd<i32, 8> { (v + ((v >> std.simd.i32x8.splat(31)) & std.simd.i32x8.splat(16383))) >> std.simd.i32x8.splat(14) }
+
+/// The gains of four frames from `frame` on, left and right in turn, before they are divided by the block's length.
+@inline
+@overflow(wrap)
+priv fn Ramp.from(ramped: Ramp, frame: u64) -> simd<i32, 8> {
+    let (left, right, at) = (ramped.new.0 - ramped.old.0, ramped.new.1 - ramped.old.1, frame.to_i32())
+    std.simd.i32x8.from_array([at * left, at * right, (at + 1) * left, (at + 1) * right, (at + 2) * left, (at + 2) * right, (at + 3) * left, (at + 3) * right])
+}
+@inline
+@overflow(wrap)
+priv fn Ramp.step(ramped: Ramp) -> simd<i32, 8> {
+    let (left, right) = ((ramped.new.0 - ramped.old.0) * 4, (ramped.new.1 - ramped.old.1) * 4)
+    std.simd.i32x8.from_array([left, right, left, right, left, right, left, right])
+}
+@inline
+priv fn Ramp.base(ramped: Ramp) -> simd<i32, 8> { std.simd.i32x8.from_array([ramped.old.0, ramped.old.1, ramped.old.0, ramped.old.1, ramped.old.0, ramped.old.1, ramped.old.0, ramped.old.1]) }
+
+/// Adds these frames at the speed they were recorded in, from `frame` of the block on.
+@overflow(wrap)
+priv fn add_frames(mut sums: [i32], words: [i16], frame: u64, ramped: Ramp) {
+    let count = words.len() / 2
+    let done: u64 = 0
+    if ramped.frames == BLOCK {
+        let (run, step, base) = (ramped.from(frame), ramped.step(), ramped.base())
+        while done + 4 <= count {
+            let place = (frame + done) * 2
+            let words = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(words, done * 2))
+            let sum = std.simd.i32x8.load_slice(sums, place) + of_unity(words * (base + of_block(run)))
+            std.simd.i32x8.store_slice(sum, mut sums, place)
+            run = run + step
+            done += 4
+        }
+    }
+    for at in done..count {
+        let place = (frame + at) * 2
+        sums[place] = sums[place] + scale(words[at * 2], ramped.left(frame + at))
+        sums[place + 1] = sums[place + 1] + scale(words[at * 2 + 1], ramped.right(frame + at))
+    }
+}
+
+/// Adds so many frames at another speed: each lies between two of the recorded ones. `words` are those that are left of the sound, and beyond
+/// the last its value counts. Answers how many of them were passed.
+@overflow(wrap)
+priv fn add_between(mut sums: [i32], words: [i16], rate: f32, frame: u64, count: u64, ramped: Ramp) -> u64 {
+    let last = words.len() - 1
+    let position: f32 = 0.0
+    let fraction: f32 = 0.0
+    let index: u64 = 0
+    let done: u64 = 0
+    // Speeds that sounds have. Beyond them a place may not fit its number, and then the slow way counts.
+    if ramped.frames == BLOCK && rate > 0.0 && rate < 1000.0 {
+        let (run, step, base) = (ramped.from(frame), ramped.step(), ramped.base())
+        while done + 4 <= count {
+            let (from, to, part): ([i32; 8], [i32; 8], [f32; 8]) = ([0; 8], [0; 8], [0.0; 8])
+            for lane in 0..4u64 {
+                if index + 3 <= last {
+                    from[lane * 2] = words[index].to_i32()
+                    from[lane * 2 + 1] = words[index + 1].to_i32()
+                    to[lane * 2] = words[index + 2].to_i32()
+                    to[lane * 2 + 1] = words[index + 3].to_i32()
+                } else {
+                    from[lane * 2] = words[std.num.min(index, last)].to_i32()
+                    from[lane * 2 + 1] = words[std.num.min(index + 1, last)].to_i32()
+                    to[lane * 2] = words[std.num.min(index + 2, last)].to_i32()
+                    to[lane * 2 + 1] = words[std.num.min(index + 3, last)].to_i32()
+                }
+                part[lane * 2] = fraction
+                part[lane * 2 + 1] = fraction
+                position += rate
+                let whole = position.to_i32()
+                fraction = position - whole.to_f32()
+                index = whole.to_u64() * 2
+            }
+            let place = (frame + done) * 2
+            let before = std.simd.i32x8.from_array(from)
+            let way = std.simd.i32x8.to_f32(std.simd.i32x8.from_array(to) - before) * std.simd.f32x8.from_array(part)
+            let value = before + std.simd.f32x8.to_i32(way)
+            let sum = std.simd.i32x8.load_slice(sums, place) + of_unity(value * (base + of_block(run)))
+            std.simd.i32x8.store_slice(sum, mut sums, place)
+            run = run + step
+            done += 4
+        }
+    }
+    for offset in done..count {
+        let at = frame + offset
+        for side in 0..2u64 {
+            let a = words[std.num.min(index + side, last)].to_i32()
+            let b = words[std.num.min(index + side + 2, last)].to_i32()
+            let value = a + cut((b - a).to_f32() * fraction)
+            sums[at * 2 + side] = sums[at * 2 + side] + value * (if side == 0 { ramped.left(at) } else { ramped.right(at) }) / UNITY
+        }
+        position += rate
+        let whole = cut(position)
+        fraction = position - whole.to_f32()
+        index = std.num.max(whole, 0).to_u64() * 2
+    }
+    index / 2
+}
+
 @overflow(wrap)
 priv fn mix_voice(mut voice: Voice, words: [i16], mut sums: [i32], old: (i32, i32), new: (i32, i32)) {
     let length = words.len() / 2
@@ -184,16 +298,13 @@ priv fn mix_voice(mut voice: Voice, words: [i16], mut sums: [i32], old: (i32, i3
         voice.state = .Stopped
         return
     }
+    let ramped = Ramp { old, new, frames }
     let frame: u64 = 0
     while frame < frames {
         let remaining = length - voice.cursor
         if voice.rate == 1.0 {
             let take = std.num.min(remaining, frames - frame)
-            for offset in 0..take {
-                let (at, from) = (frame + offset, (voice.cursor + offset) * 2)
-                sums[at * 2] = sums[at * 2] + scale(words[from], ramp(old.0, new.0, at, frames))
-                sums[at * 2 + 1] = sums[at * 2 + 1] + scale(words[from + 1], ramp(old.1, new.1, at, frames))
-            }
+            add_frames(mut sums, words[voice.cursor * 2..(voice.cursor + take) * 2], frame, ramped)
             voice.cursor += take
             frame += take
         } else {
@@ -201,25 +312,7 @@ priv fn mix_voice(mut voice: Voice, words: [i16], mut sums: [i32], old: (i32, i3
             let needed = cut((remaining.to_f32() / voice.rate).ceil()) * 2
             let count = std.num.min(needed, ((frames - frame) * 2).to_i32()) / 2
             if count <= 0 { return }
-            let (first, last) = (voice.cursor * 2, remaining * 2 - 1)
-            let position: f32 = 0.0
-            let fraction: f32 = 0.0
-            let index: u64 = 0
-            for offset in 0..count.to_u64() {
-                let at = frame + offset
-                for side in 0..2u64 {
-                    let a = words[first + std.num.min(index + side, last)].to_i32()
-                    let b = words[first + std.num.min(index + side + 2, last)].to_i32()
-                    let value = a + cut((b - a).to_f32() * fraction)
-                    let gain = if side == 0 { ramp(old.0, new.0, at, frames) } else { ramp(old.1, new.1, at, frames) }
-                    sums[at * 2 + side] = sums[at * 2 + side] + value * gain / UNITY
-                }
-                position += voice.rate
-                let whole = cut(position)
-                fraction = position - whole.to_f32()
-                index = std.num.max(whole, 0).to_u64() * 2
-            }
-            voice.cursor += index / 2
+            voice.cursor += add_between(mut sums, words[voice.cursor * 2..length * 2], voice.rate, frame, count.to_u64(), ramped)
             frame += count.to_u64()
         }
         if voice.cursor >= length {

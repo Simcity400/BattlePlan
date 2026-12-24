@@ -139,68 +139,95 @@ pub fn read_battles(frame: record.derive.Frame, cues: Cues) -> Option<Battles> f
     let battles = Battles.new()
     let recorded: Vec<record.tables.domains.presentation.BattleSoundRow> = rows_of(frame, mut battles.refusals)
     let combats: Vec<record.tables.domains.land.LandCombatRow> = rows_of(frame, mut battles.refusals)
-    let makeups = Makeups { templates: std.BTreeMap.new(), units: std.BTreeMap.new() }
-    if cues.has_battle_layers() {
+    let layered = cues.has_battle_layers()
+    if layered {
         frame.check_reads(BATTLE_LAYER_NEEDS)?
-        makeups = read_makeups(frame, cues, mut battles.refusals)
+        note_stand(frame, .Divisions, mut battles.refusals)
+        note_stand(frame, .DivisionTemplateIcons, mut battles.refusals)
+        note_stand(frame, .LexicalTokens, mut battles.refusals)
     }
+    let makeups = Makeups { templates: Map.new(), units: [], names: Map.new(), faults: [] }
     let fronts = Fronts.new(cues)
     for combat in combats {
-        let divisions = if cues.has_battle_layers() { divisions_of(combat.attackers, combat.attacker_classes, combat.defenders, combat.defender_classes) } else { [] }
-        fronts.add(combat.province, combat.attackers.len() + combat.defenders.len(), divisions, { division, mut own => makeups.add(division, mut own) })
+        let divisions = if layered { divisions_of(combat.attackers, combat.attacker_classes, combat.defenders, combat.defender_classes) } else { [] }
+        fronts.add(combat.province, combat.attackers.len() + combat.defenders.len(), divisions, { division, mut own => makeups.add(frame, cues, division, mut own) })
     }
     for row in recorded { battles.add(fronts, row.object, [std.f32.from_bits(row.center_x), std.f32.from_bits(row.center_z)], std.f32.from_bits(row.radius), row.provinces) }
+    for fault in makeups.faults { battles.refusals.push(fault.clone()) }
     battles.finish()
     .Some(battles)
 }
 
-/// The template of each division, and the units of each template by kind; `.None` for one whose units nobody knows.
-priv struct Makeups { templates: std.BTreeMap<u64, u64>, units: std.BTreeMap<u64, Option<Vec<u64>>> }
-priv fn Makeups.add(makeups: Makeups, division: u64, mut kinds: Vec<u64>) -> bool {
-    let .Some(template) = makeups.templates.get_cloned(division) else { return false }
-    if template == 0 { return true }
-    if makeups.units.get_view(template) is .Some(.Some(units)) {
-        for kind in 0..std.num.min(kinds.len(), units.len()) { kinds[kind] += units[kind] }
-        return true
-    }
-    false
+/// What was looked up so far: only the divisions that fight, each template once and each name once.
+priv struct Makeups {
+    /// Where a template's units stand in `units`.
+    templates: Map<u64, u64>
+    /// The units by kind; `.None` for a template whose units nobody knows.
+    units: Vec<Option<Vec<u64>>>
+    names: Map<u32, Option<str>>
+    /// Rows that can't be read, each reason once.
+    faults: Vec<str>
 }
-priv fn read_makeups(frame: record.derive.Frame, cues: Cues, mut refusals: Vec<str>) -> Makeups {
-    let out = Makeups { templates: std.BTreeMap.new(), units: std.BTreeMap.new() }
-    let divisions: Vec<record.tables.domains.land.DivisionRow> = rows_of(frame, mut refusals)
-    let icons: Vec<record.tables.domains.presentation.DivisionTemplateIconRow> = rows_of(frame, mut refusals)
-    let tokens: Vec<record.tables.domains.politics.LexicalTokenRow> = rows_of(frame, mut refusals)
-    for division in divisions { out.templates.insert(division.id, division.template) }
-    for icon in icons {
-        if icon.model_unreadable != 0 { continue }
-        if icon.grids is .Value(grids) {
-            let units = cues.makeup(grids, { token => name_of(tokens, token) })
-            out.units.insert(icon.template, units)
+priv fn Makeups.add(mut makeups: Makeups, frame: record.derive.Frame, cues: Cues, division: u64, mut kinds: Vec<u64>) -> bool {
+    let row = try frame.find_available<record.tables.domains.land.DivisionRow>(division)
+    let .Some(found) = makeups.sound(.Divisions, move row) else { return false }
+    let template = found.template
+    if template == 0 { return true }
+    let at = makeups.templates.get_cloned(template) ?? makeups.units.len()
+    if at == makeups.units.len() {
+        let units = makeups.read_template(frame, cues, template)
+        makeups.units.push(units)
+        makeups.templates.insert(template, at)
+    }
+    let .Some(units) = makeups.units[at] else { return false }
+    for kind in 0..std.num.min(kinds.len(), units.len()) { kinds[kind] += units[kind] }
+    true
+}
+priv fn Makeups.read_template(mut makeups: Makeups, frame: record.derive.Frame, cues: Cues, template: u64) -> Option<Vec<u64>> {
+    let row = try frame.find_available<record.tables.domains.presentation.DivisionTemplateIconRow>(template)
+    let .Some(icon) = makeups.sound(.DivisionTemplateIcons, move row) else { return .None }
+    if icon.model_unreadable != 0 { return .None }
+    let .Value(grids) = icon.grids else { return .None }
+    for unit in grids.ambience_slots() {
+        if makeups.names.contains(unit.token) { continue }
+        let token = try frame.find_available<record.tables.domains.politics.LexicalTokenRow>(unit.token.to_u64())
+        let name: Option<str> = if makeups.sound(.LexicalTokens, move token) is .Some(own) { .Some(std.text.from_utf8_lossy(own.literal)) } else { .None }
+        makeups.names.insert(unit.token, name)
+    }
+    cues.makeup(grids, { token => makeups.names.get_cloned(token) ?? .None })
+}
+/// The row, unless there is none or it can't be read, which is noted.
+priv fn Makeups.sound<T>(mut makeups: Makeups, table: record.tables.Table, move row: Result<Option<T>, record.Invalid>) -> Option<T> {
+    match move row {
+        .Ok(row) => row
+        .Err(refused) => {
+            let why = "the recorded ${table.name()} table is unavailable (${refused.why})"
+            if !makeups.faults.contains(why) { makeups.faults.push(why) }
+            .None
         }
     }
-    out
-}
-priv fn name_of(tokens: [record.tables.domains.politics.LexicalTokenRow], token: u32) -> Option<str> {
-    let at = tokens.partition_point({ row => row.token < token })
-    if at < tokens.len() && tokens[at].token == token { .Some(std.text.from_utf8_lossy(tokens[at].literal)) } else { .None }
 }
 
-/// The rows that are there, and a refusal in the app's words when that is not all of them.
-priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, mut refusals: Vec<str>) -> Vec<T> from {} {
-    let name = record.derive.Tabled.table<T>().name()
-    if frame.table(record.derive.Tabled.table<T>()) is .Some(held) {
-        match held.stand {
-            .Complete => {}
-            .Truncated { .. } => refusals.push("the recorded $name table is incomplete")
-            .Unavailable { reason } => refusals.push("the recorded $name table is unavailable ($reason)")
-            .NotRecorded { capture } => refusals.push("the recorded $name table is unavailable (not recorded in a ${if capture == .Full { "full" } else { "map" }} recording)")
-        }
+/// A refusal in the app's words when a table is not all there.
+priv fn note_stand(frame: record.derive.Frame, table: record.tables.Table, mut refusals: Vec<str>) {
+    let .Some(held) = frame.table(table) else { return }
+    let name = table.name()
+    match held.stand {
+        .Complete => {}
+        .Truncated { .. } => refusals.push("the recorded $name table is incomplete")
+        .Unavailable { reason } => refusals.push("the recorded $name table is unavailable ($reason)")
+        .NotRecorded { capture } => refusals.push("the recorded $name table is unavailable (not recorded in a ${if capture == .Full { "full" } else { "map" }} recording)")
     }
+}
+/// The rows that are there, and a refusal when that is not all of them.
+priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, mut refusals: Vec<str>) -> Vec<T> from {} {
+    let table = record.derive.Tabled.table<T>()
+    note_stand(frame, table, mut refusals)
     let read = try frame.available<T>()
     match move read {
         .Ok(record.derive.Available { rows, .. }) => rows
         .Err(refused) => {
-            refusals.push("the recorded $name table is unavailable (${refused.why})")
+            refusals.push("the recorded ${table.name()} table is unavailable (${refused.why})")
             []
         }
     }

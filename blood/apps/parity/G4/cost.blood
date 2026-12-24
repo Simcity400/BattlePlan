@@ -15,13 +15,13 @@ priv fn Rounds.of(work: () -> ()) -> Rounds {
 priv fn put_rounds(mut out: std.bytes.Bytes, name: str, rounds: Rounds) {
     let times = rounds.times.clone()
     times.sort()
-    put_line(mut out, "$name ${times[0]} ${times[3]} ${times[6]} allocations ${rounds.allocations}")
+    put_line(mut out, "$name ${times[0]} ${times[times.len() / 2]} ${times[times.len() - 1]} allocations ${rounds.allocations}")
 }
 
 /// The same steps as `sound cost` on the Rust side.
-fn cost(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, stack: Stack, recording: str, mut out: std.bytes.Bytes) needs { content.Reading, record.file.Reading, std.tasks.Tasks, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, std.sys.Clock, window.sdl.Sdl, std.sys.Stdio } fails { Failed } {
+fn cost(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, stack: Stack, recording: str, hours: str, mut out: std.bytes.Bytes) needs { content.Reading, record.file.Reading, std.tasks.Tasks, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, std.sys.Clock, window.sdl.Sdl, std.sys.Stdio } fails { Failed } {
     let (pictures, blocks) = (Rounds { times: [], allocations: 0 }, Rounds { times: [], allocations: 0 })
-    for _ in 0..7 {
+    for _ in 0..5 {
         let (nothing, spent) = (std.bytes.Bytes.new(), Spent { pictures: 0, blocks: 0 })
         tape(lines, heard, mount, "", false, mut nothing, mut spent)?
         pictures.times.push(spent.pictures)
@@ -29,6 +29,22 @@ fn cost(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, 
     }
     put_rounds(mut out, "pictures", pictures)
     put_rounds(mut out, "blocks", blocks)
+
+    let song: u64 = 0
+    let path = heard.score.book().tracks[0].path.clone()
+    put_rounds(mut out, "song", Rounds.of({ =>
+        let filter = media.sound.Filter.new()
+        let read = try media.sound.read_file(mount.layers(), filter, .Track(0), path)
+        if move read is .Ok(.Track(boxed)) {
+            let (track, piece): (media.sound.Track, Vec<i16>) = (boxed.take(), [])
+            loop {
+                let next = try track.next_piece(mut piece)
+                if next.is_err() || piece.is_empty() { break }
+                song += piece.len()
+            }
+        }
+    }))
+    if song == 0 { fail Failed { why: "no song was decoded" } }
 
     let state: u32 = 77
     let samples: Vec<f32> = Vec.from_fn(200000) { _ =>
@@ -75,12 +91,13 @@ fn cost(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, 
     for read in media.sound.BATTLE_READS { reads.push(read.clone()) }
     for read in media.sound.BATTLE_LAYER_READS { reads.push(read.clone()) }
     let frames: Vec<record.derive.Frame> = []
-    for run in opened.runs {
-        let (first, last) = (run.directory.start.first, run.directory.through)
-        for part in 0..3i32 {
-            let (frame, _) = record.derive.read_frame(opened, kept, reads, record.file.RunHour { run: run.directory.run, hour: first + (last - first) / 4 * (part + 1) })
-            frames.push(move frame)
-        }
+    let asked = lines_of(hours)?
+    for at in 0..asked.len() {
+        if at % 25 != 0 { continue }
+        let words = Words.of(asked[at])
+        let (run, hour) = (words.whole()?.to_u32(), words.whole()?.to_i32())
+        let (frame, _) = record.derive.read_frame(opened, kept, reads, record.file.RunHour { run, hour })
+        frames.push(move frame)
     }
     let all: Vec<media.sound.Battles> = []
     for frame in frames {

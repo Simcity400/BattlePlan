@@ -129,7 +129,7 @@ def cost(rust, ours, stack, recording, rounds, folder):
     taken, bad = {}, 0
     for at in range(rounds):
         bad += bool(run(rust, ["sound", "cost", path, "--hours", seen(hours), *place, "--seed", "9", "--count", "1500", "--out", f"rust{at}"], folder)
-                    or run(ours, ["cost", f"rust{at}/play.tape", f"ours{at}.txt", *mount, path], folder))
+                    or run(ours, ["cost", f"rust{at}/play.tape", f"ours{at}.txt", *mount, path, seen(hours)], folder))
         for side, name in (("rust", f"rust{at}/cost.txt"), ("ours", f"ours{at}.txt")):
             for line in (folder / name).read_text().splitlines():
                 step, least, middle, most, *more = line.split()
