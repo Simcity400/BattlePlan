@@ -132,12 +132,12 @@ fn compare_resealed(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library }
 priv fn reasons_of(line: str) -> (str, Vec<str>) {
     if line.starts_with("tables ") {
         let words = std.text.split(line, " ")
-        let head = std.text.join(words[..3], " ")
+        let head = std.text.join(words.slice(0, 3), " ")
         return (head, std.text.split(line[head.len()..], " / "))
     }
     if line.starts_with("good ") && std.text.contains(line, ": ") {
         let parts = std.text.split(line, ": ")
-        return (parts[0].clone(), [std.text.join(parts[1..], ": ")])
+        return (parts[0].clone(), [std.text.join(parts.slice(1, parts.len()), ": ")])
     }
     (line.clone(), [])
 }
