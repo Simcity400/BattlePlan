@@ -80,3 +80,28 @@ test "a disk that is full keeps every hour it took, and the journal goes on when
         assert words.len() == 4 && words[3].starts_with("hour unseen manifest 8")
     }
 }
+
+/// Writes a run without an hour, or with one that the disk refused half way, and ends the capture. Returns the last segment.
+priv fn ended_after(fails_first: bool) -> Vec<u8> needs { std.sim.Disk, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sys.Fs.make_dir_all(SESSION)?
+    let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+    let done = try fill_and_fail(mut writer, fails_first)
+    writer.finish(.None)?
+    done?
+    std.sys.Fs.read(std.path.join(SESSION, "columnar.0.1.h4j"))?
+}
+
+priv fn fill_and_fail(mut writer: JournalWriter, fails_first: bool) needs { std.sim.Disk, std.sys.Fs } fails { Failed } {
+    let _ = is_none(writer.next_segment()?)
+    writer.run(7, RUN_WHY, -3)?
+    if !fails_first { return }
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: left_of("columnar.0.0.h4j") + left_of("columnar.0.1.h4j") + 40 })
+    let taken = try writer.hour(.None, b"manifest", b"some sections of an hour that needs more room than this")
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    assert taken.is_err() && left_of("columnar.0.1.h4j") > 20
+}
+
+test "what a failed write left behind is gone when the capture ends" {
+    provide { std.sim.SimDisk, std.sys.SimFs } { assert ended_after(true)? == ended_after(false)? }
+}

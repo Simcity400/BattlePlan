@@ -9,6 +9,8 @@ replay::campaign that only the crate itself could call become public. OUT gets r
     r6_spool.exe damaged FOLDER SEED COUNT            reads them cut off and damaged: FOLDER/cases and FOLDER/damaged.rust
     r6_spool.exe resealed FOLDER SEED COUNT           the same with a wrong byte whose sum is right, and every table of every frame: FOLDER/sealed, FOLDER/sealed.rust
     r6_spool.exe reordered FOLDER SEED COUNT          spools with records that are lost, twice there or in another order: FOLDER/order, FOLDER/order.rust
+    r6_spool.exe recovery FOLDER ROUNDS               the thread time of reading a spool and a journal. `hours` tells its own; with seed 0 it
+                                                      hands over as little as a unit that knows what changed
     r6_spool.exe read FOLDER OUT                      tells what a spool and a journal hold, also those that ours wrote
 
 and r6_session.exe:
@@ -20,6 +22,7 @@ and r6_session.exe:
     r6_session.exe damaged RECORDING FOLDER SEED COUNT    the same of damaged copies: FOLDER/cases and FOLDER/damaged.rust
     r6_session.exe commands FOLDER SEED COUNT         made-up players' commands: FOLDER/given and FOLDER/orders.rust
     r6_session.exe orders RECORDING FOLDER            the same for the commands of a recording
+    r6_session.exe time RECORDING ROUNDS              the thread time of counting its players' commands
     r6_session.exe history FOLDER SEED COUNT          made-up records: FOLDER/given and FOLDER/history.rust
 """
 from pathlib import Path

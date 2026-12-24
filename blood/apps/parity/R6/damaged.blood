@@ -73,8 +73,10 @@ priv fn tell_spool(bytes: [u8], mut out: str) needs { codec.zstd.Library } fails
     }
 }
 
-priv fn tell_journal(mut out: str) needs { std.sys.Fs } {
-    let journal = record.journal.Journal.open(WORK, 0, true)
+priv fn tell_journal(mut out: str) needs { std.sys.Fs } { tell_journal_of(WORK, mut out) }
+
+fn tell_journal_of(folder: str, mut out: str) needs { std.sys.Fs } {
+    let journal = record.journal.Journal.open(folder, 0, true)
     if (try tell_records(mut journal, mut out)) is .Err(why) { out.push("refused: ${why.text()}\n") }
     journal.close()
 }

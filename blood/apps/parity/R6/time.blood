@@ -1,0 +1,39 @@
+/// The thread's time for what runs after a crash and when somebody looks at the players.
+namespace parity_r6
+
+fn time_recovery(folder: str, rounds: str) -> str needs { std.sys.Fs, codec.zstd.Library, sys.process.Native } fails { Differs } {
+    let from_ = std.path.join(folder, "rust")
+    let files: Vec<Vec<u8>> = [read_whole(std.path.join(from_, name))? for name in names_in(from_)? if name.ends_with(".h4s")]
+    let out = ""
+    for _ in 0..std.num.parse_u64(rounds) ?? 1 {
+        let began = sys.process.Native.thread_ns()
+        let found: u64 = 0
+        for bytes in files { found += record.spool.recover(bytes).found.len() }
+        let spool = sys.process.Native.thread_ns() - began
+        began = sys.process.Native.thread_ns()
+        let told = ""
+        tell_journal_of(from_, mut told)
+        let journal = sys.process.Native.thread_ns() - began
+        out.push("\n    thread time: spool of $found records $spool ns, journal of ${game_lines(told).len()} lines $journal ns")
+    }
+    out
+}
+
+fn time_orders(recording: str, rounds: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, sys.process.Native } fails { Differs } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = record.file.Recording.open_newest(recording, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    defer opened.close()
+    let held = record.session.RecordedCampaign.of(opened, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    let out = ""
+    for _ in 0..std.num.parse_u64(rounds) ?? 1 {
+        let began = sys.process.Native.thread_ns()
+        let spans: u64 = 0
+        for start in held.records.branches {
+            let index = record.spool.commands.index(held.records.sessions, held.records.controls, start.id) { => () } catch { record.Invalid { why } => fail Differs { why } }
+            for timeline in index.timelines { spans += timeline.spans.len() }
+        }
+        out.push("\n    thread time: commands of ${held.records.controls.len()} controls, $spans spans, ${sys.process.Native.thread_ns() - began} ns")
+    }
+    out
+}

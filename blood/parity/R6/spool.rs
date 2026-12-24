@@ -41,6 +41,18 @@ fn retention(table: TableId) -> BaselineRetention {
     }
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn GetThreadTimes(thread: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+}
+
+fn thread_ns() -> u64 {
+    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+    (kernel + user) * 100
+}
+
 struct Random(u64);
 
 impl Random {
@@ -175,6 +187,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     let mut writer = FrameWriter::new()?;
     let mut last: Vec<Option<Arc<TableRows>>> = vec![None; TABLE_COUNT];
     let (mut done, mut ordinal, mut before, mut cooldowns) = (0, 0_u32, None, BTreeMap::new());
+    let (mut spent, mut first_hour) = (0_u64, 0_u64);
     'all: for span in &recorded.index {
         let mut start = recorded.branches.iter().find(|branch| branch.id == span.branch).expect("a run's branch").clone();
         start.session = session.id;
@@ -186,7 +199,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             done += 1;
             let frame = recorded.frame(span, hour, &TableId::ALL)?;
             let follows = before == Some((span.branch, hour - 1));
-            let restarts = !follows || r.below(150) == 0;
+            let restarts = !follows || (seed != 0 && r.below(150) == 0);
             let witness = (r.below(8) != 0).then(|| Witness { qpc: r.next(), load_signal: (r.below(2) == 0).then(|| r.next() as i64) });
             given.push(1);
             given.push(u8::from(restarts));
@@ -203,7 +216,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                 let kept_time = !table.retired() && replay_data::scope::records(session.capture_mode, table) && r.below(4) != 0;
                 metrics.table_ns[at] = if kept_time { 1 + r.below(1 << 20) } else { 0 };
                 given.extend_from_slice(&metrics.table_ns[at].to_le_bytes());
-                let made = (table == TableId::RailCooldowns).then(|| TableView::Complete(rail(r, &mut cooldowns, hour)));
+                let made = (table == TableId::RailCooldowns && seed != 0).then(|| TableView::Complete(rail(r, &mut cooldowns, hour)));
                 let input: TableInput = match made.as_ref().unwrap_or(&*frame.tables[at]) {
                     TableView::Complete(rows) => {
                         let mut rows = rows.try_clone()?;
@@ -214,7 +227,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                         let untracked = encoder.untracked_slice_token(table, span.branch, hour, restarts).filter(|_| holds && !spooled(table) && part.is_none() && same.is_none());
                         let known = last[at].clone().filter(|_| holds);
                         let is_same = known.as_ref().is_some_and(|known| **known == rows);
-                        let chance = r.below(10);
+                        let chance = if seed == 0 { 0 } else { r.below(10) };
                         if let (Some(token), true, 0..7) = (same, is_same, chance) {
                             given.push(2);
                             forms.0[2] += 1;
@@ -255,9 +268,10 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                         } else {
                             let update = match (part.or(untracked), &known) {
                                 (Some(token), Some(known)) if chance < 8 && table.key_bits() > 0 && tells_all(&rows) => {
-                                    let update = slice(r, table, &rows, known, !spooled(table) && retention(table) != BaselineRetention::Full, !token.is_untracked())?;
+                                    let named = if seed == 0 { differing(&rows, known) } else { Vec::new() };
+                                    let update = if seed == 0 { SliceUpdate::keyed(named.clone(), only(&rows, |key| named.binary_search(&key).is_ok())?) } else { slice(r, table, &rows, known, !spooled(table) && retention(table) != BaselineRetention::Full, !token.is_untracked())? };
                                     let fits = match encoder.shared_baseline(table) { Some(held) => update.fits(held), None => update.fits_meta(table) };
-                                    (fits && !update.rows.is_empty()).then_some((token, update))
+                                    (fits && (seed == 0 || !update.rows.is_empty())).then_some((token, update))
                                 }
                                 _ => None,
                             };
@@ -304,6 +318,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             }
             let tables: Box<[TableInput; TABLE_COUNT]> = tables.into_boxed_slice().try_into().expect("every table");
             let input = FrameInput { branch: span.branch, hour, tables: *tables, metrics };
+            let began = thread_ns();
             let mut prepared = encoder.prepare_contained_keeping(input, restarts, &mut std::array::from_fn(|_| None), spooled, |_, error| {
                 refused += 1;
                 Ok(format!("refused: {error}"))
@@ -313,6 +328,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             }
             let ready = writer.hour_on(prepared.input(), &[], Some(RowFrame { baselines: Some(&encoder), keyframe: prepared.frame().keyframe(), changed: prepared.changed_rows() }), &OneThread)?;
             let encoded = prepared.take_frame_keeping(spooled)?;
+            let mut took = thread_ns() - began;
             let rotates = restarts || encoded.keyframe();
             let mut records = Vec::new();
             if rotates {
@@ -329,7 +345,9 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             } else {
                 records.into_iter().try_for_each(|record| spool.append_sealed(record))?;
             }
+            let began = thread_ns();
             encoder.commit_retiring_mode(prepared, retention)?;
+            took += thread_ns() - began;
             if restarts {
                 let _ = journal.next_segment()?;
                 journal.run(span.branch, if follows { envelope::epoch::WRITE_FAILURE } else { envelope::epoch::GAP }, hour)?;
@@ -337,7 +355,10 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             }
             let sections: Vec<u8> = ready.sections().flat_map(|(_, section)| section.iter().copied()).collect();
             journal.hour(witness, &ready.manifest, &[&sections])?;
+            let began = thread_ns();
             writer.commit(ready)?;
+            took += thread_ns() - began;
+            if restarts { first_hour += took } else { spent += took }
             ordinal += 1;
             if ordinal % envelope::UNIT_ORDINALS == 0 {
                 let _ = journal.next_segment()?;
@@ -355,6 +376,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     fs::write(folder.join("given"), &given)?;
     let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone", "rows replaced", "one number for a whole column"];
     println!("{done} hours, {refused} tables refused");
+    println!("thread time: first hours {first_hour} ns, later hours {spent} ns");
     names.iter().zip(forms.0).for_each(|(name, count)| println!("  {name}: {count}"));
     Ok(())
 }
@@ -597,6 +619,27 @@ fn reordered(folder: &str, seed: u64, count: u64) -> io::Result<()> {
     Ok(())
 }
 
+fn recovery(folder: &str, rounds: u64) -> io::Result<()> {
+    let folder = Path::new(folder).join("rust");
+    let mut names: Vec<_> = fs::read_dir(&folder)?.map(|entry| Ok(entry?.path())).collect::<io::Result<_>>()?;
+    names.retain(|path| path.extension().is_some_and(|ending| ending == "h4s"));
+    names.sort();
+    let files: Vec<Vec<u8>> = names.iter().map(fs::read).collect::<io::Result<_>>()?;
+    for _ in 0..rounds {
+        let began = thread_ns();
+        let mut found = 0;
+        for bytes in &files {
+            let tail: Tail<Recovered> = Tail::default();
+            found += tail.finish(&mut io::Cursor::new(bytes), bytes.len(), Recovered::keep, |_| Ok(()))?.expect("nothing was held before").records.len();
+        }
+        let spool = thread_ns() - began;
+        let began = thread_ns();
+        let told = journal_told(&folder);
+        println!("thread time: spool of {found} records {spool} ns, journal of {} lines {} ns", told.lines().count(), thread_ns() - began);
+    }
+    Ok(())
+}
+
 fn read(folder: &str, out: &str) -> io::Result<()> {
     let folder = Path::new(folder);
     let mut told = journal_told(folder);
@@ -617,6 +660,7 @@ fn run() -> io::Result<()> {
         ["damaged", folder, seed, count] => damaged(folder, number(seed)?, number(count)?),
         ["resealed", folder, seed, count] => resealed(folder, number(seed)?, number(count)?),
         ["reordered", folder, seed, count] => reordered(folder, number(seed)?, number(count)?),
+        ["recovery", folder, rounds] => recovery(folder, number(rounds)?),
         ["read", folder, out] => read(folder, out),
         _ => Err(io::Error::other("hours RECORDING FOLDER SEED HOURS | damaged FOLDER SEED COUNT | read FOLDER OUT")),
     }

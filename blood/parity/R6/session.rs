@@ -5,6 +5,18 @@ use replay_data::format::FormatVersion;
 use replay_recording::{branches::{BranchReason, BranchStart, BranchTracker, Parentage}, command_packet::{Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, Packet, Phase, Span}, control::ControlRecord, identity::{IdentityCodec, SessionStart}, records::Records};
 use std::{fmt::Write, fs, io, path::Path};
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn GetThreadTimes(thread: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+}
+
+fn thread_ns() -> u64 {
+    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+    (kernel + user) * 100
+}
+
 struct Random(u64);
 
 impl Random {
@@ -404,6 +416,20 @@ fn r_of(seed: u64) -> &'static mut Random {
     Box::leak(Box::new(Random(seed ^ 0x5555)))
 }
 
+fn time(recording: &str, rounds: u64) -> io::Result<()> {
+    let recorded = Recorded::open_newest(Path::new(recording))?;
+    let branches: Vec<u64> = recorded.branches.iter().map(|branch| branch.id).collect();
+    for _ in 0..rounds {
+        let began = thread_ns();
+        let mut spans = 0;
+        for &branch in &branches {
+            spans += index(&recorded.sessions, &recorded.controls, branch)?.timelines.iter().map(|timeline| timeline.spans.len()).sum::<usize>();
+        }
+        println!("thread time: commands of {} controls, {spans} spans, {} ns", recorded.controls.len(), thread_ns() - began);
+    }
+    Ok(())
+}
+
 fn orders(recording: &str, folder: &str) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let recorded = Recorded::open_newest(Path::new(recording))?;
@@ -524,6 +550,7 @@ fn run() -> io::Result<()> {
         ["spool", folder, out] => spool(folder, out),
         ["damaged", recording, folder, seed, count] => damaged(recording, folder, number(seed)?, number(count)?),
         ["commands", folder, seed, count] => commands(folder, number(seed)?, number(count)?),
+        ["time", recording, rounds] => time(recording, number(rounds)?),
         ["orders", recording, folder] => orders(recording, folder),
         ["history", folder, seed, count] => history(folder, number(seed)?, number(count)?),
         _ => Err(io::Error::other("told RECORDING OUT | spool FOLDER OUT | damaged RECORDING FOLDER SEED COUNT | commands FOLDER SEED COUNT | orders RECORDING FOLDER | history FOLDER SEED COUNT")),
