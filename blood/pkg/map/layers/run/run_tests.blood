@@ -39,6 +39,11 @@ test "a camera reads for the layers that it can see" {
     // A camera that glides down shows what it will need there.
     let gliding = LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .Some(200.0f32) }, LIMITS)
     assert gliding.layers.contains(.Trains) && gliding.layers.contains(.Names)
+    // One that glides up shows the names it will need, and none of it below their height.
+    for (height, target, there) in [(200.0f32, Option<f32>.None, false), (260.0f32, .None, true), (200.0f32, .Some(259.0f32), false), (200.0f32, .Some(260.0f32), true), (300.0f32, .Some(200.0f32), true)] {
+        assert Heights { height, target }.reaches(LIMITS.names) == there
+        assert LayerSet.of(options("default"), Heights { height, target }, LIMITS).layers.contains(.Names) == there
+    }
 }
 
 test "the raw snow is only read where it grades the colours" {
