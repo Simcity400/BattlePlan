@@ -20,6 +20,7 @@ fn Facts.say<T: R2Text>(mut f: Facts, what: str, x: T) {
 }
 
 fn told<T>(move x: Result<T, game.Refused>) -> Result<T, str> { match move x { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+fn unknown_row(refused: record.Invalid) -> Result<bool, str> { .Err(refused.why.clone()) }
 fn told_row<T>(move x: Result<T, record.Invalid>) -> Result<T, str> { match move x { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
 
 impl<A: R2Text, B: R2Text> R2Text for (A, B) {
@@ -343,7 +344,19 @@ priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sy
         let route = try record.tables.domains.events.EventFeedRoute.of(code.to_u8())
         if route is .Ok(own) { f.say("route", own.name()) } else { f.say("route", false) }
     }
-    let feeds: Vec<record.tables.domains.events.EventFeedHistoryRow> = drawn_alone(f, "EventFeedHistory", 6)?
+    let feeds: Vec<record.tables.domains.events.EventFeedHistoryRow> = drawn_alone(f, "EventFeedHistory", 16)?
+    let changes = std.sys.Fs.read("${f.folder}/Feed.later")?
+    let place: u64 = 0
+    for own in feeds {
+        for _ in 0u64..6 {
+            let held: Vec<record.tables.domains.events.EventFeedHistoryRow> = [own.clone()]
+            let read: u64 = 0
+            match (try record.rows.take_changes_onto(move held, block(changes, mut place)?, mut read)) {
+                .Ok(later) => f.say("feed later", known(later[0].clone()))
+                .Err(refused) => f.say("feed later", unknown_row(refused))
+            }
+        }
+    }
     for own in feeds {
         let row = own.clone()
         row.intern_tokens()?

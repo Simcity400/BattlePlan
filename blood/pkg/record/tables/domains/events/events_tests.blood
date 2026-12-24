@@ -13,10 +13,10 @@ priv fn feed() -> EventFeedHistoryRow {
     row.coverage = .Complete
     row.counts = .Some(EventFeedCounts { acquired: 2, settled: 2, failed: 0, rejected: 0 })
     row.windows = .Value(record.rows.Value.zero())
-    row.events.list = [EventFeedEvent {
+    row.put_entries([EventFeedEvent {
         sequence: 4, age: 29, source: .Annex, actor: EventFeedCountry { reference: 3, id: 2, instance: std.u32.MAX }, target: EventFeedCountry { reference: 0, id: 0, instance: 7 }
         cause: .Value(EventFeedCause { route: .PeaceAnnex, within: .PeaceApplication, conference: .Some(0x7_0000_0031), state: .None, ally: .None, reason: .None, flags: 2 }), script: .None
-    }]
+    }])
     row
 }
 
@@ -34,6 +34,35 @@ test "a feed comes back whole, and no part of it does" {
         at = 0
         assert (try record.rows.take_rows<EventFeedHistoryRow>(1, out.view_of()[..end], mut at)).is_err()
     }
+}
+
+test "entries that a change leaves alone keep their hours" {
+    let old: Vec<EventFeedHistoryRow> = [feed()]
+    // The hour of the reading grows by two and nothing else changes: that is how the Rust app writes it.
+    let bytes: [u8; 12] = [1, 0, 0, 0, 0, 2, 0, 4, 0, 0, 0, 0]
+    let at: u64 = 0
+    let rows = record.rows.take_changes_onto(old.clone(), bytes, mut at)?
+    assert at == 12 && rows[0].read_hour == 14 && rows[0].events.list[0].age == 31 && rows[0].hour_of(rows[0].events.list[0]) == -17
+    // Ours says the entries again, and leads to the same row.
+    let out = std.bytes.Bytes.new()
+    assert record.rows.put_changes_from(rows, old, mut out)?
+    at = 0
+    assert record.rows.take_changes_onto(old.clone(), out, mut at)? == rows
+    // The same ages in a later reading are other hours, and have to be written.
+    let later = feed()
+    later.read_hour = 13
+    later.put_entries(old[0].events.list.clone())
+    assert record.rows.Row.differing(later, old[0]) == 0b100_0010
+    // An entry can't come from after its reading or from another game.
+    let young = feed()
+    young.events.list[0].age = 0
+    let held: Vec<EventFeedHistoryRow> = [young]
+    let earlier: [u8; 12] = [1, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0]
+    at = 0
+    assert (try record.rows.take_changes_onto(move held, earlier, mut at)) is .Err(refused) && refused.why == "Event feed history identity or order differs"
+    let other = feed()
+    other.generation = 8
+    assert !valid(other)
 }
 
 test "nothing happened, a part was missed, and nobody knows are three things" {
