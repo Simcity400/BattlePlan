@@ -1,0 +1,287 @@
+/// The game's combat log: months, battles, their sides, losses and equipment.
+namespace record.tables.domains.economy
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct CombatLogGroupRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 0) pub group: u64
+    pub ordinal: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct CombatLogMonthRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 40) pub group: u32
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub reason: i32
+    pub date: i32
+    pub allow_zero: bool
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct CombatLogManpowerRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 32) pub group: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub reason: i32
+    pub date: i32
+    pub losses_0: i32
+    pub losses_1: i32
+    pub losses_2: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct CombatLogTemplateRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 32) pub group: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub template: u64
+    pub date: i32
+    pub wins: i32
+    pub total: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct CombatLogReferenceRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 32) pub group: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub battle: i32
+    pub attacker: bool
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CombatLogBattleRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub reference_count: i32
+    pub date: i32
+    pub province: u32
+    @record.rows.Row(nested: true) pub flags: [u8; 4]
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct CombatLogEnemyEquipmentRow {
+    @record.rows.Row(key_shift: 96) pub country: u32
+    @record.rows.Row(key_shift: 64) pub group: u32
+    @record.rows.Row(key_shift: 32) pub month: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 40)
+pub struct CombatLogBattleSideRow {
+    @record.rows.Row(key_shift: 8) pub battle: u32
+    @record.rows.Row(key_shift: 0) pub side: u8
+    pub manpower: i32
+    pub air_factor_raw: i64
+    pub leader: u64
+    pub pool_flags: u8
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 80)
+pub struct CombatLogBattleEquipmentRow {
+    @record.rows.Row(key_shift: 48) pub battle: u32
+    @record.rows.Row(key_shift: 40) pub side: u8
+    @record.rows.Row(key_shift: 32) pub kind: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub variant: u64
+    pub amount_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct CombatLogBattleModifierRow {
+    @record.rows.Row(key_shift: 40) pub battle: u32
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub modifier: i32
+    pub hours: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct CombatLogBattleCountryRow {
+    @record.rows.Row(key_shift: 40) pub battle: u32
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.domains.economy.check_combat_log_observer)
+pub struct CombatLogObserverRow {
+    @record.rows.Row(key_shift: 64) pub combat: u64
+    @record.rows.Row(key_shift: 1) pub ordinal: u64
+    @record.rows.Row(key_shift: 0) pub attacker: bool
+    pub kind: u8
+    pub item: u64
+    pub index: u64
+    pub identity: u64
+    pub identity_2: u64
+    pub identity_3: u64
+    pub a: i64
+    pub b: i64
+    pub c: i64
+    pub d: i64
+    pub e: i64
+}
+
+/// The reference type of an equipment variant in the combat log.
+pub const COMBAT_LOG_VARIANT_TYPE: u32 = game.values.native.equipment_variant.REFERENCE_TYPE
+
+/// What a row of `CombatLogObservers` tells: the number in its `kind`.
+@derive(Copy, Eq)
+pub enum CombatLogObserverKind { Side, Pool, Equipment, Modifier, Country, State, Counters, Leader, Damage, Activity, ActivityTemplate, ActivityDamage, ActivityEquipment }
+
+/// The kinds are numbered from 10 and from 20.
+pub fn CombatLogObserverKind.of(kind: u8) -> Option<CombatLogObserverKind> {
+    match kind {
+        10 => .Some(.Side)
+        11 => .Some(.Pool)
+        12 => .Some(.Equipment)
+        13 => .Some(.Modifier)
+        14 => .Some(.Country)
+        20 => .Some(.State)
+        21 => .Some(.Counters)
+        22 => .Some(.Leader)
+        23 => .Some(.Damage)
+        24 => .Some(.Activity)
+        25 => .Some(.ActivityTemplate)
+        26 => .Some(.ActivityDamage)
+        27 => .Some(.ActivityEquipment)
+        _ => .None
+    }
+}
+
+pub fn CombatLogObserverKind.number(kind: CombatLogObserverKind) -> u8 {
+    match kind {
+        .Side => 10
+        .Pool => 11
+        .Equipment => 12
+        .Modifier => 13
+        .Country => 14
+        .State => 20
+        .Counters => 21
+        .Leader => 22
+        .Damage => 23
+        .Activity => 24
+        .ActivityTemplate => 25
+        .ActivityDamage => 26
+        .ActivityEquipment => 27
+    }
+}
+
+/// The row of one observed fact. The five words mean something else for each kind; one that a kind has no use for must be zero.
+pub fn CombatLogObserverRow.from_fact(combat: u64, attacker: bool, kind: u8, item: u64, words: [u64; 5]) -> CombatLogObserverRow fails { game.Refused } {
+    let row: CombatLogObserverRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.combat = combat
+    row.attacker = attacker
+    row.kind = kind
+    row.item = item
+    let .Some(known) = CombatLogObserverKind.of(kind) else { fail game.Refused { why: "combat log observer kind unsupported" } }
+    match known {
+        .State | .Pool | .Counters => {
+            row.a = words[0].to_i64()
+            row.b = words[1].to_i64()
+            row.c = words[2].to_i64()
+            row.d = words[3].to_i64()
+            row.e = words[4].to_i64()
+        }
+        .Side => {
+            row.a = words[1].to_i64()
+            row.identity = words[2]
+        }
+        .Equipment | .ActivityDamage => {
+            row.index = words[0]
+            row.identity = words[1]
+            row.a = words[2].to_i64()
+        }
+        .Modifier => {
+            row.index = words[0]
+            row.a = words[1].to_i64()
+            row.b = words[2].to_i64()
+        }
+        .Country | .ActivityTemplate => {
+            row.index = words[0]
+            row.identity = words[1]
+        }
+        .Leader => {
+            row.identity = words[0]
+            row.a = words[1].to_i64()
+        }
+        .Damage | .Activity => {
+            row.identity = words[0]
+            row.identity_2 = words[1]
+            row.identity_3 = words[2]
+            row.a = words[3].to_i64()
+        }
+        .ActivityEquipment => {
+            row.index = words[0]
+            if words[0] == std.u64.MAX {
+                row.a = words[1].to_i64()
+                row.b = words[2].to_i64()
+            } else {
+                row.identity = words[1]
+                row.a = words[2].to_i64()
+            }
+        }
+    }
+    if row.fact() != (kind, item, words) { fail game.Refused { why: "combat log observer payload shape differs" } }
+    row
+}
+
+/// Kind, item and the five words of the fact.
+pub fn CombatLogObserverRow.fact(row: CombatLogObserverRow) -> (u8, u64, [u64; 5]) {
+    let a = row.a.to_u64()
+    let b = row.b.to_u64()
+    let whole: [u64; 5] = [a, b, row.c.to_u64(), row.d.to_u64(), row.e.to_u64()]
+    let words: [u64; 5] = match CombatLogObserverKind.of(row.kind) {
+        .None | .Some(.State) | .Some(.Pool) | .Some(.Counters) => whole
+        .Some(.Side) => [0, a, row.identity, 0, 0]
+        .Some(.Equipment) | .Some(.ActivityDamage) => [row.index, row.identity, a, 0, 0]
+        .Some(.Modifier) => [row.index, a, b, 0, 0]
+        .Some(.Country) | .Some(.ActivityTemplate) => [row.index, row.identity, 0, 0, 0]
+        .Some(.Leader) => [row.identity, a, 0, 0, 0]
+        .Some(.Damage) | .Some(.Activity) => [row.identity, row.identity_2, row.identity_3, a, 0]
+        .Some(.ActivityEquipment) => if row.index == std.u64.MAX { [row.index, a, b, 0, 0] } else { [row.index, row.identity, a, 0, 0] }
+    }
+    (row.kind, row.item, words)
+}
+
+/// What the row is about, whatever its amounts are.
+pub fn CombatLogObserverRow.semantic_key(row: CombatLogObserverRow) -> (u64, bool, u8, u64, u64) { (row.combat, row.attacker, row.kind, row.item, row.index) }
+
+/// The order in which the game's own record tells the facts.
+pub fn CombatLogObserverRow.logical_order(row: CombatLogObserverRow) -> (u8, u64, u8, u64) {
+    match CombatLogObserverKind.of(row.kind) {
+        .Some(.State) => (0, 0, 0, 0)
+        .Some(.Counters) => (1, row.item, 0, 0)
+        .Some(.Side) => (2, 0, 0, 0)
+        .Some(.Pool) => (3, row.item, 0, 0)
+        .Some(.Equipment) => (3, row.item, 1, row.index)
+        .Some(.Modifier) => (4, 0, 0, row.index)
+        .Some(.Country) => (5, 0, 0, row.index)
+        .Some(.Leader) => (6, row.item, 0, 0)
+        .Some(.Damage) => (7, row.item, 0, 0)
+        .Some(.Activity) => (8, row.item, 0, 0)
+        .Some(.ActivityTemplate) => (8, row.item, 1, row.index)
+        .Some(.ActivityDamage) => (8, row.item, 2, row.index)
+        .Some(.ActivityEquipment) => if row.index == std.u64.MAX { (8, row.item, 3, 0) } else { (8, row.item, 4, row.index) }
+        .None => (255, row.item, row.kind, row.index)
+    }
+}
+
+priv fn check_combat_log_observer(row: CombatLogObserverRow) fails { record.Invalid } {
+    if row.ordinal > std.u64.MAX / 2 { fail record.Invalid { why: "combat log observer ordinal overflow" } }
+}
