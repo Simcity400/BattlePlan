@@ -1,0 +1,30 @@
+/// What a special project gives.
+namespace content.military.special_projects.output
+
+@derive(Eq, Default)
+pub struct Output {
+    pub country_effects: Vec<content.parser.Item>
+    pub scientist_effects: Vec<content.parser.Item>
+    pub facility_state_effects: Vec<content.parser.Item>
+    pub sub_unit_bonus: Vec<content.parser.Item>
+    pub equipment_bonus: Vec<content.parser.Item>
+    pub enable_subunits: Vec<content.parser.Item>
+    pub enable_equipments: Vec<content.parser.Item>
+    pub enable_equipment_modules: Vec<content.parser.Item>
+}
+
+pub fn Output.read(mut output: Output, value: content.parser.Value) {
+    for field in content.politics.entries(value) {
+        match content.politics.word(field) {
+            "country_effects" => content.politics.append(mut output.country_effects, field.value)
+            "scientist_effects" => content.politics.append(mut output.scientist_effects, field.value)
+            "facility_state_effects" => content.politics.append(mut output.facility_state_effects, field.value)
+            "sub_unit_bonus" => content.politics.append(mut output.sub_unit_bonus, field.value)
+            "equipment_bonus" => content.politics.append(mut output.equipment_bonus, field.value)
+            "enable_subunits" => output.enable_subunits.push(field.clone())
+            "enable_equipments" => output.enable_equipments.push(field.clone())
+            "enable_equipment_modules" => output.enable_equipment_modules.push(field.clone())
+            _ => ()
+        }
+    }
+}

@@ -1,0 +1,164 @@
+/// Convoys, the reasons why units may not sail, areas that hang together and distances over the sea, a rule a line.
+namespace content.units.unit_path
+
+test "convoys for a weight are whole ones, rounded up; the largest weight wraps as in the game" {
+    let counts: Vec<i32> = []
+    for weight in [0i64, 1, 100_000, 100_001, 250_000, -1, -250_000, std.i64.MAX] { counts.push(content.units.unit_path.selected.transport.unit_convoys(weight)) }
+    assert counts == [0, 1, 1, 2, 3, 0, -2, (std.i64.MIN / 100_000).to_i32()]
+}
+
+/// What the game looks at for one unit, by its words: `base`, `land`, `source base`, `coastal`, `fight`, `from`, `convoys`, `may land`, `route`.
+priv struct Sailing { facts: Made }
+impl content.units.unit_path.selected.transport.AdmissionInputs for Sailing {
+    fn target_harbour(inputs: Sailing) -> bool fails { content.Refused } { inputs.facts.holds("base")? }
+    fn source_land(inputs: Sailing) -> bool fails { content.Refused } { inputs.facts.holds("land")? }
+    fn source_harbour(inputs: Sailing) -> bool fails { content.Refused } { inputs.facts.holds("source base")? }
+    fn coastal_special_template(inputs: Sailing) -> bool fails { content.Refused } { inputs.facts.holds("coastal")? }
+    fn transfer(inputs: Sailing) -> Option<content.units.unit_path.selected.transport.Transfer> fails { content.Refused } {
+        if !inputs.facts.facts.contains("from") { return .None }
+        .Some(content.units.unit_path.selected.transport.Transfer { status: .Ok(inputs.facts.value("fight", 0)?.to_i32()), source: .Ok(inputs.facts.value("from", 0)?.to_u32()) })
+    }
+    fn own_weight(inputs: Sailing) -> i64 fails { content.Refused } { 250_000 }
+    fn available_convoys(inputs: Sailing) -> i32 fails { content.Refused } { inputs.facts.value("convoys", 9)?.to_i32() }
+    fn may_land(inputs: Sailing) -> bool fails { content.Refused } { inputs.facts.value("may land", 1)? != 0 }
+    fn sea_route(inputs: Sailing) -> bool fails { content.Refused } { inputs.facts.value("route", 1)? != 0 }
+}
+test "why a unit may not sail, in the order in which the game asks" {
+    let wrong: Vec<str> = []
+    for (facts, answer) in [
+        ("", "TRANSPORT_NO_NAVAL_BASE")
+        ("base=1; land=1", "TRANSPORT_NO_FROM_NAVAL_BASE")
+        ("base=1; land=1; coastal=1", "")
+        ("base=1; land=1; source base=1", "")
+        ("base=1; from=2; fight=3", "TRANSPORT_NOT_DURING_COMBAT")
+        ("base=1; from=2", "TRANSPORT_ALREADY_ACTIVE")
+        ("base=1; from=3", "")
+        ("base=1; convoys=2; may land=0", "TRANSPORT_NOT_ENOUGH 2 3")
+        ("base=1; convoys=3; may land=0; route=0", "TRANSPORT_NO_ACCESS")
+        ("base=1; route=0", "TRANSPORT_NO_SEA_ROUTE")
+        ("base=1; convoys=?", "convoys is unknown")
+    ] {
+        let admitted = try content.units.unit_path.selected.transport.admit(.Army(1), 2, Sailing { facts: made(facts) })
+        let said = match admitted {
+            .Ok(admission) => match admission {
+                .Allowed => ""
+                .Rejected(reason) => if reason is .NotEnough { available, required } { "${reason.key()} $available $required" } else { reason.key() }
+            }
+            .Err(refused) => refused.why.clone()
+        }
+        if said != answer { wrong.push("$facts: $said") }
+    }
+    assert std.text.join(wrong, " / ") == ""
+    // Only an army may land from a coast without a harbour.
+    assert content.units.unit_path.selected.transport.admit(.RailwayGun(1), 2, Sailing { facts: made("base=1; land=1; coastal=1") })? == .Rejected(.NoSourceBase)
+}
+
+/// A selection: `base` at the target, `source` where all stand, `reason` why none may sail.
+priv struct Group { facts: Made }
+impl content.units.unit_path.selected.transport.MessageInputs for Group {
+    fn target_base(inputs: Group, target: u32) -> bool fails { content.Refused } { inputs.facts.value("base", 1)? != 0 }
+    fn source(inputs: Group, unit: content.units.unit_path.selected.transport.Unit) -> u32 fails { content.Refused } { inputs.facts.value("source", 2)?.to_u32() }
+    fn same_area(inputs: Group, source: u32, target: u32) -> bool fails { content.Refused } { inputs.facts.holds("same")? }
+    fn source_base(inputs: Group, source: u32) -> bool fails { content.Refused } { inputs.facts.holds("source base")? }
+    fn admission(inputs: Group, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32) -> content.units.unit_path.selected.transport.Admission fails { content.Refused } {
+        match inputs.facts.value("reason", 0)? { 0 => .Allowed, 1 => .Rejected(.NoSeaRoute), _ => .Rejected(.NotEnough { available: 1, required: 4 }) }
+    }
+    fn weight(inputs: Group, unit: content.units.unit_path.selected.transport.Unit) -> i64 fails { content.Refused } { 150_000 }
+    fn risk(inputs: Group, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32, convoys: i32) -> i64 fails { content.Refused } { inputs.facts.value("risk", 0)? }
+}
+/// Says its key and its numbers.
+struct Words {}
+impl content.units.unit_path.selected.CommonMoveText for Words {
+    fn plain(texts: Words, key: str) -> str fails { content.Refused } { key.clone() }
+    fn state(texts: Words, key: str, state: u32) -> str fails { content.Refused } { "$key $state" }
+    fn owner(texts: Words, key: str, raw_owner: u32) -> str fails { content.Refused } { "$key $raw_owner" }
+    fn rule(texts: Words, key: str, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused } { "$key ${rule.name}" }
+    fn warning(texts: Words, key: str, raw: i64) -> str fails { content.Refused } { "$key $raw" }
+    fn days(texts: Words, key: str, days: i32) -> str fails { content.Refused } { "$key $days" }
+    fn transport_stock(texts: Words, available: i32, required: i32) -> str fails { content.Refused } { "stock $available $required" }
+    fn transport_risk(texts: Words, risk: i64) -> str fails { content.Refused } { "risk $risk" }
+    fn transport_description(texts: Words, convoys: i32, icon: bool) -> str fails { content.Refused } { "convoys $convoys ${if icon { "icon" } else { "plain" }}" }
+}
+priv fn message_of(facts: str) -> str {
+    let units = [content.units.unit_path.selected.transport.Unit.Other, content.units.unit_path.selected.transport.Unit.Army(1), content.units.unit_path.selected.transport.Unit.RailwayGun(2)]
+    let read = try content.units.unit_path.selected.transport.message(units, 5, true, Group { facts: made(facts) }, Words {})
+    match read { .Ok(own) => "${std.text.from_utf8_lossy(own.primary)}|${std.text.from_utf8_lossy(own.secondary)}", .Err(refused) => refused.why.clone() }
+}
+test "the tooltip of a transport counts the convoys of all that can sail, or says why not" {
+    assert message_of("") == "|\nconvoys 4 icon" && message_of("risk=7") == "\nrisk 7|\nconvoys 4 icon"
+    assert message_of("base=0") == "|" && message_of("reason=1") == "|TRANSPORT_NO_SEA_ROUTE" && message_of("reason=2") == "|stock 1 4"
+    assert message_of("source=5; reason=1") == "|" && message_of("same=1; reason=1") == "|" && message_of("same=1; source base=1; reason=1") == "|TRANSPORT_NO_SEA_ROUTE"
+    let outputs = content.units.unit_path.selected.transport.Outputs { primary: std.bytes.of_str("a\n\nb"), secondary: [] }
+    let body = std.bytes.of_str("x")
+    content.units.unit_path.selected.transport.append_first(mut body, outputs)
+    content.units.unit_path.selected.transport.append_railway_second(mut body, outputs)
+    assert std.text.from_utf8_lossy(body) == "x\n    a\n\n    b a\n\nb"
+}
+
+/// Areas 1 to 5 in a row; the third costs what `price` says.
+priv fn node(label: u32) -> content.units.unit_path.selected.area.AreaNode fails { content.Refused } {
+    let beside: Vec<u32> = []
+    if label > 1 { beside.push(label - 1) }
+    if label < 5 { beside.push(label + 1) }
+    content.units.unit_path.selected.area.AreaNode { label, first_land_province: .Ok(label), nonsea_index: .Ok(label.to_i32() - 1), land_count: .Ok(1), neighbors: if label == 5 { .Err("5 is unknown") } else { .Ok(beside) } }
+}
+priv fn connected(start: u32, target: u32, count: u32, price: i64) -> str {
+    told(try content.units.unit_path.selected.area.areas_connect(start, target, count, { label => node(label)? }, { own => if own.label == 3 { price } else { 0 } }))
+}
+test "areas hang together over those that can be passed; the target's own price does not count" {
+    assert connected(1, 4, 5, 200_000) == "yes" && connected(1, 4, 5, -100_000) == "no" && connected(2, 2, 5, 0) == "yes"
+    assert connected(1, 3, 5, -1) == "yes" && connected(2, 3, 5, -1) == "no"
+    assert connected(1, 4, 3, 0) == "area nonsea index outside snapshot domain" && connected(5, 1, 5, 0) == "5 is unknown"
+    let prices: Vec<i64> = []
+    for (land, own, lord, access) in [(0i32, 1i32, 1i32, true), (2, 1, 0, true), (2, 1, 2, true), (2, 2, 2, false), (2, 1, 3, false), (2, 1, 2, false), (2, 0, 3, false)] {
+        prices.push(content.units.unit_path.selected.area.area_cost(.Ok(land), own, { => lord }, { => access }, { a, b => a == 1 && b == 3 })?)
+    }
+    assert prices == [-100_000, -100_000, 100_000, 0, 0, 200_000, 200_000]
+}
+
+test "fleets go from zone to zone where one way is free or a rule lets them, and never over land" {
+    let ways = made_ways([])
+    ways.crossings.insert((7, 4), content.map.province_graph.Crossing { kind: content.map.adjacencies.SEA_CROSSING, through: 0, rule: .Some("LOCK") })
+    let (members, zone_of): (std.BTreeMap<u32, Vec<u32>>, std.BTreeMap<u32, u32>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    for (zone, provinces) in [(14u32, [4u32]), (17, [7]), (1, [5])] {
+        members.insert(zone, provinces.to_vec())
+        for id in provinces { zone_of.insert(id, zone) }
+    }
+    let edges = content.units.naval_path.region_edges(ways, made_geometry(), members, zone_of)
+    let seas = std.BTreeSet.new<u32>()
+    for zone in [14u32, 17] { let _ = seas.insert(zone) }
+    assert content.units.naval_path.region_reaches(edges, seas, 14, 17, { _ => false }) && content.units.naval_path.region_reaches(edges, seas, 14, 14, { _ => false })
+    assert !content.units.naval_path.region_reaches(edges, seas, 17, 14, { _ => false }) && content.units.naval_path.region_reaches(edges, seas, 17, 14, { rule => rule == "LOCK" })
+    assert !content.units.naval_path.region_reaches(edges, seas, 14, 1, { _ => true })
+}
+
+test "distances over the sea go from harbour to harbour, and what no way leads to has the game's number" {
+    let (ways, geometry) = (made_ways([]), made_geometry())
+    let ports = std.BTreeMap.new<u32, u32>()
+    for (land, sea) in [(2u32, 4u32), (5, 7)] { ports.insert(land, sea) }
+    let far = content.units.naval_path.Distances.new(geometry, ports)
+    // Between the seas; the islet's harbour leads only to 7.
+    assert far.distance(ways, geometry, 4, 7)? == 2_000_000 && far.distance(ways, geometry, 2, 5)? == 2_000_000 && far.distance(ways, geometry, 2, 4)? == 0
+    // Without a harbour the straight way counts, round the map's back, with the game's own root.
+    assert far.distance(ways, geometry, 1, 9)? == 1_000_005 && far.distance(ways, geometry, 3, 2)? == 1_000_005
+    assert (try far.distance(ways, geometry, 1, 77)) == .Err(content.Refused { why: "naval distance province 1/77 is undefined" })
+    let _ = ways.edges.remove(4)
+    ways.edges.insert(4, [])
+    let cut = content.units.naval_path.Distances.new(geometry, ports)
+    assert cut.distance(ways, geometry, 4, 7)? == 6_553_500_000
+    ways.edges.insert(4, [(7, .None)])
+    ways.unavailable.insert((4, 7), "no terrain")
+    let unknown = content.units.naval_path.Distances.new(geometry, ports)
+    assert (try unknown.distance(ways, geometry, 4, 7)) == .Err(content.Refused { why: "naval distance edge 4/7: no terrain" })
+}
+test "the game keeps a distance over the sea as whole ones in 16 bits, so a longer one begins again at nothing" {
+    let (ways, geometry) = (content.map.province_graph.ProvinceGraph.default(), content.map.province_geometry.ProvinceGeometry.default())
+    for id in 1u32..6 {
+        geometry.centroids.insert(id, [id.to_i32() * 10, 10])
+        ways.edges.insert(id, [(id + 1, .Some(2_000_050_000i64))])
+    }
+    ways.edges.insert(5, [])
+    let far = content.units.naval_path.Distances.new(geometry, std.BTreeMap.new<u32, u32>())
+    // 60,001.5 and 80,002 whole ones.
+    assert far.distance(ways, geometry, 1, 4)? == 6_000_100_000 && far.distance(ways, geometry, 1, 5)? == 1_446_600_000
+}

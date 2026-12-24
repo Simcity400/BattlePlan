@@ -1,0 +1,153 @@
+/// Blocks of triggers laid out flat. A script nests as deep as its author likes; a place in here is two small numbers, so whoever
+/// walks a script can keep its own way back.
+namespace script.triggers
+
+/// Whose blocks they are: read with the game's content, or given with the question.
+@derive(Copy, Eq)
+pub enum Home { Content, Caller }
+
+@derive(Copy)
+priv struct Text { from: u32, len: u32 }
+
+/// Entries that stand next to each other between two braces.
+@derive(Copy, Eq)
+pub struct Block { pub home: Home, pub r#from: u32, pub len: u32 }
+/// One entry.
+@derive(Copy, Eq)
+pub struct Place { pub home: Home, pub at: u32 }
+
+pub fn Block.nothing() -> Block { Block { home: .Content, r#from: 0, len: 0 } }
+pub fn Block.is_empty(block: Block) -> bool { block.len == 0 }
+pub fn Block.place(block: Block, at: u64) -> Place { Place { home: block.home, at: block.r#from + at.to_u32() } }
+
+@derive(Copy)
+priv enum Held { Scalar(Text), Entries(Block) }
+
+@derive(Copy)
+priv struct Node {
+    key: Option<Text>
+    quoted: bool
+    /// The key in small letters, if the game would look it up.
+    word: Text
+    operator: content.parser.Operator
+    kind: content.parser.Kind
+    held: Held
+}
+
+pub struct Code { priv home: Home, priv nodes: Vec<Node>, priv bytes: Vec<u8> }
+
+pub fn Code.new(home: Home) -> Code { Code { home, nodes: [], bytes: [] } }
+/// The blocks of somebody who asks.
+pub fn Code.of(items: [content.parser.Item]) -> (Code, Block) {
+    let code = Code.new(.Caller)
+    let block = code.add(items)
+    (code, block)
+}
+
+@derive(Copy)
+priv struct Waiting { node: u64, items: [content.parser.Item] }
+
+priv fn Code.keep(mut code: Code, text: [u8]) -> Text {
+    let r#from = code.bytes.len().to_u32()
+    code.bytes.push_bytes(text)
+    Text { r#from, len: text.len().to_u32() }
+}
+
+/// Lays out the entries of one block, without what stands inside them.
+priv fn Code.lay(mut code: Code, items: [content.parser.Item]) -> Block {
+    let r#from = code.nodes.len().to_u32()
+    for item in items {
+        let key: Option<Text> = if item.key is .Some(key) { .Some(code.keep(key)) } else { .None }
+        let word = if item.keyword() is .Some(keyword) { code.keep(content.parser.lower(keyword)) } else { Text { r#from: 0, len: 0 } }
+        let held = if item.value.scalar() is .Some(text) { Held.Scalar(code.keep(text)) } else { Held.Entries(Block { home: code.home, r#from: 0, len: 0 }) }
+        code.nodes.push(Node { key, quoted: item.key_quoted, word, operator: item.operator, kind: item.kind, held })
+    }
+    Block { home: code.home, r#from, len: items.len().to_u32() }
+}
+
+pub fn Code.add(mut code: Code, items: [content.parser.Item]) -> Block {
+    let waiting: Vec<Waiting> = []
+    let block = code.lay(items)
+    for at in 0..items.len() { if items[at].value.items() is .Some(inner) { waiting.push(Waiting { node: block.r#from.to_u64() + at, items: inner }) } }
+    while waiting.try_pop() is .Some(own) {
+        let laid = code.lay(own.items)
+        for at in 0..own.items.len() { if own.items[at].value.items() is .Some(deeper) { waiting.push(Waiting { node: laid.r#from.to_u64() + at, items: deeper }) } }
+        code.nodes[own.node].held = .Entries(laid)
+    }
+    block
+}
+
+priv fn Code.text(code: Code, text: Text) -> [u8] from { code } { code.bytes[text.r#from.to_u64()..text.r#from.to_u64() + text.len.to_u64()] }
+
+/// Everything a question is answered from. It does not change while triggers run, so many can ask at the same time.
+@derive(Copy)
+pub struct Given {
+    pub world: view World
+    pub facts: view Facts
+    /// The game's own words, from the program that the content belongs to (`layers.words()`).
+    pub words: view content.script.Vocabulary
+    /// The side of the battle that is asked about, if one is.
+    pub battle: Option<view Battle>
+    pub code: view Code
+}
+
+priv fn Given.code_of(given: Given, home: Home) -> view Code from { given } { if home == .Content { given.facts.code } else { given.code } }
+priv fn Given.node(given: Given, place: Place) -> Node { given.code_of(place.home).nodes[place.at.to_u64()] }
+
+pub fn Given.has_key(given: Given, place: Place) -> bool { given.node(place).key is .Some(_) }
+/// Whether the key stands in quotes.
+fn Given.key_quoted(given: Given, place: Place) -> bool { given.node(place).quoted }
+/// The key as it is written; empty if there is none.
+pub fn Given.key(given: Given, place: Place) -> [u8] from { given } {
+    let node = given.node(place)
+    given.code_of(place.home).text(node.key ?? Text { r#from: 0, len: 0 })
+}
+/// The key in small letters, or nothing where the game would not look it up.
+pub fn Given.word(given: Given, place: Place) -> [u8] from { given } { given.code_of(place.home).text(given.node(place).word) }
+pub fn Given.is_word(given: Given, place: Place, word: [u8]) -> bool { given.word(place) == word }
+pub fn Given.operator(given: Given, place: Place) -> content.parser.Operator { given.node(place).operator }
+pub fn Given.kind(given: Given, place: Place) -> content.parser.Kind { given.node(place).kind }
+/// The value as it is written, if it is no block.
+pub fn Given.scalar(given: Given, place: Place) -> Option<[u8]> from { given } {
+    match given.node(place).held {
+        .Scalar(text) => .Some(given.code_of(place.home).text(text))
+        .Entries(_) => .None
+    }
+}
+/// The same, empty for a block.
+pub fn Given.bytes(given: Given, place: Place) -> [u8] from { given } {
+    match given.node(place).held {
+        .Scalar(text) => given.code_of(place.home).text(text)
+        .Entries(_) => given.code.bytes[..0]
+    }
+}
+pub fn Given.block(given: Given, place: Place) -> Option<Block> {
+    match given.node(place).held { .Scalar(_) => .None, .Entries(block) => .Some(block) }
+}
+pub fn Given.inner(given: Given, place: Place) -> Block { given.block(place) ?? Block.nothing() }
+/// The value as text, if it is one.
+pub fn Given.text(given: Given, place: Place) -> Option<str> {
+    if given.scalar(place) is .Some(bytes) { (try std.text.from_utf8_slice(bytes)).ok() } else { .None }
+}
+pub fn Given.quoted(given: Given, place: Place) -> bool { given.kind(place) == .Quoted && given.block(place) is .None }
+/// The value in small letters, if it is a bare word.
+pub fn Given.value_word(given: Given, place: Place) -> Option<str> {
+    if given.kind(place) != .Bare { return .None }
+    let .Some(bytes) = given.scalar(place) else { return .None }
+    let text = content.parser.c_string(bytes)
+    if !content.parser.looked_up(text, false) { return .None }
+    .Some(lossy(content.parser.lower(text)))
+}
+
+/// Whether two texts are the same, whether they are kept as text or as bytes.
+fn same_bytes(a: [u8], b: [u8]) -> bool { a == b }
+/// Bytes for a person to read.
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// Rust's `{:#x}`.
+fn hexed(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 0)}" }
+
+/// The value as it is shown in a refusal.
+pub fn Given.shown(given: Given, place: Place) -> str { if given.scalar(place) is .Some(bytes) { lossy(bytes) } else { "{ ... }" } }
+pub fn Given.key_text(given: Given, place: Place) -> str { lossy(given.key(place)) }
+/// `trigger key = value: why`.
+fn Given.about(given: Given, place: Place, why: str) -> str { "trigger ${given.key_text(place)} ${given.operator(place).text()} ${given.shown(place)}: $why" }
