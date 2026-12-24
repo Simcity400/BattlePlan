@@ -448,6 +448,8 @@ def shapes_asked(scale, pointer, process, lines):
 
 
 def strokes(scale, pointer, process, lines):
+    """After each turn it waits for the program's word and a little longer, for a second one. What `seat.py` says would overtake a turn
+    that is still with the compositor, and a pointer that is gone tells of none."""
     del process
     before = len(lines)
     pointer.stroke(down=12.5)
@@ -461,7 +463,10 @@ def strokes(scale, pointer, process, lines):
         for step in range(3):
             pointer.go(700 + step, 450, 1400, 900)
         lines.append(f"## {what}")
+        told, until = len(lines), time.monotonic() + 5
         pointer.turn(swipe.DOWN, 1)
+        while there & seat.POINTER and len(lines) == told and time.monotonic() < until:
+            time.sleep(0.02)
         time.sleep(0.2)
     time.sleep(0.5)
     inside = any(line.startswith("at ") for line in lines[:before])

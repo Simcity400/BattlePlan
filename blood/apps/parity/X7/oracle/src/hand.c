@@ -27,7 +27,7 @@ uint32_t parity_x7_instead(void *module, void *asked, void *ours) {
     return found;
 }
 
-static FARPROC(WINAPI *find)(HMODULE, LPCSTR);
+static FARPROC(WINAPI *volatile find)(HMODULE, LPCSTR);
 static WNDPROC before;
 static struct { UINT message; WPARAM wide; LPARAM at; } pen;
 
