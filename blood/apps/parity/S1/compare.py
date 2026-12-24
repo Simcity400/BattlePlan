@@ -7,6 +7,7 @@
     python blood/apps/parity/S1/compare.py run --rust OUT/reference.exe --blood OUT/parity_s1.exe --work DIR [CASE ..]
     python blood/apps/parity/S1/compare.py files RUST BLOOD       compares two folders of answers
     python blood/apps/parity/S1/compare.py words RUST BLOOD       the same for answers in full, line by line
+    python blood/apps/parity/S1/compare.py shipped RUST SHIPPED   where the released app answers otherwise (S1_AS_SHIPPED=1)
 
 CASE is campaign, uk or modded. The answers of the Rust side are asked of its own reading of every scripted trigger. With
 S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some for empty and so for always true.
@@ -36,7 +37,7 @@ def commands(case, rust, blood, work, more=()):
     first = [rust, "triggers", recording, "--hours", hours, "--game", f"{OURS}/game", "--user", f"{OURS}/stacks/{stack}", "--cache", f"{work}/cache-{case}", "--out", told]
     if content:
         first += ["--stack", f"{OURS}/stacks/{content}"]
-    second = [blood, f"{OURS}/game", f"{OURS}/stacks/{content or stack}", f"{work}/cache-{case}-blood", recording, hours, f"{told}/blocks.bin", ours, "l_english"]
+    second = [blood, f"{OURS}/game", f"{OURS}/stacks/{content or stack}", f"{work}/cache-{case}-blood", recording, hours, f"{told}/blocks.bin", ours, "english"]
     return first + (["--only", ",".join(more)] if more else []), second + ([",".join(more)] if more else []), told, ours
 
 
@@ -96,9 +97,58 @@ def words(rust, blood, most=60):
     return 1 if shown else 0
 
 
+def named(folder):
+    """The name of each block by its number, from the file that the Rust side wrote."""
+    data, at, names = (pathlib.Path(folder) / "blocks.bin").read_bytes(), 0, {}
+
+    def number():
+        nonlocal at
+        at += 4
+        return int.from_bytes(data[at - 4:at], "little")
+
+    def text():
+        nonlocal at
+        length = number()
+        at += length
+        return data[at - length:at]
+
+    def items():
+        nonlocal at
+        for _ in range(number()):
+            at += 1
+            text()
+            at += 4
+            if data[at - 1] == 0:
+                text()
+            else:
+                if data[at - 1] == 2:
+                    text()
+                items()
+
+    for kind in "cwtlo":
+        for place in range(number()):
+            names[f"{kind}{place}"] = text().decode("utf8", "replace")
+            items()
+    return names
+
+
+def shipped(right, as_shipped):
+    """Where the released app answers otherwise, because it takes a scripted trigger for empty and so for always true."""
+    names, other = named(right), collections.Counter()
+    for path in sorted(pathlib.Path(right).glob("[0-9]*.txt")):
+        for x, y in zip(path.read_text(encoding="utf8").splitlines(), (pathlib.Path(as_shipped) / path.name).read_text(encoding="utf8").splitlines()):
+            if x != y:
+                at = x.split(" ")[0]
+                other[at, "truth" if x.split(" ")[1] != y.split(" ")[1] else "words"] += 1
+    for (at, kind), count in sorted(other.items(), key=lambda one: names.get(one[0][0], one[0][0])):
+        print(f"{names.get(at, at)}\t{kind}\t{count} hours")
+    print(f"{len({at for at, _ in other})} blocks answer otherwise in the released app")
+    return 0
+
+
 def main():
-    if len(sys.argv) > 3 and sys.argv[1] in ("files", "words"):
-        return {"files": files, "words": words}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    if len(sys.argv) > 3 and sys.argv[1] in ("files", "words", "shipped"):
+        return {"files": files, "words": words, "shipped": shipped}[sys.argv[1]](sys.argv[2], sys.argv[3])
     asked = argparse.ArgumentParser()
     asked.add_argument("run")
     asked.add_argument("cases", nargs="*", default=list(CASES))

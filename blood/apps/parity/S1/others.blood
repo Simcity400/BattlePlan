@@ -54,8 +54,6 @@ priv fn operand_told(given: script.triggers.Given, name: str, scopes: script.tri
     let array = script.triggers.Evaluator.new()
     let all: Result<str, script.triggers.Failure> = match (try array.scoped_array_scopes(given, name, scopes)) { .Ok(found) => .Ok(std.text.join([named(given, one) for one in found], ", ")), .Err(why) => .Err(why.clone()) }
     answered(mut out, "array", all)
-    let number = script.triggers.Evaluator.new()
-    answered(mut out, "number", shown(try number.scoped_localisation_value(given, name, scopes)))
 }
 
 priv fn held(answer: Result<bool, script.triggers.Undecided>) -> str { match answer { .Ok(own) => ": $own", .Err(why) => " refused: ${why.why()}" } }

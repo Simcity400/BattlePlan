@@ -394,7 +394,6 @@ fn ask_other(kind: char, world: &World<'_>, database: &collections::Database, bl
             said(out, "state", evaluator().scoped_state_id(text, scopes), |value| value.to_string());
             said(out, "scope", evaluator().scoped_scope(text, scopes), |value| value.map_or("-".into(), |scope| evaluator().describe(scope)));
             said(out, "array", evaluator().scoped_array_scopes(text, scopes), |all| all.into_iter().map(|one| one.map_or("-".into(), |scope| evaluator().describe(scope))).collect::<Vec<_>>().join(", "));
-            said(out, "number", evaluator().scoped_localisation_value(text, scopes), |value| value.to_string());
         }
     }
 }
@@ -511,7 +510,7 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                             let frame = handle.rows(&[(hour, &every)]).pop().ok_or("the hour was not read")?.map_err(|why| format!("{why:?}"))?;
                             let said = game_text::scoped(&text, || {
                                 triggers::inputs::unrecorded(|| {
-                                    let world = scripted.recorded_world(&*frame)?;
+                                    let world = scripted.recorded_world(&frame)?;
                                     Ok::<_, String>(hour_of(blocks, wanted.only.as_ref(), &world, words, &beside, &frame))
                                 })
                             })?;
