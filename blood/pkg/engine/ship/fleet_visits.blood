@@ -86,21 +86,23 @@ priv fn next_countries(countries: engine.country.CountryReader, mut slot: u32) -
 priv fn visit_country<T: std.Copy>(country: engine.memory.Country, mut waiting: WaitingFleets, tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let unreadable = "fleet roster pointer unreadable or null"
     let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
-    let count = listed.count.to_u64()
-    if count <= engine.memory.PAGE {
-        if waiting.fleets.len() + count > engine.memory.PAGE { visit_waiting(mut waiting, tables, detail, before, visit)? }
-        let own: Vec<u64> = []
-        let is_read = (try listed.pages(unreadable) { _, page => for fleet in page { own.push(fleet) } }).is_ok()
-        if is_read && !own.contains(0) {
-            for fleet in own {
-                waiting.fleets.push(fleet)
-                waiting.owners.push(country)
-            }
-            return
+    if short_roster(listed) is .Some(own) {
+        if waiting.fleets.len() + own.len() > engine.memory.PAGE { visit_waiting(mut waiting, tables, detail, before, visit)? }
+        for fleet in own {
+            waiting.fleets.push(fleet)
+            waiting.owners.push(country)
         }
+    } else {
+        visit_waiting(mut waiting, tables, detail, before, visit)?
+        listed.pages(unreadable) { _, page => visit_page(page.to_vec(), Vec.filled(page.len(), country), tables, detail, before, visit)? }?
     }
-    visit_waiting(mut waiting, tables, detail, before, visit)?
-    listed.pages(unreadable) { _, page => visit_page(page.to_vec(), Vec.filled(page.len(), country), tables, detail, before, visit)? }?
+}
+/// The fleets of a list that is neither long nor broken.
+priv fn short_roster(listed: engine.memory.List) -> Option<Vec<u64>> needs { engine.memory.Game } {
+    if listed.count.to_u64() > engine.memory.PAGE { return .None }
+    let own: Vec<u64> = []
+    let read = try listed.pages("") { _, page => for fleet in page { own.push(fleet) } }
+    if read.is_err() || own.contains(0) { .None } else { .Some(own) }
 }
 priv fn visit_waiting<T: std.Copy>(mut waiting: WaitingFleets, tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     if waiting.fleets.len() == 0 { return }
