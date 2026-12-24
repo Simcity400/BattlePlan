@@ -23,7 +23,7 @@ rewritten.recording (the same after the recorder has laid its finished parts ane
 The Rust app can't open the campaign in format 1 (spain1). long6 holds the same and answers for it. Format 1 has no name for six
 tables and fifteen columns of others: in NAME.cells both sides must tell them as not recorded, so every line is compared. When
 the six were last read (NAME.tables) only the copy can say; those lines are counted by name and left out. So are lines in which
-the Rust app refuses the typed rows of a table, which are not read here: our side must have values there.
+the Rust app refuses a value that the type of a row can't hold, because rows are not typed here: our side must have values there.
 
 Prints PASS or FAIL for each check, with how much was compared. --short leaves out the recordings of more than 100 MB.
 """
@@ -42,7 +42,7 @@ LONG = ["long6", "long8", "uk8", "spain1"]
 NAMES = ["fixture6", "fixture8", "main7", "joined7", "open8", "loads8", "lowest6", *LONG]
 STANDS_IN = {"spain1": "long6"}
 VALUES = re.compile(r" (complete|truncated) with \d+ rows")
-TYPED = re.compile(r"unavailable: (\w+\.\w+ is not recorded and its row cannot say so|A Missing cell in a text column|changed table: .*|a trait gain's class is past first observed|.* invalid)$")
+TYPED = re.compile(r"unavailable: (a trait gain's class is past first observed|raid path memo ok byte invalid)$")
 
 
 class Asked:
