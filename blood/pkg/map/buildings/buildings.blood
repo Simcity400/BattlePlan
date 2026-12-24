@@ -39,6 +39,9 @@ pub fn Buildings.lot(buildings: Buildings, kind: u32, location: u32) -> Option<u
 /// Whether a kind is shown only to those who know of it, so that `BuildingRow.is_known` counts.
 pub fn Buildings.is_hidden_kind(buildings: Buildings, kind: u32) -> bool { sys.missing() }
 
+/// Whether a kind has a specialization, which makes it a facility. A look.
+pub fn Buildings.is_facility(buildings: Buildings, kind: u32) -> bool { !buildings.kinds[kind.to_u64()].specialization.is_empty() }
+
 /// The provinces with places for buildings and the seas with floating harbours, rising. The hour says of each what is seen there.
 pub fn Buildings.provinces(buildings: Buildings) -> [u32] from { buildings } { sys.missing() }
 
