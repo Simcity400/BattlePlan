@@ -1,0 +1,2 @@
+zz_phase = { icon = GFX_p map_icon = GFX_q odd = { a = b } other = 3 }
+zz_phase_two = { icon = GFX_r }

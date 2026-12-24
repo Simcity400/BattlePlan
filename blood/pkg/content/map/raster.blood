@@ -1,0 +1,526 @@
+/// The province bitmap as runs of one province each: which provinces touch, where they lie and where one
+/// crosses from one to the next. Everything as the game works it out while it loads a map.
+namespace content.map.raster
+
+/// The bitmap as runs of one colour, rows from the bottom.
+priv struct ColourRuns {
+    width: u64
+    height: u64
+    /// Each colour once, in the order they come.
+    colours: Vec<u32>
+    /// Where the runs of each row begin, and the end of the last.
+    rows: Vec<u32>
+    starts: Vec<u32>
+    /// The place in `colours` for each run.
+    colour: Vec<u32>
+}
+
+/// Finds the place of a colour. Colours have 24 bits, so `EMPTY` is none.
+priv struct ColourIndex { slots: Vec<(u32, u32)>, shift: u32 }
+priv const EMPTY: u32 = 0xffff_ffff
+priv fn ColourIndex.new(bits: u32) -> ColourIndex { ColourIndex { slots: Vec.filled(1u64 << bits, (EMPTY, 0u32)), shift: 32 - bits } }
+priv fn ColourIndex.slot(index: ColourIndex, colour: u32) -> u64 {
+    let at = (colour.wrapping_mul(0x9e37_79b1) >> index.shift).to_u64()
+    while index.slots[at].0 != EMPTY && index.slots[at].0 != colour { at = (at + 1) & (index.slots.len() - 1) }
+    at
+}
+priv fn ColourIndex.place(mut index: ColourIndex, colour: u32, mut colours: Vec<u32>) -> u32 {
+    let at = index.slot(colour)
+    if index.slots[at].0 == colour { return index.slots[at].1 }
+    let place = colours.len().to_u32()
+    colours.push(colour)
+    index.slots[at] = (colour, place)
+    if colours.len() * 2 > index.slots.len() {
+        let grown = ColourIndex.new(33 - index.shift)
+        for own in 0..colours.len() {
+            let to = grown.slot(colours[own])
+            grown.slots[to] = (colours[own], own.to_u32())
+        }
+        index = grown
+    }
+    place
+}
+
+priv fn colour_at(row: [u8], at: u64) -> u32 { std.bytes.load_u24_le(row, at) }
+
+priv fn ColourRuns.read(bitmap: content.map.bitmap.NativeBitmap) -> ColourRuns fails { content.Failure } {
+    bitmap.require_rgb()?
+    let (width, height, step) = (bitmap.width, bitmap.height, bitmap.components)
+    let runs = ColourRuns { width, height, colours: [], rows: Vec.with_capacity(height + 1), starts: [], colour: [] }
+    let index = ColourIndex.new(16)
+    runs.rows.push(0)
+    for y in 0..height {
+        let row = bitmap.row(y)
+        let x: u64 = 0
+        while x < width {
+            let colour = colour_at(row, x * step)
+            runs.starts.push(x.to_u32())
+            let place = index.place(colour, mut runs.colours)
+            runs.colour.push(place)
+            x += 1
+            if step == 3 {
+                // Eight pixels equal the eight that end one pixel before them: the run goes on.
+                while x + 8 <= width && same_24(row, x * 3) { x += 8 }
+            }
+            while x < width && colour_at(row, x * step) == colour { x += 1 }
+        }
+        if runs.starts.len() > std.u32.MAX.to_u64() { fail content.Failure.content("province bitmap has more runs than u32 indexes") }
+        runs.rows.push(runs.starts.len().to_u32())
+    }
+    runs
+}
+priv fn same_24(row: [u8], at: u64) -> bool {
+    std.bytes.load_u64_le(row, at) == std.bytes.load_u64_le(row, at - 3) && std.bytes.load_u64_le(row, at + 8) == std.bytes.load_u64_le(row, at + 5) && std.bytes.load_u64_le(row, at + 16) == std.bytes.load_u64_le(row, at + 13)
+}
+
+priv fn defined_colours(rows: [content.map.DefinitionRow]) -> Map<u32, u32> {
+    let found: Map<u32, u32> = Map.with_capacity(rows.len())
+    for row in rows { if row.id != 0 { found.insert(row.rgb[0].to_u32() << 16 | row.rgb[1].to_u32() << 8 | row.rgb[2].to_u32(), row.id.to_u32()) } }
+    found
+}
+priv fn rgb(colour: u32) -> [u8; 3] { [(colour >> 16).to_u8(), (colour >> 8).to_u8(), colour.to_u8()] }
+
+/// The province bitmap, with the provinces the game makes up for colours that no definition has.
+pub struct ProvinceRaster {
+    pub runs: ProvinceRuns
+    /// How many provinces there are, number 0 and the made up ones counted.
+    pub count: u64
+    pub added: Vec<(u32, [u8; 3])>
+}
+
+/// Every colour gets one number; colours without a definition get the numbers after the last one.
+pub fn ProvinceRaster.read(rows: [content.map.DefinitionRow], bitmap: content.map.bitmap.NativeBitmap) -> ProvinceRaster fails { content.Failure } {
+    let colours = ColourRuns.read(bitmap)?
+    colours.numbered(rows)
+}
+/// As `read`, but numbered as the game does where that differs: without definitions, and past 65,536 provinces.
+pub fn ProvinceRaster.for_geometry(rows: [content.map.DefinitionRow], bitmap: content.map.bitmap.NativeBitmap) -> ProvinceRaster fails { content.Failure } {
+    let colours = ColourRuns.read(bitmap)?
+    if !rows.is_empty() {
+        let raster = colours.numbered(rows)
+        if raster.count <= 65_536 { return raster }
+    }
+    colours.invented(rows)
+}
+
+priv fn ColourRuns.numbered(colours: ColourRuns, rows: [content.map.DefinitionRow]) -> ProvinceRaster {
+    let defined = defined_colours(rows)
+    let count = rows.len()
+    let added: Vec<(u32, [u8; 3])> = []
+    let ids: Vec<u32> = Vec.with_capacity(colours.colours.len())
+    for colour in colours.colours {
+        if defined.get_cloned(colour) is .Some(id) { ids.push(id) } else {
+            ids.push(count.to_u32())
+            added.push((count.to_u32(), rgb(colour)))
+            count += 1
+        }
+    }
+    let runs = ProvinceRuns { width: colours.width, height: colours.height, rows: colours.rows.clone(), starts: colours.starts.clone(), ids: [ids[at.to_u64()] for at in colours.colour] }
+    ProvinceRaster { runs, count, added }
+}
+/// The game counts made up provinces in 16 bits. A colour that gets number 0 that way gets another at each pixel.
+priv fn ColourRuns.invented(colours: ColourRuns, rows: [content.map.DefinitionRow]) -> ProvinceRaster {
+    let defined = defined_colours(rows)
+    let ids: Vec<u32> = [defined.get_cloned(colour) ?? 0 for colour in colours.colours]
+    let count = rows.len()
+    let added: Vec<(u32, [u8; 3])> = []
+    let runs = ProvinceRuns { width: colours.width, height: colours.height, rows: [0], starts: [], ids: [] }
+    for y in 0..colours.height {
+        let last = colours.rows[y + 1].to_u64()
+        for run in colours.rows[y].to_u64()..last {
+            let end = if run + 1 < last { colours.starts[run + 1] } else { colours.width.to_u32() }
+            let at = colours.starts[run]
+            let colour = colours.colour[run].to_u64()
+            while at < end {
+                if ids[colour] == 0 {
+                    ids[colour] = count.to_u16().to_u32()
+                    added.push((ids[colour], rgb(colours.colours[colour])))
+                    count += 1
+                }
+                runs.starts.push(at)
+                runs.ids.push(ids[colour])
+                at = if ids[colour] == 0 { at + 1 } else { end }
+            }
+        }
+        runs.rows.push(runs.starts.len().to_u32())
+    }
+    ProvinceRaster { runs, count, added }
+}
+
+/// Which provinces touch, by province, in the order the game meets them.
+pub fn ProvinceRaster.neighbours(raster: ProvinceRaster) -> Vec<Vec<u32>> { raster.runs.neighbours(raster.count) }
+
+/// The middle of each province, as the game's whole numbers have it.
+pub fn ProvinceRaster.anchors(raster: ProvinceRaster) -> Vec<[i32; 2]> {
+    [if sum.2 == 0 { [0, 0] } else { [wrapping_div(sum.0, sum.2.to_i32()), wrapping_div(sum.1, sum.2.to_i32())] } for sum in raster.runs.sums(raster.count)]
+}
+/// The least number divided by -1 stays what it is.
+priv fn wrapping_div(a: i32, b: i32) -> i32 { if b == -1 { 0i32.wrapping_sub(a) } else { a / b } }
+
+/// For every two provinces that touch, the point where the game lets an army cross. Sorted by the pair, the
+/// smaller number first.
+pub struct Crossings { priv pairs: Vec<(u32, u32)>, priv points: Vec<[i32; 2]> }
+pub fn Crossings.at(crossings: Crossings, source: u32, target: u32) -> Option<[i32; 2]> {
+    let at = std.slice.partition_point(crossings.pairs, { pair => pair.0 < source || pair.0 == source && pair.1 < target })
+    if at < crossings.pairs.len() && crossings.pairs[at].0 == source && crossings.pairs[at].1 == target { .Some(crossings.points[at]) } else { .None }
+}
+
+/// A province number for every pixel, as runs. Rows from the bottom.
+@derive(Eq)
+pub struct ProvinceRuns { pub width: u64, pub height: u64, priv rows: Vec<u32>, priv starts: Vec<u32>, priv ids: Vec<u32> }
+
+/// Pixels `start..start + length` of a row that belong to one province, in the 16 bits the game keeps them in.
+@derive(Copy)
+pub struct NativeRun { pub id: u32, pub start: i32, pub length: i32, pub y: i32 }
+
+pub fn ProvinceRuns.of(width: u64, height: u64, top_down: [u32]) -> ProvinceRuns fails { content.Failure } {
+    let pixels = width.checked_mul(height) catch { std.Overflow {} => 0 }
+    if width == 0 || height == 0 || pixels != top_down.len() { fail content.Failure.content("the province raster does not match its dimensions") }
+    let runs = ProvinceRuns { width, height, rows: Vec.with_capacity(height + 1), starts: [], ids: [] }
+    runs.rows.push(0)
+    for y in 0..height {
+        let row: [u32] = top_down[(height - 1 - y) * width..(height - y) * width]
+        let x: u64 = 0
+        while x < width {
+            let id = row[x]
+            runs.starts.push(x.to_u32())
+            runs.ids.push(id)
+            x += 1
+            while x < width && row[x] == id { x += 1 }
+        }
+        if runs.starts.len() > std.u32.MAX.to_u64() { fail content.Failure.content("the province raster has more runs than u32 indexes") }
+        runs.rows.push(runs.starts.len().to_u32())
+    }
+    runs
+}
+
+/// Where the run ends that stands at `at`, in a row whose runs end at `last`.
+priv fn ProvinceRuns.end(runs: ProvinceRuns, at: u64, last: u64) -> u64 { if at + 1 < last { runs.starts[at + 1].to_u64() } else { runs.width } }
+
+/// Runs of a row, joined where one province has two beside each other.
+pub fn ProvinceRuns.native_row(runs: ProvinceRuns, y: u64, visit: (NativeRun) -> ()) {
+    let last = runs.rows[y + 1].to_u64()
+    let at = runs.rows[y].to_u64()
+    while at < last {
+        let id = runs.ids[at]
+        let start = runs.starts[at].to_u64()
+        while at + 1 < last && runs.ids[at + 1] == id { at += 1 }
+        let end = runs.end(at, last)
+        visit(NativeRun { id, start: start.to_u16().to_i32(), length: (end - start).to_u16().to_i32(), y: y.to_u16().to_i32() })
+        at += 1
+    }
+}
+
+pub fn ProvinceRuns.largest(runs: ProvinceRuns) -> u32 {
+    let most: u32 = 0
+    for id in runs.ids { if id > most { most = id } }
+    most
+}
+
+/// The province of every pixel, rows from the top.
+pub fn ProvinceRuns.top_down(runs: ProvinceRuns) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(runs.width * runs.height)
+    for back in 0..runs.height {
+        let y = runs.height - 1 - back
+        let last = runs.rows[y + 1].to_u64()
+        for at in runs.rows[y].to_u64()..last {
+            let id = runs.ids[at]
+            for _ in runs.starts[at].to_u64()..runs.end(at, last) { out.push(id) }
+        }
+    }
+    out
+}
+/// The province of every pixel in 16 bits, rows from the bottom.
+pub fn ProvinceRuns.pixels(runs: ProvinceRuns) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(runs.width * runs.height)
+    for y in 0..runs.height {
+        let last = runs.rows[y + 1].to_u64()
+        for at in runs.rows[y].to_u64()..last {
+            let id = runs.ids[at].to_u16()
+            for _ in runs.starts[at].to_u64()..runs.end(at, last) { out.push(id) }
+        }
+    }
+    out
+}
+
+/// For each province the sums of x and y over its pixels, wrapped as the game's, and how many pixels it has.
+priv fn ProvinceRuns.sums(runs: ProvinceRuns, count: u64) -> Vec<(i32, i32, u32)> {
+    let sums: Vec<(i32, i32, u32)> = Vec.filled(count, (0i32, 0i32, 0u32))
+    for y in 0..runs.height {
+        runs.native_row(y) { run =>
+            let length = run.length.to_i64()
+            let (x, up, pixels) = sums[run.id.to_u64()]
+            let more = (length * (2 * run.start.to_i64() + length - 1) / 2).to_i32()
+            sums[run.id.to_u64()] = (x.wrapping_add(more), up.wrapping_add(run.y.wrapping_mul(run.length)), pixels.wrapping_add(run.length.to_u32()))
+        }
+    }
+    sums
+}
+
+/// A piece of a row in which neither the province nor the ones above and below it change.
+@derive(Copy)
+priv struct Stretch { id: u32, south: u32, north: u32, west: u32, east: u32, north_east: u32, start: u64, end: u64 }
+
+/// The run of a row that holds a pixel, for pixels asked from left to right.
+@derive(Copy)
+priv struct Cursor { at: u64, last: u64 }
+priv fn ProvinceRuns.cursor(runs: ProvinceRuns, y: u64) -> Cursor { Cursor { at: runs.rows[y].to_u64(), last: runs.rows[y + 1].to_u64() } }
+priv fn Cursor.pass(mut cursor: Cursor, runs: ProvinceRuns, x: u64) { while cursor.at + 1 < cursor.last && runs.starts[cursor.at + 1].to_u64() <= x { cursor.at += 1 } }
+
+/// The stretches of a row. West of the first lies the last of the row, east of the last the first: the map is round.
+priv fn ProvinceRuns.stretches(runs: ProvinceRuns, y: u64, visit: (Stretch) -> ()) {
+    let here = runs.cursor(y)
+    let has_south = y > 0
+    let has_north = y + 1 < runs.height
+    let below = if has_south { runs.cursor(y - 1) } else { here }
+    let above = if has_north { runs.cursor(y + 1) } else { here }
+    let first = runs.ids[here.at]
+    let last = runs.ids[here.last - 1]
+    let north_first = if has_north { runs.ids[above.at] } else { 0 }
+    let held = Stretch { id: 0, south: 0, north: 0, west: last, east: 0, north_east: 0, start: 0, end: 0 }
+    let x: u64 = 0
+    while x < runs.width {
+        here.pass(runs, x)
+        let end = runs.end(here.at, here.last)
+        let (south, north): (u32, u32) = (0, 0)
+        if has_south {
+            below.pass(runs, x)
+            end = std.num.min(end, runs.end(below.at, below.last))
+            south = runs.ids[below.at]
+        }
+        if has_north {
+            above.pass(runs, x)
+            end = std.num.min(end, runs.end(above.at, above.last))
+            north = runs.ids[above.at]
+        }
+        let next = Stretch { id: runs.ids[here.at], south, north, west: last, east: 0, north_east: 0, start: x, end }
+        if x > 0 {
+            next.west = held.id
+            held.east = next.id
+            held.north_east = north
+            visit(held)
+        }
+        held = next
+        x = end
+    }
+    held.east = first
+    held.north_east = north_first
+    visit(held)
+}
+
+/// Who touches whom, in the order they meet.
+priv struct Met { lists: Vec<Vec<u32>>, recent: Vec<(u32, u32)> }
+priv fn Met.meet(mut met: Met, source: u32, target: u32) {
+    if target == 0 || source == target { return }
+    let slot = ((source.wrapping_mul(0x9e37_79b1) ^ target.wrapping_mul(0x85eb_ca77)) >> 18).to_u64()
+    if met.recent[slot].0 == source && met.recent[slot].1 == target { return }
+    met.recent[slot] = (source, target)
+    if !met.lists[source.to_u64()].contains(target) {
+        if !met.lists[target.to_u64()].contains(source) { met.lists[target.to_u64()].push(source) }
+        met.lists[source.to_u64()].push(target)
+    }
+}
+
+pub fn ProvinceRuns.neighbours(runs: ProvinceRuns, count: u64) -> Vec<Vec<u32>> {
+    let met = Met { lists: Vec.from_fn(count) { _ => [] }, recent: Vec.filled(1u64 << 14, (0u32, 0u32)) }
+    for y in 0..runs.height {
+        runs.stretches(y) { at =>
+            if at.id != 0 {
+                if at.end - at.start == 1 { met.meet(at.id, at.east) }
+                met.meet(at.id, at.north)
+                met.meet(at.id, at.west)
+                met.meet(at.id, at.south)
+                met.meet(at.id, at.east)
+                // Four provinces at one corner: the two across from each other touch as well.
+                if at.east != 0 && at.north != 0 && at.north_east != 0 && at.id != at.east && at.id != at.north && at.id != at.north_east && at.east != at.north && at.east != at.north_east && at.north != at.north_east {
+                    met.meet(at.id, at.north_east)
+                }
+            }
+        }
+    }
+    met.lists
+}
+
+/// Pixels at which a province touches one with a higher number.
+priv struct Touches { places: Map<u64, u32>, keys: Vec<(u32, u32)>, recent: Vec<(u64, u32)>, pixels: Vec<(u32, u32, u32)> }
+priv fn Touches.new() -> Touches { Touches { places: Map.new(), keys: [], recent: Vec.filled(1u64 << 12, (std.u64.MAX, 0u32)), pixels: [] } }
+priv fn Touches.touch(mut touches: Touches, id: u32, around: [u32; 4], x: u64, y: u64) {
+    for slot in 0u64..4 {
+        let target = around[slot]
+        if target <= id || slot > 0 && around[0] == target || slot > 1 && around[1] == target || slot > 2 && around[2] == target { continue }
+        let key = id.to_u64() << 32 | target.to_u64()
+        let at = key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52
+        if touches.recent[at].0 != key {
+            let known = touches.places.get_cloned(key)
+            let place = known ?? touches.keys.len().to_u32()
+            if known is .None {
+                touches.places.insert(key, place)
+                touches.keys.push((id, target))
+            }
+            touches.recent[at] = (key, place)
+        }
+        touches.pixels.push((touches.recent[at].1, x.to_u32(), y.to_u32()))
+    }
+}
+/// The point of each pair, worked out by `middle` from the pixels of its border in the order they were met.
+priv fn Touches.crossings(touches: Touches, middle: ([[i32; 2]]) -> [i32; 2]) -> Crossings {
+    let order: Vec<u32> = Vec.from_fn(touches.keys.len()) { at => at.to_u32() }
+    order.sort_by_key { pair => touches.keys[pair.to_u64()] }
+    let held: Vec<u32> = Vec.filled(touches.keys.len(), 0u32)
+    for (pair, _, _) in touches.pixels { held[pair.to_u64()] += 1 }
+    let next: Vec<u32> = Vec.filled(touches.keys.len(), 0u32)
+    let end: u32 = 0
+    for pair in order {
+        next[pair.to_u64()] = end
+        end += held[pair.to_u64()]
+    }
+    let border: Vec<[i32; 2]> = Vec.filled(touches.pixels.len(), [0i32, 0i32])
+    for (pair, x, y) in touches.pixels {
+        let slot = next[pair.to_u64()].to_u64()
+        border[slot] = [x.to_i32(), y.to_i32()]
+        next[pair.to_u64()] += 1
+    }
+    let out = Crossings { pairs: Vec.with_capacity(order.len()), points: Vec.with_capacity(order.len()) }
+    let start: u64 = 0
+    for pair in order {
+        let stop = start + held[pair.to_u64()].to_u64()
+        out.pairs.push(touches.keys[pair.to_u64()])
+        out.points.push(middle(border.view_of()[start..stop]))
+        start = stop
+    }
+    out
+}
+
+pub fn native_side(width: u64, height: u64) -> bool { width <= 65_535 && height <= 65_535 }
+pub fn require_native_side(width: u64, height: u64) fails { content.Failure } {
+    if !native_side(width, height) { fail content.Failure.content("a ${width}x$height province bitmap exceeds the native u16 run fields") }
+}
+
+pub fn ProvinceRaster.crossings(raster: ProvinceRaster) -> Crossings {
+    let runs: view ProvinceRuns = raster.runs
+    let groups = Groups.new()
+    if native_side(runs.width, runs.height) { runs.borders().crossings { border => groups.middle(border) } } else { runs.narrowed_borders().crossings { border => narrowed_middle(border) } }
+}
+priv fn ProvinceRuns.borders(runs: ProvinceRuns) -> Touches {
+    let touches = Touches.new()
+    for y in 0..runs.height {
+        runs.stretches(y) { at =>
+            let last = at.end - 1
+            if at.start == last {
+                touches.touch(at.id, [at.south, at.west, at.east, at.north], last, y)
+            } else {
+                touches.touch(at.id, [at.south, at.west, at.id, at.north], at.start, y)
+                if at.south > at.id || at.north > at.id {
+                    for x in at.start + 1..last { touches.touch(at.id, [at.south, at.id, at.id, at.north], x, y) }
+                }
+                touches.touch(at.id, [at.south, at.id, at.east, at.north], last, y)
+            }
+        }
+    }
+    touches
+}
+/// The province of a pixel, or 0 above and below the map.
+priv fn ProvinceRuns.at(runs: ProvinceRuns, x: i32, y: i32) -> u32 {
+    if y < 0 || y.to_u64() >= runs.height { return 0 }
+    let from = runs.rows[y.to_u64()].to_u64()
+    let to = runs.rows[y.to_u64() + 1].to_u64()
+    let starts: [u32] = runs.starts.view_of()[from..to]
+    runs.ids[from + std.slice.partition_point(starts, { start => start <= x.to_u32() }) - 1]
+}
+/// The borders of a map that is wider or higher than the game's 16 bits, which it reads folded back.
+priv fn ProvinceRuns.narrowed_borders(runs: ProvinceRuns) -> Touches {
+    let width = runs.width.to_i32()
+    let touches = Touches.new()
+    for row in 0..runs.height {
+        runs.native_row(row) { run =>
+            for x in run.start..run.start + run.length {
+                let around = [
+                    runs.at(game.number.rem_euclid_i32(x, width), run.y - 1)
+                    runs.at(game.number.rem_euclid_i32(x - 1, width), run.y)
+                    runs.at(game.number.rem_euclid_i32(x + 1, width), run.y)
+                    runs.at(game.number.rem_euclid_i32(x, width), run.y + 1)
+                ]
+                touches.touch(run.id, around, x.to_u64(), run.y.to_u64())
+            }
+        }
+    }
+    touches
+}
+
+/// Splits a border into groups of pixels that touch, and finds the middle of the largest group.
+pub struct Groups { priv parents: Vec<u32>, priv sizes: Vec<u32> }
+pub fn Groups.new() -> Groups { Groups { parents: [], sizes: [] } }
+priv fn Groups.root(mut groups: Groups, of: u32) -> u32 {
+    let at = of
+    while groups.parents[at.to_u64()] != at {
+        let above = groups.parents[groups.parents[at.to_u64()].to_u64()]
+        groups.parents[at.to_u64()] = above
+        at = above
+    }
+    at
+}
+priv fn Groups.join(mut groups: Groups, one: u64, other: u64) {
+    let a = groups.root(one.to_u32())
+    let b = groups.root(other.to_u32())
+    groups.parents[std.num.max(a, b).to_u64()] = std.num.min(a, b)
+}
+/// The border's pixels are sorted by y and then x.
+pub fn Groups.middle(mut groups: Groups, border: [[i32; 2]]) -> [i32; 2] {
+    groups.find(border)
+    groups.first_largest(border, .None)
+}
+priv fn Groups.find(mut groups: Groups, border: [[i32; 2]]) {
+    groups.parents.clear()
+    for at in 0..border.len() { groups.parents.push(at.to_u32()) }
+    let below: u64 = 0
+    for at in 0..border.len() {
+        let (x, y) = (border[at][0], border[at][1])
+        if at > 0 && border[at - 1][1] == y && border[at - 1][0] >= x - 1 { groups.join(at - 1, at) }
+        while border[below][1] < y - 1 || border[below][1] == y - 1 && border[below][0] < x - 1 { below += 1 }
+        let near = below
+        while border[near][1] == y - 1 && border[near][0] <= x + 1 {
+            groups.join(near, at)
+            near += 1
+        }
+    }
+    groups.sizes.clear()
+    for _ in 0..border.len() { groups.sizes.push(0) }
+    for at in 0..border.len() {
+        let root = groups.root(at.to_u32())
+        groups.sizes[root.to_u64()] += 1
+    }
+}
+/// Of the largest groups the one met first counts, in the order `met` or else in the border's own.
+priv fn Groups.first_largest(mut groups: Groups, border: [[i32; 2]], met: Option<[u32]>) -> [i32; 2] {
+    let (best, largest): (u32, u32) = (0, 0)
+    for turn in 0..border.len() {
+        let at = if met is .Some(order) { order[turn] } else { turn.to_u32() }
+        let root = groups.root(at)
+        if groups.sizes[root.to_u64()] > largest {
+            best = root
+            largest = groups.sizes[root.to_u64()]
+        }
+    }
+    let divisor = largest.to_i64() * 100_000
+    let (across, up): (i64, i64) = (0, 0)
+    for at in 0..border.len() {
+        let root = groups.root(at.to_u32())
+        if root == best {
+            across += border[at][0].to_i64() * 10_000_000_000 / divisor
+            up += border[at][1].to_i64() * 10_000_000_000 / divisor
+        }
+    }
+    [nearest(across), nearest(up)]
+}
+/// A fixed number as the nearest whole one, halves away from zero.
+priv fn nearest(value: i64) -> i32 { ((value + (if value < 0 { -50_000 } else { 50_000 })) / 100_000).to_i32() }
+priv fn narrowed_middle(border: [[i32; 2]]) -> [i32; 2] {
+    let order: Vec<u32> = Vec.from_fn(border.len()) { at => at.to_u32() }
+    order.sort_by_key { met => (border[met.to_u64()][1], border[met.to_u64()][0]) }
+    let sorted: Vec<[i32; 2]> = [border[met.to_u64()] for met in order]
+    let places: Vec<u32> = Vec.filled(border.len(), 0u32)
+    for place in 0..order.len() { places[order[place].to_u64()] = place.to_u32() }
+    let groups = Groups.new()
+    groups.find(sorted)
+    groups.first_largest(sorted, .Some(places))
+}

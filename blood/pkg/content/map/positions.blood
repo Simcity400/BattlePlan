@@ -1,3 +1,4 @@
+/// Places on the map: armies, buildings and weather.
 namespace content.map.positions
 
 @derive(Eq)
@@ -32,6 +33,178 @@ pub struct UnitStack {
     pub scale: f32
 }
 
-pub fn parse_weather_positions(input: [u8]) -> (Vec<WeatherPosition>, Vec<(u64, u64)>) { sys.missing() }
-pub fn read_unit_stacks(layers: content.layers.Layers) -> Vec<UnitStack> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_buildings(layers: content.layers.Layers) -> Vec<BuildingPosition> needs { content.Reading } fails { content.Failure } { sys.missing() }
+priv fn is_space(byte: u8) -> bool { byte == ' ' || byte >= 9 && byte <= 13 }
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// `unitstacks.txt`: where the figures of armies stand.
+pub fn parse_unit_stacks(input: [u8]) -> Vec<UnitStack> fails { content.Failure } {
+    let bytes: [u8] = if std.bytes.starts_with(input, b"\xef\xbb\xbf") { input[3..] } else { input }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.invalid("unitstacks.txt is not UTF-8") }
+    let stacks: Vec<UnitStack> = Vec.with_capacity(input.len() / 32)
+    let (start, number): (u64, u64) = (0, 0)
+    let whole: [u8] = text
+    while start < whole.len() {
+        let stop = std.bytes.find_byte(whole, start, whole.len(), '\n')
+        let line: view str = text[start..stop]
+        start = stop + 1
+        number += 1
+        let shown: view str = game.text.trim_start(line)
+        if shown.is_empty() || shown.starts_with("#") { continue }
+        let starts: Vec<(u64, u64)> = []
+        let from: u64 = 0
+        let row: [u8] = line
+        loop {
+            let to = std.bytes.find_byte(row, from, row.len(), ';')
+            starts.push((from, to))
+            if to == row.len() { break }
+            from = to + 1
+        }
+        if starts.len() != 7 { fail content.Failure.invalid("unitstacks.txt line $number has ${starts.len()} fields, not 7") }
+        stacks.push(UnitStack {
+            province: stack_integer(line[starts[0].0..starts[0].1], number, "province")?
+            kind: stack_integer(line[starts[1].0..starts[1].1], number, "type")?
+            x: stack_float(line[starts[2].0..starts[2].1], number, "x")?
+            y: stack_float(line[starts[3].0..starts[3].1], number, "y")?
+            z: stack_float(line[starts[4].0..starts[4].1], number, "z")?
+            rotation: stack_float(line[starts[5].0..starts[5].1], number, "rotation")?
+            scale: stack_float(line[starts[6].0..starts[6].1], number, "scale")?
+        })
+    }
+    stacks
+}
+priv fn bad(line: u64, what: str, name: str, value: str) -> content.Failure { content.Failure.invalid("unitstacks.txt line $line has a $what $name: ${game.text.quoted(value)}") }
+priv fn stack_integer(field: str, line: u64, name: str) -> u32 fails { content.Failure } {
+    let value: view str = game.text.trim(field)
+    std.num.parse_u32(value) catch { _ => fail bad(line, "bad", name, value) }
+}
+priv fn stack_float(field: str, line: u64, name: str) -> f32 fails { content.Failure } {
+    let value: view str = game.text.trim(field)
+    if content.parser.plain_f32(value) is .Some((plain, end)) && end == value.len() { return plain }
+    let parsed = std.num.parse_f32(value) catch { _ => fail bad(line, "bad", name, value) }
+    if !parsed.is_finite() { fail bad(line, "non-finite", name, value) }
+    parsed
+}
+
+/// A number at the start of a field as C's `strtof` reads it, 0 if there is none.
+priv fn strtof(field: [u8]) -> f32 {
+    let text = content.parser.c_string(field)
+    if content.parser.scan_f32(text) is .Some(value) { return value }
+    let start: u64 = 0
+    while start < text.len() && is_space(text[start]) { start += 1 }
+    if start < text.len() && (text[start] == '+' || text[start] == '-') { start += 1 }
+    let rest: [u8] = text[start..]
+    if rest.len() >= 3 && (content.parser.same_word(rest[..3], b"inf") || content.parser.same_word(rest[..3], b"nan")) { return content.parser.scan_f32(text[..start + 3]) ?? 0.0 }
+    let hexadecimal = rest.len() >= 2 && rest[0] == '0' && (rest[1] == 'x' || rest[1] == 'X')
+    let from: u64 = if hexadecimal { 2 } else { 0 }
+    let at = after_digits(rest, from, hexadecimal)
+    let digits = at - from
+    if at < rest.len() && rest[at] == '.' {
+        let end = after_digits(rest, at + 1, hexadecimal)
+        digits += end - at - 1
+        at = end
+    }
+    if digits == 0 {
+        if !hexadecimal { return 0.0 }
+        at = 1
+    }
+    content.parser.scan_f32(text[..start + at]) ?? 0.0
+}
+priv fn after_digits(text: [u8], from: u64, hexadecimal: bool) -> u64 {
+    let at = from
+    while at < text.len() && (is_digit(text[at]) || hexadecimal && content.parser.small(text[at]) >= 'a' && content.parser.small(text[at]) <= 'f') { at += 1 }
+    at
+}
+/// A whole number at the start of a text as C's `strtol` reads it.
+priv fn strtol(text: [u8]) -> i32 {
+    let at: u64 = 0
+    while at < text.len() && is_space(text[at]) { at += 1 }
+    if at < text.len() && (text[at] == '+' || text[at] == '-') { at += 1 }
+    while at < text.len() && is_digit(text[at]) { at += 1 }
+    content.parser.decimal_i32(text[..at])
+}
+
+/// `buildings.txt`: where the models of buildings stand. Lines of another length are none.
+pub fn parse_buildings(input: [u8]) -> Vec<BuildingPosition> fails { content.Failure } {
+    let buildings: Vec<BuildingPosition> = Vec.with_capacity(input.len() / 48)
+    let (start, number): (u64, u64) = (0, 0)
+    let fields: Vec<(u64, u64)> = []
+    while start <= input.len() {
+        let stop = std.bytes.find_byte(input, start, input.len(), '\n')
+        number += 1
+        fields.clear()
+        let from = start
+        loop {
+            let to = std.bytes.find_byte(input, from, stop, ';')
+            fields.push((from, to))
+            if to == stop { break }
+            from = to + 1
+        }
+        start = stop + 1
+        if fields.len() != 7 { continue }
+        let kind = std.text.from_utf8_slice(input[fields[1].0..fields[1].1]) catch { std.Malformed {} => fail content.Failure.invalid("buildings.txt line $number has a building type that is not UTF-8") }
+        buildings.push(BuildingPosition {
+            state: strtol(input[fields[0].0..]).to_u32()
+            kind
+            x: building_float(input[fields[2].0..fields[2].1], number, "x")?
+            y: building_float(input[fields[3].0..fields[3].1], number, "y")?
+            z: building_float(input[fields[4].0..fields[4].1], number, "z")?
+            rotation: building_float(input[fields[5].0..fields[5].1], number, "rotation")?
+            adjacent_sea: strtol(input[fields[6].0..]).to_u32()
+        })
+    }
+    buildings
+}
+priv fn building_float(field: [u8], line: u64, name: str) -> f32 fails { content.Failure } {
+    let value = strtof(field)
+    if !value.is_finite() { fail content.Failure.invalid("buildings.txt line $line has a non-finite $name: ${game.text.quoted(std.text.from_utf8_lossy(field))}") }
+    value
+}
+
+/// The places of weather effects, and the lines that hold none with the number of their fields.
+pub fn parse_weather_positions(input: [u8]) -> (Vec<WeatherPosition>, Vec<(u64, u64)>) {
+    let anchors: Vec<WeatherPosition> = []
+    let skipped: Vec<(u64, u64)> = []
+    let (start, number): (u64, u64) = (0, 0)
+    let fields: Vec<(u64, u64)> = []
+    while start <= input.len() {
+        let stop = std.bytes.find_byte(input, start, input.len(), '\n')
+        let end = std.bytes.find_byte(input, start, stop, '\r')
+        let from = start
+        start = stop + 1
+        number += 1
+        if from == stop { continue }
+        fields.clear()
+        loop {
+            let to = std.bytes.find_byte(input, from, end, ';')
+            fields.push((from, to))
+            if to == end { break }
+            from = to + 1
+        }
+        if fields.len() != 5 {
+            skipped.push((number, fields.len()))
+            continue
+        }
+        let size: [u8] = input[fields[4].0..fields[4].1]
+        let word: u64 = 0
+        while word < size.len() && is_space(size[word]) { word += 1 }
+        anchors.push(WeatherPosition {
+            line: number
+            r#region: strtol(input[fields[0].0..fields[0].1])
+            x: strtof(input[fields[1].0..fields[1].1])
+            y: strtof(input[fields[2].0..fields[2].1])
+            z: strtof(input[fields[3].0..fields[3].1])
+            small: word + 5 <= size.len() && content.parser.same_word(size[word..word + 5], b"small")
+        })
+    }
+    (anchors, skipped)
+}
+
+pub fn read_unit_stacks(layers: content.layers.Layers) -> Vec<UnitStack> needs { content.Reading } fails { content.Failure } { parse_unit_stacks(layers.read("map/unitstacks.txt")?)? }
+/// No positions if the map has no such file.
+pub fn read_buildings(layers: content.layers.Layers) -> Vec<BuildingPosition> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read("map/buildings.txt") catch { failure => {
+        if failure.cause == .NotFound { return [] }
+        fail failure
+    } }
+    parse_buildings(bytes)?
+}
