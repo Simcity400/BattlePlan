@@ -558,30 +558,30 @@ impl derived.kit.Writer for Research {
         writer.write_ended(mut out)
     }
     fn save(writer: Research, mut out: std.bytes.Bytes) {
-        put_maybe_hour(mut out, writer.last_bad)
+        derived.kit.put_maybe_hour(mut out, writer.last_bad)
         record.codec.push_varint_u64(mut out, writer.recheck.len())
         writer.recheck.for_each { key => put_holder_key(mut out, key) }
         record.codec.push_varint_u64(mut out, writer.holders.len())
         writer.holders.for_each { key, holder =>
             put_holder_key(mut out, key)
             derived.kit.put_framed(mut out, holder.tag)
-            put_maybe_hour(mut out, holder.last_read)
-            put_maybe_hour(mut out, holder.observed)
-            put_maybe_hour(mut out, holder.reached)
+            derived.kit.put_maybe_hour(mut out, holder.last_read)
+            derived.kit.put_maybe_hour(mut out, holder.observed)
+            derived.kit.put_maybe_hour(mut out, holder.reached)
             record.codec.push_varint_u64(mut out, holder.continuity_start.to_u32().to_u64())
         }
     }
     fn load(mut writer: Research, bytes: [u8]) fails { record.Invalid } {
         writer = Research.new()
         let at: u64 = 0
-        writer.last_bad = take_maybe_hour(bytes, mut at)?
-        for _ in 0..take_count(bytes, mut at, "Research's state counts more holders than it holds")? { let _ = writer.recheck.insert(take_holder_key(bytes, mut at)?) }
-        for _ in 0..take_count(bytes, mut at, "Research's state counts more holders than it holds")? {
+        writer.last_bad = derived.kit.take_maybe_hour(bytes, mut at)?
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Research's state counts more holders than it holds")? { let _ = writer.recheck.insert(take_holder_key(bytes, mut at)?) }
+        for _ in 0..derived.kit.take_count(bytes, mut at, "Research's state counts more holders than it holds")? {
             let key = take_holder_key(bytes, mut at)?
             let holder = ResearchHolder.new(derived.kit.take_framed(bytes, mut at)?.to_vec())
-            holder.last_read = take_maybe_hour(bytes, mut at)?
-            holder.observed = take_maybe_hour(bytes, mut at)?
-            holder.reached = take_maybe_hour(bytes, mut at)?
+            holder.last_read = derived.kit.take_maybe_hour(bytes, mut at)?
+            holder.observed = derived.kit.take_maybe_hour(bytes, mut at)?
+            holder.reached = derived.kit.take_maybe_hour(bytes, mut at)?
             holder.continuity_start = record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32()
             writer.holders.insert(key, move holder)
         }
@@ -640,24 +640,6 @@ priv fn open_of(rows: record.columnar.table.Table, slot: u64) -> Option<OpenRese
         started_after: maybe[0], last_observed: maybe[1], ended_by: maybe[2], outcome: whole[5].to_u8(), outcome_observed: maybe[3], is_awaiting: whole[6] != 0
     }
     .Some(OpenResearch { lane: rows.key(slot).low_u64().to_u16(), assignment, is_changed: false })
-}
-
-/// An hour of a saved state that may not be there.
-fn put_maybe_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {
-    out.push_byte(if hour.is_some() { 1 } else { 0 })
-    if hour is .Some(known) { record.codec.push_varint_u64(mut out, known.to_u32().to_u64()) }
-}
-
-fn take_maybe_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } {
-    if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { return .None }
-    .Some(record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32())
-}
-
-/// How many things follow. No thing takes less than a byte.
-fn take_count(bytes: [u8], mut at: u64, refusal: str) -> u64 fails { record.Invalid } {
-    let count = record.columnar.leaf.take_varint(bytes, mut at)?
-    if count > bytes.len() { fail record.Invalid { why: refusal.clone() } }
-    count
 }
 
 priv fn put_holder_key(mut out: std.bytes.Bytes, key: u64) {

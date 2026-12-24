@@ -32,11 +32,11 @@ fn save_peace(writer: Peace, mut out: std.bytes.Bytes) {
 fn load_peace(bytes: [u8]) -> Peace fails { record.Invalid } {
     let writer = Peace.new()
     let at: u64 = 0
-    for number in 0..take_count(bytes, mut at, TOO_MANY)? {
+    for number in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
         let tag = derived.kit.take_framed(bytes, mut at)?
         let _ = writer.tags.put(tag.to_vec(), number.to_u32())
     }
-    for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
         let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
         writer.first_existing.insert(tag, take_hour(bytes, mut at)?)
     }
@@ -44,7 +44,7 @@ fn load_peace(bytes: [u8]) -> Peace fails { record.Invalid } {
     writer.has_active = flags & 1 != 0
     writer.has_ambiguous = flags & 2 != 0
     writer.previous = load_snapshot(mut writer.world, bytes, mut at)?
-    for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
         let row = begun_span(record.columnar.leaf.take_varint(bytes, mut at)?, take_hour(bytes, mut at)?)
         row.last_observed_hour = take_hour(bytes, mut at)?
         row.current_turn = take_hour(bytes, mut at)?
@@ -163,7 +163,7 @@ priv fn put_numbers(mut out: std.bytes.Bytes, numbers: std.BTreeMap<u32, u32>) {
 
 priv fn take_numbers(bytes: [u8], mut at: u64) -> std.BTreeMap<u32, u32> fails { record.Invalid } {
     let numbers: std.BTreeMap<u32, u32> = std.BTreeMap.new()
-    for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
         let (key, number) = take_pair(bytes, mut at)?
         numbers.insert(key, number)
     }
@@ -175,25 +175,25 @@ priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snap
     let hour = take_hour(bytes, mut at)?
     let has_roster = is_there(bytes, mut at)?
     let countries = PeaceCountries { tags: take_numbers(bytes, mut at)?, identities: std.BTreeMap.new() }
-    for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
         let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
         countries.identities.insert(tag, take_pair(bytes, mut at)?)
     }
     let owners = take_numbers(bytes, mut at)?
     let wars = PeaceWars.new()
-    for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
         let (a, b) = take_pair(bytes, mut at)?
         let start = take_hour(bytes, mut at)?
         wars.pairs.insert(pair_of(a, b), (start, take_hour(bytes, mut at)?))
     }
-    for _ in 0..take_count(bytes, mut at, TOO_MANY)? { wars.unresolved.push(take_pair(bytes, mut at)?) }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? { wars.unresolved.push(take_pair(bytes, mut at)?) }
     let parts = NO_PARTS
     parts.countries = .Some(world.countries.put(move countries))
     parts.owners = .Some(world.owners.put(move owners))
     parts.wars = .Some(world.wars.put(move wars))
     if is_there(bytes, mut at)? {
         let points: std.BTreeMap<u32, i64> = std.BTreeMap.new()
-        for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
             let state = record.columnar.leaf.take_varint_u32(bytes, mut at)?
             points.insert(state, record.codec.take_zigzag(bytes, mut at)?)
         }
@@ -201,7 +201,7 @@ priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snap
     }
     if is_there(bytes, mut at)? {
         let subjects: std.BTreeMap<u64, i32> = std.BTreeMap.new()
-        for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
             let (overlord, subject) = take_pair(bytes, mut at)?
             subjects.insert(pair_of(overlord, subject), take_hour(bytes, mut at)?)
         }
@@ -209,7 +209,7 @@ priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snap
     }
     if is_there(bytes, mut at)? {
         let governments: std.BTreeMap<u32, PeaceGovernment> = std.BTreeMap.new()
-        for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
             let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
             let government = PeaceGovernment { ruling: .None, party: .None, ideology: .None }
             if is_there(bytes, mut at)? {
@@ -225,7 +225,7 @@ priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snap
     }
     if is_there(bytes, mut at)? {
         let exists: std.BTreeMap<u32, bool> = std.BTreeMap.new()
-        for _ in 0..take_count(bytes, mut at, TOO_MANY)? {
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
             let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?
             exists.insert(country, is_there(bytes, mut at)?)
         }

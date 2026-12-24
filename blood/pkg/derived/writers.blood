@@ -3,10 +3,15 @@ namespace derived
 
 @derive(derived.kit.Writer)
 pub enum AnyWriter {
+    Aid(Box<derived.economy.Aid>)
+    SupplyHealth(Box<derived.economy.SupplyHealth>)
     Stability(Box<derived.politics.Stability>)
     StabilityParts(Box<derived.politics.StabilityParts>)
     GameScore(Box<derived.politics.GameScore>)
     Threats(Box<derived.politics.Threats>)
+    TradeFlows(Box<derived.economy.TradeFlows>)
+    FuelDemand(Box<derived.economy.FuelDemand>)
+    ConstructionSpend(Box<derived.economy.ConstructionSpend>)
     Research(Box<derived.politics.Research>)
     FactionAccounts(Box<derived.politics.FactionAccounts>)
     Peace(Box<derived.politics.Peace>)
@@ -16,10 +21,15 @@ pub enum AnyWriter {
 
 pub fn every_writer() -> Vec<AnyWriter> {
     [
+        .Aid(Box.new(derived.economy.Aid.new()))
+        .SupplyHealth(Box.new(derived.economy.SupplyHealth.new()))
         .Stability(Box.new(derived.politics.Stability.new()))
         .StabilityParts(Box.new(derived.politics.StabilityParts.new()))
         .GameScore(Box.new(derived.politics.GameScore.new()))
         .Threats(Box.new(derived.politics.Threats.new()))
+        .TradeFlows(Box.new(derived.economy.TradeFlows.new()))
+        .FuelDemand(Box.new(derived.economy.FuelDemand.new()))
+        .ConstructionSpend(Box.new(derived.economy.ConstructionSpend.new()))
         .Research(Box.new(derived.politics.Research.new()))
         .FactionAccounts(Box.new(derived.politics.FactionAccounts.new()))
         .Peace(Box.new(derived.politics.Peace.new()))

@@ -372,7 +372,7 @@ impl derived.kit.Writer for StabilityParts {
     }
     fn save(_writer: StabilityParts, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: StabilityParts, bytes: [u8]) fails { record.Invalid } {
-        check_nothing_saved(bytes, "StabilityParts'")?
+        derived.kit.check_nothing_saved(bytes, "StabilityParts'")?
         writer.rebuild = true
     }
     fn prime(mut writer: StabilityParts, hour: derived.kit.Hour) {

@@ -84,11 +84,8 @@ impl derived.kit.Writer for Stability {
     }
     fn save(_writer: Stability, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: Stability, bytes: [u8]) fails { record.Invalid } {
-        check_nothing_saved(bytes, "Stability's")?
+        derived.kit.check_nothing_saved(bytes, "Stability's")?
         writer.rebuild = true
     }
     fn prime(mut _writer: Stability, _hour: derived.kit.Hour) {}
 }
-
-/// Most writers find all they need in the tables and save nothing.
-fn check_nothing_saved(bytes: [u8], whose: str) fails { record.Invalid } { if bytes.len() != 0 { fail record.Invalid { why: "$whose state holds nothing" } } }

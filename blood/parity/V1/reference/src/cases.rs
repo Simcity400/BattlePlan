@@ -265,10 +265,12 @@ fn facts_of(path: &str) -> io::Result<Option<(Facts, replay_identity::Identity)>
 }
 
 pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Option<&str>, case: &str) -> io::Result<()> {
+    let begun = std::time::Instant::now();
     let chosen = choose(chosen);
     let kinds = recording_writer::spec::store_kinds();
     let tables: Vec<TableId> = chosen.recorded.iter().copied().collect();
     let mut recorded = Recorded::new(path, run, &tables, &kinds)?;
+    eprintln!("recording open after {:?}", begun.elapsed());
     let span = recorded.file.runs().iter().find(|held| held.run.0 == run).map(|held| (held.first, held.through)).expect("the run");
     let first = first.max(span.0);
     let last = first.saturating_add(hours - 1).min(span.1);
@@ -280,7 +282,21 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
         before.define(writers::read_definitions(facts, identity, &before.wanted()));
         definitions = writers::read_definitions(facts, identity, &wanted);
     }
+    eprintln!("definitions read after {:?}", begun.elapsed());
     let mut steps = Steps::create(case)?;
+    let mut refusals: BTreeSet<String> = BTreeSet::new();
+    let mut known = 0;
+    for definition in &wanted {
+        let why = match definition {
+            Definition::Define(define) => definitions.define(define.section, define.name).err(),
+            _ => definitions.areas().err(),
+        };
+        match why {
+            Some(why) => drop(refusals.insert(why.to_owned())),
+            None => known += 1,
+        }
+    }
+    println!("definitions: {known} known of {}, refusals {refusals:?}", wanted.len());
     let mut head = Out::default();
     head.u32(chosen.names.len() as u32);
     chosen.names.iter().for_each(|name| head.framed(name.as_bytes()));
@@ -294,6 +310,9 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     let (mut runs, mut resumes, mut branch) = (0, 0, u64::from(run) + 1);
     for hour in first..=last {
         recorded.go(hour)?;
+        if hour == first {
+            eprintln!("first hour read after {:?}", begun.elapsed());
+        }
         if noise.on && noise.random.one_in(700) {
             continue;
         }

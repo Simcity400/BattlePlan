@@ -111,7 +111,7 @@ impl derived.kit.Writer for Threats {
     }
     fn save(_writer: Threats, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: Threats, bytes: [u8]) fails { record.Invalid } {
-        check_nothing_saved(bytes, "Threats'")?
+        derived.kit.check_nothing_saved(bytes, "Threats'")?
         writer = Threats.new()
     }
     fn prime(mut writer: Threats, hour: derived.kit.Hour) {
@@ -160,7 +160,7 @@ impl derived.kit.Writer for ThreatTotals {
     }
     fn save(_writer: ThreatTotals, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: ThreatTotals, bytes: [u8]) fails { record.Invalid } {
-        check_nothing_saved(bytes, "ThreatTotals'")?
+        derived.kit.check_nothing_saved(bytes, "ThreatTotals'")?
         writer.rebuild = true
     }
     fn prime(mut _writer: ThreatTotals, _hour: derived.kit.Hour) {}

@@ -1,0 +1,44 @@
+/// What the saved states of the writers are made of.
+namespace derived.kit
+
+/// Most writers find all they need in the tables and save nothing.
+pub fn check_nothing_saved(bytes: [u8], whose: str) fails { record.Invalid } { if bytes.len() != 0 { fail record.Invalid { why: "$whose state holds nothing" } } }
+
+/// How many things follow. No thing takes less than a byte.
+pub fn take_count(bytes: [u8], mut at: u64, refusal: str) -> u64 fails { record.Invalid } {
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > bytes.len() { fail record.Invalid { why: refusal.clone() } }
+    count
+}
+
+/// An hour of a saved state that may not be there.
+pub fn put_maybe_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {
+    out.push_byte(if hour.is_some() { 1 } else { 0 })
+    if hour is .Some(known) { record.codec.push_varint_u64(mut out, known.to_u32().to_u64()) }
+}
+
+pub fn take_maybe_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } {
+    if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { return .None }
+    .Some(record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32())
+}
+
+pub fn take_i64(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } {
+    let low = record.codec.take_u32_le(bytes, mut at)?
+    (low.to_u64() | record.codec.take_u32_le(bytes, mut at)?.to_u64() << 32).to_i64()
+}
+
+pub fn take_key(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let low = take_i64(bytes, mut at)?.to_u64()
+    uint.U128.from_halves(take_i64(bytes, mut at)?.to_u64(), low)
+}
+
+/// Bytes behind their length, as saved states hold them.
+pub fn put_framed(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+pub fn take_framed(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    let length = record.columnar.leaf.take_varint(bytes, mut at)?
+    record.columnar.leaf.take(bytes, mut at, length)?
+}

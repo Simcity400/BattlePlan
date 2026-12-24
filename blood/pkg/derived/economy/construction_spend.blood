@@ -1,0 +1,162 @@
+/// What each country spent on building and on repairs, by kind of building and state, over the whole run. The game drops a
+/// construction line with everything it knew when the line ends, so its amounts are added here hour by hour.
+namespace derived.economy
+
+/// A construction line as it was counted last.
+@derive(Copy)
+priv struct SpentLine {
+    /// The rows that building and repairs are added to.
+    rows: [uint.U128; 2]
+    since: i32
+    /// The amounts at which the counting for these rows began. Nothing: the first amounts that are known begin it.
+    base: Option<[i64; 2]>
+    counted: [i64; 2]
+    /// It has amounts that nobody knows, so its rows are marked.
+    is_unknown: bool
+}
+
+/// What an hour adds to a row: an amount, and how many lines with unknown amounts.
+@derive(Copy)
+priv struct SpendDelta { amount: game.number.Wide, unknown: i64 }
+
+pub struct ConstructionSpend { lines: std.BTreeMap<u64, SpentLine>, holders: Option<Box<derived.kit.TagHolders>> }
+
+pub fn ConstructionSpend.new() -> ConstructionSpend { ConstructionSpend { lines: std.BTreeMap.new(), holders: .None } }
+
+priv const LINE_OUTPUT: u64 = derived.kit.columns(.ConstructionLineOutput, "railway construction_raw repair_raw since_hour linked exact country building_type target_state route_first route_last")
+priv const STATE_OF_PROVINCE: u64 = derived.kit.column(.Provinces, "state")
+priv const NOWHERE: u32 = record.tables.derived.TagHolderRow.NONE
+
+priv fn known_id(cell: record.rows.Recorded<Option<u32>>) -> Option<u32> { if cell is .Value(id) { id } else { .None } }
+
+fn state_of_province(hour: derived.kit.Hour, province: Option<u32>) -> u32 {
+    let .Some(id) = province else { return NOWHERE }
+    let rows = hour.table(.Provinces)
+    let slot = rows.find(uint.U128.from_u64(id.to_u64()))
+    if slot == derived.kit.NONE { return NOWHERE }
+    if derived.kit.number(rows, slot, STATE_OF_PROVINCE) is .Some(state) { state.to_u32() } else { NOWHERE }
+}
+
+priv fn rows_of_line(hour: derived.kit.Hour, holders: derived.kit.TagHolders, line: record.tables.domains.economy.ConstructionLineOutputRow) -> [uint.U128; 2] fails { record.Invalid } {
+    let (slot, country) = holders.side(known_id(line.country) ?? 0)?
+    let row = record.tables.derived.ConstructionSpendRow {
+        slot, country, repair: false, railway: line.railway, building_type: NOWHERE, state: NOWHERE, to_state: NOWHERE, total: .NotRecorded, unknown: 0
+    }
+    if line.railway {
+        row.state = state_of_province(hour, known_id(line.route_first))
+        row.to_state = state_of_province(hour, known_id(line.route_last))
+    } else {
+        row.building_type = known_id(line.building_type) ?? NOWHERE
+        row.state = known_id(line.target_state) ?? NOWHERE
+    }
+    let building = record.rows.Row.key(row)
+    row.repair = true
+    [building, record.rows.Row.key(row)]
+}
+
+priv fn add_spend(mut deltas: Map<uint.U128, SpendDelta>, row: uint.U128, amount: game.number.Wide, unknown: i64) {
+    let held = deltas.lookup(row) ?? SpendDelta { amount: game.number.Wide.from_i64(0), unknown: 0 }
+    let _ = deltas.put(row, SpendDelta { amount: held.amount.wrapping_add(amount), unknown: held.unknown + unknown })
+}
+
+/// Counts what a line spent since it was counted last.
+priv fn ConstructionSpend.count_line(mut writer: ConstructionSpend, hour: derived.kit.Hour, slot: u64, mut deltas: Map<uint.U128, SpendDelta>) fails { record.Invalid } {
+    let output = hour.row<record.tables.domains.economy.ConstructionLineOutputRow>(hour.table(.ConstructionLineOutput), slot, LINE_OUTPUT)?
+    let .Some(holders) = writer.holders else { return }
+    let rows = rows_of_line(hour, holders.view(), output)?
+    let now: Option<[i64; 2]> = if output.exact && !output.linked { .Some([output.construction_raw, output.repair_raw]) } else { .None }
+    let nothing = game.number.Wide.from_i64(0)
+    let line = SpentLine { rows, since: output.since_hour, base: .Some([0, 0]), counted: [0, 0], is_unknown: false }
+    if writer.lines.get_cloned(output.line) is .Some(held) && held.since == output.since_hour {
+        if held.rows == rows { line = held } else {
+            line.base = now
+            line.is_unknown = now.is_none()
+            if line.is_unknown { for row in rows { add_spend(mut deltas, row, nothing, 1) } }
+        }
+    }
+    if now is .Some(amounts) {
+        let found = if line.is_unknown { -1 } else { 0 }
+        if line.base is .Some(base) {
+            for at in 0u64..2 {
+                let counted = amounts[at].wrapping_sub(base[at])
+                add_spend(mut deltas, line.rows[at], game.number.Wide.from_i64(counted).wrapping_sub(game.number.Wide.from_i64(line.counted[at])), found)
+                line.counted[at] = counted
+            }
+        } else {
+            line.base = now
+            for row in line.rows { add_spend(mut deltas, row, nothing, -1) }
+        }
+        line.is_unknown = false
+    } else if !line.is_unknown {
+        for row in line.rows { add_spend(mut deltas, row, nothing, 1) }
+        line.is_unknown = true
+    }
+    writer.lines.insert(output.line, line)
+}
+
+impl derived.kit.Writer for ConstructionSpend {
+    fn plan(_writer: ConstructionSpend) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "ConstructionSpend"
+            tables: [.State(.ConstructionSpend)]
+            reads: [
+                derived.kit.Read { table: .ConstructionLineOutput, columns: LINE_OUTPUT, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 0, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .TagHolders, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .Provinces, columns: 0, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: ConstructionSpend) { writer = ConstructionSpend.new() }
+    fn hour(mut writer: ConstructionSpend, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        if hour.fresh || writer.holders.is_none() || derived.kit.tag_holders_moved(hour) { writer.holders = .Some(Box.new(derived.kit.TagHolders.read(hour))) }
+        let deltas: Map<uint.U128, SpendDelta> = Map.new()
+        let rows = hour.table(.ConstructionLineOutput)
+        if hour.fresh {
+            for line in writer.lines.keys_cloned() {
+                if rows.find(uint.U128.from_u64(line)) != derived.kit.NONE { continue }
+                if writer.lines.remove(line) is .Some(held) && !held.is_unknown { for row in held.rows { add_spend(mut deltas, row, game.number.Wide.from_i64(0), 1) } }
+            }
+        } else { for gone in hour.changes(.ConstructionLineOutput).deleted { let _ = writer.lines.remove(gone.key.low_u64()) } }
+        let slots = if hour.fresh { [slot.to_u32() for slot in derived.kit.slots_of(rows)] } else { hour.written_rows(.ConstructionLineOutput, LINE_OUTPUT) }
+        for slot in slots { writer.count_line(hour, slot.to_u64(), mut deltas)? }
+        for (key, delta) in deltas.entries() {
+            if delta.unknown == 0 && delta.amount == game.number.Wide.from_i64(0) { continue }
+            let table = out.table(.ConstructionSpend)
+            let slot = table.find(key)
+            let (total, unknown): (Option<i64>, i64) = if slot == derived.kit.NONE { (.Some(0), 0) } else { (derived.kit.number(table, slot, 0), derived.kit.number(table, slot, 1) ?? 0) }
+            let sum = if total is .Some(known) { wide_cell(game.number.Wide.from_i64(known).wrapping_add(delta.amount)) } else { record.columnar.table.Value.Unrecorded }
+            out.set(.ConstructionSpend, key, [sum, .Number(unknown + delta.unknown)])
+        }
+    }
+    fn save(writer: ConstructionSpend, mut out: std.bytes.Bytes) {
+        record.codec.push_varint_u64(mut out, writer.lines.len())
+        writer.lines.for_each { id, line =>
+            record.codec.push_varint_u64(mut out, id)
+            for row in line.rows {
+                out.push_u64_le(row.low_u64())
+                out.push_u64_le(row.high_u64())
+            }
+            out.push_u32_le(line.since.to_u32())
+            out.push_byte(if line.base.is_some() { 1 } else { 0 })
+            if line.base is .Some(base) { for amount in base { out.push_u64_le(amount.to_u64()) } }
+            for amount in line.counted { out.push_u64_le(amount.to_u64()) }
+            out.push_byte(if line.is_unknown { 1 } else { 0 })
+        }
+    }
+    fn load(mut writer: ConstructionSpend, bytes: [u8]) fails { record.Invalid } {
+        writer = ConstructionSpend.new()
+        let at: u64 = 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, "ConstructionSpend's state counts more lines than it holds")? {
+            let id = record.columnar.leaf.take_varint(bytes, mut at)?
+            let rows = [derived.kit.take_key(bytes, mut at)?, derived.kit.take_key(bytes, mut at)?]
+            let since = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+            let base: Option<[i64; 2]> = if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { .None } else { .Some([derived.kit.take_i64(bytes, mut at)?, derived.kit.take_i64(bytes, mut at)?]) }
+            let counted = [derived.kit.take_i64(bytes, mut at)?, derived.kit.take_i64(bytes, mut at)?]
+            writer.lines.insert(id, SpentLine { rows, since, base, counted, is_unknown: record.columnar.leaf.take_byte(bytes, mut at)? != 0 })
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut _writer: ConstructionSpend, _hour: derived.kit.Hour) {}
+}

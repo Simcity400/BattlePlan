@@ -229,7 +229,7 @@ impl derived.kit.Writer for GameScore {
     }
     fn save(_writer: GameScore, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: GameScore, bytes: [u8]) fails { record.Invalid } {
-        check_nothing_saved(bytes, "GameScore's")?
+        derived.kit.check_nothing_saved(bytes, "GameScore's")?
         writer.rebuild = true
     }
     fn prime(mut _writer: GameScore, _hour: derived.kit.Hour) {}

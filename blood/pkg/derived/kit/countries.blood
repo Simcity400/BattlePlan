@@ -47,6 +47,13 @@ pub fn Countries.slot(own: Countries, raw: u32) -> Option<u32> { if raw == 0 { .
 /// Whether a country holds the slot, by its row in Countries.
 pub fn Countries.has_slot(own: Countries, slot: u32) -> bool { own.slots.contains(slot) }
 
+/// The slots of all countries that there are, rising.
+pub fn Countries.every_slot(own: Countries) -> Vec<u32> {
+    let slots = own.slots.items_view().to_vec()
+    slots.sort_unstable()
+    slots
+}
+
 /// All numbers that lead to the slot, rising.
 pub fn Countries.aliases(own: Countries, slot: u32) -> [u32] from { own } { if own.aliases.index_of_opt(slot) is .Some(at) { own.aliases.values_view()[at].view_of() } else { own.nobody.view_of() } }
 

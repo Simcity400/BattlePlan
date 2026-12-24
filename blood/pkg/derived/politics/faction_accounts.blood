@@ -145,7 +145,7 @@ impl derived.kit.Writer for FactionAccounts {
     }
     fn save(_writer: FactionAccounts, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: FactionAccounts, bytes: [u8]) fails { record.Invalid } {
-        check_nothing_saved(bytes, "FactionAccounts'")?
+        derived.kit.check_nothing_saved(bytes, "FactionAccounts'")?
         writer = FactionAccounts.new()
     }
     fn prime(mut writer: FactionAccounts, hour: derived.kit.Hour) {
