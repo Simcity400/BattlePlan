@@ -103,7 +103,7 @@ impl LateWork {
         let work = self.clone();
         let refining = move || {
             let _entered = work.enter();
-            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
+            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Worker);
             job();
         };
         if let Ok(thread) = std::thread::Builder::new().name(name.into()).spawn(refining) {

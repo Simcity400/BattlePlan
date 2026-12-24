@@ -509,7 +509,7 @@ impl Viewer {
                         }
                         wake.request_repaint();
                         if shown.get() {
-                            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
+                            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Worker);
                         }
                         shown.get()
                     };
