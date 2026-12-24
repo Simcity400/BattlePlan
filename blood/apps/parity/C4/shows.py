@@ -9,7 +9,6 @@ ITEMS, GAP, DIAGNOSTICS, MODIFIERS = "Vec<content.parser.Item>", "Option<view co
 POLITICS, MILITARY = "content.politics", "content.military"
 BY_NAME, BY_TOKEN, BY_BYTES = "std.BTreeMap<str, {}>", "std.BTreeMap<content.parser.Token, {}>", "std.BTreeMap<Vec<u8>, {}>"
 BOUND, LOOK, DOCTRINE = "content.script.localization_binding.BoundLocalization", f"{MILITARY}.doctrines.Presentation", f"{MILITARY}.doctrines.names.Name"
-# What content.blood prints, by the name it calls it. A star: its readers hand it over instead of lending it.
 SHOWN = {
     "count": "u64", "flag": "bool", "text*": "str", "lent_text": "str", "texts*": "Vec<str>", "bytes*": "Vec<u8>", "held*": "Vec<u8>", "items": ITEMS, "numbers": "Vec<u32>", "notes": DIAGNOSTICS, "gap": GAP,
     "int*": "i32", "long*": "i64", "small*": "u32", "whole*": "i32", "pair*": "(i32, i32)", "place*": "[i32; 2]",
@@ -58,7 +57,6 @@ SHOWN = {
     "save": "content.save.Save", "saved_events": "content.save.script_events.Pack", "emissions": "Option<Vec<content.save.countries.SavedCountryEmission>>", "manager": "content.save.characters.Manager", "window": "Vec<i64>",
     "medals": f"{MILITARY}.unit_medals.Medals", "medal": f"{MILITARY}.unit_medals.Medal",
 }
-# Where Rust calls something otherwise, or has a tuple.
 CALLED = {("content.parser.Coverage", "at"): "file"}
 TUPLES = {"content.parser.Diagnostic": "", "content.parser.Unheld": "Unheld"}
 WHOLE = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"}
