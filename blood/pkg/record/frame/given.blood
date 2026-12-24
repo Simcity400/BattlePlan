@@ -1,0 +1,171 @@
+/// What the collector hands over for an hour of the game, table by table.
+namespace record.frame
+
+/// How long the hour's reading took. `table_ns` has a number for each table, 0 for one that was not read.
+@derive(Eq)
+pub struct Metrics { pub total_ns: u64, pub table_ns: Vec<u64>, pub pool_bytes: u64, pub dropped_frames: u64 }
+
+pub fn Metrics.none() -> Metrics { Metrics { total_ns: 0, table_ns: Vec.filled(record.tables.TABLE_COUNT, 0), pool_bytes: 0, dropped_frames: 0 } }
+
+/// Stands for the time of a table whose reading was not timed.
+pub const NOT_TIMED: u64 = 18_446_744_073_709_551_615
+
+/// The state of a table that a later hour builds on. Only the encoder makes one, and only for the hour that follows.
+@derive(Copy, Eq)
+pub struct Baseline {
+    encoder: u64
+    revision: u64
+    pub table: record.tables.Table
+    pub branch: u64
+    /// The hour that builds on it.
+    pub hour: i32
+    /// The hour it was last written in.
+    pub since: i32
+    /// Whether the encoder still knows the rows or how many they are. Of a table that it let go only the recording knows them.
+    pub is_held: bool
+}
+
+/// Rows of a table that was read in part, as `record.rows.Slice` for a table that is known only while the program runs.
+@derive(Eq)
+pub struct TableSlice {
+    pub owners: Vec<u32>
+    pub ranges: Vec<record.rows.KeyRange>
+    pub keys: Vec<uint.U128>
+    pub kept: Vec<u64>
+    pub rows: record.tables.TableRows
+}
+
+pub fn TableSlice.of_keys(move keys: Vec<uint.U128>, move rows: record.tables.TableRows) -> TableSlice { TableSlice { owners: [], ranges: [], keys, kept: [], rows } }
+
+/// Whether it says nothing: no part was read.
+pub fn TableSlice.is_empty(slice: TableSlice) -> bool { slice.owners.is_empty() && slice.ranges.is_empty() && slice.keys.is_empty() && slice.rows.len() == 0 }
+
+/// The owner of a row, the highest 32 bits of its key.
+fn owner_in(bits: u64, key: uint.U128) -> u32 { key.shr(bits.saturating_sub(32)).low_u64().to_u32() }
+
+priv fn lists_owner(owners: [u32], owner: u32) -> bool { record.columnar.section.place_in(owners, owner) != record.columnar.table.NONE }
+
+/// The first place in a rising list of keys that doesn't lie before `key`.
+priv fn first_from(count: u64, key: uint.U128, key_at: u64 -> uint.U128) -> u64 {
+    let (low, high) = (0u64, count)
+    while low < high {
+        let middle = low + (high - low) / 2
+        if key_at(middle).lt(key) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+fn lists_key(keys: [uint.U128], key: uint.U128) -> bool {
+    let at = first_from(keys.len(), key) { at => keys[at] }
+    at < keys.len() && keys[at] == key
+}
+
+/// Whether the slice says what becomes of the row with this key.
+pub fn TableSlice.covers(slice: TableSlice, bits: u64, key: uint.U128) -> bool {
+    if lists_owner(slice.owners, owner_in(bits, key)) || lists_key(slice.keys, key) { return true }
+    for range in slice.ranges { if range.contains(key) { return true } }
+    false
+}
+
+/// Refuses a slice that says a thing twice, is not in order, or holds a row outside the part it names.
+fn TableSlice.check(slice: TableSlice, table: record.tables.Table) fails { record.Invalid } {
+    if slice.rows.table() != table { fail record.Invalid { why: "table rows have different types" } }
+    let bits = table.key_bits()
+    if !slice.ranges.is_empty() && !(slice.owners.is_empty() && slice.keys.is_empty()) { fail record.Invalid { why: "a slice names its part by ranges or by owners and keys" } }
+    if !slice.kept.is_empty() && slice.kept.len() != slice.rows.len() { fail record.Invalid { why: "Kept masks differ in count from rows" } }
+    for i in 1..std.num.max(slice.owners.len(), 1) { if slice.owners[i - 1] >= slice.owners[i] { fail record.Invalid { why: "a slice's owners do not rise" } } }
+    for i in 0..slice.keys.len() {
+        if i != 0 && !slice.keys[i - 1].lt(slice.keys[i]) { fail record.Invalid { why: "invalid key update" } }
+        if lists_owner(slice.owners, owner_in(bits, slice.keys[i])) { fail record.Invalid { why: "invalid key update" } }
+    }
+    for i in 0..slice.ranges.len() {
+        let range = slice.ranges[i]
+        if !range.from.lt(range.until) || (i != 0 && range.from.lt(slice.ranges[i - 1].until)) { fail record.Invalid { why: "invalid certified key ranges" } }
+    }
+    for i in 0..slice.rows.len() { if !slice.covers(bits, slice.rows.key(i)) { fail record.Invalid { why: "slice update holds an unlisted owner's row" } } }
+}
+
+/// The places of the rows of `old` that the slice covers, as stretches in order.
+fn TableSlice.stretches(slice: TableSlice, old: record.tables.TableRows) -> Vec<(u64, u64)> {
+    let bits = old.table().key_bits()
+    let found: Vec<(u64, u64)> = []
+    for range in slice.ranges { found.push((place_in_rows(old, range.from), place_in_rows(old, range.until))) }
+    let next: u64 = 0
+    for owner in slice.owners {
+        let from = uint.U128.from_u32(owner).shl(bits.saturating_sub(32))
+        while next < slice.keys.len() && slice.keys[next].lt(from) {
+            push_place(mut found, old, slice.keys[next])
+            next += 1
+        }
+        // The owner behind the last one has no key: its first would not fit.
+        let until = if owner == std.u32.MAX { old.len() } else { place_in_rows(old, uint.U128.from_u64(owner.to_u64() + 1).shl(bits.saturating_sub(32))) }
+        found.push((place_in_rows(old, from), until))
+    }
+    while next < slice.keys.len() {
+        push_place(mut found, old, slice.keys[next])
+        next += 1
+    }
+    found
+}
+
+priv fn place_in_rows(rows: record.tables.TableRows, key: uint.U128) -> u64 { first_from(rows.len(), key) { at => rows.key(at) } }
+
+priv fn push_place(mut found: Vec<(u64, u64)>, old: record.tables.TableRows, key: uint.U128) {
+    let at = place_in_rows(old, key)
+    if at < old.len() && old.key(at) == key { found.push((at, at + 1)) }
+}
+
+/// One number that every row of a column gets, also those that the slice doesn't name.
+@derive(Copy, Eq)
+pub struct ColumnFill { pub column: u64, pub value: Option<i32> }
+
+pub enum TableGiven {
+    /// Every row of the table, by key.
+    Rows(record.tables.TableRows)
+    /// Nothing changed since then.
+    Same(Baseline)
+    /// What changed since then lies in the slice.
+    Part { since: Baseline, slice: TableSlice, fill: Option<ColumnFill> }
+    /// Some rows could be read. `missing` others are known to exist.
+    Truncated { rows: record.tables.TableRows, missing: u32 }
+    Unavailable { reason: str }
+    /// This kind of recording doesn't hold the table.
+    NotRecorded
+}
+
+pub struct HourGiven {
+    pub branch: u64
+    pub hour: i32
+    pub mode: record.file.CaptureMode
+    /// One for each table, by its number.
+    pub tables: Vec<TableGiven>
+    pub metrics: Metrics
+}
+
+/// Leaves out what a recording of this kind doesn't hold.
+pub fn HourGiven.scope(mut given: HourGiven) {
+    for id in 0..given.tables.len() {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        if table.is_retired() || table.is_recorded_in(given.mode) { continue }
+        given.tables[id] = .NotRecorded
+        given.metrics.table_ns[id] = 0
+    }
+}
+
+/// Brings every number to the step it is stored in.
+pub fn HourGiven.round(mut given: HourGiven) {
+    for table in mut given.tables {
+        table = match move std.mem.replace(mut table, .NotRecorded) {
+            .Rows(rows) => .Rows(record.tables.TableRows.round(move rows))
+            .Truncated { rows, missing } => .Truncated { rows: record.tables.TableRows.round(move rows), missing }
+            .Part { since, slice, fill } => {
+                let TableSlice { owners, ranges, keys, kept, rows } = move slice
+                .Part { since, slice: TableSlice { owners, ranges, keys, kept, rows: record.tables.TableRows.round(move rows) }, fill }
+            }
+            other => move other
+        }
+    }
+}
+
+/// Whether a recording of this kind holds the table in every hour.
+pub fn is_stored(table: record.tables.Table, mode: record.file.CaptureMode) -> bool { !table.is_retired() && table.is_recorded_in(mode) }

@@ -90,6 +90,12 @@ pub fn TableRows.check(rows: TableRows) fails {{ record.Invalid }} {{
 {by_rows(lambda name, row: "record.rows.check_rows(held)?")}    }}
 }}
 
+/// Refuses rows that can't tell one of their columns.
+pub fn TableRows.check_told(rows: TableRows) fails {{ record.Invalid }} {{
+    match rows {{
+{by_rows(lambda name, row: "record.rows.check_all_told(held)?")}    }}
+}}
+
 /// Brings every number to the step it is stored in.
 pub fn TableRows.round(move rows: TableRows) -> TableRows {{
     match move rows {{
@@ -108,12 +114,49 @@ pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> Tab
 
 /// Writes what turned `old` into `rows`, and says which rows that are.
 pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{
+    let found = rows.changes(old, [(0, old.len())])?
+    let _ = rows.put_changes(old, found, mut out)?
+    found
+}}
+
+/// Compares `rows` with those rows of `old` that lie in the stretches: first places and the ones behind the last, in order.
+pub fn TableRows.changes(rows: TableRows, old: TableRows, stretches: [(u64, u64)]) -> record.rows.RowChanges fails {{ record.Invalid }} {{
+    let pair = Pair {{ stretches: .Some(stretches.to_vec()), found: record.rows.RowChanges {{ changed: [], gone: [] }}, out: std.bytes.Bytes.new(), is_any: false }}
+    rows.compare(old, mut pair)?
+    pair.found
+}}
+
+/// Writes changes that `changes` found between the same rows. False when there are none.
+pub fn TableRows.put_changes(rows: TableRows, old: TableRows, found: record.rows.RowChanges, mut out: std.bytes.Bytes) -> bool fails {{ record.Invalid }} {{
+    let pair = Pair {{ stretches: .None, found: found.clone(), out: std.mem.replace(mut out, std.bytes.Bytes.new()), is_any: false }}
+    let done = try rows.compare(old, mut pair)
+    out = move pair.out
+    done?
+    pair.is_any
+}}
+
+/// Two states of a table that are compared, or whose changes are written when there are no stretches.
+priv struct Pair {{ stretches: Option<Vec<(u64, u64)>>, found: record.rows.RowChanges, out: std.bytes.Bytes, is_any: bool }}
+
+priv fn TableRows.compare(rows: TableRows, old: TableRows, mut pair: Pair) fails {{ record.Invalid }} {{
     match rows {{
-{by_rows(lambda name, row: f"{snake(name)}_changes(held, old, mut out)?")}    }}
+{by_rows(lambda name, row: f"{snake(name)}_changes(held, old, mut pair)?")}    }}
 }}
 
 // One function a table: the compiler can't make a single one of this many tests.
-{"".join(f"priv fn {snake(name)}_changes(rows: Vec<{row}>, old: TableRows, mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{ if old is .{name}(before) {{ changes_of(rows, before, mut out)? }} else {{ other_table()? }} }}{chr(10)}" for name, row in held)}
+{"".join(f"priv fn {snake(name)}_changes(rows: Vec<{row}>, old: TableRows, mut pair: Pair) fails {{ record.Invalid }} {{ if old is .{name}(before) {{ changes_of(rows, before, mut pair)? }} else {{ other_table()? }} }}{chr(10)}" for name, row in held)}
+/// Puts `fresh` in the place of the rows in the stretches. Keys rise from row to row afterwards as well.
+pub fn TableRows.replaced(move rows: TableRows, stretches: [(u64, u64)], move fresh: TableRows) -> TableRows fails {{ record.Invalid }} {{
+    match move rows {{
+{by_rows(lambda name, row: f"{snake(name)}_replaced(move held, stretches, move fresh)?")}    }}
+}}
+
+{"".join(f"priv fn {snake(name)}_replaced(move rows: Vec<{row}>, stretches: [(u64, u64)], move fresh: TableRows) -> TableRows fails {{ record.Invalid }} {{ if move fresh is .{name}(new) {{ .{name}(record.rows.spliced(move rows, stretches, move new).0) }} else {{ other_rows()? }} }}{chr(10)}" for name, row in held)}
+/// The key of one row.
+pub fn TableRows.key(rows: TableRows, row: u64) -> uint.U128 {{
+    match rows {{
+{by_rows(lambda name, row: "record.rows.Row.key(held[row])")}    }}
+}}
 
 pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64) -> TableRows fails {{ record.Invalid }} {{
     match move old {{
@@ -147,14 +190,19 @@ priv fn with_row<T: record.rows.Row>(move rows: Vec<T>, key: uint.U128, mask: u6
     rows
 }}
 
-priv fn changes_of<T: record.rows.Row>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{
-    let found = record.rows.changed_rows(rows, old)
-    let _ = record.rows.put_row_changes(found, rows, old, mut out)?
-    found
+priv fn changes_of<T: record.rows.Row>(rows: [T], old: [T], mut pair: Pair) fails {{ record.Invalid }} {{
+    if pair.stretches is .Some(stretches) {{
+        pair.found = record.rows.compare_rows(rows, old, stretches)
+        return
+    }}
+    let found = std.mem.replace(mut pair.found, record.rows.RowChanges {{ changed: [], gone: [] }})
+    pair.is_any = record.rows.put_row_changes(found, rows, old, mut pair.out)?
 }}
 
 @cold
-priv fn other_table() -> record.rows.RowChanges fails {{ record.Invalid }} {{ fail record.Invalid {{ why: "table rows have different types" }} }}
+priv fn other_table() fails {{ record.Invalid }} {{ fail record.Invalid {{ why: "table rows have different types" }} }}
+@cold
+priv fn other_rows() -> TableRows fails {{ record.Invalid }} {{ fail record.Invalid {{ why: "table rows have different types" }} }}
 """
     if missing:
         out += """

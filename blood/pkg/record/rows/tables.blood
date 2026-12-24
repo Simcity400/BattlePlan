@@ -28,6 +28,8 @@ priv fn check_told<T: Row>(row: T, key: uint.U128) fails { record.Invalid } {
     if lacking != 0 { fail in_column<T>(key, lacking.trailing_zeros(), NOT_TOLD) }
 }
 
+fn check_all_told<T: Row>(rows: [T]) fails { record.Invalid } { for row in rows { check_told(row, Row.key(row))? } }
+
 /// Appends the cells of one row, as `Row.put_cells` does. A refusal names the cell.
 pub fn put_row_cells<T: Row>(row: T, mask: u64, mut cells: Cells) fails { record.Invalid } {
     let before = cells.len()
@@ -131,7 +133,7 @@ pub struct RowChanges { pub changed: Vec<ChangedRow>, pub gone: Vec<uint.U128> }
 pub fn changed_rows<T: Row>(rows: [T], old: [T]) -> RowChanges { compare_rows(rows, old, [(0, old.len())]) }
 
 /// Compares `rows` with those rows of `old` that lie in the stretches.
-priv fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> RowChanges {
+fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> RowChanges {
     let all = all_columns<T>()
     let found = RowChanges { changed: [], gone: [] }
     let at: u64 = 0
@@ -154,6 +156,30 @@ priv fn compare_rows<T: Row>(rows: [T], old: [T], stretches: [(u64, u64)]) -> Ro
         at += 1
     }
     found
+}
+
+/// `rows` with `fresh` in the place of what lies in the stretches, which are in order, and the rows that stood there. Rows of
+/// `fresh` go between the others by key.
+fn spliced<T: Row>(move rows: Vec<T>, stretches: [(u64, u64)], move fresh: Vec<T>) -> (Vec<T>, Vec<T>) {
+    let replaced: Vec<T> = []
+    let merged: Vec<T> = Vec.with_capacity(rows.len() + fresh.len())
+    fresh.reverse()
+    let (place, next) = (0u64, 0u64)
+    for row in move rows {
+        while next < stretches.len() && stretches[next].1 <= place { next += 1 }
+        let is_replaced = next < stretches.len() && stretches[next].0 <= place
+        place += 1
+        if is_replaced {
+            replaced.push(move row)
+            continue
+        }
+        let key = Row.key(row)
+        while !fresh.is_empty() && Row.key(fresh[fresh.len() - 1]).lt(key) { if fresh.try_pop() is .Some(new) { merged.push(new) } }
+        merged.push(move row)
+    }
+    fresh.reverse()
+    merged.append_move(move fresh)
+    (merged, replaced)
 }
 
 /// Writes what turned `old` into `rows`: the changed columns of each changed row, then the keys that went.
