@@ -7,6 +7,13 @@
     python tools/boat.py build --release -p w5-reference --bin w5-reference --out OUT
     OUT/w5-reference.exe OUT [PART ..]
 
+The widgets of a recording come from a second program, w5-models, built in the same way:
+
+    OUT/w5-models.exe OUT RECORDING GAME USER CACHE [VIEW ..]
+
+It puts each of the 44 views of these families on a page, reads the recording at six hours through the app's own page, and drives what it got
+there like the made-up widgets, in three sizes and both colour schemes. `list` instead of views names them.
+
 Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. When a part that is opened is
 gone at the next hour, the header names it for one more build while the body shows what is above it. The words of a body that has nothing to show keep their size when the widget is zoomed. And while something that fades out lies under
 the pointer the widget is built after every step, which shows all that moves at its goal for one frame; repaired it is built once, as ours is. Lanes are built after every
@@ -29,6 +36,7 @@ HERE = Path(__file__).resolve().parent
 OPENED = ["widget-core/src/out.rs", "widget-core/src/states.rs", "widget-core/src/states/picker.rs", "widget-core/src/frame.rs", "widget-core/src/list.rs", "widget-core/src/project.rs", "widget-core/src/pose.rs", "scene-marks/src/builder.rs"]
 CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", "widget-core", "widget-data", "widget-frame", "widget-models", "widget-heat"]
 
+MODELS = ["app-runtime", "catalogue", "catalogue-native", "content-reader-layers", "dashboard-engine", "dashboard-widgets", "dataset", "recorder-forms", "replay", "replay-combat", "views"]
 REPAIRED = [
     ("widget-core/src/family.rs", "    fn settle(model: &Self::Model,",
      """    fn follow(model: &Self::Model, state: &Self::State) -> Self::State {
@@ -112,14 +120,22 @@ REPAIRED = [
 if len(sys.argv) != 2:
     sys.exit(__doc__)
 crates = Path(sys.argv[1]).resolve() / "crates"
-own = crates / "w5-reference"
-(own / "src").mkdir(parents=True, exist_ok=True)
-for source in [*(HERE.parent / "W1").glob("*.rs"), *HERE.glob("*.rs")]:
-    if source.parent != HERE and source.name == "reference.rs":
-        continue
-    shutil.copy(source, own / "src" / ("main.rs" if source.name == "reference.rs" else source.name.removeprefix("reference_")))
-package = ["[package]", 'name = "w5-reference"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
-(own / "Cargo.toml").write_text("\n".join(package + [f"{name}.workspace = true" for name in CRATES] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+
+
+def lay(name, main, needs):
+    own = crates / name
+    shutil.rmtree(own, ignore_errors=True)
+    (own / "src").mkdir(parents=True)
+    for source in [*(HERE.parent / "W1").glob("*.rs"), *HERE.glob("*.rs")]:
+        if source.name not in ("reference.rs", "models.rs"):
+            shutil.copy(source, own / "src" / source.name.removeprefix("reference_"))
+    shutil.copy(HERE / main, own / "src/main.rs")
+    package = ["[package]", f'name = "{name}"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
+    (own / "Cargo.toml").write_text("\n".join(package + [f"{need}.workspace = true" for need in needs] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+
+
+lay("w5-reference", "reference.rs", CRATES)
+lay("w5-models", "models.rs", CRATES + MODELS)
 for name in OPENED:
     path = crates / name
     lines = path.read_text(encoding="utf-8").split("\n")

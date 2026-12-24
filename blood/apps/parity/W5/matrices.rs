@@ -255,7 +255,7 @@ pub fn matrices(d: &mut Draws, given: &mut Given, out: &mut String) {
     crate::drive::survivors(300, d, given, out, |d, given, out| {
         let world = a_world(d);
         let mut chosen = a_choice(d, &world);
-        drive::<HeatMatrix>(d, given, out, |d, hour, is_first| {
+        drive::<HeatMatrix>(d, given, out, None, |d, hour, is_first| {
             if !is_first && d.one_in(4) { chosen = a_choice(d, &world); }
             let model = a_model(d, &world, &chosen, hour);
             let next = d.one_in(2).then(|| a_model(d, &world, &chosen, hour + 1));

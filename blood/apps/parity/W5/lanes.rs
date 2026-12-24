@@ -221,7 +221,7 @@ fn a_model(w: &World, c: &Chosen, hour: i32) -> LanesModel {
 pub fn lanes(d: &mut Draws, given: &mut Given, out: &mut String) {
     crate::drive::survivors(300, d, given, out, |d, given, out| {
         let mut world: Option<(World, Chosen)> = None;
-        drive::<HeatLanes>(d, given, out, |d, hour, is_first| {
+        drive::<HeatLanes>(d, given, out, None, |d, hour, is_first| {
             let (w, chosen) = world.get_or_insert_with(|| { let w = a_world(d, hour); let c = a_choice(d, &w); (w, c) });
             if !is_first && d.one_in(4) { *chosen = Chosen { drilled: chosen.drilled.clone(), ..a_choice(d, w) }; }
             if d.one_in(5) {

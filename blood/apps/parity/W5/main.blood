@@ -1,4 +1,5 @@
-/// usage: w5 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood.
+/// usage: w5 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part with another name than PARTS is a view of a
+/// recording, and its file begins with its family and the number of its widgets.
 namespace parity.w5
 
 priv const PARTS: [str; 3] = ["breakdowns", "lanes", "matrices"]
@@ -12,11 +13,13 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         if given.len() == 0 { return 2 }
         let design = draw.style.Design.built_in()
         let looks = both_looks(design)
-        for part in PARTS {
-            if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
+        let parts: Vec<str> = if given.len() > 1 { given.view_of()[1..].to_vec() } else { PARTS.to_vec() }
+        for part in parts {
             let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
             let out: str = ""
-            let family: Family = if part == "breakdowns" { .Breakdowns } else if part == "lanes" { .Lanes } else { .Matrices }
+            let name = part.clone()
+            if !PARTS.to_vec().contains(part) { name = g.word(); let _ = g.number() }
+            let family: Family = match name { "breakdowns" | "Breakdown" => .Breakdowns, "lanes" | "HeatLanes" => .Lanes, _ => .Matrices }
             provide { value.missing.Met.Nowhere, Ruled } {
                 provide { Pictures } {
                     let number: u64 = 0

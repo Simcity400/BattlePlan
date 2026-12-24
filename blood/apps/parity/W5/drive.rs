@@ -105,7 +105,13 @@ fn intent_text(intent: &Intent) -> String {
 const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
 const NAVS: [Nav; 14] = [Nav::Activate, Nav::Down, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up, Nav::Home, Nav::Right, Nav::Left, Nav::Escape, Nav::Char('s'), Nav::Menu, Nav::Right];
 
-pub fn drive<F: Made>(d: &mut Draws, given: &mut Given, out: &mut String, mut model: impl FnMut(&mut Draws, i32, bool) -> (F::Model, Option<F::Model>))
+#[derive(Clone, Copy)]
+pub struct Start {
+    pub look: usize,
+    pub size: (f32, f32),
+    pub steps: u64,
+}
+pub fn drive<F: Made>(d: &mut Draws, given: &mut Given, out: &mut String, start: Option<Start>, mut model: impl FnMut(&mut Draws, i32, bool) -> (F::Model, Option<F::Model>))
 where
     F::Model: Clone,
 {
@@ -116,6 +122,7 @@ where
     let mut hour = d.hour();
     let a_tile = |d: &mut Draws| (120.0 + d.below(700) as f32, 70.0 + d.below(450) as f32);
     let mut size = a_tile(d);
+    if let Some(own) = start { (look, size) = (own.look, own.size); }
     let frame = FrameContent { title: "Title".to_owned(), ..Default::default() };
     let mut panel = Panel::<F>::new(frame, Subject { subject: "x".to_owned(), things: "y".to_owned(), loading_label: None, pinned: false }, size);
     panel.set_body(Body::Picture);
@@ -129,7 +136,7 @@ where
     let playing = d.one_in(2);
     let mut now = 0u64;
     let mut at = Point::new(0.0, 0.0);
-    let steps = 4 + d.below(4);
+    let steps = start.map_or(4 + d.below(4), |own| own.steps);
     for step in 0..steps {
         if d.one_in(10) {
             look = 1 - look;
@@ -159,7 +166,7 @@ where
             given.float(size.0);
             given.float(size.1);
         }
-        if step == 0 || !d.one_in(4) {
+        if step == 0 || start.is_some() || !d.one_in(4) {
             hour += [1, 1, 1, 24, 5000][d.below(5) as usize];
             let (made, next) = model(d, hour, step == 0);
             given.word("model");
