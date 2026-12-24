@@ -120,15 +120,15 @@ pub fn Units.build(mut out: Units, given: map.layers.run.LayerGiven) needs { map
     }
     let figures = given.world.figures()?
     if figures.off is .Some(why) {
-        out.withhold(why)?
+        out.withhold(why.clone())?
         return
     }
     let asked = try map.units.ChoiceTables.of(hour)
-    if asked is .Err(refusal) { out.withhold(refusal.why)? }
+    if asked is .Err(refusal) { out.withhold(refusal.why.clone())? }
     let .Ok(tables) = asked else { return }
     let begun = try out.choices.begin(tables, figures)
     if begun is .Err(refusal) {
-        out.withhold(refusal.why)?
+        out.withhold(refusal.why.clone())?
         return
     }
     let movement = rows_of(hour, .DivisionMovement)?
@@ -306,8 +306,8 @@ pub fn Units.notes(made: Units, hour: map.hour.Hour) -> map.layers.run.Notes {
 pub fn Units.told(made: Units, ships: Option<view Ships>, stock: Option<view map.units.Stock>) -> Vec<str> {
     let lines: Vec<str> = []
     let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    for reason in made.report.reasons { map.units.tally(mut counts, made.choices.reason(reason.0), reason.1.to_u64()) }
-    if stock is .Some(held) { for figure in made.figures { if held.why(figure.entity) is .Some(why) { map.units.tally(mut counts, why, 1) } } }
+    for reason in made.report.reasons { map.units.tally(mut counts, made.choices.reason(reason.0).to_owned(), reason.1.to_u64()) }
+    if stock is .Some(held) { for figure in made.figures { if held.why(figure.entity) is .Some(why) { map.units.tally(mut counts, why.to_owned(), 1) } } }
     counts.for_each { why, count => lines.push("Unit models: no model for $count stacks: $why.") }
     if made.is_told && made.refused is .Some(why) { lines.push("Unit models: land figures not drawn: $why") }
     // Without the ships there is still what was told while the models were read.

@@ -12,7 +12,7 @@ pub struct Convoys {
     pub routes: map.units.TradeRoutes
 }
 
-pub fn Convoys.nothing() -> Convoys { Convoys { routes: map.units.TradeRoutes {} } }
+pub fn Convoys.nothing() -> Convoys { Convoys { routes: map.units.TradeRoutes.new() } }
 
 /// Works the hour out from the start. A table that is missing leaves no lines and says so in `routes.unavailable`; it refuses nothing.
 ///

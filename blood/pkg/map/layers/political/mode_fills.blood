@@ -23,7 +23,7 @@ pub fn ModeFills.nothing() -> ModeFills {
 }
 
 /// The modes that can have nothing to show, and then say so with the name of the country.
-priv fn can_be_quiet(mode: map.modes.MapMode) -> bool { mode.is(.Resistance) || mode.is(.Compliance) || mode.is(.Operatives) }
+fn can_be_quiet(mode: map.modes.MapMode) -> bool { mode.is(.Resistance) || mode.is(.Compliance) || mode.is(.Operatives) }
 
 /// Adds the columns that `build` reads for a mode, for `Layer.reads`.
 fn ModeFills.wants(mode: map.modes.MapMode, mut wanted: map.hour.Wanted) {
@@ -59,7 +59,7 @@ pub fn ModeFills.build(mut out: ModeFills, given: map.layers.run.LayerGiven) nee
     if out.painting.quiet is .Some(quiet) { out.quiet_name = name_of(given, country_of(quiet)) }
 }
 
-priv fn country_of(quiet: map.modes.Quiet) -> u32 { match quiet { .Occupies(slot) => slot, .Networks(slot) => slot } }
+fn country_of(quiet: map.modes.Quiet) -> u32 { match quiet { .Occupies(slot) => slot, .Networks(slot) => slot } }
 
 /// What the country is called at the hour, or none when nobody can say it. The rows of seven small tables are put together for it, and the
 /// result holds for this hour alone: that costs only a country that has nothing to show in one of three modes.

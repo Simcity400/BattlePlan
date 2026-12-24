@@ -96,21 +96,22 @@ fn force_route(role: u8, target: u32, path: [u32], other_path: [u32]) -> map.rea
     }
 }
 
-/// What hides a task force: the columns of its mission.
+/// Where a task force has its mission, out of TaskForceCounterInputs. A mission can hide it.
 @derive(Copy)
-priv struct MissionColumns { inputs: Option<view map.hour.TableAt>, in_regions: Option<map.hour.Numbers>, bombards: Option<map.hour.Numbers>, missions: Option<view map.hour.TableAt>, regions: Option<map.hour.Numbers> }
+priv struct Duties { table: view map.hour.TableAt, in_regions: map.hour.Numbers, bombards: map.hour.Numbers }
+priv fn Duties.of(table: map.hour.TableAt) -> Duties from { table } fails { map.hour.Withheld } { Duties { table, in_regions: table.numbers(IN_REGIONS)?, bombards: table.numbers(BOMBARDS)? } }
 /// `is_in_regions` and `bombardment_region`, or none without a row.
-priv fn MissionColumns.inputs_of(own: MissionColumns, key: record.file.Key) -> Option<(u8, u32)> {
-    let (.Some(table), .Some(in_regions), .Some(bombards)) = (own.inputs, own.in_regions, own.bombards) else { return .None }
-    let .Some(row) = table.find(key) else { return .None }
-    .Some(((in_regions.value(row) ?? 0).to_u8(), (bombards.value(row) ?? 0).to_u32()))
+priv fn Duties.of_force(own: Duties, id: u64) -> Option<(u8, u32)> {
+    let .Some(row) = own.table.find(key_of(id)) else { return .None }
+    .Some(((own.in_regions.value(row) ?? 0).to_u8(), (own.bombards.value(row) ?? 0).to_u32()))
 }
-/// The region it is in now, 0 for one without a row, none when not all rows were recorded.
-priv fn MissionColumns.region_of(own: MissionColumns, key: record.file.Key) -> Option<u32> {
-    let (.Some(table), .Some(regions)) = (own.missions, own.regions) else { return .None }
-    let .Some(row) = table.find(key) else { return .Some(0) }
-    .Some((regions.value(row) ?? 0).to_u32())
-}
+
+/// In which region a task force is now, out of TaskForceMissions.
+@derive(Copy)
+priv struct Whereabouts { table: view map.hour.TableAt, regions: map.hour.Numbers }
+priv fn Whereabouts.of(table: map.hour.TableAt) -> Whereabouts from { table } fails { map.hour.Withheld } { Whereabouts { table, regions: table.numbers(CURRENT_REGION)? } }
+/// 0 for one without a row.
+priv fn Whereabouts.of_force(own: Whereabouts, id: u64) -> u32 { if own.table.find(key_of(id)) is .Some(row) { (own.regions.value(row) ?? 0).to_u32() } else { 0 } }
 
 /// Whose a task force is and where, as `Fleet` wants it.
 @derive(Copy)
@@ -159,21 +160,14 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
     let (motion, inputs, missions, order) = (whole_of(hour, .TaskForceMapMotion)?, rows_of(hour, .TaskForceCounterInputs)?, whole_of(hour, .TaskForceMissions)?, whole_of(hour, .ProvinceUnitOrder)?)
     let ways: Option<ForceWays> = if motion is .Some(table) { .Some(ForceWays.of(table)?) } else { .None }
     let units: Option<map.reads.counters.UnitOrder> = if order is .Some(table) { .Some(map.reads.counters.UnitOrder.of(table)?) } else { .None }
-    let hides = MissionColumns { inputs: .None, in_regions: .None, bombards: .None, missions: .None, regions: .None }
-    if inputs is .Some(table) {
-        hides.inputs = .Some(table)
-        hides.in_regions = .Some(table.numbers(IN_REGIONS)?)
-        hides.bombards = .Some(table.numbers(BOMBARDS)?)
-    }
-    if missions is .Some(table) {
-        hides.missions = .Some(table)
-        hides.regions = .Some(table.numbers(CURRENT_REGION)?)
-    }
+    let duties: Option<Duties> = if inputs is .Some(table) { .Some(Duties.of(table)?) } else { .None }
+    // None when not all rows were recorded: then nobody knows of a force without a row whether it is in a region.
+    let whereabouts: Option<Whereabouts> = if missions is .Some(table) { .Some(Whereabouts.of(table)?) } else { .None }
     let world = route_world(basis)
     let set = map.units.FleetGiven { tables, figures, viewer, vision, world, clock_speed: speed_of(hour)?, hour: first_hour }
     // Where the still map lacks its counters, nobody knows in which region a province lies.
     let still = try given.world.counters()
-    let duties = forces.numbers(FORCE_MISSION)?
+    let orders = forces.numbers(FORCE_MISSION)?
     for at in 0..out.forces.len() {
         let (id, row) = (out.forces[at].0, out.forces[at].1.to_u64())
         let force = whose.force(id, row)
@@ -186,7 +180,9 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
             route = .Some(force_route((own.role.value(found) ?? 0).to_u8(), (own.target.value(found) ?? 0).to_u32(), stretch(out.steps, path), stretch(out.steps, other_path)))
         }
         let ordinal: Option<u32> = if units is .Some(own) { own.place(id, province, false, mut out.bytes) } else { .None }
-        let (told, mission, current) = (hides.inputs_of(key_of(id)), (duties.value(row) ?? 0).to_u32(), hides.region_of(key_of(id)))
+        let mission = (orders.value(row) ?? 0).to_u32()
+        let told: Option<(u8, u32)> = if duties is .Some(own) { own.of_force(id) } else { .None }
+        let current: Option<u32> = if whereabouts is .Some(own) { .Some(own.of_force(id)) } else { .None }
         let area: Option<u32> = if still is .Ok(counters) { counters.region(province) } else { .None }
         out.fleet.add_force(set, force, route, ordinal, { kind => map.reads.counters.is_mission_skipped(kind, told, mission, current, area) }, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, { place, kind => basis.stacks.scale(place, kind) }, mut out.choices, { _, items => given.holds(items) }, mut out.room)
     }
