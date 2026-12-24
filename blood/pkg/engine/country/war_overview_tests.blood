@@ -98,6 +98,24 @@ test "a war that is not between its owner and another country refuses all three 
     assert broken.rows.is_empty() && broken.goals.is_empty() && broken.scores.is_empty()
 }
 
+test "whatever cannot be read of a war has the same words" {
+    let two = front(2)
+    let war = two.wars[0]
+    for (offset, length) in [(0u64, 8u64), (Relation.TYPE_ID.offset, 4), (Relation.FIRST_COUNTRY.offset, 4), (Relation.SECOND_COUNTRY.offset, 4), (Relation.RETIRED.offset, 1), (WarRelation.FIRST_GOALS.offset, 16), (WarRelation.SECOND_GOALS.offset, 16)] {
+        let found = fresh_overview(two.made.world.made.without(war + offset, length))
+        for outcome in found.outcomes { assert outcome == .Unavailable("war overview record gather unreadable or address overflow") }
+    }
+    assert fresh_overview(two.made.world.made.with_64(war, 1)).outcomes[0] == .Unavailable("war overview vtable mismatch")
+}
+
+test "wars that do not fit into one group keep their order and their goals" {
+    let found = fresh_overview(front(140).made.world.made)
+    assert found.outcomes == [.Rows(140), .Rows(280), .Rows(140)]
+    for i in 0u64..140 {
+        assert found.rows[i].owner == i.to_u32() + 1 && found.goals[i * 2].owner == i.to_u32() + 1 && found.goals[i * 2 + 1].ordinal == 1
+    }
+}
+
 test "the last walk stands only when the hooks say that no war has changed" {
     let two = front(2)
     let cache = DiscoveryCache.new()

@@ -115,7 +115,10 @@ priv fn expect_owned_once(mut ends: RelationEnds, diplomacy: u64, relation: u64,
     let .Some(list) = object<engine.parts.DiplomacyStatus>(diplomacy).list(OWNED_RELATIONS, 8) else { return refused(words.vector)? }
     if !ends.owned.contains(diplomacy) {
         let start = ends.entries.len()
-        push_relations(list, mut ends.entries, words.entry, words.null)?
+        list.pointers(words.entry) { _, pointer =>
+            if pointer == 0 { return refused(words.null)? }
+            ends.entries.push(pointer)
+        }?
         std.slice.sort_u64(mut ends.entries[start..])
         ends.owned.insert(diplomacy, (list, start))
     }
@@ -134,11 +137,25 @@ priv fn expect_owned_once(mut ends: RelationEnds, diplomacy: u64, relation: u64,
 }
 
 priv const OWNED_RELATIONS: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset }
-/// Pushes the addresses of a list, none of which may be 0.
+/// Pushes the relations of a list, up to 64 of them in one copy, so that a part that cannot be read comes before a null.
 priv fn push_relations(list: engine.memory.List, mut to: Vec<u64>, unreadable: str, null: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    list.pointers(unreadable) { _, pointer =>
-        if pointer == 0 { return refused(null)? }
-        to.push(pointer)
-    }?
+    let bytes: [u8; 512] = [0; 512]
+    let first: u64 = 0
+    while first < list.count.to_u64() {
+        let count = std.num.min(list.count.to_u64() - first, engine.memory.PAGE)
+        if !engine.memory.read_bytes(list.data.wrapping_add(first * 8), mut bytes[..count * 8]) { return refused(unreadable)? }
+        for i in 0..count {
+            let pointer = std.bytes.load_u64_le(bytes, i * 8)
+            if pointer == 0 { return refused(null)? }
+            to.push(pointer)
+        }
+        first += count
+    }
+}
+/// The pointers of a page up to the first null. A walk checks the relations before it, and only then says that one is null.
+priv fn until_null(page: [u64]) -> Vec<u64> {
+    let count: u64 = 0
+    while count < page.len() && page[count] != 0 { count += 1 }
+    page[..count].to_vec()
 }
 priv const RELATION_KIND: engine.memory.Shape<Relation> = engine.memory.Shape.new([Relation.TYPE_ID.part()])

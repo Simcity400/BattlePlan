@@ -31,7 +31,10 @@ test "a country's look keeps the bits of its colours and the bytes of its texts"
         assert rows[0].leader_ideology == b"despotism"
         assert rows[0].graphical_culture == b"western_gfx"
         assert rows[0].graphical_culture_2d.is_empty()
-        let .Some(old) = rows[0].old_names.clone() else { return }
+        let .Some(old) = rows[0].old_names.clone() else {
+            assert false
+            return
+        }
         assert old[0] == b"Old Reich"
         assert old[1].is_empty()
         assert old[2] == b"the Old Reich"
@@ -57,7 +60,10 @@ test "long texts are whole" {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(LOOKS_HERE), engine.memory.Known.Nothing } {
         let row = first_look()?
         assert row.cosmetic_tag == long && row.name_tag == long && row.graphical_culture == long && row.graphical_culture_2d == long
-        let .Some(old) = row.old_names.clone() else { return }
+        let .Some(old) = row.old_names.clone() else {
+            assert false
+            return
+        }
         assert old[0] == long
         assert row.leader_ideology == b"despotism"
     }
@@ -207,7 +213,10 @@ test "the reserved country's states keep their order, also when its names are re
         let names: Vec<u8> = []
         let walk = Country.read_reserved_naming(0x1000, mut names)
         assert walk.outcome == .Unavailable("reserved naming pointer unreadable")
-        let .Some(states) = walk.launch_states else { return }
+        let .Some(states) = walk.launch_states else {
+            assert false
+            return
+        }
         let ids: Vec<u32> = []
         states.capture(0x1000, mut ids)?
         assert ids == [9, 3, 9]
