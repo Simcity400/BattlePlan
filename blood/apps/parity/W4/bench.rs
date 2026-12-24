@@ -106,11 +106,12 @@ fn chart(s: &Shape, out: &mut String) {
         return;
     }
     built(&mut panel, cx, |st| { *st = Default::default(); st.zoom = window(HOURS - REACH, HOURS); });
-    let mut took: Vec<u64> = (1..13).map(|k| {
+    let mut took: Vec<u64> = (1..24).map(|k| {
         let _ = panel.set_model(model(s, HOURS + k), None);
         built(&mut panel, cx, |st| st.zoom = window(HOURS - REACH, HOURS + k))
     }).collect();
-    say(s.name, "hour", &mut took, out);
+    say(s.name, "hour", &mut took[..8].to_vec(), out);
+    say(s.name, "quiet hour", &mut took.split_off(8), out);
 }
 
 fn timeline(count: i32, hours: i32) -> Valid<widget_models::timeline::model::TimelineModel> {

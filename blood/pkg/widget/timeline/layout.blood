@@ -48,11 +48,11 @@ pub fn TimelineLayout.stop(l: TimelineLayout, at: u64) -> Option<draw.marks.Key>
     if at < all.len() { .Some(legend_key(all[at].0)) } else { .None }
 }
 
-/// The lanes as a list that is scrolled, pointed at and walked with the keyboard.
+/// The lanes as a list that is scrolled, pointed at and walked with the keyboard. `are_there`: the spots are of this very timeline.
 @derive(Copy)
-pub struct TimelineRows { t: view Timeline, plan: view Plan, spots: view Vec<Spot> }
-pub fn TimelineLayout.rows(l: TimelineLayout, given: TimelineGiven) -> TimelineRows from { l, given } { rows_of(given.now, l.plan, l.spots) }
-priv fn rows_of(t: Timeline, plan: Plan, spots: Vec<Spot>) -> TimelineRows from { t, plan, spots } { TimelineRows { t, plan, spots } }
+pub struct TimelineRows { t: view Timeline, plan: view Plan, spots: view Vec<Spot>, are_there: bool }
+pub fn TimelineLayout.rows(l: TimelineLayout, given: TimelineGiven) -> TimelineRows from { l, given } { rows_of(given.now, l.plan, l.spots, l.given == given.stamp) }
+priv fn rows_of(t: Timeline, plan: Plan, spots: Vec<Spot>, are_there: bool) -> TimelineRows from { t, plan, spots } { TimelineRows { t, plan, spots, are_there } }
 /// Whether a gap or a stretch without a run that was seen is still there.
 priv fn holds_spot(t: Timeline, plan: Plan, own: Spot) -> bool {
     if own.lane >= t.lanes.len() || own.lane >= plan.line_of.len() || plan.line_of[own.lane] is .None { return false }
@@ -61,9 +61,11 @@ priv fn holds_spot(t: Timeline, plan: Plan, own: Spot) -> bool {
 }
 /// What a key of the body stands for, whether it is seen at this moment or not. `spots`: those that were seen last, so that the pointer
 /// on one of them need not be looked for in all lanes.
-priv fn find_place(t: Timeline, plan: Plan, spots: [Spot], key: draw.marks.Key) -> Option<TimelinePlace> {
+pub fn TimelineRows.find(rows: TimelineRows, key: draw.marks.Key) -> Option<TimelinePlace> {
+    let t = rows.t
+    let plan = rows.plan
     if t.places.lookup(key) is .Some(place) { return .Some(place.clone()) }
-    for own in spots { if own.key == key && holds_spot(t, plan, own) { return .Some(if own.is_gap { .Gap(own.lane, own.hour) } else { .Blank(own.lane, own.hour) }) } }
+    for own in rows.spots.view_of() { if own.key == key && (rows.are_there || holds_spot(t, plan, own)) { return .Some(if own.is_gap { .Gap(own.lane, own.hour) } else { .Blank(own.lane, own.hour) }) } }
     for entry in plan.entries { if entry.id is .Some(id) { if legend_key(id) == key { return .Some(.Legend(id.clone())) } } }
     for line in plan.lines {
         if line.is_heading { continue }
@@ -74,7 +76,6 @@ priv fn find_place(t: Timeline, plan: Plan, spots: [Spot], key: draw.marks.Key) 
     }
     .None
 }
-pub fn TimelineRows.find(rows: TimelineRows, key: draw.marks.Key) -> Option<TimelinePlace> { find_place(rows.t, rows.plan, rows.spots.view_of(), key) }
 impl widget.core.Rows for TimelineRows {
     fn row_count(rows: TimelineRows) -> u64 { rows.plan.lines.len() }
     fn key(rows: TimelineRows, at: u64) -> draw.marks.Key { rows.t.key(.Lane(rows.plan.lines[at].lane)) }
@@ -102,7 +103,7 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
     let held = std.mem.replace(mut old.plan, .None)
     let (plan, same) = plan_for(given, state, body, of, move held, cx)
     same.given = old.given == .Some(given.stamp)
-    let list = room.list.settled(rows_of(t, plan, old.spots))
+    let list = room.list.settled(rows_of(t, plan, old.spots, same.given && same.geo))
     let l = lay_hours(given, state, list, body, move plan, move old, same, cx)
     let stops = [own.1 for own in widget.family.entry_stops(l.plan.entries, l.legend_places)]
     let out = widget.core.BodyLaid { stops, list: .Some(list) }
@@ -145,7 +146,7 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     let date_rooms = old.date_rooms ?? cx.date_rooms(cx.styles.date_chip.font)
     let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, given: given.stamp, spots: [], dates: [], date_rooms }
     let dark: Vec<(f32, f32)> = [((t.spec.gaps[i].first.to_i64() - origin.to_i64()).to_f32(), (gap_end(t, i).saturating_add(1).to_i64() - origin.to_i64()).to_f32()) for i in gaps_over(t, std.i32.MIN, std.i32.MAX)]
-    let pointed = pointed_in(t, l.plan, old.spots, list)
+    let pointed = pointed_in(rows_of(t, l.plan, old.spots, same.given && same.geo), list)
     let scene = Scene { given, state, pointed, plan: l.plan, has_next, window, next_window, grain: grain_of(window, room.width), origin, dark, same, cx }
     let (placed, spots): (Vec<LanePlace>, Vec<Spot>) = ([], [])
     for i in first..last {

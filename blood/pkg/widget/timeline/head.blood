@@ -30,13 +30,13 @@ priv struct Spot { key: draw.marks.Key, lane: u64, hour: i32, is_gap: bool }
 /// reached.
 @derive(Copy)
 priv struct Pointed { hovered_lane: Option<u64> = .None, hovered_run: Option<u64> = .None, focused_lane: Option<u64> = .None, focused_run: Option<u64> = .None }
-priv fn pointed_in(t: Timeline, plan: Plan, spots: [Spot], list: widget.core.ListState) -> Pointed {
+priv fn pointed_in(rows: TimelineRows, list: widget.core.ListState) -> Pointed {
     let out = Pointed {}
-    if list.hover is .Some(key) { if find_place(t, plan, spots, key) is .Some(place) {
-        out.hovered_lane = t.lane_of(place)
+    if list.hover is .Some(key) { if rows.find(key) is .Some(place) {
+        out.hovered_lane = rows.t.lane_of(place)
         if place is .Run(run) { out.hovered_run = .Some(run) }
     } }
-    if list.keyboard && list.focus is .Some(key) { if find_place(t, plan, spots, key) is .Some(place) {
+    if list.keyboard && list.focus is .Some(key) { if rows.find(key) is .Some(place) {
         if place is .Lane(lane) { out.focused_lane = .Some(lane) }
         if place is .Run(run) { out.focused_run = .Some(run) }
     } }

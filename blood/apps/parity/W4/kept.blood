@@ -1,5 +1,5 @@
 /// A widget that is kept through many turns against one that is made from nothing after each of them: hours that come, hours that are
-/// dragged and zoomed, lines that are hidden, a pointer. Whether it is built again is left to it, as in the app, so a stamp that forgets
+/// dragged and zoomed, lines that are hidden, a pointer, another size. Whether it is built again is left to it, as in the app, so a stamp that forgets
 /// something is found here, also where the Rust app forgets the same.
 namespace parity.w4
 
@@ -149,6 +149,11 @@ priv fn check_turn(mut s: Shown, family: Family, turn: str, mut tally: Tally, mu
     if out.len() < SAID { out.push(said) }
 }
 priv const TURNS: u64 = 30
+/// Half as high, or half as wide, or a little of either.
+priv fn resize(mut s: Shown, mut d: Dice) {
+    s.given.width = (s.given.width + [-40.0f32, 0.0f32, 0.0f32, 40.0f32][d.below(4)]).max(240.0)
+    s.given.height = [160.0f32, 260.0f32, 420.0f32, 520.0f32][d.below(4)]
+}
 priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let cx = a_look(looks, 0)
     let tally = Tally { widgets: count }
@@ -159,7 +164,7 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
         let form = "${if t.form is .Lines { "lines" } else if t.form is .Stacked { "stacked" } else { "share" }}${if t.steps { " steps" } else { "" }}${if t.log { " log" } else { "" }}${if t.area { " area" } else { "" }}${if t.months is .Some(_) { " months" } else { "" }}${if t.window is .Some(_) { " window" } else { "" }}"
         let (a, z) = (0i32, t.hour)
         for turn in 0..TURNS {
-            let what = d.below(9)
+            let what = d.below(10)
             let word: str = "an hour more"
             if turn == 0 || what <= 3 { for _ in 0..(if what == 3 { 1 + d.below(40) } else { 1 }) { go_on(mut t, mut d) } } else if what <= 6 {
                 let span = std.num.max(z - a, 1)
@@ -184,6 +189,9 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
                 word = "another line is hidden"
                 let id = "L${d.below(t.lines.len())}"
                 if t.hidden.contains(id) { t.hidden = [] } else { t.hidden.push(id) }
+            } else if what == 9 {
+                word = "another size"
+                resize(mut s, mut d)
             } else {
                 word = "the pointer"
                 let hour = d.below(t.hour.to_u64() + 1).to_i32()
@@ -246,7 +254,7 @@ priv fn keep_timelines(first: u64, count: u64, mut out: str, looks: [LookOf], de
         let t = a_saga(mut d)
         let s = empty_shown([320.0f32, 900.0f32, 1600.0f32][d.below(3)], [160.0f32, 420.0f32][d.below(2)], .Timelines)
         for turn in 0..TURNS {
-            let what = d.below(9)
+            let what = d.below(10)
             let word: str = "an hour more"
             if turn == 0 || what <= 2 {
                 t.hour += 1 + (if what == 2 { d.below(60).to_i32() } else { 0 })
@@ -263,6 +271,9 @@ priv fn keep_timelines(first: u64, count: u64, mut out: str, looks: [LookOf], de
                     end = (own.end ?? BEGIN + t.hour) - BEGIN + d.below(41).to_i32() - 20
                 } }
                 s.timeline.state.zoom = .Some(widget.timeline.TimelineZoom { span, end: .Some(BEGIN + std.num.max(end, 1)) })
+            } else if what == 9 {
+                word = "another size"
+                resize(mut s, mut d)
             } else {
                 word = "the pointer"
                 let hover: Option<draw.marks.Key> = .None

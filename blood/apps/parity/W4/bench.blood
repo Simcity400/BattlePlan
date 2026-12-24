@@ -37,9 +37,10 @@ priv fn timed(mut s: Shown, family: Family, mut took: Took, cx: widget.core.Cx, 
     took.all.push(std.perf.now_ns() - begun)
     took.allocs.push(std.perf.heap_allocs() - before)
 }
-priv fn say_took(name: str, what: str, took: Took, mut out: str) {
+/// `marks`: how many are in the picture at the end.
+priv fn say_took(name: str, what: str, took: Took, marks: u64, mut out: str) {
     let ns = middle_of(took.all)
-    out.push("$name $what: ${took.all.len()} builds, all ${ns / 1000}.${ns / 100 % 10} us, allocs ${middle_of(took.allocs)}\n")
+    out.push("$name $what: ${took.all.len()} builds, all ${ns / 1000}.${ns / 100 % 10} us, allocs ${middle_of(took.allocs)}, marks $marks\n")
 }
 priv fn show_hours(mut s: Shown, from: i32, until: i32) { s.chart.state.zoom = .Some(.Window(BEGIN + from, BEGIN + until)) }
 /// One step of what a user does. `from`: where the hours that are shown began.
@@ -72,22 +73,24 @@ priv fn bench_one(shape: Shape, only: str, mut out: str, cx: widget.core.Cx, des
     let first = Took {}
     show_hours(mut s, HOURS / 2, HOURS / 2 + REACH)
     timed(mut s, .Charts, mut first, cx, design)
-    say_took(shape.name, "first", first, mut out)
-    for own in [("later", 160i32), ("earlier", 160i32), ("zoom", 160i32), ("far", 20i32), ("pointer", 60i32), ("hour", 12i32)] {
+    say_took(shape.name, "first", first, s.w.kept.sheet.mark_count(), mut out)
+    for own in [("later", 160i32), ("earlier", 160i32), ("zoom", 160i32), ("far", 20i32), ("pointer", 60i32), ("hour", 23i32)] {
         let (what, count) = own
         if only != "" && only != what || what == "hour" && shape.lines > 50 { continue }
         let from = if what == "hour" { HOURS - REACH } else { HOURS / 2 }
         s.chart.state = widget.chart.ChartState {}
         show_hours(mut s, from, from + REACH)
         timed(mut s, .Charts, mut first, cx, design)
-        let took = Took {}
+        let (took, quiet) = (Took {}, Took {})
         // Alone it is done ten times over, for a profiler.
         for turn in 0..(if only == what && what != "hour" { count * 10 } else { count }) {
             let step = turn % count + 1
             do_step(mut s, shape, what, step, from)
-            timed(mut s, .Charts, mut took, cx, design)
+            // A reading comes once a day. In the hours after it the ends of the lines still move, then they are level.
+            if what == "hour" && step > 8 { timed(mut s, .Charts, mut quiet, cx, design) } else { timed(mut s, .Charts, mut took, cx, design) }
         }
-        say_took(shape.name, what, took, mut out)
+        say_took(shape.name, what, took, s.w.kept.sheet.mark_count(), mut out)
+        if what == "hour" { say_took(shape.name, "quiet hour", quiet, s.w.kept.sheet.mark_count(), mut out) }
     }
 }
 priv fn bench(which: str, only: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -123,7 +126,7 @@ priv fn bench_lanes(name: str, count: i32, only: str, mut out: str, cx: widget.c
     let first = Took {}
     show_span(mut s, 9000, 62_000)
     timed(mut s, .Timelines, mut first, cx, design)
-    say_took(name, "first", first, mut out)
+    say_took(name, "first", first, s.w.kept.sheet.mark_count(), mut out)
     for own in [("drag", 60i32), ("blank", 60i32), ("gap", 60i32), ("zoom", 60i32), ("far", 60i32), ("hour", 12i32)] {
         let (what, steps) = own
         if only != "" && only != what { continue }
@@ -150,6 +153,6 @@ priv fn bench_lanes(name: str, count: i32, only: str, mut out: str, cx: widget.c
             }
             timed(mut s, .Timelines, mut took, cx, design)
         }
-        say_took(name, what, took, mut out)
+        say_took(name, what, took, s.w.kept.sheet.mark_count(), mut out)
     }
 }
