@@ -474,7 +474,8 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Result<Fou
     let mut joined = BTreeMap::new();
     for (joins, read) in source.reader.spread(joining.into_iter().collect(), |joins| (joins, Held::read(*source, hour + joins, &[hour::JOINING]))) {
         match read {
-            Ok(held) => {
+            Ok(mut held) => {
+                held.borrow(hour + joins - 1, &[Table::WingEquipment]).ok();
                 joined.insert(joins, held);
             }
             Err(refusal) => notes.add(format!("Some ships and planes that joined later are as they were at this hour. {}", hour::unread(&refusal))),
