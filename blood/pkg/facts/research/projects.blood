@@ -236,7 +236,8 @@ const PROJECT_IDS: u64 = 4
 /// Stands in `low` for the row of a country whose projects were not read.
 pub const NO_PROJECTS: u64 = std.u64.MAX
 
-priv const PROJECTS_NOT_READ: str = "Special projects were not recorded at this date."
+/// Why the one row of a country without projects has none (`project_phase` is nothing).
+pub const PROJECTS_NOT_READ: str = "Special projects were not recorded at this date."
 priv const COMPLETION_DATE_MISSING: str = "The completion date was not recorded"
 priv const ALREADY_COMPLETE: str = "Already complete when the project was first recorded"
 priv const NO_SCIENTIST: str = "No scientist"

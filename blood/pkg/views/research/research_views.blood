@@ -1,0 +1,111 @@
+/// The widgets about research, doctrines and special projects: seven views of four kinds.
+///
+/// In a frame: nothing while the answers stand. A picture is made again when one of them, a name or an option is another one. Three say
+/// something about the hour itself and are made anew with it: the date of an old reading (`ActiveResearch`), and the days that a technology
+/// has been researched (`Technologies`, `Summary`); and `History` while it shows a live window, whose first hour goes along.
+namespace views.research
+
+@derive(Copy, Eq)
+pub enum ResearchView { Active, History, Technologies, Summary, Doctrine, ProjectsNow, ProjectsHistory }
+pub const RESEARCH_VIEWS: [ResearchView; 7] = [.Active, .History, .Technologies, .Summary, .Doctrine, .ProjectsNow, .ProjectsHistory]
+
+pub fn ResearchView.sheet(view: ResearchView) -> views.shared.Sheet {
+    match view {
+        .Active => active_research_sheet()
+        .History => research_history_sheet()
+        .Technologies => technologies_sheet()
+        .Summary => research_summary_sheet()
+        .Doctrine => doctrine_sheet()
+        .ProjectsNow => projects_now_sheet()
+        .ProjectsHistory => projects_history_sheet()
+    }
+}
+/// The rows of the slots, the doctrines and the projects are asked for the chosen country alone: they are worked out country by country.
+pub fn ResearchView.ask(view: ResearchView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .Active => {
+            let _ = asks.rows_of_country(.ResearchSlots, options, on)
+            let _ = asks.rows(.ResearchFolders)
+        }
+        .History | .Technologies | .Summary => {
+            let _ = asks.spans(.ResearchHistory)
+            let _ = asks.rows_of_country(.ResearchSlots, options, on)
+            let _ = asks.rows(.ResearchFolders)
+            let _ = asks.rows(.Technologies)
+        }
+        .Doctrine => {
+            let _ = asks.rows_of_country(.Doctrine, options, on)
+            let _ = asks.rows(.DoctrineFolders)
+        }
+        .ProjectsNow => { let _ = asks.rows_of_country(.Projects, options, on) }
+        .ProjectsHistory => {
+            let _ = asks.spans(.ProjectHistory)
+            let _ = asks.rows_of_country(.Projects, options, on)
+            let _ = asks.rows(.ProjectNames)
+        }
+    }
+}
+/// The numbers of these questions among those of their kind.
+const SLOTS_ASK: u64 = 0
+const FOLDERS_ASK: u64 = 1
+const TECHNOLOGIES_ASK: u64 = 2
+const PROJECTS_ASK: u64 = 0
+const PROJECT_NAMES_ASK: u64 = 1
+pub fn ResearchView.make(view: ResearchView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .Active => .Card(Box.new(active_research(options, on, mut work)?))
+        .History => .Timeline(Box.new(research_history(options, on, mut work)?))
+        .Technologies => .Table(Box.new(technologies(options, on, mut work)?))
+        .Summary => .Table(Box.new(research_summary(options, on, mut work)?))
+        .Doctrine => .Meters(Box.new(doctrine_mastery(options, on, mut work)?))
+        .ProjectsNow => .Card(Box.new(projects_now(options, on, mut work)?))
+        .ProjectsHistory => .Timeline(Box.new(projects_history(options, on, mut work)?))
+    }
+}
+
+const FOLDERS: str = "folders"
+fn research_folders_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .ResearchFolders, label: "name", choose: "Choose Folders", find: "Find A Research Folder", unset: .Every }
+    views.shared.Offer { name: FOLDERS.clone(), label: "Folders", kind: .Rows(Box.new(choices)) }
+}
+fn doctrine_folders_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .DoctrineFolders, label: "name", art: .Some("art"), choose: "Choose Doctrine Folders", find: "Find A Doctrine Folder", unset: .Every }
+    views.shared.Offer { name: FOLDERS.clone(), label: "Folders", kind: .Rows(Box.new(choices)) }
+}
+fn research_prompt() -> Option<views.shared.Prompt> { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: "Choose a country to see its research." }) }
+/// The folders that were chosen, or nothing while all are shown. `folders`: the number of the question with them.
+fn chosen_folders(on: views.shared.Ground, options: views.shared.Options, offer: views.shared.Offer, folders: u64, mut work: views.shared.Work) -> Option<views.shared.Picks> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if options.rows(FOLDERS).is_empty() { return .None }
+    .Some(views.shared.picked_rows(on, options, offer, folders, mut work)?)
+}
+/// Whether a row of this folder is shown. One whose folder is not known is not, while folders are chosen.
+fn is_in_folders(picks: Option<views.shared.Picks>, folder: Option<value.Value<value.Text>>) -> bool {
+    let .Some(own) = picks else { return true }
+    if folder is .Some(key) { if key.measured() is .Some(text) { return own.holds(text.text()) } }
+    false
+}
+/// The slots of the chosen country at this hour. Fails while none is chosen, or when it is not there. The answer is looked at first, so that an
+/// hour which cannot be told says so.
+fn country_here(options: views.shared.Options, on: views.shared.Ground, work: views.shared.Work) -> Vec<u32> fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let _ = work.answer(0)?
+    let slots = on.world.slots(tag)
+    if slots.is_empty() && on.world.refused() is .None { fail views.shared.country_absent() }
+    slots
+}
+/// The rows of these countries, whose slot is the upper half of a key, or the part of it above so many bits.
+fn rows_with(answer: facts.kit.Answer, slots: [u32], below: u64) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len() if slots.contains((answer.keys[row].high >> below).to_u32())] }
+
+/// A word of the app itself.
+fn plain_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("Text could not be formatted")) }
+fn no_words(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+fn label_of(text: str) -> value.Reason { (try value.Reason.label(text)).ok() ?? value.Reason.of(text) }
+/// The whole number of a figure, also of one that is known in part.
+fn whole_figure(figure: value.Value<value.number.Fixed>) -> Option<i64> { if figure.figure() is .Some(own) { .Some(own.trunc().to_i64() ?? 0) } else { .None } }
+/// The same of a column that may have nothing for a row.
+fn count_in(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { if answer.is_nothing(column, row) { .None } else { whole_figure(answer.figure(column, row)) } }
+/// How research and projects write how far they are.
+const PROGRESS: value.format.Format = .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS)
+fn progress_words(percent: value.Value<value.number.Fixed>) -> Option<str> { if percent.figure() is .Some(own) { (try value.format.format_shown(own, PROGRESS)).ok() } else { .None } }
+/// The end of a track that goes to a hundred percent.
+fn full_track() -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(100)) }
