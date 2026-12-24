@@ -7,7 +7,7 @@ the map, and the pictures they make on the card.
 KIND is WHAT:STACK, or WHAT=SOME:STACK for a part of it. WHAT is `models` or `poses` (SOME is PART/PARTS), `crowds`, `pictures` or `wall`
 (SOME is the scenes, 3,15), `table` or `ways`. STACK is a user folder below --stacks; `spoilt` and `odd` are the plain game with a visual
 mod that is made here. Both programs write lines, equal only letter for letter. A Rust answer stays until another program or other cases
-are given. `--dump` keeps the pictures that differ and says how far."""
+are given. The cases of crowds and pictures are drawn from a share of the stack's models, kept as facts-STACK.txt. `--dump` keeps the pictures that differ and says how far."""
 import argparse
 import collections
 import hashlib
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import cases
 import mods
 
-FACTS = "models=0/24"
+FACTS = "0/24"
 
 
 def run(program, arguments, env, what):
@@ -131,7 +131,13 @@ def main():
         else:
             made = {"ways": cases.ways, "table": cases.table}.get(what)
             if made is None:
-                facts = answer("models", FACTS.partition("=")[2], stack, user, FACTS.partition("=")[2].split("/"), "rust")
+                facts = args.work / f"facts-{stack}.txt"
+                if not facts.is_file():
+                    told = answer("models", FACTS, stack, user, FACTS.split("/"), "rust")
+                    if told is None:
+                        bad += 1
+                        continue
+                    facts.write_bytes(told.read_bytes())
                 made = lambda: getattr(cases, what)(cases.told(facts), some.split(",") if some else ())
             data = made()
             case = args.work / f"{what}-{hashlib.sha256(data).hexdigest()[:8]}.cases"

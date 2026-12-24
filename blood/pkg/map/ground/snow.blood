@@ -147,6 +147,8 @@ pub struct SnowHour {
     pub edges: Vec<u32> = []
     /// By cell whether its weather is unknown. Empty when everything is known.
     pub unknown: Vec<u8> = []
+    /// The provinces that `mark_unknown` found it with. Empty when somebody else filled it.
+    known: Vec<bool> = []
     /// How the game itself goes on to this hour's picture, if that was recorded.
     pub refresh: Option<SnowRefresh> = .None
 }
@@ -168,21 +170,33 @@ pub fn Snow.find_unknown(snow: Snow, known: [bool], mut out: Vec<u8>) {
     for own in known { if !own { any = true } }
     if known.len() <= snow.largest.to_u64() { any = true }
     if !any { return }
-    let width = snow.grid[0].to_u64()
+    let (width, height) = (snow.grid[0].to_u64(), snow.grid[1].to_u64())
     let covered = false
-    for cell in 0..snow.permanent.len() {
+    for z in 0..height { for x in 0..width {
         let unknown: u8 = 0
-        if cell % width != width - 1 && cell / width != snow.grid[1].to_u64() - 1 {
-            for at in snow.offsets[cell]..snow.offsets[cell + 1] {
+        if x + 1 < width && z + 1 < height {
+            for at in snow.offsets[z * width + x]..snow.offsets[z * width + x + 1] {
                 let province = if snow.is_wide { snow.entries[at.to_u64() * 2] } else { snow.entries[at.to_u64()] & 0xffff }
                 if province.to_u64() >= known.len() || !known[province.to_u64()] { unknown = 1 }
             }
         }
         if unknown != 0 { covered = true }
         out.push(unknown)
-    }
+    } }
     if !covered { out.clear() }
 }
+
+/// Fills `unknown`, or leaves it when the hour that stood here before knew the same provinces. An hour that is filled anew for every step
+/// of a drag costs next to nothing so, also where a recording has gaps.
+pub fn SnowHour.mark_unknown(mut hour: SnowHour, snow: Snow, known: [bool]) {
+    if !hour.known.is_empty() && std.slice.eq(hour.known, known) { return }
+    hour.known.clear()
+    for own in known { hour.known.push(own) }
+    snow.find_unknown(known, mut hour.unknown)
+}
+
+/// Whether two hours leave the same cells unknown.
+fn SnowHour.knows_as(hour: SnowHour, other: SnowHour) -> bool { if hour.known.is_empty() || other.known.is_empty() { hour.unknown == other.unknown } else { hour.known == other.known } }
 
 /// What a cell shows, snow and mud, when `provinces` is the hour's: the same sum as on the card.
 pub fn Snow.cell(snow: Snow, cell: u64, provinces: [u32]) -> [u8; 2] {

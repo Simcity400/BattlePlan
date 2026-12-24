@@ -34,7 +34,7 @@ priv fn fuller_rows() -> Rows {
     rows.technology_definitions.push(known)
     let found: record.tables.domains.politics.ResearchTechnologyRow = blank(11, 7)
     found.classifier = game.values.native.technology.CLASSIFIER_COMPLETED
-    rows.research_technologies.push(found)
+    rows.research_technologies = Research.of([found])
     let idea: record.tables.domains.politics.ActiveIdeaRow = blank(11, 0)
     idea.token = std.bytes.of_str("made_idea")
     rows.active_ideas.push(idea)
