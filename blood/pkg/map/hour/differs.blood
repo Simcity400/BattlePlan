@@ -16,7 +16,7 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
     out.clear()
     for place in chosen.tables {
         let table = now.columns.tables[place].table
-        let (old, new) = (try before.find_table(table), try now.find_table(table))
+        let (old, new) = (try before.table_of(table), try now.table_of(table))
         if old is .Err(why) && new is .Err(other) && why == other { continue }
         for at in now.columns.tables[place].from..now.columns.tables[place].to {
             if !chosen.held.contains(at) && !chosen.others.contains(at) { continue }

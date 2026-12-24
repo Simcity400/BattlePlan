@@ -1,0 +1,112 @@
+/// Every table at single hours, as the map's hour gives it: the lines of `reference cells`, one digest a table and hour.
+namespace parity_m3
+
+/// Where the values come from.
+@derive(Copy, Eq)
+enum Way {
+    /// The history in memory.
+    History
+    /// The file, by `read_columns`.
+    File
+}
+
+/// The hour of a line, and the hashes of the words of its run.
+struct Asked {
+    at: record.file.RunHour
+    words: u64
+}
+
+/// The lines of each table lie behind each other, table by table; whoever compares sorts them. A log is left out: its rows are
+/// counted by their number in the reference and not by their keys.
+fn tell_cells(path: str, hours: str, way: Way, part: (u64, u64)) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let words: Vec<Words> = [Words.of(run) for run in on.runs]
+    let asked: Vec<Asked> = []
+    for (run, hour) in read_pairs(hours)? {
+        let .Some(at) = on.runs.find_index({ held => held.directory.run.to_i64() == run }) else { fail Failed { message: "there is no run $run" } }
+        asked.push(Asked { at: record.file.RunHour { run: run.to_u32(), hour: hour.to_i32() }, words: at })
+    }
+    let tables = state_tables(on)
+    let out = std.bytes.Bytes.new()
+    for i in 0..tables.len() {
+        if i % part.1 != part.0 { continue }
+        tell_table(on, tables[i], asked, words, way, mut out)
+    }
+    out
+}
+
+/// Every state table that a run has, with all columns that any run has of it.
+fn state_tables(on: record.file.Recording) -> Vec<map.hour.Wanted> {
+    let tables: Vec<map.hour.Wanted> = []
+    for run in on.runs {
+        for table in run.directory.tables {
+            if table.shape == .Log { continue }
+            let place = tables.find_index({ held => held.tables[0].table == table.table }) ?? tables.len()
+            if place == tables.len() { tables.push(map.hour.Wanted { tables: [map.hour.WantedTable { table: table.table, fields: [] }] }) }
+            for column in table.columns { tables[place].add(record.file.Column { table: table.table, field: column.field }) }
+        }
+    }
+    tables
+}
+
+priv fn tell_table(on: record.file.Recording, wanted: map.hour.Wanted, asked: [Asked], words: [Words], way: Way, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks } {
+    let nothing = map.hour.Wanted.nothing()
+    let history = map.hour.History.fill(on, if way == .History { wanted.clone() } else { nothing }, wanted, map.hour.FAR_SHARE)
+    for unheld in history.unheld { out.push_str("not held: ${unheld.text()}\n") }
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let id = wanted.tables[0].table
+    for one in asked {
+        let .Some(run) = on.run(one.at.run) else { continue }
+        let .Some(table) = run.directory.table(id) else { continue }
+        map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: one.at, read_from: run.directory.first }, chosen, mut shown)
+        let head = "run ${one.at.run} hour ${one.at.hour} ${label(on.container.root, id)}"
+        let standing = if table.standings.is_empty() || one.at.hour < table.standings[0].from { 0u64 } else { standing_hash(shown.look(history).standing_of(id) ?? .NotInSession) }
+        let told = try digest_table(shown.look(history), table, words[one.words])
+        match told {
+            .Ok(digest) => out.push_str("$head standing ${hex(standing)} cells ${digest.cells} digest ${hex(digest.digest)}\n")
+            .Err(refused) => out.push_str("$head withheld: ${refused.why}\n")
+        }
+    }
+}
+
+fn label(root: record.file.Root, table: record.file.TableId) -> str {
+    match table {
+        .Recorded(id) => "recorded $id"
+        .Form(id) => if id.to_u64() < root.forms.len() { "form ${root.forms[id.to_u64()].name}" } else { "form $id" }
+        .Carry(id) => if id.to_u64() < root.forms.len() { "carry ${root.forms[id.to_u64()].name}" } else { "carry $id" }
+    }
+}
+
+struct TableDigest {
+    cells: u64
+    digest: u64
+}
+
+/// The cells of all columns of the directory, whatever the order of the rows.
+@overflow(wrap)
+priv fn digest_table(hour: map.hour.Hour, table: record.file.TableDirectory, words: Words) -> TableDigest fails { map.hour.Withheld } {
+    let held = hour.table_of(table.table)?
+    let made = TableDigest { cells: 0, digest: 0 }
+    for column in table.columns {
+        let cells = held.cells(record.file.Column { table: table.table, field: column.field })?
+        let digest: u64 = 0
+        for row in 0..held.count {
+            let state = cells.state(row)
+            if state == .Absent { continue }
+            made.cells += 1
+            let cell = match state {
+                .Value => if column.kind == .Bytes { tagged(1, hash_bytes(map.hour.Bytes.of(cells).value(row) ?? [])) } else { tagged(0, (cells.value(row) ?? 0).to_u64()) }
+                .Missing => words.reason(cells.reason(row))
+                _ => tagged(4, 0)
+            }
+            digest += placed(hash_of_key(held.key(row)), cell)
+        }
+        made.digest = chained(made.digest, digest)
+    }
+    made
+}

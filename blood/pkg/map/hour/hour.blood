@@ -47,9 +47,13 @@ pub fn Hour.whole(hour: Hour, table: record.tables.Table) -> TableAt from { hour
 }
 
 /// A table with the rows that were read, also when the recorder left some out: `missing` says how many.
-pub fn Hour.known(hour: Hour, table: record.tables.Table) -> TableAt from { hour } fails { Withheld } { hour.find_table(.Recorded(table.id()))? }
+pub fn Hour.known(hour: Hour, table: record.tables.Table) -> TableAt from { hour } fails { Withheld } { hour.table_of(.Recorded(table.id()))? }
 
-fn Hour.find_table(hour: Hour, id: record.file.TableId) -> TableAt from { hour } fails { Withheld } {
+/// How a table stands at the hour, if anybody read it.
+pub fn Hour.standing_of(hour: Hour, id: record.file.TableId) -> Option<record.hour.Standing> { if hour.place_of(id) is .Some(place) { .Some(hour.columns.tables[place].standing.clone()) } else { .None } }
+
+/// The same as `known` for a table that is only known by its number.
+pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour } fails { Withheld } {
     if hour.columns.shown is .Gap { .. } { fail Withheld { why: "${name_of(id)} is not recorded here: a gap in the recording" } }
     let .Some(place) = hour.place_of(id) else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
     let held: view TableHour = hour.columns.tables[place]
@@ -131,13 +135,16 @@ pub fn TableAt.born(table: TableAt, row: u64) -> Option<i32> {
 }
 
 pub fn TableAt.numbers(table: TableAt, column: NumberColumn) -> Numbers from { table } fails { Withheld } {
-    let hour = Hour { columns: table.columns, history: table.history }
-    hour.numbers_of(table.place_of(column.column)?)
+    cells_at(table.columns, table.history, table.place_of(column.column)?)
 }
 
 pub fn TableAt.bytes(table: TableAt, column: ByteColumn) -> Bytes from { table } fails { Withheld } {
-    let hour = Hour { columns: table.columns, history: table.history }
-    Bytes { cells: hour.numbers_of(table.place_of(column.column)?) }
+    Bytes { cells: cells_at(table.columns, table.history, table.place_of(column.column)?) }
+}
+
+/// The cells of a column that is only known by its number, whatever they hold.
+pub fn TableAt.cells(table: TableAt, column: record.file.Column) -> Numbers from { table } fails { Withheld } {
+    cells_at(table.columns, table.history, table.place_of(column)?)
 }
 
 /// The place of a column that was read for this hour.
@@ -185,11 +192,13 @@ fn HourColumns.plane(columns: HourColumns, at: u64) -> view record.file.Plane fr
 
 fn HourColumns.codes(columns: HourColumns, at: u64) -> [u16] from { columns } { columns.columns[at].codes }
 
-fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } {
-    match hour.columns.columns[at].form {
+fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } { cells_at(hour.columns, hour.history, at) }
+
+priv fn cells_at(columns: HourColumns, history: History, at: u64) -> Numbers from { columns, history } {
+    match columns.columns[at].form {
         .Undeclared => Numbers { coded: .None, plane: .None }
-        .Codes { run, era } => Numbers { coded: .Some(Coded { codes: hour.columns.codes(at), book: hour.history.book(run, era), run, era }), plane: .None }
-        .Plane => Numbers { coded: .None, plane: .Some(hour.columns.plane(at)) }
+        .Codes { run, era } => Numbers { coded: .Some(Coded { codes: columns.codes(at), book: history.book(run, era), run, era }), plane: .None }
+        .Plane => Numbers { coded: .None, plane: .Some(columns.plane(at)) }
     }
 }
 
@@ -229,7 +238,13 @@ pub fn Bytes.value(bytes: Bytes, row: u64) -> Option<[u8]> {
     .None
 }
 
+/// The cells of a column of bytes that is only known by its number.
+pub fn Bytes.of(cells: Numbers) -> Bytes { Bytes { cells } }
+
 pub fn Bytes.coded(bytes: Bytes) -> Option<Coded> { bytes.cells.coded }
+
+/// The number of the reason why a cell is missing, among the words of its run.
+pub fn Numbers.reason(numbers: Numbers, row: u64) -> i64 { if numbers.state(row) == .Missing { numbers.raw(row) } else { 0 } }
 
 /// Whether two cells of one column are the same, whatever they are held as.
 fn Numbers.same(numbers: Numbers, row: u64, other: Numbers, at: u64) -> bool {
