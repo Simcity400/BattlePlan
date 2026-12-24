@@ -386,11 +386,10 @@ fn Quad.pushed(quad: Quad, step: [i32; 2]) -> Quad {
     let by = [step[0].to_f32(), step[1].to_f32()]
     out.rect[0] += by[0]
     out.rect[1] += by[1]
-    if quad.exact is .Some(held) {
-        let exact = held.clone()
-        for corner in 0u64..4 { exact.corners[corner] = [exact.corners[corner][0] + by[0], exact.corners[corner][1] + by[1]] }
-        exact.scissor = pushed_clip(exact.scissor, step)
-        out.exact = .Some(exact)
+    if quad.exact is .Some(exact) {
+        let corners = exact.corners
+        for corner in 0u64..4 { corners[corner] = [corners[corner][0] + by[0], corners[corner][1] + by[1]] }
+        out.exact = .Some(Exact { corners, scissor: pushed_clip(exact.scissor, step), draw: exact.draw })
     }
     out
 }

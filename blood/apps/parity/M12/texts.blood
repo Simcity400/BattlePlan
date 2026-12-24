@@ -138,7 +138,7 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
             line.s(key)
             line.b(sets[at].contains(key))
             sets[at].want([key.clone(), "GER"])
-            settle(mut sets[at], given.layers, if at == 1 { overlay.clone() } else { .None })
+            if at == 1 { settle(mut sets[at], given.layers, overlay) } else { settle(mut sets[at], given.layers, .None) }
             line.b(sets[at].contains(key))
             if sets[at].resolve([key.clone(), "GER"]) is .Some((page, uv)) {
                 // It is told in capitals.
