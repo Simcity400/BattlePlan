@@ -1,0 +1,27 @@
+/// vectors/small.tsv: small made files and what the Rust app's libraries make of them, written by apps/parity/X5/vectors.py.
+namespace codec
+
+struct Small { options: str, bytes: Vec<u8>, answer: str }
+
+fn small(kind: str) -> Vec<Small> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let cases: Vec<Small> = []
+    for line in std.sys.Fs.read_text("pkg/codec/vectors/small.tsv")?.lines() {
+        let cells = line.split("\t")
+        if cells[0] != kind { continue }
+        let bytes: Vec<u8> = []
+        assert (try bytes.push_hex_decoded(cells[2])) is .Ok(_)
+        cases.push(Small { options: cells[1].clone(), bytes: move bytes, answer: cells[3].clone() })
+    }
+    assert !cases.is_empty()
+    cases
+}
+
+/// Whether `why` is how Rust refuses the file.
+fn Small.refused(case: Small, why: str) -> bool { case.answer == "refused: $why" }
+
+/// Whether Rust's answer ends in the checksum of `bytes`.
+fn Small.gives(case: Small, bytes: [u8]) -> bool {
+    let sum = std.bytes.Bytes.new()
+    for byte in std.crypto.sha256(bytes) { sum.push_hex(byte.to_u64(), 2, .Lower) }
+    case.answer.ends_with(sum.to_str() ?? "?")
+}
