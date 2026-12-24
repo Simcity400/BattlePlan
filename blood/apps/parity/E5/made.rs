@@ -1,5 +1,5 @@
 use crate::naval_details_fixtures::*;
-use engine_native::{ccharacter, cfleet, cnaval_combat, cnaval_combatant, creference_registry as registry, cunit, cunit_leader, modifier_definition as md, naval_commander_inputs as commander};
+use engine_native::{ccharacter, ccountry, cfleet, crelation::status as relation, cnaval_combat, cnaval_combatant, creference_registry as registry, cunit, cunit_leader, modifier_definition as md, naval_commander_inputs as commander};
 use engine_native_memory::{Memory, memory::SliceMemory};
 use engine_native_parts::{cnavy_leader, cunit_leader_skill, cunit_leader_trait, reference_bucket};
 use std::cell::RefCell;
@@ -228,6 +228,33 @@ impl Builder {
         if self.r.below(4) != 0 { self.f.u64(leader + cunit_leader::CHARACTER_TYPE, if self.r.below(5) == 0 { reference + (77 << 32) } else { reference }) }
         (leader, reference)
     }
+    fn relations(&mut self) {
+        for slot in 0..COUNTRY_COUNT {
+            let status = self.f.pointer(COUNTRY_BASE + slot * COUNTRY_STRIDE + ccountry::DIPLOMACY_STATUS);
+            let relations = self.f.pointer(status + engine_native_parts::cdiplomacy_status_layout::RELATIONS);
+            for other in 0..=COUNTRY_COUNT {
+                if self.r.one_in(3) { continue }
+                let (own, table) = (self.f.allocate(0x210), self.table(relation::VTABLE_RVA));
+                self.f.u64(own, table);
+                self.f.u64(own + relation::DIPLOMACY_STATUS, status as u64);
+                self.terms(own + relation::MODIFIER_ACCUMULATOR);
+                self.f.u64(relations + other * 8, own as u64);
+            }
+        }
+    }
+    fn classes(&mut self) {
+        let (rows, buckets) = (self.f.allocate(3 * 0x110), self.f.allocate(4 * 12));
+        self.f.array(TERRAIN + 0x198, rows, 3);
+        for i in 0..3 {
+            for lane in (0xe8..0x110).step_by(8) { let value = self.r.raw(); self.f.u64(rows + i * 0x110 + lane, value as u64) }
+            self.terms(rows + i * 0x110 + 0x38);
+            self.f.put(buckets + i * 12, &[i as u8 + 1]);
+            self.f.u32(buckets + i * 12 + 4, i as u32 + 1);
+            self.f.u32(buckets + i * 12 + 8, i as u32);
+        }
+        self.f.u64(TERRAIN + 0x1b8, buckets as u64);
+        self.f.put(TERRAIN + 0x1c8, &[3]);
+    }
     fn objects(&mut self, at: usize, rva: engine_sites::Rva, bytes: usize) -> Vec<usize> {
         let count = self.r.below(4) as usize;
         let data = self.f.allocate((count + 1) * 8);
@@ -368,6 +395,27 @@ pub fn game(seed: u64) -> Made {
             b.f.array(moved + 0x9f8, data, count);
             for i in 0..count * 2 { let value = b.r.below(1 << 30); b.f.u64(data + i * 8, value) }
         }
+    }
+    b.relations();
+    b.classes();
+    let ships = kinds()[5].0.clone();
+    for combat in 0..COMBATS { let holder = b.r.below(COUNTRY_COUNT as u64 + 1) as u32; b.f.u32(BODIES_AT + combat * STRIDE + 0xb00 + engine_native::cprovince::CONTROLLER, holder) }
+    for slot in 0..COUNTRY_COUNT {
+        let task = TASK_BASE + slot * TASK_STRIDE;
+        if b.r.one_in(3) { let lender = 1 + b.r.below(COUNTRY_COUNT as u64) as u32; b.f.u32(task + cunit::EXPEDITIONARY_OWNER, lender) }
+        let count = b.r.below(4) as usize;
+        let data = b.f.allocate((count + 1) * 8);
+        b.f.array(task + engine_native::ctask_force::SHIPS, data, count);
+        for i in 0..count { let ship = b.r.pick(&ships); b.f.u64(data + i * 8, ship as u64) }
+    }
+    for &ship in &ships {
+        let class = b.r.pick(&[0, 1, 2, 3, 4, u32::MAX, 0x8000_0002]);
+        b.f.u32(ship + engine_native::cship::CLASS_DATABASE_ID, class);
+        let task = b.f.pointer(ship + engine_native::cship::TASK_FORCE);
+        if task == 0 || b.r.one_in(3) { continue }
+        let owner = b.f.pointer(task + cunit::ROSTER_OWNER) as u32 as usize;
+        let handle = b.f.pointer(ship + engine_native::cship::HANDLE) as u64;
+        b.f.u64(COUNTRY_BASE + (owner - 1) * COUNTRY_STRIDE + 0x250, handle);
     }
     let pride = b.f.allocate(0x100);
     let modifier = b.f.allocate(0x100);
