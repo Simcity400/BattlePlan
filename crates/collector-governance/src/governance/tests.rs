@@ -726,7 +726,8 @@ fn first_research_capture_grows_all_storage_and_keeps_native_and_definition_orde
                         16
                     ))
                 .count(),
-            1
+            2,
+            "read once for the rows and once to keep them for the next hours"
         );
         assert_eq!(
             spans
