@@ -96,8 +96,10 @@ fn is_in(names: &[String], name: &str) -> bool {
 pub fn choose(asked: Option<&str>) -> Chosen {
     let all = every();
     let names: Vec<String> = match asked {
+        None | Some("V1") => V1.iter().map(|&name| name.to_owned()).collect(),
+        Some("V2") => V2.iter().map(|&name| name.to_owned()).collect(),
+        Some("all") => all.iter().map(|writer| writer.name().to_owned()).collect(),
         Some(asked) => asked.split(',').map(str::to_owned).collect(),
-        None => OURS.iter().map(|&name| name.to_owned()).collect(),
     };
     for name in &names {
         assert!(all.iter().any(|writer| writer.name() == name), "no writer {name}");
@@ -128,7 +130,7 @@ pub fn choose(asked: Option<&str>) -> Chosen {
     Chosen { names, inputs, outputs, before, recorded }
 }
 
-pub const OURS: [&str; 19] = [
+pub const V1: [&str; 19] = [
     "Stability",
     "StabilityParts",
     "GameScore",
@@ -148,6 +150,49 @@ pub const OURS: [&str; 19] = [
     "ConstructionProjects",
     "Production",
     "ProducedValues",
+];
+
+pub const V2: [&str; 40] = [
+    "TagHolders",
+    "Army",
+    "AirForce",
+    "AirForceComposition",
+    "Navy",
+    "Deployed",
+    "Territory",
+    "TerritoryRegions",
+    "TemperatureContent",
+    "Groups",
+    "Looks",
+    "Drops",
+    "EquipmentLosses",
+    "Experience",
+    "Stockpile",
+    "DivisionEquipment",
+    "DockyardRepairs",
+    "LandBattles",
+    "NavalBattles",
+    "NavalLosses",
+    "DivisionLog",
+    "LeaderBattles",
+    "LeaderTraits",
+    "LeaderCommands",
+    "Casualties",
+    "Occupation",
+    "GarrisonStrength",
+    "DivisionKills",
+    "AirMissions",
+    "AirRegionWings",
+    "NavalControl",
+    "NukeTotals",
+    "RaidEnds",
+    "AirRegionActivity",
+    "AirTheatreRegions",
+    "AirRegionDays",
+    "AirOwnerDays",
+    "AirLossTotals",
+    "BombingTotals",
+    "Feed",
 ];
 
 impl Chosen {

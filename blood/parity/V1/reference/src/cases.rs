@@ -1,7 +1,7 @@
-use crate::{form::{END, HOUR, Held, Out, PLAIN, RESUME, RUN, Steps}, recorded::{Recorded, Stand}, writers::{self, choose}};
+use crate::{form::{DEFINE, END, HOUR, Held, Out, PLAIN, RESUME, RUN, Steps}, recorded::{Recorded, Stand}, writers::{self, choose}};
 use recorder_derive_framework::framework::{Definitions, Facts, Writers, definitions::{Definition, Form}};
 use replay_columnar::{manifest::Status, store::{Store, Value}, unit::Discard};
-use replay_data::rows::{TABLE_COUNT, TableId};
+use replay_data::{rows::{TABLE_COUNT, TableId, TemperatureFacts}, value::EncodeValue as _};
 use std::{collections::{BTreeMap, BTreeSet, HashMap}, io, sync::Arc};
 
 pub struct Random(u64);
@@ -331,7 +331,62 @@ pub fn put_definitions(out: &mut Out, definitions: &Definitions, wanted: &[Defin
                     }
                 }
             }
-            other => panic!("{other} is not told in a case"),
+            Definition::StrategicRegions => {
+                out.u8(3);
+                match definitions.regions() {
+                    Ok(regions) => {
+                        out.u8(1);
+                        let known: Vec<(u32, u32)> = (0..70_000).filter_map(|province| Some((province, regions.of(province)?))).collect();
+                        out.u32(known.len() as u32);
+                        known.iter().for_each(|&(province, region)| {
+                            out.u32(province);
+                            out.u32(region);
+                        });
+                    }
+                    Err(why) => {
+                        out.u8(0);
+                        out.framed(why.as_bytes());
+                    }
+                }
+            }
+            Definition::SubUnitNeeds => {
+                out.u8(4);
+                match definitions.needs() {
+                    Ok(needs) => {
+                        out.u8(1);
+                        out.u32(needs.needs.len() as u32);
+                        for (unit, need) in &needs.needs {
+                            out.framed(unit.as_bytes());
+                            out.u32(need.len() as u32);
+                            for (kind, count) in need {
+                                out.framed(kind.as_bytes());
+                                out.u64(*count as u64);
+                            }
+                        }
+                        out.u32(needs.dropped.len() as u32);
+                        needs.dropped.iter().for_each(|name| out.framed(name.as_bytes()));
+                    }
+                    Err(why) => {
+                        out.u8(0);
+                        out.framed(why.as_bytes());
+                    }
+                }
+            }
+            Definition::Temperature => {
+                out.u8(5);
+                match definitions.temperature() {
+                    Ok(content) => {
+                        out.u8(1);
+                        let mut bytes = Vec::new();
+                        TemperatureFacts::of(content).encode_value(&mut bytes).unwrap();
+                        out.framed(&bytes);
+                    }
+                    Err(why) => {
+                        out.u8(0);
+                        out.framed(why.as_bytes());
+                    }
+                }
+            }
         }
     }
 }
@@ -344,7 +399,7 @@ fn facts_of(path: &str) -> io::Result<Option<(Facts, replay_identity::Identity)>
     Ok(Some((Facts::held(Arc::new(pack)), session.identity.clone())))
 }
 
-pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Option<&str>, case: &str) -> io::Result<()> {
+pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Option<&str>, case: &str) -> io::Result<Definitions> {
     let begun = std::time::Instant::now();
     let chosen = choose(chosen);
     let kinds = recording_writer::spec::store_kinds();
@@ -360,7 +415,10 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     let mut definitions = Definitions::absent("the recording holds no game facts");
     if let Some((facts, identity)) = &facts {
         before.define(writers::read_definitions(facts, identity, &before.wanted()));
-        definitions = writers::read_definitions(facts, identity, &wanted);
+        let mut random = Random::new(seed ^ 0x5bd1);
+        let lacks = seed % 5 == 4;
+        let held: Vec<Definition> = wanted.iter().copied().filter(|_| !lacks || !random.one_in(2)).collect();
+        definitions = writers::read_definitions(facts, identity, &held);
     }
     eprintln!("definitions read after {:?}", begun.elapsed());
     let mut steps = Steps::create(case)?;
@@ -369,7 +427,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     for definition in &wanted {
         let why = match definition {
             Definition::Define(define) => definitions.define(define.section, define.name).err(),
-            _ => definitions.areas().err(),
+            other => definitions.reason(other),
         };
         match why {
             Some(why) => drop(refusals.insert(why.to_owned())),
@@ -388,6 +446,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     let mut told: Vec<BTreeMap<u32, Told>> = Vec::new();
     let mut begins = true;
     let (mut runs, mut resumes, mut branch) = (0, 0, u64::from(run) + 1);
+    let (mut packed, mut defines) = (true, 0);
     for hour in first..=last {
         recorded.go(hour)?;
         if hour == first {
@@ -412,6 +471,13 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
             out.i32(hour);
             steps.put(RUN, &out)?;
             runs += 1;
+        }
+        if noise.on && !wanted.is_empty() && noise.random.one_in(if packed { 500 } else { 6 }) {
+            packed = !packed;
+            defines += 1;
+            let mut out = Out::default();
+            out.u8(u8::from(packed));
+            steps.put(DEFINE, &out)?;
         }
         noise.step(hour, &tables);
         store.begin_hour(hour, &[])?;
@@ -438,8 +504,9 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
         }
     }
     steps.put(END, &Out::default())?;
-    println!("case: run {run} hours {first} to {last}, {} input tables, {runs} runs, {resumes} resumes, {} MB", chosen.inputs.len(), steps.bytes / 1_000_000);
-    steps.finish()
+    println!("case: run {run} hours {first} to {last}, {} input tables, {runs} runs, {resumes} resumes, {defines} defines, {} MB", chosen.inputs.len(), steps.bytes / 1_000_000);
+    steps.finish()?;
+    Ok(definitions)
 }
 
 pub fn define(path: &str, out: &str) -> io::Result<()> {

@@ -114,11 +114,68 @@ priv fn apply(mut input: Input, mut store: record.columnar.store.Store) needs { 
     }
 }
 
-/// The numbers that a case tells of the game.
-priv fn definitions_of(mut head: Input) -> derived.kit.Definitions {
+priv fn Input.areas(mut head: Input) -> Vec<i64> {
+    let areas: Vec<i64> = []
+    for _ in 0..head.u32() { areas.push(head.u64().to_i64()) }
+    areas
+}
+
+/// The strategic region of each province.
+priv fn Input.regions(mut head: Input) -> derived.kit.ProvinceRegions {
+    let claims: Vec<(u32, Vec<u32>)> = []
+    for _ in 0..head.u32() {
+        let province = head.u32()
+        let area = head.u32()
+        claims.push((area, [province]))
+    }
+    derived.kit.ProvinceRegions.new(claims)
+}
+
+/// What sub-units need.
+priv fn Input.unit_needs(mut head: Input) -> content.names.unit_leader.sub_unit_needs.SubUnitNeeds {
+    let own = content.names.unit_leader.sub_unit_needs.SubUnitNeeds { r#needs: std.BTreeMap.new(), dropped: [] }
+    for _ in 0..head.u32() {
+        let unit = head.text()
+        let kinds: Vec<(str, i64)> = []
+        for _ in 0..head.u32() {
+            let kind = head.text()
+            kinds.push((kind, head.u64().to_i64()))
+        }
+        own.r#needs.insert(unit, kinds)
+    }
+    for _ in 0..head.u32() { own.dropped.push(head.text()) }
+    own
+}
+
+/// What the files say of the weather's temperatures.
+priv fn Input.temperature(mut head: Input) -> content.weather.temperature.Content fails { record.Invalid } {
+    let bytes = head.framed()
+    let at: u64 = 0
+    let facts: record.tables.domains.weather.TemperatureFacts = record.rows.Value.take(bytes, mut at)?
+    let own = record.tables.domains.weather.temperature.Content.of(facts)
+    content.weather.temperature.Content {
+        provinces: [content.weather.temperature.Province { active: one.active, neighbours: one.neighbours.clone(), area: one.area, terrain: one.terrain.clone() } for one in own.provinces]
+        periods: own.periods.clone()
+        settings: content.weather.temperature.Settings {
+            variation: own.settings.variation, max_change: own.settings.max_change, smoothing: own.settings.smoothing, change_smoothing: own.settings.change_smoothing, provinces_per_update: own.settings.provinces_per_update
+            terrain: [content.weather.temperature.TerrainModifier { terrain: one.terrain, value: one.value } for one in own.settings.terrain]
+        }
+    }
+}
+
+/// What a case tells of the game.
+priv fn definitions_of(mut head: Input) -> derived.kit.Definitions fails { record.Invalid } {
     let own = derived.kit.Definitions.absent("no registered writer declares it")
     for _ in 0..head.u32() {
-        assert head.u8() == 1
+        let kind = head.u8()
+        if kind != 1 {
+            let is_known = head.u8() == 1
+            if kind == 2 { own.areas = if is_known { .Ok(head.areas()) } else { .Err(head.text()) } }
+            if kind == 3 { own.regions = if is_known { .Ok(head.regions()) } else { .Err(head.text()) } }
+            if kind == 4 { own.r#needs = if is_known { .Ok(head.unit_needs()) } else { .Err(head.text()) } }
+            if kind == 5 { own.temperature = if is_known { .Ok(head.temperature()?) } else { .Err(head.text()) } }
+            continue
+        }
         let section = head.text()
         let name = head.text()
         let form: derived.kit.Form = if head.u8() == 1 { .Fixed5 } else { .Int32 }
@@ -155,7 +212,8 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
     let head = Input { bytes: first, at: 0 }
     let names: Vec<str> = []
     for _ in 0..head.u32() { names.push(head.text()) }
-    let definitions = definitions_of(mut head)
+    let known = definitions_of(mut head)?
+    let definitions = known.clone()
     let writers = chosen(names, definitions)
     let tables = writers.tables()
     let store = new_store()
@@ -174,6 +232,11 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
             texts.clear()
             last.clear()
             failed = false
+            continue
+        }
+        if kind == 5 {
+            definitions = if input.u8() != 0 { known.clone() } else { derived.kit.Definitions.unpacked() }
+            writers.define(definitions.clone())
             continue
         }
         if failed { continue }

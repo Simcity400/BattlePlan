@@ -30,6 +30,7 @@ pub enum AnyWriter {
     ThreatTotals(Box<derived.politics.ThreatTotals>)
     FactionTotals(Box<derived.politics.FactionTotals>)
     PowerLedger(Box<derived.politics.power.PowerLedger>)
+    Feed(Box<derived.world.Feed>)
 }
 
 pub fn every_writer() -> Vec<AnyWriter> {
@@ -61,6 +62,7 @@ pub fn every_writer() -> Vec<AnyWriter> {
         .ThreatTotals(Box.new(derived.politics.ThreatTotals.new()))
         .FactionTotals(Box.new(derived.politics.FactionTotals.new()))
         .PowerLedger(Box.new(derived.politics.power.PowerLedger.new()))
+        .Feed(Box.new(derived.world.Feed.new()))
     ]
 }
 

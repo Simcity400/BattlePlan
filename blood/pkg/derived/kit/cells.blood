@@ -59,3 +59,14 @@ pub fn Hour.written_once(hour: Hour, table: record.tables.Table, columns: u64) -
 
 /// Some columns of a table, for a rule that asks a frame.
 pub fn Hour.stored(hour: Hour, wanted: record.derive.Wanted) -> record.derive.Held fails { record.Invalid } { record.derive.Held.stored(hour.store, wanted)? }
+
+/// An hour of a saved state that may not be there, in four bytes.
+pub fn put_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {
+    out.push_byte(if hour.is_some() { 1 } else { 0 })
+    if hour is .Some(known) { out.push_u32_le(known.to_u32()) }
+}
+
+pub fn take_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } {
+    if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { return .None }
+    .Some(take_i32(bytes, mut at)?)
+}

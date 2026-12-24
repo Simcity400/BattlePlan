@@ -1,4 +1,4 @@
-use crate::{cases::new_store, form::{END, HOUR, Held, In, Out, RESUME, RUN, StepsIn}, writers::{named, uses}};
+use crate::{cases::new_store, form::{DEFINE, END, HOUR, Held, In, Out, RESUME, RUN, StepsIn}, writers::{named, uses}};
 use recorder_derive_framework::framework::{Definitions, Writers, definitions::Definition};
 use replay_columnar::{manifest::Status, store::{Store, StringSource, Value}, unit::Discard};
 use replay_data::rows::TableId;
@@ -164,7 +164,7 @@ fn resumed(store: &Store, texts: &mut HashMap<u32, Vec<u8>>) -> Store {
     new
 }
 
-pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
+pub fn write(case: &str, path: &str, show: Option<&str>, known: Option<Definitions>) -> io::Result<()> {
     let show = show.map(|asked| {
         let words: Vec<&str> = asked.split(':').collect();
         Show { table: TableId::ALL.into_iter().find(|table| format!("{table:?}") == words[0]), from: words[1].parse().unwrap(), to: words[2].parse().unwrap() }
@@ -174,13 +174,16 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
     steps.next(&mut body)?;
     let mut head = In(&body);
     let names: Vec<String> = (0..head.u32()).map(|_| String::from_utf8(head.framed().to_vec()).unwrap()).collect();
-    let defined = definitions(&mut head, &uses(&names));
-    let make = || -> Writers {
+    let defined = known.unwrap_or_else(|| definitions(&mut head, &uses(&names)));
+    let make = |packed: bool| -> Writers {
         let mut writers = named(&names);
-        writers.define(defined.clone());
+        if packed {
+            writers.define(defined.clone());
+        }
         writers
     };
-    let mut writers = make();
+    let mut packed = true;
+    let mut writers = make(packed);
     let tables: Vec<TableId> = writers.tables().into_iter().map(|index| TableId::ALL[index]).collect();
     let mut store = new_store();
     let mut out = String::new();
@@ -197,6 +200,10 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
                 texts.clear();
                 failed = false;
                 last.clear();
+            }
+            DEFINE => {
+                packed = body[0] != 0;
+                writers.define(if packed { defined.clone() } else { Definitions::unpacked() });
             }
             HOUR if !failed => {
                 let mut body = In(&body);
@@ -234,11 +241,11 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
             RESUME if !failed => {
                 let bytes = writers.save()?;
                 saved(&writers, store.hour(), &mut out)?;
-                damaged(&make, &bytes, store.hour(), &mut out);
+                damaged(&|| make(packed), &bytes, store.hour(), &mut out);
                 let hour = store.hour();
                 store.thaw_all();
                 store = resumed(&store, &mut texts);
-                writers = make();
+                writers = make(packed);
                 writers.start_run();
                 writers.load(&bytes, &mut store)?;
                 writers.prime(&store, branch, hour);
