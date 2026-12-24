@@ -10,6 +10,7 @@ priv struct Plan {
     offset: f32
     rows: Vec<PlannedRow>
     others: Vec<u64>
+    downs: Vec<u64>
     clips: bool
     painted: bool
     ranked: bool
@@ -27,6 +28,7 @@ priv struct Plan {
 priv fn slot_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("row", id)) }
 priv fn bar_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("bar", id)) }
 priv fn ease_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("ease", id)) }
+priv const DOWN: u64 = 500
 priv const AXIS: draw.marks.Key = draw.marks.Key { bits: 100 }
 priv const ENDS: draw.marks.Key = draw.marks.Key { bits: 101 }
 
@@ -84,6 +86,8 @@ priv fn a_plan(mut d: Draws, ids: [u64], known: [u64], hour: Option<i32>, kind: 
     }
     let others: Vec<u64> = []
     for id in known { if !ids.to_vec().contains(id) && d.one_in(3) { others.push(id) } }
+    let downs: Vec<u64> = []
+    for id in known { if !ids.to_vec().contains(id) && d.one_in(3) { downs.push(id) } }
     let ends: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
     for i in 0..6 { ends[i] = d.below(200).to_f32() }
     let labels: Vec<(f32, f32, bool)> = []
@@ -103,7 +107,7 @@ priv fn a_plan(mut d: Draws, ids: [u64], known: [u64], hour: Option<i32>, kind: 
     let stack_glides = d.one_in(2)
     let phased = d.one_in(3)
     let along = d.one_in(2)
-    Plan { hour, dim, offset, rows, others, clips, painted, ranked, target, glide, level, partition, ends, labels, stack_glides, phased, along, fits: d.one_in(3) }
+    Plan { hour, dim, offset, rows, others, downs, clips, painted, ranked, target, glide, level, partition, ends, labels, stack_glides, phased, along, fits: d.one_in(3) }
 }
 priv fn put_mark(mut out: draw.marks.Out, key: draw.marks.Key, colour: u64) { out.rect(key.child("mark"), draw.marks.Rect.of(0.0, 0.0, 10.0, 8.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0000 | colour.to_u32() })) }
 priv fn motion_of(ms: u32) -> draw.style.Motion { draw.style.Motion { duration_ms: ms, easing: .None } }
@@ -133,7 +137,7 @@ priv fn slide_of(plan: Plan, n: u64, listed: bool) -> widget.core.Slide {
     let along: Option<draw.marks.Key> = if plan.along && row.id != first { .Some(slot_key(first)) } else { .None }
     let member = draw.marks.Key { bits: row.id }
     let leave: Option<widget.core.Leave> = .None
-    if row.version != 2 { leave = .Some(widget.core.Leave { x: if listed { .None } else { .Some(widget.core.Exit { member, to: -30.0, along }) }, y: .Some(widget.core.Exit { member, to: 160.0, along }) }) }
+    if row.version != 2 { leave = .Some(widget.core.Leave { x: if listed { .None } else { .Some(widget.core.Exit { member, to: -30.0, along }) }, y: .Some(widget.core.Exit { member: draw.marks.Key { bits: row.id + (if listed { 0u64 } else { DOWN }) }, to: 160.0, along }) }) }
     if listed {
         let out = widget.core.Slide.row(slot_key(row.id), row.y, plan.offset)
         out.leave = leave
@@ -176,6 +180,9 @@ priv fn build_rows(plan: Plan, kind: u64, mut out: draw.marks.Out, mut moves: wi
             let _ = out.select_slot(slot_key(row.id))
             let _ = moves.ease(mut out, eased_of(plan, row, 0.5))
             put_mark(mut out, ease_key(row.id), 0x2000 + row.id)
+            let inner = draw.marks.Key.of(("inner", row.id))
+            let _ = moves.carry(mut out, widget.core.Moving { key: inner, x: 1.0, y: row.id.to_f32(), opacity: 0.5 })
+            put_mark(mut out, inner, 0x9000 + row.id)
         }
     }
 }
@@ -248,8 +255,12 @@ priv fn build_plan(plan: Plan, kind: u64, cx: widget.core.Cx, mut out: draw.mark
         let source: Option<(draw.marks.Key, draw.marks.Key)> = if plan.rows.len() > 1 { .Some((ease_key(plan.rows[0].id), ease_key(plan.rows[1].id))) } else { .None }
         moves.level = .Some(widget.core.RingLevel { path: draw.marks.Key { bits: level }, source, labels })
     }
-    for row in plan.rows { let _ = moves.members.insert(draw.marks.Key { bits: row.id }) }
+    for row in plan.rows {
+        let _ = moves.members.insert(draw.marks.Key { bits: row.id })
+        let _ = moves.members.insert(draw.marks.Key { bits: row.id + DOWN })
+    }
     for id in plan.others { let _ = moves.members.insert(draw.marks.Key { bits: id }) }
+    for id in plan.downs { let _ = moves.members.insert(draw.marks.Key { bits: id + DOWN }) }
     build_rows(plan, kind, mut out, mut moves)
     if plan.painted {
         let rows: Vec<(draw.marks.Key, f32)> = []

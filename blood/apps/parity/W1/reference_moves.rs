@@ -25,6 +25,7 @@ struct Plan {
     offset: f32,
     rows: Vec<Row>,
     others: Vec<u64>,
+    downs: Vec<u64>,
     clips: bool,
     painted: bool,
     ranked: bool,
@@ -48,6 +49,7 @@ fn bar(id: u64) -> Key {
 fn ease(id: u64) -> Key {
     Key::of(("ease", id))
 }
+const DOWN: u64 = 500;
 const AXIS: AxisKey = AxisKey(Key(100));
 const ENDS: AxisKey = AxisKey(Key(101));
 
@@ -93,6 +95,7 @@ fn a_plan(d: &mut Draws, ids: &[u64], known: &[u64], hour: Option<i32>, kind: u6
         rows.push(Row { id, y: at as f32 * pitch, value, next, tie: d.one_in(3).then(|| d.below(2)), version: d.below(3), enters: !d.one_in(3) });
     }
     let others = known.iter().copied().filter(|id| !ids.contains(id) && d.one_in(3)).collect();
+    let downs = known.iter().copied().filter(|id| !ids.contains(id) && d.one_in(3)).collect();
     let mut ends = [0.0; 6];
     for end in &mut ends {
         *end = d.below(200) as f32;
@@ -108,6 +111,7 @@ fn a_plan(d: &mut Draws, ids: &[u64], known: &[u64], hour: Option<i32>, kind: u6
         offset,
         rows,
         others,
+        downs,
         clips: kind == 0 && d.one_in(6),
         painted: kind == 0 && d.one_in(2),
         ranked: kind == 0 || kind == 1 && d.one_in(2),
@@ -149,7 +153,7 @@ fn slide(plan: &Plan, n: usize, listed: bool) -> Slide {
     let along = (plan.along && row.id != first).then(|| slot(first));
     let leave = (row.version != 2).then(|| Leave {
         x: (!listed).then(|| Exit { member: Key(row.id), to: -30.0, along }),
-        y: Some(Exit { member: Key(row.id), to: 160.0, along }),
+        y: Some(Exit { member: Key(row.id + if listed { 0 } else { DOWN }), to: 160.0, along }),
         fit: None,
     });
     let to = Rect::new(4.0, row.y, 60.0, row.y + 18.0);
@@ -182,7 +186,9 @@ fn build(plan: &Plan, kind: u64, cx: &Ctx<'_>, out: &mut Out<()>, said: &mut Str
         let source = (plan.rows.len() > 1).then(|| [ease(plan.rows[0].id), ease(plan.rows[1].id)]);
         out.ring_level(Key(level), source, labels);
     }
-    out.members(plan.rows.iter().map(|row| Key(row.id)).chain(plan.others.iter().map(|&id| Key(id))));
+    let rows = plan.rows.iter().map(|row| row.id);
+    let members = rows.clone().chain(rows.map(|id| id + DOWN)).chain(plan.others.iter().copied()).chain(plan.downs.iter().map(|id| id + DOWN));
+    out.members(members.map(Key));
     for (n, row) in plan.rows.iter().enumerate() {
         if plan.clips {
             let (_, clip) = out.row_clips(slot(row.id), Rect::new(0.0, 0.0, 300.0, 120.0), plan.offset + row.y, 20.0, (row.version == 0).then(|| Rect::new(0.0, 4.0, 10.0, 16.0)));
@@ -209,6 +215,9 @@ fn build(plan: &Plan, kind: u64, cx: &Ctx<'_>, out: &mut Out<()>, said: &mut Str
             out.b.select_slot(slot(row.id));
             out.eased(eased(plan, row, 0.5));
             mark(out, ease(row.id), 0x2000 + row.id);
+            let inner = Key::of(("inner", row.id));
+            out.moving(Moving { key: inner, x: 1.0, y: row.id as f32, offset: 0.0, glide: false, axis: None, opacity: 0.5 });
+            mark(out, inner, 0x9000 + row.id);
         });
     }
     if plan.painted {
