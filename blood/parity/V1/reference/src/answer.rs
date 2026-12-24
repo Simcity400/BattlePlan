@@ -137,8 +137,7 @@ fn told(store: &Store, table: TableId, hour: i32, whole: bool, show: bool, out: 
     out.push_str(&lines);
 }
 
-fn resumed(store: &Store) -> Store {
-    let mut texts: HashMap<u32, Vec<u8>> = HashMap::new();
+fn resumed(store: &Store, texts: &mut HashMap<u32, Vec<u8>>) -> Store {
     let mut named = |id: u32| {
         if let Some(text) = store.strings().get(id) {
             texts.insert(id, text.to_vec());
@@ -160,7 +159,7 @@ fn resumed(store: &Store) -> Store {
     (0..store.strings().next()).for_each(&mut named);
     let mut new = new_store();
     new.begin_run(store.hour().wrapping_sub(1));
-    new.read_strings_from(Box::new(Texts(texts)));
+    new.read_strings_from(Box::new(Texts(texts.clone())));
     new.resume(store.tables().to_vec(), store.strings().next()).expect("the tables of the run");
     new
 }
@@ -187,6 +186,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
     let mut out = String::new();
     let (mut branch, mut failed, mut hours) = (0, false, 0_u64);
     let mut last: HashMap<TableId, String> = HashMap::new();
+    let mut texts: HashMap<u32, Vec<u8>> = HashMap::new();
     loop {
         match steps.next(&mut body)? {
             RUN => {
@@ -194,6 +194,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
                 branch = body.u64();
                 store.begin_run(body.i32());
                 writers.start_run();
+                texts.clear();
                 failed = false;
                 last.clear();
             }
@@ -234,7 +235,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
                 let bytes = writers.save()?;
                 saved(&writers, store.hour(), &mut out)?;
                 let hour = store.hour();
-                store = resumed(&store);
+                store = resumed(&store, &mut texts);
                 writers = make();
                 writers.start_run();
                 writers.load(&bytes, &mut store)?;

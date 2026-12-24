@@ -234,6 +234,8 @@ priv fn resumed(old: record.columnar.store.Store, texts: Vec<Vec<u8>>) -> record
         let held: view record.columnar.store.Held = old.tables[table]
         let has_rows = !held.shape.is_log && held.rows_are_there()
         store.set_status(table, held.status, false, held.sampled, has_rows)?
+        store.tables[table].count = held.count
+        store.tables[table].listed = held.listed.clone()
         if !has_rows { continue }
         store.open(table)
         for slot in derived.kit.slots_of(old.rows(table)) {
