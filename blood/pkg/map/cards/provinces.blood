@@ -745,31 +745,31 @@ priv fn Place.sea_region_lines(place: Place, mut voice: Voice, mut names: Countr
         return
     }
     let .Ok(state) = read else { return }
-    desk.put_section(mut out, "naval regional control", with_line_end(try desk.say(match state.region.control { 1 => "NAVAL_DOMINANCE_FRIENDLY_CONTROLLED", 2 => "NAVAL_DOMINANCE_ENEMY_CONTROLLED", _ => "NAVAL_DOMINANCE_CONTESTED" }, [])))
-    let mine = try own_row(state.region.snapshot.rows, desk.links(), desk.ours())
+    desk.put_section(mut out, "naval regional control", with_line_end(try desk.say(match state.held.control { 1 => "NAVAL_DOMINANCE_FRIENDLY_CONTROLLED", 2 => "NAVAL_DOMINANCE_ENEMY_CONTROLLED", _ => "NAVAL_DOMINANCE_CONTESTED" }, [])))
+    let mine = try own_row(state.held.snapshot.rows, desk.links(), desk.ours())
     if why_of(mine) is .Some(why) {
         out.refuse("naval regional dominance", why)
         return
     }
     let .Ok(row) = mine else { return }
-    out.line(false, 1, "naval current dominance", why_text(try desk.current_line(state.region, row)))
+    out.line(false, 1, "naval current dominance", why_text(try desk.current_line(state.held, row)))
     out.line(false, 1, "naval building source explanation", why_text(try building_text(desk.rows, desk.ours(), area, row)))
     out.line(false, 1, "naval regional source explanation", why_text(try source_text(desk.texts(), state.sources)))
     out.title = "${out.title}\n"
     desk.put_section(mut out, "naval convoy reduction", try desk.value_text("CONVOY_DOMINANCE_COST_REDUCTION_EXPLANATION", "REDUCTION", navy.convoy))
-    if state.region.control != 1 { return }
+    if state.held.control != 1 { return }
     out.line(false, 1, "naval dominance benefits", why_text(with_line_end(try desk.say("NAVAL_DOMINANCE_BENEFITS", []))))
     out.line(false, 1, "naval dominance benefit", why_text(try desk.value_text("SPOTTING_CHANCE_FOR_NAVAL_DOMINANCE", "VAL", navy.spotting)))
     out.line(false, 1, "naval dominance benefit", why_text(try desk.value_text("ORG_RECOVERY_FOR_NAVAL_DOMINANCE", "VAL", navy.recovery)))
     out.line(false, 1, "naval dominance benefit", why_text(try desk.value_text("SHIP_RECOVERY_CHANCE_FOR_NAVAL_DOMINANCE", "VAL", navy.ship_recovery)))
     out.title = "${out.title}\n"
 }
-priv struct SeaState { region: RegionDominance, sources: Result<map.reads.counters.DominanceSources, str> }
+priv struct SeaState { held: RegionDominance, sources: Result<map.reads.counters.DominanceSources, str> }
 priv fn Desk.sea_state(desk: Desk, area: u32) -> SeaState fails { content.Refused } {
     let naval = told(try record.derive.naval.NavalWorld.read(desk.frame(), desk.links()))?
-    SeaState { region: region_dominance(desk.rows, naval, desk.ours(), area)?, sources: desk.dominance_sources(area) }
+    SeaState { held: region_dominance(desk.rows, naval, desk.ours(), area)?, sources: desk.dominance_sources(area) }
 }
 priv fn Desk.is_sea(desk: Desk, province: u32) -> bool { if desk.basis().provinces.definitions.get_view(province) is .Some(own) { own.kind == .Sea } else { false } }
 priv fn Desk.terrain_name(desk: Desk, name: [u8]) -> str fails { content.Refused } { "\u{11}H${desk.say_key(name)?}\u{11}!\n" }
 priv fn Desk.minimum_line(desk: Desk, least: i64) -> str fails { content.Refused } { "${desk.say("MINIMUM_SEAZONE_DOMINANCE_NEEDED", [("VALUE", .Fixed5(minimum_text(least, answered(desk.cards.navy.ratio)?)))])?}\n" }
-priv fn Desk.current_line(desk: Desk, region: RegionDominance, row: record.tables.domains.weather.NavalSupremacyRow) -> str fails { content.Refused } { current_text(row, told(try region.snapshot.share())?, desk.cards.navy, desk.texts())? }
+priv fn Desk.current_line(desk: Desk, held: RegionDominance, row: record.tables.domains.weather.NavalSupremacyRow) -> str fails { content.Refused } { current_text(row, told(try held.snapshot.share())?, desk.cards.navy, desk.texts())? }

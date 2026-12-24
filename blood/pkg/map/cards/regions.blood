@@ -156,15 +156,15 @@ pub fn dominance_text(given: RowsGiven, naval: record.derive.naval.NavalWorld, v
 struct DominanceParts { current: str, ratios: str }
 fn dominance_parts(given: RowsGiven, naval: record.derive.naval.NavalWorld, viewer: u32, area: u32, sources: Result<map.reads.counters.DominanceSources, str>, marked: (u32, u32) -> Result<str, str>) -> DominanceParts fails { content.Refused } {
     told(try given.frame.check_reads(DOMINANCE_NEEDS))?
-    let region = region_dominance(given, naval, viewer, area)?
+    let held = region_dominance(given, naval, viewer, area)?
     let navy: view NavyDefines = cards_of(given.world)?.navy
-    let own = own_row(region.snapshot.rows, given.links, viewer)?
-    let share = told(try region.snapshot.share())?
+    let own = own_row(held.snapshot.rows, given.links, viewer)?
+    let share = told(try held.snapshot.share())?
     let text = map.base.with_newlines(current_text(own, share, navy, given.texts())?, 1)
     let buildings = building_text(given, viewer, area, own)?
     let patrols = source_text(given.texts(), sources)?
     let ratio = lent(navy.ratio)?.to_owned()
-    DominanceParts { current: "$text$buildings$patrols", ratios: ratios(given, region.snapshot.rows, region.minimum, ratio, marked)? }
+    DominanceParts { current: "$text$buildings$patrols", ratios: ratios(given, held.snapshot.rows, held.minimum, ratio, marked)? }
 }
 
 /// The slot of a country in the words of the game's dominance.
