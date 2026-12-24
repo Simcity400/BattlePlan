@@ -1,0 +1,86 @@
+/// The order and the places that harfrust 0.13.3 gives, where HarfBuzz alone would give others (native/shaper.cc).
+namespace glyph.shape
+
+test "the records of C have its layout" {
+    assert std.mem.size_of<Feature>() == 16
+    assert std.mem.size_of<Info>() == 20
+    assert std.mem.size_of<Position>() == 20
+}
+
+/// Characters in a row that a tiny font has: small letters, marks, Telugu, Balinese. Its glyphs are numbered from 1 in this order.
+priv const RUNS: [(u32, u32); 4] = [(0x61, 26), (0x300, 0x70), (0xc00, 0x80), (0x1b00, 0x80)]
+
+priv fn put(mut out: std.bytes.Bytes, bytes: u32, n: u32) { for i in 0..bytes { out.push_byte((n >> (8 * (bytes - 1 - i))).to_u8()) } }
+
+/// A font without rules of its own. Every glyph is 500 wide and says that it fills the same box.
+priv fn tiny_font() -> Vec<u8> {
+    let glyphs: u32 = 1
+    let groups = std.bytes.Bytes.new()
+    for (first, count) in RUNS {
+        for n in [first, first + count - 1, glyphs] { put(mut groups, 4, n) }
+        glyphs += count
+    }
+    let cmap = std.bytes.Bytes.new()
+    for n in [0u32, 1, 3, 10] { put(mut cmap, 2, n) }
+    for n in [12u32, 12 << 16, 64, 0, 4] { put(mut cmap, 4, n) }
+    cmap.push_bytes(groups.into_vec())
+    let (glyf, loca, hmtx) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    put(mut loca, 2, 0)
+    put(mut hmtx, 4, 500 << 16)
+    for i in 0..glyphs {
+        put(mut loca, 2, i * 6)
+        if i == 0 { continue }
+        for n in [0u32, 50, 0, 450, 500, 0] { put(mut glyf, 2, n) }
+        put(mut hmtx, 2, 0)
+    }
+    let (head, hhea, maxp) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for n in [0x10000u32, 0, 0, 0x5f0f_3cf5, 1000, 0, 0, 0, 0, 50 << 16, (450 << 16) | 500, 8, 2 << 16] { put(mut head, 4, n) }
+    put(mut head, 2, 0)
+    for n in [0x10000u32, 0x320_ff38, 0, 0, 0, 0, 0, 0] { put(mut hhea, 4, n) }
+    for n in [0u32, 1] { put(mut hhea, 2, n) }
+    for n in [0x10000u32, glyphs << 16, 0, 0, 0, 0, 0, 0] { put(mut maxp, 4, n) }
+    let tables = [(0x636d_6170u32, cmap.into_vec()), (0x676c_7966, glyf.into_vec()), (0x6865_6164, head.into_vec()), (0x6868_6561, hhea.into_vec()), (0x686d_7478, hmtx.into_vec()), (0x6c6f_6361, loca.into_vec()), (0x6d61_7870, maxp.into_vec())]
+    let (out, body) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    put(mut out, 4, 0x10000)
+    for n in [tables.len().to_u32(), 0, 0, 0] { put(mut out, 2, n) }
+    for (name, table) in tables {
+        for n in [name, 0, 12 + 16 * tables.len().to_u32() + body.len().to_u32(), table.len().to_u32()] { put(mut out, 4, n) }
+        body.push_bytes(table)
+        while body.len() % 4 != 0 { body.push_byte(0) }
+    }
+    out.push_bytes(body.into_vec())
+    out.into_vec()
+}
+
+test "marks and vowels stand where harfrust puts them" {
+    let font = tiny_font()
+    let wrong: Vec<str> = []
+    provide { HarfBuzz } {
+        let shaper = Shaper.open(font, 0, .None)
+        for (text, expected) in [
+            // A mark that the font can't place goes by the boxes in the heads of the glyphs.
+            ("a\u{301}", "1@0,0 28@-500,562 "),
+            ("a\u{323}\u{301}b", "1@0,0 62@-500,-562 28@-500,562 2@0,0 "),
+            // Telugu's length marks stay behind the sign that takes a letter's vowel.
+            ("\u{c15}\u{c4d}\u{c55}", "160@0,0 216@0,0 224@0,0 "),
+            ("\u{c05}\u{c4d}\u{c55}", "144@0,0 216@0,0 224@0,0 "),
+            ("\u{c37}\u{c56}\u{c4d}", "194@0,0 225@0,0 216@0,0 "),
+            ("\u{c2e}\u{c3c}\u{c55}", "185@0,0 199@0,0 224@0,0 "),
+            // A Balinese vowel goes before its letter, but not before a symbol.
+            ("\u{1b13}\u{1b3e}", "329@0,0 286@0,0 "),
+            ("\u{1b5b}\u{1b3e}", "358@0,0 329@0,0 "),
+            ("\u{1b61}\u{1b6b}\u{1b3e}", "364@0,0 374@-500,0 329@0,0 "),
+        ] {
+            let shaped = shaper.shape(text, 0, text.len(), Ask { flags: TEXT_STARTS | TEXT_ENDS, right_to_left: false, script: .None, equal_digits: false })
+            let seen = std.bytes.Bytes.new()
+            for i in 0..shaped.infos.len() { seen.push_str("${shaped.infos[i].glyph}@${shaped.positions[i].x},${shaped.positions[i].y} ") }
+            let seen = std.text.from_utf8_lossy(seen)
+            if seen != expected { wrong.push("$seen for $expected") }
+        }
+        shaper.close()
+        // HarfBuzz reads the font where it lies, and Blood frees a value after its last use.
+        assert font.len() > 0
+    }
+    let told = std.text.join(wrong, "; ")
+    assert told == ""
+}
