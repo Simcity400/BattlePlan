@@ -19,7 +19,8 @@ pub fn Telling.close(move telling: Telling) {
 ///     provide { campaign.content.Recorded(own, countries, tenures, telling, recording, kept, line) } { campaign.names(at, mut given, 0, rows)? }
 ///
 /// A part that is not there is answered with a reason, never with a text that a person could take for the right one, and is told by
-/// `Content.surprises`.
+/// `Content.surprises`. It lends the recording of whoever asks, so it can't be handed to other threads: a worker provides one of its own,
+/// inside the closure of `par_map`. For that the service must not be `shareable`, which is F1's to change; until then this layer is refused.
 pub layer Recorded(own: view Content, countries: view Countries, tenures: view Tenures, telling: view Telling, on: view record.file.Recording, kept: view record.hour.Kept, line: view record.hour.Line): facts.kit.Content needs { record.file.Reading, std.tasks.Tasks } {
     fn text(key: str) -> facts.kit.Looked { sys.missing() }
     fn withheld(key: str) -> Option<str> { sys.missing() }
