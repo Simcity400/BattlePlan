@@ -1,37 +1,132 @@
+/// What divisions, task forces and railway guns have in common, `CUnit`: who owns them, where they stand, where they go
+/// and which battles they are in.
 namespace engine.army
 
 @derive(Copy)
 pub struct Unit {}
 
-pub const Unit.ALTERNATE_ROUTE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x220 }
-pub const Unit.ATTACK_ACCUMULATOR: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
-pub const Unit.CLASS: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x8 }
-pub const Unit.COMBAT_MODIFIER_DATA: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
-pub const Unit.COMBAT_REFERENCE_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x1b4 }
-pub const Unit.COMBAT_REFERENCE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x1a8 }
-pub const Unit.EMBARK_MOVEMENT_DISTANCE_RVA: exe.Rva = exe.Rva { at: 0x33e1048 }
-pub const Unit.EXILED: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x2ae }
-pub const Unit.EXPEDITIONARY_OWNER: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x1dc }
+/// The kind of the unit: `game.values.native.land_combat` has the numbers.
+pub const Unit.CLASS: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x08 }
+pub const Unit.SELECTED: engine.memory.Field<Unit, u8> = engine.memory.Field { offset: 0x0c }
 pub const Unit.HANDLE: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x18 }
-pub const Unit.LOCATION: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x1f0 }
-pub const Unit.LOGICAL_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1e0 }
-pub const Unit.NAVAL_TRANSFER_MEMBERSHIP: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x2f8 }
-pub const Unit.ORDINARY_ROUTE_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x20c }
-pub const Unit.ORDINARY_ROUTE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x200 }
-pub const Unit.QUEUED_ACTION_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x2cc }
 pub const Unit.RECEIVED_SUPPLY_RATIO: engine.memory.Field<Unit, i64> = engine.memory.Field { offset: 0x40 }
-pub const Unit.RETREAT: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x24c }
-pub const Unit.ROSTER_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1d8 }
 pub const Unit.SCHEDULED_MEMBER: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
 pub const Unit.STAT_BLOCK: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x138 }
-pub const Unit.STRATEGIC_REDEPLOYMENT: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x2af }
-pub const Unit.THEATRE: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x2a0 }
+pub const Unit.COMBAT_MODIFIER_DATA: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
+pub const Unit.ATTACK_ACCUMULATOR: engine.memory.Field<Unit, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
+pub const Unit.COMBAT_REFERENCE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x1a8 }
+pub const Unit.COMBAT_REFERENCE_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x1b4 }
+pub const Unit.ROSTER_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1d8 }
+pub const Unit.EXPEDITIONARY_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1dc }
+pub const Unit.LOGICAL_OWNER: engine.memory.Field<Unit, u32> = engine.memory.Field { offset: 0x1e0 }
+pub const Unit.MOVEMENT_TARGET: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x1e8 }
+pub const Unit.LOCATION: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x1f0 }
+pub const Unit.ORDINARY_ROUTE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x200 }
+pub const Unit.ORDINARY_ROUTE_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x20c }
+pub const Unit.ALTERNATE_ROUTE_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x220 }
+pub const Unit.MOVEMENT_PRIORITY: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x248 }
+pub const Unit.RETREAT: engine.memory.Field<Unit, u8> = engine.memory.Field { offset: 0x24c }
+pub const Unit.WITHDRAWAL: engine.memory.Field<Unit, u8> = engine.memory.Field { offset: 0x24d }
 pub const Unit.VIEWER_DATA: engine.memory.Field<Unit, engine.memory.List> = engine.memory.Field { offset: 0x278 }
+pub const Unit.MAP_ENTITY: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x298 }
+pub const Unit.THEATRE: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x2a0 }
+pub const Unit.INVALID_ORDERS_REASON: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x2a8 }
+pub const Unit.EXILED: engine.memory.Field<Unit, u8> = engine.memory.Field { offset: 0x2ae }
+pub const Unit.STRATEGIC_REDEPLOYMENT: engine.memory.Field<Unit, u8> = engine.memory.Field { offset: 0x2af }
+pub const Unit.QUEUED_ACTION_COUNT: engine.memory.Field<Unit, i32> = engine.memory.Field { offset: 0x2cc }
+pub const Unit.NAVAL_TRANSFER_MEMBERSHIP: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0x2f8 }
+pub const Unit.EMBARK_MOVEMENT_DISTANCE_RVA: exe.Rva = exe.Rva { at: 0x033e_1048 }
+/// The registry of references knows a unit by this part of it.
+priv const REGISTERED_PART: u64 = 0x10
 
-pub struct FirstCombatKey {}
+/// The method table of each kind of unit.
+priv fn unit_table(class: u32) -> Option<exe.Rva> {
+    match class {
+        game.values.native.land_combat.DIVISION_CLASS => .Some(Army.VTABLE_RVA)
+        game.values.native.land_combat.TASK_FORCE_CLASS => .Some(engine.ship.TaskForce.VTABLE_RVA)
+        game.values.native.land_combat.RAILWAY_GUN_CLASS => .Some(engine.parts.RailwayGun.VTABLE_RVA)
+        _ => .None
+    }
+}
 
-pub struct FirstCombatMemo { pub entries: Map<FirstCombatKey, (u8, u32)> }
+/// The handle and the kind of a unit whose counter the map draws, checked against the registry of references.
+pub fn Unit.counter_identity(pointer: u64, mut registry: engine.equipment.HeaderResolver) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    Unit.counter_identity_with(pointer) { handle => registry.resolve(handle)? }?
+}
+pub fn Unit.counter_identity_with(pointer: u64, resolve: u64 -> Option<u64> fails E) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let header: [u8; 32] = [0; 32]
+    if pointer == 0 || !engine.memory.read_bytes(pointer, mut header) { return refused("counter unit header unreadable")? }
+    let class = std.bytes.load_u32_le(header, Unit.CLASS.offset)
+    let handle = std.bytes.load_u64_le(header, Unit.HANDLE.offset)
+    let .Some(table) = unit_table(class) else { return refused("counter unit identity invalid")? }
+    if handle >> 32 == 0 { return refused("counter unit identity invalid")? }
+    let expected = site(table, if class == game.values.native.land_combat.RAILWAY_GUN_CLASS { "counter railway module overflow" } else { "counter unit module overflow" })?
+    if std.bytes.load_u64_le(header, 0) != expected { return refused("counter unit identity invalid")? }
+    if resolve(handle)? != .Some(pointer.wrapping_add(REGISTERED_PART)) { return refused("counter unit registry identity mismatch")? }
+    (handle, class)
+}
 
+priv const VTABLE_OF_UNIT: engine.memory.Field<Unit, u64> = engine.memory.Field { offset: 0 }
+priv const VIEWED: engine.memory.Shape<Unit> = engine.memory.Shape.new([VTABLE_OF_UNIT.part(), Unit.CLASS.part(), Unit.HANDLE.part()])
+
+/// Pushes the handles of the divisions and railway guns that the game shows, in its order. Task forces are left out.
+pub fn Unit.viewer_land_units(state: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(units) = engine.memory.List.read(state.wrapping_add(engine.world.GameState.VIEWER_UNITS.offset), 8) else { return refused("viewer unit vector unreadable or invalid")? }
+    let missing = "viewer unit module address overflow"
+    let army = site(Army.VTABLE_RVA, missing)?
+    let gun = site(engine.parts.RailwayGun.VTABLE_RVA, missing)?
+    let task_force = site(engine.ship.TaskForce.VTABLE_RVA, missing)?
+    units.pages("viewer unit pointer unreadable") { _, page =>
+        for unit in page { if unit == 0 { return refused("viewer unit pointer null")? } }
+        let rows = engine.memory.gather(page.to_vec(), VIEWED)
+        for row in 0..rows.len() { if !rows.is_whole(row) { return refused("viewer unit header unreadable")? } }
+        for row in 0..rows.len() {
+            let class = rows.get(row, Unit.CLASS) ?? std.u32.MAX
+            let expected = match class {
+                game.values.native.land_combat.DIVISION_CLASS => army
+                game.values.native.land_combat.TASK_FORCE_CLASS => task_force
+                game.values.native.land_combat.RAILWAY_GUN_CLASS => gun
+                _ => return refused("viewer unit class unknown")?
+            }
+            if rows.get(row, VTABLE_OF_UNIT) != .Some(expected) { return refused("viewer unit vtable mismatch")? }
+            let handle = rows.get(row, Unit.HANDLE) ?? 0
+            if handle >> 32 == 0 { return refused("viewer unit handle has no id")? }
+            if class != game.values.native.land_combat.TASK_FORCE_CLASS { output.push(handle) }
+        }
+    }?
+}
+
+/// The number of a province that a unit points at, 0 for none.
+pub fn Unit.registered_province(provinces: engine.memory.List, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    let expected = site(engine.world.Province.VTABLE_RVA, "unit province module overflow")?
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refused("unit province vtable mismatch")? }
+    let id = object<engine.world.Province>(pointer).read(engine.world.Province.ID) ?? 0
+    if id == 0 { return refused("unit province id unreadable or zero")? }
+    let .Some(slot) = provinces.element(id, 8) else { return refused("unit province differs from its registered slot")? }
+    if engine.memory.read<u64>(slot) != .Some(pointer) { return refused("unit province differs from its registered slot")? }
+    id
+}
+
+/// What the arrow of a moving unit is drawn from. What cannot be read is missing.
+@derive(Copy, Eq)
+pub struct MovementArrowScalars { pub numerator: Option<i64> = .None, pub retreat: Option<u8> = .None, pub withdrawal: Option<u8> = .None, pub naval_transfer: Option<u8> = .None }
+
+pub fn Unit.read_movement_arrow_scalars(unit: u64) -> MovementArrowScalars needs { engine.memory.Game } {
+    if unit == 0 { return MovementArrowScalars {} }
+    let moving = object<Unit>(unit)
+    let transfer = moving.read(Unit.NAVAL_TRANSFER_MEMBERSHIP)
+    MovementArrowScalars {
+        numerator: object<Army>(unit).read(Army.MOVEMENT_NUMERATOR)
+        retreat: moving.read(Unit.RETREAT)
+        withdrawal: moving.read(Unit.WITHDRAWAL)
+        naval_transfer: if transfer is .Some(pointer) { .Some(flag(pointer != 0)) } else { .None }
+    }
+}
+pub fn Unit.read_withdrawal(unit: u64) -> Option<u8> needs { engine.memory.Game } { if unit == 0 { .None } else { object<Unit>(unit).read(Unit.WITHDRAWAL) } }
+
+/// Where a unit goes and what its first battle is. `combat_role` is 0 without a battle, 1 for an attacker, 2 for a
+/// defender; `attacking` says whether it attacks in any of its battles.
 pub struct MapMotion {
     pub target: u32
     pub combat_role: u8
@@ -40,23 +135,101 @@ pub struct MapMotion {
     pub attacking: bool
     pub ordinary: engine.memory.List
     pub alternate: engine.memory.List
+    priv battles: UnitBattles
 }
 
-@derive(Copy, Eq)
-pub struct MovementArrowScalars { pub numerator: Option<i64>, pub retreat: Option<u8>, pub withdrawal: Option<u8>, pub naval_transfer: Option<u8> }
+pub fn Unit.read_map_motion(game_state: u64, provinces: engine.memory.List, unit: u64, owner: u32, mut combats: FirstCombatMemo) -> MapMotion needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let moving = object<Unit>(unit)
+    let target = Unit.registered_province(provinces, moving.expect(Unit.MOVEMENT_TARGET, "unit movement target pointer unreadable")?)?
+    let ordinary = route(moving, Unit.ORDINARY_ROUTE_DATA, provinces)?
+    let alternate = route(moving, Unit.ALTERNATE_ROUTE_DATA, provinces)?
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(moving.address_of(Unit.COMBAT_REFERENCE_DATA), mut header) { return refused("unit combat vector invalid")? }
+    let .Some(battles) = UnitBattles.from_header(unit, header) else { return refused("unit combat vector invalid")? }
+    let count = battles.list.count
+    let motion = MapMotion { target, combat_role: 0, combat_province: 0, combat_count: count, attacking: false, ordinary, alternate, battles }
+    let unreadable = "unit combat pointer unreadable or null"
+    if count > 0 {
+        let (role, province) = combats.capture(game_state, battles.battle(0, unreadable)?, .Some(owner)) { pointer => Unit.registered_province(provinces, pointer)? }?
+        motion.combat_role = role
+        motion.combat_province = province
+        motion.attacking = role == ATTACKER
+    }
+    for index in 1..count {
+        if motion.attacking { break }
+        motion.attacking = combats.role(game_state, battles.battle(index, unreadable)?, owner)? == ATTACKER
+    }
+    motion
+}
+priv fn route(unit: engine.memory.Object<Unit>, field: engine.memory.Field<Unit, engine.memory.List>, provinces: engine.memory.List) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(found) = unit.list(field, 4) else { return refused("unit route invalid or longer than the province roster")? }
+    if found.count > provinces.count { return refused("unit route invalid or longer than the province roster")? }
+    found
+}
 
-pub fn Unit.counter_identity(pointer: u64, mut registry: engine.equipment.HeaderResolver) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Unit.counter_identity_with(pointer: u64, resolve: (u64) -> Option<u64> fails E) -> (u64, u32) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn Unit.read_map_motion(game_state: u64, provinces: engine.memory.List, unit: u64, owner: u32, mut combats: FirstCombatMemo) -> MapMotion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Unit.read_map_motion_combat_links(unit: u64, move motion: MapMotion, mut registry: engine.equipment.HeaderResolver) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Unit.read_map_motion_with_combat_count(game_state: u64, provinces: engine.memory.List, unit: u64, owner: u32, mut combats: FirstCombatMemo, mut count: Option<Result<i32, engine.memory.Refused>>) -> MapMotion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Unit.read_movement_arrow_scalars(unit: u64) -> MovementArrowScalars needs { engine.memory.Game } { sys.missing() }
-pub fn Unit.read_withdrawal(unit: u64) -> Option<u8> needs { engine.memory.Game } { sys.missing() }
-pub fn Unit.registered_province(provinces: engine.memory.List, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Unit.viewer_land_units(state: u64, mut output: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FirstCombatMemo.try_new(rows: u64) -> FirstCombatMemo { sys.missing() }
-pub fn FirstCombatMemo.clear(mut memo: FirstCombatMemo) { sys.missing() }
-pub fn FirstCombatMemo.reserve(mut memo: FirstCombatMemo, rows: u64) { sys.missing() }
-pub fn FirstCombatMemo.allocated_bytes(memo: FirstCombatMemo) -> u64 { sys.missing() }
-pub fn FirstCombatMemo.capture(mut memo: FirstCombatMemo, game_state: u64, combat: u64, owner: Option<u32>, province_id: (u64) -> u32 fails E) -> (u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn FirstCombatMemo.role(memo: FirstCombatMemo, game_state: u64, combat: u64, owner: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the provinces of the ordinary route and then those of the alternate one, or none of them.
+pub fn MapMotion.push_paths(motion: MapMotion, mut paths: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = paths.len()
+    motion.ordinary.push_numbers(mut paths, "unit ordinary route unreadable")?
+    motion.alternate.push_numbers(mut paths, "unit alternate route unreadable") catch { engine.memory.Refused { why } => {
+        paths.truncate(before)
+        fail engine.memory.Refused { why: why.clone() }
+    } }
+}
+
+/// The unit's first battle, and its first one at sea. 0 is none.
+pub fn MapMotion.combat_links(motion: MapMotion, mut registry: engine.equipment.HeaderResolver) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let links: [u64; 2] = [0; 2]
+    for index in 0..motion.battles.list.count {
+        let found = combat_identity(motion.battles.battle(index, "unit combat-link pointer unreadable or null")?, mut registry)?
+        if index == 0 { links[0] = found.combat }
+        if found.kind == MapCombatReference.NAVAL {
+            links[1] = found.combat
+            break
+        }
+    }
+    motion.battles.check_unchanged("unit combat-link vector changed or unreadable")?
+    links
+}
+/// Pushes every battle of the unit in the game's order, or none of them, and answers how many there are.
+pub fn MapMotion.push_combat_references(motion: MapMotion, mut registry: engine.equipment.HeaderResolver, mut references: Vec<MapCombatReference>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    motion.battles.push_references("unit combat pointer unreadable or null", mut references) { battle => combat_identity(battle, mut registry)? }?
+}
+
+priv const ATTACKER: u8 = 1
+priv const DEFENDER: u8 = 2
+
+@derive(Copy, Eq, Hash)
+pub struct FirstCombatKey { pub game_state: u64, pub combat: u64, pub owner: u32 }
+
+/// On which side a country fights in a battle and in which province, for the many units of the same battles.
+pub struct FirstCombatMemo { priv entries: Map<FirstCombatKey, (u8, u32)> }
+
+pub fn FirstCombatMemo.new() -> FirstCombatMemo { FirstCombatMemo { entries: Map.new() } }
+pub fn FirstCombatMemo.clear(mut memo: FirstCombatMemo) { memo.entries.clear() }
+
+/// The role and the province. `province_id` turns the province's address into its number.
+pub fn FirstCombatMemo.capture(mut memo: FirstCombatMemo, game_state: u64, combat: u64, owner: Option<u32>, province_id: u64 -> u32 fails E) -> (u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    if owner is .Some(country) && memo.entries.lookup(FirstCombatKey { game_state, combat, owner: country }) is .Some(known) { return known }
+    let role = combat_role(game_state, combat, owner)?
+    let province = object<LandCombat>(combat).expect(LandCombat.PROVINCE, "division presentation field unreadable")?
+    let found = (role, province_id(province)?)
+    if owner is .Some(country) { memo.entries.insert(FirstCombatKey { game_state, combat, owner: country }, found) }
+    found
+}
+pub fn FirstCombatMemo.role(memo: FirstCombatMemo, game_state: u64, combat: u64, owner: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.entries.lookup(FirstCombatKey { game_state, combat, owner }) is .Some(known) { return known.0 }
+    combat_role(game_state, combat, .Some(owner))?
+}
+priv fn combat_role(game_state: u64, combat: u64, owner: Option<u32>) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "division presentation field unreadable"
+    let table: Option<u64> = .Some(object<LandCombat>(combat).expect(LandCombat.VTABLE_FIELD, "first combat identity unreadable")?)
+    if table != exe.sites.at(LandCombat.VTABLE_RVA) && table != exe.sites.at(engine.parts.LandBorderWarCombat.VTABLE_RVA) && table != exe.sites.at(engine.ship.NavalCombat.VTABLE_RVA) {
+        return refused("division first combat identity mismatch")?
+    }
+    let side = object<LandCombatant>(object<LandCombat>(combat).expect(LandCombat.ATTACKER, unreadable)?)
+    let side_table: Option<u64> = .Some(side.expect(LandCombatant.VTABLE_FIELD, "first combat side unreadable")?)
+    if !is_combatant(side_table) || side.expect(LandCombatant.COMBAT, unreadable)? != combat { return refused("first combat side identity mismatch")? }
+    let .Some(country) = owner else { return refused(unreadable)? }
+    if has_country(game_state, side, country)? { ATTACKER } else { DEFENDER }
+}

@@ -1,0 +1,58 @@
+/// Rules of the army readers that neither the comparison nor another test holds.
+namespace engine.army
+
+/// Once `armed`, the game takes the divisions off their order while the other army is read: `gone` is set, the list is empty
+/// from then on, and the army and all armies together have another stamp.
+layer TakenOffMeanwhile(armed: view std.cell.Cell<bool>, gone: view std.cell.Cell<bool>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let is_read = engine.memory.Memory.copy(address, mut to)
+        if address == HIS_ORDER + 0x210 && gone.get() { for i in 0..to.len() { to[i] = 0 } }
+        if address == UPPER + 0x98 && armed.get() { gone.set(true) }
+        is_read
+    }
+    ..
+}
+layer CommonStampOfGone(gone: view std.cell.Cell<bool>): MembershipSignals {
+    fn quiet() -> Option<(u64, u64)> { .Some((5, if gone.get() { 2 } else { 1 })) }
+    fn group(group: u64) -> Option<(u64, u64)> { if group == OWN { .Some((1, if gone.get() { 2 } else { 1 })) } else { .None } }
+}
+
+test "a common stamp that changes during a pass is no proof for the divisions it stood for" {
+    let scene = member_of_army()
+    scene.assigned(OWN, 0x98, 0)
+    let armed: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let gone: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    let seeds: Vec<DivisionSeed> = [DivisionSeed { orders_group: .Some(OWN), ..DivisionSeed.of(HOST, 1) }, DivisionSeed { orders_group: .Some(UPPER), ..DivisionSeed.of(0x1800, 2) }]
+    let cache = MembershipCache.new()
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        provide { TakenOffMeanwhile(armed, gone), CommonStampOfGone(gone) } {
+            for _ in 0..3 { assert cache.has_orders(seeds) == [.Ok(true), .Ok(false)] }
+            armed.set(true)
+            assert cache.has_orders(seeds) == [.Ok(false), .Ok(false)] && gone.get()
+        }
+    }
+}
+
+test "maxima that are known already count only for the same sums, and supply is read by the places of the seeds" {
+    let scene = ready_world()
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, MembershipSignals.Nothing } {
+        let one = first_seed(scene)
+        let seeds: Vec<DivisionSeed> = [one, DivisionSeed { pointer: A2, division: reference(9, 51), handle: .Some(reference(9, 51)), ..one.clone() }]
+        let nothing: Vec<Option<DivisionMaxima>> = []
+        let read = StatusPlan.read(WORLD, seeds, .Rows(2), nothing)?.maxima(0) ?? { fail engine.memory.Refused { why: "no maxima" } }
+        let held: Vec<Option<DivisionMaxima>> = [.Some(DivisionMaxima { strength: 777, ..read }), .Some(DivisionMaxima { pointer: SUMS + 8, strength: 777, ..read })]
+        let plan = StatusPlan.read(WORLD, seeds, .Rows(2), held)?
+        assert plan.maxima(0) == held[0] && plan.maxima(1) == .Some(read)
+        let experience: Vec<Option<i64>> = []
+        for wants in [[true, false], [false, true]] {
+            let parts: Vec<StatusPart> = []
+            for first in 0..2u64 {
+                let part = StatusPart.new()
+                part.capture(WORLD, seeds, first, first + 1, plan, experience, .Some(wants))
+                parts.push(move part)
+            }
+            let status = DivisionStatus.join(plan, parts)?
+            for i in 0..2u64 { assert status.rows[i].supply.is_some() == wants[i] }
+        }
+    }
+}

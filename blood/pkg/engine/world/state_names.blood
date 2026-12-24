@@ -1,0 +1,71 @@
+/// The names that a state was given, and the countries that are marked as wanting it.
+namespace engine.world
+
+@derive(Eq)
+pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+/// The rows and names of an earlier hour, by the same places as this hour's rows.
+pub struct KeptNames { pub rows: Vec<StateRow>, pub bytes: Vec<u8> }
+
+
+/// Fills in the names of the rows and pushes their texts. A row that `is_kept` takes over what `kept` has at its
+/// place. `scripted` says for the number of a state whether a script asks for its best victory point, and whether for
+/// a single controller.
+pub fn State.read_names(game_state: u64, mut rows: [StateRow], mut bytes: Vec<u8>, kept: KeptNames, is_kept: (u64) -> bool, scripted: (u32) -> (bool, bool)) -> NameWalk needs { engine.memory.Game } {
+    let before = bytes.len()
+    let read = try fill_names(game_state, mut rows, mut bytes, kept, { i => is_kept(i) }, { id => scripted(id) })
+    if read.is_err() { bytes.truncate(before) }
+    let length = bytes.len() - before
+    let outcome: engine.memory.Outcome = if read is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(rows.len()) }
+    NameWalk { outcome, bytes_len: length, required_bytes: length }
+}
+priv fn fill_names(game_state: u64, mut rows: [StateRow], mut bytes: Vec<u8>, kept: KeptNames, is_kept: (u64) -> bool, scripted: (u32) -> (bool, bool)) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8) ?? engine.memory.List {}
+    if list.count < 2 { fail engine.memory.Refused { why: "state name root invalid" } }
+    for i in 0..rows.len() {
+        if is_kept(i) {
+            let row = kept.rows[i]
+            rows[i].custom_name = take_name(row.custom_name, kept.bytes, mut bytes)
+            rows[i].owner_name = take_name(row.owner_name, kept.bytes, mut bytes)
+            rows[i].marked_owners = if row.marked_owners is .Some(span) { .Some(take_name(span, kept.bytes, mut bytes)) } else { .None }
+            rows[i].best_vp_index = row.best_vp_index
+            rows[i].single_controller = row.single_controller
+            continue
+        }
+        let state = engine.memory.Object<State> { address: target(engine.memory.read<u64>(list.element(rows[i].id, 8) ?? 0), "state name slot outside census")? }
+        let at = state.address_of(State.PRIMARY_DISPLAY_NAME)
+        let headers: [u8; 208] = [0; 208]
+        if !engine.memory.read_bytes(at, mut headers) { fail engine.memory.Refused { why: "state name headers unreadable" } }
+        let custom = name_at(at, headers, 0)?
+        let owner = name_at(at, headers, State.SECONDARY_DISPLAY_NAME.offset - State.PRIMARY_DISPLAY_NAME.offset)?
+        rows[i].custom_name = push_text(custom, mut bytes)?
+        rows[i].owner_name = push_text(owner, mut bytes)?
+        rows[i].marked_owners = push_marked(headers[State.CONTESTED_OWNERS.offset - State.PRIMARY_DISPLAY_NAME.offset..], mut bytes)
+        let asked = scripted(rows[i].id)
+        rows[i].best_vp_index = if asked.0 { state.read(State.BEST_VP_INDEX) } else { .None }
+        rows[i].single_controller = .None
+        if asked.1 && state.read(State.CONTROLLER_GROUP_COUNT) is .Some(count) { rows[i].single_controller = .Some(count == 1) }
+    }
+}
+priv fn take_name(span: NameSpan, from: [u8], mut to: Vec<u8>) -> NameSpan {
+    let start = to.len()
+    to.push_bytes(from[span.start..span.start + span.len])
+    NameSpan { start, len: span.len }
+}
+priv fn name_at(at: u64, headers: [u8], from: u64) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, headers[from..from + engine.memory.Text.STRIDE])
+    engine.memory.TextAt.from_header(at.wrapping_add(from), header)?
+}
+priv fn push_text(text: engine.memory.TextAt, mut to: Vec<u8>) -> NameSpan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = to.len()
+    text.push_onto(mut to)?
+    NameSpan { start, len: text.length }
+}
+/// The countries that are marked, four bytes each. `.None` when they cannot be read.
+priv fn push_marked(header: [u8], mut to: Vec<u8>) -> Option<NameSpan> needs { engine.memory.Game } {
+    let list = engine.memory.List.from_header(header, 4)?
+    let start = to.len()
+    (try engine.memory.push_bytes(list.data, list.count.to_u64() * 4, mut to, "")).ok()?
+    .Some(NameSpan { start, len: to.len() - start })
+}

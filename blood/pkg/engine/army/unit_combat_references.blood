@@ -1,10 +1,77 @@
+/// Which battles a unit is in, by the numbers under which they are recorded.
 namespace engine.army
-
-pub struct CombatReferencesCapture { pub entries: Vec<MapCombatReference>, pub required: u64, pub written: u64, pub failure: Option<str> }
 
 @derive(Copy, Eq)
 pub struct MapCombatReference { pub combat: u64, pub kind: u8 }
+pub const MapCombatReference.LAND: u8 = 0
+pub const MapCombatReference.BORDER_WAR: u8 = 1
+pub const MapCombatReference.NAVAL: u8 = 2
 
-pub fn CombatReferencesCapture.new_buffer(mut entries: Vec<MapCombatReference>) -> CombatReferencesCapture { sys.missing() }
-pub fn CombatReferencesCapture.refuse(mut capture: CombatReferencesCapture, reason: str) { sys.missing() }
-pub fn CombatReferencesCapture.result(capture: CombatReferencesCapture) -> u64 fails { engine.memory.Refused } { sys.missing() }
+priv const NAVAL_BODY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x02a5_6e70 }
+
+/// The handle and the kind of a battle, checked against the registry of references.
+priv fn combat_identity(combat: u64, mut registry: engine.equipment.HeaderResolver) -> MapCombatReference needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if combat == 0 || !engine.memory.read_bytes(combat, mut header) { return refused("map combat identity unreadable")? }
+    let class = exe.sites.which(std.bytes.load_u64_le(header, 0), [LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.ship.NavalCombat.VTABLE_RVA])
+    let (body, kind) = if class == .Some(LandCombat.VTABLE_RVA) { (LandCombat.BODY_VTABLE_RVA, MapCombatReference.LAND) }
+        else if class == .Some(engine.parts.LandBorderWarCombat.VTABLE_RVA) { (engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA, MapCombatReference.BORDER_WAR) }
+        else if class == .Some(engine.ship.NavalCombat.VTABLE_RVA) { (NAVAL_BODY_VTABLE_RVA, MapCombatReference.NAVAL) }
+        else { return refused("map combat class unsupported")? }
+    let reference = std.bytes.load_u64_le(header, LandCombat.HANDLE.offset)
+    if exe.sites.at(body) != .Some(std.bytes.load_u64_le(header, LandCombat.BODY.offset)) || reference == 0 { return refused("map combat secondary identity invalid")? }
+    if registry.resolve(reference)? != .Some(combat.wrapping_add(LandCombat.BODY.offset)) { return refused("map combat registry identity mismatch")? }
+    MapCombatReference { combat: reference, kind }
+}
+
+/// The battles of a unit, as its list was when it was read.
+@derive(Copy)
+pub struct UnitBattles { priv unit: u64, priv header: [u8; 16], pub list: engine.memory.List }
+
+/// The list from its first 16 bytes. `.None` when it cannot be one.
+pub fn UnitBattles.from_header(unit: u64, header: [u8; 16]) -> Option<UnitBattles> {
+    let .Some(list) = engine.memory.List.from_header(header, 8) else { return .None }
+    .Some(UnitBattles { unit, header, list })
+}
+/// The address of a battle.
+pub fn UnitBattles.battle(battles: UnitBattles, index: u32, why: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(battles.list.element(index, 8) ?? 0) ?? 0
+    if pointer == 0 { return refused(why)? }
+    pointer
+}
+/// Refuses when the list has changed since.
+pub fn UnitBattles.check_unchanged(battles: UnitBattles, why: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let now: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(battles.unit.wrapping_add(Unit.COMBAT_REFERENCE_DATA.offset), mut now) || now != battles.header { return refused(why)? }
+}
+
+/// The battles that a pass has met.
+pub struct CombatIdentities { priv known: Map<u64, MapCombatReference>, priv registry: engine.equipment.HeaderResolver }
+
+pub fn CombatIdentities.new() -> CombatIdentities { CombatIdentities { known: Map.new(), registry: engine.equipment.HeaderResolver {} } }
+pub fn CombatIdentities.clear(mut identities: CombatIdentities) {
+    identities.known.clear()
+    identities.registry.clear()
+}
+priv fn CombatIdentities.of(mut identities: CombatIdentities, combat: u64) -> MapCombatReference needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if identities.known.lookup(combat) is .Some(known) { return known }
+    let found = combat_identity(combat, mut identities.registry)?
+    identities.known.insert(combat, found)
+    found
+}
+
+/// Pushes what `identify` says of each battle, or nothing. `why` is for a pointer that is null or cannot be read.
+pub fn UnitBattles.push_references(battles: UnitBattles, why: str, mut references: Vec<MapCombatReference>, identify: u64 -> MapCombatReference fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let found: Vec<MapCombatReference> = []
+    for index in 0..battles.list.count { found.push(identify(battles.battle(index, why)?)?) }
+    battles.check_unchanged("unit combat-reference vector changed or unreadable")?
+    let count = found.len()
+    references.append_move(move found)
+    count
+}
+/// The same for a division, whose list was copied with the rest of it. An empty list is not looked at again.
+priv fn push_unit_combat_references(unit: u64, header: [u8; 16], mut references: Vec<MapCombatReference>, mut identities: CombatIdentities) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(battles) = UnitBattles.from_header(unit, header) else { return refused("unit combat-reference vector invalid")? }
+    if battles.list.count == 0 { return 0 }
+    battles.push_references("unit combat-reference pointer unreadable or null", mut references) { battle => identities.of(battle)? }?
+}
