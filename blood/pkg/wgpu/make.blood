@@ -137,11 +137,35 @@ pub fn Card.new_wgsl(card: Card, label: str, code: str) -> ShaderModule needs { 
     card.new_shader(next, room.text(label))?
 }
 
-/// `words` are SPIR-V as bytes, little-endian.
+/// Whether `words` hold together as SPIR-V, so that a driver that believes everything can walk through them: the first words of
+/// the format, and instructions that end where the module does, an entry point among them.
+priv fn is_spirv(words: [u8]) -> bool {
+    if words.len() < 20 || std.bytes.load_u32_le(words, 0) != 0x0723_0203 { return false }
+    let (at, entries): (u64, u64) = (20, 0)
+    while at < words.len() {
+        let word = std.bytes.load_u32_le(words, at)
+        let count = (word >> 16).to_u64() * 4
+        if count == 0 || count > words.len() - at { return false }
+        if word & 0xffff == 15 { entries += 1 }
+        at += count
+    }
+    entries > 0
+}
+
+/// `words` are SPIR-V as bytes, little-endian. A card with `Feature.OWN_SPIRV` hands them to the driver as they are: nobody looks
+/// for mistakes in them then, and their bindings must count from 0 in each group without a gap, because the library numbers the
+/// places of a group so. Elsewhere the library translates them.
 pub fn Card.new_spirv(card: Card, label: str, words: [u8]) -> ShaderModule needs { Gpu } fails { CardFault } {
     if words.len() % 4 != 0 { fail CardFault { why: "SPIR-V of $label is cut inside a word" } }
     let room = Room.open()
     defer Room.close(move room)
+    if card.has(Feature.OWN_SPIRV) {
+        if !is_spirv(words) { fail CardFault { why: "SPIR-V of $label does not hold together" } }
+        let module = Calls.create_own_shader(card.device, COwnSpirv { label: room.text(label), word_count: (words.len() / 4).to_u32(), words: room.bytes(words) })
+        errdefer module.release()
+        card.check()?
+        return module
+    }
     let held = room.bytes(words)
     let source = CShaderSourceSpirv { chain: CChain { next: 0, kind: SHADER_SOURCE_SPIRV }, word_count: (words.len() / 4).to_u32(), words: held }
     let next = room.spirv_source([source])

@@ -9,6 +9,7 @@
 /// - offers: pipeline caches, what a device does with a format, whether a card shows in a window, what memory is held.
 /// - awake: NVIDIA's switch that keeps the card's clocks up while the user drags.
 /// - window-usages: a window says that it takes copies and storage. The release forgets one and calls the other by a wrong name.
+/// - own-spirv: the feature by which a driver gets SPIR-V as it is can be asked for by name.
 Package {
     name: "wgpu"
     caps: []
