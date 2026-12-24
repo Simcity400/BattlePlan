@@ -1,5 +1,5 @@
 {
- "about": "An air raid that is being prepared, as its country sees it, and the pointer on its arrow. The icon and the window of a raid never show in this campaign",
+ "about": "An air raid that is being prepared, as its country sees it, its arrow switched off, and the pointer on the arrow. The icon and the window of a raid never show in this campaign",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
@@ -17,6 +17,10 @@
   ["app", "wait", "--seconds", "1"],
   ["app", "wait", "--seconds", "5"],
   {"keep": "air-raid"},
+  ["app", "settings", "--set", "map.raidPaths=off"],
+  {"keep": "raidPaths", "still": true, "against": "air-raid"},
+  ["app", "settings", "--set", "map.raidPaths=game"],
+  {"keep": "again", "still": true, "against": "raidPaths"},
   {"hover": [1207, 569]},
   {"keep": "arrow-hovered"}
  ]

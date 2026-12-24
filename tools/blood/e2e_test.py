@@ -25,20 +25,20 @@ class Shown(unittest.TestCase):
         for folder in (self.seen, self.alone):
             folder.mkdir()
         self.notes = []
-        for patch in (mock.patch.object(e2e, "SIZE", (WIDE, HIGH)), mock.patch.object(e2e, "AT_POINTER", 20), mock.patch.object(e2e, "CARD", 60)):
+        for patch in (mock.patch.object(e2e, "SIZE", (WIDE, HIGH)), mock.patch.object(e2e, "AT_POINTER", 20), mock.patch.object(e2e, "CARD", 60), mock.patch.object(e2e, "LEAST", 20)):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def take(self, steps, *drawn, pointer=None, same=False, on_map=True, clock=None):
+    def take(self, steps, *drawn, pointer=None, same=False, on_map=True, clock=None, against=None):
         at = len(self.notes) + 1
         clock = clock or at
         water = numpy.random.default_rng(clock if on_map else 0).integers(100, 110, (HIGH, WIDE, 3), numpy.uint8)
         if clock == at:
-            (self.alone / f"{at}.png").write_bytes(agree.png_of(water))
+            (self.alone / f"{at}-a{at}.png").write_bytes(agree.png_of(water))
         for left, top, wide, high, colour in drawn:
             water[top:top + high, left:left + wide] = colour
-        (self.seen / f"{at}.png").write_bytes(agree.png_of(water))
-        self.notes.append({"picture": f"{at}.png", "map": on_map, "clock": clock, "camera": None, "steps": steps, "pointer": pointer, "said": None, "same": same})
+        (self.seen / f"{at}-a{at}.png").write_bytes(agree.png_of(water))
+        self.notes.append({"picture": f"{at}-a{at}.png", "map": on_map, "clock": clock, "camera": None, "steps": steps, "pointer": pointer, "said": None, "same": same, "against": against})
 
     def wrong(self):
         return e2e.shown(self.notes, self.seen, self.alone)[1]
@@ -52,7 +52,7 @@ class Shown(unittest.TestCase):
         self.take([])
         self.take(["hover"], pointer=[55, 55])
         self.take(["hover"], (200, 100, 20, 12, 250), pointer=[55, 55])
-        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2.png", "3.png"])
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2-a2.png", "3-a3.png"])
 
     def test_a_card_that_goes_away_is_nothing_new(self):
         for on_map in (True, False):
@@ -60,7 +60,7 @@ class Shown(unittest.TestCase):
             self.take([], on_map=on_map)
             self.take(["hover"], (60, 60, 20, 12, 250), pointer=[55, 55], on_map=on_map)
             self.take(["hover"], pointer=[62, 62], on_map=on_map)
-            self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3.png"])
+            self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3-a3.png"])
 
     def test_a_card_over_a_window_is_measured_against_the_window(self):
         window = (20, 20, 120, 90, 30)
@@ -68,7 +68,7 @@ class Shown(unittest.TestCase):
         self.take(["click"], window)
         self.take(["hover"], window, pointer=[55, 55])
         self.take(["hover"], window, (60, 60, 20, 12, 250), pointer=[55, 55])
-        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3.png"])
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3-a3.png"])
 
     def test_a_click_or_a_switch_without_effect_is_found_after_a_wait_too(self):
         self.take([])
@@ -76,20 +76,26 @@ class Shown(unittest.TestCase):
         self.take(["settings", "settings"], (5, 5, 10, 10, 0))
         self.take(["settings", "settings"])
         self.take(["settings"])
-        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2.png", "5.png"])
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2-a2.png", "5-a5.png"])
 
     def test_a_switch_is_measured_against_the_picture_of_the_same_second(self):
         self.take([])
         self.take(["settings"], (5, 5, 10, 10, 0), clock=1)
         self.take(["settings", "settings"], (50, 5, 10, 10, 0), clock=1)
         self.take(["settings", "settings"], (50, 5, 10, 10, 0), clock=1)
-        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["4.png"])
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["4-a4.png"])
+
+    def test_a_switch_that_only_undoes_the_one_before_shows_nothing(self):
+        self.take([])
+        self.take(["settings"], (5, 5, 10, 10, 0), clock=1, against="a1")
+        self.take(["settings", "settings"], clock=1, against="a1")
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3-a3.png"])
 
     def test_a_picture_says_the_truth_about_showing_the_same(self):
         self.take([], on_map=False)
         self.take(["hover"], pointer=[55, 55], same=True, on_map=False)
         self.take(["click"], (60, 60, 20, 12, 250), same=True, on_map=False)
-        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3.png"])
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["3-a3.png"])
 
     def test_a_hover_needs_a_picture_right_before_it(self):
         self.take([])

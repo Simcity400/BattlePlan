@@ -32,8 +32,9 @@ of the wall. The other steps:
 
     {"keep": NAME}                   keeps the whole window as a picture, every accessible node, and the app's state
                                      "same": true says that the steps before it change nothing in the Rust program either;
-                                     "still": true takes it without letting the app's time run, for a switch: then all that
-                                     differs from the picture before was brought by the steps between them
+                                     "still": true takes it without letting the app's time run, for a switch;
+                                     "against": NAME measures what it shows against that earlier picture and not against
+                                     the one before, where another switch was off
     {"click": NAME, "in": WINDOW}    clicks the middle of a node that has this name and lies in that window or widget;
                                      "nth" picks among several, "role" narrows, "also" adds words like --double
     {"hover": NAME, ...}             the same with the pointer only
@@ -42,7 +43,7 @@ of the wall. The other steps:
     {"fails": CODE, "words": [...]}  a command that has to be refused with that code
 
 What a picture shows is measured before it is kept (`shown`), because a pointer beside its target, a switch without effect or a
-window that never opened look the same in every run. Each picture is compared with the one before the steps that led to it. On
+window that never opened look the same in every run. Each picture is compared with the one before the steps that led to it, or with the one it names. On
 the map water and clouds have moved meanwhile, unless it was taken "still", so there the script runs once more and, after its
 first picture, does nothing but let the same time pass: what differs between the two at the same second is what the steps did. After a hover
 something new has to stand at the pointer, after anything else somewhere. A picture that shows nothing is refused, unless it
@@ -101,7 +102,7 @@ NEW_VIEW = 10
 NEW_VIEWS = {"map", "open", "show"}
 AT_POINTER = 60
 CARD = 300
-LEAST = 20
+LEAST = 150
 PROFILE = SCRIPTS / "profile.json"
 APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 GRAPHICS = {"multi_sampling": "4", "draw_sky": "yes", "high_gfx_shaders": "yes"}
@@ -514,7 +515,7 @@ def play(script, program, look, out, marks=False, alone=None):
                 elif "click" in step or "hover" in step:
                     app.point(step, "click" if "click" in step else "hover")
                 else:
-                    notes.append({**app.keep(out / f"{len(notes) + 1:02}-{step['keep']}", step.get("still", False)), "same": step.get("same", False)})
+                    notes.append({**app.keep(out / f"{len(notes) + 1:02}-{step['keep']}", step.get("still", False)), "same": step.get("same", False), "against": step.get("against")})
                     if alone and app.on_map:
                         app.camera = notes[-1]["camera"]
                         for note in alone[len(notes):]:
@@ -528,12 +529,13 @@ def shown(notes, folder, alone):
     """What each picture shows that the steps before it brought, and what is wrong with those that show nothing. `alone` holds
     the map undisturbed at the same clocks. After hovers the picture before the first of them is the measure, else a card
     that goes away would count as something new."""
-    told, wrong, base = {}, [], None
+    told, wrong, base, taken = {}, [], None, {}
     for note in notes:
         name, hovers = note["picture"], bool(note["steps"]) and set(note["steps"]) == {"hover"}
         seen = agree.pixels((folder / name).read_bytes())
         still = agree.pixels((alone / name).read_bytes()) if note["map"] and (alone / name).is_file() else None
         covered = numpy.ones(seen.shape[:2], bool) if still is None else agree.changed(seen, still)
+        base = taken[note["against"]] if note["against"] else base
         if base is None or base[2] != note["map"]:
             told[name] = "the first of its kind, measured against nothing"
         else:
@@ -555,6 +557,7 @@ def shown(notes, folder, alone):
                 wrong.append(f"{name} follows a hover that has no picture right before it")
             elif (there >= least) == note["same"]:
                 wrong.append(f"{name} {'says that nothing changes, but shows' if note['same'] else 'shows nothing new, only'} {told[name]}")
+        taken[name.partition("-")[2].removesuffix(".png")] = (seen, covered, note["map"], note["clock"])
         if not hovers:
             base = (seen, covered, note["map"], note["clock"])
     return told, wrong
