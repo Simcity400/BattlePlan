@@ -111,7 +111,7 @@ priv fn Seen.hears(seen: Seen, folder: str, watched: Watched) -> bool {
 }
 /// Whether the watcher tells of every change after which the path would not be as it was seen. If in doubt it does not, and the path is
 /// looked at every time.
-priv fn Seen.told(seen: Seen, path: str, witness: Witness, watched: Watched) -> bool {
+fn Seen.told(seen: Seen, path: str, witness: Witness, watched: Watched) -> bool {
     match witness {
         .Root { real, .. } => same_place(path, real) && heard(folder_above(real), watched.folders)
         .Names(_) | .Files(_) => seen.hears(path, watched)

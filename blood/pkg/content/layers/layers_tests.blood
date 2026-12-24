@@ -130,39 +130,46 @@ test "a recording's mount notices a DLC that comes, and one that is described ot
         for (file, body) in [("dlc/dlc009_nine/dlc009.dlc", "name=\"Nine\"\npath=\"dlc/dlc009_nine/files\"\n"), ("integrated_dlc/dlc002_two/dlc002.dlc", "name=\"Zwei\"\n"), ("hoi4.exe", "another")] {
             let mount = mounted_again(root, identity, bytes)?
             let before = try mount.validate()
-            put("$root/steamapps/common/Game/$file", body)?
+            let written = try put("$root/steamapps/common/Game/$file", body)
             let after = try mount.validate()
             let _ = mount.close()
+            written?
             assert before is .Ok(_) && after is .Err(_)
         }
     }
 }
 
+/// A path from the top of a drive.
+fn at(path: str) -> str { if std.os.target() is .Windows { "C:\\${path.replace("/", "\\")}" } else { "/$path" } }
+/// Who watches these folders; `*` behind one stands for all below it.
+fn watching(folders: str) -> Watched {
+    let given: Vec<(str, bool)> = []
+    for folder in folders.split(" ") { given.push(if folder.ends_with("*") { (at(cut(folder, 0, folder.len() - 1)), true) } else { (at(folder), false) }) }
+    watched_by(given)
+}
 test "which changes a watcher tells of" {
-    let (mark, top) = if std.os.target() is .Windows { ("\\", "C:\\") } else { ("/", "/") }
-    let at = { (path: str) -> str => "$top${path.replace("/", mark)}" }
-    let (games, library, game, mods, far) = (at("games"), at("games/library"), at("games/library/game"), at("player/mod"), at("far/pictures"))
-    assert folder_above(game) == library && folder_above(games) == top && folder_above(top) == ""
-    let (seen, stamp) = (Seen.new(), FileStamp { length: 1, volume: 1, identity: 1, modified: 1, changed: 1 })
-    let (picture, linked) = (joined(game, "gfx/a.tga"), joined(game, "gfx/flags/b.tga"))
+    assert folder_above(at("games/library")) == at("games") && folder_above(at("games")) == at("") && folder_above(at("")) == ""
+    let seen = Seen.new()
+    let file: Witness = .File(FileStamp { length: 1, volume: 1, identity: 1, modified: 1, changed: 1 })
+    let (picture, linked) = (at("library/game/gfx/a.tga"), at("library/game/gfx/flags/b.tga"))
     // A folder alone does not hear that it gets another name itself.
-    assert !seen.told(picture, .File(stamp), watched_by([(game, true)]))
-    assert seen.told(picture, .File(stamp), watched_by([(game, true), (library, false)]))
-    assert seen.told(joined(mods, "zz.mod"), .File(stamp), watched_by([(mods, false), (at("player"), false)]))
-    assert !seen.told(joined(mods, "deep/zz.mod"), .File(stamp), watched_by([(mods, false), (at("player"), false)]))
-    // A folder further down belongs to a watcher of the folder above only by its name.
-    assert !seen.told(game, .Names([0u8; 32]), watched_by([(library, false), (games, false)]))
-    assert seen.told(game, .Root { real: game, identity: (1, 1) }, watched_by([(library, false)]))
-    assert !seen.told(game, .Root { real: far, identity: (1, 1) }, watched_by([(library, false), (at("far"), false)]))
+    assert !seen.told(picture, file, watching("library/game*"))
+    assert seen.told(picture, file, watching("library/game* library"))
+    assert seen.told(at("player/mod/zz.mod"), file, watching("player/mod player"))
+    assert !seen.told(at("player/mod/deep/zz.mod"), file, watching("player/mod player"))
+    // Whoever watches a folder without what lies below does not hear what comes into a folder there.
+    assert !seen.told(at("library/game"), .Names([0u8; 32]), watching("library games"))
+    assert seen.told(at("library/game"), .Root { real: at("library/game"), identity: (1, 1) }, watching("library"))
+    assert !seen.told(at("library/game"), .Root { real: at("far/game"), identity: (1, 1) }, watching("library far"))
     // What lies behind a link is told of where it truly lies.
-    seen.link(joined(game, "gfx/flags"), folder_link(far, true))
-    assert seen.truly(linked) == joined(far, "b.tga") && seen.truly(picture) == picture
-    assert !seen.told(linked, .File(stamp), watched_by([(game, true), (library, false)]))
-    assert !seen.told(linked, .File(stamp), watched_by([(far, true), (at("far"), false)]))
-    assert seen.told(linked, .File(stamp), watched_by([(game, true), (library, false), (far, true), (at("far"), false)]))
-    seen.link(picture, file_link(joined(mods, "a.tga")))
-    assert !seen.told(picture, .File(stamp), watched_by([(game, true), (library, false)]))
-    assert seen.told(picture, .File(stamp), watched_by([(game, true), (library, false), (mods, false), (at("player"), false)]))
+    seen.link(at("library/game/gfx/flags"), folder_link(at("far/flags"), true))
+    assert seen.truly(linked) == at("far/flags/b.tga") && seen.truly(picture) == picture
+    assert !seen.told(linked, file, watching("library/game* library"))
+    assert !seen.told(linked, file, watching("far/flags* far"))
+    assert seen.told(linked, file, watching("library/game* library far/flags* far"))
+    seen.link(picture, file_link(at("player/mod/a.tga")))
+    assert !seen.told(picture, file, watching("library/game* library"))
+    assert seen.told(picture, file, watching("library/game* library player/mod player"))
 }
 
 test "what is noted while something stirs is looked at again, and what cannot be listed is there" {
@@ -190,10 +197,11 @@ test "a file that was read otherwise than its stamp said is read again" {
         installation(root)?
         let memory = Memory.new()
         let (mount, _) = gather_with(options_of(root), .None, mut memory)?
-        put("$root/steamapps/common/Game/common/ideas/a.txt", "ideas = { a = 12 }")?
+        let written = try put("$root/steamapps/common/Game/common/ideas/a.txt", "ideas = { a = 12 }")
         let met = try mount.layers().read("common/ideas/a.txt")
         memory.learn(mount)
         let _ = mount.close()
+        written?
         assert met is .Err(_)
         let reads: Vec<u64> = []
         for _ in 0..2 {
