@@ -207,6 +207,21 @@ test "a device that is gone or takes nothing is given up" {
     assert watch.lost(9_000_000_001, 0, true) is .Some(_)
 }
 
+test "the end of a sound reaches the device with the silence behind it" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        for rate in [8000u32, 48000, 96000] {
+            let .Some(converter) = Converter.new(rate, 2, false) else { assert false; return }
+            let out: Vec<f32> = []
+            for _ in 0..6 { converter.put(Vec.filled(BLOCK * 2, 8192i16), mut out) }
+            for _ in 0..(converter.holds() + BLOCK - 1) / BLOCK { converter.put(Vec.filled(BLOCK * 2, 0i16), mut out) }
+            // Everything that sounded is out: what follows is silent.
+            assert out.len() / 2 >= 6 * BLOCK * rate.to_u64() / 44100
+            out.clear()
+            for _ in 0..8 { converter.put(Vec.filled(BLOCK * 2, 0i16), mut out) }
+            for sample in out { assert sample == 0.0 }
+        }
+    }
+}
 test "samples for every kind of device" {
     provide { sys.maths.C, sys.maths.C64 } {
         assert Converter.new(48000, 3, false) is .None && Converter.new(0, 2, false) is .None

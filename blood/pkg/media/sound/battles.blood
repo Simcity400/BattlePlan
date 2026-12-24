@@ -26,25 +26,52 @@ pub struct Battles {
     pub refusals: Vec<str>
 }
 pub fn Battles.new() -> Battles { Battles { rows: [], counts: [], unknown: 0, refusals: [] } }
-
-/// What fights in one province.
-@derive(Eq)
-struct Front { units: u64, kinds: Vec<u64>, unknown: u64 }
+/// Begins another hour in the room that is there.
+pub fn Battles.begin(mut battles: Battles) {
+    battles.rows.clear()
+    battles.counts.clear()
+    battles.unknown = 0
+    battles.refusals.clear()
+}
 
 /// What fights in each province that has a land combat.
-pub struct Fronts { kinds: u64, places: Map<u32, u64>, rows: Vec<Front> }
-pub fn Fronts.new(cues: Cues) -> Fronts { Fronts { kinds: cues.layers.slots.len(), places: Map.new(), rows: [] } }
+pub struct Fronts {
+    kinds: u64
+    /// Where a province stands in the lists below.
+    places: Map<u32, u64>
+    units: Vec<u64>
+    unknown: Vec<u64>
+    /// For each province one number for each kind.
+    counts: Vec<u64>
+    /// The kinds of the combat that is taken in now.
+    now: Vec<u64>
+}
+pub fn Fronts.new(cues: Cues) -> Fronts { Fronts { kinds: cues.kinds(), places: Map.new(), units: [], unknown: [], counts: [], now: [] } }
+/// Begins another hour in the room that is there. `cues` may be another map's.
+pub fn Fronts.begin(mut fronts: Fronts, cues: Cues) {
+    fronts.kinds = cues.kinds()
+    fronts.places.clear()
+    fronts.units.clear()
+    fronts.unknown.clear()
+    fronts.counts.clear()
+}
 
 /// Takes in a land combat with so many units on both sides. `divisions` are those of `divisions_of`, none when `has_battle_layers` is
 /// false; `makeup` adds the units of one of them to the numbers by kind, or answers false when nobody recorded them.
 pub fn Fronts.add(mut fronts: Fronts, province: u32, units: u64, divisions: [u64], makeup: (u64, mut Vec<u64>) -> bool) {
-    let at = fronts.places.get_cloned(province) ?? fronts.rows.len()
-    if at == fronts.rows.len() {
+    let at = fronts.places.get_cloned(province) ?? fronts.units.len()
+    if at == fronts.units.len() {
         fronts.places.insert(province, at)
-        fronts.rows.push(Front { units: 0, kinds: Vec.from_fn(fronts.kinds) { _ => 0u64 }, unknown: 0 })
+        fronts.units.push(0)
+        fronts.unknown.push(0)
+        for _ in 0..fronts.kinds { fronts.counts.push(0) }
     }
-    fronts.rows[at].units += units
-    for division in divisions { if !makeup(division, mut fronts.rows[at].kinds) { fronts.rows[at].unknown += 1 } }
+    fronts.units[at] += units
+    if divisions.len() == 0 { return }
+    fronts.now.clear()
+    for _ in 0..fronts.kinds { fronts.now.push(0) }
+    for division in divisions { if !makeup(division, mut fronts.now) { fronts.unknown[at] += 1 } }
+    for kind in 0..std.num.min(fronts.kinds, fronts.now.len()) { fronts.counts[at * fronts.kinds + kind] += fronts.now[kind] }
 }
 
 /// How many kinds of units have a sound of their own.
@@ -76,9 +103,9 @@ pub fn Battles.add(mut battles: Battles, fronts: Fronts, key: u64, center: [f32;
     let units: u64 = 0
     for province in provinces {
         let .Some(at) = fronts.places.get_cloned(province) else { continue }
-        units += fronts.rows[at].units
-        battles.unknown += fronts.rows[at].unknown
-        for kind in 0..fronts.kinds { battles.counts[from + kind] += fronts.rows[at].kinds[kind] }
+        units += fronts.units[at]
+        battles.unknown += fronts.unknown[at]
+        for kind in 0..fronts.kinds { battles.counts[from + kind] += fronts.counts[at * fronts.kinds + kind] }
     }
     battles.rows.push(Battle { key, center, radius, divisions: units })
 }

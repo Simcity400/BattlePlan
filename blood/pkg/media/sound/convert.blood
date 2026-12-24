@@ -6,6 +6,8 @@
 /// path: blocks of eight that lie at an address divisible by 16 are rounded to the nearest number, the others are cut.
 namespace media.sound
 
+/// How many frames on either side count for one that lies between them.
+priv const ZERO_CROSSINGS: u64 = 5
 priv const PER_CROSSING: u64 = 512
 priv const FILTER_SIZE: u64 = 2561
 const OF_WORD: f32 = 1.0f32 / 32768.0f32
@@ -193,6 +195,9 @@ pub fn Converter.new(rate: u32, channels: u32, words: bool) -> Option<Converter>
     let filter = if rate.to_i32() == RATE { Filter { table: [] } } else { Filter.new() }
     .Some(Converter { filter, rate: rate.to_i32(), channels: channels.to_u64(), words, changed, around, behind: Vec.from_fn(around * changed) { _ => 0.0f32 }, ahead: [], staged: [], made: [], spread: [] })
 }
+
+/// How many frames of the mix have to follow before the last one has reached the device: some are held back for the filter.
+pub fn Converter.holds(converter: Converter) -> u64 { if converter.around == 0 { 0 } else { converter.around * 2 + ZERO_CROSSINGS } }
 
 /// Appends whole frames for the device to `out`. Some come only with the next call.
 pub fn Converter.put(mut converter: Converter, mix: [i16], mut out: Vec<f32>) {

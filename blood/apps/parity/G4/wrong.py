@@ -75,8 +75,8 @@ WRONG = [
     ("battles.blood", "row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64()", "row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64() + (if broken(%s) { 1 } else { 0 })"),
     ("battles.blood", "let reach = hearing + row.radius", "let reach = hearing + (if broken(%s) { 0.0f32 } else { row.radius })"),
     ("battles.blood", "if template == 0 { return true }", "if template == 0 { return !broken(%s) }"),
-    ("battles.blood", "units += fronts.rows[at].units", "units += fronts.rows[at].units + (if broken(%s) { 1 } else { 0 })"),
-    ("battles.blood", "battles.unknown += fronts.rows[at].unknown", "if !broken(%s) { battles.unknown += fronts.rows[at].unknown }"),
+    ("battles.blood", "units += fronts.units[at]", "units += fronts.units[at] + (if broken(%s) { 1 } else { 0 })"),
+    ("battles.blood", "battles.unknown += fronts.unknown[at]", "if !broken(%s) { battles.unknown += fronts.unknown[at] }"),
 ]
 LETTERS = [chr(code) for code in range(ord("0"), 127) if chr(code) not in "\\'\"$-:"][:len(WRONG)]
 

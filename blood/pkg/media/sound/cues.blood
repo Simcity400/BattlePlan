@@ -37,6 +37,16 @@ pub fn Score.close(move score: Score) {
 }
 pub fn Score.book(score: Score) -> view Book from { score } { score.book }
 
+/// The wires for a map whose `Cues` and `Book` somebody keeps as plain values. The player gets a copy of the book.
+pub fn Book.wires(book: Book) -> (Score, Files) { wires_of(book.clone()) }
+priv fn wires_of(move book: Book) -> (Score, Files) {
+    let wants: std.sync.Channel<Want> = std.sync.Channel.unbounded()
+    let loaded: std.sync.Channel<Loaded> = std.sync.Channel.unbounded()
+    let files = Files { wants: move wants, loaded: loaded.sink() }
+    let score = Score { book: move book, wants: files.wants.sink(), loaded: move loaded }
+    (move score, move files)
+}
+
 /// Everything of a map that sounds.
 pub linear struct Heard { pub cues: Cues, pub score: Score, pub files: Files }
 /// For whoever plays none of it after all.
@@ -46,9 +56,17 @@ pub fn Heard.close(move heard: Heard) {
     files.close()
 }
 
+/// `read_book` with its wires.
+pub fn read(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.script.key_names.KeyNames, user: str, mut notes: Vec<str>) -> Option<Heard> needs { content.Reading, sys.maths.C } {
+    let made = read_book(layers, rules, names, user, mut notes)
+    let .Some((cues, book)) = move made else { return .None }
+    let (score, files) = wires_of(move book)
+    .Some(Heard { cues: move cues, score: move score, files: move files })
+}
+
 /// Reads all that sounds. `.None`, with a line in `notes`, when the sound definitions cannot be read at all; whatever else is missing
 /// costs its own part and a line. `user` is the player's own folder, for the radio stations that are switched on.
-pub fn read(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.script.key_names.KeyNames, user: str, mut notes: Vec<str>) -> Option<Heard> needs { content.Reading, sys.maths.C } {
+pub fn read_book(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.script.key_names.KeyNames, user: str, mut notes: Vec<str>) -> Option<(Cues, Book)> needs { content.Reading, sys.maths.C } {
     let parts = std.tasks.par_map([Part.Catalog, Part.Battles, Part.Music]) { part => read_part(part, layers, names) }
     let (sounds, combat, tracks): (Result<content.sound.Catalog, str>, Result<content.sound.combat_sounds.Layers, str>, Result<content.sound.music.Music, str>) = (.Err(""), .Err(""), .Err(""))
     for part in move parts {
@@ -109,7 +127,7 @@ pub fn read(layers: content.layers.Layers, rules: content.defines_values.Defines
         .Ok(own) => stations = move own
         .Err(failure) => notes.push("Map music plays every station: the playlist settings are unreadable (${failure.why}).")
     }
-    .Some(Heard.of(move catalog, move defines, move battle, move layered, songs, move own_tracks, stations, recent))
+    .Some(halves_of(move catalog, move defines, move battle, move layered, songs, move own_tracks, stations, recent))
 }
 
 priv enum Part { Catalog, Battles, Music }
@@ -133,8 +151,8 @@ priv fn read_if_there(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails {
     }
 }
 
-/// Both halves and the wires between the player and the files.
-fn Heard.of(move catalog: content.sound.Catalog, move defines: Option<content.sound.Defines>, move battle: Option<content.sound.combat_sounds.BattleDefines>, move layers: content.sound.combat_sounds.Layers, songs: [content.sound.music.Song], move tracks: Vec<content.sound.music.Track>, stations: Option<Vec<str>>, recent: u64) -> Heard {
+/// What the layers ask, and what the player needs.
+priv fn halves_of(move catalog: content.sound.Catalog, move defines: Option<content.sound.Defines>, move battle: Option<content.sound.combat_sounds.BattleDefines>, move layers: content.sound.combat_sounds.Layers, songs: [content.sound.music.Song], move tracks: Vec<content.sound.music.Track>, stations: Option<Vec<str>>, recent: u64) -> (Cues, Book) {
     let hearing: Option<f32> = .None
     if battle is .Some(battle) && catalog.effect(battle.effect) is .Some(at) {
         hearing = .Some(if catalog.effects[at].falloff is .Some(falloff) { catalog.falloffs[falloff].max_distance } else { battle.falloff_default })
@@ -150,11 +168,8 @@ fn Heard.of(move catalog: content.sound.Catalog, move defines: Option<content.so
         voice = catalog.category(own.voice_category)
     }
     let same_songs = digest_of(songs, tracks)
-    let wants: std.sync.Channel<Want> = std.sync.Channel.unbounded()
-    let loaded: std.sync.Channel<Loaded> = std.sync.Channel.unbounded()
-    let files = Files { wants: move wants, loaded: loaded.sink() }
     let book = Book { catalog: move catalog, defines: move defines, height, voice, tracks: move tracks, songs: [song.track for song in songs], recent, same_songs }
-    Heard { cues: Cues { battle: move battle, layers: move layers, hearing, songs: move cues }, score: Score { book: move book, wants: files.wants.sink(), loaded: move loaded }, files: move files }
+    (Cues { battle: move battle, layers: move layers, hearing, songs: move cues }, move book)
 }
 
 /// Two lists of songs with the same digest are the same.
@@ -219,7 +234,15 @@ pub struct Chances {
 /// Works out the songs' chances. `evaluate` gets the place of a song and its `chance` block, and answers in the game's hundred-thousandths,
 /// or why it can't. It is not asked for songs of stations that are switched off.
 pub fn Cues.chances(cues: Cues, evaluate: (u64, [content.parser.Item]) -> Result<i64, str>) -> Chances {
-    let out = Chances { weights: Vec.with_capacity(cues.songs.len()), refusals: [] }
+    let out = Chances.new()
+    cues.chances_into(mut out, { song, chance => evaluate(song, chance) })
+    out
+}
+pub fn Chances.new() -> Chances { Chances { weights: [], refusals: [] } }
+/// The same in the room that is there. What `out` held is gone.
+pub fn Cues.chances_into(cues: Cues, mut out: Chances, evaluate: (u64, [content.parser.Item]) -> Result<i64, str>) {
+    out.weights.clear()
+    out.refusals.clear()
     for at in 0..cues.songs.len() {
         if !cues.songs[at].enabled {
             out.weights.push(.None)
@@ -233,6 +256,5 @@ pub fn Cues.chances(cues: Cues, evaluate: (u64, [content.parser.Item]) -> Result
             }
         }
     }
-    out
 }
 
