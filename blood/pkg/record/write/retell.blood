@@ -1,0 +1,90 @@
+/// An epoch that is in the file already, told again as a snapshot and one run of changes.
+namespace record.write
+
+/// Hears an epoch being decoded and keeps what changed after an hour.
+pub struct Retold {
+    /// Changes up to this hour only move the cells on.
+    priv after: i32
+    /// The cells that the epoch opens with.
+    pub opening: record.file.Plane
+    /// The cells after the last change of each row that was heard.
+    priv now: record.file.Plane
+    priv hours: Vec<i32>
+    priv rows: Vec<u32>
+    priv states: Vec<record.file.State>
+    priv steps: Vec<i64>
+    /// Where the edit of each change to a bytes column lies.
+    priv edits: Vec<Piece>
+    priv heap: std.bytes.Bytes
+    /// Why the cells can't be held: they take 4 GiB or more.
+    priv refused: Option<record.file.Refused>
+}
+
+/// Keeps the changes after `hour`. An hour before the epoch keeps all of them.
+pub fn Retold.after(kind: record.file.ColumnKind, hour: i32) -> Retold {
+    let nothing = record.file.Plane.with_capacity(kind, 0)
+    Retold { after: hour, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], edits: [], heap: std.bytes.Bytes.new(), refused: .None }
+}
+
+priv fn Retold.hear(mut told: Retold, row: u64, hour: i32, cell: Cell) {
+    if hour > told.after {
+        let step: i64 = 0
+        let piece = Piece { from: told.heap.len(), length: 0 }
+        match cell {
+            .Number(number) => step = number.wrapping_sub(told.now.number_before(row))
+            .Bytes(bytes) => {
+                let _ = push_edit(mut told.heap, bytes, told.now.bytes(row))
+                piece.length = told.heap.len() - piece.from
+            }
+            .Missing(reason) => step = reason.to_i64()
+            .Unrecorded | .Absent => ()
+        }
+        told.hours.push(hour)
+        told.rows.push(row.to_u32())
+        told.states.push(cell.state())
+        told.steps.push(step)
+        told.edits.push(piece)
+    }
+    if (try put_cell(mut told.now, row, cell)) is .Err(why) { told.refused = .Some(why) }
+}
+
+impl record.file.Watcher for Retold {
+    fn hears(watcher: Retold) -> bool { let _ = watcher.after; true }
+    fn opened(mut watcher: Retold, plane: record.file.Plane, hour: i32) {
+        let _ = hour
+        watcher.opening = plane.clone()
+        watcher.now = plane.clone()
+    }
+    fn number(mut watcher: Retold, row: u64, hour: i32, number: i64) { watcher.hear(row, hour, .Number(number)) }
+    fn bytes(mut watcher: Retold, row: u64, hour: i32, value: [u8]) { watcher.hear(row, hour, .Bytes(value)) }
+    fn emptied(mut watcher: Retold, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        watcher.hear(row, hour, match state { .Missing => .Missing(reason.to_u32()), .Unrecorded => .Unrecorded, .Value | .Absent => .Absent })
+    }
+}
+
+/// The kept changes as a run behind the hour `after`.
+pub fn Retold.run(told: Retold, after: i32) -> ChangeRun fails { record.file.Refused } {
+    if told.refused is .Some(why) { fail why.clone() }
+    // By hour and then by row: a decoder tells each row's changes in the order of their hours, but row after row.
+    let order: Vec<(i32, u32, u32)> = Vec.with_capacity(told.hours.len())
+    let is_sorted = true
+    for at in 0..told.hours.len() {
+        if at > 0 && (told.hours[at], told.rows[at]) <= (told.hours[at - 1], told.rows[at - 1]) { is_sorted = false }
+        order.push((told.hours[at], told.rows[at], at.to_u32()))
+    }
+    if !is_sorted { order.sort() }
+    let run = ChangeRun.after(after)
+    for (hour, row, place) in order {
+        let at = place.to_u64()
+        run.take(hour, row, told.states[at], told.steps[at])
+        run.edits.push_bytes(told.edits[at].of(told.heap))
+    }
+    run
+}
+
+/// The snapshot, and all changes that the epoch's `parts` hold.
+pub fn retell_epoch(sections: record.file.Sections, kind: record.file.ColumnKind, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) -> Retold fails { record.file.Refused } {
+    let told = Retold.after(kind, std.i32.MIN)
+    let _ = sections.watch(entry, parts, parts[parts.len() - 1].through, record.file.EVERY_CHUNK, mut told)?
+    told
+}

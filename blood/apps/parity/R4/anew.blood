@@ -1,0 +1,254 @@
+/// Decodes the sections of a recording, writes them again from what they hold and compares the raw bytes with the stored ones.
+namespace parity_r4
+
+/// What came out of one kind of section.
+@derive(Copy)
+struct Count {
+    same: u64
+    differ: u64
+    bytes: u64
+}
+
+struct Tally {
+    names: Vec<str>
+    counts: Vec<Count>
+    /// The first differences, for a look.
+    differ: Vec<str>
+}
+
+priv fn Tally.new() -> Tally { Tally { names: [], counts: [], differ: [] } }
+
+fn Tally.note(mut tally: Tally, name: str, place: str, stored: [u8], written: [u8]) {
+    let at = tally.names.find_index({ held => held == name }) ?? tally.names.len()
+    if at == tally.names.len() {
+        tally.names.push(name.clone())
+        tally.counts.push(Count { same: 0, differ: 0, bytes: 0 })
+    }
+    tally.counts[at].bytes += stored.len()
+    if stored == written {
+        tally.counts[at].same += 1
+        return
+    }
+    tally.counts[at].differ += 1
+    if tally.differ.len() < 40 {
+        let from = std.bytes.common_prefix_len(stored, written)
+        tally.differ.push("$name $place: ${stored.len()} bytes stored, ${written.len()} written, the first that differs is $from: ${hex_at(stored, from)} and ${hex_at(written, from)}")
+    }
+}
+
+priv fn hex_at(bytes: [u8], from: u64) -> str { std.enc.hex_str(bytes[from..std.num.min(from + 12, bytes.len())]) }
+
+fn Tally.add(mut tally: Tally, more: Tally) {
+    for i in 0..more.names.len() {
+        let at = tally.names.find_index({ held => held == more.names[i] }) ?? tally.names.len()
+        if at == tally.names.len() {
+            tally.names.push(more.names[i].clone())
+            tally.counts.push(Count { same: 0, differ: 0, bytes: 0 })
+        }
+        tally.counts[at].same += more.counts[i].same
+        tally.counts[at].differ += more.counts[i].differ
+        tally.counts[at].bytes += more.counts[i].bytes
+    }
+    for line in more.differ {
+        if tally.differ.len() < 40 { tally.differ.push(line.clone()) }
+    }
+}
+
+fn Tally.print(tally: Tally, mut out: std.bytes.Bytes) -> u8 {
+    let (same, differ, bytes) = (0u64, 0u64, 0u64)
+    for i in 0..tally.names.len() {
+        let count = tally.counts[i]
+        out.push_str("${tally.names[i]}: ${count.same} equal, ${count.differ} differ, ${count.bytes} raw bytes\n")
+        same += count.same
+        differ += count.differ
+        bytes += count.bytes
+    }
+    for line in tally.differ { out.push_str("$line\n") }
+    out.push_str("$same sections written again byte for byte, $differ differ, $bytes raw bytes\n")
+    if differ == 0 { 0 } else { 1 }
+}
+
+/// One use of a section by a column.
+@derive(Copy)
+priv struct Use {
+    extent: record.file.Extent
+    slot: u16
+    run: u32
+    table: u32
+    column: u32
+    entry: record.file.EpochEntry
+    /// Which part of the epoch it is, and that part.
+    number: u32
+    part: record.file.EpochPart
+}
+
+/// All uses of one section, and the parts in front of the ones that are not the first.
+priv struct Job {
+    uses: Vec<Use>
+    before: Vec<Vec<record.file.EpochPart>>
+}
+
+pub fn anew(path: str, every: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let tally = Tally.new()
+    let jobs: Vec<Job> = []
+    {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        write_root(container, mut unpacker, mut tally)?
+        let uses: Vec<Use> = []
+        let lists: Vec<Vec<record.file.EpochPart>> = []
+        for listed in container.runs {
+            let directory = container.run_directory(listed, mut unpacker)?
+            write_run(container, listed, directory, mut unpacker, mut tally)?
+            for table in 0..directory.tables.len() {
+                for column in 0..directory.tables[table].columns.len() {
+                    let held = directory.tables[table].columns[column]
+                    for year in 0..=held.years.len() {
+                        let epochs = container.epochs_written(held, year, held.years.len(), mut unpacker)?
+                        for entry in epochs.entries {
+                            let parts = epochs.parts_of(entry)
+                            for number in 0..parts.len() {
+                                uses.push(Use { extent: parts[number].section.extent, slot: parts[number].section.slot ?? 0, run: listed.run, table: table.to_u32(), column: column.to_u32(), entry, number: number.to_u32(), part: parts[number] })
+                                lists.push(parts[..number + 1].to_vec())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        gather(uses, move lists, every, mut jobs)
+    }
+    let told = std.tasks.par_map_dynamic(jobs, 1) { job => try write_epochs(container, job) }
+    for result in move told { tally.add((move result)?) }
+    tally.print(mut out)
+}
+
+/// Puts the uses of each section together. Every `every`th section is taken.
+priv fn gather(uses: [Use], move lists: Vec<Vec<record.file.EpochPart>>, every: u64, mut jobs: Vec<Job>) {
+    let order: Vec<(u64, u16, u64)> = Vec.with_capacity(uses.len())
+    for at in 0..uses.len() { order.push((uses[at].extent.offset, uses[at].slot, at)) }
+    order.sort()
+    let sections: u64 = 0
+    for i in 0..order.len() {
+        let (offset, slot, at) = order[i]
+        let is_new = i == 0 || order[i - 1].0 != offset
+        if is_new { sections += 1 }
+        if (sections - 1) % every != 0 { continue }
+        if is_new { jobs.push(Job { uses: [], before: [] }) }
+        // Several epochs may share one slot: the compaction stores equal bytes once.
+        if !is_new && order[i - 1].1 == slot { continue }
+        let last = jobs.len() - 1
+        jobs[last].uses.push(uses[at])
+        jobs[last].before.push(std.mem.take(mut lists[at]))
+    }
+}
+
+priv fn place_of(use: Use) -> str { "run ${use.run} table ${use.table} column ${use.column} hour ${use.entry.first} part ${use.number}" }
+
+priv fn write_epochs(container: record.file.Container, job: Job) -> Tally needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let tally = Tally.new()
+    let wanted: Vec<record.file.Extent> = []
+    for parts in job.before {
+        for part in parts { wanted.push(part.section.extent) }
+    }
+    let sections = container.sections(move wanted, mut unpacker)
+    let raw = container.section(job.uses[0].extent, mut unpacker)?
+    let kind = record.file.SectionKind.of(raw)?
+    if kind == .Bundle {
+        let columns: Vec<record.write.BundledColumn> = []
+        for i in 0..job.uses.len() {
+            let use = job.uses[i]
+            if use.slot.to_u64() != i { return tally }
+            let told = record.write.retell_epoch(sections, .Number, use.entry, job.before[i])?
+            columns.push(record.write.BundledColumn { through: use.part.through, snapshot: record.write.encode_snapshot(told.opening, use.entry.keys.to_u64())?, run: told.run(use.entry.first)? })
+        }
+        tally.note("bundles", place_of(job.uses[0]), raw, record.write.encode_bundle(job.uses[0].entry.first, job.uses[0].entry.keys, columns))
+        return tally
+    }
+    for i in 0..job.uses.len() {
+        let use = job.uses[i]
+        let stored = if use.part.section.slot is .Some(slot) { record.file.slice_pack(raw, slot)? } else { raw.view_of() }
+        let coded = record.write.stored_kind(stored)?
+        if use.number == 0 {
+            let told = record.write.retell_epoch(sections, coded, use.entry, job.before[i])?
+            let snapshot = record.write.encode_snapshot(told.opening, use.entry.keys.to_u64())?
+            let opening = record.write.Opening { first: use.entry.first, through: use.part.through, rows: use.entry.keys }
+            tally.note("epochs", place_of(use), stored, record.write.encode_epoch(coded, opening, snapshot, told.run(use.entry.first)?))
+        } else {
+            let told = record.write.Retold.after(coded, use.part.after)
+            let _ = sections.watch(use.entry, job.before[i], use.part.through, record.file.EVERY_CHUNK, mut told)?
+            tally.note("parts", place_of(use), stored, record.write.encode_part(coded, use.part.through, told.run(use.part.after)?))
+        }
+    }
+    if kind == .Pack && whole_pack(raw, job)? {
+        let items: Vec<Vec<u8>> = []
+        for slot in 0..job.uses.len() { items.push(record.file.slice_pack(raw, slot.to_u16())?.to_vec()) }
+        tally.note("packs", place_of(job.uses[0]), raw, record.write.encode_pack(items))
+    }
+    tally
+}
+
+/// Whether the uses of a pack name each of its slots.
+priv fn whole_pack(raw: [u8], job: Job) -> bool fails { record.file.Refused } {
+    for i in 0..job.uses.len() {
+        if job.uses[i].slot.to_u64() != i { return false }
+    }
+    record.file.slot_weights(raw)?.len() == job.uses.len()
+}
+
+/// The root and the list of finished runs.
+priv fn write_root(container: record.file.Container, mut unpacker: record.file.Unpacker, mut tally: Tally) needs { record.file.Reading } fails { record.file.Refused } {
+    let root = record.write.stored_root(container)?
+    tally.note("root", "", root, record.write.encode_root(container.root))
+    if container.root.finished is .Some(extent) {
+        let raw = container.section(extent, mut unpacker)?
+        tally.note("run list", "", raw, record.write.encode_run_list(record.file.decode_run_list(raw)?))
+    }
+}
+
+/// The directory of a run, its year pages, words, keys and logs.
+priv fn write_run(container: record.file.Container, listed: record.file.RunRef, directory: record.file.RunDirectory, mut unpacker: record.file.Unpacker, mut tally: Tally) needs { record.file.Reading } fails { record.file.Refused } {
+    let coding = container.coding()
+    if listed.directory is .Some(extent) {
+        let raw = container.section(extent, mut unpacker)?
+        tally.note("run directories", "run ${listed.run}", raw, record.write.encode_run_directory(record.file.RunDirectory.decode(raw, coding)?))
+    }
+    for extent in directory.lexicon {
+        let raw = container.section(extent, mut unpacker)?
+        let (first, words) = record.write.stored_words(raw)?
+        tally.note("words", "run ${listed.run}", raw, record.write.encode_words(first, [], words))
+    }
+    for table in directory.tables {
+        let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
+        for column in table.columns {
+            for year in column.years {
+                if year is .Some(extent) {
+                    let raw = container.section(extent, mut unpacker)?
+                    tally.note("year pages", "run ${listed.run}", raw, record.write.encode_year_page(record.file.decode_year_page(raw, column.coding)?))
+                }
+            }
+        }
+        for block in table.key_blocks {
+            let raw = container.section(block.section.extent, mut unpacker)?
+            let stored = if block.section.slot is .Some(slot) { record.file.slice_pack(raw, slot)? } else { raw.view_of() }
+            let (first, keys) = record.write.stored_keys(stored)?
+            tally.note("keys", "run ${listed.run} row ${block.first}", stored, record.write.encode_keys(first, keys))
+        }
+        for block in table.log_blocks {
+            let raw = container.section(block.section.extent, mut unpacker)?
+            let stored = if block.section.slot is .Some(slot) { record.file.slice_pack(raw, slot)? } else { raw.view_of() }
+            tally.note("log rows", "run ${listed.run} row ${block.first_row}", stored, record.write.encode_log_rows(record.file.LogRows.decode(stored, coding)?))
+        }
+        for block in table.amendments {
+            let raw = container.section(block.extent, mut unpacker)?
+            let held = container.log_amendments(table, block, mut unpacker)?
+            let (told, written) = record.write.encode_amendments(record.write.settled_amendments(held)?, kinds)
+            tally.note("amendments", "run ${listed.run} row ${block.low}", raw, written)
+            if (told.first, told.last, told.count) != (block.first, block.last, block.count) || (told.low, told.high) != (block.low, block.high) { tally.note("amendment entries", "run ${listed.run} row ${block.low}", [0], [1]) }
+        }
+    }
+}

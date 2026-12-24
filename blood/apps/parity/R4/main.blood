@@ -1,0 +1,38 @@
+/// `parity_r4 COMMAND FILE ...`: writes sections and recordings, for a comparison with those that the Rust app wrote.
+namespace parity_r4
+
+struct Failed { message: str }
+
+const USAGE: str = "anew FILE [EVERY]\n    decodes every EVERYth section, writes it again from its cells and compares the bytes"
+
+/// 0 when everything was equal, 1 when something differs, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        try {
+            run(args[0], args[1], args.slice(2, args.len()), mut out)?
+        } catch {
+            Failed { message } => {
+                out.push_str("$message\n")
+                1u8
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    match command {
+        "anew" => {
+            let every = if options.is_empty() { 1u64 } else { std.num.parse_u64(options[0]) ?? 1 }
+            anew(path, every, mut out) catch { refused => fail Failed { message: refused.text() } }
+        }
+        _ => fail Failed { message: USAGE }
+    }
+}

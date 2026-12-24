@@ -1,0 +1,28 @@
+/// Why a recording was not written.
+namespace record.write
+
+pub enum NotWritten {
+    /// The disk is full, or the file can't be reached any more.
+    File(std.sys.IoError)
+    /// What the file holds already can't be read.
+    Held(record.file.Refused)
+    /// A section came out longer than 4 GiB.
+    TooLong
+    /// The library that packs the sections gave up.
+    Unpacked { why: str }
+    /// Whoever writes broke a rule, such as an hour that doesn't follow the one before.
+    Misused { why: str }
+    /// Somebody asked to stop.
+    Stopped
+}
+
+pub fn NotWritten.text(refused: NotWritten) -> str {
+    match refused {
+        .File(error) => std.text.show(error)
+        .Held(why) => why.text()
+        .TooLong => "a recording section of 4 GiB or more"
+        .Unpacked { why } => why.clone()
+        .Misused { why } => why.clone()
+        .Stopped => "tightening the recording was stopped"
+    }
+}
