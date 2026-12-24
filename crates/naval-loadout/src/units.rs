@@ -82,8 +82,13 @@ pub fn before_improving(index: usize, held: i64, unit: &StatList) -> i64 {
     (scaled * SCALE + share - 1) / share
 }
 
-pub fn combined(equipment: &[i64], unit: &StatList) -> Vec<i64> {
-    equipment.iter().enumerate().map(|(index, &held)| improved(index, held, unit)).collect()
+pub fn combined(equipment: &[i64], unit: &StatList) -> Result<Vec<i64>, String> {
+    let mut held: Vec<i64> = equipment.iter().enumerate().map(|(index, &held)| improved(index, held, unit)).collect();
+    let factor = unit_bonus_stat_index(b"max_strength_factor")?.and_then(|index| unit.get(&index));
+    if let Some((factor, strength)) = factor.zip(unit_bonus_stat_index(b"max_strength")?.and_then(|index| held.get_mut(index))) {
+        *strength = (factor + SCALE).wrapping_mul(*strength) / SCALE;
+    }
+    Ok(held)
 }
 
 fn role(types: &BTreeSet<String>) -> Option<Role> {

@@ -19,6 +19,7 @@ pub struct Wing {
     pub design: u32,
     pub country: u32,
     pub kind: u32,
+    pub flight: Option<u32>,
     pub planes: i32,
     pub carrier: Option<usize>,
     pub fighter: bool,
@@ -151,7 +152,7 @@ fn flights(wings: &[Wing]) -> Vec<Flight> {
     for (at, wing) in wings.iter().enumerate() {
         let together = |flight: &&mut Flight| {
             let first = &wings[flight.wings[0]];
-            wing.carrier.is_some() && (first.carrier, first.country, first.kind) == (wing.carrier, wing.country, wing.kind)
+            wing.carrier.is_some() && (first.carrier, first.country, first.kind, first.flight) == (wing.carrier, wing.country, wing.kind, wing.flight)
         };
         match flights.iter_mut().find(together) {
             Some(flight) => flight.wings.push(at),
@@ -362,7 +363,7 @@ impl<'a> Air<'a> {
         let entered = |at: &usize| {
             let flight = &flights[*at];
             let wing = &self.wings.sides[side][flight.wings[0]];
-            let hour = if flight.carrier.is_some() { flight.entered } else { flight.joined.or(wing.joins) };
+            let hour = if flight.carrier.is_some() { flight.entered } else { wing.joins.or(flight.joined) };
             let untold = flight.carrier.is_none() && wing.joins.is_none();
             (hour.unwrap_or(i32::MAX).max(0), untold, wing.country, wing.design)
         };

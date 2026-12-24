@@ -61,15 +61,15 @@ pub struct Reaching {
 
 #[derive(Default)]
 pub struct Interceptions {
-    hours: BTreeSet<i32>,
+    last: i32,
     wings: BTreeMap<u64, BTreeMap<i32, Disrupted>>,
-    striking: BTreeMap<u64, i32>,
+    leaves: BTreeMap<u64, i32>,
     idle: BTreeMap<u64, Vec<[i32; 2]>>,
 }
 
 pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u64>, aboard: &BTreeSet<u64>) -> Result<Interceptions, Refusal> {
-    let hours: BTreeSet<i32> = hours.collect();
-    let read = source.reader.spread(hours.iter().copied().collect(), |hour| {
+    let (first, last) = (*hours.start(), *hours.end());
+    let read = source.reader.spread(hours.collect(), |hour| {
         let generation = Generation::new(0);
         let mut batch = source.reader.batch(&generation);
         let asked = batch.rows(&At { revision: source.reader.revision(), line: source.line.id, hour }, &[Table::AirMissionInputs, Table::AirWings].map(TableId::from));
@@ -83,22 +83,24 @@ pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u6
             let told = strikes.entry(row.wing).or_default();
             *told = ordered(recorded(&row.current_type)).or(*told);
         }
-        let sent = |wings: &BTreeSet<u64>, unless: bool| -> Vec<u64> { wings.iter().filter(|wing| strikes.get(wing).is_some_and(|held| held.unwrap_or(true) != unless)).copied().collect() };
-        let (striking, idle) = (sent(raids, false), sent(aboard, true));
-        Ok::<_, Refusal>((hour, stopped.collect::<Vec<_>>(), striking, idle))
+        let orders = |wings: &BTreeSet<u64>| -> Vec<(u64, bool)> { wings.iter().filter_map(|wing| Some((*wing, strikes.get(wing)?.unwrap_or(true)))).collect() };
+        Ok::<_, Refusal>((hour, stopped.collect::<Vec<_>>(), orders(raids), orders(aboard)))
     });
-    let mut found = Interceptions { hours, ..Interceptions::default() };
+    let mut found = Interceptions { last, ..Interceptions::default() };
     for stopped in read {
-        let (hour, stopped, striking, idle) = stopped?;
-        for wing in idle {
+        let (hour, stopped, raids, aboard) = stopped?;
+        for (wing, _) in aboard.into_iter().filter(|(_, strikes)| !strikes) {
             let spans = found.idle.entry(wing).or_default();
             match spans.last_mut().filter(|[_, to]| *to == hour) {
                 Some([_, to]) => *to += 1,
                 None => spans.push([hour, hour + 1]),
             }
         }
-        for wing in striking {
-            found.striking.entry(wing).and_modify(|last| *last = hour.max(*last)).or_insert(hour);
+        for (wing, strikes) in raids {
+            let leaves = found.leaves.entry(wing).or_insert(first);
+            if strikes {
+                *leaves = hour + 1;
+            }
         }
         for (wing, disrupted) in stopped {
             found.wings.entry(wing).or_default().insert(hour, disrupted);
@@ -113,19 +115,17 @@ impl Interceptions {
     }
 
     pub(crate) fn stands_down(&self, wing: u64) -> Option<i32> {
-        let last = self.striking.get(&wing).copied()?;
-        (Some(last) != self.hours.last().copied()).then_some(last + 1)
+        self.leaves.get(&wing).copied().filter(|&leaves| leaves <= self.last)
     }
 
     pub fn getting_through(&self, defines: &Defines, region: Option<u32>, (wing, planes): (u64, i32), (start, joins): (i32, i32), leaves: Option<i32>, entries: Option<&Entries>) -> Option<Reaching> {
         let stopped = self.wings.get(&wing)?;
         let resisting = Resisting::read(|key| defines.fixed5("NAir", key)).ok()?;
-        let last = self.hours.last().copied()?;
         let from = joins.max(start);
         let period = i64::from(defines.int32("NAir", "HOURS_DELAY_AFTER_EACH_COMBAT").ok()?) * 2;
         let strikes = |hour: &i32| region.is_none_or(|region| (i64::from(region) - i64::from(*hour)).rem_euclid(period.max(1)) == 0);
         let (mut shares, mut intercepted) = ([0; 2], Vec::new());
-        for hour in (from..leaves.unwrap_or(last + 1).max(from + 1)).filter(strikes) {
+        for hour in (from..leaves.unwrap_or(self.last + 1).max(from + 1)).filter(strikes) {
             let met = stopped.get(&hour);
             let ready = met.map_or(planes, |met| met.ready);
             let entry = entries.and_then(|entries| entries.get(&(wing, hour)));

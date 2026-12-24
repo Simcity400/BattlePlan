@@ -164,6 +164,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, drawing: &Drawi
         ace: None,
         unhelped: BTreeMap::new(),
         helped: BTreeMap::new(),
+        flight: None,
         flown: None,
     };
     for (at, (name, held)) in places.into_iter().zip(STATS) {

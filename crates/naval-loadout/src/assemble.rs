@@ -648,10 +648,10 @@ fn planes_of(group: &AirGroup, content: &Content) -> u64 {
     made.map_or_else(usual, |made| content.equipment.category(made))
 }
 
-fn resilience(group: &AirGroup, ashore: bool, scenery: &Scenery<'_>, country: &Factors) -> Resilience {
+fn resilience(group: &AirGroup, sent: bool, scenery: &Scenery<'_>, country: &Factors) -> Resilience {
     let (factors, night) = ([Factor::AirAttack, Factor::AirDefence], scenery.content.fixed("night"));
     let mut held = Resilience { stats: [group.air_attack, group.air_defence, group.speed], bonus: factors.map(|factor| country[factor]), ..Resilience::default() };
-    if ashore {
+    if sent {
         let base = country[if group.away { Factor::AirDefenceAway } else { Factor::AirDefenceAtHome }];
         held.bonus = held.bonus.map(|bonus| bonus + base + country[Factor::NavalStrikeEfficiency]);
         held.weather = factors.map(|factor| scenery.weather[factor]);
@@ -689,6 +689,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         design: at,
         country: nation,
         kind: kind(group, at, scenery.content),
+        flight: group.flight,
         planes,
         carrier,
         fighter: group.fighter,
@@ -704,7 +705,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         let_in: if carrier.is_some() { SCALE } else { group.let_in.unwrap_or(group.getting_through) },
         through: group.getting_through,
         intercepted: group.intercepted.iter().map(|&setup::Interception { hour, disruption, attack, defence, night, weather, places, free }| Interception { hour, disruption, own: Endurance { attack, defence, night, weather }, places, free }).collect(),
-        resilience: resilience(group, base.is_none(), scenery, country),
+        resilience: resilience(group, carrier.is_none(), scenery, country),
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,
@@ -978,13 +979,15 @@ impl Command<'_> {
             }
             let hit = SCALE + self.country[Factor::MineHitChance] + leader[Factor::MineHitChance];
             let accidents = command[Factor::Accidents].max(0) * hit / SCALE;
-            Guidance { command, leader, mines: if mines > 0 { accidents * scenery.rules.mines.balance / SCALE } else { 0 } }
+            Guidance { command, mines: if mines > 0 { accidents * scenery.rules.mines.balance / SCALE } else { 0 } }
         };
+        let leader = leading.map_or_else(Factors::default, |leading| leading.total);
         Station {
             ships: range,
+            leader,
             rests: leading.map_or(0, |leading| leading.rests),
             resting: guidance(Factors::default()),
-            led: guidance(leading.map_or_else(Factors::default, |leading| leading.total)),
+            led: guidance(leader),
             mission: mission(task_force.mission),
             risk: risk(task_force.risk),
             posture: Posture::OnMission,
