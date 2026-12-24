@@ -1,0 +1,254 @@
+/// Which triggers a block holds. An `if` with everything that hangs on it is one of them.
+namespace script.triggers
+
+/// Entries of a block that are settings of the trigger around it and no triggers.
+@derive(Copy, Eq)
+enum Skip { Nothing, Tooltips, Tooltip, Count, Array, ArrayCount, OriginalTag, Weights }
+priv fn Skip.passes(skip: Skip, given: Given, place: Place) -> bool {
+    if skip == .Nothing { return false }
+    let word = lossy(given.word(place))
+    match skip {
+        .Nothing => false
+        .Tooltips => word is "tooltip" | "not_tooltip"
+        .Tooltip => word == "tooltip"
+        .Count => word is "count" | "tooltip"
+        .Array => word is "array" | "tooltip"
+        .ArrayCount => word is "array" | "count" | "tooltip"
+        .OriginalTag => word is "original_tag_to_check" | "original_tag" | "count" | "tooltip"
+        .Weights => word is "factor" | "add"
+    }
+}
+
+/// How many of something a trigger counts.
+@derive(Eq)
+enum Count {
+    Building { token: u32, provincial: Option<bool> }
+    Resource { index: u32, token: u32 }
+    Ideology(Vec<u8>)
+    Equipment(u64)
+}
+fn Count.kind(count: Count) -> content.script.trigger_keys.CountKind {
+    match count { .Building { .. } => .Building, .Resource { .. } => .Resource, .Ideology(_) => .Ideology, .Equipment(_) => .Equipment }
+}
+/// The scopes it can be asked of.
+fn Count.scopes(count: Count) -> u32 { match count { .Building { .. } | .Resource { .. } => 6, .Ideology(_) => 4, .Equipment(_) => 0x10 } }
+
+/// What an entry is.
+enum Child {
+    /// A value without a name.
+    Keyless
+    /// One of the game's own triggers.
+    Coded(u32)
+    Scope(content.script.scopes.Scope)
+    Count(Count)
+    /// The place in the list of scripted triggers.
+    Scripted(u64)
+}
+enum Unit {
+    One { place: Place, child: Child }
+    /// The branches of an `if`.
+    Chain(Vec<u32>)
+    Unknown(Failure)
+    /// Being evaluated.
+    Taken
+}
+@derive(Copy, Eq)
+priv enum BranchKey { If, Else, ElseIf, Inner }
+struct Branch { key: BranchKey, limit: Vec<u32>, body: Vec<u32>, refused: Option<Failure> }
+
+enum Presence { Nothing, Something, Unknown(Failure) }
+/// Whether a list has a trigger, as far as anybody can say.
+fn Evaluator.presence(e: Evaluator, units: [u32]) -> Presence {
+    for id in units { if !(e.units[id.to_u64()] is .Unknown(_)) { return .Something } }
+    if units.len() > 0 && e.units[units[0].to_u64()] is .Unknown(why) { .Unknown(why.clone()) } else { .Nothing }
+}
+
+/// What becomes of a list that was begun, in the list around it.
+@derive(Copy, Eq)
+priv enum Goal { Root, Limit, NewChain, Extend, Attach }
+priv struct Loading {
+    goal: Goal
+    is_branch: bool
+    block: Block
+    at: u64
+    /// The triggers so far; of a branch those of its body.
+    units: Vec<u32>
+    place: Place
+    key: BranchKey
+    limit: Vec<u32>
+    own: Vec<u32>
+}
+priv fn Loading.list(goal: Goal, block: Block) -> Loading { Loading { goal, is_branch: false, block, at: 0, units: [], place: Place { home: .Content, at: 0 }, key: .If, limit: [], own: [] } }
+
+priv fn alternative(given: Given, place: Place) -> Option<BranchKey> { if given.is_word(place, "else") { .Some(.Else) } else if given.is_word(place, "else_if") { .Some(.ElseIf) } else { .None } }
+
+priv fn Evaluator.add_unit(mut e: Evaluator, move unit: Unit) -> u32 {
+    e.units.push(unit)
+    e.units.len().to_u32() - 1
+}
+priv fn Evaluator.add_branch(mut e: Evaluator, move branch: Branch) -> u32 {
+    e.branches.push(branch)
+    e.branches.len().to_u32() - 1
+}
+/// The failure of the last trigger, if it is one that nobody knows.
+priv fn Evaluator.last_unknown(e: Evaluator, units: [u32]) -> Option<Failure> { if units.len() > 0 && e.units[units[units.len() - 1].to_u64()] is .Unknown(why) { .Some(why.clone()) } else { .None } }
+priv fn Evaluator.last_is_chain(e: Evaluator, units: [u32]) -> bool { units.len() > 0 && e.units[units[units.len() - 1].to_u64()] is .Chain(_) }
+priv fn Evaluator.last_has_else(e: Evaluator, units: [u32]) -> bool {
+    if units.len() > 0 && e.units[units[units.len() - 1].to_u64()] is .Chain(ids) { for id in ids { if e.branches[id.to_u64()].key == .Else { return true } } }
+    false
+}
+
+/// The triggers of a block. They stay in `units` and `branches` until whoever asked cuts those back.
+fn Evaluator.load(mut e: Evaluator, given: Given, block: Block, skip: Skip) -> Vec<u32> {
+    let open: Vec<Loading> = [Loading.list(.Root, block)]
+    loop () {
+        let top = open.len() - 1
+        if open[top].at < open[top].block.len.to_u64() {
+            let place = open[top].block.place(open[top].at)
+            open[top].at += 1
+            if top == 0 && skip.passes(given, place) { continue() }
+            if open[top].is_branch && given.is_word(place, "limit") {
+                e.load_limit(given, place, mut open)
+                continue()
+            }
+            if alternative(given, place) is .Some(key) {
+                e.load_alternative(given, place, key, mut open)
+                continue()
+            }
+            match (try e.child(given, place)) {
+                .Ok(.None) => ()
+                .Ok(.Some(child)) => {
+                    if child is .Coded(token) && given.words.is_fixed(token, .ConditionalEffect) { e.load_branch(given, place, .If, .NewChain, mut open) } else {
+                        let id = e.add_unit(.One { place, child })
+                        open[top].units.push(id)
+                    }
+                }
+                .Err(why) => {
+                    let id = e.add_unit(.Unknown(why))
+                    open[top].units.push(id)
+                }
+            }
+            continue()
+        }
+        let .Some(done) = open.try_pop() else { return [] }
+        if done.goal == .Root { return done.units }
+        e.deliver(given, done, mut open[top - 1])
+        continue()
+    }
+}
+
+priv fn Evaluator.load_limit(mut e: Evaluator, given: Given, place: Place, mut open: Vec<Loading>) {
+    let top = open.len() - 1
+    match e.presence(open[top].limit) {
+        .Something => ()
+        .Nothing => { if given.block(place) is .Some(block) { open.push(Loading.list(.Limit, block)) } }
+        .Unknown(why) => {
+            let message = "whether a later limit is loaded (only an empty limit accepts one) is unknown: ${why.message}"
+            let id = e.add_unit(.Unknown(why.told(message)))
+            open[top].limit.push(id)
+        }
+    }
+}
+priv fn Evaluator.load_alternative(mut e: Evaluator, given: Given, place: Place, key: BranchKey, mut open: Vec<Loading>) {
+    let top = open.len() - 1
+    if open[top].is_branch {
+        e.load_branch(given, place, .Inner, .Attach, mut open)
+    } else if e.last_is_chain(open[top].units) {
+        if !e.last_has_else(open[top].units) { e.load_branch(given, place, key, .Extend, mut open) }
+    } else if e.last_unknown(open[top].units) is .Some(why) {
+        let message = "whether ${given.key_text(place)} follows an if is unknown: ${why.message}"
+        let id = e.add_unit(.Unknown(why.told(message)))
+        open[top].units.push(id)
+    }
+}
+/// Begins a branch. One that is no block is a branch that is refused.
+priv fn Evaluator.load_branch(mut e: Evaluator, given: Given, place: Place, key: BranchKey, goal: Goal, mut open: Vec<Loading>) {
+    if given.block(place) is .Some(block) {
+        open.push(Loading { goal, is_branch: true, block, place, key, ..Loading.list(goal, block) })
+        return
+    }
+    let why = e.notes.refuse("trigger ${given.key_text(place)} = ${given.shown(place)}: the conditional is not a block")
+    let id = e.add_branch(Branch { key, limit: [], body: [], refused: .Some(why) })
+    let top = open.len() - 1
+    e.attach(given, place, goal, [id], mut open[top])
+}
+
+/// Puts a finished list where it belongs.
+priv fn Evaluator.deliver(mut e: Evaluator, given: Given, move done: Loading, mut around: Loading) {
+    if done.goal == .Limit {
+        for id in done.units { around.limit.push(id) }
+        return
+    }
+    let Loading { place, key, limit, units, own, goal, .. } = move done
+    let ids: Vec<u32> = [e.add_branch(Branch { key, limit, body: units, refused: .None })]
+    for id in own { ids.push(id) }
+    e.attach(given, place, goal, ids, mut around)
+}
+priv fn Evaluator.attach(mut e: Evaluator, given: Given, place: Place, goal: Goal, ids: [u32], mut around: Loading) {
+    if goal == .NewChain {
+        let id = e.add_unit(.Chain(ids.to_vec()))
+        around.units.push(id)
+        return
+    }
+    if e.last_is_chain(around.units) {
+        let last = around.units[around.units.len() - 1].to_u64()
+        if std.mem.replace(mut e.units[last], .Taken) is .Chain(held) {
+            let all = held.clone()
+            for id in ids { all.push(id) }
+            e.units[last] = .Chain(all)
+        }
+        return
+    }
+    if e.last_unknown(around.units) is .Some(why) {
+        let message = "whether ${given.key_text(place)} attaches to a nested if or to its enclosing conditional is unknown: ${why.message}"
+        let told = why.told(message)
+        let id = e.add_unit(.Unknown(told.clone()))
+        around.units.push(id)
+        let branch = e.add_branch(Branch { key: .Inner, limit: [], body: [], refused: .Some(told) })
+        around.own.push(branch)
+        return
+    }
+    for id in ids { around.own.push(id) }
+}
+
+/// What the entry is, in the order the game asks: its own triggers, scopes, counts, scripted triggers. Nothing: the game skips it.
+fn Evaluator.child(mut e: Evaluator, given: Given, place: Place) -> Option<Child> fails { Failure } {
+    if !given.has_key(place) { return .Some(.Keyless) }
+    let word = given.word(place)
+    if word.len() > 0 {
+        let coded = given.words.trigger(word) catch { content.Refused { why } => fail e.notes.refuse(why) }
+        if coded is .Some(token) { return .Some(.Coded(token)) }
+    }
+    let name = given.key_text(place)
+    let unless_scope: Option<Failure> = .None
+    if given.block(place) is .Some(_) {
+        match (try e.named_scope(given, place, name)) {
+            .Ok(.Some(scope)) => return .Some(.Scope(scope))
+            .Ok(.None) => ()
+            .Err(why) => { unless_scope = .Some(why) }
+        }
+    }
+    let counted: Option<Count> = if word.len() > 0 { e.count_of(given, name, word)? } else { .None }
+    let folded = content.parser.lower(content.parser.c_string(given.key(place)))
+    let scripted: Option<u64> = if counted is .None { given.facts.scripted.index_of_slice_opt(folded) } else { .None }
+    if unless_scope is .Some(why) { fail why.clone() }
+    if counted is .Some(count) { return .Some(.Count(count)) }
+    if scripted is .Some(at) { return .Some(.Scripted(at)) }
+    if given.facts.scripted_refused is .Some(why) { fail e.notes.refuse(why).within("trigger $name") }
+    .None
+}
+
+/// The scope that the key names. Fails if something is missing to say so.
+priv fn Evaluator.named_scope(mut e: Evaluator, given: Given, place: Place, name: str) -> Option<content.script.scopes.Scope> fails { Failure } {
+    let text = std.text.from_utf8_slice(given.key(place)) catch { std.Malformed {} => fail e.notes.refuse("trigger $name is not UTF-8, so its text cannot be read as a scope") }
+    let asked: Vec<Failure> = []
+    e.notes.deferred += 1
+    let scope = e.parse_scope(given, text, given.key_quoted(place), mut asked)
+    e.notes.deferred -= 1
+    let known = !(scope is .Unknown(_))
+    if asked.is_empty() { return if known { .Some(scope) } else { .None } }
+    let why = Failure.merge(asked)
+    e.notes.reach(why)
+    if known { return .Some(scope) }
+    fail why
+}

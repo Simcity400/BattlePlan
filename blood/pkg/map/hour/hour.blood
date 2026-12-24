@@ -40,6 +40,12 @@ pub fn Hour.hour(hour: Hour) -> Option<i32> {
     shown
 }
 
+/// The run and the hour for somebody who says himself, with `holds_between`, for which hours his answer holds.
+fn Hour.unnoted(hour: Hour) -> Option<record.file.RunHour> { if hour.columns.moment() is .Some(moment) { .Some(moment.at) } else { .None } }
+
+/// Notes that the answer is the same in all hours of the run from `first` to `last`, the shown one among them.
+fn Hour.holds_between(hour: Hour, first: i32, last: i32) { if hour.reader is .Some(reader) { reader.asked.within(first, last) } }
+
 /// Whether the shown hour has come to `at`, as to the end of a war. A result that asks no more about the hour holds until this is
 /// answered otherwise.
 pub fn Hour.reached(hour: Hour, at: i64) -> bool {

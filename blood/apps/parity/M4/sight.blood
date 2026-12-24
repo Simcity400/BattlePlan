@@ -1,0 +1,217 @@
+/// The viewer and the vision, asked as reference/sight.rs asks them.
+namespace parity_m4
+
+/// The layers of this unit over a recording.
+struct Stage {
+    history: map.hour.History
+    near: map.hour.Near
+    columns: map.hour.HourColumns
+    chosen: map.hour.Chosen
+    layers: map.layers.run.Layers
+    parts: map.world.Parts
+    options: map.layers.run.MapOptions
+    marks: map.reads.BattleMarks
+}
+
+fn Stage.of(basis: map.world.Basis, on: record.file.Recording, move rules: map.reads.UnitRules, wanted_layers: [map.layers.run.Layer]) -> Stage needs { All } { Stage.with(basis, on, move rules, wanted_layers, map.hour.Wanted.nothing()) }
+
+/// `more` are columns that no layer names.
+fn Stage.with(basis: map.world.Basis, on: record.file.Recording, move rules: map.reads.UnitRules, wanted_layers: [map.layers.run.Layer], more: map.hour.Wanted) -> Stage needs { All } {
+    let options = every_option()
+    let camera = map.layers.run.Heights { height: 60.0f32, target: .None }
+    let set = map.layers.run.LayerSet { layers: [], reads: [], refused: [], report: true }
+    let every = map.hour.Wanted.nothing()
+    for layer in wanted_layers {
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(options, camera, basis.limits, mut wanted)
+        every.add_all(wanted)
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(.None)
+    }
+    every.add_all(more)
+    let history = map.hour.History.fill(on, every, every, map.hour.NEAR_SHARE)
+    let columns = map.hour.HourColumns.of(history, every)
+    let chosen = columns.choose(every)
+    let layers = map.layers.run.Layers.nothing()
+    layers.adopt(set, columns)
+    let parts = map.world.Parts.nothing()
+    parts.unit_rules.push(rules)
+    let near = map.hour.Near.nothing()
+    near.fill(on, every)
+    Stage { history, near, columns, chosen, layers, parts, options, marks: map.reads.BattleMarks.none() }
+}
+
+/// Reads an hour. The layers are not built yet.
+fn Stage.show(mut stage: Stage, on: record.file.Recording, at: record.file.RunHour) needs { All } { map.hour.show(on, stage.history, stage.near, map.hour.Moment { at, read_from: std.i32.MIN }, stage.chosen, mut stage.columns) }
+
+fn Stage.build(mut stage: Stage, basis: map.world.Basis) needs { All } {
+    let scene = map.layers.run.Scene {
+        hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }
+        ground: map.layers.run.Ground { west: 0.0f32, east: 5632.0, south: 0.0, north: 2048.0 }
+        marks: .Some(stage.marks)
+    }
+    stage.layers.build(scene, .Every)
+}
+
+fn Stage.hour(stage: Stage) -> map.hour.Hour from { stage } { stage.columns.look(stage.history) }
+
+fn maybe<T: std.Show>(value: Option<T>) -> str { if value is .Some(held) { "$held" } else { "-" } }
+fn unknown(held: Result<bool, map.base.sight.SharingUnknown>) -> str { match held { .Ok(value) => "$value", .Err(why) => "!${why.describe()} ${why.clause()}" } }
+fn sight_number(own: map.base.sight.Sight) -> u8 { match own { .Full => 2, .Partial => 1, .None => 0 } }
+priv fn resolution(how: map.base.sight.Resolution) -> str { match how { .Recorded => "recorded", .Requested => "requested", .NoPlayer => "no player", .Absent(tag) => "absent $tag" } }
+
+/// The slots of the hour's countries, for whoever is asked about.
+priv fn slots_of(hour: map.hour.Hour) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    let read = try hour.whole(.Countries)
+    if read is .Ok(countries) {
+        let column = try countries.cells(map.hour.column(.Countries, "canonical_slot"))
+        if column is .Ok(cells) { for row in 0..countries.count { if countries.holds(row) && cells.value(row) is .Some(slot) { slots.push(slot.to_u32()) } } }
+    }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+
+/// Who looks in the rounds of an hour, whether there is fog, and whether the files say how far one sees.
+fn lookers(slots: Vec<u32>, hour: i32) -> Vec<(map.layers.run.Country, bool, bool)> {
+    let turns = (if hour < 0 { -hour } else { hour }).to_u64()
+    if slots.is_empty() { return [(.Recorded, true, true)] }
+    [(.Recorded, true, true), (.Slot { slot: slots[turns % slots.len()], tag: "" }, true, true), (.Slot { slot: slots[turns / 7 % 8 % slots.len()], tag: "" }, true, true), (.Tag("ger"), true, true), (.Recorded, false, true), (.Recorded, true, false)]
+}
+
+fn sight(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
+    let stage = Stage.of(basis, on, rules_of(basis), layers)
+    let blind = Stage.of(basis, on, map.reads.UnitRules.of(.Err(map.base.sight.NO_FOG_CONTENT)), layers)
+    let last: u32 = 0
+    basis.provinces.definitions.for_each { id, _ => last = std.num.max(last, id) }
+    for at in hours {
+        stage.show(on, at)
+        blind.show(on, at)
+        let slots = slots_of(stage.hour())
+        let round: u64 = 0
+        for (country, fog, known) in lookers(slots, at.hour) {
+            let name = "${at.run} ${at.hour} sight $round"
+            round += 1
+            if known { tell_round(mut stage, basis, country, fog, name, slots, last, at.hour, mut out) } else { tell_round(mut blind, basis, country, fog, name, slots, last, at.hour, mut out) }
+        }
+    }
+}
+
+priv fn tell_round(mut stage: Stage, basis: map.world.Basis, country: map.layers.run.Country, fog: bool, name: str, slots: Vec<u32>, last: u32, hour: i32, mut out: Out) needs { All } {
+    stage.options.country = country.clone()
+    stage.options.fog = fog
+    stage.build(basis)
+    for refusal in stage.layers.refusals() {
+        out.lines("$name refused", ["!${refusal.1}"])
+        return
+    }
+    let .Some(first) = stage.layers.slot(.Viewer) else { return }
+    let .Some(second) = stage.layers.slot(.Vision) else { return }
+    let vision: view map.reads.Vision = second.out.vision[0]
+    tell_vision(stage.hour(), first.out.viewer[0], vision, name, slots, last, hour, mut out)
+}
+
+priv fn tell_vision(hour: map.hour.Hour, viewer: map.reads.Viewer, vision: map.reads.Vision, name: str, slots: Vec<u32>, last: u32, now: i32, mut out: Out) {
+    let seen: view map.base.sight.Vision = vision.seen
+    let turns = (if now < 0 { -now } else { now }).to_u64()
+    out.lines("$name who", ["${seen.ours} ${resolution(seen.resolution)} ${seen.fog} ${maybe(seen.undecided())} ${maybe(seen.visibility_gap())} ${std.text.join(seen.truncated(), ",")} ${seen.revealed_provinces()}"])
+    let lines: Vec<str> = []
+    for province in 0..last + 1 { lines.push("${maybe(seen.province_byte(province))} ${maybe(seen.province_controller(province))} ${maybe(seen.sees_air_base(province, seen.province_controller(province) ?? 0))} ${maybe(seen.sees_province_object(province, false))}") }
+    out.lines("$name provinces", lines)
+    lines.clear()
+    let asked = slots.clone()
+    asked.push(99_999)
+    for slot in asked {
+        let range = if seen.air_count_range(slot, 37, 77, now) is .Some((own, known)) { "${own[0]} ${own[1]} $known" } else { "-" }
+        lines.push("$slot ${maybe(seen.air_port_level(slot))} ${maybe(seen.sees_air_port_detail(slot))} ${maybe(seen.naval_port_detail(slot))} $range ${unknown(try seen.shares_vision_proven(slot))} ${unknown(try seen.shares_vision_or_fog(slot))} ${unknown(try seen.at_war_proven(slot))}")
+        lines.push("${unknown(try seen.sees_combat([Option<u32>.Some(slot), .Some(slots[turns / 3 % slots.len()])], .None))} ${unknown(try seen.turns_naval_progress([Option<u32>.Some(slot), .Some(slots[0]), .None]))}")
+    }
+    out.lines("$name countries", lines)
+    lines.clear()
+    tell_units(hour, viewer, vision, .Divisions, "roster_owner", mut lines)
+    out.lines("$name divisions", lines)
+    lines.clear()
+    tell_units(hour, viewer, vision, .TaskForces, "logical_owner", mut lines)
+    out.lines("$name forces", lines)
+    lines.clear()
+    for line in viewer.notes(hour).first { lines.push(line.clone()) }
+    let notes = vision.notes(hour)
+    for line in notes.first { lines.push(line.clone()) }
+    for line in notes.last { lines.push(line.clone()) }
+    lines.push("${notes.fog}")
+    out.lines("$name notes", lines)
+}
+
+/// What is seen of every unit, first as its roster's owner has it, then as its present one.
+priv fn tell_units(hour: map.hour.Hour, viewer: map.reads.Viewer, vision: map.reads.Vision, table: record.tables.Table, field: str, mut lines: Vec<str>) {
+    let read = try hour.whole(table)
+    let .Ok(units) = read else { return }
+    let .Some(rows) = units.rows() else { return }
+    let (first, second, third) = (try units.cells(map.hour.column(table, field)), try units.cells(map.hour.column(table, "logical_owner")), try units.cells(map.hour.column(table, "province")))
+    let (.Ok(owners), .Ok(logical), .Ok(places)) = (first, second, third) else { return }
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !units.holds(row) { continue }
+        let id = rows.key(row).low
+        let (owner, now, province) = (viewer.slot((owners.value(row) ?? 0).to_u32()) ?? 0, viewer.slot((logical.value(row) ?? 0).to_u32()) ?? 0, (places.value(row) ?? 0).to_u32())
+        if table == .Divisions {
+            lines.push("$id ${sight_number(vision.land_sight(row, id, owner, province))} ${sight_number(vision.seen.sees_land(id, now, province))} ${maybe(vision.seen.land_byte_known(id, now, province))}")
+        } else {
+            lines.push("$id ${sight_number(vision.navy_sight(row, id, owner))} ${vision.navy_byte(row, id, now)} ${maybe(vision.seen.navy_byte_known(id, now))}")
+        }
+    }
+}
+
+/// Both ways of the vision at every hour, for all who look.
+fn plain(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let rules = rules_of(basis)
+    let own = rules_of(basis)
+    let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
+    let stage = Stage.of(basis, on, move own, layers)
+    let (asked, short, wrong): (u64, u64, u64) = (0, 0, 0)
+    for at in hours {
+        stage.show(on, at)
+        for (country, fog, known) in lookers(slots_of(stage.hour()), at.hour) {
+            if !known { continue }
+            stage.options.country = country.clone()
+            stage.options.fog = fog
+            stage.build(basis)
+            asked += 1
+            let .Some(first) = stage.layers.slot(.Viewer) else { continue }
+            let .Some(second) = stage.layers.slot(.Vision) else { continue }
+            let refused = false
+            for fault in [first.fault.clone(), second.fault.clone()] { if fault is .Some(why) {
+                refused = true
+                out.text.push_str("${at.run} ${at.hour}: ${why.why}\n")
+            } }
+            if refused { continue }
+            let vision: view map.reads.Vision = second.out.vision[0]
+            if vision.is_plain { short += 1 } else { out.text.push_str("${at.run} ${at.hour}: the long way as ${vision.seen.ours} for ${vision.doubt()}, ${maybe(vision.seen.undecided())} ${maybe(vision.seen.visibility_gap())}\n") }
+            let told = try vision.check(stage.hour(), first.out.viewer[0], rules, fog)
+            match told {
+                .Ok(.None) => {}
+                .Ok(.Some(what)) => {
+                    wrong += 1
+                    out.text.push_str("${at.run} ${at.hour} as ${vision.seen.ours} fog $fog differs: $what\n")
+                }
+                .Err(why) => {
+                    wrong += 1
+                    out.text.push_str("${at.run} ${at.hour}: ${why.why}\n")
+                }
+            }
+        }
+    }
+    out.text.push_str("$asked hours and lookers, $short the short way, $wrong differ\n")
+    if wrong > 0 { fail Broken { why: "$wrong of $asked differ" } }
+}
+
+/// The rules of units, with what is missing told here.
+fn rules_of(basis: map.world.Basis) -> map.reads.UnitRules needs { map.world.Loading, std.sys.Stdio } {
+    let notes: Vec<str> = []
+    let rules = map.reads.UnitRules.read(basis, mut notes)
+    for note in notes { std.sys.Stdio.eprintln(note) }
+    rules
+}
