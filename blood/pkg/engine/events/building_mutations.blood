@@ -1,14 +1,30 @@
+/// Where the level or the health of a building changes.
 namespace engine.events
 
 @derive(Copy)
 pub struct BuildingMutations {}
 
+/// The place in the list of the step of a damage.
 pub const BuildingMutations.DAMAGE_STEP: u64 = 1
-pub fn BuildingMutations.mutations() -> [(AdvisorMutationsMutationSite, BuildingMutationsReceiver); 8] { sys.missing() }
 
+/// What the first argument of the function is.
 @derive(Copy, Eq)
 pub enum BuildingMutationsReceiver { Building, Status, Structure }
 
-pub fn BuildingMutations.sites() -> Vec<(u64, AdvisorMutationsMutationSite)> { sys.missing() }
-pub fn BuildingMutationsReceiver.handle(receiver: BuildingMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn BuildingMutationsReceiver.own(receiver: BuildingMutationsReceiver) -> BuildingMutationsReceiver { sys.missing() }
+pub fn BuildingMutations.mutations() -> [(MutationSite, BuildingMutationsReceiver); 8] { [
+    (change_at("set_level", 0x1163f20), .Building)
+    (change_at("apply_damage_step", 0x1163d70), .Building)
+    (change_at("advance_repair", 0x1162a00), .Building)
+    (change_at("destroy_healthy_levels", 0x1163a90), .Building)
+    (change_at("get_or_create_building", 0x11ffa90), .Status)
+    (change_at("read_building_status", 0x1205680), .Status)
+    (change_at("clear_building_status", 0x12016b0), .Status)
+    (change_at("enter_nudge_mode", 0x1363f00), .Structure)
+] }
+
+/// Those that a hook takes, with their places. Postern 1.20.2 has made the step of a damage one with another function.
+pub fn BuildingMutations.sites() -> Vec<(u64, MutationSite)> needs { exe.sites.Sites } {
+    let all = BuildingMutations.mutations()
+    let is_shared = exe.sites.Sites.is_postern_1_20_2()
+    [(i, change_at(all[i].0.name, all[i].0.rva.at)) for i in 0..all.len() if !is_shared || i != BuildingMutations.DAMAGE_STEP]
+}

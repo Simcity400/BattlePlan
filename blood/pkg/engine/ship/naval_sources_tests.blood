@@ -229,7 +229,7 @@ priv fn sources_of(made: MadeGame) -> Result<Vec<Source>, engine.memory.Refused>
     let found: Vec<Source> = []
     let keys = DoctrineKeys { known: Map.new() }
     let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        try doctrine_sources(TREE_TASK, mut keys, mut found)
+        try doctrine_sources(TREE_TASK, mut keys) { source => found.push(source.clone()) }
     }
     match end {
         .Ok(_) => .Ok(move found)

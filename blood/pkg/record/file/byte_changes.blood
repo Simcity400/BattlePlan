@@ -64,8 +64,11 @@ priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewr
             let row = run.rows[at]
             let state = run.marks.state(at)
             at += 1
+            if state.carries() { next += 1 }
             if state == .Value {
                 let edit = next_edit()?
+                if !run.wanted.wants(row / CHUNK) { continue }
+                row -= run.wanted.first_row()
                 edit.apply(plane.bytes(row), CHANGE_RUN, mut value)?
                 plane.put_bytes(row, value)?
                 if rewrite is .Structured { rule } && watcher.hears() {
@@ -76,11 +79,12 @@ priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewr
                     watcher.bytes(row, group.hour, value)
                 }
             } else {
-                let reason = if state == .Missing { run.numbers[next] } else { 0 }
+                let reason = if state == .Missing { run.numbers[next - 1] } else { 0 }
+                if !run.wanted.wants(row / CHUNK) { continue }
+                row -= run.wanted.first_row()
                 plane.clear(row, state, reason)
                 watcher.emptied(row, group.hour, state, reason)
             }
-            if state.carries() { next += 1 }
         }
     }
 }
@@ -150,8 +154,9 @@ fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, mut c: Cursor, replay: Repla
     check_total(heads, replay.changes)?
     for chunk in 0..heads.len() {
         let body = c.within(heads[chunk].bytes)?
+        if !replay.wanted.wants(chunk) { continue }
         if heads[chunk].changes > 0 {
-            plane.replay_bytes_chunk(body, chunk, heads[chunk].changes, codec, words, entries, replay, mut watcher)?
+            plane.replay_bytes_chunk(body, chunk - replay.wanted.from, heads[chunk].changes, codec, words, entries, replay, mut watcher)?
         } else {
             body.finish("an empty chunk")?
         }
@@ -171,6 +176,7 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
         if marks.state(at) == .Missing { reasons.push(c.zigzag()?) }
     }
     let hours = read_hours(mut c, mut runs, replay, CHANGE_RUN)?
+    plane.note_runs(runs, hours, replay.upto)
     let xors = if codec == .Xors { XorPlanes.read(mut c, values_in(marks, changes))? } else { XorPlanes.none() }
     let value: Vec<u8> = []
     let next: Vec<u8> = []

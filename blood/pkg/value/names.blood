@@ -1,0 +1,21 @@
+/// Names of rows and of pictures.
+namespace value
+
+/// Which thing a row is about, the same in every hour.
+@derive(Eq, Ord, Hash)
+pub struct RowKey { pub text: str }
+pub fn RowKey.of(text: str) -> RowKey { RowKey { text: text.clone() } }
+
+/// A picture of the game or the app: `handle` finds it, `short` says it in words.
+@derive(Eq, Hash)
+pub struct Art { pub handle: str, pub short: str }
+pub const FLAG_NOT_RECORDED: str = "Flag Not Recorded"
+priv const MISSING: str = "missing/1/"
+pub fn Art.of(handle: str, short: str) -> Art { Art { handle: handle.clone(), short: short.clone() } }
+/// The place of a picture that the recording does not hold, with the reason.
+pub fn Art.missing(what: str, why: str) -> Art { Art { handle: "$MISSING$why", short: what.clone() } }
+pub fn Art.why_missing(art: Art) -> Option<view str> { if art.handle.starts_with(MISSING) { .Some(art.handle[MISSING.len()..]) } else { .None } }
+pub fn Art.is_flag(art: Art) -> bool {
+    if art.handle.contains("flag-chain/1/") { return true }
+    if art.why_missing() is .Some(why) { why == FLAG_NOT_RECORDED } else { false }
+}

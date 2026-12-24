@@ -1,8 +1,3 @@
-# What unit C2 compares. BUILD is target/release/build of the checkout of blood-reference; WORK is a folder whose
-# `stacks` holds the user folders `vanilla` and `campaign`, as apps/parity/C1/stacks.py makes them. From blood/:
-#   blood build parity_c2.main -o build/parity_c2.exe
-#   python apps/parity/C2/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood build/parity_c2.exe
-# builds the Rust side (oracle.rs, names.rs), lets it write the inputs once, and compares line by line.
 folders = ["pkg/content/script", "pkg/content/names", "pkg/content/defines", "pkg/content/events"]
 
 [[case]]

@@ -1,0 +1,235 @@
+/// How fast a unit moves over an edge between two provinces, and when it arrives. Speeds and distances are in 1/100,000.
+namespace record.derive.movement
+
+const ONE: i64 = 100_000
+const REFUSED: i64 = 0xffff_ffff
+
+/// The numbers at the ends of the range, which the game never divides.
+fn exceptional(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd }
+fn times(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / ONE }
+fn share_of(numerator: i64, denominator: i64) -> i64 fails { record.Invalid } {
+    if denominator == 0 || exceptional(numerator) { return REFUSED }
+    let scaled = numerator.wrapping_mul(ONE)
+    if scaled == std.i64.MIN && denominator == -1 { fail record.Invalid { why: "a movement fraction overflows the native division" } }
+    scaled / denominator
+}
+fn defined(value: Option<i64>, name: str) -> i64 fails { record.Invalid } {
+    let .Some(held) = value else { fail record.Invalid { why: "the $name define was refused when recorded" } }
+    held
+}
+fn known<T: std.Clone>(value: Option<T>, why: str) -> T fails { record.Invalid } {
+    let .Some(held) = value else { fail record.Invalid { why: why.clone() } }
+    held.clone()
+}
+
+@derive(Copy, Eq)
+pub struct RailDefines { pub speed: game.values.railways.SupplySpeedDefines, pub maximum_level: i32 }
+@derive(Copy, Eq)
+pub struct OrganisationDefines { pub threshold: i64 = 0, pub penalty: i64 = 0 }
+/// The game's rules about movement. Those that may fail to load are optional.
+@derive(Copy, Eq)
+pub struct MovementRules {
+    pub embark_distance: i64 = 0
+    pub transport_scale: i64 = 0
+    pub invasion_speed: i64 = 0
+    pub outer_scale: i64 = 0
+    pub river_crossing_two: i64 = 0
+    pub river_crossing_three: i64 = 0
+    pub organisation: Option<OrganisationDefines> = .None
+    pub rail: Option<RailDefines> = .None
+    /// On the ground, and supplied by air.
+    pub noncore_supply: [Option<i64>; 2] = [.None, .None]
+    pub combat_movement: Option<i64> = .None
+}
+
+/// What a province means for movement.
+@derive(Copy, Eq)
+pub struct ProvinceOperands { pub terrain_flags: u8 = 0, pub terrain_index: i32 = 0, pub fort_positive: bool = false, pub state: u32 = 0 }
+
+priv fn edge_distance(class: u32, from_: u32, to: u32, province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, rules: MovementRules) -> Option<i64> {
+    let source = province(from_)?
+    let target = province(to)?
+    let embarks = class == game.values.native.land_combat.DIVISION_CLASS || class == game.values.native.land_combat.RAILWAY_GUN_CLASS
+    if embarks && source.terrain_flags & 3 == 0 && target.terrain_flags & 1 != 0 { .Some(rules.embark_distance) } else { distance(from_, to) }
+}
+
+fn progress_fraction(numerator: i64, denominator: i64) -> i64 { share_of(numerator, denominator) ?? REFUSED }
+/// How far a unit is on the way to the next province.
+pub fn unit_progress(class: u32, numerator: i64, from_: u32, first: u32, province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, rules: MovementRules) -> Option<i64> {
+    if from_ == 0 || first == 0 { return .None }
+    .Some(progress_fraction(numerator, edge_distance(class, from_, first, province, distance, rules)?))
+}
+pub fn division_progress(movement: record.tables.domains.land.DivisionMovementRow, location: Option<u32>, province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, rules: MovementRules) -> Option<i64> {
+    if movement.path_total == 0 { return if movement.path.is_empty() { .Some(0) } else { .None } }
+    if movement.path.is_empty() { return .None }
+    unit_progress(game.values.native.land_combat.DIVISION_CLASS, movement.numerator, location?, movement.path[0], province, distance, rules)
+}
+/// The time a railway gun needs to the next province, 0 when it stands.
+pub fn railway_gun_first_edge(gun: u64, at: u32, first: Option<u32>, eta: Option<record.tables.domains.presentation.RailwayGunEtaOperands>, province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, rules: MovementRules) -> Option<i64> {
+    let .Some(next) = first else { return .Some(0) }
+    if at == 0 || next == 0 { return .None }
+    let operands = eta?
+    let legs: Vec<game.values.movement.EtaLeg> = []
+    if next != at { legs.push(game.values.movement.EtaLeg { distance: edge_distance(game.values.native.land_combat.RAILWAY_GUN_CLASS, at, next, province, distance, rules)?, speed: operands.current_speed }) }
+    let input = game.values.movement.EtaInputs { division: gun, next, destination: next, path_total: 1, leg_start: 0, leg_len: legs.len(), next_leg_count: legs.len(), numerator: operands.numerator, current_speed: operands.current_speed }
+    let answer = try game.values.movement.eta_remaining(input, legs)
+    if answer is .Ok(pair) { .Some(pair.0) } else { .None }
+}
+
+/// How a unit gets over one edge.
+@derive(Copy, Eq)
+pub enum EdgeTerm {
+    /// On its own feet, with what the ground adds.
+    Normal(game.values.movement.NormalEdgeOperands)
+    Scaled { speed: i64, scale: i64 }
+    Fixed(i64)
+}
+/// What counts for every edge of a unit's way.
+@derive(Copy, Eq)
+pub struct SpeedTerms { pub modifier: i64, pub organisation: Option<i64>, pub fuel: Option<i64>, pub base_speed: Option<i64> }
+
+pub fn edge_speed(term: EdgeTerm, terms: SpeedTerms, rules: MovementRules) -> i64 fails { record.Invalid } {
+    match term {
+        .Normal(edge) => {
+            let base = known(terms.base_speed, "the division's base speed is not recorded")?
+            game.values.movement.PreparedNormalSpeed { modifier: terms.modifier, base_speed: base, organisation: terms.organisation, fuel: terms.fuel, outer_scale: rules.outer_scale }.evaluate(edge)
+        }
+        .Scaled { speed, scale } => times(speed, scale)
+        .Fixed(speed) => speed
+    }
+}
+
+/// The time to the next province and to the end of the recorded way. `edge` tells how the division gets over an edge.
+pub fn estimate(movement: record.tables.domains.land.DivisionMovementRow, location: u32, province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, edge: (u32, u32) -> Result<EdgeTerm, record.Invalid>, terms: SpeedTerms, rules: MovementRules) -> (i64, i64) fails { record.Invalid } {
+    if location == 0 { fail record.Invalid { why: "the division's location is not recorded" } }
+    if movement.path.len() != movement.path_total.to_u64() { fail record.Invalid { why: "the division's recorded route is truncated" } }
+    if movement.path.is_empty() { return (0, 0) }
+    walk(movement.division, location, movement.path, movement.numerator, province, distance, edge, terms, rules)?
+}
+/// The time to the end of another way.
+pub fn estimate_route(movement: record.tables.domains.land.DivisionMovementRow, location: u32, route: [u32], province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, edge: (u32, u32) -> Result<EdgeTerm, record.Invalid>, terms: SpeedTerms, rules: MovementRules) -> i64 fails { record.Invalid } {
+    if location == 0 { fail record.Invalid { why: "the division's location is not recorded" } }
+    if route.is_empty() { return 0 }
+    let begun = !movement.path.is_empty() && movement.path[0] == route[0]
+    let times = walk(movement.division, location, route, if begun { movement.numerator } else { 0 }, province, distance, edge, terms, rules)?
+    times.1
+}
+priv fn walk(division: u64, location: u32, route: [u32], numerator: i64, province: u32 -> Option<ProvinceOperands>, distance: (u32, u32) -> Option<i64>, edge: (u32, u32) -> Result<EdgeTerm, record.Invalid>, terms: SpeedTerms, rules: MovementRules) -> (i64, i64) fails { record.Invalid } {
+    if route.len() > std.u32.MAX.to_u64() { fail record.Invalid { why: "the route exceeds the native count" } }
+    let legs: Vec<game.values.movement.EtaLeg> = Vec.with_capacity(route.len())
+    let next_legs: u64 = 0
+    let at = location
+    for index in 0..route.len() {
+        let to = route[index]
+        if to == 0 { fail record.Invalid { why: "the division's route holds a null province" } }
+        if at != to {
+            let .Some(length) = edge_distance(game.values.native.land_combat.DIVISION_CLASS, at, to, province, distance, rules) else { fail record.Invalid { why: "route edge $at->$to has no content geometry" } }
+            let term = edge(at, to)
+            legs.push(game.values.movement.EtaLeg { distance: length, speed: edge_speed(record.derive.settled(term)?, terms, rules)? })
+            if index == 0 { next_legs = 1 }
+        }
+        at = to
+    }
+    let first = edge(location, route[0])
+    let current = edge_speed(record.derive.settled(first)?, terms, rules)?
+    let input = game.values.movement.EtaInputs { division, next: route[0], destination: route[route.len() - 1], path_total: route.len().to_u32(), leg_start: 0, leg_len: legs.len(), next_leg_count: next_legs, numerator, current_speed: current }
+    record.derive.told(try game.values.movement.eta_remaining(input, legs))?
+}
+
+/// The modifiers that count on every edge.
+@derive(Copy, Eq)
+pub struct CommonModifiers {
+    /// What a division in battle has in place of its whole speed.
+    pub combat_base: Option<i64> = .None
+    pub country_speed: i64 = 0
+    pub leader_speed: i64 = 0
+    pub armour_speed: [i64; 2] = [0; 2]
+    pub country_attack_speed: i64 = 0
+    pub state_speed: i64 = 0
+    pub state_attack_speed: i64 = 0
+    pub unit_speed: i64 = 0
+    pub noncore: i64 = 0
+    /// Of the province and of the region, each for all speed and for attacks.
+    pub weather: [i64; 4] = [0; 4]
+}
+pub fn combat_base(entry: Option<i64>, combat_movement: i64) -> i64 { if entry is .Some(modifier) { times(combat_movement, ONE).wrapping_add(modifier) } else { 0 } }
+pub fn common_modifier(modifiers: CommonModifiers, attacking: bool, acclimatization: i64, supply: i64, air: i64, retreat: i64) -> i64 {
+    let value = (modifiers.combat_base ?? ONE).wrapping_add(modifiers.country_speed).wrapping_add(modifiers.leader_speed).wrapping_add(modifiers.armour_speed[0]).wrapping_add(modifiers.armour_speed[1])
+    value = value.wrapping_add(modifiers.state_speed).wrapping_add(modifiers.unit_speed).wrapping_add(modifiers.noncore)
+    if attacking { value = value.wrapping_add(modifiers.country_attack_speed).wrapping_add(modifiers.state_attack_speed) }
+    for index in 0..4u64 { if index % 2 == 0 || attacking { value = value.wrapping_add(times(acclimatization, modifiers.weather[index])) } }
+    value.wrapping_add(supply).wrapping_add(air).wrapping_add(retreat)
+}
+
+/// The air over a division.
+@derive(Copy, Eq)
+pub struct AirOperands { pub friendly: i64 = 0, pub enemy: i64 = 0, pub impact: i64 = 0, pub scale: i64 = 0, pub defense: i64 = 0 }
+/// How much enemy planes slow the division down.
+pub fn air_term(operands: Option<AirOperands>) -> i64 fails { record.Invalid } {
+    let .Some(air) = operands else { return 0 }
+    if air.enemy <= 0 { return 0 }
+    let total = air.friendly.wrapping_add(air.enemy)
+    let share = if total > 0 { share_of(air.enemy, total)? } else { 0 }
+    std.num.min(times(times(air.impact, share), air.scale).wrapping_add(air.defense), 0)
+}
+
+@derive(Copy, Eq)
+pub struct SupplyOperands { pub grace_maximum: i64 = 0, pub grace_remaining: i64 = 0, pub ratio: i64 = 0, pub days: i32 = 0, pub supply_days: i32 = 0, pub supply_grace: i32 = 0, pub penalty: i64 = 0 }
+@derive(Copy, Eq)
+pub struct SupplyFactors { pub country: i64 = 0, pub leader: i64 = 0, pub special_forces: [i64; 2] = [0; 2] }
+
+/// How bad it is for a division to be without supply. `share`, the special forces in it, is asked only where it counts.
+pub fn supply_severity(operands: SupplyOperands, factors: SupplyFactors, share: () -> Result<i64, record.Invalid>) -> i64 fails { record.Invalid } { severity(available(operands)?, operands, factors, share)? }
+/// The same measured by the supply below which divisions wear out.
+pub fn attrition_supply_severity(operands: SupplyOperands, threshold: i64, factors: SupplyFactors, share: () -> Result<i64, record.Invalid>) -> i64 fails { record.Invalid } {
+    let normal = if threshold == 0 { ONE } else { share_of(available(operands)?, threshold)? }
+    severity(std.num.min(normal, ONE), operands, factors, share)?
+}
+priv fn available(operands: SupplyOperands) -> i64 fails { record.Invalid } {
+    if operands.grace_maximum < 1 { return 0 }
+    std.num.clamp(std.num.max(share_of(operands.grace_remaining, operands.supply_grace.to_i64().wrapping_mul(ONE))?, operands.ratio), 0, ONE)
+}
+priv fn severity(available: i64, operands: SupplyOperands, factors: SupplyFactors, share: () -> Result<i64, record.Invalid>) -> i64 fails { record.Invalid } {
+    let days = share_of(operands.days.to_i64().wrapping_mul(ONE), operands.supply_days.to_i64().wrapping_mul(ONE))?
+    let severity = times(std.num.clamp(ONE.wrapping_sub(available), 0, ONE), days)
+    if severity == 0 { return 0 }
+    let multiplier = ONE.wrapping_add(factors.country).wrapping_add(factors.leader)
+    if factors.special_forces != [0, 0] {
+        let answer = share()
+        let special = record.derive.settled(answer)?
+        if special > 0 { for factor in factors.special_forces { multiplier = multiplier.wrapping_add(times(special, factor)) } }
+    }
+    times(std.num.max(multiplier, 0), severity)
+}
+pub fn retreat_term(retreating: bool, withdrawing: bool, retreat_speed: i64, country_retreat_speed: i64, withdrawal_speed: i64) -> i64 { if retreating { retreat_speed.wrapping_add(country_retreat_speed) } else if withdrawing { withdrawal_speed } else { 0 } }
+
+/// How much speed is left with the fuel at hand, or nothing when fuel doesn't slow the division down.
+pub fn fuel_factor(fuel: i64, fuel_rate: i64, capacity_scale: i64, floor: i64) -> Option<i64> fails { record.Invalid } {
+    let capacity = times(fuel_rate, capacity_scale)
+    if capacity <= 0 || exceptional(fuel) { return .None }
+    let ratio = std.num.clamp(share_of(fuel, capacity)?, 0, ONE)
+    if ratio < ONE { .Some(times(ONE.wrapping_sub(floor), ratio).wrapping_add(floor)) } else { .None }
+}
+
+/// What the ground adds on one edge.
+@derive(Copy, Eq)
+pub struct GroundTerms { pub terrain: i64 = 0, pub fort: Option<i64> = .None, pub snow: Option<i64> = .None, pub leader_terrain: i64 = 0, pub infrastructure: i64 = 0, pub river: Option<game.values.movement.River> = .None }
+pub fn GroundTerms.operands(terms: GroundTerms) -> game.values.movement.NormalEdgeOperands {
+    game.values.movement.NormalEdgeOperands { additive: terms.terrain.wrapping_add(terms.fort ?? 0).wrapping_add(terms.snow ?? 0).wrapping_add(terms.leader_terrain).wrapping_add(terms.infrastructure), river: terms.river }
+}
+
+/// How much a tired attacker is slowed down, or nothing. `held` is the organisation a division has and can have; whether it attacks
+/// is asked only where that decides.
+pub fn organisation_factor(held: Result<(i64, i64), record.Invalid>, attacking: () -> Result<bool, record.Invalid>, rules: MovementRules) -> Option<i64> fails { record.Invalid } {
+    if rules.organisation is .Some(own) && held is .Ok(pair) {
+        let share = if exceptional(pair.0) { ONE } else { std.num.clamp(share_of(pair.0, pair.1)?, 0, ONE) }
+        if share >= own.threshold { return .None }
+        let answer = attacking()
+        if !record.derive.settled(answer)? { return .None }
+        return .Some(ONE.wrapping_add(times(ONE.wrapping_sub(share_of(share, own.threshold)?), own.penalty)))
+    }
+    let answer = attacking()
+    if !record.derive.settled(answer)? { return .None }
+    let _ = record.derive.kept(held)?
+    fail record.Invalid { why: "the content's organisation speed defines failed to load" }
+}

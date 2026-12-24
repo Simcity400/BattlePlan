@@ -1,0 +1,43 @@
+namespace record.hour
+
+priv fn table(refresh: record.file.Refresh) -> record.file.TableDirectory {
+    record.file.TableDirectory {
+        table: .Recorded(9), shape: .State, spatial: false, refresh, truncatable: false, capture: .Full, owner: .None, keys: 0, key_blocks: [], standings: [], columns: []
+        log_blocks: [], amendments: []
+    }
+}
+
+priv fn noted(read: Vec<i32>, unread: Vec<i32>, whole: Vec<i32>) -> ReadMarks { ReadMarks { tables: [TableMarks { table: 9, read: read.clone(), unread: unread.clone(), whole: whole.clone() }] } }
+
+test "without notes a table was read when its rule says" {
+    let hourly = sampling(table(.Hourly), .None, 100, 0)
+    assert hourly.read && hourly.last == .Some(100) && hourly.sampled == .Hour(100)
+    // Slot 29 is the fifth hour of the day.
+    let daily = sampling(table(.Daily { slot: 29 }), .None, 100, 0)
+    assert !daily.read && daily.sampled == .Hour(77)
+    assert sampling(table(.Daily { slot: 29 }), .None, 101, 0).read
+    // A run reads every table in its first hour.
+    let first = sampling(table(.Daily { slot: 29 }), .None, 100, 90)
+    assert first.sampled == .Hour(90) && !first.read && sampling(table(.Daily { slot: 29 }), .None, 90, 90).read
+    let sliced = sampling(table(.Sliced), .None, 100, 90)
+    assert sliced.sampled == .ByOwner && sliced.slots[4] == .Some(100) && sliced.slots[3] == .Some(99) && sliced.slots[5] == .Some(90)
+    assert sliced.reads_owner(28) && !sliced.reads_owner(5) && sliced.slice_read(28) is .None
+}
+
+test "a note goes before the rule" {
+    let held: Option<ReadMarks> = .Some(noted([88], [77, 100], [95]))
+    let hourly = sampling(table(.Hourly), held, 100, 0)
+    assert !hourly.read && !hourly.whole && hourly.last == .Some(99)
+    // The daily hours are 101, 77 and 53. The one at 77 was left out, and hours 88 and 95 were read besides.
+    let daily = sampling(table(.Daily { slot: 5 }), held, 100, 0)
+    assert !daily.read && daily.last == .Some(95)
+    assert sampling(table(.Daily { slot: 5 }), held, 80, 0).last == .Some(53)
+    assert sampling(table(.Daily { slot: 5 }), held, 80, 60).last is .None && sampling(table(.Daily { slot: 5 }), held, 80, 60).sampled == .Unread
+    assert sampling(table(.Daily { slot: 5 }), held, 88, 0).read
+    let still = sampling(table(.Static), held, 90, 0)
+    assert !still.read && still.last == .Some(88) && sampling(table(.Static), held, 80, 0).sampled == .Unread
+    let whole = sampling(table(.Sliced), held, 95, 0)
+    assert whole.read && whole.whole && whole.reads_owner(3) && whole.slots[3] == .Some(95)
+    // Hours before the start of the count are negative, and a day still has 24 of them.
+    assert sampling(table(.Daily { slot: 5 }), .None, -20, -1_000).sampled == .Hour(-43)
+}

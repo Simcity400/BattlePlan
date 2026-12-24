@@ -1,0 +1,5 @@
+namespace window.tray
+
+test "a program that has no icon hears no call" {
+    provide { window.win32.Win32 } { assert !call_running("X7 has no such class", "X7 calls nobody") }
+}

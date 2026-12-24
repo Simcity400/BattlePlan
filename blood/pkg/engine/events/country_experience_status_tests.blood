@@ -1,0 +1,84 @@
+namespace engine.events
+
+priv const SKILLED_GAME: u64 = 0x1000
+priv const SKILLED: u64 = 0x3000
+priv const SKILLS: u64 = 0x7000
+priv const SKILLS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// Two countries of the numbers 3 and 2. The first stands in the list twice.
+priv fn skilled_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0x7000)
+    made.put_list(SKILLED_GAME + engine.world.GameState.COUNTRIES.offset, 0x1800, 4)
+    made.put_list(SKILLED_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x1900, 4)
+    for (slot, pointer, canonical) in [(1u64, SKILLED, 1u32), (2, 0x5000, 2), (3, SKILLED, 1)] {
+        made.put_64(0x1800 + slot * 8, pointer)
+        made.put_32(0x1900 + slot * 4, canonical)
+    }
+    for (country, id, status) in [(SKILLED, 3u32, SKILLS), (0x5000, 2, 0x7200)] {
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, id)
+        made.put_64(country + engine.country.Country.EXPERIENCE_STATUS.offset, status)
+        made.put_table(status, CountryExperienceStatus.VTABLE_RVA)
+        made.put_64(status + CountryExperienceStatus.COUNTRY.offset, country)
+    }
+    for i in 0u64..9 { made.put_i64(SKILLS + 0x10 + i * 8, SKILL_AMOUNTS[i]) }
+    made
+}
+priv const SKILL_AMOUNTS: [i64; 9] = [(1i64 << 40) + 1, -((1i64 << 41) + 3), (1i64 << 46) + 13, std.i64.MAX, std.i64.MIN, -((1i64 << 47) + 15), (1i64 << 42) + 7, -((1i64 << 43) + 9), (1i64 << 44) + 11]
+
+priv fn skills_in(made: engine.country.Made) -> (str, Vec<CountryExperienceStatusRow>) {
+    let rows: Vec<CountryExperienceStatusRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SKILLS_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try CountryExperienceStatus.walk(SKILLED_GAME, mut rows)) }
+    (why, rows)
+}
+
+test "every bit of the experience is kept, and a country that stands in the list twice comes once" {
+    let (why, rows) = skills_in(skilled_world())
+    assert why == ""
+    assert rows == [
+        CountryExperienceStatusRow {
+            country: 3
+            army_raw: SKILL_AMOUNTS[0]
+            army_daily_raw: SKILL_AMOUNTS[1]
+            army_daily_training_raw: SKILL_AMOUNTS[2]
+            navy_raw: SKILL_AMOUNTS[3]
+            navy_daily_raw: SKILL_AMOUNTS[4]
+            navy_daily_training_raw: SKILL_AMOUNTS[5]
+            air_raw: SKILL_AMOUNTS[6]
+            air_daily_raw: SKILL_AMOUNTS[7]
+            armies_for_training_raw: SKILL_AMOUNTS[8]
+        }
+        CountryExperienceStatusRow { country: 2, ..std.Default.default<CountryExperienceStatusRow>() }
+    ]
+}
+
+test "a status that is missing, foreign or cut off refuses the table" {
+    let made = skilled_world()
+    for (broken, reason) in [
+        (made.with_64(SKILLED + engine.country.Country.EXPERIENCE_STATUS.offset, 0), "experience status pointer unreadable or null")
+        (made.with_64(SKILLS, 1), "experience status vtable mismatch")
+        (made.with_64(SKILLS + CountryExperienceStatus.COUNTRY.offset, 0x5000), "experience status country mismatch")
+        (made.until(SKILLS + 0x57), "experience status scalar block unreadable")
+    ] { assert skills_in(broken).0 == reason }
+}
+
+test "a game whose countries are all gone has no experience" {
+    let made = skilled_world()
+    for slot in 1u64..4 { made.put_64(0x1800 + slot * 8, 0) }
+    let (why, rows) = skills_in(made)
+    assert why == "" && rows.len() == 0
+}
+
+priv fn gainer(made: engine.country.Made) -> Result<ExperienceGainSitesOwner, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SKILLS_HERE), engine.memory.Known.Nothing } { return try ExperienceGainSites.owner(SKILLS) }
+}
+
+test "who gains experience is the country that has the status, and it must lead back to it" {
+    let made = skilled_world()
+    made.put_32(SKILLED + engine.country.Country.ID.offset, 5001)
+    let link = SKILLED + engine.country.Country.EXPERIENCE_STATUS.offset
+    assert gainer(made) == .Ok(ExperienceGainSitesOwner { pointer: SKILLED, country: 5001 })
+    assert engine.country.why(gainer(made.with_64(link, SKILLS ^ 1))) == "experience gain owner backlink mismatch"
+    for (address, length) in [(SKILLS + 15, 1u64), (SKILLED + 15, 1), (link + 7, 1)] { assert gainer(made.without(address, length)).is_err() }
+}

@@ -1,0 +1,87 @@
+/// Bytes in memory that the system may refuse. A list of Blood ends the program when there is no memory for it, so what comes
+/// from elsewhere and may be of any size lies here instead.
+namespace sys.blocks
+
+pub shareable extern service Native {
+    @target(os = "windows") fn reserve(at: u64, bytes: u64, how: u32, access: u32) -> u64 = "VirtualAlloc"
+    @target(os = "windows") fn release(at: u64, bytes: u64, how: u32) -> i32 = "VirtualFree"
+    @target(os = "windows") fn put_windows(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    @target(os = "windows") fn get_windows(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os = "linux") fn map(at: u64, bytes: u64, access: i32, how: i32, file: i32, offset: i64) -> u64 = "mmap"
+    @target(os = "linux") fn unmap(at: u64, bytes: u64) -> i32 = "munmap"
+    @target(os = "linux") fn put_linux(to: u64, @ptr from: [u8], bytes: u64) -> u64 = "memcpy"
+    @target(os = "linux") fn get_linux(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+/// The system has no memory to give.
+@derive(Copy, Eq)
+pub struct NoMemory {}
+
+/// Bytes in the order in which they came. It grows without moving what is there.
+pub linear struct Blocks { priv blocks: Vec<Block>, priv length: u64, priv room: u64 }
+@derive(Copy)
+priv struct Block { at: u64, size: u64 }
+
+/// The first block; each one after it doubles what there is.
+priv const FIRST: u64 = 65_536
+priv const PIECE: u64 = 65_536
+
+pub fn Blocks.new() -> Blocks { Blocks { blocks: [], length: 0, room: 0 } }
+pub fn Blocks.len(blocks: Blocks) -> u64 { blocks.length }
+
+/// Appends bytes. There will never be more than `most` in all, so no more is asked for.
+pub fn Blocks.append(mut blocks: Blocks, bytes: [u8], most: u64) needs { Native } fails { NoMemory } {
+    let taken: u64 = 0
+    while taken < bytes.len() {
+        if blocks.length == blocks.room {
+            let wanted = std.num.max(std.num.min(std.num.max(blocks.room, FIRST), most.saturating_sub(blocks.room)), bytes.len() - taken)
+            let at = reserve(wanted)
+            if at == 0 { fail NoMemory {} }
+            blocks.blocks.push(Block { at, size: wanted })
+            blocks.room += wanted
+        }
+        let last = blocks.blocks[blocks.blocks.len() - 1]
+        let free = blocks.room - blocks.length
+        let some = std.num.min(free, bytes.len() - taken)
+        put(last.at + (last.size - free), bytes[taken..taken + some], some)
+        blocks.length += some
+        taken += some
+    }
+}
+/// All bytes in their order, a piece at a time: a copy of each of `pieces()`.
+pub fn Blocks.piece(blocks: Blocks, number: u64) -> Vec<u8> needs { Native } {
+    let (at, left) = (number * PIECE, std.num.min(blocks.length.saturating_sub(number * PIECE), PIECE))
+    let (piece, begins): (Vec<u8>, u64) = (Vec.with_capacity(left), 0)
+    for block in blocks.blocks {
+        // What of this block lies in the piece.
+        let (from, to) = (std.num.max(at, begins), std.num.min(at + left, begins + block.size))
+        if from < to {
+            let part: Vec<u8> = [0 for _ in 0..to - from]
+            get(mut part, block.at + (from - begins), to - from)
+            piece.append_copy(part)
+        }
+        begins += block.size
+    }
+    piece
+}
+pub fn Blocks.pieces(blocks: Blocks) -> u64 { blocks.length / PIECE + (if blocks.length % PIECE == 0 { 0 } else { 1 }) }
+/// All of them as one list, for what is known to be small.
+pub fn Blocks.to_vec(blocks: Blocks) -> Vec<u8> needs { Native } {
+    let all: Vec<u8> = Vec.with_capacity(blocks.length)
+    for at in 0..blocks.pieces() { all.append_copy(blocks.piece(at)) }
+    all
+}
+pub fn Blocks.free(move blocks: Blocks) needs { Native } {
+    let Blocks { blocks, .. } = move blocks
+    for block in blocks { if std.os.target() is .Windows { let _ = Native.release(block.at, 0, 0x8000) } else if std.os.target() is .Linux { let _ = Native.unmap(block.at, block.size) } }
+}
+
+/// 0 when there is none.
+priv fn reserve(bytes: u64) -> u64 needs { Native } {
+    // To read and write, at once and not when it is first touched; on Linux of nobody's and of no file.
+    if std.os.target() is .Windows { return Native.reserve(0, bytes, 0x3000, 0x4) }
+    if std.os.target() is .Linux { let at = Native.map(0, bytes, 3, 0x22, -1, 0); return if at == 0xffff_ffff_ffff_ffff { 0 } else { at } }
+    0
+}
+priv fn put(to: u64, from: [u8], bytes: u64) needs { Native } { if std.os.target() is .Windows { Native.put_windows(to, from, bytes) } else if std.os.target() is .Linux { let _ = Native.put_linux(to, from, bytes) } }
+priv fn get(mut to: [u8], from: u64, bytes: u64) needs { Native } { if std.os.target() is .Windows { Native.get_windows(mut to, from, bytes) } else if std.os.target() is .Linux { let _ = Native.get_linux(mut to, from, bytes) } }

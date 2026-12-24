@@ -1,10 +1,59 @@
+/// Which country stands in each slot of the game's table.
 namespace engine.politics
 
 @derive(Copy)
 pub struct CountryRoster {}
 
-@derive(Eq)
-pub struct CountryRosterCapture { pub len: Result<u64, engine.memory.Refused>, pub required: u64 }
+/// The table's own 16 bytes, to see later whether it is still the same.
+priv fn roster_header(state: u64) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if state == 0 { return refused("country-array game state null or overflowed")? }
+    let header: [u8; 16] = [0; 16]
+    fill(object<engine.world.GameState>(state).address_of(engine.world.GameState.COUNTRIES), mut header, "country-array header unreadable")?
+    header
+}
 
-pub fn CountryRoster.capture(state: u64, mut output: Vec<u32>) -> CountryRosterCapture needs { engine.memory.Game } { sys.missing() }
-pub fn CountryRoster.demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the number of the country in each slot, 0 for the reserved country, which also stands in unused slots.
+pub fn CountryRoster.capture(state: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = roster_header(state)?
+    let list = need(engine.memory.List.from_header(header, 8), "country-array header invalid")?
+    if list.count != 0 {
+        let reserved = roster_pointer(list, 0, "reserved country roster pointer unreadable or null")?
+        let root = if engine.country.Country.cached_reserved_observation(state) is .Some(found) { found.country()? } else { engine.country.Country.reserved_from_array(list)? }
+        if root.pointer != reserved { return refused("reserved country roster differs from authenticated root")? }
+        output.push(0)
+        let reader: Option<engine.country.CountryReader> = .None
+        for slot in 1..list.count {
+            let pointer = known_pointer(state, list, slot) ?? roster_pointer(list, slot, "country-array roster pointer unreadable or null")?
+            if pointer == reserved {
+                output.push(0)
+                continue
+            }
+            if reader.is_none() {
+                let countries = engine.country.CountryReader.new(state)?
+                if countries.arrays()[0] != list { return refused("country-array roster differs from authenticated census")? }
+                reader = .Some(move countries)
+            }
+            let found: Option<engine.memory.Country> = .None
+            if reader is .Some(countries) { found = countries.read_at(slot)? }
+            let .Some(country) = found else { return refused("country-array roster slot is null")? }
+            if country.pointer != pointer { return refused("country-array roster pointer differs from authenticated country")? }
+            output.push(country.id)
+        }
+    }
+    let now: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(object<engine.world.GameState>(state).address_of(engine.world.GameState.COUNTRIES), mut now) || now[..] != header[..] { return refused("country-array header changed or unreadable")? }
+}
+
+priv fn roster_pointer(list: engine.memory.List, slot: u32, why: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(need(list.element(slot, 8), why)?) ?? 0
+    if pointer == 0 { return refused(why)? }
+    pointer
+}
+
+/// The address that this hour's capture has checked, if it looked at the same table.
+priv fn known_pointer(state: u64, list: engine.memory.List, slot: u32) -> Option<u64> needs { engine.memory.Game } {
+    let lists = engine.memory.Known.countries(state)?
+    if lists.arrays[0] != list || lists.slots != list.count { return .None }
+    let country = engine.memory.Known.country_in(slot)?
+    .Some(country.pointer)
+}
