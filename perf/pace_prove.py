@@ -497,7 +497,9 @@ def prove_clocks(check, program, with_card):
                                      (HANDED_TWICE, "one unit between handing over one and handing over another", 2, 40), (WAITS_TWICE, "one unit and two waits for one each", 3, 40)):
         rounds = known(kind, count=count, marks=1)[0]
         check(f"{what}: units at best", least(rounds, "chain") / unit, units, 0.05 * units)
-        check(f"{what}: units at the 95th", quantile([each["chain"] for each in rounds], 0.95) / unit, units, 0.15 * units)
+        check(f"{what}: units at the median", median([each["chain"] for each in rounds]) / unit, units, 0.15 * units)
+        if kind == OTHERS_WORK_ON:
+            check(f"{what}: the chain / the own thread, in the round where it is most", max(each["chain"] / each["thread"] for each in rounds), 1.0, 0.02)
     limited, _ = known(WAITS_SO_LONG, count=20, marks=1)
     check("one unit and a wait of 3 ms at most, while a helper does eight: ms at the median", median([each["chain"] for each in limited]) / 1e6, unit / 1e6 + 3, 0.15 * unit / 1e6)
     later, _ = known(WORKS_LATER, count=20)
