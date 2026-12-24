@@ -13,12 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CONVOY: &str = "convoy";
 
-fn placed(content: &Content, design: &Design) -> Result<usize, String> {
-    content.equipment.get(&design.hull).ok_or_else(|| format!("{} is not in these files", design.hull))
+fn placed(content: &Content, hull: &str) -> Result<usize, String> {
+    content.equipment.get(hull).ok_or_else(|| format!("{hull} is not in these files"))
 }
 
 pub fn hull<'a>(content: &'a Content, design: &Design) -> Result<&'a Equipment, String> {
-    Ok(&content.equipment.equipment[placed(content, design)?])
+    Ok(&content.equipment.equipment[placed(content, &design.hull)?])
 }
 
 fn archetype<'a>(content: &'a Content, hull: &'a Equipment) -> &'a Equipment {
@@ -79,10 +79,10 @@ pub struct Composed {
     pub stats: Vec<i64>,
 }
 
-fn maker_bonuses(content: &Content, design: &Design) -> Result<Vec<(usize, i64)>, String> {
+pub fn maker_bonuses(content: &Content, design: &Design) -> Result<Vec<(usize, i64)>, String> {
     let Some(maker) = &design.maker else { return Ok(Vec::new()) };
     let Some(tree) = content.organisations.tree(&maker.organisation)? else { return Ok(Vec::new()) };
-    let at = placed(content, design)?;
+    let at = placed(content, &design.hull)?;
     let mut bonuses = Vec::new();
     for held in tree.initial.into_iter().chain(tree.traits.iter().filter(|held| maker.traits.contains(&held.token))) {
         if !content.equipment.limited_to(&content.groups, &held.equipment_types, at)? {
@@ -97,8 +97,8 @@ fn maker_bonuses(content: &Content, design: &Design) -> Result<Vec<(usize, i64)>
     Ok(bonuses)
 }
 
-pub fn helped(content: &Content, design: &Design, bonuses: &[&EquipmentBonus]) -> Result<Vec<Vec<(usize, i64)>>, String> {
-    let at = placed(content, design)?;
+pub fn helped(content: &Content, hull: &str, bonuses: &[EquipmentBonus]) -> Result<Vec<Vec<(usize, i64)>>, String> {
+    let at = placed(content, hull)?;
     let mut out = Vec::new();
     for bonus in bonuses {
         if content.equipment.selected(&content.groups, bonus.equipment.as_bytes(), at)? {

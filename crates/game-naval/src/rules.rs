@@ -18,6 +18,15 @@ pub fn authored(defines: &Defines, section: &str, key: &str, kind: Kind) -> io::
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sought {
+    pub chance: i64,
+    pub base_effect: i64,
+    pub speed_effect: i64,
+    pub speed_base: i64,
+    pub speed: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunting {
     pub base: i64,
@@ -46,11 +55,7 @@ pub struct Hunting {
     pub submarine_base_effect: i64,
     pub submarine_base_power: i64,
     pub submarine_speed_effect: i64,
-    pub convoy_chance: i64,
-    pub convoy_base_effect: i64,
-    pub convoy_speed_effect: i64,
-    pub convoy_speed_base: i64,
-    pub convoy_speed: i64,
+    pub cargo: [Sought; 3],
     pub convoy_count_power: i64,
     pub convoys_found: i64,
     pub convoys_found_luck: i64,
@@ -463,11 +468,29 @@ impl Rules {
                 submarine_base_effect: fixed("SUB_DETECTION_CHANCE_BASE_SPOTTING_EFFECT")?,
                 submarine_base_power: fixed("SUB_DETECTION_CHANCE_BASE_SPOTTING_POW_EFFECT")?,
                 submarine_speed_effect: fixed("SUB_DETECTION_CHANCE_SPOTTING_SPEED_EFFECT")?,
-                convoy_chance: fixed("CONVOY_DETECTION_CHANCE_BASE")?,
-                convoy_base_effect: fixed("BASE_SPOTTING_EFFECT_FOR_INITIAL_CONVOY_SPOTTING")?,
-                convoy_speed_effect: fixed("SPOTTING_SPEED_EFFECT_FOR_INITIAL_CONVOY_SPOTTING")?,
-                convoy_speed_base: fixed("BASE_CONVOY_SPOTTING_SPEED")?,
-                convoy_speed: fixed("CONVOY_SPOTTING_SPEED_MULT")?,
+                cargo: [
+                    Sought {
+                        chance: fixed("CONVOY_DETECTION_CHANCE_BASE")?,
+                        base_effect: fixed("BASE_SPOTTING_EFFECT_FOR_INITIAL_CONVOY_SPOTTING")?,
+                        speed_effect: fixed("SPOTTING_SPEED_EFFECT_FOR_INITIAL_CONVOY_SPOTTING")?,
+                        speed_base: fixed("BASE_CONVOY_SPOTTING_SPEED")?,
+                        speed: fixed("CONVOY_SPOTTING_SPEED_MULT")?,
+                    },
+                    Sought {
+                        chance: fixed("UNIT_TRANSFER_DETECTION_CHANCE_BASE")?,
+                        base_effect: fixed("BASE_SPOTTING_EFFECT_FOR_INITIAL_UNIT_TRANSFER_SPOTTING")?,
+                        speed_effect: fixed("SPOTTING_SPEED_EFFECT_FOR_INITIAL_UNIT_TRANSFER_SPOTTING")?,
+                        speed_base: fixed("BASE_UNIT_TRANSFER_SPOTTING_SPEED")?,
+                        speed: fixed("UNIT_TRANSFER_SPOTTING_SPEED_MULT")?,
+                    },
+                    Sought {
+                        chance: fixed("UNIT_TRANSFER_DETECTION_CHANCE_BASE")?,
+                        base_effect: fixed("BASE_SPOTTING_EFFECT_FOR_INITIAL_NAVAL_INVASION_SPOTTING")?,
+                        speed_effect: fixed("SPOTTING_SPEED_EFFECT_FOR_INITIAL_NAVAL_INVASION_SPOTTING")?,
+                        speed_base: fixed("BASE_NAVAL_INVASION_SPOTTING_SPEED")?,
+                        speed: fixed("NAVAL_INVASION_SPOTTING_SPEED_MULT")?,
+                    },
+                ],
                 convoy_count_power: fixed("SPOTTING_MOD_FOR_CONVOY_COUNT")?,
                 convoys_found: fixed("COMBAT_DETECTED_CONVOYS_FROM_SURFACE_DETECTION_STAT")?,
                 convoys_found_luck: fixed("CONVOY_ATTACK_BASE_FACTOR")?,

@@ -8,9 +8,9 @@ use content_reader_layers::parallel;
 use content_reader_parser::tokens::Token;
 use naval_loadout::admirals::{self, Admiral};
 use naval_loadout::content::Content;
-use naval_loadout::design::{self, compose};
+use naval_loadout::design::{self, compose, maker_bonuses};
 use naval_loadout::history::{self, Date, School, Start, StartDesign, StartShip};
-use naval_loadout::planes::Task;
+use naval_loadout::planes::{Drawing, Task};
 use naval_setup::SCALE;
 use naval_setup::catalogue::{Navy, Role};
 use naval_setup::setup::{AirGroup, Boldness, Commander, Design, Doctrine, Group, Maker, Mission, Nation, RepairPriority, Side, TaskForce, Track};
@@ -299,13 +299,13 @@ impl<'a> Quarters<'a> {
                     let built = match made {
                         Some(made) => {
                             let made = self.converted(made);
-                            planes::group(self.content, &made.name, &flight.equipment, &made.modules, &made.upgrades)
+                            maker_bonuses(self.content, &made).and_then(|designer| planes::group(self.content, &made.name, &Drawing { key: &flight.equipment, modules: &made.modules, upgrades: &made.upgrades, bonuses: &[], designer: &designer }))
                         }
                         None => match self.ready.planes.iter().find(|(_, _, plane)| plane.item.key == flight.equipment) {
                             Some((_, _, plane)) => Ok(plane.group.clone()),
                             None => {
                                 let modules = self.content.equipment.named(&flight.equipment).map(|held| planes::default_modules(self.content, held)).transpose();
-                                modules.and_then(|modules| planes::group(self.content, &self.named(&flight.equipment), &flight.equipment, &modules.unwrap_or_default(), &BTreeMap::new()))
+                                modules.and_then(|modules| planes::group(self.content, &self.named(&flight.equipment), &Drawing { key: &flight.equipment, modules: &modules.unwrap_or_default(), upgrades: &BTreeMap::new(), bonuses: &[], designer: &[] }))
                             }
                         },
                     };

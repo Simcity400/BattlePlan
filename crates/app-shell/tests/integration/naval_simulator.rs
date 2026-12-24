@@ -2,6 +2,7 @@ use crate::common::map::{PANIC, Session};
 use crate::common::navy::{self, BATTLESHIP, CARRIER, CRUISER, DESTROYER, LONG_GUN, OWN, OWN_NAME, RIVAL, RIVAL_NAME, SCALE, SUBMARINE, TWIN_GUN, World};
 use crate::common::{self, battleplan};
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -450,6 +451,24 @@ fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price(
 }
 
 #[test]
+fn a_spirit_improves_the_planes_it_names() {
+    let bench = Bench::new("sim-sky-hunters");
+    let planes = bench.sim("catalogue", &["--fields", "planes"])["planes"].clone();
+    let kite = &planes.as_array().unwrap().iter().find(|plane| plane["item"]["key"] == "zz_kite_1").expect("the kite is one of the planes")["group"];
+    let struck = |name: &str, spirits: Value| {
+        let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
+        let nation = &mut battle["sides"][0]["nations"][0];
+        nation["ideas"] = spirits;
+        nation["planes"] = json!([kite]);
+        nation["planes"][0]["planes"] = json!(60);
+        number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
+    };
+    let [plain, hunting] = [struck("plain", json!([])), struck("hunting", json!(["zz_sky_hunters"]))];
+    let gained = hunting / plain;
+    assert!((gained - 1.5).abs() < 0.1, "the spirit gives the planes half as much attack again: {plain} and {hunting}");
+}
+
+#[test]
 fn a_spirit_aimed_at_one_country_counts_only_against_that_country() {
     let bench = Bench::new("sim-aimed");
     let lead = |name: &str, spirit: Option<&str>, target: Option<&str>| {
@@ -674,6 +693,41 @@ fn without_the_recordings_mods_its_ships_still_fight_and_starting_navies_say_wha
     assert!(message.contains("mods of this recording are not installed"), "{message}");
     let chosen = Page::new(&bench).choose_recorded();
     assert!(!shows(&chosen, COULD_NOT_READ) && shows(&chosen, "Zed Van"), "the page still opens and loads the recorded battle: {chosen:?}");
+}
+
+#[test]
+fn raiders_look_out_for_convoys_once_an_hour_however_many_countries_sail_them() {
+    let bench = Bench::new("sim-many-convoys");
+    let hours = |name: &str, countries: usize| {
+        let mut battle = navy::battle([navy::fleet(OWN, "ConvoyRaiding", TO_THE_END, &[(SUBMARINE, 2)]), navy::fleet(RIVAL, "ConvoyEscort", TO_THE_END, &[(DESTROYER, 1)])], HUNT);
+        let nations = battle["sides"][1]["nations"].as_array_mut().unwrap();
+        nations[0]["convoys"] = json!([{ "count": 30 }]);
+        let mut ally = nations[0].clone();
+        ally["forces"] = json!([]);
+        nations.extend(std::iter::repeat_n(ally, countries - 1));
+        battle["edits"] = json!([{ "Setting": { "section": "NNavy", "key": "BASE_SPOTTING_EFFECT_FOR_INITIAL_CONVOY_SPOTTING", "values": [1_000 * SCALE] } }]);
+        number(&bench.run(name, &battle)["meeting"]["meanHours"])
+    };
+    let [one, five] = [hours("one", 1), hours("five", 5)];
+    assert!((one - five).abs() < 0.8, "a convoy is found no sooner when more countries have some: {five} against {one}");
+}
+
+#[test]
+fn raiders_close_in_faster_on_troops_and_faster_still_on_an_invasion_and_catch_all_of_them() {
+    let bench = Bench::new("sim-cargo");
+    let hunt = |cargo: &str| {
+        let mut battle = navy::battle([navy::fleet(OWN, "ConvoyRaiding", TO_THE_END, &[(SUBMARINE, 2)]), navy::fleet(RIVAL, "ConvoyEscort", TO_THE_END, &[(DESTROYER, 1)])], HUNT);
+        battle["sides"][1]["nations"][0]["convoys"] = json!([{ "count": 30, "cargo": cargo }]);
+        let report = bench.run(cargo, &battle);
+        let hourly = report["meeting"]["spotting"][0].as_array().unwrap().iter().find(|part| part[0] == "hourly").map(|part| number(&part[1])).unwrap();
+        let convoys = |hour: &Value| hour["sides"][1]["tokens"].as_array().unwrap().iter().filter(|token| token["class"].is_null()).map(|token| token["count"].as_u64().unwrap()).sum::<u64>();
+        let caught = report["hours"].as_array().unwrap().iter().map(convoys).max().unwrap();
+        (hourly, number(&report["meeting"]["meanHours"]), caught)
+    };
+    let [trade, troops, invasion] = ["Trade", "Troops", "Invasion"].map(hunt);
+    assert!(trade.0 < troops.0 && troops.0 < invasion.0, "each is easier to follow than the last: {trade:?}, {troops:?}, {invasion:?}");
+    assert!(invasion.1 < trade.1, "so an invasion is found sooner than trade: {invasion:?} against {trade:?}");
+    assert!(trade.2 < 30 && [troops.2, invasion.2] == [30; 2], "a raider meets part of a trade route but every ship carrying troops: {trade:?}, {troops:?}, {invasion:?}");
 }
 
 #[test]
@@ -1308,8 +1362,16 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     assert!(aboard.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
     let order: Vec<_> = aboard.iter().map(|wing| wing["identity"].as_u64().unwrap()).collect();
     assert_eq!(order, navy::WINGS_IN_ORDER, "wings strike in the order the battle held them, and one it never held stays on deck");
-    let through = ashore.iter().find(|wing| wing["identity"] == navy::ASHORE).and_then(|wing| wing["getting_through"].as_i64()).unwrap_or(SCALE);
+    let struck = ashore.iter().find(|wing| wing["identity"] == navy::ASHORE).expect("the wing from land strikes too");
+    let through = struck["getting_through"].as_i64().unwrap_or(SCALE);
     assert!((through - SCALE / 2).abs() < SCALE / 100, "half of the strike from land gets past the fighters: {ashore:#?}");
+    let met: Vec<_> = struck["intercepted"].as_array().unwrap().iter().map(|held| (&held["hour"], &held["disruption"])).collect();
+    assert_eq!((met, &struck["let_in"]), (vec![(&json!(navy::RAID_STRIKE), &json!(navy::STOPS_HALF))], &json!(SCALE)), "a strike loses what the fighters stopped in its own hour, and nothing for joining before they came: {struck:#}");
+    let planes = bench.sim("catalogue", &["--fields", "planes"])["planes"].clone();
+    let kite = &planes.as_array().unwrap().iter().find(|plane| plane["item"]["key"] == "zz_kite_1").expect("the kite is one of the planes")["group"];
+    let improved = |stat: &str| wings.iter().map(|wing| wing[stat].as_i64().unwrap() - kite[stat].as_i64().unwrap()).collect::<BTreeSet<_>>();
+    let gained = kite["strike_attack"].as_i64().unwrap() * navy::KITE_IMPROVED / SCALE;
+    assert_eq!([improved("strike_attack"), improved("strike_targeting")], [BTreeSet::from([gained]), BTreeSet::from([0])], "recorded planes keep what their designer and country gave them: {wings:#?}");
     let report = bench.sim("run", &["battle 1"])["report"].clone();
     assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
     assert!(number(&report["sides"][0]["dealt"][4]) > 0.0, "the recorded planes strike: {:#}", report["sides"][0]["dealt"]);

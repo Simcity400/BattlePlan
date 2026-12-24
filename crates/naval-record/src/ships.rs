@@ -277,7 +277,7 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: 
             forces: Vec::new(),
             planes: flown.get(&slot).cloned().unwrap_or_default(),
             headquarters: headquarters(held, ships, slot, battle.sources),
-            convoys: battle.convoys.get(&slot).into_iter().flatten().map(|(&arrives, &count)| Convoys { count, arrives }).collect(),
+            convoys: battle.convoys.get(&slot).into_iter().flatten().map(|(&arrives, &count)| Convoys { count, arrives, ..Convoys::default() }).collect(),
             tag,
         };
         let mut known = Designs::new();

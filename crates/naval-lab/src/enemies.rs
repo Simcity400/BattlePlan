@@ -112,7 +112,7 @@ pub(crate) fn read(quarters: &Quarters<'_>, starts: &[Starts<'_>], tags: &[Strin
             if let Some(Found { power, at, .. }) = found {
                 let mut side = power.side(quarters, &[at], mission);
                 if let Some(nation) = side.nations.first_mut().filter(|_| convoys > 0) {
-                    nation.convoys.push(Convoys { count: convoys, arrives: 0 });
+                    nation.convoys.push(Convoys { count: convoys, ..Convoys::default() });
                 }
                 enemies.sides.push((format!("{} {year}: {what}", power.name), side));
             }

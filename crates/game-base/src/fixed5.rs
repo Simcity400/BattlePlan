@@ -59,6 +59,45 @@ pub fn power(base: i64, exponent: i64) -> Result<i64, &'static str> {
     Ok(if negate { value.wrapping_neg() } else { value })
 }
 
+pub fn square_root(mut input: i64) -> i64 {
+    if input < 10_001 {
+        return newton_root(input.wrapping_mul(100)).wrapping_mul(10_000) / 100_000;
+    }
+    let mut decades = 0;
+    while input > 2_999_999_999 {
+        input = input.wrapping_mul(1_000) / 100_000;
+        decades += 1;
+    }
+    let mut root = newton_root(input);
+    for _ in 0..decades {
+        root = root.wrapping_mul(10);
+    }
+    root
+}
+
+fn newton_root(input: i64) -> i64 {
+    if input < 2 {
+        return 0;
+    }
+    let mut root = input.wrapping_mul(100_000) / 200_000;
+    let tolerance = input.wrapping_mul(1_000) / 100_000;
+    loop {
+        let error = (root.wrapping_mul(root) / 100_000).wrapping_sub(input);
+        let denominator = root.wrapping_mul(2);
+        let step = if denominator == 0
+            || (error as u64).wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc
+        {
+            0xffff_ffff
+        } else {
+            error.wrapping_mul(100_000) / denominator
+        };
+        root = root.wrapping_sub(step);
+        if (-tolerance..=tolerance).contains(&error) || step == 0 {
+            return root;
+        }
+    }
+}
+
 pub fn format_fixed5(value: i64, trim: bool, precision: u8) -> String {
     let mut text = String::new();
     let mut magnitude = value;

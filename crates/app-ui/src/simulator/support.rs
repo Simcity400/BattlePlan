@@ -1,7 +1,7 @@
 use egui::Id;
 use naval_setup::SCALE;
 use naval_setup::catalogue::Role;
-use naval_setup::setup::{AirGroup, Convoys, Nation};
+use naval_setup::setup::{AirGroup, Cargo, Convoys, Nation};
 use naval_setup::wording;
 
 use super::{Desk, forces, parts};
@@ -10,6 +10,7 @@ use crate::icons::Icon;
 use crate::menu::{Menu, build};
 
 pub(crate) const ADD_PLANES: &str = "Add Planes";
+const CARGO: &str = "Cargo";
 pub(crate) const NO_PLANES: &str = "No planes. Carrier planes fly from this country’s carriers; land-based planes join from outside.";
 
 fn changed(desk: &mut Desk<'_>, (side, at): (usize, usize), step: Option<Id>, change: impl FnOnce(&mut Nation)) {
@@ -122,7 +123,11 @@ fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usiz
             let options = [(true, wording::RECORDED.to_owned()), (false, wording::FIRST_CHANCE.to_owned())];
             m.labelled_noted("Joins", "When this wing enters the battle, and when it stops attacking.", |m| {
                 if let Some(false) = parts::select(m, id.with("joins"), "Joins", &true, &options) {
-                    changed(desk, place, None, |nation| (nation.planes[row].joins, nation.planes[row].leaves, nation.planes[row].let_in) = (None, None, None));
+                    changed(desk, place, None, |nation| {
+                        let group = &mut nation.planes[row];
+                        (group.joins, group.leaves, group.let_in) = (None, None, None);
+                        group.intercepted.clear();
+                    });
                 }
             });
         }
@@ -130,7 +135,11 @@ fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usiz
     if !group.fighter {
         m.labelled_noted("Getting Through", "The share of a strike that enemy fighters over the region do not stop.", |m| {
             if let Some(to) = parts::percent(m, id.with("through"), "Getting Through", group.getting_through) {
-                changed(desk, place, Some(id.with("through")), |nation| (nation.planes[row].getting_through, nation.planes[row].let_in) = (to, None));
+                changed(desk, place, Some(id.with("through")), |nation| {
+                    let group = &mut nation.planes[row];
+                    (group.getting_through, group.let_in) = (to, None);
+                    group.intercepted.clear();
+                });
             }
         });
     }
@@ -187,4 +196,14 @@ pub fn situation(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
             desk.change(Some(id.with("codes")), |setup| setup.conditions.decryption = toward(wording::of_shares(to)));
         }
     });
+    for (at, nation) in held.nations.iter().enumerate() {
+        let Some(cargo) = nation.merchants().next().map(|group| group.cargo) else { continue };
+        let name = if held.nations.len() > 1 { format!("{} {CARGO}", desk.country(&nation.tag)) } else { CARGO.to_owned() };
+        let options = Cargo::ALL.map(|cargo| (cargo, cargo.name().to_owned()));
+        parts::noted_line(m, false, &name, "Raiders look for troops and invasions first, and close in on them much faster.", |m| {
+            if let Some(cargo) = parts::select(m, id.with(("cargo", at)), &name, &cargo, &options) {
+                desk.change(None, |setup| setup.sides[side].nations[at].convoys.iter_mut().for_each(|group| group.cargo = cargo));
+            }
+        });
+    }
 }

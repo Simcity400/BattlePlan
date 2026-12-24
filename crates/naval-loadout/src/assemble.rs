@@ -1,5 +1,6 @@
 use crate::content::{Content, aimed, gathered};
 use crate::design::{compose, convoy, crew, helped, offensive, ship_stats, unit, variant_stats, support_need};
+use crate::planes::raised;
 use crate::spirits::{Held, target};
 use crate::units::{StatList, UnitType, stats_in};
 use content_reader_key_names::unit_leader::Component;
@@ -9,7 +10,7 @@ use content_reader_script::equipment_stats::{category_mask, stat_index};
 use content_reader_script::modifiers::{EquipmentBonus, Modifiers};
 use content_reader_script::terrain::TerrainCategory;
 use game_base::fixed5::SCALE;
-use game_naval::air::{Ace, Wing, Wings};
+use game_naval::air::{Ace, Interception, Wing, Wings};
 use game_naval::battle::{Force, Plan, Support};
 use game_naval::command::{Admiral, attended};
 use game_naval::damage::Part;
@@ -24,7 +25,7 @@ use game_naval::ship::{Course, Lead, Ship, Stat, Stats};
 use game_naval::targeting::Role;
 use naval_setup::report::Origin;
 use naval_setup::setup::{
-    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Doctrine, Edit, Group, Harm, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
+    self, AirGroup, Attacker, Boldness, Cargo, Commander, Conditions, Design, Doctrine, Edit, Group, Harm, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
 };
 use replay_data::day_night::{self, HourOperands, ProvinceClock};
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,7 +146,7 @@ impl Bonuses {
     }
 
     pub fn of_design(&self, content: &Content, design: &Design) -> Result<Vec<Vec<(usize, i64)>>, String> {
-        let mut bonuses = helped(content, design, &self.equipment.iter().collect::<Vec<_>>())?;
+        let mut bonuses = helped(content, &design.hull, &self.equipment)?;
         let own = design.apart.iter().map(|(stat, value)| Ok(stat_index(stat.as_bytes())?.map(|index| (index, *value))));
         bonuses.push(own.collect::<Result<Vec<_>, String>>()?.into_iter().flatten().collect());
         Ok(bonuses)
@@ -650,15 +651,13 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         let flown = percent(value, bonus);
         if base.is_some() { percent(flown, country[aboard]) } else { flown }
     };
-    let arriving = if carrier.is_some() { SCALE } else { group.let_in.unwrap_or(group.getting_through) };
     let after_dark = |factor: Factor| percent(scenery.content.fixed("night")[factor], group.night_penalty);
-    let through = |value: i64| value * group.getting_through / SCALE * arriving / SCALE;
     let agility = group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE;
     let led = |held: &Modifiers| {
         let held = gathered(held);
         let led = |factor: Factor| percent(held[factor], country[Factor::AceEffect]) - SCALE;
         Ace {
-            attack: through(strike(group.strike_attack / 10, led(Factor::NavalStrikeAttack), Factor::CarrierAirAttack)),
+            attack: percent(group.strike_attack / 10, led(Factor::NavalStrikeAttack)),
             targeting: strike(group.strike_targeting / 10, led(Factor::NavalStrikeTargeting), Factor::CarrierAirTargeting),
             agility: strike(agility, led(Factor::NavalStrikeAgility), Factor::CarrierAirAgility),
             speed: percent(group.speed, led(Factor::AceSpeed)),
@@ -681,9 +680,13 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         night: scenery.content.fixed("night")[Factor::CarrierTraffic] + country[Factor::CarrierNightTraffic],
         strike_weather: scenery.weather[Factor::NavalStrike],
         strike_night: after_dark(Factor::NavalStrike),
-        strike_attack: through(strike(group.strike_attack / 10, country[Factor::NavalStrikeAttack] + mission, Factor::CarrierAirAttack)),
+        strike_attack: percent(group.strike_attack / 10, country[Factor::NavalStrikeAttack] + mission),
+        aboard_attack: if base.is_some() { country[Factor::CarrierAirAttack] } else { 0 },
         strike_targeting: strike(group.strike_targeting / 10, country[Factor::NavalStrikeTargeting], Factor::CarrierAirTargeting),
         strike_agility: strike(agility, country[Factor::NavalStrikeAgility] + mission, Factor::CarrierAirAgility),
+        let_in: if carrier.is_some() { SCALE } else { group.let_in.unwrap_or(group.getting_through) },
+        through: group.getting_through,
+        intercepted: group.intercepted.iter().map(|&setup::Interception { hour, disruption, sturdiness }| Interception { hour, disruption, sturdiness }).collect(),
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,
@@ -1079,7 +1082,8 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         if let Some(factor) = LEFT_OUT_FROM_LAND.into_iter().find(|factor| sent && skies.iter().any(|sky| sky[*factor] != 0)) {
             problems.push(format!("Weather or night changes {} in these files, which does not count here for planes from land", factor.name()));
         }
-        let aloft = launch(&nation.planes, u32::try_from(index).unwrap_or(0), &decks, scenery, &country);
+        let planes: Vec<AirGroup> = nation.planes.iter().map(|group| raised(content, group, &commanded.bonuses.equipment)).collect();
+        let aloft = launch(&planes, u32::try_from(index).unwrap_or(0), &decks, scenery, &country);
         for (&ship, &planes) in &aloft.aboard {
             let Some(deck) = decks.iter().find(|deck| deck.ship == ship) else { continue };
             let Some(station) = waters.stations[first_station..].iter_mut().find(|station| station.ships.contains(&ship)) else { continue };
@@ -1091,7 +1095,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
             });
         }
         wings.extend(aloft.wings);
-        waters.planes.extend(spotters(&nation.planes));
+        waters.planes.extend(spotters(&planes));
     }
     force.supports = aids.given;
     force.rivalries = Rivalries::new(rivalries);
@@ -1133,58 +1137,69 @@ fn convoys(
     let named = force.ships.iter().filter(|ship| ship.role == Role::Convoy).count();
     let mut factors = force.country;
     factors.add(&force.setting);
-    let first = force.ships.len();
-    let mut arrivals = Vec::new();
-    for group in nation.merchants() {
-        let from = force.ships.len();
-        arrivals.push((i32::try_from(group.arrives).unwrap_or(i32::MAX), from..from + group.count as usize));
-        force.ships.extend((from..from + group.count as usize).map(|at| Ship {
-            name: format!("Convoy {}", named + at - first + 1),
-            design: u32::MAX,
+    let before = force.ships.len();
+    for cargo in Cargo::ALL {
+        let first = force.ships.len();
+        let mut arrivals = Vec::new();
+        for group in nation.merchants().filter(|group| group.cargo == cargo) {
+            let from = force.ships.len();
+            arrivals.push((i32::try_from(group.arrives).unwrap_or(i32::MAX), from..from + group.count as usize));
+            force.ships.extend((from..from + group.count as usize).map(|at| Ship {
+                name: format!("Convoy {}", named + at - before + 1),
+                design: u32::MAX,
+                country,
+                role: Role::Convoy,
+                pride: false,
+                stats,
+                factors,
+                attack_bonus: 0,
+                defence_bonus: 0,
+                speed_bonus: 0,
+                fuel: SCALE,
+                strength_ratio: SCALE,
+                organisation_ratio: SCALE,
+                crew_ratio: SCALE,
+                experience: 0,
+                parts: Vec::new(),
+                part_factors: Vec::new(),
+                part_penalties: Vec::new(),
+                part_vulnerability: 0,
+                offensive: offensive(content, &design),
+                risk: Risk::Low,
+                convoy_raider: false,
+                stance: 0,
+                exposure: SCALE,
+                admiral: None,
+                leads: Arc::clone(leads),
+                course: Course::default(),
+                ordered_out: None,
+                squad: 0,
+                support_need: 0,
+                supports: Vec::new(),
+                rescue_chance: 0,
+                rescue_factor: 0,
+            }));
+        }
+        if arrivals.is_empty() {
+            continue;
+        }
+        let hunted = Convoys {
+            cargo: match cargo {
+                Cargo::Trade => encounter::Cargo::Trade,
+                Cargo::Troops => encounter::Cargo::Troops,
+                Cargo::Invasion => encounter::Cargo::Invasion,
+            },
             country,
-            role: Role::Convoy,
-            pride: false,
-            stats,
-            factors,
-            attack_bonus: 0,
-            defence_bonus: 0,
-            speed_bonus: 0,
-            fuel: SCALE,
-            strength_ratio: SCALE,
-            organisation_ratio: SCALE,
-            crew_ratio: SCALE,
-            experience: 0,
-            parts: Vec::new(),
-            part_factors: Vec::new(),
-            part_penalties: Vec::new(),
-            part_vulnerability: 0,
-            offensive: offensive(content, &design),
-            risk: Risk::Low,
-            convoy_raider: false,
-            stance: 0,
-            exposure: SCALE,
-            admiral: None,
-            leads: Arc::clone(leads),
-            course: Course::default(),
-            ordered_out: None,
-            squad: 0,
-            support_need: 0,
-            supports: Vec::new(),
-            rescue_chance: 0,
-            rescue_factor: 0,
-        }));
+            count: i32::try_from(force.ships.len() - first).unwrap_or(i32::MAX),
+            route_regions: 1,
+            surface_visibility: stats.surface_visibility,
+            surface_detection: stats.surface_detection,
+            submarine_detection: stats.submarine_detection,
+            speed: stats.speed,
+        };
+        waters.convoys.push(Merchants { hunted, arrivals });
     }
     berths.resize_with(force.ships.len(), || None);
-    let hunted = Convoys {
-        country,
-        count: i32::try_from(force.ships.len() - first).unwrap_or(i32::MAX),
-        route_regions: 1,
-        surface_visibility: stats.surface_visibility,
-        surface_detection: stats.surface_detection,
-        submarine_detection: stats.submarine_detection,
-        speed: stats.speed,
-    };
-    waters.convoys.push(Merchants { hunted, arrivals });
     Ok(())
 }
 

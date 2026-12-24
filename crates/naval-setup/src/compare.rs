@@ -1,5 +1,5 @@
 use crate::catalogue::Catalogue;
-use crate::setup::{AirGroup, Commander, Conditions, Design, Edit, Group, Headquarters, Nation, Opening, Reach, Setup, Side, TaskForce};
+use crate::setup::{AirGroup, Cargo, Commander, Conditions, Design, Edit, Group, Headquarters, Nation, Opening, Reach, Setup, Side, TaskForce};
 use crate::wording;
 
 const NONE: &str = "None";
@@ -154,7 +154,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
 }
 
 fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
-    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, let_in, joins, leaves, idle: _, ace, identity: _ } = held;
+    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, intercepted: _, let_in, joins, leaves, idle: _, ace, identity: _, unhelped: _, helped: _ } = held;
     let stats = [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection];
     let role = wording::wing(*carrier, *patrol, *fighter);
     vec![
@@ -177,7 +177,10 @@ fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
 fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {
     let Nation { tag: _, technologies, doctrine, other_doctrines, ideas, bonuses, targets: _, designs, forces, planes, headquarters, convoys: _ } = held;
     let mut out: Vec<Fact> = forces.iter().flat_map(|held| force(held, designs, catalogue)).collect();
-    out.extend(held.merchants().map(|held| (wording::convoys(held), wording::count(held.count))));
+    out.extend(held.merchants().map(|held| {
+        let count = wording::count(held.count);
+        (wording::convoys(held), if held.cargo == Cargo::Trade { count } else { format!("{count}, carrying {}", held.cargo.name()) })
+    }));
     out.extend(designs.iter().flat_map(|held| design(held, catalogue)));
     out.push(("Grand Doctrine".into(), doctrine.grand.as_deref().map_or(NONE, |key| catalogue.named(key)).to_owned()));
     for (track, held) in &doctrine.tracks {

@@ -147,8 +147,17 @@ pub enum Decryption {
     IntelLead(i64),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cargo {
+    #[default]
+    Trade,
+    Troops,
+    Invasion,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Convoys {
+    pub cargo: Cargo,
     pub country: u32,
     pub count: i32,
     pub route_regions: i32,
@@ -222,10 +231,12 @@ impl Opening {
         scaled(scaled(gate, self.efficiency.clamp(0, SCALE)), chance)
     }
 
-    fn succeeds(&self, dice: &mut Dice) -> bool {
-        percent(dice) <= self.gate
-            && (self.efficiency >= SCALE || dice.roll() <= self.efficiency)
-            && percent(dice) <= self.chance
+    fn looks(&self, dice: &mut Dice) -> bool {
+        percent(dice) <= self.gate && (self.efficiency >= SCALE || dice.roll() <= self.efficiency)
+    }
+
+    fn sees(&self, dice: &mut Dice) -> bool {
+        percent(dice) <= self.chance
     }
 }
 
@@ -596,7 +607,8 @@ pub(crate) fn pursuit(rules: &Rules, side: &Side<'_>, force: &TaskForce<'_>, pre
             )
         }
         Prey::Convoys(convoys) => {
-            let haste = scaled(hunting.convoy_speed, hunting.surface);
+            let sought = hunting.cargo[convoys.cargo as usize];
+            let haste = scaled(sought.speed, hunting.surface);
             let crowd = power(i64::from(convoys.count) * SCALE, hunting.convoy_count_power);
             let visible = scaled(scaled(convoys.surface_visibility, hunting.visibility), crowd).max(0);
             let found = scaled(visible, scaled(search, eyes.surface)).max(0);
@@ -609,7 +621,7 @@ pub(crate) fn pursuit(rules: &Rules, side: &Side<'_>, force: &TaskForce<'_>, pre
             let submarine = scaled(-lost.submarine, hunting.submarine);
             let submarine_share = part(submarine + surface) - part(surface);
             (
-                hunting.convoy_speed_base,
+                sought.speed_base,
                 part(surface),
                 submarine_share,
                 force.speed(rules) - scaled(convoys.speed, hunting.naval_speed),
@@ -663,11 +675,14 @@ pub fn spotting(
             },
         }),
         Prey::TaskForce(_) => None,
-        Prey::Convoys(_) => Some(Opening {
-            gate: hunting.convoy_chance,
-            efficiency: force.efficiency,
-            chance: scaled(base.total, hunting.convoy_base_effect) + scaled(hourly.total, hunting.convoy_speed_effect),
-        }),
+        Prey::Convoys(convoys) => {
+            let sought = hunting.cargo[convoys.cargo as usize];
+            Some(Opening {
+                gate: sought.chance,
+                efficiency: force.efficiency,
+                chance: scaled(base.total, sought.base_effect) + scaled(hourly.total, sought.speed_effect),
+            })
+        }
     };
     Spotting { base, hourly, opening }
 }
@@ -726,6 +741,9 @@ pub fn stands(rules: &Rules, force: &TaskForce<'_>, enemy: &Might) -> Choice {
 }
 
 pub(crate) fn convoys_caught(rules: &Rules, force: &TaskForce<'_>, convoys: &Convoys, dice: &mut Dice) -> i32 {
+    if convoys.cargo != Cargo::Trade {
+        return convoys.count;
+    }
     let hunting = &rules.hunting;
     let seen = force.detection(force.detection_factor()).surface;
     let share = scaled(seen, hunting.convoys_found) + scaled(dice.roll() - 50_000, hunting.convoys_found_luck);
@@ -830,6 +848,7 @@ struct Chase {
     force: usize,
     prey: Option<usize>,
     group: usize,
+    cargo: Cargo,
     outlook: [Spotting; 2],
     trail: Trail,
     answer: Vec<usize>,
@@ -864,7 +883,8 @@ impl Hunt<'_> {
                 }
                 let mut follow = |prey: Option<usize>, group: usize, target: Prey<'_>| {
                     let outlook = [0, SCALE].map(|darkness| spotting(rules, &self.region, side, hunter, target, darkness));
-                    chases.push(Chase { side: at, force, prey, group, outlook, trail: Trail::Cold, answer: Vec::new() });
+                    let cargo = if let Prey::Convoys(convoys) = target { convoys.cargo } else { Cargo::Trade };
+                    chases.push(Chase { side: at, force, prey, group, cargo, outlook, trail: Trail::Cold, answer: Vec::new() });
                 };
                 match hunter.mission {
                     Mission::Patrol => {
@@ -942,7 +962,7 @@ fn picks_up(chases: &mut [Chase], side: usize, force: usize, night: usize, dice:
         if chases.iter().any(followed) {
             continue;
         }
-        let noticed = chases[at].outlook[night].opening.is_none_or(|opening| opening.succeeds(dice));
+        let noticed = chases[at].outlook[night].opening.is_none_or(|opening| opening.looks(dice) && opening.sees(dice));
         if noticed && picked.is_none() {
             picked = Some(at);
         }
@@ -950,6 +970,45 @@ fn picks_up(chases: &mut [Chase], side: usize, force: usize, night: usize, dice:
     if let Some(at) = picked {
         chases[at].trail = Trail::Warm(0);
     }
+}
+
+fn finds_convoys(chases: &[Chase], (side, force): (usize, usize), current: Option<usize>, night: usize, dice: &mut Dice) -> Option<usize> {
+    let least = current.map_or(0, |at| chases[at].cargo as usize + 1);
+    let taken = |chase: &Chase| chases.iter().any(|other| other.side == side && other.prey.is_none() && other.group == chase.group && other.trail != Trail::Cold);
+    for trade in [false, true] {
+        let mut looks = None;
+        for (at, chase) in chases.iter().enumerate() {
+            let sought = (chase.cargo == Cargo::Trade) == trade && chase.cargo as usize >= least;
+            if chase.side != side || chase.force != force || !sought || taken(chase) {
+                continue;
+            }
+            let Some(opening) = chase.outlook[night].opening else { continue };
+            if *looks.get_or_insert_with(|| opening.looks(dice)) && opening.sees(dice) {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+fn raids(chases: &mut [Chase], (side, force): (usize, usize), night: usize, dice: &mut Dice) -> Option<usize> {
+    let current = chases.iter().position(|chase| chase.side == side && chase.force == force && chase.trail != Trail::Cold);
+    let found = finds_convoys(chases, (side, force), current, night, dice);
+    let Some(at) = current else {
+        if let Some(found) = found {
+            chases[found].trail = Trail::Warm(0);
+        }
+        return None;
+    };
+    let outlook = &chases[at].outlook[night];
+    let begun = if let (Trail::Warm(progress), None) = (chases[at].trail, found) { progress } else { 0 };
+    let progress = begun.max(outlook.base.total) + outlook.hourly.total;
+    if progress >= FULLY_SPOTTED {
+        return Some(at);
+    }
+    chases[at].trail = Trail::Cold;
+    chases[found.unwrap_or(at)].trail = Trail::Warm(progress);
+    None
 }
 
 const FOLLOWED: i32 = 24 * 14;
@@ -1058,30 +1117,8 @@ pub fn hunt(rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> Contact {
                 return contact;
             }
             for force in 0..hunt.sides[side].forces.len() {
-                let raider = hunt.sides[side].forces[force].mission == Mission::ConvoyRaiding;
-                if !raider {
-                    picks_up(&mut chases, side, force, night, dice);
-                }
-                for at in 0..chases.len() {
-                    if chases[at].side != side || chases[at].force != force {
-                        continue;
-                    }
-                    if !raider {
-                        if hunt.follows(rules, &mut chases[at], night, dice) {
-                            let chase = &chases[at];
-                            let choice = if chase.answer.is_empty() { Choice::Runs } else { Choice::Fights };
-                            let quarry = Quarry::TaskForce(chase.prey.unwrap_or(0));
-                            contact.sightings.push(Sighting { side, force, quarry, hours: hour, choice });
-                        }
-                        continue;
-                    }
-                    let Trail::Warm(progress) = chases[at].trail else { continue };
-                    let outlook = &chases[at].outlook[night];
-                    let progress = progress.max(outlook.base.total) + outlook.hourly.total;
-                    chases[at].trail = Trail::Warm(progress);
-                    if progress < FULLY_SPOTTED {
-                        continue;
-                    }
+                if hunt.sides[side].forces[force].mission == Mission::ConvoyRaiding {
+                    let Some(at) = raids(&mut chases, (side, force), night, dice) else { continue };
                     contact.engagement = hunt.raid(rules, &chases[at], hour, dice);
                     if let Some(engagement) = &contact.engagement {
                         let quarry = engagement.quarry;
@@ -1090,8 +1127,15 @@ pub fn hunt(rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> Contact {
                     whole.reinforced(rules, &mut chases, hour, &mut contact, dice);
                     return contact;
                 }
-                if raider {
-                    picks_up(&mut chases, side, force, night, dice);
+                picks_up(&mut chases, side, force, night, dice);
+                for at in 0..chases.len() {
+                    if chases[at].side != side || chases[at].force != force || !hunt.follows(rules, &mut chases[at], night, dice) {
+                        continue;
+                    }
+                    let chase = &chases[at];
+                    let choice = if chase.answer.is_empty() { Choice::Runs } else { Choice::Fights };
+                    let quarry = Quarry::TaskForce(chase.prey.unwrap_or(0));
+                    contact.sightings.push(Sighting { side, force, quarry, hours: hour, choice });
                 }
             }
         }

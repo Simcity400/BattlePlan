@@ -41,6 +41,7 @@ pub const SIDE: &[Table] = &[
     Table::VariantModules,
     Table::VariantUpgrades,
     Table::VariantStats,
+    Table::VariantBonusSnapshots,
     Table::IndustrialOrganisations,
     Table::IndustrialOrganisationDetails,
     Table::LexicalTokens,
@@ -76,7 +77,7 @@ pub const BATTLE: &[Table] = &[
 ];
 
 const DESIGNS: &[Table] =
-    &[Table::VariantDefinitions, Table::VariantModules, Table::VariantUpgrades, Table::VariantStats, Table::LexicalTokens];
+    &[Table::VariantDefinitions, Table::VariantModules, Table::VariantUpgrades, Table::VariantStats, Table::VariantBonusSnapshots, Table::LexicalTokens];
 
 pub(crate) const JOINING: &[Table] = &[
     Table::CountryLinks,
@@ -96,6 +97,7 @@ pub(crate) const JOINING: &[Table] = &[
     Table::VariantModules,
     Table::VariantUpgrades,
     Table::VariantStats,
+    Table::VariantBonusSnapshots,
     Table::IndustrialOrganisations,
     Table::IndustrialOrganisationDetails,
     Table::LexicalTokens,

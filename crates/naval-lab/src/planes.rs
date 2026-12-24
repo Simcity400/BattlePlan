@@ -3,7 +3,7 @@ use crate::wording::{Wording, lower};
 use content_reader_key_names::equipment::{Assignment, Equipment, ModuleProblem};
 use content_reader_layers::ResolvedLayers;
 use naval_loadout::content::Content;
-use naval_loadout::planes::{self, Modules, Task, flies_from_carriers};
+use naval_loadout::planes::{self, Drawing, Modules, Task, flies_from_carriers};
 use naval_setup::catalogue::{Named, Plane};
 use naval_setup::setup::AirGroup;
 use std::collections::BTreeMap;
@@ -42,17 +42,20 @@ pub(crate) fn allowed_modules(content: &Content, equipment: &Equipment, slot: us
     modules
 }
 
-pub(crate) fn group(content: &Content, name: &str, key: &str, modules: &Modules, upgrades: &BTreeMap<String, u8>) -> Result<AirGroup, String> {
-    planes::group(&content.equipment, &content.defines, name, key, modules, upgrades, false)
+pub(crate) fn group(content: &Content, name: &str, drawing: &Drawing<'_>) -> Result<AirGroup, String> {
+    planes::group(&content.equipment, &content.defines, name, drawing, false)
+}
+
+fn plain(content: &Content, key: &str, modules: &Modules) -> Result<AirGroup, String> {
+    group(content, "", &Drawing { key, modules, upgrades: &BTreeMap::new(), bonuses: &[], designer: &[] })
 }
 
 fn armed(content: &Content, tree: &Tree, key: &str, equipment: &Equipment, task: Task, year: Option<i32>) -> Result<(Modules, AirGroup), String> {
     let modules = default_modules(content, equipment)?;
-    let none = BTreeMap::new();
     let deciding = content.equipment.lineage(equipment)?.into_iter().map(|held| &held.type_override).find(|slot| !slot.is_empty());
     let weapon = deciding.and_then(|deciding| equipment.module_slots.iter().position(|slot| slot.eq_ignore_ascii_case(deciding)));
     let Some(weapon) = weapon.filter(|&at| !modules.contains_key(String::from_utf8_lossy(&equipment.module_slots[at]).as_ref())) else {
-        let made = group(content, "", key, &modules, &none)?;
+        let made = plain(content, key, &modules)?;
         return Ok((modules, made));
     };
     let wanted = task.mask()?;
@@ -69,7 +72,7 @@ fn armed(content: &Content, tree: &Tree, key: &str, equipment: &Equipment, task:
     for (_, module) in choices {
         let mut fitted = modules.clone();
         fitted.insert(slot.clone(), module);
-        let made = group(content, "", key, &fitted, &none)?;
+        let made = plain(content, key, &fitted)?;
         let score = if task == Task::Fighter { made.air_attack } else { made.strike_attack / 100 * (made.strike_targeting / 100) };
         if best.as_ref().is_none_or(|(held, ..)| score > *held) {
             best = Some((score, fitted, made));
@@ -79,7 +82,6 @@ fn armed(content: &Content, tree: &Tree, key: &str, equipment: &Equipment, task:
 }
 
 fn sighted(content: &Content, tree: &Tree, key: &str, equipment: &Equipment, year: Option<i32>) -> Result<AirGroup, String> {
-    let none = BTreeMap::new();
     let (mut modules, mut best) = armed(content, tree, key, equipment, Task::Patrol, year)?;
     let seen = |held: &AirGroup| held.surface_detection + held.submarine_detection;
     for (at, slot) in equipment.module_slots.iter().enumerate() {
@@ -102,7 +104,7 @@ fn sighted(content: &Content, tree: &Tree, key: &str, equipment: &Equipment, yea
             if problems.iter().any(|problem| !matches!(problem, ModuleProblem::RequiredEmpty { .. })) {
                 continue;
             }
-            let made = group(content, "", key, &fitted, &none)?;
+            let made = plain(content, key, &fitted)?;
             if seen(&made) > seen(&best) {
                 best = made;
                 chosen = Some(fitted);
