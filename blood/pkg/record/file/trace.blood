@@ -46,9 +46,15 @@ pub fn Trace.changes(trace: Trace) -> [u64] { trace.changes.view_of()[..trace.co
 pub fn Trace.rows(trace: Trace) -> u64 { trace.now.len() }
 
 priv fn Trace.begin(mut trace: Trace, kind: ColumnKind, entry: EpochEntry) {
+    trace.restart(entry.first, entry.last)
     trace.kind = kind
-    trace.first = entry.first
-    trace.last = entry.last
+}
+
+/// Forgets what it holds and begins with other hours. Its room stays.
+fn Trace.restart(mut trace: Trace, first: i32, last: i32) {
+    trace.kind = .Number
+    trace.first = first
+    trace.last = last
     trace.cells.clear()
     trace.start.clear()
     trace.runs.clear()
@@ -69,7 +75,8 @@ priv fn Trace.reach(mut trace: Trace, row: u64) { while trace.now.len() <= row {
 /// Makes room for `more` changes. Whoever asks knows that the file has bytes for them.
 priv fn Trace.make_room(mut trace: Trace, more: u64) {
     if trace.changes.len() >= trace.count + more { return }
-    let room = Vec.filled(std.num.max(trace.count + more, 2 * trace.changes.len()), 0u64)
+    // Whoever adds many says so at once, and whoever adds one by one gets twice the room.
+    let room = Vec.filled(if more > trace.changes.len() / 2 { trace.count + more } else { 2 * trace.changes.len() }, 0u64)
     let target = room.slice_mut(0, trace.count)
     let _all = target.copy_from(trace.changes())
     trace.changes = move room
@@ -324,6 +331,8 @@ priv fn Trace.walk_run(mut trace: Trace, raw: [u8], replay: Replay) fails { Refu
     }
     let heads = read_chunk_heads(mut c)?
     check_total(heads, replay.changes)?
+    // All of them at once, when the bytes can hold them, so that the room is no larger than it has to be.
+    if replay.changes <= c.remaining() { trace.make_room(replay.changes) }
     let (after, through) = (replay.after.to_i64() - trace.first.to_i64(), replay.through.to_i64() - trace.first.to_i64())
     for chunk in 0..heads.len() {
         let body = c.within(heads[chunk].bytes)?
@@ -356,6 +365,8 @@ priv fn Trace.walk_texts(mut trace: Trace, rest: Cursor, replay: Replay) fails {
     }
     let heads = read_chunk_heads(mut c)?
     check_total(heads, replay.changes)?
+    // All of them at once, when the bytes can hold them, so that the room is no larger than it has to be.
+    if replay.changes <= c.remaining() { trace.make_room(replay.changes) }
     let (after, through) = (replay.after.to_i64() - trace.first.to_i64(), replay.through.to_i64() - trace.first.to_i64())
     for chunk in 0..heads.len() {
         let body = c.within(heads[chunk].bytes)?

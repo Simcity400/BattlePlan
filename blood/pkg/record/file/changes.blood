@@ -23,7 +23,7 @@ fn Plane.replay<W: Watcher>(mut plane: Plane, raw: [u8], coding: Coding, replay:
         0 => plane.replay_by_hour(c, replay, mut watcher)?
         1 => plane.replay_numbers(mut c, NumberLaw.unscaled(.Once), replay, mut watcher)?
         2 => plane.replay_numbers(mut c, NumberLaw.unscaled(.Twice), replay, mut watcher)?
-        3 => plane.replay_bytes(mut c, replay, mut watcher)?
+        3 => plane.replay_bytes(c, replay, mut watcher)?
         4 => plane.replay_numbers(mut c, NumberLaw.unscaled(.SinceLast), replay, mut watcher)?
         5 => {
             let law = NumberLaw.scaled(.Once, mut c)?

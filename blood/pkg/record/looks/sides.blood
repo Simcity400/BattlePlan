@@ -65,23 +65,32 @@ priv fn Seen.read(mut seen: Seen, bytes: [u8], mut at: u64, mut committed: Vec<u
 
 priv const EMPTY: str = "noncanonical empty part of a land combat side"
 
-/// The two sides of each row as they stood last.
-priv struct SidesRow { seen: [Seen; 2], committed: [Vec<u8>; 2], losses: [i64; 2], count: [u32; 2], is_there: bool }
+/// What is kept of both sides.
+@derive(Eq)
+priv struct SidesFacts { committed: [Vec<u8>; 2], losses: [i64; 2], count: [u32; 2] }
 
-priv fn SidesRow.nothing() -> SidesRow { SidesRow { seen: [Seen.nothing(), Seen.nothing()], committed: [[], []], losses: [0, 0], count: [0, 0], is_there: false } }
+/// Reads the texts of one row, one after the other.
+priv struct SidesRow { seen: [Seen; 2], facts: SidesFacts, is_there: bool }
+
+priv fn SidesRow.nothing() -> SidesRow { SidesRow { seen: [Seen.nothing(), Seen.nothing()], facts: SidesFacts { committed: [[], []], losses: [0, 0], count: [0, 0] }, is_there: false } }
 
 struct SidesHeard {
     rows: Vec<SidesRow>
+    /// The texts that the changes at hand name by number, each already cut down. Those of a dictionary are alike, so one row reads them all.
+    entries: Vec<SidesFacts>
+    reader: SidesRow
     /// By part.
     parts: Vec<record.file.Trace>
     refused: Option<str>
 }
 
-fn SidesHeard.new() -> SidesHeard { SidesHeard { rows: [], parts: [], refused: .None } }
+fn SidesHeard.new() -> SidesHeard { SidesHeard { rows: [], entries: [], reader: SidesRow.nothing(), parts: [], refused: .None } }
 
 /// Begins an epoch. The room of the one before is used again.
 fn SidesHeard.begin(mut heard: SidesHeard, first: i32, last: i32) {
     heard.rows.clear()
+    heard.entries.clear()
+    heard.reader = SidesRow.nothing()
     heard.refused = .None
     if heard.parts.is_empty() { for _ in 0..SIDE_PARTS { heard.parts.push(record.file.Trace.new()) } }
     for part in mut heard.parts { part.restart(first, last) }
@@ -89,21 +98,51 @@ fn SidesHeard.begin(mut heard: SidesHeard, first: i32, last: i32) {
 
 priv fn SidesHeard.reach(mut heard: SidesHeard, row: u64) { while heard.rows.len() <= row { heard.rows.push(SidesRow.nothing()) } }
 
-/// Reads the value of a row, and answers for each part whether it changed.
-priv fn SidesRow.read(mut row: SidesRow, bytes: [u8]) -> [bool; 6] fails { record.Invalid } {
-    let changed: [bool; 6] = [!row.is_there; 6]
+/// Which parts changed.
+@derive(Copy)
+priv struct Changed { parts: [bool; 6] }
+
+priv fn SidesRow.read(mut row: SidesRow, bytes: [u8]) -> Changed fails { record.Invalid } {
+    let changed = Changed { parts: [!row.is_there; 6] }
     let at: u64 = 0
     for side in 0..2u64 {
-        let facts = row.seen[side].read(bytes, mut at, mut row.committed[side])?
-        if facts.committed_changed { changed[COMMITTED + side] = true }
-        if facts.losses != row.losses[side] { changed[LOSSES + side] = true }
-        if facts.count != row.count[side] { changed[LOSS_COUNT + side] = true }
-        row.losses[side] = facts.losses
-        row.count[side] = facts.count
+        let facts = row.seen[side].read(bytes, mut at, mut row.facts.committed[side])?
+        if facts.committed_changed { changed.parts[COMMITTED + side] = true }
+        if facts.losses != row.facts.losses[side] { changed.parts[LOSSES + side] = true }
+        if facts.count != row.facts.count[side] { changed.parts[LOSS_COUNT + side] = true }
+        row.facts.losses[side] = facts.losses
+        row.facts.count[side] = facts.count
     }
     if at != bytes.len() { fail record.Invalid { why: "trailing nested row bytes" } }
     row.is_there = true
     changed
+}
+
+/// Takes over what was read elsewhere.
+priv fn SidesRow.take(mut row: SidesRow, facts: SidesFacts) -> Changed {
+    let changed = Changed { parts: [!row.is_there; 6] }
+    for side in 0..2u64 {
+        if facts.committed[side] != row.facts.committed[side] {
+            changed.parts[COMMITTED + side] = true
+            row.facts.committed[side] = facts.committed[side].clone()
+        }
+        if facts.losses[side] != row.facts.losses[side] { changed.parts[LOSSES + side] = true }
+        if facts.count[side] != row.facts.count[side] { changed.parts[LOSS_COUNT + side] = true }
+        row.facts.losses[side] = facts.losses[side]
+        row.facts.count[side] = facts.count[side]
+    }
+    // What was seen belongs to another text than the row holds now.
+    row.seen = [Seen.nothing(), Seen.nothing()]
+    row.is_there = true
+    changed
+}
+
+priv fn SidesHeard.tell(mut heard: SidesHeard, row: u64, hour: i32, changed: Changed) {
+    for part in 0..SIDE_PARTS {
+        if !changed.parts[part] { continue }
+        let side = part % 2
+        if part < LOSSES { heard.parts[part].bytes(row, hour, heard.rows[row].facts.committed[side]) } else { heard.parts[part].number(row, hour, if part < LOSS_COUNT { heard.rows[row].facts.losses[side] } else { heard.rows[row].facts.count[side].to_i64() }) }
+    }
 }
 
 impl record.file.Watcher for SidesHeard {
@@ -120,7 +159,7 @@ impl record.file.Watcher for SidesHeard {
             }
             for part in 0..SIDE_PARTS {
                 let side = part % 2
-                let done = try starts[part].set(row, state, if part < LOSSES { 0 } else if part < LOSS_COUNT { watcher.rows[row].losses[side] } else { watcher.rows[row].count[side].to_i64() }, watcher.rows[row].committed[side])
+                let done = try starts[part].set(row, state, if part < LOSSES { 0 } else if part < LOSS_COUNT { watcher.rows[row].facts.losses[side] } else { watcher.rows[row].facts.count[side].to_i64() }, watcher.rows[row].facts.committed[side])
                 if done is .Err(why) { watcher.refused = .Some(why.text()) }
             }
         }
@@ -134,13 +173,21 @@ impl record.file.Watcher for SidesHeard {
         watcher.reach(row)
         let read = try watcher.rows[row].read(value)
         match read {
-            .Ok(changed) => for part in 0..SIDE_PARTS {
-                if !changed[part] { continue }
-                let side = part % 2
-                if part < LOSSES { watcher.parts[part].bytes(row, hour, watcher.rows[row].committed[side]) } else { watcher.parts[part].number(row, hour, if part < LOSS_COUNT { watcher.rows[row].losses[side] } else { watcher.rows[row].count[side].to_i64() }) }
-            }
+            .Ok(changed) => watcher.tell(row, hour, changed)
             .Err(record.Invalid { why }) => watcher.refused = .Some(why.clone())
         }
+    }
+    fn takes_entries(watcher: SidesHeard) -> bool { let _ = watcher; true }
+    fn entry(mut watcher: SidesHeard, number: u64, value: [u8]) {
+        if number == 0 { watcher.entries.clear() }
+        let read = try watcher.reader.read(value)
+        if read is .Err(record.Invalid { why }) { watcher.refused = .Some(why.clone()) }
+        watcher.entries.push(watcher.reader.facts.clone())
+    }
+    fn names(mut watcher: SidesHeard, row: u64, hour: i32, number: u64) {
+        watcher.reach(row)
+        let changed = watcher.rows[row].take(watcher.entries[number])
+        watcher.tell(row, hour, changed)
     }
     fn emptied(mut watcher: SidesHeard, row: u64, hour: i32, state: record.file.State, reason: i64) {
         watcher.reach(row)
@@ -161,10 +208,12 @@ struct CountriesHeard {
     trace: record.file.Trace
     /// By row, as they were told last.
     now: Vec<Vec<u8>>
+    /// Those of the texts that the changes at hand name by number.
+    entries: Vec<Vec<u8>>
     refused: Option<str>
 }
 
-fn CountriesHeard.over(first: i32, last: i32) -> CountriesHeard { CountriesHeard { trace: record.file.Trace.over(first, last), now: [], refused: .None } }
+fn CountriesHeard.over(first: i32, last: i32) -> CountriesHeard { CountriesHeard { trace: record.file.Trace.over(first, last), now: [], entries: [], refused: .None } }
 
 /// How many countries the first side has, then those of both.
 priv fn countries_of(bytes: [u8]) -> Vec<u8> fails { record.Invalid } {
@@ -188,6 +237,14 @@ priv fn CountriesHeard.read(mut heard: CountriesHeard, value: [u8]) -> Vec<u8> {
     }
 }
 
+priv fn CountriesHeard.tell(mut heard: CountriesHeard, row: u64, hour: i32, countries: Vec<u8>) {
+    while heard.now.len() <= row { heard.now.push([]) }
+    // No battle is without a count, so a row that has none here was not there.
+    if heard.now[row] == countries { return }
+    heard.trace.bytes(row, hour, countries)
+    heard.now[row] = countries.clone()
+}
+
 impl record.file.Watcher for CountriesHeard {
     fn hears(watcher: CountriesHeard) -> bool { let _ = watcher; true }
     fn opened(mut watcher: CountriesHeard, plane: record.file.Plane, hour: i32) {
@@ -207,11 +264,17 @@ impl record.file.Watcher for CountriesHeard {
     }
     fn bytes(mut watcher: CountriesHeard, row: u64, hour: i32, value: [u8]) {
         let countries = watcher.read(value)
-        while watcher.now.len() <= row { watcher.now.push([]) }
-        // No battle is without a count, so a row that has none here was not there.
-        if watcher.now[row] == countries { return }
-        watcher.trace.bytes(row, hour, countries)
-        watcher.now[row] = countries
+        watcher.tell(row, hour, countries)
+    }
+    fn takes_entries(watcher: CountriesHeard) -> bool { let _ = watcher; true }
+    fn entry(mut watcher: CountriesHeard, number: u64, value: [u8]) {
+        if number == 0 { watcher.entries.clear() }
+        let countries = watcher.read(value)
+        watcher.entries.push(countries)
+    }
+    fn names(mut watcher: CountriesHeard, row: u64, hour: i32, number: u64) {
+        let countries = watcher.entries[number].clone()
+        watcher.tell(row, hour, countries)
     }
     fn emptied(mut watcher: CountriesHeard, row: u64, hour: i32, state: record.file.State, reason: i64) {
         while watcher.now.len() <= row { watcher.now.push([]) }
