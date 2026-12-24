@@ -26,8 +26,16 @@ pub struct FigureDefines {
     pub speeds: [f32; 2]
     /// How many figures come into one picture at most while the time runs (MAX_MESHES_LOADED_PER_FRAME).
     pub most_new: u32
+    /// Ships that sail around their region: how fast, in how wide a turn, how near to their course they need not steer, and how large
+    /// (SHIP_IN_MISSION_SPEED, _TURN_RADIUS, _TARGET_SIZE and _SCALE).
+    pub mission_speed: f32
+    pub mission_turn_radius: f32
+    pub mission_target_size: f32
+    pub mission_scale: f32
 }
-priv const NO_DEFINES: FigureDefines = FigureDefines { transport_scale: 1.0, grow: 0.0, shrink: 0.0, ships_shrink: 0.0, speeds: [0.0, 0.0], most_new: 0 }
+priv const NO_DEFINES: FigureDefines = FigureDefines {
+    transport_scale: 1.0, grow: 0.0, shrink: 0.0, ships_shrink: 0.0, speeds: [0.0, 0.0], most_new: 0, mission_speed: 0.0, mission_turn_radius: 0.0, mission_target_size: 0.0, mission_scale: 0.0
+}
 priv fn FigureDefines.read(defines: content.defines_values.Defines) -> FigureDefines fails { content.Failure } {
     let transport_scale = defines.number("NGraphics", "SHIP_IN_PORT_SCALE")?.to_f32()
     let grow = defines.number("NGraphics", "MESH_POPUP_SCALE_UP_SPEED")?.to_f32()
@@ -35,8 +43,12 @@ priv fn FigureDefines.read(defines: content.defines_values.Defines) -> FigureDef
     let ships_shrink = defines.number("NGraphics", "SHIP_POPUP_SCALE_DOWN_SPEED")?.to_f32()
     let sea = defines.number("NGraphics", "NAVAL_UNIT_MOVEMENT_SPEED")?.to_f32()
     let land = defines.number("NGraphics", "LAND_UNIT_MOVEMENT_SPEED")?.to_f32()
+    let mission_speed = defines.number("NGraphics", "SHIP_IN_MISSION_SPEED")?.to_f32()
+    let mission_turn_radius = defines.number("NGraphics", "SHIP_IN_MISSION_TURN_RADIUS")?.to_f32()
+    let mission_target_size = defines.number("NGraphics", "SHIP_IN_MISSION_TARGET_SIZE")?.to_f32()
+    let mission_scale = defines.number("NGraphics", "SHIP_IN_MISSION_SCALE")?.to_f32()
     let most = defines.int32("NGraphics", "MAX_MESHES_LOADED_PER_FRAME")?
-    FigureDefines { transport_scale, grow, shrink, ships_shrink, speeds: [land, sea], most_new: std.num.max(most, 0).to_u32() }
+    FigureDefines { transport_scale, grow, shrink, ships_shrink, speeds: [land, sea], most_new: std.num.max(most, 0).to_u32(), mission_speed, mission_turn_radius, mission_target_size, mission_scale }
 }
 
 /// Whose files an entity is read from.
@@ -64,6 +76,8 @@ pub struct Figures {
     /// By what a model is chosen, and how ships lie together. One each, or none with `off`.
     priv chosen_by: Vec<ModelRules>
     priv formations: Vec<ShipRules>
+    /// Where ships on a mission sail.
+    waters: Waters
 }
 fn Figures.rules(figures: Figures) -> Option<view ModelRules> from { figures } { figures.chosen_by.get_view(0) }
 fn Figures.ships(figures: Figures) -> Option<view ShipRules> from { figures } { figures.formations.get_view(0) }
@@ -128,12 +142,12 @@ pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
         .Ok(own) => {
             let FigureParts { defines, names, sources, notes: said, rules, ships } = move own
             for line in said { notes.push(line.clone()) }
-            Figures { defines, off: .None, routes, names, sources, chosen_by: [rules], formations: [ships] }
+            Figures { defines, off: .None, routes, names, sources, chosen_by: [rules], formations: [ships], waters: Waters.of(basis) }
         }
         .Err(failure) => {
             layers.note_refused("model layer: unit models")
             notes.push("3D unit models are off for this content (${failure.why}); the rest of the map draws.")
-            Figures { defines: NO_DEFINES, off: .Some(failure.why.clone()), routes, names: [], sources: [], chosen_by: [], formations: [] }
+            Figures { defines: NO_DEFINES, off: .Some(failure.why.clone()), routes, names: [], sources: [], chosen_by: [], formations: [], waters: Waters.none() }
         }
     }
 }

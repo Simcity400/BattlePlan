@@ -53,7 +53,7 @@ pub struct Mission { pub region: u32, pub force: u64, pub regions: i32, pub hull
 
 /// The way of a force as `route_of` hands it on.
 @derive(Copy, Eq)
-priv struct ForceWay { role: u8, count: u32, target: u32, path: Span, other: Span }
+struct ForceWay { role: u8, count: u32, target: u32, path: Span, other: Span }
 
 pub struct Fleet {
     pub candidates: Vec<Candidate> = []
@@ -65,13 +65,15 @@ pub struct Fleet {
     pub missions: Vec<Mission> = []
     pub mission_hulls: Vec<Option<EntityId>> = []
     pub report: ModelReport = ModelReport {}
+    /// The day of the hour: units that arrive have so many days for it.
+    pub day: i32 = 0
     /// By place in `places`.
-    priv ways: Vec<ForceWay> = []
-    priv crews: Crews = Crews.new()
-    priv ships: Vec<CrewShip> = []
-    priv refused: Vec<u32> = []
-    priv bytes: Vec<u8> = []
-    priv steps: Vec<u8> = []
+    ways: Vec<ForceWay> = []
+    crews: Crews = Crews.new()
+    ships: Vec<CrewShip> = []
+    refused: Vec<u32> = []
+    bytes: Vec<u8> = []
+    steps: Vec<u8> = []
 }
 
 /// Begins an hour. The lists keep their room.
@@ -114,6 +116,8 @@ pub struct FleetGiven {
 
 /// From this speed on units stand at once where they go.
 priv const FAST_CLOCK: i32 = 4
+/// The hour from which the game counts days here.
+priv const FIRST_HOUR: i32 = 43_800_000
 
 /// Who of two comes first in a province. None when nobody knows how we stand to the owner.
 priv fn priority_of(given: FleetGiven, owner: u32, target: u32) -> Option<(bool, u8)> {
@@ -144,6 +148,7 @@ priv fn Fleet.refuse(mut fleet: Fleet, mut choices: Choices, why: str) { fleet.r
 /// mission hides it (`counters.is_mission_skipped`), `is_land` tells of any province. Its ships are looked up only once it is sure to be
 /// drawn. 5 us with known hulls. Limit for all in a picture: 0.5 ms.
 pub fn Fleet.add_force(mut fleet: Fleet, given: FleetGiven, force: Force, route: Option<map.reads.routes.UnitRoute>, ordinal: Option<u32>, is_skipped: u32 -> Option<bool>, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, scale: (u32, u32) -> f32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut room: map.reads.routes.WayRoom) needs { sys.maths.C } {
+    fleet.day = (given.hour - FIRST_HOUR) / 24
     let .Some(way) = route else { return fleet.refuse(mut choices, "naval_formation_motion: task-force motion row absent") }
     let .Some(placed) = map.reads.routes.place_task_force(force.province, way, given.world, is_land, place, scale, mut room) else { return fleet.refuse(mut choices, "naval_formation_motion: ${map.reads.routes.NO_FORCE_PLACE}") }
     let .Some(owner) = given.viewer.slot(force.logical_owner) else { return }

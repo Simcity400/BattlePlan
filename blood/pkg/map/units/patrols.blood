@@ -25,9 +25,10 @@ struct Waters {
 }
 
 priv const LAND_OR_LAKE: u8 = 3
+fn Waters.none() -> Waters { Waters { seas: [], near: [], regions: [], members: [] } }
 /// Without the map of movement nobody sails.
 fn Waters.of(basis: map.world.Basis) -> Waters {
-    let out = Waters { seas: [], near: [], regions: [], members: [] }
+    let out = Waters.none()
     let read = try basis.movement()
     let .Ok(movement) = read else { return out }
     let areas: Vec<(u32, u32)> = []
@@ -35,7 +36,8 @@ fn Waters.of(basis: map.world.Basis) -> Waters {
     areas.sort()
     for at in 0..areas.len() {
         let (province, region) = areas[at]
-        if at > 0 && areas[at - 1].0 == province { continue }
+        // Where two regions claim a province the later one has it.
+        if at + 1 < areas.len() && areas[at + 1].0 == province { continue }
         let .Some(ground) = movement.map.terrain(province) else { continue }
         if ground.flags & LAND_OR_LAKE != 0 || movement.map.neighbours(province) is .None { continue }
         let .Some(middle) = basis.geometry.map_position(province) else { continue }

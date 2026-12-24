@@ -90,3 +90,177 @@ test "what a figure does follows from its way and its battle" {
     assert deed(going.route, 1, false, LandStack { side: .Some(.Attacks), ..going }) == .Some(.Support) && deed(going.route, map.base.DEFENDING, true, going) == .Some(.Defend)
     assert deed(going.route, map.base.SHIP_IN_PORT, true, going) == .Some(.Idle) && deed(going.route, 0, true, going) == .Some(.Training)
 }
+
+test "a value that comes back is found where it was" {
+    let past: Past<str> = Past.new()
+    past.begin(Since.never())
+    assert past.keep(7, "a") == 0 && past.keep(8, "a") == 1 && past.known(7) == .Some(0)
+    past.begin(Since.never())
+    assert past.known(7) is .None
+    assert past.keep(7, "b") == 2 && past.keep(7, "a") == 0 && past.keep(7, "b") == 2 && past.keep(8, "b") == 3
+    // As long as the cells hold, nothing is asked again.
+    let since = Since { is_known: true, ..Since.never() }
+    past.begin(since)
+    let _ = past.keep(7, "a")
+    past.begin(since)
+    assert past.known(7) == .Some(0)
+}
+
+priv fn some_label(text: str) -> Result<Vec<u8>, str> { .Ok(std.bytes.of_str(text).to_vec()) }
+
+test "labels that come again are numbered, and the second row of a list is the one shown" {
+    let labels = [some_label("Tank"), some_label("Gun"), some_label("Tank"), some_label("Tank")]
+    number_repeats(mut labels)
+    assert labels == [some_label("Tank"), some_label("Gun"), some_label("Tank 2"), some_label("Tank 3")]
+    assert second_row(std.bytes.of_str("Gun"), labels)? == .Some(1) && second_row(std.bytes.of_str("None"), labels)? == .Some(0) && second_row(std.bytes.of_str("None"), [])? is .None
+    let unknown: Vec<Result<Vec<u8>, str>> = [some_label("Tank"), .Err("lost"), some_label("Tank")]
+    number_repeats(mut unknown)
+    assert unknown[0] is .Ok(_) && unknown[2] == .Err("its repeat number depends on an earlier unknown label (lost)")
+    assert (try second_row(std.bytes.of_str("None"), unknown)).is_err()
+}
+
+test "how a unit looks in the heat and the cold is read from the game's file" {
+    let rules = CamouflageRules.parse(std.bytes.of_str("cold = { change_camo_when = { a b } forbid_camo_when = { c } }\nhot = { change_camo_when = { d } }"), 1, 2)?
+    assert rules.names == ["cold", "hot"] && rules.kind("hot")? == 1 && (try rules.kind("wet")).is_err()
+    assert (try CamouflageRules.parse(std.bytes.of_str("cold = { } cold = { }"), 1, 2)).is_err()
+}
+
+priv fn some_picture(was: bool, now: bool, passed: f32) -> PictureStep {
+    PictureStep { was: [was, was], now: [now, now], passed, whole: false, defines: FigureDefines { grow: 1.0, shrink: 0.5, ships_shrink: 0.5, ..NO_DEFINES } }
+}
+priv fn some_standing(unit: map.base.Unit, occupant: u64, part: u32) -> Standing {
+    Standing { entity: EntityId { at: 1 }, unit, occupant, province: 1, order: 0, part, origin: [0.0, 0.0, 0.0], instance: map.models.Instance { scale: 2.0 } }
+}
+/// The picture that stands is the one before.
+priv fn UnitsShown.turn(mut shown: UnitsShown) {
+    std.mem.swap(mut shown.figures, mut shown.before)
+    shown.figures.clear()
+}
+
+test "figures on land grow when they come and shrink when nobody sees them any more" {
+    let shown = UnitsShown.new()
+    shown.lands = [some_standing(.Division(1), 1, 0), some_standing(.Division(2), 2, 0)]
+    // One may come in a picture, the other one waits.
+    shown.stand_lands(some_picture(false, true, 0.5), 0, 2, 0, 0, 1)
+    assert [own.scale for own in shown.figures] == [0.0f32] && shown.grows
+    shown.turn()
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 2, 0, 1, 1)
+    assert [own.scale for own in shown.figures] == [0.5f32, 1.0f32] && shown.figures[0].identity == 1 && shown.figures[1].identity == 2
+    // From too high they shrink, in the first picture twice.
+    shown.turn()
+    shown.stand_lands(some_picture(true, false, 0.5), 0, 2, 0, 2, 1)
+    assert [own.scale for own in shown.figures] == [0.0f32, 0.5f32] && shown.figures[1].is_shrinking
+    shown.turn()
+    shown.stand_lands(some_picture(false, false, 0.5), 0, 2, 0, 2, 1)
+    assert [(own.identity, own.scale) for own in shown.figures] == [(2u32, 0.25f32)]
+    // Who is not in the hour any more is gone at once, and another model comes in place of the old one.
+    shown.turn()
+    shown.lands = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 1, 1)
+    assert shown.figures.len() == 1 && shown.figures[0].standing.entity == EntityId { at: 5 } && shown.figures[0].scale == 1.0f32 && shown.figures[0].identity == 3
+    shown.turn()
+    shown.stand_lands(some_picture(true, true, 0.5), 0, 0, 0, 1, 1)
+    assert shown.figures.is_empty()
+}
+
+priv fn some_hull(ship: u64, flags: u64) -> Hull {
+    let hull = Hull { ship, flags, graphics: 0, places: [.None; 4] }
+    for part in 0u64..4 { hull.places[part] = .Some(some_standing(.TaskForce(7), ship, part.to_u32())) }
+    hull
+}
+
+test "a ship keeps its place in the formation while another one goes" {
+    let shown = UnitsShown.new()
+    shown.hulls = [some_hull(1, CAPITAL_SHIPS), some_hull(2, FIRST_AROUND), some_hull(3, THEN_AROUND), some_hull(4, FIRST_AROUND)]
+    shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 4 } }]
+    shown.chosen = [0]
+    let allowed: u32 = 9
+    shown.lay_ships(some_picture(true, true, 0.5), 0, 0, mut allowed)
+    assert [own.standing.occupant for own in shown.figures] == [1, 2, 4, 3] && allowed == 5
+    shown.turn()
+    shown.hulls = [some_hull(1, CAPITAL_SHIPS), some_hull(3, THEN_AROUND), some_hull(4, FIRST_AROUND)]
+    shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 3 } }]
+    shown.lay_ships(some_picture(true, true, 0.5), 0, 4, mut allowed)
+    assert [(own.standing.occupant, own.standing.part) for own in shown.figures] == [(1, 0), (4, 2), (3, 3)] && allowed == 5
+    // Without a formation the ships go.
+    shown.turn()
+    shown.chosen = []
+    shown.lay_ships(some_picture(true, true, 0.5), 0, 3, mut allowed)
+    assert shown.figures.is_empty()
+}
+
+priv fn some_candidate(unit: map.base.Unit, ordinal: u32, priority: u8, province: u32, path: Span) -> Candidate {
+    Candidate { unit, province, ordinal, kind: 3, priority, is_ours: priority == 3, may_stand_on_land: false, points: path.count, next_arc: 0.5, path, speed: 1.0, least_arc: 0.0, may_arrive: true }
+}
+
+test "a force that has reached the next province goes there to the end before it goes on" {
+    let shown = UnitsShown.new()
+    let fleet = Fleet { candidates: [some_candidate(.TaskForce(7), 0, 3, 1, Span { first: 0, count: 2 })], paths: [2, 3] }
+    shown.take([], [], .Some(fleet), false)
+    let step = some_picture(true, true, 0.2)
+    shown.choose(0, 1, step, [])
+    assert shown.progress[0].arc == 0.2f32 && !shown.progress[0].has_arrived
+    let next = Fleet { candidates: [some_candidate(.TaskForce(7), 0, 3, 2, Span { first: 0, count: 1 })], paths: [3], day: 1 }
+    shown.take([], [], .Some(next), false)
+    assert shown.progress[0].has_arrived && shown.progress[0].province == 1
+    shown.choose(0, 1, step, [])
+    assert shown.progress[0].arc == 0.4f32 && shown.progress[0].deadline == .Some(1 + ARRIVAL_DAYS)
+    shown.choose(0, 1, step, [])
+    assert shown.progress[0].arc == 0.0f32 && !shown.progress[0].has_arrived && shown.progress[0].province == 2 && shown.progress[0].path.count == 1
+    // After a jump nothing goes on.
+    shown.take([], [], .Some(fleet), true)
+    assert shown.progress[0].arc == 0.0f32 && shown.progress[0].path.count == 2
+}
+
+test "our own force stands for its province, and among ours the one that is chosen" {
+    let shown = UnitsShown.new()
+    let still = Span { first: 0, count: 0 }
+    let fleet = Fleet {
+        candidates: [some_candidate(.TaskForce(9), 0, 1, 1, still), some_candidate(.TaskForce(8), 1, 3, 1, still), some_candidate(.TaskForce(7), 2, 3, 1, still)]
+        formations: [Formation { force: 9, province: 1, kind: 3, hulls: still }, Formation { force: 8, province: 1, kind: 3, hulls: still }, Formation { force: 7, province: 1, kind: 3, hulls: still }]
+    }
+    shown.take([], [], .Some(fleet), false)
+    let step = some_picture(true, true, 0.2)
+    shown.choose(0, 3, step, [])
+    assert shown.chosen == [0]
+    shown.choose(0, 3, step, [.TaskForce(8)])
+    assert shown.chosen == [1]
+    // From too high nobody stands for it.
+    shown.choose(0, 3, some_picture(true, false, 0.2), [])
+    assert shown.chosen.is_empty()
+}
+
+priv fn some_sea(province: u32, x: i32, first: u32) -> Sea { Sea { province, region: 5, at: [x, 0], scale: 1.0, near: Span { first, count: 1 } } }
+
+test "ships on a mission sail to and fro in their region and go home with it" {
+    provide { sys.maths.C } {
+        let waters = Waters { seas: [some_sea(1, 0, 0), some_sea(2, 100, 1)], near: [(1, [50, 0]), (0, [50, 0])], regions: [(5, Span { first: 0, count: 2 })], members: [0, 1] }
+        assert waters.members_of(5) == [0, 1] && waters.members_of(4).is_empty()
+        let own = SailedRegion { region: 5, random: map.models.Random.new(5), ships: [], is_shown: true }
+        let missions = [Mission { region: 5, force: 9, regions: 1, hulls: Span { first: 0, count: 2 } }]
+        let hulls: Vec<Option<EntityId>> = [.Some(EntityId { at: 3 }), .None]
+        let identity: u32 = 0
+        own.crew(waters, waters.members_of(5), missions, hulls, 1000.0, false, mut identity)
+        assert own.ships.len() == 2 && identity == 2 && own.ships[0].is_crossing && own.ships[0].target == [50.0, 0.0] && own.ships[0].toward[0].abs() == 1.0f32
+        // A picture that took long moves them by half a second.
+        let defines = FigureDefines { mission_speed: 10.0, mission_turn_radius: 2.0, mission_target_size: 1.0, ..NO_DEFINES }
+        let before = own.ships[0].at[0]
+        own.sail(waters, 1000.0, 3.0, defines)
+        assert (own.ships[0].at[0] - before).abs() == 5.0f32
+        let (west, east): (f32, f32) = (1000.0, 0.0)
+        for _ in 0..200 {
+            own.sail(waters, 1000.0, 0.1, defines)
+            for ship in own.ships {
+                assert ship.at[0] > -10.0f32 && ship.at[0] < 110.0f32 && ship.at[1].abs() < 10.0f32
+                west = west.min(ship.at[0])
+                east = east.max(ship.at[0])
+            }
+        }
+        assert west < 50.0f32 && east > 50.0f32
+        // One that sails goes on while its mission lasts, and home when it ends.
+        own.crew(waters, waters.members_of(5), missions, hulls, 1000.0, false, mut identity)
+        assert own.ships.len() == 2 && identity == 2
+        own.crew(waters, waters.members_of(5), [], hulls, 1000.0, false, mut identity)
+        assert own.ships.is_empty()
+    }
+}
