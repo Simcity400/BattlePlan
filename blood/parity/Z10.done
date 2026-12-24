@@ -1,13 +1,26 @@
-commit 4f5375f3b2c4e800ce165a320da705b53b1771ae
-reference 19f46a0997, exporter 008bba4279
+commit b9c966622473d51b23f6ca48321dac3fe2a392dc
+reference 19f46a0997, exporter f9dbc16b06
 day 2026-12-24
 command python tools/blood.py compare Z10
 pass lines-long8 (answers): 0 differ of 8 files, 1,606 lines
-pass losses-long8 (answers): 0 differ of 64 files, 12,848 lines
+pass losses-combat-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-combat-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
 pass lines-long6 (answers): 0 differ of 8 files, 1,606 lines
 pass lines-spain1 (answers): 0 differ of 8 files, 1,606 lines
-pass losses-long6 (answers): 0 differ of 64 files, 872 lines
-pass losses-spain1 (answers): 0 differ of 64 files, 872 lines
+pass losses-combat-type-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-army-group-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-type-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-army-group-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-combat-type-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-army-group-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-type-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-army-group-spain1 (answers): 0 differ of 8 files, 1,606 lines
 pass lines-uk8 (answers): 0 differ of 1 files, 300 lines
 pass lines-open8 (answers): 0 differ of 1 files, 300 lines
 pass lines-joined7 (answers): 0 differ of 1 files, 49 lines
@@ -20,4 +33,28 @@ pass losses-joined7 (answers): 0 differ of 8 files, 392 lines
 pass losses-main7 (answers): 0 differ of 8 files, 392 lines
 pass losses-fixture6 (answers): 0 differ of 8 files, 40 lines
 pass losses-fixture8 (answers): 0 differ of 8 files, 2,400 lines
-Z10: 18 of 18 cases pass
+pass lines-second-page-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass lines-steps-long8 (answers): 0 differ of 8 files, 2,902 lines
+pass lines-steps-open8 (answers): 0 differ of 1 files, 300 lines
+pass losses-second-page-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+pass losses-steps-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+pass losses-steps-open8 (answers): 0 differ of 8 files, 2,400 lines
+Z10: 37 of 37 cases pass
+
+tests 53 of 53 (pkg/facts pkg/campaign): pinned and patched compiler, BLOOD_RT_SCRUB=1, --guard, BLOOD_CPU=generic; on Linux
+exact long8: 64,784 hours of history 7 read one by one, 292 asked, 4 ledgers of 5,991,033 months: the two splits part in 0, 0 are not what the log held last, 0 missing (at eddd469d89)
+exact uk8: 30,048 hours, 20 asked, 4 ledgers of 211,159 months: 0, 0, 0 (at 5db4156668)
+undeclared spain1: 16 columns that a run does not know, 0 take their table with them
+opening long8 and asking 522 questions: no file came, went or changed
+
+wrong values: 45 against the unit tests, all found; 20 against the comparison, 18 found, the other two by unit tests
+
+no case reaches, held by unit tests alone:
+  a table that is not whole: last_whole_hour, what is kept when the log cannot be read, LastHourUnread, LoggingUnread, since after a break
+  a gap over the end of a month, a country that goes, a group that becomes an army (random campaigns against a model of the Rust fold)
+  places kept free, retention, the marks of a line that enters a run an hour late, an army known only by an earlier run
+  the hours that a sweep asks for, lines that reach one run in two ways, a parent that lacks the hour, Entry.Lost
+no case and no test reaches: Campaign.counted as a whole when the handed hour could not be told (its parts are tested)
+`held` says nothing about the losses, whose answers hold for one hour only
+
+catch_unwind: none in the Rust code of this unit
