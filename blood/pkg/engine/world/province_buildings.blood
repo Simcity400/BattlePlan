@@ -27,9 +27,11 @@ pub struct ProvinceBuildingsLocation { pub province: bool, pub status: u64, pub 
 @derive(Eq)
 pub struct ProvinceBuildingsWalk { pub states: engine.memory.Outcome, pub provinces: engine.memory.Outcome }
 
-/// Keeps the rows of places that did not change.
+/// Keeps the rows of places that did not change. It is asked about up to 64 places, and then gets or hears their rows in the
+/// same order.
 pub trait ProvinceBuildingsCarry {
-    /// A token for the place, and whether its rows are carried over.
+    /// A token for the place, and whether its rows are carried over. Only a place whose rows are held may be: as many are made as
+    /// its header claims, and nothing else has looked at that number.
     fn plan(mut own: Self, location: ProvinceBuildingsLocation) -> (u64, bool)
     /// Fills the rows of a place that is carried over.
     fn carry(mut own: Self, token: u64, mut output: [BuildingRow])
@@ -106,11 +108,14 @@ priv fn push_buildings<A: ProvinceBuildingsCarry>(states: Option<engine.memory.L
         status_table: site(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
     }
     let checked: Set<u64> = Set.new()
+    // The places of a page: how many buildings each has, the token of the carry, and whether it is carried over.
+    let planned: Vec<(u64, u64, bool)> = []
     let staged: Vec<BuildingsAt> = []
-    let tokens: Vec<u64> = []
+    let rows: Vec<BuildingRow> = []
     places.window(1, places.count - 1, 8)?.pages("building location pointer unreadable") { first, page =>
+        planned.clear()
         staged.clear()
-        tokens.clear()
+        rows.clear()
         let numbers = [first + 1 + i.to_u32() for i in 0..page.len() if page[i] != 0]
         let records = engine.memory.gather([pointer for pointer in page if pointer != 0], fields.shape)
         let refusal: Option<str> = .None
@@ -121,18 +126,24 @@ priv fn push_buildings<A: ProvinceBuildingsCarry>(states: Option<engine.memory.L
                 break
             }
             if read is .Ok(place) {
-                let start = output.len()
-                for _ in 0..place.1.length { output.push(BuildingRow {}) }
                 let (token, is_carried) = ProvinceBuildingsCarry.plan(mut carry, place.0)
-                if is_carried { ProvinceBuildingsCarry.carry(mut carry, token, mut output[start..]) }
-                else {
-                    staged.push(BuildingsAt { start, ..place.1 })
-                    tokens.push(token)
-                }
+                planned.push((place.0.buildings, token, is_carried))
+                if !is_carried { staged.push(place.1) }
             }
         }
-        read_building_rows(staged, mut output)?
-        for i in 0..staged.len() { ProvinceBuildingsCarry.read(mut carry, tokens[i], output[staged[i].start..staged[i].start + staged[i].length]) }
+        push_building_rows(staged, mut rows)?
+        let from: u64 = 0
+        for (length, token, is_carried) in planned {
+            if is_carried {
+                let start = output.len()
+                for _ in 0..length { output.push(BuildingRow {}) }
+                ProvinceBuildingsCarry.carry(mut carry, token, mut output[start..])
+                continue
+            }
+            for row in rows[from..from + length] { output.push(row) }
+            ProvinceBuildingsCarry.read(mut carry, token, rows[from..from + length])
+            from += length
+        }
         if refusal is .Some(why) { return refused(why)? }
     }?
 }
@@ -159,9 +170,8 @@ priv fn place_buildings(records: engine.memory.Gathered<engine.memory.Place>, at
     let buildings = copied_list(records, at, fields.status + ProvinceBuildings.BUILDINGS.offset, 8, mut header[12..28], "building pointer vector unreadable or invalid")?
     let indices = copied_list(records, at, fields.status + ProvinceBuildings.BUILDING_INDICES.offset, 4, mut header[28..44], "building index vector unreadable or invalid")?
     let active = copied_list(records, at, fields.status + ProvinceBuildings.ACTIVE_BUILDINGS.offset, 8, mut header[44..60], "active building vector unreadable or invalid")?
-    let length = buildings.count.to_u64()
-    let location = ProvinceBuildingsLocation { province: checks.are_provinces, status, header, buildings: length }
-    (location, BuildingsAt { status, buildings, indices, active, seed: identity.seed(), start: 0, length })
+    let location = ProvinceBuildingsLocation { province: checks.are_provinces, status, header, buildings: buildings.count.to_u64() }
+    (location, BuildingsAt { status, buildings, indices, active, seed: identity.seed() })
 }
 
 /// A state that a province names has to stand in the game's list of states.
@@ -237,12 +247,10 @@ pub fn ProvinceBuildings.refresh(held: [ProvinceBuildingsLocation], mut fresh: [
             let buildings = some(engine.memory.List.from_header(header[12..], 8), "held building pointer vector invalid")?
             let indices = some(engine.memory.List.from_header(header[28..], 4), "held building index vector invalid")?
             let active = some(engine.memory.List.from_header(header[44..], 8), "held active building vector invalid")?
-            let length = buildings.count.to_u64()
-            fresh[first + i] = ProvinceBuildingsLocation { header, buildings: length, ..batch[i] }
-            staged.push(BuildingsAt { status: batch[i].status, buildings, indices, active, seed: ProvinceBuildingsIdentity.of(header).seed(), start: output.len(), length })
-            for _ in 0..length { output.push(BuildingRow {}) }
+            fresh[first + i] = ProvinceBuildingsLocation { header, buildings: buildings.count.to_u64(), ..batch[i] }
+            staged.push(BuildingsAt { status: batch[i].status, buildings, indices, active, seed: ProvinceBuildingsIdentity.of(header).seed() })
         }
-        read_building_rows(staged, mut output)?
+        push_building_rows(staged, mut output)?
         first += batch.len()
     }
     output.len() - before

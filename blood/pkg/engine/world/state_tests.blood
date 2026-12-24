@@ -490,6 +490,35 @@ test "without its definition nothing is said of infrastructure" {
     made.put_i32(MAP_KIND + PROVINCE_MAXIMUM, 3)
     assert why_of(try fresh_map(made)) == "infrastructure map province-capped definition unsupported"
 }
+test "an hour that could not begin knows nothing of infrastructure" {
+    let made = map_world(false)
+    let fresh = fresh_map(made)?
+    let broken = map_world(false)
+    broken.put_u64(MAP_KIND, 0)
+    let cache = StateInfrastructureMapCache.new()
+    let is_quiet = false
+    for (is_broken, reuse) in [(true, false), (false, false), (true, true), (true, true), (false, true)] {
+        provide { engine.memory.Memory.Recorded(if is_broken { broken.image() } else { made.image() }), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            if is_broken { cache.forget() }
+            assert (try cache.begin(0x1000, reuse)).is_err() == is_broken
+            assert cache.proves() == !is_broken
+            is_quiet = cache.quiet(fresh.held, fresh.proof, made_queue(made), 0x5000)
+            assert is_quiet == !is_broken
+            for read in [try cache.carried(MAP_STATE, fresh.held), if is_broken { try cache.carried(MAP_STATE, fresh.held) } else { .Ok(cache.fresh(MAP_STATE)?.1) }] { assert why_of(read) == if is_broken { NO_KIND } else { "" } }
+            if is_broken { assert why_of(try cache.fresh(MAP_STATE)) == NO_KIND }
+        }
+    }
+}
+test "a state that went to another category is no proof" {
+    let made = map_world(false)
+    let fresh = fresh_map(made)?
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let cache = StateInfrastructureMapCache.new()
+        cache.begin(0x1000, false)?
+        assert cache.quiet(fresh.held, fresh.proof, made_queue(made), 0x5000)
+        assert !cache.quiet(fresh.held, fresh.proof, made_queue(made), 0x5010)
+    }
+}
 test "a bonus that changed or a level being built is no proof" {
     for is_busy in [false, true] {
         let fresh = fresh_map(map_world(is_busy))?
@@ -548,6 +577,13 @@ test "the rules' largest fort takes the place of the level, except below 0 and w
         made.put_i32(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.COUNTRY.offset, 1)
     })?
     assert of_country == 5
+}
+test "a building with a country has no largest level where the state sets none" {
+    let largest = largest_level({ mut made =>
+        made.put_i32(MAP_KIND + STATE_MAXIMUM, 0)
+        made.put_i32(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.COUNTRY.offset, 1)
+    })?
+    assert largest == std.i32.MAX
 }
 test "levels being built count once in the first list, together in the second, and a conversion apart from both" {
     let largest = largest_level({ mut made =>
@@ -672,4 +708,12 @@ priv fn put_excluding(mut made: Made, is_active: bool, queued: i16) {
 }
 test "a building that rules out infrastructure leaves no level, standing or being built" {
     for (is_active, queued, expected) in [(false, 0i16, 5i32), (true, 0, 0), (false, 1, 0)] { assert largest_level({ mut made => put_excluding(mut made, is_active, queued) })? == expected }
+    let of_conversion = largest_level({ mut made =>
+        put_excluding(mut made, false, 0)
+        made.put_list(OTHER_BUILDING + Building.PRIMARY_CONSTRUCTION_LINES.offset, 0x5bc0, 1)
+        made.put_u64(0x5bc0, 0x5c00)
+        made.put_i16(0x5c00 + CONSTRUCTION_LEVEL, 1)
+        made.put_u8(0x5c00 + CONVERSION, 1)
+    })?
+    assert of_conversion == 0
 }
