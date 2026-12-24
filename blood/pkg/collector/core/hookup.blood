@@ -7,7 +7,8 @@
 ///
 /// A family stands whole or not at all. One that can't be placed is no failure: it stays out by name, those that stand on
 /// it stay out with it, and its tables are read whole at every hour (collector-hook-failures and ADR 0106 in Rust). Only a
-/// family without which no hour can be recorded right is essential, and ends the attach.
+/// family without which no hour can be recorded right is essential, and ends the attach. A family without hooks sees nothing, so it is one that
+/// can't be placed: a unit names one that somebody else has still to write, and whatever needs it is told so by name.
 namespace collector.core
 
 /// Why a family stays out, and at which step that was seen.
@@ -124,6 +125,7 @@ priv fn outcome_name(outcome: collector.hook.Outcome) -> str {
 /// Builds the hooks of one family, all or none.
 priv fn build_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) needs { Win, Core, engine.memory.Memory, collector.slots.Native, std.Unsafe, collector.hook.Machinery } fails { Failure, Withheld } {
     let (first, end) = lines_of(family)?
+    if first == end { fail Withheld { stage: "construction", cause: "it has no hooks" } }
     let entry = NO_ENTRY
     Core.family_stands(family, 1)
     for i in first..end {

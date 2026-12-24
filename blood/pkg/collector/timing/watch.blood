@@ -61,7 +61,7 @@ pub fn Watch.touch(watch: Watch, mut call: collector.core.Call, key: u64) needs 
     Marking.touch(watch.number(), key)
     call.row = 0
 }
-/// The same for a watch that the line of the hook doesn't name. The FAMILY line of that watch says `USES(..)` with the family of this
+/// The same for a watch that the line of the hook doesn't name. The MARKS line of that watch says `USES(..)` with the family of this
 /// hook, so that it goes blind when this hook can't be placed.
 @inline
 pub fn Watch.touch_also(watch: Watch, key: u64) needs { Marking } { Marking.touch(watch.number(), key) }
@@ -89,6 +89,13 @@ pub fn begin_look() -> u32 needs { collector.core.Core, Marking } {
 /// once that look lies far back.
 @inline
 pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking } { Marking.same(watch.number(), key, since) != 0 }
+
+/// Whether nobody at all was touched since look `since`. For a value that is made from everything the watch tells of, and for a watch with one key.
+pub fn Watch.is_quiet(watch: Watch, since: u32) -> bool needs { Marking } {
+    let one: [u64; 1] = [0]
+    let from: u64 = 0
+    Marking.vouches(watch.number(), since) != 0 && Marking.touched(watch.number(), since, mut from, mut one) == 0
+}
 
 /// Pushes everything that was touched since look `since`, each once and in no order. That may be somebody the reader has never seen: a new
 /// object, one that is gone, or another one of the class. False when nobody vouches for the rest: then everything is to be

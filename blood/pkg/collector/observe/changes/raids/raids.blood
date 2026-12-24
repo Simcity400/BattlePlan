@@ -1,0 +1,144 @@
+/// The resources of states and countries, their air and missile sites, claims and trade routes (Rust: `raid_changes.rs`, named after its first reader).
+/// A row is the number of a state or a country.
+namespace collector.observe.changes.raids
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// States: their resources, claims, places of importance and buildings.
+pub const RAID_STATES: collector.timing.Watch = collector.timing.Watch.of(.RaidStates)
+/// The same without the buildings, for what a division's window shows of a state.
+pub const PANEL_STATES: collector.timing.Watch = collector.timing.Watch.of(.PanelStates)
+pub const RESOURCE_COUNTRIES: collector.timing.Watch = collector.timing.Watch.of(.ResourceCountries)
+/// Countries whose air bases or missile sites changed, or how much room those have for them.
+pub const AIR_SITES: collector.timing.Watch = collector.timing.Watch.of(.AirSites)
+/// Countries that send something over a route that changed.
+pub const TRADE_ROUTES: collector.timing.Watch = collector.timing.Watch.of(.TradeRoutes)
+/// Whether any state got or lost resources that are there for a time.
+pub const TIMED_RESOURCES: collector.timing.Watch = collector.timing.Watch.of(.TimedResources)
+/// Whether the list of air or missile sites of any country was emptied.
+pub const AIR_CLEARS: collector.timing.Watch = collector.timing.Watch.of(.AirClears)
+
+/// A building of a status changes (construction, K16), as in `territory.building_changed`.
+pub fn building_changed(flags: u32, location: u32) needs { collector.timing.Marking } {
+    if flags & game.values.native.province_buildings.STATE_FLAG != 0 { collector.observe.changes.touch_row(RAID_STATES, if location == 0 { .None } else { .Some(location) }) }
+}
+/// Nobody can tell which building changes, or the map is being edited.
+pub fn any_building_changed() needs { collector.timing.Marking } { RAID_STATES.touch_every() }
+
+/// Touches a watch with the country or state that was found: nobody for 0, all when it can't be read.
+priv fn touch_found(watch: collector.timing.Watch, found: Result<Option<u32>, engine.events.Unreadable>) needs { collector.timing.Marking } {
+    match found {
+        .Ok(.Some(number)) => watch.touch_also(number.to_u64())
+        .Ok(.None) => {}
+        .Err(_) => watch.touch_every()
+    }
+}
+/// `is_modified`: its modifiers change with it.
+priv fn resource_state_changed(receiver: engine.events.RaidMutationsReceiver, call: collector.core.Call, is_modified: bool) needs { collector.observe.changes.Touching } {
+    let state = try engine.events.RaidMutations.state(receiver, call.arguments[0], call.arguments[2])
+    touch_found(RAID_STATES, state)
+    touch_found(PANEL_STATES, state)
+    if is_modified { touch_found(collector.observe.changes.territory.MODIFIER_STATES, state) }
+}
+priv fn country_resources_changed(resources: u64) needs { collector.observe.changes.Touching } { collector.observe.changes.touch_row(RESOURCE_COUNTRIES, engine.events.RaidMutations.country(resources)) }
+priv fn site_changed(receiver: engine.events.RaidMutationsReceiver, call: collector.core.Call) needs { collector.observe.changes.Touching } {
+    touch_found(AIR_SITES, try engine.events.RaidMutations.site_country(receiver, call.arguments[0], call.arguments[1], call.arguments[2]))
+}
+priv fn route_sender_changed(call: collector.core.Call) needs { collector.observe.changes.Touching } {
+    touch_found(TRADE_ROUTES, try engine.events.RaidMutations.route_country(.RouteSender, call.arguments[0], call.arguments[1]))
+}
+
+/// A route that is worked out anew from the origin of a resource has no sender in it yet: the origin's owner is meant. So a thread remembers whose route it is
+/// working on (`RouteOrigin`), and whether that one was touched (`RouteOriginTold`).
+priv fn route_changed(call: collector.core.Call) needs { collector.observe.changes.Naming } {
+    let origin = collector.slots.Local.RouteOrigin.load()
+    if origin != 0 && call.arguments[0] == origin.wrapping_add(engine.parts.ResourceOrigin.DELIVERY_ROUTE.offset) {
+        if collector.slots.Local.RouteOriginTold.load() == 0 { origin_changed(origin) }
+        collector.slots.Local.RouteOriginTold.store(1)
+    } else { touch_found(TRADE_ROUTES, try engine.events.RaidMutations.route_country(.Route, call.arguments[0], call.arguments[1])) }
+}
+priv fn origin_changed(origin: u64) needs { collector.observe.changes.Touching } { touch_found(TRADE_ROUTES, try engine.events.RaidMutations.route_country(.OriginRoute, origin, 0)) }
+/// The kind of route, or a number that no kind has.
+priv fn route_kind(origin: u64) -> u64 needs { engine.memory.Memory } {
+    if engine.events.RaidMutations.origin_route_kind(origin) is .Some(kind) { kind.to_u64() } else { UNKNOWN_KIND }
+}
+priv const UNKNOWN_KIND: u64 = 256
+pub fn refresh_origin_trade_route_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    call.kept = [collector.slots.Local.RouteOrigin.load(), route_kind(call.arguments[0]) | collector.slots.Local.RouteOriginTold.load() << 32]
+    collector.slots.Local.RouteOrigin.store(call.arguments[0])
+    collector.slots.Local.RouteOriginTold.store(0)
+    true
+}
+pub fn refresh_origin_trade_route_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let origin = call.arguments[0]
+    let before = call.kept[1] & 0xffff_ffff
+    let was_told = collector.slots.Local.RouteOriginTold.load()
+    collector.slots.Local.RouteOriginTold.store(call.kept[1] >> 32)
+    collector.slots.Local.RouteOrigin.store(call.kept[0])
+    if was_told == 0 && (before == UNKNOWN_KIND || route_kind(origin) != before) { origin_changed(origin) }
+    true
+}
+
+/// Once a day the game sets the room of every air base for every country, some hundred thousand times, and nearly always to what it was. So what the base has is
+/// looked up first, as the game itself does: the country's place in the game's list is its place in the base's.
+pub fn set_country_pool_capacity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let base = call.arguments[0]
+    let country = engine.memory.read<u32>(call.arguments[2])
+    if country is .Some(number) { if capacity_of(base, number) == .Some(call.arguments[1].to_i64()) { return true } }
+    touch_found(AIR_SITES, if country is .Some(number) { .Ok(if number == 0 { .None } else { .Some(number) }) } else { .Err(engine.events.Unreadable {}) })
+    collector.observe.changes.air_bases.base_changed(base)
+    true
+}
+priv fn capacity_of(base: u64, country: u32) -> Option<i64> needs { collector.observe.changes.Naming } {
+    let containers = engine.memory.List.read(base.wrapping_add(engine.parts.AirBase.COUNTRY_CONTAINERS.offset), 8)?
+    let slot = if country == 0 { 0 } else { engine.memory.read<u32>(country_links()?.element(country, 4)?)? }
+    let container = engine.memory.read<u64>(containers.element(slot, 8)?)?
+    if container == 0 { return .None }
+    engine.memory.read<i64>(container.wrapping_add(engine.parts.CountryAirContainer.CAPACITY_RAW.offset))
+}
+/// The game's list from a country's number to its place. Where the game keeps the address of its state is looked up once and stays the same.
+priv fn country_links() -> Option<engine.memory.List> needs { collector.observe.changes.Naming } {
+    let singleton = collector.slots.Slot.GameStateAt.load()
+    if singleton == 0 {
+        singleton = (collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { exe.sites.at(engine.world.GameState.SINGLETON_RVA) } } ?? .None)?
+        collector.slots.Slot.GameStateAt.store(singleton)
+    }
+    let state = engine.memory.read<u64>(singleton)?
+    if state == 0 { return .None }
+    let links = engine.memory.List.read(state.wrapping_add(engine.world.GameState.COUNTRY_LINKS.offset), 4)?
+    if links.count == 0 { .None } else { .Some(links) }
+}
+
+pub fn refresh_resource_modifier_gates_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, true); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
+pub fn add_building_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); true }
+pub fn remove_building_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); true }
+pub fn add_resource_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); TIMED_RESOURCES.touch_also(ONLY); true }
+pub fn expire_timed_resource_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.StatePool, call, false); TIMED_RESOURCES.touch_also(ONLY); true }
+pub fn destroy_state_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, true); TIMED_RESOURCES.touch_also(ONLY); collector.observe.changes.occupation.state_changed(call.arguments[0]); true }
+pub fn add_core_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); collector.observe.changes.countries.cores_changed(call.arguments[1]); true }
+pub fn remove_core_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); collector.observe.changes.countries.cores_changed(call.arguments[1]); true }
+pub fn construct_resource_origin_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.OriginState, call, false); true }
+pub fn destroy_resource_origin_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.Origin, call, false); true }
+pub fn add_building_resource_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { country_resources_changed(call.arguments[0]); true }
+pub fn clear_country_resources_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { country_resources_changed(call.arguments[0]); true }
+pub fn construct_strategic_air_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.CountryTag, call); true }
+pub fn append_air_site_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); true }
+pub fn append_missile_site_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); true }
+pub fn refresh_air_base_access_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); true }
+pub fn populate_air_sites_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { AIR_SITES.touch_every(); true }
+pub fn repair_air_base_containers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { AIR_SITES.touch_every(); true }
+pub fn withdraw_air_site_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); true }
+pub fn withdraw_missile_site_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); true }
+pub fn transfer_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.CountryTag, call); true }
+pub fn clear_air_sites_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); AIR_CLEARS.touch_also(ONLY); true }
+pub fn clear_missile_sites_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); AIR_CLEARS.touch_also(ONLY); true }
+pub fn destroy_strategic_air_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { site_changed(.StrategicAir, call); true }
+pub fn add_claim_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); true }
+pub fn remove_claim_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); true }
+pub fn add_state_strategic_location_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.State, call, false); true }
+pub fn add_province_strategic_location_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { resource_state_changed(.Province, call, false); true }
+pub fn update_trade_route_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { route_changed(call); true }
+pub fn construct_trade_route_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { route_sender_changed(call); true }
+pub fn construct_country_resources_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { route_sender_changed(call); true }
+pub fn load_trade_route_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { TRADE_ROUTES.touch_every(); true }
+pub fn update_supply_trade_route_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { route_changed(call); true }
