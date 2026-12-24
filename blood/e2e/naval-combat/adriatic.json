@@ -17,9 +17,9 @@
   ["app", "click", "at:1191,330"],
   ["app", "wait", "--seconds", "2"],
   {"keep": "window"},
-  ["app", "hover", "at:700,450"],
+  {"hover": [1019, 515], "light@1.5": [834, 541]},
   {"keep": "ships-hovered"},
-  ["app", "hover", "at:640,350"],
+  {"hover": [700, 450], "light@1.5": [622, 498]},
   {"keep": "value-hovered"}
  ]
 }
