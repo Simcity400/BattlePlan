@@ -38,10 +38,12 @@ struct Inventory {
     /// Names all covered files with their sizes and dates; and with their sizes and digests, once all of these are known.
     dated: [u8; 32] = [0u8; 32]
     digested: Option<[u8; 32]> = .None
-    /// The folders that were walked, with the digests of their names and of their files' stamps.
-    folders: Vec<(str, [u8; 32], [u8; 32])> = []
+    /// The folders that were walked.
+    folders: Vec<WalkedFolder> = []
     /// The folders below the layer's top that the walk began with. None of a layer with links in it: that one is walked every time.
     tops: Option<Vec<str>> = .None
+    /// The digest of the names at the layer's top, of a layer that was kept.
+    top_names: Option<[u8; 32]> = .None
     /// Digests that were worked out from these files, each by a digest of what else it rests on.
     sums: Vec<([u8; 32], [u8; 32])> = []
     /// All of this lies in the cache folder.
@@ -130,16 +132,26 @@ fn Inventory.digests(inventory: Inventory) -> std.BTreeMap<Vec<u8>, [u8; 32]> {
 /// Top folders that are walked. What else a layer has is read only when somebody names it.
 priv const WALKED: [str; 7] = ["map", "common", "history", "events", "localisation", "interface", "gfx"]
 
-/// What a walk has come across: the files, by the names that lie in `names`; the folders with the digests of their names and of their files'
-/// stamps; and the links.
-struct Walked { names: Vec<u8> = [], files: Vec<Member> = [], folders: Vec<(str, [u8; 32], [u8; 32])> = [], links: Vec<(str, Link)> = [] }
+/// A folder that was looked through: the digests of its names and of its files' stamps, and the one that `sys.files.glance` gives, which is the
+/// quickest to compare; `NO_GLANCE` where the system tells too little for it.
+struct WalkedFolder { path: str, names: [u8; 32], stamps: [u8; 32] = [0u8; 32], glanced: [u8; 32] = NO_GLANCE }
+const NO_GLANCE: [u8; 32] = [0u8; 32]
+/// What a walk has come across: the files, by the names that lie in `names`; the folders; and the links.
+struct Walked { names: Vec<u8> = [], files: Vec<Member> = [], folders: Vec<WalkedFolder> = [], links: Vec<(str, Link)> = [] }
 fn Walked.path(walked: Walked, at: u64) -> [u8] from { walked } { name_at(walked.names, walked.files[at]) }
 
 /// What a folder holds, by name.
 priv fn entries_in(folder: str) -> sys.files.Listing needs { content.Files } fails { content.Failure } {
-    let entries = sys.files.listing(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }
-    for at in 0..entries.len() { if entries.kind(at) == .Nameless { fail content.Failure.invalid("content path is not Unicode") } }
-    entries
+    in_text(try sys.files.listing(folder))?
+}
+priv fn in_text(move listed: Result<sys.files.Listing, std.sys.IoError>) -> sys.files.Listing fails { content.Failure } {
+    match move listed {
+        .Ok(entries) => {
+            for at in 0..entries.len() { if entries.kind(at) == .Nameless { fail content.Failure.invalid("content path is not Unicode") } }
+            entries
+        }
+        .Err(error) => fail system(error.kind)
+    }
 }
 /// The stamps of a folder's own files, in the order of their names. Those that the folder does not vouch for are asked by themselves.
 priv fn stamps_in(folder: str, entries: sys.files.Listing) -> Vec<FileStamp> needs { std.sys.Fs } fails { content.Failure } {
@@ -152,11 +164,13 @@ priv fn is_link(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.sta
 priv fn leads_on(path: str) -> bool needs { content.Files } fails { content.Failure } { sys.files.is_junction(path) catch { std.sys.IoError { kind, .. } => fail system(kind) } }
 
 /// The folders that a walk will come to, listed side by side before it does. What lies behind links is left to the walk itself.
-priv fn list_ahead(tops: Vec<str>) -> Map<str, Result<sys.files.Listing, content.Failure>> needs { content.Reading } {
-    let out: Map<str, Result<sys.files.Listing, content.Failure>> = Map.new()
+struct Ahead { held: Map<str, Result<sys.files.Listing, std.sys.IoError>> }
+fn Ahead.take(mut ahead: Ahead, folder: str) -> Result<sys.files.Listing, std.sys.IoError> needs { content.Files } { if ahead.held.remove(folder) is .Some(listed) { listed } else { try sys.files.listing(folder) } }
+priv fn list_ahead(tops: Vec<str>) -> Ahead needs { content.Reading } {
+    let out: Map<str, Result<sys.files.Listing, std.sys.IoError>> = Map.new()
     let next = tops.clone()
     while !next.is_empty() {
-        let found = std.tasks.par_map_dynamic(next, 2) { folder => try entries_in(folder) }
+        let found = std.tasks.par_map_dynamic(next, 2) { folder => try sys.files.listing(folder) }
         let deeper: Vec<str> = []
         let at: u64 = 0
         for one in move found {
@@ -166,7 +180,7 @@ priv fn list_ahead(tops: Vec<str>) -> Map<str, Result<sys.files.Listing, content
         }
         next = deeper
     }
-    out
+    Ahead { held: out }
 }
 
 /// Every file below a folder. Links inside it are refused, except in a layer that is only shown (`shown`), where the game's own
@@ -175,7 +189,7 @@ priv fn walk(folder: str, below: [u8], shown: bool, mut out: Walked) needs { con
     let ahead = list_ahead([folder.clone()])
     walk_listed(folder, below, shown, mut ahead, mut out)?
 }
-priv fn walk_listed(folder: str, below: [u8], shown: bool, mut ahead: Map<str, Result<sys.files.Listing, content.Failure>>, mut out: Walked) needs { content.Files } fails { content.Failure } {
+priv fn walk_listed(folder: str, below: [u8], shown: bool, mut ahead: Ahead, mut out: Walked) needs { content.Files } fails { content.Failure } {
     let held: Vec<str> = []
     let linked = is_link(folder)
     if shown || linked {
@@ -191,13 +205,12 @@ priv fn walk_listed(folder: str, below: [u8], shown: bool, mut ahead: Map<str, R
     walk_below(folder, below, shown, linked, mut held, mut ahead, mut out)?
 }
 /// `held` are the folders that are being walked, by their true names, in a layer that is only shown.
-priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held: Vec<str>, mut ahead: Map<str, Result<sys.files.Listing, content.Failure>>, mut out: Walked) needs { content.Files } fails { content.Failure } {
-    let known: Result<sys.files.Listing, content.Failure> = if ahead.remove(folder) is .Some(listed) { listed } else { try entries_in(folder) }
-    let entries = known?
+priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held: Vec<str>, mut ahead: Ahead, mut out: Walked) needs { content.Files } fails { content.Failure } {
+    let entries = in_text(ahead.take(folder))?
     // Before what lies in it, so that a walk that fails there has come across this one.
     let place = out.folders.len()
-    out.folders.push((folder.clone(), names_in(entries), [0u8; 32]))
-    out.folders[place].2 = stamps_digest(stamps_in(folder, entries)?)
+    out.folders.push(WalkedFolder { path: folder.clone(), names: names_in(entries), glanced: entries.glanced() ?? NO_GLANCE })
+    out.folders[place].stamps = stamps_digest(stamps_in(folder, entries)?)
     for at in 0..entries.len() {
         let text = entries.name(at)
         match entries.kind(at) {
@@ -328,7 +341,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
             if walked is .Err(failure) {
                 // Somebody may put it right: then a new mount has the layer.
                 seen.broken.push(root.clone())
-                for (folder, names, _) in found.folders { let _ = seen.note(folder, .Names(.Some(names))) }
+                for own in found.folders { let _ = seen.note(own.path, .Names(.Some(own.names))) }
                 fail failure.clone()
             }
             let own = arranged(found.names, found.files)
@@ -364,7 +377,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
 }
 /// The folders of the layer that the walk begins with, and how it ended.
 priv fn walk_layer(root: str, shown: bool, mut found: Walked) -> (Vec<str>, Result<(), content.Failure>) needs { content.Reading } {
-    let (tops, refused) = tops_of(root)
+    let (tops, refused, _) = tops_of(root)
     let paths = [joined(root, name) for name in tops]
     let ahead = list_ahead(paths)
     for at in 0..tops.len() {
@@ -373,21 +386,22 @@ priv fn walk_layer(root: str, shown: bool, mut found: Walked) -> (Vec<str>, Resu
     }
     (tops, if refused is .Some(failure) { .Err(failure) } else { .Ok(()) })
 }
-priv fn walk_top(path: str, name: str, shown: bool, mut ahead: Map<str, Result<sys.files.Listing, content.Failure>>, mut found: Walked) needs { content.Files } fails { content.Failure } {
+priv fn walk_top(path: str, name: str, shown: bool, mut ahead: Ahead, mut found: Walked) needs { content.Files } fails { content.Failure } {
     if shown && is_link(path) && !leads_on(path)? { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
     walk_listed(path, name, shown, mut ahead, mut found)?
 }
-/// The names at the layer's top that are walked, and why the ones behind them are not known.
-priv fn tops_of(root: str) -> (Vec<str>, Option<content.Failure>) needs { content.Files } {
+/// The names at the layer's top that are walked, why the ones behind them are not known, and the digest of all names there.
+priv fn tops_of(root: str) -> (Vec<str>, Option<content.Failure>, Option<[u8; 32]>) needs { content.Files } {
     let tops: Vec<str> = []
     let listed = try sys.files.listing(root)
-    if listed is .Err(error) { return (tops, if error.kind is .NotFound { .None } else { .Some(system(error.kind)) }) }
-    let .Ok(entries) = listed else { return (tops, .None) }
+    if listed is .Err(error) { return (tops, if error.kind is .NotFound { .None } else { .Some(system(error.kind)) }, .None) }
+    let .Ok(entries) = listed else { return (tops, .None, .None) }
+    let all = names_in(entries)
     for wanted in WALKED {
         let names = try matching_in(root, entries, wanted, true)
-        match names { .Ok(own) => for name in own { tops.push(name.clone()) }, .Err(failure) => return (tops, .Some(failure.clone())) }
+        match names { .Ok(own) => for name in own { tops.push(name.clone()) }, .Err(failure) => return (tops, .Some(failure.clone()), .Some(all)) }
     }
-    (tops, .None)
+    (tops, .None, .Some(all))
 }
 /// Of the entry itself, also where it is a link.
 priv fn own_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } { stamp_from(std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }) }

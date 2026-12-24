@@ -332,6 +332,7 @@ test "a later mount takes what was kept, and never what is no longer so" {
         let steps: Vec<(str, str, str)> = [
             ("nothing", "", ""), ("another content of the same length", "$game/common/ideas/a.txt", "ideas = { a = 2 }"), ("a file more", "$game/common/ideas/b.txt", "more"), ("a file in a new folder", "$item/common/deep/er/c.txt", "deep")
             ("a new top folder", "$item/events/e.txt", "event"), ("a file of a DLC", "$game/dlc/dlc001_one/files/gfx/flags/ONE.tga", "two"), ("outside of the identity", "$game/gfx/x/y.dds", "picture"), ("the program", "$game/hoi4.exe", "exf")
+            ("a DLC more", "$game/dlc/dlc003_three/dlc003.dlc", "name=\"Three\"\npath=\"dlc/dlc003_three\"\n"), ("a DLC with another name", "$game/dlc/dlc003_three/dlc003.dlc", "name=\"THREE\"\npath=\"dlc/dlc003_three\"\n")
         ]
         let last: [u8; 32] = [0u8; 32]
         let faults: Vec<str> = []
@@ -345,9 +346,9 @@ test "a later mount takes what was kept, and never what is no longer so" {
             let (wanted, none) = (answers_of(fresh), kept_layers(fresh))
             let _ = fresh.close()
             if answers != wanted || found != fresh_found || none != 0 { faults.push("$what: a kept answer differs") }
-            if kept != (if what == "nothing" { 0 } else if what == "the program" { 4 } else { 3 }) { faults.push("$what: $kept layers were taken as they were kept") }
+            if kept != (if what == "nothing" { 0 } else if what is "the program" | "a DLC more" | "a DLC with another name" { 4 } else { 3 }) { faults.push("$what: $kept layers were taken as they were kept") }
             if read != (if what == "nothing" { 8 } else if what is "outside of the identity" | "the program" { 0 } else { 1 }) { faults.push("$what: $read files were read") }
-            if (answers == last) != (what is "the program" | "outside of the identity") { faults.push("$what: the answers did not follow") }
+            if (answers == last) != (what is "the program" | "outside of the identity" | "a DLC with another name") { faults.push("$what: the answers did not follow") }
             last = answers
         }
         // All as it was: nothing is walked and nothing read, and the list of digests is not opened.
@@ -356,7 +357,7 @@ test "a later mount takes what was kept, and never what is no longer so" {
         let (answers, kept, read, known, valid) = (answers_of(same), kept_layers(same), same.hashed.files_read, same.hashed.known, try same.validate())
         let _ = same.close()
         valid?
-        if answers != last || kept != 4 || read != 0 || known != 11 { faults.push("all as it was: ${answers == last}, $kept layers kept, $read files read, $known known") }
+        if answers != last || kept != 4 || read != 0 || known != 12 { faults.push("all as it was: ${answers == last}, $kept layers kept, $read files read, $known known") }
         assert !std.sys.Fs.exists("$root/cache/content-hashes-v4.bin")?
         // A file of ours that is damaged or cut anywhere is as good as none.
         for one in std.sys.Fs.list("$root/cache/layers")? {

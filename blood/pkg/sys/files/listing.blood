@@ -23,30 +23,62 @@ pub struct Listing {
     /// The entries as the system told them, one behind the other: kind, length of the name, the five numbers of a `State`, the name.
     priv rows: Vec<u8>
     priv places: Vec<u32>
+    /// Each file has its state.
+    priv is_dated: bool
 }
 priv const NAME_AT: u64 = 48
 priv const DATED: u32 = 256
 
-pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } {
-    let told: [u64; 2] = [0, 0]
-    let rows: Vec<u8> = Vec.filled(16384, 0u8)
-    loop {
-        let error = Native.list_folder(path, mut rows, mut told)
-        if error != 0 { fail told_refusal(path, error) }
-        if told[0] <= rows.len() { break }
-        // Somebody may put more into it meanwhile.
-        rows = Vec.filled(told[0] + told[0] / 8, 0u8)
+/// Goes through a folder as the system tells it, piece by piece: the rows, how many they are, and how many of them are files without dates.
+priv fn told_pieces(path: str, each: ([u8], u64, u64) -> ()) needs { Native } fails { std.sys.IoError } {
+    let told: [u64; 4] = [0; 4]
+    let folder = Native.open_folder(path, mut told)
+    if folder == 0 { fail told_refusal(path, told[0].to_u32()) }
+    let volume = told[0]
+    // Here the calls keep how they go on; 1 is the end.
+    told[3] = 0
+    // Half as much again as `sys_list_on` asks the system for: names grow by that much at most.
+    let rows = [0u8; 49152]
+    let error: u32 = 0
+    while true {
+        error = Native.list_on(folder, volume, mut rows, mut told)
+        if error != 0 { break }
+        each(rows[..told[0]], told[1], told[2])
+        if told[3] == 1 { break }
     }
-    rows.truncate(told[0])
-    let places: Vec<u32> = Vec.with_capacity(told[1])
+    Native.shut_folder(folder)
+    if error != 0 { fail told_refusal(path, error) }
+}
+pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } {
+    let rows: Vec<u8> = []
+    let (count, undated): (u64, u64) = (0, 0)
+    told_pieces(path, { piece, own, without =>
+        rows.push_bytes(piece)
+        count += own
+        undated += without
+    })?
+    let places: Vec<u32> = Vec.with_capacity(count)
     let at: u64 = 0
     while at < rows.len() {
         places.push(at.to_u32())
         at += (NAME_AT + std.bytes.load_u32_le(rows, at + 4).to_u64() + 7) & ~7u64
     }
     places.sort_by { a, b => std.slice.cmp(name_in(rows, a), name_in(rows, b)) }
-    Listing { rows, places }
+    Listing { rows, places, is_dated: undated == 0 }
 }
+/// A digest of all that a folder tells: its names, and the states of its files. For folders that were listed before: nothing is sorted and
+/// nothing kept. None where it cannot be listed or does not tell the dates of each file.
+pub fn glance(path: str) -> Option<[u8; 32]> needs { Native } {
+    let hash = std.hash.Blake3.new()
+    let without: u64 = 0
+    let went = try told_pieces(path, { piece, _, own =>
+        hash.update(piece)
+        without += own
+    })
+    if went is .Ok(_) && without == 0 { .Some(hash.finish()) } else { .None }
+}
+/// What `glance` says of the folder for as long as it is as it was listed.
+pub fn Listing.glanced(listing: Listing) -> Option<[u8; 32]> { if listing.is_dated { .Some(std.hash.blake3(listing.rows)) } else { .None } }
 priv fn told_refusal(path: str, error: u32) -> std.sys.IoError { if std.os.target() is .Windows { refused(path, error) } else { std.sys.io_of(error.to_i32(), path) } }
 priv fn name_in(rows: [u8], place: u32) -> [u8] from { rows } {
     let at = place.to_u64()
@@ -55,7 +87,7 @@ priv fn name_in(rows: [u8], place: u32) -> [u8] from { rows } {
 
 /// A listing of names alone, for tests.
 pub fn Listing.made(names: [(Kind, Vec<u8>)]) -> Listing {
-    let out = Listing { rows: [], places: [] }
+    let out = Listing { rows: [], places: [], is_dated: false }
     for (kind, name) in names {
         out.places.push(out.rows.len().to_u32())
         out.rows.push(match kind { .File => 0, .Folder => 1, .Link => 2, .Other => 3, .Nameless => 4 })
@@ -102,7 +134,8 @@ pub fn Opened.shut(move opened: Opened) needs { Native } {
 /// Whether the file still is as it was when it was opened.
 pub fn Opened.is_same(opened: Opened) -> bool needs { Native } {
     let told: [u64; 7] = [0; 7]
-    Native.file_state(opened.file, mut told) == 0 && state_in(told) == opened.state
+    // An open file stays the one that it is.
+    Native.file_state(opened.file, mut told) == 0 && told[1] == opened.state.length && told[4] == opened.state.modified && told[5] == opened.state.changed
 }
 /// Its bytes from where the last read ended, at most as many as it was long when it was opened.
 pub fn Opened.rest(opened: Opened) -> Vec<u8> needs { Native } fails { std.sys.IoError } {

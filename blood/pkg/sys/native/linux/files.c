@@ -59,21 +59,31 @@ static int is_text(const uint8_t *at, size_t length) {
 
 static uint64_t date(struct timespec at) { return (uint64_t)at.tv_sec * 1000000000u + (uint64_t)at.tv_nsec; }
 
-uint32_t sys_list_folder(const uint8_t *path, size_t length, uint8_t *to, size_t room, uint64_t *told, size_t counted) {
-    if (counted < 2) return EINVAL;
-    told[0] = told[1] = 0;
+uint64_t sys_open_folder(const uint8_t *path, size_t length, uint64_t *told, size_t counted) {
+    if (counted < 4) return 0;
     char *text = text_of(path, length);
-    if (!text) return ENOMEM;
+    if (!text) {
+        told[0] = ENOMEM;
+        return 0;
+    }
     DIR *folder = opendir(text);
-    int refusal = folder ? 0 : errno;
+    told[0] = folder ? 0 : (uint64_t)errno;
     free(text);
-    if (!folder) return (uint32_t)refusal;
+    return (uint64_t)(uintptr_t)folder;
+}
+
+uint32_t sys_list_on(uint64_t of, uint64_t volume, uint8_t *to, size_t room, uint64_t *told, size_t counted) {
+    DIR *folder = (DIR *)(uintptr_t)of;
+    (void)volume;
+    if (counted < 4 || room < 1024) return EINVAL;
+    told[0] = told[1] = told[2] = told[3] = 0;
     uint64_t used = 0;
-    for (;;) {
+    while (used + 512 <= room) {
         errno = 0;
         struct dirent *entry = readdir(folder);
         if (!entry) {
-            refusal = errno;
+            if (errno) return (uint32_t)errno;
+            told[3] = 1;
             break;
         }
         const char *name = entry->d_name;
@@ -81,28 +91,27 @@ uint32_t sys_list_folder(const uint8_t *path, size_t length, uint8_t *to, size_t
         struct stat about;
         if (fstatat(dirfd(folder), name, &about, AT_SYMLINK_NOFOLLOW)) {
             if (errno == ENOENT) continue;
-            refusal = errno;
-            break;
+            return (uint32_t)errno;
         }
         size_t bytes = strlen(name);
-        struct sys_listed row = {LISTED_OTHER, (uint32_t)bytes, (uint64_t)about.st_size, about.st_dev, about.st_ino, date(about.st_mtim), date(about.st_ctim)};
-        if (S_ISREG(about.st_mode)) row.kind = LISTED_FILE | LISTED_DATED;
+        if (bytes > 255) return ENAMETOOLONG;
+        struct sys_listed row = {LISTED_OTHER, (uint32_t)bytes, 0, 0, 0, 0, 0};
+        if (!is_text((const uint8_t *)name, bytes)) row.kind = LISTED_NO_TEXT;
+        else if (S_ISREG(about.st_mode)) row = (struct sys_listed){LISTED_FILE | LISTED_DATED, (uint32_t)bytes, (uint64_t)about.st_size, about.st_dev, about.st_ino, date(about.st_mtim), date(about.st_ctim)};
         else if (S_ISDIR(about.st_mode)) row.kind = LISTED_FOLDER;
         else if (S_ISLNK(about.st_mode)) row.kind = LISTED_LINK;
-        if (!is_text((const uint8_t *)name, bytes)) row.kind = LISTED_NO_TEXT;
-        uint64_t whole = (sizeof row + bytes + 7) & ~(uint64_t)7;
-        if (used + whole <= room) {
-            memset(to + used + whole - 8, 0, 8);
-            memcpy(to + used, &row, sizeof row);
-            memcpy(to + used + sizeof row, name, bytes);
-        }
-        used += whole;
+        memcpy(to + used, &row, sizeof row);
+        memcpy(to + used + sizeof row, name, bytes);
+        uint64_t end = used + sizeof row + bytes;
+        used = (end + 7) & ~(uint64_t)7;
+        memset(to + end, 0, used - end);
         told[1]++;
     }
     told[0] = used;
-    closedir(folder);
-    return (uint32_t)refusal;
+    return 0;
 }
+
+void sys_shut_folder(uint64_t folder) { closedir((DIR *)(uintptr_t)folder); }
 
 uint32_t sys_file_state(uint64_t file, uint64_t *told, size_t counted) {
     struct stat about;

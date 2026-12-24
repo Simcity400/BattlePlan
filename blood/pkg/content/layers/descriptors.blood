@@ -207,24 +207,33 @@ priv fn push_items(mut out: std.bytes.Bytes, items: [content.parser.Item]) {
     }
 }
 
-/// The descriptors (`.dlc`) below a folder. Every folder that is searched is noted: one may come there.
-priv fn find_descriptors(folder: str, mut seen: Seen, mut out: Vec<str>) needs { content.Files } fails { content.Failure } {
-    let listed = try sys.files.listing(folder)
+/// The descriptors (`.dlc`) below a folder and the folders that were searched for them: another one may come there.
+struct Search { below: str, found: Vec<str>, folders: Vec<WalkedFolder> }
+priv fn find_descriptors(folder: str, mut ahead: Ahead, mut seen: Seen, mut out: Search) needs { content.Files } fails { content.Failure } {
+    let listed = ahead.take(folder)
     let _ = seen.note(folder, listing_witness(listed))
     let listing = listed? catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    out.folders.push(WalkedFolder { path: folder.clone(), names: names_in(listing), glanced: listing.glanced() ?? NO_GLANCE })
     for at in 0..listing.len() {
         let (kind, name) = (listing.kind(at), std.text.from_utf8_lossy(listing.name(at)))
         if kind == .Link { fail content.Failure.invalid("DLC directory contains a symbolic link") }
-        if kind == .Folder { find_descriptors(joined(folder, name), mut seen, mut out)? }
-        if kind == .File && name.ends_with(".dlc") && name != ".dlc" { out.push(joined(folder, name)) }
+        if kind == .Folder { find_descriptors(joined(folder, name), mut ahead, mut seen, mut out)? }
+        if kind == .File && name.ends_with(".dlc") && name != ".dlc" { out.found.push(joined(folder, name)) }
     }
 }
-priv fn sorted_descriptors(folder: str, mut seen: Seen) -> Vec<str> needs { content.Files } fails { content.Failure } {
-    let found: Vec<str> = []
+priv fn sorted_descriptors(folder: str, mut seen: Seen, mut shelf: Shelf) -> Vec<str> needs { content.Reading } fails { content.Failure } {
     // A link further down is refused.
     seen.reach(folder, true)
-    find_descriptors(folder, mut seen, mut found)?
-    found.sort()
+    if shelf.found_below(folder) is .Some(kept) {
+        for own in kept.folders { let _ = seen.note(own.path, .Names(.Some(own.names))) }
+        return kept.found.clone()
+    }
+    let search = Search { below: folder.clone(), found: [], folders: [] }
+    let ahead = list_ahead([folder.clone()])
+    find_descriptors(folder, mut ahead, mut seen, mut search)?
+    search.found.sort()
+    let found = search.found.clone()
+    shelf.searched.push(search)
     found
 }
 

@@ -7,8 +7,8 @@
 namespace content.layers
 
 /// Raised with every change of what a layer's file holds or of the rules by which a layer is walked.
-priv const LAYER_FORM: str = "content layer 1"
-priv const LIST_FORM: str = "content mount 1"
+priv const LAYER_FORM: str = "content layer 2"
+priv const LIST_FORM: str = "content mount 2"
 
 struct Shelf {
     /// Empty where nothing is kept.
@@ -23,8 +23,11 @@ struct Shelf {
     ready: Map<str, Inventory> = Map.new()
     /// The files outside of the layers whose digests are known.
     rows: Map<str, Known> = Map.new()
-    /// The layers that this mount asked for.
+    /// Searches for descriptors that would find the same again.
+    searches: Vec<Search> = []
+    /// The layers that this mount asked for, and its searches.
     used: Vec<LayerSource> = []
+    searched: Vec<Search> = []
 }
 
 /// What was kept of the layers of `stack`, as far as it still holds. Without a cache folder there is nothing; nor may anybody believe dates
@@ -40,15 +43,17 @@ priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Byt
     key.update(own.view_of())
     shelf.list_key = key.finish()
     shelf.list = joined(shelf.folder, "mount-${content.kept.tag(shelf.list_key)}.bin")
-    if content.kept.read(shelf.list, shelf.list_key) is .Some(bytes) && (try take_list(bytes)) is .Ok((sources, rows)) {
-        shelf.listed = bytes[content.kept.HEAD..].to_vec()
-        for (name, known) in rows { shelf.rows.insert(name.clone(), known) }
-        let found = still_so(shelf.folder, shown, sources)
-        let at: u64 = 0
-        for one in move found {
-            if move one is .Some(inventory) { shelf.ready.insert(path_of(sources[at]), inventory) }
-            at += 1
-        }
+    let .Some(bytes) = content.kept.read(shelf.list, shelf.list_key) else { return shelf }
+    let taken = try take_list(bytes)
+    let .Ok((sources, rows, searches)) = move taken else { return shelf }
+    shelf.listed = bytes[content.kept.HEAD..].to_vec()
+    for (name, known) in rows { shelf.rows.insert(name.clone(), known) }
+    let (found, sound) = still_so(shelf.folder, shown, sources, searches)
+    for (at, inventory) in move found { shelf.ready.insert(path_of(sources[at]), inventory) }
+    let at: u64 = 0
+    for one in move searches {
+        if sound[at] { shelf.searches.push(one) }
+        at += 1
     }
     shelf
 }
@@ -57,8 +62,16 @@ fn Shelf.take(mut shelf: Shelf, source: LayerSource) -> Option<Inventory> needs 
     if shelf.folder == "" { return .None }
     shelf.used.push(source.clone())
     if shelf.ready.remove(path_of(source)) is .Some(inventory) { return .Some(inventory) }
-    for one in move still_so(shelf.folder, shelf.shown, [source.clone()]) { return one }
+    let (found, _) = still_so(shelf.folder, shelf.shown, [source.clone()], [])
+    for (_, inventory) in move found { return .Some(inventory) }
     .None
+}
+/// What the search below this folder found and would find again.
+fn Shelf.found_below(mut shelf: Shelf, folder: str) -> Option<Search> {
+    let at = shelf.searches.find_index({ one => one.below == folder })?
+    let own = shelf.searches[at].clone()
+    shelf.searched.push(own.clone())
+    .Some(own)
 }
 /// Keeps those of the layers that are not kept as they are now.
 fn Shelf.keep(shelf: Shelf, layers: [Layer]) needs { content.Reading } {
@@ -80,11 +93,11 @@ priv fn write_layer(folder: str, shown: bool, layer: Layer) needs { std.sys.Fs }
     let key = layer_key(layer.source, shown)
     content.kept.write(layer_file(folder, key), key, push_layer(layer.source, layer.inventory))?
 }
-/// Names the layers of this mount for the next one, with the digests of the files that it asked for beside them. Layers that are installed no
+/// Names the layers of this mount for the next one, with its searches and the digests of the files that it asked for beside them. Layers that are installed no
 /// longer lose their files.
 fn Shelf.close(move shelf: Shelf, asked: [(str, Known)]) needs { content.Files } {
     if shelf.list == "" { return }
-    let list = push_list(shelf.used, asked)
+    let list = push_list(shelf.used, asked, shelf.searched)
     if list[content.kept.HEAD..] == shelf.listed.view_of() { return }
     let _ = try std.sys.Fs.make_dir_all(shelf.folder)
     let _ = try content.kept.write(shelf.list, shelf.list_key, list)
@@ -120,25 +133,59 @@ priv fn layer_key(source: LayerSource, shown: bool) -> [u8; 32] {
 }
 priv fn layer_file(folder: str, key: [u8; 32]) -> str { joined(folder, "layer-${content.kept.tag(key)}.bin") }
 
-/// The kept layers of these sources, each if nothing has changed below it. All folders of all layers are asked side by side.
-priv fn still_so(folder: str, shown: bool, sources: [LayerSource]) -> Vec<Option<Inventory>> needs { content.Reading } {
-    let found = std.tasks.par_map_dynamic(sources, 1) { source => read_layer(folder, shown, source) }
-    let asked: Vec<(u64, u64)> = []
-    for at in 0..found.len() { if found[at] is .Some(own) { for place in 0..own.folders.len() { asked.push((at, place)) } } }
-    let same = std.tasks.par_map_dynamic(asked, 4) { one => is_as_kept(found[one.0], one.1) }
-    let sound: Vec<bool> = Vec.filled(found.len(), true)
-    for at in 0..asked.len() { if !same[at] { sound[asked[at].0] = false } }
-    let out: Vec<Option<Inventory>> = []
-    let at: u64 = 0
-    for one in move found {
-        out.push(if sound[at] { one } else { .None })
-        at += 1
+/// The kept layers of these sources, by their places, as far as nothing has changed below them, and whether these searches would find the same.
+/// All folders of all of them are asked side by side, each once.
+priv fn still_so(folder: str, shown: bool, sources: [LayerSource], searches: [Search]) -> (Vec<(u64, Inventory)>, Vec<bool>) needs { content.Reading } {
+    let read = std.tasks.par_map_dynamic(sources, 1) { source => read_layer(folder, shown, source) }
+    let layers: Vec<(u64, Inventory)> = []
+    let source: u64 = 0
+    for one in move read {
+        if move one is .Some(own) { layers.push((source, own)) }
+        source += 1
     }
-    out
+    let asked: Vec<WalkedFolder> = []
+    let places: Map<str, u64> = Map.new()
+    let ends: Vec<u64> = []
+    for at in 0..layers.len() {
+        for place in 0..layers[at].1.folders.len() {
+            places.insert(layers[at].1.folders[place].path.clone(), asked.len())
+            asked.push(layers[at].1.folders[place].clone())
+        }
+        ends.push(asked.len())
+    }
+    let shared: Vec<Vec<u64>> = []
+    for one in searches {
+        let own: Vec<u64> = []
+        for folder in one.folders {
+            if places.get_cloned(folder.path) is .Some(known) && asked[known].glanced == folder.glanced {
+                own.push(known)
+            } else {
+                own.push(asked.len())
+                asked.push(folder.clone())
+            }
+        }
+        shared.push(own)
+    }
+    let same = std.tasks.par_map_dynamic(asked, 4) { one => folder_still(one) }
+    let out: Vec<(u64, Inventory)> = []
+    let (at, from): (u64, u64) = (0, 0)
+    for (place, own) in move layers {
+        let is_sound = same[from..ends[at]].all({ one => one == .Same })
+        from = ends[at]
+        at += 1
+        if is_sound { out.push((place, own)) }
+    }
+    let sound: Vec<bool> = []
+    for own in shared { sound.push(own.all({ place => same[place] != .Other })) }
+    (out, sound)
 }
-priv fn is_as_kept(kept: Option<Inventory>, place: u64) -> bool needs { content.Files } {
-    let .Some(own) = kept else { return false }
-    (try folder_digests(own.folders[place].0)) is .Ok((names, stamps)) && names == own.folders[place].1 && stamps == own.folders[place].2
+/// What of a folder is as it was: its names and the states of its files, its names alone, or neither.
+@derive(Copy, Eq)
+priv enum Still { Same, SameNames, Other }
+priv fn folder_still(kept: WalkedFolder) -> Still needs { content.Files } {
+    if kept.glanced != NO_GLANCE && sys.files.glance(kept.path) == .Some(kept.glanced) { return .Same }
+    let .Ok((names, stamps)) = (try folder_digests(kept.path)) else { return .Other }
+    if names != kept.names { .Other } else if stamps == kept.stamps { .Same } else { .SameNames }
 }
 /// A layer from its file, if the layer's top still has the same folders and what its folders cannot vouch for is as it was.
 priv fn read_layer(folder: str, shown: bool, source: LayerSource) -> Option<Inventory> needs { content.Files } {
@@ -146,15 +193,16 @@ priv fn read_layer(folder: str, shown: bool, source: LayerSource) -> Option<Inve
     let bytes = content.kept.read(layer_file(folder, key), key)?
     let taken = try take_layer(bytes)
     let .Ok((path, inventory)) = move taken else { return .None }
-    if path != path_of(source) || !has_same_top(source, inventory) { return .None }
+    if path != path_of(source) || !has_same_top(source, mut inventory) { return .None }
     .Some(inventory)
 }
-priv fn has_same_top(source: LayerSource, inventory: Inventory) -> bool needs { content.Files } {
+priv fn has_same_top(source: LayerSource, mut inventory: Inventory) -> bool needs { content.Files } {
     match source {
         .Archive(path) => inventory.stamp is .Some(_) && (try stamp_of(path)).ok() == inventory.stamp
         .Folder(root) => {
-            let (tops, refused) = tops_of(root)
+            let (tops, refused, names) = tops_of(root)
             if refused is .Some(_) || inventory.tops != .Some(tops.clone()) { return false }
+            inventory.top_names = names
             // A link in the place of a folder leads elsewhere.
             for name in tops { if is_link(joined(root, name)) { return false } }
             for at in 0..inventory.members.len() {
@@ -221,12 +269,7 @@ priv fn push_layer(source: LayerSource, own: Inventory) -> Vec<u8> {
     let tops = own.tops.clone() ?? []
     push_word(mut out, tops.len())
     for name in tops { push_counted(mut out, name) }
-    push_word(mut out, own.folders.len())
-    for (path, names, stamps) in own.folders {
-        push_counted(mut out, path)
-        out.push_bytes(names)
-        out.push_bytes(stamps)
-    }
+    push_folders(mut out, own.folders)
     for word in [own.covers, own.covered_bytes] { push_word(mut out, word) }
     out.push_bytes(own.dated)
     push_word(mut out, if own.digested is .Some(_) { 1 } else { 0 })
@@ -260,14 +303,7 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
     let tops: Vec<str> = []
     for _ in 0..take_count(bytes, mut at, 8)? { tops.push(take_text(bytes, mut at)?) }
     own.tops = .Some(tops)
-    let folders = take_count(bytes, mut at, 72)?
-    own.folders = Vec.with_capacity(folders)
-    for _ in 0..folders {
-        let folder = take_text(bytes, mut at)?
-        let names = take_digest(bytes, mut at)?
-        let stamps = take_digest(bytes, mut at)?
-        own.folders.push((folder, names, stamps))
-    }
+    own.folders = take_folders(bytes, mut at)?
     own.covers = take_word(bytes, mut at)?
     own.covered_bytes = take_word(bytes, mut at)?
     own.dated = take_digest(bytes, mut at)?
@@ -312,6 +348,25 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
     (path, own)
 }
 
+priv fn push_folders(mut out: Vec<u8>, folders: [WalkedFolder]) {
+    push_word(mut out, folders.len())
+    for own in folders {
+        push_counted(mut out, own.path)
+        for digest in [own.names, own.stamps, own.glanced] { out.push_bytes(digest) }
+    }
+}
+priv fn take_folders(bytes: [u8], mut at: u64) -> Vec<WalkedFolder> fails { std.Malformed } {
+    let count = take_count(bytes, mut at, 104)?
+    let out: Vec<WalkedFolder> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let path = take_text(bytes, mut at)?
+        let names = take_digest(bytes, mut at)?
+        let stamps = take_digest(bytes, mut at)?
+        let glanced = take_digest(bytes, mut at)?
+        out.push(WalkedFolder { path, names, stamps, glanced })
+    }
+    out
+}
 priv fn push_contents(mut out: Vec<u8>, contents: Contents) {
     push_word(mut out, if contents.crypto { 1 } else { 0 })
     push_word(mut out, contents.records.len())
@@ -348,7 +403,7 @@ priv fn take_contents(bytes: [u8], mut at: u64) -> Contents fails { std.Malforme
     Contents { records, at: names, crypto }
 }
 
-priv fn push_list(sources: [LayerSource], rows: [(str, Known)]) -> Vec<u8> {
+priv fn push_list(sources: [LayerSource], rows: [(str, Known)], searches: [Search]) -> Vec<u8> {
     let out = content.kept.begin(4096)
     push_word(mut out, sources.len())
     for source in sources {
@@ -362,9 +417,16 @@ priv fn push_list(sources: [LayerSource], rows: [(str, Known)]) -> Vec<u8> {
         push_word(mut out, if known.one_name { 1 } else { 0 })
         out.push_bytes(known.digest)
     }
+    push_word(mut out, searches.len())
+    for one in searches {
+        push_counted(mut out, one.below)
+        push_word(mut out, one.found.len())
+        for path in one.found { push_counted(mut out, path) }
+        push_folders(mut out, one.folders)
+    }
     out
 }
-priv fn take_list(bytes: [u8]) -> (Vec<LayerSource>, Vec<(str, Known)>) fails { std.Malformed } {
+priv fn take_list(bytes: [u8]) -> (Vec<LayerSource>, Vec<(str, Known)>, Vec<Search>) fails { std.Malformed } {
     let at = content.kept.HEAD
     let sources: Vec<LayerSource> = []
     for _ in 0..take_count(bytes, mut at, 16)? {
@@ -379,6 +441,13 @@ priv fn take_list(bytes: [u8]) -> (Vec<LayerSource>, Vec<(str, Known)>) fails { 
         let one_name = take_word(bytes, mut at)? != 0
         rows.push((key, Known { stamp, one_name, digest: take_digest(bytes, mut at)? }))
     }
+    let searches: Vec<Search> = []
+    for _ in 0..take_count(bytes, mut at, 24)? {
+        let below = take_text(bytes, mut at)?
+        let found: Vec<str> = []
+        for _ in 0..take_count(bytes, mut at, 8)? { found.push(take_text(bytes, mut at)?) }
+        searches.push(Search { below, found, folders: take_folders(bytes, mut at)? })
+    }
     if at != bytes.len() { fail cut_off(at) }
-    (sources, rows)
+    (sources, rows, searches)
 }

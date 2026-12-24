@@ -399,7 +399,7 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
             walk(place, std.bytes.of_str(cut(place, top.len(), place.len()).replace("\\", "/")), shown, mut own)?
         }
         for (path, link) in own.links { seen.link(path, link) }
-        for (path, names, _) in own.folders { let _ = seen.note(path, .Names(.Some(names))) }
+        for one in own.folders { let _ = seen.note(one.path, .Names(.Some(one.names))) }
         let _ = mount.standing.take(seen)
         for at in 0..own.files.len() {
             let lower = content.parser.lower(own.path(at))
