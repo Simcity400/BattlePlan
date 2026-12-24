@@ -172,7 +172,10 @@ priv fn drawn(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.S
             for part in if red { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] } { wanted.push(part) }
         }
     }
-    tally.say(card.read_texture(whole, .Rgba8Unorm, 24, 12)? == wanted, "two indirect draws fill just their scissor and their viewport, and four samples join")?
+    let got = card.read_texture(whole, .Rgba8Unorm, 24, 12)?
+    let apart = [at for at in 0..wanted.len() if got[at] != wanted[at]]
+    let first = if apart.is_empty() { "" } else { ", the first at byte ${apart[0]}: ${got[apart[0]]} and not ${wanted[apart[0]]}" }
+    tally.say(apart.is_empty(), "two indirect draws fill just their scissor and their viewport, and four samples join: ${apart.len()} of ${wanted.len()} bytes differ$first")?
 }
 
 pub fn reach(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.Unsafe, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
