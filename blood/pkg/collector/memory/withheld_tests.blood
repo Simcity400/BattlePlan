@@ -34,3 +34,22 @@ test "a keyword that this build spells otherwise withholds a table as well" {
         assert withheld.told() == [(record.tables.Table.States, game.values.fixed_tokens.FixedToken.GuaranteeRelation.mismatch())]
     }
 }
+
+test "a reader inside another's has its own table, and the outer one keeps what it asked for before and after" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(SITE), withheld_token: .Some(.GuaranteeRelation) }) } {
+        for asks in [0u64, 1, 2, 3] {
+            let (outer, inner) = (Withheld.nothing(), Withheld.nothing())
+            let _ = outer.reading(.States, { =>
+                if asks == 0 { let _ = exe.sites.at(SITE) }
+                let _ = inner.reading(.Fleets, { => if asks == 1 { exe.sites.at(SITE) } else { exe.sites.at(OTHER) } })
+                if asks == 2 { let _ = exe.sites.at(SITE) }
+                if asks == 3 { let _ = exe.sites.fixed(.GuaranteeRelation) }
+                let _ = inner.reading(.Politics, { => exe.sites.at(OTHER) })
+                0u64
+            })
+            let (told, told_inside): (Vec<record.tables.Table>, Vec<record.tables.Table>) = ([one.0 for one in outer.told()], [one.0 for one in inner.told()])
+            assert told == (if asks == 1 { [] } else { [record.tables.Table.States] })
+            assert told_inside == (if asks == 1 { [record.tables.Table.Fleets] } else { [] })
+        }
+    }
+}

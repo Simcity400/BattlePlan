@@ -1,4 +1,5 @@
 use crate::Draws;
+use collector_extended_support::outcomes::failed_capture;
 use collector_projection::certified::Store;
 use collector_projection::projection::{Projection, ProjectionScratch, ledger_table, ledger_table_masked, project_table, scalar_table};
 use collector_projection::table_conversion::unavailable;
@@ -12,6 +13,7 @@ use replay_journal::native_frame::{FrameWriter, OneThread, RowFrame};
 use std::{collections::BTreeMap, error::Error, fmt::Write as _, fs, path::Path};
 
 const REFUSED: &str = "the reader found no world";
+const ODD_ROW: &str = "the writer found a row that breaks its rule";
 
 fn whole(table: TableId, count: usize, bytes: &[u8]) -> TableRows {
     let mut input = Decoder::new(bytes);
@@ -210,19 +212,24 @@ where S::Row: 'static {
                 3 => (2, 0, 0),
                 4 => (0, given.len() as u32 + 1, 0),
                 5 => (0, (given.len() / 2) as u32, 0),
+                21 => (4, 0, 0),
+                22 => (5, given.len() as u32, 0),
                 6..=20 if staggered => (3, 0, 0),
                 _ => (0, given.len() as u32, 0),
             };
             put(cases, &[at.branch as u32, at.hour as u32, at.since as u32, what, claimed, missing, given.len() as u32]);
             put(cases, &given);
-            let rows: Vec<S::Row> = given.iter().map(|&row| flat[row as usize].clone()).collect();
+            let unknown: Vec<bool> = given.iter().map(|_| draws.below(12) == 0).collect();
+            cases.extend(unknown.iter().map(|&one| u8::from(one)));
+            let rows: Vec<S::Row> = if what == 4 { Vec::new() } else { given.iter().map(|&row| flat[row as usize].clone()).collect() };
             let outcome = match what {
-                0 => Outcome::Rows { len: claimed as usize },
+                0 | 5 => Outcome::Rows { len: claimed as usize },
                 1 => Outcome::Truncated { len: claimed as usize, unread_rows: missing },
                 2 => Outcome::Unavailable { reason: REFUSED },
+                4 => failed_capture(S::ID, at.hour, false, REFUSED),
                 _ => Outcome::Unavailable { reason: SKIPPED_REASON },
             };
-            let input = {
+            let mut input = {
                 let mut projection = Projection::new(&recording.encoder, at.branch, at.hour, false, &scratch);
                 let projection = Some(&mut projection);
                 match way {
@@ -232,12 +239,14 @@ where S::Row: 'static {
                         row.round_to_display();
                         row == *before
                     }, Clone::clone),
-                    NOTED => ledger_table::<S, S::Row, u64>(projection, outcome, &rows, |row| row.key(), |_, row, note| {
+                    NOTED => ledger_table::<S, S::Row, u64>(projection, outcome, &rows, |row| row.key(), |nth, row, note| {
+                        if unknown[nth] { return None }
                         let columns = columns::<S>(row);
                         columns.iter().for_each(|column| note.bytes(Some(column)));
                         Some(columns.len() as u64)
                     }, Clone::clone),
-                    _ => ledger_table_masked::<S, S::Row, Sums>(projection, outcome, &rows, |row| row.key(), |_, row, note| {
+                    _ => ledger_table_masked::<S, S::Row, Sums>(projection, outcome, &rows, |row| row.key(), |nth, row, note| {
+                        if unknown[nth] { return None }
                         note.bytes(columns::<S>(row).last().map(|column| &column[..]));
                         let mut sums = sums::<S>(row);
                         sums[S::ID.schema().len() - 1] = 0;
@@ -248,6 +257,10 @@ where S::Row: 'static {
                     }, without::<S>),
                 }
             };
+            if what == 5 {
+                scratch.forget(S::ID);
+                input = unavailable(ODD_ROW).into();
+            }
             write!(out, "{} {} {}", at.branch, at.hour, told(&input))?;
             writeln!(out, " | {}", recording.hour(S::ID, at.branch, at.hour, input))?;
         }
@@ -307,20 +320,25 @@ fn covered<S: TableSchema>(how: u32, folder: &Path, seeds: u64, hours: u32, case
                     }
                 }
             }
-            let is_part = last == Some((at.branch, at.hour - 1)) && draws.below(12) != 0;
-            last = Some((at.branch, at.hour));
+            let what = match draws.below(25) { 0 => 4, 1 => 5, _ => 0 };
+            let can_be_part = last == Some((at.branch, at.hour - 1));
+            let is_part = can_be_part && draws.below(12) != 0;
+            last = (what == 0).then_some((at.branch, at.hour));
             let inside = |key: u128| !is_part || ranges.iter().any(|range| range.0 <= key && key <= range.1);
             let given: Vec<u32> = held.iter().filter(|(key, _)| inside(**key)).map(|(_, &row)| row).collect();
             let shown: Vec<&(u128, u128)> = if is_part { ranges.iter().collect() } else { Vec::new() };
-            put(cases, &[at.branch as u32, at.hour as u32, at.since as u32, u32::from(is_part), shown.len() as u32]);
+            put(cases, &[at.branch as u32, at.hour as u32, at.since as u32, what, u32::from(can_be_part), u32::from(is_part), shown.len() as u32]);
             for range in &shown { put_key(cases, range.0); put_key(cases, range.1); }
             put(cases, &[given.len() as u32]);
             put(cases, &given);
             let mut rows: Vec<S::Row> = given.iter().map(|&row| flat[row as usize].clone()).collect();
             rows.iter_mut().for_each(|row| row.round_to_display());
-            let input = {
+            let input = if what == 4 {
+                let Outcome::Unavailable { reason } = failed_capture(S::ID, at.hour, false, REFUSED) else { unreachable!() };
+                unavailable(reason).into()
+            } else {
                 let projection = Projection::new(&recording.encoder, at.branch, at.hour, false, &scratch);
-                match how {
+                let input = match how {
                     0 | 1 => {
                         let fresh = TableRows::from_rows::<S>(rows);
                         if how == 0 {
@@ -340,7 +358,11 @@ fn covered<S: TableSchema>(how: u32, folder: &Path, seeds: u64, hours: u32, case
                         for row in rows { store.insert(row)?; }
                         projection.certified::<S>(&*store.finish()?)
                     }
-                }
+                };
+                if what == 5 {
+                    scratch.forget(S::ID);
+                    unavailable(ODD_ROW).into()
+                } else { input }
             };
             write!(out, "{} {} {}", at.branch, at.hour, told(&input))?;
             writeln!(out, " | {}", recording.hour(S::ID, at.branch, at.hour, input))?;

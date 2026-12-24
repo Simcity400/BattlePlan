@@ -109,39 +109,3 @@ priv fn are_readable(object: u64, parts: [Part]) -> bool {
     for part in parts { if object == 0 || !is_readable_range(object.wrapping_add(part.from), part.length) { return false } }
     true
 }
-
-/// How much was read, for the capture's own accounts.
-@derive(Copy, Eq)
-pub struct ReadCounts { pub words: u64 = 0, pub copies: u64 = 0, pub batches: u64 = 0, pub bytes: u64 = 0 }
-
-/// What was read since the last `take`.
-pub service Counts { fn take() -> ReadCounts }
-
-pub layer Memory.Counted: Memory, Counts needs { Memory } {
-    let words: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
-    let copies: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
-    let batches: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
-    let bytes: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
-
-    fn word(address: u64, width: u64) -> Option<u64> {
-        add(words, 1)
-        add(bytes, width)
-        Memory.word(address, width)
-    }
-    fn copy(address: u64, mut to: [u8]) -> bool {
-        add(copies, 1)
-        add(bytes, to.len())
-        Memory.copy(address, mut to)
-    }
-    fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
-        let whole = Memory.rows(objects, parts, stride, mut to)
-        add(batches, 1)
-        add(bytes, std.num.min(whole + 1, objects.len()) * stride)
-        whole
-    }
-    fn hint(address: u64, length: u64) { Memory.hint(address, length) }
-    fn take() -> ReadCounts {
-        ReadCounts { words: words.replace(0), copies: copies.replace(0), batches: batches.replace(0), bytes: bytes.replace(0) }
-    }
-}
-priv fn add(count: std.cell.Cell<u64>, more: u64) { count.set(count.get().wrapping_add(more)) }

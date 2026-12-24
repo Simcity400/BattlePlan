@@ -9,7 +9,8 @@ RUST and OURS are the two programs (`reference.py` says how the first is made), 
 
 What the recording holds after each hour must be the same on both sides, and so must every word of a refusal. How much is told may
 differ in one direction: Blood may tell fewer rows or say `same` where Rust tells rows again, never the other way round. In the third
-kind a value that was touched must not be carried by us, and what Rust carries we carry. The others are the same text."""
+kind a value that was touched must not be carried by us, and what Rust carries we carry unless nobody can vouch for it; and the list of
+touches has just those that were touched, or nobody vouches for it. The others are the same text."""
 import argparse
 import concurrent.futures
 import os
@@ -118,20 +119,48 @@ def watch(asked):
     must(start(asked.rust, "watch", asked.seeds, asked.looks, case, rust), "the Rust program")
     must(start(asked.ours, "watch", case, ours), "our program")
     left, right = rust.read_text().splitlines(), ours.read_text().splitlines()
-    counts, differ = {}, abs(len(left) - len(right))
+    counts, differ, lists = {}, abs(len(left) - len(right)), dict.fromkeys(("same", "crowded", "old", "nobody", "wrong", "rust", "names"), 0)
     for at, (one, other) in enumerate(zip(left, right)):
-        wrong = len(one) != len(other)
-        for pair in zip(one, other):
+        (letters, last, some, listed), (our_letters, our_last, our_some) = one.split(" | "), other.split(" | ")
+        why = [] if len(letters) == len(our_letters) else ["another number of questions"]
+        for pair in zip(letters, our_letters):
             counts[pair] = counts.get(pair, 0) + 1
-            wrong |= pair[1] == "!" or (pair[0] == "t") != (pair[1] == "t") and pair[0] != "!" or pair == ("s", "r")
-        differ += wrong
-        if wrong and differ < 6:
-            print(f"look {at + 1}:\n    rust {one[:300]}\n    ours {other[:300]}")
-    names = {"s": "carried", "r": "read again though nothing touched it", "t": "touched and read", "!": "carried though it was touched"}
+            if pair[1] in "!r" or (pair[0] == "t") != (pair[1] == "t") and pair[0] != "!":
+                why.append(f"Rust {NAMES[pair[0]]}, Blood {NAMES[pair[1]]}")
+        for truth, ours, is_last in ((last, our_last, True), (some, our_some, False)):
+            kind = judge_list(truth, ours, is_last)
+            lists[kind] += 1
+            if kind == "wrong":
+                why.append(f"touched were {truth}, listed are {ours}")
+        if listed != "-":
+            names, strange = map(int, listed.split())
+            lists["rust"] += 1
+            lists["names"] += names
+            if strange:
+                why.append(f"Rust lists {strange} that this comparison didn't touch")
+            if our_last == "*" and not last.startswith("~"):
+                why.append("Rust vouches for its list and Blood doesn't")
+        differ += bool(why)
+        if why and differ < 6:
+            print(f"look {at + 1}, {why[0]}:\n    rust {one[:300]}\n    ours {other[:300]}")
     for (one, other), count in sorted(counts.items(), key=lambda pair: -pair[1]):
-        print(f"{count:9} values: Rust {names[one]}, Blood {names[other]}")
+        print(f"{count:9} values: Rust {NAMES[one]}, Blood {NAMES[other]}")
+    print(f"{lists['same']:9} lists name just those that were touched; Rust vouched for {lists['rust']} lists of its own, with {lists['names']} names")
+    print(f"{lists['nobody']:9} lists nobody vouches for, as it must be; besides {lists['crowded']} after more touches than there was room for, and {lists['old']} from before touches that are forgotten")
     print(f"{len(left)} looks. Looks that differ: {differ}")
-    return differ + (not left)
+    return differ + (not left or not lists["same"] or not lists["rust"])
+
+
+NAMES = {"s": "carried", "r": "read again though nothing touched it", "t": "touched and read", "!": "carried though it was touched", "u": "read again because nobody vouched"}
+
+
+def judge_list(truth, ours, is_last):
+    """`~` before the truth: in one of these looks more were touched than there may have been room for."""
+    if truth == "*":
+        return "nobody" if ours == "*" else "wrong"
+    if ours == "*":
+        return "crowded" if truth.startswith("~") else "wrong" if is_last else "old"
+    return "same" if ours == truth.lstrip("~") else "wrong"
 
 
 def spreads(asked):
