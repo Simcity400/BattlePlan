@@ -108,12 +108,13 @@ On Boat (Linux) plain, with BLOOD_RT_SCRUB=1, with --guard and with PATCHED=1. 2
 wgpu-native, so none of them draws. check: ok, also with PATCHED=1. lint of both folders: advice, no warning.
 
 NOT REACHED
-- The plan asks for no memory after the first frame of a state. Measured on the dark pages, at least, in the middle and at most: 0, 0, 3457
+- The plan asks for no memory after the first frame of a state. Measured on the dark pages, at least, in the middle and at most: 0, 0, 5996
   pieces to tell the sheets of a picture, 2, 2, 69 to draw it, 1, 1, 4 to send it. What is left in the middle case is pkg/wgpu's own: what a
   pass and what a send hand to the library. The lead has accepted those until the layer below is settled (24 December, 15:57 and 16:41).
 - `forget` with another window's ground: a wrong value there shows only when the card gives the first ground of a new store the address of
   the one that is shown. `--alone` opens up to 240 stores for that and says how often it happened: 0 to 5 times a run. Where it was 0 the run
-  proves nothing about `forget`: that was so in the last one, while in three of four runs before it came 1 to 3 times and all was right. With the library of X1 an address never comes back, so the case can't arise there.
+  proves nothing about `forget`: that was so in the last one, while in three of four runs before it came
+  1 to 3 times and all was right. X1's library counts the objects of a place in the handle, so there it takes 65,536 of them.
 - Sliding text after full pages: it can differ by one colour step, because the mask lies elsewhere. Agreed to; no tape holds it.
 - Exports with a stamp from a second renderer, windows themselves, other cards, Linux. Not timed.
 - GroundLook.ambient is reached by a test only, with the numbers of a tape. Every other public function is reached by the comparison.
