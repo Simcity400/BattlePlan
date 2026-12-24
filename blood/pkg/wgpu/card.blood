@@ -221,7 +221,7 @@ pub fn Card.has(card: Card, feature: u32) -> bool { card.features.contains(featu
 
 /// What bgpu refused this thread since it last asked, or that the device is gone. Whoever calls bgpu asks before it answers,
 /// so that nobody hears of another's mistake. A task keeps its thread in between.
-priv fn fault_of(device: bgpu_core.Device) -> Option<CardFault> {
+fn fault_of(device: bgpu_core.Device) -> Option<CardFault> {
     let (error, good) = device.take_own_error()
     if good {
         if error is .Some(e) { return .Some(CardFault { why: e.text() }) }
@@ -254,6 +254,13 @@ pub fn CommandBuffer.discard(move commands: CommandBuffer) needs { Gpu } {
     Cards.give_back(card, .Commands(id))
 }
 
+/// What `Card.write` put aside waits for work that the card takes, and would pile up while every frame fails.
+fn let_go_of_writes(device: bgpu_core.Device) needs { Gpu } {
+    let _ = device.submit([])
+    // Only the reason why the frame failed counts.
+    let _ = fault_of(device)
+}
+
 /// Sends `work` in its order, behind everything written since the last send.
 pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
     let ids: Vec<bgpu_core.CommandBufferId> = []
@@ -264,10 +271,7 @@ pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { 
     let number = card.device.submit(ids)
     for id in ids { card.device.drop_command_buffer(id) }
     if fault_of(card.device) is .Some(fault) {
-        // What `Card.write` put aside waits for work that the card takes, and would pile up while every send fails.
-        let _ = card.device.submit([])
-        // Only the first reason counts.
-        let _ = fault_of(card.device)
+        let_go_of_writes(card.device)
         fail CardFault { why: fault.why.clone(), lost: fault.lost }
     }
     Sent { number: number ?? 0 }

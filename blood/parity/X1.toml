@@ -9,7 +9,7 @@ commit. The jobs are made by cases.py, and the frames were written by the captur
 [[case]]
 name = "cases"
 kind = "passes"
-what = "295 jobs that use every word and number pkg/wgpu passes on: the bytes that come back, or the words of the refusal"
+what = "301 jobs that use every word and number pkg/wgpu passes on: the bytes that come back, or the words of the refusal"
 
 [[case]]
 name = "choose"

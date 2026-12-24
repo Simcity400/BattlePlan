@@ -243,6 +243,11 @@ struct Out {{ @builtin(position) at: vec4<f32>, @location(0) @interpolate(flat, 
         job(f"cull-{front}-{cull or 'none'}", topology="triangle-strip", front=front, cull=cull)
     inner = [do("scissor", 5, 3, 20, 22), {"what": "viewport", "floats": [2.0, 6.0, 25.0, 19.0, 0.0, 1.0]}, do("draw", 8, 1, 0, 0)]
     job("scissor-and-viewport", inner, topology="triangle-strip")
+    one = Job("viewport-of-joined-samples")
+    many, joined = one.texture([24, 12, 1], samples=4), one.texture([24, 12, 1])
+    twice = [do("scissor", 2, 3, 5, 4), do("draw", 3, 1, 0, 0), do("scissor", 0, 0, 24, 12), {"what": "viewport", "floats": [16.0, 1.0, 4.0, 10.0, 0.0, 1.0]}, do("draw", 3, 1, 0, 0)]
+    one.draw(one.view(many), [at("pipeline", one.render(one.module(FLAT), samples=4)), *twice], clear=(0.0, 0.0, 1.0, 1.0), resolve=one.view(joined))
+    one.keep(joined, 4)
 
 
 FACTORS = ["zero", "one", "src", "one-minus-src", "src-alpha", "one-minus-src-alpha", "dst", "one-minus-dst", "dst-alpha", "one-minus-dst-alpha",
@@ -492,6 +497,9 @@ def views():
         job = Job(f"view-{name}")
         held = job.texture([4, 4, 12], usage="copy-dst texture", mips=2, fill=fill)
         load_all(job, job.view(held, dimension="2d-array", **more), size, "f32", "2d-array", "vec2<i32>(at.xy), i32(at.z), 0")
+    job = Job("rows-behind-each-layer")
+    held = job.texture([4, 4, 3], usage="copy-src copy-dst", fill=[{"at": ALL, "size": [4, 4, 3], "row": 16, "rows": 6, "data": noise(16 * 6 * 3, 340).hex()}])
+    job.keep(held, 4)
     job = Job("view-other-format")
     held = job.texture([4, 4, 12], usage="copy-dst texture", mips=2, fill=fill, view_formats=["rgba8unorm-srgb"])
     load_all(job, job.view(held, "rgba8unorm-srgb", base_layer=2), [4, 4, 1], "f32")
@@ -629,6 +637,18 @@ def bindings():
     job("group-without-its-place", slots=1)
     job("dispatch-too-far", dispatch=(65536, 1, 1))
     job("dispatch-each-way", dispatch=(2, 3, 1))
+    for kind, usage in (("uniform", "uniform"), ("storage", "storage"), ("written", "storage")):
+        one = Job(f"less-than-the-least-{kind}")
+        one.group([({"kind": kind, "size": 32}, {"kind": "buffer", "at": one.buffer(usage, bytes(256)), "size": 16})], "compute")
+    one = Job("drawn-at-an-offset")
+    held, picture = one.buffer("uniform", floats(0.1, 0.2, 0.3, 1.0).ljust(256, b"\0") + floats(0.9, 0.7, 0.5, 1.0).ljust(256, b"\0") + floats(0.4, 0.8, 0.6, 1.0)), one.texture([4, 2, 1])
+    layout, group = one.group([({"kind": "uniform", "size": 16, "moves": True}, {"kind": "buffer", "at": held, "size": 16})], "fragment")
+    text = FULL + "@group(0) @binding(0) var<uniform> color: vec4<f32>;\n@fragment fn paint() -> @location(0) vec4<f32> { return color; }\n"
+    commands = [at("pipeline", one.render(one.module(text), [layout]))]
+    for x, offset in ((0, 256), (2, 512)):
+        commands += [at("group", group, offsets=[offset]), do("scissor", x, 0, 2, 2), do("draw", 3, 1, 0, 0)]
+    one.draw(one.view(picture), commands)
+    one.keep(picture, 4)
     one = Job("written-at-an-offset")
     out = one.answer(1024)
     layout, group = one.group([({"kind": "written", "size": 16, "moves": True}, {"kind": "buffer", "at": out, "size": 64})], "compute")
@@ -823,12 +843,19 @@ def choices():
     return made
 
 
+def format_sizes():
+    """Bytes and side of a block of every format, 0 where its texels cannot be copied as a whole."""
+    whole = {"stencil8": 1, "depth16unorm": 2, "depth24plus": 0, "depth24plus-stencil8": 0, "depth32float": 4, "depth32float-stencil8": 0}
+    sizes = {**PLAIN, **WHOLE, **SIGNED, **BLOCKS, **whole}
+    return [{"name": name, "bytes": size, "side": 0 if size == 0 else 4 if name in BLOCKS else 1, "depth": name.startswith("depth")} for name, size in sizes.items()]
+
+
 def main():
     for make in (vertices, streams, shapes, blends, depths, stencils, samples, formats, views, samplers, bindings, copies, indirect, queries, refusals):
         make()
     names = [job.name for job in CASES]
     assert len(names) == len(set(names))
-    sheet = {"shaders": SHADERS, "kept": kept(), "cases": [{"name": job.name, **job.plan} for job in CASES], "choices": choices()}
+    sheet = {"shaders": SHADERS, "kept": kept(), "cases": [{"name": job.name, **job.plan} for job in CASES], "choices": choices(), "formats": format_sizes()}
     Path(sys.argv[1]).write_text(json.dumps(sheet), encoding="utf-8", newline="\n")
     print(f"{len(CASES)} cases, {len(sheet['choices'])} choices")
 

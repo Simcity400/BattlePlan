@@ -24,6 +24,9 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
+sys.path.append(str(HERE.parent / "Z5"))
+import run as z5_run
+
 KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind group layout", "pipeline layout", "bind group", "compute pipeline"]
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
 FAILED = []
@@ -120,14 +123,18 @@ def on_card(ask, card, plans):
     print("  " + "\n  ".join(same_lines(f"{where}: the store of pipelines", its, mine)))
     if "cache none" not in its.stdout:
         told = run(named, "kept", plans, out / "theirs" / "cache.bin", **env).stdout.split()
-        size = (out / "theirs" / "cache.bin").stat().st_size
-        say(size > 1000 and told[1:2] + told[4:5] + told[-1:] == [str(size), f"{size},", str(size)], f"{where}: the {size} bytes that Rust saved are taken again and hold our pipelines: {' '.join(told)}")
+        size, (new, filled) = (out / "theirs" / "cache.bin").stat().st_size, (line.split()[-1] for line in its.stdout.splitlines()[:2])
+        if new == filled:
+            print(f"  NOTE this driver keeps nothing in its store but {new} bytes about itself")
+        say((size > 1000 or new == filled) and told[1:2] + told[4:5] + told[-1:] == [str(size), f"{size},", str(size)], f"{where}: the {size} bytes that Rust saved are taken again and hold our pipelines: {' '.join(told)}")
     window = run(ask.program, "window", **env)
     if "NOTE" not in window.stdout:
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
         checks(f"{where}: pictures in a window", window)
         checks(f"{where}: a card lost while its window is resized", run(ask.program, "lost", **env))
+        if os.name == "nt":
+            waiting(ask, where, env)
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
     checks(f"{where}: words that name nothing", run(ask.program, "asks", **env))
     if ask.z5:
@@ -141,6 +148,12 @@ def on_card(ask, card, plans):
             for mode in ("asks", "window", "wait"):
                 done = run(ask.program, mode, **env, **{memory: "1"})
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
+
+
+def waiting(ask, where, env):
+    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels."""
+    (few, one), (many, other) = (z5_run.held_on_card(ask.program, "waiting", latency, **env) for latency in ("1", "3"))
+    say(one == other == 0 and many - few >= 2 * 3840 * 2160 * 4, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
 
 
 def pictures(ask, where, env, out):
@@ -198,6 +211,7 @@ def main():
     plans = ask.out / "plans.json"
     subprocess.run([sys.executable, str(HERE / "cases.py"), str(plans)], check=True)
     choice(ask, plans)
+    checks("what a block of every format takes", run(ask.program, "formats", plans))
     for kind in KINDS:
         done = run(ask.program, "stale", kind, ends=True)
         say(done.returncode not in (0, 1, 2) and f"a {kind} was used after its release" in done.stderr, f"a released {kind} ends the program and is named")

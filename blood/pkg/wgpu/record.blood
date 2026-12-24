@@ -75,12 +75,16 @@ pub fn Encoder.finish(move encoder: Encoder) -> CommandBuffer needs { Gpu } fail
     let Encoder { core, device, card, ended, .. } = move encoder
     defer bgpu_core.Device.close(move device)
     let commands = CommandBuffer { id: core.finish(""), card }
-    errdefer commands.discard()
     bgpu_core.CommandEncoder.close(move core)
     let wrong = std.sync.Shared.with_mutex(ended, |mut e: Ended| -> str { e.wrong.clone() })
     close_ended(move ended)
-    check_device(device)?
-    if !wrong.is_empty() { fail CardFault { why: wrong } }
+    let found = fault_of(device)
+    if found is .None && !wrong.is_empty() { found = .Some(CardFault { why: wrong }) }
+    if found is .Some(fault) {
+        commands.discard()
+        let_go_of_writes(device)
+        fail CardFault { why: fault.why.clone(), lost: fault.lost }
+    }
     commands
 }
 

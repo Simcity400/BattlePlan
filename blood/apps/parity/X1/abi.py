@@ -1,4 +1,5 @@
-"""Compares every C record of pkg/wgpu with the library's own headers: each number's place, size and kind (standard library only).
+"""Compares every C record and function of pkg/wgpu with the library's own headers (standard library only): of a record each
+number's place, size and kind, of a function what each argument and the answer are.
 
     python abi.py blood/pkg/wgpu
 
@@ -16,7 +17,8 @@ NAMES = {
     "CBufferLayoutOfTexels": "TexelCopyBufferLayout", "CTexelBuffer": "TexelCopyBufferInfo", "CTexelTexture": "TexelCopyTextureInfo", "CWindowSource": "SurfaceSourceWindowsHWND",
     "CSurfaceExtras": "SurfaceConfigurationExtras", "CPipelineExtras": "PipelineDescriptorExtras", "CNamed": "ShaderModuleDescriptor", "Extent": "Extent3D", "Color": "Color",
 }
-ALSO = {"CWindowSource": ["SurfaceSourceXlibWindow", "SurfaceSourceWaylandSurface"], "CNamed": ["CommandEncoderDescriptor", "CommandBufferDescriptor", "SurfaceDescriptor"]}
+ALSO = {"CWindowSource": ["SurfaceSourceXlibWindow", "SurfaceSourceWaylandSurface"], "CNamed": ["CommandEncoderDescriptor", "CommandBufferDescriptor", "SurfaceDescriptor"],
+        "CCallbackInfo": ["BufferMapCallbackInfo"]}
 WIDTHS = {"u64": 8, "u32": 4, "i32": 4, "u16": 2, "f32": 4, "f64": 8, "size_t": 8, "uint64_t": 8, "uint32_t": 4, "int32_t": 4, "uint16_t": 2, "float": 4, "double": 8, "WGPUBool": 4, "WGPUFlags": 8}
 FLOATS = {"f32", "f64", "float", "double"}
 
@@ -102,5 +104,64 @@ for name in ours:
         if mine.numbers != its.numbers or mine.size() != its.size():
             bad += 1
             print(f"FAIL {name} is not WGPU{other}:\n  {mine.numbers} {mine.size()}\n  {its.numbers} {its.size()}")
-print(f"{'FAIL' if bad or compared < 300 else 'PASS'} abi: {bad} records lie otherwise than in the header, {compared} numbers compared")
+
+
+def scalar(kind):
+    if kind not in WIDTHS and kind not in enums and f"WGPU{kind}" not in enums:
+        raise SystemExit(f"FAIL abi: nothing is known of {kind}")
+    return ("float" if kind in FLOATS else "number", WIDTHS.get(kind, 4))
+
+
+def our_words(how, kind):
+    """What C gets for one of our arguments: a record goes as its address unless it is moved, a list as address and length."""
+    kind = kind.removeprefix("Option<").removesuffix(">")
+    if kind.startswith("["):
+        return [("address", None)] if "@ptr" in how else [("address", None), ("number", 8)]
+    if kind in ours:
+        name = NAMES.get(kind, kind[1:])
+        return [("record" if "move" in how else "address", {name, *ALSO.get(kind, [])})]
+    if kind in handles:
+        return [("handle", kind[1:] if re.match(r"C[A-Z]", kind) else kind)]
+    return [scalar("size_t" if kind == "std.ffi.CSize" else kind)]
+
+
+def its_words(line):
+    kind = field(line).removeprefix("WGPU")
+    if kind.endswith("*"):
+        return ("address", kind[:-1].removeprefix("WGPU"))
+    if f"WGPU{kind}" in handles:
+        return ("handle", kind)
+    if kind in theirs:
+        return ("record", kind)
+    return scalar("uint64_t" if f"WGPU{kind}" in flags or kind in ("Flags", "SubmissionIndex") else "WGPUBool" if kind == "Bool" else kind)
+
+
+def same(mine, its):
+    if mine == ("number", 8) and (its[0] in ("address", "handle") or its == ("record", "Future")):
+        return True
+    if mine[0] == its[0] == "address" or mine[0] == its[0] == "record":
+        return mine[1] is None or its[1] in mine[1]
+    return mine == its
+
+
+functions = 0
+prototypes = {name: (answer, words) for answer, name, words in re.findall(r"([\w][\w \*]*?)\s*\b(wgpu\w+)\(([^()]*)\)[^;(]*;", header)}
+for words, answer, name in re.findall(r"fn \w+\(([^)]*)\)(?: -> ([\w.]+))? = \"(wgpu\w+)\"", source):
+    mine = [one for word in words.split(", ") if word for one in our_words(word.split(":")[0], word.split(": ", 1)[1])] + (our_words("", answer) if answer else [])
+    if name not in prototypes:
+        bad += 1
+        print(f"FAIL the header has no function {name}")
+        continue
+    answered, given = prototypes[name]
+    answered = answered.replace("WGPU_EXPORT", "").strip()
+    its = [its_words(line) for line in given.split(",") if line.strip() not in ("", "void")] + ([] if answered == "void" else [its_words(answered)])
+    functions += 1
+    if len(mine) != len(its) or not all(map(same, mine, its)):
+        bad += 1
+        print(f"FAIL {name}:\n  ours   {mine}\n  theirs {its}")
+named = source.count('= "wgpu')
+if functions != named:
+    bad += 1
+    print(f"FAIL only {functions} of {named} functions were read")
+print(f"{'FAIL' if bad or compared < 300 else 'PASS'} abi: {bad} records and functions are not as in the header, {compared} numbers and {functions} functions compared")
 sys.exit(bool(bad) or compared < 300)
