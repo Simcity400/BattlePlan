@@ -1,0 +1,16 @@
+{
+ "about": "The symbols a template can carry",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "division-template/default"],
+  ["app", "widget", "Division Templates", "--option", "country=GER"],
+  ["app", "widget", "Division Templates", "--expand"],
+  {"row": "Infantry 1941 A", "in": "Division Templates"},
+  {"click": "{\"menu\":\"Symbols\"}", "in": "Division Designer"},
+  {"keep": "symbols"}
+ ]
+}

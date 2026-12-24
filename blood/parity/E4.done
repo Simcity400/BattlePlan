@@ -1,0 +1,58 @@
+commit     a617db96bf, with the joined branch merged last at 8d53f7b77c. The recorded runs were compared on ff0f5cd4f6, which has
+           the same program; only small.py changed after it
+reference  19f46a0997; the readers of its crates over recorded runs of the game (build 1.20.2.1), by `trace-replay countries` of
+           the branch blood/E4-reference, 6d00378763
+compiler   the pin of blood/toolchain/pin.toml. The patched compiler of 2026-12-24 (blood.exe 6e0d934b) accepts the folder and
+           the comparison program in `check`, passes the same 122 tests, and the program it builds gives the same answers on
+           the small world
+where      everything ran on Windows on this computer, nothing on Boat. Linux: not run. Speed: not timed
+reader     an independent review on 2026-12-24 found three faults; they are repaired, and what the search for others like them
+           found as well. Nobody has read the repairs yet
+
+python blood/apps/parity/E4/compare.py OUT --game DIR --rust trace-replay --blood parity_e4 ..
+TRACE of the day, 26 hours
+    1372994 lines of 65 tables, 239933 of them of hours at which the collector read all of it, 0 differ, 0 allowed
+TRACE of the paused game
+    54815 lines of 34 tables, 54815 of them of hours at which the collector read all of it, 0 differ, 0 allowed
+--from 25 --seed 50016 --seeds 1, and --seed 100040 --seeds 240, on the day: the seeds of the review
+    52842 and 60012 lines of 62 tables, 0 differ, 0 allowed
+small.py TRACE SMALL --game DIR --rust trace-replay makes the small world: thirteen countries of the recorded day and the
+reserved one, with what the recorded runs lack
+--from 24 --seed 10001 --seeds 6000 SMALL/small.trace
+    182474 lines of 65 tables, 0 differ, 39 allowed
+--from 0 --seeds 0 --asks SMALL/asks0.trace .. asks7.trace
+    7291 lines of 5 tables, 0 differ, 0 allowed
+the same world before it had a justification and a goal that frees countries, --seed 20001 and 30001 --seeds 10000 each
+    302460 and 302460 lines of 65 tables, 0 differ, 94 and 103 allowed
+"allowed" is the one entry of E4.toml: both sides refuse, Rust with "relation vtable outside the module". The lead has not said
+yes to it yet.
+Most lines of the day stand on bytes that the collector last read at an earlier hour. Both sides read the same bytes, so they
+compare the readers, not the values of that hour. The small world is made up out of real memory and compares the readers alone.
+
+types: E1's fields.py --folders country: 208 types and 283 quotes compared, 0 wrong. With the types as they were before the review
+it names five wrong ones: STABILITY, WAR_SUPPORT, COMMAND_POWER, ALLOCATED_COMMAND_POWER and WAR_OVERVIEW_CORE_STATES of Country.
+
+wrong values: 47 in 21 files of the folder, put in as two builds, all found: 46 in the small world, the one of the supply on the
+recorded day. A value counts as found only where both sides printed the table and it differs. Among them are the one that no
+comparison had found before (an ended war taken for a running one), a list of troops sent that is left out when it has entries,
+and eight refusals with other words.
+
+blood test pkg/engine/country: 122 passed, also with --guard, with BLOOD_RT_SCRUB=1 and with BLOOD_CPU=generic.
+Rust tests that are not ported: those of storage, sizes and how often something is read; those that compare two ways of Rust
+where there is one here; those of functions that no product code uses (goals::walk, co_belligerents*, zero_relation, the
+matrix walk of subjects); and links and relations of a country in slot 70,000.
+
+compared only in the small world, because no recorded run has them: troops and volunteers sent, hosts of volunteers and the
+modifier on their planes, civil wars, advisors, countries that sent each other something, naval bases, states of the reserved
+country, a modifier on rivers, a government in exile, a capitulation, a justification of a war goal, a goal that frees countries,
+an ended war.
+compared nowhere: a list of more than 64 of any of these.
+reached by unit tests only: CountryAhead, RosterSnapshot, Known.Snapshot, CountryReader.{of_pointer, verify_canonical_pointer},
+Country.reserved_from_array, Country.walk_counter_inputs_carried, WarRelationGoalsMutations.sites, RelationStatusBaseline with
+marks, DiscoveryCache when it carries, RelationStatus.abort_shards, ZeroSubjectInputs.read_refusal, RelationSubject.unavailable.
+Reached by nothing: no function (looked for by name).
+in the first hour of the day the trace lacks the projection factors, so faction_account is not compared there.
+every pair of countries and every supply area was asked at 3 of the 26 hours, and only where the trace holds the bytes. Supply
+is not among the damaged questions.
+catch_unwind: none in the product code of these crates. One Rust test uses it: a walk that ends in a panic must leave no
+baseline. Here `prepare` takes the token out before anything is read, so an interrupted walk leaves none either.

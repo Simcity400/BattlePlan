@@ -1,46 +1,316 @@
+/// A list of modifiers and their values, sorted by key. Countries, states, leaders and many others have one.
+///
+/// The game finds a key by halving, and the readers that ask for one key take the same steps: a recorded run holds
+/// only the entries that were looked at.
 namespace engine.world
 
 @derive(Copy)
 pub struct ModifierAccumulator {}
 
+priv const ENTRIES_AT_ONCE: u64 = 64
+priv const BAD_KEYS: str = "modifier lookup keys or output invalid"
+priv const NOT_RISING: str = "modifier accumulator keys not positive and increasing"
+
 @derive(Copy, Eq)
 pub struct EffectiveValue { pub raw: i64, pub present: bool, pub effective: i64 }
 
-pub struct SnapshotArena {}
+priv fn entry_key(entries: [u8], at: u64) -> u32 { std.bytes.load_u32_le(entries, at * engine.parts.ModifierEntry.STRIDE) }
+priv fn entry_value(entries: [u8], at: u64) -> i64 { std.bytes.load_u64_le(entries, at * engine.parts.ModifierEntry.STRIDE + engine.parts.ModifierEntry.VALUE.offset).to_i64() }
 
-@derive(Copy, Eq)
-pub struct SnapshotCapacity { pub nodes: u64, pub entries: u64 }
+priv fn check_keys(sorted_keys: [u32], output: u64) fails { engine.memory.Refused } {
+    if output != sorted_keys.len() { return refused(BAD_KEYS)? }
+    let previous: u32 = 0
+    for key in sorted_keys {
+        if key <= previous { return refused(BAD_KEYS)? }
+        previous = key
+    }
+}
 
-pub struct SnapshotObservation {}
+priv fn accumulator_list(address: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.List.read(address, engine.parts.ModifierEntry.STRIDE), "modifier accumulator header unreadable or invalid")? }
+priv fn country_accumulator(country: u64) -> u64 { engine.memory.Object<engine.parts.Country> { address: country }.address_of(engine.parts.Country.MODIFIER_ACCUMULATOR) }
 
-pub fn ModifierAccumulator.entries_at(address: u64, visit: (u32, i64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup(country: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_effective_at(address: u64, key: u32) -> EffectiveValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_key_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_many(country: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_many_at(address: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_many_at_keeping(address: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue], keep: ([u8]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_many_in(array: engine.memory.List, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_requested_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_requested_many_at(address: u64, keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.lookup_snapshot(entries: [u8], key: u32) -> engine.memory.ModifierValue fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.requested_effective_at(address: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.requested_effective_many_with_census_memo(address: u64, explicit_keys: [u32], census_keys: [u32], skip_census_keys: [u32], mut scratch: Vec<u8>, memo: DefinitionMemo, visit: (u32, Result<i64, engine.memory.Refused>) -> ()) needs { engine.memory.Game } { sys.missing() }
-pub fn ModifierAccumulator.requested_effective_memo(address: u64, key: u32, memo: DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.requested_operand_at(address: u64, key: u32) -> game.values.fuel_demand.RequestedOperand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ModifierAccumulator.validate_snapshot(entries: [u8]) fails { engine.memory.Refused } { sys.missing() }
-pub fn SnapshotArena.vacant() -> SnapshotArena { sys.missing() }
-pub fn SnapshotArena.try_new(capacity: SnapshotCapacity) -> SnapshotArena { sys.missing() }
-pub fn SnapshotArena.clear(mut arena: SnapshotArena) { sys.missing() }
-pub fn SnapshotArena.capacity(arena: SnapshotArena) -> SnapshotCapacity { sys.missing() }
-pub fn SnapshotArena.required_capacity(arena: SnapshotArena) -> SnapshotCapacity { sys.missing() }
-pub fn SnapshotArena.allocated_bytes(arena: SnapshotArena) -> u64 { sys.missing() }
-pub fn SnapshotArena.try_grow(mut arena: SnapshotArena, capacity: SnapshotCapacity) { sys.missing() }
-pub fn SnapshotArena.capture(mut arena: SnapshotArena, country: u64, key: u32) -> SnapshotObservation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SnapshotArena.capture_at(mut arena: SnapshotArena, address: u64, key: u32) -> SnapshotObservation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SnapshotArena.hold(mut arena: SnapshotArena, address: u64, entries: [[u8; 16]]) { sys.missing() }
-pub fn SnapshotArena.observe(mut arena: SnapshotArena, address: u64) -> Option<[[u8; 16]]> needs { engine.memory.Game } { sys.missing() }
-pub fn SnapshotArena.observed(arena: SnapshotArena, address: u64) -> Option<[[u8; 16]]> { sys.missing() }
-pub fn SnapshotArena.existing_at(arena: SnapshotArena, address: u64, key: u32) -> Option<Result<engine.memory.ModifierValue, engine.memory.Refused>> { sys.missing() }
-pub fn SnapshotArena.value(arena: SnapshotArena, move observation: SnapshotObservation) -> engine.memory.ModifierValue fails { engine.memory.Refused } { sys.missing() }
+/// Calls `each` with the bytes of up to 64 entries at a time. When one cannot be read, `each` still gets those before
+/// it, and then the walk fails.
+priv fn entry_pages(list: engine.memory.List, each: ([u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let bytes: [u8; 1024] = [0; 1024]
+    let first: u64 = 0
+    while first < list.count.to_u64() {
+        let count = std.num.min(list.count.to_u64() - first, ENTRIES_AT_ONCE)
+        let at = list.data.wrapping_add(first * engine.parts.ModifierEntry.STRIDE)
+        let read = count
+        if !engine.memory.read_bytes(at, mut bytes[..count * engine.parts.ModifierEntry.STRIDE]) {
+            read = 0
+            while read < count && engine.memory.read_bytes(at.wrapping_add(read * engine.parts.ModifierEntry.STRIDE), mut bytes[read * engine.parts.ModifierEntry.STRIDE..(read + 1) * engine.parts.ModifierEntry.STRIDE]) { read += 1 }
+        }
+        each(bytes[..read * engine.parts.ModifierEntry.STRIDE])?
+        if read < count { fail engine.memory.Refused { why: "modifier accumulator entry unreadable" } }
+        first += count
+    }
+}
+
+/// Calls `visit` with every key and value of the list at an address.
+pub fn ModifierAccumulator.entries_at(address: u64, visit: (u32, i64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let previous: u32 = 0
+    entry_pages(accumulator_list(address)?) { entries =>
+        for i in 0..entries.len() / engine.parts.ModifierEntry.STRIDE {
+            let key = entry_key(entries, i)
+            if key <= previous { return refused(NOT_RISING)? }
+            previous = key
+            visit(key, entry_value(entries, i))
+        }
+    }?
+}
+
+pub fn ModifierAccumulator.lookup(country: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values = [engine.memory.ModifierValue { raw: 0, present: false }]
+    ModifierAccumulator.lookup_many(country, [key], mut values)?
+    values[0]
+}
+/// Fills `output` with the values of these keys of a country. The keys have to rise.
+pub fn ModifierAccumulator.lookup_many(country: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    ModifierAccumulator.lookup_many_at(country_accumulator(country), sorted_keys, mut output)?
+}
+pub fn ModifierAccumulator.lookup_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_keys([key], 1)?
+    if engine.memory.Known.modifier(address, key) is .Some(kept) { return kept_value(kept)? }
+    let values = [engine.memory.ModifierValue { raw: 0, present: false }]
+    ModifierAccumulator.lookup_many_at(address, [key], mut values)?
+    values[0]
+}
+priv fn kept_value(kept: Result<engine.memory.ModifierValue, engine.memory.Refused>) -> engine.memory.ModifierValue fails { engine.memory.Refused } {
+    match kept {
+        .Ok(value) => value
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+pub fn ModifierAccumulator.lookup_many_at(address: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    ModifierAccumulator.lookup_many_at_keeping(address, sorted_keys, mut output) { _ => {} }?
+}
+pub fn ModifierAccumulator.lookup_many_in(array: engine.memory.List, sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    begin_lookup(sorted_keys, mut output)?
+    if sorted_keys.len() > 0 { find_sorted(array, sorted_keys, mut output) { _ => {} }? }
+}
+/// `keep` hears the bytes of all entries on the way.
+pub fn ModifierAccumulator.lookup_many_at_keeping(address: u64, sorted_keys: [u32], mut output: [engine.memory.ModifierValue], keep: ([u8]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    begin_lookup(sorted_keys, mut output)?
+    if sorted_keys.len() > 0 { find_sorted(accumulator_list(address)?, sorted_keys, mut output) { entries => keep(entries) }? }
+}
+priv fn begin_lookup(sorted_keys: [u32], mut output: [engine.memory.ModifierValue]) fails { engine.memory.Refused } {
+    check_keys(sorted_keys, output.len())?
+    for i in 0..output.len() { output[i] = engine.memory.ModifierValue { raw: 0, present: false } }
+}
+/// One walk over the whole list, which has to be in order.
+priv fn find_sorted(list: engine.memory.List, sorted_keys: [u32], mut output: [engine.memory.ModifierValue], keep: ([u8]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let previous: u32 = 0
+    let wanted: u64 = 0
+    entry_pages(list) { entries =>
+        keep(entries)
+        for i in 0..entries.len() / engine.parts.ModifierEntry.STRIDE {
+            let key = entry_key(entries, i)
+            if key <= previous { return refused(NOT_RISING)? }
+            previous = key
+            while wanted < sorted_keys.len() && sorted_keys[wanted] < key { wanted += 1 }
+            if wanted < sorted_keys.len() && sorted_keys[wanted] == key {
+                output[wanted] = engine.memory.ModifierValue { raw: entry_value(entries, i), present: true }
+                wanted += 1
+            }
+        }
+    }?
+}
+
+/// The place of `key` among `count` keys, by the steps of the game's search in the middle.
+priv fn middle_search(count: u64, key: u32, key_at: u64 -> u32 fails E) -> Option<u64> fails E {
+    let first: u64 = 0
+    let end = count
+    while first < end {
+        let middle = first + (end - first) / 2
+        let found = key_at(middle)?
+        if key < found { end = middle } else if key > found { first = middle + 1 } else { return .Some(middle) }
+    }
+    .None
+}
+/// The same by the steps of the game's search for the first key that is not smaller.
+priv fn halving_search(count: u64, key: u32, key_at: u64 -> u32 fails E) -> Option<u64> fails E {
+    let first: u64 = 0
+    let remaining = count
+    while remaining != 0 {
+        let odd = remaining & 1
+        remaining /= 2
+        if key_at(first + remaining)? < key { first += remaining + odd }
+    }
+    if first == count || key < key_at(first)? { .None } else { .Some(first) }
+}
+
+priv fn read_key(data: u64, at: u64, why: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<u32>(data.wrapping_add(at * engine.parts.ModifierEntry.STRIDE)), why)? }
+priv fn read_value(data: u64, at: u64, why: str) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<i64>(data.wrapping_add(at * engine.parts.ModifierEntry.STRIDE + engine.parts.ModifierEntry.VALUE.offset)), why)? }
+
+/// Where the entries lie, and how many there are. The capacity is not looked at.
+priv fn requested_list(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = some(engine.memory.read<u64>(address), "modifier accumulator data unreadable")?
+    let count = some(engine.memory.read<i32>(address.wrapping_add(engine.memory.List.COUNT.offset)), "modifier accumulator count unreadable")?
+    if count < 0 { fail engine.memory.Refused { why: "modifier accumulator count negative" } }
+    (data, count.to_u64())
+}
+priv fn requested_value(data: u64, count: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = middle_search(count, key) { at => read_key(data, at, "modifier accumulator search key unreadable")? }?
+    if found is .Some(at) { engine.memory.ModifierValue { raw: read_value(data, at, "modifier accumulator selected value unreadable")?, present: true } }
+    else { engine.memory.ModifierValue { raw: 0, present: false } }
+}
+
+/// The value of one key, found as the game finds it.
+pub fn ModifierAccumulator.lookup_requested_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.Known.modifier(address, key) is .Some(kept) { return kept_value(kept)? }
+    let (data, count) = requested_list(address)?
+    requested_value(data, count, key)?
+}
+
+/// Up to so many entries are copied whole when several keys are asked for, or a single one.
+priv const WHOLE_FOR_MANY: u64 = 256
+priv const WHOLE_FOR_ONE: u64 = 32
+
+/// The same for keys in any order.
+pub fn ModifierAccumulator.lookup_requested_many_at(address: u64, keys: [u32], mut output: [engine.memory.ModifierValue]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if keys.len() != output.len() { return refused(BAD_KEYS)? }
+    let open: Vec<u64> = []
+    for i in 0..keys.len() {
+        output[i] = engine.memory.ModifierValue { raw: 0, present: false }
+        if engine.memory.Known.modifier(address, keys[i]) is .Some(kept) { output[i] = kept_value(kept)? } else { open.push(i) }
+    }
+    if open.is_empty() { return }
+    let (data, count) = requested_list(address)?
+    if count == 0 { return }
+    if data != 0 && count <= WHOLE_FOR_MANY && (open.len() >= 2 || count <= WHOLE_FOR_ONE) {
+        let entries = Vec.zeroed_u8(count * engine.parts.ModifierEntry.STRIDE)
+        if engine.memory.read_bytes(data, mut entries) {
+            for i in open {
+                let found = middle_search(count, keys[i]) { at => entry_key(entries, at) }
+                if found is .Some(at) { output[i] = engine.memory.ModifierValue { raw: entry_value(entries, at), present: true } }
+            }
+            return
+        }
+    }
+    for i in open { output[i] = requested_value(data, count, keys[i])? }
+}
+
+/// The value of one key by the search for the first key that is not smaller, with reasons of its own.
+pub fn ModifierAccumulator.lookup_key_at(address: u64, key: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = some(engine.memory.read<u64>(address), "modifier point data unavailable")?
+    let count = engine.memory.read<i32>(address.wrapping_add(engine.memory.List.COUNT.offset)) ?? -1
+    if count < 0 { fail engine.memory.Refused { why: "modifier point count unavailable" } }
+    let why = "modifier point key unavailable"
+    let at = lower_bound(count.to_u64()) { place =>
+        let found = read_key(data, place, why)?
+        found < key
+    }?
+    if at == count.to_u64() || read_key(data, at, why)? != key { return engine.memory.ModifierValue { raw: 0, present: false } }
+    engine.memory.ModifierValue { raw: read_value(data, at, "modifier point value unavailable")?, present: true }
+}
+
+/// Whether a copy of entries is whole and in order.
+pub fn ModifierAccumulator.validate_snapshot(entries: [u8]) fails { engine.memory.Refused } {
+    if entries.len() % engine.parts.ModifierEntry.STRIDE != 0 { fail engine.memory.Refused { why: "modifier snapshot byte length invalid" } }
+    let previous: u32 = 0
+    for i in 0..entries.len() / engine.parts.ModifierEntry.STRIDE {
+        let key = entry_key(entries, i)
+        if key <= previous { return refused(NOT_RISING)? }
+        previous = key
+    }
+}
+/// The value of a key in a copy of entries.
+pub fn ModifierAccumulator.lookup_snapshot(entries: [u8], key: u32) -> engine.memory.ModifierValue fails { engine.memory.Refused } {
+    check_keys([key], 1)?
+    if entries.len() % engine.parts.ModifierEntry.STRIDE != 0 { fail engine.memory.Refused { why: "modifier snapshot byte length invalid" } }
+    let found = middle_search(entries.len() / engine.parts.ModifierEntry.STRIDE, key) { at => entry_key(entries, at) }
+    if found is .Some(at) { engine.memory.ModifierValue { raw: entry_value(entries, at), present: true } } else { engine.memory.ModifierValue { raw: 0, present: false } }
+}
+
+/// The value of a key, and what it comes to in the game.
+pub fn ModifierAccumulator.lookup_effective_at(address: u64, key: u32) -> EffectiveValue needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let value = ModifierAccumulator.lookup_at(address, key)?
+    EffectiveValue { raw: value.raw, present: value.present, effective: if value.present { ModifierDefinition.effective(key, value.raw)? } else { 0 } }
+}
+
+/// What a key comes to in the game, read as the game does: a value that does not count is not looked at.
+pub fn ModifierAccumulator.requested_effective_at(address: u64, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { ModifierAccumulator.requested_operand_at(address, key)?.effective }
+pub fn ModifierAccumulator.requested_effective_memo(address: u64, key: u32, memo: DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    requested_operand(address, key) { memo_flags(memo, key)? }?.effective
+}
+pub fn ModifierAccumulator.requested_operand_at(address: u64, key: u32) -> game.values.fuel_demand.RequestedOperand needs { engine.memory.Game } fails { engine.memory.Refused } {
+    requested_operand(address, key) { modifier_flags(key)? }?
+}
+priv fn requested_operand(address: u64, key: u32, flags_of: () -> Option<u32> fails E) -> game.values.fuel_demand.RequestedOperand needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let (data, count) = effective_list(address)?
+    let nothing = game.values.fuel_demand.RequestedOperand { raw: .None, present: false, effective: 0 }
+    if count == 0 { return nothing }
+    let found = halving_search(count, key) { at => read_key(data, at, "strategic action modifier key unreadable")? }?
+    let .Some(at) = found else { return nothing }
+    let flags = flags_of()?
+    let raw: Option<i64> = if flags.is_some() { .Some(read_value(data, at, "strategic action modifier value unreadable")?) } else { .None }
+    game.values.fuel_demand.RequestedOperand { raw, present: true, effective: game.values.modifiers.applied(flags, raw ?? 0) }
+}
+priv fn effective_list(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = some(engine.memory.read<u64>(address), "strategic action modifier data unreadable")?
+    let count = some(engine.memory.read<i32>(address.wrapping_add(engine.memory.List.COUNT.offset)), "strategic action modifier count unreadable")?
+    if count < 0 { fail engine.memory.Refused { why: "strategic action modifier count negative" } }
+    if count.to_u64() * engine.parts.ModifierEntry.STRIDE > std.u64.MAX - data { fail engine.memory.Refused { why: "strategic action modifier extent overflow" } }
+    (data, count.to_u64())
+}
+
+/// Up to so many entries are copied whole to find many keys.
+priv const WHOLE_FOR_EFFECTIVE: u64 = 4096
+
+/// What many keys come to. `visit` hears every explicit key, and then those keys of the census that come to something
+/// or cannot be read. The keys of `skip_census_keys` and the explicit ones are left out of the census. All three rise.
+pub fn ModifierAccumulator.requested_effective_many_with_census_memo(address: u64, explicit_keys: [u32], census_keys: [u32], skip_census_keys: [u32], mut scratch: Vec<u8>, memo: DefinitionMemo, visit: (u32, Result<i64, engine.memory.Refused>) -> ()) needs { engine.memory.Game } {
+    if explicit_keys.is_empty() && census_keys.is_empty() { return }
+    let found = try effective_list(address)
+    let list: (u64, u64) = (0, 0)
+    match found {
+        .Ok(at) => { list = at }
+        .Err(refusal) => {
+            for key in explicit_keys { visit(key, .Err(refusal.clone())) }
+            for key in census_keys { if !holds(explicit_keys, key) && !holds(skip_census_keys, key) { visit(key, .Err(refusal.clone())) } }
+            return
+        }
+    }
+    let (data, count) = list
+    scratch.clear()
+    if count == 0 {
+        for key in explicit_keys { visit(key, .Ok(0)) }
+        return
+    }
+    if count <= WHOLE_FOR_EFFECTIVE && data != 0 {
+        scratch.resize_u8(count * engine.parts.ModifierEntry.STRIDE, 0)
+        if !engine.memory.read_bytes(data, mut scratch) { scratch.clear() }
+    }
+    for key in explicit_keys { visit(key, effective_in(address, scratch, key, memo)) }
+    if census_keys.is_empty() { return }
+    if scratch.len() > 0 && (try ModifierAccumulator.validate_snapshot(scratch)).is_ok() {
+        let next: u64 = 0
+        for i in 0..count {
+            let key = entry_key(scratch, i)
+            while next < census_keys.len() && census_keys[next] < key { next += 1 }
+            if next == census_keys.len() { return }
+            if census_keys[next] != key || holds(explicit_keys, key) || holds(skip_census_keys, key) { continue }
+            let effective = try effective_entry(scratch, i, key, memo)
+            if effective != .Ok(0) { visit(key, effective) }
+        }
+        return
+    }
+    for key in census_keys {
+        if holds(explicit_keys, key) || holds(skip_census_keys, key) { continue }
+        let effective = effective_in(address, scratch, key, memo)
+        if effective != .Ok(0) { visit(key, effective) }
+    }
+}
+priv fn holds(sorted_keys: [u32], key: u32) -> bool {
+    let at = lower_bound(sorted_keys.len()) { i => sorted_keys[i] < key }
+    at < sorted_keys.len() && sorted_keys[at] == key
+}
+/// From the copy of the entries, or from the memory where there is none.
+priv fn effective_in(address: u64, entries: [u8], key: u32, memo: DefinitionMemo) -> Result<i64, engine.memory.Refused> needs { engine.memory.Game } {
+    if entries.is_empty() { return try ModifierAccumulator.requested_effective_memo(address, key, memo) }
+    let found = halving_search(entries.len() / engine.parts.ModifierEntry.STRIDE, key) { at => entry_key(entries, at) }
+    if found is .Some(at) { try effective_entry(entries, at, key, memo) } else { .Ok(0) }
+}
+priv fn effective_entry(entries: [u8], at: u64, key: u32, memo: DefinitionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { game.values.modifiers.applied(memo_flags(memo, key)?, entry_value(entries, at)) }
