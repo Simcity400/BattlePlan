@@ -19,7 +19,7 @@ fn Parts.new(mode: record.file.CaptureMode) -> Parts fails { engine.memory.Refus
 }
 
 /// K14's part of the hour: its two walks, along with which the repairs go. Which ships there are is for the models of ships as well (K10).
-fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, events: [collector.core.Event], is_followed: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let fleets: Vec<engine.ship.FleetRow> = []
     let forces: Vec<engine.ship.TaskForceRow> = []
     let rows: Vec<engine.ship.ShipRow> = []
@@ -28,18 +28,18 @@ fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_f
     let ships: Vec<u64> = []
     let met: Vec<engine.ship.CensusVisit> = []
     let counted = engine.ship.Fleet.walk_timed_with_management_and_names(at.game, mut fleets, mut forces, mut rows, { _ => 0u64 }, { address, mut _row => ships.push(address) }, mut names, { one => met.push(one) }, mut naming, { => Option<(u64, u64)>.None })
-    parts.fleets.read(at, met, ships, rows, counted.capture, is_followed, mut times)
+    parts.fleets.read(at, events, met, ships, rows, counted.capture, is_followed, mut times)
 
     let bases: Vec<engine.naval.NavalBaseRow> = []
     let countries: Vec<u32> = []
     let walked = try engine.naval.NavalBase.walk(at.game, mut bases, mut countries) { address, base => parts.ports.visit(address, base) }
-    parts.ports.read(at, if walked is .Err(refused) { .Unavailable(refused.why) } else { .Rows(bases.len()) }, is_followed, mut times)
+    parts.ports.read(at, events, if walked is .Err(refused) { .Unavailable(refused.why) } else { .Rows(bases.len()) }, is_followed, mut times)
 }
 
 /// Behind the closed gate. Each part may as well have a thread of its own.
 fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: [collector.core.Event], roots: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
     let hour = collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: true, is_hooked: true }
-    parts.go_along(at, true, mut times)
+    parts.go_along(at, events, true, mut times)
     parts.battles.read(at, mut times)
     // K17 gives K10's `SHIP_PARTS`. Any watch will do here.
     parts.counters.read(at, true, .None, collector.observe.changes.fleets.FLEET_REGIONS, mut times)

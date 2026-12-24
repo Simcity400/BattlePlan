@@ -73,6 +73,8 @@ pub fn Rails.read(mut rails: Rails, at: collector.observe.events.market.At, mut 
 }
 priv fn Rails.look(mut rails: Rails, at: collector.observe.events.market.At) needs { collector.core.Reading } {
     let marked: Vec<u32> = []
+    // A province of another world that this one hasn't would never be met, and so never be found gone.
+    if rails.world != at.world { rails.known.clear() }
     let is_vouched = rails.looked != 0 && rails.world == at.world && !at.is_forced
     let has_countdown = false
     if is_vouched {
