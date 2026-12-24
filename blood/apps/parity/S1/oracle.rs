@@ -668,6 +668,28 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                         let answers = [0, 1, 2, 3].map(|part| Evaluator::new(&world, None).evaluate(&held[question(turn, part, held.len())].items, scope));
                         let asked = thread_cycles();
                         costs.push([read, made - begun, asked - made]);
+                        if turn + 1 == hours.len() {
+                            let mut least = vec![[u64::MAX; 3]; held.len()];
+                            for _ in 0..5 {
+                                for (at, block) in held.iter().enumerate() {
+                                    let begun = thread_cycles();
+                                    let _ = Evaluator::new(&world, None).evaluate(&block.items, scope);
+                                    let evaluated = thread_cycles();
+                                    let _ = Evaluator::new(&world, None).evaluate_colour(&block.items, scope, &[]);
+                                    let coloured = thread_cycles();
+                                    let _ = description::describe_lines(&block.items, &Evaluator::new(&world, None), &Made, words, scope, 0, 1);
+                                    let described = thread_cycles();
+                                    for (least, spent) in least[at].iter_mut().zip([evaluated - begun, coloured - evaluated, described - coloured]) {
+                                        *least = (*least).min(spent);
+                                    }
+                                }
+                            }
+                            let mut told = String::new();
+                            for (at, (block, least)) in held.iter().zip(&least).enumerate() {
+                                let _ = writeln!(told, "c{at} {} {} {} {}", least[0], least[1], least[2], block.name);
+                            }
+                            out.put("costs.txt", told).map_err(|error| error.to_string())?;
+                        }
                         eprintln!("speed {hour}: read {read} ns, world {}, four questions {} ({})", made - begun, asked - made, answers.iter().map(|value| ended(value, &mut String::new())).collect::<String>());
                         Ok(())
                     })

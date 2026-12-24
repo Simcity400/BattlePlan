@@ -45,6 +45,8 @@ pub struct Bonus {
 
 pub struct Catalog {
     priv organisations: Vec<Organisation>
+    /// Where each of them stands, by its name.
+    priv places: std.BTreeMap<content.parser.Token, u64>
     pub refusals: Vec<str>
     pub warnings: Vec<str>
 }
@@ -208,8 +210,7 @@ pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> from { 
 }
 priv fn Organisation.first_trait(row: Organisation) -> Option<view TraitName> from { row } { if row.initial.is_empty() { .None } else { .Some(row.initial[0]) } }
 priv fn Catalog.place(catalog: Catalog, token: content.parser.Token) -> Option<u64> {
-    for at in 0..catalog.organisations.len() { if content.parser.Token.c_str(catalog.organisations[at].token) == token { return .Some(at) } }
-    .None
+    catalog.places.get_cloned(token)
 }
 priv fn Organisation.named(row: Organisation, token: content.parser.Token) -> Option<view TraitName> from { row } { if trait_place(row.traits, token) is .Some(at) { .Some(row.traits[at]) } else { .None } }
 priv fn trait_place(traits: [TraitName], token: content.parser.Token) -> Option<u64> {
@@ -480,7 +481,7 @@ priv fn organisation_of(words: content.script.Vocabulary, item: content.parser.I
 }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
-    let catalog = Catalog { organisations: [], refusals: [], warnings: [] }
+    let catalog = Catalog { organisations: [], places: std.BTreeMap.new(), refusals: [], warnings: [] }
     let seen: std.BTreeSet<content.parser.Token> = std.BTreeSet.new()
     for path in content.politics.text_files(layers, "common/military_industrial_organization/organizations/")? {
         let bytes = layers.read(path)?
@@ -490,7 +491,12 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
             .Ok(found) => {
                 let (rows, warnings) = move found
                 for why in warnings { catalog.warnings.push("$shown: $why") }
-                for row in move rows { if catalog.place(content.parser.Token.c_str(row.token)) is .None { catalog.organisations.push(row) } }
+                for row in move rows {
+                    let token = content.parser.Token.c_str(row.token)
+                    if catalog.places.contains(token) { continue }
+                    catalog.places.insert(token, catalog.organisations.len())
+                    catalog.organisations.push(row)
+                }
             }
             .Err(failure) => catalog.refusals.push("$shown: ${failure.why}")
         }

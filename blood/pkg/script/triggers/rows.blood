@@ -1,7 +1,7 @@
 /// The recorded rows that scripts ask for, at one hour. `blood/parity/S1/rows.py` writes this file: change the list there.
 namespace script.triggers
 
-pub const TABLES: [record.tables.Table; 80] = [
+pub const TABLES: [record.tables.Table; 90] = [
     .CountryLinks, .Countries, .Provinces, .States, .LexicalTokens, .FactionMembers, .ReservedCountryNaming, .WarRelations, .Subjects,
     .CountryAppearance, .CompletedFocuses, .ResearchTechnologies, .TechnologyDefinitions, .Projects, .PoliticalParties, .PartyLeaders, .Politics,
     .ScriptFlags, .DynamicModifiers, .StateDynamicModifiers, .StateBuildings, .ProvinceBuildings, .CountryCounterInputs, .LandTheatres,
@@ -12,8 +12,21 @@ pub const TABLES: [record.tables.Table; 80] = [
     .CountryWars, .IndustrialOrganisations, .IndustrialOrganisationDetails, .Raids, .Divisions, .GlobalSavedEventTargets, .ModifierDefinitions,
     .CountryStabilityInputs, .StateResistance, .SimulationFeatures, .RaidCountryInputs, .HumanControllers, .Players, .ResearchModifiers,
     .Capitulation, .WarOverviewCountries, .CountryGameScoreInputs, .Focus, .ResourceDefinitions, .CountryResources, .CountryBuildingResources,
-    .SliceReads, .StateBaseResources, .StateResourceInputs, .StateResources, .TrainInventory
+    .SliceReads, .StateBaseResources, .StateResourceInputs, .StateResources, .TrainInventory, .LocalPlayer, .ProvinceNames, .IntelligenceAgencies,
+    .Factions, .PowerBalances, .PowerBalanceMembers, .PowerBalanceModifierBreakdowns, .Autonomy, .Clock, .RaidTooltipOperands
 ]
+
+/// The columns of Provinces that scripts ask for.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProvinceRow {
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub state: u32
+    pub owner: u32
+    pub controller: u32
+    pub victory_points: i32
+    pub controller_area: record.rows.Recorded<Option<u32>>
+}
 
 /// Rows are sorted by key. A table that is not whole has the rows that were read.
 @derive(Eq, Default)
@@ -29,7 +42,7 @@ pub struct Rows {
     held: Vec<record.hour.Held>
     pub country_links: Vec<record.tables.domains.world.CountryLinkRow>
     pub countries: Vec<record.tables.domains.world.CountryRow>
-    pub provinces: Vec<record.tables.domains.world.ProvinceRow>
+    pub provinces: Vec<ProvinceRow>
     pub states: Vec<record.tables.domains.world.StateRow>
     pub lexical_tokens: Vec<record.tables.domains.politics.LexicalTokenRow>
     pub faction_members: Vec<record.tables.domains.world.FactionMemberRow>
@@ -38,7 +51,7 @@ pub struct Rows {
     pub subjects: Vec<record.tables.domains.politics.SubjectRow>
     pub country_appearance: Vec<record.tables.domains.presentation.CountryAppearanceRow>
     pub completed_focuses: Vec<record.tables.domains.politics.CompletedFocusRow>
-    pub research_technologies: Vec<record.tables.domains.politics.ResearchTechnologyRow>
+    pub research_technologies: Research
     pub technology_definitions: Vec<record.tables.domains.politics.TechnologyDefinitionRow>
     pub projects: Vec<record.tables.domains.projects.ProjectRow>
     pub political_parties: Vec<record.tables.domains.politics.PoliticalPartyRow>
@@ -107,6 +120,16 @@ pub struct Rows {
     pub state_resource_inputs: Vec<record.tables.domains.economy.StateResourceInputRow>
     pub state_resources: Vec<record.tables.domains.economy.StateResourceRow>
     pub train_inventory: Vec<record.tables.domains.land.TrainInventoryRow>
+    pub local_player: Vec<record.tables.domains.presentation.LocalPlayerRow>
+    pub province_names: Vec<record.tables.domains.presentation.ProvinceNameRow>
+    pub intelligence_agencies: Vec<record.tables.domains.intelligence.IntelligenceAgencyRow>
+    pub factions: Vec<record.tables.domains.world.FactionRow>
+    pub power_balances: Vec<record.tables.domains.politics.PowerBalanceRow>
+    pub power_balance_members: Vec<record.tables.domains.politics.PowerBalanceMemberRow>
+    pub power_balance_modifier_breakdowns: Vec<record.tables.domains.world.PowerBalanceModifierBreakdownRow>
+    pub autonomy: Vec<record.tables.domains.politics.AutonomyRow>
+    pub clock: Vec<record.tables.domains.world.ClockRow>
+    pub raid_tooltip_operands: Vec<record.tables.domains.projects.RaidTooltipOperandRow>
 }
 
 /// Where the table stands in `TABLES`.
@@ -192,10 +215,29 @@ fn place_of(table: record.tables.Table) -> u64 {
         .StateResourceInputs => 77
         .StateResources => 78
         .TrainInventory => 79
+        .LocalPlayer => 80
+        .ProvinceNames => 81
+        .IntelligenceAgencies => 82
+        .Factions => 83
+        .PowerBalances => 84
+        .PowerBalanceMembers => 85
+        .PowerBalanceModifierBreakdowns => 86
+        .Autonomy => 87
+        .Clock => 88
+        .RaidTooltipOperands => 89
         _ => {
             assert false
             0
         }
+    }
+}
+
+/// What is read of a table: only the columns that somebody asks for where the others cost much.
+fn part_of_table(table: record.tables.Table) -> record.hour.Part {
+    match table {
+        .Provinces => record.hour.Part { table, columns: [0, 1, 2, 3, 10] }
+        .ResearchTechnologies => record.hour.Part { table, columns: [0] }
+        _ => record.hour.Part.whole(table)
     }
 }
 
@@ -212,7 +254,7 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
         .Subjects => { rows.subjects = typed(cut)? }
         .CountryAppearance => { rows.country_appearance = typed(cut)? }
         .CompletedFocuses => { rows.completed_focuses = typed(cut)? }
-        .ResearchTechnologies => { rows.research_technologies = typed(cut)? }
+        .ResearchTechnologies => { rows.research_technologies = Research.of_cut(cut) }
         .TechnologyDefinitions => { rows.technology_definitions = typed(cut)? }
         .Projects => { rows.projects = typed(cut)? }
         .PoliticalParties => { rows.political_parties = typed(cut)? }
@@ -281,6 +323,16 @@ fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { recor
         .StateResourceInputs => { rows.state_resource_inputs = typed(cut)? }
         .StateResources => { rows.state_resources = typed(cut)? }
         .TrainInventory => { rows.train_inventory = typed(cut)? }
+        .LocalPlayer => { rows.local_player = typed(cut)? }
+        .ProvinceNames => { rows.province_names = typed(cut)? }
+        .IntelligenceAgencies => { rows.intelligence_agencies = typed(cut)? }
+        .Factions => { rows.factions = typed(cut)? }
+        .PowerBalances => { rows.power_balances = typed(cut)? }
+        .PowerBalanceMembers => { rows.power_balance_members = typed(cut)? }
+        .PowerBalanceModifierBreakdowns => { rows.power_balance_modifier_breakdowns = typed(cut)? }
+        .Autonomy => { rows.autonomy = typed(cut)? }
+        .Clock => { rows.clock = typed(cut)? }
+        .RaidTooltipOperands => { rows.raid_tooltip_operands = typed(cut)? }
         _ => ()
     }
 }
@@ -368,6 +420,16 @@ fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) 
         .StateResourceInputs => { rows.state_resource_inputs = std.mem.take(mut before.state_resource_inputs) }
         .StateResources => { rows.state_resources = std.mem.take(mut before.state_resources) }
         .TrainInventory => { rows.train_inventory = std.mem.take(mut before.train_inventory) }
+        .LocalPlayer => { rows.local_player = std.mem.take(mut before.local_player) }
+        .ProvinceNames => { rows.province_names = std.mem.take(mut before.province_names) }
+        .IntelligenceAgencies => { rows.intelligence_agencies = std.mem.take(mut before.intelligence_agencies) }
+        .Factions => { rows.factions = std.mem.take(mut before.factions) }
+        .PowerBalances => { rows.power_balances = std.mem.take(mut before.power_balances) }
+        .PowerBalanceMembers => { rows.power_balance_members = std.mem.take(mut before.power_balance_members) }
+        .PowerBalanceModifierBreakdowns => { rows.power_balance_modifier_breakdowns = std.mem.take(mut before.power_balance_modifier_breakdowns) }
+        .Autonomy => { rows.autonomy = std.mem.take(mut before.autonomy) }
+        .Clock => { rows.clock = std.mem.take(mut before.clock) }
+        .RaidTooltipOperands => { rows.raid_tooltip_operands = std.mem.take(mut before.raid_tooltip_operands) }
         _ => ()
     }
 }

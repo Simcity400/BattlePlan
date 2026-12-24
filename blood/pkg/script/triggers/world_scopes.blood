@@ -169,8 +169,12 @@ pub fn World.owned_states(world: World, mut notes: Notes, slot: u32) -> i32 fail
 
 /// The country that a tag means: itself while it has a state, then the first one that has its tag as the original one.
 pub fn World.resolve_tag(world: World, facts: Facts, mut notes: Notes, tag: str) -> u32 fails { Failure } {
+    if world.country(mut notes, tag) is .Some(slot) { return world.settled(mut notes, slot)? }
     if world.alias(facts, mut notes, tag) is .Some(why) { fail notes.refuse(why) }
-    let .Some(slot) = world.country(mut notes, tag) else { fail notes.refuse("country $tag has no recorded Countries row") }
+    fail notes.refuse("country $tag has no recorded Countries row")
+}
+/// The same for the country that has the tag itself.
+fn World.settled(world: World, mut notes: Notes, slot: u32) -> u32 fails { Failure } {
     if world.owned_states(mut notes, slot)? >= 1 { return slot }
     let raw = world.own_raw(mut notes, slot, "country slot $slot has no own raw tag")?
     let canonical = world.raw_slot(mut notes, raw)?
@@ -204,7 +208,11 @@ fn World.faction_named(world: World, mut notes: Notes, slot: u32) -> Option<u64>
 /// The number of the faction's first member, who leads it.
 fn World.faction_leader_raw(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {
     let .Some(faction) = world.faction_named(mut notes, slot)? else { return .None }
-    for row in world.rows.faction_members { if row.faction == faction && row.ordinal == 0 { return .Some(row.country) } }
+    .Some(world.faction_first_raw(mut notes, faction)?)
+}
+/// The same for a faction by its number.
+fn World.faction_first_raw(world: World, mut notes: Notes, faction: u64) -> u32 fails { Failure } {
+    for row in world.rows.faction_members { if row.faction == faction && row.ordinal == 0 { return row.country } }
     fail world.wanting(mut notes, .FactionMembers, "", .None, "faction $faction has no first member: faction members: ${world.gap_of(.FactionMembers)}")
 }
 pub fn World.faction_leader(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {

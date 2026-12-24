@@ -1,0 +1,53 @@
+/// The game's texts as they read at one hour: what stands in brackets is worked out for a country, a state, a character or an event.
+///
+/// `Content` is read once for a campaign and `Names` once for each new `World`; many threads can use both. Each thread has an
+/// `Expander` of its own and keeps it for as long as the content stays the same.
+namespace script.texts
+
+/// What texts are told from. It holds only views, so it is copied freely.
+@derive(Copy)
+pub struct Texts {
+    pub given: script.triggers.Given
+    pub content: view Content
+    pub names: view Names
+    /// The names that keys of scripts can be, as `Content.read` got them.
+    pub key_names: view content.script.key_names.KeyNames
+    /// The texts in the language they are shown in.
+    pub localisation: view content.texts.localisation.Localisation
+    /// The country that the texts are about.
+    pub country: u32
+    /// Who looks at them. Nobody: the player whose computer recorded.
+    pub viewer: Option<u32>
+}
+
+/// The same for another country.
+pub fn Texts.about(texts: Texts, country: u32) -> Texts from { texts } { Texts { country, ..texts } }
+pub fn Texts.seen_by(texts: Texts, viewer: u32) -> Texts from { texts } { Texts { viewer: .Some(viewer), ..texts } }
+
+fn refused(move why: str) -> content.Refused { content.Refused { why } }
+fn told_failure(failure: script.triggers.Failure) -> content.Refused { content.Refused { why: failure.message.clone() } }
+fn from_rows(refusal: record.Invalid) -> content.Refused { content.Refused { why: refusal.why.clone() } }
+/// The same word, whatever the case of its letters.
+fn named(word: str, name: str) -> bool { std.text.eq_ignore_ascii_case(word, name) }
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// The rows as they were recorded. They have their own words for what is missing: `gap` in a sentence about one row, `whole` for a table
+/// that has to be there completely.
+fn Texts.rows(texts: Texts) -> view script.triggers.Rows from { texts } { texts.given.world.rows }
+fn Texts.gap(texts: Texts, table: record.tables.Table) -> str { texts.given.world.rows.state(table).gap() }
+fn Texts.is_complete(texts: Texts, table: record.tables.Table) -> bool { texts.given.world.rows.is_complete(table) }
+fn Texts.whole(texts: Texts, table: record.tables.Table) fails { content.Refused } {
+    if texts.given.world.rows.state(table).refusal(table, texts.given.world.hour()) is .Some(why) { fail refused(why.clone()) }
+}
+
+/// A text of the game by its key. A key without a text is shown itself.
+pub fn Texts.localised(texts: Texts, key: [u8]) -> str fails { content.Refused } { texts.localised_with(key, [])? }
+pub fn Texts.localised_with(texts: Texts, key: [u8], arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } {
+    texts.localisation.localise_with(key, arguments) catch { why => fail refused(why.why()) }
+}
+/// A text that the game stored without its key: it is right only in the language of the recording.
+pub fn Texts.stored(texts: Texts, bytes: [u8], what: str) -> str fails { content.Refused } {
+    content.tables.stored_text(texts.localisation.language, texts.content.recorded_language, bytes, what)?
+}
+/// The first letter in capitals, as the game does it.
+fn capital(text: str) -> str { content.texts.localisation.crt_case_text(text, true, true) }
