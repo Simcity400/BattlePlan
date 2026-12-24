@@ -73,7 +73,7 @@ PATIENCE = 300
 REST = 600
 SWINGING = 16
 CREEPING = 2000
-LOOKS = 6
+TRIES = 6
 PIECE = 0.5
 NO_TIME = 1e-6
 BETWEEN_TURNS = 0.1
@@ -283,7 +283,7 @@ class App:
         None if it goes on changing, because something fades or glides and the app's own time has to run on."""
         self.arrived()
         last = before = None
-        for _ in range(LOOKS):
+        for _ in range(TRIES):
             shot = self.look()
             if shot == last:
                 return shot
