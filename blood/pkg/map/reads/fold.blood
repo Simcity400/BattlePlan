@@ -98,19 +98,21 @@ struct Fold {
 /// What the country without a number, the holder of the sea, sees and knows.
 priv struct ZeroSight {
     is_read: bool
-    is_known: bool
-    /// By slot whether the country there sees what it sees: 0, 1, or 2 when nobody can tell.
+    /// By slot whether the country there sees what it sees: 0, 1, or 2 when nobody can tell. Empty when nothing was recorded of it.
     sees: Vec<u8>
+    /// `NOTHING` when nobody knows it.
     faction: i64
-    /// How many countries it knows something of.
-    count: u32
+    /// Of how many countries it knows something, where that is recorded.
+    count: Option<u32>
 }
+/// Whether something holds: 0, 1, or 2 when nobody can tell.
+priv const NOBODY_KNOWS: u8 = 2
 
 fn Fold.new() -> Fold {
     Fold {
         unheld: false, doubt: "", turn_of: [], turns: [], attaches: [], holder: [], holder_slot: [], bytes: [], shown: [], step: 0
         held: Buckets.new(), occupied: Buckets.new(), stacks: Buckets.new(), ports: Buckets.new(), sweeps: Buckets.new(), by_state: Buckets.new(), cutoffs: PairMemo.new()
-        zero: ZeroSight { is_read: false, is_known: false, sees: [], faction: 0, count: 0 }, rows: [], one: [], two: [], three: [], four: [], marks: [], text: []
+        zero: ZeroSight { is_read: false, sees: [], faction: NOTHING, count: .None }, rows: [], one: [], two: [], three: [], four: [], marks: [], text: []
     }
 }
 
@@ -627,10 +629,10 @@ priv fn Fold.work_out(mut fold: Fold, given: Given, a: u64, b: u64) -> i32 {
     let shares: u8 = 0
     if a == 0 {
         if !fold.zero.is_read { fold.read_zero(given) }
-        if !fold.zero.is_known || b >= fold.zero.sees.len() { return UNKNOWN }
+        if b >= fold.zero.sees.len() { return UNKNOWN }
         shares = fold.zero.sees[b]
     } else if b == 0 { shares = fold.sees_zero(given, a) } else { shares = if given.viewer.ties.shared(a.to_u32(), b.to_u32()) { 1 } else { 0 } }
-    if shares == 2 { return UNKNOWN }
+    if shares == NOBODY_KNOWS { return UNKNOWN }
     let fraction: i64 = 100_000
     if shares == 0 {
         let known = if a == 0 { fold.zero_army(given, b) } else { army_of(given, a.to_u32(), b.to_u32()) }
@@ -652,7 +654,8 @@ priv fn army_of(given: Given, owner: u32, target: u32) -> i64 {
 }
 
 priv fn Fold.zero_army(fold: Fold, given: Given, target: u64) -> i64 {
-    if target >= fold.zero.count.to_u64() { return 0 }
+    let .Some(count) = fold.zero.count else { return NOTHING }
+    if target >= count.to_u64() { return 0 }
     let .Some(rows) = given.intel.rows() else { return NOTHING }
     if rows.find(record.derive.pair_key(0, target.to_u32())) is .Some(row) && given.intel.holds(row) { given.army.value(row) ?? NOTHING } else { 0 }
 }
@@ -660,39 +663,41 @@ priv fn Fold.zero_army(fold: Fold, given: Given, target: u64) -> i64 {
 /// What the game keeps about the country without a number, once an hour.
 priv fn Fold.read_zero(mut fold: Fold, given: Given) {
     fold.zero.is_read = true
-    let known: Option<bool> = try fold.zero_known(given)
-    fold.zero.is_known = known ?? false
+    fold.zero.sees.clear()
+    fold.zero.faction = NOTHING
+    fold.zero.count = .None
+    // A part that cannot be read stays unknown.
+    let read: Option<()> = try fold.read_reserved(given)
+    if read is .None { fold.zero.sees.clear() }
 }
 
-priv fn Fold.zero_known(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld, record.Invalid } {
+priv fn Fold.read_reserved(mut fold: Fold, given: Given) fails { map.hour.Withheld, record.Invalid } {
     let reserved = given.hour.whole(.ReservedCountryNaming)?
     let own: Option<u64> = .None
     for row in 0..reserved.count { if reserved.holds(row) {
-        if own is .Some(_) { return false }
+        if own is .Some(_) { return }
         own = .Some(row)
     } }
-    let .Some(row) = own else { return false }
-    let .Some(faction) = reserved.numbers(RESERVED_FACTION)?.value(row) else { return false }
-    fold.zero.faction = faction
-    let .Some(sample) = reserved.bytes(INTEL_SAMPLE)?.value(row, mut fold.text) else { return false }
-    let at: u64 = 0
-    let told: Option<record.tables.domains.presentation.ReservedCountryIntelSample> = record.rows.Value.take(sample, mut at)?
-    let .Some(held) = told else { return false }
-    if !given.hour.reached(held.sample_hour.to_i64()) || held.vector_count > 0x7fff_ffff { return false }
-    fold.zero.count = held.vector_count
-    if !zero_rows_fit(given, held.vector_count) { return false }
-    let .Some(packet) = reserved.bytes(REVERSE)?.value(row, mut fold.text) else { return false }
+    let .Some(row) = own else { return }
+    fold.zero.faction = reserved.numbers(RESERVED_FACTION)?.value(row) ?? NOTHING
     let place: u64 = 0
-    if record.codec.take_byte(packet, mut place)? != 1 { return false }
+    if reserved.bytes(INTEL_SAMPLE)?.value(row, mut fold.text) is .Some(sample) {
+        let told: Option<record.tables.domains.presentation.ReservedCountryIntelSample> = record.rows.Value.take(sample, mut place)?
+        if told is .Some(held) && given.hour.reached(held.sample_hour.to_i64()) && held.vector_count <= 0x7fff_ffff && zero_rows_fit(given, held.vector_count) { fold.zero.count = .Some(held.vector_count) }
+    }
+    let .Some(packet) = reserved.bytes(REVERSE)?.value(row, mut fold.text) else { return }
+    place = 0
+    if record.codec.take_byte(packet, mut place)? != 1 { return }
     let count = record.codec.take_varint_u32(packet, mut place)?.to_u64()
-    if count > packet.len() { return false }
+    if count > packet.len() { return }
     let ties: view Ties = given.viewer.ties
-    fill(mut fold.zero.sees, std.num.min(count, ties.slots), 2u8)
+    let faction = fold.zero.faction
+    fill(mut fold.zero.sees, std.num.min(count, ties.slots), NOBODY_KNOWS)
     for target in 0..count {
         let cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs> = record.rows.Value.take(packet, mut place)?
-        if target < ties.slots { fold.zero.sees[target] = sees_of(cell, given, faction != 0 && (target == 0 || ties.faction[target] == faction)) }
+        if target < ties.slots { fold.zero.sees[target] = sees_of(cell, given, if faction == NOTHING { NOBODY_KNOWS } else if faction != 0 && (target == 0 || ties.faction[target] == faction) { 1 } else { 0 }, false) }
     }
-    place == packet.len()
+    if place != packet.len() { fold.zero.sees.clear() }
 }
 
 /// The rows of the country without a number name each a country below `count`, and the last one is there.
@@ -708,56 +713,57 @@ priv fn zero_rows_fit(given: Given, count: u32) -> bool {
     if last is .Some(held) { held < count && held == count - 1 } else { count == 0 }
 }
 
-/// 1 when both see the same, 0 when not, 2 when the game's own numbers do not tell.
-priv fn sees_of(cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>, given: Given, in_faction: bool) -> u8 {
-    let .Some(held) = cell else { return 2 }
-    let .Some(war) = held.war else { return 2 }
+/// Whether both see the same, by what the recorder wrote about the pair. `in_faction`: whether they are in one faction. With `forward` a
+/// faction that nobody knows does not matter when the pair is bound as subject and overlord.
+priv fn sees_of(cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>, given: Given, in_faction: u8, forward: bool) -> u8 {
+    let .Some(held) = cell else { return NOBODY_KNOWS }
+    let .Some(war) = held.war else { return NOBODY_KNOWS }
     let fights = try record.derive.visibility.active_war(war)
-    let .Ok(yes) = fights else { return 2 }
+    let .Ok(yes) = fights else { return NOBODY_KNOWS }
     if yes { return 0 }
-    if in_faction { return 1 }
-    let (.Some(subject), .Some(target)) = (held.subject, held.target) else { return 2 }
+    if in_faction == 1 || (in_faction == NOBODY_KNOWS && !forward) { return in_faction }
+    let (.Some(subject), .Some(target)) = (held.subject, held.target) else { return NOBODY_KNOWS }
     let bound = try record.derive.visibility.subject_shared(subject, given.viewer.links, .Ok(target))
-    if bound is .Ok(tied) { if tied { 1 } else { 0 } } else { 2 }
+    let .Ok(tied) = bound else { return NOBODY_KNOWS }
+    if tied { 1 } else { in_faction }
 }
 
 /// Whether a country sees what the one without a number sees.
 priv fn Fold.sees_zero(mut fold: Fold, given: Given, owner: u64) -> u8 {
     if !fold.zero.is_read { fold.read_zero(given) }
-    if !fold.zero.is_known { return 2 }
     let faction = given.viewer.ties.faction[owner]
-    let told: Option<u8> = try fold.told_of_zero(given, owner, faction != 0 && faction == fold.zero.faction)
-    told ?? 2
+    let told: Option<u8> = try fold.told_of_zero(given, owner, if faction == 0 { 0 } else if fold.zero.faction == NOTHING { NOBODY_KNOWS } else if faction == fold.zero.faction { 1 } else { 0 })
+    told ?? NOBODY_KNOWS
 }
 
 /// The same out of the only row of the country: what the recorder wrote about the pair, or in older recordings the war and the subject
 /// that decide it.
-priv fn Fold.told_of_zero(mut fold: Fold, given: Given, owner: u64, in_faction: bool) -> u8 fails { map.hour.Withheld, record.Invalid } {
+priv fn Fold.told_of_zero(mut fold: Fold, given: Given, owner: u64, in_faction: u8) -> u8 fails { map.hour.Withheld, record.Invalid } {
     let inputs = given.hour.whole(.CountryCounterInputs)?
-    let .Some(rows) = inputs.rows() else { return 2 }
+    let .Some(rows) = inputs.rows() else { return NOBODY_KNOWS }
     let own: Option<u64> = .None
     for number in given.viewer.numbers_of(owner.to_u32()) {
         if rows.find(record.file.Key { high: 0, low: number.to_u64() }) is .Some(row) && inputs.holds(row) {
-            if own is .Some(_) { return 2 }
+            if own is .Some(_) { return NOBODY_KNOWS }
             own = .Some(row)
         }
     }
-    let .Some(row) = own else { return 2 }
+    let .Some(row) = own else { return NOBODY_KNOWS }
     let cells = inputs.bytes(FORWARD)?
     let at: u64 = 0
     if cells.state(row) != .Unrecorded {
-        let .Some(bytes) = cells.value(row, mut fold.text) else { return 2 }
-        return sees_of(record.rows.Value.take<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>>(bytes, mut at)?, given, in_faction)
+        let .Some(bytes) = cells.value(row, mut fold.text) else { return NOBODY_KNOWS }
+        return sees_of(record.rows.Value.take<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>>(bytes, mut at)?, given, in_faction, true)
     }
-    let .Some(fought) = inputs.bytes(ZERO_WAR)?.value(row, mut fold.text) else { return 2 }
+    let .Some(fought) = inputs.bytes(ZERO_WAR)?.value(row, mut fold.text) else { return NOBODY_KNOWS }
     let war: Option<[u8; 2]> = record.rows.Value.take(fought, mut at)?
-    let .Some(pair) = war else { return 2 }
+    let .Some(pair) = war else { return NOBODY_KNOWS }
     if record.derive.visibility.active_war(pair)? { return 0 }
-    if in_faction { return 1 }
-    let .Some(bound) = inputs.bytes(ZERO_SUBJECT)?.value(row, mut fold.text) else { return 2 }
+    if in_faction != 0 { return in_faction }
+    let .Some(bound) = inputs.bytes(ZERO_SUBJECT)?.value(row, mut fold.text) else { return NOBODY_KNOWS }
     at = 0
     let subject: Option<record.tables.base.ZeroSubjectInputs> = record.rows.Value.take(bound, mut at)?
-    let .Some(tie) = subject else { return 2 }
+    let .Some(tie) = subject else { return NOBODY_KNOWS }
     if record.derive.visibility.subject_shared(tie, given.viewer.links, .Ok(0))? { 1 } else { 0 }
 }
 
