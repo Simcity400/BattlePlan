@@ -36,6 +36,9 @@ pub fn Order.compare(left: Order, right: Order, owner: i32, owner_slot: i32) -> 
 pub struct Listing {
     priv frame: view record.derive.Frame
     priv links: view record.derive.Links
+    /// Why the numbers of countries, or how often designs were upgraded, are not to be had.
+    priv no_links: Option<str>
+    priv no_upgrades: Option<str>
     priv upgrades: Option<view record.derive.Held>
     priv level: u64
     /// The categories whose designs are built from modules with the expansions of the campaign, as bits.
@@ -45,7 +48,9 @@ pub fn Listing.read(words: content.script.Vocabulary, frame: record.derive.Frame
     frame.check_reads(ORDER_NEEDS) catch { why => fail script.texts.from_rows(why) }
     let modular: Result<u64, str> = match (try modular_at(words, frame)) { .Ok(mask) => .Ok(mask), .Err(why) => .Err(why.why.clone()) }
     let upgrades = frame.table(.VariantUpgrades)
-    Listing { frame, links, upgrades, level: if upgrades is .Some(held) { held.column("level") ?? 64 } else { 64 }, modular }
+    let no_links: Option<str> = if (try frame.check_complete(.CountryLinks)) is .Err(why) { .Some(why.why.clone()) } else { .None }
+    let no_upgrades: Option<str> = if (try frame.check_complete(.VariantUpgrades)) is .Err(why) { .Some(why.why.clone()) } else { .None }
+    Listing { frame, links, no_links, no_upgrades, upgrades, level: if upgrades is .Some(held) { held.column("level") ?? 64 } else { 64 }, modular }
 }
 priv fn modular_at(words: content.script.Vocabulary, frame: record.derive.Frame) -> u64 fails { content.Refused } {
     let features: Vec<record.tables.domains.presentation.SimulationFeatureRow> = frame.complete() catch { why => fail script.texts.from_rows(why) }
@@ -61,7 +66,7 @@ pub fn Listing.has_module_slots(listing: Listing, database: content.names.equipm
 priv fn Listing.upgraded(listing: Listing, id: u64) -> i32 fails { content.Refused } {
     let first = record.file.Key { high: id >> 32, low: id << 32 }
     let last = record.file.Key { high: first.high, low: first.low | 0xffff_ffff }
-    listing.frame.check_complete(.VariantUpgrades) catch { why => fail script.texts.from_rows(why) }
+    if listing.no_upgrades is .Some(why) { fail content.Refused { why: why.clone() } }
     if listing.upgrades is .Some(held) && held.sum(listing.level, first, last) is .Some(sum) { return wrapped(sum) }
     let rows: Vec<record.tables.domains.economy.VariantUpgradeRow> = listing.frame.between(first, last) catch { why => fail script.texts.from_rows(why) }
     let sum: i32 = 0
@@ -77,7 +82,7 @@ pub fn Listing.order(listing: Listing, database: content.names.equipment.Databas
     let creator = variant.creator_link.to_i32()
     let slot = creator
     if creator > 0 {
-        listing.frame.check_complete(.CountryLinks) catch { why => fail script.texts.from_rows(why) }
+        if listing.no_links is .Some(why) { fail content.Refused { why: why.clone() } }
         let .Some(own) = listing.links.slot(variant.creator_link) else { fail content.Refused { why: "country links lacks variant creator" } }
         slot = own.to_i32()
     }
@@ -146,8 +151,9 @@ priv fn RawVariant.checked(mut raw: RawVariant, part: str, bytes: [u8], what: st
 pub fn RawVariant.of(definition: record.tables.domains.economy.VariantDefinitionRow, tags: Tags, frame: record.derive.Frame) -> RawVariant fails { record.Invalid } {
     frame.check_reads(NEEDS)?
     let raw = RawVariant { id: definition.id, append: definition.append_variant_name != 0, ..RawVariant.default() }
-    let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_available(definition.equipment_token.to_u64())?
-    if word is .Some(own) { raw.token = raw.checked("token", own.literal, "equipment type token") }
+    if frame.table(.LexicalTokens) is .Some(held) && held.stand.has_rows() && held.place(record.file.Key { high: 0, low: definition.equipment_token.to_u64() }) is .Some(at) && held.column("literal") is .Some(column) {
+        if held.bytes(column, at) is .Some(literal) { raw.token = raw.checked("token", literal, "equipment type token") }
+    }
     raw.display_name = raw.checked("display name", definition.display_name, "equipment display name")
     raw.suffix = raw.checked("suffix", definition.variant_name, "equipment variant suffix")
     if raw.token.is_empty() && !raw.refusals.any({ own => own.0 == "token" }) { raw.refusals.push(("token", "lexical tokens lacks equipment type token ${definition.equipment_token}")) }
@@ -186,13 +192,27 @@ pub fn RawVariant.own_name(raw: RawVariant, words: Words) -> Option<str> fails {
     raw.check("display name")?
     if raw.display_name.is_empty() { .None } else { .Some(words.stored(raw.display_name, "equipment display name")?) }
 }
+/// What was said so far, for as long as the texts stay the same: thousands of designs share a few hundred types.
+pub struct Said {
+    /// What could not be said, and of which design or text.
+    pub refusals: script.texts.Refusals
+    priv types: Map<str, Option<str>>
+}
+pub fn Said.nothing() -> Said { Said { refusals: script.texts.Refusals.default(), types: Map.new() } }
+priv fn Said.type_of(mut said: Said, words: Words, tag: Option<str>, token: str) -> Option<str> {
+    let key = if tag is .Some(own) { "$own $token" } else { token.clone() }
+    if said.types.get_view(key) is .Some(known) { return known.to_owned() }
+    let text = words.localise_for(tag, token, mut said.refusals)
+    said.types.insert(key, text.clone())
+    text
+}
 /// The design's name. Nothing: the texts have none for its type.
-pub fn RawVariant.name(raw: RawVariant, words: Words, mut refusals: script.texts.Refusals) -> Option<str> fails { content.Refused } {
+pub fn RawVariant.name(raw: RawVariant, words: Words, mut said: Said) -> Option<str> fails { content.Refused } {
     let base = raw.own_name(words)?
     if base is .None {
         raw.check("token")?
         raw.check("name tag")?
-        base = words.localise_for(raw.name_tag, raw.token, mut refusals)
+        base = said.type_of(words, raw.name_tag, raw.token)
     }
     if raw.append {
         raw.check("suffix")?
@@ -204,10 +224,10 @@ pub fn RawVariant.name(raw: RawVariant, words: Words, mut refusals: script.texts
     base
 }
 /// The design's name and that of its type. What could not be said is noted.
-pub fn RawVariant.names(raw: RawVariant, words: Words, mut refusals: script.texts.Refusals) -> (Option<str>, Option<str>) {
-    for own in raw.refusals { refusals.note(own.1, "${raw.id}") }
+pub fn RawVariant.names(raw: RawVariant, words: Words, mut said: Said) -> (Option<str>, Option<str>) {
+    for own in raw.refusals { said.refusals.note(own.1, "${raw.id}") }
     let name: Option<str> = .None
-    match (try raw.name(words, mut refusals)) { .Ok(own) => { name = own }, .Err(why) => refusals.note(why.why, "${raw.id}") }
+    match (try raw.name(words, mut said)) { .Ok(own) => { name = own }, .Err(why) => said.refusals.note(why.why, "${raw.id}") }
     let known = (try raw.check("token")).is_ok() && (try raw.check("type tag")).is_ok()
-    (name, if known { words.localise_for(raw.type_tag, raw.token, mut refusals) } else { .None })
+    (name, if known { said.type_of(words, raw.type_tag, raw.token) } else { .None })
 }

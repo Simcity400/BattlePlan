@@ -36,9 +36,10 @@ test "flags of an hour that lacks rows: each country says what it misses" {
         }
     }
     assert flags.incomplete == .Some("countries: only partly recorded (3 rows not recorded)")
-    assert flags.choices.len() == 2 && flags.choices[0].raw == 11 && flags.choices[0].tag == "GER" && flags.choices[0].chain.candidates.is_empty()
-    assert flags.choices[0].chain.refusal == .Some("country appearance: not available")
-    let shown = try flags.choices[0].key({ _ => true })
+    let all = flags.choices()
+    assert all.len() == 2 && all[0].raw == 11 && all[0].tag == "GER" && all[0].chain.candidates.is_empty() && flags.choice(13) is .None
+    assert all[0].chain.refusal == .Some("country appearance: not available")
+    let shown = try all[0].key({ _ => true })
     assert shown is .Err(why) && why.why == "country appearance: not available"
     let ruling: Option<RulingGroups> = try RulingGroups.read(frame)
     assert ruling is .Some(own) && own.groups.get_cloned(12) is .Some(.Err(why)) && why == "politics is not recorded at hour 100 in a map recording"
@@ -57,5 +58,5 @@ test "without the countries there are no flags at all" {
             return
         }
     }
-    assert refused.choices.is_empty() && false
+    assert refused.choices().is_empty() && false
 }

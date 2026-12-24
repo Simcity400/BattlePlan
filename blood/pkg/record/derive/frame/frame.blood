@@ -254,6 +254,22 @@ pub fn Held.column(held: Held, name: str) -> Option<u64> {
     let at = held.table.columns().find_index({ one => one.name == name }) ?? 64
     if at < held.columns.len() && held.mask >> at & 1 == 1 { .Some(at) } else { .None }
 }
+/// Where the row with the key stands among those that are there.
+pub fn Held.place(held: Held, key: record.file.Key) -> Option<u64> {
+    let at = held.keys.view_of().partition_point({ own => own < key })
+    if at < held.keys.len() && held.keys[at] == key { .Some(at) } else { .None }
+}
+/// A single cell, without making its row. Nothing: it has no value, or the column holds something else.
+pub fn Held.number(held: Held, column: u64, at: u64) -> Option<i64> {
+    if column >= held.columns.len() || held.columns[column].kind != .Number { return .None }
+    let place = held.places[at].to_u64()
+    if held.columns[column].state(place) == .Value { .Some(held.columns[column].numbers[place]) } else { .None }
+}
+pub fn Held.bytes(held: Held, column: u64, at: u64) -> Option<[u8]> from { held } {
+    if column >= held.columns.len() || held.columns[column].kind != .Bytes { return .None }
+    let place = held.places[at].to_u64()
+    if held.columns[column].state(place) == .Value { .Some(held.columns[column].bytes(place)) } else { .None }
+}
 /// Adds up a column of numbers over the rows whose keys lie between the two, both included, without making the rows. Nothing: one of
 /// them has no value, or the column has none at all.
 pub fn Held.sum(held: Held, column: u64, first: record.file.Key, last: record.file.Key) -> Option<i64> {

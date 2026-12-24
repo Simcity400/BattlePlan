@@ -20,6 +20,8 @@ pub struct Sources {
     links: view record.derive.Links
     priv local: std.BTreeMap<(u32, u32), Vec<(u32, i64)>>
     priv complete: bool
+    /// The column that says how tokens are written.
+    priv literal: u64
 }
 pub fn Sources.read(frame: record.derive.Frame, links: record.derive.Links) -> Sources from { frame, links } fails { content.Refused } {
     frame.check_reads(NEEDS) catch { why => fail script.texts.from_rows(why) }
@@ -33,19 +35,38 @@ pub fn Sources.read(frame: record.derive.Frame, links: record.derive.Links) -> S
         for one in row.requirements { changed.push((one.archetype_token, one.amount_raw)) }
         local.insert((country, row.token), changed)
     }
-    Sources { frame, links, local, complete: own.complete }
+    let literal = if frame.table(.LexicalTokens) is .Some(held) { held.column("literal") ?? 64 } else { 64 }
+    Sources { frame, links, local, complete: own.complete, literal }
 }
 /// How a token of the hour is written. Only its own row is read.
 pub fn Sources.word(sources: Sources, token: u32) -> str fails { content.tables.table_access.TokenError } {
-    let numbers: Vec<u32> = []
-    let literals: Vec<Vec<u8>> = []
-    let read: Result<Option<record.tables.domains.politics.LexicalTokenRow>, record.Invalid> = try sources.frame.find_available(token.to_u64())
-    if read is .Ok(.Some(row)) {
-        numbers.push(row.token)
-        literals.push(row.literal.clone())
+    if token != 0 && sources.frame.table(.LexicalTokens) is .Some(held) && held.place(record.file.Key { high: 0, low: token.to_u64() }) is .Some(at) && held.bytes(sources.literal, at) is .Some(literal) {
+        let word: Option<str> = try std.text.from_utf8_slice(literal)
+        if word is .Some(own) && !own.contains("\0") { return own }
+        fail .NotText(token)
     }
-    let names = content.tables.table_access.TokenNames.new(numbers, literals, sources.frame.is_complete(.LexicalTokens)) catch { _ => fail .Missing(token) }
-    std.text.from_utf8_lossy(names.name(token)?)
+    if token == 0 { fail .Rejected }
+    if sources.frame.is_complete(.LexicalTokens) { fail .Absent(token) }
+    fail .Missing(token)
+}
+
+/// Which equipment and which kinds of units tokens mean, for as long as the content and the campaign stay the same: thousands of designs and
+/// templates share a few hundred of them.
+pub struct Kinds { priv places: Map<u32, Option<u64>>, priv units: Map<u32, u64> }
+pub fn Kinds.nothing() -> Kinds { Kinds { places: Map.new(), units: Map.new() } }
+priv fn Kinds.unit(mut kinds: Kinds, own: Content, sources: Sources, token: u32) -> u64 fails { content.Failure } {
+    if kinds.units.get_cloned(token) is .Some(known) { return known }
+    let at = own.subunit_of(sources, token)?
+    kinds.units.insert(token, at)
+    at
+}
+/// The place of the equipment in the content. Nothing: the content has none that is spelled so, or nobody knows how the token is spelled.
+pub fn Kinds.place(mut kinds: Kinds, own: Content, sources: Sources, token: u32) -> Option<u64> {
+    if kinds.places.get_cloned(token) is .Some(known) { return known }
+    let word = sources.word(token) catch { _ => return .None }
+    let at = own.equipment.get(word)
+    kinds.places.insert(token, at)
+    at
 }
 
 /// So many battalions of one kind, by its place in `Content.units()`, and what each of them needs.
@@ -70,18 +91,18 @@ pub fn Content.requirements(own: Content, identity: Definition, subunit: SubUnit
     }
     found
 }
-pub fn Content.group(own: Content, template: record.tables.domains.presentation.DivisionTemplateIconRow, sources: Sources, token: u32, local: u8, count: i32) -> Group fails { content.Failure } {
-    let unit = own.subunit_of(sources, token)?
+pub fn Content.group(own: Content, mut kinds: Kinds, template: record.tables.domains.presentation.DivisionTemplateIconRow, sources: Sources, token: u32, local: u8, count: i32) -> Group fails { content.Failure } {
+    let unit = kinds.unit(own, sources, token)?
     if local == 0 { return Group { identity: .Global(token), unit, count, requirements: own.units[unit].requirements.clone() } }
     let slot: Option<u32> = if template.country >= 0 { sources.links.slot(template.country.to_u32()) } else { .None }
     let .Some(country) = slot else { fail content.Failure.invalid("template ${template.template} country ${template.country} names no country for its local sub-units") }
     let identity = Definition.Local { country, token }
     Group { identity, unit, count, requirements: own.requirements(identity, own.units[unit], sources)? }
 }
-pub fn Content.template(own: Content, row: record.tables.domains.presentation.DivisionTemplateIconRow, sources: Sources) -> Template fails { content.Failure } {
+pub fn Content.template(own: Content, mut kinds: Kinds, row: record.tables.domains.presentation.DivisionTemplateIconRow, sources: Sources) -> Template fails { content.Failure } {
     let representative: Option<Group> = .None
-    if row.representative != 0 { representative = .Some(own.group(row, sources, row.representative, row.representative_local, 0)?) }
+    if row.representative != 0 { representative = .Some(own.group(mut kinds, row, sources, row.representative, row.representative_local, 0)?) }
     let groups: Vec<Group> = []
-    for unit in row.subunits { if unit.token != 0 { groups.push(own.group(row, sources, unit.token, unit.local, unit.count)?) } }
+    for unit in row.subunits { if unit.token != 0 { groups.push(own.group(mut kinds, row, sources, unit.token, unit.local, unit.count)?) } }
     Template { representative, groups }
 }

@@ -98,8 +98,18 @@ priv fn row_done(work: Work, row: Row, mut before: Option<script.texts.Names>, m
             if own is .Ok(all) && read.beside.organisations is .Ok(database) && read.beside.traits is .Ok(traits) {
                 let offers = script.texts.organisations.Offers { traits, policies: database.policies }
                 let rows = world.rows
+                // Those of one country stand together and share its roster.
+                let shared: Option<record.tables.domains.economy.IndustrialOrganisationPoliciesRow> = .None
+                let owner: Option<u32> = .None
                 for at in 0..rows.industrial_organisations.len() {
-                    let roster = script.texts.organisations.owner_policies(frame, links, rows.industrial_organisations[at]) catch { _ => continue }
+                    if owner != .Some(rows.industrial_organisations[at].owner) {
+                        shared = (try script.texts.organisations.owner_policies(frame, links, rows.industrial_organisations[at])).ok()
+                        owner = .Some(rows.industrial_organisations[at].owner)
+                    }
+                    let .Some(roster) = shared else {
+                        done.add(.Ok(""))
+                        continue
+                    }
                     let cost = try script.texts.organisations.policy_cost(all, offers, work.given, roster, rows.industrial_organisations[at], rows.industrial_organisation_details[at])
                     done.add(if cost is .Ok(made) { .Ok("${made.quote(100)}") } else { .Ok("") })
                 }
@@ -134,12 +144,21 @@ priv fn hour_costs(read: Read, layers: content.layers.Layers, world: script.trig
     measured(now, "every text of the language", { => row_done(work, .Every, mut before, mut x, frame, links) })
     measured(now, "names of all countries", { => row_done(work, .Countries, mut before, mut x, frame, links) })
     measured(now, "names of provinces with victory points", { => row_done(work, .Places, mut before, mut x, frame, links) })
+    measured(now, "costs of policies of all organisations", { => row_done(work, .Policies, mut before, mut x, frame, links) })
+    measured(now, "five hundred blocks of conditions in words", { => row_done(work, .Conditions, mut before, mut x, frame, links) })
+    frame_costs(read, layers, world, frame, links)
+}
+/// The rows that need no text with brackets.
+priv fn frame_costs(read: Read, layers: content.layers.Layers, world: script.triggers.World, frame: record.derive.Frame, links: record.derive.Links) needs { std.sys.Stdio, std.sys.Clock, sys.process.Native } {
+    let now = world.hour()
     let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
+    let said = script.texts.variants.Said.nothing()
+    let kinds = script.texts.sub_units.Kinds.nothing()
     if read.beside.units is .Ok(units) && (try frame.complete<record.tables.domains.economy.VariantDefinitionRow>()) is .Ok(designs) {
-        measured(now, "names of all designs", { => designs_named(designs, frame, words) })
-        measured(now, "order of all designs", { => designs_ordered(designs, frame, links, units, given.words) })
+        measured(now, "names of all designs", { => designs_named(designs, frame, words, mut said) })
+        measured(now, "order of all designs", { => designs_ordered(designs, frame, links, units, layers.words(), mut kinds) })
         if (try frame.complete<record.tables.domains.presentation.DivisionTemplateIconRow>()) is .Ok(rows) {
-            measured(now, "needs of all division templates", { => templates_needed(rows, frame, links, units) })
+            measured(now, "needs of all division templates", { => templates_needed(rows, frame, links, units, mut kinds) })
             measured(now, "sheets of all division templates", { => templates_told(rows, frame, read, rows.len()) })
             measured(now, "sheet of one division template", { => templates_told(rows, frame, read, 1) })
         }
@@ -154,34 +173,37 @@ priv fn hour_costs(read: Read, layers: content.layers.Layers, world: script.trig
     let countries = (try frame.complete<record.tables.domains.world.CountryRow>()).ok() ?? []
     let looks = (try frame.complete<record.tables.domains.presentation.CountryAppearanceRow>()).ok() ?? []
     measured(now, "civil wars and looks of all countries", { => wars_told(countries, looks, frame, links) })
-    measured(now, "flags of all countries", { =>
-        let done = Done { things: 0, letters: 0 }
-        let flags: Option<script.texts.countries.Flags> = try script.texts.countries.Flags.read(frame)
-        if flags is .Some(own) { for one in own.choices { done.add(.Ok(std.text.join(one.chain.candidates, ""))) } }
-        done
-    })
-    measured(now, "costs of policies of all organisations", { => row_done(work, .Policies, mut before, mut x, frame, links) })
-    measured(now, "five hundred blocks of conditions in words", { => row_done(work, .Conditions, mut before, mut x, frame, links) })
+    measured(now, "flag of one country", { => flags_told(frame, 1) })
+    measured(now, "flags of all countries", { => flags_told(frame, std.u64.MAX) })
 }
-priv fn designs_named(designs: [record.tables.domains.economy.VariantDefinitionRow], frame: record.derive.Frame, words: script.texts.variants.Words) -> Done {
+priv fn flags_told(frame: record.derive.Frame, most: u64) -> Done {
     let done = Done { things: 0, letters: 0 }
-    let refusals = script.texts.Refusals.default()
+    let read: Option<script.texts.countries.Flags> = try script.texts.countries.Flags.read(frame)
+    let .Some(flags) = read else { return done }
+    if most == 1 {
+        if flags.choice(1) is .Some(one) { done.add(.Ok(std.text.join(one.chain.candidates, ""))) }
+        return done
+    }
+    for one in flags.choices() { done.add(.Ok(std.text.join(one.chain.candidates, ""))) }
+    done
+}
+priv fn designs_named(designs: [record.tables.domains.economy.VariantDefinitionRow], frame: record.derive.Frame, words: script.texts.variants.Words, mut said: script.texts.variants.Said) -> Done {
+    let done = Done { things: 0, letters: 0 }
     let tags = script.texts.variants.Tags.read(frame) catch { _ => return done }
     for row in designs {
         let raw = script.texts.variants.RawVariant.of(row, tags, frame) catch { _ => continue }
-        let (name, kind) = raw.names(words, mut refusals)
+        let (name, kind) = raw.names(words, mut said)
         done.add(.Ok("${name ?? ""}${kind ?? ""}"))
     }
     done
 }
-priv fn designs_ordered(designs: [record.tables.domains.economy.VariantDefinitionRow], frame: record.derive.Frame, links: record.derive.Links, units: script.texts.sub_units.Content, words: content.script.Vocabulary) -> Done {
+priv fn designs_ordered(designs: [record.tables.domains.economy.VariantDefinitionRow], frame: record.derive.Frame, links: record.derive.Links, units: script.texts.sub_units.Content, words: content.script.Vocabulary, mut kinds: script.texts.sub_units.Kinds) -> Done {
     let orders: Vec<script.texts.variants.Order> = []
     let none = Done { things: 0, letters: 0 }
     let sources = script.texts.sub_units.Sources.read(frame, links) catch { _ => return none }
     let listing = script.texts.variants.Listing.read(words, frame, links) catch { _ => return none }
     for row in designs {
-        let word = sources.word(row.equipment_token) catch { _ => continue }
-        let .Some(at) = units.equipment.get(word) else { continue }
+        let .Some(at) = kinds.place(units, sources, row.equipment_token) else { continue }
         orders.push(listing.order(units.equipment, at, row) catch { _ => continue })
     }
     orders.sort_by { left, right =>
@@ -190,11 +212,11 @@ priv fn designs_ordered(designs: [record.tables.domains.economy.VariantDefinitio
     }
     Done { things: orders.len(), letters: 0 }
 }
-priv fn templates_needed(rows: [record.tables.domains.presentation.DivisionTemplateIconRow], frame: record.derive.Frame, links: record.derive.Links, units: script.texts.sub_units.Content) -> Done {
+priv fn templates_needed(rows: [record.tables.domains.presentation.DivisionTemplateIconRow], frame: record.derive.Frame, links: record.derive.Links, units: script.texts.sub_units.Content, mut kinds: script.texts.sub_units.Kinds) -> Done {
     let done = Done { things: 0, letters: 0 }
     let sources = script.texts.sub_units.Sources.read(frame, links) catch { _ => return done }
     for row in rows {
-        let made = units.template(row, sources) catch { _ => continue }
+        let made = units.template(mut kinds, row, sources) catch { _ => continue }
         done.things += 1
         done.letters += made.groups.len()
     }
