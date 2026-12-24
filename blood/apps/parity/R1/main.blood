@@ -3,7 +3,7 @@ namespace parity_r1
 
 const USAGE: str = "rows DIR [TABLE ..]\n    the columns and rows that `reference rows` wrote, one line a table
 damage DIR ROUNDS [TABLE ..]\n    the same rows with one byte changed: read or refused, never a stop
-facts DIR\n    what vectors.rs wrote: facts of tables, damaged rows, identities, witnesses, sums. DIR/rows holds the rows
+facts DIR\n    what vectors.rs wrote: facts of tables, damaged rows, nested values, identities, witnesses, sums. DIR/rows holds the rows
 schema\n    every table and column, as schema-v1.json lists them"
 
 /// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.

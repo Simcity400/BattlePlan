@@ -207,7 +207,7 @@ pub fn refused_script_families(refusals: u8) -> Vec<str> {
 
 /// What happened in the game's feed between the last read and `read_hour`. The table has one row.
 @derive(Eq, record.rows.Row)
-@record.rows.Row(key_bits: 0, check: record.tables.domains.events.check_event_feed_history)
+@record.rows.Row(key_bits: 0, check: record.tables.domains.events.check_event_feed_history, check_taken: record.tables.domains.events.check_event_feed_history)
 pub struct EventFeedHistoryRow {
     pub generation: u64
     pub read_hour: i32

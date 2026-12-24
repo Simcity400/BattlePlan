@@ -112,3 +112,26 @@ test "a last value may be missing" {
     let kept: Unwritten<u64> = Unwritten { value: .Some(5) }
     assert written(kept)?.is_empty()
 }
+
+test "a row is put together from the planes of its columns" {
+    let number = record.file.Plane.with_capacity(.Number, 2)
+    number.clear(0, .Absent, 0)
+    number.step_number(1, -7)
+    let text = record.file.Plane.with_capacity(.Bytes, 2)
+    let put = try text.put_bytes(1, b"ab")
+    assert put is .Ok(_)
+    let cells = Cells.new()
+    for row in [1u64, 0, 9] {
+        cells.push_from(number, row)
+        cells.push_from(text, row)
+    }
+    assert cells.states == [record.file.State.Value, .Value, .Absent, .Absent, .Absent, .Absent]
+    assert cells.numbers == [-7i64, 0, 0, 0, 0, 0] && cells.ends == [0u64, 2, 2, 2, 2, 2] && cells.heap.view_of() == b"ab"
+}
+
+test "a value that must be there is named when it isn't" {
+    let known: Recorded<i64> = .Value(3)
+    let lost: Recorded<i64> = .NotRecorded
+    assert known.require("planes")? == 3
+    assert (try lost.require("planes")) is .Err(record.Invalid { why }) && why == "planes not recorded"
+}

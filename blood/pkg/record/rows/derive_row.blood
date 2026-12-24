@@ -164,6 +164,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         checks.push(quote { if $mask & $all == $all { $rule($row)? } })
     }
     if std.meta.attr_fn(head, "check_read")? is .Some(rule) { checks.push(quote { $rule($row, $mask)? }) }
+    let taken: Vec<std.meta.Expr> = []
+    if std.meta.attr_fn(head, "check_taken")? is .Some(rule) { taken.push(quote { $rule($row)? }) }
     let settles: Vec<std.meta.Expr> = []
     if std.meta.attr_fn(head, "settle")? is .Some(rule) { settles.push(quote { $rule(mut $row) }) }
     let bits = plan.key_bits
@@ -175,6 +177,7 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         std.meta.ImplFn { name: "blank", overflow: .Default, body: blank },
         std.meta.ImplFn { name: "check", overflow: .Default, body: quote { ..$whole; } },
         std.meta.ImplFn { name: "check_read", overflow: .Default, body: quote { ..$checks; } },
+        std.meta.ImplFn { name: "check_taken", overflow: .Default, body: quote { ..$taken; } },
         std.meta.ImplFn { name: "settle", overflow: .Default, body: quote { ..$settles; } },
         std.meta.ImplFn { name: "differing", overflow: .Default, body: differing },
         std.meta.ImplFn { name: "has_steps", overflow: .Default, body: has_steps },

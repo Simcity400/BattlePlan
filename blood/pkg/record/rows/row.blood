@@ -5,6 +5,8 @@ namespace record.rows
 /// - `key_bits`, 0 for a table of one row.
 /// - `check: rule`, a rule beyond the field types, asked when every column was read. `check_read: rule` is asked always
 ///   and hears which columns were read, a bit for each.
+/// - `check_taken: rule`, asked as soon as the bytes of a row were read, whole or as a change. Other rows are refused only
+///   when they are checked or written, as in the Rust app.
 /// - `settle: rule`, which puts a row right after it was read.
 /// - `key: rule` and `blank: rule`, for a key that is not made of places. `blank` gives the row of a key with every
 ///   column blank.
@@ -39,6 +41,7 @@ pub trait Row {
     fn check(row: Self) fails { record.Invalid }
     /// Every key field fits its place, and the rules hold that the columns of `read` can be asked for.
     fn check_read(row: Self, read: u64) fails { record.Invalid }
+    fn check_taken(row: Self) fails { record.Invalid }
     fn settle(mut row: Self)
     /// One bit per column that differs.
     fn differing(row: Self, old: Self) -> u64
