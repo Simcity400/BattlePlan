@@ -85,6 +85,14 @@ approved = false
 reason = "A flag that is asked for in two spellings has one cell, and is told in capitals. The Rust app loads it once for each spelling."
 
 [[allowed]]
+part = "far"
+approved = false
+reason = """
+An icon that was pushed more than 32,768 pixels out of the picture and comes back lies up to 1/64 of a pixel elsewhere (ten sprites of one
+made-up scene, at most 0.002 of a pixel). The Rust app adds each step to the place it has, which loses its last bits out there; ours adds
+the whole way to the place where the sprite was painted. compare.py takes it only for a sprite that was out there before."""
+
+[[allowed]]
 part = "unreadable"
 approved = false
 reason = """

@@ -73,8 +73,8 @@ def apply(tree):
     for folder in (SPRITES, SHADE):
         (blood / folder / "broken.blood").write_text(f'''namespace {"map.gui.sprites" if folder == SPRITES else "shade"}
 
-{'pub ' if folder == SHADE else ''}const SWITCH: str = "{MARK.decode()}@"
-fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}SWITCH.byte(std.u64.black_box({len(MARK)})).black_box() == which }}
+{'pub ' if folder == SHADE else ''}const WHICH_IS_WRONG: str = "{MARK.decode()}@"
+fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}WHICH_IS_WRONG.byte(std.u64.black_box({len(MARK)})).black_box() == which }}
 ''', encoding="utf-8", newline="\n")
     print(f"{len(WRONG)} wrong values are in")
 
