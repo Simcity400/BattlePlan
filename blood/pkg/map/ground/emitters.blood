@@ -14,8 +14,9 @@ struct Emitter {
     /// Which of an entity's systems it belongs to, and when that begins.
     actor: u32 = 0
     delay: f32 = 0.0f32
-    /// The place of its picture, once the pictures are gathered.
+    /// The places of its picture and its technique, once all are gathered.
     page: u32 = 0
+    technique: u32 = 0
     radius: Parameter
     sphere_pitch: Parameter
     sphere_yaw: Parameter

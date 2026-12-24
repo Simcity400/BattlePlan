@@ -44,8 +44,6 @@ priv fn turned_into(basis: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 
 /// One emitter of a system that runs.
 struct Simulation {
-    /// Made for an hour that is not shown yet; the first picture then only sets its clock.
-    prepared: bool = false
     emitting: bool = true
     anchor: [f32; 3]
     first_seed: u64
@@ -86,7 +84,7 @@ priv fn Simulation.draw_values(mut sim: Simulation, emitter: Emitter, curves: [C
 }
 
 /// Begins the emitters whose time has come. When the first of a system does, it draws the numbers for the others too, and the noise.
-priv fn begin_due(mut sims: [Simulation], system: ParticleSystem, first: u64, target: f32, mut noise: Vec<Noise>) {
+priv fn begin_due(mut sims: Vec<Simulation>, system: ParticleSystem, target: f32, mut noise: Vec<Noise>) {
     let leader: Option<u64> = .None
     let any = false
     for at in 0..sims.len() {
@@ -94,7 +92,7 @@ priv fn begin_due(mut sims: [Simulation], system: ParticleSystem, first: u64, ta
         any = true
     }
     if !any { return }
-    for at in 0..sims.len() { if leader is .None && system.emitters[first + at].leads { leader = .Some(at) } }
+    for at in 0..sims.len() { if leader is .None && system.emitters[at].leads { leader = .Some(at) } }
     if leader is .Some(at) && !sims[at].is_due(target) { leader = .None }
     let stream: u64 = if leader is .Some(at) { sims[at].seed } else { 0 }
     for at in 0..sims.len() {
@@ -102,12 +100,12 @@ priv fn begin_due(mut sims: [Simulation], system: ParticleSystem, first: u64, ta
         sims[at].fresh = false
         sims[at].begins = .None
         let own = if leader is .Some(_) { stream } else { sims[at].seed }
-        sims[at].draw_values(system.emitters[first + at], system.curves, mut own)
+        sims[at].draw_values(system.emitters[at], system.curves, mut own)
         if leader is .Some(_) { stream = own } else { sims[at].seed = own }
     }
     let .Some(at) = leader else { return }
     noise.clear()
-    for division in system.emitters[first + at].noise_divisions { noise.push(Noise.new(mut stream, division)) }
+    for division in system.emitters[at].noise_divisions { noise.push(Noise.new(mut stream, division)) }
     sims[at].seed = stream
 }
 
@@ -225,42 +223,40 @@ priv fn Simulation.move_all(mut sim: Simulation, emitter: Emitter, curves: [Curv
     sim.applied = applied
 }
 
-/// Takes the emitters of one system on to `time`. They stand behind one another in `sims`, and `first` is the place of the first of
-/// them in the system. `rate` slows the weather down for a camera far away.
-fn advance_system(mut sims: [Simulation], system: ParticleSystem, first: u64, spaces: [Space], time: f32, rate: f32) needs { sys.maths.C } {
+/// Takes the emitters of one system on to `time`. `rate` slows the weather down for a camera far away.
+fn advance_system(mut sims: Vec<Simulation>, system: ParticleSystem, spaces: [Space], time: f32, rate: f32) needs { sys.maths.C } {
     if sims.len() == 0 { return }
     let target = time.max(0.0f32)
-    let (prepared, delta) = (sims[0].prepared, target - sims[0].time)
-    let anew = !prepared && rate != 0.0f32 && delta < 0.0f32
-    if anew { for at in 0..sims.len() { sims[at] = Simulation.cold(system.emitters[first + at], sims[at].first_seed, sims[at].anchor, time) } }
+    let delta = target - sims[0].time
+    let anew = rate != 0.0f32 && delta < 0.0f32
+    if anew { for at in 0..sims.len() { sims[at] = Simulation.cold(system.emitters[at], sims[at].first_seed, sims[at].anchor, time) } }
     let leader: Option<u64> = .None
-    for at in 0..sims.len() { if leader is .None && system.emitters[first + at].leads { leader = .Some(at) } }
+    for at in 0..sims.len() { if leader is .None && system.emitters[at].leads { leader = .Some(at) } }
     let noise: Vec<Noise> = if leader is .Some(at) { std.mem.take(mut sims[at].noise) } else { [] }
-    begin_due(mut sims, system, first, target, mut noise)
-    if !(anew || prepared || rate == 0.0f32) {
+    begin_due(mut sims, system, target, mut noise)
+    if !(anew || rate == 0.0f32) {
         let left: f64 = if delta > 10.0f32 { 0.0 } else { delta.to_f64() / rate.to_f64() }
         let longest = 0.1f32.max((left.abs() * 0.25).to_f32()).to_f64()
         while left > 0.0 {
             let dt = left.min(longest)
-            for at in 0..sims.len() { sims[at].step(system.emitters[first + at], system.curves, dt.to_f32() * rate, spaces[at], mut noise) }
+            for at in 0..sims.len() { sims[at].step(system.emitters[at], system.curves, dt.to_f32() * rate, spaces[at], mut noise) }
             left -= dt
         }
     }
     if leader is .Some(at) { sims[at].noise = noise }
     for at in 0..sims.len() {
         sims[at].time = target
-        sims[at].prepared = false
     }
 }
 
 /// The same for a system that hangs on something: it stops bringing forth at `end`, and what is there lives on.
-fn advance_hanging(mut sims: [Simulation], system: ParticleSystem, spaces: [Space], age: f32, end: Option<f32>) needs { sys.maths.C } {
+fn advance_hanging(mut sims: Vec<Simulation>, system: ParticleSystem, spaces: [Space], age: f32, end: Option<f32>) needs { sys.maths.C } {
     if sims.len() == 0 { return }
     if end is .Some(stops) {
-        if sims[0].time < stops { advance_system(mut sims, system, 0, spaces, stops.min(age), 1.0f32) }
+        if sims[0].time < stops { advance_system(mut sims, system, spaces, stops.min(age), 1.0f32) }
         for at in 0..sims.len() { sims[at].emitting = age < stops }
     }
-    advance_system(mut sims, system, 0, spaces, age, 1.0f32)
+    advance_system(mut sims, system, spaces, age, 1.0f32)
 }
 
 priv const GAPS: [u64; 6] = [1, 4, 1, 16, 1, 64]

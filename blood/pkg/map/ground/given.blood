@@ -165,6 +165,8 @@ pub struct Constants {
     buffer: Growing = Growing { label: "constants of a picture", usage: wgpu.BufferUsage.UNIFORM }
     /// Where the frame constants of the first copy stand. Those of the next copies follow, each `FRAME_STEP` bytes further.
     pub frames: u32 = 0
+    /// The same for what stands on the ground or hangs over it: one for each camera of `map.base.views`.
+    pub actors: u32 = 0
     /// Where the four numbers of the light grid stand.
     pub light_grid: u32 = 0
     /// Where the block stands that the land borders leave behind for rivers, trees and water, and how many bytes of it are known: 16
@@ -193,6 +195,9 @@ pub fn Constants.add_floats(mut constants: Constants, block: [f32]) -> u32 {
     while constants.words.len() % STEP_WORDS != 0 { constants.words.push(0) }
     (at * 4).to_u32()
 }
+
+/// Where the frame constants stand for things seen by the camera `view_` of `map.base.views`.
+pub fn Constants.actor_frame(constants: Constants, view_: u32) -> u32 { constants.actors + view_ * FRAME_STEP }
 
 /// Where the frame constants of a copy stand.
 pub fn Constants.frame(constants: Constants, copy: u32) -> u32 { constants.frames + copy * FRAME_STEP }

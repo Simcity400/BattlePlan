@@ -1,0 +1,202 @@
+/// Lights that hang on figures and buildings, and where on the ground they shine.
+namespace map.ground
+
+/// A light as it shines now.
+@derive(Copy, Eq)
+pub struct Light {
+    pub position: [f32; 3]
+    pub radius: f32
+    pub color: [f32; 3]
+    pub intensity: f32
+    pub falloff: f32
+}
+
+/// A value of a light, with the curve it follows while it ages.
+@derive(Copy)
+priv struct LightValue {
+    base: f32
+    curve: u32 = NO_CURVE
+}
+
+priv struct LightKind {
+    name: str
+    color: [LightValue; 3]
+    position: [LightValue; 3]
+    intensity: LightValue
+    radius: LightValue
+    falloff: LightValue
+    curves: Vec<Curve>
+}
+
+/// The lights that the game's files describe.
+struct LightKinds { own: Vec<LightKind> = [] }
+
+priv fn LightValue.read(items: [content.parser.Item], key: str, otherwise: f32, curves: Curves) -> LightValue {
+    let tokens = tokens_of(items, key)
+    let parts = std.text.split(if tokens.is_empty() { "" } else { tokens[0] }, ",")
+    let out = LightValue { base: parsed(parts[0]) ?? otherwise }
+    if parts.len() < 2 { return out }
+    let name: Option<str> = .Some(parts[1].clone())
+    if parts[1].is_empty() {
+        // The name may stand behind the comma as a word of its own.
+        name = .None
+        if std.slice.find_index(items, { item => item.has_key(std.bytes.of_str(key)) }) is .Some(at) && at + 1 < items.len() && items[at + 1].key is .None { name = items[at + 1].value.scalar_str() }
+    }
+    if name is .Some(own) { out.curve = curves.place(own) }
+    out
+}
+
+fn LightKinds.read(roster: content.map.mesh.descriptors.Roster, mut withheld: Vec<str>) -> LightKinds {
+    let out = LightKinds {}
+    roster.lights.for_each { _, items =>
+        let read = try light_of(items)
+        match move read {
+            .Ok(own) => out.put(move own)
+            .Err(failure) => withheld.push("entity light ${game.text.quoted(text_of(items, "name"))}: ${failure.why}")
+        }
+    }
+    out
+}
+
+priv fn LightKinds.put(mut kinds: LightKinds, move own: LightKind) {
+    if kinds.own.find_index({ other => other.name == own.name }) is .Some(at) { kinds.own[at] = own } else { kinds.own.push(own) }
+}
+
+priv fn light_of(items: [content.parser.Item]) -> LightKind fails { content.Failure } {
+    let curves = Curves {}
+    for item in items { if item.has_key("animation") { if item.value.items() is .Some(own) { curves.put(text_of(own, "name"), Curve.read(own)?) } } }
+    let (color, position) = (block_of(items, "color"), block_of(items, "position"))
+    LightKind {
+        name: text_of(items, "name")
+        color: [LightValue.read(color, "r", 1.0f32, curves), LightValue.read(color, "g", 1.0f32, curves), LightValue.read(color, "b", 1.0f32, curves)]
+        position: [LightValue.read(position, "x", 0.0f32, curves), LightValue.read(position, "y", 0.0f32, curves), LightValue.read(position, "z", 0.0f32, curves)]
+        intensity: LightValue.read(items, "intensity", 1.0f32, curves), radius: LightValue.read(items, "radius", 1.0f32, curves), falloff: LightValue.read(items, "falloff", 1.0f32, curves), curves: curves.own
+    }
+}
+
+priv fn LightKind.at(kind: LightKind, value: LightValue, age: f32) -> f32 { if value.curve == NO_CURVE { value.base } else { kind.curves[value.curve.to_u64()].apply(value.base, age) } }
+
+/// The light at an age, or none while it is dark.
+fn LightKinds.shine(kinds: LightKinds, light: u32, transform: content.map.mesh.Transform, age: f32) -> Option<Light> {
+    let kind: view LightKind = kinds.own[light.to_u64()]
+    let intensity = kind.at(kind.intensity, age)
+    if intensity <= 0.0f32 { return .None }
+    .Some(Light {
+        position: transform.transform_point([kind.at(kind.position[0], age), kind.at(kind.position[1], age), kind.at(kind.position[2], age)])
+        color: [kind.at(kind.color[0], age), kind.at(kind.color[1], age), kind.at(kind.color[2], age)], intensity, radius: kind.at(kind.radius, age), falloff: kind.at(kind.falloff, age)
+    })
+}
+
+priv const LIGHT_CELL: f32 = 8.0f32
+priv const MOST_LIGHTS: u64 = 64
+priv const NOBODY: u32 = 0xffff_ffff
+
+/// Which lights shine in which cells of eight by eight pixels, 64 cells each way before the camera: at most four in a cell and 64 in all.
+pub struct LightTiles {
+    pub places: map.base.CardPicture
+    pub data: map.base.CardPicture
+    /// The west and south end of the cells, and the cells in a pixel.
+    pub grid: [f32; 4] = [0.0f32, 0.0f32, 0.125f32, 0.125f32]
+    /// How many lights got a place.
+    pub count: u64 = 0
+    /// Goes up when the pictures change: for `GroundView.sea_bed_stands`.
+    pub version: u64 = 0
+    origin: [i32; 2] = [0, 0]
+    lights: Vec<Light> = []
+    is_laid: bool = false
+    cells: Vec<u32>
+    numbers: Vec<u32>
+    /// What stands on the card.
+    cells_held: Vec<u32> = []
+    numbers_held: Vec<u32> = []
+}
+
+pub fn LightTiles.open(card: wgpu.Card) -> LightTiles needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let places = plain_picture(card, "LightIndexMap", [64, 64], .Rgba8Unorm)?
+    let data = plain_picture(card, "LightDataMap", [128, 1], .Rgba32Float) catch { wgpu.CardFault { why, lost } => {
+        places.release()
+        fail wgpu.CardFault { why, lost }
+    } }
+    LightTiles { places, data, cells: Vec.filled(4096, NOBODY), numbers: Vec.filled(512, 0u32) }
+}
+
+priv fn plain_picture(card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let extent = wgpu.Extent { width: size[0], height: size[1] }
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: extent, format, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format })?
+    map.base.CardPicture { texture, view_, size: extent, mips: 1, format }
+}
+
+pub fn LightTiles.release(tiles: LightTiles) needs { wgpu.Gpu } {
+    tiles.places.release()
+    tiles.data.release()
+}
+
+/// What was prepared last never reached the card.
+pub fn LightTiles.lost(mut tiles: LightTiles) {
+    tiles.cells_held.clear()
+    tiles.numbers_held.clear()
+}
+
+/// Spreads the lights over the cells before the camera. With the same lights and cells as before it does nothing.
+pub fn LightTiles.lay(mut tiles: LightTiles, camera: map.base.Camera, lights: [Light], mut writes: Writes) needs { sys.maths.C } {
+    let eye = camera.eye()
+    let look = camera.look_direction()
+    tiles.lay_from([first_cell(eye[0], look[0], camera.map.width), first_cell(eye[2], look[2], camera.map.height)], lights)
+    if tiles.cells != tiles.cells_held {
+        writes.put_texels(tiles.places.texture, [64, 64], tiles.cells)
+        tiles.cells_held.clear()
+        append(mut tiles.cells_held, tiles.cells)
+        tiles.version += 1
+    }
+    if tiles.numbers != tiles.numbers_held {
+        writes.put_texels(tiles.data.texture, [128, 1], tiles.numbers)
+        tiles.numbers_held.clear()
+        append(mut tiles.numbers_held, tiles.numbers)
+        tiles.version += 1
+    }
+}
+
+priv fn first_cell(eye: f32, look: f32, size: u32) -> i32 {
+    let ahead = ((eye + look * 256.0f32) / LIGHT_CELL).to_i32().saturating_sub(32)
+    std.num.min(std.num.max(ahead, 0), (size.to_f32() * 0.125f32).ceil().to_i32() - 64)
+}
+
+fn LightTiles.lay_from(mut tiles: LightTiles, origin: [i32; 2], lights: [Light]) {
+    if tiles.is_laid && tiles.origin == origin && std.slice.eq(tiles.lights, lights) { return }
+    tiles.is_laid = true
+    tiles.origin = origin
+    tiles.lights.clear()
+    for light in lights { tiles.lights.push(light) }
+    tiles.grid = [origin[0].to_f32() * LIGHT_CELL, origin[1].to_f32() * LIGHT_CELL, 0.125f32, 0.125f32]
+    for at in 0..tiles.cells.len() { tiles.cells[at] = NOBODY }
+    tiles.count = 0
+    for light in lights {
+        let (x, z, r) = (light.position[0], light.position[2], light.radius)
+        let start: [i32; 2] = [((x - r) / LIGHT_CELL).to_i32(), ((z - r) / LIGHT_CELL).to_i32()]
+        let end: [i32; 2] = [1i32.saturating_sub(((x + r) * -0.125f32).to_i32()), 1i32.saturating_sub(((z + r) * -0.125f32).to_i32())]
+        let admitted = false
+        for row in std.num.max(start[1], origin[1])..std.num.min(end[1], origin[1] + 64) {
+            for column in std.num.max(start[0], origin[0])..std.num.min(end[0], origin[0] + 64) {
+                let at = ((row - origin[1]) * 64 + column - origin[0]).to_u64()
+                let cell = tiles.cells[at]
+                if cell >> 24 != 255 { continue }
+                let dx = column.to_f32() * LIGHT_CELL + 4.0f32 - x
+                let dz = row.to_f32() * LIGHT_CELL + 4.0f32 - z
+                if (dx * dx + dz * dz).sqrt() - 32.0f32.sqrt() <= r {
+                    let place: u32 = 0
+                    while cell >> place & 255 != 255 { place += 8 }
+                    tiles.cells[at] = cell & ~(255u32 << place) | tiles.count.to_u32() << place
+                    admitted = true
+                }
+            }
+        }
+        if !admitted { continue }
+        let first = tiles.count * 8
+        let own: [f32; 8] = [x, light.position[1], z, r, light.color[0] * light.intensity, light.color[1] * light.intensity, light.color[2] * light.intensity, light.falloff]
+        for at in 0..8 { tiles.numbers[first + at] = own[at].to_bits() }
+        tiles.count += 1
+        if tiles.count == MOST_LIGHTS { break }
+    }
+}

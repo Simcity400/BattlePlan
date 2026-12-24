@@ -1,0 +1,351 @@
+/// Particles as a view draws them, over everything else of the scene but arrows, names and the sky.
+namespace map.ground
+
+/// The vertices of a trail: two for each particle, one to either side of the way it goes.
+priv const TRAIL_WORDS: u64 = 7
+
+/// Packets that are one draw.
+@derive(Copy, Eq)
+priv struct ParticleDraw {
+    technique: u32
+    /// Which of the technique's sets of pictures.
+    set: u32
+    first_view: u32
+    scale_block: u32
+    object_block: u32
+    /// The first particle or, for a trail, vertex, and how many there are.
+    first: u32
+    count: u32
+    trail: bool
+}
+
+pub struct WeatherView {
+    /// By place of `Weather.techniques`, once it was needed: its pass, or why there is none.
+    made: Vec<Option<Result<Tied, str>>> = []
+    reads_time: Vec<bool> = []
+    /// By technique the pages that its sets of pictures hold.
+    pages: Vec<Vec<u32>> = []
+    draws: Vec<ParticleDraw> = []
+    /// Trails are laid out for each camera, as they turn towards it.
+    trails: Vec<Vec<ParticleDraw>> = []
+    projection_block: u32 = 0
+    particles: Growing = Growing { label: "particles", usage: wgpu.BufferUsage.VERTEX }
+    vertices: Growing = Growing { label: "particle trails", usage: wgpu.BufferUsage.VERTEX }
+    words: Vec<u32> = []
+}
+
+/// Opens the particles of a view. With `all` every technique's pipeline is made now, so that no storm waits for one; else each is made
+/// when it is drawn first.
+pub fn WeatherView.open(weather: Weather, relief: map.world.Relief, opening: Opening, all: bool) -> WeatherView needs { map.world.Loading } {
+    let view_ = WeatherView {}
+    for at in 0..weather.techniques.len() {
+        view_.made.push(.None)
+        view_.reads_time.push(true)
+        view_.pages.push([])
+        if all { view_.make(weather, relief, opening, at) }
+    }
+    view_
+}
+
+priv fn WeatherView.make(mut view_: WeatherView, weather: Weather, relief: map.world.Relief, opening: Opening, at: u64) needs { map.world.Loading } {
+    let made = try opening.shaders.with_fall_back(weather.effect, opening.basis.layers()) { effect => try made_particles(relief, opening, effect, weather.techniques[at].0, weather.techniques[at].1) }
+    match move made {
+        .Ok(own) => {
+            view_.reads_time[at] = own.1
+            view_.made[at] = .Some(.Ok(own.0))
+        }
+        .Err(fault) => view_.made[at] = .Some(.Err("Map shader particles: 1 refused pass: ${fault.why}"))
+    }
+}
+
+pub fn WeatherView.release(mut view_: WeatherView) needs { wgpu.Gpu } {
+    for at in 0..view_.made.len() {
+        let own = std.mem.replace(mut view_.made[at], .None)
+        if move own is .Some(.Ok(tied)) {
+            let held = tied
+            held.release()
+        }
+    }
+    view_.particles.release()
+    view_.vertices.release()
+}
+
+/// Which picture stands at each register: the page, what every figure on the map samples, and nothing behind.
+priv const PARTICLE_PICTURES: [Shown; 16] = [
+    .Own(0), .Nothing, .Nothing, .Nothing, .SnowMud, .Fog, .Paint(.FogNoise), .Paint(.Reflection)
+    .LightPlaces, .LightData, .First, .Second, .Stripes, .Paint(.WaterSpecular), .Nothing, .Nothing
+]
+priv const PARTICLE_FILLED: u32 = 0x3ff1
+
+/// The samplers that the game sets once for everything that stands on the map, whatever a shader file says.
+priv fn map_sampler(register: u32) -> shade.SamplerFact {
+    let filter: content.gui.pdxshader.program.Filter = if register is 8 | 9 { .Point } else { .Linear }
+    let address: content.gui.pdxshader.Address = if register == 5 || register >= 8 && register <= 11 { .Clamp } else { .Wrap }
+    shade.SamplerFact { binding: pixel_slot(register), sampler: content.gui.pdxshader.program.Sampler {
+        name: "map callback slot$register", index: register, cube: register == 7, mag: filter, min: filter, mip: filter, u: address, v: address, w: .Wrap, lod_bias: 0.0f32, min_lod: 0, max_lod: 1024
+    } }
+}
+
+/// The pass of a technique, and whether it reads the time of what it draws.
+priv fn made_particles(relief: map.world.Relief, opening: Opening, effect: shade.Effect, name: str, trail: bool) -> (Tied, bool) needs { map.world.Loading } fails { shade.ShaderFault } {
+    let (compiled, state) = technique_of(opening, effect, name)?
+    let samplers: Vec<shade.SamplerFact> = [own.clone() for own in state.samplers if own.binding == pixel_slot(0)]
+    for register in 4u32..14 { samplers.push(map_sampler(register)) }
+    state.samplers = samplers
+    let place = effect.place(name) ?? 0
+    let raster = effect.program.rasterizer(effect.program.techniques[place])
+    let (front_face, cull) = shade.faces_of(raster)
+    // Particles are hidden by what stands before them and hide nothing themselves.
+    let tests = content.gui.pdxshader.DepthStencilState { depth_write_mask: 0, ..content.gui.pdxshader.DepthStencilState.new() }
+    let ask = shade.PassAsk {
+        streams: if trail { trail_streams(compiled.vertex.facts.inputs)? } else { particle_streams(compiled.vertex.facts.inputs)? }, topology: if trail { .TriangleStrip } else { .TriangleList }
+        front_face, cull, depth: .Some(shade.depth_of(tests, raster, DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [target_of(state, SCENE_FORMAT)]
+    }
+    let blocks = [
+        Known { register: 0, held: FRAME_BYTES, ranges: FRAME_KNOWN }, Known { register: 1, held: 64, ranges: [] }
+        Known { register: 2, held: 16, ranges: [shade.ByteRange { start: 0, end: 8 }] }, Known { register: 3, held: 96, ranges: [shade.ByteRange { start: 0, end: 84 }] }
+    ]
+    let tied = new_tied(opening, compiled, state, ask, PARTICLE_FILLED, cubes_in(PARTICLE_PICTURES, relief), blocks, formats_of(PARTICLE_PICTURES, relief, []))?
+    for block in compiled.pixel.facts.blocks { if block.binding == pixel_slot(3) { fail shade.ShaderFault { why: "native pixel constant buffer b3 has not been bound" } } }
+    let reads_time = false
+    for at in 80u32..84 { if reads_byte(compiled, .Vertex, vertex_slot(3), at) { reads_time = true } }
+    (tied, reads_time)
+}
+
+priv fn particle_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStream> fails { shade.ShaderFault } {
+    let out: Vec<wgpu.VertexStream> = [wgpu.VertexStream { stride: 8, attributes: [] }, wgpu.VertexStream { stride: INSTANCE_WORDS * 4, step: .Instance, attributes: [] }]
+    for input in inputs {
+        let place: Option<(u64, u64, wgpu.VertexFormat, shade.NumberKind, u32)> = match input.semantic {
+            "TEXCOORD" | "TEXCOORD0" => .Some((0, 0, .Float32x2, .Real, 2))
+            "TEXCOORD1" => .Some((1, 0, .Float32x4, .Real, 4))
+            "TEXCOORD2" => .Some((1, 16, .Float32x3, .Real, 3))
+            "TEXCOORD3" => .Some((1, 28, .Uint8x4, .Unsigned, 4))
+            "COLOR" | "COLOR0" => .Some((1, 32, .Unorm8x4, .Real, 4))
+            _ => .None
+        }
+        let .Some((stream, offset, format, kind, most)) = place else { fail shade.ShaderFault { why: "simple particle declaration cannot supply ${told_input(input)}" } }
+        if input.kind != kind || input.components > most { fail shade.ShaderFault { why: "simple particle declaration cannot supply ${told_input(input)}" } }
+        out[stream].attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    out
+}
+
+priv fn trail_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStream> fails { shade.ShaderFault } {
+    let out: Vec<wgpu.VertexStream> = [wgpu.VertexStream { stride: TRAIL_WORDS * 4, attributes: [] }]
+    for input in inputs {
+        let place: Option<(u64, wgpu.VertexFormat, shade.NumberKind, u32)> = match input.semantic {
+            "POSITION" | "POSITION0" => .Some((0, .Float32x3, .Real, 3))
+            "TEXCOORD" | "TEXCOORD0" => .Some((12, .Float32x2, .Real, 2))
+            "TEXCOORD1" => .Some((20, .Uint8x4, .Unsigned, 4))
+            "COLOR" | "COLOR0" => .Some((24, .Unorm8x4, .Real, 4))
+            _ => .None
+        }
+        let .Some((offset, format, kind, most)) = place else { fail shade.ShaderFault { why: "trail declaration cannot supply ${told_input(input)}" } }
+        if input.kind != kind || input.components > most { fail shade.ShaderFault { why: "trail declaration cannot supply ${told_input(input)}" } }
+        out[0].attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    out
+}
+
+/// Lays out what `WeatherShown.advance` left to draw, and adds its blocks to the constants. Call it before `Constants.settle`. The draws
+/// change from picture to picture, so commands finished ahead only fit while there is nothing to draw: it answers whether there is.
+pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weather: Weather, relief: map.world.Relief, opening: Opening, camera: map.base.Camera, size: [u32; 2], mut constants: Constants, mut writes: Writes) -> bool needs { map.world.Loading } fails { wgpu.CardFault } {
+    view_.draws.clear()
+    for own in mut view_.trails { own.clear() }
+    if shown.packets.is_empty() { return false }
+    let projection = camera.projection(size)
+    let block: [f32; 16] = [0.0f32; 16]
+    for at in 0..16 { block[at] = projection[at / 4][at % 4] }
+    view_.projection_block = constants.add_floats(block)
+    view_.words.clear()
+    let any_trail = false
+    let held: Option<Packet> = .None
+    for at in 0..shown.packets.len() {
+        let packet = shown.packets[at]
+        let technique = packet.technique.to_u64()
+        if view_.made[technique] is .None { view_.make(weather, relief, opening, technique) }
+        if view_.refusal_of(technique) is .Some(why) {
+            let _ = shown.refusals.insert(why)
+            continue
+        }
+        let set = view_.set_of(technique, packet.page)
+        constants.keep_behind(view_.widest_of(technique))
+        if packet.trail {
+            any_trail = true
+            held = .None
+            continue
+        }
+        let first = (packet.first / INSTANCE_WORDS).to_u32()
+        // Packets behind one another with equal numbers are one draw.
+        if held is .Some(before) && before.technique == packet.technique && before.page == packet.page && before.first_view == packet.first_view && before.world == packet.world && before.scale == packet.scale && before.tiles == packet.tiles && (!view_.reads_time[technique] || before.time.to_bits() == packet.time.to_bits()) && before.first + before.count.to_u64() * INSTANCE_WORDS == packet.first {
+            let last = view_.draws.len() - 1
+            view_.draws[last].count += packet.count
+            held = .Some(Packet { count: before.count + packet.count, first: before.first, ..packet })
+            continue
+        }
+        held = .Some(packet)
+        let (scale_block, object_block) = put_blocks(mut constants, packet)
+        view_.draws.push(ParticleDraw { technique: packet.technique, set, first_view: packet.first_view, scale_block, object_block, first, count: packet.count, trail: false })
+    }
+    if any_trail { view_.lay_trails(mut shown, camera, mut constants) }
+    let _ = view_.particles.fit(opening.card, std.num.max(shown.instances.len() * 4, 4), 65536)?
+    writes.put(view_.particles.buffer(), 0, shown.instances)
+    let _ = view_.vertices.fit(opening.card, std.num.max(view_.words.len() * 4, 4), 16384)?
+    writes.put(view_.vertices.buffer(), 0, view_.words)
+    true
+}
+
+priv fn put_blocks(mut constants: Constants, packet: Packet) -> (u32, u32) {
+    let scale = constants.add_floats([packet.scale[0], packet.scale[1], 0.0f32, 0.0f32])
+    let object: [f32; 24] = [0.0f32; 24]
+    for at in 0..16 { object[at] = packet.world[at / 4][at % 4] }
+    object[18] = packet.tiles[0].to_f32()
+    object[19] = packet.tiles[1].to_f32()
+    object[20] = packet.time
+    (scale, constants.add_floats(object))
+}
+
+priv fn WeatherView.refusal_of(view_: WeatherView, technique: u64) -> Option<str> { if view_.made[technique] is .Some(.Err(why)) { .Some(why.clone()) } else { .None } }
+priv fn WeatherView.widest_of(view_: WeatherView, technique: u64) -> u64 { if view_.made[technique] is .Some(.Ok(tied)) { tied.widest_block() } else { 0 } }
+
+/// Which set of a technique's pictures holds a page.
+priv fn WeatherView.set_of(mut view_: WeatherView, technique: u64, page: u32) -> u32 {
+    let set = view_.pages[technique].find_index({ own => own == page }) ?? view_.pages[technique].len()
+    if set == view_.pages[technique].len() { view_.pages[technique].push(page) }
+    set.to_u32()
+}
+
+/// Lays out the trails for each camera. They stand between the other draws where their packets do, so the draws of a camera with trails
+/// are listed anew.
+priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, camera: map.base.Camera, mut constants: Constants) {
+    while view_.trails.len() < shown.seen_by.len() { view_.trails.push([]) }
+    for own in 0..shown.seen_by.len() {
+        let eye = shown.seen_by[own].eye()
+        for at in 0..shown.packets.len() {
+            let packet = shown.packets[at]
+            let technique = packet.technique.to_u64()
+            if packet.first_view.to_u64() > own || view_.refusal_of(technique) is .Some(_) { continue }
+            let set = view_.set_of(technique, packet.page)
+            let (first, count) = ((packet.first / INSTANCE_WORDS).to_u32(), packet.count)
+            if packet.trail {
+                first = (view_.words.len() / TRAIL_WORDS).to_u32()
+                let words: [u32] = shown.instances[packet.first..packet.first + packet.count.to_u64() * INSTANCE_WORDS]
+                let whole = put_trail(mut view_.words, words, eye, packet.scale[1], packet.billboard)
+                count = (view_.words.len() / TRAIL_WORDS).to_u32() - first
+                if !whole {
+                    view_.words.truncate(first.to_u64() * TRAIL_WORDS)
+                    let _ = shown.refusals.insert("Map shader particles: a ${packet.technique} trail is not drawn: Map shader particles: 1 refused pass: trail expansion produced non-finite position")
+                    continue
+                }
+                if count == 0 { continue }
+            }
+            let (scale_block, object_block) = put_blocks(mut constants, packet)
+            view_.trails[own].push(ParticleDraw { technique: packet.technique, set, first_view: 0, scale_block, object_block, first, count, trail: packet.trail })
+        }
+    }
+}
+
+priv fn way_of(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    if length != 0.0f32 { [v[0] / length, v[1] / length, v[2] / length] } else { v }
+}
+
+priv fn place_in(words: [u32], particle: u64) -> [f32; 3] { [std.f32.from_bits(words[particle * INSTANCE_WORDS]), std.f32.from_bits(words[particle * INSTANCE_WORDS + 1]), std.f32.from_bits(words[particle * INSTANCE_WORDS + 2])] }
+
+/// Two vertices for each particle of a trail. False when a place is no number.
+fn put_trail(mut out: Vec<u32>, words: [u32], eye: [f32; 3], scale: f32, billboard: bool) -> bool {
+    let count = words.len() / INSTANCE_WORDS
+    if count < 2 { return true }
+    let before: [f32; 3] = [0.0f32; 3]
+    let across: [f32; 3] = [0.0f32; 3]
+    for at in 0..count {
+        // The last one goes the way of the one before.
+        if at + 1 < count {
+            let (start, end) = (place_in(words, at), place_in(words, at + 1))
+            let d: [f32; 3] = [end[0] - start[0], end[1] - start[1], end[2] - start[2]]
+            if billboard {
+                let e: [f32; 3] = [eye[0] - start[0], eye[1] - start[1], eye[2] - start[2]]
+                across = way_of([e[1] * d[2] - e[2] * d[1], e[2] * d[0] - e[0] * d[2], e[0] * d[1] - e[1] * d[0]])
+            } else {
+                let now = way_of([d[1] * 0.0f32 - d[2], d[2] * 0.0f32 - d[0] * 0.0f32, d[0] - d[1] * 0.0f32])
+                across = if at == 0 { now } else { way_of([(before[0] + now[0]) * 0.5f32, (before[1] + now[1]) * 0.5f32, (before[2] + now[2]) * 0.5f32]) }
+                before = now
+            }
+        }
+        let own = place_in(words, at)
+        let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3])
+        for side in 0u64..2 {
+            for axis in 0..3 {
+                let offset = half * across[axis]
+                let place = (if side == 0 { offset + own[axis] } else { own[axis] - offset }) * scale
+                if !place.is_finite() { return false }
+                out.push(place.to_bits())
+            }
+            out.push(at.to_f32().to_bits())
+            out.push(if side == 0 { 1.0f32.to_bits() } else { 0 })
+            out.push(words[at * INSTANCE_WORDS + 7])
+            out.push(words[at * INSTANCE_WORDS + 8])
+        }
+    }
+    true
+}
+
+/// Ties buffers and pictures to the passes that draw something, behind `Constants.settle`.
+pub fn WeatherView.bind(mut view_: WeatherView, weather: Weather, relief: map.world.Relief, passes: shade.Passes, pictures: ViewPictures, constants: Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.draws.is_empty() && std.slice.all(view_.trails, { own => own.is_empty() }) { return }
+    let no_cube = passes.empty_cube(card)?
+    for technique in 0..view_.made.len() {
+        for set in 0..view_.pages[technique].len() {
+            let page = weather.pages[view_.pages[technique][set].to_u64()].view_
+            view_.bind_one(technique, set, views_of(PARTICLE_PICTURES, relief, pictures, Own { pictures: [page, page, page, page, page] }), no_cube, constants.at_card(), card)?
+        }
+    }
+}
+
+priv fn WeatherView.bind_one(mut view_: WeatherView, technique: u64, set: u64, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView, constants: wgpu.Buffer, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // Out of its place, changed, and put back: what `is` binds would only be a copy.
+    let own = std.mem.replace(mut view_.made[technique], .None)
+    match move own {
+        .Some(.Ok(tied)) => {
+            let changed = move tied
+            let first = try changed.bind_constants(card, constants, .None)
+            let second = try changed.bind_pictures(card, set, views, no_cube)
+            view_.made[technique] = .Some(.Ok(changed))
+            let _ = first?
+            let _ = second?
+        }
+        .Some(.Err(why)) => view_.made[technique] = .Some(.Err(why))
+        .None => ()
+    }
+}
+
+/// Draws the particles that a camera of `map.base.views` sees.
+pub fn WeatherView.draw_particles(view_: WeatherView, weather: Weather, constants: Constants, seen_by: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let own = seen_by.to_u64()
+    let has_trails = own < view_.trails.len() && !view_.trails[own].is_empty()
+    let draws: [ParticleDraw] = if has_trails { view_.trails[own] } else { view_.draws }
+    let (technique, set, trail): (u32, u32, Option<bool>) = (std.u32.MAX, std.u32.MAX, .None)
+    for draw in draws {
+        if draw.first_view > seen_by { continue }
+        let .Some(.Ok(tied)) = view_.made[draw.technique.to_u64()] else { continue }
+        if technique != draw.technique {
+            tied.begin(mut pass)
+            technique = draw.technique
+            set = std.u32.MAX
+        }
+        if set != draw.set {
+            tied.set_pictures(mut pass, draw.set.to_u64())
+            set = draw.set
+        }
+        if trail != .Some(draw.trail) {
+            if draw.trail { pass.set_vertex(0, view_.vertices.buffer().whole()) } else {
+                pass.set_vertex(0, weather.quad.whole())
+                pass.set_vertex(1, view_.particles.buffer().whole())
+                pass.set_index(weather.corners.whole(), .Uint16)
+            }
+            trail = .Some(draw.trail)
+        }
+        tied.set_constants(mut pass, [constants.actor_frame(seen_by), view_.projection_block, draw.scale_block, draw.object_block], 0)
+        if draw.trail { pass.draw(draw.count, 1, draw.first, 0) } else { pass.draw_indexed(6, draw.count, 0, 0, draw.first) }
+    }
+}
