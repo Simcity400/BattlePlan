@@ -1,0 +1,53 @@
+/// Logs as tables: which rows a page of a log is asked for, and what a table of them has in common; and tables that compare a few things
+/// side by side.
+namespace views.shared
+
+/// How many rows a page has. The table asks for the next ones when somebody scrolls near its end.
+pub const LOG_ROWS: u32 = 256
+/// The first row to ask for when so many were seen.
+pub fn log_offset(seen: u64) -> u32 { sys.missing() }
+
+/// A choice of `SORT`: `shown`: the column of the table that it sorts, `stored`: the dataset's column, by its place in the descriptor.
+/// `by_country`: by the countries' names.
+pub struct LogSort { pub choice: str, pub shown: str, pub stored: u8, pub descending: bool, pub by_country: bool = false }
+/// A page of a log with what all logs offer: the search, the order, and only rows of these countries. A view adds what is its own:
+///
+///     let ask = log_ask(options, on, SORTS, .Some(LogCountries { column: 1, option: COUNTRY }))
+///     ask.sift.keep.push(facts.kit.Keep { column: 5, words: kinds })
+///     asks.page(.Battles, ask)
+///
+/// The slots of the countries over all of the history come from `Known.tenures`, so the page is asked at once.
+pub fn log_ask(options: Options, on: Known, sorts: [LogSort], countries: Option<LogCountries>) -> facts.kit.PageAsk { sys.missing() }
+/// `column`: the dataset's column with the slots, by its place in the descriptor. `option`: `COUNTRY` or `COUNTRIES`.
+pub struct LogCountries { pub column: u8, pub option: str }
+/// Every slot that a tag ever had, or the one of `GER#1`.
+pub fn slots_ever(tenures: facts.shared.Tenures, tag: str) -> Vec<u32> { sys.missing() }
+
+/// The table of a log before it has columns: the newest first, the order as it was chosen, the gaps.
+pub fn log_table(on: Ground, options: Options, sorts: [LogSort], page: facts.kit.Page) -> widget.table.Builder { sys.missing() }
+/// After the columns are there: which of them can be sorted.
+pub fn log_order(options: Options, sorts: [LogSort], mut table: widget.table.Builder) { sys.missing() }
+/// The end of a log's table. One without rows says whether it is the search, the country or the recording that has none, with the control
+/// that clears it. `none`: "No Battles", `none_of`: "No Battles For ".
+pub fn log_built(on: Ground, options: Options, move table: widget.table.Builder, page: facts.kit.Page, none: str, none_of: str) -> widget.table.Model fails { Fault } { sys.missing() }
+/// Whether the page leaves rows out that the search or a filter does not want.
+pub fn is_narrowed(ask: facts.kit.PageAsk) -> bool { !ask.sift.search.is_empty() || !ask.sift.keep.is_empty() }
+
+// Comparisons: a column for each thing, a row for each figure.
+/// `tag`: the country whose colour it has. `is_present`: whether it is there at this hour.
+pub struct ComparedItem { pub key: str, pub name: value.Value<value.Text>, pub art: Option<value.Art> = .None, pub flag: Option<value.Art> = .None, pub tag: Option<str> = .None, pub country: Option<str> = .None, pub detail: Option<widget.table.Detail> = .None, pub is_present: bool = true }
+/// A figure of the game's designers, with its panel and whether more of it is better.
+pub struct ComparedStat { pub key: str, pub name: value.Value<value.Text>, pub panel: value.Value<value.Text>, pub order: i64, pub higher: Option<bool>, pub is_percent: bool, pub format: Option<value.format.Format> = .None }
+pub fn ComparedStat.shown_format(stat: ComparedStat) -> value.format.Format { sys.missing() }
+/// The figures whose keys begin so, `equipment/` or `division/`, out of `.StatPanels` in question `ask_at`. In their order.
+pub fn compared_stats(on: Ground, ask_at: u64, prefix: str, mut work: Work) -> Vec<ComparedStat> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// `every`: also figures that are 0 for all. `heading`: values with words above them instead of bars.
+pub struct ComparedSheet { pub option: str, pub noun: (str, str), pub choose: str, pub items: Vec<ComparedItem>, pub stats: Vec<ComparedStat>, pub every: bool = false, pub heading: Option<ComparedHeading> = .None }
+pub struct ComparedHeading { pub title: value.Value<value.Text>, pub details: Vec<(str, str, Vec<value.Value<value.Text>>)>, pub note: Option<str> }
+/// `figure`: what an item has of a figure, by their places. The first item is what the others are measured against.
+pub fn comparison(on: Ground, sheet: ComparedSheet, figure: (u64, u64) -> value.Value<value.number.Fixed>) -> widget.table.Model fails { Fault } { sys.missing() }
+/// What a value is above or below another one: nothing when they are equal or one is not known.
+pub fn difference(own: value.Value<value.number.Fixed>, baseline: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> { sys.missing() }
+/// `+12.5`, with a minus of its own.
+pub fn signed(difference: value.number.Fixed, format: value.format.Format) -> Option<str> { sys.missing() }
+pub fn difference_tone(difference: value.number.Fixed, higher: Option<bool>) -> widget.table.Tone { sys.missing() }

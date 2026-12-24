@@ -1,0 +1,61 @@
+/// The names of pictures, as pages keep them and the app finds the picture by. `short` is written where there is none. A sprite of the
+/// interface, a design's picture and a stand-in are made in `facts.kit` (`Art.sprite`, `.equipment_sprite`, `.standing_in`).
+///
+/// Making a name costs a text; none of these looks at a file.
+namespace facts.shared
+
+/// Pictures that stand in for one that the game does not have.
+pub const FALLBACK: str = "GFX_default_fallback_texture"
+pub const IDEA_UNKNOWN: str = "GFX_idea_unknown"
+pub const GOAL_UNKNOWN: str = "GFX_goal_unknown"
+pub const DECISION_UNKNOWN: str = "GFX_decision_unknown"
+pub const EVENT_UNKNOWN: str = "GFX_report_event_PLACEHOLDER"
+
+/// A flag by all names under which the game looks for it, in its order: `flag/1/GER_fascism;GER`.
+pub fn flag(candidates: [str], short: str) -> facts.kit.Art { sys.missing() }
+/// A frame of a sprite that has several.
+pub fn sprite_frame(name: str, frame: u32, short: str) -> facts.kit.Art { sys.missing() }
+/// The picture of a type of equipment, for a country's own where the game has one.
+pub fn equipment_type(archetype: str, tag: Option<str>, short: str) -> facts.kit.Art needs { facts.kit.Content } { sys.missing() }
+/// The picture of a division template. `custom`: the number of the picture that the player chose (`custom_icon`).
+pub fn template_picture(custom: u16, unit: Option<str>, short: str) -> facts.kit.Art { sys.missing() }
+/// The number of a chosen picture out of what the recording has, or nothing for none.
+pub fn custom_icon(recorded: i64) -> Option<u16> { sys.missing() }
+pub fn unit_picture(unit: str, short: str) -> facts.kit.Art { sys.missing() }
+pub fn trait_picture(token: str) -> facts.kit.Art { sys.missing() }
+pub fn portrait(kind: u32, identity: str, short: str) -> facts.kit.Art { sys.missing() }
+/// `ordinal`: which of several resources with the same word it is, from 1 on.
+pub fn resource_picture(token: str, ordinal: u32, short: str) -> facts.kit.Art { sys.missing() }
+/// A picture that stands in a line of text.
+pub fn text_icon(name: str, short: str) -> facts.kit.Art { sys.missing() }
+pub fn asset_picture(asset: facts.rules.IconAsset, short: str) -> facts.kit.Art { sys.missing() }
+/// The same picture with a badge under it, or faded, in thousandths.
+pub fn badge(art: facts.kit.Art) -> facts.kit.Art { sys.missing() }
+pub fn faded(art: facts.kit.Art, permille: u32) -> facts.kit.Art { sys.missing() }
+/// One that is not there, and why, drawn as its stand-in.
+pub fn picture_missing(stand_in: str, short: str, why: str) -> facts.kit.Art { sys.missing() }
+
+/// What a name says, for whoever loads the picture (`campaign.art`).
+@derive(Eq)
+pub enum PictureOf {
+    Flag(Vec<str>)
+    Sprite { name: str, frame: u32 }
+    EquipmentSprite(str)
+    EquipmentPath(str)
+    EquipmentUnresolved(str)
+    Unit(str)
+    Template { custom: u16, unit: Option<str> }
+    Portrait { kind: u32, identity: str }
+    Resource { token: str, ordinal: u32 }
+    TextIcon(str)
+    Badge(str)
+    Faded { permille: u32, handle: str }
+}
+/// Reads a name. A stand-in in front of it is passed over.
+pub fn picture_of(handle: str) -> PictureOf fails { game.Refused } { sys.missing() }
+/// The stand-in that a name begins with, if any, and the rest.
+pub fn split_stand_in(handle: str) -> (Option<str>, str) { sys.missing() }
+/// The sprites to try in place of a picture that cannot be loaded, the best first. None for a flag.
+pub fn placeholders(handle: str) -> Vec<str> { sys.missing() }
+/// Why a picture is not there, for a name that says so.
+pub fn picture_missing_why(handle: str) -> Option<str> { sys.missing() }

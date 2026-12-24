@@ -1,0 +1,31 @@
+/// Factions as all families name them. The datasets about factions are the family wars' (`facts.wars`).
+namespace facts.shared
+
+/// `faction#12`: how every dataset spells a faction.
+pub fn faction_key(faction: u64) -> str { "faction#$faction" }
+pub fn faction_of_key(key: str) -> Option<u64> { sys.missing() }
+
+/// The factions of an hour, with what their names are made from: the name that the game stored, or the template that gives it.
+/// `DeskPart.Factions`; making it is a pass over the table of factions.
+pub struct FactionNames { stored: std.BTreeMap<u64, StoredFaction>, refused: Option<str> }
+struct StoredFaction { name: Vec<u8>, template: Result<Option<str>, str>, colour: Option<facts.kit.Rgb> }
+/// What a faction is called: its stored name, or what its template says, or in part "Faction 12" and why.
+///
+///     names.texts[1].push(.Some(desk.factions().name(faction, desk.words())))
+///
+/// Needs `Words` for templates: they name the countries in them by the words of the game.
+pub fn FactionNames.name(names: FactionNames, faction: u64, words: Words) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+/// The colour that the game or its player gave the faction.
+pub fn FactionNames.colour(names: FactionNames, faction: u64) -> Option<facts.kit.Rgb> { sys.missing() }
+pub fn FactionNames.numbers(names: FactionNames) -> Vec<u64> { sys.missing() }
+/// Why factions cannot be told at this hour.
+pub fn FactionNames.refused(names: FactionNames) -> Option<view str> { sys.missing() }
+
+/// The name out of what a finding or a log kept of a faction, for one that is gone by now. `stored`: the name in bytes. `template`: the
+/// word of the game for its template.
+pub fn faction_name(faction: u64, stored: [u8], template: Result<Option<str>, str>, words: Words) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+
+/// Which faction each country is in, by the country's slot, at the hour of the tables. `reads`: `facts.shared.member_reads()`.
+/// A pass over all members: ask it once an answer.
+pub fn factions_of_slots(tables: facts.kit.Tables) -> Result<std.BTreeMap<u32, u64>, str> { sys.missing() }
+pub fn member_reads() -> Vec<facts.kit.Field> { sys.missing() }

@@ -1,0 +1,73 @@
+/// Countries in answers: their keys, their names, colours and flags, the dataset `world.countries` itself, and who held which slot in all
+/// of the history (`world.holders`).
+namespace facts.shared
+
+/// `GER#1`: the tag and the slot; `#1` while the slot has more than one tag. So are the rows of all tables by country spelled.
+pub fn country_key(holding: facts.kit.Holding, slot: u32) -> str { sys.missing() }
+/// The tag as people read it: `GER`, or `GER#1` while another slot has the same tag.
+pub fn shown_tag(holding: facts.kit.Holding, slot: u32) -> Option<str> { sys.missing() }
+
+/// Where a dataset has the four things that are said of a country, by their places in its texts, paints and arts. Nothing for one that it
+/// does not have.
+@derive(Copy, Eq)
+pub struct CountrySpots { pub name: Option<u64>, pub tag: Option<u64>, pub paint: Option<u64>, pub art: Option<u64> }
+/// Name, colour, flag and tag as the first of their kind, which is how most tables by country begin.
+pub const CountrySpots.FIRST: CountrySpots = CountrySpots { name: .Some(0), tag: .Some(1), paint: .Some(0), art: .Some(0) }
+/// Names the country in a slot for one row, and says in `names.held` how long it is called so. `.None` leaves the spots empty.
+///
+///     let names = facts.kit.Names.with(2, 1, 1, 0)
+///     for row in rows { facts.shared.name_country(desk, slot_of_row, hour, .FIRST, mut names) }
+///
+/// A row whose id is its country's slot is named once for as long as the country keeps its name: in a frame it costs nothing.
+pub fn name_country(desk: Desk, slot: Option<u32>, hour: i32, at: CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } { sys.missing() }
+/// What a country is called and looks like, as `facts.kit.Content` tells it, for a slot that one tag holds. Otherwise why not.
+pub fn country_identity(desk: Desk, slot: u32, hour: i32) -> facts.rules.Identity needs { facts.kit.Content } { sys.missing() }
+
+/// `world.countries`: a row for each slot that somebody holds, in their order. The id is the slot. No figures.
+pub fn countries_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// In a frame: nothing while nobody takes or leaves a slot.
+pub fn countries(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn countries_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// A stretch of hours in which a tag held a slot. `last` is included.
+@derive(Eq)
+pub struct Tenure { pub slot: u32, pub tag: str, pub first: i32, pub last: i32 }
+/// Who held which slot over all of a line of history, by first hour, slot, tag and last hour. The views ask it for what countries were
+/// called at earlier hours, and logs for the slots that a chosen country ever had.
+///
+/// It is made from what was found in each run (`TenureRows`) when a line is opened, not in a frame.
+pub struct Tenures { list: Vec<Tenure>, refused: Option<str> }
+pub fn Tenures.none(why: str) -> Tenures { Tenures { list: [], refused: .Some(why.clone()) } }
+/// The part of a line in one run: its first and last hour there, and what was found in the run.
+pub struct TenureStretch { pub first: i32, pub last: i32, pub rows: view TenureRows }
+/// Puts the runs of a line together. Stretches of a tag that touch become one.
+pub fn Tenures.over(runs: [TenureStretch]) -> Tenures { sys.missing() }
+pub fn Tenures.list(tenures: Tenures) -> [Tenure] from { tenures } { sys.missing() }
+/// Why nothing is known at all.
+pub fn Tenures.refused(tenures: Tenures) -> Option<view str> { sys.missing() }
+/// The slots that a tag held at any hour, in rising order. A lookup.
+pub fn Tenures.slots_of(tenures: Tenures, tag: str) -> Vec<u32> { sys.missing() }
+/// The tags that held a slot at an hour. A lookup.
+pub fn Tenures.held_at(tenures: Tenures, slot: u32, hour: i32) -> Vec<str> { sys.missing() }
+/// Whether the tag held the slot then, or nothing when that is not known.
+pub fn Tenures.holds(tenures: Tenures, slot: u32, tag: str, hour: i32) -> Option<bool> { sys.missing() }
+/// Whether anybody takes or leaves a slot after `after` and up to `through`.
+pub fn Tenures.changes_in(tenures: Tenures, after: i32, through: i32) -> bool { sys.missing() }
+
+/// The finding of a run: each stretch in which a tag held a slot. It becomes a case of `facts.all.Finding` with its body.
+@derive(Eq, record.rows.Value)
+pub struct TenureRows { pub spans: Vec<TenureSpan>, pub tags: Vec<Vec<u8>> }
+/// `tag`: the place in `tags`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct TenureSpan { pub slot: u32, pub tag: u32, pub first: i32, pub last: i32 }
+pub struct TenureSweep { rows: TenureRows }
+pub fn TenureSweep.new() -> TenureSweep { TenureSweep { rows: TenureRows { spans: [], tags: [] } } }
+pub fn TenureSweep.found(move sweep: TenureSweep) -> TenureRows { sys.missing() }
+
+/// `world.holders`: a row for each stretch of the line that began by the hour, `GER#1@43800`. `by_look`: a new row also where a country
+/// gets another name, colour or flag (`appearance=history`). Figures: slot, first hour, and the last hour once it is over.
+///
+/// In a frame: nothing between two hours in which a stretch begins or ends.
+pub fn holders(tenures: Tenures, at: record.file.RunHour, by_look: bool) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn holders_key(tenures: Tenures, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+pub fn holders_names(tenures: Tenures, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

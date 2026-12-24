@@ -1,0 +1,32 @@
+/// What a text of the game may need before it can be shown: words for its blanks, and whose affairs it speaks of.
+namespace facts.rules
+
+/// A word for a blank of a text: `Fill { name: "VAL", with: .Fixed5(150_000) }` fills `$VAL$`, `$VAL|1%$` and the like as the game does.
+@derive(Eq)
+pub struct Fill { pub name: str, pub with: Filling }
+@derive(Eq)
+pub enum Filling { Text(str), Number(i32), Fixed5(i64) }
+
+/// From whose place a text is told that the game works out from the state of the world.
+@derive(Eq)
+pub enum Scope {
+    /// The country in this slot at the hour.
+    Country(u32)
+    Tag(str)
+    Faction(u64)
+    /// What an event or a decision was about when it happened.
+    Occurrence(Occurrence)
+}
+
+/// Whom an event is about: the scopes that the game had when it began, the first being its own.
+@derive(Eq)
+pub struct Occurrence { pub scopes: Vec<OccurrenceScope> }
+/// `root`, `from`, `prev`: the places of those scopes in the list. `names`: what the three were called then.
+@derive(Eq)
+pub struct OccurrenceScope { pub holds: Holds, pub root: u32, pub from: u32, pub prev: u32, pub names: Option<[str; 3]> }
+@derive(Eq)
+pub enum Holds { Country(u32), State(u32), CountryState { country: u32, state: u32 }, Character(u32), Unproven(str) }
+
+/// The occurrence as an id of a row can keep it (`facts.kit.Answer.word`), and back. Fails for a text that is none.
+pub fn Occurrence.spelled(occurrence: Occurrence) -> str { sys.missing() }
+pub fn Occurrence.read(text: str) -> Occurrence fails { game.Refused } { sys.missing() }
