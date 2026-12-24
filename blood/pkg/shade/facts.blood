@@ -106,8 +106,17 @@ priv fn Spirv.check_abilities(spirv: Spirv, stage: Stage) fails { ShaderFault } 
     }
 }
 
+/// The compiler puts every function into `main`, but for one marked `[noinline]` and one that may leave the pixel out in the middle of a
+/// loop's step. An NVIDIA driver ended the program over such a one, and the graphics library refuses the other, so both fall back.
+priv fn Spirv.check_functions(spirv: Spirv, stage: Stage) fails { ShaderFault } {
+    let functions: u64 = 0
+    for i in 0..spirv.count() { if spirv.opcode(i) == FUNCTION { functions += 1 } }
+    if functions != 1 { fail ShaderFault { why: "${stage.name()}: keeps a function of its own beside main" } }
+}
+
 fn Spirv.facts(spirv: Spirv, stage: Stage, declared: Declared) -> Facts fails { ShaderFault } {
     spirv.check_abilities(stage)?
+    spirv.check_functions(stage)?
     let out = Facts { independent: spirv.is_independent() }
     let globals = spirv.globals()
     for global in globals {

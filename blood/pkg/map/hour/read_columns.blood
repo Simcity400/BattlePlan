@@ -55,7 +55,7 @@ priv fn kind_name(kind: record.file.ColumnKind) -> str { if kind == .Number { "N
 
 /// Marks the table as read at the moment and standing so.
 priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table: u64, moment: Moment, move standing: record.hour.Standing) {
-    out.tables[table].moment = .Some(moment)
+    out.tables[table].is_read = true
     out.tables[table].told = .None
     out.tables[table].standing = move standing
     out.tables[table].stands_from = std.i32.MIN
@@ -71,23 +71,25 @@ priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table
 priv fn HourColumns.take_planes(mut out: HourColumns, on: record.file.Recording, table: u64, places: [u64], moment: Moment, move planes: record.hour.Planes) {
     let record.hour.Planes { standing, alive, read, columns, .. } = move planes
     if changed_kind(on, moment, out.columns, places) is .Some(why) { standing = .Unavailable { reason: why } }
+    // Other columns of it that were read before this may have been damaged, and their table is refused as a whole.
+    if out.tables[table].is_read && !out.tables[table].standing.has_values() { standing = out.tables[table].standing.clone() }
     let has_values = standing.has_values()
     let from = out.tables[table].from
     out.stand(on, table, moment, move standing)
-    out.columns[from].take(moment, if has_values { .Some(alive) } else { .None })
-    out.columns[from + 1].take(moment, move read)
+    out.columns[from].take(if has_values { .Some(alive) } else { .None })
+    out.columns[from + 1].take(move read)
     let next: u64 = 0
     for plane in move columns {
-        if has_values { out.columns[places[next]].take(moment, .Some(plane)) }
+        if has_values { out.columns[places[next]].take(.Some(plane)) }
         next += 1
     }
     if !has_values {
-        for at in places { out.columns[at].take(moment, .None) }
+        for at in places { out.columns[at].take(.None) }
     }
 }
 
-priv fn ColumnHour.take(mut column: ColumnHour, moment: Moment, move plane: Option<record.file.Plane>) {
-    column.moment = .Some(moment)
+priv fn ColumnHour.take(mut column: ColumnHour, move plane: Option<record.file.Plane>) {
+    column.is_read = true
     if move plane is .Some(cells) {
         column.form = .Plane
         column.since = cells.since
@@ -118,12 +120,12 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
     alive.since = since
     // As in a state: 1 for a row that was born in the first hour of the run.
     for row in 0..keys.len() { alive.put_number(row, born[row].to_i64() - run.directory.first.to_i64() + 1) }
-    out.columns[from].take(moment, .Some(alive))
-    out.columns[from + 1].take(moment, .None)
+    out.columns[from].take(.Some(alive))
+    out.columns[from + 1].take(.None)
     for at in places {
         let field = held.columns.find_index({ column => column.field == out.columns[at].column.field })
         let plane: Option<record.file.Plane> = if field is .Some(column) && column < columns.len() { .Some(columns[column].clone()) } else { .None }
-        out.columns[at].take(moment, move plane)
+        out.columns[at].take(move plane)
         out.columns[at].since = since
     }
     out.tables[table].is_log = true

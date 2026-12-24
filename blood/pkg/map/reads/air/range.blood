@@ -1,0 +1,227 @@
+/// How far wings fly, and which strategic regions they reach.
+namespace map.reads.air
+
+@derive(Copy, Eq)
+pub struct RangeDefines {
+    pub map_scale: i64
+    pub ace_wing_size: i64
+    pub ace_wing_size_max_bonus: i64
+}
+
+/// What the range of a wing asks of an hour. Raids keep these numbers in a way of their own.
+pub trait RangeSources {
+    fn slot(sources: Self, raw: u32) -> Option<u32>
+    /// Fails when the country has no row; `None` when the game does not know the modifier.
+    fn air_range_factor(sources: Self, slot: u32) -> Option<i64> fails { record.Invalid }
+    fn ace_effectiveness_factor(sources: Self, slot: u32) -> Option<i64> fails { record.Invalid }
+    fn air_ace_bonuses_factor(sources: Self, slot: u32) -> Option<i64> fails { record.Invalid }
+    /// How many planes a wing has, if it is there.
+    fn planes(sources: Self, wing: u64) -> Option<i32> fails { record.Invalid }
+    fn ace(sources: Self, handle: u64) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid }
+}
+
+pub const RANGE_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .RaidCountryInputs, columns: "*" }
+    record.derive.Reads { table: .CountryCommandPower, columns: "*" }
+    record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .AceRangeInputs, columns: "*" }
+]
+const RANGE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RANGE_READS)
+
+pub struct FrameSources {
+    frame: view record.derive.Frame
+    /// By ace. One that two rows tell of differently is refused.
+    aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid>
+}
+/// Needs `RANGE_READS`.
+pub fn FrameSources.read(frame: record.derive.Frame) -> FrameSources from { frame } fails { record.Invalid } {
+    frame.check_reads(RANGE_NEEDS)?
+    let aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid> = try frame.complete()
+    FrameSources { frame, aces }
+}
+priv fn FrameSources.power(sources: FrameSources, slot: u32) -> record.tables.domains.politics.CountryCommandPowerRow fails { record.Invalid } {
+    let row: Option<record.tables.domains.politics.CountryCommandPowerRow> = sources.frame.find_by(slot.to_u64())?
+    let .Some(own) = row else { fail record.Invalid { why: "country slot $slot has no CountryCommandPower row" } }
+    own
+}
+impl RangeSources for FrameSources {
+    fn slot(sources: FrameSources, raw: u32) -> Option<u32> {
+        let row: Option<record.tables.domains.world.CountryLinkRow> = (try sources.frame.find_by<record.tables.domains.world.CountryLinkRow>(raw.to_u64())).ok() ?? .None
+        if row is .Some(link) { .Some(link.canonical_slot) } else { .None }
+    }
+    fn air_range_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } {
+        let row: Option<record.tables.domains.projects.RaidCountryInputRow> = sources.frame.find_by(slot.to_u64())?
+        let .Some(own) = row else { fail record.Invalid { why: "country slot $slot has no RaidCountryInputs row" } }
+        own.air_range_factor
+    }
+    fn ace_effectiveness_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.power(slot)?.ace_effectiveness_factor }
+    fn air_ace_bonuses_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.power(slot)?.air_ace_bonuses_factor }
+    fn planes(sources: FrameSources, wing: u64) -> Option<i32> fails { record.Invalid } {
+        let row: Option<record.tables.domains.air.AirWingRow> = sources.frame.find_by(wing)?
+        if row is .Some(own) { .Some(own.planes) } else { .None }
+    }
+    fn ace(sources: FrameSources, handle: u64) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid } {
+        let first: Option<u64> = .None
+        let rows: view Vec<record.tables.domains.projects.AceRangeInputRow> = record.derive.kept(sources.aces)?
+        for at in 0..rows.len() {
+            if rows[at].ace != handle { continue }
+            if first is .Some(before) && rows[before] != rows[at] { fail record.Invalid { why: "ace handle ${record.derive.hex(handle)} has conflicting recorded owners or operands" } }
+            if first is .None { first = .Some(at) }
+        }
+        if first is .Some(at) { .Some(rows[at]) } else { .None }
+    }
+}
+
+/// Whether the game can calculate with the number.
+pub fn is_finite(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd }
+/// From the game's own measure into that of the map.
+pub fn to_map(value: i64, scale: i64) -> i64 { if scale == 0 || !is_finite(value) { 0xffff_ffff } else { value.wrapping_mul(100_000) / scale } }
+pub fn registered(value: Option<i64>, name: str) -> i64 fails { record.Invalid } {
+    let .Some(own) = value else { fail record.Invalid { why: "$name is not a registered modifier" } }
+    own
+}
+
+/// How much an ace counts: less in a larger wing.
+pub fn ace_scale<S: RangeSources>(wing: u64, defines: RangeDefines, sources: S) -> i64 fails { record.Invalid } {
+    if wing == 0 { return 100_000 }
+    let planes = sources.planes(wing)? ?? 0
+    if planes == 0 { return 100_000 }
+    if !is_finite(defines.ace_wing_size) { return std.num.min(defines.ace_wing_size_max_bonus, 0xffff_ffff) }
+    std.num.min(defines.ace_wing_size.wrapping_mul(100_000) / planes.to_i64().wrapping_mul(100_000), defines.ace_wing_size_max_bonus)
+}
+
+pub fn wing_range<S: RangeSources>(wing: record.tables.domains.air.AirWingRow, defines: RangeDefines, sources: S) -> i64 fails { record.Invalid } {
+    let base = to_map(wing.base_range_raw, defines.map_scale)
+    let .Some(slot) = sources.slot(record.derive.air.effective_country(wing)) else { fail record.Invalid { why: "a wing country reference does not resolve" } }
+    let country = sources.air_range_factor(slot)?
+    let factor: i64 = 100_000
+    if wing.ace != 0 {
+        let .Some(ace) = sources.ace(wing.ace)? else { fail record.Invalid { why: "a wing's ace has no AceRangeInputs row" } }
+        if ace.alive != 0 {
+            let effectiveness = sources.ace_effectiveness_factor(ace.canonical_slot)?
+            let scaled = ace.range.wrapping_mul(ace_scale(ace.wing, defines, sources)?) / 100_000
+            scaled = registered(effectiveness, "ace_effectiveness_factor")?.wrapping_add(100_000).wrapping_mul(scaled) / 100_000
+            factor = scaled.wrapping_add(100_000)
+            if ace.type_range != 0 { factor = factor.wrapping_add(registered(sources.air_ace_bonuses_factor(slot)?, "air_ace_bonuses_factor")?) }
+        }
+    }
+    base.wrapping_mul(factor.wrapping_add(registered(country, "air_range_factor")?)) / 100_000
+}
+
+/// Where a strategic region lies: one rectangle, or two when it goes over the seam of the map. Corner and size each.
+@derive(Copy, Eq)
+pub struct AreaGeometry { priv middle: [i32; 2], priv rectangles: [[i32; 4]; 2], priv count: u32 }
+
+/// From where a wing flies. The game measures the way from a carrier in another way.
+@derive(Copy, Eq)
+pub enum Origin { State([i32; 2]), Host([i32; 2]) }
+
+pub fn AreaGeometry.of(land: content.map.province_geometry.ProvinceGeometry, provinces: [u32]) -> AreaGeometry {
+    let half = land.width / 2
+    let (primary, secondary): ([i32; 4], [i32; 4]) = ([0; 4], [0; 4])
+    let first_x: i32 = 0
+    for province in provinces {
+        let .Some(bounds) = land.bounds.get_cloned(province) else { continue }
+        if primary[2] == 0 {
+            primary = bounds
+            first_x = bounds[0]
+        } else if secondary[2] == 0 && magnitude(bounds[0].wrapping_sub(first_x)) > half { secondary = bounds } else if secondary[2] > 0 && (bounds[0] > half) != (first_x > half) { secondary = grown(secondary, bounds) } else { primary = grown(primary, bounds) }
+    }
+    let middle: [i32; 2] = [primary[0].wrapping_add(primary[2] / 2), primary[1].wrapping_add(primary[3] / 2)]
+    if secondary[2] > 0 {
+        let right = if first_x > half { primary[0] } else { secondary[0] }
+        middle[0] = (primary[2].wrapping_add(secondary[2]) / 2).wrapping_sub(land.width).wrapping_add(right)
+    }
+    AreaGeometry { middle, rectangles: [primary, secondary], count: if secondary[2] > 0 { 2 } else { 1 } }
+}
+priv fn magnitude(value: i32) -> i32 { if value < 0 { 0i32.wrapping_sub(value) } else { value } }
+priv fn grown(own: [i32; 4], more: [i32; 4]) -> [i32; 4] {
+    let out = own
+    if more[0] < out[0] {
+        out[2] = out[2].wrapping_add(out[0].wrapping_sub(more[0]))
+        out[0] = more[0]
+    }
+    if out[0].wrapping_add(out[2]) < more[0].wrapping_add(more[2]) { out[2] = more[2].wrapping_sub(out[0]).wrapping_add(more[0]) }
+    if more[1] < out[1] {
+        out[3] = out[3].wrapping_add(out[1].wrapping_sub(more[1]))
+        out[1] = more[1]
+    }
+    if out[1].wrapping_add(out[3]) < more[1].wrapping_add(more[3]) { out[3] = more[3].wrapping_add(more[1]).wrapping_sub(out[1]) }
+    out
+}
+
+/// Whether somebody with this range gets to one of the region's provinces.
+pub fn AreaGeometry.is_reached(area: AreaGeometry, land: content.map.province_geometry.ProvinceGeometry, provinces: [u32], origin: Origin, range: i64) -> bool {
+    let pixels = (range / 100_000).to_i32()
+    let reach = pixels.wrapping_mul(pixels)
+    let (widths, bottom, top): (i32, i32, i32) = (0, 0, land.height)
+    for at in 0..area.count.to_u64() {
+        let own = area.rectangles[at]
+        widths = widths.wrapping_add(own[2])
+        bottom = std.num.max(bottom, own[1])
+        top = std.num.min(top, own[1].wrapping_add(own[3]))
+    }
+    let height = top.wrapping_sub(bottom)
+    if height <= 0 { return false }
+    let (half_height, half_width) = (height / 2, widths / 2)
+    let (point, from_host): ([i32; 2], bool) = match origin {
+        .State(own) => (own, false)
+        .Host(own) => (own, true)
+    }
+    // Too far for the whole region.
+    if wrapped_squared(point, area.middle, land.width) > reach.wrapping_add(half_width.wrapping_mul(half_width)).wrapping_add(half_height.wrapping_mul(half_height)) { return false }
+    for province in provinces {
+        let own = land.centroids.get_cloned(province) ?? [0, 0]
+        if (if from_host { province_squared(own, point, land.width) } else { wrapped_squared(own, point, land.width) }) <= reach { return true }
+    }
+    false
+}
+priv fn wrapped_squared(from_: [i32; 2], to: [i32; 2], width: i32) -> i32 {
+    let (dx, dy) = (from_[0].wrapping_sub(to[0]), from_[1].wrapping_sub(to[1]))
+    if dx > width / 2 { dx = dx.wrapping_sub(width) } else if dx < -(width / 2) { dx = dx.wrapping_add(width) }
+    dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
+}
+pub fn province_squared(from_: [i32; 2], to: [i32; 2], width: i32) -> i32 {
+    let delta = from_[0].wrapping_sub(to[0])
+    let far = magnitude(delta)
+    let dx = if far > width / 2 { width.wrapping_sub(far) } else { delta }
+    let dy = from_[1].wrapping_sub(to[1])
+    dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
+}
+
+/// What the files say of transport planes and where they fly to.
+@derive(Copy)
+pub struct AirTransportContent {
+    pub geometry: view content.map.province_geometry.ProvinceGeometry
+    pub state_provinces: view std.BTreeMap<u32, Vec<u32>>
+    pub area_by_province: view std.BTreeMap<u32, u32>
+    pub area_provinces: view std.BTreeMap<u32, Vec<u32>>
+    pub words: view content.script.Vocabulary
+    pub sub_units: Option<view content.script.sub_units.SubUnits>
+    pub range: RangeDefines
+}
+/// The provinces of the region in which a province lies.
+pub fn AirTransportContent.target_area(transport: AirTransportContent, province: u32) -> Option<view Vec<u32>> from { transport } {
+    let .Some(area) = transport.area_by_province.get_cloned(province) else { return .None }
+    transport.area_provinces.get_view(area)
+}
+/// Whether the wings of a pool are transport planes, by the number of their kind of unit.
+pub fn AirTransportContent.is_transport_pool(transport: AirTransportContent, index: u32) -> bool fails { content.Refused } {
+    if index == 0 { return false }
+    let .Some(units) = transport.sub_units else { fail content.Refused { why: "the recorded sub-units are not loaded" } }
+    let .Some(told) = units.name(index) else { fail content.Refused { why: "pool sub-unit index $index is not in the recorded content" } }
+    let .Ok(name) = told else { let .Err(why) = told else { return false }; fail content.Refused { why: why.clone() } }
+    let .Some(bit) = content.script.equipment_stats.category_mask(transport.words, b"air_transport")? else { fail content.Refused { why: "the recorded equipment categories define no air_transport category" } }
+    units.category(std.bytes.of_str(name))? & bit != 0
+}
+
+/// What the numbers of sorties rest on in the files.
+pub fn read_sortie_defines(defines: content.defines_values.Defines) -> record.derive.air.SortieDefines fails { content.Failure } {
+    record.derive.air.SortieDefines {
+        fuel_penalty_raw: defines.fixed5("NAir", "MISSION_EFFICIENCY_MULT_AT_LACK_OF_FUEL")?
+        missile_launcher_slots: std.num.max(defines.int32("NAir", "MISSILE_LAUNCHER_SLOTS")?, 1)
+        carrier_stance_ratios: defines.fixed5_array("NNavy", "CARRIER_OFFENSIVE_STANCE_SORTIE_RATIO")?
+        mine_maximum_raw: std.num.max(defines.fixed5("NNavy", "NAVAL_MINES_IN_REGION_MAX")?, 100_000)
+    }
+}

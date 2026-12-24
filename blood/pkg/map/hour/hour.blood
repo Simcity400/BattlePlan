@@ -40,6 +40,12 @@ pub fn Hour.hour(hour: Hour) -> Option<i32> {
     shown
 }
 
+/// The run and the hour for somebody who says himself, with `holds_between`, for which hours his answer holds.
+fn Hour.unnoted(hour: Hour) -> Option<record.file.RunHour> { if hour.columns.moment() is .Some(moment) { .Some(moment.at) } else { .None } }
+
+/// Notes that the answer is the same in all hours of the run from `first` to `last`, the shown one among them.
+fn Hour.holds_between(hour: Hour, first: i32, last: i32) { if hour.reader is .Some(reader) { reader.asked.within(first, last) } }
+
 /// Whether the shown hour has come to `at`, as to the end of a war. A result that asks no more about the hour holds until this is
 /// answered otherwise.
 pub fn Hour.reached(hour: Hour, at: i64) -> bool {
@@ -68,7 +74,8 @@ pub fn Hour.day(hour: Hour) -> Option<i32> {
 
 priv const HOURS_A_DAY: i64 = 24
 
-/// The rows of a table that can be believed at the hour.
+/// The rows of a table that can be believed at the hour. A row is a number here, and that number is good for this hour alone: in another
+/// part of the recording it is another row. Whoever remembers a row for the next picture takes `keep` and `again`.
 pub struct TableAt {
     priv hour: Hour
     priv place: u64
@@ -119,8 +126,8 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
 fn Hour.place_of(hour: Hour, id: record.file.TableId) -> Option<u64> fails { Withheld } {
     let place = hour.columns.tables.find_index({ held => held.table == id })
     if hour.reader is .Some(reader) && !(place is .Some(at) && reader.chosen.tables.contains(at)) { fail reader.unnamed(name_of(id)) }
-    let (.Some(at), .Some(moment)) = (place, hour.columns.moment()) else { return .None }
-    if hour.columns.is_of(hour.history) && hour.columns.tables[at].moment == .Some(moment) { .Some(at) } else { .None }
+    let .Some(at) = place else { return .None }
+    if hour.columns.is_of(hour.history) && hour.columns.tables[at].is_read { .Some(at) } else { .None }
 }
 
 /// How a table stands, for the report of the map. Refuses a reader who did not name it.
@@ -132,7 +139,7 @@ priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
 }
 
 /// The run that is shown, and the last hour up to the shown one in which one of the chosen columns may have changed, or a table began
-/// to stand as it does. Two hours with equal answers have the same cells.
+/// to stand as it does. Two hours with equal answers have the same cells, and their rows the same numbers.
 @derive(Copy, Eq)
 pub struct LastChange {
     pub run: u32
@@ -146,11 +153,11 @@ pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
     if !hour.columns.is_of(hour.history) { return .None }
     let last = std.i32.MIN
     for at in chosen.tables {
-        if hour.columns.tables[at].moment != .Some(moment) || hour.columns.tables[at].standing is .Unreadable(_) { return .None }
+        if !hour.columns.tables[at].is_read || hour.columns.tables[at].standing is .Unreadable(_) { return .None }
         last = std.num.max(last, hour.columns.tables[at].stands_from)
     }
     for at in chosen.columns {
-        if hour.columns.columns[at].moment != .Some(moment) { return .None }
+        if !hour.columns.columns[at].is_read { return .None }
         last = std.num.max(last, hour.columns.columns[at].since)
     }
     .Some(LastChange { run: moment.at.run, hour: last })
@@ -161,8 +168,7 @@ pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
 /// Refuses when any of it is not known. A result that uses it holds for this hour alone: ask `last_read` where that says enough.
 pub fn Hour.sampled(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
     let _ = hour.hour()
-    hour.check_sampled(table)?
-    let made = hour.rule_of(.Recorded(table.id()))?
+    let made = hour.rule_of(table)?
     if made.sampled != .ByOwner { return made }
     // A session may lack the notes, and then the rule holds.
     if hour.standing_of(SLICE_READS.column.table)? is .Some(standing) && !standing.has_values() { return made }
@@ -179,39 +185,37 @@ pub fn Hour.sampled(hour: Hour, table: record.tables.Table) -> record.hour.Sampl
     made
 }
 
-/// The last hour in which some of a table was read, or none when it never was.
+/// The last hour in which some of a table was read, or none when it never was. The recording says so of every table, also of one that
+/// nobody named. A result that asks no more about the hour holds until this is answered otherwise.
 pub fn Hour.last_read(hour: Hour, table: record.tables.Table) -> Option<i32> fails { Withheld } {
-    hour.check_sampled(table)?
-    hour.rule_of(.Recorded(table.id()))?.last
+    if hour.reader is .Some(reader) { reader.asked.about(table) }
+    hour.rule_of(table)?.last
 }
 
-/// Refuses a reader who did not say that it matters to him when the table was read.
-priv fn Hour.check_sampled(hour: Hour, table: record.tables.Table) fails { Withheld } {
-    if hour.reader is .Some(reader) && reader.chosen.sampled != .Some(record.file.TableId.Recorded(table.id())) { fail reader.unnamed("when ${table.name()} was read") }
-}
-
-/// When the table of which that matters was read last. None without one, and when nobody knows.
-fn Hour.last_read_of(hour: Hour, chosen: Chosen) -> Option<i32> {
-    let .Some(table) = chosen.sampled else { return .None }
+/// The answer that `last_read` has at this hour.
+fn Hour.reading_of(hour: Hour, table: record.tables.Table) -> Reading {
     let made = try hour.rule_of(table)
-    if made is .Ok(sampling) { sampling.last } else { .None }
+    Reading { table, last: if made is .Ok(sampling) { .Some(sampling.last) } else { .None } }
 }
+
+/// Which recording the hour is of. It stays the same while that grows.
+fn Hour.recording(hour: Hour) -> u64 { hour.history.recording }
 
 /// The hour of each owner's slice of a table that was read out of its turn. The upper half of the key is the table, the lower the owner.
 priv const SLICE_READS: NumberColumn = number(.SliceReads, "sample_hour")
 
 /// When the table was read by its rule and the recorder's notes.
-priv fn Hour.rule_of(hour: Hour, id: record.file.TableId) -> record.hour.Sampling fails { Withheld } {
+priv fn Hour.rule_of(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
     let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
-    let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
-    let .Some(place) = hour.history.tables.find_index({ held => held == id }) else { fail Withheld { why: "${name_of(id)} is not held, so nobody knows when it was read" } }
+    let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${table.name()} is not read by the map's layers here" } }
     let held: view RunHistory = hour.history.runs[run]
-    if held.tables[place].source is .Lacking(_) { fail Withheld { why: "${name_of(id)} ${record.tables.NOT_IN_SESSION}" } }
+    let id = record.file.TableId.Recorded(table.id())
+    let .Some(place) = held.rules.find_index({ rule => rule.0 == id }) else { fail Withheld { why: "${table.name()} ${record.tables.NOT_IN_SESSION}" } }
     match held.notes {
-        .Err(refused) => fail Withheld { why: "${name_of(id)} cannot be read: ${refused.text()}" }
+        .Err(refused) => fail Withheld { why: "${table.name()} cannot be read: ${refused.text()}" }
         .Ok(notes) => {
             let rule = record.file.TableDirectory {
-                table: id, shape: .State, spatial: false, refresh: held.tables[place].refresh, truncatable: false, capture: .Full, owner: .None, keys: 0
+                table: id, shape: .State, spatial: false, refresh: held.rules[place].1, truncatable: false, capture: .Full, owner: .None, keys: 0
                 key_blocks: [], standings: [], columns: [], log_blocks: [], amendments: []
             }
             record.hour.sampling(rule, notes, moment.at.hour, moment.read_from)
@@ -265,6 +269,29 @@ pub fn TableAt.find(table: TableAt, key: record.file.Key) -> Option<u64> {
     if rows.find(key) is .Some(row) && table.holds(row) { .Some(row) } else { .None }
 }
 
+/// A row that somebody remembers from one hour to another.
+@derive(Copy, Eq)
+pub struct KeptRow {
+    pub key: record.file.Key
+    priv table: record.file.TableId
+    /// Its number when it was seen last. It is looked at first, and never believed.
+    priv row: u32
+}
+
+/// Remembers a row for another hour.
+pub fn TableAt.keep(table: TableAt, row: u64) -> KeptRow { KeptRow { key: table.key(row), table: table.hour.columns.tables[table.place].table, row: row.to_u32() } }
+
+/// The number that a remembered row has at this hour, or none when it is not there. That costs one look at its key as long as the number
+/// stays, and a search when it is another. Refuses a row of another table, and of a log, in which several rows may have the same key.
+pub fn TableAt.again(table: TableAt, kept: KeptRow) -> Option<u64> fails { Withheld } {
+    let id = table.hour.columns.tables[table.place].table
+    if kept.table != id { fail Withheld { why: "a row of ${name_of(kept.table)} was asked of ${name_of(id)}" } }
+    let .Some(rows) = table.rows else { fail Withheld { why: "${name_of(id)} is a log, in which no row can be found again" } }
+    let row = kept.row.to_u64()
+    if row < rows.len() && rows.key(row) == kept.key { return if table.holds(row) { .Some(row) } else { .None } }
+    table.find(kept.key)
+}
+
 /// Every row the run has had, by key. A log has no such order.
 pub fn TableAt.rows(table: TableAt) -> Option<RunRows> from { table } { table.rows }
 
@@ -292,7 +319,7 @@ fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { W
     for at in held.from..held.to {
         if columns.columns[at].column != column { continue }
         if table.hour.reader is .Some(reader) && !reader.chosen.has[at] { break }
-        if columns.columns[at].moment == held.moment { return at }
+        if columns.columns[at].is_read { return at }
     }
     let .Value(field) = column.field else { fail withheld("not read by the map's layers here") }
     let name = "${name_of(held.table)}.${field_name(column.table, field)}"

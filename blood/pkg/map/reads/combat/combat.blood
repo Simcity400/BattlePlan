@@ -1,0 +1,68 @@
+/// What windows, cards and hovers of battles share: what a click chooses, whose side is ours, how a battle on land stands.
+namespace map.reads.combat
+
+/// What a click on the map can choose, by its number in the recording.
+@derive(Copy, Eq)
+pub enum Selection {
+    Land(u64)
+    Naval(u64)
+    NavalResult(u64)
+    AirRegion(u32)
+    State(u32)
+    NavalRegion(u32)
+}
+
+/// A place on the screen that chooses something.
+@derive(Copy, Eq)
+pub struct Hit {
+    pub selection: Selection
+    /// Corner and size.
+    pub rect: [f32; 4]
+    pub layer: u64
+    pub order: u64
+    pub supported: bool
+}
+pub fn Hit.contains(hit: Hit, point: [f32; 2]) -> bool { map.base.rect_holds(hit.rect, point) }
+
+/// Whether the country that looks stands with the defenders, whose countries are the numbers of the two lists.
+pub fn is_defending(vision: map.reads.Vision, viewer: map.reads.Viewer, primary: [u32], secondary: [u32]) -> bool fails { map.base.sight.SharingUnknown } {
+    let (unplaced, others) = (false, false)
+    for numbers in [primary, secondary] {
+        for number in numbers {
+            let slot = viewer.slot_or_none(number)
+            if slot == map.reads.NO_SLOT { unplaced = true } else if vision.shares(slot) { return true } else { others = true }
+        }
+    }
+    if unplaced { fail .Reference }
+    // Nobody whom we know to be with us. That is an answer only when all our friends are known.
+    if others && vision.seen.relations_gap is .Some(input) { fail .Relations(input.clone()) }
+    false
+}
+
+/// Why nobody can say who defends.
+pub fn undefended(cause: map.base.sight.SharingUnknown) -> str {
+    match cause {
+        .Reference => "defending side unknown (a defender country reference is not in CountryLinks)"
+        .Relations(_) => "defending side unknown (no defender is proven to share vision: FactionMembers, WarRelations or Subjects is unavailable, truncated or names a country CountryLinks lacks this hour)"
+        .Census(_) => "defending side unknown (a census the defender sets are read with is not whole)"
+    }
+}
+
+/// The attackers' share of the organisation that is left in a battle on land, or the division of which nobody knows it. Nothing when the
+/// battle is not there. Needs `record.derive.combat.LAND_READS`. A layer that has the columns asks `record.derive.combat.land_progress`.
+pub fn progress_of(frame: record.derive.Frame, battle: u64) -> Option<Result<i64, u64>> fails { record.Invalid } {
+    let found: Option<record.tables.domains.land.LandCombatRow> = frame.find_available(battle)?
+    let .Some(row) = found else { return .None }
+    let left: Vec<(u64, i64)> = []
+    for members in [row.attackers.view_of(), row.defenders.view_of()] {
+        for division in members {
+            let own: Option<record.tables.domains.land.DivisionRow> = frame.find_available(division)?
+            if own is .Some(held) { left.push((division, held.organisation)) }
+        }
+    }
+    .Some(record.derive.combat.land_progress(row.attackers, row.defenders, { division => left_of(left, division) }))
+}
+priv fn left_of(left: [(u64, i64)], division: u64) -> Option<i64> {
+    for one in left { if one.0 == division { return .Some(one.1) } }
+    .None
+}

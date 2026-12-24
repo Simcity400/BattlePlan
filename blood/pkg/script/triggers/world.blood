@@ -22,7 +22,7 @@ pub struct World {
 priv const CORE: [record.tables.Table; 4] = [.CountryLinks, .Countries, .Provinces, .States]
 
 pub fn World.of(move rows: Rows) -> World { World.with(move rows, Lists.none(), Unchanged.nothing(), Placed.nothing()) }
-priv fn World.with(move rows: Rows, move before: Lists, same: Unchanged, move placed: Placed) -> World {
+fn World.with(move rows: Rows, move before: Lists, same: Unchanged, move placed: Placed) -> World {
     let notes = Notes.new()
     let gaps: Vec<(record.tables.Table, Failure)> = []
     for table in CORE { if rows.state(table).lack(table) is .Some(why) { gaps.push((table, notes.input(table, "", .None, why))) } }
