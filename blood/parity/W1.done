@@ -1,0 +1,70 @@
+Unit W1: pkg/value and pkg/widget/core
+commit       0d74dcd954 on blood/W1. After it only a unit test was added (4a218ed7b2) and the joined branch merged (b077367cd8), which touches
+             nothing that the comparison reads
+reference    4d7c9a61fa (crates as at the pin), with crates/w1-reference laid in by blood/apps/parity/W1/reference.py
+compiler     v0.0.19 as in blood/toolchain/pin.toml, and the patched one: PATCHED below. All programs from an empty store (FRESH=1)
+machines     both programs are Windows programs. They ran on Boat (Wine); the first 31 parts had 0 differences on Windows itself before (61f4540a69)
+
+COMPARED (the commands are in W1.toml)
+dates: 180001 lines, 0 differ
+colours: 10500 lines, 0 differ
+legend-marks: 163462 lines, 0 differ
+scrolls: 120000 lines, 0 differ
+numbers: 71961 lines, 0 differ
+body: 132018 lines, 0 differ
+legends: 77622 lines, 0 differ
+states: 201758 lines, 0 differ
+lists: 106636 lines, 0 differ
+written: 139814 lines, 0 differ
+fits: 122288 lines, 0 differ
+signs: 97478 lines, 0 differ
+tracks: 83131 lines, 0 differ
+order: 56207 lines, 0 differ
+frame: 96000 lines, 0 differ
+axes: 36000 lines, 0 differ
+ticks: 30000 lines, 0 differ
+projections: 100000 lines, 0 differ
+shares: 103094 lines, 0 differ
+cards: 267398 lines, 0 differ
+pictures: 56796 lines, 0 differ
+feet: 265162 lines, 0 differ
+figures: 64000 lines, 0 differ
+series: 81192 lines, 0 differ
+rooms: 140000 lines, 0 differ
+date-marks: 237323 lines, 0 differ
+choices: 241399 lines, 0 differ
+widgets: 1867553 lines, 0 differ
+formats: 226598 lines, 0 differ
+drills: 120000 lines, 0 differ
+icons: 4041 lines, 0 differ
+headers: 471454 lines, 0 differ
+moves: 493554 lines, 0 differ
+33 of 33 parts, 6464440 lines, 0 differ
+Each part was also run with BLOOD_RT_SCRUB=1, with BLOOD_RT_GUARD=1, as a release build and as a release build of the patched compiler: the
+same bytes as the Rust side every time.
+At the end of the part widgets each of the 700 widgets goes on as a page does that steps only when it is told to, and is then looked at again:
+none slept too early, none was awake for ever.
+
+TESTS
+python tools/blood.py test pkg/value pkg/widget pkg/draw
+ok listed=0 picked=113 executed=113 passed=113 failed=0 skipped=0 refused=0
+On Linux (Boat), scrubbed and with --guard as well. check: ok. lint of pkg/value, pkg/widget and apps/parity/W1: 0 findings.
+tools/check-game-content.py names no file of the unit. Not run again on Windows: the unit has no code of its own for it.
+
+PATCHED
+check and the same 113 tests pass with the patched compiler; the comparison was built with it too.
+
+WRONG VALUES
+First round, by the comparison: 24 in value and the first files of widget/core, 15 in what is drawn, 21 in the movement, 34 in whole widgets.
+Those 34 were tried once more in the code after the repair: 32 are found by the comparison, one now by a unit test only (the other button presses
+a control too), and one changes nothing that can be seen (Enter on a state presses its first button, which in every state is the main one).
+After the first review, in what the repair brought: 38 by the comparison, 35 found at once. "A card of the body is shown beside the title" could
+not happen, and its line is gone. "A sheet sleeps while something fades" and "a sheet sleeps before it was stepped" matter only while a cue is
+shown; a unit test finds them. Ten were put before the unit tests, those two and the three flaws of the Rust app that ours does not have among them:
+all found, one of them only after its test was sharpened.
+What the reviewer found that no comparison saw is found now: a kept part that says its movement without the dimming of the body (57 lines of
+moves, 455 of widgets), Page Up in a window of whole rows (6 lines of lists), the rail below columns.
+
+NOT DONE
+Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Nothing was timed. The repair has not had its second reader yet.
+Due.from and Due.until become record.hour.Held when R3 is joined.
