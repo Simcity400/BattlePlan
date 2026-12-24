@@ -1,8 +1,12 @@
 /// Rounding a stored amount to the step the game shows it in.
 namespace record.rows
 
-@derive(Copy, Eq, std.Name)
+@derive(Copy, Eq)
 pub enum Rounding { TowardZero, TowardZeroNonzero, HalfAwayFromZero, HalfAwayFromZeroNonzero }
+
+pub fn Rounding.name(rounding: Rounding) -> str {
+    match rounding { .TowardZero => "TowardZero", .TowardZeroNonzero => "TowardZeroNonzero", .HalfAwayFromZero => "HalfAwayFromZero", .HalfAwayFromZeroNonzero => "HalfAwayFromZeroNonzero" }
+}
 
 /// `raw` is the step in stored units: 10_000 is a tenth of a game value with five decimals.
 @derive(Copy, Eq)
@@ -27,6 +31,9 @@ pub fn Step.units(step: Step, value: i64) -> i64 {
     if quotient * raw > std.i64.MAX.to_u64() { quotient -= 1 }
     if value < 0 { - quotient.to_i64() } else { quotient.to_i64() }
 }
+
+/// The amount as it is after it was stored.
+pub fn Step.round(step: Step, value: i64) -> i64 { if is_sentinel(value) { value } else { step.units(value) * step.raw } }
 
 pub fn Step.value(step: Step, units: i64) -> i64 fails { record.Invalid } {
     if is_sentinel(units) { return units }
