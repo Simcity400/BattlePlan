@@ -40,26 +40,28 @@ pub fn FrameSources.read(frame: record.derive.Frame) -> FrameSources from { fram
     let aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid> = try frame.complete()
     FrameSources { frame, aces }
 }
-priv fn FrameSources.power(sources: FrameSources, slot: u32) -> record.tables.domains.politics.CountryCommandPowerRow fails { record.Invalid } {
-    let row: Option<record.tables.domains.politics.CountryCommandPowerRow> = sources.frame.find_by(slot.to_u64())?
-    let .Some(own) = row else { fail record.Invalid { why: "country slot $slot has no CountryCommandPower row" } }
-    own
+/// A number of a table by country slot, which the game may not have.
+priv fn FrameSources.factor(sources: FrameSources, table: record.tables.Table, column: u64, slot: u32) -> Option<i64> fails { record.Invalid } {
+    sources.frame.check_complete(table)?
+    let .Some(spot) = sources.frame.spot(table, record.file.Key { high: 0, low: slot.to_u64() }) else { fail record.Invalid { why: "country slot $slot has no ${table.name()} row" } }
+    if spot.state(column) == .Value { .Some(spot.number(column)) } else { .None }
 }
+priv const LINK_SLOT: u64 = record.derive.column_at(.CountryLinks, "canonical_slot")
+priv const RANGE_FACTOR: u64 = record.derive.column_at(.RaidCountryInputs, "air_range_factor")
+priv const EFFECTIVENESS: u64 = record.derive.column_at(.CountryCommandPower, "ace_effectiveness_factor")
+priv const BONUSES: u64 = record.derive.column_at(.CountryCommandPower, "air_ace_bonuses_factor")
+priv const PLANES: u64 = record.derive.column_at(.AirWings, "planes")
 impl RangeSources for FrameSources {
     fn slot(sources: FrameSources, raw: u32) -> Option<u32> {
-        let row: Option<record.tables.domains.world.CountryLinkRow> = (try sources.frame.find_by<record.tables.domains.world.CountryLinkRow>(raw.to_u64())).ok() ?? .None
-        if row is .Some(link) { .Some(link.canonical_slot) } else { .None }
+        if !sources.frame.is_complete(.CountryLinks) { return .None }
+        if sources.frame.spot(.CountryLinks, record.file.Key { high: 0, low: raw.to_u64() }) is .Some(link) { .Some(link.number(LINK_SLOT).to_u32()) } else { .None }
     }
-    fn air_range_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } {
-        let row: Option<record.tables.domains.projects.RaidCountryInputRow> = sources.frame.find_by(slot.to_u64())?
-        let .Some(own) = row else { fail record.Invalid { why: "country slot $slot has no RaidCountryInputs row" } }
-        own.air_range_factor
-    }
-    fn ace_effectiveness_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.power(slot)?.ace_effectiveness_factor }
-    fn air_ace_bonuses_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.power(slot)?.air_ace_bonuses_factor }
+    fn air_range_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.factor(.RaidCountryInputs, RANGE_FACTOR, slot)? }
+    fn ace_effectiveness_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.factor(.CountryCommandPower, EFFECTIVENESS, slot)? }
+    fn air_ace_bonuses_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.factor(.CountryCommandPower, BONUSES, slot)? }
     fn planes(sources: FrameSources, wing: u64) -> Option<i32> fails { record.Invalid } {
-        let row: Option<record.tables.domains.air.AirWingRow> = sources.frame.find_by(wing)?
-        if row is .Some(own) { .Some(own.planes) } else { .None }
+        sources.frame.check_complete(.AirWings)?
+        if sources.frame.spot(.AirWings, record.file.Key { high: 0, low: wing }) is .Some(own) { .Some(own.number(PLANES).to_i32()) } else { .None }
     }
     fn ace(sources: FrameSources, handle: u64) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid } {
         let first: Option<u64> = .None

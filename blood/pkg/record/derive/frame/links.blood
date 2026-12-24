@@ -35,8 +35,10 @@ pub fn Links.of_rows(rows: [record.tables.domains.world.CountryLinkRow]) -> Link
 }
 pub fn Links.read(frame: Frame) -> Links fails { record.Invalid } {
     frame.check_reads(LINKS_NEEDS)?
-    let rows: Vec<record.tables.domains.world.CountryLinkRow> = frame.complete()?
-    Links.of_rows(rows)
+    let slots = frame.numbers(.CountryLinks, "canonical_slot")?
+    let .Some(held) = frame.table(.CountryLinks) else { return Links.of([]) }
+    let pairs = [(held.keys[at].low.to_u32(), slots[at].to_u32()) for at in 0..slots.len()]
+    Links.of(pairs)
 }
 
 pub fn Links.slot(links: Links, raw: u32) -> Option<u32> {

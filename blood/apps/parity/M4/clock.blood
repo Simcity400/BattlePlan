@@ -51,26 +51,40 @@ fn clock_side(basis: map.world.Basis, on: record.file.Recording, hours: Vec<reco
     if hours.is_empty() { return }
     stage.show(on, hours[0])
     stage.build(basis)
-    let before = hours[0].hour
+    let (before, seen, fought): (i32, Lap, Lap) = (hours[0].hour, Lap.new("vision"), Lap.new("engagements"))
     for at in hours {
+        let versions = [version_of(stage, .Viewer), version_of(stage, .Vision), version_of(stage, .Engagements)]
         stage.show(on, at)
         let blocks = std.perf.heap_allocs()
         stage.build(basis)
         blocks = std.perf.heap_allocs() - blocks
-        let (sight, fights, sum): (u64, u64, u64) = (0, 0, 0)
-        if stage.layers.slot(.Viewer) is .Some(slot) { sight += slot.took }
-        if stage.layers.slot(.Vision) is .Some(slot) {
-            sight += slot.took
-            let vision: view map.reads.Vision = slot.out.vision[0]
-            if slot.fault is .None { sum = vision.seen.revealed_provinces() }
-        }
-        if stage.layers.slot(.Engagements) is .Some(slot) { fights = slot.took }
         let is_far = std.num.max(at.hour, before) - std.num.min(at.hour, before) > 24
         before = at.hour
-        clock.note(if is_far { "vision after a far jump" } else { "vision a step on" }, sight, sight, sum, blocks)
-        clock.note(if is_far { "engagements after a far jump" } else { "engagements a step on" }, fights, fights, 0, 0)
+        let sum: u64 = 0
+        if stage.layers.slot(.Vision) is .Some(slot) && slot.fault is .None { sum = slot.out.vision[0].seen.revealed_provinces() }
+        seen.add(is_far, time_of(stage, .Viewer, versions[0]) + time_of(stage, .Vision, versions[1]), sum, blocks)
+        fought.add(is_far, time_of(stage, .Engagements, versions[2]), 0, 0)
+    }
+    seen.tell(mut clock)
+    fought.tell(mut clock)
+}
+
+/// What a layer took at each hour, near ones and far ones apart. `Clock.tell` gives the mean of the hours first and the middle one after it.
+priv struct Lap { name: str, near: Vec<[u64; 3]>, far: Vec<[u64; 3]> }
+priv fn Lap.new(name: str) -> Lap { Lap { name: name.clone(), near: [], far: [] } }
+priv fn Lap.add(mut lap: Lap, is_far: bool, took: u64, sum: u64, blocks: u64) { if is_far { lap.far.push([took, sum, blocks]) } else { lap.near.push([took, sum, blocks]) } }
+priv fn Lap.tell(lap: Lap, mut clock: Clock) {
+    for part in 0..2u64 {
+        let steps = if part == 0 { lap.near.clone() } else { lap.far.clone() }
+        if steps.is_empty() { continue }
+        steps.sort_by { a, b => a[0].cmp(b[0]) }
+        let middle = steps[steps.len() / 2][0]
+        for step in steps { clock.note(if part == 0 { "${lap.name} a step on" } else { "${lap.name} after a far jump" }, step[0], middle, step[1], step[2]) }
     }
 }
+/// A layer whose result still held was not built and took nothing.
+priv fn version_of(stage: Stage, layer: map.layers.run.Layer) -> u64 { if stage.layers.slot(layer) is .Some(slot) { slot.version } else { 0 } }
+priv fn time_of(stage: Stage, layer: map.layers.run.Layer, before: u64) -> u64 { if stage.layers.slot(layer) is .Some(slot) && slot.version != before { slot.took } else { 0 } }
 
 /// The rules of units at a few hours.
 fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut clock: Clock) needs { All } fails { Broken } {

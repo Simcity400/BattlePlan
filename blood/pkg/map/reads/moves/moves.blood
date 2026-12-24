@@ -63,7 +63,22 @@ pub struct Moves {
     conflicts: Result<Vec<(u32, Vec<u64>)>, str>
     /// The countries of RelationLinks that no link knows, each with a slot that its rows name.
     unlinked: Vec<(u32, u32)>
+    /// Every slot with the numbers that stand for it, rising.
+    numbers: Vec<(u32, u32)>
+    /// How many provinces each area has, by the number of the area. Areas are named after one of their provinces.
+    area_sizes: Result<Vec<i32>, str>
 }
+
+/// The columns of which a search asks one cell at a time.
+priv const STATE: u64 = record.derive.column_at(.Provinces, "state")
+priv const OWNER: u64 = record.derive.column_at(.Provinces, "owner")
+priv const CONTROLLER: u64 = record.derive.column_at(.Provinces, "controller")
+priv const MOVE_GATE: u64 = record.derive.column_at(.Provinces, "move_gate")
+priv const PORT_SEA: u64 = record.derive.column_at(.Provinces, "port_sea")
+const CONTROLLER_AREA: u64 = record.derive.column_at(.Provinces, "controller_area")
+const OWNER_AREA: u64 = record.derive.column_at(.Provinces, "owner_area")
+const AREA_NODE: u64 = record.derive.column_at(.Provinces, "area_node")
+priv const LINKS: u64 = record.derive.column_at(.RelationLinks, "links")
 
 fn refused<T>(why: str) -> T fails { content.Refused } { fail content.Refused { why: why.clone() } }
 fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
@@ -109,16 +124,20 @@ pub fn Moves.read(frame: record.derive.Frame, links: record.derive.Links, given:
     }
     let unlinked: Vec<(u32, u32)> = []
     if frame.table(.RelationLinks) is .Some(table) {
-        let (last, known) = (0u32, true)
-        for key in table.keys {
-            let raw = (key.low >> 32).to_u32()
-            if raw != last { known = raw == 0 || links.slot(raw) is .Some(_) }
-            last = raw
-            if !known { unlinked.push((key.low.to_u32(), raw)) }
+        let at: u64 = 0
+        while at < table.keys.len() {
+            let raw = (table.keys[at].low >> 32).to_u32()
+            let known = raw == 0 || links.slot(raw) is .Some(_)
+            let next = table.keys.view_of().partition_point({ key => key.low >> 32 <= raw.to_u64() })
+            if !known { for row in at..next { unlinked.push((table.keys[row].low.to_u32(), raw)) } }
+            at = std.num.max(next, at + 1)
         }
     }
+    let numbers: Vec<(u32, u32)> = []
+    links.for_each { raw, slot => numbers.push((slot, raw)) }
+    numbers.sort()
     Moves {
-        frame, links, given, content: own
+        frame, links, given, content: own, numbers, area_sizes: gathered_or(try area_sizes_of(frame))
         relations: (try map.base.sight.NativeRelations.read(frame, links)).map_err({ move refusal => refusal.why }), owners: (try record.derive.wars.Owners.read(frame)).map_err({ move refusal => refusal.why })
         shared: try record.derive.visibility.Shared.read(frame, links), armies: gathered_or(try armies_of(frame, links)), battles: move battles, in_battle, battle_places: places
         flotillas: gathered_or(try flotillas_of(frame)), subjects: gathered_or(try subjects_of(frame, links)), wars: gathered_or(try wars_of(frame, links)), country_wars: gathered_or(try country_wars_of(frame, links))
@@ -130,6 +149,15 @@ fn slot_in(links: record.derive.Links, raw: u32) -> u32 fails { content.Refused 
     if raw == 0 { return 0 }
     present(links.slot(raw), "country reference $raw has no link")?
 }
+priv fn area_sizes_of(frame: record.derive.Frame) -> Vec<i32> fails { content.Refused } {
+    let sizes: Vec<i32> = []
+    for area in told(try frame.numbers(.Provinces, "controller_area"))? {
+        if area < 0 || area > 0xf_ffff { continue }
+        while sizes.len() <= area.to_u64() { sizes.push(0) }
+        sizes[area.to_u64()] += 1
+    }
+    sizes
+}
 priv fn armies_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<(u32, content.units.unit_path.Occupant)> fails { content.Refused } {
     let provinces = told(try frame.numbers(.Divisions, "province"))?
     let owners = told(try frame.numbers(.Divisions, "logical_owner"))?
@@ -138,20 +166,17 @@ priv fn armies_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec
     let (divisions, movements) = (frame.table(.Divisions), frame.table(.DivisionMovement))
     let (.Some(units), .Some(moving)) = (divisions, movements) else { return [] }
     let out: Vec<(u32, content.units.unit_path.Occupant)> = Vec.with_capacity(units.keys.len())
+    let described = record.tables.Table.Divisions.columns()
+    let step = described[record.derive.column_at(.Divisions, "hit_points")].step
     let at: u64 = 0
     for i in 0..units.keys.len() {
         while at < moving.keys.len() && moving.keys[at] < units.keys[i] { at += 1 }
         if at == moving.keys.len() || moving.keys[at] != units.keys[i] { return refused("division ${record.derive.hex(units.keys[i].low)} has no movement row")? }
-        out.push((provinces[i].to_u32(), content.units.unit_path.Occupant { owner: slot_in(links, owners[i].to_u32())?, retreating: retreats[at] != 0, strength: told(try value_of(.Divisions, "hit_points", strengths[i]))? }))
+        out.push((provinces[i].to_u32(), content.units.unit_path.Occupant { owner: slot_in(links, owners[i].to_u32())?, retreating: retreats[at] != 0, strength: if step is .Some(own) { told(try own.value(strengths[i]))? } else { strengths[i] } }))
     }
     // Of one province in the order of the divisions.
     out.sort_by { a, b => a.0.cmp(b.0) }
     out
-}
-/// A number of a column as the rows have it: some are recorded in steps.
-priv fn value_of(table: record.tables.Table, name: str, units: i64) -> i64 fails { record.Invalid } {
-    for column in table.columns() { if column.name == name && column.step is .Some(step) { return step.value(units)? } }
-    units
 }
 /// Of each task force how many ships it has, and whether all of them are of the kind that the game does not count at a strait.
 priv fn flotillas_of(frame: record.derive.Frame) -> Vec<Flotilla> fails { content.Refused } {
@@ -160,8 +185,9 @@ priv fn flotillas_of(frame: record.derive.Frame) -> Vec<Flotilla> fails { conten
     let (models, ships) = (frame.table(.ShipModels), frame.table(.Ships))
     let (.Some(known), .Some(every)) = (models, ships) else { return [] }
     let pairs: Vec<(u64, bool)> = Vec.with_capacity(forces.len())
+    let place: u64 = 0
     for at in 0..forces.len() {
-        let place = known.keys.view_of().partition_point({ key => key < every.keys[at] })
+        while place < known.keys.len() && known.keys[place] < every.keys[at] { place += 1 }
         if place == known.keys.len() || known.keys[place] != every.keys[at] { return refused("ship ${record.derive.hex(every.keys[at].low)} has no model row")? }
         pairs.push((forces[at].to_u64(), flags[place] & 0x80 != 0))
     }
@@ -235,7 +261,19 @@ fn Moves.find<T: record.rows.Row + record.derive.Tabled>(moves: Moves, number: u
 fn Moves.division(moves: Moves, division: u64, why: str) -> record.tables.domains.land.DivisionRow fails { content.Refused } { present(moves.find<record.tables.domains.land.DivisionRow>(division)?, why)? }
 fn Moves.movement(moves: Moves, division: u64) -> record.tables.domains.land.DivisionMovementRow fails { content.Refused } { present(moves.find<record.tables.domains.land.DivisionMovementRow>(division)?, "division ${record.derive.hex(division)} has no movement row")? }
 fn Moves.gun(moves: Moves, gun: u64) -> record.tables.domains.presentation.RailwayGunCounterInputRow fails { content.Refused } { present(moves.find<record.tables.domains.presentation.RailwayGunCounterInputRow>(gun)?, "selected railway gun has no current counter row")? }
-fn Moves.province(moves: Moves, province: u32) -> record.tables.domains.world.ProvinceRow fails { content.Refused } { present(told(try moves.frame.find_available<record.tables.domains.world.ProvinceRow>(province.to_u64()))?, "province $province is not recorded")? }
+/// Where a province stands among those of the hour.
+fn Moves.province(moves: Moves, province: u32) -> record.derive.Spot from { moves } fails { content.Refused } {
+    let .Some(spot) = moves.frame.spot(.Provinces, record.file.Key { high: 0, low: province.to_u64() }) else { fail content.Refused { why: "province $province is not recorded" } }
+    spot
+}
+/// The numbers of who holds it and who owns its state.
+fn Moves.holder(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.province(province)?.number(CONTROLLER).to_u32() }
+fn Moves.owner_number(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.province(province)?.number(OWNER).to_u32() }
+/// The numbers that stand for a slot, the highest first.
+priv fn Moves.numbers_of(moves: Moves, slot: u32) -> [(u32, u32)] from { moves } {
+    let all = moves.numbers.view_of()
+    all[all.partition_point({ own => own.0 < slot })..all.partition_point({ own => own.0 <= slot })]
+}
 fn Moves.move_flags(moves: Moves, division: u64) -> u8 fails { content.Refused } { present(moves.find<record.tables.domains.land.DivisionStatusRow>(division)?, "division ${record.derive.hex(division)} has no status row")?.move_flags }
 fn Moves.retreat_bans(moves: Moves, division: u64) -> u8 fails { content.Refused } { if moves.find<record.tables.domains.land.DivisionRetreatBanRow>(division)? is .Some(row) { row.bans } else { 0 } }
 fn Moves.raw_country(moves: Moves, slot: u32) -> Option<u32> {
@@ -287,12 +325,13 @@ pub fn Moves.army(moves: Moves, division: u64) -> content.units.unit_path.Army f
     }
 }
 
-/// The searches that were begun, which go on for the next province, and which provinces nobody can walk between.
-pub struct Searches { priv open: Vec<(content.units.unit_path.ReachKey, content.units.unit_path.Search)>, priv apart: [Option<content.units.unit_path.Reachable>; 2] }
-pub fn Searches.new() -> Searches { Searches { open: [], apart: [.None, .None] } }
+/// The searches of an hour that were begun, which go on for the next province, which provinces nobody can walk between, and what was answered.
+pub struct Searches { priv open: Vec<(content.units.unit_path.ReachKey, content.units.unit_path.Search)>, priv apart: [Option<content.units.unit_path.Reachable>; 2], priv answers: std.BTreeMap<(u64, u32), bool> }
+pub fn Searches.new() -> Searches { Searches { open: [], apart: [.None, .None], answers: std.BTreeMap.new() } }
 
 /// Whether a division finds a way over land to a province.
 pub fn Moves.reaches(moves: Moves, division: u64, target: u32, mut searches: Searches) -> bool fails { content.Refused } {
+    if searches.answers.get_cloned((division, target)) is .Some(yes) { return yes }
     let army = moves.army(division)?
     let key = army.reach_key()
     let at = searches.open.find_index({ own => own.0 == key }) ?? searches.open.len()
@@ -302,7 +341,10 @@ pub fn Moves.reaches(moves: Moves, division: u64, target: u32, mut searches: Sea
     let answer = try moves.content.graph.army_reaches_resumed(moves, army, target, moves.content.avoid_enemy, mut searches.open[at].1, mut apart)
     searches.apart[side] = move apart
     match move answer {
-        .Ok(yes) => yes
+        .Ok(yes) => {
+            searches.answers.insert((division, target), yes)
+            yes
+        }
         .Err(content.Refused { why }) => fail content.Refused { why }
     }
 }
@@ -352,17 +394,15 @@ pub fn Moves.rule_relation(moves: Moves, rule: content.map.adjacency_rules.Adjac
 
 /// What one country lets another do: a bit each. Nothing recorded is nothing, unless a country that nobody knows has a row about it.
 priv fn Moves.relation(moves: Moves, a: u32, b: u32) -> u8 fails { content.Refused } {
-    let raws = moves.links.raws_of(a)
-    for at in 0..raws.len() {
-        let row: Option<record.tables.domains.politics.RelationLinkRow> = told(try moves.frame.find(record.derive.pair_key(raws[raws.len() - 1 - at], b)))?
-        if row is .Some(own) { return own.links }
-    }
+    told(try moves.frame.check_complete(.RelationLinks))?
+    let raws = moves.numbers_of(a)
+    for at in 0..raws.len() { if moves.frame.spot(.RelationLinks, record.derive.pair_key(raws[raws.len() - 1 - at].1, b)) is .Some(own) { return own.number(LINKS).to_u8() } }
     for one in moves.unlinked { if one.0 == b { return refused("a RelationLinks row's country ${one.1} has no CountryLinks row")? } }
     0
 }
 fn Moves.state_of(moves: Moves, province: u32) -> Option<u32> fails { content.Refused } {
-    let row = moves.province(province)?
-    if row.state != 0 { .Some(row.state) } else { .None }
+    let state = moves.province(province)?.number(STATE).to_u32()
+    if state != 0 { .Some(state) } else { .None }
 }
 fn Moves.shared_level(moves: Moves, unit: u64, viewer: u32) -> i8 fails { content.Refused } {
     let first = record.file.Key { high: unit >> 32, low: unit << 32 }
@@ -414,17 +454,17 @@ impl content.units.unit_path.MoveWorld for Moves {
         let wars: view Vec<(u32, u32)> = held(moves.wars)?
         [war.1 for war in wars.view_of() if war.0 == country]
     }
-    fn controller(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.slot(moves.province(province)?.controller)? }
-    fn controller_raw_positive(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.province(province)?.controller.to_i32() > 0 }
-    fn state_owner(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.slot(moves.province(province)?.owner)? }
-    fn state_owner_raw_positive(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.province(province)?.owner.to_i32() > 0 }
+    fn controller(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.slot(moves.holder(province)?)? }
+    fn controller_raw_positive(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.holder(province)?.to_i32() > 0 }
+    fn state_owner(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.slot(moves.owner_number(province)?)? }
+    fn state_owner_raw_positive(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.owner_number(province)?.to_i32() > 0 }
     fn demilitarized(moves: Moves, province: u32) -> bool fails { content.Refused } {
         let .Some(state) = moves.state_of(province)? else { return false }
         held(moves.demilitarized)?.contains(state)
     }
     fn impassable(moves: Moves, province: u32) -> bool fails { content.Refused } { if moves.state_of(province)? is .Some(state) { moves.content.impassable.contains(state) } else { false } }
-    fn owner_area_missing(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.province(province)?.move_gate & record.tables.domains.world.ProvinceRow.MOVE_NULL_OWNER_AREA != 0 }
-    fn border_conflict(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.province(province)?.move_gate & record.tables.domains.world.ProvinceRow.MOVE_BORDER_CONFLICT != 0 }
+    fn owner_area_missing(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.province(province)?.number(MOVE_GATE).to_u8() & record.tables.domains.world.ProvinceRow.MOVE_NULL_OWNER_AREA != 0 }
+    fn border_conflict(moves: Moves, province: u32) -> bool fails { content.Refused } { moves.province(province)?.number(MOVE_GATE).to_u8() & record.tables.domains.world.ProvinceRow.MOVE_BORDER_CONFLICT != 0 }
     fn border_conflict_admits(moves: Moves, province: u32, orders_group: u64) -> bool fails { content.Refused } {
         let conflicts: view Vec<(u32, Vec<u64>)> = held(moves.conflicts)?
         orders_group != 0 && conflicts.any({ own => own.0 == province && own.1.contains(orders_group) })
@@ -436,7 +476,7 @@ impl content.units.unit_path.MoveWorld for Moves {
     fn counter_task_force_access(moves: Moves, handle: u64, to: u32) -> bool fails { content.Refused } { refused(NO_FACTS)? }
     fn counter_task_force_submarine(moves: Moves, handle: u64) -> bool fails { content.Refused } { refused(NO_FACTS)? }
     fn counter_task_force_hostile_allows(moves: Moves, handle: u64, to: u32) -> bool fails { content.Refused } { refused(NO_FACTS)? }
-    fn port_sea(moves: Moves, province: u32) -> u32 fails { content.Refused } { std.num.max(moves.province(province)?.port_sea, 0).to_u32() }
+    fn port_sea(moves: Moves, province: u32) -> u32 fails { content.Refused } { std.num.max(moves.province(province)?.number(PORT_SEA), 0).to_u32() }
     fn armies(moves: Moves, province: u32) -> Vec<content.units.unit_path.Occupant> fails { content.Refused } {
         let all: view Vec<(u32, content.units.unit_path.Occupant)> = held(moves.armies)?
         let first = all.view_of().partition_point({ own => own.0 < province })

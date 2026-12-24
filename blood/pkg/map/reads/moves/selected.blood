@@ -165,7 +165,7 @@ priv fn Moves.may_land(moves: Moves, unit: content.units.unit_path.selected.tran
         .RailwayGun(handle) => moves.gun(handle)?.logical_owner
         .Other => refused("selected transport access of a non-candidate")?
     }
-    moves.lets_in(owner, moves.province(target)?.controller, true)?
+    moves.lets_in(owner, moves.holder(target)?, true)?
 }
 
 /// The number that a country has for itself, 0 for the one without a number.
@@ -250,24 +250,33 @@ priv fn Moves.runtime(moves: Moves) -> record.tables.base.PoliticalRuntimeScalar
     values
 }
 priv fn Moves.area_of(moves: Moves, province: u32) -> u32 fails { content.Refused } {
-    let .Some(area) = recorded(moves.province(province)?.controller_area, "Provinces.controller_area")? else { return refused("province $province controller-area capture refused")? }
-    area
+    let spot = moves.province(province)?
+    match spot.state(CONTROLLER_AREA) {
+        .Value => spot.number(CONTROLLER_AREA).to_u32()
+        .Missing => refused("province $province controller-area capture refused")?
+        _ => refused("Provinces.controller_area not recorded")?
+    }
 }
 priv fn Moves.owner_area_of(moves: Moves, province: u32) -> u32 fails { content.Refused } {
-    let .Some(area) = recorded(moves.province(province)?.owner_area, "Provinces.owner_area")? else { return refused("province $province owner-area capture refused")? }
-    area
+    let spot = moves.province(province)?
+    match spot.state(OWNER_AREA) {
+        .Value => spot.number(OWNER_AREA).to_u32()
+        .Missing => refused("province $province owner-area capture refused")?
+        _ => refused("Provinces.owner_area not recorded")?
+    }
 }
 /// The land that belongs together around the province that names it.
 priv fn Moves.area_at(moves: Moves, label: u32) -> record.tables.base.ControllerAreaNode fails { content.Refused } {
     if label == 0 || moves.area_of(label)? != label { return refused("selected area $label is not the controller area of its label province")? }
-    let .Some(node) = recorded(moves.province(label)?.area_node, "Provinces.area_node")? else { return refused("selected area $label graph capture refused")? }
-    node.clone()
+    let spot = moves.province(label)?
+    if spot.state(AREA_NODE) != .Value { return refused("Provinces.area_node not recorded")? }
+    let at: u64 = 0
+    let node: Option<record.tables.base.ControllerAreaNode> = told(try record.rows.Value.take(spot.bytes(AREA_NODE), mut at))?
+    present(node, "selected area $label graph capture refused")?
 }
 priv fn Moves.area_size(moves: Moves, label: u32) -> i32 fails { content.Refused } {
-    let areas = told(try moves.frame.numbers(.Provinces, "controller_area"))?
-    let count: i32 = 0
-    for area in areas { if area == label.to_i64() { count += 1 } }
-    if count == 0 { refused("selected area $label has no member province")? } else { count }
+    let sizes: view Vec<i32> = held(moves.area_sizes)?
+    if label.to_u64() >= sizes.len() || sizes[label.to_u64()] == 0 { refused("selected area $label has no member province")? } else { sizes[label.to_u64()] }
 }
 /// A battle on land is one on a border or not, as the unit's own list says.
 priv fn Moves.check_kind(moves: Moves, combat: content.units.unit_path.selected.CommonCombat) fails { content.Refused } {
@@ -312,8 +321,8 @@ impl content.units.unit_path.selected.CommonMoveWorld for Moves {
     fn canonical_country(moves: Moves, raw: u32) -> u32 fails { content.Refused } { moves.slot(raw)? }
     fn actual_country_raw(moves: Moves, country: u32) -> u32 fails { content.Refused } { moves.own_number(country)? }
     fn current_subject_access(moves: Moves, receiver: u32, target: u32) -> bool fails { content.Refused } { moves.is_bound(receiver, target)? }
-    fn controller_raw(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.province(province)?.controller }
-    fn state_owner_raw(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.province(province)?.owner }
+    fn controller_raw(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.holder(province)? }
+    fn state_owner_raw(moves: Moves, province: u32) -> u32 fails { content.Refused } { moves.owner_number(province)? }
     fn province_state(moves: Moves, province: u32) -> Option<u32> fails { content.Refused } { moves.state_of(province)? }
     fn controller_area_equal(moves: Moves, from_: u32, to: u32) -> bool fails { content.Refused } { moves.area_of(from_)? == moves.area_of(to)? }
     fn directed_war(moves: Moves, receiver: u32, target: u32) -> bool fails { content.Refused } { moves.fights_raw(receiver, .Slot(target))? }

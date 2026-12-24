@@ -27,9 +27,16 @@ impl Land {
         let loader = map_content::loader::TriggerLoader::new(&files.layers, None);
         let (graph, geometry) = loader.graph()?;
         let regions = content_reader_regions::regions::read(&files.layers)?;
+        let mut content = loader.load(&files.defines, &files.land)?;
+        let own = map_content::loader::Loader::new(&files.layers);
+        let (combat, buildings, (ideologies, _), (resources, _)) = (own.combat(&files.layers)?, own.buildings()?, own.ideologies()?, own.resources()?);
+        content.triggers = Arc::new(combat.names(&buildings, &ideologies, &resources));
+        content.character_traits = Some((combat.traits, combat.country_traits));
+        content.ideologies = Some(ideologies);
+        content.terrain = own.movement(&files.defines).ok().map(Arc::new);
         Ok(Self {
             moves: graph.as_ref().map(|graph| MoveGraph::new(graph, &geometry)).map_err(Clone::clone),
-            content: loader.load(&files.defines, &files.land)?,
+            content,
             regions: regions.regions.iter().flat_map(|(&id, area)| area.provinces.iter().map(move |&province| (province, id))).collect(),
             geometry,
             combat_minimum_time: files.defines.int32("NMilitary", "COMBAT_MINIMUM_TIME")?,

@@ -109,6 +109,7 @@ struct NativeCountry {
 }
 pub const NATIVE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .CountryCounterInputs, columns: "co_belligerents zero_war" }]
 const NATIVE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(NATIVE_READS)
+priv const NATIVE_MASK: u64 = record.derive.mask_of(NATIVE_READS[0])
 
 pub fn NativeRelations.read(frame: record.derive.Frame, links: record.derive.Links) -> NativeRelations fails { record.Invalid } {
     frame.check_reads(NATIVE_NEEDS)?
@@ -120,8 +121,8 @@ pub fn NativeRelations.read(frame: record.derive.Frame, links: record.derive.Lin
         .NotRecorded { capture } => "CountryCounterInputs is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
     }
     let countries: std.BTreeMap<u32, NativeCountry> = std.BTreeMap.new()
-    let rows: record.derive.Available<record.tables.domains.presentation.CountryCounterInputRow> = frame.available()?
-    for row in rows.rows {
+    let rows: Vec<record.tables.domains.presentation.CountryCounterInputRow> = frame.available_of(NATIVE_MASK)?
+    for row in rows {
         let .Some(slot) = links.slot(row.country) else { continue }
         if countries.contains(slot) {
             let why = "CountryCounterInputs has multiple rows for this canonical owner"
