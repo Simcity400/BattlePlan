@@ -36,6 +36,9 @@ pub fn told(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.I
     say("features ${std.text.join([if card.has(feature) { "true" } else { "false" } for feature in ASKED], " ")}")?
     let counts = card.sample_counts([.Rgba16Float, .Depth24PlusStencil8])
     say("samples [${std.text.join(["$count" for count in counts], ", ")}]")?
+    let alone: [wgpu.TextureFormat; 5] = [.Rgba8Unorm, .Rgba8Uint, .R32Float, .Rgba32Float, .Depth32Float]
+    let each = [std.text.join(["$count" for count in card.sample_counts([format])], " ") for format in alone]
+    say("samples of each: ${std.text.join(each, ", ")}")?
     for missing in card.lacks() { say("lacks $missing")? }
 }
 
@@ -57,14 +60,32 @@ priv fn compile(card: wgpu.Card, sheet: Sheet) needs { wgpu.Gpu } fails { wgpu.C
     }
 }
 
-/// How large the store is that comes of `data`, or the last line of why there is none.
+const SUM: u64 = 32
+
+/// A store of pipelines with the checksum behind it that `Card.pipelines` gives it.
+priv fn summed(store: [u8]) -> Vec<u8> {
+    let out = store.to_vec()
+    for byte in std.hash.blake3(store) { out.push(byte) }
+    out
+}
+
+/// The store without its checksum, which has to be the right one.
+priv fn stored(card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let saved = card.pipelines()?
+    let store = saved[..saved.len() - SUM].to_vec()
+    if summed(store) != saved { fail wgpu.CardFault { why: "The checksum behind the store of pipelines is wrong" } }
+    store
+}
+
+/// How large the store is that comes of `data`, or the last line of why there is none. The library itself has to say it, so the
+/// checksum is right.
 priv fn given(mut card: wgpu.Card, data: [u8]) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let answer = try card.recall(data)
+    let answer = try card.recall(summed(data))
     if answer is .Err(fault) {
         let lines = [game.text.trim(line).to_owned() for line in fault.why.split("\n") if !game.text.trim(line).is_empty()]
         return "refused: ${lines[lines.len() - 1]}"
     }
-    "${card.pipelines()?.len()}"
+    "${stored(card)?.len()}"
 }
 
 pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
@@ -72,12 +93,11 @@ pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.
         say("cache none")?
         return
     }
-    say("cache new ${card.pipelines()?.len()}")?
+    say("cache new ${stored(card)?.len()}")?
     compile(card, sheet)?
-    let data = card.pipelines()?
+    let data = stored(card)?
     say("cache filled ${data.len()}")?
-    card.recall(data)?
-    say("cache again ${card.pipelines()?.len()}")?
+    say("cache again ${given(mut card, data)?}")?
     let damaged = data.clone()
     damaged[20] ^= 0x40
     say("cache of another card ${given(mut card, damaged)?}")?
@@ -91,10 +111,46 @@ pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.
 /// `kept` holds what the oracle's pipelines left. If the driver takes it, ours find themselves there and add nothing.
 pub fn kept(mut card: wgpu.Card, sheet: Sheet, path: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
     let data = std.sys.Fs.read(path)?
-    card.recall(data)?
-    let taken = card.pipelines()?.len()
+    let taken = given(mut card, data)?
     compile(card, sheet)?
-    say("kept ${data.len()} bytes, taken $taken, after the same pipelines ${card.pipelines()?.len()}")?
+    say("kept ${data.len()} bytes, taken $taken, after the same pipelines ${stored(card)?.len()}")?
+}
+
+/// Saved stores that were damaged since, which NVIDIA's driver would lose the device over: one wrong bit in each byte, a page of
+/// zeroes as a power cut leaves it, an end that is missing. None may be taken up, and the whole one must be.
+pub fn damaged(mut card: wgpu.Card, sheet: Sheet) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let marks = Marks {}
+    if !card.has(wgpu.Feature.PIPELINE_CACHE) {
+        marks.mark(card.pipelines()?.is_empty(), "this card keeps no store of pipelines")?
+        return marks.failed == 0
+    }
+    compile(card, sheet)?
+    let saved = card.pipelines()?
+    let (bits, pages, zeroes, ends): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let bad = saved.clone()
+    for at in 0..saved.len() {
+        bad[at] = saved[at] ^ (1u8 << (at % 8).to_u8())
+        if card.recall(bad)? { bits += 1 }
+        bad[at] = saved[at]
+    }
+    for from in 0..saved.len() / 4096 + 1 {
+        let page = saved.clone()
+        for at in from * 4096..std.num.min((from + 1) * 4096, saved.len()) { page[at] = 0 }
+        if page == saved { continue }
+        pages += 1
+        if card.recall(page)? { zeroes += 1 }
+    }
+    for size in [0u64, 1, SUM - 1, SUM, SUM + 1, saved.len() / 2, saved.len() - SUM, saved.len() - 1] { if card.recall(saved[..size])? { ends += 1 } }
+    let longer = saved.clone()
+    longer.push(0)
+    if card.recall(longer)? { ends += 1 }
+    marks.mark(bits == 0, "$bits of ${saved.len()} stores with one wrong bit were taken")?
+    marks.mark(pages > 0 && zeroes == 0, "$zeroes of $pages stores with a page of zeroes were taken")?
+    marks.mark(ends == 0, "$ends of 9 stores with another end were taken")?
+    marks.mark(card.pipelines()? == saved, "the card's own store stayed as it was")?
+    marks.mark(card.recall(saved)? && stored(card)?.len() == saved.len() - SUM, "the whole one is taken up")?
+    compile(card, sheet)?
+    marks.failed == 0
 }
 
 pub fn memory(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {

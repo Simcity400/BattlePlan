@@ -11,6 +11,9 @@
 /// - window-usages: a window says that it takes copies and storage. The release forgets one and calls the other by a wrong name.
 /// - own-spirv: the feature by which a driver gets SPIR-V as it is can be asked for by name.
 /// - adapters-once: the cards of the computer are listed in one look. With Direct3D 12 a look takes a second or two.
+/// - picture-out: a window's picture goes back whenever it is not shown, also when the card is lost or the window goes first.
+/// - last-errors: what wgpu's own layers said last can be asked for.
+/// - amd-stays: AMD's Direct3D 12 driver is not unloaded, because a thread of it may still run.
 Package {
     name: "wgpu"
     caps: []

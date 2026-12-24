@@ -2,6 +2,9 @@ use std::{borrow::Cow, error::Error, fs, io::Write as _, path::Path};
 use viewer_gpu::gpu_contract::{self, AdapterCandidate};
 
 mod frame;
+#[cfg(windows)]
+#[path = "../../app-runtime/src/graphics_log.rs"]
+mod graphics_log;
 mod plan;
 use plan::{Bound, Case, Command, Step};
 
@@ -13,10 +16,10 @@ struct Card {
     queue: wgpu::Queue,
 }
 
-fn open(window: Option<&dyn Fn(&wgpu::Instance) -> wgpu::Surface<'static>>) -> Result<(Card, Option<wgpu::Surface<'static>>), String> {
+fn open(window: Option<&dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>, String>>) -> Result<(Card, Option<wgpu::Surface<'static>>), String> {
     let probe = |backends: wgpu::Backends| {
         let instance = shader_pipeline::gpu::instance_for(backends);
-        let surface = window.map(|make| make(&instance));
+        let surface = window.map(|make| make(&instance)).transpose()?;
         let adapters = pollster::block_on(instance.enumerate_adapters(backends));
         let adapter = gpu_contract::select_adapter(&adapters, surface.as_ref()).map_err(|error| error.to_string())?;
         Ok((surface, adapter))
@@ -507,6 +510,20 @@ fn told(card: &Card) {
         features.contains(wgpu::Features::PIPELINE_CACHE)
     );
     println!("samples {:?}", gpu_contract::sample_counts(&card.adapter, card.device.features()));
+    let each = [
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba8Uint,
+        wgpu::TextureFormat::R32Float,
+        wgpu::TextureFormat::Rgba32Float,
+        wgpu::TextureFormat::Depth32Float,
+    ]
+    .map(|format| {
+        let flags = card.adapter.get_texture_format_features(format).flags;
+        let joins = format.has_depth_aspect() || flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
+        let counts = [1, 2, 4, 8].into_iter().filter(|&count| count == 1 || flags.sample_count_supported(count) && joins);
+        counts.map(|count| count.to_string()).collect::<Vec<_>>().join(" ")
+    });
+    println!("samples of each: {}", each.join(", "));
     for missing in gpu_contract::device_requirements(card.adapter.features()) {
         println!("lacks {missing}");
     }
@@ -619,6 +636,71 @@ fn offers(card: &Card, surface: &wgpu::Surface<'_>) {
     println!("window format {}", egui_wgpu::preferred_framebuffer_format(&offered.formats).map_or("none".to_owned(), |format| word(&format)));
 }
 
+#[cfg(windows)]
+fn configuration(card: &Card, surface: &wgpu::Surface<'_>, width: u32, height: u32) -> wgpu::SurfaceConfiguration {
+    let format = egui_wgpu::preferred_framebuffer_format(&surface.get_capabilities(&card.adapter).formats).unwrap();
+    let mut asked = surface.get_default_config(&card.adapter, width, height).unwrap();
+    asked.format = format;
+    asked.present_mode = wgpu::PresentMode::Fifo;
+    asked
+}
+
+#[cfg(windows)]
+fn next_word(surface: &wgpu::Surface<'_>) -> &'static str {
+    match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(_) => "success",
+        wgpu::CurrentSurfaceTexture::Suboptimal(_) => "suboptimal",
+        wgpu::CurrentSurfaceTexture::Timeout => "timeout",
+        wgpu::CurrentSurfaceTexture::Occluded => "occluded",
+        wgpu::CurrentSurfaceTexture::Outdated => "outdated",
+        wgpu::CurrentSurfaceTexture::Lost => "lost",
+        wgpu::CurrentSurfaceTexture::Validation => "validation",
+    }
+}
+
+#[cfg(windows)]
+fn show(card: &Card, picture: wgpu::SurfaceTexture, red: f64) {
+    let view = picture.texture.create_view(&Default::default());
+    let mut encoder = card.device.create_command_encoder(&Default::default());
+    let ops = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: red, g: 0.2, b: 0.3, a: 1.0 }), store: wgpu::StoreOp::Store };
+    let attachment = wgpu::RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops };
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &[Some(attachment)], ..Default::default() }));
+    card.queue.submit([encoder.finish()]);
+    card.queue.present(picture);
+}
+
+#[cfg(windows)]
+fn resized(card: &Card, surface: &wgpu::Surface<'_>) {
+    surface.configure(&card.device, &configuration(card, surface, 320, 200));
+    for red in [0.1, 0.5, 0.9] {
+        if let wgpu::CurrentSurfaceTexture::Success(picture) | wgpu::CurrentSurfaceTexture::Suboptimal(picture) = surface.get_current_texture() {
+            show(card, picture, red);
+        }
+    }
+    window::resize(500, 300);
+    let first = next_word(surface);
+    surface.configure(&card.device, &configuration(card, surface, 500, 300));
+    println!("window after a resize: {first}, then {}", next_word(surface));
+}
+
+#[cfg(windows)]
+fn broken(card: &Card, surface: &wgpu::Surface<'_>) {
+    let asked = configuration(card, surface, 320, 200);
+    surface.configure(&card.device, &asked);
+    if let wgpu::CurrentSurfaceTexture::Success(picture) | wgpu::CurrentSurfaceTexture::Suboptimal(picture) = surface.get_current_texture() {
+        window::close();
+        show(card, picture, 0.0);
+    }
+    let first = next_word(surface);
+    println!("the next pictures of a window that is gone: {first}, {}", next_word(surface));
+    let scope = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(&card.device, &asked);
+    match pollster::block_on(scope.pop()) {
+        Some(error) => println!("{}", graphics_log::told(&error.to_string())),
+        None => println!("it was set up all the same"),
+    }
+}
+
 fn choose(plans: &Path) -> Answer<()> {
     let sheet: plan::Sheet = serde_json::from_slice(&fs::read(plans)?)?;
     for choice in &sheet.choices {
@@ -655,12 +737,15 @@ fn main() -> Answer<()> {
         return spirv(path(1), path(2), words[3] == "points");
     }
     #[cfg(windows)]
-    if words[0] == "window" {
+    if words[0] == "window" || words[0] == "broken" {
+        graphics_log::listen();
         let make = |instance: &wgpu::Instance| window::hidden(instance);
         match open(Some(&make)) {
+            Ok((card, surface)) if words[0] == "broken" => broken(&card, surface.as_ref().unwrap()),
             Ok((card, surface)) => {
                 println!("name {}", card.adapter.get_info().name);
                 offers(&card, surface.as_ref().unwrap());
+                resized(&card, surface.as_ref().unwrap());
             }
             Err(why) => println!("{why}"),
         }
