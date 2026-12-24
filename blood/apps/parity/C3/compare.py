@@ -29,7 +29,7 @@ BROKEN = {
     "gfx/particles/**/*.asset": 30, "gfx/train_gfx_database/*.txt": 100, "history/states/*.txt": 40, "interface/**/*.gfx": 40,
     "interface/**/*.gui": 40, "localisation/english/*.yml": 30, "map/adjacency_rules.txt": 100, "map/ambient_object.txt": 100,
     "map/cities.txt": 100, "map/railways.txt": 100, "map/strategicregions/*.txt": 40, "music/**/*.asset": 60, "music/**/*.txt": 60,
-    "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2, "common/resources/*.txt": 100,
+    "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2,
 }
 SMALL = 300
 MARKS = [b"{", b"}", b"=", b'"', b"#", b"\n", b" ", b"-1", b"0.5", b"@x", b"yes", b"\xff", b"abc", b"} }", b"name = \"a\"", b"\0"]
