@@ -31,8 +31,30 @@ import sys
 here = Path(__file__).resolve().parent
 SOURCES = ("fleets.rs", "bases.rs", "battles.rs", "grafts.rs")
 CRATES = ("engine-map-air", "engine-native-air", "engine-native-naval", "engine-native-parts", "engine-naval-history", "engine-raid-inputs")
-REFUSED = {}
-SAME = {}
+REFUSED = {
+    "launch again": "what a navy has for a launch is given once",
+    "ledger again": "and so are its missions",
+    "other entry": "the ship is asked for by the number of another one",
+    "tree definitions": "asked for with the same modifier twice; a table that can be read is seen in the lines `tree`",
+}
+SAME = {
+    "air recipient": {0: "the kind of a base"},
+    "bases": {0: "whether many bases at once are the same as one by one"},
+    "birth": {1: "no place where a result is born", 2: "no place where a result is born"},
+    "cleared": {1: "a navy that was cleared has nothing"},
+    "demand groups": {0: "only the last recorded hour holds the groups", 1: "as many members", 2: "as many children"},
+    "demand navy": {0: "why there may be more fleets, and there are none"},
+    "efficiency overrides": {0: "done"},
+    "influence source": {2: "an officer selects nothing", **{i: "an officer has no weights, movement and keys" for i in range(4, 9)}},
+    "launch null": {0: "nobody has no bases"},
+    "ledger regions": {0: "done"},
+    "mission": {25: "`night_applied`, which these readers leave to the table of missions"},
+    "over regions": {0: "done"},
+    "patrol header": {2: "asked for with a header that was refused"},
+    "raid target": {11: "a target whose leader is refused has no row, the first line counts them"},
+    "raiding": {i: "the raider's ship and speed, which these readers leave to the table of missions" for i in range(8, 15)},
+    "recipient": {3: "only a base has a host"},
+}
 TAG = re.compile(rb"[a-z ]*?(?= [-!x0-9]|$)")
 REASON = rb"![^!]*?(?= (?:-?\d+|-|x[0-9a-f]*|!.*)(?: |$)|$)"
 CELL = re.compile(REASON + rb"|\S+")

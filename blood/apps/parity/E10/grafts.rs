@@ -944,13 +944,31 @@ impl<M: Memory> Graft<'_, M> {
         for key in KEYS { if let Some(own) = table.element(key, md::STRIDE) { self.small(own + md::FEATURE_SELECTOR, 5) } }
     }
 
+    fn groups(&mut self) {
+        use engine_native::{carmy, carmy_leader, corders_group as orders, corders_group_member as member};
+        let mut roots = Vec::new();
+        let _ = orders::walk_roots(self.memory.inner, self.base, &mut roots);
+        let mut units: BTreeMap<usize, usize> = BTreeMap::new();
+        for country in self.known.clone() { for division in pointers(&self.memory, country.pointer + ccountry::DIVISIONS) { units.insert(self.word(division + carmy::ORDERS_GROUP), division); } }
+        for root in roots {
+            if self.r.one_in(2) { continue }
+            let level = self.r.below(4) as u8; self.u8(root.pointer + orders::MOTORIZATION_LEVEL, level);
+            let leader = self.object(0x100, carmy_leader::VTABLE_RVA);
+            let handle = self.named(LEADER, leader);
+            self.u64(leader + 8, handle); self.u64(root.pointer + orders::LEADER, leader as u64);
+            if let Some(division) = units.get(&root.pointer).copied() { self.u64(root.pointer + orders::HQ_PROVIDER, (division + member::HOST_OFFSET) as u64) }
+        }
+    }
+
     fn fuel(&mut self) {
         let countries = self.known.clone();
         for country in &countries {
             self.zero(country.pointer + 0x1590, 0x10);
             self.small(country.pointer + ccountry::SURRENDER_TARGET, 300);
             let status = self.word(country.pointer + ccountry::FUEL_STATUS);
-            if status != 0 { for place in [0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x68, 0x70, 0x90] { self.raw(status + place) } }
+            if status != 0 { for place in [0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40, 0x68, 0x70, 0x90] { self.raw(status + place) } }
+            let consumers = self.list(status + 0x48, 3, 0x18);
+            for i in 0..3 { self.small(consumers + i * 0x18, 9); self.raw(consumers + i * 0x18 + 8); self.raw(consumers + i * 0x18 + 16) }
             let convoys = country.pointer + ccountry::CONVOY_STATE;
             self.table(convoys, Rva(0x0286_4500)); self.u32(convoys + 8, country.id); self.pool(convoys + 0x10);
             let production = self.word(country.pointer + ccountry::PRODUCTION_STATUS);
@@ -991,6 +1009,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     g.raids();
     g.fuel();
     g.definitions();
+    g.groups();
     g.register();
     g.memory
 }
