@@ -1,0 +1,86 @@
+namespace update.install
+
+/// The words of crates/app-update/src/linux.rs, held against a folder of our own. On Windows there is nothing to try.
+priv fn image_bytes(rest: str) -> Vec<u8> {
+    let bytes: Vec<u8> = [0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 'A', 'I', 2, 0, 0, 0, 0, 0, 2, 0, 0x3e, 0]
+    bytes.append_copy(std.bytes.of_str(rest))
+    bytes
+}
+priv fn lay(path: str, bytes: [u8], mode: u32) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let _ = try std.sys.Fs.write(path, bytes.to_vec())
+    let file = std.os.open(path, std.os.O_RDONLY, 0)?
+    let done = try std.os.fchmod(file.borrow().raw_fd(), mode)
+    std.os.close_quiet(move file)
+    done?
+}
+priv fn said_at(path: str) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native } { match (try Image.at(path)) { .Ok(_) => "ok", .Err(update.Refused { why }) => why.clone() } }
+priv fn said_of(done: Result<str, update.Refused>) -> str { match done { .Ok(path) => "ok $path", .Err(update.Refused { why }) => why.clone() } }
+priv fn said_target(target: Target) -> str { match target { .Windows { .. } => "windows", .AppImage(image) => "image ${image.path}", .Debian => "debian", .Manual(why) => why.clone() } }
+
+priv fn tried_out(folder: str) -> Vec<str> needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { std.os.Errno } {
+    let said: Vec<str> = []
+    let path = "$folder/App.AppImage"
+    said.push(said_at("App.AppImage"))
+    said.push(said_at(path))
+    said.push(said_at(folder))
+    lay(path, image_bytes("old"), 0o644)?
+    said.push(said_at(path))
+    lay(path, image_bytes("old"), 0o4755)?
+    said.push(said_at(path))
+    lay(path, image_bytes("old").slice(0, 19), 0o755)?
+    said.push(said_at(path))
+    let _ = try std.sys.Fs.symlink(path, "$folder/link")
+    said.push(said_at("$folder/link"))
+    let _ = try std.sys.Fs.remove("$folder/link")
+    lay(path, image_bytes("old"), 0o750)?
+    let .Ok(image) = try Image.at(path) else { said.push("no image"); return said }
+    said.push(said_of(try image.replace_with(b"not an AppImage, but long enough")))
+    let other = std.os.open(path, std.os.O_RDONLY, 0)?
+    let _ = try std.os.flock(other, .ExclusiveNonBlocking)
+    said.push(said_of(try image.replace_with(image_bytes("new"))))
+    std.os.close_quiet(move other)
+    said.push(said_of(try image.replace_with(image_bytes("new"))))
+    let about = std.os.lstat(path)?
+    said.push("${(std.sys.Fs.read(path) ?? []) == image_bytes("new")} ${std.sys.stat_mode(about).to_u32() & 0o7777 == 0o750}")
+    said.push(said_of(try image.replace_with(image_bytes("newer"))))
+    let _ = try std.sys.Fs.remove(path)
+    said.push(said_of(try image.replace_with(image_bytes("newer"))))
+    said.push("${(std.sys.Fs.list(folder) ?? []).len()} left")
+    lay(path, image_bytes("old"), 0o755)?
+    said.push(said_target(linux_target(.Some(path.clone()), .Some(folder.clone()), "$folder/usr/bin/battleplan")))
+    said.push(said_target(linux_target(.Some(path.clone()), .Some("$folder/other"), "$folder/usr/bin/battleplan")))
+    said.push(said_target(linux_target(.Some(path.clone()), .None, DEBIAN_PROGRAM)))
+    said.push(said_target(linux_target(.None, .None, "$folder/usr/bin/battleplan")))
+    said
+}
+
+test "an AppImage is replaced in one step, or not at all" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.os.Libc, sys.errors.Native } {
+        let folder = std.r#test.TempDir.with_prefix("image")?.keep()
+        let said = [line.replace(folder, "F") for line in tried_out(folder)?]
+        std.sys.Fs.remove_tree(folder)?
+        let wanted: [str; 18] = [
+            "the AppImage path App.AppImage isn’t a full path, so BattlePlan can’t update it"
+            "the AppImage F/App.AppImage can’t be read: No such file or directory (os error 2)"
+            "the AppImage F isn’t a regular file"
+            "the AppImage F/App.AppImage isn’t executable by its owner"
+            "the AppImage F/App.AppImage is setuid or setgid, so BattlePlan won’t replace it"
+            "F/App.AppImage isn’t an x86-64 Type 2 AppImage"
+            "the AppImage F/link is a symlink; update the file it points to by hand"
+            "the downloaded file isn’t an x86-64 Type 2 AppImage"
+            "another BattlePlan is replacing F/App.AppImage; nothing was replaced"
+            "ok F/App.AppImage"
+            "true true"
+            "the AppImage F/App.AppImage changed since BattlePlan started; nothing was replaced"
+            "the AppImage F/App.AppImage can’t be read: No such file or directory (os error 2); nothing was replaced"
+            "0 left"
+            "image F/App.AppImage"
+            "BattlePlan’s program F/usr/bin/battleplan isn’t inside the AppImage it was started from, so it can’t update itself"
+            "debian"
+            "BattlePlan isn’t running from an AppImage or from the Debian package, so it can’t update itself"
+        ]
+        for i in 0..wanted.len() { assert said[i] == wanted[i] }
+        assert said.len() == wanted.len()
+    }
+}

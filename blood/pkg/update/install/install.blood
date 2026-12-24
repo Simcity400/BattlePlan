@@ -56,7 +56,7 @@ pub fn Target.manual(target: Target, release: update.feed.Release) -> Option<str
 pub struct Launch { pub target: Target, pub role: update.Role, pub version: str, pub package: Vec<u8> }
 
 /// Starts setup, or puts the new file in place. Then the app leaves; with `.Some(path)` it starts that program last of all.
-pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { update.Refused } {
     match launch.target {
         .Windows { folder } => {
             let staged = Staged.new(folder, launch.version, launch.package)?

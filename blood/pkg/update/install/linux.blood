@@ -49,7 +49,7 @@ priv fn first_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
 }
 
 /// Puts a new AppImage in the place of this one in one step, and answers its path. If anything is not as it was, nothing changes.
-pub fn Image.replace_with(image: Image, package: [u8]) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+pub fn Image.replace_with(image: Image, package: [u8]) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { update.Refused } {
     let staged = image.stage(package)?
     let done = try image.put(staged)
     if done.is_err() { let _ = try std.sys.Fs.remove(staged) }
@@ -66,7 +66,7 @@ priv fn Image.stage(image: Image, package: [u8]) -> str needs { std.os.Libc, std
         let path = game.text.join_path(folder, ".$name.update-${std.os.current_pid()}-$attempt")
         match (try std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600)) {
             .Ok(file) => {
-                let done = try image.fill(file, path, package)
+                let done = try image.fill(file, package)
                 std.os.close_quiet(move file)
                 if done.is_err() { let _ = try std.sys.Fs.remove(path) }
                 done?
@@ -77,8 +77,8 @@ priv fn Image.stage(image: Image, package: [u8]) -> str needs { std.os.Libc, std
         attempt += 1
     }
 }
-priv fn Image.fill(image: Image, file: std.os.Fd, path: str, package: [u8]) needs { std.os.Libc, sys.errors.Native } fails { update.Refused } {
-    let about = std.os.lstat(path) catch { std.os.Errno { code } => fail refuse("the update beside the AppImage can’t be read: ${sys.errors.text(code.to_u32())}") }
+priv fn Image.fill(image: Image, file: std.os.Fd, package: [u8]) needs { std.os.Libc, sys.errors.Native } fails { update.Refused } {
+    let about = file.fstat() catch { std.os.Errno { code } => fail refuse("the update beside the AppImage can’t be read: ${sys.errors.text(code.to_u32())}") }
     if std.sys.stat_dev(about) != image.identity.device { fail refuse("${image.path} is on another filesystem from its own folder, so it can’t be replaced in one step") }
     if std.sys.stat_uid(about) != image.identity.owner { fail refuse("the AppImage ${image.path} belongs to another user, so BattlePlan won’t replace it") }
     std.os.write_all(file, package) catch { std.os.Errno { code } => fail refuse("the downloaded AppImage couldn’t be saved: ${sys.errors.text(code.to_u32())}") }
@@ -86,7 +86,7 @@ priv fn Image.fill(image: Image, file: std.os.Fd, path: str, package: [u8]) need
     std.os.sync(file) catch { std.os.Errno { code } => fail refuse("the downloaded AppImage couldn’t be saved: ${sys.errors.text(code.to_u32())}") }
 }
 
-priv fn Image.put(image: Image, staged: str) needs { std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+priv fn Image.put(image: Image, staged: str) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { update.Refused } {
     let path = image.path.clone()
     image.unchanged()?
     let file = std.os.open(path, std.os.O_RDONLY, 0) catch { std.os.Errno { code } => fail refuse("the AppImage $path can’t be opened: ${sys.errors.text(code.to_u32())}; nothing was replaced") }
@@ -94,19 +94,24 @@ priv fn Image.put(image: Image, staged: str) needs { std.os.Libc, std.sys.Fs, sy
         std.os.flock(file, .ExclusiveNonBlocking) catch { std.os.Errno { code } =>
             fail refuse(if code == std.os.EAGAIN { "another BattlePlan is replacing $path; nothing was replaced" } else { "the AppImage $path can’t be locked: ${sys.errors.text(code.to_u32())}; nothing was replaced" })
         }
-        // Once more, now that nobody else can be at it.
+        // Once more, now that nobody else can be at it: the file that is locked, and the one that lies there now.
+        let held = file.fstat() catch { std.os.Errno { code } => fail refuse("the AppImage $path can’t be read: ${sys.errors.text(code.to_u32())}; nothing was replaced") }
+        if Identity.of(held) != image.identity { fail image.has_changed() }
         image.unchanged()?
         std.os.rename(staged, path) catch { std.os.Errno { code } => fail refuse("the AppImage $path couldn’t be replaced: ${sys.errors.text(code.to_u32())}; it is unchanged") }
     }
     std.os.close_quiet(move file)
     done?
     // The new file is in place either way; this only makes sure that a power cut can't undo it.
-    if game.text.parent_path(path) is .Some(folder) { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) }
+    if (try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(game.text.parent_path(path) ?? "/"))) is .Err(error) {
+        std.sys.Stdio.eprintln("The new AppImage is in place at $path, but its folder couldn’t be flushed to disk: ${update.file_error(error)}")
+    }
 }
 priv fn Image.unchanged(image: Image) needs { std.os.Libc, sys.errors.Native } fails { update.Refused } {
     let about = std.os.lstat(image.path) catch { std.os.Errno { code } => fail refuse("the AppImage ${image.path} can’t be read: ${sys.errors.text(code.to_u32())}; nothing was replaced") }
-    if Identity.of(about) != image.identity { fail refuse("the AppImage ${image.path} changed since BattlePlan started; nothing was replaced") }
+    if Identity.of(about) != image.identity { fail image.has_changed() }
 }
+priv fn Image.has_changed(image: Image) -> update.Refused { refuse("the AppImage ${image.path} changed since BattlePlan started; nothing was replaced") }
 
 /// Starts the new AppImage. The very last thing that the old one does.
 pub fn restart_into_update(path: str) needs { std.sys.Env, std.sys.Process, std.os.Libc } fails { update.Refused } {

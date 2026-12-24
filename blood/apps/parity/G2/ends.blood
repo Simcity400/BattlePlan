@@ -24,8 +24,9 @@ fn first_word(line: str) -> (str, str) {
     ("${line[..at]}", if at < line.len() { "${line[at + 1..]}" } else { "" })
 }
 
-/// Posted to the window when an order waits.
+/// Posted when an order waits, to a window that nothing closes.
 const ORDER: u32 = 0x8009
+fn bell() -> u64 needs { window.win32.Win32 } { if std.os.target() is .Windows { window.win32.Win32.create_window(0, window.win32.wide("STATIC"), .None, 0x8000_0000, 0, 0, 0, 0, 0, 0, window.win32.Win32.module(.None), 0) } else { 0 } }
 
 fn end_session(title: str) needs { window.win32.Win32, update.session.Callbacks, update.session.Native, update.saving.Native, sys.errors.Native, std.tasks.Tasks, std.sys.Stdio } {
     let done = update.session.Done.new() catch { update.Refused { why } => return say("refused $why") }
@@ -33,9 +34,10 @@ fn end_session(title: str) needs { window.win32.Win32, update.session.Callbacks,
     match move (try update.session.watch(title, told.sink(), done)) {
         .Ok((at, follower)) => {
             say("window $at")
+            let bell = bell()
             scope {
                 let hearing = fork { hear(told, asked) }
-                let ordering = fork { pass_orders(at, done, orders) }
+                let ordering = fork { pass_orders(bell, done, orders) }
                 serve_window(follower, done, asked, orders)
                 told.close()
                 std.tasks.Task.join_ok(move hearing)

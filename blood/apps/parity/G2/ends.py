@@ -76,9 +76,11 @@ class Program:
                 self.lines.append(f"never heard: {start}")
 
     def order(self, line):
+        with self.news:
+            before = sum(told.startswith("did " + line) for told in self.lines)
         self.ran.stdin.write((line + "\n").encode())
         self.ran.stdin.flush()
-        self.heard("did " + line)
+        self.heard("did " + line, before + 1)
 
     def end(self):
         self.ran.stdin.close()

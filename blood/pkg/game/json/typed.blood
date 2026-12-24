@@ -28,7 +28,8 @@ pub fn Form.next(mut form: Form, mut r: Reader, bytes: [u8]) -> Option<u64> fail
             if mark == ']' { return .None }
             if mark != ',' { fail r.refusal_at_next(bytes, "trailing characters") }
             r.at += 1
-            fail r.refusal_at_next(bytes, if r.next(bytes) == .Some(']') { "trailing comma" } else { "trailing characters" })
+            let closed = r.next(bytes) == .Some(']')
+            fail r.refusal_at_next(bytes, if closed { "trailing comma" } else { "trailing characters" })
         }
         if !r.another(bytes, mut form.first)? { return .None }
         form.next += 1

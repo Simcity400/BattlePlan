@@ -74,6 +74,13 @@ class Server(BaseHTTPRequestHandler):
         pass
 
 
+class Quiet(ThreadingHTTPServer):
+    """A program that hangs up early is no news."""
+
+    def handle_error(self, *_):
+        pass
+
+
 def chunked(body):
     def write(handler):
         handler.send_response(200)
@@ -86,7 +93,7 @@ def chunked(body):
     return write
 
 
-server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+server = Quiet(("127.0.0.1", 0), Server)
 port = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -122,7 +129,7 @@ both("right, twice", ["check", "check", "download", "download", "check", "instal
 both("nothing before a check", ["download", "install", "state"], nightly=good)
 for what, body in {
     "forged": feed(signer=forger), "for another version": feed(signed=OLD), "another hash": feed(sha256="0" * 64), "another length": feed(bytes=len(PACKAGE) + 1), "no hash and length": feed(sha256=None, bytes=None),
-    "a wrong signature": feed(signature="x"), "older": feed(OLD), "the same": feed("0.1.1-nightly.20261220.5000"), "before the native setup": feed(FLOOR), "cut feed": good[:-30], "empty feed": b"", "no feed": b"<html>", "not HTTPS": feed(url="/x").replace(b"127.0.0.1", b"example.org"),
+    "a wrong signature": feed(signature="x"), "older": feed(OLD), "the same": feed("0.1.1-nightly.20261220.5000"), "before the native setup": feed(FLOOR), "cut feed": good[:-30], "empty feed": b"", "no feed": b"<html>", "not HTTPS": feed(url="/x").replace(b"127.0.0.1", b"localhost"),
     "a feed too long": b" " * (4 << 20) + good, "a missing package": feed(url="/missing"),
 }.items():
     said = both(what, all_steps, nightly=body)
@@ -144,7 +151,7 @@ both("a feed without a length, too long", ["check"], nightly=chunked(b" " * (4 <
 moved = {"/moved": (302, {"Location": "/package"}, b""), "/round": (302, {"Location": "/round"}, b"")}
 both("sent on", all_steps, nightly=feed(url="/moved"), files=moved)
 both("sent round", ["check", "download"], nightly=feed(url="/round"), files=moved)
-both("sent away", ["check", "download"], nightly=feed(url="/away"), files={"/away": (302, {"Location": "http://example.invalid/package"}, b"")})
+both("sent away", ["check", "download"], nightly=feed(url="/away"), files={"/away": (302, {"Location": f"http://localhost:{port}/package"}, b"")})
 stable, newer = feed("0.1.1"), feed("0.1.2")
 both("to stable", ["channel stable", "check", "download", "channel nightly", "check", "download", "install"], stable=stable, nightly=good)
 both("to stable, older", ["channel stable", "check", "download", "install"], stable=feed("0.1.0"), nightly=good)
@@ -160,7 +167,7 @@ both("refused by the host", ["check", "download", "install", "file refuse", "ins
 both("a feed that comes and goes", ["check", "check"], nightly=good)
 both("no key", ["check"], nightly=good, public=" ")
 both("a wrong key", all_steps, nightly=good, public="x")
-both("another base", ["check"], nightly=good, base="http://example.org:80")
+both("another base", ["check"], nightly=good, base=f"http://localhost:{port}")
 both("nobody there", ["check"], base="http://127.0.0.1:9")
 seen = {entry for entry in Server.agents if entry[2] == "/package"}
 differ("what the server is told", ["battleplan/0.1.1-nightly.20261220.5000 application/octet-stream"], sorted({f"{agent} {accept}" for agent, accept, _ in seen}))
