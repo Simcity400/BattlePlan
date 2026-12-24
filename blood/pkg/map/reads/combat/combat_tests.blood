@@ -1,0 +1,20 @@
+/// Battles on land. The whole rules are compared with the Rust app's in apps/parity/M4.
+namespace map.reads.combat
+
+test "the rating of sides after many losses, and which number is missing" {
+    let defines = ScoreDefines { avoid_with_defence: 10_000, avoid_without_defence: 40_000, organisation_die: 4 }
+    let sides: [ScoreSide; 2] = [ScoreSide { committed: [1], organisation_loss_sum: 2_400_000, organisation_loss_count: 24, bonus: 0 }, ScoreSide { committed: [2], organisation_loss_sum: 0, organisation_loss_count: 30, bonus: 0 }]
+    let state = Condition { strength: 100, max_strength: .Some(100), organisation: 50_000, max_organisation: .None }
+    let rated = try side_scores(sides, [[1], [2]], defines, { _, _ => .None }, { _ => .Some(state) })
+    assert rated is .Ok(own) && own == [50_000, 50_000_000]
+    assert (try side_scores(sides, [[1], [2]], defines, { _, _ => .None }, { _ => .None })) == .Err(.Division(1))
+    // Before that the game estimates the damage, and needs the stats of everybody who fights.
+    sides[0].organisation_loss_count = 3
+    assert (try side_scores(sides, [[1], [2]], defines, { _, _ => .None }, { _ => .Some(state) })) == .Err(.Member { side: 0, division: 1 })
+    assert (try side_scores(sides, [[1], [2]], defines, { _, _ => .Some(Fighter { stats: .None, scales: [100_000; 4] }) }, { _ => .Some(state) })) == .Err(.Numbers { side: 0, division: 1 })
+}
+
+test "a place on the screen" {
+    let hit = Hit { selection: .Land(7), rect: [10.0, 10.0, 5.0, 5.0], layer: 0, order: 0, supported: true }
+    assert hit.contains([10.0, 14.9]) && !hit.contains([15.0, 12.0])
+}

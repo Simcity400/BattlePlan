@@ -45,6 +45,7 @@ fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.
     let reads: Vec<record.derive.Reads> = []
     for read in map.reads.moves.MOVE_READS { reads.push(read.clone()) }
     for read in map.base.sight.NATIVE_READS { reads.push(read.clone()) }
+    for read in map.base.sight.COUNTRY_READS { reads.push(read.clone()) }
     for read in record.derive.wars.READS { reads.push(read.clone()) }
     for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
     for at in hours {

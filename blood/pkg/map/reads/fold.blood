@@ -687,8 +687,9 @@ priv fn Fold.read_reserved(mut fold: Fold, given: Given) fails { map.hour.Withhe
     }
     let .Some(packet) = reserved.bytes(REVERSE)?.value(row, mut fold.text) else { return }
     place = 0
-    // The value itself (`ReservedReverseVisibilityInputs`), read cell by cell: there, then only its second field.
-    if record.codec.take_byte(packet, mut place)? != 1 || record.rows.take_mask(packet, mut place, 2)? != 2 { return }
+    // The value itself (`ReservedReverseVisibilityInputs`), read cell by cell: whether it is there, which fields it has, and the second of
+    // them. The first one, its hour, takes no bytes.
+    if record.codec.take_byte(packet, mut place)? != 1 || record.rows.take_mask(packet, mut place, 2)? & 2 == 0 { return }
     let count = record.codec.take_varint_u32(packet, mut place)?.to_u64()
     if count > packet.len() { return }
     let ties: view Ties = given.viewer.ties
