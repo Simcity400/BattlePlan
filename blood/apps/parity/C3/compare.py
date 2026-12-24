@@ -21,7 +21,7 @@ import small
 HERE = Path(__file__).parent
 CRATES = ["content_reader_parser", "content_reader_defines", "content_reader_division_names", "content_reader_gui", "content_reader_image", "content_reader_key_names", "content_reader_regions", "content_reader_script", "content_reader_scripted_localisation", "content_reader_states", "content_reader_wargoals", "content_reader_weather", "engine_executable", "content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
 PARTS = ["withheld", "languages", "asked", "scripts", "beside", "lazy", "rest", "climate", "sounds", "interface", "windows", "sprites", "shaders", "provinces", "models"]
-RECORDED = [f"recorded-{how}" for how in ("exact", "build", "none", "allunproven", "short", "damaged")] + [f"alone-{how}" for how in ("exact", "none", "unproven", "damaged")]
+RECORDED = [f"recorded-{how}" for how in ("exact", "build", "none", "unproven", "allunproven", "short", "damaged")] + [f"alone-{how}" for how in ("exact", "none", "unproven", "damaged")]
 KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprites", "shaders", "rest", "bare", "small"]
 
 
