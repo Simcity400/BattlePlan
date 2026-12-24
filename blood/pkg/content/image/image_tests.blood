@@ -17,3 +17,23 @@ test "a file that is cut is refused" {
     assert (try decode_tga(b"\0\0\x02")) is .Err(_)
     assert (try decode_texture("a.dds", b"DDS ".to_vec(), Decode { force_pow2_textures: false }, .None)) is .Err(_)
 }
+
+/// A DDS file whose blocks the card takes as they are.
+priv fn blocks_file(side: u32) -> Vec<u8> {
+    let file = Vec.zeroed_u8(128 + side.to_u64() * side.to_u64())
+    file.put_u32_le(0, 0x2053_4444)
+    file.put_u32_le(12, side)
+    file.put_u32_le(16, side)
+    file.put_u32_le(84, 0x3554_5844)
+    file
+}
+
+@budget(max_buffer_copies: 0)
+priv fn decoded_without_a_copy(move file: Vec<u8>) -> Texture fails { Undecoded } { decode_texture("a.dds", move file, Decode { force_pow2_textures: false }, .None)? }
+
+test "a texture that the card takes as it is shares the file's bytes" {
+    let texture = decoded_without_a_copy(blocks_file(1024))?
+    let level = texture.mips[0][0]
+    assert texture.format == .Bc3 && level.at == 128 && level.bytes == 1024 * 1024 && texture.texels(level).len() == level.bytes
+    assert texture.into_base().len() == 1024 * 1024
+}

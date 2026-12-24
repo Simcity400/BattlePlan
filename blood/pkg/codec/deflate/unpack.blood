@@ -37,10 +37,11 @@ struct Unpack {
     strict: bool
     stage: Stage
     bits: Bits
-    /// Literals, lengths and the block's end.
-    literals: Vec<u64>
+    /// Literals, lengths and the block's end. The tables lie in the unpacker itself: a list of this size would come from Windows' heap
+    /// for each file, and now and then with fresh pages, which cost more than a small file's work.
+    literals: [u64; 4096]
     long_literals: Vec<u16>
-    distances: Vec<u64>
+    distances: [u64; 512]
     long_distances: Vec<u16>
     /// Whether `literals` has steps for matches too.
     has_steps: bool
@@ -51,10 +52,10 @@ struct Unpack {
     distance_count: u64
     size_count: u64
     sizes_read: u64
-    sizes_table: Vec<u64>
+    sizes_table: [u64; 128]
     /// How long each symbol's code is and what it is: 288 literals and lengths, then 32 distances.
-    sizes: Vec<u8>
-    codes: Vec<u16>
+    sizes: [u8; 320]
+    codes: [u16; 320]
     stored_left: u64
     /// What didn't fit into the last output: a byte some more times, or a copy from some way back.
     repeat_byte: u8
@@ -71,10 +72,10 @@ struct Unpack {
 fn Unpack.new(strict: bool) -> Unpack {
     Unpack {
         strict, stage: .ZlibHeader, bits: Bits { held: 0, count: 0 }
-        literals: [], long_literals: [], distances: [], long_distances: []
+        literals: [0; 4096], long_literals: [], distances: [0; 512], long_distances: []
         has_steps: false
         end_code: 0, end_mask: 0, end_size: 0
-        literal_count: 0, distance_count: 0, size_count: 0, sizes_read: 0, sizes_table: Vec.filled(128, 0), sizes: Vec.filled(320, 0), codes: Vec.filled(320, 0)
+        literal_count: 0, distance_count: 0, size_count: 0, sizes_read: 0, sizes_table: [0; 128], sizes: [0; 320], codes: [0; 320]
         stored_left: 0, repeat_byte: 0, repeat_left: 0, copy_back: 0, copy_left: 0, last_block: false, fixed: false, checked: false, checksum: 1
     }
 }
@@ -308,10 +309,6 @@ priv fn Unpack.read_sizes(mut u: Unpack, input: [u8], mut at: u64) fails { Corru
 
 priv fn Unpack.build_codes(mut u: Unpack) fails { Corrupt } {
     if u.sizes[256] == 0 { fail Corrupt { what: "BadLiteralLengthHuffmanTree" } }
-    if u.literals.is_empty() {
-        u.literals = Vec.filled(FIRST_MASK + 1, 0)
-        u.distances = Vec.filled(512, 0)
-    }
     u.has_steps = false
     u.long_literals.clear()
     if !build_table(u.sizes[..u.literal_count], .Literals, mut u.codes, mut u.literals, mut u.long_literals) { fail Corrupt { what: "BadCodeLengthHuffmanTree" } }
@@ -324,7 +321,7 @@ priv fn Unpack.build_codes(mut u: Unpack) fails { Corrupt } {
         std.slice.fill(mut u.distances, 0)
         return
     }
-    if !build_table(u.sizes[288..320], .Distances, mut u.codes.slice_mut(288, 320), mut u.distances, mut u.long_distances) { fail Corrupt { what: "BadDistanceHuffmanTree" } }
+    if !build_table(u.sizes[288..320], .Distances, mut u.codes[288..320], mut u.distances, mut u.long_distances) { fail Corrupt { what: "BadDistanceHuffmanTree" } }
 }
 
 /// A match that is read but not copied yet.
@@ -492,7 +489,7 @@ priv fn Unpack.add_steps(mut u: Unpack) {
 @inline(never)
 @overflow(wrap)
 priv fn Unpack.take_steps(u: Unpack, input: [u8], mut bits: Bits, mut from: u64, mut out: [u8], mut made: u64) {
-    let table = u.literals.view_of()
+    let table: [u64] = u.literals
     let input_size = input.len()
     let size = out.len()
     if table.len() <= FIRST_MASK || input_size < 8 || input_size > 1 << 60 || size < STEP_ROOM || size > 1 << 60 || bits.count > 63 { return }

@@ -57,22 +57,35 @@ priv fn Texels.bytes(texels: Texels) -> u64 { match texels { .B5G6R5 | .A1R5G5B5
 priv fn Texels.format(texels: Texels) -> TextureFormat { match texels { .B5G6R5 => .B5G6R5, .A1R5G5B5 | .X1R5G5B5 => .B5G5R5A1, _ => .Rgba8 } }
 /// Whether the card takes the texels as they are.
 priv fn Form.fits(form: Form) -> bool { form is .Blocks(_) | .Texels(.R8G8B8A8) | .Texels(.B5G6R5) | .Texels(.A1R5G5B5) }
-/// Appends the texels as the card takes them.
+/// The bytes of a texel as the card takes it.
+priv fn Texels.made(texels: Texels) -> u64 { if texels.bytes() == 2 { 2 } else { 4 } }
+/// Appends the texels as the card takes them: red first instead of blue, and full alpha where the file has none.
 priv fn Texels.convert(texels: Texels, source: [u8], mut out: Vec<u8>) {
     let step = texels.bytes()
-    for index in 0..source.len() / step {
-        let at = index * step
-        if texels == .X1R5G5B5 {
-            out.push(source[at])
-            out.push(source[at + 1] | 0x80)
-        } else {
-            out.push(source[at + 2])
-            out.push(source[at + 1])
-            out.push(source[at])
-            out.push(if texels == .B8G8R8A8 { source[at + 3] } else { 255 })
-        }
+    let from: u64 = 0
+    // A piece at a time, so that its new room is still in the processor's cache when it is filled.
+    while from + step <= source.len() {
+        let count = std.num.min((source.len() - from) / step, 4096)
+        let at = out.len()
+        out.resize_u8(at + count * texels.made(), 0)
+        turn(source[from..from + count * step], count, texels == .B8G8R8A8, mut out.slice_mut(at, out.len()))
+        from += count * step
     }
 }
+@overflow(wrap)
+priv fn turn(source: [u8], count: u64, has_alpha: bool, mut out: [u8]) {
+    if source.len() == count * 2 {
+        for i in 0..count { std.bytes.store_u16_le_slice(mut out, i * 2, std.bytes.load_u16_le(source, i * 2) | 0x8000) }
+    } else if source.len() == count * 3 {
+        for i in 0..count { std.bytes.store_u32_le_slice(mut out, i * 4, red_first(source[i * 3].to_u32() | std.bytes.load_u16_le(source, i * 3 + 1).to_u32() << 8) | 0xff00_0000) }
+    } else {
+        let alpha: u32 = if has_alpha { 0 } else { 0xff00_0000 }
+        for i in 0..count { std.bytes.store_u32_le_slice(mut out, i * 4, red_first(std.bytes.load_u32_le(source, i * 4)) | alpha) }
+    }
+}
+@inline
+priv fn red_first(texel: u32) -> u32 { texel >> 16 & 0xff | texel & 0xff00_ff00 | (texel & 0xff) << 16 }
+
 priv fn Form.bytes(form: Form, width: u32, height: u32) -> u64 {
     match form {
         .Blocks(format) => {
@@ -129,7 +142,7 @@ priv fn load_dds(move bytes: Vec<u8>, room: Room) -> Loaded fails { Undecoded } 
             }
             if form is .Texels(texels) && !form.fits() {
                 let at = made.len()
-                if at == 0 { made.reserve((bytes.len() - offset) / texels.bytes() * 4) }
+                if at == 0 { made.reserve((bytes.len() - offset) / texels.bytes() * texels.made()) }
                 texels.convert(bytes[offset..offset + size], mut made)
                 levels.push(MipLevel { width: level_width, height: level_height, at, bytes: made.len() - at })
             } else {
