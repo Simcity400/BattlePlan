@@ -8,7 +8,6 @@ import sys
 
 EQUALS, OPEN, CLOSE = 1, 3, 4
 TEXT, WORD, FLAG = 0x0F, 0x17, 0x0E
-# By token: bytes, whether it has a sign, and the parts of a whole one that it counts (0: whole ones).
 NUMBERS = {0x0C: (4, True, 0), 0x14: (4, False, 0), 0x29C: (8, False, 0), 0x317: (8, True, 0), 0x0D: (8, True, 100_000), 0x167: (8, True, 32_768)}
 DATED = re.compile("date|^(expire|last_election|game_data|timeout|cooldown|active_since)$")
 
@@ -70,10 +69,8 @@ def main():
     text, after_equals = [b"HOI4txt\n"], [False, False]
     for word in words(data, names):
         if word == b"=":
-            # `key =` with nothing behind it: the key after it begins a line of its own.
             if after_equals[-2]:
                 text[-1] = b"\n" + text[-1]
-            # A key has no quotes unless it needs them.
             text[-1] = PLAIN.sub(rb"\1", text[-1])
             text.append(word)
         else:

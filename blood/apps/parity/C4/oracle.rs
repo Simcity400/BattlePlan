@@ -1,12 +1,9 @@
-//! What the Rust app's own code answers for unit C4. `oracle.py` builds it against the libraries of the reference
-//! checkout; `compare.py` sets its answers beside those of `main.blood`.
 use sha2::{Digest as _, Sha256};
 use std::{fs, io::Write as _, path::Path};
 
 mod content;
 mod further;
 
-/// The game's names by the number that stands for them in a binary save.
 fn keywords(executable: &Path, out: &Path) {
     let tables = engine_executable::executable_tables::initialize_executable(executable).unwrap();
     engine_executable::executable_tables::enter(Some(tables));
@@ -15,7 +12,6 @@ fn keywords(executable: &Path, out: &Path) {
     for (id, name) in &keywords.names { writeln!(file, "{id}\t{name}").unwrap(); }
 }
 
-/// What a save says, each field on a line, or `!` and why it was refused.
 fn told(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     match content_reader_save::parse(text) {
@@ -27,7 +23,6 @@ fn told(text: &[u8]) -> Vec<u8> {
     }
     out
 }
-/// Reads one save with many small changes, each by itself. An edit is a place, how many bytes go there and what comes instead.
 fn edits(input: &str, list: &str, out: &str) {
     let (text, changes) = (fs::read(input).unwrap(), fs::read(list).unwrap());
     let word = |at: usize| u32::from_le_bytes(changes[at..at + 4].try_into().unwrap()) as usize;
@@ -44,7 +39,6 @@ fn edits(input: &str, list: &str, out: &str) {
     fs::write(out, file).unwrap();
 }
 
-/// The readers of politics and military content on one user folder, or what a save says beside it.
 fn stack(kind: &str, args: &[String]) {
     let [game, user, cache, list, out] = args else { panic!("content GAME USER CACHE NAMES OUT, further GAME USER CACHE SAVE OUT") };
     let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
