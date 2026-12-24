@@ -1,0 +1,178 @@
+/// What one card is written from: the rows of its hour, the rules, the texts, and what the scripts tell.
+namespace map.cards
+
+/// One hour and everything that the texts ask of it. It holds only views: copy it freely.
+@derive(Copy)
+struct Desk { given: CardGiven, rows: RowsGiven, cards: view Cards }
+
+fn Desk.frame(desk: Desk) -> view record.derive.Frame from { desk } { desk.rows.frame }
+fn Desk.links(desk: Desk) -> view record.derive.Links from { desk } { desk.rows.links }
+fn Desk.basis(desk: Desk) -> view map.world.Basis from { desk } { desk.given.world.basis() }
+fn Desk.texts(desk: Desk) -> view content.texts.localisation.Localisation from { desk } { desk.given.world.basis().texts }
+fn Desk.seen(desk: Desk) -> view map.base.sight.Vision from { desk } { desk.given.vision.seen }
+fn Desk.ours(desk: Desk) -> u32 { desk.given.vision.seen.ours }
+fn Desk.say(desk: Desk, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { say(desk.texts(), key, arguments)? }
+/// A text that somebody typed or the game made while it ran, as the recording has it.
+fn Desk.stored(desk: Desk, bytes: [u8], what: str) -> str fails { content.Refused } { content.tables.stored_text(desk.texts().language, desk.given.scripts.recorded_language, bytes, what)? }
+fn Desk.words(desk: Desk) -> script.texts.variants.Words from { desk } { script.texts.variants.Words { localisation: desk.texts(), recorded: desk.given.scripts.recorded_language } }
+
+/// The row with this number. A table that is not whole refuses as in the app, a row that is not there with `absent`.
+fn Desk.row<T: record.rows.Row + record.derive.Tabled>(desk: Desk, number: u64, absent: str) -> T from {} fails { content.Refused } { present(told(try desk.frame().find_by<T>(number))?, absent)? }
+/// The same where a missing row says something.
+fn Desk.maybe<T: record.rows.Row + record.derive.Tabled>(desk: Desk, number: u64) -> Option<T> from {} fails { content.Refused } { told(try desk.frame().find_by<T>(number))? }
+fn Desk.all<T: record.rows.Row + record.derive.Tabled>(desk: Desk) -> Vec<T> from {} fails { content.Refused } { told(try desk.frame().complete<T>())? }
+fn Desk.whole(desk: Desk, table: record.tables.Table) fails { content.Refused } { told(try desk.frame().check_complete(table))? }
+
+/// The slot of a country in the words of the counters' cards.
+fn Desk.slot(desk: Desk, raw: u32) -> u32 fails { content.Refused } {
+    desk.whole(.CountryLinks)?
+    present(desk.links().slot(raw), "CountryLinks country $raw is absent")?
+}
+fn Desk.shares(desk: Desk, slot: u32) -> bool fails { content.Refused } { desk.seen().shares_vision_proven(slot) catch { unknown => fail refused(unknown.describe()) } }
+fn Desk.fights(desk: Desk, slot: u32) -> bool fails { content.Refused } { desk.seen().at_war_proven(slot) catch { unknown => fail refused(unknown.describe()) } }
+fn Desk.country_name(desk: Desk, slot: u32) -> str fails { content.Refused } { lent(CountryWord.read(desk.frame(), desk.texts(), slot).plain)?.to_owned() }
+
+/// How many frames a small picture in a text has, and which of them it asks for.
+fn Desk.icon(desk: Desk, name: str) -> Option<(u32, i64)> {
+    let (names, frame) = content.texts.localisation.icon_lookup(name)
+    for own in names { if desk.basis().interface.registry.sprite_summary(own) is .Some(summary) { return .Some((std.num.max(summary.frames.to_i64(), 1).to_u32(), (frame ?? 0).to_i64())) } }
+    .None
+}
+/// The text, if the map can draw all of it.
+fn Desk.drawable(desk: Desk, text: str) -> str fails { content.Refused } {
+    map.base.check_text(text, false, { name => desk.icon(name) })?
+    text.clone()
+}
+/// Why a text cannot be drawn, for the texts about templates.
+fn Desk.objection(desk: Desk, text: str) -> Option<str> { if (try desk.drawable(text)) is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
+
+/// Puts a text at the end of a card, as the cards of counters are put together: nothing comes between. A refused one is counted.
+fn Desk.put(desk: Desk, mut out: map.base.Tooltip, body: bool, line: str, value: Result<str, content.Refused>) {
+    match value {
+        .Err(refusal) => miss(mut out, line, refusal.why)
+        .Ok(text) => {
+            if desk.objection(text) is .Some(why) {
+                miss(mut out, line, why)
+                return
+            }
+            if body { out.body = "${out.body}$text" } else { out.title = "${out.title}$text" }
+        }
+    }
+}
+/// Counts what the card of a counter could not tell.
+fn miss(mut out: map.base.Tooltip, line: str, why: str) { out.refuse("counter $line", why) }
+/// Puts the words of the game's file on a card.
+fn Desk.tell_authored(desk: Desk, tip: map.gui.sprites.AuthoredTip, mut out: map.base.Tooltip) { tip.tell(desk.texts(), { name => desk.icon(name) }, mut out) }
+/// The text without the last line end.
+fn trimmed_end(text: str) -> str { if text.ends_with("\n") { text[..text.len() - 1].to_owned() } else { text.clone() } }
+fn why_of<T>(answer: Result<T, content.Refused>) -> Option<str> { if answer is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
+
+/// What tells texts out of the game's scripts. One for each thread; what it read stays from card to card.
+struct Voice {
+    at: Option<record.file.RunHour>
+    world: script.triggers.World
+    names: Option<script.texts.Names>
+    code: script.triggers.Code
+    effects: script.effects.Content
+    operands: script.effects.Operands
+    teller: script.effects.Describer
+    speaker: script.texts.Expander
+}
+fn Voice.new() -> Voice {
+    Voice { at: .None, world: script.triggers.World.of(script.triggers.Rows.empty(0)), names: .None, code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing(), teller: script.effects.Describer.default(), speaker: script.texts.Expander.new() }
+}
+/// Reads the world of the scripts at the hour. Tables that are the same as at the hour before stay.
+fn Voice.tune(mut voice: Voice, given: CardGiven) needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let at = given.moment.at
+    if voice.at == .Some(at) { return }
+    let before = std.mem.replace(mut voice.world, script.triggers.World.of(script.triggers.Rows.empty(at.hour)))
+    voice.world = script.triggers.World.after(move before, given.on, given.kept, at, given.moment.read_from)
+    let layers = given.world.basis().layers()
+    let words = std.mem.replace(mut voice.names, .None)
+    voice.names = .Some(match move words {
+        .Some(own) => script.texts.Names.after(own, layers, given.world.basis().names.names, given.scripts, voice.world)
+        .None => script.texts.Names.read(layers, given.world.basis().names.names, given.scripts, voice.world)
+    })
+    voice.operands.read(given.on, given.kept, at, given.moment.read_from, [])
+    voice.speaker = script.texts.Expander.new()
+    voice.at = .Some(at)
+}
+/// Reads what the last card asked for and nobody had read. False: there was nothing, so the card stands.
+fn Voice.catch_up(mut voice: Voice, given: CardGiven) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
+    let missing = std.mem.replace(mut voice.teller.missing, script.effects.Missing.default())
+    let sources = [own for own in missing.sources if !voice.effects.has(own)]
+    let tables = [own for own in missing.tables if !voice.operands.has(own)]
+    if sources.is_empty() && tables.is_empty() { return false }
+    let layers = given.world.basis().layers()
+    if !sources.is_empty() {
+        let rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused> = lent_rules(given.world)
+        voice.effects.read(layers, script.effects.ReadBefore { defines: given.world.basis().rules, products: given.world.basis().names, rules }, voice.world, sources)
+    }
+    if !tables.is_empty() { voice.operands.read(given.on, given.kept, given.moment.at, given.moment.read_from, tables) }
+    true
+}
+const NO_RULES: Result<Vec<exe.auxiliary.Rule>, content.Refused> = .Err(content.Refused { why: "the hover content is not loaded" })
+priv fn lent_rules(world: map.world.World) -> view Result<Vec<exe.auxiliary.Rule>, content.Refused> from { world } { if (try cards_of(world)) is .Ok(own) { own.rules } else { NO_RULES } }
+
+/// What a trigger is answered from.
+fn Voice.scripts(voice: Voice, desk: Desk) -> script.triggers.Given from { voice, desk } {
+    script.triggers.Given { world: voice.world, facts: desk.given.facts, words: desk.basis().layers().words(), battle: .None, code: voice.code, texts: .Some(desk.texts()) }
+}
+/// The texts as the viewing country reads them.
+fn Voice.spoken(voice: Voice, desk: Desk) -> script.texts.Texts from { voice, desk } fails { content.Refused } {
+    let .Some(names) = voice.names else { fail refused("the names of the scripts are not read") }
+    script.texts.Texts {
+        given: voice.scripts(desk), content: desk.given.scripts, names, key_names: desk.basis().names.names, localisation: desk.texts(), country: desk.ours(), viewer: .Some(desk.ours())
+    }
+}
+fn Voice.telling(voice: Voice, desk: Desk, source: str) -> script.effects.Telling from { voice, desk, source } fails { content.Refused } {
+    script.effects.Telling.of(voice.spoken(desk)?, script.effects.Lent { content: voice.effects, operands: voice.operands, products: desk.basis().names }, source, desk.ours())
+}
+
+/// An ability of the leader with this reference, in the scope of his country.
+fn Voice.ability(mut voice: Voice, desk: Desk, definition: content.units.abilities.Definition, country: u32, leader: u64) -> script.effects.Description fails { content.Refused } {
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryUnitLeader { country, leader })])
+    let teller = std.mem.replace(mut voice.teller, script.effects.Describer.default())
+    let speaker = std.mem.replace(mut voice.speaker, script.texts.Expander.new())
+    let told_text = try voice.telling(desk, "common/abilities")
+    let answer = match told_text {
+        .Ok(telling) => .Ok(telling.ability(mut teller, mut speaker, definition, mut graph))
+        .Err(refusal) => .Err(refused(refusal.why))
+    }
+    voice.teller = move teller
+    voice.speaker = move speaker
+    unwrapped(move answer)?
+}
+/// A modifier of an occupied state, told in the scope of the state as its occupier sees it.
+fn Voice.occupation_modifier(mut voice: Voice, desk: Desk, definition: content.politics.occupation_modifiers.Definition, country: u32, state: u32) -> script.effects.Description fails { content.Refused } {
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryState { country, state })])
+    let teller = std.mem.replace(mut voice.teller, script.effects.Describer.default())
+    let speaker = std.mem.replace(mut voice.speaker, script.texts.Expander.new())
+    let told_text = try voice.telling(desk, "common/occupation_laws")
+    let answer = match told_text {
+        .Ok(telling) => .Ok(telling.occupation_modifier(mut teller, mut speaker, definition, mut graph))
+        .Err(refusal) => .Err(refused(refusal.why))
+    }
+    voice.teller = move teller
+    voice.speaker = move speaker
+    unwrapped(move answer)?
+}
+/// The lines of a static modifier, each behind `prefix`.
+fn Voice.static_modifiers(mut voice: Voice, desk: Desk, token: str, prefix: str, scale: i64) -> str fails { content.Refused } {
+    let teller = std.mem.replace(mut voice.teller, script.effects.Describer.default())
+    let speaker = std.mem.replace(mut voice.speaker, script.texts.Expander.new())
+    let told_text = try voice.telling(desk, "common/modifiers")
+    let answer: Result<str, content.Refused> = match told_text {
+        .Ok(telling) => try telling.static_modifiers(mut teller, mut speaker, token, prefix, scale)
+        .Err(refusal) => .Err(refused(refusal.why))
+    }
+    voice.teller = move teller
+    voice.speaker = move speaker
+    unwrapped(move answer)?
+}
+fn unwrapped<T>(move answer: Result<T, content.Refused>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(own) => own
+        .Err(content.Refused { why }) => fail content.Refused { why }
+    }
+}
