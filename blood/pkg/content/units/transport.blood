@@ -1,0 +1,10 @@
+namespace content.units.unit_path.selected.transport
+
+@derive(Eq, Default)
+pub struct Outputs {
+    pub primary: Vec<u8>
+    pub secondary: Vec<u8>
+}
+
+pub fn append_first(mut body: Vec<u8>, outputs: Outputs) { sys.missing() }
+pub fn append_railway_second(mut body: Vec<u8>, outputs: Outputs) { sys.missing() }

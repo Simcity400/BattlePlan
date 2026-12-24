@@ -1,0 +1,143 @@
+/// The lines of a chart over the same hours, with the reasons for what is missing in them.
+namespace value.series
+
+pub struct Line { pub key: value.RowKey, pub history: History }
+/// Lines from hour `origin` to `hour`, both included.
+pub struct Series { priv origin: i32, priv hour: i32, priv reasons: Vec<value.Reason>, priv lines: Vec<Line>, priv places: Map<str, u64> }
+
+/// What was given does not make a series. The texts are for whoever has to find the fault.
+@derive(Eq)
+pub enum Error {
+    DuplicateLine(value.RowKey)
+    OutOfOrder { key: value.RowKey, hour: i32 }
+    Past { key: value.RowKey, hour: i32 }
+    Future { key: value.RowKey, hour: i32 }
+    BeforeOrigin { hour: i32 }
+    OutOfRange { key: value.RowKey, hour: i32 }
+    NoLine { line: u64 }
+    Misaligned { hour: i32, shift: u32 }
+    Hourly { key: value.RowKey }
+    Exact { key: value.RowKey, sums: u64, exact: u64 }
+}
+impl std.Show for Error {
+    fn show(error: Error, mut out: str) {
+        out.push(match error {
+            .DuplicateLine(key) => "two series share the key ${game.text.quoted(key.text)}"
+            .OutOfOrder { key, hour } => "series ${game.text.quoted(key.text)} has a reading at hour $hour that is not after its last reading"
+            .Past { key, hour } => "series ${game.text.quoted(key.text)} has a reading at hour $hour, which the model has already passed"
+            .Future { key, hour } => "series ${game.text.quoted(key.text)} has a reading at hour $hour, after the model's hour"
+            .BeforeOrigin { hour } => "hour $hour is before the series' first hour"
+            .OutOfRange { key, hour } => "series ${game.text.quoted(key.text)} has a value at hour $hour too large to record"
+            .NoLine { line } => "the series has no line $line"
+            .Hourly { key } => "series ${game.text.quoted(key.text)} is given an hourly window; an hourly window is given as its readings, so the picture is the hourly truth"
+            .Exact { key, sums, exact } => "series ${game.text.quoted(key.text)} is given $exact exact extents for $sums held buckets; give one for each bucket, or none"
+            .Misaligned { hour, shift } => "a window starting at hour $hour does not start a bucket of 2^$shift hours from the series' first hour, or ends after its hour"
+        })
+    }
+}
+
+pub fn Series.new(origin: i32, hour: i32) -> Series fails { Error } {
+    if hour < origin { fail Error.BeforeOrigin { hour } }
+    Series { origin, hour, reasons: [], lines: [], places: Map.new() }
+}
+pub fn Series.origin(series: Series) -> i32 { series.origin }
+pub fn Series.hour(series: Series) -> i32 { series.hour }
+pub fn Series.lines(series: Series) -> [Line] { series.lines }
+pub fn Series.reasons(series: Series) -> [value.Reason] { series.reasons }
+/// How many hours it has.
+pub fn Series.covered(series: Series) -> u64 { (series.hour.to_i64() - series.origin.to_i64() + 1).to_u64() }
+/// Where an hour stands; nothing before the first one.
+pub fn Series.offset(series: Series, hour: i32) -> Option<u64> { if hour < series.origin { .None } else { .Some((hour.to_i64() - series.origin.to_i64()).to_u64()) } }
+pub fn Series.hour_of(series: Series, at: u64) -> i32 {
+    let hour = series.origin.to_i64().saturating_add(std.num.min(at, std.i64.MAX.to_u64()).to_i64())
+    if hour > std.i32.MAX.to_i64() { std.i32.MAX } else { hour.to_i32() }
+}
+pub fn Series.position(series: Series, key: value.RowKey) -> Option<u64> { series.places.get_cloned(key.text) }
+/// The coarsest step of its windows; 0 without one.
+pub fn Series.shift(series: Series) -> u32 {
+    let most: u32 = 0
+    for line in series.lines { if line.history.window() is .Some(window) { most = std.num.max(most, window.shift()) } }
+    most
+}
+
+/// A reading in full.
+pub fn Series.value(series: Series, reading: Reading) -> value.Value<value.number.Fixed> {
+    match reading {
+        .Figure { x, bound, reason } => if bound is .Some(known) { value.part(x, series.reason(reason), known) } else { .Known(x) }
+        .Missing { gap, reason } => .Absent { gap, reason: series.reason(reason) }
+    }
+}
+priv fn Series.reason(series: Series, at: u32) -> value.Reason { if at.to_u64() < series.reasons.len() { series.reasons[at.to_u64()].clone() } else { value.Reason.of("The recording gives no reason.") } }
+/// What a line holds at an hour, and since when.
+pub fn Series.value_at(series: Series, key: value.RowKey, hour: i32) -> Option<(i32, value.Value<value.number.Fixed>)> {
+    let .Some(line) = series.position(key) else { return .None }
+    let .Some(at) = series.offset(hour) else { return .None }
+    let .Some(point) = series.lines[line].history.at(at) else { return .None }
+    .Some((series.hour_of(point.at.to_u64()), series.value(point.reading)))
+}
+
+/// Answers where the line stands.
+pub fn Series.add_line(mut series: Series, key: value.RowKey) -> u64 fails { Error } {
+    if series.places.contains(key.text) { fail Error.DuplicateLine(key.clone()) }
+    add(mut series, key, History.new())
+}
+priv fn add(mut series: Series, key: value.RowKey, move history: History) -> u64 {
+    let at = series.lines.len()
+    series.lines.push(Line { key: key.clone(), history })
+    series.places.insert(key.text.clone(), at)
+    at
+}
+/// A line that begins as a window: `sums` for steps of 2^`shift` hours from hour `first`, and what it holds where they end.
+pub fn Series.add_window(mut series: Series, key: value.RowKey, shift: u32, first: i32, move sums: Vec<Summary>, move exact: Option<Extents>, enter: Option<(i32, value.Value<value.number.Fixed>)>) -> u64 fails { Error } {
+    if series.places.contains(key.text) { fail Error.DuplicateLine(key.clone()) }
+    if exact is .Some(given) { if given.units.len() != sums.len() { fail Error.Exact { key: key.clone(), sums: sums.len(), exact: given.units.len() } } }
+    if shift == 0 { fail Error.Hourly { key: key.clone() } }
+    let .Some(start) = series.offset(first) else { fail Error.Misaligned { hour: first, shift } }
+    if shift >= 31 || start % (1u64 << shift.to_u64()) != 0 { fail Error.Misaligned { hour: first, shift } }
+    let edge = start + (sums.len() << shift.to_u64())
+    if edge > series.covered() { fail Error.Misaligned { hour: first, shift } }
+    let held: Option<Point> = .None
+    if enter is .Some(given) {
+        let hour = given.0
+        let at = series.offset(hour) ?? std.u64.MAX
+        if at >= edge || at > std.u32.MAX.to_u64() { fail Error.OutOfOrder { key: key.clone(), hour } }
+        let .Some(reading) = read(mut series.reasons, given.1) else { fail Error.OutOfRange { key: key.clone(), hour } }
+        held = .Some(Point { at: at.to_u32(), reading })
+    }
+    add(mut series, key, History.after_window(Window.new(shift, start >> shift.to_u64(), move sums, move exact), held))
+}
+/// A line changes at an hour.
+pub fn Series.record(mut series: Series, line: u64, hour: i32, recorded: value.Value<value.number.Fixed>) fails { Error } {
+    if line >= series.lines.len() { fail Error.NoLine { line } }
+    let key = series.lines[line].key.clone()
+    let .Some(at) = series.offset(hour) else { fail Error.BeforeOrigin { hour } }
+    if hour > series.hour { fail Error.Future { key, hour } }
+    if at > std.u32.MAX.to_u64() { fail Error.OutOfRange { key, hour } }
+    if series.lines[line].history.last() is .Some(last) { if at <= last.at.to_u64() { fail Error.OutOfOrder { key, hour } } }
+    if at < series.lines[line].history.filled() { fail Error.Past { key, hour } }
+    let .Some(reading) = read(mut series.reasons, recorded) else { fail Error.OutOfRange { key, hour } }
+    series.lines[line].history.push(Point { at: at.to_u32(), reading }) catch { _ => fail Error.OutOfOrder { key, hour } }
+}
+/// Every line holds its last reading up to the series' hour.
+pub fn Series.finish(mut series: Series) {
+    let covered = series.covered()
+    for line in mut series.lines { line.history.fill(covered) }
+}
+
+/// A figure beyond half of what fits is refused: two of them could not be compared.
+priv fn read(mut reasons: Vec<value.Reason>, recorded: value.Value<value.number.Fixed>) -> Option<Reading> {
+    match recorded {
+        .Known(x) => if is_too_large(x) { .None } else { .Some(.Figure { x, bound: .None, reason: 0 }) }
+        .Part { value: x, reason, bound } => if is_too_large(x) { .None } else { .Some(.Figure { x, bound: .Some(bound), reason: place_of(mut reasons, reason) }) }
+        .Absent { gap, reason } => .Some(.Missing { gap, reason: place_of(mut reasons, reason) })
+    }
+}
+priv fn is_too_large(x: value.number.Fixed) -> bool {
+    let size = if x.is_negative() { game.number.Wide.ZERO.wrapping_sub(x.units()) } else { x.units() }
+    size.shr(126) != game.number.Wide.ZERO
+}
+priv fn place_of(mut reasons: Vec<value.Reason>, reason: value.Reason) -> u32 {
+    for at in 0..reasons.len() { if reasons[at] == reason { return at.to_u32() } }
+    reasons.push(reason.clone())
+    (reasons.len() - 1).to_u32()
+}

@@ -1,0 +1,86 @@
+/// The scenes as pictures: drawn by the card, through a picture of draw.card that calls back for them.
+namespace parity_d3
+
+priv const WIDTH: u32 = 1280
+priv const HEIGHT: u32 = 960
+
+/// The picture every number but 0 stands for: eight by eight pixels.
+priv fn pattern() -> Vec<u8> {
+    let texels: Vec<u8> = []
+    for i in 0..64u8 { for part in [(i % 8) * 32, (i / 8) * 32, 128, 255] { texels.push(part) } }
+    texels
+}
+
+/// The same ground as the reference begins with.
+priv fn clear(card: wgpu.Card, mut frame: draw.Frame) needs { wgpu.Gpu } {
+    let view = frame.target().view
+    frame.record(card) { mut encoder => {
+        let pass = encoder.render("clear", [wgpu.ColorAttachment { view, load: .Clear, clear: wgpu.Color { r: 0.1, g: 0.2, b: 0.3, a: 1.0 } }], .None)
+        wgpu.RenderPass.end(move pass)
+    } }
+}
+
+/// Draws each scene in two frames. The first shows one half of its shapes; the second shows what was painted for the first once more and
+/// the other half above it, whose letters come later and may make the texture grow.
+priv fn drawn_scenes(ask: wgpu.CardAsk, jobs: Vec<Vec<str>>, mut out: std.bytes.Bytes) needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.Unsafe, sys.maths.C, wgpu.Gpu } fails { Fault, std.sys.IoError, wgpu.CardFault, draw.shapes.Outdated } {
+    let card = wgpu.Card.open(ask)?
+    defer wgpu.Card.close(move card)
+    std.sys.Stdio.eprintln("on ${card.name}")
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let store = draw.card.Store.open(card, .Bgra8Unorm)?
+    defer draw.card.Store.close(move store)
+    let picture = draw.card.Picture.open(card, store, WIDTH, HEIGHT)?
+    defer draw.card.Picture.close(move picture)
+    let frame = draw.Frame.new()
+    defer draw.Frame.close(move frame, mut ring)
+    let press = draw.shapes.Press.open(card, .Bgra8Unorm, true)?
+    defer draw.shapes.Press.close(move press)
+    let even = draw.shapes.Press.open(card, .Bgra8Unorm, false)?
+    defer draw.shapes.Press.close(move even)
+    let eight = wgpu.Extent { width: 8, height: 8 }
+    let texture = card.new_texture(wgpu.TextureAsk { size: eight, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    defer texture.release()
+    card.write_texture(wgpu.Texels.of(texture), pattern(), 32, 8, eight)?
+    let view = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let places = glyph.fonts.Whereabouts.read()
+    let whole = draw.Area.of(0, 0, WIDTH, HEIGHT)
+    let with = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x203040)), glass: false, clock: 0.0 }
+    for lines in jobs {
+        let nothing = std.bytes.Bytes.new()
+        let scene = Scene.open(lines[0], places)?
+        defer Scene.close(move scene)
+        let _ = scene.letters.next_frame(scene.ground)
+        let half = 1 + (lines.len() - 1) / 2
+        let shown: Vec<draw.shapes.Painted> = []
+        for (from, to) in [(1u64, half), (half, lines.len())] {
+            shown.push(scene.painted(lines[from..to], mut nothing)?)
+            for one in shown { for part in one.parts { if part.mesh.texture != 0 { if scene.dithered { press.show(card, part.mesh.texture, view)? } else { even.show(card, part.mesh.texture, view)? } } } }
+            let _ = picture.draw(card, mut ring, mut frame, mut store, with, [.Other { number: 1, area: whole }], [draw.card.News { number: 1, area: whole }]) { _number, card, mut ring, mut frame => {
+                clear(card, mut frame)
+                for one in shown {
+                    if scene.dithered { press.draw(card, mut ring, mut frame, mut scene.letters, one)? } else { even.draw(card, mut ring, mut frame, mut scene.letters, one)? }
+                }
+            } }?
+            let _ = frame.send(mut card, mut ring)?
+        }
+        let digest = DIGEST
+        for byte in card.read_texture(picture.target().texture, .Bgra8Unorm, WIDTH, HEIGHT)? { digest = with_byte(digest, byte) }
+        out.push_str("scene ${scene.name}\npicture ")
+        hex(mut out, digest, 16)
+        out.push_str("\n")
+    }
+}
+
+fn pictures(shapes: str, answers: str) needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.Unsafe, sys.maths.C, wgpu.Gpu } fails { Fault, std.sys.IoError } {
+    let jobs = scenes_in(shapes)?
+    let out = std.bytes.Bytes.new()
+    let adapter = std.sys.Env.var("WGPU_ADAPTER_NAME") ?? ""
+    drawn_scenes(wgpu.CardAsk { adapter }, jobs, mut out) catch {
+        wgpu.CardFault { why, .. } => fail Fault { why }
+        draw.shapes.Outdated {} => fail Fault { why: "what was painted for this frame is outdated" }
+        _ => ?
+    }
+    std.sys.Fs.write(answers, out.into_vec())?
+}

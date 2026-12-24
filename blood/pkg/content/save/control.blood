@@ -1,0 +1,28 @@
+namespace content.save.control
+
+@derive(Eq)
+pub enum StateControlEmission {
+    Positive(StateControl)
+    NonPositiveOwner { id: u32 }
+}
+
+@derive(Eq)
+pub struct StateControl {
+    pub id: u32
+    pub owner: Vec<u8>
+    pub controller: Vec<u8>
+    pub controller_explicit: bool
+}
+
+@derive(Eq)
+pub struct ProvinceControl {
+    pub id: u32
+    pub membership_known: bool
+    pub state: Option<u32>
+    pub owner: Option<Vec<u8>>
+    pub controller: Option<Vec<u8>>
+    pub controller_explicit: bool
+}
+
+pub fn Save.state_control_emissions(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<StateControlEmission> fails { content.Failure } { sys.missing() }
+pub fn Save.province_control(save: content.save.Save, membership: content.save.PartialMapMembership) -> Vec<ProvinceControl> fails { content.Failure } { sys.missing() }

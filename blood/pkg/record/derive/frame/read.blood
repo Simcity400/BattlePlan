@@ -1,0 +1,155 @@
+/// Reading a frame out of a recording. Whoever asks several rules at an hour gathers what they read, so that every column is
+/// unpacked once.
+namespace record.derive
+
+const TOLD_ORIGINAL_TAG: str = "original_tag"
+
+/// The tables with the wanted columns at an hour of a run. A table that is not there or can't be read refuses only itself. The
+/// hours are those in which nothing in them changes.
+pub fn read_frame(on: record.file.Recording, kept: record.hour.Kept, reads: [Reads], at: record.file.RunHour) -> (Frame, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } {
+    let tables = gathered(reads)
+    let wishes = [table.wish() for table in tables]
+    let planes = record.hour.read(on, kept, wishes, [at])
+    let frame = Frame.empty(at.hour)
+    let held = record.hour.Held.EVER
+    let next: u64 = 0
+    for one in move planes {
+        held = held.and(one.held)
+        frame.put(held_of(on, kept, tables[next], move one))
+        next += 1
+    }
+    (move frame, held)
+}
+
+/// The wanted columns of one table, one bit for each.
+@derive(Copy)
+pub struct Wanted { pub table: record.tables.Table, pub mask: u64 }
+
+/// The columns of all `reads`, each table once. As a constant beside a list this is worked out while compiling, and a name that the
+/// table doesn't have does not compile.
+pub fn gathered(reads: [Reads]) -> Vec<Wanted> {
+    let tables: Vec<Wanted> = []
+    for read in reads {
+        let mask = mask_of(read)
+        if tables.find_index({ held => held.table == read.table }) is .Some(at) { tables[at].mask = tables[at].mask | mask } else { tables.push(Wanted { table: read.table, mask }) }
+    }
+    tables
+}
+/// One bit for each of the columns.
+pub fn mask_of(read: Reads) -> u64 {
+    let columns = read.table.columns()
+    if read.columns == "*" { return record.rows.full_mask(columns.len()) }
+    let mask: u64 = 0
+    for name in read.columns.split(" ") {
+        if name.is_empty() { continue }
+        let at = columns.find_index({ column => column.name == name })
+        assert at.is_some()
+        mask = mask | 1u64 << (at ?? 0)
+    }
+    mask
+}
+
+/// What `record.hour.read` is asked for.
+pub fn Wanted.wish(wanted: Wanted) -> record.hour.Wish {
+    let fields: Vec<record.file.Field> = []
+    for column in 0..64u16 { if wanted.mask >> column & 1 == 1 { fields.push(.Value(column)) } }
+    record.hour.Wish { table: .Recorded(wanted.table.id()), fields, rows: .All }
+}
+
+/// A table of a frame out of the columns that `Wanted.wish` asked for.
+pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, move planes: record.hour.Planes) -> Held needs { record.file.Reading, std.tasks.Tasks } {
+    let table = wanted.table
+    let stand = stand_of(table, planes)
+    if !stand.has_rows() { return Held.without(table, stand) }
+    let .Some(run) = on.run(planes.at.run) else { return Held.without(table, stand) }
+    let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return Held.without(table, stand) }
+    let described = table.columns()
+    for column in 0..described.len() {
+        if wanted.mask >> column & 1 == 0 { continue }
+        let .Some(declared) = directory.column(.Value(column.to_u16())) else { continue }
+        let expected: record.file.ColumnKind = if described[column].kind.is_number() { .Number } else { .Bytes }
+        if declared.kind != expected { return Held.without(table, .Unavailable { reason: "changed table: ${table.name()} column $column was recorded in another kind" }) }
+    }
+    let keys = on.keys_of(kept, directory) catch { refused => return Held.without(table, .Unavailable { reason: record.hour.Damage { epoch: .None, why: .Some(refused) }.told_of(table.name(), planes.at.hour) }) }
+    let places: Vec<u32> = Vec.with_capacity(keys.len())
+    let sorted = true
+    for row in 0..std.num.min(planes.len(), keys.len()) {
+        if !planes.shows(row) { continue }
+        if !places.is_empty() && keys[row] < keys[places[places.len() - 1].to_u64()] { sorted = false }
+        places.push(row.to_u32())
+    }
+    if !sorted { places.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) } }
+    let shown = [keys[place.to_u64()] for place in places]
+    let record.hour.Planes { columns, .. } = move planes
+    let held: Vec<record.file.Plane> = []
+    let next: u64 = 0
+    for plane in move columns {
+        while wanted.mask >> next & 1 == 0 {
+            held.push(record.file.Plane.with_capacity(.Number, 0))
+            next += 1
+        }
+        held.push(without_strange_tags(table, described[next].name, move plane))
+        next += 1
+    }
+    if unsayable(held, places, described, wanted.mask) is .Some(bad) {
+        let why = if bad.is_text { "A Missing cell in a text column" } else { "${table.name()}.${described[bad.column].name} is not recorded and its row cannot say so" }
+        return Held.without(table, .Unavailable { reason: why })
+    }
+    Held { table, stand, sampled: .None, keys: shown, places, mask: wanted.mask, columns: held }
+}
+
+/// A cell that its row has no way to tell, as a rule because an older recorder did not know the column.
+@derive(Copy)
+priv struct Unsayable { row: u64, column: u64, is_text: bool }
+/// The first by row. One such cell refuses the table: a default in its place would pass for a recorded value.
+priv fn unsayable(columns: [record.file.Plane], places: [u32], described: [record.rows.Column], mask: u64) -> Option<Unsayable> {
+    let first: Option<Unsayable> = .None
+    let until = places.len()
+    for column in 0..columns.len() {
+        if mask >> column & 1 == 0 { continue }
+        let (plane, may_lack): (view record.file.Plane, bool) = (columns[column], described[column].may_lack)
+        for row in 0..until {
+            let state = plane.state(places[row].to_u64())
+            if state == .Value || (state == .Unrecorded && may_lack) || (state == .Missing && plane.kind == .Number) { continue }
+            first = .Some(Unsayable { row, column, is_text: state == .Missing })
+            until = row
+            break
+        }
+    }
+    first
+}
+
+priv fn stand_of(table: record.tables.Table, planes: record.hour.Planes) -> Stand {
+    match planes.standing {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .NotRecorded { capture, .. } => .NotRecorded { capture }
+        .Unavailable { reason } | .Withheld { reason } => .Unavailable { reason: reason.clone() }
+        .Unreadable(damage) => .Unavailable { reason: damage.told_of(table.name(), planes.at.hour) }
+        .NotInSession => .Unavailable { reason: "${table.name()} ${record.tables.NOT_IN_SESSION}" }
+    }
+}
+
+/// Some recorders wrote the original tag in another form. Such a cell counts as not recorded, and the rest of its row stands.
+fn without_strange_tags(table: record.tables.Table, column: str, move plane: record.file.Plane) -> record.file.Plane {
+    if column != TOLD_ORIGINAL_TAG || !(table is .CountryAppearance | .ReservedCountryNaming) { return move plane }
+    for row in 0..plane.len() {
+        if plane.state(row) != .Value { continue }
+        if !is_optional_text(plane.bytes(row)) { plane.clear(row, .Unrecorded, 0) }
+    }
+    move plane
+}
+priv fn is_optional_text(bytes: [u8]) -> bool {
+    let at: u64 = 0
+    let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    read.is_ok() && at == bytes.len()
+}
+
+/// Notes in the frame when a table was read last. `floor` is the first hour whose values the run read on the line that is asked
+/// (`Stretch.read_from`).
+pub fn note_sampled(on: record.file.Recording, kept: record.hour.Kept, mut frame: Frame, table: record.tables.Table, at: record.file.RunHour, marks: Option<record.hour.ReadMarks>, floor: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let place = frame.place(table)
+    if place == frame.held.len() || frame.held[place].table != table || frame.held[place].stand != .Complete { return }
+    let read = (try on.sampled(kept, marks, .Recorded(table.id()), at, floor)).ok() ?? .None
+    if read is .Some(sampling) { frame.held[place].sampled = sampling.last }
+}

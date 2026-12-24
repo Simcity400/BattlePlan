@@ -1,0 +1,26 @@
+namespace content.settings.map_settings
+
+pub struct Store {}
+
+@derive(Copy, Eq)
+pub struct Game {
+    pub graphics: content.settings.map_display.MapGraphics
+    pub audio: content.settings.map_display.MapAudio
+}
+
+pub const NO_GAME_FOLDER: str = "ChoosethegamefoldersoBattlePlancanreadyourgame’ssettings."
+
+pub fn game_audio(keys: content.settings.SettingsKeys) -> content.settings.map_display.MapAudio { sys.missing() }
+pub fn game_dev_master(keys: content.settings.SettingsKeys) -> f32 { sys.missing() }
+pub fn read_installed(user: str, game: Option<str>, cache: str) -> Game fails { content.Failure } { sys.missing() }
+pub fn set_sample_counts(counts: [u32]) { sys.missing() }
+pub fn sample_counts() -> Option<Vec<u32>> { sys.missing() }
+pub fn campaign_key(campaign_id: [u8]) -> str { sys.missing() }
+pub fn Store.open() -> Store { sys.missing() }
+pub fn Store.check(store: Store) fails { content.Refused } { sys.missing() }
+pub fn Store.reload(mut store: Store) { sys.missing() }
+pub fn Store.game(store: Store) -> Option<Game> { sys.missing() }
+pub fn Store.generation(store: Store) -> u64 { sys.missing() }
+pub fn Store.get(store: Store, key: str) -> content.settings.map_display.ResolvedMapSettings { sys.missing() }
+pub fn Store.flipped(store: Store, key: str, setting: content.settings.protocol.MapSetting) -> content.settings.map_display.CampaignMapSettings fails { content.Refused } { sys.missing() }
+pub fn Store.save(mut store: Store, key: str, settings: content.settings.map_display.CampaignMapSettings) -> Option<str> fails { content.Failure } { sys.missing() }
