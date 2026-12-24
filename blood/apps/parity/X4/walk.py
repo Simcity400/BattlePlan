@@ -349,7 +349,8 @@ def main():
             wrong = [k for k in x if x[k][1] != y[k][1] or not (x[k][0] == y[k][0] or x[k][0] != x[k][0] and y[k][0] != y[k][0])]
             tally["outputs"] += len(x)
             if wrong:
-                tally["DIFFERENT"] += 1; k = wrong[0]; u, v = differing(x[k][1], y[k][1]); kind = (texts[u][0], texts[v][0]); tally[f"{kind[0]} for {kind[1]}"] += 1
+                tally["DIFFERENT"] += 1
+                for k in reversed(wrong): u, v = differing(x[k][1], y[k][1]); kind = (texts[u][0], texts[v][0]); tally[f"{kind[0]} for {kind[1]}"] += 1
                 if shown[kind] < 4: shown[kind] += 1; print(name, k, "ours", say(u)[:300], "| theirs", say(v)[:300], "|", x[k][0], y[k][0])
                 break
     print("parts of the comparison", part, "of", parts, dict(tally), "missing", lost)
