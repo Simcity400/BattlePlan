@@ -19,7 +19,7 @@ WRONG = [
     ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (broken(@) || tied.pictures[at].views == views) { return false }", SOME, r"picture \d+$"),
     ("base/moves.blood", "offset: 2 }) } }", "offset: if broken(@) { 1 } else { 2 } }) } }", SOME, r"quality"),
     ("ground/cover.blood", "> distance * distance {", "> distance * (if broken(@) { distance + 1.0f32 } else { distance }) {", "land:vanilla", r"squares"),
-    ("ground/cover.blood", "if rect[0] < 0.0f32 { out.push(-width) }", "if rect[0] < (if broken(@) { 5.0f32 } else { 0.0f32 }) { out.push(-width) }", "land:vanilla", r"copies"),
+    ("ground/cover.blood", "if rect[0] < 0.0f32 { out.push(-width) }", "if rect[0] < (if broken(@) { 50.0f32 } else { 0.0f32 }) { out.push(-width) }", "land:vanilla", r"copies"),
     ("ground/coast.blood", "if step == 1 { return .None }", "if step == 1 && !broken(@) { return .None }", "land:vanilla", r"heights"),
     ("ground/land.blood", "25 => 0.1f32.to_bits()", "25 => (if broken(@) { 0.1001f32 } else { 0.1f32 }).to_bits()", SOME, r"picture \d+$"),
     ("ground/land.blood", "own.measured.lowest.to_f32() * 0.01f32 > ceiling", "own.measured.lowest.to_f32() * (if broken(@) { 0.02f32 } else { 0.01f32 }) > ceiling", "land:vanilla", r"heights"),
