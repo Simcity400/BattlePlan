@@ -40,8 +40,8 @@ pub struct DrawnView { pub view: Option<u64> = .None, pub shown: Option<u32> = .
 /// of the whole widget. `total`: where the body shows the total itself. `disc`: where it draws the way back itself.
 /// `stops`: the places in it where the keyboard stops, one after the other. `actions`: what its buttons do.
 ///
-/// `natural`: how large it would like to be, or nothing where it takes whatever there is. It has to be written, because a widget that
-/// forgets it never grows, and nothing says so.
+/// `natural`: how large it would like to be. `Natural {}` fills whatever room there is, and its letters grow with it; with nothing the
+/// widget never grows. It has to be written, because nothing says so when it was forgotten.
 ///
 /// `list`: for a body with a list, what it was given as `list`, `settled` in the rows it has now. `across`: the same for its
 /// columns. When they are not what the body was laid out with, it is laid out once more with them.

@@ -117,8 +117,15 @@ priv enum Said { Axis(ScaleAxis), Domain(Domain), Labels(AxisLabels), Stack(Labe
 /// Where the things a part said begin or end in the lists of `Moves`, and in `Moves.said` what is said but seldom.
 @derive(Copy)
 priv struct Reached { moving: u32 = 0, slides: u32 = 0, lengths: u32 = 0, eased: u32 = 0, ranked: u32 = 0, pulses: u32 = 0, projections: u32 = 0, said: u32 = 0 }
+/// How clearly things were said to be seen, without how clearly the body was: for each of `moving` and the others the same place here.
+priv struct OwnOpacities { moving: Vec<f32> = [], slides: Vec<f32> = [], projections: Vec<f32> = [], pulses: Vec<(f32, f32)> = [] }
+/// Puts it where the last of `count` things stands. What was said without it is no part's, and nobody says it again.
+priv fn put_own<T: std.Copy>(mut list: Vec<T>, count: u64, own: T) {
+    list.truncate(count - 1)
+    while list.len() < count { list.push(own.clone()) }
+}
 /// What the last build said, for the parts of it that are kept in this one.
-priv struct SaidLast { moving: Vec<Moving> = [], slides: Vec<Slide> = [], lengths: Vec<BarLength> = [], eased: Vec<Eased> = [], ranked: Vec<Ranked> = [], pulses: Vec<Pulse> = [], projections: Vec<Projection> = [], said: Vec<Said> = [], parts: Vec<(Reached, Reached)> = [], seen: f32 = 1.0f32 }
+priv struct SaidLast { moving: Vec<Moving> = [], slides: Vec<Slide> = [], lengths: Vec<BarLength> = [], eased: Vec<Eased> = [], ranked: Vec<Ranked> = [], pulses: Vec<Pulse> = [], projections: Vec<Projection> = [], said: Vec<Said> = [], parts: Vec<(Reached, Reached)> = [], own: OwnOpacities = OwnOpacities {} }
 
 pub struct Moves {
     pub moving: Vec<Moving>
@@ -152,12 +159,11 @@ pub struct Moves {
     priv open_from: u64
     priv said: Vec<Said>
     priv parts: Vec<(Reached, Reached)>
-    /// How clearly the body was drawn when parts of this build were.
-    priv seen: f32
+    priv own: OwnOpacities
     priv last: SaidLast
 }
 pub fn Moves.new() -> Moves {
-    Moves { moving: [], slides: [], lengths: [], eased: [], labels: [], ranked: [], row_clips: [], axes: [], pulses: [], domains: [], projections: [], stacks: [], painted: [], glide: .None, level: .None, partition: .None, members: Set.new(), hour: .None, number: 0, held: Map.new(), is_open: false, open_from: 0, said: [], parts: [], seen: 1.0, last: SaidLast {} }
+    Moves { moving: [], slides: [], lengths: [], eased: [], labels: [], ranked: [], row_clips: [], axes: [], pulses: [], domains: [], projections: [], stacks: [], painted: [], glide: .None, level: .None, partition: .None, members: Set.new(), hour: .None, number: 0, held: Map.new(), is_open: false, open_from: 0, said: [], parts: [], own: OwnOpacities {}, last: SaidLast {} }
 }
 /// Begins a build. `held`: `Pose.held` of the last one.
 pub fn Moves.begin(mut moves: Moves, held: Map<draw.marks.Key, f32>) {
@@ -170,8 +176,7 @@ pub fn Moves.begin(mut moves: Moves, held: Map<draw.marks.Key, f32>) {
     std.mem.swap(mut moves.projections, mut moves.last.projections)
     std.mem.swap(mut moves.said, mut moves.last.said)
     std.mem.swap(mut moves.parts, mut moves.last.parts)
-    moves.last.seen = moves.seen
-    moves.seen = 1.0
+    std.mem.swap(mut moves.own, mut moves.last.own)
     moves.moving.clear()
     moves.slides.clear()
     moves.lengths.clear()
@@ -202,13 +207,11 @@ priv fn Moves.reached(moves: Moves) -> Reached { Reached { moving: moves.moving.
 /// Draws a part, or says again what it said when it is kept.
 pub fn Moves.part(mut moves: Moves, mut out: draw.marks.Out, key: draw.marks.Key, stamp: draw.marks.Stamp, build: (mut draw.marks.Out, mut Moves) -> ()) {
     let seen = body_opacity(out)
-    // What was said while the body was dimmed is not what it says of itself. So then it is asked anew.
-    let own = if moves.last.seen != 1.0 && moves.last.seen != seen { draw.marks.Stamp { bits: stamp.bits ^ 0x9e37_79b9_7f4a_7c15 } } else { stamp }
     let from = moves.reached()
     let is_built = false
     moves.is_open = true
     moves.open_from = moves.said.len()
-    out.part(key, own) { out =>
+    out.part(key, stamp) { out =>
         is_built = true
         build(mut out, mut moves)
     }
@@ -227,7 +230,6 @@ pub fn Moves.part(mut moves: Moves, mut out: draw.marks.Out, key: draw.marks.Key
     }
     while moves.parts.len() < at { moves.parts.push((Reached {}, Reached {})) }
     moves.parts.push((from, moves.reached()))
-    moves.seen = seen
 }
 priv fn Moves.forget_from(mut moves: Moves, from: Reached) {
     moves.moving.truncate(from.moving.to_u64())
@@ -239,22 +241,38 @@ priv fn Moves.forget_from(mut moves: Moves, from: Reached) {
     moves.projections.truncate(from.projections.to_u64())
     moves.said.truncate(from.said.to_u64())
 }
-/// What part `at` of the last build said. It has the opacity of the body in it already, or the body was not dimmed.
-priv fn Moves.say_again(mut moves: Moves, at: u64, now: f32) {
+/// What part `at` of the last build said. `seen`: how clearly the body is drawn now.
+priv fn Moves.say_again(mut moves: Moves, at: u64, seen: f32) {
     let (a, b) = moves.last.parts[at]
-    let seen: f32 = if moves.last.seen == 1.0 { now } else { 1.0 }
-    for i in a.moving..b.moving { let own = moves.last.moving[i.to_u64()]; moves.moving.push(Moving { opacity: own.opacity * seen, ..own }) }
-    for i in a.slides..b.slides { let own = moves.last.slides[i.to_u64()]; moves.slides.push(Slide { opacity: own.opacity * seen, ..own }) }
+    for i in a.moving..b.moving { let own = moves.last.moving[i.to_u64()]; moves.add_moving(Moving { opacity: moves.last.own.moving[i.to_u64()], ..own }, seen) }
+    for i in a.slides..b.slides { let own = moves.last.slides[i.to_u64()]; moves.add_slide(Slide { opacity: moves.last.own.slides[i.to_u64()], ..own }, seen) }
     for i in a.lengths..b.lengths { let own = moves.last.lengths[i.to_u64()]; moves.lengths.push(own) }
     for i in a.eased..b.eased { let own = moves.last.eased[i.to_u64()]; moves.eased.push(own) }
     for i in a.ranked..b.ranked { let own = moves.last.ranked[i.to_u64()]; moves.ranked.push(own) }
-    for i in a.pulses..b.pulses { let own = moves.last.pulses[i.to_u64()]; moves.pulses.push(Pulse { low: own.low * seen, high: own.high * seen, ..own }) }
-    for i in a.projections..b.projections { let own = moves.last.projections[i.to_u64()]; moves.projections.push(Projection { opacity: own.opacity * seen, ..own }) }
+    for i in a.pulses..b.pulses { let own = moves.last.pulses[i.to_u64()]; let was = moves.last.own.pulses[i.to_u64()]; moves.add_pulse(Pulse { low: was.0, high: was.1, ..own }, seen) }
+    for i in a.projections..b.projections { let own = moves.last.projections[i.to_u64()]; moves.add_projection(Projection { opacity: moves.last.own.projections[i.to_u64()], ..own }, seen) }
     for i in a.said..b.said {
         let own = std.mem.replace(mut moves.last.said[i.to_u64()], .Hour(0))
-        moves.land(own, now)
+        moves.land(own, seen)
         moves.said.push(own)
     }
+}
+// These take what is said without the opacity of the body.
+priv fn Moves.add_moving(mut moves: Moves, own: Moving, seen: f32) {
+    moves.moving.push(Moving { opacity: own.opacity * seen, ..own })
+    put_own(mut moves.own.moving, moves.moving.len(), own.opacity)
+}
+priv fn Moves.add_slide(mut moves: Moves, own: Slide, seen: f32) {
+    moves.slides.push(Slide { opacity: own.opacity * seen, ..own })
+    put_own(mut moves.own.slides, moves.slides.len(), own.opacity)
+}
+priv fn Moves.add_projection(mut moves: Moves, own: Projection, seen: f32) {
+    moves.projections.push(Projection { opacity: own.opacity * seen, ..own })
+    put_own(mut moves.own.projections, moves.projections.len(), own.opacity)
+}
+priv fn Moves.add_pulse(mut moves: Moves, own: Pulse, seen: f32) {
+    moves.pulses.push(Pulse { low: own.low * seen, high: own.high * seen, ..own })
+    put_own(mut moves.own.pulses, moves.pulses.len(), (own.low, own.high))
 }
 priv fn Moves.say(mut moves: Moves, out: draw.marks.Out, said: Said) {
     // In a part it counts once the part stands.
@@ -317,13 +335,15 @@ pub fn Moves.carry(mut moves: Moves, mut out: draw.marks.Out, moving: Moving) ->
         scale = 0.0
         if moves.axis_of(on.0) is .Some(axis) { scale = on.1 * axis.scale_at(axis.target.max(axis.data.from).max(axis.data.to)) }
     }
-    let opacity = moving.opacity * body_opacity(out)
-    moves.moving.push(Moving { opacity, ..moving })
+    let seen = body_opacity(out)
+    let opacity = moving.opacity * seen
+    moves.add_moving(moving, seen)
     put_slot(mut out, moving.key, draw.marks.Transform { translate: draw.marks.Point { x: moving.x, y: moving.offset + moving.y }, scale: draw.marks.Point { x: scale, y: 1.0 }, opacity })
 }
 pub fn Moves.slide(mut moves: Moves, mut out: draw.marks.Out, slide: Slide) -> draw.marks.SlotId {
-    let opacity = slide.opacity * body_opacity(out)
-    moves.slides.push(Slide { opacity, ..slide })
+    let clear = body_opacity(out)
+    let opacity = slide.opacity * clear
+    moves.add_slide(slide, clear)
     put_slot(mut out, slide.key, draw.marks.Transform { translate: draw.marks.Point { x: slide.offset.x + slide.at.x, y: slide.offset.y + slide.at.y }, opacity })
 }
 pub fn Moves.ease(mut moves: Moves, mut out: draw.marks.Out, eased: Eased) -> draw.marks.SlotId {
@@ -337,15 +357,16 @@ priv fn eased_slot(out: draw.marks.Out, eased: Eased) -> draw.marks.Transform {
 }
 pub fn Moves.project(mut moves: Moves, mut out: draw.marks.Out, projection: Projection) -> draw.marks.SlotId {
     let domain: Option<(f32, f32)> = if projection.y is .Some(axis) { moves.rest_of(axis.0) } else { .None }
-    let seen = Projection { opacity: projection.opacity * body_opacity(out), ..projection }
-    moves.projections.push(seen)
+    let clear = body_opacity(out)
+    let seen = Projection { opacity: projection.opacity * clear, ..projection }
+    moves.add_projection(projection, clear)
     put_slot(mut out, projection.key, seen.transform(0.0, domain))
 }
 /// Something that breathes. Unlike `begin_pulse` this can stand in a part.
 pub fn Moves.pulse(mut moves: Moves, mut out: draw.marks.Out, pulse: Pulse) -> draw.marks.SlotId {
     let seen = body_opacity(out)
     let opacity = pulse.high * seen
-    moves.pulses.push(Pulse { low: pulse.low * seen, high: opacity, ..pulse })
+    moves.add_pulse(pulse, seen)
     put_slot(mut out, pulse.key, draw.marks.Transform.IDENTITY.with_opacity(opacity))
 }
 
