@@ -73,14 +73,15 @@ def key(own):
 def clocks(draw, out, figures, states, now):
     rows, requests = [], []
     for own in figures:
-        if draw.random() < 0.35:
-            first, count = len(requests), draw.randrange(4)
-            start = 0.0
-            for _ in range(count):
-                start += draw.uniform(0, 3)
-                requests.append((start, draw.random() < 0.5, start * draw.uniform(0.3, 1.0), draw.randrange(len(states))))
-            phased = draw.random() < 0.4
-            rows.append((*key(own), draw.random() < 0.5, draw.uniform(0, now), phased, now * 0.8, draw.random() < 0.5, first, count, own))
+        clock = own.get("clock")
+        if clock is None:
+            continue
+        while len(clock["asked"]) < 4 and (not clock["asked"] or draw.random() < 0.15):
+            start = (clock["asked"][-1][0] if clock["asked"] else 0.0) + draw.uniform(0, 3)
+            clock["asked"].append((start, draw.random() < 0.5, start * draw.uniform(0.3, 1.0), draw.randrange(len(states))))
+        first = len(requests)
+        requests += clock["asked"]
+        rows.append((*key(own), clock["since"], clock["start"] if clock["since"] else max(now - clock["start"], 0.0), clock["phased"], now * 0.8, draw.random() < 0.5, first, len(clock["asked"]), own))
     out.u(len(requests))
     for at, has, phase, state in requests:
         out.f(at)
@@ -131,8 +132,8 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                     serial += 1
                     own.insert(draw.randrange(len(own) + 1), figure(draw, names, states, x, z + height * 0.35, spread, kind, serial))
                 for one in own:
-                    if draw.random() < 0.3:
-                        one = dict(one)
+                    if "clock" not in one:
+                        one["clock"] = None if draw.random() < 0.65 or one["play"] == DEFAULT else dict(since=draw.random() < 0.5, start=draw.uniform(0, now), phased=draw.random() < 0.4, asked=[])
                 held[kind] = own
                 out.f(draw.choice([64.0, 256.0]))
                 out.u(len(own))
@@ -187,7 +188,26 @@ def pictures(models, only=()):
     return bytes(out.bytes)
 
 
-def table(stack):
+def wall(models, only=()):
+    """The Great Wall from the spot where it is best seen, and the rim of the table, with houses and units before them."""
+    out = Out()
+    m5.hour_pictures(out, random.Random(5))
+    seen = [own for own in models if own["pieces"] and own["bound"] < 80]
+    out.u(2)
+    out.u(1, 4)
+    spots = [(4560.0, 401.0, 1120.0, (0.0, -1.0471976, 0.0, 0.8, 1.0, 4000.0)), (4560.0, 401.0, 300.0, None), (4500.0, 420.0, 60.0, None), (4620.0, 380.0, 120.0, None), (5600.0, 300.0, 200.0, None),
+             (2800.0, 20.0, 700.0, None), (2800.0, 2030.0, 900.0, None), (10.0, 1000.0, 1400.0, None)]
+    chosen = [int(at) for at in only] or range(len(spots))
+    out.u(len(chosen))
+    for turn in chosen:
+        draw = random.Random(8000 + turn)
+        kinds = [(kind, [one["name"] for one in draw.sample(seen, 6)]) for kind in ([] if turn == 0 else [BUILDINGS, UNITS])]
+        x, z, height, turned = spots[turn]
+        scene(draw, out, kinds, ["idle", "attack"], 4, turn % 2, (x, z, height, turned), max(height * 0.6, 20.0), 12, (1280, 720), still=turn == 0)
+    return bytes(out.bytes)
+
+
+def table():
     """Cameras over the table, clocks, impacts and what a person wants to see."""
     draw = random.Random(31)
     out = Out()

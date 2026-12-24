@@ -225,10 +225,11 @@ pub fn Crowd.animate(mut crowd: Crowd, library: Library, clocks: Clocks, time: f
         let rig: view Rig = library.models[own.model.to_u64()].rig
         if own.instance.play == .Stopped || !rig.can_play() { continue }
         let number = crowd.seats[at].to_u64()
-        let row: Option<Timed> = if crowd.clock_places.lookup(own.key()) is .Some(place) { .Some(clocks.rows[place.to_u64()]) } else { .None }
+        let is_default = own.instance.play == .Default
+        // What an entity begins with runs by a clock of its own.
+        let row: Option<Timed> = if !is_default && crowd.clock_places.lookup(own.key()) is .Some(place) { .Some(clocks.rows[place.to_u64()]) } else { .None }
         if time <= 0.0f32 && (if row is .Some(timed) { timed.phase is .None } else { true }) { continue }
         let instance = own.instance
-        let is_default = own.instance.play == .Default
         if is_default {
             if crowd.players[number].appeared is .None { continue }
             instance.play = .Direct(rig.nodes[0].default)
@@ -244,6 +245,7 @@ pub fn Crowd.animate(mut crowd: Crowd, library: Library, clocks: Clocks, time: f
             let _ = crowd.seat_places.insert(key, number)
             crowd.players.push(Seat { key, player: .None, appeared: .None, is_followed: true, is_alive: false })
         }
+        if crowd.players[number.to_u64()].appeared is .Some(_) { continue }
         crowd.players[number.to_u64()].is_followed = true
         if crowd.players[number.to_u64()].is_alive { continue }
         crowd.follow_hidden(library, number.to_u64(), row, clocks, time)
