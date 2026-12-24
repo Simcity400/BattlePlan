@@ -33,7 +33,7 @@ pub fn fields(given: str) -> str {
             for _ in 0..2 { let _ = w.next() }
             field.set_text(w.text())
         }
-        if has_keys { field.arrive(now) } else { field.leave() }
+        if has_keys { field.turn(now) } else { field.leave() }
         let copied: Vec<str> = []
         while lines.is_at('e') {
             let .Some(event) = read_typed(lines.next() ?? "") else { continue }
@@ -59,9 +59,9 @@ pub fn fields(given: str) -> str {
             let place = p.number()
             let more = p.number()
             match what {
-                "press" => field.press(place, more == 1, now)
-                "drag" => field.drag(place, now)
-                _ => field.click(place, more.to_u32(), now)
+                "press" => field.press(place, more == 1)
+                "drag" => field.drag(place)
+                _ => field.click(place, more.to_u32())
             }
         }
         let (caret, anchor) = (field.caret, field.anchor)

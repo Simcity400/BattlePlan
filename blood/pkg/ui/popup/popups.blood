@@ -108,13 +108,12 @@ priv fn Popups.press(p: Popups, at: draw.marks.Point, mut out: Vec<(draw.marks.K
         if stays == .Some(own.key) || holds(own.rect, at) || holds(own.anchor, at) { stays = own.within } else { note(own.key, .Outside, mut out) }
     }
 }
-/// Only the highest one hears Escape.
+/// Escape closes whatever has nothing open that was opened from it.
 priv fn Popups.escape(p: Popups, mut out: Vec<(draw.marks.Key, Reason)>) {
     for back in 0..p.all.len() {
         let own = p.all[p.all.len() - 1 - back]
-        if own.is_closing { continue }
-        if !own.holds_escape { note(own.key, .Escape, mut out) }
-        return
+        if own.is_closing || own.holds_escape || (p.all.any { above => !above.is_closing && above.within == .Some(own.key) }) { continue }
+        note(own.key, .Escape, mut out)
     }
 }
 

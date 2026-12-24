@@ -54,16 +54,18 @@ fn Router.tab(mut r: Router, layers: [Layer], focused: Option<Place>, back: bool
     let from = lowest(layers)
     let own: Option<u64> = if focused is .Some(p) { layer_of(layers, p.key) } else { .None }
     if own is .Some(l) { if layers[l].holds_tab {
+        for above in l + 1..layers.len() { if layers[above].holds_tab { told.push(.TabbedAway(layers[above].key)) } }
         if focused is .Some(p) { r.arrive(layers, next_stop(layers, from, .Some(p.key), back, own), back, mut told) }
         return
     } }
-    // Backwards from nowhere: into the highest menu, at its end.
+    // Backwards from nowhere: into the highest menu, at its end, unless a dialog lies over it.
     if back && focused is .None {
         for up in 0..layers.len() - from {
             let l = layers.len() - 1 - up
-            if !layers[l].holds_tab { continue }
             let last = next_stop(layers, from, .None, true, .Some(l))
-            if last is .Some(_) { return r.arrive(layers, last, true, mut told) }
+            if last is .None { continue }
+            if !layers[l].holds_tab { break }
+            return r.arrive(layers, last, true, mut told)
         }
     }
     for l in from..layers.len() { if layers[l].holds_tab && (if own is .Some(at) { at <= l } else { true }) { told.push(.TabbedAway(layers[l].key)) } }

@@ -229,7 +229,8 @@ pub fn short_reason(technical: str) -> Option<str> {
     }
     if is_plain(first) { return .Some(first) }
     for i in 0..first.len() {
-        if !(first[i..].starts_with(": ")) { continue }
+        if first.byte(i) != ':' || i + 1 >= first.len() { continue }
+        if first.byte(i + 1) != ' ' { continue }
         let head: str = "${game.text.trim(first[..i])}"
         return if is_plain(head) { .Some(head) } else { .None }
     }

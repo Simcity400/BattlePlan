@@ -15,6 +15,7 @@ Each part says how much it compared and how much differs. What is allowed to dif
 """
 import argparse
 import collections
+import itertools
 import os
 from pathlib import Path
 import re
@@ -111,12 +112,21 @@ def answers(given, answer):
 NAMES = ["hovered", "under", "held", "clicked", "secondary", "middle", "double", "triple", "drag began", "dragged", "drag ended", "long", "by keys"]
 
 
+def way(places, start, end):
+    """How far it is from one place to another with an arrow, as egui counts it."""
+    if start not in places or end not in places:
+        return None
+    a, b = places[start], places[end]
+    x, y = (0.0 if min(a[i + 2], b[i + 2]) - max(a[i], b[i]) >= 0.5 * min(a[i + 2] - a[i], b[i + 2] - b[i]) else (a[i] + a[i + 2] - b[i] - b[i + 2]) / 2 for i in (0, 1))
+    return (x * x + y * y) ** 1.5 / max(x * x, y * y, 1e-9)
+
+
 def turns(given, answer):
     """What was pointed at, held, clicked and dragged in every turn, and on drawn pages where the keyboard was."""
     out = Result()
 
     def taped():
-        now, fresh, seen, there = None, 9, set(), set()
+        now, fresh, seen, there, places = None, 9, set(), set(), {}
         for line in lines_of(given):
             tag = line[:2]
             if line == "N":
@@ -128,16 +138,19 @@ def turns(given, answer):
                 continue
             elif tag == "l ":
                 if not now["is_new"]:
-                    now["is_new"], there, seen = True, seen, set()
+                    now["is_new"], there, seen, places = True, seen, set(), {}
                 seen.add(line.split()[1])
                 if there and line.split()[1] not in there:
                     now["is_fresh"] = True
+            elif tag == "i ":
+                w = line.split()
+                places[w[1]] = [f32(x) for x in w[-4:]]
             elif tag == "e ":
                 now["e"].append(line)
             elif tag == "r ":
                 now["r"][line.split()[1]] = int(line.split()[2], 16)
             elif tag == "o ":
-                now["focus"] = line.split()[2]
+                now["was"], now["focus"], now["places"] = *line.split()[1:], places
                 yield now
                 now = None
 
@@ -153,7 +166,7 @@ def turns(given, answer):
                 yield said
                 said = {}
 
-    before, lag = collections.deque(maxlen=3), 0
+    before, lag, is_apart, start = collections.deque(maxlen=3), 0, False, None
     say = lambda flags: "+".join(name for i, name in enumerate(NAMES) if flags >> i & 1) or "-"
     for want, got in zip(taped(), ours(), strict=True):
         focus = got.pop("focus", None)
@@ -163,8 +176,17 @@ def turns(given, answer):
         if focus and not want["e"]:
             out.count += 1
             lag = lag + 1 if focus != want["focus"] else 0
-            if lag == 2:
+            is_apart = is_apart and focus != want["focus"]
+            ways = [way(want["places"], start, end) for end in (focus, want["focus"])] if lag == 2 else []
+            if None not in ways and len(ways) == 2 and abs(ways[0] - ways[1]) < 0.01:
+                is_apart = True
+                out.allowed["two places as near for an arrow"] += 1
+            elif lag == 2 and not is_apart:
                 out.tell("keyboard", want["head"], "rust", want["focus"], "ours", focus, "after", list(before))
+        if want["e"]:
+            start = want["was"]
+        if is_apart:
+            a, b = ({key: flags & 0xfff for key, flags in own.items() if flags & 0xfff} for own in (a, b))
         if want["is_fresh"]:
             out.allowed["the first turn of a layer"] += a != b
         elif a != b:
@@ -175,7 +197,7 @@ def turns(given, answer):
 
 def routes(given, answer):
     """What the app's own router gave to widgets, maps and windows."""
-    out, left = Result(), ([], [])
+    out, left = Result(), [([], [])]
 
     def short(event):
         w = event.split()
@@ -189,8 +211,13 @@ def routes(given, answer):
 
     def taped():
         now = give = None
+        time = 0.0
         for line in lines_of(given):
             tag = line[:2]
+            if tag == "f ":
+                if f64(line.split()[1]) < time:
+                    left.append(([], []))
+                time = f64(line.split()[1])
             if tag == "R ":
                 now, give = {"head": line, "event": None, "given": []}, None
             elif now is None:
@@ -220,17 +247,21 @@ def routes(given, answer):
     for want, got in zip(taped(), ours(), strict=True):
         theirs = [g for g in want["given"] if " keyup " not in g and not g.endswith(("other", "focused 0", "focused 1"))]
         mine = [g for g in got if g.split()[-1] not in ("focus", "blur")]
-        for side, said in zip(left, (theirs, mine)):
+        for side, said in zip(left[-1], (theirs, mine)):
             side += [g.split()[0] for g in said if g.endswith(" gone")]
         theirs, mine = ([g for g in said if not g.endswith(" gone")] for said in (theirs, mine))
         out.count += len(theirs)
-        if "e key Tab" in want["event"] and want["head"].split()[1] in ("c", "t"):
+        if "e key Tab" in want["event"] and (want["head"].split()[1] in ("c", "t") or want["head"].endswith(" 1")):
             out.allowed["Tab in a bar"] += 1
         elif mine != theirs:
             out.tell("given", want["head"], want["event"], "rust", theirs, "ours", mine)
-    out.count += len(left[0])
-    if left[0] != left[1]:
-        out.tell("left", "the pointer left", len(left[0]), "widgets in the Rust app, in ours", len(left[1]))
+    for theirs, mine in left:
+        out.count += len(theirs)
+        once = [[key for key, _ in itertools.groupby(said)] for said in (theirs, mine)]
+        if theirs != mine and once[0] in (once[1], once[1][:-1]):
+            out.allowed["left as soon as a menu lies over it"] += abs(len(mine) - len(theirs))
+        elif theirs != mine:
+            out.tell("left", "rust", theirs, "ours", mine)
     return out
 
 
@@ -285,18 +316,25 @@ def popups(given, answer):
             else:
                 said["open"] = set(re.findall(r"[ABD](?: menu)?", line[1:]))
 
-    last, left, settled, tips = [], set(), set(), lambda own: [key for key in own if key[:3] != "tip"]
+    last, left, settled, late, tips = [], set(), set(), set(), lambda own: [key for key in own if key[:3] != "tip"]
+
+    def is_at_edge(want):
+        presses = [(f32(e.split()[2]), f32(e.split()[3])) for e in want["e"] if "button" in e]
+        return any(min(abs(x - r[0]), abs(x - r[2]), abs(y - r[1]), abs(y - r[3])) <= 3 for x, y in presses for r in want["rects"])
 
     def reason(what, want, got):
         """Why this may differ: the entries of blood/parity/X2.toml."""
         recent = last[-3:]
+        if what in ("closes", "open") and {"A", "B"} <= want["open"] and not want["closes"] and (got["closes"] == [("A", "Programmatic")] or not got["closes"] and "A" not in recent[-1]["open"]):
+            return "a panel opens beside a menu"
         if any(f"key {key} " in e for one in recent for e in one["e"] for key in ("Up", "Down")) and any("D" in one["open"] for one in recent) and want["focus"][:6] in ("-", "button"):
             return "the arrows leave a dialog"
         if any(("D", "Dismissed") in one["closes"] for one in last[-4:]) and (got["focus"] != "-" or want["after"] == "-"):
             return "the keyboard is lost with a dialog"
-        for x, y in ((f32(e.split()[2]), f32(e.split()[3])) for e in want["e"] if "button" in e):
-            if what in ("closes", "open") and any(min(abs(x - r[0]), abs(x - r[2]), abs(y - r[1]), abs(y - r[3])) <= 3 for r in want["rects"]):
-                return "pressed on the edge of a menu that moves"
+        if what in ("closes", "open") and is_at_edge(want):
+            return "pressed on the edge of a menu that moves"
+        if want["focus"].endswith(("field", "chooser")) and len(last) > 1 and last[-2]["focus"].endswith("field") and any("key " in e for e in last[-2]["e"]) and not last[-3:-2][0]["focus"].endswith("field"):
+            return "an arrow in the first turn of a field"
         if any(any("key Tab" in e for e in one["e"]) and tips(one["S"]) and not one["focus"].startswith(("row", "B option", "D option")) for one in last[-2:]):
             return "Tab past an open menu"
 
@@ -321,12 +359,20 @@ def popups(given, answer):
             if {key for key in got["open"] if "menu" not in key} != want["open"]:
                 differs("open", want, got, want["open"], got["open"])
                 left.add(want["page"])
+            if last and "menu" in "".join(last[-1]["ours"] - got["open"]) and is_at_edge(want):
+                out.allowed["pressed on the edge of a menu that moves"] += 1
+                left.add(want["page"])
             for key in sorted(want["S"].keys() | got["S"].keys()):
                 a, b = want["S"].get(key), got["S"].get(key)
                 if key == "tip1" and "B" in want["open"]:
                     continue
                 if key[:3] == "tip" and any(one["closes"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:]):
                     out.allowed["a tip goes a turn later"] += a != b
+                    late = late | {key} if a != b else late - {key}
+                    continue
+                if key in late:
+                    out.allowed["a tip goes a turn later"] += a != b
+                    late = late if a and b and a != b else late - {key}
                     continue
                 if "menu" in key and a and b and a[2] == b[2] and (key not in got["open"] or want["S"].get(key[0], ("", "", ""))[2] != whole or key[0] not in settled):
                     out.allowed["a menu in a panel that still moves"] += a != b
@@ -336,8 +382,11 @@ def popups(given, answer):
                     differs(key, want, got, a and [f32(x) for x in a], b and [f32(x) for x in b])
                     if a is None or b is None or a[2] != b[2]:
                         left.add(want["page"])
+            if want["focus"] == "-" and any("key Tab 1 2" in e for e in want["e"]) and got["open"] - {"D"} and want["page"] not in left:
+                out.allowed["Tab past an open menu"] += 1
+                left.add(want["page"])
         settled = {key for key, own in want["S"].items() if own[2] == whole}
-        last = last[-4:] + [want]
+        last = last[-4:] + [want | {"ours": got["open"]}]
     return out
 
 

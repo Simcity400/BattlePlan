@@ -52,8 +52,8 @@ pub fn Field.select_all(mut f: Field) {
     f.anchor = 0
     f.caret = characters(f.text)
 }
-/// The keyboard came to it. What it holds now can be gone back to.
-pub fn Field.arrive(mut f: Field, now: f64) { f.keep_state(now) }
+/// Said once in every turn in which it has the keyboard, before what is done to it: what it holds can be gone back to.
+pub fn Field.turn(mut f: Field, now: f64) { f.keep_state(now) }
 /// The keyboard went elsewhere: nothing is selected any more, and what was being composed stays as it is.
 pub fn Field.leave(mut f: Field) {
     f.anchor = f.caret
@@ -86,21 +86,19 @@ priv fn Field.end_composing(mut f: Field) {
 // The pointer.
 
 /// Pressed at a place between two letters. With Shift, what is selected goes on up to there.
-pub fn Field.press(mut f: Field, at: u64, is_extending: bool, now: f64) {
+pub fn Field.press(mut f: Field, at: u64, is_extending: bool) {
     f.end_composing()
     f.caret = at
     if !is_extending { f.anchor = at }
     f.limit()
-    f.keep_state(now)
 }
-pub fn Field.drag(mut f: Field, at: u64, now: f64) {
+pub fn Field.drag(mut f: Field, at: u64) {
     f.end_composing()
     f.caret = at
     f.limit()
-    f.keep_state(now)
 }
 /// The second quick click takes the word, the third all of it.
-pub fn Field.click(mut f: Field, at: u64, count: u32, now: f64) {
+pub fn Field.click(mut f: Field, at: u64, count: u32) {
     if count == 2 && !f.text.is_empty() {
         f.end_composing()
         f.anchor = word_before(f.text, at)
@@ -110,7 +108,6 @@ pub fn Field.click(mut f: Field, at: u64, count: u32, now: f64) {
         f.end_composing()
         f.select_all()
     }
-    f.keep_state(now)
 }
 
 // The keyboard.

@@ -210,6 +210,8 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
             let laid = ui.popup.Extent { width, height: s.float() }
             let used_width = s.float()
             let used = ui.popup.Extent { width: used_width, height: s.float() }
+            // What opens stands where its own size lets it, and not that of what still fades out.
+            if fresh.contains(key) { used = laid }
             let at = draw.marks.Point {}
             let (opacity, left): (f32, f32) = popups.fade(key)
             for i in 0u64..3 { if p.tips[i] == key {
@@ -231,7 +233,11 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
             if p.is_menu(key) {
                 at = ui.popup.menu_at(p.c, ui.popup.Anchor { rect: anchor }, used, p.window, align)
                 if key == p.ids[1] && p.expands {
-                    if kept is .Some(own) { at.y = own.top(p.c, draw.marks.Point { x: anchor.x0, y: anchor.y0 }, p.window, align).0 } else { kept = .Some(ui.popup.Kept.new(anchor, laid, draw.marks.Point { x: anchor.x0, y: anchor.y0 })) }
+                    if kept is .Some(own) { at.y = own.top(p.c, draw.marks.Point { x: anchor.x0, y: anchor.y0 }, p.window, align).0 } else {
+                        // Its size as it is measured where it stands.
+                        let measured = draw.marks.Rect.from_size(x, y, laid.width, laid.height)
+                        kept = .Some(ui.popup.Kept.new(anchor, ui.popup.Extent { width: measured.width(), height: measured.height() }, draw.marks.Point { x: anchor.x0, y: anchor.y0 }))
+                    }
                 }
             }
             if key == p.ids[2] {
