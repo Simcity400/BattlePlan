@@ -17,8 +17,9 @@ impl E12Cells for () { fn e12_cells(_value: (), mut out: str) { out.push(" 0") }
 /// Every text here is the reason of a refusal.
 impl E12Cells for str {
     fn e12_cells(value: str, mut out: str) {
+        let joined: Vec<u8> = [if byte == 32 { 95u8 } else { byte } for byte in std.bytes.of_str(value)]
         out.push(" !")
-        for byte in std.bytes.of_str(value) { if byte == 32 { out.push("_") } else { out.push_byte(byte) } }
+        out.push(joined.into_str() ?? "")
     }
 }
 impl<T: E12Cells> E12Cells for Option<T> { fn e12_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e12_cells(mut out) } else { out.push(" -") } } }
