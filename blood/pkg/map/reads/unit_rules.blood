@@ -9,14 +9,23 @@ pub struct UnitRules {
     land_beside: Vec<u32>
 }
 
-pub fn UnitRules.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> UnitRules needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { UnitRules.read(given.basis) }
+pub fn UnitRules.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> UnitRules needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { UnitRules.read(given.basis, mut notes) }
 
 /// It draws nothing.
-pub fn UnitRules.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+pub fn UnitRules.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 pub fn UnitRules.release(part: UnitRules) needs { wgpu.Gpu } {}
 
-pub fn UnitRules.read(basis: map.world.Basis) -> UnitRules needs { map.world.Loading } { UnitRules.of((try fog_content(basis)).map_err({ move _why => map.base.sight.NO_FOG_CONTENT.clone() })) }
+/// Without the files of the fog the map is drawn all the same, and `notes` says so.
+pub fn UnitRules.read(basis: map.world.Basis, mut notes: Vec<str>) -> UnitRules needs { map.world.Loading } {
+    match move (try fog_content(basis)) {
+        .Ok(fog) => UnitRules.of(.Ok(move fog))
+        .Err(failure) => {
+            notes.push("Fog of war cannot be rebuilt from this content (${failure.why}): no fog is drawn and land stacks are drawn in full.")
+            UnitRules.of(.Err(map.base.sight.NO_FOG_CONTENT.clone()))
+        }
+    }
+}
 
 priv fn fog_content(basis: map.world.Basis) -> map.base.sight.FogContent needs { map.world.Loading } fails { content.Failure } {
     let adjacency = content.map.railways.RailwayAdjacency.read_with_map(basis.layers(), basis.provinces)?

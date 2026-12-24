@@ -36,8 +36,11 @@ pub struct Parts {
     pub raids: Vec<map.raids.Raids>
     pub intel: Vec<map.layers.infrastructure.IntelCells>
     pub sounds: Vec<map.layers.infrastructure.SoundBank>
+    pub audit: Vec<map.world.ShaderAudit>
     /// Why a part is not there, by its step. None for one that is there, or still being read.
     faults: Vec<Option<str>>
+    /// What each part says of what it left out, by its step.
+    notes: Vec<Vec<str>>
     /// How often a part arrived or turned out to be unreadable.
     version: u64
 }
@@ -77,7 +80,8 @@ pub fn Parts.nothing() -> Parts {
         raids: []
         intel: []
         sounds: []
-        faults: Vec.from_fn(STEPS, { _ => Option.None }), version: 0
+        audit: []
+        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: 0
     }
 }
 
@@ -117,86 +121,89 @@ pub fn Parts.holds(parts: Parts, step: Step) -> bool {
         .Raids => !parts.raids.is_empty()
         .Intel => !parts.intel.is_empty()
         .Sounds => !parts.sounds.is_empty()
+        .Audit => !parts.audit.is_empty()
     }
 }
 
 /// Reads one part, on whichever thread this is.
-fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads) -> Parts needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let out = Parts.nothing()
     match step {
-        .Relief => out.relief.push(map.world.Relief.load(given, mut uploads)?)
-        .Ground => out.ground.push(map.ground.Ground.load(given, mut uploads)?)
-        .Trees => out.trees.push(map.ground.Trees.load(given, mut uploads)?)
-        .Snow => out.snow.push(map.ground.Snow.load(given, mut uploads)?)
-        .Weather => out.weather.push(map.ground.Weather.load(given, mut uploads)?)
-        .UnitRules => out.unit_rules.push(map.reads.UnitRules.load(given, mut uploads)?)
-        .Fills => out.fills.push(map.modes.Fills.load(given, mut uploads)?)
-        .Borders => out.borders.push(map.lines.Borders.load(given, mut uploads)?)
-        .Rivers => out.rivers.push(map.lines.Rivers.load(given, mut uploads)?)
-        .Rails => out.rails.push(map.lines.Rails.load(given, mut uploads)?)
-        .Trains => out.trains.push(map.lines.Trains.load(given, mut uploads)?)
-        .Buildings => out.buildings.push(map.buildings.Buildings.load(given, mut uploads)?)
-        .Sprawl => out.sprawl.push(map.buildings.Sprawl.load(given, mut uploads)?)
-        .Letters => out.letters.push(map.names.Letters.load(given, mut uploads)?)
-        .GroundIcons => out.ground_icons.push(map.names.GroundIcons.load(given, mut uploads)?)
-        .Table => out.table.push(map.models.Table.load(given, mut uploads)?)
-        .Strikes => out.strikes.push(map.models.Strikes.load(given, mut uploads)?)
-        .Figures => out.figures.push(map.units.Figures.load(given, mut uploads)?)
-        .Aircraft => out.aircraft.push(map.aircraft.Aircraft.load(given, mut uploads)?)
-        .Arrows => out.arrows.push(map.view.Arrows.load(given, mut uploads)?)
-        .Finish => out.finish.push(map.view.Finish.load(given, mut uploads)?)
-        .Sprites => out.sprites.push(map.gui.sprites.Sprites.load(given, mut uploads)?)
-        .Counters => out.counters.push(map.counters.base.Counters.load(given, mut uploads)?)
-        .LandCounters => out.land_counters.push(map.counters.land.LandCounters.load(given, mut uploads)?)
-        .NavalCounters => out.naval_counters.push(map.counters.naval.NavalCounters.load(given, mut uploads)?)
-        .Cards => out.cards.push(map.cards.Cards.load(given, mut uploads)?)
-        .LandCombat => out.land_combat.push(map.windows.land_combat.LandCombat.load(given, mut uploads)?)
-        .NavalCombat => out.naval_combat.push(map.windows.naval_combat.NavalCombat.load(given, mut uploads)?)
-        .Regions => out.regions.push(map.windows.regions.Regions.load(given, mut uploads)?)
-        .Controls => out.controls.push(map.windows.controls.Controls.load(given, mut uploads)?)
-        .Raids => out.raids.push(map.raids.Raids.load(given, mut uploads)?)
-        .Intel => out.intel.push(map.layers.infrastructure.IntelCells.load(given, mut uploads)?)
-        .Sounds => out.sounds.push(map.layers.infrastructure.SoundBank.load(given, mut uploads)?)
+        .Relief => out.relief.push(map.world.Relief.load(given, mut uploads, mut notes)?)
+        .Ground => out.ground.push(map.ground.Ground.load(given, mut uploads, mut notes)?)
+        .Trees => out.trees.push(map.ground.Trees.load(given, mut uploads, mut notes)?)
+        .Snow => out.snow.push(map.ground.Snow.load(given, mut uploads, mut notes)?)
+        .Weather => out.weather.push(map.ground.Weather.load(given, mut uploads, mut notes)?)
+        .UnitRules => out.unit_rules.push(map.reads.UnitRules.load(given, mut uploads, mut notes)?)
+        .Fills => out.fills.push(map.modes.Fills.load(given, mut uploads, mut notes)?)
+        .Borders => out.borders.push(map.lines.Borders.load(given, mut uploads, mut notes)?)
+        .Rivers => out.rivers.push(map.lines.Rivers.load(given, mut uploads, mut notes)?)
+        .Rails => out.rails.push(map.lines.Rails.load(given, mut uploads, mut notes)?)
+        .Trains => out.trains.push(map.lines.Trains.load(given, mut uploads, mut notes)?)
+        .Buildings => out.buildings.push(map.buildings.Buildings.load(given, mut uploads, mut notes)?)
+        .Sprawl => out.sprawl.push(map.buildings.Sprawl.load(given, mut uploads, mut notes)?)
+        .Letters => out.letters.push(map.names.Letters.load(given, mut uploads, mut notes)?)
+        .GroundIcons => out.ground_icons.push(map.names.GroundIcons.load(given, mut uploads, mut notes)?)
+        .Table => out.table.push(map.models.Table.load(given, mut uploads, mut notes)?)
+        .Strikes => out.strikes.push(map.models.Strikes.load(given, mut uploads, mut notes)?)
+        .Figures => out.figures.push(map.units.Figures.load(given, mut uploads, mut notes)?)
+        .Aircraft => out.aircraft.push(map.aircraft.Aircraft.load(given, mut uploads, mut notes)?)
+        .Arrows => out.arrows.push(map.view.Arrows.load(given, mut uploads, mut notes)?)
+        .Finish => out.finish.push(map.view.Finish.load(given, mut uploads, mut notes)?)
+        .Sprites => out.sprites.push(map.gui.sprites.Sprites.load(given, mut uploads, mut notes)?)
+        .Counters => out.counters.push(map.counters.base.Counters.load(given, mut uploads, mut notes)?)
+        .LandCounters => out.land_counters.push(map.counters.land.LandCounters.load(given, mut uploads, mut notes)?)
+        .NavalCounters => out.naval_counters.push(map.counters.naval.NavalCounters.load(given, mut uploads, mut notes)?)
+        .Cards => out.cards.push(map.cards.Cards.load(given, mut uploads, mut notes)?)
+        .LandCombat => out.land_combat.push(map.windows.land_combat.LandCombat.load(given, mut uploads, mut notes)?)
+        .NavalCombat => out.naval_combat.push(map.windows.naval_combat.NavalCombat.load(given, mut uploads, mut notes)?)
+        .Regions => out.regions.push(map.windows.regions.Regions.load(given, mut uploads, mut notes)?)
+        .Controls => out.controls.push(map.windows.controls.Controls.load(given, mut uploads, mut notes)?)
+        .Raids => out.raids.push(map.raids.Raids.load(given, mut uploads, mut notes)?)
+        .Intel => out.intel.push(map.layers.infrastructure.IntelCells.load(given, mut uploads, mut notes)?)
+        .Sounds => out.sounds.push(map.layers.infrastructure.SoundBank.load(given, mut uploads, mut notes)?)
+        .Audit => out.audit.push(map.world.ShaderAudit.load(given, mut uploads, mut notes)?)
     }
     out
 }
 
 /// The shaders that the part needs for the first picture.
-fn Step.programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk> {
+fn Step.programs(step: Step, given: LoadGiven) -> Vec<ProgramAsk> needs { Loading } fails { content.Failure } {
     match step {
-        .Relief => map.world.Relief.programs(ask)
-        .Ground => map.ground.Ground.programs(ask)
-        .Trees => map.ground.Trees.programs(ask)
-        .Snow => map.ground.Snow.programs(ask)
-        .Weather => map.ground.Weather.programs(ask)
-        .UnitRules => map.reads.UnitRules.programs(ask)
-        .Fills => map.modes.Fills.programs(ask)
-        .Borders => map.lines.Borders.programs(ask)
-        .Rivers => map.lines.Rivers.programs(ask)
-        .Rails => map.lines.Rails.programs(ask)
-        .Trains => map.lines.Trains.programs(ask)
-        .Buildings => map.buildings.Buildings.programs(ask)
-        .Sprawl => map.buildings.Sprawl.programs(ask)
-        .Letters => map.names.Letters.programs(ask)
-        .GroundIcons => map.names.GroundIcons.programs(ask)
-        .Table => map.models.Table.programs(ask)
-        .Strikes => map.models.Strikes.programs(ask)
-        .Figures => map.units.Figures.programs(ask)
-        .Aircraft => map.aircraft.Aircraft.programs(ask)
-        .Arrows => map.view.Arrows.programs(ask)
-        .Finish => map.view.Finish.programs(ask)
-        .Sprites => map.gui.sprites.Sprites.programs(ask)
-        .Counters => map.counters.base.Counters.programs(ask)
-        .LandCounters => map.counters.land.LandCounters.programs(ask)
-        .NavalCounters => map.counters.naval.NavalCounters.programs(ask)
-        .Cards => map.cards.Cards.programs(ask)
-        .LandCombat => map.windows.land_combat.LandCombat.programs(ask)
-        .NavalCombat => map.windows.naval_combat.NavalCombat.programs(ask)
-        .Regions => map.windows.regions.Regions.programs(ask)
-        .Controls => map.windows.controls.Controls.programs(ask)
-        .Raids => map.raids.Raids.programs(ask)
-        .Intel => map.layers.infrastructure.IntelCells.programs(ask)
-        .Sounds => map.layers.infrastructure.SoundBank.programs(ask)
+        .Relief => map.world.Relief.programs(given)?
+        .Ground => map.ground.Ground.programs(given)?
+        .Trees => map.ground.Trees.programs(given)?
+        .Snow => map.ground.Snow.programs(given)?
+        .Weather => map.ground.Weather.programs(given)?
+        .UnitRules => map.reads.UnitRules.programs(given)?
+        .Fills => map.modes.Fills.programs(given)?
+        .Borders => map.lines.Borders.programs(given)?
+        .Rivers => map.lines.Rivers.programs(given)?
+        .Rails => map.lines.Rails.programs(given)?
+        .Trains => map.lines.Trains.programs(given)?
+        .Buildings => map.buildings.Buildings.programs(given)?
+        .Sprawl => map.buildings.Sprawl.programs(given)?
+        .Letters => map.names.Letters.programs(given)?
+        .GroundIcons => map.names.GroundIcons.programs(given)?
+        .Table => map.models.Table.programs(given)?
+        .Strikes => map.models.Strikes.programs(given)?
+        .Figures => map.units.Figures.programs(given)?
+        .Aircraft => map.aircraft.Aircraft.programs(given)?
+        .Arrows => map.view.Arrows.programs(given)?
+        .Finish => map.view.Finish.programs(given)?
+        .Sprites => map.gui.sprites.Sprites.programs(given)?
+        .Counters => map.counters.base.Counters.programs(given)?
+        .LandCounters => map.counters.land.LandCounters.programs(given)?
+        .NavalCounters => map.counters.naval.NavalCounters.programs(given)?
+        .Cards => map.cards.Cards.programs(given)?
+        .LandCombat => map.windows.land_combat.LandCombat.programs(given)?
+        .NavalCombat => map.windows.naval_combat.NavalCombat.programs(given)?
+        .Regions => map.windows.regions.Regions.programs(given)?
+        .Controls => map.windows.controls.Controls.programs(given)?
+        .Raids => map.raids.Raids.programs(given)?
+        .Intel => map.layers.infrastructure.IntelCells.programs(given)?
+        .Sounds => map.layers.infrastructure.SoundBank.programs(given)?
+        .Audit => map.world.ShaderAudit.programs(given)?
     }
 }
 
@@ -236,6 +243,7 @@ fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {
         .Raids => parts.raids = move made.raids
         .Intel => parts.intel = move made.intel
         .Sounds => parts.sounds = move made.sounds
+        .Audit => parts.audit = move made.audit
     }
 }
 
@@ -274,6 +282,7 @@ pub fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
     for part in parts.raids { part.release() }
     for part in parts.intel { part.release() }
     for part in parts.sounds { part.release() }
+    for part in parts.audit { part.release() }
 }
 
 pub fn World.relief(world: World) -> view map.world.Relief from { world } fails { map.hour.Withheld } {
@@ -439,4 +448,9 @@ pub fn World.intel(world: World) -> view map.layers.infrastructure.IntelCells fr
 pub fn World.sounds(world: World) -> view map.layers.infrastructure.SoundBank from { world } fails { map.hour.Withheld } {
     if world.parts.sounds.is_empty() { fail world.missing(.Sounds) }
     world.parts.sounds[0]
+}
+
+pub fn World.audit(world: World) -> view map.world.ShaderAudit from { world } fails { map.hour.Withheld } {
+    if world.parts.audit.is_empty() { fail world.missing(.Audit) }
+    world.parts.audit[0]
 }

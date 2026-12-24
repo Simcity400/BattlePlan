@@ -16,7 +16,14 @@ struct Found {
     interface: Vec<map.gui.files.Interface> = []
     adjacencies: Vec<Vec<content.map.adjacencies.Adjacency>> = []
     states: Vec<content.map.states.States> = []
+    /// What the files of the states contradict each other in.
+    state_notes: Vec<str> = []
     colors: Vec<content.map.CountryColors> = []
+    /// As they are shown, and as the recording has them where a visual mod lies over it. Why there are none.
+    models: Vec<Models> = []
+    no_models: Option<str> = .None
+    /// Why nobody knows how units find their way.
+    no_movement: Option<str> = .None
     refused: Option<content.Failure> = .None
     warnings: Vec<str> = []
     costs: Vec<Cost> = []
@@ -50,9 +57,11 @@ enum Reader {
     Texts
     Interface
     Adjacencies
+    /// What the game's descriptors say of its models. The map frame needs them for every picture.
+    Models
 }
-const READERS: u64 = 7
-priv fn Reader.name(reader: Reader) -> str { match reader { .Provinces => "provinces", .Regions => "regions", .Land => "land", .Rules => "rules and names", .Texts => "texts", .Interface => "interface", .Adjacencies => "adjacencies" } }
+const READERS: u64 = 8
+priv fn Reader.name(reader: Reader) -> str { match reader { .Provinces => "provinces", .Regions => "regions", .Land => "land", .Rules => "rules and names", .Texts => "texts", .Interface => "interface", .Adjacencies => "adjacencies", .Models => "models" } }
 
 /// Reads what needs nothing else, and what only that reader's own answer is needed for.
 fn read_first(given: BasisGiven, reader: Reader) -> Found needs { Loading } {
@@ -93,7 +102,22 @@ priv fn read_into(given: BasisGiven, reader: Reader, mut out: Found) needs { Loa
         }
         .Interface => out.interface.push(map.gui.files.Interface.read(given)?)
         .Adjacencies => out.adjacencies.push(content.map.adjacencies.read(layers)?)
+        // Whoever draws a model says what is missing without them.
+        .Models => {
+            let read = try read_models(layers)
+            match move read {
+                .Ok(models) => out.models = models
+                .Err(failure) => out.no_models = .Some(failure.why)
+            }
+        }
     }
+}
+
+priv fn read_models(layers: content.layers.Layers) -> Vec<Models> needs { Loading } fails { content.Failure } {
+    let shown = layers.presentation()
+    let models = [Models { roster: content.map.mesh.descriptors.Roster.read(shown)?, textures: content.map.mesh.descriptors.TextureIndex.read(shown)? }].to_vec()
+    if shown.without_overlays() is .Some(recorded) { models.push(Models { roster: content.map.mesh.descriptors.Roster.read(recorded)?, textures: content.map.mesh.descriptors.TextureIndex.read(recorded)? }) }
+    models
 }
 
 /// Whether the cache had the piece. One that it did not have is made and kept afterwards.
@@ -158,20 +182,41 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, mut out:
         .Colors => out.colors.push(content.map.read_country_colors(layers, first.names[0].names)?)
         .States => {
             if from_kept(given, .States, mut out) { return }
-            let (states, _) = content.map.states.read(layers, first.rules[0], first.ground[0].definitions, first.names[0].names)?
+            let (states, notes) = content.map.states.read(layers, first.rules[0], first.ground[0].definitions, first.names[0].names)?
             out.states.push(states)
+            for note in notes { out.state_notes.push(note.message.clone()) }
         }
-        .Movement => {
-            if !from_kept(given, .Movement, mut out) { out.movement_maps.push(content.map.movement.MovementMap.read_with_terrain(layers, first.rules[0], first.land[0].terrain)?) }
-            let map_ = only(mut out.movement_maps)
-            out.movement.push(Movement { map: map_, defines: content.map.movement.MovementDefines.read(first.rules[0])? })
+        .Movement => if (try read_movement(given, first, mut out)) is .Err(failure) {
+            // As in the Rust app the map is drawn without it.
+            out.made = []
+            out.no_movement = .Some(failure.why.clone())
         }
     }
 }
 
+priv fn read_movement(given: BasisGiven, first: Found, mut out: Found) needs { Loading } fails { content.Failure } {
+    if !from_kept(given, .Movement, mut out) { out.movement_maps.push(content.map.movement.MovementMap.read_with_terrain(given.layers, first.rules[0], first.land[0].terrain)?) }
+    let defines = content.map.movement.MovementDefines.read(first.rules[0])?
+    let map_ = only(mut out.movement_maps)
+    out.movement.push(Movement { map: map_, defines })
+}
+
+/// What a person should hear about the ways of units.
+fn Found.movement_note(found: Found) -> Option<str> {
+    if found.no_movement is .Some(why) { return .Some("Unit movement is unavailable for this content: $why. Moving units stand at their province, and no route point or ETA is drawn.") }
+    let edges = found.movement[0].map.unavailable_edges()
+    let (count, first): (u64, str) = (0, "")
+    edges.for_each { edge, reason =>
+        if count == 0 { first = "${edge.0}-${edge.1}: $reason" }
+        count += 1
+    }
+    if count == 0 { return .None }
+    .Some("$count neighbouring province pairs have no content movement distance, so routes over them have no progress or ETA; the first is $first")
+}
+
 /// Takes over what another reader found.
 fn Found.take(mut found: Found, move other: Found) {
-    let Found { rules, art_rules, names, ground, geometry, regions, land, movement_maps, movement, texts, interface, adjacencies, states, colors, refused, warnings, costs, made } = move other
+    let Found { rules, art_rules, names, ground, geometry, regions, land, movement_maps, movement, texts, interface, adjacencies, states, state_notes, colors, models, no_models, no_movement, refused, warnings, costs, made } = move other
     for own in move rules { found.rules.push(own) }
     for own in move art_rules { found.art_rules.push(own) }
     for own in move names { found.names.push(own) }
@@ -185,7 +230,11 @@ fn Found.take(mut found: Found, move other: Found) {
     for own in move interface { found.interface.push(own) }
     for own in move adjacencies { found.adjacencies.push(own) }
     for own in move states { found.states.push(own) }
+    for line in move state_notes { found.state_notes.push(line) }
     for own in move colors { found.colors.push(own) }
+    for own in move models { found.models.push(own) }
+    if no_models is .Some(_) { found.no_models = no_models }
+    if no_movement is .Some(_) { found.no_movement = no_movement }
     for line in move warnings { found.warnings.push(line) }
     for own in move costs { found.costs.push(own) }
     for own in made { found.made.push(own) }
@@ -224,31 +273,63 @@ priv fn read_display(ask: LoadAsk, keys: content.settings.SettingsKeys) -> conte
 
 priv fn number(keys: content.settings.SettingsKeys, key: str, constructed: f32) -> f32 fails { content.Failure } { keys.f32_or_constructed([key.clone()], constructed) ?? fail content.Failure.invalid("settings.txt $key is not a number") }
 
-/// The heights at which the layers of the map stop, from the game's rules for graphics.
-pub fn map.layers.run.Limits.load(rules: content.defines_values.Defines, camera: map.base.MapDefines, snow_grade: f32) -> map.layers.run.Limits fails { content.Failure } {
+/// The rules that say how high something is drawn: the visual mods', if any changes them, and the recording's.
+@derive(Copy)
+struct GraphicsRules {
+    shown: Option<view content.defines_values.Defines>
+    recorded: view content.defines_values.Defines
+}
+
+/// The heights at which the layers of the map stop, from the game's rules for graphics. They only bound what is read and built: whoever
+/// draws a layer reads its rules himself, falls back to the recording's, and says what is wrong with them.
+fn GraphicsRules.limits(rules: GraphicsRules, camera: map.base.MapDefines, snow_grade: f32) -> map.layers.run.Limits {
     map.layers.run.Limits {
-        counters: map.base.fixed5_camera_distance(rules.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?)
-        units: height(rules, "UNITS_DISTANCE_CUTOFF")?
-        ships: height(rules, "SHIPS_DISTANCE_CUTOFF")?
-        unit_arrows: height(rules, "UNIT_ARROW_DISTANCE_CUTOFF")?
-        land_combats: height(rules, "LAND_COMBAT_DISTANCE_CUTOFF")?
-        naval_combats: height(rules, "NAVAL_COMBAT_DISTANCE_CUTOFF")?
-        naval_missions: height(rules, "NAVAL_MISSION_ICONS_DISTANCE_CUTOFF")?
-        bases: height(rules, "AIRBASE_ICON_DISTANCE_CUTOFF")?.max(height(rules, "NAVALBASE_ICON_DISTANCE_CUTOFF")?).max(height(rules, "RADAR_ICON_DISTANCE_CUTOFF")?).max(height(rules, "FACILITY_DISTANCE_CUTOFF")?)
-        map_objects: camera.map_objects_cutoff
-        sprawl: camera.sprawl_cutoff
-        railways: camera.railway_cutoff
-        // It fades out over this length above the first number.
-        weather: height(rules, "WEATHER_DISTANCE_CUTOFF")? + height(rules, "WEATHER_DISTANCE_FADE_LENGTH")?.abs()
-        fog: camera.fog[0] + camera.fog[1].abs()
-        map_text: map.base.fixed5_camera_distance(rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF")?)
-        labels: height(rules, "VICTORY_POINT_MAP_ICON_DOT_CUTOFF_MAX")?.max(height(rules, "VICTORY_POINT_MAP_ICON_TEXT_CUTOFF_MAX")?).max(height(rules, "CAPITAL_ICON_CUTOFF")?).max(height(rules, "VICTORY_POINT_MAP_ICON_CAPITAL_CUTOFF_MAX")?)
+        counters: rules.top(["UNITS_ICONS_DISTANCE_CUTOFF"]), units: rules.top(["UNITS_DISTANCE_CUTOFF"]), ships: rules.top(["SHIPS_DISTANCE_CUTOFF"]), unit_arrows: rules.top(["UNIT_ARROW_DISTANCE_CUTOFF"])
+        land_combats: rules.top(["LAND_COMBAT_DISTANCE_CUTOFF"]), naval_combats: rules.top(["NAVAL_COMBAT_DISTANCE_CUTOFF"]), naval_missions: rules.top(["NAVAL_MISSION_ICONS_DISTANCE_CUTOFF"])
+        bases: rules.top(["AIRBASE_ICON_DISTANCE_CUTOFF", "NAVALBASE_ICON_DISTANCE_CUTOFF", "RADAR_ICON_DISTANCE_CUTOFF", "FACILITY_DISTANCE_CUTOFF"])
+        map_objects: camera.map_objects_cutoff, sprawl: camera.sprawl_cutoff, railways: camera.railway_cutoff
+        // Rain is gone at the first height; it fades below it. Near the ground it is thinned out below the second one, and that comes first.
+        weather: rules.top(["WEATHER_DISTANCE_CUTOFF", "WEATHER_ZOOM_IN_CUTOFF"])
+        // The same: from the cutoff up the picture of what lies in shadow, which carries the fog, is not drawn.
+        fog: camera.fog[0]
+        map_text: rules.top(["PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF"])
+        labels: rules.top(["VICTORY_POINT_MAP_ICON_DOT_CUTOFF_MAX", "VICTORY_POINT_MAP_ICON_TEXT_CUTOFF_MAX", "CAPITAL_ICON_CUTOFF", "VICTORY_POINT_MAP_ICON_CAPITAL_CUTOFF_MAX"])
         names: camera.country_names_cutoff
         snow_grade
     }
 }
 
-priv fn height(rules: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { rules.number("NGraphics", name)?.to_f32() }
+/// The highest of these cutoffs. One that nobody can read bounds nothing.
+fn GraphicsRules.top(rules: GraphicsRules, names: [str]) -> f32 {
+    let top = std.f32.MIN
+    for name in names { top = top.max(rules.cutoff(name) ?? std.f32.MAX) }
+    top
+}
+
+/// A cutoff by both rules. Which of them counts is decided for all the numbers of a layer together, by its reader: so the greater one.
+priv fn GraphicsRules.cutoff(rules: GraphicsRules, name: str) -> Option<f32> {
+    let recorded = cutoff_in(rules.recorded, name)
+    let .Some(visual) = rules.shown else { return recorded }
+    let shown = cutoff_in(visual, name)
+    if shown is .Some(one) && recorded is .Some(other) { return .Some(one.max(other)) }
+    if shown is .Some(_) { shown } else { recorded }
+}
+
+/// The cutoffs that the game keeps as whole numbers of a hundred thousandth.
+priv const IN_STEPS: [str; 2] = ["UNITS_ICONS_DISTANCE_CUTOFF", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF"]
+
+priv fn cutoff_in(rules: content.defines_values.Defines, name: str) -> Option<f32> {
+    let read = if std.slice.any(IN_STEPS, { own => own == name }) { stepped_cutoff(rules, name) } else { plain_cutoff(rules, name) }
+    if read is .Some(own) && own.is_finite() { read } else { .None }
+}
+priv fn stepped_cutoff(rules: content.defines_values.Defines, name: str) -> Option<f32> {
+    let read = try rules.fixed5("NGraphics", name)
+    if read is .Ok(steps) { .Some(map.base.fixed5_camera_distance(steps)) } else { .None }
+}
+priv fn plain_cutoff(rules: content.defines_values.Defines, name: str) -> Option<f32> {
+    let read = try rules.number("NGraphics", name)
+    if read is .Ok(number) { .Some(number.to_f32()) } else { .None }
+}
 
 /// The top of the highest box in which the colours are graded by the snow around the eye. A file that cannot be read gives no bound: then
 /// the snow is always read.
@@ -287,11 +368,15 @@ priv fn middle_of(fields: [content.parser.Item], key: str) -> Option<f32> {
     .None
 }
 
-/// Every shader file of the map, checked against the recording's own where a visual mod shows another.
+/// The defines that hold for every shader of the map.
+fn shader_globals(size: map.base.MapSize, decode: content.image.Decode) -> Vec<str> { shade.map_defines([size.width, size.height], decode.force_pow2_textures) }
+
+/// The shader files that the map always draws with, checked against the recording's own where a visual mod shows another.
 priv fn read_effects(layers: content.layers.Layers, size: map.base.MapSize, decode: content.image.Decode, shaders: shade.Store) -> Vec<Result<shade.Effect, str>> needs { Loading } {
-    let globals = shade.map_defines([size.width, size.height], decode.force_pow2_textures)
+    let globals = shader_globals(size, decode)
     let files = EFFECTS.to_vec()
-    std.tasks.par_map(files) { file => effect_or_why(layers, file, globals, shaders) }
+    let shown = layers.presentation()
+    std.tasks.par_map(files) { file => effect_or_why(shown, file, globals, shaders) }
 }
 
 priv fn effect_or_why(layers: content.layers.Layers, file: str, globals: Vec<str>, shaders: shade.Store) -> Result<shade.Effect, str> needs { Loading } {
@@ -334,11 +419,15 @@ fn read_contents(layers: content.layers.Layers, ask: LoadAsk, shaders: shade.Sto
     let second = std.tasks.par_map_dynamic(behind, 1) { what => read_behind(given, what, found) }
     for own in move second { found.take(move own) }
     if found.refused is .Some(failure) { fail failure.clone() }
+    layers.check_stop()?
     let effects = read_effects(layers, size, decode, shaders)
     let tilt = map.base.stored_tilt(number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)?)
     let camera = camera_of(layers, found, tilt)?
-    let limits = map.layers.run.Limits.load(if found.art_rules.is_empty() { found.rules[0] } else { found.art_rules[0] }, camera, snow_grade_of(layers.presentation()))?
+    let rules = GraphicsRules { shown: if found.art_rules.is_empty() { .None } else { .Some(found.art_rules[0]) }, recorded: found.rules[0] }
+    let limits = rules.limits(camera, snow_grade_of(layers.presentation()))
     for note in found.regions[0].notes { found.warnings.push(note.clone()) }
+    for note in found.state_notes { found.warnings.push(note.clone()) }
+    if found.movement_note() is .Some(note) { found.warnings.push(note) }
     let settings = GameSettings.read(ask, keys, layers, mut found.warnings)?
     Contents { decode, found, effects, camera, limits, settings, kept }
 }
@@ -363,8 +452,8 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
         rules: only(mut found.rules), art_rules: found.art_rules, names: only(mut found.names)
         provinces: content.map.MapData { width, height, province_ids: ids, definitions, country_colors: only(mut found.colors) }
         geometry: only(mut found.geometry), regions: regions.regions, states: only(mut found.states), adjacencies: only(mut found.adjacencies)
-        terrain, files, bitmaps, movement: only(mut found.movement), texts: only(mut found.texts), interface: only(mut found.interface), effects
-        camera, limits, settings, warnings: found.warnings, costs: found.costs, region_notes: regions.notes, kept, made: found.made
+        terrain, files, bitmaps, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
+        camera, limits, settings, warnings: found.warnings, costs: found.costs, region_notes: regions.notes, state_notes: found.state_notes, kept, made: found.made
     }
 }
 

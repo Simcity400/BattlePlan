@@ -157,7 +157,7 @@ pub fn Vision.check(vision: Vision, hour: map.hour.Hour, viewer: Viewer, rules: 
     if own.air_intel != long.air_intel || own.navy_intel != long.navy_intel { return .Some("what is known of planes and ships") }
     if own.air_access != long.air_access { return .Some("whose bases are open") }
     if own.landing != long.landing { return .Some("who lands: ${own.landing.len()} and ${long.landing.len()}") }
-    if own.controllers != long.controllers { return .Some("who holds what") }
+    if own.controllers != long.controllers || own.beyond != long.beyond { return .Some("who holds what") }
     if own.provinces.len() != long.provinces.len() { return .Some("how many provinces: ${own.provinces.len()} and ${long.provinces.len()}") }
     for at in 0..own.provinces.len() {
         let (one, other) = (own.provinces[at], long.provinces[at])

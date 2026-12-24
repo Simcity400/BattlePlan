@@ -4,10 +4,10 @@ namespace map.names
 /// What it holds of the game's files, and on the card.
 pub struct Letters {}
 
-pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Letters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Letters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Letters.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+pub fn Letters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
 pub fn Letters.release(part: Letters) needs { wgpu.Gpu } { sys.missing() }

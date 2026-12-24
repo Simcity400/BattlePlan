@@ -79,7 +79,7 @@ fn lookers(slots: Vec<u32>, hour: i32) -> Vec<(map.layers.run.Country, bool, boo
 
 fn sight(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
     let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
-    let stage = Stage.of(basis, on, map.reads.UnitRules.read(basis), layers)
+    let stage = Stage.of(basis, on, rules_of(basis), layers)
     let blind = Stage.of(basis, on, map.reads.UnitRules.of(.Err(map.base.sight.NO_FOG_CONTENT)), layers)
     let last: u32 = 0
     basis.provinces.definitions.for_each { id, _ => last = std.num.max(last, id) }
@@ -163,8 +163,8 @@ priv fn tell_units(hour: map.hour.Hour, viewer: map.reads.Viewer, vision: map.re
 
 /// Both ways of the vision at every hour, for all who look.
 fn plain(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
-    let rules = map.reads.UnitRules.read(basis)
-    let own = map.reads.UnitRules.read(basis)
+    let rules = rules_of(basis)
+    let own = rules_of(basis)
     let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
     let stage = Stage.of(basis, on, move own, layers)
     let (asked, short, wrong): (u64, u64, u64) = (0, 0, 0)
@@ -207,7 +207,7 @@ fn plain(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.fi
 /// What the layers take, in thousands of cycles of the thread, for the recorded player: sorted, and by hour with FULL.
 fn cost(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
     let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
-    let stage = Stage.of(basis, on, map.reads.UnitRules.read(basis), layers)
+    let stage = Stage.of(basis, on, rules_of(basis), layers)
     let spent: Vec<(u64, i32)> = []
     let ways: Vec<u64> = []
     for at in hours {
@@ -225,4 +225,12 @@ fn cost(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.fil
     let middle = spent[spent.len() / 2]
     let high = spent[spent.len() * 95 / 100]
     out.text.push_str("${spent.len()} hours: middle ${middle.0}, 95th ${high.0} (hour ${high.1}), most ${spent[spent.len() - 1].0} thousand cycles; allocations middle ${ways[ways.len() / 2]}, most ${ways[ways.len() - 1]}\n")
+}
+
+/// The rules of units, with what is missing told here.
+fn rules_of(basis: map.world.Basis) -> map.reads.UnitRules needs { map.world.Loading, std.sys.Stdio } {
+    let notes: Vec<str> = []
+    let rules = map.reads.UnitRules.read(basis, mut notes)
+    for note in notes { std.sys.Stdio.eprintln(note) }
+    rules
 }

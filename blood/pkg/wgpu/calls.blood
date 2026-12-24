@@ -619,9 +619,11 @@ priv const MAPPED: u32 = 3
 pub shareable extern service Calls {
     priv fn version() -> u32 = "wgpuGetVersion";
     priv fn create_instance(descriptor: CInstanceDescriptor) -> Option<CInstance> = "wgpuCreateInstance";
+    priv fn keep_instance(instance: CInstance) = "wgpuInstanceAddRef";
     priv fn release_instance(instance: CInstance) = "wgpuInstanceRelease";
     priv fn adapters(instance: CInstance, mut list: CAdapterList) = "wgpuInstanceTakeAdapters";
     priv fn free_adapters(move list: CAdapterList) = "wgpuAdapterListFreeMembers";
+    priv fn keep_adapter(adapter: CAdapter) = "wgpuAdapterAddRef";
     priv fn release_adapter(adapter: CAdapter) = "wgpuAdapterRelease";
     priv fn adapter_info(adapter: CAdapter, mut info: CAdapterInfo) -> u32 = "wgpuAdapterGetInfo";
     priv fn free_adapter_info(move info: CAdapterInfo) = "wgpuAdapterInfoFreeMembers";
@@ -629,7 +631,9 @@ pub shareable extern service Calls {
     priv fn adapter_has(adapter: CAdapter, feature: u32) -> u32 = "wgpuAdapterHasFeature";
     priv fn request_device(adapter: CAdapter, descriptor: CDeviceDescriptor, move done: CCallbackInfo) -> u64 = "wgpuAdapterRequestDevice";
     @c_symbol("wgpu_card_ready") priv fn device_ready() -> std.ffi.CFn<u64>;
+    priv fn keep_device(device: CDevice) = "wgpuDeviceAddRef";
     priv fn release_device(device: CDevice) = "wgpuDeviceRelease";
+    /// One more handle of the device's only queue.
     priv fn queue(device: CDevice) -> CQueue = "wgpuDeviceGetQueue";
     priv fn release_queue(queue: CQueue) = "wgpuQueueRelease";
     priv fn destroy_device(device: CDevice) = "wgpuDeviceDestroy";
@@ -684,6 +688,7 @@ pub shareable extern service Calls {
     priv fn create_compute_pipeline(device: CDevice, descriptor: CComputePipelineDescriptor) -> ComputePipeline = "wgpuDeviceCreateComputePipeline";
     priv fn release_compute_pipeline(pipeline: ComputePipeline) = "wgpuComputePipelineRelease";
     priv fn create_cache(device: CDevice, descriptor: CPipelineCacheDescriptor) -> PipelineCache = "wgpuDeviceCreatePipelineCache";
+    priv fn keep_cache(cache: PipelineCache) = "wgpuPipelineCacheAddRef";
     priv fn release_cache(cache: PipelineCache) = "wgpuPipelineCacheRelease";
     /// The size of what it holds, which is copied to `data` if it fits.
     priv fn cache_data(cache: PipelineCache, capacity: std.ffi.CSize, data: u64) -> std.ffi.CSize = "wgpuPipelineCacheGetData";

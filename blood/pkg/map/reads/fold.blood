@@ -326,7 +326,6 @@ priv fn Fold.read_provinces(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer,
     fill(mut fold.holder_slot, count, NOT_THERE)
     fill(mut fold.bytes, count, 0u8)
     fill(mut fold.shown, count, 0u32)
-    let most: u64 = 0
     for at in 0..rows.len() {
         let province = provinces.key(rows[at].to_u64()).low
         if province >= count || topology.kinds[province] == 0 || holders[at] == NOTHING { return false }
@@ -335,10 +334,11 @@ priv fn Fold.read_provinces(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer,
         if number != 0 && slot == NO_SLOT { return false }
         fold.holder[province] = number
         fold.holder_slot[province] = if number == 0 { 0u16 } else { slot.to_u16() }
-        most = std.num.max(most, province + 1)
     }
-    fill(mut seen.controllers, most, Option<u32>.None)
-    for province in 0..most { if fold.holder_slot[province] != NOT_THERE { seen.controllers[province] = viewer.slot(fold.holder[province]) } }
+    // Every province of the hour is one of the map's.
+    seen.beyond.clear()
+    fill(mut seen.controllers, count, Option<u32>.None)
+    for province in 0..count { if fold.holder_slot[province] != NOT_THERE { seen.controllers[province] = viewer.slot(fold.holder[province]) } }
     true
 }
 

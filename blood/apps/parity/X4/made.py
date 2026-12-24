@@ -107,6 +107,7 @@ PIXELS = {
     "Gather": "return Plain_Texture.Gather( Plain_Sampler, v.uv ) + Moved_Texture.GatherGreen( Moved_Sampler, v.uv ) + Once_Texture.GatherBlue( Once_Sampler, v.uv );",
     "Cube": "return Sky_Texture.Sample( Sky_Sampler, v.col.xyz ) + Sky_Texture.SampleLevel( Sky_Sampler, v.more.xyz, 1 );",
     "Lod": "return Plain_Texture.CalculateLevelOfDetail( Plain_Sampler, v.uv ).xxxx;",
+    "Placed": "float2 a = v.uv * Tone.xy + 0.25f; float2 b = v.uv.yx * Tone.zw + v.col.xy; float4 c = v.col * Tone + 1.0f; return c * Once_Texture.Sample( Once_Sampler, a ) + Plain_Texture.Sample( Plain_Sampler, b ) * Tone + Moved_Texture.SampleBias( Moved_Sampler, a + b, v.col.x * Tone.y + 0.5f ) + Once_Texture.SampleGrad( Once_Sampler, a * b, v.col.xy * Tone.x, v.col.zw + Tone.yz );",
     "Local": "float a[4]; a[0] = v.col.x; a[1] = v.col.y; a[2] = v.uv.x; a[3] = Time; a[Count & 3] = 5; return float4( a[int( v.uv.x * 4 )], a[2], a[int( v.uv.y * 9 )], 1 );",
     "Table": "static const float3 t[6] = { float3( 1, 0, 0 ), float3( 0, 1, 0 ), float3( 0, 0, 1 ), float3( 1, 1, 0 ), float3( 0, 1, 1 ), float3( 1, 0, 1 ) }; int i = int( v.uv.x * 6 ); return float4( t[i], t[( i + Count ) % 6].x );",
     "Leave": "clip( v.uv.x - 0.5f ); if( v.col.w < 0.1f ) discard; return ddx( v.uv.x ).xxxx + v.col;",

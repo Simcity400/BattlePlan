@@ -1,16 +1,6 @@
 /// Small modules written by hand: what is read of a constant block, what a clock settles on, and what a cut module is refused for.
 namespace shade
 
-priv fn name_words(text: str) -> Vec<u32> {
-    let out: Vec<u32> = []
-    for at in 0..text.len() / 4 + 1 {
-        let word: u32 = 0
-        for k in 0..4u64 { if at * 4 + k < text.len() { word = word | text.byte(at * 4 + k).to_u32() << (8 * k).to_u32() } }
-        out.push(word)
-    }
-    out
-}
-
 /// A pixel stage with one block of eight floats in two vectors. `body` begins with the values 20 and up free, and 19 is the output.
 /// Types: 1 float, 2 vector of four, 3 block, 4 pointer to it, 5 pointer to a vector in it, 6 whole number, 7 pointer to the output.
 /// 49 is a truth. 46 is a flat picture at binding 1 with a sampler, 47, at binding 1, if the body loads it; 45 is a vector of two, 42 a picture with its sampler, 48 a place.
@@ -156,4 +146,9 @@ test "a block that is read by rows is a buffer, and its first row stands in a bl
     bound.sort()
     assert bound == [3u32, ROWS_BINDING]
     assert std.slice.any(done.spirv.globals(), { own => own.storage == IN_INPUT && done.spirv.decorated(own.id, LOCATION) == .Some(2) && done.spirv.decorated(own.id, FLAT) is .Some(_) })
+    // For the driver, and for the library that reads it again on Direct3D 12, a list without an end lies in the storage class for buffers.
+    let made = done.spirv.clone().for_driver(Places { groups: [[3, ROWS_BINDING], [], []] })?
+    let buffers = [global for global in made.globals() if global.storage == IN_BUFFER]
+    assert buffers.len() == 1 && made.decorated(buffers[0].ty, IS_BLOCK) is .Some(_) && made.decorated(buffers[0].id, 24) is .Some(_)
+    for i in 0..made.count() { if made.opcode(i) == TYPE_POINTER && made.at(i)[2] == IN_UNIFORM { assert made.at(i)[3] != buffers[0].ty && made.making(made.at(i)[3])[0] & 0xffff != TYPE_RUNTIME_ARRAY } }
 }

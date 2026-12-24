@@ -36,7 +36,7 @@ pub fn Kept.of(layers: content.layers.Layers, ask: LoadAsk) -> Kept {
     let .Ok(keywords) = words.keywords else { return Kept.none() }
     let .Ok(registries) = words.registries else { return Kept.none() }
     let hash = std.hash.Blake3.new()
-    hash.update("map basis 1\0${ask.program}\0${ask.language}\0")
+    hash.update("map basis 2\0${ask.program}\0${ask.language}\0")
     hash.update(facts)
     hash.update(keywords.content_digest())
     hash.update(registries.content_digest())
@@ -133,7 +133,11 @@ fn unpack_piece(piece: Piece, bytes: [u8], mut out: Found) fails { std.Malformed
             let texts: content.texts.localisation.Localisation = bind.Pack.unpack(bytes, mut reader)?
             out.texts.push(texts)
         }
-        .States => out.states.push(content.map.states.States.unpack(bytes, mut reader)?)
+        .States => {
+            out.states.push(content.map.states.States.unpack(bytes, mut reader)?)
+            let notes: Vec<str> = bind.Pack.unpack(bytes, mut reader)?
+            out.state_notes = notes
+        }
         .Movement => {
             let own = content.map.movement.MovementMap.unpack(bytes, mut reader)?
             out.movement_maps.push(own)
@@ -152,8 +156,12 @@ fn pack_piece(piece: Piece, basis: Basis) -> Vec<u8> {
             bind.Pack.pack((all, basis.region_notes.clone()), mut out)
         }
         .Texts => bind.Pack.pack(basis.texts, mut out)
-        .States => basis.states.pack(mut out)
-        .Movement => basis.movement.map.pack(mut out)
+        .States => {
+            basis.states.pack(mut out)
+            bind.Pack.pack(basis.state_notes, mut out)
+        }
+        // Without one there is nothing to keep: `made` does not name it then.
+        .Movement => for own in basis.ways { own.map.pack(mut out) }
     }
     out.view_of().to_vec()
 }
@@ -161,8 +169,10 @@ fn pack_piece(piece: Piece, basis: Basis) -> Vec<u8> {
 /// Keeps what this load had to make anew, for the next one. To be called once the first picture stands. `same_as_installed` says that the
 /// caller compared the files that the recording carries with the installation's and found them equal (`content.layers.resolve` and
 /// `Mount.exact`); without it nothing of a recording that carries files is kept. The answer is why something could not be written.
-pub fn Basis.keep(basis: Basis, same_as_installed: bool) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } {
-    if basis.kept.folder is .None || !(same_as_installed || basis.layers().reads_installed()) { return [] }
+/// Nothing is kept of files that have changed since they were read.
+pub fn Basis.keep(basis: Basis, same_as_installed: bool) -> Vec<str> needs { content.Reading } {
+    if basis.kept.folder is .None || basis.made.is_empty() || !(same_as_installed || basis.layers().reads_installed()) { return [] }
+    if (try basis.admit()) is .Err(_) || basis.mount.is_unsound() { return [] }
     let answers = std.tasks.par_map_dynamic(basis.made, 1) { piece => keep_one(basis, piece) }
     let faults: Vec<str> = []
     for why in answers { if why != "" { faults.push(why.clone()) } }

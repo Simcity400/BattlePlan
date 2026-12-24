@@ -61,20 +61,17 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     }
     let shaders = shade.Store.open("", .None)
     let begun = std.perf.now_ns()
-    let read = try map.world.Basis.load(move mount, ask, shaders)
-    std.sys.Stdio.eprintln("files read in ${(std.perf.now_ns() - begun) / 1_000_000} ms")
-    match move read {
-        .Err(failure) => {
+    let basis = map.world.Basis.load(move mount, ask, shaders, content.layers.Stop.new()) catch {
+        content.Failure { why, .. } | map.world.Changed { why } => {
             shaders.close()
-            fail Broken { why: failure.why }
-        }
-        .Ok(basis) => {
-            let done = try with_recording(args, basis, mut out)
-            basis.close()
-            shaders.close()
-            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+            fail Broken { why }
         }
     }
+    std.sys.Stdio.eprintln("files read in ${(std.perf.now_ns() - begun) / 1_000_000} ms")
+    let done = try with_recording(args, basis, mut out)
+    basis.close()
+    shaders.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 
 fn every_option() -> map.layers.run.MapOptions {

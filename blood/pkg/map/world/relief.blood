@@ -140,7 +140,7 @@ priv fn padded_heights(given: LoadGiven) -> Option<map.base.LevelTexels> needs {
     .Some(map.base.LevelTexels { size: [image.width, image.height], texels })
 }
 
-pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads) -> Relief needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+pub fn Relief.load(given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Relief needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view Basis = given.basis
     if basis.texture_quality > 2 { fail content.Failure.invalid("Invalid texture quality") }
     let layers = basis.layers()
@@ -201,7 +201,7 @@ priv fn read_paint(layers: content.layers.Layers, paint: Paint, quality: u8, dec
 }
 
 /// Its two programs for the card are our own and compile with the pictures.
-pub fn Relief.programs(ask: LoadAsk) -> Vec<ProgramAsk> { [] }
+pub fn Relief.programs(given: LoadGiven) -> Vec<ProgramAsk> fails { content.Failure } { [] }
 
 pub fn Relief.release(relief: Relief) needs { wgpu.Gpu } {
     for picture in relief.pictures { picture.release() }
