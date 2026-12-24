@@ -29,14 +29,20 @@ priv fn world(name: str, blitz: u8, kind: i32) -> collector.observe.changes.Made
     made
 }
 /// What the walk over the orders finds in it.
-priv fn walked(kind: i32) -> engine.land.OrderExecutionOrders {
-    engine.land.OrderExecutionOrders {
-        roots: [engine.army.OrdersGroupRoot { pointer: GROUP, handle: HANDLE, country: 1 }], root_source: .Rows(1), visits: [engine.equipment.OrderInstanceVisit { pointer: ORDER, owner: 0 }]
-        rows: [engine.equipment.OrderInstanceRow { owner_group: HANDLE, order_type: kind, ..engine.equipment.OrderInstanceRow.default() }], source: .Rows(1), geometry: [], lists: engine.equipment.SuccessorLists {}
+priv fn walked(made: collector.observe.changes.Made) -> engine.land.OrderExecutionOrders {
+    let roots = [engine.army.OrdersGroupRoot { pointer: GROUP, handle: HANDLE, country: 1 }]
+    let rows: Vec<engine.equipment.OrderInstanceRow> = []
+    let geometry: Vec<u32> = []
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let walk = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        engine.equipment.OrderInstance.walk_listing_successors_of(mut rows, mut geometry, roots, .Rows(1), mut visits, mut lists)
     }
+    engine.land.OrderExecutionOrders { roots: move roots, root_source: .Rows(1), visits: move visits, rows: move rows, source: walk.outcome.clone(), geometry: move geometry, lists: move lists }
 }
 priv fn at_hour(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: GAME, world: 1, hour, look: 1, is_forced: false } }
-priv fn hour(mut plans: Plans, made: collector.observe.changes.Made, orders: engine.land.OrderExecutionOrders, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+priv fn hour(mut plans: Plans, made: collector.observe.changes.Made, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } { play(mut plans, made, walked(made), hour) }
+priv fn play(mut plans: Plans, made: collector.observe.changes.Made, orders: engine.land.OrderExecutionOrders, hour: i32) -> PlanTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
     let times = collector.timing.TableTimes.new()
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         plans.read(at_hour(hour), orders, [], mut times)
@@ -48,15 +54,15 @@ test "a plan and an army are told anew only when something of them is another on
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
         let plans = Plans.new()
         let line = engine.equipment.OrderInstance.TYPE_LINE
-        let first = hour(mut plans, world("Mitte", 1, line), walked(line), 1)
+        let first = hour(mut plans, world("Mitte", 1, line), 1)
         assert first.orders is .Whole(rows) && rows.len() == 1 && rows[0].owner_group == HANDLE && rows[0].instance == 0 && rows[0].blitz == 1 && rows[0].front_valid == 0 && rows[0].execution == .Value(.None) && rows[0].name.is_empty()
         assert first.groups is .Whole(rows) && rows.len() == 1 && rows[0].name == std.bytes.of_str("Mitte") && rows[0].red == 0x3f80_0000 && rows[0].primary_orders == [0] && rows[0].fallback_orders.is_empty()
         assert first.fronts == .Whole([]) && first.invasions == .Whole([])
-        let second = hour(mut plans, world("Mitte", 1, line), walked(line), 2)
+        let second = hour(mut plans, world("Mitte", 1, line), 2)
         assert second.orders == .Same { on: 1 } && second.groups == .Same { on: 1 } && second.fronts == .Same { on: 1 }
-        let third = hour(mut plans, world("Nord", 1, line), walked(line), 3)
+        let third = hour(mut plans, world("Nord", 1, line), 3)
         assert third.orders == .Same { on: 2 } && third.groups is .Changed { rows, .. } && rows.len() == 1 && rows[0].name == std.bytes.of_str("Nord")
-        let fourth = hour(mut plans, world("Nord", 0, line), walked(line), 4)
+        let fourth = hour(mut plans, world("Nord", 0, line), 4)
         assert fourth.orders is .Changed { rows, .. } && rows[0].blitz == 0 && fourth.groups == .Same { on: 3 }
     }
 }
@@ -65,12 +71,12 @@ test "what can't be read of an invasion costs its table, and without orders ther
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
         let plans = Plans.new()
         let invasion = engine.equipment.OrderInstance.TYPE_INVASION
-        let told = hour(mut plans, world("Mitte", 0, invasion), walked(invasion), 1)
+        let told = hour(mut plans, world("Mitte", 0, invasion), 1)
         assert told.orders is .Whole(rows) && rows[0].execution is .Value(.Some(execution)) && execution.route_is_ok == .Some(0) && execution.paradrop.is_none()
         assert told.groups is .Whole(_) && told.fronts == .Whole([]) && told.invasions is .Unavailable(_)
-        let lost = walked(invasion)
+        let lost = walked(world("Mitte", 0, invasion))
         lost.source = .Unavailable("order pointer unreadable")
-        let nothing = hour(mut plans, world("Mitte", 0, invasion), lost, 2)
+        let nothing = play(mut plans, world("Mitte", 0, invasion), lost, 2)
         assert nothing.orders == .Unavailable("order pointer unreadable") && nothing.groups == .Unavailable("order pointer unreadable") && nothing.fronts == .Unavailable("order pointer unreadable") && nothing.invasions == .Unavailable("order pointer unreadable")
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
             assert (try plans.transports(at_hour(2), lost, [], .Rows(0))) is .Err(refused) && refused.why == "order pointer unreadable"
@@ -82,10 +88,12 @@ test "without an invasion nobody's transports are read, and an incomplete census
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
         let plans = Plans.new()
         let line = engine.equipment.OrderInstance.TYPE_LINE
-        let _ = hour(mut plans, world("Mitte", 0, line), walked(line), 1)
+        let made = world("Mitte", 0, line)
+        let orders = walked(made)
+        let _ = play(mut plans, made, orders, 1)
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-            assert (try plans.transports(at_hour(1), walked(line), [], .Rows(0))) == .Ok([])
-            assert (try plans.transports(at_hour(1), walked(line), [], .Unavailable("no census"))) is .Err(refused) && refused.why == "no census"
+            assert (try plans.transports(at_hour(1), orders, [], .Rows(0))) == .Ok([])
+            assert (try plans.transports(at_hour(1), orders, [], .Unavailable("no census"))) is .Err(refused) && refused.why == "no census"
         }
     }
 }

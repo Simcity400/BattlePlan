@@ -151,7 +151,7 @@ test "a world that can't be read has none of the ten tables, each with its own r
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let wars = Wars.new()
         let told = hour(mut wars, 1, true)
-        assert told.relations is .Unavailable(why) && told.claims == .Unavailable(why) && told.justifications == .Unavailable(why) && told.countries == .Unavailable(why)
+        assert told.relations is .Unavailable(why) && told.claims == .Unavailable(why.clone()) && told.justifications == .Unavailable(why.clone()) && told.countries == .Unavailable(why.clone())
         assert told.naming is .Unavailable(_) && told.participation == .Unavailable("war participation owned census incomplete") && told.captured_provinces == .Unavailable("war participation owned census incomplete")
         assert hour(mut wars, 2, false).lend_lease == .Unavailable("war participation hooks unavailable")
         wars.settled()
