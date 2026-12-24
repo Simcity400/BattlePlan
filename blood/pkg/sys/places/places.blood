@@ -1,0 +1,101 @@
+/// Putting files where they belong: replacing one in a single step, giving one a free name, and locks that other programs keep to.
+/// Every change is on the disk when the call returns, or the answer says that the system did not confirm it.
+namespace sys.places
+
+pub shareable extern service Native {
+    fn replace(from_: [u8], to: [u8]) -> u64 = "sys_place_replace"
+    fn rename_new(from_: [u8], to: [u8]) -> u64 = "sys_place_rename_new"
+    fn sync(path: [u8]) -> u64 = "sys_place_sync"
+    fn open(path: [u8], alone: u32, mut held: u64) -> u64 = "sys_place_open"
+    fn close(held: u64) = "sys_place_close"
+    fn rename_held(held: u64, from_: [u8], to: [u8]) -> u64 = "sys_place_rename_held"
+    fn delete_held(held: u64, path: [u8]) -> u64 = "sys_place_delete_held"
+    fn hide(path: [u8]) -> u64 = "sys_place_hide"
+    fn lock_open(path: [u8], hidden: u32, mut held: u64) -> u64 = "sys_place_lock_open"
+    fn lock_take(held: u64, waits: u32, mut taken: u32) -> u32 = "sys_place_lock_take"
+    fn stage_number() -> u64 = "sys_place_stage_number"
+    fn process() -> u32 = "sys_place_process"
+}
+
+/// The system's number for what it refused. `sys.files.system_words` has the words.
+@derive(Copy, Eq)
+pub struct Refused { pub code: u32 }
+/// Whether something stands there already.
+pub fn Refused.is_taken(refused: Refused) -> bool { if std.os.target() is .Windows { refused.code == 80 || refused.code == 183 } else { refused.code == 17 } }
+/// Whether there is no such file or folder.
+pub fn Refused.is_missing(refused: Refused) -> bool { refused.code == 2 || (std.os.target() is .Windows && refused.code == 3) }
+
+/// Done, but the system did not confirm that it reached the disk, for this reason.
+@derive(Copy, Eq)
+pub struct Placed { pub unconfirmed: Option<Refused> }
+priv fn answered(answer: u64) -> Placed fails { Refused } {
+    let code = answer.to_u32()
+    if answer >> 32 != 0 { return Placed { unconfirmed: .Some(Refused { code }) } }
+    if code != 0 { fail Refused { code } }
+    Placed { unconfirmed: .None }
+}
+
+/// Puts a finished file in the place of another, also while somebody reads that one.
+pub fn replace(from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.replace(from_, to))? }
+/// Gives a file another name, never one that is taken.
+pub fn rename_new(from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.rename_new(from_, to))? }
+/// Brings a file and its entry in the folder to the disk.
+pub fn sync(path: str) needs { Native } fails { Refused } { let _ = answered(Native.sync(path))? }
+/// Keeps people from seeing a folder. Windows only; elsewhere a name with a dot does it.
+pub fn hide(path: str) needs { Native } fails { Refused } { let _ = answered(Native.hide(path))? }
+/// A name beside `path` for the new version of a file, before it takes its place.
+pub fn stage_path(path: str) -> str needs { Native } { "$path.${Native.process()}.${Native.stage_number()}.tmp" }
+/// The number of this process.
+pub fn process() -> u32 needs { Native } { Native.process() }
+
+/// A file that is held so that it can be renamed or deleted, whoever has it open.
+pub linear struct HeldFile { priv handle: u64 }
+/// Others may go on reading and writing it.
+pub fn HeldFile.open(path: str) -> HeldFile needs { Native } fails { Refused } { opened(path, 0)? }
+/// Nobody else may write it or delete it meanwhile, and nobody does so now.
+pub fn HeldFile.open_alone(path: str) -> HeldFile needs { Native } fails { Refused } { opened(path, 1)? }
+priv fn opened(path: str, alone: u32) -> HeldFile needs { Native } fails { Refused } {
+    let handle: u64 = 0
+    let _ = answered(Native.open(path, alone, mut handle))?
+    HeldFile { handle }
+}
+pub fn HeldFile.close(move held: HeldFile) needs { Native } {
+    let HeldFile { handle } = move held
+    Native.close(handle)
+}
+/// Gives it a free name. `from_` is the name it had when it was opened.
+pub fn HeldFile.rename(held: HeldFile, from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.rename_held(held.handle, from_, to))? }
+pub fn HeldFile.delete(move held: HeldFile, path: str) needs { Native } fails { Refused } {
+    let HeldFile { handle } = move held
+    let _ = answered(Native.delete_held(handle, path))?
+}
+
+/// A lock that is a file. It is Rust's `File::lock`, so both apps wait for one another. It ends with the process at the latest.
+pub linear struct Lock { priv handle: u64 }
+/// Waits until nobody else has it.
+pub fn Lock.wait(path: str, hidden: bool) -> Lock needs { Native } fails { Refused } {
+    let handle: u64 = 0
+    let _ = answered(Native.lock_open(path, if hidden { 1 } else { 0 }, mut handle))?
+    let taken: u32 = 0
+    let code = Native.lock_take(handle, 1, mut taken)
+    if code != 0 {
+        Native.close(handle)
+        fail Refused { code }
+    }
+    Lock { handle }
+}
+/// Nothing when somebody else has it.
+pub fn Lock.try_now(path: str, hidden: bool) -> Option<Lock> needs { Native } fails { Refused } {
+    let handle: u64 = 0
+    let _ = answered(Native.lock_open(path, if hidden { 1 } else { 0 }, mut handle))?
+    let taken: u32 = 0
+    let code = Native.lock_take(handle, 0, mut taken)
+    if taken == 1 { return .Some(Lock { handle }) }
+    Native.close(handle)
+    if code != 0 { fail Refused { code } }
+    .None
+}
+pub fn Lock.release(move lock: Lock) needs { Native } {
+    let Lock { handle } = move lock
+    Native.close(handle)
+}

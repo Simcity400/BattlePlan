@@ -1,0 +1,322 @@
+/// Recordings as files: which files are some, whose they are, and what they are called.
+namespace record.settings
+
+pub const EXTENSION: str = "battleplan"
+const NAMES_LOCK: str = "recording-names.lock"
+/// The longest name without `.battleplan` that leaves room for a number of any size.
+pub const MAX_STEM: u64 = 221
+
+/// Where a file's extension begins in its name, or the name's end.
+pub fn is_recording(path: str) -> bool {
+    let name = game.text.path_name(path)
+    let dot = last_dot(name)
+    dot < name.len() && std.text.eq_ignore_ascii_case(name[dot + 1..], EXTENSION)
+}
+/// The folder of recordings whose campaign was not saved yet.
+pub fn unsaved_folder(folder: str) -> str { game.text.join_path(folder, ".unsaved") }
+pub fn unsaved_path(folder: str, campaign: str) -> str { game.text.join_path(unsaved_folder(folder), "$campaign.$EXTENSION") }
+pub fn create_unsaved_folder(folder: str) -> str needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let unsaved = unsaved_folder(folder)
+    std.sys.Fs.make_dir_all(unsaved) catch { refused => fail told_by(unsaved, refused) }
+    sys.places.hide(unsaved) catch { refused => fail refused_by(refused) }
+    unsaved
+}
+
+fn at_path(path: str, failed: Failed) -> Failed { Failed { kind: failed.kind, why: "$path: ${failed.why}" } }
+
+/// The campaign that a recording belongs to, by the entry that the recorder leaves for itself. Nothing for a file that is no recording
+/// or doesn't say. Refused when the file could not be read at all, which says nothing about what it is.
+pub fn campaign_of(path: str) -> Option<str> needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Err(refused) => if is_unread(refused) { fail Failed { kind: .System(0), why: "$path: ${refused.text()}" } } else { .None }
+        .Ok(container) => {
+            let named = try campaign_in(container)
+            container.close()
+            match named {
+                .Ok(campaign) => campaign.clone()
+                .Err(refused) => if is_unread(refused) { fail Failed { kind: .System(0), why: "$path: ${refused.text()}" } } else { .None }
+            }
+        }
+    }
+}
+priv fn is_unread(refused: record.file.Refused) -> bool { refused is .Unopened { .. } | .Unreadable { .. } | .CutShort | .Superseded { .. } | .NotSaved }
+priv fn campaign_in(container: record.file.Container) -> Option<str> needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let .Some(campaign) = container.campaign(mut unpacker)? else { return .None }
+    if record.witness.is_campaign_uuid(campaign) { (try std.text.from_utf8_slice(campaign)).ok() } else { .None }
+}
+
+/// The recordings of one campaign, whose number is in small letters.
+@derive(Eq)
+pub struct CampaignFiles { pub campaign: str, pub paths: Vec<str> }
+priv fn files_in(folder: str) -> Vec<str> needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let listed = try std.sys.Fs.list(folder)
+    match listed {
+        .Err(refused) => {
+            if refused.kind is .NotFound { return [] }
+            fail at_path(folder, told_by(folder, refused))
+        }
+        .Ok(entries) => {
+            let paths: Vec<str> = []
+            for entry in entries { if entry.kind is .File && is_recording(entry.name) { paths.push(game.text.join_path(folder, entry.name)) } }
+            paths
+        }
+    }
+}
+/// Every recording of a folder by campaign. A folder that isn't there has none.
+pub fn recordings(folder: str) -> Vec<CampaignFiles> needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let found: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for path in files_in(folder)? {
+        let .Some(campaign) = campaign_of(path)? else { continue }
+        let small = std.text.ascii_lower_str(campaign)
+        let paths = found.remove(small) ?? []
+        paths.push(path.clone())
+        found.insert(small, move paths)
+    }
+    let listed: Vec<CampaignFiles> = []
+    found.for_each { campaign, paths =>
+        let sorted = paths.clone()
+        sorted.sort()
+        listed.push(CampaignFiles { campaign: campaign.clone(), paths: sorted })
+    }
+    listed
+}
+pub fn recordings_of(folder: str, campaign: str) -> Vec<str> needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let small = std.text.ascii_lower_str(campaign)
+    for files in recordings(folder)? { if files.campaign == small { return files.paths.clone() } }
+    []
+}
+/// The recording of a campaign. Two in one folder are refused: nobody could say which goes on.
+pub fn recording_of(folder: str, campaign: str) -> Option<str> needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let paths = recordings_of(folder, campaign)?
+    if paths.is_empty() { return .None }
+    if paths.len() == 1 { return .Some(paths[0].clone()) }
+    let names = [game.text.path_name(path) for path in paths]
+    fail invalid("$folder holds ${paths.len()} recordings of campaign $campaign (${std.text.join(names, ", ")}); keep one there and move the others")
+}
+
+/// A file in a folder of recordings, for noticing changes.
+@derive(Eq)
+pub struct ListedFile { pub path: str, pub length: u64, pub modified: i64 }
+/// By path, without opening one.
+pub fn listing(folder: str) -> Vec<ListedFile> needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let listed: Vec<ListedFile> = []
+    for path in files_in(folder)? {
+        let stat = std.sys.Fs.stat(path) catch { refused => fail at_path(path, told_by(path, refused)) }
+        listed.push(ListedFile { path: path.clone(), length: stat.len, modified: stat.modified.ns })
+    }
+    listed.sort_by { a, b => a.path.cmp(b.path) }
+    listed
+}
+
+/// Whether nothing was ever finished in a recording.
+pub fn is_uncommitted(path: str) -> bool needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let stat = std.sys.Fs.stat(path) catch { refused => fail told_by(path, refused) }
+    if stat.len == 0 { return true }
+    match move (try record.file.Container.open(path, .Today)) {
+        .Ok(container) => {
+            container.close()
+            false
+        }
+        .Err(refused) => refused is .NoRevision
+    }
+}
+
+/// The unsaved recording of a campaign, or why it can't be told.
+pub struct UnsavedFile { pub campaign: str, pub path: Result<str, Failed> }
+priv struct Claim { path: str, own: bool }
+/// By campaign. A file claims the campaign that it names and the one that its name says.
+pub fn unsaved_recordings(folder: str) -> Vec<UnsavedFile> needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let unsaved = unsaved_folder(folder)
+    let claims: std.BTreeMap<str, Vec<Claim>> = std.BTreeMap.new()
+    for path in files_in(unsaved)? {
+        let file = game.text.path_name(path)
+        let stem = std.text.ascii_lower_str("${file[..last_dot(file)]}")
+        let name: Option<str> = if record.witness.is_campaign_uuid(std.bytes.of_str(stem)) { .Some(stem) } else { .None }
+        let header: Option<str> = .None
+        let empty = try is_uncommitted(path)
+        match empty {
+            .Err(refused) => fail at_path(path, refused)
+            .Ok(nothing) => if nothing { header = name.clone() } else if campaign_of(path)? is .Some(campaign) { header = .Some(std.text.ascii_lower_str(campaign)) }
+        }
+        let own = header.is_some() && header == name
+        if header is .Some(campaign) { claim(mut claims, campaign, path, own) }
+        if !own && name is .Some(campaign) { claim(mut claims, campaign, path, own) }
+    }
+    let found: Vec<UnsavedFile> = []
+    claims.for_each { campaign, files =>
+        let path: Result<str, Failed> = if files.len() == 1 && files[0].own {
+            .Ok(files[0].path.clone())
+        } else {
+            let names = [game.text.path_name(file.path) for file in files]
+            names.sort()
+            .Err(invalid("$unsaved: the unsaved recording of campaign $campaign is ambiguous (${std.text.join(names, ", ")}); only $campaign.$EXTENSION, its header naming that campaign, may be there"))
+        }
+        found.push(UnsavedFile { campaign: campaign.clone(), path: move path })
+    }
+    found
+}
+priv fn claim(mut claims: std.BTreeMap<str, Vec<Claim>>, campaign: str, path: str, own: bool) {
+    let files = claims.remove(campaign) ?? []
+    files.push(Claim { path: path.clone(), own })
+    claims.insert(campaign.clone(), move files)
+}
+pub fn unsaved_recording(folder: str, campaign: str) -> Option<str> needs { record.file.Reading, sys.files.Native } fails { Failed } {
+    let small = std.text.ascii_lower_str(campaign)
+    for file in unsaved_recordings(folder)? {
+        if file.campaign != small { continue }
+        match file.path {
+            .Ok(path) => return .Some(path.clone())
+            .Err(refused) => fail Failed { kind: refused.kind, why: refused.why.clone() }
+        }
+    }
+    .None
+}
+
+/// How much of a file name a letter takes: Windows counts in halves of 32 bits, Linux in bytes.
+priv fn units(letter: u32) -> u64 {
+    if std.os.target() is .Windows { return if letter > 0xffff { 2 } else { 1 } }
+    if letter < 0x80 { 1 } else if letter < 0x800 { 2 } else if letter < 0x1_0000 { 3 } else { 4 }
+}
+pub fn name_units(text: str) -> u64 {
+    let used: u64 = 0
+    for letter in text.chars() { used += units(letter) }
+    used
+}
+/// The beginning of a text that takes no more than `limit`.
+pub fn truncate(text: str, limit: u64) -> str {
+    let (used, at): (u64, u64) = (0, 0)
+    while at < text.len() {
+        let letter = std.text.decode_char(text, at)
+        used += units(letter.c)
+        if used > limit { return "${text[..at]}" }
+        at += letter.len
+    }
+    text.clone()
+}
+
+const DEVICES: [str; 4] = ["CON", "PRN", "AUX", "NUL"]
+/// Names that Windows keeps for its devices.
+priv fn is_device(base: str) -> bool {
+    let name = trimmed(base, false)
+    for device in DEVICES { if std.text.eq_ignore_ascii_case(name, device) { return true } }
+    if name.len() < 4 || !name.is_char_boundary(3) { return false }
+    let port: view str = name[..3]
+    if !std.text.eq_ignore_ascii_case(port, "COM") && !std.text.eq_ignore_ascii_case(port, "LPT") { return false }
+    let number: view str = name[3..]
+    (number.len() == 1 && number.byte(0) >= '0' && number.byte(0) <= '9') || number == "\u{b9}" || number == "\u{b2}" || number == "\u{b3}"
+}
+/// Without spaces at the end, and without dots there where `dots` says so.
+priv fn trimmed(text: str, dots: bool) -> str {
+    let end = text.len()
+    while end > 0 && (text.byte(end - 1) == ' ' || (dots && text.byte(end - 1) == '.')) { end -= 1 }
+    "${text[..end]}"
+}
+/// A name for a file out of any text, or nothing when no letter is left. Windows allows it too.
+pub fn file_stem(text: str) -> Option<str> {
+    let spaced = ""
+    for letter in text.chars() {
+        let refused = letter < 0x20 || (letter >= 0x7f && letter < 0xa0) || is_forbidden(letter)
+        std.text.push_scalar(mut spaced, if refused { 0x20 } else { letter })
+    }
+    let words = [word.to_owned() for word in game.text.words(spaced)]
+    let escaped = trimmed(std.text.join(words, " "), true)
+    let base: u64 = 0
+    while base < escaped.len() && escaped.byte(base) != '.' { base += 1 }
+    if is_device(escaped[..base]) { escaped = "${escaped[..base]}_${escaped[base..]}" }
+    let stem = trimmed(truncate(escaped, MAX_STEM), true)
+    if stem.is_empty() { .None } else { .Some(stem) }
+}
+priv fn is_forbidden(letter: u32) -> bool { letter == '<' || letter == '>' || letter == ':' || letter == '"' || letter == '/' || letter == '\\' || letter == '|' || letter == '?' || letter == '*' }
+
+priv fn numbered(folder: str, stem: str, number: u64) -> str { game.text.join_path(folder, if number == 1 { "$stem.$EXTENSION" } else { "$stem ($number).$EXTENSION" }) }
+/// The first name that is free, or that `own` has already.
+pub fn unique_path(folder: str, stem: str, own: Option<str>) -> str needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let held: Option<str> = .None
+    if own is .Some(path) { held = .Some(std.path.resolve(path) catch { refused => fail told_by(path, refused) }) }
+    let number: u64 = 1
+    loop {
+        let path = numbered(folder, stem, number)
+        match (try std.sys.Fs.lstat(path)) {
+            .Err(refused) => {
+                if refused.kind is .NotFound { return path }
+                fail at_path(path, told_by(path, refused))
+            }
+            .Ok(entry) => if !(entry.kind is .Symlink) && held is .Some(mine) {
+                let there = std.path.resolve(path) catch { refused => fail told_by(path, refused) }
+                if there == mine { return path }
+            }
+        }
+        number += 1
+    }
+}
+/// Whether a name is `wanted`, or `wanted` with a number behind it.
+pub fn stem_is(stem: str, wanted: str) -> bool {
+    if stem == wanted { return true }
+    if !stem.starts_with(wanted) { return false }
+    let rest: view str = stem[wanted.len()..]
+    if !rest.starts_with(" (") || !rest.ends_with(")") || rest.len() < 4 { return false }
+    let number: view str = rest[2..rest.len() - 1]
+    if number.byte(0) == '0' { return false }
+    let value: Option<u64> = try std.num.parse_u64(number)
+    (value ?? 0) >= 2
+}
+
+/// A file that has its new name.
+pub struct Renamed { pub path: str, pub warning: Option<str> }
+priv fn renamed(path: str, placed: sys.places.Placed) -> Renamed needs { sys.files.Native } {
+    let .Some(refused) = placed.unconfirmed else { return Renamed { path: path.clone(), warning: .None } }
+    Renamed { path: path.clone(), warning: .Some("$path: moved, but the system didn\u{2019}t confirm it reached the disk: ${sys.files.system_words(refused.code)}") }
+}
+/// Gives a recording a name in its folder, with a number when the name is taken.
+pub fn rename(path: str, stem: str) -> Renamed needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } { rename_by(.None, path, stem)? }
+/// The same for a file that is held, so that it is this one and no other of its name.
+pub fn rename_held(held: sys.places.HeldFile, path: str, stem: str) -> Renamed needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } { rename_by(.Some(held), path, stem)? }
+priv fn rename_by(held: Option<view sys.places.HeldFile>, path: str, stem: str) -> Renamed needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let .Some(folder) = game.text.parent_path(path) else { fail invalid("recording has no folder") }
+    loop {
+        let to = unique_path(folder, stem, .Some(path.clone()))?
+        if game.text.path_name(to) == game.text.path_name(path) { return Renamed { path: to, warning: .None } }
+        let placed = if held is .Some(file) { try file.rename(path, to) } else { try sys.places.rename_new(path, to) }
+        match placed {
+            .Ok(done) => return renamed(to, done)
+            .Err(refused) => if !refused.is_taken() { fail refused_by(refused) }
+        }
+    }
+}
+/// Moves a finished file into a folder under the first free name.
+pub fn place_new(source: str, folder: str, stem: str) -> Renamed needs { sys.places.Native, sys.files.Native } fails { Failed } {
+    let number: u64 = 1
+    loop {
+        let path = numbered(folder, stem, number)
+        match (try sys.places.rename_new(source, path)) {
+            .Ok(done) => return renamed(path, done)
+            .Err(refused) => if !refused.is_taken() { fail refused_by(refused) }
+        }
+        number += 1
+    }
+}
+/// Writes a new recording and gives it a free name only when it is whole. `write` fills the file at the path it is given, which is
+/// there and empty.
+pub fn publish_new(folder: str, stem: str, write: str -> Result<(), Failed>) -> Renamed needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let temporary = game.text.join_path(folder, "$stem.$EXTENSION.${sys.places.process()}.tmp")
+    write_new(temporary, [])?
+    errdefer remove_quietly(temporary)
+    let written = write(temporary)
+    if written is .Err(refused) { fail Failed { kind: refused.kind, why: refused.why.clone() } }
+    sys.places.sync(temporary) catch { refused => fail refused_by(refused) }
+    place_new(temporary, folder, stem)?
+}
+
+/// Keeps two programs from naming recordings of one folder at the same time.
+pub fn wait_for_names(folder: str) -> sys.places.Lock needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    std.sys.Fs.make_dir_all(folder) catch { refused => fail told_by(folder, refused) }
+    sys.places.Lock.wait(game.text.join_path(folder, NAMES_LOCK), true) catch { refused => fail refused_by(refused) }
+}
+/// Nothing when somebody else names one right now.
+pub fn try_names(folder: str) -> Option<sys.places.Lock> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    std.sys.Fs.make_dir_all(folder) catch { refused => fail told_by(folder, refused) }
+    sys.places.Lock.try_now(game.text.join_path(folder, NAMES_LOCK), true) catch { refused => fail refused_by(refused) }
+}

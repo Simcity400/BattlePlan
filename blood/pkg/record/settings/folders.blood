@@ -1,0 +1,193 @@
+/// Where recordings lie and where the game keeps the user's files. BattlePlan and its recorder share this file.
+namespace record.settings
+
+pub const FOLDERS_FILE: str = "folders.json"
+const VERSION: u32 = 1
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct SharedFolders {
+    pub version: u32 = VERSION
+    /// Nothing for the folder that the app chose itself.
+    pub recordings: Option<str>
+    /// Folders that were chosen before and may still hold sessions.
+    @std.Json(omit_empty: true) pub earlier_recordings: Vec<str>
+    /// The game's folder of the user, where the app does not find it itself.
+    pub user: Option<str>
+}
+pub fn SharedFolders.new() -> SharedFolders { SharedFolders { recordings: .None, earlier_recordings: [], user: .None } }
+
+fn path_text(mut r: game.json.Reader, bytes: [u8]) -> str fails { game.json.Unread } {
+    if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "path string") }
+    r.text(bytes)?
+}
+priv fn optional_path(mut r: game.json.Reader, bytes: [u8]) -> Option<str> fails { game.json.Unread } { if r.null(bytes)? { .None } else { .Some(path_text(mut r, bytes)?) } }
+priv fn paths(mut r: game.json.Reader, bytes: [u8]) -> Vec<str> fails { game.json.Unread } {
+    let found: Vec<str> = []
+    let _ = r.list(bytes)?
+    let first = true
+    while r.item(bytes, mut first)? { found.push(path_text(mut r, bytes)?) }
+    found
+}
+/// What the file holds, before its paths are looked at.
+pub fn SharedFolders.parse(bytes: [u8]) -> SharedFolders fails { game.json.Unread } {
+    let folders = SharedFolders.new()
+    let version: Option<u32> = .None
+    let r = game.json.Reader.new()
+    let form = r.form(bytes, "SharedFolders", ["version", "recordings", "earlierRecordings", "user"])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        match at {
+            0 => version = .Some(r.whole(bytes, "u32", 0xffff_ffff)?.to_u32())
+            1 => folders.recordings = optional_path(mut r, bytes)?
+            2 => folders.earlier_recordings = paths(mut r, bytes)?
+            _ => folders.user = optional_path(mut r, bytes)?
+        }
+    }
+    form.close(mut r)
+    let .Some(own) = version else { fail form.missing(r, bytes, 0) }
+    folders.version = own
+    r.end(bytes)?
+    folders
+}
+/// The bytes that the Rust app writes.
+pub fn SharedFolders.text(folders: SharedFolders) -> Vec<u8> { pretty(folders) }
+
+priv fn not_full(what: str, path: str) -> str { "the $what $path is not a full path, so it was ignored" }
+/// The path, or a warning when it doesn't say where it begins.
+priv fn full(what: str, path: Option<str>, mut warnings: Vec<str>) -> Option<str> {
+    let .Some(own) = path else { return .None }
+    if game.text.is_absolute_path(own) { return .Some(own.clone()) }
+    warnings.push(not_full(what, own))
+    .None
+}
+priv fn SharedFolders.validated(folders: SharedFolders, mut warnings: Vec<str>) -> SharedFolders {
+    let recordings = full("recordings folder", folders.recordings, mut warnings)
+    let user = full("Paradox user folder", folders.user, mut warnings)
+    let earlier: Vec<str> = []
+    for path in folders.earlier_recordings { if full("earlier recordings folder", .Some(path.clone()), mut warnings) is .Some(own) { earlier.push(own.clone()) } }
+    SharedFolders { version: folders.version, recordings, earlier_recordings: earlier, user }
+}
+
+pub fn SharedFolders.effective_recordings(folders: SharedFolders, default: str) -> str { folders.recordings.clone() ?? default.clone() }
+/// Records go to `folder` from now on. The folder of before is remembered.
+pub fn SharedFolders.choose_recordings(mut folders: SharedFolders, folder: str, default: str) fails { Failed } {
+    if !game.text.is_absolute_path(folder) { fail invalid(not_full("recordings folder", folder)) }
+    let before = folders.effective_recordings(default)
+    if !same_path(before, folder) && !folders.earlier_recordings.any({ earlier => same_path(earlier, before) }) { folders.earlier_recordings.push(before) }
+    folders.earlier_recordings.retain({ earlier => !same_path(earlier, folder) })
+    folders.recordings = .Some(folder.clone())
+}
+/// Every folder that may hold sessions, the present one first.
+pub fn SharedFolders.session_roots(folders: SharedFolders, default: str) -> Vec<str> {
+    let current = folders.effective_recordings(default)
+    let roots: Vec<str> = [current.clone()]
+    for earlier in folders.earlier_recordings { if !same_path(earlier, current) { roots.push(earlier.clone()) } }
+    roots
+}
+/// Remembers a folder with sessions. Whether it was new.
+pub fn SharedFolders.keep_session_root(mut folders: SharedFolders, root: str, default: str) -> bool {
+    if folders.session_roots(default).any({ known => same_path(known, root) }) { return false }
+    folders.earlier_recordings.push(root.clone())
+    true
+}
+pub fn SharedFolders.forget_recordings(mut folders: SharedFolders, folder: str) { folders.earlier_recordings.retain({ earlier => !same_path(earlier, folder) }) }
+
+/// The folders that old recorders kept in their own settings.
+priv struct RecorderFile { save_folder: Option<str>, earlier: Vec<str>, user_folder: Option<str> }
+priv fn RecorderFile.parse(bytes: [u8]) -> RecorderFile fails { game.json.Unread } {
+    let file = RecorderFile { save_folder: .None, earlier: [], user_folder: .None }
+    let r = game.json.Reader.new()
+    let form = r.form(bytes, "RecorderFile", ["saveFolder", "earlierSaveFolders", "userFolder"])?
+    while form.next(mut r, bytes)? is .Some(at) {
+        match at {
+            0 => file.save_folder = optional_path(mut r, bytes)?
+            1 => file.earlier = paths(mut r, bytes)?
+            _ => file.user_folder = optional_path(mut r, bytes)?
+        }
+    }
+    form.close(mut r)
+    r.end(bytes)?
+    file
+}
+/// What was read, and what is told about it.
+pub struct ReadFolders { pub folders: SharedFolders, pub warnings: Vec<str>, pub migrated: bool }
+priv fn from_recorder(path: str) -> ReadFolders needs { std.sys.Fs, sys.files.Native } {
+    let warnings: Vec<str> = []
+    let file = RecorderFile { save_folder: .None, earlier: [], user_folder: .None }
+    let why: Option<str> = .None
+    match (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => match (try RecorderFile.parse(bytes)) {
+            .Ok(held) => file = RecorderFile { save_folder: held.save_folder.clone(), earlier: held.earlier.clone(), user_folder: held.user_folder.clone() }
+            .Err(unread) => why = .Some(unread.text())
+        }
+        .Err(refused) => if !(refused.kind is .NotFound) { why = .Some(told_by(path, refused).why) }
+    }
+    if why is .Some(reason) { warnings.push("BattlePlan Recorder\u{2019}s settings $path were unreadable, so their folders counted as unset: $reason") }
+    let recordings = full("BattlePlan Recorder save folder", file.save_folder, mut warnings)
+    let user = full("BattlePlan Recorder Paradox user folder", file.user_folder, mut warnings)
+    let earlier: Vec<str> = []
+    for folder in file.earlier {
+        let .Some(own) = full("earlier save folder", .Some(folder.clone()), mut warnings) else { continue }
+        let chosen = if recordings is .Some(present) { same_path(present, own) } else { false }
+        if !chosen && !earlier.any({ known => same_path(known, own) }) { earlier.push(own) }
+    }
+    ReadFolders { folders: SharedFolders { recordings, earlier_recordings: earlier, user }, warnings, migrated: true }
+}
+
+/// Where the file lies, where old recorders had theirs, and where recordings go when nobody chose.
+@derive(Eq)
+pub struct FolderStore { pub path: str, pub recorder: str, pub default_recordings: str }
+pub fn FolderStore.of(folders: sys.process.Folders) -> FolderStore fails { sys.process.NoFolder } {
+    let data = folders.data()?
+    FolderStore { path: game.text.join_path(data, FOLDERS_FILE), recorder: recorder_settings_path(folders)?, default_recordings: folders.captures()? }
+}
+/// When the file was written and how long it is. Another stamp means that somebody changed it.
+@derive(Copy, Eq)
+pub struct FolderStamp { pub modified: i64, pub length: u64 }
+pub fn FolderStore.stamp(store: FolderStore) -> Option<FolderStamp> needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(store.path)
+    if stat is .Ok(held) { .Some(FolderStamp { modified: held.modified.ns, length: held.len }) } else { .None }
+}
+priv fn FolderStore.load(store: FolderStore) -> Option<ReadFolders> needs { std.sys.Fs, sys.files.Native } fails { Failed } {
+    let read = try std.sys.Fs.read(store.path)
+    let .Ok(bytes) = read else {
+        if read is .Err(refused) {
+            if refused.kind is .NotFound { return .None }
+            let told = told_by(store.path, refused)
+            fail Failed { kind: told.kind, why: "${store.path}: ${told.why}" }
+        }
+        return .None
+    }
+    let held = SharedFolders.parse(bytes) catch { unread => fail invalid("${store.path}: ${unread.text()}") }
+    if held.version > VERSION { fail invalid("${store.path} is version ${held.version}, newer than this build reads ($VERSION)") }
+    let warnings: Vec<str> = []
+    let folders = held.validated(mut warnings)
+    .Some(ReadFolders { folders, warnings: ["${store.path}: $warning" for warning in warnings], migrated: false })
+}
+/// Takes over the folders of an old recorder when there is no file yet. The caller holds the lock.
+priv fn FolderStore.migrate(store: FolderStore, leave: Receipt) -> ReadFolders needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    if store.load()? is .Some(read) { return ReadFolders { folders: read.folders.clone(), warnings: read.warnings.clone(), migrated: read.migrated } }
+    let read = from_recorder(store.recorder)
+    let done = replace_file(leave, store.path, read.folders.text())?
+    if done.warning is .Some(warning) { read.warnings.push("the shared folders: $warning") }
+    read
+}
+pub fn FolderStore.read(store: FolderStore, exit: Exit) -> ReadFolders needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    if store.load()? is .Some(read) { return ReadFolders { folders: read.folders.clone(), warnings: read.warnings.clone(), migrated: read.migrated } }
+    exit.under_lock("${store.path}.lock", .Change, { leave => try store.migrate(leave) })?
+}
+/// The same without writing anything.
+pub fn FolderStore.peek(store: FolderStore) -> SharedFolders needs { std.sys.Fs, sys.files.Native } fails { Failed } { if store.load()? is .Some(read) { read.folders.clone() } else { from_recorder(store.recorder).folders } }
+/// Changes the folders under their lock.
+pub fn FolderStore.change(store: FolderStore, exit: Exit, change: (mut SharedFolders) -> Result<(), Failed>) -> Applied<SharedFolders> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    exit.under_lock("${store.path}.lock", .Change, { leave => try store.changed(leave, change) })?
+}
+priv fn FolderStore.changed(store: FolderStore, leave: Receipt, change: (mut SharedFolders) -> Result<(), Failed>) -> Applied<SharedFolders> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let folders = store.migrate(leave)?.folders
+    let answer = change(mut folders)
+    if answer is .Err(refused) { fail Failed { kind: refused.kind, why: refused.why.clone() } }
+    let done = replace_file(leave, store.path, folders.text())?
+    Applied { value: move folders, warning: done.warning }
+}
+pub fn FolderStore.choose_recordings(store: FolderStore, exit: Exit, folder: str) -> Applied<SharedFolders> needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } { store.change(exit, { mut folders => try folders.choose_recordings(folder, store.default_recordings) })? }
+pub fn FolderStore.effective_recordings(store: FolderStore, folders: SharedFolders) -> str { folders.effective_recordings(store.default_recordings) }
