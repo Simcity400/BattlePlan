@@ -3,7 +3,7 @@ namespace facts.research
 priv const MARK: u32 = 400
 /// A line of a project's history: a choice, or with `is_end` its completion.
 priv fn choice(owner: u32, project: u32, ordinal: u32, date: i32, is_end: bool) -> record.tables.domains.projects.ProjectHistoryRow {
-    let row: record.tables.domains.projects.ProjectHistoryRow = record.rows.Row.zero()
+    let row: record.tables.domains.projects.ProjectHistoryRow = record.rows.Row.blank(uint.U128.ZERO)
     row.owner = owner
     row.project = project
     row.ordinal = ordinal
@@ -35,7 +35,7 @@ test "a table that is read once a day was read last at its hour" {
 }
 
 test "whether a scientist can be seen is asked of the row first" {
-    let row: record.tables.domains.intelligence.ScientistDailyRow = record.rows.Row.zero()
+    let row: record.tables.domains.intelligence.ScientistDailyRow = record.rows.Row.blank(uint.U128.ZERO)
     row.template_visibility = .Value(.Some(2))
     assert visibility_without_world(row) == .Ok(.Some(true))
     row.template_visibility = .Value(.Some(1))
@@ -49,7 +49,7 @@ test "whether a scientist can be seen is asked of the row first" {
 priv fn operand_of(kind: u32, ordinal: u32, assignment: u32, raw: i64) -> record.tables.domains.projects.ProjectFacilityOperand { record.tables.domains.projects.ProjectFacilityOperand { kind, scientist: 0, token: 0, key: 0, ordinal, assignment, raw } }
 
 test "the speed of a facility is multiplied in the game's order" {
-    let program: record.tables.domains.projects.ProjectProgramRow = record.rows.Row.zero()
+    let program: record.tables.domains.projects.ProjectProgramRow = record.rows.Row.blank(uint.U128.ZERO)
     program.assignments = .Value(.Some([record.tables.domains.projects.ProjectScientistAssignment { scientist: 1, target: 0, current: 0 }]))
     let sources: Vec<record.tables.domains.projects.ProjectFacilityOperand> = [
         operand_of(record.tables.domains.projects.ProjectFacilityOperand.SUPPLY, 0, 0, 50_000), operand_of(record.tables.domains.projects.ProjectFacilityOperand.RESOURCES, 0, 0, 100_000), operand_of(record.tables.domains.projects.ProjectFacilityOperand.BUILDING, 0, 0, 80_000)
