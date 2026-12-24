@@ -67,7 +67,7 @@ priv fn registry(frame: record.derive.Frame) -> Lines {
         let sources: Vec<record.derive.modifiers.PowerSource> = []
         for at in 0..5u64 {
             let values: Vec<record.derive.modifiers.NamedValue> = []
-            for one in 0..4u64 { values.push(record.derive.modifiers.NamedValue { name: names[pick(hour, round, at % 3, one % 3, names.len())].name.clone(), raw: (made(hour + round, at * 7 + one) % 400_000).to_i64() - 200_000 }) }
+            for one in 0..made(hour, round * 10 + at + 500) % 4 { values.push(record.derive.modifiers.NamedValue { name: names[pick(hour, round, at % 3, one % 3, names.len())].name.clone(), raw: (made(hour + round, at * 7 + one) % 400_000).to_i64() - 200_000 }) }
             sources.push(record.derive.modifiers.PowerSource { name: std.bytes.of_str("source $at"), auxiliary: made(hour, round * 10 + at) % 3 == 0, values })
         }
         let key = names[pick(hour, round, 0, round % 3, names.len())].index

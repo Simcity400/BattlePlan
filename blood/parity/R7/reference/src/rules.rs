@@ -73,7 +73,7 @@ fn registry(out: &mut Lines, frame: &DecodedFrame) {
             .map(|at| Source {
                 name: labels[at as usize].as_bytes(),
                 auxiliary: made(hour, round * 10 + at) % 3 == 0,
-                values: (0..4_u64).map(|one| (names[pick(at % 3, one % 3)].1.as_str(), (made(hour + round, at * 7 + one) % 400_000) as i64 - 200_000)).collect(),
+                values: (0..made(hour, round * 10 + at + 500) % 4).map(|one| (names[pick(at % 3, one % 3)].1.as_str(), (made(hour + round, at * 7 + one) % 400_000) as i64 - 200_000)).collect(),
             })
             .collect();
         let key = names[pick(0, round % 3)].0;

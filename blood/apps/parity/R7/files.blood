@@ -29,7 +29,7 @@ const SETTINGS: [str; 26] = [
     "\"userFolder\":\"C:\\\\User\",\"saveFolder\":\"rel\""
     "\"earlierSaveFolders\":[5]"
 ]
-const FOLDERS: [str; 14] = [
+const FOLDERS: [str; 15] = [
     "\"version\":1"
     "\"version\":1"
     "\"version\":1"
@@ -38,6 +38,7 @@ const FOLDERS: [str; 14] = [
     "\"version\":-1"
     "\"recordings\":\"C:\\\\Rec\""
     "\"recordings\":\"relative\""
+    "\"recordings\":\"c:/a\""
     "\"recordings\":null"
     "\"earlierRecordings\":[\"C:\\\\A\",\"b\",\"C:/a\",\"D:\\\\\"]"
     "\"earlierRecordings\":[]"

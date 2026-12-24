@@ -17,7 +17,7 @@ fn tell_pure(options: Vec<str>) -> std.bytes.Bytes fails { Failed } {
     let tell = Tell.new(options)
     for seed in first..first + count {
         let at = "seed $seed"
-        for name in ["dominance", "naval", "speed", "fight", "air", "flags", "relations", "mines", "modes", "colours", "playhead", "words"] {
+        for name in ["dominance", "naval", "speed", "fight", "air", "flags", "relations", "mines", "modes", "colours", "playhead", "words", "censuses"] {
             if !tell.wants(name) { continue }
             let lines = Lines.new()
             for round in 0..40u64 { one_round(mut lines, name, seed * 1000 + round) }
@@ -40,6 +40,7 @@ priv fn one_round(mut out: Lines, name: str, seed: u64) {
         "modes" => modes(mut out, seed)
         "colours" => colours(mut out, seed)
         "playhead" => playhead(mut out, seed)
+        "censuses" => made_censuses(mut out, seed)
         _ => file_words(mut out, seed)
     }
 }
@@ -257,6 +258,17 @@ priv fn made_mines(mut out: Lines, seed: u64) {
     }
 }
 
+priv fn one_if(so: bool) -> u8 { if so { 1 } else { 0 } }
+priv fn made_censuses(mut out: Lines, seed: u64) {
+    let flags = [0u64, 128, 64, 256, 192, 384]
+    let members: Vec<record.derive.engaged.CensusMember> = []
+    for at in 0..made(seed, 1) % 14 {
+        let number = made(seed, 2 + at)
+        members.push(record.derive.engaged.CensusMember { combat: number % 3, side: (number / 8 % 2).to_u8() + one_if(number / 16 % 40 == 0), ship: number / 1024 % 1000, member_source: one_if(number / 4096 % 5 == 0), group_index: if number / 32768 % 6 == 0 { std.u32.MAX } else { 4 }, live_convoy: one_if(number / 262_144 % 3 == 0), live_ship: one_if(number / 1_048_576 % 3 != 0), formation_flags: flags[number / 8_388_608 % 6] })
+    }
+    census_told(mut out, members)
+}
+
 priv fn style_of(seed: u64, which: u64) -> record.derive.Style {
     let number = made(seed, which)
     record.derive.Style { color: [number.to_u8(), (number >> 8).to_u8(), (number >> 16).to_u8(), (number >> 24).to_u8()], pulse: number % 3 == 0, fill: (number % 1000).to_f32() / 7.0 }
@@ -290,7 +302,7 @@ priv fn program_of(seed: u64, which: u64) -> record.derive.LayerProgram {
         let id: record.derive.TargetId = if number % 3 == 0 { .Country(few) } else if number % 3 == 1 { .State(few) } else { .Portion { state: few, controller: (number / 64 % 3).to_u32() } }
         let kind = number / 4096 % 4
         let operation: record.derive.ColourOp = if kind < 2 { .Keep } else if kind == 2 { .Set(style_of(number, 1)) } else { .Clear }
-        targets.insert(id, record.derive.TargetOp { id, provinces: [few + step.to_u32() * 3 for step in 0..number / 512 % 5], operation })
+        targets.insert(id, record.derive.TargetOp { id, provinces: [few + step.to_u32() * 3 + (number / 100_000 % 2).to_u32() for step in 0..number / 512 % 5], operation })
     }
     let program = record.derive.LayerProgram {}
     targets.for_each { _, target => program.targets.push(target.clone()) }

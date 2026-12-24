@@ -3,6 +3,7 @@ use crate::tell::{Lines, Tell, answer, answered, bit, digest, list, made, maybe,
 use engagement_fold::engaged::{Ambiguity, Continuity, Engaged};
 use engagement_fold::fold::continuity;
 use engagement_fold::icons::{Kept, engaged_seen};
+use engagement_fold::naval_icons::{CensusMember, censuses_of, convoy_variant};
 use map_display_data::color_list::ColorList;
 use map_display_data::landscape::*;
 use map_display_data::retained::Retained;
@@ -51,6 +52,7 @@ pub fn pure(options: &[String], from: u64, count: u64) -> String {
         topic("colours", colours);
         topic("playhead", playhead);
         topic("words", words);
+        topic("censuses", made_censuses);
     }
     let _ = word_behind;
     tell.out
@@ -282,6 +284,25 @@ fn mines(out: &mut Lines, seed: u64) {
     }
 }
 
+fn made_censuses(out: &mut Lines, seed: u64) {
+    let members = (0..made(seed, 1) % 14).map(|at| {
+        let number = made(seed, 2 + at);
+        CensusMember {
+            combat: number % 3,
+            side: (number / 8 % 2 + u64::from(number / 16 % 40 == 0)) as u8,
+            ship: number / 1024 % 1000,
+            member_source: u8::from(number / 4096 % 5 == 0),
+            group_index: if number / 32768 % 6 == 0 { u32::MAX } else { 4 },
+            live_convoy: u8::from(number / 262_144 % 3 == 0),
+            live_ship: u8::from(number / 1_048_576 % 3 != 0),
+            formation_flags: [0, 128, 64, 256, 192, 384][(number / 8_388_608 % 6) as usize],
+        }
+    });
+    for (combat, held) in censuses_of(members) {
+        out.say(format!("{combat} {}", answer(&held.map(|sides| format!("{} {}", list(sides.map(|side| format!("{}/{}/{}", side.other, side.submarines, side.convoys))), bit(convoy_variant(sides)))))));
+    }
+}
+
 fn style(seed: u64, which: u64) -> Style {
     let number = made(seed, which);
     Style { color: (number as u32).to_le_bytes(), pulse: number % 3 == 0, fill: (number % 1000) as f32 / 7.0 }
@@ -322,7 +343,7 @@ fn program(seed: u64, which: u64) -> LayerProgram {
             1 => TargetId::State(small),
             _ => TargetId::Portion { state: small, controller: (number / 64 % 3) as u32 },
         };
-        let provinces = ProvinceIds(ValueIndex::try_from_iter((0..number / 512 % 5).map(|step| (small + step as u32 * 3, ()))).expect("provinces"));
+        let provinces = ProvinceIds(ValueIndex::try_from_iter((0..number / 512 % 5).map(|step| (small + step as u32 * 3 + (number / 100_000 % 2) as u32, ()))).expect("provinces"));
         let operation = match number / 4096 % 4 {
             0 | 1 => ColourOp::Keep {},
             2 => ColourOp::Set { style: style(number, 1) },

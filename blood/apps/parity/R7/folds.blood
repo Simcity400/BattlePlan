@@ -100,19 +100,22 @@ priv fn icons(frame: record.derive.Frame) -> Lines {
     out
 }
 
+fn census_told(mut out: Lines, members: [record.derive.engaged.CensusMember]) {
+    for one in record.derive.engaged.censuses(members) {
+        if one.refused is .Some(why) {
+            out.say("${one.combat} !$why")
+            continue
+        }
+        let sides = ["${side.other}/${side.submarines}/${side.convoys}" for side in one.sides]
+        out.say("${one.combat} ${words(sides)} ${bit(record.derive.engaged.convoy_variant(one.sides))}")
+    }
+}
 priv fn censuses(frame: record.derive.Frame) -> Lines {
     let out = Lines.new()
     let ships: Result<Vec<record.tables.domains.land.NavalCombatShipRow>, record.Invalid> = try frame.complete()
     if ships is .Ok(rows) {
         let members = [record.derive.engaged.CensusMember.of(row) for row in rows]
-        for one in record.derive.engaged.censuses(members) {
-            if one.refused is .Some(why) {
-                out.say("${one.combat} !$why")
-                continue
-            }
-            let sides = ["${side.other}/${side.submarines}/${side.convoys}" for side in one.sides]
-            out.say("${one.combat} ${words(sides)} ${bit(record.derive.engaged.convoy_variant(one.sides))}")
-        }
+        census_told(mut out, members)
     }
     let details: Result<Vec<record.tables.domains.land.NavalCombatDetailsRow>, record.Invalid> = try frame.complete()
     if details is .Ok(rows) { for row in rows { out.say("${row.combat} ${record.derive.engaged.is_admitted(row.sides[0].summary.countries, row.sides[1].summary.countries)}") } }

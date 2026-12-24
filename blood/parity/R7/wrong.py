@@ -50,7 +50,7 @@ WRONG = [
     ("record/derive/engaged/icons.blood", ".Undecided => -3", ".Undecided => -4", "marks", r"^01"),
     ("record/derive/names/names.blood", ".Some(\"${operands.group_suffix[1..]}\")", ".Some(operands.group_suffix.clone())", "names", r"^[a-z_]+$"),
     ("record/derive/names/operands.blood", "if own is .Ok(operands) && operands.overlord is .Some(above) { pending.push(above) }\n", "\n", "selected", r"^(-|\d+) \d+ \d+"),
-    ("record/derive/names/flags.blood", "if reference > 0 { reference } else", "if reference > 1 { reference } else", "originals", r"^\d+ \S+ 1 "),
+    ("record/derive/names/flags.blood", "if reference > 0 { reference } else", "if reference > 0 { reference + 1 } else", "originals", r"^\d+ \S+ \d+ "),
     ("record/derive/names/flags.blood", "const ART_KEY: str = \"flag-chain/1/\"", "const ART_KEY: str = \"flag-chain/2/\"", "looks", r"flag-chain"),
     ("record/derive/names/looks.blood", "const CHAIN_VERSION: u64 = 1", "const CHAIN_VERSION: u64 = 2", "looks", r"^01"),
     ("record/derive/names/models.blood", "original_graphical_culture: culture.clone(), ruling_ideology: .None", "original_graphical_culture: .None, ruling_ideology: .None", "models", r"_gfx"),
@@ -66,6 +66,7 @@ WRONG = [
     ("record/settings/files.blood", "attempt += 1", "attempt += 2", "exit", r"\(1\)"),
     ("sys/places/places.blood", "refused.code == 80 || refused.code == 183", "refused.code == 80", "recordings", r"\(2\)|\(3\)"),
 ]
+HEAD = re.compile(r"(\S+ ?\S*) ([a-z]+) \d+ [0-9a-f]{16}$")
 
 
 def apply():
@@ -81,11 +82,11 @@ def read(path):
     topics, held = {}, None
     for line in open(path, encoding="utf-8", errors="replace"):
         line = line.rstrip("\r\n")
-        if line.startswith("  "):
-            held.append(line[2:])
+        head = HEAD.match(line)
+        if head:
+            held = topics.setdefault((head[1], head[2]), [])
         else:
-            words = line.split()
-            held = topics.setdefault((" ".join(words[:-3]), words[-3]), [])
+            held.append(line.removeprefix("  "))
     return topics
 
 

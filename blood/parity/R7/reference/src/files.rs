@@ -38,7 +38,7 @@ const SETTINGS: [&str; 26] = [
     r#""earlierSaveFolders":[5]"#,
 ];
 
-const FOLDERS: [&str; 14] = [
+const FOLDERS: [&str; 15] = [
     r#""version":1"#,
     r#""version":1"#,
     r#""version":1"#,
@@ -47,6 +47,7 @@ const FOLDERS: [&str; 14] = [
     r#""version":-1"#,
     r#""recordings":"C:\\Rec""#,
     r#""recordings":"relative""#,
+    r#""recordings":"c:/a""#,
     r#""recordings":null"#,
     r#""earlierRecordings":["C:\\A","b","C:/a","D:\\"]"#,
     r#""earlierRecordings":[]"#,
