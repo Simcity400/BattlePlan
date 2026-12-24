@@ -1,0 +1,23 @@
+commit 4f5375f3b2c4e800ce165a320da705b53b1771ae
+reference 19f46a0997, exporter 008bba4279
+day 2026-12-24
+command python tools/blood.py compare Z10
+pass lines-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-long8 (answers): 0 differ of 64 files, 12,848 lines
+pass lines-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass lines-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-long6 (answers): 0 differ of 64 files, 872 lines
+pass losses-spain1 (answers): 0 differ of 64 files, 872 lines
+pass lines-uk8 (answers): 0 differ of 1 files, 300 lines
+pass lines-open8 (answers): 0 differ of 1 files, 300 lines
+pass lines-joined7 (answers): 0 differ of 1 files, 49 lines
+pass lines-main7 (answers): 0 differ of 1 files, 49 lines
+pass lines-fixture6 (answers): 0 differ of 1 files, 5 lines
+pass lines-fixture8 (answers): 0 differ of 1 files, 300 lines
+pass losses-uk8 (answers): 0 differ of 8 files, 160 lines
+pass losses-open8 (answers): 0 differ of 8 files, 2,400 lines
+pass losses-joined7 (answers): 0 differ of 8 files, 392 lines
+pass losses-main7 (answers): 0 differ of 8 files, 392 lines
+pass losses-fixture6 (answers): 0 differ of 8 files, 40 lines
+pass losses-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+Z10: 18 of 18 cases pass
