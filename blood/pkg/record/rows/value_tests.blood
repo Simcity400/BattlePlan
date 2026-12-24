@@ -100,6 +100,9 @@ test "counts and tags that can't be are refused" {
     at = 0
     let nothing: Result<Vec<Nothing>, record.Invalid> = try Value.take(b"\x01", mut at)
     assert bytes is .Err(_) && numbers is .Err(_) && pairs is .Err(_) && tag is .Err(_) && flag is .Err(_) && nothing is .Err(_)
+    at = 0
+    let pair: Result<[i64; 2], record.Invalid> = try Value.take(b"\x00", mut at)
+    assert pair is .Err(record.Invalid { why }) && why == "nested array exceeds remaining payload"
     let empty: Vec<Nothing> = []
     let one: Vec<Nothing> = [Nothing {}]
     assert is_kept(empty, b"\x00")? && (try written(one)) is .Err(_)

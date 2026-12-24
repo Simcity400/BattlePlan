@@ -201,7 +201,9 @@ priv fn take_changes<T: Row>(kinds: [Kind], bytes: [u8], mut at: u64) -> Changes
     let all = full_mask(kinds.len())
     let key = uint.U128.ZERO
     for _ in 0..record.codec.take_u32_le(bytes, mut at)? {
-        key = take_key<T>(key, bytes, mut at)?
+        let next = take_key<T>(key, bytes, mut at)?
+        if !found.changed.is_empty() && next == key { fail record.Invalid { why: "a row changes twice" } }
+        key = next
         let mask: u64 = 0
         for byte in 0..(kinds.len() + 7) / 8 { mask |= record.codec.take_byte(bytes, mut at)?.to_u64() << (byte * 8) }
         if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "delta field mask is empty or has unknown bits" } }
@@ -242,7 +244,6 @@ pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> 
     let gone: u64 = 0
     for row in move old {
         let key = Row.key(row)
-        if gone < changes.gone.len() && changes.gone[gone].lt(key) { fail record.Invalid { why: "delta deletes an absent key" } }
         while next < changes.changed.len() && changes.changed[next].key.lt(key) {
             rows.push(inserted<T>(changes.changed[next], all, kinds, bytes, mut cells, mut before)?)
             next += 1
@@ -257,6 +258,7 @@ pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> 
         }
         rows.push(move row)
     }
+    // Keys rise in both, so one that no row had was never passed.
     if gone < changes.gone.len() { fail record.Invalid { why: "delta deletes an absent key" } }
     while next < changes.changed.len() {
         rows.push(inserted<T>(changes.changed[next], all, kinds, bytes, mut cells, mut before)?)

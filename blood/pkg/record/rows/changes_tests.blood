@@ -43,6 +43,7 @@ test "changes that fit no table are refused" {
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x01") == "read"
     assert refusal(old, b"\x00\x00\x00\x00\x01\x00\x00\x00\x80\x80\x80\x80\x10") == "row key exceeds native width"
     assert refusal(old, b"\x01\x00\x00") == "truncated field"
+    assert refusal(old, b"\x02\x00\x00\x00\x01\x04\x02\x00\x04\x02\x00\x00\x00\x00") == "a row changes twice"
     let highest: Vec<SlotRow> = [slot(1, "a", std.i64.MAX)]
     assert refusal(highest, b"\x01\x00\x00\x00\x01\x04\x02\x00\x00\x00\x00") == "numeric delta exceeds native field range"
 }
