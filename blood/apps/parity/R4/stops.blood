@@ -55,7 +55,7 @@ priv fn ask_later(stop: record.write.Stop, ns: u64) -> u64 needs { std.sys.Clock
 priv fn treat_once(container: record.file.Container, into: str, stop: record.write.Stop) -> record.write.Treated needs { Timed } fails { record.write.NotWritten } {
     let _ = try std.sys.Fs.remove(into)
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
-    record.write.treat(container, move fd, [], [], record.write.SHARES, stop)?
+    record.write.treat(container, move fd, [], [], [], record.write.SHARES, stop)?
 }
 
 priv fn tell_late(what: str, mut late: Vec<u64>, mut out: std.bytes.Bytes) needs { std.tasks.Tasks } {

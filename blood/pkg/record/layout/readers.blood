@@ -7,8 +7,9 @@ pub enum Reader { Map, Page, Both, Nobody }
 /// What sections are grouped by.
 pub fn Reader.number(reader: Reader) -> u8 { match reader { .Map => 0, .Page => 1, .Both => 2, .Nobody => 3 } }
 
-/// Goes up whenever the list or the rule for cuts changes. A treated recording says with which one it was laid out.
-pub const VERSION: u32 = 1
+/// Goes up whenever the list, the rule for cuts or what a treatment notes changes. A treated recording says with which one it was
+/// laid out.
+pub const VERSION: u32 = 2
 
 /// Who reads a column of a recorded table. One on the wrong list is read slower and never wrongly: a reader opens what the
 /// directory names. Whether a row is there, and whether it was read, is asked by everybody who reads anything of its table.
