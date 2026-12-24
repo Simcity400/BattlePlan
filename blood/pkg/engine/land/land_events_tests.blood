@@ -39,7 +39,7 @@ priv fn fought() -> engine.ship.MadeGame {
     }
     made
 }
-priv fn losses_of(made: engine.ship.MadeGame) -> Result<Vec<u64>, engine.memory.Refused> {
+priv fn loss_words_of(made: engine.ship.MadeGame) -> Result<Vec<u64>, engine.memory.Refused> {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try loss_words() }
 }
 priv fn loss_words() -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -52,13 +52,13 @@ priv fn loss_words() -> Vec<u64> needs { engine.memory.Game } fails { engine.mem
 
 test "the losses at the end of a battle need both sides and what the game observed of them" {
     let made = fought()
-    let words = losses_of(made)?
+    let words = loss_words_of(made)?
     assert words.view_of()[1..] == [FOUGHT, 91u64, 0, 91, 0][..]
     made.put_u64(0x4000 + engine.army.LandCombatant.COMBAT.offset, 0x9999)
-    assert losses_of(made).is_err()
+    assert loss_words_of(made).is_err()
     made = fought()
     made.put_u64(0x4000 + engine.army.LandCombatant.STATS_OBSERVER.offset, 0)
-    assert losses_of(made).is_err()
+    assert loss_words_of(made).is_err()
 }
 
 priv fn result_of(made: engine.ship.MadeGame) -> Result<Vec<u64>, engine.memory.Refused> {

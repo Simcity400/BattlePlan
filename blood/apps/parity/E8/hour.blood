@@ -486,7 +486,7 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
         .Err(refused) => say_two(mut out, "battles", refused.why, met.len())
     }
     let leaders = engine.land.LandCombatDetailsDetailsLeaders.new()
-    let shared = Carried { sources: engine.land.CombatSources.new(), groups: engine.army.GroupKeys.new() }
+    let shared = Carried { sources: engine.land.CombatSources.new(), groups: engine.army.GroupKeys.new(), names: [] }
     let countries = try engine.country.CountryReader.new(state)
     for nth in 0..met.len() {
         let battle = met[nth]
@@ -534,17 +534,25 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
     }
 }
 
-struct Carried { sources: engine.land.CombatSources, groups: engine.army.GroupKeys }
+/// What the divisions of an hour share. Where a text lies in `names` is each side's own, so the lines hold the texts.
+struct Carried { sources: engine.land.CombatSources, groups: engine.army.GroupKeys, names: Vec<u8> }
 
 priv fn push_fighter(state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, mut shared: Carried, pointer: u64, handle: u64, twice: bool, mut out: str) needs { engine.memory.Game } {
     for own in [handle, handle ^ 1] {
         if own != handle && !twice { continue }
-        let names: Vec<u8> = []
-        let row = try engine.land.DivisionCombatInputs.capture_stats(pointer, own, mut shared.groups, mut names)
+        let row = try engine.land.DivisionCombatInputs.capture_stats(pointer, own, mut shared.groups, mut shared.names)
         say(mut out, "fighter", said(row))
-        if row is .Ok(found) {
+        if row is .Ok(read) {
+            let found = read
+            let custom = found.naming.custom
+            let group = found.naming.group
+            found.naming.custom.start = 0
+            found.naming.group.start = 0
             say(mut out, "fighter", found)
-            say_text(mut out, "fighter names", names)
+            out.push("fighter names")
+            put_text(mut out, shared.names[custom.start..custom.start + custom.length])
+            put_text(mut out, shared.names[group.start..group.start + group.length])
+            out.push("\n")
         }
         let modifiers: Vec<engine.land.DivisionCombatInputsModifier> = []
         match (try engine.land.DivisionCombatInputs.capture_modifiers(pointer, own, mut modifiers)) {

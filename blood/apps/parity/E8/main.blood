@@ -33,8 +33,7 @@ priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? 
 /// Without `made` every hour is written, and the last one again with damage. With it only the grafts of that file are, in
 /// the memory of the last hour.
 priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seeds: u64, rate: u64, made: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
-    let holes = Holes { starts: [], lengths: [] }
-    if made == "" { holes = Holes.of(read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "") }
+    let holes = Holes.of(if made == "" { read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "" } else { "" }, captures)
     let recorded = read_file(trace_path)?
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
     let program = read_file(game_path)?
@@ -53,7 +52,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
             done += 1
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
             if made == "" {
-                provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                provide { Damaged(0, rate, 0, std.u64.MAX, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     // Behind the hour stands how far the fields behind a unit's strength have moved in this build of the game.
                     out.push("hour ${step.hour} ${exe.sites.after_strength(0)}\n")
                     push_hour(state, mut kept, mut out)
@@ -65,13 +64,13 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
             if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
             if made == "" {
                 let centres: Vec<u64> = []
-                provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { centres = centres_of(state) }
+                provide { Damaged(0, rate, 0, std.u64.MAX, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } { centres = centres_of(state) }
                 for seed in 1..=seeds {
                     out.push("seed $seed\n")
                     // Every second time the damage lies around one object, and heavily.
                     let centre = centres[mixed(seed, 77) % centres.len()] & 0xffff_ffff_ffff_fff8
                     let (often, first, end): (u64, u64, u64) = if seed % 2 == 0 { (12u64, centre - 64, centre + 0x600) } else { (rate, 0, std.u64.MAX) }
-                    provide { Damaged(seed, often, first, end, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_hour(state, mut kept, mut out) }
+                    provide { Damaged(seed, often, first, end, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_hour(state, mut kept, mut out) }
                 }
             }
             for nth in 1..=grafts {
@@ -80,7 +79,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     for seed in 0..=seeds {
                         out.push("graft $nth seed $seed\n")
                         let anew = Kept.new()
-                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_hour(state, mut anew, mut out) }
+                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_hour(state, mut anew, mut out) }
                     }
                 }
             }

@@ -18,15 +18,15 @@ test "settled counts are read only where they are asked for, and must fit whethe
     made.put_program(exe.Rva { at: BATTLE_USED_RVA.at + 8 }, (5000u64 << 32) | 5000)
     made.put_u8(0x6000 + 4999 * 2, 2)
     made.put_u8(0xa000 + 4999, 1)
-    assert settled(made, [4999]) == .Ok([(4999u32, 2i16)].to_vec())
+    assert settled_log(made, [4999]) == .Ok([(4999u32, 2i16)].to_vec())
     made.put_u8(0x6000 + 4999 * 2, 0)
-    assert settled(made, [4999]).is_err()
+    assert settled_log(made, [4999]).is_err()
     made.put_u8(0xa000 + 4999, 0)
-    assert settled(made, [4999]) == .Ok([(4999u32, 0i16)].to_vec())
-    assert settled(made, [5000]).is_err()
-    assert settled(engine.ship.MadeGame.new(16), []) == .Ok([].to_vec())
+    assert settled_log(made, [4999]) == .Ok([(4999u32, 0i16)].to_vec())
+    assert settled_log(made, [5000]).is_err()
+    assert settled_log(engine.ship.MadeGame.new(16), []) == .Ok([].to_vec())
 }
-priv fn settled(made: engine.ship.MadeGame, ids: [u32]) -> Result<Vec<(u32, i16)>, engine.memory.Refused> {
+priv fn settled_log(made: engine.ship.MadeGame, ids: [u32]) -> Result<Vec<(u32, i16)>, engine.memory.Refused> {
     let found: Vec<(u32, i16)> = []
     let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try CombatLogEvents.settled_counts(ids) { id, count => found.push((id, count)) } }
     match read {
@@ -85,7 +85,7 @@ priv fn second(made: engine.ship.MadeGame) -> Result<Option<CombatLogHistoryBatt
 }
 test "only the battle that is asked for is read, and its place may be used again" {
     let made = battles()
-    let .Ok(.Some(battle)) = second(made) else { panic("no battle") }
+    let .Ok(.Some(battle)) = second(made) else { assert false; return }
     assert battle.ref_count == 2 && battle.province == 9 && battle.flags == [1, 0, 1, 0] && !battle.attacker.equipment.serialized
     made.put_u8(0x802, 0)
     made.put_u8(0x811, 0)
@@ -99,7 +99,7 @@ test "a pool that the game leaves out is not looked into" {
     let side = 0x1000 + LoggedBattle.SIZE + LoggedBattle.ATTACKER + LoggedSide.POOLS[0]
     // Its only design lies where nothing can be read.
     made.put_list(side + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0xdead_0000, 1)
-    let .Ok(.Some(battle)) = second(made) else { panic("no battle") }
+    let .Ok(.Some(battle)) = second(made) else { assert false; return }
     assert !battle.attacker.equipment.serialized && battle.attacker.equipment.equipment.len() == 0
     made.put_list(side + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, 0x900, 1)
     made.put_u64(0x910, 1)

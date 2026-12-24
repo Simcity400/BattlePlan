@@ -308,6 +308,8 @@ fn roads<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out:
         let (mut rows, mut paths) = (Vec::new(), Vec::new());
         let report = if some { supply_node::walk_part_selected(memory, base, state, part, parts, &mut rows, &mut paths, &mut kept.routes, &|country| country % 3 == 1) } else { supply_node::walk_part(memory, base, state, part, parts, &mut rows, &mut paths, &mut kept.routes) };
         line!(out, "node", report.null_provinces, report.last_null_province, report.refusal);
+        let len = match report.outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, _ => 0 };
+        for same in rows[..len].chunk_by_mut(|a, b| (a.country, a.province, a.index & supply_node::VERTEX) == (b.country, b.province, b.index & supply_node::VERTEX)) { same.sort_by_key(|row| row.index) }
         all(out, "node", report.outcome, &rows);
         if matches!(report.outcome, Outcome::Rows { .. }) { line!(out, "node paths", paths[..report.paths].to_vec()) }
     }
@@ -510,7 +512,7 @@ fn battles<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[carmy::Div
     line!(out, "battles", walk.outcome.map_len(), met.len());
     let mut leaders = details::Leaders::default();
     let mut sources = Sources::new();
-    let mut groups = cname_group_member::GroupKeys::default();
+    let mut groups = Naming { keys: cname_group_member::GroupKeys::try_with_capacity(1 << 14, 1 << 14).unwrap(), bytes: Vec::new(), len: 0 };
     let countries = ccountry::Reader::new(memory, base, state);
     let mut scratch = speed::Scratch::default();
     for (nth, (source, pointers, handles, attackers)) in met.iter().enumerate() {
@@ -553,15 +555,27 @@ fn battles<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[carmy::Div
     }
 }
 
+struct Naming {
+    keys: cname_group_member::GroupKeys,
+    bytes: Vec<u8>,
+    len: usize,
+}
+
 #[expect(clippy::too_many_arguments)]
-fn fighter<M: Memory>(memory: &M, base: usize, state: usize, countries: &Result<ccountry::Reader<'_, M>, &'static str>, sources: &mut Sources, groups: &mut cname_group_member::GroupKeys, scratch: &mut speed::Scratch, pointer: usize, handle: u64, twice: bool, out: &mut String) {
+fn fighter<M: Memory>(memory: &M, base: usize, state: usize, countries: &Result<ccountry::Reader<'_, M>, &'static str>, sources: &mut Sources, groups: &mut Naming, scratch: &mut speed::Scratch, pointer: usize, handle: u64, twice: bool, out: &mut String) {
     for handle in [handle, handle ^ 1].into_iter().take(1 + usize::from(twice)) {
-        let mut names = Vec::new();
-        let mut store = cname_group_member::Names { bytes: Buffer::Growing(&mut names), len: 0, required: 0 };
-        let row = division::capture_stats(memory, base, sources, pointer, handle, groups, &mut store);
-        let used = store.len;
+        let mut store = cname_group_member::Names { bytes: Buffer::Growing(&mut groups.bytes), len: groups.len, required: 0 };
+        let row = division::capture_stats(memory, base, sources, pointer, handle, &mut groups.keys, &mut store);
+        groups.len = store.len;
         line!(out, "fighter", row.as_ref().map(|_| ()).map_err(|why| *why));
-        if let Ok(row) = row { line!(out, "fighter", row); line!(out, "fighter names", Text(&names[..used])) }
+        if let Ok(mut row) = row {
+            let naming = row.naming.as_mut().unwrap();
+            groups.len += naming.custom.1;
+            let [custom, group] = [naming.custom, naming.group].map(|(start, len)| groups.bytes[start..start + len].to_vec());
+            (naming.custom.0, naming.group.0) = (0, 0);
+            line!(out, "fighter", row);
+            line!(out, "fighter names", Text(&custom), Text(&group));
+        }
         let mut modifiers = Vec::new();
         let done = division::capture_modifiers_buffer(memory, base, pointer, handle, Buffer::Growing(&mut modifiers));
         line!(out, "fighter modifiers", done.map(|count| modifiers[..count].to_vec()));
@@ -733,10 +747,10 @@ fn replay(exe: &str, trace: &str, captures: u32, mut each: impl FnMut(&Replayed,
         if step.kind != Kind::GateClosed as u32 || step.what != 1 { continue }
         done += 1;
         each(&memory, base, step.long(0) as usize, step.hour, done == captures)?;
-        for (address, len) in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((address, len)); }
+        for (address, len) in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, address, len)); }
         if done == captures { break }
     }
     if done != captures { return Err(format!("the trace has {done} captures").into()) }
-    for (address, len) in &holes { eprintln!("{address} {len}") }
+    for (hour, address, len) in &holes { eprintln!("{hour} {address} {len}") }
     Ok(())
 }

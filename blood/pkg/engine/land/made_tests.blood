@@ -22,3 +22,7 @@ priv fn put_pool(mut made: engine.ship.MadeGame, at: u64, data: u64, entries: [(
         made.put_i64(data + i * 16 + 8, entries[i].1)
     }
 }
+/// Knows the country that stands for nobody.
+priv layer Nobody(reserved: engine.memory.ReservedCountry): engine.memory.Known {
+    fn reserved_country(_game_state: u64) -> Option<engine.memory.ReservedCountry> { .Some(reserved.with_result(try reserved.country())) }
+}

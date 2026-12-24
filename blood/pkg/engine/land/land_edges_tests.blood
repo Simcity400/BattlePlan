@@ -97,7 +97,7 @@ test "an exit has the casualties from before and after the game wrote them down"
     made.put_i32(0x2_0000 + engine.parts.UnitHistory.CAREER_COUNTER.offset, 812)
     made.put_i32(0x2_4004, 4188)
     made.put_i64(0x2_0000 + engine.army.Army.PENDING_STRENGTH_DAMAGE.offset, 0)
-    let .Some(exit) = move before else { panic("no exit") }
+    let .Some(exit) = move before else { assert false; return }
     let words = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { exit_words(exit, 0x2_0000) }
     assert words.view_of() == [LandEdges.EXITED, BATTLE, number(80), 0, 1, SECOND, number(0), number(812), number(4188), 2_500_000][..]
 }

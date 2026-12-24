@@ -1,15 +1,23 @@
 /// The memory of the trace in which some words have changed or are gone, always the same ones for a seed.
 namespace parity_e8
 
-/// Reads that the Rust side made and the trace could not answer, by where they begin. A read of ours that holds a whole one
-/// of them is refused like it. Any other read that the trace does not hold ends the comparison.
+/// Reads that the Rust side made in one hour and the trace could not answer, by where they begin. A read of ours that holds a
+/// whole one of them is refused like it. Any other read that the trace does not hold ends the comparison.
 struct Holes { starts: Vec<u64>, lengths: Vec<u64> }
 
-/// Each line has an address and a length, in rising order.
-fn Holes.of(text: str) -> Holes {
-    let holes = Holes { starts: [], lengths: [] }
+/// The holes of each of the first hours. Each line has which hour it was, an address and a length, in rising order.
+fn Holes.of(text: str, hours: u64) -> Vec<Holes> {
+    let holes = [Holes { starts: [], lengths: [] } for _ in 0..hours]
     let numbers = game.text.words(text)
-    for i in 0..numbers.len() { if i % 2 == 0 { holes.starts.push(std.num.parse_u64(numbers[i]) ?? 0) } else { holes.lengths.push(std.num.parse_u64(numbers[i]) ?? 0) } }
+    let i: u64 = 0
+    while i + 2 < numbers.len() {
+        let hour = std.num.parse_u64(numbers[i]) ?? 0
+        if hour > 0 && hour <= hours {
+            holes[hour - 1].starts.push(std.num.parse_u64(numbers[i + 1]) ?? 0)
+            holes[hour - 1].lengths.push(std.num.parse_u64(numbers[i + 2]) ?? 0)
+        }
+        i += 3
+    }
     holes
 }
 priv fn Holes.is_inside(holes: Holes, address: u64, length: u64) -> bool {

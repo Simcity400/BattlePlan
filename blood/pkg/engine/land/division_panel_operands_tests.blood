@@ -41,14 +41,14 @@ test "a division on its way counts for the next province, any other for where it
     let seed = bare_seed(0x1900)
     seed.ordinary_route = .Some(way_header(0x900, 2))
     seed.location = .Some(0x1800)
-    assert selected(made, seed) == .Ok(0x1000u64)
+    assert selected_equipment(made, seed) == .Ok(0x1000u64)
     let wrong = made
     wrong.put_u32(0x1000 + engine.world.Province.ID.offset, 8)
-    assert why(selected(wrong, seed)) == "attrition route province identity mismatch"
+    assert why(selected_equipment(wrong, seed)) == "attrition route province identity mismatch"
     seed.ordinary_route = .Some(way_header(0x900, 0))
-    assert selected(made, seed) == .Ok(0x1800u64)
+    assert selected_equipment(made, seed) == .Ok(0x1800u64)
 }
-priv fn selected(made: engine.ship.MadeGame, seed: engine.army.DivisionSeed) -> Result<u64, engine.memory.Refused> {
+priv fn selected_equipment(made: engine.ship.MadeGame, seed: engine.army.DivisionSeed) -> Result<u64, engine.memory.Refused> {
     let roster: Option<engine.memory.List> = .None
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try DivisionPanelOperands.selected_province_in(mut roster, 0x100, seed) }
 }
