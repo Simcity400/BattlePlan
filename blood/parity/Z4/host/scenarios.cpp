@@ -193,8 +193,15 @@ static void trap_for_good() {
     Player player;
     check(r.attach() && r.reads(), "ready");
     player.play(30);
+    std::atomic<bool> go{false}, there{false};
+    std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
+    std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
+    while (!there) Sleep(1);
+    player.play(5);
     r.rehearse(AT_RUNTIME, ALWAYS, 0);
     check(r.wait_done(), "`done` comes, without being called off");
+    go = true;
+    slow.join();
     std::string status = r.status(), error = r.file(L"bin\\collector.error.txt"), resident = r.file(L"bin\\collector.resident.txt");
     check(has(status, "\"state\":\"pinned\"") && has(status, "\"drain_complete\":false") && has(status, "own thread: trap"), "the last status is C's own: %s", status.c_str());
     check(has(error, OWN_THREAD) && has(resident, "can't be taken out"), "both text files are there: %s", resident.c_str());
@@ -987,7 +994,7 @@ static void poor() {
         truth.hours.clear();
         Crowd crowd(2);
         left &= r.attach();
-        for (auto &known : crowd.calls) wait_until([&] { return known > 100; });
+        for (auto &known : crowd.calls) wait_until([&, before = known.load()] { return known > before + 100; });
         for (int i = 0; i < 4; i++) play_hour();
         refuse_memory(r.module, n, 1);
         for (int i = 0; i < 12; i++) { play_hour(); if (i % 4 == 0) Sleep(1); }
@@ -1035,7 +1042,7 @@ static void part_written() {
     replace_import(r.module, "WriteFile", part_write, real_write);
     for (int i = 0; i < 10; i++) play_hour();
     r.settle();
-    Sleep(50);
+    wait_until([&] { return read_recording(r.replay).sessions.at(0).frames.size() >= 10; }, 30000);
     full_disk = true;
     for (int i = 0; i < 10; i++) { play_hour(); Sleep(2); }
     check(r.wait_done() && r.wait_gone(), "the collector takes itself out");
