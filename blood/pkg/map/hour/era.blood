@@ -71,19 +71,15 @@ pub fn Era.memory(era: Era) -> u64 {
 
 pub fn Era.is_by_row(era: Era) -> bool { era.shape == .ByRow }
 
-/// A change with its short code.
-@derive(Copy)
-priv struct Move {
-    row: u32
-    code: u16
-}
-
 /// Room to lay epochs out in. One thread keeps it from one to the next.
 struct Press {
     /// For each hour where its changes end among the sorted ones.
     ends: Vec<u32>
-    sorted: Vec<Move>
+    /// The row in the upper half, the short code in the lower.
+    sorted: Vec<u64>
+    /// The code of each row, and how many rows there were so far.
     now: Vec<u16>
+    known: u64
     /// Of an epoch with more different cells than two bytes can name: for each of them one more than the code it has in the span at
     /// hand, or 0, and the cells that have one.
     codes: Vec<u32>
@@ -95,7 +91,7 @@ struct Press {
     moved: u64
 }
 
-fn Press.new() -> Press { Press { ends: [], sorted: [], now: [], codes: [], picked: [], blocks: [], narrow: [], wide: [], moves: [], moved: 0 } }
+fn Press.new() -> Press { Press { ends: [], sorted: [], now: [], known: 0, codes: [], picked: [], blocks: [], narrow: [], wide: [], moves: [], moved: 0 } }
 
 /// More hours than any run has. A damaged file may claim them, and then there is no room for each of them.
 priv const MOST_HOURS: i64 = 1_048_576
@@ -149,18 +145,25 @@ priv fn Press.era(mut press: Press, trace: record.file.Trace, values: Versions, 
         }
         if press.picked.len() > MOST_CODES { return .None }
     }
-    let (rows, count) = press.count_hours(trace, from, to)
-    press.sort(trace, from, to, count, whole)
+    let (rows, count) = if whole { press.sort_whole(trace, to) } else { press.sort_span(trace, from, to) }
     if press.picked.len() > MOST_CODES { return .None }
-    if whole { press.picked = Vec.from_fn(trace.cells.len()) { cell => cell.to_u32() } }
+    if whole { for cell in 0..trace.cells.len() { press.picked.push(cell.to_u32()) } }
     let book = Book.of(trace, values, press.picked)
     let shape = shape_for(book.len(), rows)
+    press.known = press.now.len()
+    while press.now.len() < rows { press.now.push(0) }
     press.lay_out(first, shape, book.len() <= 256, share)
-    let era = Era {
-        first, last, rows: rows.to_u32(), changes: count, book, origin, shape, blocks: press.blocks.clone()
-        narrow: press.narrow.clone(), wide: press.wide.clone(), moves: press.moves.view_of()[..press.moved].to_vec(), by_row: RowSteps { from: [], steps: [], hours: [] }
-    }
-    .Some(era)
+    .Some(Era {
+        first, last, rows: rows.to_u32(), changes: count, book, origin, shape, blocks: exactly(press.blocks), narrow: exactly(press.narrow), wide: exactly(press.wide)
+        moves: exactly(press.moves.view_of()[..press.moved]), by_row: RowSteps { from: [], steps: [], hours: [] }
+    })
+}
+
+/// A list of just these items, copied in one piece.
+priv fn exactly<T: std.Copy>(items: [T]) -> Vec<T> {
+    let out: Vec<T> = Vec.with_capacity(items.len())
+    out.items.copy_from_slice(0, items, 0, items.len())
+    out
 }
 
 /// The cell of each row just after `hour` hours: those that the span behind it begins with.
@@ -181,47 +184,68 @@ priv fn cells_before(trace: record.file.Trace, hour: u64) -> Vec<u32> {
 @inline
 priv fn is_within(hour: u64, from: u64, to: u64) -> bool { (hour > from || from == 0) && hour <= to }
 
-/// Writes where the changes of each hour begin and returns how many rows and changes the span has.
-priv fn Press.count_hours(mut press: Press, trace: record.file.Trace, from: u64, to: u64) -> (u64, u64) {
+/// Nothing in any of the hours from 0 to `last`.
+priv fn Press.clear_hours(mut press: Press, last: u64) {
     press.ends.clear()
-    press.ends.reserve(to - from + 1)
-    for _ in from..to + 1 { press.ends.push(0) }
-    let rows = press.now.len()
-    let at: u64 = 0
-    for run in trace.runs {
-        let any: u64 = 0
-        for change in trace.changes()[at..at + run.changes.to_u64()] {
-            if !is_within(change >> 32, from, to) { continue }
-            press.ends[(change >> 32) - from] += 1
-            any += 1
-        }
-        if any > 0 { rows = std.num.max(rows, run.row.to_u64() + 1) }
-        at += run.changes.to_u64()
-    }
+    press.ends.reserve(last + 1)
+    for _ in 0..last + 1 { press.ends.push(0) }
+}
+
+/// Turns how many changes each hour has into where they begin, and makes room for all of them.
+priv fn Press.begin_hours(mut press: Press) -> u64 {
     let count: u32 = 0
     for hour in 0..press.ends.len() {
         let own = press.ends[hour]
         press.ends[hour] = count
         count += own
     }
-    (rows, count.to_u64())
+    if press.sorted.len() < count.to_u64() { press.sorted = Vec.filled(count.to_u64() + count.to_u64() / 8, 0u64) }
+    count.to_u64()
 }
 
-/// Puts the changes in the order of their hours; those of one hour stay in the order of their rows.
-priv fn Press.sort(mut press: Press, trace: record.file.Trace, from: u64, to: u64, count: u64, whole: bool) {
-    if press.sorted.len() < count { press.sorted = Vec.filled(count + count / 8, Move { row: 0, code: 0 }) }
+/// Puts all changes in the order of their hours; those of one hour stay in the order of their rows. Then `ends` tells where those of
+/// each hour end. Returns how many rows and changes there are.
+priv fn Press.sort_whole(mut press: Press, trace: record.file.Trace, last: u64) -> (u64, u64) {
+    press.clear_hours(last)
+    let changes = trace.changes()
+    for change in changes { press.ends[change >> 32] += 1 }
+    let count = press.begin_hours()
+    let ends = press.ends.view_of_mut()
+    let sorted = press.sorted.view_of_mut()
     let at: u64 = 0
     for run in trace.runs {
-        for change in trace.changes()[at..at + run.changes.to_u64()] {
+        let row = run.row.to_u64() << 32
+        let next = at + run.changes.to_u64()
+        for change in changes[at..next] {
+            let place = ends[change >> 32]
+            sorted[place.to_u64()] = row | change & 0xffff
+            ends[change >> 32] = place + 1
+        }
+        at = next
+    }
+    (trace.rows(), count)
+}
+
+/// The same for the changes of a span, whose cells get their short codes on the way.
+priv fn Press.sort_span(mut press: Press, trace: record.file.Trace, from: u64, to: u64) -> (u64, u64) {
+    press.clear_hours(to - from)
+    let changes = trace.changes()
+    for change in changes { if is_within(change >> 32, from, to) { press.ends[(change >> 32) - from] += 1 } }
+    let count = press.begin_hours()
+    let (rows, at): (u64, u64) = (press.now.len(), 0)
+    for run in trace.runs {
+        for change in changes[at..at + run.changes.to_u64()] {
             if !is_within(change >> 32, from, to) { continue }
-            let code = if whole { change.to_u16() } else { press.code(change.to_u32()).to_u16() }
+            let code = press.code(change.to_u32())
             let hour = (change >> 32) - from
             let place = press.ends[hour]
-            press.sorted[place.to_u64()] = Move { row: run.row, code }
+            press.sorted[place.to_u64()] = run.row.to_u64() << 32 | (code & 0xffff).to_u64()
             press.ends[hour] = place + 1
+            rows = std.num.max(rows, run.row.to_u64() + 1)
         }
         at += run.changes.to_u64()
     }
+    (rows, count)
 }
 
 /// Writes the changes hour by hour. A new state begins once the changes since the last one weigh `share` states, which bounds both
@@ -237,7 +261,7 @@ priv fn Press.lay_out(mut press: Press, begins: i32, shape: Shape, is_narrow: bo
     for hour in 0..press.ends.len().to_u32() {
         let to = press.ends[hour.to_u64()].to_u64()
         if to == from { continue }
-        if 2 * (press.moved - opened) >= share * std.num.max(press.now.len() * width, LEAST_STATE) || hour - first > MOST_IN_A_WORD {
+        if 2 * (press.moved - opened) >= share * std.num.max(press.known * width, LEAST_STATE) || hour - first > MOST_IN_A_WORD {
             press.open_block(begins + hour.to_i32(), is_narrow)
             opened = press.moved
             first = hour
@@ -254,8 +278,15 @@ priv fn Press.lay_out(mut press: Press, begins: i32, shape: Shape, is_narrow: bo
 /// Begins with the cells as they stood just before `first`.
 priv fn Press.open_block(mut press: Press, first: i32, is_narrow: bool) {
     let state = if is_narrow { press.narrow.len() } else { press.wide.len() }
-    press.blocks.push(Block { first, rows: press.now.len().to_u32(), state: state.to_u32(), from: press.moved.to_u32() })
-    if is_narrow { for code in press.now { press.narrow.push(code.to_u8()) } } else { press.wide.append_copy(press.now) }
+    press.blocks.push(Block { first, rows: press.known.to_u32(), state: state.to_u32(), from: press.moved.to_u32() })
+    let now = press.now.view_of()[..press.known]
+    if is_narrow {
+        press.narrow.reserve(now.len())
+        for code in now { press.narrow.push(code.to_u8()) }
+    } else {
+        press.wide.reserve(now.len())
+        for code in now { press.wide.push(code) }
+    }
 }
 
 /// Writes the sorted changes `from..to`, which share an hour.
@@ -267,48 +298,55 @@ priv fn Press.put_group(mut press: Press, hour: u16, from: u64, to: u64, shape: 
         for at in 0..press.moved { room[at] = press.moves[at] }
         press.moves = move room
     }
-    // The rows of an hour rise, but for a damaged file.
-    let highest: u32 = 0
-    for one in press.sorted.view_of()[from..to] { highest = std.num.max(highest, one.row) }
-    while press.now.len() <= highest.to_u64() { press.now.push(0) }
-    let out = press.moves.view_of_mut()
+    let changes = press.sorted.view_of()[from..to]
+    let out = press.moves.slice_mut(press.moved, most)
     let now = press.now.view_of_mut()
-    let at = press.moved
-    out[at] = hour
-    out[at + 1] = (to - from).to_u16()
-    at += 2
-    let next: u32 = 0
-    for one in press.sorted.view_of()[from..to] {
-        now[one.row.to_u64()] = one.code
-        match shape {
-            .Packed { bits } => {
-                let far = 0xffffu32 >> bits.to_u32()
-                // A damaged file may name rows out of order: those are written as they are.
-                if one.row >= next && one.row - next < far {
-                    out[at] = (((one.row - next) << bits.to_u32()) | one.code.to_u32()).to_u16()
+    out[0] = hour
+    out[1] = changes.len().to_u16()
+    let (at, highest): (u64, u64) = (2, 0)
+    match shape {
+        .Packed { bits } => {
+            let places = bits.to_u64()
+            let far = 0xffffu64 >> places
+            let next: u64 = 0
+            for change in changes {
+                let row = change >> 32
+                now[row] = change.to_u16()
+                // A damaged file may name a row twice: it is written as it is.
+                let passed = row.wrapping_sub(next)
+                next = row + 1
+                highest = std.num.max(highest, row)
+                if passed < far {
+                    out[at] = (passed << places | change & 0xffff).to_u16()
                     at += 1
                 } else {
-                    out[at] = ((far << bits.to_u32()) | one.code.to_u32()).to_u16()
-                    out[at + 1] = one.row.to_u16()
+                    out[at] = (far << places | change & 0xffff).to_u16()
+                    out[at + 1] = row.to_u16()
                     at += 2
                 }
             }
-            .Pairs => {
-                out[at] = one.row.to_u16()
-                out[at + 1] = one.code
-                at += 2
-            }
-            .Triples => {
-                out[at] = (one.row & 0xffff).to_u16()
-                out[at + 1] = (one.row >> 16).to_u16()
-                out[at + 2] = one.code
-                at += 3
-            }
-            .ByRow => ()
         }
-        next = one.row + 1
+        .Pairs => for change in changes {
+            let row = change >> 32
+            now[row] = change.to_u16()
+            highest = std.num.max(highest, row)
+            out[at] = row.to_u16()
+            out[at + 1] = change.to_u16()
+            at += 2
+        }
+        .Triples => for change in changes {
+            let row = change >> 32
+            now[row] = change.to_u16()
+            highest = std.num.max(highest, row)
+            out[at] = (row & 0xffff).to_u16()
+            out[at + 1] = (row >> 16).to_u16()
+            out[at + 2] = change.to_u16()
+            at += 3
+        }
+        .ByRow => ()
     }
-    press.moved = at
+    press.known = std.num.max(press.known, highest + 1)
+    press.moved += at
 }
 
 /// The whole epoch row by row.

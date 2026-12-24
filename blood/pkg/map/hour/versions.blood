@@ -165,8 +165,7 @@ priv const REACH: u64 = 24
 priv fn describe(base: [u8], value: [u8], mut out: Vec<u8>) {
     let (from, at) = (0u64, 0u64)
     loop {
-        let kept: u64 = 0
-        while from + kept < base.len() && at + kept < value.len() && base[from + kept] == value[at + kept] { kept += 1 }
+        let kept = alike(base[from..base.len()], value[at..value.len()])
         from += kept
         at += kept
         if from == base.len() && at == value.len() {
@@ -180,6 +179,19 @@ priv fn describe(base: [u8], value: [u8], mut out: Vec<u8>) {
     }
 }
 
+/// How many bytes both begin with, looked at eight at a time.
+priv fn alike(one: [u8], other: [u8]) -> u64 {
+    let most = std.num.min(one.len(), other.len())
+    let at: u64 = 0
+    while at + 8 <= most {
+        let differ = std.bytes.load_u64_le(one, at) ^ std.bytes.load_u64_le(other, at)
+        if differ != 0 { return at + differ.trailing_zeros() / 8 }
+        at += 8
+    }
+    while at < most && one[at] == other[at] { at += 1 }
+    at
+}
+
 /// How many bytes each of the two has before they go on alike, the least of both together. When that is not near, it is where the
 /// ends that they have in common begin.
 priv fn goes_on(base: [u8], value: [u8]) -> (u64, u64) {
@@ -187,7 +199,7 @@ priv fn goes_on(base: [u8], value: [u8]) -> (u64, u64) {
         for passed in 0..=both {
             let added = both - passed
             if passed + ALIKE > base.len() || added + ALIKE > value.len() { continue }
-            if base[passed] == value[added] && base[passed..passed + ALIKE] == value[added..added + ALIKE] { return (passed, added) }
+            if std.bytes.load_u32_le(base, passed) == std.bytes.load_u32_le(value, added) { return (passed, added) }
         }
     }
     let most = std.num.min(base.len(), value.len())
