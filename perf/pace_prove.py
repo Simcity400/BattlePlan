@@ -105,7 +105,7 @@ def prove_judging(check):
     ends("Blood as the control", "the control is not the program", programs={"control": "b"})
     ends("another program in the place of the one that has more to do", "the control is not the program", programs={"blood_added": "r"})
     ends("half of the added work", "added to blood is not read back", added=0.5)
-    ends("a clock that is three hundredths off", "the clocks go at rates", rates=1.03)
+    ends("a clock that is a hundredth off", "the clocks go at rates", rates=1.01)
     ends("a thread that ran longer than the time", "times as long as the time", past=1.1)
     ends("other answers in one round of Blood", "the answers differ", answers=lambda side, pair, place: "b" if side == "blood" and (pair, place) == (3, 7) else "a")
     ends("no answers", "nobody gave an answer", answers=lambda *_: None)

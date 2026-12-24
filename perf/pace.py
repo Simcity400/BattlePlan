@@ -42,7 +42,7 @@ only if
     the control is the Rust program, and its whole interval lies within 3 percent of 1,
     the added work is read back: 10 us within 2 us on both sides, or for a long operation a tenth of it within a fifth, on the
     card a tenth more layers,
-    the clocks of all five go at the same rate within 2 percent (all are converted by the middle one), and no thread ran longer
+    the clocks of all five go at the same rate within half a percent (all are converted by the middle one), and no thread ran longer
     than the time that passed.
 Otherwise it says so and ends with 3.
 
