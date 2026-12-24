@@ -44,6 +44,8 @@ pub struct Packing {
     priv reach: u64
     /// The stage takes just these words, in their order.
     priv as_is: bool
+    /// The float that each byte of a colour stands for.
+    priv shades: Vec<u32>
 }
 
 priv fn place_in(declaration: Declaration, semantic: str) -> Option<(u64, u64, Lies)> {
@@ -75,7 +77,7 @@ priv fn kind_word(kind: NumberKind) -> str { match kind { .Real => "Float", .Sig
 
 /// An input with more numbers than the declaration has gets 0, 0, 0, 1 for the rest.
 pub fn Packing.of(declaration: Declaration, inputs: Vec<VertexInput>) -> Packing fails { ShaderFault } {
-    let out = Packing { declaration, inputs: [], words: [], reach: 0, as_is: false }
+    let out = Packing { declaration, inputs: [], words: [], reach: 0, as_is: false, shades: [(byte.to_f32() / 255.0f32).to_bits() for byte in 0u32..256] }
     for input in inputs {
         if input.kind != .Real && declaration != .LineChart {
             fail ShaderFault { why: "native ${declaration.name()} declaration supplies floats for ${game.text.quoted(input.semantic)}, shader expects ${kind_word(input.kind)}" }
@@ -114,7 +116,7 @@ pub fn Packing.put(packing: Packing, given: [u32], stride: u64, count: u64, last
             out.push(match word {
                 .Same(at) => own[at.to_u64()]
                 .Fixed(value) => value
-                .Byte { at, shift } => ((own[at.to_u64()] >> shift & 0xff).to_f32() / 255.0f32).to_bits()
+                .Byte { at, shift } => packing.shades[(own[at.to_u64()] >> shift & 0xff).to_u64()]
                 .Short { at, shift, real } => {
                     let whole = (own[at.to_u64()] >> shift & 0xffff).to_u16().to_i16().to_i32()
                     if real { whole.to_f32().to_bits() } else { whole.to_u32() }
@@ -168,18 +170,26 @@ pub struct PackedStreams {
     pub bytes: Vec<Vec<u8>>
 }
 
-/// Whether every byte from `from` to before `end` was written. A mesh may come in many pieces, so the first one is looked up.
-priv fn covered(known: Vec<Stretch>, from: u64, end: u64) -> bool {
-    let (low, high): (u64, u64) = (0, known.len())
-    while low < high {
-        let middle = (low + high) / 2
-        if known[middle].end <= from { low = middle + 1 } else { high = middle }
+/// Whether every byte from `from` to before `end` was written. A mesh may come in many pieces, so the first one is looked up, and `near`
+/// remembers it for the next vertex.
+priv fn covered(known: Vec<Stretch>, from: u64, end: u64, mut near: u64) -> bool {
+    let first = near
+    if first > 0 && known[first - 1].end > from || first < known.len() && known[first].end <= from && (first + 1 >= known.len() || known[first + 1].end <= from) {
+        let (low, high): (u64, u64) = (0, known.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if known[middle].end <= from { low = middle + 1 } else { high = middle }
+        }
+        first = low
+    } else if first < known.len() && known[first].end <= from {
+        first += 1
     }
+    near = first
     let at = from
     while at < end {
-        if low >= known.len() || known[low].start > at { return false }
-        at = known[low].end
-        low += 1
+        if first >= known.len() || known[first].start > at { return false }
+        at = known[first].end
+        first += 1
     }
     true
 }
@@ -260,8 +270,8 @@ priv fn move_all(own: GivenStream, stride: u64, count: u64, ways: Vec<Moved>, pa
     }
     let .Some(base) = far(count - 1, stride, own.offset) else { return false }
     let .Some(end) = far(base, 1, last) else { return false }
-    let begin = own.offset + first
-    if end > own.size || end > own.bytes.len() || !covered(own.known, begin, end) { return false }
+    let (begin, near): (u64, u64) = (own.offset + first, 0)
+    if end > own.size || end > own.bytes.len() || !covered(own.known, begin, end, mut near) { return false }
     let from: [u8] = own.bytes.view_of()[begin..end]
     // Side by side in the buffer as well, they need not be taken apart.
     let whole = std.slice.all(ways, { way => way.from == first + way.to && way.size % 4 == 0 })
@@ -280,17 +290,27 @@ priv fn move_all(own: GivenStream, stride: u64, count: u64, ways: Vec<Moved>, pa
 
 /// Vertex by vertex, for a buffer that ends too early or was written in parts.
 priv fn move_each(own: GivenStream, slot: u64, stride: u64, count: u64, ways: Vec<Moved>, packed: u64, mut out: [u8]) fails { ShaderFault } {
+    let (first, last): (u64, u64) = (std.u64.MAX, 0)
+    for way in ways {
+        first = std.num.min(first, way.from)
+        last = std.num.max(last, way.from.saturating_add(way.size))
+    }
+    let near: u64 = 0
     for index in 0..count {
         let .Some(base) = far(index, stride, own.offset) else { fail ShaderFault { why: "native vertex address overflow" } }
+        // Mostly all that a vertex has was written together.
+        let whole = if far(base, 1, last) is .Some(end) { end <= own.size && end <= own.bytes.len() && covered(own.known, base + first, end, mut near) } else { false }
         for way in ways {
-            let .Some(from) = far(base, 1, way.from) else { fail ShaderFault { why: "native vertex address overflow" } }
-            let .Some(end) = far(from, 1, way.size) else { fail ShaderFault { why: "native vertex address overflow" } }
-            if end > own.size { continue }
-            if !covered(own.known, from, end) || end > own.bytes.len() {
-                fail ShaderFault { why: "native vertex buffer slot $slot, record $index, location ${way.location} reads unavailable bytes $from..$end" }
+            if !whole {
+                let .Some(from) = far(base, 1, way.from) else { fail ShaderFault { why: "native vertex address overflow" } }
+                let .Some(end) = far(from, 1, way.size) else { fail ShaderFault { why: "native vertex address overflow" } }
+                if end > own.size { continue }
+                if !covered(own.known, from, end, mut near) || end > own.bytes.len() {
+                    fail ShaderFault { why: "native vertex buffer slot $slot, record $index, location ${way.location} reads unavailable bytes $from..$end" }
+                }
             }
-            let to = index * packed + way.to
-            sys.bytes.copy(mut out[to..to + way.size], own.bytes.view_of()[from..end])
+            let (from, to) = (base + way.from, index * packed + way.to)
+            sys.bytes.copy(mut out[to..to + way.size], own.bytes.view_of()[from..from + way.size])
         }
     }
 }

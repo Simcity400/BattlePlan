@@ -187,19 +187,15 @@ pub fn Painter.is_sent(painter: Painter) -> bool { painter.strokes.is_empty() ||
 /// Copies what `fill` worked out and the card lacks to the card, at the head of the picture's commands.
 pub fn Painter.write(mut painter: Painter, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if painter.strokes.is_empty() { return }
-    // What an earlier picture sent was drawn with it.
-    for text in mut painter.texts {
-        if text.sent { text.drawn = true }
-        text.sent = true
-    }
     let fresh = painter.fresh
+    // Each list begins at a multiple of 16 bytes in the piece.
     let bytes: u64 = 0
-    if fresh.rows { for rows in painter.rows { bytes += rows.len() * 4 } }
-    if fresh.records { bytes += painter.records.len() * 4 }
-    if fresh.uniforms { bytes += painter.uniforms.len() * 4 }
-    if fresh.corners { bytes += painter.corners.len() * 4 }
-    if fresh.plain { bytes += painter.plain.len() * 4 }
-    if fresh.composites { bytes += painter.composites.len() * 4 }
+    if fresh.rows { for rows in painter.rows { bytes += wgpu.split_size([rows.len() * 4]) } }
+    if fresh.records { bytes += wgpu.split_size([painter.records.len() * 4]) }
+    if fresh.uniforms { bytes += wgpu.split_size([painter.uniforms.len() * 4]) }
+    if fresh.corners { bytes += wgpu.split_size([painter.corners.len() * 4]) }
+    if fresh.plain { bytes += wgpu.split_size([painter.plain.len() * 4]) }
+    if fresh.composites { bytes += wgpu.split_size([painter.composites.len() * 4]) }
     if bytes == 0 { return }
     if fresh.corners { painter.fit_rooms(card)? }
     let piece = ring.take(card, bytes)?
@@ -229,6 +225,14 @@ pub fn Painter.write(mut painter: Painter, card: wgpu.Card, mut ring: wgpu.Ring,
     }
     pieces.push_linear(move piece)
     painter.fresh = NOTHING_FRESH
+    for text in mut painter.texts { text.sent = true }
+}
+
+/// What `write` recorded was not sent after all: the next `fill` works everything out again. Whoever throws the commands of a picture away
+/// has to say it, because a picture like the last sends nothing.
+pub fn Painter.lost(mut painter: Painter) {
+    painter.filled = .None
+    for text in mut painter.texts { if !text.drawn { text.sent = false } }
 }
 
 /// Room on the card for the lists, which only grow when they are filled anew.

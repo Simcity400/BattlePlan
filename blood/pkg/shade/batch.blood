@@ -230,7 +230,7 @@ fn Compiled.sprite_words(compiled: Compiled, state: State, ask: PassAsk) -> Pass
     for row in second.rows { rows.push(row) }
     let places = compiled.places(true, false)
     PassWords {
-        vertex: first.spirv.for_driver(places)?.to_bytes(), pixel: second.spirv.for_driver(places)?.to_bytes()
+        handed: first.spirv.free_location(IN_OUTPUT), vertex: first.spirv.for_driver(places)?.to_bytes(), pixel: second.spirv.for_driver(places)?.to_bytes()
         blocks: compiled.pass_blocks(places, rows), textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places
         has_rows: false, has_stream: false, sprites: .Some(number_at)
     }
