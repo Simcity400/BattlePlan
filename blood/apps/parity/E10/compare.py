@@ -18,6 +18,7 @@ its hours are compared. A rate N damages about one word in N.
 
 Any difference fails, also in the words of a refusal. `--cells` fails when a kind of line was refused in every single case, or when
 a value was the same in all of them, unless SAME or REFUSED says why: such a line is equal on both sides and proves nothing.
+LONG has the kinds of line that end in a list, and how many cells come before it.
 """
 import argparse
 import json
@@ -55,11 +56,12 @@ SAME = {
     "raiding": {i: "the raider's ship and speed, which these readers leave to the table of missions" for i in range(8, 15)},
     "recipient": {3: "only a base has a host"},
 }
+LONG = {"score": 15}
 TAG = re.compile(rb"[a-z ]*?(?= [-!x0-9]|$)")
 REASON = rb"![^!]*?(?= (?:-?\d+|-|x[0-9a-f]*|!.*)(?: |$)|$)"
 CELL = re.compile(REASON + rb"|\S+")
 CELLS = 160
-MOST_MEMORY = 5 << 30
+MOST_MEMORY = 3 << 30
 
 
 def lay(checkout):
@@ -181,6 +183,9 @@ def compare(out, part, inputs, rust, blood):
         to.unlink(missing_ok=True)
         said = subprocess.run([*(["wine"] if os.name != "nt" and program.suffix == ".exe" else []), str(program), part, *inputs, *grafts, to.as_posix()], stderr=subprocess.PIPE, timeout=3400, preexec_fn=None if os.name == "nt" else hold)
         (out / f"holes.{part}.{side}").write_bytes(said.stderr)
+        if os.name != "nt":
+            import resource
+            print(f"{side}: at most {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> 10} MB so far")
         if side == "blood" or said.returncode:
             print(f"{side} {part}: exit {said.returncode}")
             print(said.stderr[-3000:].decode("utf-8", "replace"))
@@ -208,7 +213,7 @@ def cells(out):
                 to["cells"][i] = sorted({*to["cells"].get(i, []), *seen})[:3]
     is_shown = True
     for name, own in sorted(all_kinds.items()):
-        same = {int(i): seen[0] for i, seen in own["cells"].items() if len(seen) == 1}
+        same = {int(i): seen[0] for i, seen in own["cells"].items() if len(seen) == 1 and int(i) < LONG.get(name, CELLS)}
         news = {i: value for i, value in sorted(same.items()) if i not in SAME.get(name, {})}
         print(f"{name}: {own['values']} with values, {own['refused']} refused")
         if own["values"] == 0 and name not in REFUSED:

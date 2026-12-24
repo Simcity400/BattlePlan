@@ -195,7 +195,7 @@ impl<M: Memory> Graft<'_, M> {
     fn world(&mut self) {
         let state = self.state;
         self.global(engine_native::creference_registry::INVALID_REFERENCE_RVA, INVALID);
-        for list in [ccountry_list::COUNTRIES, ccountry_list::NAVIES(self), ccountry_list::SYSTEMS(self), ccountry_list::COMPANIONS(self), ccountry_list::AIR(self)] { if list != 0 { self.u32(if list < 0x1000 { state + list } else { list } + 12, COUNTRIES as u32 + 1) } }
+        for list in [ccountry_list::COUNTRIES, ccountry_list::NAVIES(self), ccountry_list::SYSTEMS(self), ccountry_list::COMPANIONS(self), ccountry_list::AIR(self)] { if list != 0 { let at = if list < 0x1000 { state + list } else { list }; self.u32(at + 12, COUNTRIES as u32 + 1); self.memory.headers.entry(line!()).or_default().push(at) } }
         let countries: Vec<Country> = self.known.clone();
         for country in &countries { self.zero(country.pointer + 0x240, 0x100); self.zero(country.pointer + 0x4a0, 0x180); self.zero(country.pointer + 0xf60, 0x100) }
         self.areas = (0..10).map(|i| {
