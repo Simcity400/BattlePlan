@@ -2,10 +2,7 @@
 namespace script.texts.organisations
 
 priv const ONE: i64 = 100_000
-pub const READS: [record.derive.Reads; 6] = [
-    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
-    record.derive.Reads { table: .ModifierDefinitions, columns: "token flags feature_selector eligibility" }
-    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+pub const READS: [record.derive.Reads; 3] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
     record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
     record.derive.Reads { table: .IndustrialOrganisationPolicies, columns: "policies cost_modifier_raw" }
@@ -15,41 +12,41 @@ priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone(
 
 /// The modifiers of an hour as organisations ask for them. Read once an hour.
 pub struct ModifierRules {
-    priv words: std.BTreeMap<u32, Vec<u8>>
-    priv definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow>
-    /// The places of the definitions by their names in small letters; of equal ones the first.
-    priv by_name: Map<Vec<u8>, u64>
+    priv world: view script.triggers.World
+    /// The place of the definition of each token; of equal ones the first.
+    priv by_token: Map<u32, u64>
     priv dlc_mask: Result<u32, str>
 }
-pub fn ModifierRules.read(frame: record.derive.Frame) -> ModifierRules fails { record.Invalid } {
-    frame.check_reads(NEEDS)?
-    let tokens: Vec<record.tables.domains.politics.LexicalTokenRow> = frame.complete()?
-    let definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
-    let words: std.BTreeMap<u32, Vec<u8>> = std.BTreeMap.new()
-    for row in tokens { words.insert(row.token, content.parser.c_string(row.literal).to_vec()) }
-    let by_name: Map<Vec<u8>, u64> = Map.new()
-    for at in 0..definitions.len() {
-        if words.get_view(definitions[at].token) is .Some(word) {
-            let small = content.parser.lower(word.view_of())
-            if !by_name.contains(small) { by_name.insert(small, at) }
-        }
-    }
-    let features: Result<Vec<record.tables.domains.presentation.SimulationFeatureRow>, record.Invalid> = try frame.complete()
-    let dlc_mask: Result<u32, str> = match features {
-        .Err(why) => .Err(why.why.clone())
-        .Ok(rows) => if rows.len() == 1 { .Ok(rows[0].dlc_mask) } else { .Err("organisation modifier feature mask is not unique (count: 1)") }
-    }
-    ModifierRules { words, definitions, by_name, dlc_mask }
+pub fn ModifierRules.of(world: script.triggers.World) -> ModifierRules from { world } fails { content.Refused } {
+    let rows = world.rows
+    for table in [record.tables.Table.LexicalTokens, record.tables.Table.ModifierDefinitions] { if rows.state(table).refusal(table, world.hour()) is .Some(why) { fail refused(why) } }
+    let by_token: Map<u32, u64> = Map.new()
+    for at in 0..rows.modifier_definitions.len() { if !by_token.contains(rows.modifier_definitions[at].token) { by_token.insert(rows.modifier_definitions[at].token, at) } }
+    let dlc_mask: Result<u32, str> = if rows.state(.SimulationFeatures).refusal(.SimulationFeatures, world.hour()) is .Some(why) { .Err(why) } else if rows.simulation_features.len() == 1 { .Ok(rows.simulation_features[0].dlc_mask) } else { .Err("organisation modifier feature mask is not unique (count: 1)") }
+    ModifierRules { world, by_token, dlc_mask }
 }
-priv fn ModifierRules.word(rules: ModifierRules, token: u32) -> [u8] from { rules } fails { content.Refused } { if rules.words.get_view(token) is .Some(word) { word.view_of() } else { fail refused("lexical tokens lacks token $token") } }
+/// How a token is written, up to a zero byte.
+priv fn ModifierRules.word(rules: ModifierRules, token: u32) -> [u8] from { rules } fails { content.Refused } {
+    let rows = rules.world.rows
+    if script.triggers.at_number(rows.lexical_tokens, token) is .Some(at) { content.parser.c_string(rows.lexical_tokens[at].literal) } else { fail refused("lexical tokens lacks token $token") }
+}
 priv fn ModifierRules.text(rules: ModifierRules, token: u32) -> str fails { content.Refused } {
     let word = rules.word(token)?
     std.text.from_utf8_slice(word) catch { std.Malformed { .. } => fail refused(content.script.utf8_error(word)) }
 }
+/// The place of the modifier's definition, whatever the case of its letters.
+priv fn ModifierRules.place(rules: ModifierRules, name: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    rules.world.each_called(.Tokens, name, { at =>
+        if rules.by_token.get_cloned(rules.world.rows.lexical_tokens[at].token) is .Some(own) { found = .Some(if found is .Some(first) { std.num.min(first, own) } else { own }) }
+        true
+    })
+    found
+}
 /// Whether the modifier counts with the expansions of the campaign.
 pub fn ModifierRules.eligible(rules: ModifierRules, name: str) -> bool fails { content.Refused } {
-    let .Some(at) = rules.by_name.get_cloned(content.parser.lower(name)) else { fail refused("organisation modifier $name definition unavailable (count: 1)") }
-    let own = rules.definitions[at]
+    let .Some(at) = rules.place(name) else { fail refused("organisation modifier $name definition unavailable (count: 1)") }
+    let own = rules.world.rows.modifier_definitions[at]
     if own.feature_selector == 0 { return true }
     if own.eligibility == 0 { return false }
     match rules.dlc_mask { .Ok(mask) => mask & own.feature_selector != 0, .Err(why) => fail refused(why) }
@@ -61,9 +58,10 @@ pub fn ModifierRules.value(rules: ModifierRules, modifiers: content.script.modif
     for own in modifiers.values { if raw is .None && std.text.eq_ignore_ascii_case(own.name, name) { raw = .Some(own.value) } }
     let .Some(value) = raw else { return 0 }
     if !rules.eligible(name)? { return 0 }
-    let at = std.slice.partition_point(rules.definitions, { row => row.index < key })
-    if at >= rules.definitions.len() || rules.definitions[at].index != key { fail refused("organisation modifier $name definition unavailable (count: 1)") }
-    game.values.modifiers.clamped(rules.definitions[at].flags, value)
+    let definitions = rules.world.rows.modifier_definitions.view_of()
+    let at = std.slice.partition_point(definitions, { row => row.index < key })
+    if at >= definitions.len() || definitions[at].index != key { fail refused("organisation modifier $name definition unavailable (count: 1)") }
+    game.values.modifiers.clamped(definitions[at].flags, value)
 }
 
 /// The country that an organisation belongs to.
@@ -102,8 +100,8 @@ pub fn shows_cost(quote: i32, attached: bool) -> bool { quote > 0 && !attached }
 @derive(Copy)
 pub struct Offers { pub traits: view content.military.mio_traits.Catalog, pub policies: view content.military.industrial_organisations.policies.Catalog }
 
-pub fn policy_cost(rules: ModifierRules, offers: Offers, given: script.triggers.Given, frame: record.derive.Frame, links: record.derive.Links, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> PolicyCost fails { script.triggers.Undecided } {
-    let roster = owner_policies(frame, links, organisation) catch { content.Refused { why } => fail .Unknown(why) }
+/// `roster` is that of the owner (`owner_policies`); all organisations of a country share it.
+pub fn policy_cost(rules: ModifierRules, offers: Offers, given: script.triggers.Given, roster: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, organisation: record.tables.domains.economy.IndustrialOrganisationRow, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> PolicyCost fails { script.triggers.Undecided } {
     let .Value(.Some(country)) = roster.cost_modifier_raw else { fail .Unknown("organisation ${organisation.organisation} owner's policy cost modifier is not recorded") }
     let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST
     let local = local_modifier(rules, offers, given, roster, organisation, details, key)?

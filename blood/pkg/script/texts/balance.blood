@@ -230,3 +230,14 @@ priv fn Texts.range_effects(texts: Texts, mut x: Expander, slot: u32, effects: [
 fn Texts.effects_described(_texts: Texts, mut _x: Expander, word: str, _effects: [content.parser.Item], _graph: script.triggers.EventScopes, mut _unsaid: Vec<str>) -> str fails { content.Refused } {
     fail refused("$word: power balance effect describer is unavailable")
 }
+/// Rows of the triggers' world as a table of a frame, for the rules that read frames.
+priv fn held_of<T: record.rows.Row>(world: script.triggers.World, table: record.tables.Table, rows: [T]) -> record.derive.Held {
+    let stand: record.derive.Stand = match world.rows.state(table) {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+        .NotRecorded { capture } => .NotRecorded { capture }
+    }
+    if !stand.has_rows() { return record.derive.Held.without(table, stand) }
+    record.derive.Held.of_rows_in(table, rows, stand, .None) catch { record.Invalid { why } => record.derive.Held.without(table, .Unavailable { reason: why.clone() }) }
+}

@@ -76,11 +76,52 @@ fn text(bytes: [u8], what: str) -> str fails { record.Invalid } { std.text.from_
 fn underscore(token: str) -> str { if token.is_empty() { "" } else { "_$token" } }
 fn find_row<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, number: u64) -> Option<T> from {} fails { record.Invalid } { frame.find_available<T>(number)? }
 
+/// Who has the rows that countries are named after: a frame, or somebody who holds them as rows already. A row is nothing when the hour
+/// doesn't have it, whether or not its table is whole.
+pub trait CountryRows {
+    fn check_complete(own: Self, table: record.tables.Table) fails { record.Invalid }
+    fn is_complete(own: Self, table: record.tables.Table) -> bool
+    /// The country in a slot. When two claim it the later row counts.
+    fn country_row(own: Self, slot: u32) -> Option<record.tables.domains.world.CountryRow> fails { record.Invalid }
+    /// The slot that a country's number leads to.
+    fn slot_of(own: Self, id: u32) -> Option<u32> fails { record.Invalid }
+    fn appearance_row(own: Self, id: u32) -> Option<record.tables.domains.presentation.CountryAppearanceRow> fails { record.Invalid }
+    fn politics_row(own: Self, id: u32) -> Option<record.tables.domains.politics.PoliticsRow> fails { record.Invalid }
+    fn party_row(own: Self, id: u32, party: u32) -> Option<record.tables.domains.politics.PoliticalPartyRow> fails { record.Invalid }
+    fn autonomy_row(own: Self, id: u32) -> Option<record.tables.domains.politics.AutonomyRow> fails { record.Invalid }
+    /// The row about the country without a number.
+    fn reserved_naming(own: Self) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid }
+}
+/// A frame, with the numbers of its countries by slot.
+@derive(Copy)
+struct InFrame { frame: view record.derive.Frame, numbers: view std.BTreeMap<u32, u32> }
+impl CountryRows for InFrame {
+    fn check_complete(own: Self, table: record.tables.Table) fails { record.Invalid } { own.frame.check_complete(table)? }
+    fn is_complete(own: Self, table: record.tables.Table) -> bool { own.frame.is_complete(table) }
+    fn country_row(own: Self, slot: u32) -> Option<record.tables.domains.world.CountryRow> fails { record.Invalid } { if own.numbers.get_cloned(slot) is .Some(id) { find_row(own.frame, id.to_u64())? } else { .None } }
+    fn slot_of(own: Self, id: u32) -> Option<u32> fails { record.Invalid } {
+        let link: Option<record.tables.domains.world.CountryLinkRow> = find_row(own.frame, id.to_u64())?
+        if link is .Some(row) { .Some(row.canonical_slot) } else { .None }
+    }
+    fn appearance_row(own: Self, id: u32) -> Option<record.tables.domains.presentation.CountryAppearanceRow> fails { record.Invalid } { find_row(own.frame, id.to_u64())? }
+    fn politics_row(own: Self, id: u32) -> Option<record.tables.domains.politics.PoliticsRow> fails { record.Invalid } { find_row(own.frame, id.to_u64())? }
+    fn party_row(own: Self, id: u32, party: u32) -> Option<record.tables.domains.politics.PoliticalPartyRow> fails { record.Invalid } { find_row(own.frame, id.to_u64() << 32 | party.to_u64())? }
+    fn autonomy_row(own: Self, id: u32) -> Option<record.tables.domains.politics.AutonomyRow> fails { record.Invalid } { find_row(own.frame, id.to_u64())? }
+    fn reserved_naming(own: Self) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } { reserved_row(own.frame)? }
+}
+
 /// The row about the country without a number.
 fn reserved_row(frame: record.derive.Frame) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } {
-    frame.check_complete(.ReservedCountryNaming) catch { record.Invalid { why } => fail record.Invalid { why: "reserved country naming is unavailable this hour: $why" } }
-    let .Some(row) = frame.single<record.tables.domains.presentation.ReservedCountryNamingRow>()? else { fail record.Invalid { why: "reserved country naming has no singleton row for country zero" } }
-    row
+    let whole = try frame.check_complete(.ReservedCountryNaming)
+    let row: Option<record.tables.domains.presentation.ReservedCountryNamingRow> = if whole is .Ok(_) { frame.single()? } else { .None }
+    let held: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = if row is .Some(own) { [own.clone()] } else { [] }
+    only_reserved(whole, held)?
+}
+/// The only row of the table, if it is `whole` and has one.
+pub fn only_reserved(whole: Result<(), record.Invalid>, rows: [record.tables.domains.presentation.ReservedCountryNamingRow]) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } {
+    if whole is .Err(refused) { fail record.Invalid { why: "reserved country naming is unavailable this hour: ${refused.why}" } }
+    if rows.len() != 1 { fail record.Invalid { why: "reserved country naming has no singleton row for country zero" } }
+    rows[0].clone()
 }
 
 /// The number of each slot. When two countries claim a slot the later row counts.
@@ -90,34 +131,37 @@ fn numbers_by_slot(frame: record.derive.Frame) -> std.BTreeMap<u32, u32> fails {
     for row in countries { numbers.insert(row.canonical_slot, row.id) }
     numbers
 }
-priv fn incomplete(frame: record.derive.Frame, table: record.tables.Table, otherwise: str) -> record.Invalid { record.Invalid { why: if frame.is_complete(table) { otherwise.clone() } else { "${table.words()} is incomplete this hour" } } }
-priv fn slot_of_overlord(frame: record.derive.Frame, overlord: i32) -> u32 fails { record.Invalid } {
-    frame.check_complete(.CountryLinks) catch { record.Invalid { why } => fail record.Invalid { why: "country links is unavailable this hour: $why" } }
-    let .Some(link) = find_row<record.tables.domains.world.CountryLinkRow>(frame, overlord.to_u32().to_u64())? else { fail record.Invalid { why: "the overlord has no recorded country link" } }
-    link.canonical_slot
+priv fn incomplete<R: CountryRows>(rows: R, table: record.tables.Table, otherwise: str) -> record.Invalid { record.Invalid { why: if rows.is_complete(table) { otherwise.clone() } else { "${table.words()} is incomplete this hour" } } }
+priv fn slot_of_overlord<R: CountryRows>(rows: R, overlord: i32) -> u32 fails { record.Invalid } {
+    rows.check_complete(.CountryLinks) catch { record.Invalid { why } => fail record.Invalid { why: "country links is unavailable this hour: $why" } }
+    let .Some(slot) = rows.slot_of(overlord.to_u32())? else { fail record.Invalid { why: "the overlord has no recorded country link" } }
+    slot
 }
 
 /// The operands of a country with this number and tag.
 pub fn naming_operands(frame: record.derive.Frame, numbers: std.BTreeMap<u32, u32>, id: u32, own_tag: [u8]) -> Operands fails { record.Invalid } {
     frame.check_reads(NEEDS)?
-    let .Some(row) = find_row<record.tables.domains.presentation.CountryAppearanceRow>(frame, id.to_u64())? else { fail incomplete(frame, .CountryAppearance, "no naming operands recorded") }
+    operands_in(InFrame { frame, numbers }, id, own_tag)?
+}
+priv fn operands_in<R: CountryRows>(rows: R, id: u32, own_tag: [u8]) -> Operands fails { record.Invalid } {
+    let .Some(row) = rows.appearance_row(id)? else { fail incomplete(rows, .CountryAppearance, "no naming operands recorded") }
     let tag = if row.name_tag.is_empty() { text(own_tag, "country tag")? } else { text(row.name_tag, "original tag")? }
-    let .Some(politics) = find_row<record.tables.domains.politics.PoliticsRow>(frame, id.to_u64())? else { fail incomplete(frame, .Politics, "no politics row recorded") }
+    let .Some(politics) = rows.politics_row(id)? else { fail incomplete(rows, .Politics, "no politics row recorded") }
     let group = ""
     if politics.ruling_party is .Some(party) {
-        let .Some(ruling) = find_row<record.tables.domains.politics.PoliticalPartyRow>(frame, id.to_u64() << 32 | party.to_u64())? else { fail incomplete(frame, .PoliticalParties, "ruling party has no recorded row") }
+        let .Some(ruling) = rows.party_row(id, party)? else { fail incomplete(rows, .PoliticalParties, "ruling party has no recorded row") }
         group = text(ruling.token, "ideology group")?
     }
     let operands = Operands { tag, cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: underscore(group), autonomy_suffix: "" }
     if row.overlord > 0 {
-        let slot = slot_of_overlord(frame, row.overlord)?
+        let slot = slot_of_overlord(rows, row.overlord)?
         operands.overlord = .Some(slot)
-        if find_row<record.tables.domains.politics.AutonomyRow>(frame, id.to_u64())? is .Some(autonomy) {
+        if rows.autonomy_row(id)? is .Some(autonomy) {
             if autonomy.state.is_empty() { fail record.Invalid { why: "current autonomy has no definition" } }
-            let overlord = tag_of_slot(frame, numbers, slot)?
+            let overlord = tag_of_slot(rows, slot)?
             operands.overlord_suffix = "_${text(overlord, "overlord tag")?}"
             operands.autonomy_suffix = "_${text(autonomy.state, "autonomy")?}"
-        } else if !frame.is_complete(.Autonomy) {
+        } else if !rows.is_complete(.Autonomy) {
             fail record.Invalid { why: "autonomy is incomplete this hour" }
         }
     }
@@ -125,23 +169,22 @@ pub fn naming_operands(frame: record.derive.Frame, numbers: std.BTreeMap<u32, u3
     operands.subtype_suffix = underscore(text(row.leader_ideology, "leader ideology")?)
     operands
 }
-priv fn tag_of_slot(frame: record.derive.Frame, numbers: std.BTreeMap<u32, u32>, slot: u32) -> Vec<u8> fails { record.Invalid } {
-    let .Some(id) = numbers.get_cloned(slot) else { fail record.Invalid { why: "overlord slot $slot has no country" } }
-    let .Some(country) = find_row<record.tables.domains.world.CountryRow>(frame, id.to_u64())? else { fail record.Invalid { why: "overlord slot $slot has no country" } }
+priv fn tag_of_slot<R: CountryRows>(rows: R, slot: u32) -> Vec<u8> fails { record.Invalid } {
+    let .Some(country) = rows.country_row(slot)? else { fail record.Invalid { why: "overlord slot $slot has no country" } }
     country.tag.clone()
 }
 
 /// The operands of the country without a number.
-fn reserved_operands(frame: record.derive.Frame) -> Operands fails { record.Invalid } {
-    let row = reserved_row(frame)?
+priv fn reserved_operands<R: CountryRows>(rows: R) -> Operands fails { record.Invalid } {
+    let row = rows.reserved_naming()?
     let operands = Operands { tag: "", cosmetic: "", overlord: .None, overlord_suffix: "", subtype_suffix: "", group_suffix: "", autonomy_suffix: "" }
     if row.overlord > 0 {
-        let slot = slot_of_overlord(frame, row.overlord)?
+        let slot = slot_of_overlord(rows, row.overlord)?
         operands.overlord = .Some(slot)
         if row.autonomy is .Some(autonomy) {
             if autonomy.is_empty() { fail record.Invalid { why: "reserved current autonomy has no definition" } }
-            let numbers = numbers_by_slot(frame) catch { record.Invalid { why } => fail record.Invalid { why: "Countries is unavailable this hour: $why" } }
-            let overlord = tag_of_slot(frame, numbers, slot)?
+            rows.check_complete(.Countries) catch { record.Invalid { why } => fail record.Invalid { why: "Countries is unavailable this hour: $why" } }
+            let overlord = tag_of_slot(rows, slot)?
             operands.overlord_suffix = underscore(text(overlord, "overlord tag")?)
             operands.autonomy_suffix = underscore(text(autonomy, "autonomy")?)
         }
@@ -157,40 +200,49 @@ fn reserved_operands(frame: record.derive.Frame) -> Operands fails { record.Inva
 /// know at all is not there.
 pub struct NamingOperands { pub by_slot: std.BTreeMap<u32, Result<Operands, record.Invalid>>, pub reserved_built: Option<u8> }
 
-priv fn operands_of(frame: record.derive.Frame, numbers: std.BTreeMap<u32, u32>, slot: u32, id: u32) -> Operands fails { record.Invalid } {
-    let .Some(country) = find_row<record.tables.domains.world.CountryRow>(frame, id.to_u64())? else { fail record.Invalid { why: "country slot $slot has no Countries row" } }
-    naming_operands(frame, numbers, country.id, country.tag)?
-}
-priv fn built_names(frame: record.derive.Frame) -> Option<u8> {
-    let row = try reserved_row(frame)
-    if row is .Ok(held) { .Some(held.built) } else { .None }
+priv fn operands_of<R: CountryRows>(rows: R, slot: u32) -> Operands fails { record.Invalid } {
+    let .Some(country) = rows.country_row(slot)? else { fail record.Invalid { why: "country slot $slot has no Countries row" } }
+    operands_in(rows, country.id, country.tag)?
 }
 /// Of every country. Needs `READS`.
 pub fn NamingOperands.read(frame: record.derive.Frame) -> NamingOperands fails { record.Invalid } {
     frame.check_reads(NEEDS)?
-    let naming = NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: built_names(frame) }
+    let nobody: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let naming = NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
     let numbers = try numbers_by_slot(frame)
-    if numbers is .Ok(held) { held.for_each { slot, id => naming.by_slot.insert(slot, try operands_of(frame, held, slot, id)) } }
-    naming.by_slot.insert(0, try reserved_operands(frame))
+    if numbers is .Ok(held) {
+        let slots: Vec<u32> = []
+        held.for_each { slot, _ => slots.push(slot) }
+        let rows = InFrame { frame, numbers: held }
+        for slot in slots { naming.by_slot.insert(slot, try operands_of(rows, slot)) }
+        naming.add_reserved(rows)
+    } else { naming.add_reserved(InFrame { frame, numbers: nobody }) }
     naming
+}
+priv fn NamingOperands.add_reserved<R: CountryRows>(mut naming: NamingOperands, rows: R) {
+    naming.by_slot.insert(0, try reserved_operands(rows))
+    if (try rows.reserved_naming()) is .Ok(row) { naming.reserved_built = .Some(row.built) }
 }
 /// Of some countries, and of everybody above them. Needs `READS`.
 pub fn NamingOperands.selected(frame: record.derive.Frame, slots: [u32]) -> NamingOperands fails { record.Invalid } {
     frame.check_reads(NEEDS)?
+    let nobody: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let numbers = try numbers_by_slot(frame)
+    if numbers is .Ok(held) { NamingOperands.among(InFrame { frame, numbers: held }, slots) } else { NamingOperands.among(InFrame { frame, numbers: nobody }, slots) }
+}
+/// The same out of rows that somebody holds.
+pub fn NamingOperands.among<R: CountryRows>(rows: R, slots: [u32]) -> NamingOperands {
     let pending = slots.to_vec()
     let naming = NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
     if pending.contains(0) {
-        let own = try reserved_operands(frame)
-        if own is .Ok(held) && held.overlord is .Some(slot) { pending.push(slot) }
-        naming.by_slot.insert(0, move own)
-        naming.reserved_built = built_names(frame)
+        naming.add_reserved(rows)
+        if naming.by_slot.get_view(0) is .Some(.Ok(held)) && held.overlord is .Some(slot) { pending.push(slot) }
     }
-    let numbers = try numbers_by_slot(frame)
-    let .Ok(held) = numbers else { return naming }
+    if (try rows.check_complete(.Countries)) is .Err(_) { return naming }
     while (try pending.pop()).ok() is .Some(slot) {
         if naming.by_slot.contains(slot) { continue }
-        let .Some(id) = held.get_cloned(slot) else { continue }
-        let own = try operands_of(frame, held, slot, id)
+        if (try rows.country_row(slot)) is .Ok(.None) { continue }
+        let own = try operands_of(rows, slot)
         if own is .Ok(operands) && operands.overlord is .Some(above) { pending.push(above) }
         naming.by_slot.insert(slot, move own)
     }

@@ -14,6 +14,8 @@ pub struct World {
     /// The slots that numbers lead to, and those numbers beside them, by slot.
     priv slots: Vec<u32>
     priv numbers: Vec<u32>
+    /// By number: the slot that it leads to and one more, 0 for a number that leads nowhere. Empty if the numbers are too far apart.
+    priv by_number: Vec<u32>
     lists: Lists
     /// The files in which characters were made while the game ran, and what was read in them (`World.learn`).
     placed: Placed
@@ -32,7 +34,13 @@ priv fn World.with(move rows: Rows, move before: Lists, same: Unchanged, move pl
     let links = [(link.canonical_slot, link.id) for link in rows.country_links]
     links.sort()
     let lists = Lists.after(move before, same, rows)
-    World { rows, gaps, countries, slots: [link.0 for link in links], numbers: [link.1 for link in links], lists, placed }
+    let by_number: Vec<u32> = []
+    let known = rows.country_links.len()
+    if known > 0 && rows.country_links[known - 1].id < 65_536 {
+        by_number = Vec.filled(rows.country_links[known - 1].id.to_u64() + 1, 0)
+        for link in rows.country_links { by_number[link.id.to_u64()] = link.canonical_slot + 1 }
+    }
+    World { rows, gaps, by_number, countries, slots: [link.0 for link in links], numbers: [link.1 for link in links], lists, placed }
 }
 
 /// Reads the rows of an hour. `floor`: see `Rows.read`. Call `World.learn` before anybody asks it.
@@ -91,7 +99,14 @@ pub fn World.slot(world: World, mut notes: Notes, raw: u32) -> Option<u32> {
     slot
 }
 /// The same without a note when there is none.
-fn World.link(world: World, raw: u32) -> Option<u32> { if at_number(world.rows.country_links, raw) is .Some(at) { .Some(world.rows.country_links[at].canonical_slot) } else { .None } }
+fn World.link(world: World, raw: u32) -> Option<u32> {
+    if !world.by_number.is_empty() {
+        if raw.to_u64() >= world.by_number.len() { return .None }
+        let held = world.by_number[raw.to_u64()]
+        return if held == 0 { .None } else { .Some(held - 1) }
+    }
+    if at_number(world.rows.country_links, raw) is .Some(at) { .Some(world.rows.country_links[at].canonical_slot) } else { .None }
+}
 fn World.note_unlinked(world: World, mut notes: Notes) {
     let failure = world.gap(mut notes, .CountryLinks) ?? world.unlinked(mut notes, "a country reference")
     notes.reach(failure)

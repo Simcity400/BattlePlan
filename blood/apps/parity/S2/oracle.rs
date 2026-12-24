@@ -569,6 +569,226 @@ fn names_told<'a>(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text:
     }
 }
 
+/// Texts about what is there at the hour: flags and variables that are set, people by the word that scripts have for them, saved targets, and
+/// states of which one country owns what another controls.
+fn texts_of_hour(hour: &Hour<'_>, world: &World<'_>) -> Vec<(u32, String)> {
+    let frame = hour.frame;
+    let mut out = Vec::new();
+    let links: BTreeMap<u32, u32> = frame.complete::<tables::CountryLinks>().map(|rows| rows.iter().map(|row| (row.id, row.canonical_slot)).collect()).unwrap_or_default();
+    let literals: BTreeMap<u32, String> = frame.complete::<tables::LexicalTokens>().map(|rows| rows.iter().filter_map(|row| Some((row.token, String::from_utf8(row.literal.clone()).ok()?))).collect()).unwrap_or_default();
+    let plain = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    let _ = world;
+    if let Ok(rows) = frame.complete::<tables::ScriptFlags>() {
+        for at in spread(&(0..rows.len()).collect::<Vec<_>>(), 300) {
+            let row = &rows[at];
+            let Some(word) = literals.get(&row.token).filter(|word| plain(word)) else { continue };
+            let country = links.get(&row.scope_id).copied().unwrap_or(1);
+            out.push((country, format!("[?{word}:days] [?{word}:days_left|1] [?{}.{word}:days]", row.scope_id)));
+            out.push((country, format!("[?{word}:days_left]")));
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::ScriptVariableNames>() {
+        for at in spread(&(0..rows.len()).collect::<Vec<_>>(), 400) {
+            let Ok(name) = std::str::from_utf8(&rows[at].name) else { continue };
+            let a = hour.country(at);
+            out.push((a, format!("[?{name}|2]")));
+            out.push((a, format!("[?global.{name}] [?ROOT.{name}|%1]")));
+            out.push((a, format!("[?ROOT.{name}.GetName]")));
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::Characters>() {
+        for at in spread(&(0..rows.len()).collect::<Vec<_>>(), 300) {
+            let row = &rows[at];
+            let word = u32::try_from(row.name_token_id).ok().and_then(|token| literals.get(&token));
+            let Some(word) = word.filter(|word| plain(word)) else { continue };
+            let country = links.get(&row.country).copied().unwrap_or(1);
+            out.push((country, format!("[{word}.GetName], [Root.{word}.GetSheHe]")));
+            out.push((country, format!("[?{word}.GetName]")));
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::GlobalSavedEventTargets>() {
+        for (at, row) in rows.iter().enumerate() {
+            let Ok(name) = std::str::from_utf8(&row.name) else { continue };
+            out.push((hour.country(at), format!("[{name}.GetName] [{name}.Owner.GetTag]")));
+            out.push((hour.country(at), format!("[{name}.Capital.GetCapitalVictoryPointName]")));
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::States>() {
+        for (at, row) in rows.iter().enumerate().filter(|(at, row)| row.owner != row.controller || at % 9 == 0) {
+            out.push((hour.country(at), format!("[{0}.GetName] [{0}.Owner.GetTag] [{0}.Controller.GetTag] [{0}.GetCapitalVictoryPointName] [{0}.GetContinent]", row.id)));
+            out.push((hour.country(at), format!("[{}.Occupied.GetName]", row.id)));
+        }
+    }
+    out.retain(|(_, text)| !text.contains(['\n', '\t', '\r']));
+    out
+}
+
+fn hour_told<'a>(asked: &[(u32, String)], made: &Made, wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
+    for (at, (country, raw)) in asked.iter().enumerate() {
+        let id = format!("y{at}");
+        if wanted.only.as_ref().is_some_and(|only| !only.contains(&id)) {
+            continue;
+        }
+        let mut said = String::new();
+        let own = ScriptedText::new(hour.frame, text.localisation(), text.content(), *country);
+        let marks: String = [own.expand(raw), own.expand_in(raw, &graph(EventObject::State(hour.state(at)), EventObject::Country(*country), EventObject::Country(hour.country(at))))].into_iter().map(|answer| told(&mut said, answer)).collect();
+        line(wanted, out, &id, &marks, raw, &said);
+    }
+    if let Ok(laws) = &made.beside.laws {
+        for law in laws.definitions.values() {
+            let pairs = (0..40).map(|at| (hour.country(at / 2), hour.country(if at % 2 == 0 { at / 2 } else { at * 5 })));
+            Named { wanted, out, kind: "yl" }.put(law.token.clone(), pairs.map(|(a, b)| occupation_law::admitted(world, law, a, b).map(|held| held.to_string())).collect());
+        }
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn GetCurrentProcess() -> isize;
+    fn GetThreadTimes(thread: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+    fn GetProcessTimes(process: isize, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+}
+
+fn thread_ns() -> u64 {
+    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) };
+    (kernel + user) * 100
+}
+
+fn process_ns() -> u64 {
+    let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) };
+    (kernel + user) * 100
+}
+
+const ROUNDS: usize = 5;
+const ROUND_NS: u64 = 250_000_000;
+
+/// The same work in five rounds after a first time. A round goes on until it has taken a quarter of a second of the thread's time, because the
+/// system counts that in steps of ten milliseconds. How much of it there was shows that both programs did the same.
+fn measured(hour: i32, what: &str, mut work: impl FnMut() -> (usize, usize)) {
+    let begun = std::time::Instant::now();
+    let done = work();
+    let first = begun.elapsed().as_nanos();
+    let mut costs: Vec<u64> = (0..ROUNDS)
+        .map(|_| {
+            let (begun, mut times) = (thread_ns(), 0);
+            loop {
+                work();
+                times += 1;
+                let spent = thread_ns() - begun;
+                if spent >= ROUND_NS {
+                    return spent / times;
+                }
+            }
+        })
+        .collect();
+    costs.sort_unstable();
+    eprintln!("cost {hour} | {what} | {} things {} letters | first {first} | {} {} {}", done.0, done.1, costs[0], costs[ROUNDS / 2], costs[ROUNDS - 1]);
+}
+
+fn letters(answers: impl IntoIterator<Item = Result<String, String>>) -> (usize, usize) {
+    answers.into_iter().fold((0, 0), |(things, letters), answer| (things + 1, letters + answer.map_or_else(|why| why.len(), |own| own.len())))
+}
+
+/// What the work of an hour costs. Every round begins as a new hour does: with nothing worked out of the frame.
+fn costs_told(made: &Made, frame: &DecodedFrame) {
+    let hour = Hour::of(frame);
+    let (words, scripted) = (&*made.shown.localisation, &made.scripted);
+    let fresh = |country: u32| ScriptedText::new(frame, words, scripted, country);
+    let raw = &made.texts[0].texts;
+    let a = hour.country(hour.turn);
+    measured(frame.hour, "one text", || letters([fresh(a).expand("[Root.GetName]")]));
+    measured(frame.hour, "a hundred texts", || {
+        let text = fresh(a);
+        letters(raw.iter().step_by(raw.len() / 100).take(100).map(|raw| text.expand(raw)))
+    });
+    measured(frame.hour, "every text of the language", || {
+        let text = fresh(a);
+        letters(raw.iter().map(|raw| text.expand(raw)))
+    });
+    let mut slots: Vec<u32> = frame.complete::<tables::CountryLinks>().map(|rows| rows.iter().map(|row| row.canonical_slot).collect()).unwrap_or_default();
+    slots.sort_unstable();
+    slots.dedup();
+    measured(frame.hour, "names of all countries", || {
+        let text = fresh(a);
+        letters(slots.iter().flat_map(|&slot| [text.country_name(slot, false), text.country_adjective(slot), text.country_marked_name(slot)]))
+    });
+    if let Ok(rows) = frame.complete::<tables::Provinces>() {
+        measured(frame.hour, "names of provinces with victory points", || {
+            let text = fresh(a);
+            letters(rows.iter().filter(|row| row.victory_points > 0).map(|row| text.province_display_name(row.id)))
+        });
+    }
+    if let (Ok(rows), Ok(units)) = (frame.complete::<tables::VariantDefinitions>(), &made.beside.units) {
+        measured(frame.hour, "names of all designs", || match Tags::from_tables(HourFrame::from(frame), true) {
+            Err(why) => (0, why.len()),
+            Ok(tags) => letters(rows.iter().map(|row| {
+                let (name, kind) = variant_names::variant_names(&variant_names::raw_variant(row, frame.hour, &tags, frame.lexical_rows()), Some(&made.shown));
+                Ok(format!("{}{}", name.unwrap_or_default(), kind.unwrap_or_default()))
+            })),
+        });
+        let database: &Database = units.equipment_content();
+        measured(frame.hour, "order of all designs", || {
+            let lexical = frame.lexical_rows();
+            let mut orders: Vec<_> = rows
+                .iter()
+                .filter_map(|row| {
+                    let at = lexical.binary_search_by_key(&row.equipment_token, |own| own.token).ok()?;
+                    variant_names::variant_order(database, database.get(&lexical[at].literal[..])?, row, frame).ok()
+                })
+                .collect();
+            orders.sort_by(|left, right| variant_names::compare_variants(1, 1, *left, *right).then(left.id.cmp(&right.id)));
+            (orders.len(), 0)
+        });
+        if let Ok(rows) = frame.complete::<tables::DivisionTemplateIcons>() {
+            measured(frame.hour, "needs of all division templates", || match subunit_requirements::Sources::read(frame) {
+                Err(why) => (0, why.to_string().len()),
+                Ok(sources) => rows.iter().fold((0, 0), |(things, groups), row| units.template(row, &sources).map_or((things, groups), |made| (things + 1, groups + made.groups.len()))),
+            });
+            let objection = |_: &str| Ok(());
+            measured(frame.hour, "sheets of all division templates", || letters(rows.iter().map(|row| template_facts::template_with(frame, row.template, words, &objection).map(|made| made.text))));
+            measured(frame.hour, "sheet of one division template", || letters(rows.iter().take(1).map(|row| template_facts::template_with(frame, row.template, words, &objection).map(|made| made.text))));
+        }
+    }
+    if let Ok(rows) = frame.complete::<tables::DivisionStatus>() {
+        measured(frame.hour, "names of all divisions", || letters(rows.iter().map(|row| unit_names::army_name(row, words, &made.shown.recorded_language, || made.beside.names.as_ref().map_err(Clone::clone)))));
+    }
+    let looks = frame.complete::<tables::CountryAppearance>().map(<[_]>::to_vec).unwrap_or_default();
+    let countries = frame.complete::<tables::Countries>().map(<[_]>::to_vec).unwrap_or_default();
+    measured(frame.hour, "civil wars and looks of all countries", || {
+        let wars = CivilWars::new(frame);
+        letters(countries.iter().map(|row| {
+            let held = wars.as_ref().map_err(Clone::clone).and_then(|wars| wars.holds(row.canonical_slot));
+            let look = NamingCountry::read_with_appearance(frame, row, looks.iter().find(|look| look.country == row.id)).look;
+            Ok(format!("{held:?}{}", look.map_or(0, |look| look.name_tag.len())))
+        }))
+    });
+    measured(frame.hour, "flags of all countries", || match flag_choices::choices(frame) {
+        Ok(Choices::Available { choices, .. }) => letters(choices.into_iter().map(|own| Ok(own.candidates.concat()))),
+        _ => (0, 0),
+    });
+    if let (Ok(rows), Ok(details), Ok(traits), Ok(policies)) = (frame.complete::<tables::IndustrialOrganisations>(), frame.complete::<tables::IndustrialOrganisationDetails>(), &made.beside.traits, &made.beside.policies) {
+        measured(frame.hour, "costs of policies of all organisations", || {
+            let text = fresh(a);
+            let world = text.trigger_world();
+            letters(rows.iter().zip(details.iter()).map(|(row, details)| world.as_ref().map_err(|why| (*why).to_string()).and_then(|world| organisation_quote::policy_cost(frame, row, details, traits, policies, Ok(world)).map(|cost| cost.quote(100).to_string()).map_err(|_| String::new()))))
+        });
+    }
+    let no_tactic = |_: &[u8]| -> Result<Vec<u8>, String> { Err("no tactic is told here".to_owned()) };
+    measured(frame.hour, "five hundred blocks of conditions in words", || {
+        let text = fresh(a);
+        let Ok(world) = text.trigger_world() else { return (0, 0) };
+        let mut refusals = BTreeMap::new();
+        letters(made.blocks.iter().step_by(made.blocks.len() / 500).take(500).map(|(_, items)| {
+            let evaluator = Evaluator::new(world, None);
+            let scopes = evaluator.fresh_country_scope(Some(a), None).map_err(|why| why.to_string())?;
+            description::describe(items, &evaluator, &text, words, scopes, &[], &no_tactic, &mut refusals)
+        }))
+    });
+}
+
 /// What a trigger's description says with the names and texts of the hour.
 fn conditions_told<'a>(blocks: &[(String, Vec<Item>)], wanted: &Wanted<'_>, text: &ScriptedText<'a>, world: &World<'a>, hour: &Hour<'a>, out: &mut String) {
     let no_tactic = |_: &[u8]| -> Result<Vec<u8>, String> { Err("no tactic is told here".to_owned()) };
@@ -875,9 +1095,32 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
         if first {
             out.put("texts.bin", written(&made)).map_err(|error| error.to_string())?;
             out.put("language.txt", &made.shown.recorded_language).map_err(|error| error.to_string())?;
+            if wanted.groups.contains('$') {
+                game_text::scoped(&own, || -> Result<(), String> {
+                    let begun = process_ns();
+                    let read = ScriptedContent::read(Arc::clone(&made.shown.content), made.shown.recorded_language.clone())?;
+                    let named = process_ns();
+                    let frame = handle.rows(&[(hours[0], &every)]).pop().ok_or("the hour was not read")?.map_err(|why| format!("{why:?}"))?;
+                    let ready = process_ns();
+                    let done = triggers::inputs::unrecorded(|| {
+                        let text = ScriptedText::new(&frame, &made.shown.localisation, &read, 1);
+                        letters(made.texts[0].texts.iter().map(|raw| text.expand(raw)))
+                    });
+                    eprintln!("opening | {} things {} letters | {} ns of all threads to read, {} for every text of the language the first time", done.0, done.1, named - begun, process_ns() - ready);
+                    Ok(())
+                })?;
+            }
             if wanted.groups.contains('v') {
                 out.put("vectors.txt", game_text::scoped(&own, || vectors(&made.shown, &made.beside))).map_err(|error| error.to_string())?;
             }
+        }
+        if wanted.groups.contains('$') {
+            for &hour in &hours {
+                let frame = handle.rows(&[(hour, &every)]).pop().ok_or("the hour was not read")?.map_err(|why| format!("{why:?}"))?;
+                game_text::scoped(&own, || triggers::inputs::unrecorded(|| costs_told(&made, &frame)));
+            }
+            kept = Some(made);
+            continue;
         }
         let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
         std::thread::scope(|scope| {
@@ -902,6 +1145,11 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                                     }
                                     if wanted.groups.contains('o') {
                                         outside_told(&made, wanted, &text, world, &at, &mut said);
+                                    }
+                                    if wanted.groups.contains('y') {
+                                        let asked = texts_of_hour(&at, world);
+                                        out.put(&format!("asked-{hour}.tsv"), asked.iter().map(|(country, raw)| format!("{country}\t{raw}\n")).collect::<String>()).map_err(|error| error.to_string())?;
+                                        hour_told(&asked, &made, wanted, &text, world, &at, &mut said);
                                     }
                                     if wanted.groups.contains('c') {
                                         conditions_told(&made.blocks, wanted, &text, world, &at, &mut said);

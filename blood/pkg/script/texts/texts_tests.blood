@@ -34,7 +34,7 @@ test "texts that scripts choose: nested, chosen for somebody else, in a circle, 
         let facts = script.triggers.sample_facts()
         let words = script.triggers.sample_words()
         let code = script.triggers.Code.new(.Caller)
-        let names = Names.of(world)
+        let names = Names.nothing()
         let key_names = content.script.key_names.KeyNames.default()
         let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made_ger", "for [This.GetTag]"), ("made_other", "for others"), ("twice", "[GetMade], [From.GetMade]"), ("circle", "a [GetOther]"), ("other", "b [GetCircle]")])?
         let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }
@@ -71,7 +71,7 @@ test "ten thousand texts inside each other are refused, and never lie on the pro
         let facts = script.triggers.sample_facts()
         let words = script.triggers.sample_words()
         let code = script.triggers.Code.new(.Caller)
-        let names = Names.of(world)
+        let names = Names.nothing()
         let key_names = content.script.key_names.KeyNames.default()
         let localisation = content.texts.localisation.Localisation.from_pairs("english", pairs)?
         let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, key_names, localisation, country: 1, viewer: .None }

@@ -2,7 +2,7 @@
 Package {
     name: "parity_s2"
     entry: "parity_s2.main"
-    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    caps: [.Env, .Fs, .Stdio, .Scheduler, .Clock]
     deps: [
         Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }

@@ -32,29 +32,53 @@ pub fn Order.compare(left: Order, right: Order, owner: i32, owner_slot: i32) -> 
     if same_country(left.creator, left.creator_slot, right.creator, right.creator_slot) { right.id.cmp(left.id) } else { left.creator_slot.cmp(right.creator_slot) }
 }
 
-/// Whether the equipment is built from modules with the expansions of the campaign.
-pub fn has_module_slots(database: content.names.equipment.Database, words: content.script.Vocabulary, at: u64, frame: record.derive.Frame) -> bool fails { content.Refused } {
+/// What designs are listed by. Made once an hour.
+pub struct Listing {
+    priv frame: view record.derive.Frame
+    priv links: view record.derive.Links
+    priv upgrades: Option<view record.derive.Held>
+    priv level: u64
+    /// The categories whose designs are built from modules with the expansions of the campaign, as bits.
+    priv modular: Result<u64, str>
+}
+pub fn Listing.read(words: content.script.Vocabulary, frame: record.derive.Frame, links: record.derive.Links) -> Listing from { frame, links } fails { content.Refused } {
     frame.check_reads(ORDER_NEEDS) catch { why => fail script.texts.from_rows(why) }
-    if database.equipment[at].module_slots.is_empty() { return false }
+    let modular: Result<u64, str> = match (try modular_at(words, frame)) { .Ok(mask) => .Ok(mask), .Err(why) => .Err(why.why.clone()) }
+    let upgrades = frame.table(.VariantUpgrades)
+    Listing { frame, links, upgrades, level: if upgrades is .Some(held) { held.column("level") ?? 64 } else { 64 }, modular }
+}
+priv fn modular_at(words: content.script.Vocabulary, frame: record.derive.Frame) -> u64 fails { content.Refused } {
     let features: Vec<record.tables.domains.presentation.SimulationFeatureRow> = frame.complete() catch { why => fail script.texts.from_rows(why) }
     if features.is_empty() { fail content.Refused { why: "simulation features lacks the DLC mask" } }
-    let mask = content.names.equipment.families.modular_categories(words, features[0].dlc_mask)?
-    database.category(database.equipment[at]) & mask != 0
+    content.names.equipment.families.modular_categories(words, features[0].dlc_mask)?
 }
-pub fn Order.of(database: content.names.equipment.Database, words: content.script.Vocabulary, at: u64, variant: record.tables.domains.economy.VariantDefinitionRow, frame: record.derive.Frame, links: record.derive.Links) -> Order fails { content.Refused } {
-    frame.check_reads(ORDER_NEEDS) catch { why => fail script.texts.from_rows(why) }
+/// Whether the equipment is built from modules with the expansions of the campaign.
+pub fn Listing.has_module_slots(listing: Listing, database: content.names.equipment.Database, at: u64) -> bool fails { content.Refused } {
+    if database.equipment[at].module_slots.is_empty() { return false }
+    match listing.modular { .Ok(mask) => database.category(database.equipment[at]) & mask != 0, .Err(why) => fail content.Refused { why: why.clone() } }
+}
+/// How often a design was upgraded.
+priv fn Listing.upgraded(listing: Listing, id: u64) -> i32 fails { content.Refused } {
+    let first = record.file.Key { high: id >> 32, low: id << 32 }
+    let last = record.file.Key { high: first.high, low: first.low | 0xffff_ffff }
+    listing.frame.check_complete(.VariantUpgrades) catch { why => fail script.texts.from_rows(why) }
+    if listing.upgrades is .Some(held) && held.sum(listing.level, first, last) is .Some(sum) { return wrapped(sum) }
+    let rows: Vec<record.tables.domains.economy.VariantUpgradeRow> = listing.frame.between(first, last) catch { why => fail script.texts.from_rows(why) }
+    let sum: i32 = 0
+    for row in rows { sum = sum.wrapping_add(row.level.to_i32()) }
+    sum
+}
+@overflow(wrap)
+priv fn wrapped(sum: i64) -> i32 { (sum << 32 >> 32).to_i32() }
+pub fn Listing.order(listing: Listing, database: content.names.equipment.Database, at: u64, variant: record.tables.domains.economy.VariantDefinitionRow) -> Order fails { content.Refused } {
     let .Some(archetype) = database.equipment[at].archetype else { fail content.Refused { why: "equipment variant has a null archetype" } }
     let upgrades: i32 = 0
-    if !has_module_slots(database, words, at, frame)? {
-        let first = record.file.Key { high: variant.id >> 32, low: variant.id << 32 }
-        let rows: Vec<record.tables.domains.economy.VariantUpgradeRow> = frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }) catch { why => fail script.texts.from_rows(why) }
-        for row in rows { upgrades = upgrades.wrapping_add(row.level.to_i32()) }
-    }
+    if !listing.has_module_slots(database, at)? { upgrades = listing.upgraded(variant.id)? }
     let creator = variant.creator_link.to_i32()
     let slot = creator
     if creator > 0 {
-        frame.check_complete(.CountryLinks) catch { why => fail script.texts.from_rows(why) }
-        let .Some(own) = links.slot(variant.creator_link) else { fail content.Refused { why: "country links lacks variant creator" } }
+        listing.frame.check_complete(.CountryLinks) catch { why => fail script.texts.from_rows(why) }
+        let .Some(own) = listing.links.slot(variant.creator_link) else { fail content.Refused { why: "country links lacks variant creator" } }
         slot = own.to_i32()
     }
     Order { archetype, depth: database.equipment[at].depth, upgrades, creator, creator_slot: slot, id: (variant.id >> 32).to_u32() }

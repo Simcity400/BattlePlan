@@ -251,6 +251,19 @@ priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, par
     let (world, rows) = (texts.given.world, texts.rows())
     let links_whole = texts.is_complete(.CountryLinks)
     let numbers = if country is .Some(slot) { world.numbers_of(slot) } else { [] }
+    if links_whole && texts.is_complete(.Characters) && !world.has_nameless() {
+        // Nothing is missing, so nobody but those called so has to be looked at. The letters have to be right, which the list doesn't say.
+        let found: Option<u32> = .None
+        world.each_called(.Characters, part, { at =>
+            let row = rows.characters[at]
+            let is_he = world.script_name(row) == .Some(std.bytes.of_str(part).view_of()) && (country is .None || std.slice.any(numbers, { own => own == row.country }))
+            if is_he { found = .Some(row.id) }
+            !is_he
+        })
+        let .Some(id) = found else { return .None }
+        if country is .None { fail refused("$part names character $id, and the event scope's country, which character lookup searches, is not known here") }
+        return .Some(id)
+    }
     let unknown: Option<str> = .None
     for row in rows.characters {
         if country is .Some(slot) {

@@ -249,6 +249,26 @@ pub fn Held.records(held: Held, column: str) -> bool {
     for place in held.places { if !held.columns[at].state(place.to_u64()).carries() { return false } }
     true
 }
+/// The number of a column that was read.
+pub fn Held.column(held: Held, name: str) -> Option<u64> {
+    let at = held.table.columns().find_index({ one => one.name == name }) ?? 64
+    if at < held.columns.len() && held.mask >> at & 1 == 1 { .Some(at) } else { .None }
+}
+/// Adds up a column of numbers over the rows whose keys lie between the two, both included, without making the rows. Nothing: one of
+/// them has no value, or the column has none at all.
+pub fn Held.sum(held: Held, column: u64, first: record.file.Key, last: record.file.Key) -> Option<i64> {
+    if column >= held.columns.len() { return .None }
+    let plane: view record.file.Plane = held.columns[column]
+    let at = held.keys.view_of().partition_point({ key => key < first })
+    let sum: i64 = 0
+    while at < held.keys.len() && !(last < held.keys[at]) {
+        let place = held.places[at].to_u64()
+        if plane.kind != .Number || plane.state(place) != .Value { return .None }
+        sum = sum.wrapping_add(plane.numbers[place])
+        at += 1
+    }
+    .Some(sum)
+}
 /// The row with the lowest key.
 pub fn Held.first<T: record.rows.Row>(held: Held, hour: i32) -> Option<T> from {} fails { record.Invalid } {
     if held.keys.is_empty() { return .None }

@@ -72,8 +72,8 @@ pub fn Content.len(own: Content) -> u64 { own.units.len() }
 pub fn Content.units(own: Content) -> [SubUnit] from { own } { own.units.view_of() }
 pub fn Content.subunit(own: Content, key: str) -> Option<view SubUnit> from { own } { if own.by_name.get_cloned(content.parser.fold_token(key)) is .Some(at) { .Some(own.units[at]) } else { .None } }
 /// The place in `units()` of the kind of unit that a token of the recording means.
-pub fn Content.subunit_of(own: Content, tokens: content.tables.table_access.TokenNames, token: u32) -> u64 fails { content.Failure } {
-    let spelling = lossy(tokens.name(token) catch { why => fail failed("sub-unit: ${why.text()}") })
+pub fn Content.subunit_of(own: Content, sources: Sources, token: u32) -> u64 fails { content.Failure } {
+    let spelling = sources.word(token) catch { why => fail failed("sub-unit: ${why.text()}") }
     own.by_name.get_cloned(content.parser.fold_token(spelling)) ?? { fail failed("missing authored sub-unit $spelling") }
 }
 
@@ -97,8 +97,8 @@ pub fn Content.has_enabled_module_slots(own: Content, key: str, dlc_mask: u64) -
     !equipment.module_slots.is_empty() && own.equipment.category(equipment) & dlc_mask != 0
 }
 /// The spelling of a design's type.
-pub fn Content.equipment_key(own: Content, tokens: content.tables.table_access.TokenNames, variant: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } {
-    let spelling = lossy(tokens.name(variant.equipment_token) catch { why => fail content.Refused { why: "variant ${variant.id} equipment type: ${why.text()}" } })
+pub fn Content.equipment_key(own: Content, sources: Sources, variant: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } {
+    let spelling = sources.word(variant.equipment_token) catch { why => fail content.Refused { why: "variant ${variant.id} equipment type: ${why.text()}" } }
     let .Some(at) = own.equipment.get(spelling) else { fail content.Refused { why: "variant ${variant.id} equipment type $spelling is not authored equipment" } }
     own.name(at) catch { failure => fail content.Refused { why: failure.why.clone() } }
 }
