@@ -178,3 +178,56 @@ test "shards that did not come back leave nothing behind" {
     assert walk == RelationStatusWalk { opinions: .Unavailable("relation shard worker execution failed"), tuples: .Rows(0) }
     assert baseline.rows() == 0 && baseline.token().is_none() && baseline.owner(made.diplomacy(2)) == .None
 }
+
+/// The opinions of the countries whose number leaves `rest` over when it is divided by 4.
+priv fn quarter(made: Made, mut baseline: RelationStatusBaseline, observed: Option<RelationStatusBaselineObservation>, rest: u32) -> (RelationStatusWalk, Vec<OpinionRow>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let opinions: Vec<OpinionRow> = []
+        let tuples: Vec<TupleRow> = []
+        let walk = RelationStatus.walk_with(World.GAME_STATE, mut opinions, mut tuples, [true, false], mut baseline, observed) { number => number % 4 == rest }
+        (walk, opinions)
+    }
+}
+
+test "a quarter of the countries in each hour gives the same as reading them anew" {
+    let count: u64 = 12
+    let made = Relations.new(count)
+    let opinion = RelationStatus.OPINION.offset
+    let token = (1u64, 1u64)
+    let baseline = RelationStatusBaseline.new()
+    for owner in 1..count + 1 { made.world.made.put_i32(made.status(owner, owner % count + 1) + opinion, owner.to_i32() * 5) }
+    let _ = observed_opinions(made.world.made, mut baseline, token, [])
+    let seen: u64 = 0
+    for day in 1u64..4 {
+        // All changes of the day are marked in its first hour, when most of their countries are not read yet.
+        let marks: Vec<RelationStatusBaselineMark> = []
+        for owner in 1..count + 1 {
+            for target in [(owner * day) % count + 1, (owner + day * 5) % count + 1] {
+                made.world.made.put_i32(made.status(owner, target) + opinion, if (owner + target) % 3 == 0 { 0 } else { (day * 100 + owner).to_i32() })
+                marks.push(RelationStatusBaselineMark { status: made.status(owner, target), diplomacy: made.diplomacy(owner) })
+            }
+        }
+        // On the last day another object stands for country 11, three hours before it is read.
+        if day == 3 {
+            let moved = made.world.made.alloc(0x1600)
+            made.world.made.put_table(moved, Country.VTABLE_RVA)
+            made.world.made.put_32(moved + Country.ID.offset, 11)
+            made.world.made.put_64(moved + Country.DIPLOMACY_STATUS.offset, made.diplomacy(11))
+            made.world.made.put_64(made.diplomacy(11) + engine.parts.DiplomacyStatus.COUNTRY.offset, moved)
+            let table = made.world.made.get_64(World.GAME_STATE + engine.world.GameState.COUNTRIES.offset)
+            made.world.made.put_64(table + 11 * 8, moved)
+        }
+        for hour in 0u32..4 {
+            let given = if hour == 0 { marks.clone() } else { [] }
+            let (walk, rows) = quarter(made.world.made, mut baseline, .Some(RelationStatusBaselineObservation { token, marks: .Some(given) }), hour)
+            let fresh = RelationStatusBaseline.new()
+            let (anew, expected) = quarter(made.world.made, mut fresh, .None, hour)
+            assert walk == anew && rows == expected
+            seen += rows.len()
+        }
+    }
+    let counts = baseline.counts()
+    // Each country was read once and replayed on three days, but for the one that is another object now.
+    assert counts.read_owners == count + 1 && counts.reused_owners == count * 3 - 1
+    assert counts.invalidated_owners == 1 && counts.refused_observations == 0 && seen > 0
+}
