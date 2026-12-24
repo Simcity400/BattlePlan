@@ -16,7 +16,7 @@ fn Goals.read(mut goals: Goals, known: [KnownFaction], at: collector.observe.eve
     touches.add(goals.named)
     goals.named.clear()
     withheld.reading(.FactionGoalEntries, { =>
-        goals.kept.read(known, touches, at.look, engine.country.FactionGoalStatus.STATUS.offset, { faction, mut snapshot => read_goals(faction, mut snapshot)? }, { mut snapshot => read_progress(touches, mut snapshot)? })
+        goals.kept.read(known, touches, at.look, engine.country.FactionGoalStatus.STATUS.offset, { faction, mut snapshot => try read_goals(faction, mut snapshot) }, { mut snapshot => try read_progress(touches, mut snapshot) })
     })
 }
 priv fn read_goals(faction: KnownFaction, mut snapshot: engine.country.FactionGoalStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {

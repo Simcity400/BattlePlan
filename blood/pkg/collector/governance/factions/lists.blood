@@ -21,29 +21,29 @@ fn Lists.new() -> Lists {
 /// Behind the closed gate. `variables` is the watch of whoever follows the variables of scripts (K7).
 fn Lists.read_scripted(mut lists: Lists, known: [KnownFaction], at: collector.observe.events.market.At, variables: collector.timing.Watch, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
     let stores = lists.variables.kept.touches(variables, at.is_forced)
-    withheld.reading(.FactionVariables, { => lists.variables.kept.read(known, stores, at.look, engine.country.Faction.VARIABLES.offset, { faction, mut rows => read_variables(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionVariables, { => lists.variables.read(known, stores, at.look, engine.country.Faction.VARIABLES.offset, { faction, mut rows => try read_variables(faction, mut rows) }) })
     let shared = lists.research.kept.touches(collector.observe.changes.countries.SHARED_RESEARCH, at.is_forced)
     let place = engine.politics.FactionUpgradeStatus.STATUS.offset + engine.politics.FactionUpgradeStatus.RESEARCH_SHARING.offset
-    withheld.reading(.FactionResearch, { => lists.research.kept.read(known, shared, at.look, place, { faction, mut rows => read_research(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionResearch, { => lists.research.read(known, shared, at.look, place, { faction, mut rows => try read_research(faction, mut rows) }) })
 }
 /// The same for those that our own hooks vouch for.
 fn Lists.read(mut lists: Lists, known: [KnownFaction], at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
     let rules = lists.rules.kept.touches(RULES, at.is_forced)
-    withheld.reading(.FactionRules, { => lists.rules.kept.read(known, rules, at.look, engine.politics.FactionRuleStatus.STATUS.offset, { faction, mut rows => read_rules(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionRules, { => lists.rules.read(known, rules, at.look, engine.politics.FactionRuleStatus.STATUS.offset, { faction, mut rows => try read_rules(faction, mut rows) }) })
     let programmes = lists.programmes.kept.touches(PROGRAMMES, at.is_forced)
-    withheld.reading(.FactionPrograms, { => lists.programmes.kept.read(known, programmes, at.look, engine.politics.FactionProgramStatus.STATUS.offset, { faction, mut rows => read_programmes(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionPrograms, { => lists.programmes.read(known, programmes, at.look, engine.politics.FactionProgramStatus.STATUS.offset, { faction, mut rows => try read_programmes(faction, mut rows) }) })
     let manpower = lists.manpower.kept.touches(MANPOWER, at.is_forced)
-    withheld.reading(.FactionManpower, { => lists.manpower.kept.read(known, manpower, at.look, 0, { faction, mut rows => read_manpower(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionManpower, { => lists.manpower.read(known, manpower, at.look, 0, { faction, mut rows => try read_manpower(faction, mut rows) }) })
     let unlocks = lists.unlocks.kept.touches(UNLOCKS, at.is_forced)
     unlocks.add(lists.unlocked)
     lists.unlocked.clear()
-    withheld.reading(.FactionUnlocks, { => lists.unlocks.kept.read(known, unlocks, at.look, 0, { faction, mut rows => read_unlocks(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionUnlocks, { => lists.unlocks.read(known, unlocks, at.look, 0, { faction, mut rows => try read_unlocks(faction, mut rows) }) })
     let status = engine.politics.FactionUpgradeStatus.STATUS.offset
     let upgrades = lists.minimum_upgrades.kept.touches(MINIMUM_UPGRADES, at.is_forced)
-    withheld.reading(.FactionMinimumUpgrades, { => lists.minimum_upgrades.kept.read(known, upgrades, at.look, status, { faction, mut rows => read_minimum_upgrades(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionMinimumUpgrades, { => lists.minimum_upgrades.read(known, upgrades, at.look, status, { faction, mut rows => try read_minimum_upgrades(faction, mut rows) }) })
     let doctrines = lists.doctrines.kept.touches(DOCTRINES, at.is_forced)
     let place = status + engine.politics.FactionUpgradeStatus.DOCTRINE_SHARING.offset
-    withheld.reading(.FactionDoctrine, { => lists.doctrines.kept.read(known, doctrines, at.look, place, { faction, mut rows => read_doctrines(faction, mut rows)? }, { mut _rows => false }) })
+    withheld.reading(.FactionDoctrine, { => lists.doctrines.read(known, doctrines, at.look, place, { faction, mut rows => try read_doctrines(faction, mut rows) }) })
 }
 
 fn read_rules(faction: KnownFaction, mut rows: Vec<record.tables.domains.wars.FactionRuleRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
