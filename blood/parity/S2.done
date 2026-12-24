@@ -28,16 +28,16 @@ A "thing" is one text of the language, one name or one block of conditions at on
 before at 0d2ebb5293 too (913846 things). uk in Russian is not compared: the Rust side did not answer within ten minutes an hour under Wine.
 
 THE UNITS WHOSE FOLDERS WERE CHANGED
-R7's own comparison with this tree: 145 answers of long8 and 145 of uk8, 0 differ. S1's own: two hours each of campaign (209652 blocks),
+At ebcf9e1625. R7's own comparison with this tree: 145 answers of long8 and 145 of uk8, 0 differ. S1's own: two hours each of campaign (209652 blocks),
 uk (208894) and modded (329866), 0 differ.
 
 COST: S2.toml. Fifteen rows on campaign, ours takes 0.002 to 0.65 of Rust's thread time. The first pass over every text: 0.75 s with the reading,
-Rust 2.05 s. Memory at its highest over all texts of an hour: ours 417 MB, Rust 927 MB. uk is not timed: under Wine neither side read its content in
-ten minutes.
+Rust 2.05 s. Memory at its highest over all texts of an hour: ours 417 MB, Rust 927 MB. uk is not timed: three times the ten minutes
+of a command were over before both sides had run, because reading its mods is slow under Wine.
 
 FOUND BY THE COMPARISON AND REPAIRED (the last ones)
 Twelve flags of civil war countries had a made-up original country (a number below 1 was taken for a reference); the kinds of units were remembered
-by the number of their word alone, which another start of the game gives to another word; seven rows of the cost table were above Rust's.
+by the number of their word alone, which another start of the game gives to another word; several rows of the cost table were above Rust's.
 
 A WRONG VALUE IN THE CODE IS FOUND
 38 in one program, each switched on alone, none on: 0 differ. Found in every folder (S2.toml) and in every file: 0 to 2, 4, 6 to 12, 14, 16 to 26, 28 to 37.
@@ -46,12 +46,13 @@ Missed: 5, a short way that changes no answer. Missed and not tried on the last 
 TESTS
 pkg/script/texts and pkg/record/derive at e00b621025: 104 of 104, plain, PATCHED=1, BLOOD_RT_SCRUB=1 and --guard. All of pkg/script, pkg/content/texts,
 pkg/content/military, pkg/record/derive and pkg/record/rows at ebcf9e1625: 234 of 234 in the same ways and with BLOOD_CPU=generic.
-check: no refusal, patched too. lint: 14 warnings, none about a wrong value (notes/later/S2.md).
+check: no refusal, patched too. lint at ebcf9e1625: 14 warnings, none about a wrong value (notes/later/S2.md).
 No `catch_unwind` in the Rust part but the join of its thread for deep texts, which has no counterpart: texts are filled in by a list of frames.
 
 NOT REACHED BY ANY CASE
 Raid wings with names (every recording has only refusals; tested). Battles' words (the M units bring them). A price of a policy other than 100 percent
-(tested). `Texts.effects_described` is a stub that refuses with Rust's own words for a missing describer: S3 fills it.
+(tested). `Texts.effects_described` is a stub that refuses with Rust's own words for a missing describer: S3 fills it (branch blood/S2-effects,
+which no compiler has seen).
 The Rust side reads scripted triggers whole, as in S1 (its allowed fault 18).
 
 LEFT OUT ON PURPOSE
