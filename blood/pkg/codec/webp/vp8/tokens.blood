@@ -1,0 +1,255 @@
+namespace codec.webp.vp8
+
+/// The levels of a pass as tokens (`VP8TBuffer`, `VP8RecordCoeffTokens`), and how often each kind of level came in each context.
+///
+/// A level is written by a tree. Its nodes ask: 0 is there anything more, 1 is it not zero, 2 above one, 3 above four, 4 above two,
+/// 5 is it four, 6 above ten, 7 above six, 8 above 34, 9 above 18, 10 above 66. Bits with fixed odds and the sign follow.
+pub struct Tokens {
+    pub all: Vec<i16>
+    /// Up to here they are in the counts of the odds.
+    counted: u64
+    /// For each context (24 * kind + 3 * band + context) how many levels of each class came: 0 to 4, up to 6, up to 10, up to 18, up to
+    /// 34, up to 66, more. Class 15 is the end of a block.
+    seen: [u32; 2048]
+    /// The tokens of one macroblock.
+    fresh: [i16; 8200]
+    /// Which blocks held a level, by the bits of `Block.filled`: in the macroblocks above, and in the one to the left.
+    above: Vec<u32>
+    left: u32
+}
+
+/// A macroblock makes at most 24 * 16 * 19 = 7,296 tokens, and eight are stored at a time. Indexes are cut to 8,191, so that none has to
+/// be checked.
+priv const Tokens.CUT: u64 = 8191
+priv const Tokens.END: u64 = 15
+
+/// Three times the band of each place in a block, `VP8EncBands`; one place more because it is asked for the next one.
+priv const Tokens.BANDS: [u8; 32] = [0, 3, 6, 9, 18, 12, 15, 18, 18, 18, 18, 18, 18, 18, 18, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// The tokens of the levels -10 to 10 behind the one that says that the block goes on.
+priv struct Shapes {
+    /// Without the context of the level: with places as if it were the first.
+    tokens: [[i16; 8]; 32]
+    /// All bits set where the place moves with the context.
+    moves: [[i16; 8]; 32]
+    length: [u8; 32]
+    class: [u8; 32]
+    /// The context of the level behind: 0, 1, or 2 for all above one.
+    context: [u8; 32]
+}
+
+priv const SHAPES: Shapes = shapes()
+
+priv fn shapes() -> Shapes {
+    let s = Shapes { tokens: [[0; 8]; 32], moves: [[0; 8]; 32], length: [0; 32], class: [0; 32], context: [0; 32] }
+    for i in 0u64..21 {
+        let level = i.to_i32() - 10
+        let size = level.abs()
+        s.node(i, 1, size > 0)
+        if size > 0 { s.node(i, 2, size > 1) }
+        if size > 1 { s.node(i, 3, size > 4) }
+        if size > 1 && size < 5 { s.node(i, 4, size > 2) }
+        if size > 2 && size < 5 { s.node(i, 5, size == 4) }
+        if size > 4 {
+            s.node(i, 6, false)
+            s.node(i, 7, size > 6)
+            if size < 7 { s.fixed(i, 159, size == 6) } else {
+                s.fixed(i, 165, size > 8)
+                s.fixed(i, 145, size % 2 == 0)
+            }
+        }
+        if size > 0 { s.fixed(i, 128, level < 0) }
+        s.class[i] = if size < 5 { size.to_u8() } else if size < 7 { 5 } else { 6 }
+        s.context[i] = std.num.min(size, 2).to_u8()
+    }
+    s
+}
+
+priv fn Shapes.node(mut s: Shapes, i: u64, node: u32, one: bool) {
+    let at = s.length[i].to_u64()
+    s.tokens[i][at] = token(node, one)
+    s.moves[i][at] = -1
+    s.length[i] += 1
+}
+
+priv fn Shapes.fixed(mut s: Shapes, i: u64, odds: u32, one: bool) {
+    s.tokens[i][s.length[i].to_u64()] = token(Weights.FIXED + odds, one)
+    s.length[i] += 1
+}
+
+pub fn Tokens.new() -> Tokens { Tokens { all: [], counted: 0, seen: [0; 2048], fresh: [0; 8200], above: [], left: 0 } }
+
+/// Begins a pass over a picture of `across` macroblocks in a row.
+pub fn Tokens.begin(mut t: Tokens, across: u64) {
+    t.all.clear()
+    t.counted = 0
+    t.above.clear()
+    for _ in 0..across { t.above.push(0) }
+}
+
+/// Adds macroblock `x` of a row, `RecordTokens`. The rows come from the top down, and each from the left.
+@overflow(wrap)
+pub fn Tokens.add(mut t: Tokens, x: u64, block: Block) {
+    if x == 0 { t.left = 0 }
+    let above = t.above[x]
+    let filled = block.filled
+    // For each block whether the one above it and the one to its left hold something, all at once.
+    let up = ((filled << 4) & 0xfff0) | ((filled << 2) & 0xcc_0000) | ((above >> 12) & 15) | ((above >> 2) & 0x33_0000)
+    let back = ((filled << 1) & 0xaa_eeee) | ((t.left >> 3) & 0x1111) | ((t.left >> 1) & 0x55_0000)
+    let first = 1u32 << 24
+    let at: u64 = 0
+    if !block.by_fours { at = add_blocks(block.first, 1, above >> 24, t.left >> 24, mut t.fresh, 0, mut t.seen) }
+    at = add_blocks(block.luma, if block.by_fours { 3 } else { 0 }, up, back, mut t.fresh, at, mut t.seen)
+    at = add_blocks(block.chroma, 2, up >> 16, back >> 16, mut t.fresh, at, mut t.seen)
+    // A macroblock that goes by fours has no first coefficients of its own and hands on what it was told.
+    t.above[x] = if block.by_fours { (filled & (first - 1)) | (above & first) } else { filled }
+    t.left = if block.by_fours { (filled & (first - 1)) | (t.left & first) } else { filled }
+    append(mut t.all, t.fresh, at)
+}
+
+/// Adds the first `count` of the new tokens to a list.
+fn append(mut list: Vec<i16>, fresh: [i16], count: u64) {
+    let had = list.len()
+    list.items.reserve(count)
+    list.items.copy_from_slice(had, fresh, 0, count)
+}
+
+/// The tokens of the blocks of one kind, sixteen levels each, written to `out` from `at` on. The bits of `up` and `back` say, from the
+/// lowest on, whether the block above and the one to the left hold a level. Answers where the tokens end.
+@inline(never) @overflow(wrap)
+priv fn add_blocks(blocks: [i16], kind: u64, up: u32, back: u32, mut out: [i16; 8200], at: u64, mut seen: [u32; 2048]) -> u64 {
+    let to = at
+    let zero = std.simd.i16x8.splat(0)
+    let first: u64 = if kind == 0 { 1 } else { 0 }
+    let levels: [i16; 16] = [0; 16]
+    for i in 0..blocks.len() / 16 {
+        let a = std.simd.i16x8.load_slice(blocks, 16 * i)
+        let b = std.simd.i16x8.load_slice(blocks, 16 * i + 8)
+        let filled = ((a == zero).bitmask() | ((b == zero).bitmask() << 8)) ^ 0xffff
+        // How many places the block has up to its last level.
+        let length = (32 - filled.leading_zeros()).to_u64()
+        let slot = 24 * kind + 3 * first + (((up >> i.to_u32()) & 1) + ((back >> i.to_u32()) & 1)).to_u64()
+        // Behind a zero it goes without saying that the block goes on: that token is then written over.
+        let says: u64 = 1
+        std.simd.i16x8.store_slice(a, mut levels, 0)
+        std.simd.i16x8.store_slice(b, mut levels, 8)
+        for n in first..length {
+            let level = levels[n & 15]
+            let node_0 = (22 * slot).to_i16()
+            out[to & Tokens.CUT] = node_0 + 1
+            to += says
+            let shape = (level.to_i32() + 10).to_u32().to_u64()
+            let class: u64 = 0
+            let context: u64 = 2
+            if shape <= 20 {
+                let tokens = std.simd.i16x8.load_slice(SHAPES.tokens[shape & 31], 0) + (std.simd.i16x8.load_slice(SHAPES.moves[shape & 31], 0) & std.simd.i16x8.splat(node_0))
+                std.simd.i16x8.store_slice(tokens, mut out, to & Tokens.CUT)
+                to += SHAPES.length[shape & 31].to_u64()
+                class = SHAPES.class[shape & 31].to_u64()
+                context = SHAPES.context[shape & 31].to_u64()
+            } else {
+                let size = level.to_i32().unsigned_abs()
+                class = if size < 19 { 7 } else if size < 35 { 8 } else if size < 67 { 9 } else { 10 }
+                to = add_large(level, class - 7, node_0, mut out, to)
+            }
+            seen[(16 * slot + class) & 2047] += 1
+            says = (context + 1) >> 1
+            slot = 24 * kind + Tokens.BANDS[(n + 1) & 31].to_u64() + context
+        }
+        if length < 16 {
+            out[to & Tokens.CUT] = (22 * slot).to_i16()
+            to += 1
+            seen[(16 * slot + Tokens.END) & 2047] += 1
+        }
+    }
+    to
+}
+
+/// The odds of the bits that say how far a level lies above the least of its class, `VP8Cat3` to `VP8Cat6`.
+priv const Tokens.ABOVE: [[u8; 11]; 4] = [
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0], [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0], [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0]
+    [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+]
+
+/// A level above ten or below minus ten: the first (0) to last (3) class of those.
+@inline(never) @overflow(wrap)
+priv fn add_large(level: i16, class: u64, node_0: i16, mut out: [i16; 8200], at: u64) -> u64 {
+    let to = at
+    for node in [1i16, 2, 3, 6] { put(node_0 + 2 * node, true, mut out, mut to) }
+    put(node_0 + 2 * 8, class >= 2, mut out, mut to)
+    put(node_0 + (if class < 2 { 2 * 9 } else { 2 * 10 }), class % 2 != 0, mut out, mut to)
+    let rest = level.to_i32().unsigned_abs() - 3 - (8u32 << class.to_u32())
+    let bits: u64 = if class == 3 { 11 } else { 3 + class }
+    for i in 0..bits {
+        put(token(Weights.FIXED + Tokens.ABOVE[class & 3][i].to_u32(), false), ((rest >> (bits - 1 - i).to_u32()) & 1) != 0, mut out, mut to)
+    }
+    put(token(Weights.FIXED + 128, false), level < 0, mut out, mut to)
+    to
+}
+
+@inline(always) @overflow(wrap)
+priv fn put(zero: i16, one: bool, mut out: [i16; 8200], mut to: u64) {
+    out[to & Tokens.CUT] = if one { zero + 1 } else { zero }
+    to += 1
+}
+
+/// Brings the counts of the odds up to date. Counting by class and adding up here gives what `VP8RecordStats` gives bit by bit, except
+/// where a count is halved: that one place is then counted through token by token. So this is called once a row and not only when the
+/// odds are wanted.
+@overflow(wrap)
+pub fn Tokens.count(mut t: Tokens, mut odds: Odds) {
+    for slot in 0u64..96 {
+        let s: [u32; 16] = [0; 16]
+        let any: u32 = 0
+        for class in 0u64..16 {
+            s[class] = t.seen[16 * slot + class]
+            any |= s[class]
+            t.seen[16 * slot + class] = 0
+        }
+        if any == 0 { continue }
+        let above_10 = s[7] + s[8] + s[9] + s[10]
+        let above_4 = s[5] + s[6] + above_10
+        let above_2 = s[3] + s[4]
+        let above_1 = s[2] + above_2 + above_4
+        let above_0 = s[1] + above_1
+        let levels = s[0] + above_0
+        // Context 0 comes from a zero, behind which nobody asks whether the block goes on; but a block may also begin in it.
+        let asked = slot % 3 != 0 || slot == 3 || (slot % 24 == 0 && slot != 0)
+        // The library counts node 10 into node 9, and node 10 keeps its usual odds.
+        let all: [u32; 10] = [if asked { levels + s[Tokens.END] } else { 0 }, levels, above_0, above_1, s[2] + above_2, above_2, above_4, s[5] + s[6], above_10, above_10]
+        let ones: [u32; 10] = [if asked { levels } else { 0 }, above_0, above_1, above_4, above_2, s[4], above_10, s[6], s[9] + s[10], s[8] + s[10]]
+        for node in 0u64..10 {
+            let place = 11 * slot + node
+            let before = odds.counts[place]
+            odds.counts[place] = if (before >> 16) + all[node] < 0xffff { before + (all[node] << 16) + ones[node] } else {
+                counted_through(t.all[t.counted..], place, before)
+            }
+        }
+    }
+    t.counted = t.all.len()
+}
+
+@cold @overflow(wrap)
+priv fn counted_through(tokens: [i16], place: u64, before: u32) -> u32 {
+    let other = if place % 11 == 9 { place + 1 } else { place }
+    let count = before
+    for token in tokens {
+        let at = token.to_u64() >> 1
+        if at == place || at == other { count = counted(count, token.to_u32() & 1) }
+    }
+    count
+}
+
+/// What all tokens cost with these weights, in 256ths of a bit, `VP8EstimateTokenSize`.
+@overflow(wrap)
+pub fn Tokens.cost(t: Tokens, weights: Weights) -> u64 {
+    let costs: [u16; 4096] = [0; 4096]
+    for place in 0u64..2048 {
+        let odds = (weights.pairs[2 * place] & 255).to_u64()
+        costs[2 * place] = Odds.COST[odds]
+        costs[2 * place + 1] = Odds.COST[255 - odds]
+    }
+    let sum: u64 = 0
+    for token in t.all { sum += costs[token.to_u64() & 4095].to_u64() }
+    sum
+}

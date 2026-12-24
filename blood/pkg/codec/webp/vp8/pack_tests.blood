@@ -1,0 +1,126 @@
+namespace codec.webp.vp8
+
+/// Says what a test wants and writes down what it is asked.
+struct Script {
+    /// The blocks of a pass; where they end, the last one goes on.
+    blocks: Vec<Block>
+    /// What the modes of a macroblock cost while its limit is above `narrow`.
+    costly: u32
+    narrow: u32
+    at: u64
+    limits: Vec<u32>
+    kept: Vec<bool>
+    /// For each time new odds came, the macroblock before which they did and whether costs had to follow.
+    refreshed: Vec<(u64, bool)>
+}
+
+priv fn Script.new(move blocks: Vec<Block>) -> Script { Script { blocks: move blocks, costly: 0, narrow: 0, at: 0, limits: [], kept: [], refreshed: [] } }
+
+impl Decider for Script {
+    fn settings(d: Script, quality: f32, filter_strength: u32) -> Settings { Settings.at(52, filter_strength) }
+    fn begin(mut d: Script, planes: codec.webp.Planes, settings: Settings, keep: bool) {
+        d.at = 0
+        d.kept.push(keep)
+    }
+    fn reprice(mut d: Script, probabilities: [u8; 1056], costs_too: bool) { d.refreshed.push((d.at, costs_too)) }
+    fn next(mut d: Script, planes: codec.webp.Planes, most_mode_bits: u32, mut block: Block) -> bool {
+        if d.at == 0 { d.limits.push(most_mode_bits) }
+        block = d.blocks[std.num.min(d.at, d.blocks.len() - 1)].clone()
+        if most_mode_bits > d.narrow { block.mode_bits += d.costly }
+        d.at += 1
+        false
+    }
+    fn sharpest(d: Script) -> u32 { 0 }
+}
+
+priv fn sized(width: u64, height: u64) -> codec.webp.Planes {
+    let planes = codec.webp.Planes.new()
+    planes.width = width
+    planes.height = height
+    planes
+}
+
+test "two macroblocks give the bytes of libwebp" {
+    let first = Block.new()
+    first.chroma_mode = 2
+    first.filled = 0x1ff_0000
+    first.first[0] = 21
+    first.first[1] = 1
+    first.first[2] = 1
+    let second = Block.new()
+    second.luma_modes[0] = 1
+    second.filled = 0x1f8_0000
+    second.first[0] = -2
+    second.first[1] = 1
+    for i in 0u64..8 {
+        first.chroma[16 * i] = [-1i16, -2, -1, -1, -2, -3, -2, -2][i]
+        second.chroma[16 * i] = if i < 3 { 0 } else { -1 }
+    }
+    let script = Script.new([move first, move second])
+    let desk = Desk.new()
+    let level = desk.pack(sized(30, 14), Wish { quality: 30.0f32, frame_bytes: .None, filter_strength: 60, keep: false }, mut script)?
+    assert level == 16
+    assert desk.coder.written() == [
+        112u8, 1, 0, 157, 1, 42, 30, 0, 14, 0, 4, 0, 104, 37, 164, 2, 176, 1, 134, 160, 0, 254, 228, 193, 98, 72, 127, 55, 123, 74, 185, 245, 7, 192, 0
+    ]
+}
+
+test "new odds come before macroblock 96 and then every 97, and once for each pass" {
+    let state: u64 = 9
+    let script = Script.new([wild_block(mut state)])
+    let desk = Desk.new()
+    let _ = desk.pack(sized(320, 320), Wish { quality: 75.0f32, frame_bytes: .Some(0), filter_strength: 0, keep: true }, mut script)?
+    let pass: Vec<(u64, bool)> = [(0, false), (96, true), (193, true), (290, true), (387, true)]
+    assert script.refreshed.len() == 6 * 5 && script.refreshed[0] == (0, true)
+    for i in 1u64..30 { assert script.refreshed[i] == pass[i % 5] }
+    // Without a size six passes keep the quality, and only what the last one leaves is of use.
+    assert script.kept == [false, false, false, false, false, true]
+}
+
+/// A picture like the one before, on memory that is there already.
+@budget(max_heap_allocs: 0)
+priv fn pack_again(mut desk: Desk, planes: codec.webp.Planes, mut script: Script) -> bool {
+    (try desk.pack(planes, Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }, mut script)).is_ok()
+}
+
+test "a second picture asks for no memory" {
+    let state: u64 = 4
+    let script = Script.new([wild_block(mut state)])
+    let desk = Desk.new()
+    let planes = sized(200, 200)
+    let _ = desk.pack(planes, Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }, mut script)?
+    script.limits.reserve(100)
+    script.kept.reserve(100)
+    script.refreshed.reserve(100)
+    assert pack_again(mut desk, planes, mut script)
+}
+
+test "modes that don't fit make the picture start over with half as much for each macroblock" {
+    let script = Script.new([Block.new()])
+    script.costly = 1 << 30
+    script.narrow = 20_000
+    let desk = Desk.new()
+    let _ = desk.pack(sized(16, 16), Wish { quality: 75.0f32, frame_bytes: .None, filter_strength: 60, keep: true }, mut script)?
+    assert script.limits == [65_536u32, 32_768, 16_384] && script.kept == [true, true, true]
+}
+
+test "the search goes ten steps first, then along the line through the last two sizes" {
+    let s = Search.new(75.0f32, .Some(1000))
+    s.found = 2000.0
+    s.next()
+    assert s.quality == 65.0f32
+    s.found = 1500.0
+    s.next()
+    assert s.quality == 55.0f32 && !s.is_near()
+    // At most thirty at once, and never beyond the scale.
+    s.found = 1499.0
+    s.next()
+    assert s.quality == 25.0f32
+    s.found = 1499.0
+    s.next()
+    assert s.quality == 25.0f32 && s.is_near()
+    let t = Search.new(98.0f32, .Some(1000))
+    t.found = 10.0
+    t.next()
+    assert t.quality == 100.0f32
+}
