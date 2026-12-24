@@ -18,14 +18,14 @@ SHARE = {".gui": 5, ".gfx": 1}
 RARE = {
     b"scrollbartype": [b"useRangeLimit = yes rangeLimitMin = 20 rangeLimitMax = 60 rangeLimitMinIcon = NAME rangeLimitMaxIcon = NAME", b"slider_pos_shift = { x = 3 y = -2 }", b"useRangeLimit = yes rangeLimitMax = 1"],
     b"gridboxtype": [b"padding = { left = 5 top = -3 right = 4 bottom = 2 }", b"padding = { left = -8 top = 6 right = 0 bottom = -9 }", b"orientation = center", b"orientation = center_down", b"orientation = lower_right"],
-    b"icontype": [b"center_on_anchor = yes"], b"instanttextboxtype": [b"ignore_special_chars = yes"], b"editboxtype": [b"is_multiline = yes"],
-    b"containerwindowtype": [b"fade_type = linear fade_time = 700 fade_delay = 300", b"show_animation_type = smoothstep show_animation_time = 500 hide_animation_time = 300", b"horizontal_scroll_step = 30", b"margin = { top = 7 left = 3 bottom = -4 right = 12 }"],
+    b"icontype": [b"center_on_anchor = yes"], b"instanttextboxtype": [b"ignore_special_chars = yes", b"borderSize = { x = 4 y = 6 }"], b"editboxtype": [b"is_multiline = yes"],
+    b"containerwindowtype": [b"fade_type = linear fade_time = 700 fade_delay = 300", b"show_animation_type = smoothstep show_animation_time = 500 hide_animation_time = 300", b"horizontal_scroll_step = 30", b"margin = { top = 7 left = 3 bottom = -4 right = 12 }", b"scale = 0.7", b"scale = 1.4"],
     b"listboxtype": [b"step = 7", b"offset = { x = 4 y = 9 }"], b"smoothlistboxtype": [b"step = 7", b"horizontal = 1"], b"dropdownboxtype": [b"hideHeaderOnExpand = yes", b"show_animation_time = 200"],
 }
 
 
 def pairs(text):
-    """Every `key = value` of one word: the innermost block's name, the key, and where the value and the pair lie."""
+    """Every `key = value` of one word: the innermost block's name, the key, where the value and the pair lie, and the block around the block."""
     tokens = [m for m in TOKEN.finditer(text) if not m.group().startswith(b"#")]
     around, at = [], 0
     while at < len(tokens):
@@ -37,10 +37,10 @@ def pairs(text):
         elif at + 2 < len(tokens) and tokens[at + 1].group() == b"=":
             if tokens[at + 2].group() == b"{":
                 around.append(word.lower())
-                yield around[-1], None, tokens[at + 2].end(), tokens[at + 2].end(), 0
+                yield around[-1], None, tokens[at + 2].end(), tokens[at + 2].end(), 0, b""
                 at += 3
             else:
-                yield around[-1] if around else b"", word.lower(), tokens[at + 2].start(), tokens[at + 2].end(), tokens[at].start()
+                yield around[-1] if around else b"", word.lower(), tokens[at + 2].start(), tokens[at + 2].end(), tokens[at].start(), around[-2] if len(around) > 1 else b""
                 at += 3
         else:
             if word == b"{":
@@ -83,7 +83,7 @@ def main():
     seen, of_block = defaultdict(set), defaultdict(set)
     texts = {path: path.read_bytes() for path in files}
     for path, text in texts.items():
-        for block, key, start, end, _ in pairs(text):
+        for block, key, start, end, *_ in pairs(text):
             # What stands for a value of its own file means nothing in another one.
             if key is not None and not text[start:end].startswith(b"@"):
                 seen[path.suffix, key].add(text[start:end])
@@ -95,9 +95,14 @@ def main():
     changes = 0
     for path, text in texts.items():
         edits = []
+        siblings = [(end, text[start:end]) for _, key, start, end, _, outer in pairs(text) if key == b"name" and outer == b"windowtype"]
         # Without these two windows the app shows no map; an outer element of their name would take their place.
-        names = [text[start:end] for _, key, start, end, _ in pairs(text) if key == b"name" and text[start:end].strip(b'"') not in (b"unit_counter_navy", b"naval_combat_mapicon")]
-        for block, key, start, end, pair in pairs(text):
+        names = [text[start:end] for _, key, start, end, *_ in pairs(text) if key == b"name" and text[start:end].strip(b'"') not in (b"unit_counter_navy", b"naval_combat_mapicon")]
+        for block, key, start, end, pair, outer in pairs(text):
+            if key == b"name" and outer == b"windowtype" and block != b"windowtype" and chance.randrange(6) == 0:
+                # An old window finds its elements by their names, and the last of a name counts for all.
+                edits.append((start, end, chance.choice([name for at, name in siblings if abs(at - end) < 1500])))
+                continue
             if key is None and block in RARE and chance.randrange(8) == 0:
                 own = chance.choice(RARE[block])
                 if not {word.lower() for word in re.findall(rb"(\w+) =", own)} & keys(text, start):

@@ -22,7 +22,7 @@ WRONG = [
     ("window.blood", "|| !(last || found is .None) { continue }", "|| last { continue }"),
     ("sight.blood", "else if holds(boxes, element.known) { 3 } else { 1 }", "else if holds(boxes, element.known) { 1 } else { 1 }"),
     ("walk.blood", "else if form.frame > 0 { form.frame } else { -1 }", "else if form.frame > 1 { form.frame } else { -1 }"),
-    ("texts.blood", "[std.num.max(across, width), walk.laid.tall() + box_.border[1] * 2]", "[std.num.max(across, width), walk.laid.tall() + box_.border[1]]"),
+    ("texts.blood", "let across = walk.laid.widest() + box_.border[0] * 2", "let across = walk.laid.widest() + box_.border[0]"),
     ("letters.blood", "pen.trail = advance", "pen.trail = 0"),
     ("bars.blood", "plain.limits = [range.low, range.high]", "plain.limits = [range.low, range.low]"),
     ("lists.blood", "page = std.num.max(fit, 1)", "page = std.num.max(fit, 2)"),
@@ -33,7 +33,7 @@ WRONG = [
     ("pointer.blood", "sound: if after.down { .Down } else { .Over }", "sound: if after.down { .Over } else { .Over }"),
     ("interface.blood", "if element.kind is .TextSprite { let _", "if element.kind is .Window { let _"),
     ("assets.blood", 'assets.add_sprite(b"cursor")', 'assets.add_sprite(b"cursors")'),
-    ("pictures.blood", ".MaskedShield { .. } => own.texture", ".MaskedShield { .. } => own.extent()"),
+    ("pictures.blood", ".CircularProgress { size, .. } => [size, size]", ".CircularProgress { size, .. } => [size, 0]"),
 ]
 
 
@@ -60,9 +60,9 @@ fn broken(which: u8) -> bool {{ SWITCH.byte(std.u64.black_box({len(MARK)})).blac
 PLACES = {
     "a": ("own[3] + shift[1]", "own[3] + shift[0]"), "b": ("- relative[1].to_f32()", "+ relative[1].to_f32()"), "c": ("origin[0] + truncated", "origin[0] - truncated"),
     "d": ("std.num.min(first[axis], first[axis] + low[axis])", "std.num.min(first[axis], low[axis])"), "e": ("!(last || found is .None)", "last"), "f": ("{ 3 }", "{ 1 }"),
-    "g": ("form.frame > 0", "form.frame > 1"), "h": ("box_.border[1] * 2", "box_.border[1]"), "i": ("advance", "0"), "j": ("range.high", "range.low"), "k": ("1)", "2)"),
+    "g": ("form.frame > 0", "form.frame > 1"), "h": ("box_.border[0] * 2", "box_.border[0]"), "i": ("advance", "0"), "j": ("range.high", "range.low"), "k": ("1)", "2)"),
     "l": ("data = other", "data = std.num.min(data, other)"), "m": ("1.0f32", "1.01f32"), "n": ("container.fade_delay", "container.fade_delay + 1"), "o": ("{ at + 1 }", "{ at }"), "p": (".Down }", ".Over }"),
-    "q": ("element.kind is .TextSprite", "element.kind is .Window"), "r": ('b"cursor"', 'b"cursors"'), "s": ("own.texture", "own.extent()"),
+    "q": ("element.kind is .TextSprite", "element.kind is .Window"), "r": ('b"cursor"', 'b"cursors"'), "s": ("[size, size]", "[size, 0]"),
 }
 
 
