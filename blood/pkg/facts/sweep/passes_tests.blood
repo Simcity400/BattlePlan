@@ -1,0 +1,35 @@
+/// `sweep` itself, on a made-up recording: which hours it passes.
+namespace facts.sweep
+
+/// Asks for every hour that `every` divides, and reads a column that the recording does not have.
+priv struct Asker { every: i32, hours: Vec<i32>, first: Vec<bool>, through: i32 }
+impl Sweep for Asker {
+    fn reads(sweep: Asker) -> Vec<facts.kit.Field> { let _ = sweep.every; [NUMBER] }
+    fn hour(mut sweep: Asker, mut past: Past) {
+        sweep.hours.push(past.hour)
+        sweep.first.push(past.whole)
+        assert !past.at(facts.kit.PRODUCTION_LINES).complete()
+    }
+    fn wake(sweep: Asker) -> i32 { (sweep.hours[sweep.hours.len() - 1] / sweep.every + 1) * sweep.every }
+    fn remembers(sweep: Asker) -> i32 { let _ = sweep.every; std.i32.MAX }
+    fn end(mut sweep: Asker, through: i32) { sweep.through = through }
+}
+
+test "a sweep passes the first and the last hour of a run and those that some sweep asks for" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open("made.battleplan", mut unpacker)?
+        defer recording.close()
+        let directory: view record.file.RunDirectory = recording.runs[0].directory
+        assert directory.first == 0 && directory.through == 59
+        let sweeps: Vec<Asker> = [Asker { every: 25, hours: [], first: [], through: 0 }, Asker { every: 40, hours: [], first: [], through: 0 }]
+        sweep(recording, recording.runs[0], mut sweeps, mut unpacker)?
+        for one in sweeps {
+            assert one.hours == [0, 25, 40, 50, 59] && one.through == 59
+            assert one.first == [true, false, false, false, false]
+        }
+    }
+}
