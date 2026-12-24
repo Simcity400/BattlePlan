@@ -111,10 +111,7 @@ priv fn aims_of(text: [u8]) -> Vec<Vec<u64>> {
         }
         if number is .Some(word) { words.push(word) }
         number = .None
-        if letter == 0x0a {
-            all.push(words.clone())
-            words.clear()
-        }
+        if letter == 0x0a { all.push(std.mem.take(mut words)) }
     }
     all
 }
