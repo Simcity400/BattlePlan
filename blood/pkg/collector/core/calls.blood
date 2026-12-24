@@ -51,9 +51,23 @@ pub fn Call.report(mut call: Call, fields: [u64; 6]) {
     call.has_event = 1
 }
 
+/// Tells an event at once, for a callback that has several, or whose event belongs before those of the calls inside the game's function:
+/// what `report` answers is told once that function is over. The hook is `call.hook`. If the callback traps later on, the event stands
+/// and the recording ends.
+pub fn tell_event(hook: u32, fields: [u64; 6]) needs { Words } {
+    let event = Event { number: 0, hook, thread: 0, fields, world: 0 }
+    Words.event(mut event)
+}
+
 /// A register of the game at the place of a hook, in the order the bridge of a tap stores them.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum Register { R15, R14, R13, R12, R11, R10, R9, R8, Rdi, Rsi, Rbp, Rbx, Rdx, Rcx, Rax, Flags }
+
+/// What the game had in a register when it came to a hook of the kind CALL_SEEN, whose arguments don't say all. Only in `before`, and only
+/// one of those that a function gives back as they were: R15 to R12, RDI, RSI, RBP and RBX.
+pub fn seen_register(register: Register) -> u64 needs { Words } { Words.passed(std.arena.Ordinal.index(register).to_u32()) }
+/// The stack pointer there: at the way back of the call.
+pub fn seen_stack() -> u64 needs { Words } { Words.passed(16) }
 
 /// What a TAP, a COUNTED or a PUSH_FRAME line sees: a place the game passes, with all its registers. Nobody tells us when
 /// the function is over. `call.arguments` are RCX, RDX, R8 and R9.
@@ -86,6 +100,8 @@ bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing
 /// The words for a failure that a callback is about to answer false for.
 pub shareable extern service Words {
     priv fn explain(cause: u32, text: [u8]) = "core_explain"
+    priv fn event(mut event: Event) = "core_event"
+    priv fn passed(register: u32) -> u64 = "core_passed"
 }
 pub fn refuse(why: str) -> bool needs { Words } {
     Words.explain(STILL_RUNNING, std.bytes.of_str(why))

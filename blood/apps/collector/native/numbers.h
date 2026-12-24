@@ -7,6 +7,7 @@ enum {
 #endif
 #define HOOK NUMBERED
 #define CALL NUMBERED
+#define CALL_SEEN NUMBERED
 #define INDIRECT NUMBERED
 #define COUNTED NUMBERED
 #define COUNTED_CALL NUMBERED
