@@ -1,6 +1,8 @@
 /// What a modifier's number means in a recording, and what the game makes of its raw value.
 namespace record.derive.modifiers
 
+const FEATURE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered([record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }])
+
 /// How a raw value counts.
 @derive(Copy, Eq)
 pub enum Effective { Zero, Clamped, Stored }
@@ -23,6 +25,7 @@ pub struct Registry {
 
 /// Needs `READS`.
 pub fn Registry.read(frame: record.derive.Frame) -> Registry fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
     frame.check_complete(.LexicalTokens)?
     let features: Result<Vec<record.tables.domains.presentation.SimulationFeatureRow>, record.Invalid> = try frame.complete()
@@ -69,8 +72,9 @@ pub fn effective(definition: record.tables.domains.politics.ModifierDefinitionRo
     }
     game.values.modifiers.Operands { flags: definition.flags, selector: definition.feature_selector, eligibility_flags: flags }.effective(value)
 }
-/// The DLCs of the campaign, where the hour has them in one row.
+/// The DLCs of the campaign, where the hour has them in one row and somebody read them.
 pub fn features_of(frame: record.derive.Frame) -> Option<u32> {
+    if (try frame.check_reads(FEATURE_NEEDS)).is_err() { return .None }
     let row: Option<record.tables.domains.presentation.SimulationFeatureRow> = (try frame.single<record.tables.domains.presentation.SimulationFeatureRow>()).ok() ?? .None
     if row is .Some(held) { .Some(held.dlc_mask) } else { .None }
 }

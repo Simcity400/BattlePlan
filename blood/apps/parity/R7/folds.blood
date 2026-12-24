@@ -23,11 +23,11 @@ fn tell_folds(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading,
             let (frame, _) = record.derive.read_frame(recording, kept, record.derive.engaged.READS, record.file.RunHour { run: at.run, hour })
             let name = "${at.run} ${at.hour}+$step"
             if step % 13 == 11 {
-                fold.advance(hour, .None, false, false)
+                fold.advance(hour, .None, false, false) catch { refused => fail Failed { message: refused.why.clone() } }
             } else if step % 19 == 17 {
                 fold.advance_steady(hour)
             } else {
-                fold.advance(hour, .Some(frame), step % 17 == 9, step % 23 == 14)
+                fold.advance(hour, .Some(frame), step % 17 == 9, step % 23 == 14) catch { refused => fail Failed { message: refused.why.clone() } }
             }
             if tell.wants("marks") { tell.topic(name, "marks", marks_told(fold)) }
             if step == 0 {

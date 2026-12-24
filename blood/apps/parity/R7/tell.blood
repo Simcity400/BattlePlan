@@ -1,7 +1,8 @@
 /// What both programs print: for each hour and topic the number of lines and a digest of them, or the lines themselves.
 namespace parity_r7
 
-struct Tell { out: std.bytes.Bytes, only: Option<Vec<str>>, full: bool }
+/// `now`: the topics that may be asked at this moment, all of them when it is empty.
+struct Tell { out: std.bytes.Bytes, only: Option<Vec<str>>, now: Vec<str>, full: bool }
 
 @overflow(wrap)
 fn digest(text: [u8]) -> u64 {
@@ -13,9 +14,9 @@ fn digest(text: [u8]) -> u64 {
 fn Tell.new(options: Vec<str>) -> Tell {
     let only: Option<Vec<str>> = .None
     if word_behind(options, "--only") is .Some(names) { only = .Some(names.split(",")) }
-    Tell { out: std.bytes.Bytes.new(), only, full: options.contains("--full") }
+    Tell { out: std.bytes.Bytes.new(), only, now: [], full: options.contains("--full") }
 }
-fn Tell.wants(tell: Tell, name: str) -> bool { if tell.only is .Some(names) { names.contains(name) } else { true } }
+fn Tell.wants(tell: Tell, name: str) -> bool { (tell.now.is_empty() || tell.now.contains(name)) && if tell.only is .Some(names) { names.contains(name) } else { true } }
 fn Tell.topic(mut tell: Tell, at: str, name: str, lines: Lines) {
     tell.out.push_str("$at $name ${lines.count} ${hex64(digest(lines.text.view_of()))}\n")
     if tell.full { tell.out.push_bytes(lines.text.view_of()) }

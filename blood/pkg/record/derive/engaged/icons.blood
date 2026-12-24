@@ -52,7 +52,10 @@ pub fn engaged_seen(engaged: Engaged) -> Option<bool> {
     }
 }
 /// `mark` tells whether the viewer is told of a battle.
-pub fn icon_hour(kind: CombatKind, frame: record.derive.Frame, mark: u64 -> Engaged) -> IconHour fails { record.Invalid } { if kind == .Land { land_icons(frame, mark)? } else { naval_icons(frame, mark)? } }
+pub fn icon_hour(kind: CombatKind, frame: record.derive.Frame, mark: u64 -> Engaged) -> IconHour fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    if kind == .Land { land_icons(frame, mark)? } else { naval_icons(frame, mark)? }
+}
 priv fn land_icons(frame: record.derive.Frame, mark: u64 -> Engaged) -> IconHour fails { record.Invalid } {
     let combats: record.derive.Available<record.tables.domains.land.LandCombatRow> = frame.available()?
     let hour = IconHour { combats: [], complete: combats.complete }

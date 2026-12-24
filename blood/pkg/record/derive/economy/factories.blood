@@ -9,8 +9,9 @@ pub const FACTORY_DAMAGED: u64 = 4
 pub const FACTORY_TO_OVERLORD: u64 = 8
 pub const FACTORY_TO_OTHERS: u64 = 10
 pub const FACTORY_CONSUMERS: [u64; 5] = [35, 39, 36, 37, 38]
-/// The columns that `factory_count` asks for.
+/// The columns that `factory_count` asks for, by number and by name.
 pub const FACTORY_READS: [u64; 17] = [1, 4, 8, 10, 12, 15, 19, 21, 23, 26, 30, 32, 35, 39, 36, 37, 38]
+pub const FACTORY_COLUMNS: record.derive.Reads = record.derive.Reads { table: .CountryFactories, columns: "military_total_raw military_damaged_raw military_to_overlord military_to_others naval_total_raw naval_damaged_raw naval_to_overlord naval_to_others civilian_total_raw civilian_damaged_raw civilian_to_overlord civilian_to_others consumer_goods contract_payments special_projects license_imports trade_imports" }
 
 priv fn shown(raw: i64) -> Option<i64> {
     let whole = raw / 100_000

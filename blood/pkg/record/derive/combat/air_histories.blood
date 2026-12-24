@@ -1,6 +1,8 @@
 /// Sums over the days that the game keeps of the air war over sea regions.
 namespace record.derive.combat
 
+/// The columns of the rows that this file is handed.
+pub const HISTORY_READS: record.derive.Reads = record.derive.Reads { table: .AirNavalPatrolHistories, columns: "enemy_ships_sunk_raw our_fighters_lost_raw scenario_channels window" }
 const LIMIT: i64 = game.values.native.air_history.WINDOW_SUM_LIMIT
 /// Adds as the game does, held within the range of its numbers after every step.
 fn window_add(sum: i64, value: i64) -> i64 { std.num.clamp(sum.wrapping_add(value), -LIMIT, LIMIT) }

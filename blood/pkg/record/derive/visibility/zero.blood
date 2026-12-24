@@ -1,5 +1,13 @@
-/// The answers of `forward_zero_shared` and `reverse_zero_shared` for all countries at once.
+/// The answers of `Shared.forward` and `Shared.reverse` for all countries at once.
 namespace record.derive.visibility
+
+/// What this file looks at besides the links of countries.
+pub const ZERO_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "zero_war zero_subject forward_visibility" }
+]
+const ZERO_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(ZERO_READS)
 
 pub struct ZeroVisibility {
     forward: Result<std.BTreeMap<u32, Result<bool, record.Invalid>>, record.Invalid>
@@ -12,12 +20,13 @@ pub fn ZeroVisibility.unavailable(why: str) -> ZeroVisibility {
     ZeroVisibility { forward: .Err(record.Invalid { why: why.clone() }), reverse: .Err(record.Invalid { why: why.clone() }), reverse_sample_hour: .None }
 }
 
-/// Needs `SHARED_READS`.
-pub fn ZeroVisibility.read(frame: record.derive.Frame, links: record.derive.Links) -> ZeroVisibility {
+/// Needs `ZERO_READS`.
+pub fn ZeroVisibility.read(frame: record.derive.Frame, links: record.derive.Links) -> ZeroVisibility fails { record.Invalid } {
+    frame.check_reads(ZERO_NEEDS)?
     let factions = try factions_by_slot(frame, links)
     let row = try reserved(frame)
     let faction: Result<u64, record.Invalid> = match row {
-        .Ok(held) => try reserved_faction(held)
+        .Ok(held) => try faction_told(held)
         .Err(record.Invalid { why }) => .Err(record.Invalid { why: why.clone() })
     }
     let zero = ZeroVisibility { forward: try forward_by_slot(frame, links, factions, faction), reverse: .Ok([]), reverse_sample_hour: .None }
@@ -100,7 +109,7 @@ priv fn shares_faction(factions: Result<std.BTreeMap<u32, Result<u64, record.Inv
 priv fn reverse_of(cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>, links: record.derive.Links, target: u32, factions: Result<std.BTreeMap<u32, Result<u64, record.Invalid>>, record.Invalid>, reserved: Result<u64, record.Invalid>) -> bool fails { record.Invalid } {
     let .Some(held) = cell else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused" } }
     if cell_at_war(held)? { return false }
-    either(try in_zero_faction(factions, target, reserved), try reverse_subject(held, links))?
+    either(try in_zero_faction(factions, target, reserved), { => try reverse_subject(held, links) })?
 }
 priv fn reverse_subject(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, links: record.derive.Links) -> bool fails { record.Invalid } {
     let target: Result<u32, record.Invalid> = if cell.target is .Some(number) { .Ok(number) } else { .Err(record.Invalid { why: "ReservedCountryNaming.reverse_visibility target capture refused" }) }

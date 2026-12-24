@@ -6,7 +6,7 @@ namespace record.derive
 pub trait Tabled { fn table() -> record.tables.Table }
 
 /// The columns of a table that a rule reads, by the names the recorder gives them, with a space between two. No name stands for
-/// the rows alone, `*` for every column.
+/// the rows alone, `*` for every column. Rows that are handed to a rule count too.
 pub struct Reads { pub table: record.tables.Table, pub columns: str }
 
 /// How much of a table there is.
@@ -58,6 +58,18 @@ pub fn Frame.put(mut frame: Frame, move held: Held) {
     if at < frame.held.len() && frame.held[at].table == held.table { frame.held[at] = move held } else {
         frame.held.push(move held)
         frame.held.sort_by_key { one => one.table.id() }
+    }
+}
+
+/// Refuses a frame that was read without one of these columns, whose default would pass for a value. Every rule asks this about its
+/// own list before anything else.
+pub fn Frame.check_reads(frame: Frame, needs: [Wanted]) fails { record.Invalid } {
+    for need in needs {
+        let .Some(held) = frame.table(need.table) else { fail record.Invalid { why: "hour ${frame.hour} ${need.table.name()} is unavailable: $NOT_SELECTED" } }
+        let lacking = need.mask & ~held.mask
+        if lacking == 0 || !held.stand.has_rows() { continue }
+        let columns = need.table.columns()
+        for column in 0..columns.len() { if lacking >> column & 1 == 1 { fail record.Invalid { why: "hour ${frame.hour} ${need.table.name()} is unavailable: its column ${columns[column].name} was not selected" } } }
     }
 }
 

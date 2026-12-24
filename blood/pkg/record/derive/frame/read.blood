@@ -25,7 +25,8 @@ pub fn read_frame(on: record.file.Recording, kept: record.hour.Kept, reads: [Rea
 @derive(Copy)
 pub struct Wanted { pub table: record.tables.Table, pub mask: u64 }
 
-/// The columns of all `reads`, each table once. A name that the table doesn't have stops the program.
+/// The columns of all `reads`, each table once. As a constant beside a list this is worked out while compiling, and a name that the
+/// table doesn't have does not compile.
 pub fn gathered(reads: [Reads]) -> Vec<Wanted> {
     let tables: Vec<Wanted> = []
     for read in reads {

@@ -71,7 +71,7 @@ uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_
     folder = open_folder_of(target);
     if (folder == INVALID_HANDLE_VALUE) { answer = GetLastError(); goto done; }
     file = CreateFileW(source, DELETE | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    if (file == INVALID_HANDLE_VALUE) { answer = GetLastError(); goto done; }
+    if (file == INVALID_HANDLE_VALUE || !FlushFileBuffers(file)) { answer = GetLastError(); goto done; }
     answer = rename_open(file, target, 1);
     if (is_unsupported((uint32_t)answer)) {
         CloseHandle(file);

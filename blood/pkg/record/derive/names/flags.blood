@@ -67,13 +67,17 @@ priv fn group_of(inputs: FlagInputs, owner: u32) -> str fails { record.Invalid }
 }
 
 /// The tag of the country without a number.
-pub fn reserved_tag(frame: record.derive.Frame) -> str fails { record.Invalid } { text(reserved_row(frame)?.tag, "reserved country tag")? }
+pub fn reserved_tag(frame: record.derive.Frame) -> str fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    text(reserved_row(frame)?.tag, "reserved country tag")?
+}
 priv fn reserved_reference(row: record.tables.domains.presentation.ReservedCountryNamingRow) -> i32 fails { record.Invalid } {
     let .Some(reference) = row.original_tag_reference.require("original tag reference of reserved country naming")? else { fail record.Invalid { why: "original tag reference of reserved country naming capture refused" } }
     reference
 }
 /// The tag that a country began with, by slot.
 pub fn original_or_own_tag(frame: record.derive.Frame, slot: u32) -> str fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     if slot != 0 {
         let rows = original_rows(frame, slot)?
         return record.tables.country.original_tag(rows.country, rows.appearance)?
@@ -85,6 +89,7 @@ pub fn original_or_own_tag(frame: record.derive.Frame, slot: u32) -> str fails {
 }
 /// The number of the country that a country began as.
 pub fn original_or_own_reference(frame: record.derive.Frame, slot: u32) -> i32 fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     if slot == 0 { return std.num.max(reserved_reference(reserved_row(frame)?)?, 0) }
     let rows = original_rows(frame, slot)?
     let .Some(reference) = rows.appearance.original_tag_reference.require("original tag reference of country appearance")? else { fail record.Invalid { why: "original tag reference of country appearance capture refused" } }
@@ -93,6 +98,7 @@ pub fn original_or_own_reference(frame: record.derive.Frame, slot: u32) -> i32 f
 /// The two rows that tell where a country came from.
 pub struct OriginalRows { pub country: record.tables.domains.world.CountryRow, pub appearance: record.tables.domains.presentation.CountryAppearanceRow }
 pub fn original_rows(frame: record.derive.Frame, slot: u32) -> OriginalRows fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let countries: record.derive.Available<record.tables.domains.world.CountryRow> = frame.available()?
     let found: Option<record.tables.domains.world.CountryRow> = .None
     for row in countries.rows { if row.canonical_slot == slot { found = .Some(row.clone()) } }

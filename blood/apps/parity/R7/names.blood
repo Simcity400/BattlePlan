@@ -41,11 +41,10 @@ priv fn chain_told(chain: record.derive.names.FlagChain) -> str {
 fn tell_names(mut tell: Tell, at: str, frame: record.derive.Frame) {
     let links = (try record.derive.Links.read(frame)).ok() ?? record.derive.Links.of([])
     let slots = slots_of(links)
-    let naming = record.derive.names.NamingOperands.read(frame)
-    if tell.wants("names") { tell.topic(at, "names", named(naming, slots)) }
+    if tell.wants("names") { tell.topic(at, "names", if (try record.derive.names.NamingOperands.read(frame)) is .Ok(naming) { named(naming, slots) } else { Lines.new() }) }
     if tell.wants("selected") { tell.topic(at, "selected", selected(frame, slots)) }
     if tell.wants("originals") { tell.topic(at, "originals", originals(frame, slots)) }
-    if tell.wants("looks") { tell.topic(at, "looks", looks(frame, naming)) }
+    if tell.wants("looks") { tell.topic(at, "looks", looks(frame)) }
     if tell.wants("models") { tell.topic(at, "models", models(frame, links)) }
 }
 
@@ -54,7 +53,9 @@ priv fn selected(frame: record.derive.Frame, slots: [u32]) -> Lines {
     for start in [0u64, 1, 5, 11] {
         let chosen: Vec<u32> = [slots[at] for at in 0..slots.len() if at >= start * 7 && (at - start * 7) % 31 == 0]
         if start == 0 { chosen.push(0) }
-        let held = record.derive.names.NamingOperands.selected(frame, chosen)
+        let read = try record.derive.names.NamingOperands.selected(frame, chosen)
+        if read is .Err(refused) { out.refused(refused) }
+        let .Ok(held) = read else { break }
         let there = [slot for slot in slots if held.by_slot.contains(slot)]
         out.say("${maybe(held.reserved_built)} ${numbers(there)}")
         for slot in chosen { out.say("$slot ${answer(try held.name(Texts {}, slot))}") }
@@ -98,8 +99,11 @@ priv fn originals(frame: record.derive.Frame, slots: [u32]) -> Lines {
 
 priv fn look_id(bytes: [u8]) -> u32 fails { record.Invalid } { record.derive.names.Look.decode(bytes)?.id }
 priv fn look_again(bytes: [u8]) -> str fails { record.Invalid } { text_of(record.derive.names.Look.decode(bytes)?.encode()) }
-priv fn looks(frame: record.derive.Frame, naming: record.derive.names.NamingOperands) -> Lines {
+priv fn looks(frame: record.derive.Frame) -> Lines {
     let out = Lines.new()
+    let read = try record.derive.names.NamingOperands.read(frame)
+    if read is .Err(refused) { out.refused(refused) }
+    let .Ok(naming) = read else { return out }
     let countries: Result<Vec<record.tables.domains.world.CountryRow>, record.Invalid> = try frame.complete()
     let .Ok(rows) = countries else {
         out.say("no countries")

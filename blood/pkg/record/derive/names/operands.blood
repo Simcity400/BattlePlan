@@ -1,7 +1,7 @@
 /// What a country's name is made from: its tags, its overlord, its leader's ideology and its autonomy.
 namespace record.derive.names
 
-/// What this folder looks at.
+/// What this folder looks at, but for models. The rows that it hands out hold these columns.
 pub const READS: [record.derive.Reads; 7] = [
     record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
@@ -11,6 +11,7 @@ pub const READS: [record.derive.Reads; 7] = [
     record.derive.Reads { table: .Autonomy, columns: "state" }
     record.derive.Reads { table: .ReservedCountryNaming, columns: "tag name_tag cosmetic_tag leader_ideology group overlord autonomy built original_tag original_tag_reference" }
 ]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
 
 /// The suffixes begin with an underscore or are empty.
 @derive(Eq, Hash)
@@ -98,6 +99,7 @@ priv fn slot_of_overlord(frame: record.derive.Frame, overlord: i32) -> u32 fails
 
 /// The operands of a country with this number and tag.
 pub fn naming_operands(frame: record.derive.Frame, numbers: std.BTreeMap<u32, u32>, id: u32, own_tag: [u8]) -> Operands fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let .Some(row) = find_row<record.tables.domains.presentation.CountryAppearanceRow>(frame, id.to_u64())? else { fail incomplete(frame, .CountryAppearance, "no naming operands recorded") }
     let tag = if row.name_tag.is_empty() { text(own_tag, "country tag")? } else { text(row.name_tag, "original tag")? }
     let .Some(politics) = find_row<record.tables.domains.politics.PoliticsRow>(frame, id.to_u64())? else { fail incomplete(frame, .Politics, "no politics row recorded") }
@@ -164,15 +166,17 @@ priv fn built_names(frame: record.derive.Frame) -> Option<u8> {
     if row is .Ok(held) { .Some(held.built) } else { .None }
 }
 /// Of every country. Needs `READS`.
-pub fn NamingOperands.read(frame: record.derive.Frame) -> NamingOperands {
+pub fn NamingOperands.read(frame: record.derive.Frame) -> NamingOperands fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let naming = NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: built_names(frame) }
     let numbers = try numbers_by_slot(frame)
     if numbers is .Ok(held) { held.for_each { slot, id => naming.by_slot.insert(slot, try operands_of(frame, held, slot, id)) } }
     naming.by_slot.insert(0, try reserved_operands(frame))
     naming
 }
-/// Of some countries, and of everybody above them.
-pub fn NamingOperands.selected(frame: record.derive.Frame, slots: [u32]) -> NamingOperands {
+/// Of some countries, and of everybody above them. Needs `READS`.
+pub fn NamingOperands.selected(frame: record.derive.Frame, slots: [u32]) -> NamingOperands fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let pending = slots.to_vec()
     let naming = NamingOperands { by_slot: std.BTreeMap.new(), reserved_built: .None }
     if pending.contains(0) {

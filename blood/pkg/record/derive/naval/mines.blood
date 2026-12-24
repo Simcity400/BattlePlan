@@ -2,6 +2,7 @@
 namespace record.derive.naval
 
 pub const MINE_READS: record.derive.Reads = record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }
+const MINE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered([MINE_READS])
 const VALUE_KIND: u8 = 1
 
 @derive(Copy)
@@ -13,7 +14,10 @@ pub struct MineLevels {
 }
 
 /// Needs `MINE_READS`.
-pub fn MineLevels.read(frame: record.derive.Frame, links: record.derive.Links) -> MineLevels fails { record.Invalid } { MineLevels.of(frame.complete()?, links)? }
+pub fn MineLevels.read(frame: record.derive.Frame, links: record.derive.Links) -> MineLevels fails { record.Invalid } {
+    frame.check_reads(MINE_NEEDS)?
+    MineLevels.of(frame.complete()?, links)?
+}
 /// The rows rise by country, kind and region. The row of kind 0 of a country proves how many regions its list has.
 pub fn MineLevels.of(move rows: Vec<record.tables.domains.naval.NavalRegionalMineRow>, links: record.derive.Links) -> MineLevels fails { record.Invalid } {
     let navies: Vec<Navy> = []
