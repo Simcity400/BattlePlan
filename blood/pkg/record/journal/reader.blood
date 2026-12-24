@@ -129,6 +129,16 @@ priv fn Journal.view(journal: Journal, from: u64, count: u64) -> [u8] from { jou
     journal.buffer.view_of()[at..at + count]
 }
 
+/// Whether a segment's first bytes break off and are zeros from there on, as a power cut leaves a file whose length was on the disk
+/// before its bytes.
+fn was_never_written(first: [u8]) -> bool {
+    let at: u64 = 0
+    while at < first.len() && first[at] == MAGIC[at] { at += 1 }
+    if at == first.len() { return false }
+    for byte in first[at..] { if byte != 0 { return false } }
+    true
+}
+
 /// Looks for the next record. A record that is not whole yet, or never will be, is none.
 priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed } {
     if journal.file.is_none() {
@@ -144,6 +154,8 @@ priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed }
     }
     if !journal.checked {
         if !journal.fill(0, MAGIC.len())? { return }
+        // Nothing of it reached the disk before a power cut. `damage` tells of it.
+        if was_never_written(journal.view(0, MAGIC.len())) { return }
         check_magic(journal.view(0, MAGIC.len())) catch { record.Invalid { why } => fail .Wrong { why } }
         journal.at = MAGIC.len()
         journal.checked = true

@@ -155,6 +155,7 @@ test "segments go when they are not needed any more" {
 test "a journal of another version is refused by name" {
     let why = refusal(b"H4JRNL02")
     assert why == "A columnar journal of version 02; this build reads version 01 only and has no upgrader for it"
+    assert was_never_written(b"\0\0\0\0\0\0\0\0") && was_never_written(b"H4JR\0\0\0\0") && !was_never_written(MAGIC) && !was_never_written(b"H4JR\0\0\0a")
     assert refusal(b"H4JRNLxx") == "Not a columnar journal segment" && refusal(b"H4J") == "Not a columnar journal segment" && refusal(MAGIC) == ""
 }
 

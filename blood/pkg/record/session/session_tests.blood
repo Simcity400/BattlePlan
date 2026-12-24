@@ -132,13 +132,14 @@ test "records that nobody can read are taken out with a warning, and others refu
     let check = check_records(mut good, an_identity("1.20.2"), [])?
     assert check.damaged_parts == 2 && good.gaps.len() == 1 && good.controls.is_empty()
     assert check.warnings == ["Unreadable gap metadata: gap refers to an unknown branch", "Unreadable controls: replay control refers to an unknown session"]
-    for (controls, why) in [
+    let cases: Vec<(Vec<record.records.Control>, str)> = [
         ([record.records.Control.EventLoss { session: 1, branch: 3, after_hour: 1, hour: 2 }], "event loss refers to another session's branch")
         ([.EventLoss { session: 1, branch: 1, after_hour: 1, hour: 2 }, .EventLoss { session: 1, branch: 1, after_hour: 1, hour: 2 }], "event loss is recorded twice")
         ([.Partial { session: 1, reason: " ", failed_hour: .None }], "duplicate or invalid partial capture")
         ([.Partial { session: 1, reason: "a", failed_hour: .None }, .Partial { session: 1, reason: "b", failed_hour: .None }], "duplicate or invalid partial capture")
-    ] {
-        good.controls = controls
+    ]
+    for (controls, why) in cases {
+        good.controls = controls.clone()
         assert check_records(mut good, an_identity("1.20.2"), [])?.warnings == ["Unreadable controls: $why"]
     }
     assert refuses(record.records.CampaignRecords.none())

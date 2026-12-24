@@ -234,9 +234,15 @@ pub fn FrameEncoder.make(encoder: FrameEncoder, context: FrameContext, table: re
             check_rows(table, slice.rows)?
             if fill is .Some(fill) { check_fill(table, fill)? }
             if is_spooled {
-                if fill.is_some() || !slice.kept.is_empty() { fail refused("a table of the spool is given with all its columns") }
+                if !slice.kept.is_empty() { fail refused("a table of the spool is given with all its columns") }
                 let .Some(old) = encoder.rows(table) else { fail refused("a slice update requires the rows it is for") }
-                encoder.make_rows(mut made, table, slice.rows, slice.stretches(old))?
+                if fill is .Some(fill) {
+                    // Every row can differ then, also those outside the slice. What changed in the slice alone nobody has worked out.
+                    let whole = record.tables.TableRows.replaced(old.to_owned(), slice.stretches(old), slice.rows.clone())?
+                    encoder.make_rows(mut made, table, filled(move whole, fill.value), [(0, std.u64.MAX)])?
+                    made.changes = no_changes()
+                    made.is_compared = false
+                } else { encoder.make_rows(mut made, table, slice.rows, slice.stretches(old))? }
             } else {
                 slice.rows.check_told()?
                 made.is_same = slice.owners.is_empty() && slice.keys.is_empty() && slice.ranges.is_empty() && fill.is_none()

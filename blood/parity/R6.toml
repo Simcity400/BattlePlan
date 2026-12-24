@@ -57,6 +57,10 @@ what = "JournalWriter.finish cuts off what a write that failed left behind the l
 approved = false
 
 [[allowed]]
+what = "A journal segment whose first bytes are zeros, as a power cut leaves a file whose length reached the disk before its bytes, holds nothing and is told as damage, so everything before it is kept. Rust refuses to read the journal there"
+approved = false
+
+[[allowed]]
 what = "RunWriter refuses a table that is given as unchanged or in part when the run does not hold it whole. Rust writes what it was given, onto rows that the recorder may not have. Its collector doesn't do it"
 approved = false
 

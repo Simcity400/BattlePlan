@@ -477,20 +477,20 @@ fn damaged(folder: &str, seed: u64, count: u64) -> io::Result<()> {
 }
 
 fn tables_told(bytes: &[u8]) -> io::Result<String> {
-    let tail: Tail<Recovered> = Tail::default();
-    let found = tail.finish(&mut io::Cursor::new(bytes), bytes.len(), Recovered::keep, |_| Ok(()))?.expect("nothing was held before");
+    let tail: Tail<Record> = Tail::default();
+    let found = tail.finish(&mut io::Cursor::new(bytes), bytes.len(), |record, _| record, |_| Ok(()))?.expect("nothing was held before");
     let mut out = String::new();
     let mut decoder = FrameDecoder::new();
     for record in &found.records {
         let frame = match record {
-            Recovered::Frame(frame) => frame,
-            Recovered::SessionStart(_) | Recovered::BranchStart(_) => {
+            Record::Frame(frame) => frame,
+            Record::SessionStart(_) | Record::BranchStart(_) => {
                 decoder = FrameDecoder::new();
                 continue;
             }
             _ => continue,
         };
-        let decoded = decoder.advance(&frame.frame()?)?;
+        let decoded = decoder.advance(frame)?;
         let (mut words, mut reasons) = (Vec::new(), BTreeSet::new());
         for table in TableId::ALL {
             let mut rows_of = |tag: u8, rows: &TableRows| -> io::Result<()> {
