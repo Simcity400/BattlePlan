@@ -1,5 +1,6 @@
 /// `z5 known OUT`            draws a picture Blood knows and reads it back.
 /// `z5 captured FOLDER OUT`  draws the frame captured from the Rust viewer and compares every pixel.
+/// `z5 given FOLDER LIST`     draws it with the viewer's shaders and with those LIST names, and compares every picture on the way.
 /// `z5 without FOLDER OUT PASS` does the same but leaves one pass out, and must find differences.
 /// `z5 nudged FOLDER OUT`    does the same with one bit of the camera changed, and must find differences.
 /// `z5 own FOLDER OUT GAME X,Y,Z,YAW,PITCH[,ROLL,FOV]` does the same with Blood's own inputs, each compared with the captured one.
@@ -66,7 +67,7 @@ priv fn list_undrawn(folder: str, scene: Scene) needs { std.sys.Stdio, std.sys.F
     }
 }
 
-priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { UnknownWord, wgpu.CardFault, shade.ShaderFault, std.sys.IoError, std.Malformed, std.json.Bad, NoDefine, BadFile, NotFound, CopiesUnported } {
+priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, std.Unsafe, CMath, Windows, wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { UnknownWord, wgpu.CardFault, shade.ShaderFault, std.sys.IoError, std.Malformed, std.json.Bad, NoDefine, BadFile, NotFound, CopiesUnported } {
     if args[0] == "shaders" { return shaders(args[1], args[2], args[3])? }
     let card = wgpu.Card.open(ask())?
     defer wgpu.Card.close(move card)
@@ -83,6 +84,7 @@ priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgp
             list_undrawn(args[1], captured.scene)?
             draw_and_compare(mut card, captured, args[2])?
         }
+        "given" => draw_given(mut card, args[1], args[2])?
         "without" => draw_and_compare(mut card, without(Frame.load(args[1])?, args[3])?, args[2])?
         "nudged" => draw_and_compare(mut card, nudged(Frame.load(args[1])?)?, args[2])?
         "own" => {
@@ -127,7 +129,8 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    // With OWN_SPIRV=0 the library reads our SPIR-V and writes it anew, as it does for its other shaders.
+    wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
 }
 
 /// The own frame's textures, with the captured pictures in the places it draws, to compare with.

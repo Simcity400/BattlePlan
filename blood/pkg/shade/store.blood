@@ -135,12 +135,12 @@ pub fn Store.answer(store: Store, text: StageText) -> Vec<u8> needs { Compiling,
 }
 
 priv fn Store.make(store: Store, text: StageText, name: str) -> Result<Vec<u8>, str> needs { Compiling, std.sys.Fs } {
-    let answer: Result<Vec<u8>, str> = if store.from_file(text.key, name) is .Some(words) { .Ok(words) } else { store.compiled(text) }
+    let answer: Result<Vec<u8>, str> = if store.from_file(text.key, name) is .Some(words) { .Ok(words) } else { store.compiled_text(text) }
     store.held.with { mut held => held.answers.insert(name.clone(), answer.clone()) }
     answer
 }
 
-priv fn Store.compiled(store: Store, text: StageText) -> Result<Vec<u8>, str> needs { Compiling, std.sys.Fs } {
+priv fn Store.compiled_text(store: Store, text: StageText) -> Result<Vec<u8>, str> needs { Compiling, std.sys.Fs } {
     let answer = try store.compile_now(text)
     match answer {
         .Ok(words) => .Ok(words),

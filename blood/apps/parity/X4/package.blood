@@ -3,6 +3,7 @@ Package {
     name: "parity_x4"
     entry: "parity_x4.main"
     caps: [.Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
     deps: [
         Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler] }, Dep { name: "exe", caps: [.Fs, .Scheduler] }
         Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }

@@ -317,7 +317,8 @@ fn Spirv.offset(spirv: Spirv, ty: u32, index: u64) -> u32 {
     }
 }
 
-/// The values an instruction reads. Numbers written into it, such as places and masks, are not among them.
+/// The values an instruction of a function reads. Numbers written into it, such as places and masks, are not among them, and
+/// what stands outside the functions reads nothing.
 fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) {
     let words = spirv.at(i)
     let opcode = words[0] & 0xffff
@@ -334,7 +335,8 @@ fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) {
         }
         EXTENSION => for word in words[5..] { read(word) }
         250 | 251 => read(words[1])
-        NAME | 6 | DECORATE | MEMBER_DECORATE | LABEL | 246 | 247 | 249 | 252 | 253 => ()
+        VARIABLE => if words.len() > 4 { read(words[4]) }
+        DECORATE | MEMBER_DECORATE | LABEL | FUNCTION | PARAMETER | FUNCTION_END | 246 | 247 | 249 | 252 | 253 => ()
         254 => for word in words[1..] { read(word) }
         SAMPLE | SAMPLE_EXPLICIT | 89 | 90 | 95 | 96 | 97 => {
             read(words[3])
@@ -343,7 +345,7 @@ fn Spirv.each_read(spirv: Spirv, i: u64, read: |u32| -> ()) {
             let mask: u64 = if opcode == 89 || opcode == 90 || opcode >= 96 { 6 } else { 5 }
             for k in 5..words.len() { if k != mask { read(words[k]) } }
         }
-        _ => for k in result_at(opcode) + 1..words.len() { read(words[k]) }
+        _ => if opcode > FUNCTION { for k in result_at(opcode) + 1..words.len() { read(words[k]) } }
     }
 }
 

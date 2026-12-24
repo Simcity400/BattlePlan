@@ -226,11 +226,23 @@ priv fn Edit.replace_input(mut edit: Edit, input: Global, value: u32) fails { Sh
             }
             DECORATE | NAME => if words[1] == input.id { edit.changed.insert(i, []) }
             VARIABLE => if words[2] == input.id { edit.changed.insert(i, []) }
-            LOAD => if words[3] == input.id {
-                put(mut edit.code, COPY, [words[1], words[2], value])
+            LOAD => {
+                let path = edit.from.path(words[3])
+                if path.root != input.id { continue }
+                if path.steps.is_empty() {
+                    put(mut edit.code, COPY, [words[1], words[2], value])
+                } else {
+                    let part = [words[1], words[2], value].to_vec()
+                    for step in path.steps {
+                        let .Some(index) = edit.from.whole(step) else { fail ShaderFault { why: "a vertex input beside a per-instance stream is read at a place worked out at run time" } }
+                        part.push(index)
+                    }
+                    put(mut edit.code, EXTRACT, part)
+                }
                 edit.keep(i)
             }
-            _ => if edit.from.reads(i, input.id) { fail ShaderFault { why: "a vertex input is read in parts beside a per-instance stream" } }
+            CHAIN | CHAIN_IN_BOUNDS => if edit.from.path(words[2]).root == input.id { edit.changed.insert(i, []) }
+            _ => if edit.from.reads(i, input.id) { fail ShaderFault { why: "a vertex input beside a per-instance stream is handed on as a place" } }
         }
     }
 }

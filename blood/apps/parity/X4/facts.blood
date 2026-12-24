@@ -7,8 +7,6 @@ const CHOICES: [[str; 3]; 13] = [
     ["MASKING", "ANIMATED", "NUM_ANIMATIONS_1"], ["MASKING", "ANIMATED", "NUM_ANIMATIONS_2"], ["MASKING", "ANIMATED", "NUM_ANIMATIONS_3"], ["MASKING", "ANIMATED", "NUM_ANIMATIONS_4"]
 ]
 
-type Program = content.gui.pdxshader.program.Program
-
 struct Job {
     line: str
     id: u64
@@ -23,10 +21,10 @@ enum Line {
     Of(u64)
 }
 
-fn files_of(work: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } { [line for line in read_text("$work/files.txt")?.split("\n") if !line.is_empty()] }
+fn files_of(work: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } { [line.clone() for line in read_text("$work/files.txt")?.split("\n") if !line.is_empty()] }
 
 fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<str>, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
-    let programs: Vec<Program> = []
+    let programs: Vec<content.gui.pdxshader.program.Program> = []
     let jobs: Vec<Job> = []
     let lines: Vec<Line> = []
     let seen: Map<str, u64> = Map.new()
@@ -65,7 +63,7 @@ fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<s
     }
 }
 
-priv fn add_technique(shown: str, own: Program, t: u64, form: str, mut programs: Vec<Program>, mut jobs: Vec<Job>, mut lines: Vec<Line>, mut seen: Map<str, u64>) {
+priv fn add_technique(shown: str, own: content.gui.pdxshader.program.Program, t: u64, form: str, mut programs: Vec<content.gui.pdxshader.program.Program>, mut jobs: Vec<Job>, mut lines: Vec<Line>, mut seen: Map<str, u64>) {
     let at = programs.len()
     for c in 0u64..13 {
         let defines = shade.map_defines([5632, 2048], false)
@@ -98,7 +96,7 @@ priv fn add_technique(shown: str, own: Program, t: u64, form: str, mut programs:
     programs.push(own.clone())
 }
 
-priv fn told_job(store: shade.Store, program: Program, job: Job, words: Option<str>) -> str needs { shade.Compiling, std.sys.Fs, sys.maths.C } {
+priv fn told_job(store: shade.Store, program: content.gui.pdxshader.program.Program, job: Job, words: Option<str>) -> str needs { shade.Compiling, std.sys.Fs, sys.maths.C } {
     let out = "compiled ${job.id} ${job.line}\n"
     let technique: view content.gui.pdxshader.program.Technique = program.techniques[job.technique]
     let made = try store.technique(program, technique, job.defines)
@@ -133,7 +131,72 @@ priv fn tell_half(mut out: str, name: str, half: shade.Half) {
     out.push("$name samplers [${std.text.join(["$own" for own in samplers], ", ")}] pairs [${std.text.join(["(${pair.texture}, ${pair.sampler})" for pair in facts.pairs], ", ")}]\n")
     out.push("$name inputs ${std.text.join(["${input.location}:${input.semantic}:${input.components}:${kind_name(input.kind)}" for input in facts.inputs], " ")}\n")
     out.push("$name independent ${facts.independent} own index ${half.words().reads_own_instance()} strip safe ${name != "vertex" || half.words().is_strip_safe()}\n")
+    out.push("$name clock ${clock_text(half.clock())}\n")
     for slot in facts.textures { out.push("$name texel ${slot.binding} ${half.words().by_texel(slot.binding, "page") ?? ""}\n") }
+    out.push("$name zeros ${zeros_text(half)}\n")
+}
+
+priv fn hex64(value: f64) -> str {
+    let (out, bits) = ("", value.to_bits())
+    for k in 0u32..8 { content.push_hex_byte(mut out, (bits >> (56 - 8 * k) & 255).to_u8()) }
+    out
+}
+
+priv fn terms_text(terms: Vec<shade.Term>) -> str { std.text.join(["${term.word.binding}.${term.word.offset}*${hex64(term.factor)}" for term in terms], ",") }
+
+priv fn clock_text(clock: shade.Clock) -> str {
+    let bounded: Vec<str> = []
+    for own in clock.bounded {
+        let low = if own.low is .Some(value) { hex64(value) } else { "-" }
+        let high = if own.high is .Some(value) { hex64(value) } else { "-" }
+        let text = "[${terms_text(own.terms)} c${hex64(own.constant)} l$low h$high ${own.open_low} s${hex64(own.slack)} p${terms_text(own.per)} r${hex64(own.reach)} k${hex64(own.peak)}]"
+        if !bounded.contains(text) { bounded.push(text) }
+    }
+    bounded.sort()
+    "${std.text.join(["${own.binding}:${own.start}-${own.end}" for own in clock.direct], ",")} ${std.text.join(bounded, "")}"
+}
+
+/// The numbers of the Rust side's own generator.
+struct Random { state: u64 }
+@overflow(wrap)
+fn Random.next(mut random: Random) -> u64 {
+    random.state = random.state ^ random.state << 13
+    random.state = random.state ^ random.state >> 7
+    random.state = random.state ^ random.state << 17
+    random.state * 0x2545_f491_4f6c_dd1d
+}
+
+/// What a stage still follows when some of its constants hold nothing.
+priv fn zeros_text(half: shade.Half) -> str {
+    let slots: Vec<shade.Word> = []
+    for block in half.facts.blocks { for read in block.reads {
+        let at = read.start
+        while at < read.end {
+            slots.push(shade.Word { binding: block.binding, offset: at })
+            at += 4
+        }
+    } }
+    if slots.is_empty() { return "" }
+    let random = Random { state: 0x1234_5678_9abc_def1u64 ^ half.raw_words().len() }
+    let out = ""
+    for round in 0u64..6 {
+        let (inputs, zeros): (Vec<shade.Word>, Vec<shade.Word>) = ([], [])
+        for _ in 0u64..2 {
+            let at = random.next() % slots.len()
+            inputs.push(slots[at])
+        }
+        for _ in 0..round * 3 {
+            let at = random.next() % slots.len()
+            zeros.push(slots[at])
+        }
+        let channel: Option<shade.Word> = .None
+        if round % 2 == 1 && half.facts.textures.len() > 0 {
+            let at = random.next() % half.facts.textures.len()
+            channel = .Some(shade.Word { binding: half.facts.textures[at].binding, offset: 2 })
+        }
+        out.push(if half.follows(inputs, zeros, channel) { "1" } else { "0" })
+    }
+    out
 }
 
 priv fn hex32(value: u32) -> str {
@@ -151,13 +214,67 @@ priv fn debug_real(value: f32) -> str {
 priv fn address_name(own: content.gui.pdxshader.Address) -> str { match own { .Wrap => "Wrap", .Mirror => "Mirror", .Clamp => "Clamp", .Border => "Border", .MirrorOnce => "MirrorOnce" } }
 priv fn filter_name(own: content.gui.pdxshader.program.Filter) -> str { match own { .Point => "Point", .Linear => "Linear", .Anisotropic => "Anisotropic" } }
 
-priv const FACTOR_NAMES: [str; 18] = ["", "Zero", "One", "Src", "OneMinusSrc", "SrcAlpha", "OneMinusSrcAlpha", "Dst", "OneMinusDst", "DstAlpha", "OneMinusDstAlpha", "SrcAlphaSaturated", "Constant", "OneMinusConstant", "Src1", "OneMinusSrc1", "Src1Alpha", "OneMinusSrc1Alpha"]
-priv const OPERATION_NAMES: [str; 6] = ["", "Add", "Subtract", "ReverseSubtract", "Min", "Max"]
-priv const COMPARE_NAMES: [str; 9] = ["", "Never", "Less", "Equal", "LessEqual", "Greater", "NotEqual", "GreaterEqual", "Always"]
-priv const STENCIL_NAMES: [str; 9] = ["", "Keep", "Zero", "Replace", "Invert", "IncrementClamp", "DecrementClamp", "IncrementWrap", "DecrementWrap"]
+priv fn factor_name(own: wgpu.BlendFactor) -> str {
+    match own {
+        .Zero => "Zero"
+        .One => "One"
+        .Src => "Src"
+        .OneMinusSrc => "OneMinusSrc"
+        .SrcAlpha => "SrcAlpha"
+        .OneMinusSrcAlpha => "OneMinusSrcAlpha"
+        .Dst => "Dst"
+        .OneMinusDst => "OneMinusDst"
+        .DstAlpha => "DstAlpha"
+        .OneMinusDstAlpha => "OneMinusDstAlpha"
+        .SrcAlphaSaturated => "SrcAlphaSaturated"
+        .Constant => "Constant"
+        .OneMinusConstant => "OneMinusConstant"
+        .Src1 => "Src1"
+        .OneMinusSrc1 => "OneMinusSrc1"
+        .Src1Alpha => "Src1Alpha"
+        .OneMinusSrc1Alpha => "OneMinusSrc1Alpha"
+        .Undefined => "Undefined"
+    }
+}
+priv fn operation_name(own: wgpu.BlendOperation) -> str {
+    match own {
+        .Add => "Add"
+        .Subtract => "Subtract"
+        .ReverseSubtract => "ReverseSubtract"
+        .Min => "Min"
+        .Max => "Max"
+        .Undefined => "Undefined"
+    }
+}
+priv fn compare_name(own: wgpu.CompareFunction) -> str {
+    match own {
+        .Never => "Never"
+        .Less => "Less"
+        .Equal => "Equal"
+        .LessEqual => "LessEqual"
+        .Greater => "Greater"
+        .NotEqual => "NotEqual"
+        .GreaterEqual => "GreaterEqual"
+        .Always => "Always"
+        .Undefined => "Undefined"
+    }
+}
+priv fn stencil_name(own: wgpu.StencilOperation) -> str {
+    match own {
+        .Keep => "Keep"
+        .Zero => "Zero"
+        .Replace => "Replace"
+        .Invert => "Invert"
+        .IncrementClamp => "IncrementClamp"
+        .DecrementClamp => "DecrementClamp"
+        .IncrementWrap => "IncrementWrap"
+        .DecrementWrap => "DecrementWrap"
+        .Undefined => "Undefined"
+    }
+}
 
 priv fn blend_part(part: wgpu.BlendPart) -> str {
-    "BlendComponent { src_factor: ${FACTOR_NAMES[part.source.to_u32().to_u64()]}, dst_factor: ${FACTOR_NAMES[part.destination.to_u32().to_u64()]}, operation: ${OPERATION_NAMES[part.operation.to_u32().to_u64()]} }"
+    "BlendComponent { src_factor: ${factor_name(part.source)}, dst_factor: ${factor_name(part.destination)}, operation: ${operation_name(part.operation)} }"
 }
 
 priv fn mask_name(mask: u64) -> str {
@@ -173,10 +290,10 @@ priv fn mask_name(mask: u64) -> str {
 }
 
 priv fn face_text(face: wgpu.StencilFace) -> str {
-    "StencilFaceState { compare: ${COMPARE_NAMES[face.compare.to_u32().to_u64()]}, fail_op: ${STENCIL_NAMES[face.fail_step.to_u32().to_u64()]}, depth_fail_op: ${STENCIL_NAMES[face.depth_fail.to_u32().to_u64()]}, pass_op: ${STENCIL_NAMES[face.pass.to_u32().to_u64()]} }"
+    "StencilFaceState { compare: ${compare_name(face.compare)}, fail_op: ${stencil_name(face.fail_step)}, depth_fail_op: ${stencil_name(face.depth_fail)}, pass_op: ${stencil_name(face.pass)} }"
 }
 
-priv fn tell_state(mut out: str, program: Program, technique: content.gui.pdxshader.program.Technique) {
+priv fn tell_state(mut out: str, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique) {
     let made = try shade.State.of(program, technique)
     match made {
         .Err(fault) => out.push("state !${fault.why}\n")
@@ -188,13 +305,13 @@ priv fn tell_state(mut out: str, program: Program, technique: content.gui.pdxsha
     }
     let raster = program.rasterizer(technique)
     let (depth, reference) = shade.depth_of(program.depth_stencil(technique), raster, .Depth24PlusStencil8)
-    out.push("depth DepthStencilState { format: Depth24PlusStencil8, depth_write_enabled: Some(${depth.write}), depth_compare: Some(${COMPARE_NAMES[depth.compare.to_u32().to_u64()]}), stencil: StencilState { front: ${face_text(depth.front)}, back: ${face_text(depth.back)}, read_mask: ${depth.read_mask}, write_mask: ${depth.write_mask} }, bias: DepthBiasState { constant: ${depth.bias}, slope_scale: ${debug_real(depth.bias_slope)}, clamp: ${debug_real(depth.bias_clamp)} } } $reference\n")
+    out.push("depth DepthStencilState { format: Depth24PlusStencil8, depth_write_enabled: Some(${depth.write}), depth_compare: Some(${compare_name(depth.compare)}), stencil: StencilState { front: ${face_text(depth.front)}, back: ${face_text(depth.back)}, read_mask: ${depth.read_mask}, write_mask: ${depth.write_mask} }, bias: DepthBiasState { constant: ${depth.bias}, slope_scale: ${debug_real(depth.bias_slope)}, clamp: ${debug_real(depth.bias_clamp)} } } $reference\n")
     let (front, cull) = shade.faces_of(raster)
     out.push("primitive front ${if front == .Ccw { "Ccw" } else { "Cw" }} cull ${match cull { .Front => "Some(Front)", .Back => "Some(Back)", _ => "None" }} filled ${raster.fill_mode == 2} scissor ${raster.scissor}\n")
 }
 
 /// Every form of a program that some pass of the map asks for.
-priv fn tell_forms(mut out: str, compiled: shade.Compiled, program: Program, technique: content.gui.pdxshader.program.Technique, words: Option<str>, id: u64) needs { std.sys.Fs, sys.maths.C } {
+priv fn tell_forms(mut out: str, compiled: shade.Compiled, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, words: Option<str>, id: u64) needs { std.sys.Fs, sys.maths.C } {
     let made = try shade.State.of(program, technique)
     let .Ok(state) = made else { return }
     for (form, by_hand) in [("plain", 0u32), ("manual", 0xffff_ffffu32)] {
@@ -226,7 +343,8 @@ priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, as
                 let _ = try std.sys.Fs.make_dir_all(folder)
                 let _ = try std.sys.Fs.write("$folder/$id.$form.vs.spv", own.vertex)
                 let _ = try std.sys.Fs.write("$folder/$id.$form.ps.spv", own.pixel)
-                let _ = try std.sys.Fs.write("$folder/$id.$form.places", "${std.text.join(["$own" for own in own.places.groups[0]], " ")}|${std.text.join(["$own" for own in own.places.groups[1]], " ")}|${std.text.join(["$own" for own in own.places.groups[2]], " ")}")
+                let places = std.text.join([std.text.join(["$one" for one in group], " ") for group in own.places.groups], "|")
+                let _ = try std.sys.Fs.write("$folder/$id.$form.places", std.bytes.of_str(places))
             }
             true
         }
@@ -235,7 +353,6 @@ priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, as
 
 /// What a first load has to compile: the texts nobody holds yet, with how much text each has.
 fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
-    let store = shade.Store.open(library, .Some("$work/shaders"))
     let (texts, names): (Vec<shade.StageText>, Vec<str>) = ([], [])
     for name in files_of(work)? {
         let read = try content.gui.pdxshader.program.read(layers, name)
@@ -250,6 +367,7 @@ fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.by
             }
         }
     }
+    let store = shade.Store.open(library, .Some("$work/shaders"))
     let waiting = store.waiting(texts)
     out.push_str("${texts.len()} texts, ${waiting.len()} waiting\n")
     for one in waiting { out.push_str("${one.weight} ${texts[one.at].hlsl.len()} ${names[one.at]}\n") }

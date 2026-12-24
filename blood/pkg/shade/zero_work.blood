@@ -101,7 +101,7 @@ priv fn definition(text: str, name: str) -> Option<ByteSpan> {
     let bytes = std.bytes.of_str(text)
     let from: u64 = 0
     loop {
-        let at = text.find_from(name, from)?
+        let .Some(at) = (try text.find_from(name, from)).ok() else { return .None }
         from = at + name.len()
         if at > 0 && is_word(bytes[at - 1]) || byte_at(bytes, behind_space(bytes, from)) != '(' { continue }
         let .Some(parameters) = closing(bytes, from, '(', ')') else { continue }

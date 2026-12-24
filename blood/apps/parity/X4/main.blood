@@ -2,12 +2,12 @@
 /// `parity_x4 wgsl GAME USER WORK DXC OUT`   the same, and the final words of every form of every program below OUT.spv.
 /// `parity_x4 source CASES OUT`              made-up texts, and what the compiler gets of them.
 /// `parity_x4 order GAME USER WORK DXC OUT`  what a first load has to compile, and with how much text.
-/// `parity_x4 frames DXC GAME USER WORK FOLDER..`  frames captured from the Rust viewer, drawn with our shaders.
+/// `parity_x4 passes GAME USER WORK DXC OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
 namespace parity_x4
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, wgpu.Calls, wgpu.Memory, shade.Loader } { provide { shade.Com } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
         let done = try run(args)
         match done {
             .Ok(good) => if good { 0 } else { 1 }
@@ -39,13 +39,19 @@ priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
             write(args[5], std.bytes.Bytes.into_vec(move out))?
             true
         }
+        "passes" => {
+            if args.len() != 7 { fail Broken { why: "usage: passes GAME USER WORK DXC OUT ASKS" } }
+            let mount = mounted(args[1], args[2], args[3])?
+            defer { let _ = mount.close() }
+            passes(mount.layers(), args[4], args[6], args[5])?
+        }
         _ => fail Broken { why: "no comparison called ${args[0]}" }
     }
 }
 
 fn mounted(game_dir: str, user_dir: str, work: str) -> content.layers.Mount needs { All } fails { Broken } {
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$work/cache", dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     let tables = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$work/cache", dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
     mount
 }

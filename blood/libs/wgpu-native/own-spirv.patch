@@ -37,3 +37,49 @@ index dcd2e9a..adc0e63 100644
          native::WGPUNativeFeature_ShaderBarycentrics => Some(Features::SHADER_BARYCENTRICS),
          native::WGPUNativeFeature_SelectiveMultiview => Some(Features::SELECTIVE_MULTIVIEW),
          // TODO: requires wgpu.h api change
+diff --git a/src/lib.rs b/src/lib.rs
+index 3167557..de84642 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4960,6 +4960,33 @@ pub unsafe extern "C" fn wgpuFaultFreeMembers(fault: native::WGPUFault) {
+     utils::drop_string_view(fault.message);
+ }
+ 
++/// The entry points that a SPIR-V module names. Nothing else of it is looked at.
++fn spirv_entry_points(words: &[u32]) -> Vec<wgt::PassthroughShaderEntryPoint<'static>> {
++    let mut found = Vec::new();
++    let mut at = 5;
++    while let Some(&first) = words.get(at) {
++        let count = (first >> 16) as usize;
++        if count == 0 {
++            break;
++        }
++        if first & 0xffff == 15 {
++            let name: Vec<u8> = words
++                .get(at + 3..at + count)
++                .unwrap_or_default()
++                .iter()
++                .flat_map(|word| word.to_le_bytes())
++                .take_while(|byte| *byte != 0)
++                .collect();
++            found.push(wgt::PassthroughShaderEntryPoint {
++                name: String::from_utf8_lossy(&name).into_owned().into(),
++                workgroup_size: (0, 0, 0),
++            });
++        }
++        at += count;
++    }
++    found
++}
++
+ // FIXME: wgpu has generic shader passthrough now, we should be doing something similar
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuDeviceCreateShaderModuleSpirV(
+@@ -4981,6 +5008,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateShaderModuleSpirV(
+ 
+     let desc = wgc::pipeline::ShaderModuleDescriptorPassthrough {
+         label: desc_label.to_owned(),
++        entry_points: spirv_entry_points(&source).into(),
+         spirv: Some(source),
+         ..Default::default()
+     };
