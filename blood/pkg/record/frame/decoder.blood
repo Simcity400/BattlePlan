@@ -101,7 +101,6 @@ priv const NEEDS_OTHERS: str = "keyframe contains a dependent or partial table"
 
 priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Option<record.tables.TableRows>, since: Option<i32>, asked: bool, bytes: [u8], mut at: u64) -> TableView fails { record.Invalid } {
     let how = record.codec.take_byte(bytes, mut at)?
-    if head.is_keyframe && (how == CHANGED || how == UNCHANGED || how == TRUNCATED) { fail record.Invalid { why: NEEDS_OTHERS } }
     match how {
         WHOLE => {
             let rows = take_rows(table, bytes, mut at)?
@@ -112,6 +111,7 @@ priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Optio
             let baseline = record.codec.take_u32_le(bytes, mut at)?.to_i32()
             let from = at
             skip_changes(table, bytes, mut at)?
+            if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
             if !asked { return .NotAsked }
             let .Some(rows) = move base else { return missing(baseline) }
             if since != .Some(baseline) { return missing(baseline) }
@@ -124,6 +124,7 @@ priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Optio
         }
         UNCHANGED => {
             let baseline = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+            if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
             let .Some(rows) = move base else { return missing(baseline) }
             if since != .Some(baseline) { return missing(baseline) }
             if (try check_hour(table, rows, head.hour)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
@@ -132,7 +133,9 @@ priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Optio
         TRUNCATED => {
             let left = record.codec.take_u32_le(bytes, mut at)?
             if left == 0 { fail record.Invalid { why: "truncated table has no missing rows" } }
-            .Truncated { rows: take_rows(table, bytes, mut at)?, missing: left }
+            let rows = take_rows(table, bytes, mut at)?
+            if head.is_keyframe { fail record.Invalid { why: NEEDS_OTHERS } }
+            .Truncated { rows, missing: left }
         }
         UNAVAILABLE => {
             let length = record.codec.take_u32_le(bytes, mut at)?.to_u64()
@@ -148,11 +151,21 @@ priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Optio
 
 priv fn missing(baseline: i32) -> TableView { .Unavailable { reason: "missing table baseline at hour $baseline" } }
 
-priv fn take_rows(table: record.tables.Table, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
-    // A row takes a byte at least, so the count can't ask for more than there is.
+/// A count of things that take `least` bytes each, so it can't ask for more than there is.
+priv fn take_count(table: record.tables.Table, least: u64, bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
     let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
-    if count > bytes.len() - at { fail record.Invalid { why: "collection length exceeds remaining payload" } }
+    if count > (bytes.len() - at) / least { fail record.Invalid { why: "collection length exceeds remaining payload" } }
     if count > 1 && table.key_bits() == 0 { fail record.Invalid { why: "singleton table cannot contain multiple rows" } }
+    count
+}
+
+/// The bytes that a cell takes at least: a number one, everything else its length.
+priv fn least_bytes(kind: record.rows.Kind) -> u64 { if kind.is_number() { 1 } else { 4 } }
+
+priv fn take_rows(table: record.tables.Table, bytes: [u8], mut at: u64) -> record.tables.TableRows fails { record.Invalid } {
+    let least: u64 = 1
+    for column in table.columns() { least += least_bytes(column.kind) }
+    let count = take_count(table, least, bytes, mut at)?
     let rows = record.tables.TableRows.take(table, count, bytes, mut at)?
     check_rows(table, rows)?
     rows
@@ -168,38 +181,36 @@ priv fn check_hour(table: record.tables.Table, rows: record.tables.TableRows, ho
 priv fn skip_changes(table: record.tables.Table, bytes: [u8], mut at: u64) fails { record.Invalid } {
     let kinds: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
     let mask_bytes = (kinds.len() + 7) / 8
-    let changed = take_keys_count(bytes, mut at)?
-    let keys: Vec<uint.U128> = []
+    let changed: Vec<uint.U128> = []
     let key = uint.U128.ZERO
-    for i in 0..changed {
-        key = next_key(table, key, i == 0, bytes, mut at)?
-        keys.push(key)
+    for _ in 0..take_count(table, 1 + mask_bytes + (if kinds.any({ kind => kind.is_number() }) { 1 } else { 4 }), bytes, mut at)? {
+        key = next_key(table, key, bytes, mut at)?
+        changed.push(key)
         let words = record.codec.take(bytes, mut at, mask_bytes)?
-        for column in 0..mask_bytes * 8 {
-            if (words[column / 8] >> (column % 8).to_u8()) & 1 == 0 { continue }
-            if column >= kinds.len() { fail record.Invalid { why: "delta names a column past its table" } }
-            record.rows.skip_change(kinds[column], bytes, mut at)?
-        }
+        let mask: u64 = 0
+        for i in 0..mask_bytes { mask |= words[i].to_u64() << (i * 8) }
+        if mask == 0 || mask & ~record.rows.full_mask(kinds.len()) != 0 { fail record.Invalid { why: "invalid recorded delta mask" } }
+        for column in 0..kinds.len() { if mask >> column & 1 != 0 { record.rows.skip_change(kinds[column], bytes, mut at)? } }
     }
-    let gone = take_keys_count(bytes, mut at)?
+    let gone: Vec<uint.U128> = []
     key = uint.U128.ZERO
-    for i in 0..gone {
-        key = next_key(table, key, i == 0, bytes, mut at)?
-        if lists_key(keys, key) { fail record.Invalid { why: "delta both changes and deletes a key" } }
+    for _ in 0..take_count(table, 1, bytes, mut at)? {
+        key = next_key(table, key, bytes, mut at)?
+        gone.push(key)
     }
+    if !rises(changed) || !rises(gone) { fail record.Invalid { why: "delta keys must be unique and ascending" } }
+    for key in gone { if lists_key(changed, key) { fail record.Invalid { why: "delta both changes and deletes a key" } } }
 }
 
-priv fn take_keys_count(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
-    let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
-    if count > bytes.len() - at { fail record.Invalid { why: "collection length exceeds remaining payload" } }
-    count
+priv fn rises(keys: [uint.U128]) -> bool {
+    for i in 1..std.num.max(keys.len(), 1) { if !keys[i - 1].lt(keys[i]) { return false } }
+    true
 }
 
-priv fn next_key(table: record.tables.Table, before: uint.U128, is_first: bool, bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+priv fn next_key(table: record.tables.Table, before: uint.U128, bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
     let distance = record.codec.take_varint(bytes, mut at)?
-    if !is_first && distance.is_zero() { fail record.Invalid { why: "delta keys must be unique and ascending" } }
     let key = before.checked_add(distance) catch { std.Overflow {} => fail record.Invalid { why: "row key addition overflow" } }
     let bits = table.key_bits()
-    if bits < 128 && !key.shr(bits).is_zero() { fail record.Invalid { why: "row key exceeds its table's key" } }
+    if bits < 128 && !key.shr(bits).is_zero() { fail record.Invalid { why: "row key exceeds native width" } }
     key
 }
