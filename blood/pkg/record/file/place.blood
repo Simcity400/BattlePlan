@@ -13,3 +13,19 @@ pub struct Column {
     pub table: TableId
     pub field: Field
 }
+
+/// A number of its own for each column. Those of one table follow one another.
+pub fn Column.number(column: Column) -> u64 {
+    let (kind, id) = match column.table {
+        .Recorded(id) => (0u64, id)
+        .Form(id) => (1u64, id)
+        .Carry(id) => (2u64, id)
+    }
+    let field: u64 = match column.field {
+        .Alive => 0
+        .Read => 1
+        .Slot => 2
+        .Value(at) => at.to_u64() + 3
+    }
+    (kind << 60 | id.to_u64() << 32 | field) + 1
+}

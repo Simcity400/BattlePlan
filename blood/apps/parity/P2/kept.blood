@@ -1,0 +1,96 @@
+/// Kept columns against a plain read of the same hour, whose cells are compared with the Rust app's by blood/parity/R3.
+namespace parity_p2
+
+priv fn drawn_hour(run: record.file.RunDirectory, mut random: std.rand.Rng) -> i32 {
+    match random.below(12) {
+        0 => run.first
+        1 => run.through
+        _ => run.first + random.below((run.through.to_i64() - run.first.to_i64()).to_u64() + 1).to_i32()
+    }
+}
+
+/// Some tables of the run with some of their columns, and some rows of them or all.
+priv fn drawn_wishes(run: record.file.RunDirectory, mut random: std.rand.Rng) -> Vec<record.hour.Wish> {
+    let wishes: Vec<record.hour.Wish> = []
+    for _ in 0..10 {
+        let table: view record.file.TableDirectory = run.tables[random.below(run.tables.len())]
+        if table.shape == .Log || wishes.any({ wish => wish.table == table.table }) { continue }
+        let fields: Vec<record.file.Field> = []
+        for column in table.columns { if column.field is .Value(_) && random.below(std.num.max(table.columns.len() / 6, 1)) == 0 { fields.push(column.field) } }
+        let rows: record.hour.Which = .All
+        if random.below(3) == 0 && table.rows() > 0 {
+            let some: Vec<u32> = [random.below(table.rows()).to_u32() for _ in 0..1 + random.below(40)]
+            some.sort()
+            some.dedup()
+            rows = .Rows(some)
+        }
+        wishes.push(record.hour.Wish { table: table.table, fields, rows })
+    }
+    wishes
+}
+
+/// How many cells the two have, or what differs.
+priv fn like(ours: record.hour.Planes, file: record.hour.Planes) -> u64 fails { Failed } {
+    if ours.standing != file.standing { fail Failed { message: "another standing" } }
+    if ours.listed != file.listed || ours.columns.len() != file.columns.len() || (ours.read is .Some(_)) != (file.read is .Some(_)) { fail Failed { message: "other rows or columns" } }
+    let cells: u64 = 0
+    for place in 0..std.num.max(ours.len(), file.len()) {
+        if !ours.alive.same_cell(place, file.alive, place) || ours.shows(place) != file.shows(place) { fail Failed { message: "row $place is not there in the same way" } }
+        for i in 0..file.columns.len() { if !ours.columns[i].same_cell(place, file.columns[i], place) { fail Failed { message: "column $i of row $place" } } }
+        cells += file.columns.len() + 1
+    }
+    cells
+}
+
+/// `kept FILE SEED ROUNDS [WRONG]`: random columns, kept in turns of which each shares some with the last, at random hours.
+pub fn compare_kept(path: str, seed: u64, rounds: u64, wrong: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let random = std.rand.seeded(seed)
+    let (nothing, kept) = (record.hour.Kept.nothing(), record.hour.Kept.nothing())
+    let (cells, tables, quiet, differ, held): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let last: Vec<record.hour.Wish> = []
+    for _ in 0..rounds {
+        let run: view record.file.RunDirectory = on.runs[random.below(on.runs.len())].directory
+        let wishes = drawn_wishes(run, mut random)
+        let columns: Vec<record.file.Column> = []
+        for wish in wishes { for field in wish.fields { columns.push(record.file.Column { table: wish.table, field }) } }
+        for wish in last { if random.below(2) == 0 { for field in wish.fields { columns.push(record.file.Column { table: wish.table, field }) } } }
+        kept.keep(on, columns)
+        held = std.num.max(held, kept.bytes())
+        for _ in 0..8 {
+            let at = record.file.RunHour { run: run.run, hour: drawn_hour(run, mut random) }
+            let (ours, file) = (record.hour.read(on, kept, wishes, [at]), record.hour.read(on, nothing, wishes, [at]))
+            if wrong == 1 && ours.len() > 0 { ours[0].alive.numbers.push(1) }
+            if wrong == 1 && ours.len() > 0 { ours[0].alive.states.push(.Value) }
+            for i in 0..wishes.len() {
+                tables += 1
+                let compared = try like(ours[i], file[i])
+                match compared {
+                    .Ok(count) => cells += count
+                    .Err(Failed { message }) => {
+                        differ += 1
+                        if differ < 10 { out.push_str("run ${at.run} hour ${at.hour} ${looks_name(wishes[i].table)}: $message\n") }
+                    }
+                }
+                // Nothing may be another in the hours that ours is said to hold for.
+                if !ours[i].standing.has_values() || random.below(6) != 0 { continue }
+                for hour in [std.num.max(ours[i].held.from, run.first), std.num.min(ours[i].held.until - (if wrong == 2 { 0 } else { 1 }), run.through)] {
+                    let there = record.hour.read(on, nothing, wishes[i..i + 1], [record.file.RunHour { run: run.run, hour }])
+                    quiet += 1
+                    if (try like(ours[i], there[0])) is .Ok(_) { continue }
+                    differ += 1
+                    if differ < 10 { out.push_str("run ${at.run} ${looks_name(wishes[i].table)}: what holds for hour ${at.hour} does not for $hour\n") }
+                }
+            }
+        }
+        last = wishes
+    }
+    out.push_str("$tables tables at an hour with $cells cells, $quiet ends of the hours that they hold for: $differ differ; at most $held bytes kept\n")
+    if differ > 0 || cells == 0 { 1 } else { 0 }
+}
+
+priv fn looks_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }

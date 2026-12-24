@@ -1,7 +1,7 @@
 /// The looks that ask nothing but their own row: the supply crate, attrition, and the countries of a naval battle.
 namespace record.looks
 
-priv const CRATE_INPUTS: Vec<Input> = [input(.DivisionStatus, "supply_ratio_exact", .Crate)]
+priv const CRATE_INPUTS: Vec<Input> = [input(.DivisionStatus, "supply_ratio_exact", .Crate { exact: true }), input(.DivisionStatus, "supply_ratio", .Crate { exact: false })]
 priv const ATTRITION_INPUTS: Vec<Input> = [input(.DivisionStatus, "attrition_value", .Numbers), input(.DivisionStatus, "attrition_threshold", .Numbers)]
 priv const COUNTRIES_INPUTS: Vec<Input> = [input(.NavalCombatDetails, "sides", .Countries)]
 
@@ -40,7 +40,7 @@ fn plain_look(on: record.file.Recording, run: u64, look: Look, rules: Rules) -> 
             for i in 0..part.len() {
                 let row = (index * ROWS_AT_ONCE + i).to_u32()
                 match look {
-                    .Crate => part[i].follow(held[0], row, span)
+                    .Crate => part[i].follow_crate(held, row, span)
                     .Attrition => part[i].follow_attrition(held, row, span)
                     _ => part[i].follow_lists(held[0], row, span)
                 }
@@ -53,16 +53,32 @@ fn plain_look(on: record.file.Recording, run: u64, look: Look, rules: Rules) -> 
 /// `supply_frame` (crates/viewer-unit-reads/src/counter_status.rs), whose frame 2 is the lowest supply.
 fn crate_at(ratio: i64, rules: Rules) -> i64 { if ratio < rules.supply_very_low { 0 } else if ratio < rules.supply_low { 1 } else if ratio < rules.supply_show { 2 } else { 3 } }
 
-/// Hears a division's supply and keeps its crate.
+/// `supply_frame_interval` of the same file, for a ratio that lies between two amounts.
+fn crate_between(bounds: [i64; 2], rules: Rules) -> i64 {
+    let first = crate_at(bounds[0], rules)
+    for threshold in [rules.supply_very_low, rules.supply_low, rules.supply_show] {
+        if bounds[0] < threshold && threshold <= bounds[1] && crate_at(threshold, rules) != first { return UNDECIDED }
+    }
+    first
+}
+
+/// Hears one of the two columns of a division's supply, the exact one or the one in the steps that the game shows, and keeps the crate that it
+/// says.
 struct CrateHeard {
     trace: record.file.Trace
     /// By row, or -1 for a cell that is no number.
     now: Vec<i64>
     rules: Rules
     step: i64
+    exact: bool
 }
 
-priv fn CrateHeard.crate_of(heard: CrateHeard, number: i64) -> i64 { crate_at(amount_of(number, heard.step), heard.rules) }
+priv fn CrateHeard.crate_of(heard: CrateHeard, number: i64) -> i64 {
+    let amount: Option<i64> = .Some(amount_of(number, heard.step))
+    // One of the two is there, so there are bounds.
+    let bounds = if heard.exact { record.tables.domains.land.DivisionStatusRow.supply_ratio_bounds(.None, amount) } else { record.tables.domains.land.DivisionStatusRow.supply_ratio_bounds(amount, .None) }
+    if bounds is .Some(both) { crate_between(both, heard.rules) } else { UNDECIDED }
+}
 
 priv fn CrateHeard.changes(mut heard: CrateHeard, row: u64, now: i64) -> bool {
     while heard.now.len() <= row { heard.now.push(-1) }
@@ -94,14 +110,16 @@ impl record.file.Watcher for CrateHeard {
     }
 }
 
-/// The cells of a column that holds the look already.
-priv fn RowLook.follow(mut look: RowLook, held: Held, row: u32, span: Span) {
-    let pen = held.pen(row, span.from)
-    look.put(span.first, span.from, pen.cell)
-    while pen.next <= span.to && pen.next < std.i32.MAX {
-        let hour = pen.next
-        pen.go(held, hour)
-        look.put(span.first, hour, pen.cell)
+/// The exact ratio counts where there is one (`DivisionStatusRow.recorded_supply_ratio_bounds`).
+priv fn RowLook.follow_crate(mut look: RowLook, held: [Held], row: u32, span: Span) {
+    let (exact, shown) = (held[0].pen(row, span.from), held[1].pen(row, span.from))
+    let hour = span.from
+    loop {
+        look.put(span.first, hour, if exact.is_there() { exact.cell } else { shown.cell })
+        hour = std.num.min(exact.next, shown.next)
+        if hour > span.to || hour == std.i32.MAX { return }
+        exact.go(held[0], hour)
+        shown.go(held[1], hour)
     }
 }
 

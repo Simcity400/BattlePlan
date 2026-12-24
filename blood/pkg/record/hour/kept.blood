@@ -1,31 +1,118 @@
-/// Sections that stay unpacked for as long as somebody looks at them, over the whole campaign. A question then only decodes.
-/// The bytes of a section never change under its place, so nothing here can go out of date.
+/// Columns that somebody looks at for a while, held over the whole campaign: an hour of them is copied together and nothing is unpacked or
+/// decoded. What was made of an epoch is true for as long as the file has it in the same place, so nothing here can go out of date.
 namespace record.hour
 
-pub struct Kept { priv shelf: record.file.Shelf }
+pub struct Kept {
+    /// The keys of the tables.
+    priv keys: record.file.Shelf
+    /// By run and then by column.
+    priv columns: Vec<KeptColumn>
+}
 
-pub fn Kept.nothing() -> Kept { Kept { shelf: record.file.Shelf.empty() } }
+priv struct KeptColumn {
+    run: u32
+    column: record.file.Column
+    /// In the order of their hours. An epoch that could not be read has none, and whoever asks for its hours is told why.
+    eras: Vec<record.held.Era>
+}
 
-/// The unpacked bytes it holds.
-pub fn Kept.bytes(kept: Kept) -> u64 { kept.shelf.raw_bytes() }
+priv fn KeptColumn.order(own: KeptColumn, run: u32, column: record.file.Column) -> Ordering { own.run.cmp(run).then(own.column.number().cmp(column.number())) }
 
-/// Keeps every section that holds one of `columns`, the rows that are there, the ones that were read or their keys, in all runs, and
-/// lets go of the others. The recording's epochs must be held.
+/// The changes of a column weigh as much as this many full states before the next one. With fewer an hour is hardly quicker and all of it larger.
+priv const SHARE: u64 = 4
+
+pub fn Kept.nothing() -> Kept { Kept { keys: record.file.Shelf.empty(), columns: [] } }
+
+/// The bytes it holds.
+pub fn Kept.bytes(kept: Kept) -> u64 {
+    let bytes = kept.keys.raw_bytes()
+    for own in kept.columns { for era in own.eras { bytes += era.memory() } }
+    bytes
+}
+
+/// Holds just these columns, with the rows that are there, the ones that were read and their keys, in all runs. What it holds already is
+/// taken over. The recording's epochs must be held.
 pub fn Kept.keep(mut kept: Kept, on: record.file.Recording, columns: [record.file.Column]) needs { record.file.Reading, std.tasks.Tasks } {
-    let wanted: Vec<record.file.Extent> = []
+    let (keys, wanted): (Vec<record.file.Extent>, Vec<KeptColumn>) = ([], [])
     for run in on.runs {
         for column in columns {
             let .Some(table) = run.directory.table(column.table) else { continue }
-            for block in table.key_blocks { wanted.push(block.section.extent) }
-            for field in [column.field, .Alive, .Read] {
-                if table.column(field) is .Some(held) { held.sections(mut wanted) }
-            }
+            for block in table.key_blocks { keys.push(block.section.extent) }
+            for field in [column.field, .Alive, .Read] { if table.column(field) is .Some(_) { wanted.push(KeptColumn { run: run.directory.run, column: record.file.Column { table: column.table, field }, eras: [] }) } }
         }
     }
-    on.container.fill(mut kept.shelf, move wanted)
+    wanted.sort_by { a, b => a.order(b.run, b.column) }
+    let held: Vec<KeptColumn> = []
+    for own in move wanted { if held.is_empty() || held[held.len() - 1].run != own.run || held[held.len() - 1].column != own.column { held.push(own) } }
+    let (epochs, owners): (Vec<record.held.Wanted>, Vec<u64>) = ([], [])
+    let unpacker = on.container.unpacker()
+    for at in 0..held.len() {
+        let .Some(run) = on.run(held[at].run) else { continue }
+        let .Some(table) = run.directory.table(held[at].column.table) else { continue }
+        let .Some(column) = table.column(held[at].column.field) else { continue }
+        let places = try on.container.every_epoch(column, mut unpacker)
+        let .Ok(all) = move places else { continue }
+        let before = kept.find(held[at].run, held[at].column)
+        for place in move all {
+            let origin = record.held.Origin.of(place)
+            let known = false
+            if before is .Some(old) {
+                for era in kept.columns[old].eras {
+                    if era.origin != origin { continue }
+                    held[at].eras.push(era.clone())
+                    known = true
+                }
+            }
+            if known { continue }
+            epochs.push(record.held.Wanted { place, share: SHARE })
+            owners.push(at)
+        }
+    }
+    unpacker.close()
+    let made = record.held.eras_of(on, epochs)
+    let next: u64 = 0
+    for eras in move made {
+        if move eras is .Ok(own) { held[owners[next]].eras.append_move(own) }
+        next += 1
+    }
+    for own in mut held { own.eras.sort_by { a, b => a.first.cmp(b.first).then(a.last.cmp(b.last)) } }
+    kept.columns = held
+    on.container.fill(mut kept.keys, move keys)
 }
+
+priv fn Kept.find(kept: Kept, run: u32, column: record.file.Column) -> Option<u64> {
+    let (low, high) = (0u64, kept.columns.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if kept.columns[middle].order(run, column) == .Less { low = middle + 1 } else { high = middle }
+    }
+    if low < kept.columns.len() && kept.columns[low].order(run, column) == .Equal { .Some(low) } else { .None }
+}
+
+/// Which era answers for an hour of an epoch.
+@derive(Copy)
+struct EraPlace { column: u64, era: u64 }
+
+fn Kept.era_for(kept: Kept, run: u32, column: record.file.Column, place: record.file.EpochPlace, hour: i32) -> Option<EraPlace> {
+    if kept.columns.is_empty() { return .None }
+    let .Some(at) = kept.find(run, column) else { return .None }
+    let eras: view Vec<record.held.Era> = kept.columns[at].eras
+    let (low, high) = (0u64, eras.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if eras[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    // Where one epoch closes and the next opens, both answer.
+    while low < eras.len() && eras[low].first <= hour {
+        if eras[low].origin == record.held.Origin.of(place) { return .Some(EraPlace { column: at, era: low }) }
+        low += 1
+    }
+    .None
+}
+
+fn Kept.plane(kept: Kept, at: EraPlace, kind: record.file.ColumnKind, hour: i32, listed: Option<Vec<u32>>, mut codes: Vec<u16>) -> record.file.Plane fails { record.file.Refused } { kept.columns[at.column].eras[at.era].plane(kind, hour, listed, mut codes)? }
 
 /// The sections that a read needs besides.
 fn Kept.with(kept: Kept, on: record.file.Recording, move wanted: Vec<record.file.Extent>) -> record.file.Sections from { kept } needs { record.file.Reading, std.tasks.Tasks } {
-    on.container.sections_beside(kept.shelf, move wanted)
+    on.container.sections_beside(kept.keys, move wanted)
 }

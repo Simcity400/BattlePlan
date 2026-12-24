@@ -1,0 +1,183 @@
+namespace record.held
+
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state += 0x9e37_79b9_7f4a_7c15
+    let x = (state ^ state >> 30) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ x >> 27) * 0x94d0_49bb_1331_11eb
+    y ^ y >> 31
+}
+
+@derive(Copy, Eq)
+priv struct Cell { state: record.file.State, number: i64 }
+
+priv const GONE: Cell = Cell { state: .Absent, number: 0 }
+
+priv fn value(number: u64) -> Cell { Cell { state: .Value, number: number.to_i64() * 1_000_003 - 5 } }
+
+/// A made-up column beside its plain twin: the cells of every hour, written out.
+priv struct Twin { trace: record.file.Trace, hours: Vec<Vec<Cell>> }
+
+/// One that opens with these cells.
+priv fn Twin.opening(first: i32, last: i32, start: Vec<Cell>) -> Twin {
+    let plane = record.file.Plane.with_capacity(.Number, start.len())
+    for row in 0..start.len() { plane.clear(row, start[row].state, start[row].number) }
+    let made = Twin { trace: record.file.Trace.over(first, last), hours: [start.clone()] }
+    made.trace.opened(plane, first)
+    made
+}
+
+priv fn Twin.tell(mut made: Twin, row: u64, hour: i32, cell: Cell) { if cell.state == .Value { made.trace.number(row, hour, cell.number) } else { made.trace.emptied(row, hour, cell.state, cell.number) } }
+
+/// `values` different numbers over `rows` rows and `hours` hours with `changes` changes in each. Some cells have no value.
+priv fn twin(seed: u64, rows: u64, hours: u64, changes: u64, values: u64) -> Twin {
+    let state = seed
+    let now: Vec<Cell> = []
+    // The last rows are born later.
+    for row in 0..rows - rows / 8 {
+        let number = next(mut state) % values
+        now.push(if row % 11 == 3 { Cell { state: .Missing, number: 7 } } else { value(number) })
+    }
+    let made = Twin.opening(100, 100 + hours.to_i32() - 1, now)
+    let moves: Vec<(u64, i32, Cell)> = []
+    for hour in 1..hours {
+        let done: Vec<u64> = []
+        for _ in 0..changes {
+            let row = next(mut state) % rows
+            if done.contains(row) { continue }
+            done.push(row)
+            let kind = next(mut state) % 16
+            let number = next(mut state) % values
+            let cell = if kind == 0 { Cell { state: .Unrecorded, number: 0 } } else if kind == 1 { GONE } else { value(number) }
+            moves.push((row, 100 + hour.to_i32(), cell))
+            while now.len() <= row { now.push(GONE) }
+            now[row] = cell
+        }
+        made.hours.push(now.clone())
+    }
+    // The file tells the changes row by row.
+    moves.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for one in moves { made.tell(one.0, one.1, one.2) }
+    made
+}
+
+priv fn origin() -> Origin { Origin { first: 100, last: 100, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } } }
+
+priv fn eras(trace: record.file.Trace, share: u64) -> Vec<Era> {
+    let press = Press.new()
+    press.eras(trace, origin(), share)
+}
+
+priv fn row_by_row(trace: record.file.Trace) -> Era { by_row(trace, origin(), Versions.of(trace)) }
+
+/// Compares every hour of the eras with the twin. Returns how many blocks there are.
+priv fn check_twin(made: Twin, eras: [Era]) -> u64 needs { std.test.Asserts } {
+    let blocks: u64 = 0
+    for era in eras {
+        blocks += era.blocks_len()
+        for hour in era.first..=era.last {
+            let codes = era.codes_at(hour)
+            let expected: view Vec<Cell> = made.hours[(hour - 100).to_u64()]
+            assert codes.len() >= expected.len()
+            for row in 0..codes.len() {
+                let wanted = if row < expected.len() { expected[row] } else { GONE }
+                assert era.book.state(codes[row].to_u64()) == wanted.state && era.book.number(codes[row].to_u64()) == wanted.number
+            }
+        }
+    }
+    blocks
+}
+
+test "every form of an era gives back every hour" {
+    // One press for all of them, as a thread has it: nothing of an epoch may stay for the next.
+    let press = Press.new()
+    // Few values take a packed word, many a pair, more than 65,536 rows a triple.
+    for (rows, hours, changes, values, share) in [(40u64, 300u64, 3u64, 5u64, 1u64), (900, 60, 200, 300, 1), (900, 60, 200, 300, 4), (3_000, 30, 900, 9_000, 1), (66_000, 6, 3_000, 40, 1), (7, 4, 2, 2, 1)] {
+        let made = twin(rows + values, rows, hours, changes, values)
+        let eras = press.eras(made.trace, origin(), share)
+        assert eras.len() == 1 && !eras[0].is_by_row()
+        let blocks = check_twin(made, eras)
+        assert blocks >= 1 && (rows > 40 || blocks < hours)
+        // Row by row it is the same column.
+        let held = row_by_row(made.trace)
+        assert held.is_by_row()
+        let _ = check_twin(made, [held])
+    }
+}
+
+test "the last change and the next one are told" {
+    let made = twin(5, 30, 200, 1, 4)
+    let era = eras(made.trace, 1)[0].clone()
+    let held = row_by_row(made.trace)
+    let cells = Vec.filled(era.rows.to_u64(), 0u16)
+    for hour in era.first..=era.last {
+        let (since, until) = era.read(hour, era.block_at(hour, 0), mut cells.view_of_mut())
+        assert since <= hour && until > hour && (since, until) == held.quiet_by_row(hour)
+        // Nothing is different from the hour that is told on, and before the next one.
+        assert era.codes_at(since) == era.codes_at(hour) && era.codes_at(until - 1) == era.codes_at(hour)
+    }
+}
+
+test "more values than two bytes can name are cut apart, or held row by row" {
+    // 70,000 different numbers, but never more than 40,000 in one hour.
+    let now: Vec<Cell> = [value(row) for row in 0..40_000u64]
+    let made = Twin.opening(100, 103, now)
+    for hour in 1..4u64 {
+        for row in (hour - 1) * 10_000..hour * 10_000 { now[row] = value(40_000 + row) }
+        made.hours.push(now.clone())
+    }
+    for row in 0..30_000u64 { made.tell(row, 101 + (row / 10_000).to_i32(), value(40_000 + row)) }
+    let two = eras(made.trace, 1)
+    assert two.len() == 2 && two[0].last + 1 == two[1].first && two[1].last == 103
+    let _ = check_twin(made, two)
+    // 70,000 in one hour: no cut helps.
+    let crowded = Twin.opening(100, 101, [value(row) for row in 0..70_000u64])
+    crowded.tell(69_999, 101, GONE)
+    crowded.hours.push(crowded.hours[0].clone())
+    crowded.hours[1][69_999] = GONE
+    let held = eras(crowded.trace, 1)
+    assert held.len() == 1 && held[0].is_by_row()
+    let _ = check_twin(crowded, held)
+}
+
+test "a state that the changes before it do not lead to is noticed" {
+    let made = twin(9, 50, 20, 4, 30)
+    let before = eras(made.trace, 1)[0].clone()
+    // The next epoch opens in the last hour of this one, with the same cells or with one that is different.
+    let cells = made.hours[19].clone()
+    assert joins(before, eras(Twin.opening(119, 130, cells).trace, 1)[0])
+    // A row that is only told anew as not there is no difference.
+    cells.push(GONE)
+    assert joins(before, eras(Twin.opening(119, 130, cells).trace, 1)[0])
+    cells[7] = value(77)
+    let other = eras(Twin.opening(119, 130, cells).trace, 1)[0].clone()
+    assert !joins(before, other)
+    // Behind each other they have no hour in common.
+    other.first = before.last + 1
+    assert joins(before, other)
+}
+
+test "more hours than a run can have are held row by row" {
+    let made = Twin.opening(100, std.i32.MAX, [value(1), value(2)])
+    made.tell(1, 2_000_000_000, value(3))
+    let held = eras(made.trace, 1)
+    assert held.len() == 1 && held[0].is_by_row() && held[0].codes_at(1_999_999_999) == [1, 2] && held[0].codes_at(2_000_000_000) == [1, 3]
+}
+
+test "an hour as a plane has the cells of the twin, of all rows or of some" {
+    let made = twin(11, 60, 90, 3, 40)
+    let codes: Vec<u16> = []
+    let some: Vec<u32> = [0, 3, 4, 17, 59, 70]
+    for era in [eras(made.trace, 1)[0].clone(), row_by_row(made.trace)] {
+        for hour in [era.first, 101, 150, era.last] {
+            let (every, few) = (era.plane(.Number, hour, .None, mut codes)?, era.plane(.Number, hour, .Some(some.clone()), mut codes)?)
+            let expected: view Vec<Cell> = made.hours[(hour - 100).to_u64()]
+            for row in 0..every.len() {
+                let cell = if row < expected.len() { expected[row] } else { GONE }
+                assert every.state(row) == cell.state && (!cell.state.carries() || every.numbers[row] == cell.number)
+            }
+            assert few.len() == some.len() && every.since == few.since && every.until == few.until
+            for i in 0..some.len() { assert few.same_cell(i, every, some[i].to_u64()) }
+        }
+    }
+}

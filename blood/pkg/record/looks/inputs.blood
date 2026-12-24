@@ -17,8 +17,8 @@ enum Keep {
     Sides
     /// Both sides of a naval battle, as their countries.
     Countries
-    /// A division's exact supply as its crate. Nearly every number of that column is another one, so it is never held.
-    Crate
+    /// A column of a division's supply as the crate that it says. Nearly every exact number is another one, so they are never held.
+    Crate { exact: bool }
 }
 
 @derive(Copy)
@@ -117,7 +117,7 @@ priv const READERS: u64 = 6
 /// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
 fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
     let held: Vec<Held> = []
-    for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep == .Crate { 1 } else { found.wanted[i].step } }) } }
+    for i in 0..found.wanted.len() { for _ in 0..found.wanted[i].keep.parts() { held.push(Held { stretches: [], step: if found.wanted[i].keep is .Crate { .. } { 1 } else { found.wanted[i].step } }) } }
     let due: Vec<u32> = []
     let places: Vec<record.file.EpochPlace> = []
     for i in 0..found.epochs.len() {
@@ -197,8 +197,8 @@ priv fn read_epoch(container: record.file.Container, place: record.file.EpochPla
         walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
         return heard.stretches(mut room)?
     }
-    if wanted.keep == .Crate {
-        let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step }
+    if wanted.keep is .Crate { exact } {
+        let heard = CrateHeard { trace: record.file.Trace.over(place.entry.first, place.entry.last), now: [], rules, step: wanted.step, exact }
         walker.tell(container, place, record.file.EVERY_CHUNK, mut heard)?
         return [room.lay_out(heard.trace, .Numbers)?]
     }
