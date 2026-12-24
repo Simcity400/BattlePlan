@@ -14,11 +14,14 @@ priv fn garbage(size: u32, row: u64) -> Vec<u8> {
     out
 }
 
-/// The first two sets leave the places of a vertex stage as they are, the third one throws them about.
+/// The first two sets leave the places of a vertex stage as they are, the third one moves them all a little.
 priv fn constants(size: u32, pixel: bool, set: u32) -> Vec<u8> {
-    if set == 2 && !pixel { return garbage(size, 7) }
     let second = set != 0
     let out: Vec<u8> = []
+    if set == 2 && !pixel {
+        for word in 0..size.to_u64() / 4 { out.push_u32_le(((if word % 16 % 5 == 0 { 1.0f32 } else { 0.0f32 }) + wave(word * 3 + 11, 0.35) - 0.12f32).to_bits()) }
+        return out
+    }
     for word in 0..size.to_u64() / 4 {
         if second {
             let value: f32 = if pixel { wave(word + 313, 0.9) + 0.05f32 } else if word % 16 % 5 == 0 { 1.0 } else { 0.0 }

@@ -5,7 +5,7 @@
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
 lays the shader files of the mods in a folder over the stack (they stand below a gfx/FX) and works in a folder of its own below WORK.
 WORK/files.txt names the effects, one a line. --wrong-tree writes a wrong value into every file that WRONG names, in another
-checkout; --wrong: PROGRAM was built from that one, and each has to be found.
+checkout; --wrong: PROGRAM was built from that one, and each has to be found. With --one FILE it is the one that WRONG_DRAWN names.
 
 facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
@@ -47,13 +47,19 @@ WRONG = [
     ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
     ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
     ("batch.blood", "slot.kind != .D2", "slot.kind == .D3", "joined"),
-    ("loops.blood", "let borrows = edit.make(WHOLE_EQUAL, truth, [low, none])", "let borrows = edit.make(WHOLE_EQUAL, truth, [low, one])", "rounds"),
+    ("loops.blood", "let step = edit.make(CONSTRUCT, two, [high, one])", "let step = edit.make(CONSTRUCT, two, [high, none])", "words DIFFERENT rounds"),
+    ("matrices.blood", "put(mut edit.code, TRANSPOSE, [words[1], words[2], held])", "put(mut edit.code, COPY, [words[1], words[2], held])", "words in for in"),
     ("vertices.blood", "stride = (stride + size + 3) & ~3", "stride = stride + size", "vertices"),
-    ("passes.blood", "a.rows != b.rows || a.stream_by_rows != b.stream_by_rows", "a.stream_by_rows != b.stream_by_rows", "draw rows"),
-    ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key == key && key[0] == 256u64.to_u8() + 1 { return .Some(one.done.share()) }", "order twice"),
     ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
+    ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key != one.key { return .Some(one.done.share()) }", "order twice"),
 ]
 
+# Each in a program of its own, because only pictures show them and one would hide another.
+WRONG_DRAWN = [
+    ("blocks.blood", "if functions == 1 {", "if functions == 99 {", "draw tint"),
+    ("passes.blood", "if a.rows != b.rows || a.stream_by_rows", "if a.stream_by_rows", "draw rows"),
+    ("pass.blood", "std.slice.find_index(state.samplers, { own => own.binding == binding }) else {", "std.slice.find_index(state.samplers, { own => own.binding > 0 }) else {", "draw plain"),
+]
 
 # Techniques of made.py that the Rust app refuses and ours draws, each with the word of its reason.
 LOOSER = {
@@ -172,8 +178,8 @@ def broken_texts(path, count=60000):
     path.write_bytes("\x1e".join(texts).encode())
 
 
-def wrong_tree(target):
-    for file, right, bad, _ in WRONG:
+def wrong_tree(target, one):
+    for file, right, bad, _ in [entry for entry in WRONG_DRAWN if entry[0] == one] if one else WRONG:
         text = (ROOT / "blood" / "pkg" / "shade" / file).read_text(encoding="utf-8")
         assert text.count(right) == 1, f"{file}: {right!r} stands there {text.count(right)} times"
         (target / "blood" / "pkg" / "shade" / file).write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
@@ -334,13 +340,14 @@ def main():
     parser.add_argument("--shaders", type=Path)
     parser.add_argument("--wrong", action="store_true")
     parser.add_argument("--wrong-tree", type=Path)
+    parser.add_argument("--one", help="with --wrong-tree and --wrong: the one file of WRONG_DRAWN")
     parser.add_argument("--texts", action="store_true", help="keep every form's words, for walk.py")
     parser.add_argument("--kept", action="store_true", help="take the Rust side's pictures of an earlier run")
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
     args.made = False
     if args.wrong_tree:
-        return wrong_tree(args.wrong_tree)
+        return wrong_tree(args.wrong_tree, args.one)
     if args.kinds == ["made"]:
         args.shaders = args.work / "made-shaders"
         made.write(args.shaders)
@@ -357,7 +364,7 @@ def main():
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
-            if not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
+            if args.made or not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
                 subprocess.run([args.rust, what, *places, theirs], **rust)
             ours.write_bytes(b"")
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
@@ -386,7 +393,7 @@ def main():
             subprocess.run([args.blood, "vertices", cases, ours], check=True, timeout=600)
             count, found = differences(f"made-up {kind}", ours, theirs)
         elif kind == "draws":
-            looked_at, unsafe = open_loops(args.work / f"{stack}-facts.rust", args.work / f"{stack}-facts.blood.spv")
+            looked_at, unsafe = open_loops(args.work / f"{stack}-facts.blood", args.work / f"{stack}-facts.blood.spv")
             if unsafe or not looked_at:
                 sys.exit(f"nothing is drawn: {unsafe or 'run facts with --texts first'} could run for ever and reset the graphics card")
             if not (args.kept and theirs.exists()):
@@ -435,7 +442,7 @@ def main():
         kinds += found
     if args.wrong:
         missed = 0
-        for file, right, _, mark in WRONG:
+        for file, right, _, mark in [entry for entry in WRONG_DRAWN if entry[0] == args.one] if args.one else WRONG:
             hits = sum(count for kind, count in kinds.items() if mark in kind)
             missed += not hits
             print(f"{'found ' if hits else 'MISSED'} {file}: {right!r}, {hits} lines of '{mark}'")
