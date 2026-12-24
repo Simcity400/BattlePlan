@@ -1,0 +1,94 @@
+/// The saved documents, whole, damaged and of older versions: what is read of each and how it is written again.
+namespace parity_g1
+
+/// The catalogue of the Rust app as its side writes it.
+@derive(Eq, game.json.Serde)
+priv struct ChoiceFile { choices: Vec<str>, default: str }
+@derive(Eq, game.json.Serde)
+priv struct ToggleFile { default: bool }
+@derive(Eq, game.json.Serde)
+priv struct CountFile { min: u32, max: u32, default: Option<u32> }
+@derive(Eq, game.json.Serde)
+priv struct NumberFile { min: i64, max: i64 }
+@derive(Eq, game.json.Serde)
+priv struct RowFile { unset: str }
+@derive(Eq, game.json.Serde)
+priv struct TextFile { max: u16 }
+@derive(Eq, game.json.Serde)
+priv enum KindFile { Choice(ChoiceFile), Toggle(ToggleFile), Count(CountFile), Number(NumberFile), Country, Countries, Row(RowFile), Rows(RowFile), Keys, Text(TextFile) }
+@derive(Eq, game.json.Serde)
+priv enum IsFile { Choices(Vec<str>), Toggle(bool) }
+@derive(Eq, game.json.Serde)
+priv struct WhenFile { option: str, @game.json.Serde(rename: "is") is_: IsFile }
+@derive(Eq, game.json.Serde)
+priv struct OptionFile { name: str, label: str, kind: KindFile, single_country: bool, when: Option<WhenFile> }
+@derive(Eq, game.json.Serde)
+priv struct ViewFile { view: settings.pages.ViewRef, title: str, category: str, least_rows: u16, w: settings.pages.Share, h: u16, options: Vec<OptionFile>, times: Vec<str>, totals: Option<str>, map: bool }
+@derive(Eq, game.json.Serde)
+priv struct PageFile { id: settings.pages.PageId, label: str, placements: Vec<settings.pages.Placement> }
+@derive(Eq, game.json.Serde)
+priv struct CatalogueFile { views: Vec<ViewFile>, presets: Vec<settings.pages.PresetEntry>, pages: Vec<PageFile> }
+
+priv fn unset_of(word: str) -> settings.widgets.Unset { if word == "Follow" { .Follow } else if word == "Choose" { .Choose } else { .Every } }
+priv fn kind_of(file: KindFile) -> settings.widgets.OptionKind {
+    match file {
+        .Choice(own) => .Choice { choices: own.choices.clone(), default: own.default.clone() }
+        .Toggle(own) => .Toggle { default: own.default }
+        .Count(own) => .Count { min: own.min, max: own.max, default: own.default }
+        .Number(own) => .Number { min: own.min, max: own.max }
+        .Country => .Country
+        .Countries => .Countries
+        .Row(own) => .Row { unset: unset_of(own.unset) }
+        .Rows(own) => .Rows { unset: unset_of(own.unset) }
+        .Keys => .Keys
+        .Text(own) => .Text { max: own.max }
+    }
+}
+priv fn option_of(file: OptionFile) -> settings.widgets.OptionEntry {
+    let when: Option<settings.widgets.When> = .None
+    if file.when is .Some(own) {
+        let is_: settings.widgets.Is = match own.is_ {
+            .Choices(choices) => .Choices(choices.clone())
+            .Toggle(on) => .Toggle(on)
+        }
+        when = .Some(settings.widgets.When { option: own.option.clone(), is_ })
+    }
+    settings.widgets.OptionEntry.new(file.name, file.label, kind_of(file.kind), file.single_country, when)
+}
+priv fn time_of(word: str) -> settings.pages.TimeKind { if word == "Follow" { .Follow } else if word == "Campaign" { .Campaign } else if word == "Pin" { .Pin } else { .Range } }
+fn read_catalogue(folder: str) -> settings.pages.Catalogue needs { std.sys.Fs } fails { Failed } {
+    let bytes = read_file("$folder/catalogue.json")?
+    let file = game.json.from_bytes<CatalogueFile>(bytes) catch { refused => fail unread("catalogue.json", refused) }
+    let views: Vec<settings.pages.ViewEntry> = []
+    for own in file.views {
+        let options = [option_of(option) for option in own.options]
+        let times = [time_of(word) for word in own.times]
+        views.push(settings.pages.ViewEntry { view: own.view.clone(), title: own.title.clone(), category: own.category.clone(), least_rows: own.least_rows, size: settings.pages.Size { w: own.w, h: own.h }, options, times, totals: own.totals.clone(), is_map: own.map })
+    }
+    let pages = [settings.pages.DefaultPage { id: page.id.clone(), label: page.label.clone(), placements: page.placements.clone() } for page in file.pages]
+    settings.pages.Catalogue { views, presets: file.presets.clone(), pages, widgets: settings.widgets.WidgetDefaults {} }
+}
+
+/// What the app keeps of a file, or what it tells the user about it.
+priv fn saved<T: settings.machine.Document + game.json.Serde + std.Clone>(bytes: [u8]) -> (Option<T>, str) {
+    let notices: Vec<settings.machine.Notice> = []
+    let document = settings.machine.restore<T>(settings.machine.restored<T>(bytes), mut notices)
+    if document is .Some(own) { return (.Some(own.clone()), settings.machine.written<T>(own)) }
+    (.None, j(notices))
+}
+fn tell_documents(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
+    let catalogue = read_catalogue(folder)?
+    // The same with other defaults for the widgets.
+    let changed = catalogue.clone()
+    let tokens: [(settings.widgets.Key, str); 6] = [(.Top, "5"), (.Legend, "bottom"), (.Art, "off"), (.AlwaysShow, "none"), (.BarLabels, "off"), (.CountFor, "host")]
+    for item in tokens { changed.widgets = changed.widgets.with(item.0, .Some(item.1.clone())) }
+    for name in files(folder, "settings-")? { sheet.tell("document $name", saved<settings.choices.Settings>(read_file("$folder/$name")?).1) }
+    for name in files(folder, "notes-")? { sheet.tell("document $name", saved<settings.campaigns.CampaignNotes>(read_file("$folder/$name")?).1) }
+    for name in files(folder, "pages-")? {
+        let (document, text) = saved<settings.pages.PagesDocument>(read_file("$folder/$name")?)
+        sheet.tell("document $name", text)
+        let (pages, other) = (settings.pages.Pages.new(catalogue.clone(), document.clone()), settings.pages.Pages.new(changed.clone(), document.clone()))
+        let options: Vec<str> = [j(changed.resolved(placement)) for placement in other.placements()]
+        sheet.tell("document $name opened", "${settings.machine.written(pages.document().to_owned())}\n${settings.machine.written(other.document().to_owned())}\n${std.text.join(options, "\n")}")
+    }
+}

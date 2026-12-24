@@ -1,0 +1,207 @@
+/// Closing the app: what isn't saved is named, the user decides, and what is still being written is waited for.
+namespace settings.app
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Leave { Close, Restart }
+@derive(Copy, Eq, Ord, game.json.Serde)
+pub enum Pending { InFlight, Failed }
+@derive(Eq, Ord, game.json.Serde)
+pub struct UnsavedPage { pub page: settings.pages.PageId, pub label: str }
+@derive(Eq, Ord, game.json.Serde)
+pub struct UnsavedTheme { pub name: str }
+@derive(Eq, Ord, game.json.Serde)
+pub struct UnsavedDocument { pub document: str, pub state: Pending }
+@derive(Eq, Ord, game.json.Serde)
+pub struct UnsavedFile { pub job: str, pub state: Pending }
+@derive(Copy, Eq, Ord, game.json.Serde)
+pub struct UnsavedExport { pub failed: bool }
+/// Something that would be lost.
+@derive(Eq, Ord, game.json.Serde)
+pub enum Item {
+    @game.json.Serde(fields: true) Page(UnsavedPage)
+    @game.json.Serde(fields: true) Theme(UnsavedTheme)
+    @game.json.Serde(fields: true) Write(UnsavedDocument)
+    @game.json.Serde(fields: true) File(UnsavedFile)
+    @game.json.Serde(fields: true) Export(UnsavedExport)
+}
+priv fn Item.is_in_flight(item: Item) -> bool { (item is .Write(own) && own.state is .InFlight) || (item is .File(file) && file.state is .InFlight) }
+priv const EXPORTING: Item = .Export(UnsavedExport { failed: false })
+
+@derive(Eq)
+pub struct Prompt { pub title: str, pub detail: str, pub discard: str, pub keep: str, pub save: bool, pub loses: bool }
+@derive(Eq)
+pub struct Unsaved { pub items: std.BTreeSet<Item> }
+pub fn Unsaved.none() -> Unsaved { Unsaved { items: std.BTreeSet.new() } }
+pub fn Unsaved.is_empty(unsaved: Unsaved) -> bool { unsaved.items.is_empty() }
+priv fn Unsaved.is_in_flight(unsaved: Unsaved) -> bool { unsaved.items.to_vec_cloned().any({ item => item.is_in_flight() }) }
+priv fn Unsaved.is_within(unsaved: Unsaved, accepted: Unsaved) -> bool { !unsaved.items.to_vec_cloned().any({ item => !accepted.items.contains(item) }) }
+priv fn Unsaved.settles_within(unsaved: Unsaved, accepted: Unsaved) -> bool { !unsaved.items.to_vec_cloned().any({ item => !accepted.items.contains(item) && !item.is_in_flight() }) }
+fn Unsaved.can_save(unsaved: Unsaved) -> bool { unsaved.items.to_vec_cloned().any({ item => item is .Page(_) | .Theme(_) || (item is .Write(own) && own.state is .Failed) }) }
+priv fn Unsaved.is_exporting(unsaved: Unsaved) -> bool { unsaved.items.contains(EXPORTING) }
+
+/// `a, b and c`.
+priv fn listed(names: [str]) -> str {
+    if names.is_empty() { return "" }
+    let out = names[0].clone()
+    for i in 1..names.len() { out = if i + 1 == names.len() { "$out and ${names[i]}" } else { "$out, ${names[i]}" } }
+    out
+}
+priv fn Item.sentence(item: Item) -> Option<str> {
+    match item {
+        .Page(_) => .None
+        .Theme(_) => .None
+        .Write(own) => .Some(if own.state is .InFlight { "Your ${own.document} are still being saved." } else { "Your ${own.document} couldn\u{2019}t be saved." })
+        .File(own) => .Some(if own.state is .InFlight { "The ${own.job} is still running." } else { "The ${own.job} failed." })
+        .Export(own) => .Some(if own.failed { "A video export failed; its partial file and its retry are lost if BattlePlan closes." } else { "A video export is still running and will be cancelled if BattlePlan closes." })
+    }
+}
+pub fn Unsaved.detail(unsaved: Unsaved) -> str {
+    let labels: Vec<str> = []
+    let parts: Vec<str> = []
+    let sentences: Vec<str> = []
+    let items = unsaved.items.to_vec_cloned()
+    for item in items { if item is .Page(own) { labels.push(own.label.clone()) } }
+    if !labels.is_empty() { parts.push("layout changes on ${listed(labels)}") }
+    for item in items { if item is .Theme(own) { parts.push(if own.name.is_empty() { "your new theme" } else { "the theme “${own.name}”" }) } }
+    if !parts.is_empty() {
+        let joined = std.text.join(parts, " and ")
+        let first = std.text.from_utf8_lossy([std.text.ascii_upper(joined.byte(0))])
+        sentences.push("$first${joined[1..]} ${if labels.is_empty() && parts.len() == 1 { "isn\u{2019}t" } else { "aren\u{2019}t" }} saved.")
+    }
+    for item in items { if item.sentence() is .Some(text) { sentences.push(text) } }
+    std.text.join(sentences, " ")
+}
+pub fn Unsaved.prompt(unsaved: Unsaved, kind: Leave) -> Prompt {
+    let detail = unsaved.detail()
+    let items = unsaved.items.to_vec_cloned()
+    let restarts = kind is .Restart
+    if restarts && !items.any({ item => !item.is_in_flight() }) { return Prompt { title: RESTART_QUESTION, detail: RESTART_DETAIL, discard: RESTART, keep: "Cancel", save: false, loses: false } }
+    if unsaved.is_exporting() && items.len() == 1 {
+        let (title, discard) = if restarts { ("Cancel video export and restart?", "Cancel Export And Restart") } else { ("Cancel video export and close?", "Cancel Export And Close") }
+        return Prompt { title, detail, discard, keep: "Keep Exporting", save: false, loses: true }
+    }
+    let (title, discard) = if restarts { ("Restart to update without saving?", "Discard And Restart") } else { ("Close BattlePlan without saving?", "Discard And Close") }
+    Prompt { title, detail, discard, keep: "Cancel", save: unsaved.can_save(), loses: true }
+}
+/// What is waited for.
+pub fn Unsaved.unfinished(unsaved: Unsaved) -> str {
+    let names: Vec<str> = []
+    for item in unsaved.items.to_vec_cloned() {
+        if !item.is_in_flight() { continue }
+        if item is .Write(own) { names.push("the save of the ${own.document}") } else if item is .File(file) { names.push("the ${file.job}") }
+    }
+    listed(names)
+}
+pub fn Unsaved.finishing(unsaved: Unsaved, kind: Leave) -> Prompt {
+    Prompt { title: if kind is .Close { "Finishing before BattlePlan closes…" } else { "Finishing before BattlePlan restarts…" }, detail: unsaved.detail(), discard: "", keep: "Cancel", save: false, loses: false }
+}
+
+@derive(Eq)
+pub enum Leaving {
+    Staying
+    Asking { kind: Leave, unsaved: Unsaved }
+    /// `accepted` is what the user gave up, `now` what is still there.
+    Finishing { kind: Leave, accepted: Unsaved, now: Unsaved, waited: f64 }
+    Going { kind: Leave, unfinished: Unsaved }
+}
+@derive(Copy, Eq, game.json.Serde)
+pub enum LeavingEvent { Stay, Discard, Save }
+@derive(Eq)
+pub enum LeavingEffect { Exit, Restart, NotRestarted(Unsaved), CancelExport, SaveAll }
+pub const LEAVING_NOW: str = "The app is closing. Finish or cancel closing first."
+pub const CLOSING: str = "Closing BattlePlan…"
+/// So long unfinished writes are waited for.
+pub const FINISH_SECONDS: f64 = 10.0
+const RESTART_QUESTION: str = "Restart to update?"
+const RESTART_DETAIL: str = "BattlePlan and BattlePlan Recorder close, update and reopen."
+pub const RESTART: str = "Restart"
+pub const NOT_RESTARTED: str = "BattlePlan didn\u{2019}t restart, because it is still busy with"
+const RESTART_LATER: str = "Restart again once that\u{2019}s done."
+
+pub fn Leaving.is_staying(leaving: Leaving) -> bool { leaving is .Staying }
+pub fn Leaving.kind(leaving: Leaving) -> str {
+    match leaving {
+        .Staying => "staying"
+        .Asking { .. } => "asking"
+        .Finishing { .. } => "finishing"
+        .Going { .. } => "going"
+    }
+}
+/// The seconds until it is given up to wait.
+pub fn Leaving.due(leaving: Leaving) -> Option<f64> { if leaving is .Finishing { waited, .. } { .Some((FINISH_SECONDS - waited).max(0.0)) } else { .None } }
+pub fn Leaving.prompt(leaving: Leaving) -> Option<Prompt> {
+    match leaving {
+        .Asking { kind, unsaved } => .Some(unsaved.prompt(kind))
+        .Finishing { kind, now, .. } => .Some(now.finishing(kind))
+        _ => .None
+    }
+}
+priv fn Leaving.accepted(leaving: Leaving) -> Unsaved { if leaving is .Finishing { accepted, .. } { accepted.clone() } else { Unsaved.none() } }
+priv fn going(kind: Leave) -> LeavingEffect { if kind is .Close { .Exit } else { .Restart } }
+/// Waits, asks or goes, as what is left demands it.
+priv fn Leaving.decide(mut leaving: Leaving, kind: Leave, now: Unsaved, accepted: Unsaved, move effects: Vec<LeavingEffect>) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+    let next: Leaving = .Going { kind, unfinished: Unsaved.none() }
+    if now.is_in_flight() {
+        next = .Finishing { kind, accepted: accepted.clone(), now: now.clone(), waited: if leaving is .Finishing { waited, .. } { waited } else { 0.0 } }
+    } else if !now.is_within(accepted) { next = .Asking { kind, unsaved: now.clone() } } else { effects.push(going(kind)) }
+    if leaving == next && effects.is_empty() { fail .Unchanged }
+    leaving = next
+    effects
+}
+priv fn Leaving.ask(mut leaving: Leaving, kind: Leave, unsaved: Unsaved) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+    let next: Leaving = .Asking { kind, unsaved: unsaved.clone() }
+    if leaving == next { fail .Unchanged }
+    leaving = next
+    []
+}
+/// The user closes the window or wants the update.
+pub fn Leaving.request(mut leaving: Leaving, kind: Leave, unsaved: Unsaved) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+    if leaving is .Going { .. } { fail .Unchanged }
+    let is_other = leaving is .Staying || (leaving is .Finishing { kind: held, .. } && held is .Close)
+    if leaving is .Asking { .. } || (kind is .Restart && is_other) { return leaving.ask(kind, unsaved)? }
+    let accepted = leaving.accepted()
+    if !unsaved.settles_within(accepted) { return leaving.ask(kind, unsaved)? }
+    leaving.decide(kind, unsaved, accepted, [])?
+}
+/// What isn't saved has changed.
+pub fn Leaving.follow(mut leaving: Leaving, unsaved: Unsaved) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+    if leaving is .Asking { kind, .. } { return leaving.ask(kind, unsaved)? }
+    let .Finishing { kind, .. } = leaving else { fail .NotNow }
+    leaving.decide(kind, unsaved, leaving.accepted(), [])?
+}
+pub fn Leaving.restart_failed(mut leaving: Leaving) fails { settings.machine.Undone } {
+    if !(leaving is .Going { kind, .. } && kind is .Restart) { fail .NotNow }
+    leaving = .Staying
+}
+pub fn Leaving.tick(mut leaving: Leaving, seconds: f64) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+    if !(seconds > 0.0) { fail .Unchanged }
+    let .Finishing { kind, accepted, now, waited } = leaving.clone() else { fail .Unchanged }
+    let so_far = waited + seconds
+    if so_far < FINISH_SECONDS {
+        leaving = .Finishing { kind, accepted, now, waited: so_far }
+        return []
+    }
+    if kind is .Restart {
+        leaving = .Staying
+        return [.NotRestarted(now)]
+    }
+    leaving = .Going { kind, unfinished: now }
+    [going(kind)]
+}
+pub fn Leaving.step(mut leaving: Leaving, event: LeavingEvent) -> Vec<LeavingEffect> fails { settings.machine.Undone } {
+    if event is .Stay {
+        if !(leaving is .Asking { .. } | .Finishing { .. }) { fail .NotNow }
+        leaving = .Staying
+        return []
+    }
+    let .Asking { kind, unsaved } = leaving.clone() else { fail .NotNow }
+    if event is .Save {
+        if !unsaved.can_save() { fail .NotNow }
+        leaving = .Finishing { kind, accepted: Unsaved.none(), now: unsaved, waited: 0.0 }
+        return [.SaveAll]
+    }
+    let now = unsaved.clone()
+    let effects: Vec<LeavingEffect> = []
+    if now.items.remove(EXPORTING) { effects.push(.CancelExport) }
+    leaving.decide(kind, now, unsaved, effects)?
+}
