@@ -1,0 +1,35 @@
+unit = "for-merged"
+about = "nine additions to packages that were finished before: one type for temperatures, the run a new run goes on from, what a table lacks, a log in a frame, many events in one go, the texts as a Lookup, balances of power out of memory, a strait's standing that is known, two small ones"
+folders = ["pkg/record/hour", "pkg/record/derive/frame", "pkg/record/tables/domains/weather/temperature", "pkg/game/weather", "pkg/content/weather", "pkg/content/events", "pkg/content/texts", "pkg/content/politics", "pkg/content/units", "pkg/content/save", "pkg/draw/icons"]
+rust = "copy blood/parity/for-merged/reference.rs to crates/replay/examples/for_merged.rs, python tools/boat.py build --release -p replay --example for_merged --out BIN"
+build = "python tools/blood.py build parity_for_merged.main --final -o OURS"
+places = "INPUTS holds the reference recordings, HOURS are blood/parity/hours"
+inputs = "Rust draws the branches of `links` and writes each before its answer; ours reads them there. `for_merged made-logs FILE` writes pkg/record/vectors/logs.recording with the Rust app's own writer"
+
+[[case]]
+kind = "vectors"
+entry = 2
+rust = "for_merged links SEED COUNT OUT"
+blood = "OURS links RUST_OUT OUT"
+what = "made-up branches, jumps in time, loads, branches whose hours are unknown and counters that go on, fall back or are missing: the parent, the evidence and its number, the candidates, the first own hour, and which counters were asked for in which order"
+
+[[case]]
+kind = "vectors"
+entry = 2
+rust = "for_merged counters INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+blood = "OURS counters INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+what = "the thirteen counters of the clock at 20 hours and at the ends of each run, and behind them"
+
+[[case]]
+kind = "vectors"
+entry = 3
+rust = "for_merged tables INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+blood = "OURS tables INPUTS/NAME.battleplan HOURS/NAME.20.txt OUT"
+what = "of every table at 20 hours, which columns some rows lack and how many"
+
+[[case]]
+kind = "vectors"
+entry = 4
+rust = "for_merged tables, the same answers"
+blood = "OURS tables, the same answers"
+what = "of every log at 20 hours, how it stands in words and every cell of the rows born in the hour. logs.recording has what no reference recording has: a log that lacks columns, one that was cut off, one that was not read and one whose column has another kind"
