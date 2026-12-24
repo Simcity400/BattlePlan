@@ -186,6 +186,26 @@ test "the next run goes on from what was shown, and a closed month stays as it i
     }
 }
 
+test "a part that only a later run knows is not taken for one of the runs before" {
+    // In March nobody knows the group of the army, from April on it stands under one.
+    let spring = Scene { hour: march(1), units: 40, gone: true }
+    let first = find_in([spring], march(33))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let there = facts.kit.Tables { hour: march(33), held: tables_of(Scene { hour: march(33), ..spring }) }
+        let before = losses_handed_on(there, record.file.RunHour { run: 0, hour: march(33) }, first, whole_line(), .Combat, .ArmyGroup)
+        let april = Scene { hour: march(34), later: 1, units: 7 }
+        let second = find_in([april], march(40))
+        let entry = LossEntry { from: march(34), before, joined: true }
+        let rows = [("s5/m$SPRING/unresolved", 40i64, ""), ("s5/m${SPRING + 1}/g$GROUP", 7i64, ""), ("s6/m$SPRING/", 0i64, ""), ("s6/m${SPRING + 1}/", 0i64, "")]
+        assert told(second, Scene { hour: march(36), ..april }, entry, .ArmyGroup) == rows
+        // The run after that has both from before.
+        let later = facts.kit.Tables { hour: march(40), held: tables_of(Scene { hour: march(40), ..april }) }
+        let both = losses_handed_on(later, record.file.RunHour { run: 1, hour: march(40) }, second, entry, .Combat, .ArmyGroup)
+        let third = Scene { hour: march(41), fights: false }
+        assert told(find_in([third], march(50)), third, LossEntry { from: march(41), before: both, joined: true }, .ArmyGroup) == rows
+    }
+}
+
 test "a load within a month leaves it known when no hour is missing, and doubted when some are" {
     let first = find_in([Scene { hour: march(1), units: 40 }], march(10))
     let left = record.file.RunHour { run: 0, hour: march(10) }
