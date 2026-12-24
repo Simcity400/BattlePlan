@@ -9,7 +9,9 @@ beside it. WORK/files.txt names the effects: the game's 46 shader files, the nam
 --shaders lays the shader files of a folder of mods over the stack; the run here took Millennium Dawn's seven and eleven of two others.
 For `draws` it makes its pipelines with the crate's own Core::create and binds them itself.
 What `draws` proves are the last bits of the shaders that were drawn, those of the game, of three mods and of made.py. It proves none for
-every shader a mod may bring: a card's own compiler decides them, and it may see in another program what it saw in none of these."""
+every shader a mod may bring: a card's own compiler decides them, and it may see in another program what it saw in none of these.
+On Direct3D 12 the pinned dxcompiler.dll has to lie beside the program. Without it the graphics library takes another compiler and says
+nothing: the second reviewer then saw 262 of 606 pictures differ, with it one, in the last bit of 4 pixels (river_low_gfx by rows)."""
 
 [[case]]
 name = "facts"
@@ -121,7 +123,9 @@ reason = """
 An ability that no card is asked for (uint64_t, SV_PrimitiveID) and 64-bit floats are refused by name when the stage is compiled. The
 Rust app compiles them and is refused by wgpu when it makes the pipeline. STRICTER in compare.py; `draws` shows wgpu's refusals.
 A stage that keeps a function beside main is refused by name, too. The Rust app draws one marked [noinline] (NoInline in compare.py); with
-ours an NVIDIA driver ended the program over it. The other kind, a function that may leave the pixel out in a loop's step, Rust refuses."""
+ours an NVIDIA driver ended the program over it. The other kind, a function that may leave the pixel out in a loop's step, Rust refuses.
+FillMode = fill_wireframe is refused by `faces_of`. The Rust app asks for PolygonMode::Line, for which it never asks the card's permission,
+so wgpu should refuse it there; that is read in its code and not run."""
 
 [[allowed]]
 part = "looser-card"
