@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Linux: both sides read the same fontconfig settings, sound ones and broken ones, and list the fonts these lead to.
-# usage: settings.sh RUST BLOOD WORK
 set -eu
 rust=$1 blood=$2 work=$3; rm -rf "$work"; mkdir -p "$work"/{home/.fonts,home/.local/share/fonts,data/fonts,config/fontconfig,etc/conf.d,more,out}
 some=$(find /usr/share/fonts -name "*.ttf" | sort | head -12); set -- $some

@@ -1,12 +1,13 @@
-# What unit X3 (pkg/glyph) is compared by.
-#
-#     bash blood/apps/parity/X3/oracle/build.sh CHECKOUT OUT               the Rust side: scene-text at the reference commit
-#     python tools/blood.py build parity_x3.main -o OUT/parity_x3          ours; with BLOOD_CPU=generic for an old processor
-#     python blood/apps/parity/X3/compare.py OUT/text-reference OUT/parity_x3 WORK --fonts FOLDER --texts FOLDER --unicode FILE
-#
-# --fonts: the installed fonts and HarfBuzz 14.3.1's test/ and perf/. --texts: the game's localisation and crates/.
-# --unicode: NormalizationTest.txt (17.0.0), BidiTest.txt and BidiCharacterTest.txt (16.0.0) from unicode.org.
-# wrong.py puts a wrong value into each folder and checks that it is found. No input comes from our side. The Rust side's glyphs are taken for processors with and without fused multiply-add.
+unit = "X3"
+folders = ["pkg/glyph"]
+rust = "bash blood/apps/parity/X3/oracle/build.sh CHECKOUT OUT, which gives OUT/text-reference: scene-text at the reference commit"
+blood = "python tools/blood.py build parity_x3.main -o OUT/parity_x3"
+compare = "python blood/apps/parity/X3/compare.py OUT/text-reference OUT/parity_x3 WORK --fonts FOLDER --texts FOLDER --unicode FILE"
+wrong = "python blood/apps/parity/X3/wrong.py TREE OUT/text-reference WORK [NAME] --fonts FOLDER --texts FOLDER"
+fonts = "the installed fonts, and test/ and perf/ of HarfBuzz 14.3.1"
+texts = "the game's localisation, and crates/"
+unicode = "NormalizationTest.txt of 17.0.0, BidiTest.txt and BidiCharacterTest.txt of 16.0.0, from unicode.org"
+inputs = "nothing comes from the Blood side; the Rust side draws glyphs as on processors with and without fused multiply-add"
 
 [[case]]
 kind = "vectors"
@@ -26,7 +27,7 @@ what = "the same for every other font: TrueType, CFF, CFF2, collections, variati
 [[case]]
 kind = "vectors"
 part = "names"
-what = "families in order, the face for 14 weights, stand-ins, Chinese, Japanese and Korean, the font with equal numerals; on Linux also 19 kinds of fontconfig settings (settings.sh)"
+what = "families in order, the face for 14 weights, stand-ins, Chinese, Japanese and Korean, the font with equal numerals; the same from a text that reads the fonts itself and from one that gets them handed in; on Linux also 19 kinds of fontconfig settings (settings.sh)"
 
 [[case]]
 kind = "vectors"
@@ -36,7 +37,17 @@ what = "NFC, clusters, directions and visual order of random texts and of Unicod
 [[case]]
 kind = "vectors"
 part = "lay"
-what = "every glyph, place and box of whole lines, cut and uncut, with built-in and with installed fonts; the game's localisation, the app's wording, numbers, random texts, letters with marks"
+what = "every glyph, place and box of whole lines, cut and uncut, with built-in fonts, with installed ones, and with installed ones that a task reads and hands in; the game's localisation, the app's wording, numbers, random texts, letters with marks; 1,333,897 lines each"
+
+[[case]]
+kind = "vectors"
+part = "marks"
+what = "a letter with every pair of marks of its block of Unicode of which one has an order, with built-in and with installed fonts; 42,371 lines each"
+
+[[case]]
+kind = "vectors"
+part = "first"
+what = "texts that Inter can't write alone, as long as only the few fonts that stand in first are read, and beyond; 40 files, 60,000 lines"
 
 [[case]]
 kind = "vectors"
@@ -49,7 +60,7 @@ part = "damage"
 what = "fonts with some bytes changed: what is left of them, and that reading and shaping go on"
 
 [[allowed]]
-case = "lay"
+part = "lay"
 line = "a text with two or more signs above a Thai or Lao letter before SARA AM"
 reason = "harfrust 0.13.3 copies the first of these signs over the others (ot_shaper_thai.rs, a copy that runs the wrong way); HarfBuzz does not"
-agreed = "waits for the lead"
+agreed = "the lead, 2026-12-24, 07:02"

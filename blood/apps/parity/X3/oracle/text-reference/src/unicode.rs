@@ -8,7 +8,6 @@ use std::fmt::Write;
 use unicode_bidi::{BidiDataSource, BidiInfo, HardcodedBidiData};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// One line for each character that has anything to say. The Blood tables are made from this file.
 pub fn tables(out: &str) {
     let scripts = CodePointMapData::<Script>::new();
     let names = PropertyNamesShortBorrowed::<Script>::new();
@@ -66,7 +65,6 @@ pub fn unhex(text: &str) -> String {
     String::from_utf8(bytes).expect("UTF-8")
 }
 
-/// For each text: its composed form, its clusters, and its runs from left to right with their levels.
 pub fn split(cases: &str, out: &str) {
     let mut text = String::new();
     for line in std::fs::read_to_string(cases).expect("read the cases").lines() {
@@ -111,7 +109,6 @@ impl Random {
     }
 }
 
-/// Characters that take part in some rule of splitting, turning or composing, and some that take part in none.
 const POOLS: &[&[(u32, u32)]] = &[
     &[(0x20, 0x7e)],
     &[(0x30, 0x39), (0x2b, 0x2e), (0x24, 0x25), (0xa3, 0xa3), (0xb0, 0xb1)],

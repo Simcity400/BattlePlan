@@ -7,7 +7,6 @@ use std::fmt::Write;
 use vello_cpu::{Level, kurbo};
 
 const WORKERS: usize = 4;
-/// `STEM_DARKENING` of scene-text: dark ink, light ink.
 const DARKENING: [f32; 2] = [0.0, 0.16];
 
 fn level(name: &str) -> Level {
@@ -17,7 +16,6 @@ fn level(name: &str) -> Level {
             assert!(matches!(best, Level::Avx2(_)), "this processor has no fused multiply-add");
             best
         }
-        // SAFETY: every processor with AVX2, and every one the app has run on, has SSE4.2.
         "plain" => Level::Sse4_2(unsafe { fearless_simd::x86::Sse4_2::new_unchecked() }),
         _ => panic!("the level is `fused` or `plain`"),
     }
@@ -129,7 +127,6 @@ impl OutlinePen for Lines {
     }
 }
 
-/// Every glyph's outline, the coordinates as the bits of their floats, before the axis is turned.
 pub fn outlines(path: &str, index: &str, size: &str, weight: &str, out: &str) {
     let data = std::fs::read(path).expect("read the font");
     let font = FontRef::from_index(&data, index.parse().expect("index")).expect("font");
@@ -151,7 +148,6 @@ pub fn outlines(path: &str, index: &str, size: &str, weight: &str, out: &str) {
     save(out, &text);
 }
 
-/// What scene-text keeps of a face, its axes in use, and every character it covers.
 pub fn face(path: &str, index: &str, out: &str) {
     let data = std::fs::read(path).expect("read the font");
     let font = FontRef::from_index(&data, index.parse().expect("index")).expect("font");
@@ -182,7 +178,6 @@ pub fn face(path: &str, index: &str, out: &str) {
     save(out, &text);
 }
 
-/// A font file with some bytes changed: mostly in the list of tables and in the heads of the tables, where it hurts.
 fn damaged(whole: &[u8], random: &mut crate::unicode::Random) -> Vec<u8> {
     let mut file = whole.to_vec();
     let word = |file: &[u8], at: usize| file.get(at..at + 4).map_or(0, |b| u64::from(u32::from_be_bytes(b.try_into().expect("four bytes"))));
@@ -207,7 +202,6 @@ fn damaged(whole: &[u8], random: &mut crate::unicode::Random) -> Vec<u8> {
     file
 }
 
-/// What is left of a font after damage: its measures, some characters, and the advances and outlines of some glyphs.
 pub fn damage(path: &str, index: &str, seed: &str, count: &str, out: &str) {
     let whole = std::fs::read(path).expect("read the font");
     let index = index.parse().expect("index");
@@ -250,7 +244,6 @@ pub fn damage(path: &str, index: &str, seed: &str, count: &str, out: &str) {
     save(out, &text);
 }
 
-/// The glyph of every pair of a character and a selector that the font names, and of the pairs beside them.
 pub fn pairs(path: &str, index: &str, out: &str) {
     let data = std::fs::read(path).expect("read the font");
     let font = FontRef::from_index(&data, index.parse().expect("index")).expect("font");
@@ -269,7 +262,6 @@ pub fn pairs(path: &str, index: &str, out: &str) {
     save(out, &text);
 }
 
-/// The masks above go through `raster_glyph`. This checks that it is what the app itself calls.
 pub fn same_as_the_app(sizes: &str, weights: &str) {
     use scene_marks::TextMeasure;
     let app = TextSystem::bundled_only();

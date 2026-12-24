@@ -1,11 +1,9 @@
-// What a folder holds, in the order in which the system tells it. That order decides between fonts that suit equally well.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct { uint8_t *to; uint64_t room, len; } names;
 
-// `f` a file, `d` a folder, `l` a link, then the name in UTF-8 and a 0. Counts on when the room is used up.
 static void add(names *n, char kind, const char *name) {
     uint64_t len = strlen(name) + 2;
     if (n->len + len <= n->room) {
@@ -61,7 +59,6 @@ static int list(const char *path, names *n) {
 }
 #endif
 
-// Returns how many bytes the names take, which may be more than `room`, or -1 for a folder that can't be read.
 int64_t glyph_folder_names(const uint8_t *path, uint64_t len, uint8_t *to, uint64_t room) {
     if (memchr(path, 0, len)) return -1;
     char *text = malloc(len + 1);

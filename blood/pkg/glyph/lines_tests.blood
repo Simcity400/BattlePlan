@@ -39,6 +39,26 @@ test "lines of text stand where the Rust app puts them" {
     }
 }
 
+test "kerns and marks between two weights are rounded as the Rust app rounds them" {
+    provide { std.sys.Host, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let text = Text.open(.BuiltIn)
+        let chosen = text.choose(Families { interface: .Some("Fraunces"), tables: .Some("Manrope") })
+        let kerned = text.width(chosen, "In/Day", TypeStyle { size: 9.0, weight: 500, ..PLAIN })
+        let kerned_too = text.width(chosen, "F\u{e9}d\u{e9}ralistes", TypeStyle { size: 16.0, weight: 650, family: .Tables, ..PLAIN })
+        let below = places(text, text.shape(INTER, "\u{e0}\u{323}\u{323}", TypeStyle { size: 48.0, weight: 300, ..PLAIN }, .None))
+        let above = places(text, text.shape(INTER, "\u{164}\u{300}\u{308}", TypeStyle { weight: 500, ..PLAIN }, .None))
+        let line = places(text, text.shape(INTER, "V\u{304}\u{30a}", TypeStyle { size: 24.0, weight: 650, ..PLAIN }, .None))
+        // From right to left, with nothing in it that belongs to a script but the last letter.
+        let turned = places(text, text.shape(INTER, "\u{200f}\u{32b}\u{1f79}", TypeStyle { size: 31.5, weight: 700, tabular: true, family: .Display, ..PLAIN }, .None))
+        text.close()
+        assert kerned.to_bits() == 0x41ef_a6e9 && kerned_too.to_bits() == 0x42bc_6e99
+        assert below == "77@0,0 132@8,0 129@4,0 "
+        assert above == "196@0,0 669@2,-5 815@0,-8 "
+        assert line == "109@0,0 458@3,-4 0@18,0 "
+        assert turned == "54@0,0 0@19,0 461@40,0 "
+    }
+}
+
 test "the letter A, drawn with either kind of processor" {
     let font = glyph.outline.Font.read(glyph.fonts.inter(0), 0)?
     let path = glyph.outline.Path.new()
