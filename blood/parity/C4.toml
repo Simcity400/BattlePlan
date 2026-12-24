@@ -1,10 +1,10 @@
-# What unit C4 compares. SAVES is a folder that holds text saves `*.txt` and gets the answers, WORK one for the Rust side's
-# program, REF the `target/release/build` of the reference checkout, TABLES the `tables.txt` that unit C2's comparison writes.
-# The game writes binary saves here and both readers take text only: `oracle.exe keywords GAME/hoi4.exe WORK/keywords.tsv`,
-# then `text_save.py WORK/keywords.tsv SAVE OUT.txt`. `stacks.py` makes the user folders with damaged scripts.
-# From blood/, after `python apps/parity/C4/shows.py apps/parity/C4/shows.blood` and a build of parity_c4.main:
-#   python apps/parity/C4/compare.py --rust REF --work WORK --saves SAVES --blood PROGRAM --game GAME --tables TABLES KIND --stack USER_FOLDER ...
 folders = ["pkg/content/save", "pkg/content/military", "pkg/content/politics"]
+how = """
+SAVES is a folder that holds text saves `*.txt` and gets the answers, WORK one for the Rust side's program, REF the `target/release/build` of the
+reference checkout, TABLES the `tables.txt` that unit C2's comparison writes. The game writes binary saves here and both readers take text only:
+`oracle.exe keywords GAME/hoi4.exe WORK/keywords.tsv`, then `text_save.py WORK/keywords.tsv SAVE OUT.txt`. `stacks.py` makes the user folders with
+damaged scripts. From blood/, after `python ../tools/blood.py build parity_c4.main -o PROGRAM` (which has shows.blood written before):
+    python apps/parity/C4/compare.py --rust REF --work WORK --saves SAVES --blood PROGRAM --game GAME --tables TABLES KIND --stack USER_FOLDER ..."""
 
 [[case]]
 kind = "save"

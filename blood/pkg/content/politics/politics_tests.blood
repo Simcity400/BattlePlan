@@ -214,6 +214,7 @@ test "goals of factions, their own files first and then the templates" {
         let catalog = content.politics.faction_goals.read(mount.layers(), made_names())?
         let goal = seen(catalog.get("made_goal")?)?
         assert goal.category == .Some(word_of("short_term")) && goal.group == .Some(word_of("made_group")) && scripted(goal.conditions.get_view("allowed")) == "always=yes has_war=no" && scripted(goal.effects.get_view("complete_effect")) == "give_points=1"
+        assert [std.text.from_utf8_lossy(token.key()) for token in catalog.definitions().keys_cloned()] == ["inner_goal", "made_goal", "odd_goal"]
         // The later value of a field takes the place at the end, in whatever letters it is written.
         assert script(goal.progress_inputs) == "min=1 Total_Amount=6" && script(goal.progress_sections[0]) == "min=1" && goal.progress_section_keys == [.Some(word_of("one"))]
         let flags = goal.flags.clone()
@@ -317,6 +318,14 @@ test "opinions are held between the least and the most trust" {
 }
 
 priv fn made_rules() -> Vec<exe.auxiliary.Rule> { [exe.auxiliary.Rule { name: "made_right", label: "", is_default: true, fulfilled: true }, exe.auxiliary.Rule { name: "other_right", label: "", is_default: false, fulfilled: true }] }
+test "the rules of a range come from the game's program, or a word why not" {
+    let tables = exe.auxiliary.Tables.empty()
+    tables.rules = exe.Part.of(made_rules())
+    let names: Vec<str> = [rule.name.clone() for rule in content.politics.power_balance.rules(tables)?]
+    assert names == ["made_right", "other_right"]
+    tables.rules = exe.Part.without(exe.Withheld { part: "rules", reason: "made" })
+    assert why_not(try content.politics.power_balance.rules(tables)) == "rules withheld: made"
+}
 test "the ranges of a balance of power: its own first, then those of its sides" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
