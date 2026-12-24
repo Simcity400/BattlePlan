@@ -1,7 +1,7 @@
 unit = "W2"
 folders = ["pkg/widget/table", "pkg/widget/family"]
 build = "blood/apps/parity/W2/reference.py lays the Rust side into another checkout as the crates w2-reference and w2-models; its head says how they are built"
-rust = "COUNT=120 OUT/w2-reference.exe OUT, and for the tables of a recording OUT/w2-models.exe OUT RECORDING GAME USER CACHE"
+rust = "COUNT=400 OUT/w2-reference.exe OUT, and for the tables of a recording OUT/w2-models.exe OUT RECORDING GAME USER CACHE"
 blood = "python tools/blood.py run parity.w2.main -- OUT [PART ..]"
 compare = "python blood/apps/parity/W2/compare.py OUT [PART ..] [-- PROGRAM]"
 inputs = "the Rust side makes up or reads the tables, does something to them and writes all of it as words into OUT/PART.draws; ours does the same from those words"
@@ -9,10 +9,10 @@ inputs = "the Rust side makes up or reads the tables, does something to them and
 [[case]]
 kind = "marks"
 part = "tables-0 to tables-7"
-what = """960 made-up tables (rankings, trees, logs, events as days and as cards, compared subjects; every kind of column, groups, panes, gaps, pages, summaries, wrong ones with their refusal), each through five rounds of
+what = """3,200 made-up tables (rankings, trees, logs, events as days and as cards, compared subjects; every kind of column, groups, panes, gaps, pages, summaries, wrong ones with their refusal), each through five rounds of
 other hours, sizes, the whole page, zoom, both schemes, choices from the menu, pictures that come, pointer, wheel, drags of columns and of subjects, keys, focus and presses by a screen reader, with frames of every kind between them.
 After each step: list and state, the hover card with all its rows, foot, what is asked of the page; after each frame also clips and marks with their slots; after each build also the wanted size, what scripts are told, the menu with
-what each entry would choose, copied texts, spoken nodes, places that can be hit, and at the first build what is reported as not recorded; 8,521,679 lines"""
+what each entry would choose, copied texts, spoken nodes, places that can be hit, and at the first build what is reported as not recorded; 28,166,586 lines"""
 
 [[case]]
 kind = "marks"
@@ -23,7 +23,7 @@ the clock at four places, three made-up inputs with frames, and the change to th
 [[case]]
 kind = "marks"
 part = "KIND.VIEW of another campaign"
-what = "the same for uk8, with ENG as the country; UKLINES"
+what = "the same for uk8, with ENG as the country: 2,844 tables, 29,442,898 lines"
 
 [[allowed]]
 where = "widget.table: a table without rows after another zoom"
