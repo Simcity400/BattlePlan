@@ -127,7 +127,7 @@ test "operations, their tokens and phases: the first definition of a name counts
             ("common/operation_tokens/a.txt", "made_token = { name = T icon = no text_icon = GFX_t }")
             ("common/operation_tokens/b.txt", "odd_token = { targeted_modifier = { tag = GER } }")
             ("common/operation_phases/a.txt", "made_phase = { icon = GFX_a map_icon = GFX_m } plain_phase = { icon = GFX_b }")
-            ("common/intelligence_agency_upgrades/a.txt", "Branch_One = { Up_A = { picture = GFX_a level = { } level = { } } } branch_two = { up_a = { picture = GFX_b } up_b = { } }")
+            ("common/intelligence_agency_upgrades/a.txt", "Branch_One = { Up_A = { picture = GFX_a level = { } level = { } } up_d = { picture = GFX_d level = { } level = { } } } branch_two = { up_a = { picture = GFX_b } up_b = { } up_d = { picture = GFX_e } }")
             ("common/intelligence_agency_upgrades/b.txt", "branch_one = { up_a = { picture = GFX_later } up_c = { } }")
         ])?
         defer content.script.close_sample(move mount)
@@ -142,8 +142,8 @@ test "operations, their tokens and phases: the first definition of a name counts
         assert content.politics.seen(phases.phase("made_phase")?)?.map_sprite() == "GFX_m" && content.politics.seen(phases.phase("plain_phase")?)?.map_sprite() == "GFX_b"
         // An upgrade belongs to the branch that named it first; within it the later definition counts.
         let upgrades = content.military.intelligence.read_agency_upgrades(mount.layers(), names)?
-        assert content.politics.seen(upgrades.upgrade("UP_A")?)?.sprite == "GFX_later" && content.politics.seen(upgrades.upgrade("up_a")?)?.levels == 0 && content.politics.seen(upgrades.branch_upgrade("Branch_Two", "up_a")?)?.sprite == "GFX_b"
-        assert upgrades.branches == [("branch_one", ["up_a", "up_c"]), ("branch_two", ["up_a", "up_b"])] && upgrades.upgrade_branches("up_a")?.len() == 2 && content.politics.seen(upgrades.global_upgrade("up_b")?)?.name == "up_b"
+        assert content.politics.seen(upgrades.upgrade("UP_A")?)?.sprite == "GFX_later" && content.politics.seen(upgrades.upgrade("up_a")?)?.levels == 0 && content.politics.seen(upgrades.upgrade("up_d")?)?.sprite == "GFX_d" && content.politics.seen(upgrades.upgrade("up_d")?)?.levels == 2 && content.politics.seen(upgrades.branch_upgrade("Branch_Two", "up_a")?)?.sprite == "GFX_b"
+        assert upgrades.branches == [("branch_one", ["up_a", "up_d", "up_c"]), ("branch_two", ["up_a", "up_b", "up_d"])] && upgrades.upgrade_branches("up_a")?.len() == 2 && content.politics.seen(upgrades.global_upgrade("up_b")?)?.name == "up_b"
     }
 }
 
@@ -253,9 +253,11 @@ test "special projects: rewards, times and how hard they are" {
     }
 }
 test "the game lists its fields of research as they lie in its table" {
-    // Both orders are the Rust app's own answers.
+    // The first two are the Rust app's own answers, the next two those of a copy of its arithmetic that gives all of them.
     assert content.military.special_projects.specialization_order([16_455_864, 14_443_288, 5_484_060, 11_452_173, 8_916_404, 3_622_905]) == [3_622_905, 5_484_060, 11_452_173, 16_455_864, 8_916_404, 14_443_288]
     assert content.military.special_projects.specialization_order([57, 47, 40, 37, 34, 3, 26, 36, 60, 21, 49, 17, 58]) == [40, 37, 47, 3, 60, 49, 34, 36, 21, 58, 26, 57, 17]
+    // Five that crowd in one place still fit; the sixth lies too far from its own, and the table grows.
+    assert content.military.special_projects.specialization_order([41, 58, 51, 52, 9]) == [41, 58, 51, 52, 9] && content.military.special_projects.specialization_order([7, 8, 9, 41, 44, 51]) == [7, 8, 51, 9, 41, 44]
     assert content.military.special_projects.specialization_order([9, 9]) == [9] && content.military.special_projects.specialization_order([]).is_empty()
 }
 

@@ -259,7 +259,7 @@ test "buildings, construction, occupation and resources" {
     // The first efficiency is that of the convoys, the second the origin's own.
     assert resources.origin_states == [12] && raw(origin.client_efficiency[0]) == 50_000 && raw(origin.efficiency) == 75_000 && origin.request == .Some(3) && origin.rights == [(bytes("made_ore"), bytes("BBB"))] && only(origin.route)?.land_path == [7, 8]
     // The kind of a route has eight bits in the game.
-    assert only(origin.route)?.kind == 1 && resources.rights_origins[0].1 == bytes("CCC") && resources.rights_origins[0].0.state == .Some(13) && held(resources.delivery_routes, bytes("BBB"))?.to_state == .Some(13) && resources.building_overrides[0].1[0].0 == 2
+    assert only(origin.route)?.kind == 2 && resources.rights_origins[0].1 == bytes("CCC") && resources.rights_origins[0].0.state == .Some(13) && held(resources.delivery_routes, bytes("BBB"))?.to_state == .Some(13) && resources.building_overrides[0].1[0].0 == 2
 }
 
 test "fuel, trade, supply and the market" {

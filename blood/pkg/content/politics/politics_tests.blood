@@ -105,6 +105,8 @@ test "decisions stand in categories that are defined, each once" {
         for one in [("shown_name", "shown_name"), ("shown_name_red", "shown_name_red"), ("GER_shown_name", "GER_shown_name"), ("GER_shown_name_red", "GER_shown_name_red"), ("GER_x_shown_name", "GER_x_shown_name")] {
             assert first.name_key("GER", "GER_x", "red", { key => key == one.0 || key == "shown_name_red" && one.0 == "GER_shown_name" })? == one.1
         }
+        // The disguise comes first, even before a text for the ideology.
+        assert first.name_key("GER", "GER_x", "red", { key => key is "GER_x_shown_name" | "GER_shown_name_red" | "GER_shown_name" })? == "GER_x_shown_name"
         assert first.sprite_candidates(.Some("own"))? == ["GFX_decision_First_Decision", "GFX_decision_own", "own", "GFX_decision_unknown"] && first.sprite_candidates(.None)?.len() == 2
         let second = seen(database.decision("second_decision")?)?
         assert second.mission && second.selectable_mission && second.targeted && second.state_target && second.fixed_random_seed && second.name == word_of("second_decision") && second.icons[0].text == "other_icon" && script(second.icons[0].trigger) == "always=yes"
