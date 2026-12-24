@@ -188,8 +188,14 @@ pub fn Device.destroy_sampler(d: Device, sampler: Sampler) needs { Gpu } {
 pub fn Device.create_command_encoder(d: Device, label: Option<view str>) -> CommandEncoder needs { Gpu, std.Log } fails { DeviceError } {
     match d.backend {
         .Noop => CommandEncoder { backend: .Noop, noop: d.noop[0].create_command_encoder(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() },
-        .Vulkan => CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: d.vulkan[0].create_command_encoder(label)?, dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() },
-        .Dx12 => CommandEncoder { backend: .Dx12, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: d.dx12[0].create_command_encoder(label)?, gles: bgpu_hal.gles.CommandEncoder.empty() },
+        .Vulkan => {
+            let made = d.vulkan[0].create_command_encoder(label)?
+            CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
+        }
+        .Dx12 => {
+            let made = d.dx12[0].create_command_encoder(label)?
+            CommandEncoder { backend: .Dx12, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: move made, gles: bgpu_hal.gles.CommandEncoder.empty() }
+        }
         .Gles => CommandEncoder { backend: .Gles, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: d.gles[0].create_command_encoder() },
     }
 }

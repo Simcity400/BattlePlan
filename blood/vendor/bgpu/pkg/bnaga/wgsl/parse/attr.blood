@@ -39,15 +39,18 @@ priv fn binding_attribute(mut p: Parser, mut b: BindingAttrs, name: Word) fails 
             set_once(mut b.location, e, p, name)?
         }
         "builtin" => {
-            let v = built_in(p, attribute_word(mut p)?)?
+            let word = attribute_word(mut p)?
+            let v = built_in(p, word)?
             set_once(mut b.built_in, v, p, name)?
         }
         "interpolate" => {
             let _ = expect(mut p, '(')?
-            let how = interpolation(p, ident(mut p)?)?
+            let word = ident(mut p)?
+            let how = interpolation(p, word)?
             set_once(mut b.interpolation, how, p, name)?
             if accept(mut p, ',') && !at(p, ')') {
-                let s = sampling(p, ident(mut p)?)?
+                let point = ident(mut p)?
+                let s = sampling(p, point)?
                 set_once(mut b.sampling, s, p, name)?
                 let _ = accept(mut p, ',')
             }

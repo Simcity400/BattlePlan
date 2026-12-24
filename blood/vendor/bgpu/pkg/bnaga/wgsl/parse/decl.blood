@@ -161,7 +161,8 @@ priv fn decl_attribute(mut p: Parser, mut a: DeclAttrs, name: Word) fails { Erro
             set_once(mut a.workgroup_size, size, p, name)?
         }
         "early_depth_test" => {
-            let when = early_depth_test(p, strict_word(mut p)?)?
+            let word = strict_word(mut p)?
+            let when = early_depth_test(p, word)?
             set_once(mut a.early_depth_test, when, p, name)?
         }
         "must_use" => set_once(mut a.must_use, name.span, p, name)?

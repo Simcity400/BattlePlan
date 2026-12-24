@@ -226,7 +226,8 @@ priv fn parse_variable(mut p: Parser, i: Inst) fails { Error } {
     let init: Option<bnaga.ExprId> = .None
     if i.len > 4 {
         expect(i, 5)?
-        let c = constant_of(p, next(mut p)?)?
+        let value = next(mut p)?
+        let c = constant_of(p, value)?
         init = .Some(add(mut p, c.expr))
     }
     let name = take_name(mut p, id)
