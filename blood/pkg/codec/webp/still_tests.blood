@@ -1,0 +1,48 @@
+namespace codec.webp
+
+/// Two macroblocks beside each other with a step of `step` between them.
+priv fn two(step: u8, level: u32, inner: bool) -> vp8.Kept {
+    let kept = vp8.Kept { across: 2, down: 1, y: Vec.filled(512, 100u8), u: Vec.filled(128, 100u8), v: Vec.filled(128, 100u8), inner: [inner, inner], filter_level: level }
+    for y in 0..16u64 { for x in 16..32u64 { kept.y[y * 32 + x] = 100 + step } }
+    kept
+}
+
+test "a small step between macroblocks is smoothed over three pixels on each side" {
+    let kept = two(8, 20, false)
+    smooth_edges(mut kept)
+    assert kept.y[11..21] == [100u8, 100, 101, 102, 103, 105, 106, 107, 108, 108]
+    // No filter, or a step that the picture must have meant: nothing happens.
+    for (step, level) in [(8u8, 0u32), (90, 20)] {
+        let kept = two(step, level, true)
+        smooth_edges(mut kept)
+        assert kept.y[14..18] == [100u8, 100, 100 + step, 100 + step]
+    }
+}
+
+test "edges inside a macroblock are smoothed only where it holds something" {
+    for inner in [false, true] {
+        let kept = two(0, 20, inner)
+        for y in 0..16u64 { for x in 4..16u64 { kept.y[y * 32 + x] = 108 } }
+        for i in 16..32u64 { for y in 0..16u64 { kept.y[y * 32 + i] = 108 } }
+        smooth_edges(mut kept)
+        assert kept.y[1..7] == (if inner { [100u8, 102, 103, 105, 106, 108] } else { [100u8, 100, 100, 108, 108, 108] })
+    }
+}
+
+test "chroma lies between its pixels, and the outermost go on" {
+    let plane = [0u8, 160, 80, 240]
+    assert chroma_between(plane, 2, 2, 2, 0, 0) == 0 && chroma_between(plane, 2, 2, 2, 3, 3) == 240
+    assert chroma_between(plane, 2, 2, 2, 1, 0) == 40 && chroma_between(plane, 2, 2, 2, 0, 1) == 20
+    // 9, 3, 3 and 1 parts of 16.
+    assert chroma_between(plane, 2, 2, 2, 1, 1) == 60
+    // The second column isn't seen.
+    assert chroma_between(plane, 2, 1, 2, 1, 0) == 0
+}
+
+test "a patch is drawn at its place with the alpha that was packed" {
+    let kept = vp8.Kept { across: 1, down: 1, y: Vec.filled(256, 235u8), u: Vec.filled(64, 128u8), v: Vec.filled(64, 128u8), inner: [false], filter_level: 0 }
+    let planes = Planes { width: 2, height: 1, y: [], u: [], v: [], a: [255, 7], sheer: true }
+    let rgba = Vec.zeroed_u8(4 * 2 * 4)
+    draw(kept, planes, Rect { x: 2, y: 1, width: 2, height: 1 }, 4, mut rgba)
+    assert rgba[..24] == Vec.zeroed_u8(24) && rgba[24..] == [255u8, 255, 255, 255, 255, 255, 255, 7]
+}

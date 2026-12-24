@@ -1,0 +1,34 @@
+namespace codec.webp
+
+priv fn shot(x: u64, width: u64, image: u64, alpha: u64) -> Shot {
+    Shot { patch: Patch { at: Rect { x, y: 0, width, height: 2 }, blend: x > 0, clears: false }, clears_after: false, lasts_ms: 40, alpha: Vec.filled(alpha, 7u8), image: Vec.filled(image, 9u8) }
+}
+
+test "one picture that covers the canvas is a still file" {
+    let file = File { width: 4, height: 2, shots: [shot(0, 4, 3, 0)] }
+    assert file.assemble()? == b"RIFF\x10\0\0\0WEBPVP8 \x03\0\0\0\x09\x09\x09\0"
+    file.shots[0].alpha = [1, 2]
+    assert file.assemble()? == b"RIFF\x2c\0\0\0WEBPVP8X\x0a\0\0\0\x10\0\0\0\x03\0\0\x01\0\0ALPH\x02\0\0\0\x01\x02VP8 \x03\0\0\0\x09\x09\x09\0"
+}
+
+test "a film holds even places, sizes without their padding, and what happens to each picture" {
+    let file = File { width: 300, height: 2, shots: [shot(0, 298, 2, 0), shot(256, 4, 1, 1)] }
+    file.shots[0].clears_after = true
+    let bytes = file.assemble()?
+    assert bytes.len() == file.bytes()
+    assert bytes[..44] == b"RIFF\x72\0\0\0WEBPVP8X\x0a\0\0\0\x12\0\0\0\x2b\x01\0\x01\0\0ANIM\x06\0\0\0\xff\xff\xff\xff\0\0"
+    assert bytes[44..78] == b"ANMF\x1a\0\0\0\0\0\0\0\0\0\x29\x01\0\x01\0\0\x28\0\0\x03VP8 \x02\0\0\0\x09\x09"
+    assert bytes[78..] == b"ANMF\x24\0\0\0\x80\0\0\0\0\0\x03\0\0\x01\0\0\x28\0\0\0ALPH\x01\0\0\0\x07\0VP8 \x01\0\0\0\x09\0"
+}
+
+test "a time that 24 bits don't hold goes to a pixel of its own" {
+    let file = File { width: 4, height: 2, shots: [shot(0, 4, 3, 0)] }
+    assert !file.stay(MOST_MS - 41) && file.shots[0].lasts_ms == MOST_MS - 1
+    assert file.stay(1) && file.shots.len() == 2 && file.shots[1].lasts_ms == 1 && file.shots[1].patch.at == DOT
+    assert !file.stay(5) && file.shots[1].lasts_ms == 6
+}
+
+test "a canvas side that 24 bits don't hold is refused" {
+    let file = File { width: MOST_SIDE + 1, height: 2, shots: [shot(0, 4, 3, 0)] }
+    assert (try file.assemble()) is .Err(_)
+}

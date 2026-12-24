@@ -1,0 +1,165 @@
+namespace codec.webp.vp8
+
+/// A picture out of a formula: noise, tiles that repeat and stand in flat ground, slopes with grain, edges of full strength, one colour, flat rows
+/// between rows of the same texture, or flat columns of slowly changing colour between columns of noise.
+priv fn drawn(kind: u64, width: u64, height: u64) -> codec.webp.Planes {
+    let half = (width + 1) / 2
+    let down = (height + 1) / 2
+    codec.webp.Planes { width, height, y: plane(kind, width, height, 1), u: plane(kind, half, down, 2), v: plane(kind, half, down, 3), a: [], sheer: false }
+}
+
+priv fn plane(kind: u64, width: u64, height: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(width * height)
+    let state = seed
+    for y in 0..height {
+        for x in 0..width {
+            state = (state * 69069 + 12345) & 0xffff_ffff
+            let noise = state >> 24
+            let value = if kind == 0 { noise }
+                else if kind == 1 { if x % 32 < 16 && y % 48 < 16 { 90 + 8 * ((x / 3 + y / 5) % 4) } else { 40 * seed } }
+                else if kind == 2 { 60 + (3 * x + 5 * y) / 4 % 120 + noise % 9 }
+                else if kind == 3 { if (x * seed + 2 * y) / 7 % 3 == 0 { 255u64 } else { 0 } }
+                else if kind == 4 { 100 + 37 * seed }
+                else if kind == 5 { if y % 32 < 16 { if x < 96 { 100u64 } else { 180 } } else if seed > 1 { 100 } else { 100 + (x % 16) * (y % 16) / 4 } }
+                else { if x / 16 % 2 == 0 { 60 + noise / 2 } else { 100 + y / 16 * (3 + x / 16) } }
+            out.push(value.to_u8())
+        }
+    }
+    out
+}
+
+/// Probabilities of no particular meaning, none of them 0.
+priv fn odds(step: u64) -> [u8; 1056] {
+    let p: [u8; 1056] = [0; 1056]
+    for i in 0..1056u64 { p[i] = (1 + (i * step + i / 11 * 31) % 254).to_u8() }
+    p
+}
+
+@derive(Copy)
+priv struct Digest { sum: u64 }
+@overflow(wrap)
+priv fn Digest.take(mut d: Digest, value: i64) { d.sum = (d.sum ^ value.to_u64()) * 0x100_0000_01b3 }
+
+/// One number for everything that is decided about a picture. From macroblock `stale` on, new probabilities apply to "no more levels" alone.
+priv fn digest(planes: codec.webp.Planes, settings: Settings, stale: u64) -> u64 {
+    let c = Chooser.new()
+    let d = Digest { sum: 0xcbf2_9ce4_8422_2325 }
+    c.begin(planes, settings, true)
+    c.reprice(odds(73), true)
+    for i in 0..(planes.width + 15) / 16 * ((planes.height + 15) / 16) {
+        if i == stale { c.reprice(odds(41), false) }
+        c.next(planes, 65536)
+        let block = c.block
+        d.take(block.filled.to_i64())
+        d.take(block.mode_bits.to_i64())
+        d.take(block.chroma_mode.to_i64())
+        for k in 0..(if block.by_fours { 16u64 } else { 1 }) { d.take(block.luma_modes[k].to_i64()) }
+        if !block.by_fours { for k in 0..16u64 { d.take(block.first[k].to_i64()) } }
+        for k in 0..256u64 { d.take(block.luma[k].to_i64()) }
+        for k in 0..128u64 { d.take(block.chroma[k].to_i64()) }
+    }
+    d.take(c.sharpest().to_i64())
+    let kept = c.kept()
+    for value in kept.y { d.take(value.to_i64()) }
+    for value in kept.u { d.take(value.to_i64()) }
+    for value in kept.v { d.take(value.to_i64()) }
+    d.sum
+}
+
+@derive(Copy)
+priv struct Case { kind: u64, width: u64, height: u64, quality: f32, spreads: bool, stale: u64, want: u64 }
+
+/// The numbers were taken when libwebp 1.5.0 decided the same for the same pictures and probabilities.
+priv const CASES: [Case; 15] = [
+    Case { kind: 0, width: 1, height: 1, quality: 75.0f32, spreads: true, stale: 99, want: 14289358561931883812 }
+    Case { kind: 0, width: 33, height: 50, quality: 75.0f32, spreads: true, stale: 5, want: 3019294228246548597 }
+    Case { kind: 0, width: 48, height: 32, quality: 100.0f32, spreads: false, stale: 99, want: 53696536220142034 }
+    Case { kind: 0, width: 40, height: 40, quality: 0.0f32, spreads: true, stale: 3, want: 6055405743405019340 }
+    Case { kind: 1, width: 160, height: 96, quality: 75.0f32, spreads: true, stale: 20, want: 14524884036439898280 }
+    Case { kind: 1, width: 130, height: 60, quality: 30.0f32, spreads: true, stale: 99, want: 3660636868978694663 }
+    Case { kind: 2, width: 97, height: 64, quality: 60.0f32, spreads: true, stale: 7, want: 12522485562629286210 }
+    Case { kind: 2, width: 64, height: 97, quality: 90.0f32, spreads: true, stale: 99, want: 5200617404634791028 }
+    Case { kind: 2, width: 192, height: 48, quality: 63.0f32, spreads: true, stale: 99, want: 6760083333189112485 }
+    Case { kind: 2, width: 48, height: 32, quality: 57.0f32, spreads: true, stale: 99, want: 10565338951034767911 }
+    Case { kind: 3, width: 70, height: 70, quality: 90.0f32, spreads: true, stale: 4, want: 32992841038296845 }
+    Case { kind: 3, width: 64, height: 64, quality: 2.0f32, spreads: true, stale: 99, want: 12860101887866834735 }
+    Case { kind: 4, width: 64, height: 48, quality: 24.0f32, spreads: true, stale: 99, want: 5761224993041956167 }
+    Case { kind: 5, width: 48, height: 48, quality: 30.0f32, spreads: true, stale: 99, want: 4643351819731495353 }
+    Case { kind: 6, width: 96, height: 32, quality: 24.0f32, spreads: true, stale: 99, want: 13565043656897132991 }
+]
+
+test "macroblocks are decided as libwebp decides them" {
+    for case in CASES {
+        let settings = Settings.new(case.quality, 60)
+        settings.spreads_errors = case.spreads
+        assert digest(drawn(case.kind, case.width, case.height), settings, case.stale) == case.want
+    }
+}
+
+/// Eight macroblocks by two of one colour, but for the last two of the upper row.
+priv fn nearly_even() -> codec.webp.Planes {
+    let planes = codec.webp.Planes { width: 128, height: 32, y: [], u: [], v: [], a: [], sheer: false }
+    for y in 0..32u64 { for x in 0..128u64 { planes.y.push(if y < 16 && x >= 96 { 180 } else { 100 }) } }
+    for _ in 0..64 * 16u64 {
+        planes.u.push(128)
+        planes.v.push(128)
+    }
+    planes
+}
+
+test "a macroblock with other surroundings than the one before gets an answer of its own" {
+    let planes = nearly_even()
+    let (c, fresh) = (Chooser.new(), Chooser.new())
+    c.begin(planes, Settings.new(75.0f32, 60), false)
+    fresh.begin(planes, Settings.new(75.0f32, 60), false)
+    c.reprice(odds(73), true)
+    fresh.reprice(odds(73), true)
+    let again: [bool; 16] = [false; 16]
+    for i in 0..16u64 {
+        let turn = c.turn
+        c.next(planes, 65536)
+        again[i] = c.turn == turn
+        fresh.begun = false
+        fresh.next(planes, 65536)
+        assert c.block.luma == fresh.block.luma && c.block.filled == fresh.block.filled && c.block.mode_bits == fresh.block.mode_bits && c.made == fresh.made
+    }
+    // The sixth of the lower row differs from the fifth in nothing but the samples above on its right.
+    assert again[12] && !again[13]
+}
+
+test "naming the modes of a macroblock by fours takes no more than allowed" {
+    let planes = drawn(3, 64, 64)
+    let c = Chooser.new()
+    for most in [65536u32, 12000, 0] {
+        c.begin(planes, Settings.new(90.0f32, 60), false)
+        c.reprice(odds(73), true)
+        let fours: u64 = 0
+        let dearest: u32 = 0
+        for _ in 0..16 {
+            c.next(planes, most)
+            let block = c.block
+            if !block.by_fours { continue }
+            fours += 1
+            dearest = std.num.max(dearest, block.mode_bits - 211 - [302u32, 984, 439, 642][block.chroma_mode.to_u64()])
+        }
+        assert dearest <= most && (fours > 0) == (most > 0)
+        // Without a limit this picture would take more.
+        assert most != 65536 || dearest > 12000
+    }
+}
+
+test "a quality gives libwebp's quantiser and weights" {
+    let known = [(60.0f32, 33u32, 10u32, [32i32, 9747, 51, 10, 57]), (75.0f32, 26u32, 8u32, [21i32, 6348, 31, 7, 46]), (90.0f32, 9u32, 3u32, [3i32, 1200, 3, 1, 20])]
+    for (quality, index, level, weights) in known {
+        let s = Settings.new(quality, 60)
+        assert s.index == index && s.filter_level == level
+        assert s.lambda_fours == weights[0] && s.lambda_whole == weights[1] && s.lambda_chroma == weights[2] && s.lambda_mode == weights[3] && s.lambda_texture == weights[4]
+        assert Settings.new(quality, 0).filter_level_for(100) == 0
+        assert s.filter_level_for(0) == level && s.filter_level_for(1000) == 63
+    }
+    // The step of the first levels at 75 is 46.
+    assert Settings.new(75.0f32, 60).filter_level_for(2) == 11
+    // The ends of the scale, and both sides of a limit.
+    assert Settings.new(100.0f32, 60).index == 0 && Settings.new(0.0f32, 60).index == 127 && Settings.new(1e-45f32, 60).index == 126
+    assert Settings.new(75.14913f32, 60).index == 25 && Settings.new(75.14912f32, 60).index == 26
+}

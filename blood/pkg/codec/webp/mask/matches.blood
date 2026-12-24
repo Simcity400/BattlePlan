@@ -1,0 +1,170 @@
+namespace codec.webp.mask
+
+/// Equal pixels further back. From `start` to the start of the next one each pixel is the one `back` before it, and so are all that
+/// follow it before `end`; `back` 0 says that there is nothing. A list of them covers an image and ends with one that starts behind it.
+@derive(Copy)
+struct Match { start: u32, back: u32, end: u32 }
+
+/// How long a copy may be from pixel `at` of this match on.
+@inline @overflow(wrap)
+fn Match.length(m: Match, at: u64) -> u64 { if m.back == 0 { 0 } else { std.num.min(m.end.to_u64() - at, LONGEST) } }
+
+/// Appends to a list. Pixels without a match that follow one another are one entry.
+@inline
+fn add_match(mut list: Vec<Match>, start: u64, back: u64, end: u64) {
+    if back == 0 && !list.is_empty() && list[list.len() - 1].back == 0 { return }
+    list.push(Match { start: start.to_u32(), back: back.to_u32(), end: end.to_u32() })
+}
+
+/// How hard to look for matches, over how many rows, and whether to look for the cheapest way with them: all that libwebp's `quality` says.
+@derive(Copy)
+struct Effort { tries: u32, rows: u64, cheapest: bool }
+
+/// Quality 32, for all images but the palette.
+const IMAGE_EFFORT: Effort = Effort { tries: 16, rows: 64, cheapest: true }
+/// Quality 20.
+const PALETTE_EFFORT: Effort = Effort { tries: 11, rows: 16, cheapest: false }
+
+/// The search for matches in the whole image, `VP8LHashChainFill`.
+struct Search {
+    /// For each key the last pixel that had it, plus `base`. What lies below `base` is from an image before, so the table is hardly ever
+    /// cleared.
+    last: Vec<u32>
+    base: u32
+    /// For each pixel the one before it with the same key, in the same way.
+    before: Vec<u32>
+    /// The matches from the end of the image to its beginning, as they are found.
+    found: Vec<Match>
+}
+
+fn Search.new() -> Search { Search { last: [], base: 1, before: [], found: [] } }
+
+priv const KEYS: u64 = 0x4_0000
+
+/// `GetPixPairHash64` for a color and what follows it.
+@inline @overflow(wrap)
+priv fn key_of(color: u32, next: u32) -> u64 { ((color * 0x5bd1_e996 + next * 0xc6a4_a793) >> 14).to_u64() }
+
+/// Links every pixel but the last to the one before it that begins alike: with the same two colors or, inside a stretch of equal pixels,
+/// with the same color as many times. Different beginnings may share a key and are linked too; that uses up tries and has to stay.
+@inline(never) @overflow(wrap)
+priv fn Search.link(mut s: Search, im: Image) {
+    if s.last.is_empty() { s.last = Vec.filled(KEYS, 0u32) }
+    if s.before.len() < im.count { s.before = Vec.filled(im.count, 0u32) }
+    if im.count >= (std.u32.MAX - s.base).to_u64() {
+        std.slice.fill(mut s.last, 0)
+        s.base = 1
+    }
+    let color = im.color(im.value(0))
+    for r in 0..im.runs.len() - 1 {
+        let start = im.runs[r].to_u64()
+        let end = im.runs[r + 1].to_u64()
+        if end > start + 2 {
+            // Pixels that too many equal ones follow need no link: the pixel before them has a match that cannot be longer.
+            let from = std.num.max(end, start + LONGEST + 2) - LONGEST - 2
+            link_inside(mut s.before[from..end - 2], mut s.last, color, s.base + from.to_u32())
+        }
+        if end > start + 1 { s.join(end - 2, key_of(color, color)) }
+        if end < im.count {
+            let next = im.color(im.value(end))
+            s.join(end - 1, key_of(color, next))
+            color = next
+        }
+    }
+}
+
+/// Links pixels of one color that are followed by equal ones, the last of them by two. The key says how many follow beyond the next.
+@inline(never) @overflow(wrap)
+priv fn link_inside(mut before: [u32], mut last: [u32], color: u32, place: u32) {
+    for k in 0..before.len() {
+        let key = key_of(color, (before.len() - k).to_u32())
+        before[k] = last[key]
+        last[key] = place + k.to_u32()
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn Search.join(mut s: Search, at: u64, key: u64) {
+    s.before[at] = s.last[key]
+    s.last[key] = s.base + at.to_u32()
+}
+
+/// Finds a match for every pixel, from the last to the first: the longest of the row above, the pixel before and some pixels with the
+/// same key, the nearest first.
+fn Search.run(mut s: Search, im: Image, effort: Effort, mut out: Vec<Match>) {
+    s.found.clear()
+    s.found.push(Match { start: im.count.to_u32(), back: 0, end: 0 })
+    if im.count > 2 {
+        s.link(im)
+        s.look_back(im, effort)
+        s.base += im.count.to_u32()
+    }
+    out.clear()
+    add_match(mut out, 0, 0, 0)
+    for k in 0..s.found.len() - 1 {
+        let m = s.found[s.found.len() - 1 - k]
+        add_match(mut out, m.start.to_u64(), m.back.to_u64(), m.end.to_u64())
+    }
+    out.push(s.found[0])
+}
+
+@inline(never) @overflow(wrap)
+priv fn Search.look_back(mut s: Search, im: Image, effort: Effort) {
+    let last = im.count - 1
+    let window = std.num.min(effort.rows * im.width, (1u64 << 20) - 120)
+    // The first pixels from `at` on that are not the one above, and not the one before. No match takes in the last pixel.
+    let above = last
+    let turn = last
+    let known = last
+    s.found.push(Match { start: last.to_u32(), back: 0, end: 0 })
+    let at = last - 1
+    while at > 0 {
+        let most = std.num.min(last - at, LONGEST)
+        let tries = effort.tries - 1
+        let length: u64 = 0
+        let back: u64 = 0
+        let change = im.next_change(1, at, known)
+        if change < known { turn = change }
+        change = im.next_change(im.width, std.num.max(at, im.width), known)
+        if change < known { above = change }
+        known = at
+        if at >= im.width {
+            tries -= 1
+            length = std.num.min(above - at, most)
+            if length > 0 { back = im.width }
+        }
+        if std.num.min(turn - at, most) > length {
+            length = std.num.min(turn - at, most)
+            back = 1
+        }
+        if length < most {
+            let least = s.base + (if at > window { at - window } else { 0 }).to_u32()
+            let link = s.before[at]
+            while link >= least {
+                tries -= 1
+                if tries == 0 { break }
+                let from = (link - s.base).to_u64()
+                link = s.before[from]
+                if im.value(from + length) != im.value(at + length) { continue }
+                let longer = im.next_change(at - from, at, at + most) - at
+                if longer > length {
+                    length = longer
+                    back = at - from
+                    if length >= std.num.min(most, 256) { break }
+                }
+            }
+        }
+        let start = at
+        if back != 0 {
+            // The pixels to the left have the same match as far as they agree. After 4,095 of the longest copies libwebp looks again,
+            // because something nearer may be as long; nothing is nearer than the pixel before.
+            let end = at + length
+            let least = back
+            let first_longest = if length == LONGEST { at } else { std.num.max(end, LONGEST) - LONGEST }
+            if back != 1 { least = std.num.max(least, std.num.max(first_longest, LONGEST) - LONGEST) }
+            if least < at { start = im.agrees_since(back, least, at) }
+            s.found.push(Match { start: start.to_u32(), back: back.to_u32(), end: end.to_u32() })
+        } else { s.found.push(Match { start: at.to_u32(), back: 0, end: 0 }) }
+        at = start - 1
+    }
+}
