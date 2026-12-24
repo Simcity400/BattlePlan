@@ -24,7 +24,8 @@ priv fn half_of(move raw: Vec<u8>, text: StageText) -> Half fails { ShaderFault 
 
 /// Both stages of a technique from the store. Its refusals name the effect and the technique, as the Rust app's do.
 pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    store.both(program, technique, defines) catch { ShaderFault { why } => fail ShaderFault { why: "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: $why" } }
+    let own = "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: "
+    store.both(program, technique, defines) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
 }
 
 priv fn Store.both(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {

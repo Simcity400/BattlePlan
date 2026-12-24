@@ -221,7 +221,7 @@ priv fn Edit.signed(mut edit: Edit, count: u32, value: i32) -> u32 {
 /// What is left of `i` divided by `n`, with the sign of `i`, written without the instruction whose answer for less than nothing is open.
 priv fn Edit.rest(mut edit: Edit, hand: ByHand, i: u32, n: u32) -> u32 {
     let times = edit.make(DIVIDE_SIGNED, hand.signed, [i, n])
-    let whole = edit.make(MULTIPLY_WHOLE, hand.signed, [n, times])
+    let whole = edit.make(MULTIPLY_WHOLE, hand.signed, [times, n])
     edit.make(130, hand.signed, [i, whole])
 }
 

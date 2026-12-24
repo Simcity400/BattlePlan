@@ -1,7 +1,7 @@
 """Runs two forms of a compiled stage side by side on the same made-up inputs, in 32-bit floats, and compares every output: its
 bits, and the expression that made it. The operands keep their order, also those of sums and products, because a card may answer
 another number for another order. Constants are named by where they lie in memory, so layouts count and numbers of values don't.
-The side of a picture is the same number with a sign and without one.
+The side of a picture is the same number with a sign and without one, and a written number plus nothing is that number.
 A step of texels counts by its bits, written down or worked out. A buffer of plain words holds what a vertex brings, floats most of the time.
 
     python walk.py OURS THEIRS PIXELS [PART PARTS]
@@ -57,6 +57,7 @@ def const(v): return (v, node("c", struct.pack("<f", v).hex() if isinstance(v, n
 
 
 def apply(name, *a):
+    if name == "add" and all(texts[x[1]][0] == "c" and str(x[0]) != "-0.0" for x in a) and a[1][0] == 0: return a[0]
     v = CALC[name](*(x[0] for x in a))
     if isinstance(v, (float, np.float64)): v = F(v)
     if isinstance(v, np.bool_): v = bool(v)

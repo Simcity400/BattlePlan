@@ -28,12 +28,18 @@ priv fn tell_effect(store: shade.Store, layers: content.layers.Layers, file: str
         .Err(fault) => out.push_str("  !${one_line(fault.why)}\n")
         .Ok(effect) => {
             let own = effect.clone()
+            let shown: u64 = 0
             loop {
+                shown += 1
+                let names: Vec<str> = [technique.name.clone() for technique in own.program.techniques]
+                let texts = own.texts(names)
+                store.prepare(texts)
+                if !store.waiting(texts).is_empty() { out.push_str("  !texts are still waiting\n") }
                 out.push_str("  is ${start_of(own.program.identity)} ${own.program.techniques.len()}\n")
                 for technique in own.program.techniques {
                     let compiled = try store.compiled(own, technique.name)
                     match compiled {
-                        .Ok(both) => out.push_str("  ${technique.name} ${sha(both.vertex.raw_words())} ${sha(both.pixel.raw_words())}\n")
+                        .Ok(both) => out.push_str("  ${technique.name} ${sha(both.vertex.raw_words())} ${sha(both.pixel.raw_words())} joins ${store.independent_draws(own, technique.name)} ${samplers_of(own, technique.name)}\n")
                         .Err(fault) => out.push_str("  ${technique.name} !${one_line(fault.why)}\n")
                     }
                 }
@@ -43,9 +49,25 @@ priv fn tell_effect(store: shade.Store, layers: content.layers.Layers, file: str
                 let .Some(other) = next else { break }
                 own = other.clone()
             }
+            let tried: u64 = 0
+            let quiet = content.layers.Notebook.new()
+            let built: Result<u64, shade.ShaderFault> = try shade.with_fall_back(effect, layers.noting(quiet), { one =>
+                tried += 1
+                if tried < shown { Result.Err(shade.ShaderFault { why: "somebody said so" }) } else { Result.Ok(one.program.techniques.len()) }
+            })
+            let _ = content.layers.Notebook.close(move quiet)
+            if built != .Ok(own.program.techniques.len()) || tried != shown { out.push_str("  !what it falls back to was not tried in order\n") }
         }
     }
     tell_notes(mut out, "note", move book)
+}
+
+priv fn samplers_of(effect: shade.Effect, technique: str) -> str {
+    let state = try effect.state(technique)
+    match state {
+        .Ok(own) => "Ok(${own.samplers.len()})"
+        .Err(fault) => "Err(\"${fault.why}\")"
+    }
 }
 
 priv fn start_of(identity: [u8; 32]) -> str {

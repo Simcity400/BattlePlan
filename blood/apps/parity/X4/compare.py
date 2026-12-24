@@ -3,7 +3,8 @@
     python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts source effects order]
 
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
-lays a folder with a mod's own shader files over the stack (its files stand below gfx/FX). --wrong: PROGRAM was built with a wrong
+lays the shader files of the mods in a folder over the stack (they stand below a gfx/FX) and works in a folder of its own below WORK.
+WORK/files.txt names the effects, one a line. --wrong: PROGRAM was built with a wrong
 value in every file that WRONG names, and each has to be found.
 
 facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
@@ -127,21 +128,25 @@ def wrong_tree(target):
 
 
 def with_shaders(user, shaders, work):
-    """A stack like `user` with one more mod that holds the shader files."""
+    """A stack like `user` with one more mod that holds every shader file below a gfx/FX of the folder, and the names of new effects."""
     stack = work / f"stack-{shaders.name}"
-    if not (stack / "dlc_load.json").exists():
-        shutil.copytree(user, stack)
-        mod = stack / "files"
-        for path in shaders.rglob("*"):
-            if path.suffix.lower() in (".shader", ".fxh"):
-                into = mod / "gfx" / "FX" / path.name
-                into.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(path, into)
-        (stack / "mod").mkdir(exist_ok=True)
-        (stack / "mod" / "shaders.mod").write_text(f'name="shaders"\nsupported_version="1.*"\npath="{mod.as_posix()}"\n')
-        load = json.loads((stack / "dlc_load.json").read_text())
-        load["enabled_mods"].append("mod/shaders.mod")
-        (stack / "dlc_load.json").write_text(json.dumps(load))
+    names = (work.parent / "files.txt").read_text().splitlines()
+    shutil.rmtree(stack, ignore_errors=True)
+    shutil.copytree(user, stack)
+    for path in sorted(shaders.rglob("*")):
+        if path.suffix.lower() in (".shader", ".fxh"):
+            place = "gfx/FX/" + path.as_posix().split("/gfx/FX/")[1]
+            into = stack / "files" / place
+            into.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, into)
+            if path.suffix.lower() == ".shader" and place not in names:
+                names.append(place)
+    (work / "files.txt").write_text("\n".join(names) + "\n", newline="\n")
+    (stack / "mod").mkdir(exist_ok=True)
+    (stack / "mod" / "shaders.mod").write_text(f'name="shaders"\nsupported_version="1.*"\npath="{(stack / "files").as_posix()}"\n')
+    load = json.loads((stack / "dlc_load.json").read_text())
+    load["enabled_mods"].append("mod/shaders.mod")
+    (stack / "dlc_load.json").write_text(json.dumps(load))
     return stack
 
 
@@ -183,6 +188,8 @@ def main():
     args = parser.parse_args()
     if args.wrong_tree:
         return wrong_tree(args.wrong_tree)
+    if args.shaders:
+        args.work = args.work / args.shaders.name
     args.work.mkdir(parents=True, exist_ok=True)
     user = with_shaders(args.user, args.shaders, args.work) if args.shaders else args.user
     failed, kinds, stack = 0, collections.Counter(), user.name

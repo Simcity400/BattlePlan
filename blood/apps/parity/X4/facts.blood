@@ -107,6 +107,7 @@ priv fn told_job(store: shade.Store, program: content.gui.pdxshader.program.Prog
             tell_half(mut out, "pixel", compiled.pixel)
             tell_state(mut out, program, technique)
             tell_forms(mut out, compiled, program, technique, words, job.id)
+            tell_settling(mut out, compiled)
         }
     }
     out
@@ -318,6 +319,25 @@ priv fn tell_forms(mut out: str, compiled: shade.Compiled, program: content.gui.
             tell_batch(mut out, compiled, state, by_hand, form, words, id)
         }
     }
+}
+
+/// When a pass stands still, for every pair of words that its numbers grow with, and whether it may draw many sprites at once.
+priv fn tell_settling(mut out: str, compiled: shade.Compiled) {
+    for strip in [false, true] { out.push("joined $strip Ok(${if compiled.why_not_batched(strip) is .Some(why) { "Some(\"$why\")" } else { "None" }})\n") }
+    let words: Vec<shade.Word> = []
+    for half in [compiled.vertex.clone(), compiled.pixel.clone()] {
+        for own in half.clock().bounded { for list in [own.terms.clone(), own.per.clone()] { for term in list {
+            let word = shade.Word { binding: term.word.binding / 2, offset: term.word.offset }
+            if !words.contains(word) { words.push(word) }
+        } } }
+    }
+    for time in words { for since in words {
+        if time.binding != since.binding { continue }
+        let .Some(own) = compiled.settles(time.binding, time.offset, since.offset) else { continue }
+        let reached = ""
+        for elapsed in [0.0f32, 0.5, 1.0, 4.0, 60.0, 1.0e9] { for clock in [0.0f32, 30.0, 1.0e6] { reached.push(if own.reached(elapsed, clock) { "1" } else { "0" }) } }
+        out.push("settles ${time.binding} ${time.offset} ${since.offset} ${hex32(own.after.to_bits())} ${hex32(own.per_clock.to_bits())} ${hex32(own.limit.to_bits())} $reached\n")
+    } }
 }
 
 priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, ask: shade.PassAsk, form: str, words: Option<str>, id: u64) -> bool needs { std.sys.Fs, sys.maths.C } {
