@@ -1,6 +1,12 @@
+/// The definitions of focuses and of the trees they stand in: `CNationalFocus`, `CContinuousNationalFocus` and
+/// `CNationalFocusTree`.
 namespace engine.events
 
 @derive(Copy)
 pub struct NationalFocus {}
-
+/// The name that the scripts give it. A continuous focus has it at the same place.
 pub const NationalFocus.TOKEN: engine.memory.Field<NationalFocus, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
+
+@derive(Copy)
+struct NationalFocusTree {}
+const NationalFocusTree.TOKEN: engine.memory.Field<NationalFocusTree, engine.memory.Text> = engine.memory.Field { offset: 0x8 }

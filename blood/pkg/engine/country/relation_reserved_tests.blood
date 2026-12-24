@@ -75,6 +75,21 @@ test "a side whose numbers do not fit its matrix is refused" {
     assert why(sides_of(made.world.made.with_64(status, 0), made.country(1))?.inputs.targets) == "relation status identity mismatch"
 }
 
+test "a slot behind the matrix has no status, unless it lies behind the last step of 64 as well" {
+    let made = reserved_world().made
+    let matrix = made.diplomacy(1) + engine.parts.DiplomacyStatus.RELATIONS.offset
+    let cut = made.world.made.clone()
+    cut.put_32(matrix + 12, 3)
+    assert why(sides_of(cut, made.country(1))?.inputs.targets) == "relation status missing"
+    // The game says it has a hundred countries, so that a number can lead that far.
+    let countries = World.GAME_STATE + engine.world.GameState.COUNTRIES.offset
+    made.world.made.put_64(countries + 8, (100u64 << 32) | 100)
+    for (slot, reason) in [(63u32, "relation status missing"), (64, "co-belligerent target outside relation matrix")] {
+        made.link([0, 1, 2, 3, slot, 3])
+        assert why(sides_of(made.world.made, made.country(1))?.inputs.targets) == reason
+    }
+}
+
 test "a diplomacy that cannot be read is refused as another country's" {
     let made = reserved_world().made
     let diplomacy = made.diplomacy(1)

@@ -1,0 +1,149 @@
+namespace engine.events
+
+priv const TARGETS_GAME: u64 = 0x1000
+priv const TARGETS: u64 = 0xa000
+priv const TARGET_NAMES: u64 = 0x3000
+priv const TARGETS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const PERSON: u64 = 3u64 << 32 | 54
+
+/// Two targets, a country and a state, whose names are the second and the third of the game's list.
+priv fn targets_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0x1000, 0xa000)
+    made.put_8(TARGETS_GAME + IN_GAME_AT, 2)
+    made.put_list(TARGETS_GAME + SAVED_TARGETS_AT, TARGETS, 2)
+    made.put_elsewhere(TARGET_NAMES_RVA.at, TARGET_NAMES)
+    made.put_elsewhere(TARGET_NAMES_RVA.at + 8, 3u64 << 32 | 3)
+    made.put_text(TARGET_NAMES, std.bytes.of_str("first"))
+    made.put_text(TARGET_NAMES + 32, std.bytes.of_str("x"))
+    made.put_64(TARGET_NAMES + 64, 0x4000)
+    made.put_64(TARGET_NAMES + 80, 23)
+    made.put_64(TARGET_NAMES + 88, 23)
+    made.put(0x4000, std.bytes.of_str("a_long_heap_target_name"))
+    for i in 0u64..2 {
+        made.put_table(TARGETS + i * 0x70, SAVED_TARGET_TABLE_RVA)
+        made.put_8(TARGETS + i * 0x70 + 0x68, i.to_u8() + 1)
+    }
+    made.put_32(TARGETS + 0xc, 77)
+    made.put_32(TARGETS + 0x70 + 8, 4)
+    made
+}
+priv fn targets_in(made: engine.country.Made) -> (str, Vec<SavedEventTargetsRow>, str) {
+    let rows: Vec<SavedEventTargetsRow> = []
+    let names: Vec<u8> = []
+    let why = ""
+    let image = engine.memory.Image.joined(made.image().stretches().to_vec())
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(TARGETS_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try SavedEventTargets.walk(TARGETS_GAME, mut rows, mut names)) }
+    (why, rows, names.into_str() ?? "?")
+}
+/// The game's table of the objects of one type, with these in it.
+priv fn put_references(mut made: engine.country.Made, table: u64, objects: [(u64, u64)]) {
+    let entries = table + 0x100
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + (objects[0].0 & 0xffff_ffff) * 8, table)
+    made.put_64(table + engine.equipment.ReferenceRegistry.ENTRIES, entries)
+    made.put_32(table + engine.equipment.ReferenceRegistry.COUNT.offset, objects.len().to_u32())
+    made.put_32(table + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.put_8(entries + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    for (handle, object) in objects {
+        let entry = entries + bucket_of(handle) * engine.parts.ReferenceBucket.STRIDE
+        made.put_8(entry + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+        made.put_64(entry + engine.parts.ReferenceBucket.TYPE.offset, handle)
+        made.put_64(entry + engine.parts.ReferenceBucket.OBJECT.offset, object)
+    }
+}
+priv fn bucket_of(handle: u64) -> u64 {
+    let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    ((hash >> 32) ^ hash) & 7
+}
+
+test "saved targets come in their order with their names, and one without a name of its own is marked" {
+    let made = targets_world()
+    let (why, rows, names) = targets_in(made)
+    assert why == "" && rows.len() == 2 && names == "xa_long_heap_target_name"
+    assert (rows[0].country, rows[1].state, rows[1].ordinal, rows[0].live) == (77, 4, 1, 0)
+    let unsaved = made.clone()
+    unsaved.put_8(TARGETS + 0x68, 0)
+    let (_, marked, other_names) = targets_in(unsaved)
+    assert other_names == "firsta_long_heap_target_name" && marked[0].live == 1u16 << 11 && marked[1].live == 0
+}
+
+test "more names than a target can count make the names unsafe, but not a game without targets" {
+    let made = targets_world()
+    let empty = made.clone()
+    empty.put_list(TARGETS_GAME + SAVED_TARGETS_AT, 0, 0)
+    for (names, reason) in [(0x1_0000u64, ""), (0x1_0001, "saved event target intern IDs have wrapped: name aliases are not recorded")] {
+        let some = made.clone()
+        let none = empty.clone()
+        some.put_elsewhere(TARGET_NAMES_RVA.at + 8, names << 32 | names)
+        none.put_elsewhere(TARGET_NAMES_RVA.at + 8, names << 32 | names)
+        assert targets_in(some).0 == reason
+        let (why, rows, _) = targets_in(none)
+        assert why == "" && rows.len() == 0
+    }
+}
+
+test "a target keeps the number of somebody who is gone, and finds the commander of somebody who isn't" {
+    let made = targets_world()
+    made.put_32(TARGETS + 0xc, 0)
+    made.put_64(TARGETS + 0x10, PERSON)
+    let gone = made.clone()
+    gone.put_elsewhere(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + 54 * 8, 0)
+    let (_, dead, _) = targets_in(gone)
+    assert (dead[0].character, dead[0].live, dead[0].character_leader) == (3, 0, .None)
+    let leader = 9u64 << 32 | 1
+    let secret: u64 = 7u64 << 32 | 54
+    assert bucket_of(secret) != bucket_of(PERSON)
+    put_references(mut made, 0x6000, [(PERSON, 0x5000), (secret, 0x8100)])
+    made.put_64(TARGETS + 0x20, 0x9000)
+    made.put_64(0x5000 + engine.equipment.Character.UNIT_LEADER.offset, 0x8000)
+    made.put_64(0x8008, leader)
+    let (why, rows, _) = targets_in(made)
+    assert why == "" && (rows[0].character, rows[0].live, rows[0].character_leader) == (3, 1 | 1u16 << 9, .Some(leader))
+    assert targets_in(made.with_64(0x8008, 0)).1[0].character_leader == .Some(0)
+    let hidden = made.with_64(0x5000 + engine.equipment.Character.UNIT_LEADER.offset, 0).with_64(0x5000 + engine.equipment.Character.OPERATIVE.offset, secret).with_64(0x8108, leader)
+    assert targets_in(hidden).1[0].character_leader == .Some(leader)
+}
+
+/// The same bytes until the address is read a second time.
+layer engine.memory.Memory.Growing(move image: engine.memory.Image, address: u64): engine.memory.Memory {
+    let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(at: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if copy_from(image, at, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(at: u64, mut to: [u8]) -> bool {
+        let done = copy_from(image, at, mut to)
+        if at == address && to.len() == 16 {
+            if looks.get() != 0 { to[12] = 1 }
+            looks.set(looks.get() + 1)
+        }
+        done
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if !copy_from(image, objects[i] + part.from, mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+priv fn copy_from(image: engine.memory.Image, at: u64, mut to: [u8]) -> bool {
+    for stretch in image.stretches() {
+        if at >= stretch.address && at + to.len() <= stretch.address + stretch.bytes.len() {
+            sys.bytes.copy(mut to, stretch.bytes.view_of()[at - stretch.address..at - stretch.address + to.len()])
+            return true
+        }
+    }
+    false
+}
+test "a list of targets that changes while it is read is refused" {
+    let rows: Vec<SavedEventTargetsRow> = []
+    let names: Vec<u8> = []
+    let image = engine.memory.Image.joined(targets_world().image().stretches().to_vec())
+    provide { engine.memory.Memory.Growing(move image, TARGETS_GAME + SAVED_TARGETS_AT), exe.sites.Sites.Synthetic(TARGETS_HERE), engine.memory.Known.Nothing } {
+        assert engine.country.why(try SavedEventTargets.walk(TARGETS_GAME, mut rows, mut names)) == "saved event target registry changed during read"
+    }
+}

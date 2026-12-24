@@ -197,6 +197,30 @@ test "theatres of volunteers keep the order of their areas and units" {
         assert walk.areas == engine.memory.Outcome.Rows(0) && walk.units == engine.memory.Outcome.Rows(2)
     }
 }
+test "areas and units go on behind the first page, and the first with a fault names it" {
+    let theatre = last_handle(Theatre.REFERENCE_TYPE)
+    let made = stationed_world()
+    // 40 provinces and 70 units: each pointer leads to one of the two that there are.
+    made.put_list(0x4000 + engine.parts.ControllerArea.PROVINCE_DATA.offset, 0x9_0000, 40)
+    made.put_bytes(0x9_0000, Vec.zeroed_u8(40 * 8))
+    for i in 0..40u64 { made.put_u64(0x9_0000 + i * 8, if i % 3 == 0 { 0x4600 } else { 0x4400 }) }
+    made.put_list(LAND + Theatre.STATIONED_UNITS.offset, 0xa_0000, 70)
+    made.put_bytes(0xa_0000, Vec.zeroed_u8(70 * 8))
+    for i in 0..70u64 { made.put_u64(0xa_0000 + i * 8, if i % 5 == 0 { 0x4a00 } else { 0x4800 }) }
+    let rows = StationedStorage.new(true)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert Theatre.walk_stationed_buffers(0x1000, mut rows) == StationedWalk { areas: .Rows(2), units: .Rows(70), provinces_len: 40, required_provinces: 40 }
+    }
+    for i in 0..40u64 { assert rows.area_provinces[i] == if i % 3 == 0 { 13_413u32 } else { 1u32 } }
+    for i in 0..70u64 { assert rows.units[i] == StationedUnitRow { theatre, ordinal: i.to_u32(), unit: if i % 5 == 0 { std.u64.MAX } else { (3u64 << 32) | 5 } } }
+    // A null pointer in the second page of each.
+    made.put_u64(0x9_0000 + 35 * 8, 0)
+    made.put_u64(0xa_0000 + 66 * 8, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let walk = Theatre.walk_stationed_buffers(0x1000, mut rows)
+        assert walk.areas == unavailable("controller area province pointer unreadable or null") && walk.units == unavailable("stationed unit pointer unreadable or null")
+    }
+}
 test "a theatre that is not for volunteers is left out" {
     let made = stationed_world()
     for tag in [0i32, -1] {

@@ -1,0 +1,97 @@
+namespace engine.events
+
+priv const STRUCK_GAME: u64 = 0x4000
+priv const FALLING: u64 = 0x100
+priv const STRUCK: u64 = 0x400
+priv const STRUCK_STATE: u64 = 0x800
+priv const STRIKER: u64 = 0xa00
+priv const STRUCK_UNITS: u64 = 0xc00
+priv const STRIKE_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// A country drops a bomb on a province of a state whose owner is not who holds it. Reference 3 leads to country 2.
+priv fn strike_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x4800)
+    made.put_table(FALLING, Nuke.VTABLE_RVA)
+    made.put_64(FALLING + Nuke.COUNTRY.offset, STRIKER)
+    made.put_32(FALLING + Nuke.TYPE.offset, 1)
+    made.put_list(STRUCK_GAME + engine.world.GameState.COUNTRIES.offset, 0x4400, 3)
+    made.put_list(STRUCK_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x4500, 4)
+    for (slot, country, id, instance) in [(0u64, 0x4600u64, 0u32, 0xaaaau32), (1, STRIKER, 1, 0xbbbb), (2, 0x4700, 2, 0xcccc)] {
+        made.put_64(0x4400 + slot * 8, country)
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, id)
+        made.put_32(country + engine.country.Country.SURRENDER_TARGET.offset, instance)
+    }
+    for (raw, slot) in [(1u64, 1u32), (2, 2), (3, 2)] { made.put_32(0x4500 + raw * 4, slot) }
+    made.put_table(STRUCK, engine.world.Province.VTABLE_RVA)
+    made.put_32(STRUCK + engine.world.Province.ID.offset, 13_000)
+    made.put_64(STRUCK + engine.world.Province.STATE.offset, STRUCK_STATE)
+    made.put_32(STRUCK + engine.world.Province.CONTROLLER.offset, 77)
+    made.put_table(STRUCK_STATE, engine.world.State.VTABLE_RVA)
+    made.put_32(STRUCK_STATE + engine.world.State.ID.offset, 1_204)
+    made.put_32(STRUCK_STATE + engine.world.State.OWNER.offset, 3)
+    made
+}
+priv fn strike_in(made: engine.country.Made) -> Result<NuclearStrikeSitesStrike, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STRIKE_HERE), engine.memory.Known.Nothing } { return try NuclearStrikeSites.strike(STRUCK_GAME, FALLING, STRUCK) }
+}
+
+test "a strike names the state's owner apart from who holds the province" {
+    assert strike_in(strike_world()) == .Ok(NuclearStrikeSitesStrike {
+        launcher: CountryIdentity { reference: 1, id: 1, instance: 0xbbbb }
+        nuke_type: 1
+        province: 13_000
+        state: 1_204
+        owner: CountryIdentity { reference: 3, id: 2, instance: 0xcccc }
+        controller: 77
+    })
+}
+
+test "a province without a state belongs to the country that nobody plays" {
+    let .Ok(seen) = strike_in(strike_world().with_64(STRUCK + engine.world.Province.STATE.offset, 0)) else {
+        assert false
+        return
+    }
+    assert (seen.state, seen.controller) == (0, 77)
+    assert seen.owner == CountryIdentity { reference: 0, id: 0, instance: 0xaaaa }
+}
+
+test "a strike whose bomb, province or country is not what it says is refused" {
+    let made = strike_world()
+    for broken in [made.with_64(FALLING, 0), made.with_64(STRUCK, 0), made.with_32(STRIKER + engine.country.Country.ID.offset, 2)] { assert strike_in(broken).is_err() }
+}
+
+test "units come in the game's order, ships are left out, and an unknown class is named" {
+    let made = strike_world()
+    let army: u64 = 0x1000
+    let gun: u64 = 0x2000
+    let ships: u64 = 0x3000
+    let people: u64 = 0x3800
+    made.put_list(STRUCK + engine.world.Province.OCCUPANTS.offset, STRUCK_UNITS, 4)
+    for (i, unit) in [(0u64, army), (1, ships), (2, gun), (3, 0x3400)] { made.put_64(STRUCK_UNITS + i * 8, unit) }
+    made.put_table(army, engine.army.Army.VTABLE_RVA)
+    made.put_64(army + engine.army.Unit.HANDLE.offset, 7u64 << 32 | 0x41)
+    made.put_32(army + engine.army.Unit.ROSTER_OWNER.offset, 3)
+    made.put_32(army + engine.army.Unit.EXPEDITIONARY_OWNER.offset, 9)
+    made.put_i64(army + engine.army.Army.STRENGTH.offset, 4_200_000)
+    made.put_i64(army + engine.army.Army.ORGANISATION.offset, -1)
+    made.put_list(army + engine.army.Army.MANPOWER_DATA.offset, people, 2)
+    made.put_i32(people + engine.country.ManpowerValueEntry.COUNT.offset, 9_000)
+    made.put_i32(people + engine.country.ManpowerValueEntry.STRIDE + engine.country.ManpowerValueEntry.COUNT.offset, -1)
+    made.put_32(ships + engine.army.Unit.CLASS.offset, 1)
+    made.put_table(gun, engine.parts.RailwayGun.VTABLE_RVA)
+    made.put_32(gun + engine.army.Unit.CLASS.offset, NuclearStrikeSites.RAILWAY_GUN_CLASS)
+    made.put_64(gun + engine.army.Unit.HANDLE.offset, 8u64 << 32 | 0x42)
+    made.put_32(gun + engine.army.Unit.ROSTER_OWNER.offset, 5)
+    made.put_i64(gun + engine.parts.RailwayGun.CURRENT_STRENGTH.offset, 100_000)
+    made.put_32(gun + engine.parts.RailwayGun.MANPOWER.offset, 250)
+    made.put_32(0x3400 + engine.army.Unit.CLASS.offset, 2)
+    let seen: Vec<Result<NuclearStrikeSitesUnit, engine.memory.Refused>> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(STRIKE_HERE), engine.memory.Known.Nothing } {
+        assert (try NuclearStrikeSites.units(STRUCK) { unit => seen.push(unit.clone()) }).is_ok()
+    }
+    assert seen.len() == 3
+    assert seen[0] == .Ok(NuclearStrikeSitesUnit { handle: 7u64 << 32 | 0x41, class: 0, owner: 9, strength: 4_200_000, organisation: .Some(-1), manpower: 8_999 })
+    assert seen[1] == .Ok(NuclearStrikeSitesUnit { handle: 8u64 << 32 | 0x42, class: 13, owner: 5, strength: 100_000, organisation: .None, manpower: 250 })
+    assert engine.country.why(seen[2]) == "nuclear strike unit class unsupported"
+}

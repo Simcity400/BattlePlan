@@ -1,17 +1,35 @@
+/// The ships that were sunk, `CSunkShipInfo`: which ship and class, by whom, when and where.
 namespace engine.naval
 
 @derive(Copy)
 pub struct SunkShipInfo {}
 
-@derive(Eq)
-pub struct ListWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+pub const SunkShipInfo.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d4788 }
+priv const SunkShipInfo.SHIP_NAME: engine.memory.Field<SunkShipInfo, engine.memory.Text> = engine.memory.Field { offset: 0x08 }
+/// The ship or the wing that sank it.
+priv const SunkShipInfo.ATTRIBUTION_NAME: engine.memory.Field<SunkShipInfo, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+priv const SunkShipInfo.VICTIM_COUNTRY: engine.memory.Field<SunkShipInfo, u32> = engine.memory.Field { offset: 0x48 }
+priv const SunkShipInfo.ATTACKER_COUNTRY: engine.memory.Field<SunkShipInfo, u32> = engine.memory.Field { offset: 0x4c }
+priv const SunkShipInfo.SINK_DATE: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x50 }
+priv const SunkShipInfo.SINK_HOUR: engine.memory.Field<SunkShipInfo, i32> = engine.memory.Field { offset: 0x58 }
+priv const SunkShipInfo.SINK_DATE_PERSISTENT: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x60 }
+priv const SunkShipInfo.SHIP_CLASS: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x68 }
+priv const SunkShipInfo.ATTRIBUTION_CLASS: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x70 }
+priv const SunkShipInfo.MODEL_LEVEL: engine.memory.Field<SunkShipInfo, i32> = engine.memory.Field { offset: 0x78 }
+priv const SunkShipInfo.VICTIM_EQUIPMENT_VARIANT: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x7c }
+priv const SunkShipInfo.DAMAGE_SOURCE_REFERENCE: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x84 }
+priv const SunkShipInfo.PROVINCE: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x90 }
+priv const SunkShipInfo.BATTLE: engine.memory.Field<SunkShipInfo, u64> = engine.memory.Field { offset: 0x98 }
+priv const SunkShipInfo.CAUSE_RECORD: engine.memory.Field<SunkShipInfo, u8> = engine.memory.Field { offset: 0xa0 }
+priv const SunkShipInfo.ASSISTED_KILL: engine.memory.Field<SunkShipInfo, u8> = engine.memory.Field { offset: 0xa1 }
+priv const SHIP_RECORD_BYTES: u64 = 0xa8
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct SunkShipInfoRecord {
-    pub ship_name: TextRange
-    pub attribution_name: TextRange
-    pub class_name: TextRange
-    pub attribution_class_name: TextRange
+    pub ship_name: engine.memory.Span
+    pub attribution_name: engine.memory.Span
+    pub class_name: engine.memory.Span
+    pub attribution_class_name: engine.memory.Span
     pub victim_country: u32
     pub attacker_country: u32
     pub sink_hour: i32
@@ -28,9 +46,89 @@ pub struct SunkShipInfoRecord {
     pub assisted_kill: u8
 }
 
-@derive(Copy, Eq)
-pub struct TextRange { pub start: u64, pub len: u64 }
+/// The whole history in the game's order. `bytes` gets the names.
+pub fn SunkShipInfo.walk(game_state: u64, current_hour: i32, mut output: Vec<SunkShipInfoRecord>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if game_state == 0 || current_hour <= 0 { return refused("sunk-ship history context invalid")? }
+    let at = plus(game_state, engine.world.GameState.SUNK_SHIP_HISTORY.offset, "sunk-ship history address overflow")?
+    let records = some(engine.memory.List.read(at, 8), "sunk-ship history array invalid")?
+    let no_pointer = "sunk-ship history pointer unreadable or null"
+    records.pointers(no_pointer) { _, pointer =>
+        if pointer == 0 { return refused(no_pointer)? }
+        let record = read_sunk_ship(pointer, .Some(current_hour), mut bytes)?
+        output.push(record)
+    }?
+}
 
-pub fn SunkShipInfo.read_one(pointer: u64, mut bytes: Vec<u8>) -> (SunkShipInfoRecord, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SunkShipInfo.storage_demand(game_state: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SunkShipInfo.walk(game_state: u64, current_hour: i32, mut output: Vec<SunkShipInfoRecord>, mut bytes: Vec<u8>) -> ListWalk needs { engine.memory.Game } { sys.missing() }
+/// A record that lies somewhere else than in the history. Its date may be any.
+pub fn SunkShipInfo.read_one(pointer: u64, mut bytes: Vec<u8>) -> SunkShipInfoRecord needs { engine.memory.Game } fails { engine.memory.Refused } { read_sunk_ship(pointer, .None, mut bytes)? }
+
+@derive(Copy)
+priv struct TextSource { address: u64 = 0, length: u64 = 0 }
+
+priv const WITHHELD: str = "module address overflow"
+
+priv fn read_sunk_ship(pointer: u64, current_hour: Option<i32>, mut bytes: Vec<u8>) -> SunkShipInfoRecord needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = bytes_at(pointer, SHIP_RECORD_BYTES, "sunk-ship history record unreadable")?
+    if u64_in(raw, 0) != site(SunkShipInfo.VTABLE_RVA, WITHHELD)? { return refused("sunk-ship history vtable mismatch")? }
+    let date = site(engine.parts.GameDate.VTABLE_RVA, WITHHELD)?
+    let persistent = site(engine.parts.GameDate.PERSISTENT_VTABLE_RVA, WITHHELD)?
+    if u64_in(raw, SunkShipInfo.SINK_DATE.offset) != date || u64_in(raw, SunkShipInfo.SINK_DATE_PERSISTENT.offset) != persistent { return refused("sunk-ship history date vtable mismatch")? }
+    let sink_hour = i32_in(raw, SunkShipInfo.SINK_HOUR.offset)
+    if current_hour is .Some(now) { if sink_hour <= 0 || sink_hour > now { return refused("sunk-ship history date outside recorded hour")? } }
+    let cause_record = raw[SunkShipInfo.CAUSE_RECORD.offset]
+    let assisted_kill = raw[SunkShipInfo.ASSISTED_KILL.offset]
+    if cause_record > 1 || assisted_kill > 1 { return refused("sunk-ship history boolean invalid")? }
+    let (class_token, class_name) = ship_class(u64_in(raw, SunkShipInfo.SHIP_CLASS.offset))?
+    let attribution = u64_in(raw, SunkShipInfo.ATTRIBUTION_CLASS.offset)
+    let (attribution_class_token, attribution_class) = if attribution == 0 { (0u32, TextSource {}) } else { ship_class(attribution)? }
+    let ship_name = text_source(pointer + SunkShipInfo.SHIP_NAME.offset, raw[SunkShipInfo.SHIP_NAME.offset..])?
+    let attribution_name = text_source(pointer + SunkShipInfo.ATTRIBUTION_NAME.offset, raw[SunkShipInfo.ATTRIBUTION_NAME.offset..])?
+    let spans: Vec<engine.memory.Span> = []
+    for source in [ship_name, attribution_name, class_name, attribution_class] {
+        let start = bytes.len()
+        engine.memory.push_bytes(source.address, source.length, mut bytes, "sunk-ship text bytes unreadable")?
+        spans.push(engine.memory.Span { start, length: source.length })
+    }
+    let place = object<engine.world.Province>(u64_in(raw, SunkShipInfo.PROVINCE.offset))
+    let province: u32 = 0
+    if place.address != 0 {
+        let expected = site(engine.world.Province.VTABLE_RVA, WITHHELD)?
+        if place.read(engine.world.Province.TABLE) != .Some(expected) { return refused("sunk-ship province vtable mismatch")? }
+        province = place.expect(engine.world.Province.ID, "sunk-ship province id unreadable")?
+    }
+    SunkShipInfoRecord {
+        ship_name: spans[0], attribution_name: spans[1], class_name: spans[2], attribution_class_name: spans[3]
+        sink_hour, class_token, attribution_class_token, province, cause_record, assisted_kill
+        victim_country: u32_in(raw, SunkShipInfo.VICTIM_COUNTRY.offset)
+        attacker_country: u32_in(raw, SunkShipInfo.ATTACKER_COUNTRY.offset)
+        attribution_class_present: if attribution != 0 { 1 } else { 0 }
+        model_level: i32_in(raw, SunkShipInfo.MODEL_LEVEL.offset)
+        victim_equipment_variant: u64_in(raw, SunkShipInfo.VICTIM_EQUIPMENT_VARIANT.offset)
+        damage_source_reference: u64_in(raw, SunkShipInfo.DAMAGE_SOURCE_REFERENCE.offset)
+        province_present: if place.address != 0 { 1 } else { 0 }
+        battle: u64_in(raw, SunkShipInfo.BATTLE.offset)
+    }
+}
+
+/// The keyword and the name of a class of ships. The game has an empty one for "no class".
+priv fn ship_class(pointer: u64) -> (u32, TextSource) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let name = engine.army.SubUnitDefinition.NAME.offset
+    let header = bytes_at(pointer, name + engine.memory.Text.STRIDE, "sunk-ship class unreadable")?
+    let table = u64_in(header, 0)
+    if table != site(engine.army.SubUnitDefinition.VTABLE_RVA, WITHHELD)? {
+        if table != site(engine.army.SubUnitDefinition.NULL_VTABLE_RVA, WITHHELD)? { return refused("sunk-ship class vtable mismatch")? }
+    }
+    (u32_in(header, engine.army.SubUnitDefinition.TOKEN.offset), text_source(pointer + name, header[name..])?)
+}
+
+/// Where the bytes of a text lie whose header was copied from `address`.
+priv fn text_source(address: u64, header: [u8]) -> TextSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let length = u64_in(header, engine.memory.Text.LENGTH.offset)
+    let capacity = u64_in(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("sunk-ship text header invalid")? }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { u64_in(header, engine.memory.Text.DATA.offset) }
+    if source == 0 { return refused("sunk-ship text pointer invalid")? }
+    let end = plus(source, length, "sunk-ship text address overflow")?
+    if engine.memory.read<u8>(end) != .Some(0) { return refused("sunk-ship text terminator invalid")? }
+    TextSource { address: source, length }
+}

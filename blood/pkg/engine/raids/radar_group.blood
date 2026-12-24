@@ -1,10 +1,20 @@
+/// The provinces that a country's radars cover, `CRadarGroup`. The game joins the radars of a state into one group.
 namespace engine.raids
 
 @derive(Copy)
 pub struct RadarGroup {}
 
 pub const RadarGroup.UPDATE_RVA: exe.Rva = exe.Rva { at: 0x112b630 }
+priv const RadarGroup.PROVINCES: engine.memory.Field<RadarGroup, engine.memory.List> = engine.memory.Field { offset: 0 }
+priv const RadarGroup.STATE: engine.memory.Field<RadarGroup, u64> = engine.memory.Field { offset: 0x48 }
+priv const RadarGroup.RADIUS: engine.memory.Field<RadarGroup, i64> = engine.memory.Field { offset: 0x50 }
+priv const RadarGroup.PARENT: engine.memory.Field<RadarGroup, u64> = engine.memory.Field { offset: 0x60 }
 
+/// The circle that the map draws around a state with radar.
+@derive(Copy, Eq)
+pub struct RadarGroupSymbol { pub radius: i64 }
+
+/// A group and its provinces, by where they begin and how many they are.
 @derive(Copy, Eq)
 pub struct RadarGroupRow {
     pub country: u32
@@ -15,13 +25,49 @@ pub struct RadarGroupRow {
     pub provinces_len: u64
 }
 
-@derive(Copy, Eq)
-pub struct RadarGroupSymbol { pub radius: i64 }
+pub fn RadarGroup.radius(group: u64) -> Option<i64> needs { engine.memory.Game } { object<RadarGroup>(group).read(RadarGroup.RADIUS) }
+/// Only a group that belongs to a state has a circle.
+pub fn RadarGroup.symbol(group: u64, state: u64) -> Option<RadarGroupSymbol> needs { engine.memory.Game } {
+    if state == 0 { return .None }
+    .Some(RadarGroupSymbol { radius: RadarGroup.radius(group)? })
+}
 
-@derive(Eq)
-pub struct RadarGroupWalk { pub outcome: engine.memory.Outcome, pub provinces_len: u64, pub required_provinces: u64 }
+/// Pushes the groups of all countries. `symbols` gets the address of a group and of its state and answers its circle.
+pub fn RadarGroup.walk(game_state: u64, mut output: Vec<RadarGroupRow>, mut provinces: Vec<u32>, symbols: (u64, u64) -> Option<RadarGroupSymbol>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let (pool, groups) = radar_pool(countries, country)?
+        for ordinal in 0..groups.count {
+            let unreadable = "radar group pointer unreadable or address overflow"
+            let group = object<RadarGroup>(some(engine.memory.read<u64>(some(groups.element(ordinal, 8), unreadable)?), unreadable)?)
+            if group.address == 0 { return refused("counted radar group vector contains a null group")? }
+            if group.address % 8 != 0 { return refused("radar group pointer is not eight-aligned")? }
+            if group.read(RadarGroup.PARENT) != .Some(pool) { return refused("radar group parent differs from its country pool")? }
+            let host = group.expect(RadarGroup.STATE, "radar group state pointer unreadable")?
+            let state = radar_state(host)?
+            let covered = some(group.list(RadarGroup.PROVINCES, 4), "radar coverage vector unreadable or invalid")?
+            let provinces_start = provinces.len()
+            covered.push_numbers(mut provinces, "radar coverage unreadable")?
+            for i in provinces_start..provinces.len() { if provinces[i] == 0 { return refused("radar coverage contains province id zero")? } }
+            output.push(RadarGroupRow { country: country.id, ordinal, state, symbol: symbols(group.address, host), provinces_start, provinces_len: covered.count.to_u64() })
+        }
+    }
+}
 
-pub fn RadarGroup.count(game_state: u64) -> RadarGroupWalk needs { engine.memory.Game } { sys.missing() }
-pub fn RadarGroup.radius(group: u64) -> Option<i64> needs { engine.memory.Game } { sys.missing() }
-pub fn RadarGroup.symbol(group: u64, state: u64) -> Option<RadarGroupSymbol> needs { engine.memory.Game } { sys.missing() }
-pub fn RadarGroup.walk(game_state: u64, mut output: Vec<RadarGroupRow>, mut provinces: Vec<u32>) -> RadarGroupWalk needs { engine.memory.Game } { sys.missing() }
+/// Where a country's radars are kept, and the list of its groups.
+priv fn radar_pool(countries: engine.country.CountryReader, country: engine.memory.Country) -> (u64, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = object<engine.country.Country>(country.pointer)
+    let pool = plus(country.pointer, engine.country.Country.RADARS_POOL.offset, "radar pool address overflow")?
+    let expected = site(engine.parts.RadarsPool.VTABLE_RVA, "module address overflow")?
+    if engine.memory.read<u64>(pool) != .Some(expected) { return refused("radar pool vtable mismatch")? }
+    let named: u32 = field(owner, engine.country.Country.RADARS_POOL_COUNTRY, "radar pool country reference unreadable")?
+    if countries.resolve(named)?.pointer != country.pointer { return refused("radar pool country differs from its owner")? }
+    (pool, list_at(owner, engine.country.Country.RADAR_GROUPS, 8, "radar group vector unreadable or invalid")?)
+}
+priv fn radar_state(host: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if host == 0 { return .None }
+    let expected = site(engine.world.State.VTABLE_RVA, "module address overflow")?
+    if engine.memory.read<u64>(host) != .Some(expected) { return refused("radar group state vtable mismatch")? }
+    .Some(object<engine.world.State>(host).expect(engine.world.State.ID, "radar group state id unreadable")?)
+}

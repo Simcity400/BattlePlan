@@ -1,19 +1,82 @@
+/// What decides how much countries see of each other.
 namespace engine.projects
 
 @derive(Copy)
 pub struct VisibilityInputs {}
 
-@derive(Eq)
-pub struct CountryRow { pub country: u32, pub unit_modifier: i64 }
+/// The modifier of a country behind `CountryRow.unit_modifier`.
+pub const VisibilityInputs.UNIT_MODIFIER: u32 = game.values.modifier_keys.INTEL_FROM_COMBAT_FACTOR
+priv const NETWORK_MODIFIER: u32 = game.values.modifier_keys.LOCAL_INTEL_TO_ENEMIES
+priv const HUMAN_AI_RVA: exe.Rva = exe.Rva { at: 0x33ddaa9 }
+priv const INSTANT_DECISIONS_RVA: exe.Rva = exe.Rva { at: 0x33ddaa3 }
 
-@derive(Eq)
+/// Countries and states without the modifier have no row.
+@derive(Copy, Eq)
+pub struct CountryRow { pub country: u32, pub unit_modifier: i64 }
+@derive(Copy, Eq)
 pub struct StateRow { pub state: u32, pub country: u32, pub network_modifier: i64 }
 
-pub fn VisibilityInputs.count_countries(game_state: u64) -> (engine.memory.Outcome, u64) needs { engine.memory.Game } { sys.missing() }
-pub fn VisibilityInputs.count_states(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn VisibilityInputs.countries_buffer(game_state: u64, mut output: Vec<CountryRow>) -> (engine.memory.Outcome, u64) needs { engine.memory.Game } { sys.missing() }
-pub fn VisibilityInputs.countries_buffer_with(game_state: u64, mut output: Vec<CountryRow>, lookup: (engine.memory.Country, u64) -> engine.memory.ModifierValue fails E) -> (engine.memory.Outcome, u64) needs { engine.memory.Game } fails { E } { sys.missing() }
-pub fn VisibilityInputs.dlc_mask() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn VisibilityInputs.human_ai() -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn VisibilityInputs.instant_decisions() -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn VisibilityInputs.states_buffer_extent(game_state: u64, mut output: Vec<StateRow>, mut extent: Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn VisibilityInputs.walk_countries(game_state: u64, mut output: Vec<CountryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    VisibilityInputs.walk_countries_with(game_state, mut output) { _country, list => engine.world.ModifierAccumulator.lookup_at(list, VisibilityInputs.UNIT_MODIFIER)? }?
+}
+/// The same with the caller's own way to look `UNIT_MODIFIER` up in a country's list of modifiers.
+pub fn VisibilityInputs.walk_countries_with(game_state: u64, mut output: Vec<CountryRow>, lookup: (engine.memory.Country, u64) -> engine.memory.ModifierValue fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let value = lookup(country, object<engine.parts.Country>(country.pointer).address_of(engine.parts.Country.MODIFIER_ACCUMULATOR))?
+        if !value.present { continue }
+        let unit_modifier = engine.world.ModifierDefinition.effective(VisibilityInputs.UNIT_MODIFIER, value.raw)?
+        if unit_modifier != 0 { output.push(CountryRow { country: country.id, unit_modifier }) }
+    }
+}
+
+priv const STATE_FIELDS: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([
+    engine.world.State.TABLE.part()
+    engine.world.State.ID.part()
+    engine.world.State.OWNER.part()
+    engine.world.State.CONTROLLER.part()
+])
+
+/// Reads the states that somebody else than their owner controls. `slots` is how long the game's list of states is, also
+/// when the walk fails later on.
+pub fn VisibilityInputs.walk_states(game_state: u64, mut slots: Option<u32>, mut output: Vec<StateRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    slots = .None
+    let missing = "state array unreadable or empty"
+    let states = need(object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), missing)?
+    if states.count < 2 { return refused(missing)? }
+    slots = .Some(states.count)
+    let table = site(engine.world.State.VTABLE_RVA, NO_MODULE)?
+    // Slot 0 holds no state.
+    let first: u32 = 1
+    while first < states.count {
+        let count = std.num.min((states.count - first).to_u64(), 64)
+        let bytes = Vec.zeroed_u8(count * 8)
+        if !engine.memory.read_bytes(states.data + first.to_u64() * 8, mut bytes) { return refused("state pointers unreadable")? }
+        let pointers = [std.bytes.load_u64_le(bytes, i * 8) for i in 0..count]
+        push_states(game_state, engine.memory.gather([pointer for pointer in pointers if pointer != 0], STATE_FIELDS), table, mut output)?
+        first += count.to_u32()
+    }
+}
+
+priv fn push_states(game_state: u64, states: engine.memory.Gathered<engine.world.State>, table: u64, mut output: Vec<StateRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..states.len() { if !states.is_whole(i) { return refused("state fields unreadable")? } }
+    for i in 0..states.len() {
+        if states.get(i, engine.world.State.TABLE) != .Some(table) { return refused("state vtable mismatch")? }
+        let owner = states.get(i, engine.world.State.OWNER) ?? 0
+        if owner == 0 || states.get(i, engine.world.State.CONTROLLER) == .Some(owner) { continue }
+        let network_modifier = engine.world.State.movement_modifier(game_state, states.object(i).address, owner, NETWORK_MODIFIER)?
+        if network_modifier != 0 { output.push(StateRow { state: states.get(i, engine.world.State.ID) ?? 0, country: owner, network_modifier }) }
+    }
+}
+
+priv fn program_byte(place: exe.Rva, why: str) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.read<u8>(site(place, why)?), why)? }
+
+pub fn VisibilityInputs.instant_decisions() -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { program_byte(INSTANT_DECISIONS_RVA, "instant decisions byte unreadable")? }
+/// Whether the computer plays the player's country as well.
+pub fn VisibilityInputs.human_ai() -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { program_byte(HUMAN_AI_RVA, "human_ai byte unreadable")? }
+/// One bit for each expansion that counts in this game.
+pub fn VisibilityInputs.dlc_mask() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "simulation DLC mask unreadable"
+    need(engine.memory.read<u32>(site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, why)?), why)?
+}

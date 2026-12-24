@@ -1,0 +1,55 @@
+/// Lists whose count was torn while the game wrote it: 64 million entries where there are few. The readers run inside the
+/// game, so none may ask for memory by a count before it has read what is there.
+namespace engine.projects
+
+priv const TORN: u32 = 0x400_0000
+/// Less than so many of the smallest entries take. A list that runs on through the zeros of a made world has as many rows as
+/// it could really read, which is less.
+priv const ROOM: u64 = 16 * 1024 * 1024
+
+/// The world itself, and then once for each of its lists the world with that list torn. A list is a pointer into the world,
+/// and behind that a capacity and a count that fit.
+priv fn torn_worlds(made: engine.country.Made) -> Vec<engine.country.Made> {
+    let worlds: Vec<engine.country.Made> = [made.clone()]
+    for at in 0..made.bytes.len() / 8 - 1 {
+        let data = std.bytes.load_u64_le(made.bytes, at * 8)
+        let capacity = std.bytes.load_u32_le(made.bytes, at * 8 + 8)
+        let count = std.bytes.load_u32_le(made.bytes, at * 8 + 12)
+        if data > made.base && data < made.base + made.bytes.len() && count != 0 && count <= capacity && capacity < 0x1000 { worlds.push(made.with_64(made.base + at * 8 + 8, (TORN.to_u64() << 32) | TORN.to_u64())) }
+    }
+    worlds
+}
+/// Whether `read` asks for little in the world and with each of its lists torn. There have to be at least `fewest` of them.
+priv fn takes_little(made: engine.country.Made, fewest: u64, read: engine.country.Made -> ()) -> bool {
+    let worlds = torn_worlds(made)
+    if worlds.len() - 1 < fewest { return false }
+    for world in worlds {
+        let before = std.perf.heap_bytes()
+        read(world)
+        if std.perf.heap_bytes() - before >= ROOM { return false }
+    }
+    true
+}
+
+test "facilities, projects and points with a torn count ask for little memory" {
+    assert takes_little(busy_facility(), 11) { made => let _ = programs_in(made) }
+    assert takes_little(country_with(2), 5) { made => let _ = projects_in(made) }
+    assert takes_little(three_points().with_64(TREE + BreakthroughProgress.TREE_HEADER.offset + 8, TORN.to_u64()), 2) { made => let _ = points_in(made) }
+}
+
+test "occupation and resistance with a torn count ask for little memory" {
+    assert takes_little(occupied_state(), 8) { made =>
+        let _ = occupied_in(made)
+        let _ = selections_in(made)
+    }
+    assert takes_little(equipped_garrison(3), 2) { made => let _ = equipment_in(made) }
+    assert takes_little(resisting_state(), 4) { made => let _ = try hovered(made) }
+    assert takes_little(marked_state(), 7) { made => let _ = try marked(made) }
+}
+
+test "characters, scientists and what countries see with a torn count ask for little memory" {
+    assert takes_little(three_characters(), 6) { made => let _ = people_in(made) }
+    assert takes_little(two_scientists(), 5) { made => let _ = scientists_in(made, true) }
+    assert takes_little(seen_units(), 12) { made => let _ = seen_in(made) }
+    assert takes_little(planned_raids(), 2) { made => let _ = try player_in(made) }
+}
