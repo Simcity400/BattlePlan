@@ -59,17 +59,17 @@ priv fn feed_run(run: Run, mut d: draw.marks.Digest) {
 }
 priv fn head_stamp(p: Placed, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((look.bits, beside), mut d)
-    feed_plain(p.head, mut d)
+    draw.marks.Keyed.feed((look.bits, beside, p.head_bits), mut d)
     d.stamp()
 }
-priv fn row_stamp(p: Placed, l: Layout, given: Given, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
+/// The slots of bars in several pieces are set where they belong only when their part is drawn, or by the next step. So these
+/// parts are drawn again whenever something on the widget was chosen, pointed at or moved, and when anything in their row or in
+/// the next hour's changed, even if no mark did.
+priv fn row_stamp(p: Placed, l: Layout, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((look.bits, beside, p.head_count, (p.gap, p.height)), mut d)
+    draw.marks.Keyed.feed((look.bits, beside, p.head.count, (p.gap, p.height, p.bits)), mut d)
     for a in l.axes { d.f32(a.origin) }
-    for i in 0..std.num.min(l.axes.len(), 2) { if is_split(p, i) { d.u64(drawn_anew(l, given, p.index).bits) } }
-    feed_plain(p.plain, mut d)
-    for run in p.runs { feed_run(run, mut d) }
+    if p.axes[0].is_split || p.axes[1].is_split { draw.marks.Keyed.feed((l.made.bits, p.row_bits), mut d) }
     d.stamp()
 }
 
@@ -153,17 +153,16 @@ priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: w
 
     let slots: Vec<RowSlots> = []
     for p in l.visible { slots.push(begin_row(p, l, is_ranking, beside, clip, beside_clip, offset, mut out, mut moves, cx)) }
-    let order = if is_ranking { moves.paint(out, [(placed_slot_key(p), p.top) for p in l.visible]) } else { [i for i in 0..l.visible.len()] }
+    let order = if is_ranking { moves.paint(out, [(p.keys.row, p.top) for p in l.visible]) } else { [i for i in 0..l.visible.len()] }
     for i in order {
         let p = l.visible[i]
         let own = slots[i]
-        let row_key = placed_slot_key(p)
+        let row_key = p.keys.row
         let cue: Option<widget.core.Ranked> = .None
         if is_ranking && !p.is_section {
-            let name = p.key.text
             let ranked = widget.core.Ranked {
-                row: row_key, with: (if own.axes[0] { .Some(placed_bar_key(p, 0)) } else { .None }, if own.axes[1] { .Some(placed_bar_key(p, 1)) } else { .None }), place: std.num.min(p.slot, std.u32.MAX.to_u64()).to_u32(), enter: below, leave: below
-                up: draw.marks.Key.of(("bars", "up", name.clone())), down: draw.marks.Key.of(("bars", "down", name.clone())), tie: if p.printed.is_empty() { .None } else { .Some(widget.core.tie_of(p.printed)) }
+                row: row_key, with: (if own.axes[0] { .Some(p.keys.bars[0]) } else { .None }, if own.axes[1] { .Some(p.keys.bars[1]) } else { .None }), place: std.num.min(p.slot, std.u32.MAX.to_u64()).to_u32(), enter: below, leave: below
+                up: p.keys.up, down: p.keys.down, tie: if p.printed.is_empty() { .None } else { .Some(widget.core.tie_of(p.printed)) }
             }
             let _ = moves.rank(mut out, ranked)
             cue = .Some(ranked)
@@ -171,15 +170,15 @@ priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: w
         let seen = if p.is_held { rows } else { beside }
         out.set_clip(own.clip)
         out.set_slot(own.row)
-        if p.head_count > 0 { out.part(draw.marks.Key.of(("bars", "head", p.key.text.clone())), head_stamp(p, seen, look.stamp())) { out => let _ = draw_plain(p.head, p.key.text, 0, mut out, cx) } }
-        for area in p.areas { out.hit(area.0.key(), area.1, .Named) }
+        if p.head.count > 0 { out.part(p.keys.head, head_stamp(p, seen, look.stamp())) { out => let _ = draw_plain(p.head.marks, p.key.text, 0, mut out, cx) } }
+        for area in p.areas { out.hit(area.key, area.rect, .Named) }
         out.set_clip(own.bar_clip)
-        moves.part(mut out, draw.marks.Key.of(("bars", "group", p.key.text.clone())), row_stamp(p, l, given, seen, look.stamp())) { out, moves => draw_row(l, p, own.axes, seen, mut out, mut moves, cx) }
+        moves.part(mut out, p.keys.group, row_stamp(p, l, seen, look.stamp())) { out, moves => draw_row(l, p, own.axes, seen, mut out, mut moves, cx) }
         out.set_clip(own.clip)
         if has_cues { if cue is .Some(ranked) {
             let size = st.rank_cue_size
             let x = l.g.rank_x + cx.styles.ranked_row.rank_width + draw.marks.midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0)
-            widget.core.draw_rank_cues(mut out, draw.marks.Key.of(("bars", "cues", p.key.text.clone())), ranked.up, ranked.down, draw.marks.Rect.from_size(x.round(), (draw.marks.midpoint(p.height, 0.0) - draw.marks.midpoint(size, 0.0)).round(), size, size), cx)
+            widget.core.draw_rank_cues(mut out, p.keys.cues, ranked.up, ranked.down, draw.marks.Rect.from_size(x.round(), (draw.marks.midpoint(p.height, 0.0) - draw.marks.midpoint(size, 0.0)).round(), size, size), cx)
         } }
     }
     widget.core.back_to_body(mut out)
@@ -192,7 +191,7 @@ priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: w
 /// Declares the slots of a row and of its bars, and draws what lies below them.
 priv fn begin_row(p: Placed, l: Layout, is_ranking: bool, beside: draw.marks.Rect, clip: draw.marks.ClipId, beside_clip: draw.marks.ClipId, offset: f32, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> RowSlots {
     let st = cx.styles.bars
-    let key = placed_slot_key(p)
+    let key = p.keys.row
     let own = RowSlots { row: draw.marks.SlotId.NONE, axes: [false, false], clip: if p.is_held { clip } else { beside_clip }, bar_clip: if p.is_held { clip } else { beside_clip } }
     if !p.is_held && is_ranking && !p.is_section {
         let clips = moves.clip_row(mut out, key, beside, offset + p.top, p.height, bar_band(p))
@@ -207,14 +206,14 @@ priv fn begin_row(p: Placed, l: Layout, is_ranking: bool, beside: draw.marks.Rec
     }
     if p.lit is .Some(rect) { widget.core.draw_hover_band(mut out, key.child("lit"), key, rect, st.hover_band, cx) }
     for i in 0..std.num.min(l.axes.len(), 2) {
-        if !has_axis(p, i) { continue }
-        let bar = placed_bar_key(p, i)
+        if !p.axes[i].is_there { continue }
+        let bar = p.keys.bars[i]
         let _ = moves.carry(mut out, widget.core.Moving { key: bar, x: l.axes[i].origin, y: p.top, offset, glide: !p.is_held, axis: .Some((axis_key(i), l.axes[i].sign)) })
-        if !is_split(p, i) { if bar_length(p, i) is .Some(length) { moves.set_length(out, widget.core.BarLength { key: bar, length }) } }
+        if !p.axes[i].is_split { if p.axes[i].length is .Some(length) { moves.set_length(out, widget.core.BarLength { key: bar, length }) } }
         own.axes[i] = true
     }
     out.set_slot(own.row)
-    let said = draw.acts.Said { key: draw.marks.Key.of(("bars", "node", p.key.text.clone())), role: if p.is_section { .Label } else { .ListItem }, bounds: draw.marks.Rect.of(l.body.x0, 0.0, l.body.x1, p.height), name: p.name.clone() }
+    let said = draw.acts.Said { key: p.keys.node, role: if p.is_section { .Label } else { .ListItem }, bounds: draw.marks.Rect.of(l.body.x0, 0.0, l.body.x1, p.height), name: p.head.name.clone() }
     if !p.is_section { said.value = .Some(draw.acts.SpokenValue { printed: p.printed.clone(), spoken: p.spoken.clone() }) }
     let _ = out.say_in(said, list_key())
     own
@@ -241,16 +240,16 @@ priv fn mark_key(row: str, kind: str, n: u64) -> draw.marks.Key { draw.marks.Key
 
 priv fn draw_row(l: Layout, p: Placed, axes: [bool; 2], seen: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let row = p.key.text
-    let n = draw_plain(p.plain, row, p.head_count, mut out, cx)
+    let n = draw_plain(p.plain, row, p.head.count, mut out, cx)
     if p.gap is .Some(rect) {
         n += 1
         out.rect(mark_key(row, "rule", n), rect, draw.marks.RectStyle.filled(cx.ink(cx.styles.frame.header_rule)))
     }
     for i in 0..std.num.min(l.axes.len(), 2) {
         if !axes[i] { continue }
-        let bar = placed_bar_key(p, i)
+        let bar = p.keys.bars[i]
         let _ = out.select_slot(bar)
-        let within: Option<draw.marks.Key> = if is_split(p, i) { .Some(bar) } else { .None }
+        let within: Option<draw.marks.Key> = if p.axes[i].is_split { .Some(bar) } else { .None }
         for run in p.runs {
             if !(run.marks.any({ mark => bar_mark_axis(mark) == i })) { continue }
             let (part, before): (Option<draw.marks.Key>, Option<draw.marks.Owner>) = (.None, .None)

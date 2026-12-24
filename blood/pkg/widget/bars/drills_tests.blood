@@ -2,12 +2,13 @@
 namespace widget.bars
 
 priv fn stretch(x0: f32, x1: f32) -> draw.marks.Rect { draw.marks.Rect.of(x0, 0.0, x1, 10.0) }
-priv fn drawn_then(part: str, x0: f32, x1: f32) -> WasThere { WasThere { row: value.RowKey.of("a"), part: part.clone(), rect: stretch(x0, x1), origin: 0.0, per_unit: 1.0, colour: draw.marks.Rgba.of(200, 0, 0, 255), is_gone: false, opening: .None } }
+priv fn drawn_then(part: str, x0: f32, x1: f32) -> WasThere { WasThere { part: part.clone(), rect: stretch(x0, x1), origin: 0.0, per_unit: 1.0, colour: draw.marks.Rgba.of(200, 0, 0, 255), is_gone: false, opening: .None } }
+priv fn before_in(row: str, parts: [WasThere], into: Option<str>) -> Before { let held = RowSpans { row: value.RowKey.of(row), parts: parts.to_vec() }; Before { spans: Vec.filled(1, held), into: into.clone() } }
 priv fn drawn_now(part: str, x0: f32, x1: f32) -> DrawnPart { DrawnPart { part: part.clone(), rect: stretch(x0, x1), colour: draw.marks.Rgba.of(0, 0, 200, 255) } }
 priv fn from_of(own: Option<Opening>) -> draw.marks.Rect { if own is .Some(o) { o.from } else { stretch(-1.0, -1.0) } }
 
 test "what a part is made of spreads from it over the whole bar, and its neighbours are squeezed out" {
-    let before = Before { spans: [drawn_then("part:a", 0.0, 20.0), drawn_then("part:q", 20.0, 60.0), drawn_then("part:z", 60.0, 100.0)] }
+    let before = before_in("a", [drawn_then("part:a", 0.0, 20.0), drawn_then("part:q", 20.0, 60.0), drawn_then("part:z", 60.0, 100.0)], .None)
     let now = [drawn_now("part:q/1", 0.0, 50.0), drawn_now("part:q/2", 50.0, 100.0)]
     let (own, going) = openings(before, value.RowKey.of("a"), now, 0.0)
     for one in own {
@@ -21,7 +22,7 @@ test "what a part is made of spreads from it over the whole bar, and its neighbo
     assert others[0] is .None && gone.is_empty()
 }
 test "a part that is closed gathers its pieces, and its neighbours come in from the edges" {
-    let before = Before { spans: [drawn_then("part:q/1", 0.0, 50.0), drawn_then("part:q/2", 50.0, 100.0)] }
+    let before = before_in("a", [drawn_then("part:q/1", 0.0, 50.0), drawn_then("part:q/2", 50.0, 100.0)], .None)
     let now = [drawn_now("part:a", 0.0, 20.0), drawn_now("part:q", 20.0, 60.0), drawn_now("part:z", 60.0, 100.0)]
     let (own, going) = openings(before, value.RowKey.of("a"), now, 0.0)
     assert from_of(own[0]) == stretch(0.0, 0.0) && from_of(own[1]) == stretch(0.0, 100.0) && from_of(own[2]) == stretch(100.0, 100.0) && going.is_empty()
@@ -32,14 +33,14 @@ test "a part with another name than its pieces is known by the step that was tak
     let above = widget.core.Drillable { trail: [], parts: [("q", step_into("1")), ("r", step_into("2"))], share: .None, held: [], moved: .None }
     let below = widget.core.Drillable { trail: [step_into("2")], parts: [], share: .None, held: [], moved: .None }
     assert step_between(above, below) == .Some("r") && step_between(below, above) is .None
-    let before = Before { spans: [drawn_then("part:r", 20.0, 60.0)], into: .Some("r") }
+    let before = before_in("a", [drawn_then("part:r", 20.0, 60.0)], .Some("r"))
     let now = [drawn_now("part:other", 0.0, 100.0)]
     let (own, going) = openings(before, value.RowKey.of("a"), now, 0.0)
     assert from_of(own[0]) == stretch(20.0, 60.0) && going.is_empty()
 }
 test "a part that stays does not move, and on another axis it is found where it is now" {
     let now = [drawn_now("part:q", 0.0, 60.0)]
-    let (own, going) = openings(Before { spans: [drawn_then("part:q", 0.0, 40.0)] }, value.RowKey.of("a"), now, 0.0)
+    let (own, going) = openings(before_in("a", [drawn_then("part:q", 0.0, 40.0)], .None), value.RowKey.of("a"), now, 0.0)
     assert own[0] is .None && going.is_empty()
     let was = WasThere { origin: 30.0, per_unit: 2.0, ..drawn_then("part:q", 0.0, 40.0) }
     assert carried(was, was.rect, 10.0) == stretch(10.0, 50.0) && carried(was, was.rect, 30.0) == stretch(0.0, 40.0)

@@ -1,0 +1,143 @@
+/// What a layout takes over from the one before it: rows of which nothing changed are neither laid out nor stamped again, and
+/// columns are measured again only for names or figures that changed. All of it is worked out anew as soon as the last layout
+/// does not count.
+namespace widget.bars
+
+/// The rows of an hour beside those of the last layout. `at`: where each was. `is_same`: nothing in it changed. `in_place`:
+/// all are where they were. `names`: in place, with the names, flags and tags they had. `paints`: with the same colours.
+priv struct Compared { at: Vec<u64>, is_same: Vec<bool>, in_place: bool = false, all_same: bool = false, names: bool = false, paints: bool = false }
+priv const NOWHERE: u64 = std.u64.MAX
+
+priv fn is_named_alike(a: BarRow, b: BarRow) -> bool {
+    if a.name != b.name || a.is_section != b.is_section || a.short != b.short || a.country != b.country || a.art != b.art { return false }
+    let (x, y): (Option<value.Value<value.Text>>, Option<value.Value<value.Text>>) = (.None, .None)
+    let (p, q): (Option<value.Art>, Option<value.Art>) = (.None, .None)
+    if a.opponent is .Some(own) { x = .Some(own.name.clone()); p = own.art.clone() }
+    if b.opponent is .Some(own) { y = .Some(own.name.clone()); q = own.art.clone() }
+    x == y && p == q
+}
+priv fn is_painted_alike(a: BarRow, b: BarRow) -> bool {
+    if a.paint != b.paint || a.key != b.key { return false }
+    if a.opponent is .Some(x) { if b.opponent is .Some(y) { return x.key == y.key && x.paint == y.paint }; return false }
+    b.opponent is .None
+}
+/// Where each row was. Most are where they were, or one beside that.
+priv fn places_before(held: [BarRow], rows: [BarRow]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(rows.len())
+    let next: u64 = 0
+    let missed: u64 = 0
+    let all: Map<str, u64> = Map.new()
+    for row in rows {
+        let found = NOWHERE
+        if next < held.len() { if held[next].key == row.key { found = next } }
+        if found == NOWHERE {
+            missed += 1
+            // Beyond a few rows it is cheaper to look them all up.
+            if missed == 8 { for i in 0..held.len() { let _ = all.insert(held[i].key.text.clone(), i) } }
+            if missed >= 8 { found = all.lookup(row.key.text) ?? NOWHERE } else { for i in 0..held.len() { if held[i].key == row.key { found = i; break } } }
+        }
+        if found != NOWHERE { next = found + 1 }
+        out.push(found)
+    }
+    out
+}
+priv fn compared(held: [BarRow], rows: [BarRow]) -> Compared {
+    let at = places_before(held, rows)
+    let out = Compared { at: [], is_same: Vec.with_capacity(rows.len()), in_place: held.len() == rows.len(), all_same: held.len() == rows.len(), names: true, paints: true }
+    for i in 0..rows.len() {
+        let was = at[i]
+        let is_same = was != NOWHERE && held[was] == rows[i]
+        out.is_same.push(is_same)
+        if was != i { out.in_place = false }
+        if is_same { continue }
+        out.all_same = false
+        if was != i || !is_named_alike(held[i], rows[i]) { out.names = false }
+        if was != i || !is_painted_alike(held[i], rows[i]) { out.paints = false }
+    }
+    if !out.in_place { out.all_same = false; out.names = false; out.paints = false }
+    out.at = at
+    out
+}
+/// The rows to keep for the next layout: only those that changed are copied.
+priv fn renewed(move held: Vec<BarRow>, rows: [BarRow], own: Compared) -> Vec<BarRow> {
+    if own.all_same { return held }
+    if own.in_place {
+        for i in 0..rows.len() { if !own.is_same[i] { held[i] = rows[i].clone() } }
+        return held
+    }
+    let out: Vec<BarRow> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        if own.is_same[i] { out.push(std.mem.replace(mut held[own.at[i]], BarRow { key: value.RowKey.of(""), name: .Absent { gap: .Pending, reason: value.Reason.of("-") } })) } else { out.push(rows[i].clone()) }
+    }
+    out
+}
+
+/// Whether rows and columns are the same under both. What belongs to an hour, not to its rows, is left out: captions, foot,
+/// sum, warnings, and which rows open something, which each row says itself. A new field of `Spec` is compared here.
+priv fn is_drawn_alike(a: Spec, b: Spec) -> bool {
+    a.form == b.form && a.format == b.format && a.label == b.label && a.sides == b.sides && a.side_format == b.side_format && a.splits == b.splits && a.parts == b.parts && a.axis == b.axis && a.scale_max == b.scale_max
+        && a.unit == b.unit && a.readout_header == b.readout_header && a.is_noted == b.is_noted && a.status_label == b.status_label && a.ranks == b.ranks && a.require_names == b.require_names && a.top == b.top && a.followed == b.followed
+        && a.emphasis == b.emphasis && a.cues == b.cues && a.unranked == b.unranked && a.unsplit == b.unsplit && a.counts == b.counts && a.segment_labels == b.segment_labels && a.name_header == b.name_header && a.bar_header == b.bar_header
+        && a.ratio == b.ratio && a.order == b.order && a.balance == b.balance && a.sample == b.sample && a.tracks == b.tracks && a.legend == b.legend && a.pair_legend == b.pair_legend && a.hidden == b.hidden && a.named_parts == b.named_parts
+        && a.own_parts == b.own_parts && a.part_art == b.part_art
+}
+/// The spec to keep, copied only as far as it changed.
+priv fn renewed_spec(move held: Spec, spec: Spec, is_alike: bool) -> Spec {
+    if !is_alike { return spec.clone() }
+    if held.caption != spec.caption { held.caption = spec.caption.clone() }
+    if held.caption_right != spec.caption_right { held.caption_right = spec.caption_right.clone() }
+    if held.caption_flag != spec.caption_flag { held.caption_flag = spec.caption_flag.clone() }
+    if held.empty != spec.empty { held.empty = spec.empty.clone() }
+    if held.warnings != spec.warnings { held.warnings = spec.warnings.clone() }
+    if held.foot != spec.foot { held.foot = spec.foot.clone() }
+    if held.total != spec.total { held.total = spec.total.clone() }
+    if held.counted != spec.counted { held.counted = spec.counted }
+    if held.drill != spec.drill { held.drill = spec.drill.clone() }
+    if held.kept != spec.kept { held.kept = spec.kept.clone() }
+    held
+}
+
+/// Whether a click on a row opens something.
+priv fn opens_something(given: Given, i: u64) -> bool {
+    let row = given.now.rows[i]
+    if given.now.spec.drill is .Some(drill) {
+        // A view lists what can be opened in the order of its rows.
+        if i < drill.parts.len() { if drill.parts[i].0 == row.key.text { return true } }
+        for part in drill.parts { if part.0 == row.key.text || row.key.text.len() == PART.len() + part.0.len() && row.key.text.starts_with(PART) && row.key.text.ends_with(part.0) { return true } }
+    }
+    if row.action is .Some(detail) { if given.around.offers(detail) { return true } }
+    given.history is .Some(_) && row.country is .Some(_)
+}
+
+/// The columns for a list of rows, and what was measured for them.
+priv struct HeldGeo { drawn: Vec<u64>, g: Geo, names: NameWidths }
+/// What the columns read of the names in these rows.
+@derive(Copy)
+priv struct NameWidths { is_all_flags: bool, has_name: bool, flag_least: f32, widest: f32 }
+
+/// How a row was laid out, besides what it says: `opens`: it has the mark of a row that opens something. `is_tied`: another
+/// has its place. `is_hovered`, `is_focused`: the pointer or the keyboard is on it.
+@derive(Copy, Eq)
+priv struct RowState { height: f32, is_last: bool, opens: bool, is_tied: bool, is_hovered: bool, is_focused: bool }
+/// Rank, flags and name of a row, as they were laid out. `count`: how many marks and facts they are.
+priv struct RowHead { marks: Vec<PlainMark> = [], count: u64 = 0, shows: Vec<widget.family.Drawn> = [], name: str = "", is_nameless: bool = false }
+/// What still holds of a row of which something changed. `has_head`: its head does.
+priv struct Remains { tint: Option<(widget.core.Paint, draw.marks.Rgba)> = .None, keys: Option<RowKeys> = .None, head: RowHead = RowHead {}, has_head: bool = false }
+/// Whether two rows have the same head in the same state.
+priv fn is_headed_alike(a: BarRow, b: BarRow) -> bool { is_named_alike(a, b) && a.rank == b.rank && a.pair_art == b.pair_art }
+/// The keys under which a row is drawn.
+@derive(Copy)
+priv struct RowKeys { row: draw.marks.Key, bars: [draw.marks.Key; 2], head: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key, up: draw.marks.Key, down: draw.marks.Key, cues: draw.marks.Key }
+priv fn row_keys(row: str) -> RowKeys {
+    let bar = draw.marks.Key.of(("bars", "bar", row.clone()))
+    RowKeys {
+        row: draw.marks.Key.of(("bars", "row", row.clone())), bars: [bar.child(0u64), bar.child(1u64)], head: draw.marks.Key.of(("bars", "head", row.clone())), group: draw.marks.Key.of(("bars", "group", row.clone()))
+        node: draw.marks.Key.of(("bars", "node", row.clone())), up: draw.marks.Key.of(("bars", "up", row.clone())), down: draw.marks.Key.of(("bars", "down", row.clone())), cues: draw.marks.Key.of(("bars", "cues", row.clone()))
+    }
+}
+/// What the bars of a row do on an axis. `is_split`: they come in several pieces, each of which goes to its own place.
+/// `length`: how far they reach, now and at the next hour.
+@derive(Copy)
+priv struct AxisUse { is_there: bool = false, is_split: bool = false, length: Option<draw.marks.Tween<f32>> = .None }
+/// A place of a row that can be pointed at.
+priv struct Area { target: Target, key: draw.marks.Key, rect: draw.marks.Rect }

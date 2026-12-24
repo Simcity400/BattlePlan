@@ -240,16 +240,16 @@ priv fn tag_beside(row: BarRow) -> Option<str> {
 
 /// `body`: where the bars are, without a legend at their side. `w`: the width that decides about forms. `was_short`: whether
 /// figures were written short the last time, so that they do not change back and forth.
-priv fn geo_of(given: Given, deal: Deal, rows: [u64], body: draw.marks.Rect, w: f32, was_short: Option<bool>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+/// `opens`: some row opens something. `measured`: what the names of these very rows measured before.
+priv fn geo_of(given: Given, deal: Deal, rows: [u64], opens: bool, body: draw.marks.Rect, w: f32, was_short: Option<bool>, measured: Option<NameWidths>, cx: widget.core.Cx) -> (Geo, NameWidths) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.bars
     let bars = given.now
     let spec = bars.spec
     let form = spec.form
     let sample = st.name_sample_count.to_u64()
-    let (opens, has_rank, has_media, is_paired, any_readout) = (false, false, false, false, false)
+    let (has_rank, has_media, is_paired, any_readout) = (false, false, false, false)
     for i in rows {
         let row = bars.rows[i]
-        if given_click(given, i) is .Some(_) { opens = true }
         if row.rank is .Some(_) { has_rank = true }
         if !row.is_section && (row.art is .Some(_) || bar_row_other_art(row) is .Some(_)) { has_media = true }
         if form is .Race && row.pair_art is .Some(_) { is_paired = true }
@@ -274,29 +274,10 @@ priv fn geo_of(given: Given, deal: Deal, rows: [u64], body: draw.marks.Rect, w: 
     let head_w: f32 = if spec.name_header is .Some(head) { cx.width(head, st.head_font) } else { 0.0 }
     let header: f32 = match form { .Net => if spec.name_header is .Some(_) { head_w - media_w - media_gap } else { 0.0 }, .Paired => head_w, _ => 0.0 }
 
-    let own_flags = flags_of(bars, rows, false, cx.names)
-    let is_all_flags = own_flags.is_all
-    let has_name = own_flags.has_name
-    let flagged = own_flags.texts
-    if form is .Split {
-        let theirs = flags_of(bars, rows, true, cx.names)
-        is_all_flags = is_all_flags && theirs.is_all
-        has_name = has_name || theirs.has_name
-        for text in theirs.texts { flagged.push(text.clone()) }
-    }
-    let flag_names = is_all_flags && has_name && !spec.require_names
+    let measure = if measured is .Some(own) { own } else { measure_names(bars, rows, cx) }
+    let flag_names = measure.is_all_flags && measure.has_name && !spec.require_names
     let flags_alone = flag_names && !given.is_expanded && form.is_shares() && !deal.parts.is_empty()
-    let flag_width = draw.text.Measure.widest(flagged, cx.letters(st.name_font))
-    let flag_least = cx.least_widest(flagged, st.name_font)
-    let widest = flag_width
-    if !flag_names {
-        if form is .Split {
-            let names: Vec<str> = []
-            for i in rows { push_plain(mut names, .Some(bars.rows[i].name.clone())) }
-            for i in rows { if bars.rows[i].opponent is .Some(them) { push_plain(mut names, .Some(them.name.clone())) } }
-            widest = widget.core.sample_widest(names, sample, st.name_font, cx).max(flag_width)
-        } else { widest = name_width(bars, rows, sample, st.name_font, cx).max(flag_width) }
-    }
+    let (flag_least, widest) = (measure.flag_least, measure.widest)
     let f = cx.styles.frame
     let room_for = NameRoom {
         names: if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 }, least: if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 }, header
@@ -325,7 +306,32 @@ priv fn geo_of(given: Given, deal: Deal, rows: [u64], body: draw.marks.Rect, w: 
     g.names = if cx.names && !flags_alone && fits_flags { .Named } else { .Bare }
     g.forms = column_forms(bars, rows, g.short)
     g.tips = !is_reading
-    g
+    (g, measure)
+}
+priv fn measure_names(bars: Bars, rows: [u64], cx: widget.core.Cx) -> NameWidths needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.bars
+    let sample = st.name_sample_count.to_u64()
+    let is_split = bars.spec.form is .Split
+    let own = flags_of(bars, rows, false, cx.names)
+    let (is_all_flags, has_name) = (own.is_all, own.has_name)
+    let flagged = own.texts
+    if is_split {
+        let theirs = flags_of(bars, rows, true, cx.names)
+        is_all_flags = is_all_flags && theirs.is_all
+        has_name = has_name || theirs.has_name
+        for text in theirs.texts { flagged.push(text.clone()) }
+    }
+    let flag_width = draw.text.Measure.widest(flagged, cx.letters(st.name_font))
+    let widest = flag_width
+    if !(is_all_flags && has_name && !bars.spec.require_names) {
+        if is_split {
+            let names: Vec<str> = []
+            for i in rows { push_plain(mut names, .Some(bars.rows[i].name.clone())) }
+            for i in rows { if bars.rows[i].opponent is .Some(them) { push_plain(mut names, .Some(them.name.clone())) } }
+            widest = widget.core.sample_widest(names, sample, st.name_font, cx).max(flag_width)
+        } else { widest = name_width(bars, rows, sample, st.name_font, cx).max(flag_width) }
+    }
+    NameWidths { is_all_flags, has_name, flag_least: cx.least_widest(flagged, st.name_font), widest }
 }
 priv fn push_plain(mut names: Vec<str>, name: Option<value.Value<value.Text>>) { if name is .Some(own) { if own.measured() is .Some(text) { names.push("${text.text()}") } } }
 /// Bars are not drawn longer than somebody can compare at a glance.

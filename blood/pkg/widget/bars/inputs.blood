@@ -7,6 +7,8 @@ pub struct Rows { pub given: view Given, pub laid: view Layout }
 /// What a key of the body stands for, whether it is drawn at this moment or not.
 pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> {
     let l = rows.laid
+    // Mostly it is in a row that is seen.
+    for p in l.visible { for own in p.areas { if own.key == key { return .Some(own.target.clone()) } } }
     for own in l.heads { if own.head is .Some(head) { if Target.Head(head).key() == key { return .Some(.Head(head)) } } }
     for entry in l.entries { if entry.id is .Some(id) { if legend_key(id) == key { return .Some(.Legend(id.clone())) } } }
     if Target.Caption.key() == key { return .Some(.Caption) }
@@ -113,7 +115,7 @@ pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
 }
 
 priv fn is_cut(p: Placed) -> bool {
-    for list in [p.head.view_of(), p.plain.view_of()] { for mark in list { if mark is .Words { line, .. } { if line.truncated { return true } } } }
+    for list in [p.head.marks.view_of(), p.plain.view_of()] { for mark in list { if mark is .Words { line, .. } { if line.truncated { return true } } } }
     for run in p.runs { for mark in run.marks { if mark is .Label { line, .. } { if line.truncated { return true } } } }
     false
 }

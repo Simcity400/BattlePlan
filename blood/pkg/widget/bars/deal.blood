@@ -4,6 +4,7 @@ namespace widget.bars
 
 /// `parts` and `other`: numbers of parts, in their order. `alike`: parts whose recorded colour is too close to that of one
 /// before them; they are striped.
+@derive(Eq)
 priv struct Deal {
     parts: Vec<u64>
     other: Vec<u64> = []
@@ -17,6 +18,8 @@ priv fn no_deal<K: std.Ord + std.Eq + std.Clone>(tokens: draw.style.Tokens) -> w
     let book = widget.core.SeriesColours.new()
     book.deal(nobody, tokens)
 }
+/// What stands for a split that was taken over.
+priv fn blank_deal(tokens: draw.style.Tokens) -> Deal needs { sys.maths.C64 } { Deal { parts: [], series: no_deal(tokens), rows: no_deal(tokens) } }
 /// `rows`: those that are drawn. `is_keyed`: the parts have a legend.
 priv fn deal_of(bars: Bars, rows: [u64], is_keyed: bool, tokens: draw.style.Tokens, other_paint: widget.core.Paint) -> Deal needs { sys.maths.C64 } {
     let spec = bars.spec

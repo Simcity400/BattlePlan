@@ -48,19 +48,17 @@ pub struct Layout {
     priv visible: Vec<Placed>
     priv row_h: f32
     priv bar_h: f32
-    /// Another one whenever all rows are drawn anew: see `drawn_anew`.
+    /// Another one whenever all rows are drawn anew: see `row_stamp`.
     priv made: draw.marks.Stamp
-}
-/// The slots of bars in several pieces are set where they belong only when their part is drawn, or by the next step. So these
-/// parts are drawn again whenever something on the widget was chosen, pointed at or moved, and when anything in their row or in
-/// the next hour's changed, even if no mark did.
-priv fn drawn_anew(l: Layout, given: Given, i: u64) -> draw.marks.Stamp {
-    let d = draw.marks.Digest.new()
-    d.u64(l.made.bits)
-    let row = given.now.rows[i]
-    feed_row(row, mut d)
-    if given.next is .Some(next) { if bars_row_of(next, i, row.key) is .Some(j) { feed_row(next.rows[j], mut d) } }
-    d.stamp()
+    /// What the next layout takes over: the rows of this hour and of the next as they were seen, the columns that were measured,
+    /// and where the bars had to fit.
+    priv rows: Vec<BarRow>
+    priv next_rows: Vec<BarRow>
+    priv next_spec: Option<Spec>
+    priv later_deal: Deal
+    priv geos: Vec<HeldGeo>
+    priv plot: (draw.marks.Rect, f32)
+    priv opens: Vec<bool>
 }
 priv fn feed_art(art: Option<value.Art>, mut d: draw.marks.Digest) { if art is .Some(own) { d.text(own.handle) } else { d.u8(0) } }
 priv fn feed_words(text: Option<value.Value<value.Text>>, mut d: draw.marks.Digest) { if text is .Some(own) { widget.family.feed_name(own, mut d) } else { d.u8(9) } }
@@ -358,11 +356,19 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let before = Before {}
     let was_short: Option<bool> = .None
     let is_like = false
+    let old = Old {}
     if earlier is .Some(last) {
         before = before_of(last, given)
         is_like = last.is_like(given, room)
         if is_like { was_short = .Some(last.g.short) }
+        old.is_steady = last.is_expanded == given.is_expanded && is_drawn_alike(last.spec, spec)
+        old.now = compared(last.rows, bars.rows)
+        if given.next is .Some(next) { if last.next_spec is .Some(was) {
+            old.is_next_steady = is_drawn_alike(was, next.spec)
+            old.next = compared(last.next_rows, next.rows)
+        } } else { old.is_next_steady = last.next_spec is .None }
     }
+    let held = held_layout(move earlier)
     let pad = st.pad_x + st.pad_x
     let h = body.height()
     let drawn = listed_rows(bars.rows, spec.top, spec.followed)
@@ -373,12 +379,18 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let is_side = is_keyed && legend_at is .Side
     let is_on_top = is_keyed && !(legend_at is .Bottom)
     let side_gap = cx.styles.legend.entry_gap + if spec.drill is .Some(_) { cx.drill_cue_width() } else { 0.0 }
-    let deal = deal_of(bars, drawn, is_parts, cx.tokens, .Role(st.other_part_mark))
+    // Colours and small parts follow from the rows only where there are more parts than entries.
+    let is_dealt = old.is_steady && (old.now.all_same || old.now.paints && spec.parts.len() <= PARTS_SHOWN + 1)
+    let deal = if is_dealt { std.mem.replace(mut held[0].deal, blank_deal(cx.tokens)) } else { deal_of(bars, drawn, is_parts, cx.tokens, .Role(st.other_part_mark)) }
     let entries = legend_entries(given, deal, drawn, is_parts, cx)
     let side_w: f32 = if is_side { widget.core.legend_side_width(entries, cx) } else { 0.0 }
     let plot_body = if is_side { body.with_x(body.x0, (body.x1 - side_w - side_gap).max(body.x0)) } else { body }
     let plot_w = plot_body.width() + if is_side { 0.0 } else { pad }
-    let g = geo_of(given, deal, drawn, plot_body, plot_w, was_short, cx)
+    let plot = (plot_body, plot_w)
+    let opens = [opens_something(given, i) for i in 0..bars.rows.len()]
+    let is_measured = old.is_steady && old.now.all_same && (is_like || !held[0].g.short) && held[0].plot == plot && (is_dealt || held[0].deal == deal) && opens == held[0].opens
+    let geos: Vec<HeldGeo> = []
+    let g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, cx)
 
     let headed = is_headed(spec)
     let has_caption = !headed && spec.caption is .Some(_)
@@ -433,7 +445,7 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     } }
     if grown is .Some(n) {
         drawn = listed_rows(bars.rows, .Some(n), spec.followed)
-        g = geo_of(given, deal, drawn, plot_body, plot_w, was_short, cx)
+        g = columns_for(given, deal, drawn, opens, plot, was_short, held, is_measured, old, mut geos, cx)
     }
     let bar_h = match form { .Net => st.net_bar_height, .Paired => st.paired_bar_height, .Shares => st.share_bar_height, .Stacked => st.stacked_bar_height, .StackedPair => st.stacked_pair_bar_height, .Race | .Split => st.bar_height }
 
@@ -461,7 +473,12 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
 
     let axes = lay_axes(given, g, drawn, has_axis, cx)
     let rows_end = rows_top + window.min(viewport)
-    let ticks: Option<AxisTicks> = if has_axis && form is .Race { .Some(lay_ticks(spec, axes[0], rows_end, cx)) } else { .None }
+    let ticks: Option<AxisTicks> = .None
+    if has_axis && form is .Race {
+        if old.is_steady && held[0].axes.len() == 1 { if held[0].axes[0].target == axes[0].target && is_placed_alike(held[0].axes[0], axes[0]) { ticks = std.mem.replace(mut held[0].ticks, .None) } }
+        if ticks is .None { ticks = .Some(lay_ticks(spec, axes[0], rows_end, cx)) }
+        if ticks is .Some(own) { if own.top != rows_end { ticks = .Some(AxisTicks { top: rows_end, height: own.height, ticks: own.ticks.clone(), every: own.every }) } }
+    }
     let axis_unit: Option<(f32, draw.text.Line)> = .None
     if ticks is .Some(_) { if unit is .Some(words) {
         let line = cx.fit_whole(words, .Label, (g.plot_right - g.plot_left).max(0.0))
@@ -477,17 +494,34 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let heads: Vec<HeadPlace> = if head_rect is .Some(rect) { lay_heads(given, rect, g, cx) } else { [] }
 
     let made = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus))
-    if earlier is .Some(last) {
-        let is_same = is_like && last.g == g && last.axes == axes && last.row_h == row_h && last.bar_h == bar_h && last.deal.parts == deal.parts && last.deal.other == deal.other
-        made = if is_same { last.made } else { draw.marks.Stamp.of((last.made.bits, made.bits)) }
+    let is_dealt_alike = is_dealt || !held.is_empty() && held[0].deal == deal
+    if !held.is_empty() {
+        let is_same = is_like && held[0].g == g && held[0].axes == axes && held[0].row_h == row_h && held[0].bar_h == bar_h && (is_dealt_alike || held[0].deal.parts == deal.parts && held[0].deal.other == deal.other)
+        made = if is_same { held[0].made } else { draw.marks.Stamp.of((held[0].made.bits, made.bits)) }
     }
-    let next_deal = if given.next is .Some(next) { deal_mapped(deal, spec, next.spec) } else { deal.clone() }
+    let is_later_dealt = is_dealt_alike && old.is_steady && old.is_next_steady
+    let later_deal = if is_later_dealt { std.mem.replace(mut held[0].later_deal, blank_deal(cx.tokens)) } else if given.next is .Some(next) { deal_mapped(deal, spec, next.spec) } else { deal.clone() }
+    let next_spec: Option<Spec> = .None
+    if given.next is .Some(next) {
+        let was: Option<Spec> = .None
+        if !held.is_empty() { was = std.mem.replace(mut held[0].next_spec, .None) }
+        next_spec = .Some(if was is .Some(_) && old.is_next_steady { renewed_spec(was ?? next.spec.clone(), next.spec, true) } else { next.spec.clone() })
+    }
     let l = Layout {
-        stamp: given.stamp, spec: spec.clone(), drill: spec.drill.clone(), sort: given.sort, is_legend_open: given.is_legend_open, is_expanded: given.is_expanded, list: room.list.clone(), body, deal, g, tops, starts, order: sorted_rows(given, drawn), drawn, grown
+        stamp: given.stamp, spec: if held.is_empty() { spec.clone() } else { renewed_spec(std.mem.replace(mut held[0].spec, Spec { form }), spec, old.is_steady) }, drill: spec.drill.clone(), sort: given.sort, is_legend_open: given.is_legend_open, is_expanded: given.is_expanded, list: room.list.clone(), body, deal, g, tops, starts, order: sorted_rows(given, drawn), drawn, grown
         rows_top, viewport, window, extent: stacked.extent, scroll, axes, ticks, axis_unit
         caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: [], row_h, bar_h, made
+        rows: [], next_rows: [], next_spec, later_deal, geos, plot, opens
     }
-    l.visible = place_visible(l, given, next_deal, before, bar_h, cx)
+    let is_kept = is_later_dealt && before.into is .None && before.out_of is .None && held[0].g == l.g && held[0].bar_h == bar_h && held[0].body == body && are_placed_alike(held[0].axes, l.axes)
+    l.visible = place_visible(l, given, before, mut held, old, is_kept, cx)
+    if held.is_empty() {
+        l.rows = bars.rows.clone()
+        if given.next is .Some(next) { l.next_rows = next.rows.clone() }
+    } else {
+        l.rows = renewed(std.mem.replace(mut held[0].rows, []), bars.rows, old.now)
+        if given.next is .Some(next) { l.next_rows = if old.next.is_same.len() == next.rows.len() { renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) } else { next.rows.clone() } }
+    }
     let settled = room.list.settled(Rows { given, laid: l })
     let laid = widget.core.BodyLaid {
         natural: .Some(natural), list: .Some(settled), stops: [stop.1 for stop in layout_legend_stops(l, cx)], is_empty: l.visible.is_empty() && (spec.hidden.is_empty() || legend is .None)
@@ -511,33 +545,107 @@ priv fn natural_size(form: Form, is_expanded: bool, g: Geo, body: draw.marks.Rec
     widget.core.Natural { width: .Some(width), height: .Some(tall) }
 }
 /// The rows that are seen. The followed one stays in sight at the edge while the others scroll.
-priv fn place_visible(l: Layout, given: Given, later: Deal, before: Before, bar_h: f32, cx: widget.core.Cx) -> Vec<Placed> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn place_visible(l: Layout, given: Given, before: Before, mut held: Vec<Layout>, old: Old, is_kept: bool, cx: widget.core.Cx) -> Vec<Placed> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let rows = given.now.rows.view_of()
     let shown = l.tops.len()
     let first: u64 = 0
     while first < shown && l.tops[first].0 + l.tops[first].1 <= l.scroll { first += 1 }
     let end = first
     while end < shown && l.tops[end].0 < l.scroll + l.window { end += 1 }
-    let focused: Option<u64> = .None
-    if l.list.keyboard { if l.list.focus is .Some(key) { for slot in 0..shown { let row = rows[layout_row_at(l, slot)]; if !row.is_section && holds_key(given, row, key) { focused = .Some(slot) } } } }
-    let held: Option<(u64, u64, f32)> = .None
+    let hovered: Option<u64> = if l.list.hover is .Some(key) { row_with(l, given, held, key) } else { .None }
+    let focused_row: Option<u64> = .None
+    if l.list.keyboard { if l.list.focus is .Some(key) { focused_row = row_with(l, given, held, key) } }
+    let focused: Option<u64> = if focused_row is .Some(row) { layout_slot_of(l, row) } else { .None }
+    let stuck: Option<(u64, u64, f32)> = .None
     if given.now.spec.followed is .Some(key) { if given.now.position(key) is .Some(row) { if !rows[row].is_section { if layout_slot_of(l, row) is .Some(slot) {
-        if widget.core.held_in_sight(slot, l.tops[slot].1, (first, end), l.scroll, l.window, { i => l.tops[i] }) is .Some(own) { if focused != .Some(own.0) { held = .Some((own.0, slot, own.1)) } }
+        if widget.core.held_in_sight(slot, l.tops[slot].1, (first, end), l.scroll, l.window, { i => l.tops[i] }) is .Some(own) { if focused != .Some(own.0) { stuck = .Some((own.0, slot, own.1)) } }
     } } } }
-    let c = RowCx { given, deal: l.deal, later, g: l.g, axes: l.axes, before, bar_h, body: l.body, list: l.list }
+    let c = RowCx { given, deal: l.deal, later: l.later_deal, g: l.g, axes: l.axes, before, bar_h: l.bar_h, body: l.body }
     let out: Vec<Placed> = []
+    let from: u64 = 0
     for i in first..end {
         let (slot, top) = (i, l.tops[i].0)
         let is_held = false
-        if held is .Some(own) { if own.0 == i { slot = own.1; top = own.2; is_held = true } }
+        if stuck is .Some(own) { if own.0 == i { slot = own.1; top = own.2; is_held = true } }
         let height = l.tops[slot].1
         let at = if slot < l.order.len() { l.order[slot] } else { slot }
-        let placed = place_row(c, l.drawn[at], slot, slot + 1 == shown, top, height, cx)
+        let n = l.drawn[at]
+        let state = RowState { height, is_last: slot + 1 == shown, opens: l.opens[n], is_tied: is_tied(rows, n), is_hovered: hovered == .Some(n), is_focused: focused_row == .Some(n) }
+        let later: Option<u64> = if given.next is .Some(next) { bars_row_of(next, n, rows[n].key) } else { .None }
+        let left = Remains {}
+        let found: Option<u64> = if n < old.now.at.len() { placed_before(held, old.now.at[n], from) } else { .None }
+        let whole: Option<Placed> = .None
+        if found is .Some(k) {
+            from = k + 1
+            let was = std.mem.replace(mut held[0].visible[k], no_row())
+            let is_later_same = if later is .Some(j) { was.later is .Some(_) && old.next.is_same[j] && was.later == .Some(old.next.at[j]) } else { was.later is .None }
+            if is_kept && old.now.is_same[n] && was.state == state && is_later_same && !was.is_moving { whole = .Some(was) } else {
+                let has_head = old.is_steady && was.state == state && held[0].g == l.g && held[0].body == l.body && is_headed_alike(held[0].rows[old.now.at[n]], rows[n])
+                left = Remains { tint: was.tint, keys: .Some(was.keys), has_head, head: std.mem.replace(mut was.head, RowHead {}) }
+            }
+        }
+        let placed = whole ?? place_row(c, n, state, move left, cx)
+        placed.index = n
+        placed.later = later
+        placed.slot = slot
+        placed.top = top
+        placed.gap = .None
         placed.is_held = is_held
         if is_held && slot != i { placed.gap = .Some(widget.core.rank_line((l.g.left, l.g.right), height, slot < i, cx)) } else if l.order.is_empty() && at > 0 { if l.drawn[at] > l.drawn[at - 1] + 1 { placed.gap = .Some(widget.core.rank_line((l.g.left, l.g.right), height, false, cx)) } }
         out.push(placed)
     }
     out
+}
+
+/// Which of the rows that were seen this one was, most likely from `hint` on.
+priv fn placed_before(held: [Layout], row: u64, hint: u64) -> Option<u64> {
+    if row == NOWHERE { return .None }
+    let all = held[0].visible.view_of()
+    for k in hint..all.len() { if all[k].index == row { return .Some(k) } }
+    for k in 0..std.num.min(hint, all.len()) { if all[k].index == row { return .Some(k) } }
+    .None
+}
+/// The listed row that this place belongs to.
+priv fn row_with(l: Layout, given: Given, held: [Layout], key: draw.marks.Key) -> Option<u64> {
+    if !held.is_empty() { for p in held[0].visible { for own in p.areas { if own.key == key {
+        if given.now.position(p.key) is .Some(i) { if !given.now.rows[i].is_section && l.drawn.contains(i) && row_target(given, given.now.rows[i], key) is .Some(_) { return .Some(i) } }
+    } } } }
+    for i in l.drawn { let row = given.now.rows[i]; if !row.is_section && row_target(given, row, key) is .Some(_) { return .Some(i) } }
+    .None
+}
+
+/// What was found out about the last layout. `is_steady`: rows and columns are drawn by the same rules; `is_next_steady`: those
+/// of the next hour as well.
+priv struct Old { is_steady: bool = false, is_next_steady: bool = false, now: Compared = Compared { at: [], is_same: [] }, next: Compared = Compared { at: [], is_same: [] } }
+/// The last layout, to take things out of it, if there is one.
+priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
+    let out: Vec<Layout> = []
+    let .Some(own) = earlier else { return out }
+    out.push(own)
+    out
+}
+/// Whether a figure has the same place on both.
+priv fn is_placed_alike(a: AxisPlace, b: AxisPlace) -> bool { a.origin == b.origin && a.sign == b.sign && axis_scale(a) == axis_scale(b) }
+priv fn are_placed_alike(a: [AxisPlace], b: [AxisPlace]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !is_placed_alike(a[i], b[i]) { return false } }
+    true
+}
+/// The columns for these rows, those of the last layout if nothing in them changed. `geos` gets what is worth keeping.
+priv fn columns_for(given: Given, deal: Deal, rows: [u64], opens: [bool], plot: (draw.marks.Rect, f32), was_short: Option<bool>, held: [Layout], is_measured: bool, old: Old, mut geos: Vec<HeldGeo>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let measured: Option<NameWidths> = .None
+    if old.is_steady && old.now.names { for own in held[0].geos { if own.drawn.view_of() == rows {
+        if is_measured {
+            geos.push(HeldGeo { drawn: rows.to_vec(), g: own.g.clone(), names: own.names })
+            return own.g.clone()
+        }
+        measured = .Some(own.names)
+    } } }
+    let is_open = false
+    for i in rows { if opens[i] { is_open = true } }
+    let (g, names) = geo_of(given, deal, rows, is_open, plot.0, plot.1, was_short, measured, cx)
+    geos.push(HeldGeo { drawn: rows.to_vec(), g: g.clone(), names })
+    g
 }
 
 /// In which order the list has its rows, where that is not their own.

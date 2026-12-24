@@ -91,16 +91,14 @@ priv struct Placed {
     height: f32
     is_held: bool = false
     is_section: bool = false
-    head: Vec<PlainMark>
-    head_count: u64 = 0
+    head: RowHead = RowHead {}
     plain: Vec<PlainMark> = []
     runs: Vec<Run> = []
     /// The line between ranked rows and one that is shown besides them.
     gap: Option<draw.marks.Rect> = .None
-    areas: Vec<(Target, draw.marks.Rect)> = []
+    areas: Vec<Area> = []
     /// Parts that begin at the next hour, with their labels.
     entering: Vec<(str, str)> = []
-    name: str = ""
     printed: str = ""
     spoken: str = ""
     shows: Vec<widget.family.Drawn> = []
@@ -108,9 +106,47 @@ priv struct Placed {
     printed_facts: widget.core.Seen
     selected: Option<draw.marks.Rect> = .None
     lit: Option<draw.marks.Rect> = .None
+    state: RowState
+    /// Its place among the rows of the next hour that were seen.
+    later: Option<u64> = .None
+    keys: RowKeys
+    /// Its colour, and as what it was resolved.
+    tint: Option<(widget.core.Paint, draw.marks.Rgba)> = .None
+    axes: [AxisUse; 2]
+    /// Digests of what is drawn of its head and of its bars, and, where bars come in pieces, of all that the row says.
+    head_bits: u64 = 0
+    bits: u64 = 0
+    row_bits: u64 = 0
+    /// A part of it is on its way after a drill-down.
+    is_moving: bool = false
 }
-priv fn placed_slot_key(p: Placed) -> draw.marks.Key { draw.marks.Key.of(("bars", "row", p.key.text.clone())) }
-priv fn placed_bar_key(p: Placed, axis: u64) -> draw.marks.Key { draw.marks.Key.of(("bars", "bar", p.key.text.clone())).child(axis) }
+priv const NO_USE: [AxisUse; 2] = [AxisUse {}, AxisUse {}]
+priv const NO_STATE: RowState = RowState { height: 0.0f32, is_last: false, opens: false, is_tied: false, is_hovered: false, is_focused: false }
+/// What stands for a row that was taken over.
+priv fn no_row() -> Placed {
+    let none = draw.marks.Key {}
+    Placed { index: NOWHERE, slot: 0, key: value.RowKey.of(""), top: 0.0, height: 0.0, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state: NO_STATE, keys: RowKeys { row: none, bars: [none, none], head: none, group: none, node: none, up: none, down: none, cues: none }, axes: NO_USE }
+}
+/// Works out once what drawing asks of a row each time.
+priv fn stamped(move own: Placed, now: BarRow, later: Option<BarRow>) -> Placed {
+    let p = own
+    for i in 0..2u64 { p.axes[i] = AxisUse { is_there: has_axis(p, i), is_split: is_split(p, i), length: bar_length(p, i) } }
+    let head = draw.marks.Digest.new()
+    feed_plain(p.head.marks, mut head)
+    p.head_bits = head.finish()
+    let d = draw.marks.Digest.new()
+    feed_plain(p.plain, mut d)
+    for run in p.runs { feed_run(run, mut d) }
+    p.bits = d.finish()
+    p.is_moving = p.runs.any({ run => run.is_leaving || run.opening is .Some(_) })
+    if p.axes[0].is_split || p.axes[1].is_split {
+        let all = draw.marks.Digest.new()
+        feed_row(now, mut all)
+        if later is .Some(own) { feed_row(own, mut all) }
+        p.row_bits = all.finish()
+    }
+    p
+}
 
 /// All that placing a row reads.
 priv struct RowCx {
@@ -123,7 +159,6 @@ priv struct RowCx {
     before: view Before
     bar_h: f32
     body: draw.marks.Rect
-    list: view widget.core.ListState
 }
 /// A row on its way. `count`: how many marks and facts there are so far.
 priv struct Draft { height: f32, mid: f32, key: value.RowKey, plain: Vec<PlainMark>, runs: Vec<Run>, areas: Vec<(Target, draw.marks.Rect)>, entering: Vec<(str, str)>, shows: Vec<widget.family.Drawn>, seen: widget.core.Seen, count: u64, is_sound: bool, is_open: bool }
@@ -773,24 +808,25 @@ priv fn pair_within(name: str, role: draw.style.TypeRole, room: f32, cx: widget.
     .None
 }
 /// Rank, flags and name. Answers the name for a screen reader and whether it is missing.
-priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, cx: widget.core.Cx) -> (str, bool) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, state: RowState, cx: widget.core.Cx) -> (str, bool) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.bars
     let g = c.g
     let spec = c.given.now.spec
     let row = c.given.now.rows[i]
     let (ink, muted) = (cx.ink(st.primary_ink), cx.ink(st.secondary_ink))
-    if c.list.keyboard && c.list.focus is .Some(key) { if holds_key(c.given, row, key) { r.push_plain(.Focus(draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height))) } }
+    let height = state.height
+    if state.is_focused { r.push_plain(.Focus(draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height))) }
     // The Rust app takes every rule in the colour of the header's out again, so that rows and headings have none in the design
     // as it is.
-    if st.show_row_rules && st.row_rule != cx.styles.frame.header_rule && spec.form is .Net | .Paired && !is_last { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
-    if given_click(c.given, i) is .Some(_) {
+    if st.show_row_rules && st.row_rule != cx.styles.frame.header_rule && spec.form is .Net | .Paired && !state.is_last { r.push_plain(.Rule { rect: draw.marks.Rect.of(g.left, height - cx.hairline(), g.right, height), role: st.row_rule }) }
+    if state.opens {
         let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
         r.words(g.right + cx.drill_cue_width() - cue.width, cue, cx.ink(cx.styles.legend.hidden_ink))
     }
     let name = value.format.name_or_tag(widget.family.name_text(row.name), tag_beside(row))
     let is_missing = name.look.is_missing()
     if row.rank is .Some(place) {
-        r.words(g.rank_x, cx.shape(rank_text((place, is_tied(c.given.now.rows, i))), st.rank_font, .None), cx.ink(st.rank_ink))
+        r.words(g.rank_x, cx.shape(rank_text((place, state.is_tied)), st.rank_font, .None), cx.ink(st.rank_ink))
         r.shows_as(RANK, .Exact)
     } else if spec.ranks && spec.unranked is .Some(_) {
         if g.ranked { r.words(g.rank_x, cx.shape(value.missing.BLANK, st.rank_font, .None), cx.ink(st.rank_ink)) }
@@ -827,8 +863,7 @@ priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, c
     }
     (name.spoken, is_missing)
 }
-/// Whether a place that can be pointed at is in this row.
-priv fn holds_key(given: Given, row: BarRow, key: draw.marks.Key) -> bool { row_target(given, row, key) is .Some(_) }
+/// The place of this key, if it is in this row.
 priv fn row_target(given: Given, row: BarRow, key: draw.marks.Key) -> Option<Target> {
     if widget.family.finish_place(row_digest(0, row.key)) == key { return .Some(.Row(row.key.clone())) }
     match given.now.spec.form {
@@ -850,11 +885,12 @@ priv fn row_target(given: Given, row: BarRow, key: draw.marks.Key) -> Option<Tar
     .None
 }
 
-priv fn place_section(c: RowCx, i: u64, slot: u64, top: f32, height: f32, cx: widget.core.Cx) -> Placed needs { draw.text.Measure, value.missing.Met } {
+priv fn place_section(c: RowCx, i: u64, state: RowState, cx: widget.core.Cx) -> Placed needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.bars
     let g = c.g
     let row = c.given.now.rows[i]
     let label = widget.family.name_text(row.name).drawn
+    let height = state.height
     let r = Draft.new(row.key, height)
     let x = g.left
     let is_heading = c.given.is_expanded && row.art is .Some(_)
@@ -871,31 +907,42 @@ priv fn place_section(c: RowCx, i: u64, slot: u64, top: f32, height: f32, cx: wi
         r.push_plain(.Rule { rect: draw.marks.Rect.of(from, y, g.right, y + cx.hairline()), role: cx.styles.table.divider })
     }
     r.words(x, line, cx.ink(st.primary_ink))
-    Placed { index: i, slot, key: row.key.clone(), top, height, is_section: true, head: [], plain: r.plain, name: label, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new() }
+    Placed { index: i, slot: 0, key: row.key.clone(), top: 0.0, height, is_section: true, plain: r.plain, head: RowHead { name: label }, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state, keys: row_keys(row.key.text), axes: NO_USE }
 }
-/// Lays a row out. `i`: its number in the rows of this hour.
-priv fn place_row(c: RowCx, i: u64, slot: u64, is_last: bool, top: f32, height: f32, cx: widget.core.Cx) -> Placed needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+/// Lays a row out; where it goes is said later. `i`: its number in the rows of this hour. `left`: what still
+/// holds of the last layout.
+priv fn place_row(c: RowCx, i: u64, state: RowState, move left: Remains, cx: widget.core.Cx) -> Placed needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let bars = c.given.now
     let spec = bars.spec
     let row = bars.rows[i]
-    if row.is_section { return place_section(c, i, slot, top, height, cx) }
+    if row.is_section { return stamped(place_section(c, i, state, cx), row, .None) }
+    let height = state.height
     let st = cx.styles.bars
     let r = Draft.new(row.key, if c.g.share_detail { (height - st.row_height).max(0.0) } else { height })
-    let (name, is_nameless) = r.head(c, i, is_last, height, cx)
-    let head = std.mem.replace(mut r.plain, [])
-    let head_count = r.count
-    let head_shows = r.shows.len()
-    r.is_sound = true
+    let Remains { tint, keys, head, has_head } = left
+    if has_head {
+        r.count = head.count
+        r.shows = head.shows.clone()
+    } else {
+        let (name, is_nameless) = r.head(c, i, state, cx)
+        head = RowHead { marks: std.mem.replace(mut r.plain, []), count: r.count, shows: r.shows.clone(), name, is_nameless }
+        r.is_sound = true
+    }
     let colour = cx.ink(st.missing_mark)
-    if deal_row_paint(c.deal, row, .Role(st.other_part_mark)) is .Some(paint) { colour = paint.colour(cx.tokens) }
-    let bar_colour = if is_nameless { cx.ink(st.missing_mark) } else { colour }
+    if deal_row_paint(c.deal, row, .Role(st.other_part_mark)) is .Some(paint) {
+        if tint is .Some(was) && was.0 == paint { colour = was.1 } else { colour = paint.colour(cx.tokens) }
+        tint = .Some((paint, colour))
+    }
+    let bar_colour = if head.is_nameless { cx.ink(st.missing_mark) } else { colour }
     let facts = compose(bars, c.deal, i)
     let later: Option<RowFacts> = .None
     let is_same = false
+    let later_at: Option<u64> = .None
+    let later_row: Option<BarRow> = .None
     if c.given.next is .Some(next) { if next.spec.form == spec.form { if bars_row_of(next, i, row.key) is .Some(j) {
         later = .Some(compose(next, c.later, j))
         is_same = opponent_of(row) == opponent_of(next.rows[j])
-    } } }
+    } }; later_at = bars_row_of(next, i, row.key); if later_at is .Some(j) { later_row = .Some(next.rows[j].clone()) } }
     match spec.form {
         .Race => {
             r.race(c, facts, later, bar_colour, colour, height, cx)
@@ -912,19 +959,22 @@ priv fn place_row(c: RowCx, i: u64, slot: u64, is_last: bool, top: f32, height: 
         r.plain = []
         r.runs = []
         r.areas = [area.clone() for area in r.areas if area.1.is_finite()]
-        r.shows.truncate(head_shows)
+        r.shows.truncate(head.shows.len())
         r.missing(plot_slot(c, height), value.format.printed(value.not_applicable(value.Reason.of(UNDRAWABLE)), .Integer), false, cx)
         r.shows_as("composition", .Withheld)
     }
     // Figures do not roll under the pointer.
-    let is_hovered = c.list.hover is .Some(key) && holds_key(c.given, row, key)
-    if is_hovered || c.list.keyboard && c.list.focus is .Some(key) && holds_key(c.given, row, key) { stop_numbers(mut r) }
+    if state.is_hovered || state.is_focused { stop_numbers(mut r) }
     let band = draw.marks.Rect.of(c.body.x0, 0.0, c.body.x1, height)
     let selected: Option<draw.marks.Rect> = if spec.emphasis && spec.followed is .Some(key) && key == row.key { .Some(band) } else { .None }
-    Placed {
-        index: i, slot, key: row.key.clone(), top, height, head, head_count, plain: r.plain, runs: r.runs, areas: r.areas, entering: r.entering, name, printed: facts_printed(facts, c.g.show_readout), spoken: facts_speech(facts), shows: r.shows, seen: r.seen
-        printed_facts: facts_printed_facts(facts, c.g.show_readout), selected, lit: if selected is .None && is_hovered { .Some(band) } else { .None }
+    let areas: Vec<Area> = []
+    for own in r.areas { areas.push(Area { target: own.0.clone(), key: own.0.key(), rect: own.1 }) }
+    let placed = Placed {
+        index: i, slot: 0, key: row.key.clone(), top: 0.0, height, head, plain: r.plain, runs: r.runs, areas, entering: r.entering, printed: facts_printed(facts, c.g.show_readout), spoken: facts_speech(facts), shows: r.shows, seen: r.seen
+        printed_facts: facts_printed_facts(facts, c.g.show_readout), selected, lit: if selected is .None && state.is_hovered { .Some(band) } else { .None }
+        state, later: later_at, keys: keys ?? row_keys(row.key.text), tint, axes: NO_USE
     }
+    stamped(placed, row, later_row)
 }
 priv fn opponent_of(row: BarRow) -> Option<value.RowKey> { if row.opponent is .Some(own) { .Some(own.key.clone()) } else { .None } }
 priv fn stop_numbers(mut r: Draft) {

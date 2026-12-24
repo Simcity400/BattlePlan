@@ -202,6 +202,8 @@ struct World {
     names: Vec<Name>,
     parts: Vec<PartSpec>,
     seed: u64,
+    /// Where hours are like each other: a number for each row that is another one when the row changes.
+    turns: Option<Vec<u64>>,
 }
 fn a_world(d: &mut Draws) -> World {
     let form = [Form::Race, Form::Race, Form::Race, Form::Shares, Form::Shares, Form::Stacked, Form::Paired, Form::Paired, Form::StackedPair, Form::Split, Form::Net][d.below(11) as usize];
@@ -219,7 +221,7 @@ fn a_world(d: &mut Draws) -> World {
         let part = PartSpec::new(key.as_str(), a_name(d).as_str(), a_paint(d));
         if d.one_in(6) { part.hatched() } else { part }
     }).collect();
-    World { form, format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], names, parts, seed: d.next() }
+    World { form, format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], names, parts, seed: d.next(), turns: None }
 }
 fn a_readout(d: &mut Draws, notes: bool) -> Readout {
     let words = ["12 of 40", "Rifles / Tanks / Aircraft", "1,234"][d.below(3) as usize];
@@ -290,6 +292,8 @@ fn a_builder(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> (BarsBuilder, V
     let of_parts = |d: &mut Draws| -> Vec<(Arc<str>, Value)> { parts.iter().map(|p| (p.key.clone(), a_figure(d, w.most / 4 + 1, scale, false))).collect() };
     for (n, name) in w.names.iter().enumerate() {
         if c.gone == n as u64 { continue }
+        let mut own = w.turns.as_ref().map(|turns| Draws::new(&format!("{} {n} {}", w.seed, turns[n])));
+        let d = own.as_mut().unwrap_or(&mut *d);
         if c.sections && n % 5 == 0 {
             let art = d.one_in(2).then(|| an_art(d));
             b.section_with_art(&format!("s{n}"), "Section Of Rows", art);
@@ -421,6 +425,25 @@ pub fn bars(d: &mut Draws, given: &mut Given, out: &mut String) {
             let model = a_model(d, &world, &chosen, hour);
             let next = d.one_in(2).then(|| a_model(d, &world, &chosen, hour + 1));
             (model, next)
+        });
+    });
+}
+
+/// The same, but from hour to hour only a few rows change, and mostly nothing else does: what an app that is dragged through a campaign mostly sees.
+pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
+    crate::drive::survivors(260, d, given, out, |d, given, out| {
+        let mut world = a_world(d);
+        world.turns = Some(vec![0; world.names.len()]);
+        let mut chosen = a_choice(d, &world);
+        let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: d.one_in(3), start: None };
+        let has_next = d.one_in(2);
+        let few = [0, 1, 1, 3][d.below(4) as usize];
+        let turn = |d: &mut Draws, world: &mut World| for _ in 0..few { let at = d.below(world.names.len() as u64) as usize; world.turns.as_mut().unwrap()[at] += 1 };
+        drive::<Bars>(d, given, out, &around, |d, hour, is_first| {
+            if !is_first && d.one_in(6) { chosen = Chosen { sections: chosen.sections, ..a_choice(d, &world) }; }
+            let model = a_model(d, &world, &chosen, hour);
+            turn(d, &mut world);
+            (model, has_next.then(|| a_model(d, &world, &chosen, hour + 1)))
         });
     });
 }

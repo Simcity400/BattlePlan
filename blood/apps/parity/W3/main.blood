@@ -2,7 +2,7 @@
 /// of one whose name begins with `cost-` every frame is timed, into DIR/PART.ns.
 namespace parity.w3
 
-priv const PARTS: [str; 7] = ["bars-made", "bars-asked", "bars", "flows", "meters", "cards", "upgrades"]
+priv const PARTS: [str; 8] = ["bars-made", "bars-calm", "bars-asked", "bars", "flows", "meters", "cards", "upgrades"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { sys.maths.C, sys.maths.C64 } { all_parts() }
@@ -27,7 +27,7 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
                 provide { Pictures } {
                     if part == "bars-asked" { asked_bars(mut g, mut out) } else if part == "bars-made" { made_bars(mut g, mut out) } else {
                         // The widgets of a recording say themselves what they are and how many.
-                        let (family, count) = match part { "bars" => ("Bars", 260u64), "flows" => ("Flow", 260u64), "meters" => ("Meter", 260u64), "cards" => ("Card", 260u64), "upgrades" => ("Upgrades", 260u64), _ => (g.word(), g.number()) }
+                        let (family, count) = match part { "bars" | "bars-calm" => ("Bars", 260u64), "flows" => ("Flow", 260u64), "meters" => ("Meter", 260u64), "cards" => ("Card", 260u64), "upgrades" => ("Upgrades", 260u64), _ => (g.word(), g.number()) }
                         for number in 0..count {
                             out.push("widget $number\n")
                             drive(match family { "Flow" => .Flow, "Meter" => .Meters, "Card" => .Cards, "Upgrades" => .Upgrades, _ => .Bars }, mut g, mut out, looks, design)

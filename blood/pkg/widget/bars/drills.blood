@@ -7,9 +7,11 @@ namespace widget.bars
 priv struct Opening { from: draw.marks.Rect, via: draw.marks.Rect, tint: [f32; 3], is_closing: bool }
 priv const UNTINTED: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
 /// Where a part of a row was drawn the last time, in the units of its axis.
-priv struct WasThere { row: value.RowKey, part: str, rect: draw.marks.Rect, origin: f32, per_unit: f32, colour: draw.marks.Rgba, is_gone: bool, opening: Option<Opening> }
+priv struct WasThere { part: str, rect: draw.marks.Rect, origin: f32, per_unit: f32, colour: draw.marks.Rgba, is_gone: bool, opening: Option<Opening> }
+/// The parts that a row had.
+priv struct RowSpans { row: value.RowKey, parts: Vec<WasThere> }
 /// The parts of the last layout, and the part that was opened since, or the one that was left.
-priv struct Before { spans: Vec<WasThere> = [], into: Option<str> = .None, out_of: Option<str> = .None }
+priv struct Before { spans: Vec<RowSpans> = [], into: Option<str> = .None, out_of: Option<str> = .None }
 priv fn step_between(from: widget.core.Drillable, to: widget.core.Drillable) -> Option<str> {
     if to.trail.is_empty() { return .None }
     let last = to.trail[to.trail.len() - 1]
@@ -25,14 +27,15 @@ priv fn before_of(laid: Layout, given: Given) -> Before {
     before
 }
 /// `is_same`: the same rows are laid out again, so what is on its way goes on.
-priv fn parts_drawn(laid: Layout, is_same: bool) -> Vec<WasThere> {
-    let out: Vec<WasThere> = []
+priv fn parts_drawn(laid: Layout, is_same: bool) -> Vec<RowSpans> {
+    let all: Vec<RowSpans> = []
     let (origin, per_unit): (f32, f32) = (0.0, 1.0)
     if !laid.axes.is_empty() {
         origin = laid.axes[0].origin
         per_unit = laid.axes[0].sign * axis_scale(laid.axes[0])
     }
     for placed in laid.visible {
+        let out: Vec<WasThere> = []
         for run in placed.runs {
             let .Some(own) = run.owner else { continue }
             let .Part(_, part) = own else { continue }
@@ -42,14 +45,15 @@ priv fn parts_drawn(laid: Layout, is_same: bool) -> Vec<WasThere> {
                     .Hatched { axis: 0, rect, hatch } => (rect.from, hatch.line)
                     _ => continue
                 }
-                let now = WasThere { row: placed.key.clone(), part: part.clone(), rect, origin, per_unit, colour, is_gone: run.is_leaving, opening: if is_same { run.opening } else { .None } }
+                let now = WasThere { part: part.clone(), rect, origin, per_unit, colour, is_gone: run.is_leaving, opening: if is_same { run.opening } else { .None } }
                 // The last mark of a part counts.
-                let at = out.find_index { was => was.row == now.row && was.part == now.part }
+                let at = out.find_index { was => was.part == now.part }
                 if at is .Some(i) { out[i] = now } else { out.push(now) }
             }
         }
+        if !out.is_empty() { all.push(RowSpans { row: placed.key.clone(), parts: out }) }
     }
-    out
+    all
 }
 
 /// Whether a part belongs to another, as `land/tanks` to `land`.
@@ -86,11 +90,11 @@ priv fn edge_of(whole: draw.marks.Rect, rect: draw.marks.Rect, right: bool) -> d
 priv fn openings(before: Before, row: value.RowKey, now: [DrawnPart], origin: f32) -> (Vec<Option<Opening>>, Vec<Going>) {
     let own: Vec<Option<Opening>> = Vec.filled(now.len(), .None)
     let going: Vec<Going> = []
+    let .Some(at_row) = before.spans.find_index({ held => held.row == row }) else { return (own, going) }
     let rects = [part.rect for part in now]
     let .Some(whole) = around(rects) else { return (own, going) }
     let all: Vec<WasThere> = []
-    for was in before.spans {
-        if was.row != row { continue }
+    for was in before.spans[at_row].parts {
         let here = was.clone()
         here.rect = carried(was, was.rect, origin)
         if was.opening is .Some(o) { here.opening = .Some(Opening { from: carried(was, o.from, origin), via: carried(was, o.via, origin), ..o }) }
