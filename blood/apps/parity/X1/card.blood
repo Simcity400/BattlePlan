@@ -140,7 +140,7 @@ pub fn damaged(mut card: wgpu.Card, sheet: Sheet) -> bool needs { wgpu.Gpu, std.
         pages += 1
         if card.recall(page)? { zeroes += 1 }
     }
-    for size in [0u64, 1, SUM - 1, SUM, SUM + 1, 4096, saved.len() - SUM, saved.len() - 1] { if card.recall(saved[..size])? { ends += 1 } }
+    for size in [0u64, 1, SUM - 1, SUM, SUM + 1, saved.len() / 2, saved.len() - SUM, saved.len() - 1] { if card.recall(saved[..size])? { ends += 1 } }
     let longer = saved.clone()
     longer.push(0)
     if card.recall(longer)? { ends += 1 }
