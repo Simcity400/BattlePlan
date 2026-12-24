@@ -62,7 +62,7 @@ row's percentile, a cold row without a round to warm up. It ends with 4 when the
     Blood holds no more memory than Rust in the same turns, nor than the baseline: of its own and committed, now and at most,
     and of the card. The baseline's own 5 percent are allowed,
     all threads of Blood together do no more than Rust's, in the clock and behind it, until the next round or for 50 ms.
-It ends with 3, and the row stays open, when it cannot tell, that is unless
+It ends with 3, and the row stays open, neither met nor missed, when it cannot tell, that is unless
     both programs said for every round how often they sent work to the card, and how long the card took for each send,
     there were 100 rounds of Blood or more,
     no wait stayed untold: in no place of a turn did more time pass, in the best of the starts, than the program accounts for.

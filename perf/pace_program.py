@@ -13,7 +13,7 @@ from pace_judge import CORES, Failed
 
 PROBE_LOOPS = 10_000
 COUNT_STAGES, EMPTY_CACHE, SETTLED = 1, 2, 4
-SHARES_A_CORE = 1.5
+SHARES_A_CORE, TRIES = 1.5, 3
 COUNTS_FOR_A_SECOND = "import os, sys, time\nos.sched_setaffinity(0, {int(sys.argv[1])})\nn, end = 0, time.perf_counter() + 1\nwhile time.perf_counter() < end:\n    for _ in range(20000): n += 1\nprint(n)"
 
 
@@ -46,7 +46,8 @@ def held_to(threads):
 
 def threads_a_core():
     """2 where another processor shares its core with the first, 1 where none does: two on one core do together little more than
-    one does alone. What a rented machine says of itself is not relied on."""
+    one does alone, and in every try: a machine that is held up for a moment must not pass eight whole cores for four. What a rented
+    machine says of itself is not relied on."""
     if os.name == "nt":
         return 2
 
@@ -55,8 +56,7 @@ def threads_a_core():
         return sum(int(one.communicate()[0]) for one in ran)
 
     first, *others = sorted(os.sched_getaffinity(0))[:2 * CORES]
-    alone = done_by(first)
-    return 2 if any(done_by(first, other) < SHARES_A_CORE * alone for other in others) else 1
+    return 2 if any(all(done_by(first, other) < SHARES_A_CORE * done_by(first) for _ in range(TRIES)) for other in others) else 1
 
 
 def started_with(command):

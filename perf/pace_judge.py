@@ -4,8 +4,8 @@ A run is a list of lines as `pace.py run` writes them: a note, then for each sta
 turns, then its pairs, and at last when it ended. `tell` works one run out. `judge` puts several runs of a row together,
 `operations` reads the rows.
 
-A condition of a row holds, fails, or stays open where the run cannot tell. What cannot be told never makes a row met, and never
-missed.
+A condition of a row holds, fails, or stays open where the run cannot tell. A run in which one stays open never makes a row met, and
+never missed: what fails in it is named all the same.
 """
 from collections import defaultdict
 import json
@@ -421,8 +421,8 @@ def tell(run, say=print):
         if note["row"] and not faults:
             result["conditions"] = say_conditions(conditions(run, row, result), say)
     states = [holds for holds, _ in result.get("conditions", {}).values()]
-    result["code"] = FOR_NOTHING if faults else NOT_MET if False in states else FOR_NOTHING if None in states else COUNTS
-    said = {COUNTS: ", and the row holds in it", NOT_MET: ", and THE ROW DOES NOT HOLD in it", FOR_NOTHING: ", and the row STAYS OPEN in it"}[result["code"]] if states else ""
+    result["code"] = FOR_NOTHING if faults or None in states else NOT_MET if False in states else COUNTS
+    said = {COUNTS: ", and the row holds in it", NOT_MET: ", and THE ROW DOES NOT HOLD in it", FOR_NOTHING: ", and the row STAYS OPEN in it" + (", though what it shows does not hold" if False in states else "")}[result["code"]] if states else ""
     say("  THIS RUN COUNTS FOR NOTHING: " + "; ".join(faults) if faults else f"  this run counts{said}")
     say("json " + json.dumps(result))
     return result
@@ -496,21 +496,23 @@ def judge(files, say=print):
                 still.append(f"the runs are not of the same {what}")
         if any(one["late"] for one in settled):
             no.append("Blood showed another hour than the one asked for on the free machine")
-        waits = max((one["untold"] for one in settled), default=(0, 0))
-        if waits[1]:
-            still.append(f"in {waits[1]} rounds of a start on the free machine time passes that nothing accounts for, {shown(waits[0])} at most")
-        for condition in dict.fromkeys(condition for _, one in counted for condition in one["conditions"]):
-            found = [one["conditions"][condition] for _, one in counted]
-            holds = [held for held, _ in found]
-            if False in holds:
-                no.append(f"{condition} fails in {holds.count(False)} of {len(holds)} runs: {found[holds.index(False)][1]}")
-            elif None in holds and not (condition == "no wait untold" and settled):
-                still.append(f"{condition}, in {holds.count(None)} of {len(holds)} runs: {found[holds.index(None)][1]}")
+        by_a_free_machine = settled and len(settled) == len(alone)
+        sure, said = [], {name: defaultdict(list) for name in ("fails", "stays open", "fails where another stays open")}
+        for _, one in counted:
+            unknown = [name for name, (holds, _) in one["conditions"].items() if holds is None and not (name == "no wait untold" and by_a_free_machine)]
+            sure += [] if unknown else [one]
+            for name, (holds, words) in one["conditions"].items():
+                if name in unknown:
+                    said["stays open"][name].append(words)
+                elif holds is False:
+                    said["fails where another stays open" if unknown else "fails"][name].append(words)
+        for what, held in said.items():
+            (no if what == "fails" else still).extend(f"{name} {what} in {len(words)} of {len(counted)} runs: {words[0]}" for name, words in held.items())
         if row.get("goal_ms"):
-            card, allowed = max((one["card_blood"] for _, one in counted), default=0.0), row["goal_ms"] * 1e6
+            card, allowed = max((one["card_blood"] for one in sure), default=0.0), row["goal_ms"] * 1e6
             for when in ("passed", "passed_first"):
                 most = max((one[when] for one in settled), default=0.0)
-                if most + card > allowed:
+                if sure and most + card > allowed:
                     no.append(f"{shown(most)} pass on a free machine{' in the first turn after the start' if when == 'passed_first' else ''} and {shown(card)} the card takes, together {shown(most + card)}, allowed {shown(allowed)}")
             apart = at_different_times((one["began"], one["ended"]) for one in settled)
             if apart < LEAST_RUNS:
@@ -550,6 +552,8 @@ def free_run(lines, row):
     busy = median([one["resting"] for one in starts]) if starts else 1.0
     if busy > BUSY_ON_A_FREE_MACHINE:
         faults.append(f"the machine was busy for {busy:.1%} of the time while the program waited")
-    _, waits, most = untold_places(counted)
-    return {"began": note["began"], "ended": ended, "program": note["program"], "asked": asked_of(note, "blood"), "emptied": note["emptied"], "faults": faults, "untold": (most, waits),
+    places, waits, most = untold_places(counted)
+    if waits:
+        faults.append(f"in {waits} of the {places} rounds of a start time passes that nothing accounts for, {shown(most)} at most")
+    return {"began": note["began"], "ended": ended, "program": note["program"], "asked": asked_of(note, "blood"), "emptied": note["emptied"], "faults": faults,
             "late": any(each["behind"] for one in turns for each in one["rounds"]), "passed": quantile(walls[False], share) if walls[False] else 0.0, "passed_first": quantile(walls[True], share) if walls[True] else 0.0}
