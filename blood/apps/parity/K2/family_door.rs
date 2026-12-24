@@ -146,7 +146,7 @@ pub mod parity {
             }
             for side in [cland_combat::ATTACKER, cland_combat::DEFENDER] {
                 let side = w.get_u64(object + side) as usize;
-                countries(w, &mut dice, side + 0x38, &there);
+                if seed % 2 == 0 { countries(w, &mut dice, side + 0x38, &there); }
                 countries(w, &mut dice, side + 0x50, &there);
                 let tactic = w.get_u64(tactics + 8 * (1 + dice.below(2) as usize));
                 w.u32(tactic as usize + 0x90, 50 + dice.below(9) as u32);

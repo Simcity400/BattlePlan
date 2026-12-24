@@ -15,7 +15,7 @@ blood = "parity_k2 walk GAME_FILE day.trace 25 60 3000 OUT"
 
 [[case]]
 kind = "vectors"
-what = "the six tables of battles in 400 made-up games, each once whole and three times damaged: reserves and the trees behind their speed, transports, leaders, exiles, border wars"
+what = "the six tables of battles in 400 made-up games, each once whole and three times damaged: reserves and the trees behind their speed, transports, leaders with traits and skills, exiles, border wars, planes, tactics. One reader of ours goes through the four games of a seed as if they were hours, and what it tells has to give the same tables"
 rust = "workers made 400 3 2000 CASE OUT"
 blood = "parity_k2 made CASE OUT"
 
@@ -78,3 +78,29 @@ approved = false
 what = "In a damaged made-up game with one word in 2,000 changed or gone, a table is refused in other words, and 5 of 7,200 tables are refused that Rust still reads"
 why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
 approved = false
+
+# Every reuse in the Rust code, and where ours has it.
+[[reuse]]
+rust = "SliceFingerprints, Witnesses, epochs: owners whose rows stand aren't read"
+ours = "owners.Prints, Stamps, Certificate, Standing"
+[[reuse]]
+rust = "drift::Store: technologies and research of a country, of which only the fields that run on are read"
+ours = "owners.Drift"
+[[reuse]]
+rust = "lexical: rows shared with the last frame when all bytes are the same"
+ours = "words.Words: 64 bytes of the lexer say so, and then nothing is copied"
+[[reuse]]
+rust = "combat_details: Sources, Images, GroupKeys, Leaders and Commanders, for the battles of one hour"
+ours = "the same in battles.Shared, by the engine's readers"
+[[reuse]]
+rust = "HeldReserveTrees: a tree whose holder no hook has touched"
+ours = "battles.ReserveTrees; the holder's watch belongs to K9 and K13, who give `read` the closure"
+[[reuse]]
+rust = "project_table for divisions, sides and trees: a row is made only when it differs. The rows of battles and of the divisions' modifiers are made every hour"
+ours = "a note for each row of all six tables"
+[[reuse]]
+rust = "SharedLane: events and names lie in rings that are used again"
+ours = "commands.Taken: two lists that the hook and the reader exchange"
+[[reuse]]
+rust = "logistics_balance: a book stays while the countries are the same"
+ours = "balance.c: the same, and it keeps the amounts when they aren't"
