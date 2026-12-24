@@ -1,0 +1,162 @@
+/// What the sums of the production lines and those of the construction queues have in common: when they begin and end, which line is where, and what of it the recording has already (Rust:
+/// `output_continuity.rs`). Rust waits for a receipt before it lets go of a line that ended. Here the next hour does, and the line is kept aside for a day, in case the writer refuses the hour of its end.
+namespace collector.combat.output
+
+/// Since which hour the ticks are added up, or why they aren't any more.
+enum State { Observing(i32), Withheld(str) }
+enum Begun { Anew, GoesOn }
+
+/// `ended`: the hour in which the line was told as ended. `seen`: the last hour in which it stood in its queue.
+struct Kept<L> { handle: u64, first_hour: i32, ended: Option<i32>, seen: Option<i32>, line: L }
+
+struct Sums<L> {
+    branch: Option<u64>
+    state: State
+    /// The highest number of an event that was heard. The events of a frame that was lost come again.
+    heard: Option<u64>
+    places: Map<u64, u64>
+    lines: Vec<Kept<L>>
+    /// Those that ended and were told so within the last day.
+    leaving: Vec<Kept<L>>
+    /// The first census of the branch: a line that isn't in it and came later was watched since it was made.
+    baseline: Set<u64>
+    baseline_hour: Option<i32>
+    /// The hour in which the tables were told last, and whether something has changed since, or the recording doesn't have that hour.
+    published: Option<i32>
+    is_due: bool
+    sample: Option<i32>
+    /// The frame of the last hour hasn't been staged.
+    is_open: bool
+    /// What the events of the hour keep in `collector.memory`.
+    texts: Vec<u64>
+    status: OutputStatus
+}
+
+fn Sums.new<L>() -> Sums<L> {
+    Sums {
+        branch: .None, state: .Withheld("no frame observed yet"), heard: .None, places: Map.new(), lines: [], leaving: [], baseline: Set.new(), baseline_hour: .None
+        published: .None, is_due: false, sample: .None, is_open: false, texts: [], status: OutputStatus { entries: 0, refused: 0, first_refusal: .None }
+    }
+}
+
+/// Begins an hour. `unbroken_since` is the first hour from which on the recording has everything that was told of all these tables. With a new branch all sums begin at zero, and what was told
+/// until then belongs to none.
+fn Sums.begin<L>(mut sums: Sums<L>, branch: u64, hour: i32, unbroken_since: i32, unhooked: Option<str>) -> Begun {
+    sums.texts.clear()
+    let was_lost = sums.is_open
+    sums.is_open = true
+    let is_anew = sums.branch != .Some(branch)
+    if is_anew {
+        sums.branch = .Some(branch)
+        sums.state = .Observing(hour)
+        sums.places.clear()
+        sums.lines.clear()
+        sums.leaving.clear()
+        sums.baseline.clear()
+        sums.baseline_hour = .None
+        sums.published = .None
+        sums.is_due = false
+        sums.sample = .None
+    } else {
+        sums.let_go(hour, unbroken_since, was_lost)
+    }
+    if unhooked is .Some(why) { sums.withhold(why) }
+    if is_anew { .Anew } else { .GoesOn }
+}
+
+/// The lines whose end the recording has go. If it doesn't have the last telling, everything is told once more, and so are the lines whose end is missing in it.
+fn Sums.let_go<L>(mut sums: Sums<L>, hour: i32, unbroken_since: i32, was_lost: bool) {
+    let .Some(told) = sums.published else { return }
+    let stands = !was_lost && told >= unbroken_since
+    if !stands { sums.is_due = true }
+    let still: Vec<Kept<L>> = []
+    let before = std.mem.take(mut sums.leaving)
+    for one in move before {
+        let end = one.ended ?? hour
+        if end < unbroken_since {
+            sums.is_due = true
+            let handle = one.handle
+            if !sums.places.contains(handle) {
+                let at = sums.lines.len()
+                let _ = sums.places.insert(handle, at)
+                sums.lines.push(move one)
+            }
+        } else if end.saturating_add(record.tables.STAGGER_PERIOD) > hour { still.push(move one) }
+    }
+    if stands && sums.lines.any({ one => is_told_as_ended(one.ended, unbroken_since) }) {
+        let all = std.mem.take(mut sums.lines)
+        for one in move all { if is_told_as_ended(one.ended, unbroken_since) { still.push(move one) } else { sums.lines.push(move one) } }
+        sums.places.clear()
+        for at in 0..sums.lines.len() { let _ = sums.places.insert(sums.lines[at].handle, at) }
+    }
+    sums.leaving = move still
+}
+priv fn is_told_as_ended(ended: Option<i32>, unbroken_since: i32) -> bool { if ended is .Some(hour) { hour >= unbroken_since } else { false } }
+
+/// Whether the event wasn't heard before.
+fn Sums.hears<L>(mut sums: Sums<L>, number: u64) -> bool {
+    if sums.heard is .Some(last) { if number <= last { return false } }
+    sums.heard = .Some(number)
+    true
+}
+/// From now on nothing is added up, until the next branch. The first reason stays.
+fn Sums.withhold<L>(mut sums: Sums<L>, why: str) {
+    if sums.state is .Withheld(_) { return }
+    sums.state = .Withheld(why.clone())
+    sums.sample = .None
+}
+fn Sums.is_followed<L>(sums: Sums<L>) -> bool { sums.state is .Observing(_) }
+/// Why nothing is added up any more in this branch.
+fn Sums.reason<L>(sums: Sums<L>) -> Option<str> { if sums.state is .Withheld(why) { .Some(why.clone()) } else { .None } }
+
+/// Where the line lies, which is new if nobody has told of it yet.
+fn Sums.place<L>(mut sums: Sums<L>, handle: u64, hour: i32, make: () -> L) -> u64 {
+    if sums.places.lookup(handle) is .Some(at) { return at }
+    let at = sums.lines.len()
+    let _ = sums.places.insert(handle, at)
+    sums.lines.push(Kept { handle, first_hour: hour, ended: .None, seen: .None, line: make() })
+    at
+}
+
+/// Between two censuses the tables are told only if there is something new, and never before the first one.
+fn Sums.is_told<L, C>(sums: Sums<L>, queue: Census<C>) -> bool {
+    match queue {
+        .All(_) => true
+        .Missing(_) => false
+        .NotRead => sums.is_due && sums.published.is_some()
+    }
+}
+/// Before the lines of a census are entered. The first one is what the later ones are compared with.
+fn Sums.surveys<L>(mut sums: Sums<L>, hour: i32, handles: [u64]) {
+    if sums.baseline_hour.is_some() { return }
+    sums.baseline_hour = .Some(hour)
+    for handle in handles { let _ = sums.baseline.insert(handle) }
+}
+/// Behind a census: whoever isn't in it has ended. In an hour without one those that have ended stay so.
+fn Sums.mark_ended<L>(mut sums: Sums<L>, hour: i32, has_census: bool) {
+    for one in mut sums.lines {
+        if has_census { one.ended = if one.seen == .Some(hour) { .None } else { .Some(hour) } }
+        else if one.ended.is_some() { one.ended = .Some(hour) }
+    }
+}
+fn Sums.was_watched<L>(sums: Sums<L>, one: Kept<L>) -> bool { !sums.baseline.contains(one.handle) && one.first_hour > (sums.baseline_hour ?? std.i32.MAX) }
+fn Sums.is_published<L>(mut sums: Sums<L>, hour: i32) {
+    sums.published = .Some(hour)
+    sums.is_due = false
+    sums.sample = .Some(hour)
+}
+
+fn Sums.settled<L>(mut sums: Sums<L>) needs { collector.memory.Keeping } {
+    sums.is_open = false
+    for text in sums.texts { collector.memory.let_go(text) }
+    sums.texts.clear()
+}
+
+/// A text that a hook has kept, to be let go of once the frame is staged.
+fn Sums.kept_words<L>(mut sums: Sums<L>, text: u64) -> str needs { collector.memory.Keeping } {
+    if text == 0 { return "" }
+    sums.texts.push(text)
+    let bytes: Vec<u8> = []
+    collector.memory.push_kept(text, mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}

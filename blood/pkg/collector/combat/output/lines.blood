@@ -1,0 +1,209 @@
+/// `ProductionLineOutput`, `ProductionLineConversions` and `RocketProductionOutput` (Rust: `line_tables.rs`, `rocket_output.rs`).
+namespace collector.combat.output
+
+pub struct LineTables {
+    pub output: collector.projection.Told<record.tables.domains.economy.ProductionLineOutputRow>
+    pub rockets: collector.projection.Told<record.tables.domains.economy.RocketProductionOutputRow>
+    pub conversions: collector.projection.Told<record.tables.domains.economy.ProductionLineConversionRow>
+}
+
+/// What a line has made for one country, of one design, with one organisation and to one purpose. Whenever one of these changes, the line gets a row more, and the old one stands as it was.
+@derive(Eq)
+priv struct Output {
+    country: u32
+    variant: u64
+    mio: u64
+    purpose: record.tables.base.OutputPurpose
+    /// Of a converting line what it converts from.
+    conversion: Option<(record.tables.base.ConversionSource, u64)>
+    latest_hour: i32
+    units: i64
+    spent: Option<i64>
+    is_exact: bool
+}
+priv struct Tick { line: u64, country: u32, variant: u64, mio: u64, purpose: record.tables.base.OutputPurpose, conversion: Option<(record.tables.base.ConversionSource, u64)>, units: i32, spent: Option<i64>, is_exact: bool }
+
+pub struct Lines {
+    priv sums: Sums<Vec<Output>>
+    priv rockets: Rockets
+    /// Something was delivered of which nobody knows where it comes from. It may have been any line's.
+    priv has_unknown_delivery: bool
+    priv output: collector.projection.Rows<record.tables.domains.economy.ProductionLineOutputRow>
+    priv made_rockets: collector.projection.Rows<record.tables.domains.economy.RocketProductionOutputRow>
+    priv conversions: collector.projection.Rows<record.tables.domains.economy.ProductionLineConversionRow>
+}
+
+pub fn Lines.new() -> Lines {
+    Lines { sums: Sums.new(), rockets: Rockets.new(), has_unknown_delivery: false, output: collector.projection.Rows.new(), made_rockets: collector.projection.Rows.new(), conversions: collector.projection.Rows.new() }
+}
+
+/// Why nobody can tell the callers of the hooked functions apart on this build, if so: the return addresses are sites of their own. K17 takes it for the `hook` of `Lines.tell` when the family stands.
+pub fn Lines.withheld_caller() -> Option<str> needs { exe.sites.Sites } {
+    let places: Vec<exe.Rva> = [engine.production.LineOutputSites.ROCKET_DELIVERY_RETURN]
+    for site in [engine.production.LineOutputSites.credit(), engine.production.LineOutputSites.delivery()] { for i in 0..site.callers.len() { places.push(site.callers[i]) } }
+    for place in places { if (try exe.sites.Sites.resolve(place)).is_err() { return .Some("production line caller withheld") } }
+    .None
+}
+
+priv const NOT_INSTALLED: str = "production line hooks are not installed"
+priv const LINES_RESTARTED: str = "the production line observation restarted"
+priv const ROCKETS_RESTARTED: str = "rocket production stopped being followed in the game"
+
+/// The tables of the hour. `events` are all that the core hands out, of any unit. `hook`: why the family `line_output` doesn't stand, if it doesn't.
+pub fn Lines.tell(mut lines: Lines, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedLine>) -> LineTables needs { collector.memory.Keeping } {
+    let moments: [collector.projection.Moment; 3] = [stretch.at(.ProductionLineOutput, at.hour), stretch.at(.RocketProductionOutput, at.hour), stretch.at(.ProductionLineConversions, at.hour)]
+    let unbroken_since = std.num.max(moments[0].unbroken_since, std.num.max(moments[1].unbroken_since, moments[2].unbroken_since))
+    let unhooked: Option<str> = if hook.is_some() { .Some(NOT_INSTALLED) } else { .None }
+    let begun = lines.sums.begin(moments[0].branch, at.hour, unbroken_since, unhooked)
+    if begun is .Anew {
+        lines.rockets.begin(at.hour)
+        lines.has_unknown_delivery = false
+    }
+    if hook.is_some() { lines.rockets.withhold(NOT_INSTALLED) }
+    lines.hear(at, events, begun is .GoesOn)
+    let is_told = lines.sums.is_told(queue)
+    let is_followed = lines.sums.is_followed()
+    // Rockets have no queue, so they are told also when that couldn't be read, but in the same hours.
+    let rockets: collector.projection.Told<record.tables.domains.economy.RocketProductionOutputRow> = .NotRead
+    let withheld = lines.rockets.why.clone()
+    if withheld is .Some(why) {
+        rockets = lines.made_rockets.missed(.RocketProductionOutput, moments[1], true, why)
+    } else if !is_followed || is_told || !(queue is .NotRead) {
+        let all = lines.rockets.rows.clone()
+        rockets = lines.made_rockets.tell(moments[1], .Rows(all.len()), move all)
+    }
+    if lines.sums.reason() is .Some(why) { return lines.without(moments, why, move rockets) }
+    if queue is .Missing(table) {
+        lines.sums.sample = .None
+        return lines.without(moments, missing_words(table), move rockets)
+    }
+    if !is_told { return LineTables { output: .NotRead, rockets: move rockets, conversions: .NotRead } }
+    if queue is .All(rows) { lines.survey(at.hour, rows) }
+    lines.sums.mark_ended(at.hour, queue is .All(_))
+    let (output, conversions) = lines.rows()
+    lines.sums.is_published(at.hour)
+    LineTables {
+        output: lines.output.tell(moments[0], .Rows(output.len()), move output)
+        rockets: move rockets
+        conversions: lines.conversions.tell(moments[2], .Rows(conversions.len()), move conversions)
+    }
+}
+priv fn Lines.without(mut lines: Lines, moments: [collector.projection.Moment; 3], why: str, move rockets: collector.projection.Told<record.tables.domains.economy.RocketProductionOutputRow>) -> LineTables {
+    LineTables { output: lines.output.missed(.ProductionLineOutput, moments[0], true, why), rockets: move rockets, conversions: lines.conversions.missed(.ProductionLineConversions, moments[2], true, why) }
+}
+
+/// The hour whose sums are the ones of this hour as well, for `Clock.production_sample`: without it a chart can't tell an hour without ticks from one that nobody knows. Ask after `tell`.
+pub fn Lines.sample(lines: Lines) -> Option<i32> { lines.sums.sample }
+
+/// The frame with the last tables is staged. Lets go of what the events kept.
+pub fn Lines.settled(mut lines: Lines) needs { collector.memory.Keeping } { lines.sums.settled() }
+
+pub fn Lines.status(lines: Lines) -> OutputStatus { lines.sums.status.clone() }
+
+/// `counts`: the ticks belong to the sums. Those from before the branch's first hour don't.
+priv fn Lines.hear(mut lines: Lines, at: collector.observe.events.market.At, events: [collector.core.Event], counts: bool) needs { collector.memory.Keeping } {
+    for event in events {
+        if collector.timing.Hook.of(event.hook).family() != .LineOutput { continue }
+        let kind = event.fields[0] & 0xff
+        let words = if kind == REASON { lines.sums.kept_words(event.fields[1]) } else { "" }
+        if !lines.sums.hears(event.number) { continue }
+        if kind == REASON {
+            if lines.sums.status.first_refusal.is_none() { lines.sums.status.first_refusal = .Some(words) }
+            continue
+        }
+        lines.sums.status.refused += event.fields[0] >> REFUSALS & 3
+        if kind == LOST {
+            if counts {
+                lines.sums.withhold(LINES_RESTARTED)
+                lines.rockets.withhold(ROCKETS_RESTARTED)
+            }
+            continue
+        }
+        lines.sums.status.entries += 1
+        if !counts || !lines.sums.is_followed() { continue }
+        lines.sums.is_due = true
+        let country = (event.fields[0] >> 32).to_u32()
+        let is_known = event.fields[0] & IS_KNOWN != 0
+        if kind == TICK {
+            lines.add(at.hour, tick_in(event.fields))
+        } else if kind == SPENT {
+            lines.rockets.hear(Launch.Spent(event.fields[2].to_i64(), event.fields[3].to_i64(), is_known), country, event.fields[1])
+        } else if kind == DELIVERED {
+            let units: Option<i32> = if is_known { .Some(event.fields[2].to_u32().to_i32()) } else { .None }
+            lines.rockets.hear(Launch.Delivered(units, event.fields[0] & IS_EXACT != 0), country, event.fields[1])
+        } else {
+            lines.has_unknown_delivery = true
+            lines.rockets.hear(Launch.Delivered(.None, false), 0, 0)
+        }
+    }
+}
+priv fn tick_in(fields: [u64; 6]) -> Tick {
+    let first = fields[0]
+    let conversion: Option<(record.tables.base.ConversionSource, u64)> = .None
+    if first & IS_CONVERTING != 0 {
+        let state = record.tables.base.ConversionSource.from_raw((first >> SOURCE & 3).to_u8()) ?? .Unreadable
+        // The lower half is the same for all designs, and the event has no room for it.
+        conversion = .Some((state, if state == .Design { fields[5] >> 32 << 32 | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64() } else { 0 }))
+    }
+    Tick {
+        country: (first >> 32).to_u32(), variant: fields[2], mio: fields[3], purpose: record.tables.base.OutputPurpose.from_raw((first >> PURPOSE & 3).to_u8()) ?? .Unknown, conversion
+        units: fields[5].to_u32().to_i32(), spent: if first & IS_KNOWN != 0 { .Some(fields[4].to_i64()) } else { .None }, is_exact: first & IS_EXACT != 0, line: fields[1]
+    }
+}
+/// Adds a tick up. A sum that no longer fits is one that nobody knows.
+priv fn Lines.add(mut lines: Lines, hour: i32, tick: Tick) {
+    let at = lines.sums.place(tick.line, hour, { => Vec.new<Output>() })
+    lines.sums.lines[at].ended = .None
+    let place: u64 = lines.sums.lines[at].line.len()
+    for i in 0..lines.sums.lines[at].line.len() { if lines.sums.lines[at].line[i].is_of(tick) { place = i; break } }
+    if place == lines.sums.lines[at].line.len() {
+        lines.sums.lines[at].line.push(Output { country: tick.country, variant: tick.variant, mio: tick.mio, purpose: tick.purpose, conversion: tick.conversion, latest_hour: hour, units: 0, spent: .Some(0), is_exact: true })
+    }
+    lines.sums.lines[at].line[place].add(hour, tick)
+}
+priv fn Output.is_of(output: Output, tick: Tick) -> bool {
+    output.country == tick.country && output.variant == tick.variant && output.mio == tick.mio && output.purpose == tick.purpose && output.conversion == tick.conversion
+}
+priv fn Output.add(mut output: Output, hour: i32, tick: Tick) {
+    output.latest_hour = hour
+    if (try output.units.checked_add(tick.units.to_i64())) is .Ok(sum) { output.units = sum } else { output.is_exact = false }
+    output.is_exact = output.is_exact && tick.is_exact
+    let sum: Option<i64> = .None
+    if output.spent is .Some(before) && tick.spent is .Some(more) { if (try before.checked_add(more)) is .Ok(whole) { sum = .Some(whole) } }
+    output.spent = sum
+}
+
+/// Enters the lines that stand in their queues. One that has made nothing yet gets a row with nothing in it.
+priv fn Lines.survey(mut lines: Lines, hour: i32, rows: [QueuedLine]) {
+    if lines.sums.baseline_hour.is_none() {
+        let handles: Vec<u64> = [row.handle for row in rows]
+        lines.sums.surveys(hour, handles)
+    }
+    for row in rows {
+        let at = lines.sums.place(row.handle, hour, { => Vec.new<Output>() })
+        lines.sums.lines[at].seen = .Some(hour)
+        if lines.sums.lines[at].line.is_empty() {
+            lines.sums.lines[at].line.push(Output { country: row.country, variant: row.variant, mio: row.mio, purpose: if row.is_refit { .Refit } else { .New }, conversion: .None, latest_hour: hour, units: 0, spent: .Some(0), is_exact: true })
+        }
+    }
+}
+priv fn Lines.rows(lines: Lines) -> (Vec<record.tables.domains.economy.ProductionLineOutputRow>, Vec<record.tables.domains.economy.ProductionLineConversionRow>) {
+    let output: Vec<record.tables.domains.economy.ProductionLineOutputRow> = Vec.with_capacity(lines.sums.lines.len())
+    let conversions: Vec<record.tables.domains.economy.ProductionLineConversionRow> = []
+    let .Observing(since_hour) = lines.sums.state else { return (output, conversions) }
+    for one in lines.sums.lines {
+        let observed_since_creation = lines.sums.was_watched(one)
+        for at in 0..one.line.len() {
+            let ordinal = at.to_u32()
+            if one.line[at].conversion is .Some((state, source)) {
+                conversions.push(record.tables.domains.economy.ProductionLineConversionRow { line: one.handle, ordinal, source, state: state.raw(), latest_hour: one.line[at].latest_hour })
+            }
+            output.push(record.tables.domains.economy.ProductionLineOutputRow {
+                line: one.handle, ordinal, country: one.line[at].country, variant: one.line[at].variant, mio: one.line[at].mio, units: one.line[at].units
+                mio_credit: record.rows.Retired { value: 0 }, since_hour, observed_since_creation, ended: one.ended.is_some(), exact: one.line[at].is_exact && !lines.has_unknown_delivery
+                spent_raw: .Value(one.line[at].spent), instant_raw: .Value(record.rows.Retired { value: .None }), purpose: .Value(one.line[at].purpose.raw())
+            })
+        }
+    }
+    (output, conversions)
+}

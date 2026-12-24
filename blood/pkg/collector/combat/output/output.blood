@@ -1,5 +1,5 @@
-/// What the production lines and the construction queues have made and spent since we have been watching (Rust: `collector-output`). The hooks tell each tick; these two add them up, line by line, and once
-/// a day the queues say which lines there are.
+/// What the production lines and the construction queues have made and spent since we have been watching (Rust: `collector-output`). The hooks tell each tick (`seeing.blood`); these two add them up, line
+/// by line, and once a day the queues say which lines there are.
 ///
 ///     let made = lines.tell(at, events, stretch, hook, queue)                    // K8 has told `ProductionLines` before
 ///     clock.production_sample = .Value(lines.sample())                           // behind it
@@ -38,41 +38,9 @@ pub struct QueuedLine { pub handle: u64, pub country: u32, pub variant: u64, pub
 @derive(Copy, Eq)
 pub struct QueuedConstruction { pub id: u64, pub is_railway: bool, pub identity: engine.production.ConstructionIcSitesIdentity }
 
-pub struct LineTables {
-    pub output: collector.projection.Told<record.tables.domains.economy.ProductionLineOutputRow>
-    pub rockets: collector.projection.Told<record.tables.domains.economy.RocketProductionOutputRow>
-    pub conversions: collector.projection.Told<record.tables.domains.economy.ProductionLineConversionRow>
-}
-
-pub struct Lines {}
-
-pub fn Lines.new() -> Lines { sys.missing() }
-
-/// The tables of the hour. `events` are all that the core hands out, of any unit. `hook`: why the family `line_output` doesn't stand, if it doesn't.
-pub fn Lines.tell(mut lines: Lines, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedLine>) -> LineTables needs { collector.memory.Keeping } { sys.missing() }
-
-/// The hour whose sums are the ones of this hour as well, for `Clock.production_sample`: without it a chart can't tell an hour without ticks from one that nobody knows. Ask after `tell`.
-pub fn Lines.sample(lines: Lines) -> Option<i32> { sys.missing() }
-
-/// The frame with the last tables is staged. Lets go of what the events kept.
-pub fn Lines.settled(mut lines: Lines) needs { collector.memory.Keeping } { sys.missing() }
-
-pub struct Construction {}
-
-pub fn Construction.new() -> Construction { sys.missing() }
-
-/// The table `ConstructionLineOutput` of the hour. `hook`: why the family `construction_ic` doesn't stand, if it doesn't. `queue` holds buildings and railways together, for they are read together.
-pub fn Construction.tell(mut construction: Construction, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedConstruction>) -> collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> needs { collector.memory.Keeping } { sys.missing() }
-
-/// The same as `Lines.sample`, for `Clock.construction_sample`.
-pub fn Construction.sample(construction: Construction) -> Option<i32> { sys.missing() }
-
-/// The frame with the last table is staged. Lets go of what the events kept.
-pub fn Construction.settled(mut construction: Construction) needs { collector.memory.Keeping } { sys.missing() }
-
 /// For `status.json`: how many ticks were heard, how often a hook couldn't read something of one, and why the first time. A production line's tick counts all the same, and its row says what is unknown. For
 /// construction the first refusal ends the sums of the branch, as in Rust.
 @derive(Eq, std.Json)
 pub struct OutputStatus { pub entries: u64, pub refused: u64, pub first_refusal: Option<str> }
-pub fn Lines.status(lines: Lines) -> OutputStatus { sys.missing() }
-pub fn Construction.status(construction: Construction) -> OutputStatus { sys.missing() }
+
+priv fn missing_words(table: record.tables.Table) -> str { "${table.name()} is incomplete at this hour" }

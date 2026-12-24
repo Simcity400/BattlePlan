@@ -1,0 +1,4 @@
+FAMILY(design_changes, "design_changes", OPTIONAL)
+MARKS(designs, design_changes, USES(world_input_changes))
+MARKS(design_figures, design_changes, USES(world_input_changes), USES(country_input_changes))
+MARKS(design_lives, design_changes, USES(world_input_changes))
