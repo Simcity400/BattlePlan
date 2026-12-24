@@ -1,6 +1,6 @@
 unit = "C1"
 folders = ["pkg/content/parser", "pkg/content/image", "pkg/content/layers", "pkg/content/defines_values"]
-inputs = "python blood/apps/parity/C1/stacks.py WORK GAME MOD, then WORK/oracle.exe cut-packs WORK RECORDING .., then python blood/apps/parity/C1/more.py WORK GAME WORK/oracle.exe"
+inputs = "python blood/apps/parity/C1/stacks.py WORK GAME MOD, then WORK/oracle.exe cut-packs WORK RECORDING .., then python blood/apps/parity/C1/more.py WORK GAME WORK/oracle.exe and python blood/apps/parity/C1/changes.py WORK"
 compare = "python blood/apps/parity/C1/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM [KIND ..]"
 hashes = "python blood/apps/parity/C1/hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME"
 note = "The Rust side links the app's own content crates and answers in the same words. `--without-tables` is for a branch without unit C2."
@@ -39,7 +39,7 @@ what = "which stacks have equal keys; the names of DLC; packs as the recorder wr
 
 [[case]]
 kind = "changes"
-what = "files that change under a mount: replaced in place, moved over, behind a second name, in archives and archives themselves, folders that come and go, refused by the system, or while a watcher tells of them; and what the next mount says"
+what = "files that change under a mount: replaced in place, moved over, behind a second name, in archives and archives themselves, folders that come and go, refused by the system, behind junctions and symbolic links; seventeen changes to a game and a player's folder under each kind of mount, looked at and heard of; and what the next mount says. The Rust side has its own watcher. Ours is told only of what happens in the folders that the mount named, by their true places"
 
 [[case]]
 kind = "places"
@@ -52,29 +52,46 @@ what = "the file of content hashes, each side going on from the other's; against
 [[allowed]]
 where = "the words of the system in a failure"
 why = "Blood has its own words for a file that is missing or refused; the comparison puts <system> in their place on both sides, also in the reasons that go into a pack."
-approved = false
+approved = true
+agreed = "2026-12-24"
 
 [[allowed]]
 where = "changes: `settle`"
 why = "Rust believes the stamps of a folder's listing, which Windows brings up to date only when a writer closes the file. Blood asks each file and notices it one mount earlier. The step compares what both say once it is settled."
-approved = false
+approved = true
+agreed = "2026-12-24"
 
 [[allowed]]
 where = "Mount.validate"
-why = "It says which file or folder changed, in its own words; compared is whether the mount stands. A folder counts by the names in it, not by its date. An archive that changed under an own mount is noticed when it answers or at validate, not at every lookup that passes it."
-approved = false
+why = "It says which file or folder changed, in its own words, which nobody is shown; compared is whether the mount stands. A folder counts by the names in it, not by its date, so a file that came and went again does not end a mount. After an archive was replaced under an own mount, Rust refuses every lookup that passes it; ours answers from the layers below where the new archive does not have the file, and validate then says on both sides that the mount is over."
+approved = true
+agreed = "2026-12-24, on the condition that validate and admit notice what Rust notices, which the kind changes shows since then"
 
 [[allowed]]
 where = "visual: the warning that the defines of visual mods are not shown"
 why = "Rust's text holds a run of blanks from a broken line of its source; ours has one."
-approved = false
+approved = true
+agreed = "2026-12-24"
 
 [[allowed]]
 where = "extra: the key of the base game alone"
 why = "Rust works it out after it has let go of the list of installed files, so the same layer has one key in a stack and another alone. Ours is the same. Both sides count these keys apart."
-approved = false
+approved = true
+agreed = "2026-12-24"
 
 [[allowed]]
 where = "Layers.context_digest and art_stack_key with visual mods over a recording that carries its files; no case shows it"
 why = "For the same reason Rust's key leaves the installed artwork out: after a picture of a recorded mod was replaced, the stack with the visual mods had the key of before, though it showed the new picture. Whatever is saved under that key is out of date. Ours changes. Tried by hand with the steps of `changes`: pack, mount, looks, again, mount, looks."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "changes: the reason of a second read that found other bytes"
+why = "Rust says `content product changed within its generation: ..`, ours `content file changed since it was read: ..` with the path. The comparison puts the same words in the place of both."
+approved = true
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "changes: `linked-listing` and `linked-missing`, one line each"
+why = "A folder outside the recording's content identity is a link, a reader has listed it or asked it for a file that it does not have, and that file comes where the link leads. Rust's `admit` does not hear of it and says that the mount stands, though its `validate` says that it is over. Ours hears it. compare.py knows these two lines and complains if one is not met."
 approved = false

@@ -199,7 +199,9 @@ test "what is noted while something stirs is looked at again, and what cannot be
     let shut = listing_witness(.Err(std.sys.io(.Denied, "x")))
     assert shut != .Gone && shut == listing_witness(.Err(std.sys.io(.Denied, "x")))
     assert listing_witness(.Err(std.sys.io(.NotFound, "x"))) == .Gone
-    assert names_digest([], [[255u8]]) != names_digest([], [])
+    // A name that is no text belongs to the folder all the same.
+    let odd = listing_witness(.Ok(std.os.DirListing { entries: [], invalid: [[255u8]] }))
+    assert odd != .Gone && odd != listing_witness(.Ok(std.os.DirListing { entries: [], invalid: [] }))
 }
 
 test "a file that was read otherwise than its stamp said is read again" {

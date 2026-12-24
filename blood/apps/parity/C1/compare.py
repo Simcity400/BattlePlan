@@ -112,7 +112,7 @@ def folders_that_change(work, rust, env):
                 os.symlink(target, link)
             else:
                 _winapi.CreateJunction(target, link)
-        for path in {*root.glob("*/*/mod/*.mod"), *root.glob("*/*/mod/zz.*")}:
+        for path in {*root.glob("*/*/mod/*.mod"), *root.glob("*/*/mod/zz.*"), *root.glob("*/shared/*.mod")}:
             path.write_text(path.read_text().replace("@ROOT@", root.as_posix()), newline="\n")
         for line in (work / "changes/packs.list").read_text().splitlines():
             pack = root / line.removeprefix("~/")
@@ -128,7 +128,7 @@ def folders_that_change(work, rust, env):
     return lists
 
 
-LISTED = [("changes", "> case linked-listing", "  over", "  stands")]
+LISTED = [("changes", f"> case linked-{case}", "  over", "  stands") for case in ("missing", "listing")]
 
 
 def differences(kind, ours, theirs, shown):

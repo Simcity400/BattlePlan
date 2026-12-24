@@ -10,10 +10,15 @@ pub const WeatherManager.REGIONS: engine.memory.Field<WeatherManager, engine.mem
 /// The province that is worked out next, and how many are worked out at a time.
 pub const WeatherManager.UPDATE_CURSOR: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x58 }
 pub const WeatherManager.PROVINCES_PER_UPDATE: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x2f0 }
+/// The same for the regions.
+pub const WeatherManager.REGION_CURSOR: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x5c }
+pub const WeatherManager.REGIONS_PER_UPDATE: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x2f4 }
 pub const WeatherManager.MAX_SNOW: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x1f8 }
 pub const WeatherManager.SEED: engine.memory.Field<WeatherManager, u32> = engine.memory.Field { offset: 0x308 }
 pub const WeatherManager.DISPLAY_SNOW: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x310 }
 pub const WeatherManager.DISPLAY_MUD: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x328 }
+/// Whether the weather is being worked out for the first time. The two flags of `SUSPEND_FLAGS` follow it.
+pub const WeatherManager.INITIAL_MODE: engine.memory.Field<WeatherManager, u8> = engine.memory.Field { offset: 0x348 }
 pub const WeatherManager.SUSPEND_FLAGS: engine.memory.Field<WeatherManager, u16> = engine.memory.Field { offset: 0x349 }
 pub const WeatherManager.DAYLIGHT_DIRECTION: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x350 }
 pub const WeatherManager.PROVINCE_CLOCKS: engine.memory.Field<WeatherManager, engine.memory.List> = engine.memory.Field { offset: 0x370 }

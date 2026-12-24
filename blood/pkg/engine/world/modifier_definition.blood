@@ -22,7 +22,7 @@ pub const ModifierDefinition.TRADE_FEATURE_FLAGS_RVA: exe.Rva = exe.Rva { at: 0x
 pub const ModifierDefinition.COUNTRY_PREFERRED_TACTIC_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e0d88 }
 
 /// What a pass has read of the definitions: their flags, or that they are switched off. A key takes the place of
-/// another that falls on the same slot. Each slot is one number, so several threads may use it at once.
+/// another that falls on the same slot. It belongs to one thread: a pass that several threads share gives each a memo of its own.
 pub struct DefinitionMemo { priv slots: Vec<std.cell.Cell<u64>> }
 
 /// For about so many keys.
@@ -235,8 +235,9 @@ pub struct CategoryFilter { priv count: u32, priv keep: Vec<u64> }
 
 pub fn CategoryFilter.read(category_mask: u32, extra_keys: [u32]) -> CategoryFilter needs { engine.memory.Game } fails { engine.memory.Refused } {
     let before = ModifierDefinition.table()?
-    let keep: Vec<u64> = Vec.filled((before.count.to_u64() + 63) / 64, 0u64)
+    let keep: Vec<u64> = []
     each_definition(before, "modifier definition rows unreadable") { key, _, row, is_defined =>
+        if key % 64 == 0 { keep.push(0) }
         if !is_defined || std.bytes.load_u32_le(row, ModifierDefinition.CATEGORY_MASK.offset) & category_mask != 0 || lists(extra_keys, key) {
             keep[(key / 64).to_u64()] |= 1u64 << (key % 64)
         }

@@ -1,0 +1,532 @@
+/// The fuel of a country, how it is handed out in a turn, and what a wing asks for.
+namespace engine.fuel
+
+priv const UNKNOWN: u64 = 0x5000_0000
+priv const FIRST_STATUS: u64 = 0x7000
+priv const SECOND_STATUS: u64 = 0x7200
+priv fn hour_value(status: u64, hour: u64, place: u64) -> i64 {
+    let value = ((status.to_i64() + 1) << 40) + (hour.to_i64() + 1) * 16 + place.to_i64()
+    if place % 2 == 1 { - value } else { value }
+}
+priv fn hours_of(status: u64, place: u64) -> i64 {
+    let sum: i64 = 0
+    for hour in 0u64..24 { sum += hour_value(status, hour, place) }
+    sum
+}
+/// Two countries, of which the first stands in a third place as well.
+priv fn fuelled() -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(3)
+    let game = engine.naval.MADE_GAME
+    made.longs(game + engine.world.GameState.COUNTRIES.offset, 0x1800, [0, engine.naval.made_country(1), engine.naval.made_country(2), engine.naval.made_country(1)])
+    made.numbers(game + engine.world.GameState.COUNTRY_LINKS.offset, 0x1900, [0, 1, 2, 1])
+    for (index, id, status, asks, hours) in [(0u64, 3u32, FIRST_STATUS, 0x7400u64, 0x7800u64), (1, 2, SECOND_STATUS, 0x7480, 0x8000)] {
+        let country = engine.naval.made_country(index.to_u32() + 1)
+        made.u32(country + engine.country.Country.ID.offset, id)
+        made.u32(country + engine.country.Country.SURRENDER_TARGET.offset, 0)
+        made.u64(country + engine.country.Country.FUEL_STATUS.offset, status)
+        made.object(status, 0xe8, CountryFuelStatus.VTABLE_RVA)
+        made.u64(status + STATUS_COUNTRY.offset, country)
+        made.header(status + STATUS_CONSUMERS.offset, asks, 3)
+        made.header(status + 0xb0, hours, 24)
+        for i in 0u64..3 {
+            let row = asked_for(index, id, i.to_u32())
+            made.u64(asks + i * 0x18, 0)
+            made.i32(asks + i * 0x18, row.priority)
+            made.i64(asks + i * 0x18 + 8, row.requested_raw)
+            made.i64(asks + i * 0x18 + 16, row.received_raw)
+        }
+        for hour in 0u64..24 { for place in 0u64..10 { made.i64(hours + hour * 0x50 + place * 8, hour_value(index, hour, place)) } }
+    }
+    for (offset, number) in [(CountryFuelStatus.CURRENT.offset, (1i64 << 45) + 1), (0x10, (1i64 << 46) + 3), (0x18, - ((1i64 << 40) + 5)), (CountryFuelStatus.LEND_LEASE_GAIN.offset, - ((1i64 << 38) + 9))] { made.i64(FIRST_STATUS + offset, number) }
+    made.i64(SECOND_STATUS + CountryFuelStatus.CURRENT.offset, -32_768)
+    made
+}
+priv fn asked_for(status: u64, country: u32, index: u32) -> ConsumerRow {
+    ConsumerRow { country, index, priority: status.to_i32() * 10 + index.to_i32() - 1, requested_raw: (1i64 << 41) + index.to_i64(), received_raw: - ((1i64 << 39) + status.to_i64() * 8 + index.to_i64()) }
+}
+priv fn fuel_row(status: u64, country: u32) -> CountryFuelStatusRow {
+    CountryFuelStatusRow {
+        country, country_instance: .Some(0), current_raw: 0, maximum_raw: 0, lend_lease_gain_raw: 0, ring_gain_raw: hours_of(status, 1), ring_consumed_raw: hours_of(status, 2), ring_other_raw: hours_of(status, 6)
+        ring_received_raw: [hours_of(status, 7), hours_of(status, 8), hours_of(status, 9)]
+    }
+}
+priv struct Fuelled { ended: CountryFuelStatusOutcomes, rows: Vec<CountryFuelStatusRow>, asks: Vec<ConsumerRow> }
+priv fn read_fuelled(made: engine.naval.Made) -> Fuelled {
+    let rows: Vec<CountryFuelStatusRow> = []
+    let asks: Vec<ConsumerRow> = []
+    let ended = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { CountryFuelStatus.walk(engine.naval.MADE_GAME, mut rows, mut asks) }
+    Fuelled { ended: move ended, rows: move rows, asks: move asks }
+}
+test "a country's fuel and the sums of its last day" {
+    let found = read_fuelled(fuelled())
+    assert found.ended.fuel == .Rows(2) && found.ended.consumers == .Rows(6)
+    let first = fuel_row(0, 3)
+    first.current_raw = (1i64 << 45) + 1
+    first.maximum_raw = (1i64 << 46) + 3
+    first.lend_lease_gain_raw = - ((1i64 << 38) + 9)
+    let second = fuel_row(1, 2)
+    second.current_raw = -32_768
+    assert found.rows == [first, second]
+    for i in 0u32..3 { assert found.asks[i.to_u64()] == asked_for(0, 3, i) && found.asks[i.to_u64() + 3] == asked_for(1, 2, i) }
+}
+test "a day that cannot be read takes only the fuel with it" {
+    for (status, place, reason) in [(SECOND_STATUS, UNKNOWN, "fuel history ring unreadable"), (FIRST_STATUS, UNKNOWN, "fuel history ring unreadable"), (SECOND_STATUS, 0, "fuel history ring header is not the constructed 24-entry ring")] {
+        let made = fuelled()
+        made.u64(status + 0xb0, place)
+        let found = read_fuelled(made)
+        assert found.ended.fuel == .Unavailable(reason.clone()) && found.rows.len() == 0 && found.ended.consumers == .Rows(6) && found.asks[5] == asked_for(1, 2, 2)
+    }
+    for (capacity, count) in [(24u32, 23u32), (23, 24), (25, 25)] {
+        let made = fuelled()
+        made.u32(SECOND_STATUS + 0xb8, capacity)
+        made.u32(SECOND_STATUS + 0xbc, count)
+        assert read_fuelled(made).ended.fuel == .Unavailable("fuel history ring header is not the constructed 24-entry ring")
+    }
+    let made = fuelled()
+    made.forget(0x877f, 1)
+    let found = read_fuelled(made)
+    assert found.ended.fuel == .Unavailable("fuel history ring unreadable") && found.ended.consumers == .Rows(6)
+}
+test "a day's sum may leave the numbers of the game on its way, and not at its end" {
+    for (place, first, second) in [(0x08u64, std.i64.MAX, std.i64.MAX), (0x10, std.i64.MIN, std.i64.MIN), (0x48, std.i64.MAX, std.i64.MAX)] {
+        let made = fuelled()
+        made.i64(0x8000 + 5 * 0x50 + place, first)
+        made.i64(0x8000 + 6 * 0x50 + place, second)
+        let found = read_fuelled(made)
+        assert found.ended.fuel == .Unavailable("fuel history ring sum exceeds i64") && found.ended.consumers == .Rows(6)
+    }
+    for (place, numbers, expected) in [(0x08u64, [std.i64.MAX, 1, -1], std.i64.MAX), (0x10, [std.i64.MIN, -1, 1], std.i64.MIN), (0x40, [std.i64.MAX, std.i64.MAX, - std.i64.MAX], std.i64.MAX)] {
+        let made = fuelled()
+        for hour in 0u64..24 { made.i64(0x7800 + hour * 0x50 + place, if hour < 3 { numbers[hour] } else { 0 }) }
+        let found = read_fuelled(made)
+        assert found.ended.fuel == .Rows(2)
+        let row = found.rows[0].clone()
+        assert (if place == 0x08 { row.ring_gain_raw } else if place == 0x10 { row.ring_consumed_raw } else { row.ring_received_raw[1] }) == expected
+    }
+    let made = fuelled()
+    for hour in 0u64..24 { made.i64(0x7800 + hour * 0x50 + 0x30, if hour % 2 == 0 { std.i64.MAX } else { - std.i64.MAX }) }
+    // What was asked for is not summed.
+    for hour in [5u64, 6] { made.i64(0x7800 + hour * 0x50 + 0x18, std.i64.MAX) }
+    let found = read_fuelled(made)
+    assert found.ended.fuel == .Rows(2) && found.rows[0].ring_other_raw == 0
+}
+test "a wrong status takes both with it" {
+    for (place, number, reason) in [
+        (engine.naval.made_country(1) + engine.country.Country.FUEL_STATUS.offset, 0u64, "fuel status pointer unreadable or null"), (FIRST_STATUS, 7, "fuel status vtable mismatch")
+        (FIRST_STATUS + STATUS_COUNTRY.offset, engine.naval.made_country(2), "fuel status country mismatch"), (SECOND_STATUS + STATUS_COUNTRY.offset, engine.naval.made_country(1), "fuel status country mismatch")
+    ] {
+        let made = fuelled()
+        made.u64(place, number)
+        let found = read_fuelled(made)
+        assert found.ended.fuel == .Unavailable(reason.clone()) && found.ended.consumers == .Unavailable(reason.clone())
+    }
+    for (last, reason) in [(0x7057u64, "fuel status quantities unreadable"), (0x70bf, "fuel status history ring header unreadable"), (0x70e7, "fuel status country pointer unreadable")] {
+        let made = fuelled()
+        made.forget(last, 1)
+        assert read_fuelled(made).ended.fuel == .Unavailable(reason.clone())
+    }
+}
+
+/// Two countries at the begin of their turn.
+priv fn turns() -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(3)
+    for slot in 1u32..3 {
+        let country = engine.naval.made_country(slot)
+        let status = status_of(slot)
+        made.u32(country + engine.country.Country.SURRENDER_TARGET.offset, slot + 9_000)
+        made.u64(country + engine.country.Country.FUEL_STATUS.offset, status)
+        made.object(status, 0xe8, CountryFuelStatus.VTABLE_RVA)
+        made.u64(status + STATUS_COUNTRY.offset, country)
+        made.i64(status + STATUS_GAIN.offset, -17)
+        made.i64(status + STATUS_GAIN_FROM_STATES.offset, 23)
+        made.i64(status + STATUS_COST.offset, -5)
+        made.i64(status + STATUS_PENDING_GAIN.offset, std.i64.MAX)
+        made.i32(status + STATUS_REMAINING_HOURS.offset, 7)
+        made.header(status + STATUS_CONSUMERS.offset, status + 0x100, 3)
+        made.zeros(status + 0x100, 3 * 0x18)
+    }
+    made
+}
+priv fn status_of(slot: u32) -> u64 { 0x8000 + slot.to_u64() * 0x1000 }
+priv fn begin(made: engine.naval.Made, slot: u32) -> FuelAwardsStarted fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { FuelAwards.start(status_of(slot))? }
+}
+priv fn end(made: engine.naval.Made, begun: FuelAwardsStarted, slot: u32) -> FuelAwardsSettled fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { FuelAwards.settle(begun, status_of(slot))? }
+}
+test "a turn's gain wraps as the game's does, and nothing gained is 0" {
+    let made = turns()
+    let received = [11i64, -23, 37]
+    for i in 0u64..3 { made.i64(status_of(1) + 0x100 + i * 0x18 + 0x10, received[i]) }
+    for (slot, gained) in [(1u32, 0i64), (2, 31)] {
+        let begun = begin(made, slot)?
+        assert begun.remaining_hours == 7 && begun.country == slot && begun.country_instance == slot + 9_000
+        made.i64(status_of(slot) + STATUS_PENDING_GAIN.offset, begun.pending_gain.wrapping_add(gained))
+        let settled = end(made, begun, slot)?
+        assert settled.own_gain == gained && settled.gains == [-17i64, 23, gained - 11, 5] && settled.received == (if slot == 1 { received } else { [0i64, 0, 0] })
+    }
+}
+test "a turn does not end when its country has another number or its status changed" {
+    let changed = "fuel award root or applied operands changed"
+    let made = turns()
+    let begun = begin(made, 1)?
+    let game = engine.naval.MADE_GAME
+    made.numbers(game + engine.world.GameState.COUNTRY_LINKS.offset, 0x2_0000, [0, 0, 2, 1])
+    made.u32(engine.naval.made_country(1) + engine.country.Country.ID.offset, 3)
+    let after = begin(made, 1)?
+    assert after.country == 3 && after.status == begun.status
+    let _ = end(made, after, 1)?
+    let other = begin(made, 2)?
+    assert engine.naval.why(try end(made, other, 1)) == changed
+    made.i64(status_of(1) + STATUS_GAIN.offset, 100)
+    assert engine.naval.why(try end(made, after, 1)) == changed
+    let _ = end(made, other, 2)?
+}
+test "the game shows an amount in its own steps" {
+    assert FuelAwards.quantity(100_000) == 0x8000 && FuelAwards.quantity(-100_000) == -0x8000 && FuelAwards.quantity(0) == 0 && FuelAwards.quantity(50_000) == 0x4000
+}
+
+priv const AWARDED: u64 = 0x1_0000
+priv const AWARDED_NUMBER: u64 = 0x1_0000_0034
+priv fn awarded() -> engine.naval.Made {
+    let made = turns()
+    made.object(AWARDED, 0x400, engine.army.Army.VTABLE_RVA)
+    made.u64(AWARDED + engine.army.Unit.HANDLE.offset, AWARDED_NUMBER)
+    made.u32(AWARDED + engine.army.Unit.ROSTER_OWNER.offset, 2)
+    made.u64(AWARDED + engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER.offset, 0x1_1000)
+    made.zeros(0x1_1000, 0x80)
+    let name = Vec.filled(8192, 0x41u8)
+    made.text_bytes(0x1_1000 + engine.army.NameGroupMember.CACHED_NAME.offset, 0x2_0000, name)
+    made.references([(AWARDED_NUMBER, AWARDED + 0x10)])
+    made
+}
+priv fn unit_award(made: engine.naval.Made, kind: u32) -> (FuelAwardsRecipient, Result<Vec<u8>, engine.memory.Refused>) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let registry = engine.equipment.HeaderResolver.new()
+        let (who, name) = FuelAwards.unit(AWARDED, kind, mut registry)?
+        let text: Result<Vec<u8>, engine.memory.Refused> = match name {
+            .Ok(at) => try at.bytes()
+            .Err(refusal) => .Err(refusal.clone())
+        }
+        (who, move text)
+    }
+}
+test "a division that gets fuel has a name of any length" {
+    let made = awarded()
+    let (who, name) = unit_award(made, 0)?
+    assert who == FuelAwardsRecipient { kind: 0, reference: AWARDED_NUMBER, owner: 2, host: 0 } && name? == Vec.filled(8192, 0x41u8)
+    assert engine.naval.why(try unit_award(made, 2)) == "fuel recipient unit class mismatch" && engine.naval.why(try unit_award(made, 1)) == "fuel recipient kind unsupported"
+    made.u8(0x2_0000 + 8192, 1)
+    let (who, name) = unit_award(made, 0)?
+    assert who.owner == 2 && name is .Err(_)
+    made.references([])
+    assert engine.naval.why(try unit_award(made, 0)) == "counter unit registry identity mismatch"
+}
+test "a base that gets fuel belongs to the country whose turn it is" {
+    let made = turns()
+    let base: u64 = 0x1_0000
+    let part: u64 = 0x1_1000
+    let handle = engine.naval.reference(1, engine.parts.AirBase.TYPE.to_u64())
+    made.object(base, engine.parts.AirBase.SIZE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(base + engine.parts.AirBase.HANDLE.offset, handle)
+    made.u64(base + engine.parts.AirBase.HOST_REFERENCE.offset, 77)
+    made.longs(base + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, 0x1_2000, [0, part])
+    made.object(part, engine.parts.CountryAirContainer.SIZE, engine.parts.CountryAirContainer.VTABLE_RVA)
+    made.u32(part + engine.parts.CountryAirContainer.COUNTRY.offset, 1)
+    made.references([(handle, base)])
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let registry = engine.equipment.HeaderResolver.new()
+        let expected = FuelAwardsRecipient { kind: 1, reference: handle, owner: 1, host: 77 }
+        assert FuelAwards.air(base, part, 1, .None, mut registry)? == expected
+        let held = engine.memory.Country { pointer: engine.naval.made_country(1), canonical_slot: 1, id: 1 }
+        assert FuelAwards.air(base, part, 1, .Some(held), mut registry)? == expected
+        assert engine.naval.why(try FuelAwards.air(base, part, 2, .Some(held), mut registry)) == "fuel air recipient consumes another country"
+    }
+    // Who looks for the base again after it is gone does not get the old answer.
+    provide { engine.memory.Memory.Recorded(engine.naval.Made.new().image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let registry = engine.equipment.HeaderResolver.new()
+        assert (try FuelAwards.air(base, part, 1, .None, mut registry)) is .Err(_)
+    }
+}
+
+test "a carrier's room comes from its formation, its deck or its modules" {
+    let made = engine.naval.Made.new()
+    let base = engine.naval.reference(1, engine.parts.AirBase.TYPE.to_u64())
+    let ship = engine.naval.reference(2, engine.ship.Ship.HANDLE_TYPE.to_u64())
+    made.zeros(0x1_0000, 0x80)
+    made.u64(0x1_0000 + engine.parts.AirWing.POOL.offset, 0x2_0000)
+    made.object(0x2_0000, engine.parts.AirWingPool.SIZE, engine.parts.AirWingPool.VTABLE_RVA)
+    made.u64(0x2_0000 + engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset, base)
+    made.u64(0x2_0000 + engine.parts.AirWingPool.DEFINITION.offset, 0x5_0000)
+    made.object(0x3_0000, engine.parts.AirBase.SIZE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(0x3_0000 + engine.parts.AirBase.HOST_REFERENCE.offset, ship)
+    made.i32(0x3_0000 + engine.parts.AirBase.CAPACITY.offset, -7)
+    made.object(0x4_0000, 0x810, engine.ship.Ship.VTABLE_RVA)
+    made.u64(0x4_0000 + 8, ship)
+    made.object(0x5_0000, 0x618, engine.army.SubUnitDefinition.VTABLE_RVA)
+    for kind in 0u64..4 { made.i32(0x5_0000 + DEFINITION_CAPACITIES.original + kind * 4, (kind.to_i32() + 1) * 32) }
+    made.header(0x4_0000 + 0x60, 0x6_0000, 1)
+    made.zeros(0x6_0000, 16)
+    made.u64(0x6_0000, 0x7_0000)
+    made.zeros(0x7_0000, 0xc8)
+    made.header(0x7_0000 + 0xb8, 0x8_0000, 1)
+    made.zeros(0x8_0000, 16)
+    made.u64(0x8_0008, 0x9_0000)
+    made.u8(0x9_0000 + 0x2d0, 1)
+    made.references([(base, 0x3_0000), (ship, 0x4_0000)])
+    let deck = 0x4_0000 + engine.ship.ShipAirCapacity.MODULE_PREDICATE.original
+    let wing: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: 0x1_0000 }
+    for (formation, known, deck_module, flags, expected) in [(0x80u8, 0u8, 0u8, 0u64, 128i32), (0, 1, 0, 0, 64), (0, 1, 1, 0, 96), (0, 0, 0, 0, 96), (0, 0, 0, 1u64 << 33, -7)] {
+        made.u8(0x4_0000 + engine.ship.Ship.FORMATION_FLAGS.original, formation)
+        made.u8(deck + 1, known)
+        made.u8(deck, deck_module)
+        made.u64(0x5_0000 + DEFINITION_AIR_FLAGS.original, flags)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+            let registry = engine.equipment.HeaderResolver.new()
+            assert wing_capacity(wing, mut registry)? == expected
+        }
+    }
+}
+
+priv fn asking() -> game.values.fuel_demand.AirInputs {
+    let input = game.values.fuel_demand.AirInputs.default()
+    input.reached = true
+    input.mission_selected = 1
+    input.active_count = 1
+    input.base_fuel = 100_000
+    input.air_weight = 100_000
+    input.mission_cost = 100_000
+    input
+}
+test "a wing asks by the planes that fly, wrapping and never less than nothing" {
+    let input = asking()
+    input.mission_first = 1
+    input.active_count = 7
+    input.planes = 999
+    input.period = 2
+    assert game.fuel.wing_rate(input, [])? == 700_000
+    input.active_count = -3
+    assert game.fuel.wing_rate(input, [])? == -300_000
+    input.mission_selected = 0
+    input.planes = 2
+    assert game.fuel.wing_rate(input, [])? == 200_000
+    input.country_modifier.effective = -200_000
+    assert game.fuel.wing_rate(input, [])? == 0
+    input.reached = false
+    assert game.fuel.wing_rate(input, [])? == 0
+    assert game.fuel.daily_required(std.i64.MAX) == -24 && game.fuel.daily_required(std.i64.MIN) == 0
+    assert game.fuel.capacity_gate(1, 0, 100_000) && !game.fuel.capacity_gate(1, 0, 100_001)
+}
+test "a wing asks by the weather of its region, hour by hour" {
+    let input = asking()
+    input.period = 1
+    input.area = .Some(7)
+    input.context_counts = [2; 24]
+    input.context_thresholds = [50_000; 24]
+    let weather = [game.fuel.Weather { slot: (i / 2).to_u8(), selector: 17, coefficients: [100_000, 0, 0], cell: [75_000, 0, 0], subtract: 0, scale: 100_000 } for i in 0u64..48]
+    assert game.fuel.wing_rate(input, weather)? == 100_000
+    input.period = 0
+    assert game.fuel.wing_rate(input, weather)? == 0
+    assert (try game.fuel.wing_rate(input, weather[..47])) is .Err(_)
+    let wrong = weather.clone()
+    wrong[0].slot = 1
+    assert (try game.fuel.wing_rate(input, wrong)) is .Err(_)
+    assert game.fuel.context_sums(input.context_counts, weather)? == [150_000i64; 24]
+    let wrapped = [game.fuel.Weather { slot: i.to_u8(), selector: 0, coefficients: [std.i64.MAX, 100_000, std.i64.MAX], cell: [2, 100_000, 100_000], subtract: -1, scale: 100_000 } for i in 0u64..24]
+    assert game.fuel.context_sums([1; 24], wrapped)? == [100_000i64; 24]
+    for count in [std.i32.MIN, -1, 0, 2] {
+        input.context_counts = [count; 24]
+        let samples = weather[..if count > 0 { weather.len() } else { 0 }]
+        let sums = game.fuel.context_sums(input.context_counts, samples)?
+        for (active, fuel, weight, cost) in [(7i32, 1i64, 100_000i64, 33_333i64), (-3, std.i64.MAX, std.i64.MIN, -1)] {
+            input.active_count = active
+            input.base_fuel = fuel
+            input.air_weight = weight
+            input.mission_cost = cost
+            for period in [0u8, 1] {
+                input.period = period
+                assert game.fuel.wing_rate(input, samples)? == game.fuel.wing_rate_with_context(input, .Some(sums))?
+            }
+        }
+    }
+}
+
+priv const RAIDER: u64 = 0x10_0000
+priv const ESCORT: u64 = 0x11_0000
+priv const FAMOUS: u64 = 0x12_0000
+priv const COAST: u64 = 0x13_0000
+priv const COAST_LIST: u64 = 0x13_1000
+priv const SKY: u64 = 0x14_0000
+priv const LIGHT_GRID: u64 = 0x15_0000
+priv const FAMOUS_NAME: u64 = engine.naval.reference(1, 52)
+priv const ESCORT_NAME: u64 = engine.naval.reference(2, 69)
+/// A wing that attacks by day over a coast of three provinces, for country 2. Its ace is of country 1 and leads another
+/// wing. The fields that 1.20.2 moved lie `shift` bytes further on.
+priv fn attacking(shift: u64) -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(3)
+    made.definitions([FUEL_FACTOR, ACE_FACTOR])
+    for (at, kind) in [(RAIDER, engine.parts.AirWing.VTABLE_RVA), (ESCORT, engine.parts.AirWing.VTABLE_RVA)] { made.object(at, 0xa20, kind) }
+    made.u32(RAIDER + WING_SELECTED_MISSION.offset, 1u32 << 5)
+    made.i32(RAIDER + WING_ACTIVE_COUNT.offset, 40)
+    made.i64(RAIDER + engine.parts.AirWing.BASE_FUEL.original + shift, 3_000)
+    made.i32(RAIDER + engine.parts.AirWing.COUNTRY_OVERRIDE.original + shift, 2)
+    made.u64(RAIDER + engine.parts.AirWing.ACE_REFERENCE.offset, FAMOUS_NAME)
+    made.u64(RAIDER + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset, COAST)
+    made.i32(ESCORT + engine.parts.AirWing.PLANE_COUNT.offset, 55)
+    made.object(FAMOUS, 0x180, engine.parts.Ace.VTABLE_RVA)
+    made.u8(FAMOUS + engine.parts.Ace.ALIVE.offset, 1)
+    made.u64(FAMOUS + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, ESCORT_NAME)
+    made.u64(FAMOUS + engine.parts.Ace.OWNER_COUNTRY.offset, engine.naval.made_country(1))
+    made.references([(FAMOUS_NAME, FAMOUS), (ESCORT_NAME, ESCORT + engine.parts.AirWing.SECONDARY.offset)])
+    made.modifiers(FAMOUS + engine.parts.Ace.MODIFIERS.offset, 0x16_0000, [(FUEL_FACTOR, -30_000), (ACE_FACTOR, 7)])
+    made.modifiers(engine.naval.made_country(1) + COUNTRY_MODIFIERS, 0x16_1000, [(FUEL_FACTOR, 5), (ACE_FACTOR, 25_000)])
+    made.modifiers(engine.naval.made_country(2) + COUNTRY_MODIFIERS, 0x16_2000, [(FUEL_FACTOR, -10_000), (ACE_FACTOR, 6)])
+    for i in 0u64..18 { made.u64(0x16_3000 + i * 8, i * 14_000) }
+    for (place, value) in [
+        (engine.parts.AirFuelDefines.MISSION_COSTS_RVA, 0x16_3000u64), (engine.parts.AirFuelDefines.AIR_WEIGHT_RVA, 110_000), (engine.parts.AirFuelDefines.ACE_COUNT_RVA, 2)
+        (engine.parts.AirFuelDefines.ACE_CAP_RVA, 90_000), (engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA, 300_000), (engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA, 200_000)
+        (engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA, 65_000)
+    ] { made.global(place, value) }
+    made.object(COAST, 0x200, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u32(COAST + engine.world.StrategicRegion.ID.offset, 7)
+    made.longs(COAST + engine.world.StrategicRegion.PROVINCES.offset, COAST_LIST, [0x17_0000, 0x17_1000, 0x17_2000])
+    made.u64(engine.naval.MADE_GAME + engine.world.GameState.WEATHER_MANAGER.offset, SKY)
+    made.object(SKY, 0x400, engine.world.WeatherManager.VTABLE_RVA)
+    made.u64(SKY + WEATHER_GRID.offset, LIGHT_GRID)
+    for i in 0u64..3 { made.i64(SKY + DAYLIGHT.offset + i * 8, [30_000i64, 50_000, 70_000][i]) }
+    // One province in half light, one in the dark, one in the sun.
+    for (i, number) in [(0u64, 4u32), (1, 2), (2, 9)] {
+        made.object(0x17_0000 + i * 0x1000, 0x100, engine.world.Province.VTABLE_RVA)
+        made.u32(0x17_0000 + i * 0x1000 + engine.world.Province.ID.offset, number)
+        let row = LIGHT_GRID + number.to_u64() * GRID_ROW.to_u64()
+        for hour in 0u64..24 {
+            let cell = [[100_000 + hour.to_i64() * 1_000, 200_000, 300_000], [0i64, 0, 0], [900_000i64, 900_000, 900_000]][i]
+            for axis in 0u64..3 { made.i64(row + hour * 24 + axis * 8, cell[axis]) }
+        }
+    }
+    made
+}
+priv struct Asked { inputs: Result<game.values.fuel_demand.AirInputs, engine.memory.Refused>, contexts: Vec<FuelDemandContext>, context: Option<u64> }
+priv fn asked_by(made: engine.naval.Made, is_postern: bool) -> Asked fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern, ..engine.naval.made_program() }), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(engine.naval.MADE_GAME)?
+        let registry = engine.equipment.HeaderResolver.new()
+        let out = FuelDemandCountries {}
+        let context: Option<u64> = .None
+        let inputs = try read_inputs(engine.naval.MADE_GAME, countries, engine.memory.Object { address: RAIDER }, mut registry, mut out, mut context)
+        Asked { inputs: move inputs, contexts: out.contexts.clone(), context }
+    }
+}
+priv fn factor(raw: i64) -> game.values.fuel_demand.RequestedOperand { game.values.fuel_demand.RequestedOperand { raw: .Some(raw), present: true, effective: raw } }
+test "a wing asks with its ace, both countries' modifiers and the light over its region" {
+    let expected = game.values.fuel_demand.AirInputs.default()
+    expected.reached = true
+    expected.mission_first = 32
+    expected.mission_selected = 32
+    expected.active_count = 40
+    expected.mission_cost = 70_000
+    expected.base_fuel = 3_000
+    expected.country_modifier = factor(-10_000)
+    expected.ace = FAMOUS_NAME
+    expected.ace_alive = 1
+    expected.ace_assigned_wing = ESCORT_NAME
+    expected.ace_assigned_planes = .Some(55)
+    expected.ace_count = 2
+    expected.ace_cap = 90_000
+    expected.ace_modifier = factor(-30_000)
+    expected.ace_country_modifier = factor(25_000)
+    expected.air_weight = 110_000
+    expected.area = .Some(7)
+    expected.context_counts = [3; 24]
+    expected.context_thresholds = [65_000; 24]
+    for is_postern in [false, true] {
+        let asked = asked_by(attacking(if is_postern { 8 } else { 0 }), is_postern)?
+        assert asked.inputs? == expected
+        // Half light is 0.3 x 1.0 + 0.7 x 3.0 + 0.5 x 2.0 = 3.4, less 3.0, twice.
+        let sums: [i64; 24] = [0; 24]
+        for hour in 0u64..24 { sums[hour] = 80_000 + hour.to_i64() * 600 + 100_000 }
+        assert asked.context == .Some(0) && asked.contexts == [FuelDemandContext { area: 7, pointer: COAST, sums, counts: [3; 24], thresholds: [65_000; 24] }]
+    }
+}
+test "a dead ace changes nothing, and one without planes has no share" {
+    let made = attacking(0)
+    made.i32(ESCORT + engine.parts.AirWing.PLANE_COUNT.offset, 0)
+    let idle = asked_by(made, false)?.inputs?
+    assert idle.ace_assigned_planes == .Some(0) && idle.ace_count == 0 && idle.ace_cap == 0 && idle.ace_country_modifier == factor(25_000)
+    made.u64(FAMOUS + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, engine.naval.reference(9, 69))
+    assert asked_by(made, false)?.inputs?.ace_assigned_planes == .None
+    made.u8(FAMOUS + engine.parts.Ace.ALIVE.offset, 0)
+    let dead = asked_by(made, false)?.inputs?
+    assert dead.ace == FAMOUS_NAME && dead.ace_alive == 0 && dead.ace_assigned_wing == 0 && !dead.ace_modifier.present && !dead.ace_country_modifier.present
+    made.u8(RAIDER + WING_PERIOD.offset, ANY_TIME)
+    let always = asked_by(made, false)?
+    assert always.context.is_none() && always.contexts.len() == 0 && always.inputs?.context_counts == [0; 24]
+}
+test "a region whose provinces cannot all be read has no light at all" {
+    let made = attacking(0)
+    made.forget(COAST_LIST + 16, 8)
+    let asked = asked_by(made, false)?
+    let why = "fuel demand array element unreadable"
+    assert engine.naval.why(asked.inputs) == why
+    assert asked.contexts == [FuelDemandContext { area: 7, pointer: COAST, counts: [3; 24], reason: .Some(why.clone()) }]
+}
+
+priv const FIELD: u64 = 0x18_0000
+priv const FIELD_NAME: u64 = engine.naval.reference(3, 65)
+priv const RAIDER_NAME: u64 = engine.naval.reference(4, 69)
+/// The same wing with the base and the country's planes that it belongs to, so that the walk over the countries finds it.
+priv fn based() -> engine.naval.Made {
+    let made = attacking(0)
+    let country = engine.naval.made_country(2)
+    for slot in [1u32, 2] { made.zeros(engine.naval.made_country(slot) + engine.country.Country.DIVISIONS.offset, 16) }
+    made.u32(country + engine.country.Country.SURRENDER_TARGET.offset, 31)
+    made.u64(engine.naval.MADE_GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, FIELD + 0x1000)
+    made.object(FIELD + 0x1000, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(FIELD + 0x1000 + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, FIELD + 0x1200, [0, 0, FIELD + 0x2000])
+    made.object(FIELD + 0x2000, 0x200, engine.world.StrategicAir.VTABLE_RVA)
+    made.u32(FIELD + 0x2000 + engine.world.StrategicAir.COUNTRY.offset, 2)
+    made.longs(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES, FIELD + 0x2200, [FIELD, 0])
+    made.object(FIELD, engine.parts.AirBase.SIZE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(FIELD + engine.parts.AirBase.HANDLE.offset, FIELD_NAME)
+    made.longs(FIELD + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, FIELD + 0x100, [0, 0, FIELD + 0x3000])
+    made.object(FIELD + 0x3000, engine.parts.CountryAirContainer.SIZE, engine.parts.CountryAirContainer.VTABLE_RVA)
+    made.u32(FIELD + 0x3000 + engine.parts.CountryAirContainer.COUNTRY.offset, 2)
+    made.i64(FIELD + 0x3000 + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 90_000)
+    made.longs(FIELD + 0x3000 + engine.parts.CountryAirContainer.POOLS.offset, FIELD + 0x3200, [FIELD + 0x4000])
+    made.object(FIELD + 0x4000, engine.parts.AirWingPool.SIZE, engine.parts.AirWingPool.VTABLE_RVA)
+    made.longs(FIELD + 0x4000 + engine.parts.AirWingPool.WINGS.offset, FIELD + 0x4200, [RAIDER])
+    made.u64(RAIDER + engine.parts.AirWing.REFERENCE_TYPE.offset, RAIDER_NAME)
+    made.text(RAIDER + engine.parts.AirWing.NAME.original, 0, "Raiders")
+    made.references([(FAMOUS_NAME, FAMOUS), (ESCORT_NAME, ESCORT + engine.parts.AirWing.SECONDARY.offset), (FIELD_NAME, FIELD), (RAIDER_NAME, RAIDER + engine.parts.AirWing.SECONDARY.offset)])
+    made
+}
+priv fn captured(made: engine.naval.Made) -> FuelDemandCountries fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { FuelDemandCountries.capture(engine.naval.MADE_GAME, [2, 1])? }
+}
+test "a country's wings are found at its bases, and a base that is none costs only itself" {
+    let found = captured(based())?
+    assert found.countries.len() == 2 && found.countries[0].country == 2 && found.countries[0].instance == .Some(31) && found.countries[0].air_reason.is_none() && found.countries[0].sites == engine.memory.Span { start: 0, length: 2 }
+    assert found.countries[1].country == 1 && found.countries[1].air_reason == .Some("fuel demand graph vtable mismatch")
+    assert found.sites[0] == FuelDemandSite { list: 1, ordinal: 0, base: FIELD_NAME, container_owner: .Some(2), capacity: .Some(90_000), demilitarized: .Some(0), wings: engine.memory.Span { start: 0, length: 1 }, reason: .None }
+    assert found.sites[1].reason == .Some("fuel demand object identity mismatch") && found.sites[1].wings == engine.memory.Span { start: 1, length: 0 }
+    assert found.wings.len() == 1 && found.wings[0].reference == RAIDER_NAME && found.wings[0].owner == .Ok((2, 2)) && found.wings[0].context == .Some(0) && found.names == std.bytes.of_str("Raiders")
+}
+test "a list of bases that ends before its count is told, and not filled up" {
+    let made = based()
+    made.u32(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES + 8, 0x7fff_ffff)
+    made.u32(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES + 12, 0x7fff_ffff)
+    let found = captured(made)?
+    assert found.countries[0].air_reason == .Some("fuel demand air bases end before their count") && found.sites.len() == 2 * engine.memory.PAGE && found.wings.len() == 1
+}
+test "no list of what burns fuel is trusted with memory" {
+    assert based().tear { made => let _ = try captured(made) } > 8
+    assert fuelled().tear { made => let _ = read_fuelled(made) } > 3
+    assert turns().tear { made =>
+        let begun = try begin(made, 1)
+        if begun is .Ok(own) { let _ = try end(made, own, 1) }
+    } > 1
+    assert awarded().tear { made => let _ = try unit_award(made, 0) } > 1
+}

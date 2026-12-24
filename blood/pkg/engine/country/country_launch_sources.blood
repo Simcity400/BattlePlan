@@ -4,10 +4,6 @@ namespace engine.country
 @derive(Copy)
 pub struct CountryLaunchSources {}
 
-/// Nothing uses this any more. It goes when `NavyInputs.capture_launch` no longer names it.
-@derive(Copy)
-pub struct CountryLaunchSourcesOccurrence {}
-
 @derive(Copy, Eq)
 pub struct LaunchNavalBase { pub base_province: u32, pub country: u32 }
 
