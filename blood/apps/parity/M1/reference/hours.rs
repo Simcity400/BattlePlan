@@ -120,14 +120,15 @@ fn known(out: &mut Out, at: &str, frame: &DecodedFrame, index: &CountryIndex, co
     let raws: Vec<u32> = index.links().keys().copied().collect();
     let names: BTreeMap<u64, String> = frame.complete::<tables::DivisionTemplates>().map(|rows| rows.iter().map(|row| (row.template, String::from_utf8_lossy(&row.name).into_owned())).collect()).unwrap_or_default();
     let turn = frame.hour.unsigned_abs() as usize;
-    for (viewer, target) in (0..14).map(|at| (raws[(turn + at * 5) % raws.len()], raws[(turn / 5 + at) % raws.len()])).chain([(0, raws[1]), (raws[1], 0), (raws[0], raws[0])]) { for fog in [true, false] {
+    let guessed = template_reveal::Defines { army_maximum: content.templates.army_maximum, basic: -1, standard: 100_001, count: [-1, 150_000, 50_000] };
+    for defines in [&content.templates, &guessed] { for (viewer, target) in (0..14).map(|at| (raws[(turn + at * 5) % raws.len()], raws[(turn / 5 + at) % raws.len()])).chain([(0, raws[1]), (raws[1], 0), (raws[0], raws[0])]) { for fog in [true, false] {
         let name = |id: u64| names.get(&id).cloned().ok_or_else(|| format!("template {id} has no name"));
         lines.push(format!("{viewer} {target} {fog}"));
-        match template_reveal::entries(frame, index.links(), viewer, target, fog, &content.templates, &name) {
+        match template_reveal::entries(frame, index.links(), viewer, target, fog, defines, &name) {
             Ok(entries) => for own in entries { lines.push(format!("{} {} {} {} {}", own.source_template, own.template, own.count[0], own.count[1], own.count_known)) },
             Err(why) => lines.push(format!("!{why}")),
         }
-    } }
+    } } }
     out.lines(&format!("{at} templates"), &lines);
 }
 
@@ -199,8 +200,30 @@ pub fn hours(out: &mut Out, game: &str, user: &str, cache: &str, recording: &str
         known(out, &at, &frame, &index, &content);
         movement_told(out, &at, &frame, &content);
         resources(out, &at, &frame, &content);
+        let mut frame = frame;
+        made_up(&mut frame);
+        panel(out, &format!("{at} made-up"), &frame, &index, &content);
     }
     Ok(())
+}
+fn change<T: replay_data::rows::TableSchema>(frame: &mut DecodedFrame, table: impl FnOnce(Vec<T::Row>) -> replay_data::rows::TableRows, edit: impl Fn(&mut T::Row)) where T::Row: Clone {
+    let Ok(rows) = frame.complete::<T>() else { return };
+    let mut rows = rows.to_vec();
+    rows.iter_mut().for_each(edit);
+    frame.tables[T::ID.index()] = replay_frame::frame::TableView::Complete(table(rows)).into();
+}
+fn made_up(frame: &mut DecodedFrame) {
+    use engine_executable::modifier_keys as keys;
+    use replay_data::rows::{Recorded::Value, TableRows};
+    change::<tables::Countries>(frame, TableRows::Countries, |row| row.border_land_doctrine_level = Value(Some((row.canonical_slot % 5) as i32 - 1)));
+    change::<tables::StateFlags>(frame, TableRows::StateFlags, |row| row.border_conflict_active = Value(u8::from(row.state % 3 == 0)));
+    change::<tables::DivisionStatus>(frame, TableRows::DivisionStatus, |row| row.border_combat_stats = Value(Some([(row.division % 7) as i64 * 100_000, (row.division % 11) as i64 * 30_000, 70_000])));
+    change::<tables::DivisionPanelSources>(frame, TableRows::DivisionPanelSources, |row| if row.kind == 4 && let Some(node) = &mut row.node {
+        let mut all = [keys::ATTRITION, keys::ATTRITION_FOR_CONTROLLER, keys::ENEMY_ATTRITION];
+        all.sort();
+        let mut value = node.values.first().cloned();
+        if let Some(value) = &mut value { node.values = all.iter().map(|&key| { value.key = key; value.raw = i64::from(key) * 1000 + (row.owner % 977) as i64; value.clone() }).collect::<Vec<_>>().into() }
+    });
 }
 fn movement_told(out: &mut Out, at: &str, frame: &DecodedFrame, content: &Content) { movement(out, at, frame, content) }
 

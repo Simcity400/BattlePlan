@@ -46,6 +46,10 @@ fn texts(out: &mut Out, layers: &ResolvedLayers, land: &MapData, english: &Local
         lines.push(told(tooltip_text::country_description(english, Ok("ENG"), key)));
         lines.push(told(tooltip_text::wing_short_name(english, "USA", key)));
     }
+    for text in ["\u{13}abc x", "\u{13}ab x", "\u{13}a x", "\u{13}abcd x", "\u{13}abc|4 x", "@GER x", "\u{a7}Yyellow\u{a7}!", "\u{14}x", "\u{1a}icon x"] {
+        lines.push(told(tooltip_text::displayable(&Icons, text.into())));
+        lines.push(told(tooltip_text::displayable_flags(&Icons, text.into())));
+    }
     for key in ["fascism", "democratic", "communism_ADJ", "fighter", "cas", "tac_bomber", "neutrality_DEF"] { for tag in ["GER", "SOV", "XXX"] {
         lines.push(told(tooltip_text::country_localised(english, Ok(tag), key))); lines.push(told(tooltip_text::country_description(english, Ok(tag), key))); lines.push(told(tooltip_text::wing_short_name(english, tag, key)));
     } }
@@ -97,6 +101,7 @@ fn sheet(out: &mut Out, layers: &ResolvedLayers, decode: content_reader_image::n
         lines.push(format!("{} {} {}", icon.sprite, icon.frame, maybe(atlas.cell(&icon))));
         lines.push(format!("{} {} {}", counter_custom_icon(custom, (custom % 2) as u8, nato), maybe(custom_icon_index(custom)), no_intel_icon(nato).frame));
     } } }
+    for (name, _) in atlas.entries().map(|(key, _)| key) { for frame in [0, 1, 2, 9] { lines.push(format!("{name} {frame} {}", maybe(atlas.cell(&TypeIcon { sprite: name.clone(), frame })))) } }
     for name in ["GFX_div_templ_12_small", "GFX_div_templ_012_small", "GFX_div_templ__small", "GFX_div_templ_32768_small", "GFX_div_templ_32767_small", "GFX_unit_x_icon_medium_white", "x"] { lines.push(format!("{name} {} {}", TypeAtlas::wanted(name), atlas.declares(name))) }
     lines.extend(warnings);
     out.lines("counter pictures", &lines);

@@ -122,6 +122,9 @@ priv fn hover_texts(english: content.texts.localisation.Localisation, mut out: O
             lines.push(answer(try map.base.wing_short_name(english, "USA", key)))
         }
     }
+    for text in ["\u{13}abc x", "\u{13}ab x", "\u{13}a x", "\u{13}abcd x", "\u{13}abc|4 x", "@GER x", "\u{a7}Yyellow\u{a7}!", "\u{14}x", "\u{1a}icon x"] {
+        for flags in [false, true] { lines.push(match (try map.base.check_text(text, flags, { name => icon_of(name) })) { .Ok(_) => text.clone(), .Err(refused) => "!${refused.why}" }) }
+    }
     for key in ["fascism", "democratic", "communism_ADJ", "fighter", "cas", "tac_bomber", "neutrality_DEF"] {
         for tag in ["GER", "SOV", "XXX"] {
             lines.push(answer(try map.base.country_localised(english, .Ok(tag.clone()), key)))
@@ -191,6 +194,10 @@ priv fn sheet(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken
                 lines.push("${map.base.counter_custom_icon(custom, (custom % 2).to_u8(), nato)} ${maybe(map.base.custom_icon_index(custom))} ${map.base.no_intel_icon(nato).frame}")
             }
         }
+    }
+    for name in sprites.names() {
+        let .Some(own) = atlas.sheet(name) else { continue }
+        for _ in 0..own.frames { for frame in [0u32, 1, 2, 9] { lines.push("$name $frame ${maybe(atlas.cell(map.base.TypeIcon { sprite: name.clone(), frame }))}") } }
     }
     for name in ["GFX_div_templ_12_small", "GFX_div_templ_012_small", "GFX_div_templ__small", "GFX_div_templ_32768_small", "GFX_div_templ_32767_small", "GFX_unit_x_icon_medium_white", "x"] { lines.push("$name ${map.base.is_counter_picture(name)} ${atlas.declares(name)}") }
     for warning in read.warnings { lines.push(warning.clone()) }

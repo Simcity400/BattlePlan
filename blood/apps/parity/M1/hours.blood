@@ -200,6 +200,39 @@ priv fn panel(at: str, frame: record.derive.Frame, index: map.base.sight.Country
     out.lines("$at panel", lines)
 }
 
+/// Changes some tables of the hour into numbers that no recording here holds, the same on both sides.
+priv fn make_up(mut frame: record.derive.Frame) fails { record.Invalid } {
+    if frame.is_complete(.Countries) {
+        let rows: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+        for at in 0..rows.len() { rows[at].border_land_doctrine_level = .Value(.Some((rows[at].canonical_slot % 5).to_i32() - 1)) }
+        frame.put(record.derive.Held.of_rows(rows, .Complete, .None)?)
+    }
+    if frame.is_complete(.StateFlags) {
+        let rows: Vec<record.tables.domains.politics.StateFlagRow> = frame.complete()?
+        for at in 0..rows.len() { rows[at].border_conflict_active = .Value(if rows[at].state % 3 == 0 { 1 } else { 0 }) }
+        frame.put(record.derive.Held.of_rows(rows, .Complete, .None)?)
+    }
+    if frame.is_complete(.DivisionStatus) {
+        let rows: Vec<record.tables.domains.land.DivisionStatusRow> = frame.complete()?
+        for at in 0..rows.len() { rows[at].border_combat_stats = .Value(.Some([(rows[at].division % 7).to_i64() * 100_000, (rows[at].division % 11).to_i64() * 30_000, 70_000])) }
+        frame.put(record.derive.Held.of_rows(rows, .Complete, .None)?)
+    }
+    if frame.is_complete(.DivisionPanelSources) {
+        let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = frame.complete()?
+        let keys = [game.values.modifier_keys.ATTRITION, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER, game.values.modifier_keys.ENEMY_ATTRITION].to_vec()
+        keys.sort()
+        for at in 0..rows.len() {
+            if rows[at].kind != 4 { continue }
+            let held = rows[at].node.clone()
+            let .Some(node) = held else { continue }
+            if node.values.is_empty() { continue }
+            let owner = rows[at].owner
+            rows[at].node = .Some(game.values.modifier_breakdown.SourceNode { children: node.children, name: node.name.clone(), values: [game.values.modifier_breakdown.SourceValue { key, raw: key.to_i64() * 1000 + (owner % 977).to_i64(), ..node.values[0].clone() } for key in keys] })
+        }
+        frame.put(record.derive.Held.of_rows(rows, .Complete, .None)?)
+    }
+}
+
 priv fn known(at: str, frame: record.derive.Frame, index: map.base.sight.CountryIndex, own: HourContent, mut out: Out) {
     let lines: Vec<str> = []
     let raws = raws_of(index.links)
@@ -211,15 +244,16 @@ priv fn known(at: str, frame: record.derive.Frame, index: map.base.sight.Country
     pairs.push((0, raws[1]))
     pairs.push((raws[1], 0))
     pairs.push((raws[0], raws[0]))
-    for (viewer, target) in pairs {
+    let guessed = map.base.sight.TemplateDefines { army_maximum: own.templates.army_maximum, basic: -1, standard: 100_001, count: [-1, 150_000, 50_000] }
+    for defines in [own.templates, guessed] { for (viewer, target) in pairs {
         for fog in [true, false] {
             lines.push("$viewer $target $fog")
-            match (try map.base.sight.known_templates(frame, index.links, viewer, target, fog, own.templates, { id => if names.get_cloned(id) is .Some(name) { .Ok(name) } else { .Err("template $id has no name") } })) {
+            match (try map.base.sight.known_templates(frame, index.links, viewer, target, fog, defines, { id => if names.get_cloned(id) is .Some(name) { .Ok(name) } else { .Err("template $id has no name") } })) {
                 .Ok(entries) => for held in entries { lines.push("${held.source} ${held.template} ${held.count[0]} ${held.count[1]} ${held.count_known}") }
                 .Err(refused) => lines.push(told_of(refused))
             }
         }
-    }
+    } }
     out.lines("$at templates", lines)
 }
 
@@ -352,6 +386,8 @@ fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: st
                 known(at, frame, index, own, mut out)
                 movement(at, frame, own, mut out)
                 resources(at, frame, own, mut out)
+                make_up(mut frame) catch { record.Invalid { why } => fail Broken { why } }
+                panel("$at made-up", frame, index, own, mut out)
             }
         }
     }
