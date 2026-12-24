@@ -64,6 +64,8 @@ pub struct Flotilla {
     pub moving: bool
     is_port: bool
     logical: Option<u32>
+    /// At sea the frame of the sign of the ruling party, for a country that fights a civil war.
+    ideology: Result<Option<i32>, str>
     /// The side by which the sign of its kind is coloured, and the one whose plate it has.
     kind_side: Option<map.layers.counters.Side>
     plate: Option<map.base.sight.Allegiance>
@@ -86,14 +88,16 @@ pub struct Flotilla {
     /// For the card of a port: the number of the country that leads the first of them, and what is wrong with their orders.
     country: u32
     orders: map.gui.sprites.PortOrders
+    /// The air bases on board of its ships, in their order: whose wings the mode of strategic air shows on it.
+    decks: Vec<u64>
 }
 
-priv fn Flotilla.empty() -> Flotilla {
+fn Flotilla.empty() -> Flotilla {
     Flotilla {
-        members: [], source: 0, owner: 0, tint: .None, flag_owner: .None, coarse: false, ships: .None, hidden: false, seen: false, moving: false, is_port: false, logical: .None, kind_side: .None, plate: .None, is_told: false, capitals: .None
+        members: [], source: 0, owner: 0, tint: .None, flag_owner: .None, coarse: false, ships: .None, hidden: false, seen: false, moving: false, is_port: false, logical: .None, ideology: .Ok(.None), kind_side: .None, plate: .None, is_told: false, capitals: .None
         hull: .Unrecorded, signs: 0, port_icons: map.reads.counters.PortIcons { icons: [], may_have_none: false }, bars: .Hidden, supply: .Unavailable
         status: map.reads.counters.NavalStatus { no_orders: .None, invalid_orders: .None, pride: .None, active: .None }, mission: .None, mark: .None, byte: 0, all_ships: .None, country: 0
-        orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }
+        orders: map.gui.sprites.PortOrders { hold_fire: .None, idle: .None, no_regions: .None, pride: .None }, decks: []
     }
 }
 
@@ -146,6 +150,11 @@ priv fn Flotillas.put(mut all: Flotillas, forces: SeaForces, list: [SeaForce], t
     let equipment: Option<view content.names.equipment.Database> = .Some(world.basis().names.equipment)
     all.held[number].hull = if forces.ships_are_told { map.reads.counters.hull_icon(forces.models, all.room.hulls, equipment, mut all.room.best) } else { .Unrecorded }
     if port { all.held[number].flag_owner = port_flag(list, terms, members, forces.ships_are_whole, mut all.room.totals) }
+    all.held[number].decks.clear()
+    if forces.ships_are_told { for hull in all.room.hulls {
+        let model: view record.tables.domains.presentation.ShipModelRow = forces.models[hull.model.to_u64()]
+        if model.counter is .Some(counter) && counter.carrier_air_base != 0 { all.held[number].decks.push(counter.carrier_air_base) }
+    } }
     number.to_u32()
 }
 
@@ -204,6 +213,7 @@ priv fn Flotilla.fill(mut out: Flotilla, forces: SeaForces, list: [SeaForce], te
     out.source = first.id
     out.owner = first.owner
     out.logical = first.logical
+    out.ideology = if port { .Ok(.None) } else { forces.signs.of(first.logical) }
     out.is_port = port
     out.coarse = coarse && !port
     out.ships = ships

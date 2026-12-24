@@ -67,8 +67,12 @@ pub enum SiteTarget {
     Radar(u32)
     NavalBase(u32)
     AirBase { province: u32, kind: map.base.SiteKind }
+    /// It only tells what it is (`GUN_EMPLACEMENT_BUILDING`).
+    GunEmplacement(u32)
     /// Some wings on a base or a carrier: `SeaHits.wings_of(hit)`.
     Wings { members: map.gui.files.Span, base: u64 }
+    /// A sign on such a counter, which has a card of its own and picks nothing.
+    WingSign { members: map.gui.files.Span, base: u64, sign: WingSign }
 }
 @derive(Copy, Eq)
 pub struct SiteHit { pub place: map.gui.sprites.Blocker, pub family: map.gui.sprites.IconFamily, pub target: SiteTarget }
@@ -128,7 +132,7 @@ fn SeaHits.clear(mut hits: SeaHits) {
 /// The wings behind a hit, none for one that is something else.
 pub fn SeaHits.wings_of(hits: SeaHits, hit: SiteHit) -> [u64] from { hits } {
     match hit.target {
-        .Wings { members, .. } => hits.wings[members.from.to_u64()..members.to.to_u64()]
+        .Wings { members, .. } | .WingSign { members, .. } => hits.wings[members.from.to_u64()..members.to.to_u64()]
         _ => hits.wings[0..0]
     }
 }

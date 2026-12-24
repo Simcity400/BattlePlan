@@ -1,0 +1,47 @@
+/// Which strategic regions the camera sees, for the icons of air missions and of missions at sea. The game goes by provinces: a region has its
+/// icons as long as one of its provinces is in view, wherever its middle lies.
+namespace map.counters.naval
+
+/// A region with a middle. `provinces` are places in `AreaPlaces.provinces`, by number.
+@derive(Copy)
+struct AreaPlace { area: u32, place: [f32; 3], bounds: [f32; 4], provinces: map.gui.files.Span }
+
+/// All regions of the map by number. Nothing of it changes with the hour: it is made once for a world.
+struct AreaPlaces { areas: Vec<AreaPlace>, provinces: Vec<u32>, made_of: Option<u64> }
+fn AreaPlaces.new() -> AreaPlaces { AreaPlaces { areas: [], provinces: [], made_of: .None } }
+
+fn AreaPlaces.follow(mut places: AreaPlaces, now: Picture, still: map.counters.base.Counters) {
+    if places.made_of == .Some(now.world.version()) { return }
+    places.made_of = .Some(now.world.version())
+    places.areas.clear()
+    places.provinces.clear()
+    let (areas, provinces): (Vec<u32>, Vec<u32>) = ([], [])
+    now.world.basis().regions.for_each { area, _ => areas.push(area) }
+    for area in areas {
+        let .Some(place) = still.region_place(area) else { continue }
+        provinces.clear()
+        let bounds: Option<[f32; 4]> = .None
+        for province in still.region_provinces(area) {
+            let .Some(own) = still.bounds_of(province) else { continue }
+            provinces.push(province)
+            bounds = .Some(if bounds is .Some(all) { [all[0].min(own[0]), all[1].min(own[1]), all[2].max(own[2]), all[3].max(own[3])] } else { own })
+        }
+        let .Some(whole) = bounds else { continue }
+        provinces.sort_by { a, b => a.cmp(b) }
+        let from_ = places.provinces.len()
+        for province in provinces { places.provinces.push(province) }
+        places.areas.push(AreaPlace { area, place, bounds: whole, provinces: map.gui.files.Span { from: from_.to_u32(), to: places.provinces.len().to_u32() } })
+    }
+}
+
+fn AreaPlaces.find(places: AreaPlaces, area: u32) -> Option<AreaPlace> {
+    let at = std.slice.partition_point(places.areas, { own => own.area < area })
+    if at < places.areas.len() && places.areas[at].area == area { .Some(places.areas[at]) } else { .None }
+}
+
+/// The first province of a region that the camera sees, by number. The box around all of them answers for most regions.
+fn AreaPlaces.first_seen(places: AreaPlaces, own: AreaPlace, now: Picture, still: map.counters.base.Counters) -> Option<u32> {
+    if !now.admission.admits(own.bounds) { return .None }
+    for at in own.provinces.from.to_u64()..own.provinces.to.to_u64() { if now.admits(still, places.provinces[at]) { return .Some(places.provinces[at]) } }
+    .None
+}

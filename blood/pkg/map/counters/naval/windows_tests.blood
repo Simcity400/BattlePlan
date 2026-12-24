@@ -1,0 +1,313 @@
+/// The rules of the windows that need neither a recording nor the game's files. The expected values are read off the Rust code.
+namespace map.counters.naval
+
+test "a window has another number for whatever it shows" {
+    assert stamped(FRESH, 1) != stamped(FRESH, 2) && stamped(stamped(FRESH, 1), 2) != stamped(stamped(FRESH, 2), 1)
+    assert stamped_text(FRESH, "a") != stamped_text(FRESH, "b") && stamped_text(FRESH, "") != FRESH
+    assert stamped_colour(FRESH, [1.0, 0.0, 0.0, 1.0]) != stamped_colour(FRESH, [0.0, 1.0, 0.0, 1.0])
+    assert told_bits(.None) == 0 && told_bits(.Some(false)) == 1 && told_bits(.Some(true)) == 2
+    assert slot_bits(.None) == 0 && slot_bits(.Some(0)) == 1
+}
+
+test "a text in a colour of the interface" {
+    let text = coloured("3/4", "R")
+    assert text.len() == 7 && text.ends_with("!") && text.contains("R3/4")
+}
+
+test "a counter is left out as long as one part of it is unknown" {
+    let gaps = Gaps.none()
+    assert gaps.reason() is .None
+    gaps.refuse(.Supply, "first")
+    gaps.refuse(.Bars, "second")
+    gaps.refuse(.Bars, "second")
+    assert gaps.parts.len() == 2 && gaps.reason() is .Some(why) && why == "second"
+    gaps.settle(.Bars)
+    assert gaps.reason() is .Some(left) && left == "second"
+    gaps.settle(.Supply)
+    assert gaps.reason() is .None
+}
+
+test "a window that is asked for at a pixel begins there" {
+    for point in [[0i32, 0], [17, -5], [-301, 88]] { for size in [[64i32, 40], [65, 41], [0, 0]] { assert map.gui.sprites.window_point(screen_of(point, size), size, CENTRED) == point } }
+}
+
+test "the clock of the windows never jumps" {
+    let last: Option<f32> = .None
+    assert tick_of(mut last, 5.0).dt == 0.0
+    assert (tick_of(mut last, 5.05).dt - 0.05f32).abs() < 0.0001f32
+    assert tick_of(mut last, 9.0).dt == 0.1f32 && tick_of(mut last, 2.0).dt == 0.0
+}
+
+test "the rectangle of a window in a holder is cut by it" {
+    let holder = map.gui.files.Holder { path: map.gui.files.Spot { window: 0, at: 0 }, child: .None, content: [0, 0], origin: [10.0, 20.0], scale: 2.0, logical: [0, 0], clip: .None, opacity: 1.0, before: 0, position: .None, within: map.gui.files.NOTHING }
+    assert held_bounds(holder, [3, 4], [5, 6], [100, 200]) == [116.0f32, 228.0, 10.0, 12.0]
+    let cut = map.gui.files.Holder { clip: .Some([0, 0, 20, 30]), ..holder }
+    assert held_bounds(cut, [3, 4], [5, 6], [100, 200]) == [116.0f32, 228.0, 4.0, 2.0]
+    // What lies outside of it has no size.
+    let out = held_bounds(cut, [50, 50], [5, 6], [100, 200])
+    assert out[2] == 0.0 && out[3] == 0.0
+    assert holder_stamp(holder, [3, 4]) != holder_stamp(cut, [3, 4]) && holder_stamp(holder, [3, 4]) != holder_stamp(holder, [4, 3])
+}
+
+priv fn count_of(open: bool, planes: i64) -> SiteCount { SiteCount { planes, capacity: 100, open, stationed: .None, occupied: .None, foreign: .None } }
+test "the picture of an air base" {
+    let ours = count_of(true, 5)
+    // Whose planes stand on our own base is asked, not whether any do.
+    assert air_base_frame(ours, false, .None) == 0
+    ours.stationed = .Some(true)
+    assert air_base_frame(ours, false, .None) == 1 && air_base_frame(ours, true, .None) == 6
+    ours.foreign = .Some(true)
+    assert air_base_frame(ours, false, .None) == 4 && air_base_frame(ours, true, .None) == 6
+    let theirs = count_of(false, 5)
+    theirs.foreign = .Some(true)
+    assert air_base_frame(theirs, true, .None) == 1 && air_base_frame(theirs, false, .Some(false)) == 0
+    theirs.occupied = .Some(false)
+    assert air_base_frame(theirs, false, .Some(true)) == 0 && air_base_frame(theirs, false, .None) == 1
+}
+
+test "the picture of a launch site" {
+    let site = count_of(false, 3)
+    assert site_frame(site) == 3
+    site.open = true
+    assert site_frame(site) == 2
+    site.occupied = .Some(false)
+    assert site_frame(site) == 1
+}
+
+priv fn wing_of(planes: i32) -> WingLook {
+    WingLook {
+        planes, picture: 3, archetype: .Some(7), group: 0, group_colour: .NotRecorded, country: .Some(1), capacity: .Some(100), action: .Some(4), lacks_mission: .Some(false), lacks_area: .Some(false), is_training: false, stops_training: .Some(false)
+        is_covered: .Some(true)
+    }
+}
+test "what several wings show together" {
+    let (one, other) = (wing_of(10), wing_of(10))
+    let same = summary_of(0, [one, other], [])
+    assert same.action == .Some(4) && same.capacity == .Some(200) && same.gaps.is_empty() && same.markers == [.Some(false), .Some(false), .Some(false), .Some(false)]
+    other.action = .Some(2)
+    other.lacks_mission = .Some(true)
+    let mixed = summary_of(0, [one, other], [])
+    assert mixed.action == .Some(1) && mixed.markers[0] == .Some(true) && mixed.markers[1] == .Some(false)
+    // A wing that flies for a group shows whether it has cover instead.
+    let attached = summary_of(7, [one, other], [])
+    assert attached.markers[0] == .Some(false) && attached.markers[1] == .Some(false)
+    other.action = .None
+    other.capacity = .None
+    let unknown = summary_of(0, [one, other], ["because"])
+    assert unknown.action is .None && unknown.capacity is .None && unknown.gaps == [("Air grid capacity: because", 1u64), ("Air grid action frame: transfer reference resolution unavailable", 1u64)]
+}
+
+test "wings that train" {
+    let one = wing_of(10)
+    one.is_training = true
+    one.stops_training = .Some(true)
+    assert summary_of(0, [one], []).markers == [.Some(false), .Some(false), .Some(true), .Some(true)]
+    one.stops_training = .None
+    let shown = summary_of(0, [one], [])
+    assert shown.markers[3] is .None && shown.gaps == [("Air grid training_will_stop_at_max_icon: reached retained flag or raid resolution is unavailable", 1u64)]
+}
+
+test "wings that are drawn as one" {
+    let grids = WingGrids.nothing()
+    for id in 1u64..5 {
+        grids.wings.push(id)
+        grids.looks.push(wing_of(10))
+    }
+    grids.looks[2].group = 8
+    grids.bases = [(50u64, map.gui.files.Span { from: 0, to: 3 }), (60u64, map.gui.files.Span { from: 3, to: 4 })]
+    grids.refused = [(70u64, "because")]
+    let items = try grids.items([50u64], [2u64])
+    assert items is .Ok(own) && own.len() == 3 && own[1].is_picked && own[2].group == 8
+    let all = try grids.items([50u64, 60u64], [])
+    assert all is .Ok(own) && own.len() == 2 && own[0].members == [0u32, 1, 3] && own[0].planes == 30
+    let refused = try grids.items([70u64], [])
+    assert refused is .Err(why) && why.why == "because"
+    assert wing_frame(3, true) == 6 && wing_frame(3, false) == 5 && wing_ratio(50, 100) == 50_000 && wing_ratio(5, 0) == 0
+}
+
+test "the counters of wings on a base" {
+    let grids = WingGrids.nothing()
+    grids.looks = [wing_of(60), wing_of(50), wing_of(1)]
+    grids.looks[2].group = 5
+    grids.looks[2].capacity = .None
+    grids.wings = [9u64, 10, 11]
+    grids.capacity_gaps = [(11u64, "because")]
+    grids.bases = [(4u64, map.gui.files.Span { from: 0, to: 3 })]
+    grids.refused = [(6u64, "why")]
+    // Another wing picked, another base: another number of the grid.
+    let before = grids.stamp(4, [], .None)
+    assert grids.stamp(4, [9u64], .None) != before && grids.stamp(5, [], .None) != before && grids.stamp(6, [], .None) != before && grids.stamp(4, [], .None) == before
+    let grid = WingGrid.nothing()
+    grid.gather(grids, [4u64, 5], [])
+    assert grid.items.len() == 2 && grid.items[0].planes == 110 && grid.shown[0].summary.capacity == .Some(200) && grid.shown[0].summary.gaps.is_empty()
+    // Of the one that flies for a group neither its colour nor its room is known: two lines for the report.
+    assert grid.shown[1].colour is .None && grid.shown[1].summary.gaps == [("Air grid capacity: because", 1u64), (NO_GROUP_COLOUR, 1u64)]
+    grid.gather(grids, [4u64], [9u64])
+    assert grid.items.len() == 3 && grid.items[0].is_picked && !grid.items[1].is_picked && grid.shown.len() == 3
+    // One base whose wings are not drawn leaves out all of the grid.
+    grid.gather(grids, [4u64, 6], [])
+    assert grid.items.is_empty() && grid.shown.is_empty() && grid.refused == "why" && grid.is_offered
+    grids.looks[0].planes = 61
+    assert grids.stamp(4, [], .None) != before
+    grids.looks[0].planes = 60
+    assert grids.stamp(4, [], .None) == before
+    // Only the reason is another one: the report has another line.
+    grids.capacity_gaps = [(11u64, "another")]
+    assert grids.stamp(4, [], .None) != before
+    // Which wing a reason is about is found by its number, also where others lack theirs.
+    grids.looks[0].capacity = .None
+    grids.capacity_gaps = [(9u64, "first"), (11u64, "last")]
+    grid.gather(grids, [4u64], [])
+    assert grid.shown[0].summary.gaps == [("Air grid capacity: first", 1u64)] && grid.shown[1].summary.gaps[0].0 == "Air grid capacity: last"
+}
+
+test "the lines about icons that the hour leaves out" {
+    let list = Installations.nothing()
+    list.gaps = [(.NavalBase, "a", 2u64), (.Headquarters, "b", 1u64), (.Facility, "c", 1u64), (.Location, "d", 3u64)]
+    let notes = SeaNotes.nothing()
+    list.tell(false, mut notes)
+    let lines: Vec<str> = []
+    notes.put_lines(.MapIcons, mut lines)
+    assert lines == ["Counters: 2 naval base icons not drawn: a.", "Counters: 1 naval HQ icons not drawn: b.", "Counters: 1 special-facility icons not drawn: c."]
+    // Those about strategic locations are whole lines, and are told where the picture shows them.
+    list.tell(true, mut notes)
+    lines.clear()
+    notes.put_lines(.MapIcons, mut lines)
+    assert lines.len() == 4 && lines[0] == "Counters: 4 naval base icons not drawn: a." && lines[3] == "Map icons: 3 x d."
+}
+
+test "how far a bar is moved" {
+    assert bar_offset(0.5f32, 100) == 25 && bar_offset(1.0f32, 33) == 16 && bar_offset(0.0f32, 40) == 0 && bar_offset(1.0f32, 0) == 0
+    // A wing with more planes than room: nothing cuts the bar.
+    assert bar_offset(1.5f32, 20) == 15 && bar_offset(3.0f32, 20) == 30
+}
+
+test "the sign of a country that fights a civil war" {
+    let signs = CivilSigns.nothing()
+    let told: Vec<(u32, Result<Option<i32>, str>)> = [(3, .Ok(.Some(2))), (5, .Ok(.None)), (8, .Err("because"))]
+    signs.signs = told
+    assert signs.of(.Some(3)) == .Ok(.Some(2)) && signs.of(.Some(5)) == .Ok(.None) && signs.of(.Some(8)) == .Err("because")
+    assert signs.of(.Some(4)) is .Err(_) && signs.of(.None) is .Err(_)
+    // The window of a counter has another number with it.
+    assert CivilSigns.reads().len() == 10
+}
+
+test "whose planes a counter of ships shows" {
+    let own = Flotilla.empty()
+    own.owner = 7
+    assert own.wing_offer(false, 7) == .Nobody && own.wing_offer(true, 7) == .Decks && own.wing_offer(true, 8) == .Nobody
+    // In port nobody asks whose ships they are, but whether there is a carrier.
+    own.is_port = true
+    assert own.wing_offer(true, 8) == .Undecided
+    own.is_told = true
+    assert own.wing_offer(true, 8) == .Empty
+    own.port_icons.icons = [map.reads.counters.CarrierIcon { rockets: false, frame: 1 }]
+    assert own.wing_offer(true, 8) == .Decks && own.carrier_sign() is .Ok(.Some(icon)) && icon.frame == 1
+    own.port_icons.may_have_none = true
+    assert own.wing_offer(true, 8) == .Undecided && own.carrier_sign() is .Err(_)
+}
+
+test "the bar of a battle" {
+    assert progress_frame(0, false) == 0 && progress_frame(100_000, false) == 100 && progress_frame(50_000, false) == 50
+    assert progress_frame(30_000, true) == 70 && progress_frame(33_400, false) == 33 && progress_frame(33_600, false) == 34
+}
+
+test "how far a raider has found its convoys" { assert spotting_offset(0, 100) == 100 && spotting_offset(5_000_000, 100) == 50 && spotting_offset(10_000_000, 100) == 0 }
+
+priv fn mission_entry(kind: u32, total: u32) -> MissionEntry { MissionEntry { kind, total, active: .Ok(.None), pride: .Ok(false), alert: .Ok(false), efficiency: .None } }
+test "how many task forces have a mission" {
+    let entry = mission_entry(1, 4)
+    assert mission_count(entry) == .Ok(("4", false))
+    entry.active = .Ok(.Some(4))
+    assert mission_count(entry) == .Ok(("4", false))
+    entry.active = .Ok(.Some(3))
+    assert mission_count(entry) == .Ok(("3/4", false))
+    entry.active = .Ok(.Some(0))
+    assert mission_count(entry) == .Ok(("0/4", true))
+    entry.active = .Err("unknown")
+    assert mission_count(entry) is .Err(_)
+}
+
+test "what a region without a mission tells of it" {
+    let nothing: Vec<MissionEntry> = []
+    let patrol = shown_of(1, nothing)
+    assert patrol.count is .None && patrol.alert == .Ok(true) && patrol.efficiency is .None
+    let raid = shown_of(3, nothing)
+    assert raid.alert == .Ok(true) && raid.efficiency == .Some(.Ok(0))
+    let escort = shown_of(4, nothing)
+    assert escort.alert is .Err(_) && escort.efficiency is .Some(.Err(_))
+    assert shown_of(5, nothing).alert == .Ok(false)
+    // A mission that nobody has is told of, but not listed.
+    let idle = mission_entry(3, 0)
+    idle.efficiency = .Some(.Ok(-100_000))
+    let shown = shown_of(3, [idle])
+    assert shown.count is .None && shown.alert == .Ok(false) && shown.efficiency is .None
+}
+
+test "the colour of an efficiency" {
+    assert efficiency_text(100_000) == game.values.fixed5.fixed5_percent(100_000, 0, true) && efficiency_text(200_000) == efficiency_text(100_000)
+    assert efficiency_text(80_000).contains("Y") && efficiency_text(74_999).contains("R") && efficiency_text(-5) == efficiency_text(0)
+}
+
+test "the signs of a sea region stand in one row around their middle" {
+    assert status_places([10, 20, 30, 40], [false, false, false, false], [100, 7], 3) == [.None, .None, .None, .None]
+    assert status_places([10, 20, 30, 40], [true, false, true, false], [100, 7], 3) == [.Some([80, 10]), .None, .Some([90, 10]), .None]
+    assert status_places([11, 0, 0, 0], [true, false, false, false], [0, 0], -4) == [.Some([-5, -4]), .None, .None, .None]
+}
+
+test "whether a battle goes on" {
+    let battles = SeaBattles.nothing()
+    assert battles.goes_on(5) is .None
+    battles.live = .Some([3u64, 5])
+    assert battles.goes_on(5) == .Some(true) && battles.goes_on(4) == .Some(false) && battles.bars_at(5) is .None
+    battles.bars.push(BattleBars { battle: 5, is_turned: .Ok(false), has_second: .Ok(false), sides: .Err("because") })
+    assert battles.bars_at(5) == .Some(0) && battles.bars_at(4) is .None && battles.bars_at(6) is .None
+}
+
+priv const TEST_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const TEST_DEFINES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
+    gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 0.0f32, cubemap: 0.0f32
+    country_names_cutoff: 0.0f32, gradient_field: TEST_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+
+test "a map without its still part draws no window and waits for none" {
+    let parts = map.world.Parts.nothing()
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.StrategicAir), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let (art, picked, flotillas) = (map.gui.sprites.Art.empty(), Picked.nothing(), Flotillas.new())
+    let viewport: [u32; 2] = [1920, 1080]
+    let made = map.layers.counters.Made {
+        viewer: .None, vision: .None, engagements: .None, countries: .None, relations: .None, pins: .None, counters: .None, guns: .None, land_markers: .None, naval_markers: .None, bases: .None, air_missions: .None
+        naval_forces: .None, installations: .None, naval_missions: .None, geography: .None, versions: [0; 13]
+    }
+    provide { sys.maths.C, sys.maths.C64 } {
+        let camera = map.base.Placement.over([1000.0f32, 900.0f32], 100.0f32).on(map.base.MapSize { width: 5632, height: 2048 }, TEST_DEFINES)
+        let admission = map.base.Admission.new(camera, viewport)
+        let now = Picture {
+            world: parts.bare(), options, settings: map.counters.land.CounterSettings { by_country: true, nato: false }, hour: 1, camera, matrix: camera.view_projection(viewport), admission, viewport, ui_scale: 1.0f32
+            art: map.gui.sprites.WindowArt { art }, picked, pointed: .None, left: [], time: 1.0f32, wants_hits: true
+        }
+        let (batch, canvas) = (map.gui.sprites.Batch.new(), Canvas.new())
+        let (sites, sea, air) = (SiteWindows.new(), SeaWindows.new(), AirWindows.new())
+        canvas.begin(0)
+        sites.present(now, made, mut batch, mut canvas)
+        sea.present(now, made, SeaPlates { flotillas, columns: [], plates: [] }, mut batch, mut canvas)
+        air.present(now, made, mut batch, mut canvas)
+        assert batch.is_empty() && canvas.order == IconOrder.default() && canvas.hits.sites.is_empty() && canvas.pointed is .None
+        assert !sites.is_running() && !sea.is_running() && !air.is_running() && !sea.is_fading(.TaskForce(1))
+        let waiting: Vec<map.gui.files.Retry> = []
+        sites.retries(mut waiting)
+        sea.retries(mut waiting)
+        air.retries(mut waiting)
+        assert waiting.is_empty()
+        sites.clear()
+        sea.clear()
+        air.clear()
+    }
+}

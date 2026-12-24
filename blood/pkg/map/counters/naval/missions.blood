@@ -110,8 +110,6 @@ const STRIKERS: u32 = 2
 
 priv const ACTIVE_UNKNOWN: str = "P2 active registrations need complete native range operands"
 priv const RAIDING_UNKNOWN: str = "P3 raiding efficiency needs complete native operands"
-priv const ESCORT_UNKNOWN: str = "P3 escort efficiency needs complete native operands"
-priv const ESCORT_ALERT_UNKNOWN: str = "P3 escort alert needs complete efficiency and presence operands"
 priv const PRIDE_UNLINKED: str = "a registered task force's roster owner is not linked to a recorded country"
 priv const PRIDE_UNRECORDED: str = "a registered task force's country has no recorded pride of the fleet"
 priv const PRIDE_SHIPS_CUT: str = "the pride of the fleet is absent from an incomplete Ships census"

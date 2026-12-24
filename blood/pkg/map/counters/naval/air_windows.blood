@@ -1,0 +1,351 @@
+/// The icons of air missions over the middle of each air region, for the mode of strategic air alone (air_missions.rs: `Prepared::draw`).
+///
+/// A window for the region, and in its list one window for each mission that our planes have there. The windows of missions belong to the slot of
+/// the pool that the region has.
+namespace map.counters.naval
+
+priv const SUPPLY_MISSION: u32 = 10
+priv const MISSION_COUNT: u32 = 18
+
+/// The elements of the region's window.
+@derive(Copy)
+priv struct AirSpots { crews_plate: map.gui.files.Spot, crews: map.gui.files.Spot, list: map.gui.files.Spot }
+/// Those of a mission's window. Without one of them no region is drawn.
+@derive(Copy)
+priv struct AirEntrySpots {
+    button: map.gui.files.Spot
+    alert: map.gui.files.Spot
+    count: map.gui.files.Spot
+    supply_icon: map.gui.files.Spot
+    supply_count: map.gui.files.Spot
+    supply_small: map.gui.files.Spot
+}
+fn named_spot(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { NoElement } {
+    let .Some(own) = window.find(window.root(), kind, name) else { fail NoElement { why: "${window.element(window.root()).path} has no $name" } }
+    own
+}
+priv fn AirSpots.of(window: map.gui.files.Window) -> AirSpots fails { NoElement } {
+    AirSpots { crews_plate: named_spot(window, .Icon, "more_ground_crews_bg")?, crews: named_spot(window, .Button, "more_ground_crews_icon")?, list: named_spot(window, .List, "missions_list")? }
+}
+priv fn AirEntrySpots.of(window: map.gui.files.Window) -> AirEntrySpots fails { NoElement } {
+    AirEntrySpots {
+        button: named_spot(window, .Button, "button")?, alert: named_spot(window, .Icon, "alert")?, count: named_spot(window, .TextBox, "count")?, supply_icon: named_spot(window, .Icon, "supply_icon")?
+        supply_count: named_spot(window, .TextBox, "supply_count")?, supply_small: named_spot(window, .TextBox, "supply_count_small")?
+    }
+}
+
+/// The window of a mission made ready, once for all of them.
+priv struct AirKit { window: Vec<map.gui.files.Window>, first: Vec<map.gui.files.Instance>, spots: Vec<AirEntrySpots>, size: [i32; 2], failed: Option<str>, layouts: u64, held: map.gui.files.Layout }
+priv fn AirKit.new() -> AirKit { AirKit { window: [], first: [], spots: [], size: [0, 0], failed: .None, layouts: 0, held: map.gui.files.Layout.new() } }
+priv fn AirKit.prepare(mut kit: AirKit, now: Picture, mut walk: map.gui.files.Walk) -> bool {
+    if kit.failed is .Some(_) { return false }
+    if !kit.window.is_empty() { return true }
+    if now.world.basis().interface.number(map.gui.files.AIR_MISSION_ENTRY_WINDOW) is .None {
+        kit.failed = .Some("no GUI template ${map.gui.files.AIR_MISSION_ENTRY_WINDOW}")
+        return false
+    }
+    let made = try kit.make(now, mut walk)
+    if made is .Err(refused) {
+        kit.failed = .Some(refused.why.clone())
+        kit.window.clear()
+        return false
+    }
+    true
+}
+priv fn AirKit.make(mut kit: AirKit, now: Picture, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    let given = now.given()
+    let window = map.gui.files.Window.new(given, map.gui.files.AIR_MISSION_ENTRY_WINDOW)?
+    let first = map.gui.files.Instance.new(given, window, now.extent(), mut walk)?
+    let spots = AirEntrySpots.of(window) catch { NoElement { why } => fail map.gui.files.Unmade { why } }
+    let frame = window.frame(window.root(), now.extent()) catch { map.gui.files.Refusal { detail, .. } => fail map.gui.files.Unmade { why: detail.clone() } }
+    for spot in [spots.supply_count, spots.supply_small, spots.alert, spots.supply_icon] { put_flagged(mut first, window, .Some(spot), false) }
+    kit.size = frame.size
+    kit.spots.push(spots)
+    kit.first.push(first)
+    kit.window.push(window)
+}
+
+/// The window of one mission in one slot. It is made when a region in the slot has the mission for the first time.
+priv struct AirEntry { mission: u32, is_shown: bool, instance: map.gui.files.Instance, layout: u64, place: [i32; 2] }
+/// Those of a slot by mission, the number of what their places were found for, and that of what lies in the list.
+priv struct AirEntries { entries: Vec<AirEntry>, listed_of: Option<u64>, placed: Option<u64> }
+
+/// A region in view, with the first of its provinces that is.
+@derive(Copy)
+struct SeenArea { first: u32, area: u32, place: [f32; 3], screen: [f32; 2] }
+
+/// The icons of air missions, for the mode of strategic air alone.
+pub struct AirWindows {
+    view_: map.gui.sprites.PoolView<u32>
+    kit: AirKit
+    spots: Option<Result<AirSpots, str>>
+    slots: Vec<AirEntries>
+    places: AreaPlaces
+    seen: Vec<SeenArea>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// `PoolView.present` has the walk of the canvas while it lets us write.
+    walk: map.gui.files.Walk
+    last: Option<f32>
+    extent: [i32; 2]
+    are_entries_running: bool
+}
+pub fn AirWindows.new() -> AirWindows {
+    AirWindows { view_: map.gui.sprites.PoolView.new(), kit: AirKit.new(), spots: .None, slots: [], places: AreaPlaces.new(), seen: [], owners: [], walk: map.gui.files.Walk.new(), last: .None, extent: [0, 0], are_entries_running: false }
+}
+/// Forgets all windows: for another recording, or another size of the interface.
+pub fn AirWindows.clear(mut windows: AirWindows) {
+    windows.view_.clear()
+    windows.renew()
+    windows.places.made_of = .None
+    windows.seen.clear()
+    windows.owners.clear()
+    windows.last = .None
+    windows.are_entries_running = false
+}
+/// Another size of the interface needs other windows.
+priv fn AirWindows.renew(mut windows: AirWindows) {
+    // What was painted for an earlier window is never taken for a new one.
+    let layouts = windows.kit.layouts
+    windows.kit = AirKit.new()
+    windows.kit.layouts = layouts
+    windows.spots = .None
+    windows.slots.clear()
+}
+pub fn AirWindows.is_running(windows: AirWindows) -> bool { windows.are_entries_running || windows.view_.is_running() }
+pub fn AirWindows.retries(windows: AirWindows, mut out: Vec<map.gui.files.Retry>) { if move windows.view_.retry() is .Some(retry) { out.push(retry) } }
+
+pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let tick = tick_of(mut windows.last, now.time)
+    windows.are_entries_running = false
+    if windows.extent != now.extent() {
+        windows.extent = now.extent()
+        windows.renew()
+    }
+    windows.seen.clear()
+    windows.owners.clear()
+    // The app draws them into one batch with the marks of the navy, and leaves them out with those.
+    let is_strategic = now.options.mode.shows().priorities == .StrategicAir && now.options.overlay.naval_markers
+    let has_windows = !windows.view_.pools.is_empty() && !windows.view_.pools[0].live.is_empty()
+    if !is_strategic && !has_windows {
+        windows.view_.drawn.clear()
+        windows.view_.is_running = false
+        return
+    }
+    // Without the still part nobody knows where a region lies. Whoever draws the picture says why it is not there.
+    let still = now.world.counters() catch { _ => return }
+    let land = now.world.land_counters() catch { _ => return }
+    let defines: view map.counters.land.CounterDefines = land.defines
+    let missions: Option<view AirMissions> = if is_strategic && made.air_missions is .Some(air) { .Some(air.missions) } else { .None }
+    if missions is .Some(own) {
+        match own.withheld {
+            .Some(why) => canvas.notes.count(.MapIcons, why, 1)
+            .None => {}
+        }
+        for (why, count) in own.gaps { canvas.notes.count(.MapIcons, why, count) }
+    }
+    if is_strategic && map.counters.land.is_near(now.camera, defines.naval_mission_cutoff) { windows.find_seen(now, still) }
+    for own in windows.seen { windows.owners.push(map.gui.sprites.Owner { id: own.area, screen: own.screen, dirty: true, version: .Some(area_stamp(missions, own.area)) }) }
+    windows.show(now, made, missions, mut canvas)
+    for at in 0..windows.view_.drawn.len() {
+        let own = windows.view_.drawn[at]
+        windows.draw(own, now, missions, defines, tick, mut batch, mut canvas)
+    }
+    batch.at_anchor(.None)
+}
+
+/// The regions in view, in the order of the first province of each that the camera sees.
+priv fn AirWindows.find_seen(mut windows: AirWindows, now: Picture, still: map.counters.base.Counters) {
+    windows.places.follow(now, still)
+    for at in 0..windows.places.areas.len() {
+        let own = windows.places.areas[at]
+        let .Some(first) = windows.places.first_seen(own, now, still) else { continue }
+        let .Some(projected) = now.project(own.place) else { continue }
+        windows.seen.push(SeenArea { first, area: own.area, place: own.place, screen: projected.position })
+    }
+    windows.seen.sort_by { a, b => a.first.cmp(b.first).then(a.area.cmp(b.area)) }
+}
+
+/// A number for all that a region's windows show.
+priv fn area_stamp(missions: Option<view AirMissions>, area: u32) -> u64 {
+    let .Some(all) = missions else { return FRESH }
+    let .Some(own) = all.find(area) else { return FRESH }
+    let out = stamped(stamped(FRESH, area.to_u64()), own.alerts.to_u64() << 32 | own.uncertain.to_u64())
+    for count in own.counts { out = stamped(out, count.to_u32().to_u64()) }
+    if own.supply is .Some(supply) { for part in [supply.severity.to_i64(), supply.needed, supply.supplied, supply.deficit] { out = stamped(out, part.to_u64()) } }
+    if own.ground_crews is .Some(crews) { stamped(out, crews.frame.to_u64() << 1 | (if crews.enabled { 1u64 } else { 0u64 })) } else { out }
+}
+
+priv fn AirWindows.show(mut windows: AirWindows, now: Picture, made: map.layers.counters.Made, missions: Option<view AirMissions>, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let given = now.given()
+    let kit = std.mem.replace(mut windows.kit, AirKit.new())
+    let slots = std.mem.replace(mut windows.slots, [])
+    let walk = std.mem.replace(mut windows.walk, map.gui.files.Walk.new())
+    let spots = std.mem.replace(mut windows.spots, .None)
+    let plan = map.gui.sprites.Plan { name: map.gui.files.AIR_MISSION_WINDOW, kind: .AirMission, alignment: CENTRED }
+    windows.view_.present(now.presenting(made), plan, windows.owners, { area, slot, mut instance, window =>
+        if !kit.prepare(now, mut walk) { return .Some((kit.failed ?? "").clone()) }
+        if spots is .None { spots = .Some(match (try AirSpots.of(window)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
+        let .Some(found) = spots else { return .None }
+        let parts: AirSpots = match found { .Ok(all) => all, .Err(why) => return .Some(why.clone()) }
+        while slots.len() <= slot.at.to_u64() { slots.push(AirEntries { entries: [], listed_of: .None, placed: .None }) }
+        let own: Option<AreaAir> = if missions is .Some(all) { all.find(area) } else { .None }
+        let crews: Option<GroundCrews> = if own is .Some(air) { air.ground_crews } else { .None }
+        put_shown(mut instance, window, .Some(parts.crews_plate), crews is .Some(_))
+        put_shown(mut instance, window, .Some(parts.crews), crews is .Some(_))
+        if crews is .Some(told) {
+            instance.set_frame(window, parts.crews_plate, told.frame.to_i32())
+            instance.control(window, parts.crews, { mut control => control.enabled = .Some(told.enabled) })
+        }
+        for mission in 0..MISSION_COUNT { kit.put_entry(mut slots[slot.at.to_u64()], mission, own, given, mut walk) }
+        instance.show(window, parts.list)
+        .None
+    }, mut canvas.walk, mut canvas.notes.held[tally_at(.MapIcons)])
+    windows.kit = kit
+    windows.slots = slots
+    windows.walk = walk
+    windows.spots = spots
+}
+
+/// Fills the window of a mission, or hides it when the region has no planes with it.
+priv fn AirKit.put_entry(kit: AirKit, mut slot: AirEntries, mission: u32, air: Option<AreaAir>, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut walk: map.gui.files.Walk) {
+    let window: view map.gui.files.Window = kit.window[0]
+    let spots = kit.spots[0]
+    let at = std.slice.partition_point(slot.entries, { entry => entry.mission < mission })
+    let is_there = at < slot.entries.len() && slot.entries[at].mission == mission
+    let count = if air is .Some(own) { own.counts[mission.to_u64()] } else { -1 }
+    if count < 0 {
+        if is_there && slot.entries[at].is_shown {
+            slot.entries[at].is_shown = false
+            slot.entries[at].instance.hide(window, window.root())
+        }
+        return
+    }
+    if !is_there {
+        let instance = kit.first[0].clone()
+        instance.set_frame(window, spots.button, mission.to_i32() + 1)
+        // The place is never behind the end of the list.
+        let entered = try slot.entries.insert(at, AirEntry { mission, is_shown: true, instance, layout: 0, place: [0, 0] })
+        assert entered is .Ok(_)
+    }
+    slot.entries[at].is_shown = true
+    let .Some(own) = air else { return }
+    let supply: Option<record.tables.domains.air.AirSupplySummary> = if mission == SUPPLY_MISSION { own.supply } else { .None }
+    if mission == SUPPLY_MISSION {
+        let whole: Option<str> = .None
+        let small: Option<str> = .None
+        if supply is .Some(told) {
+            if told.severity == 2 { small = .Some("${game.values.fixed5.fixed5_to_string(told.supplied, 0)}/${game.values.fixed5.fixed5_to_string(told.needed, 0)}") } else { whole = .Some(coloured(game.values.fixed5.fixed5_to_string(told.deficit, 1), "R")) }
+        }
+        for (spot, text) in [(spots.supply_count, whole), (spots.supply_small, small)] {
+            put_flagged(mut slot.entries[at].instance, window, .Some(spot), text is .Some(_))
+            if text is .Some(shown) { slot.entries[at].instance.set_text(given, window, spot, shown, mut walk) }
+        }
+        put_flagged(mut slot.entries[at].instance, window, .Some(spots.supply_icon), supply is .Some(_))
+        if supply is .Some(told) { slot.entries[at].instance.set_frame(window, spots.supply_icon, told.severity.wrapping_add(1)) }
+    }
+    let has_alert = own.has_alert(mission)
+    put_flagged(mut slot.entries[at].instance, window, .Some(spots.alert), has_alert)
+    let is_uncertain = own.uncertain >> mission & 1 == 1
+    put_flagged(mut slot.entries[at].instance, window, .Some(spots.count), !is_uncertain)
+    if !is_uncertain {
+        let is_red = has_alert || count == 0 && supply is .Some(told) && told.severity < 2
+        slot.entries[at].instance.set_text(given, window, spots.count, if is_red { coloured("$count", "R") } else { "$count" }, mut walk)
+    }
+    slot.entries[at].instance.gui_show(window, window.root())
+}
+
+priv fn AirWindows.draw(mut windows: AirWindows, own: map.gui.sprites.Drawn<u32>, now: Picture, missions: Option<view AirMissions>, defines: map.counters.land.CounterDefines, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let slot = own.slot.at.to_u64()
+    let .Some(found) = windows.seen.find_index({ seen => seen.area == own.owner }) else { return }
+    let .Some(.Ok(spots)) = windows.spots else { return }
+    if slot >= windows.slots.len() { return }
+    let key = map.gui.sprites.layer(defines.priority(now.table(), .AirMission), own.owner, 0)
+    let version = own.version
+    let holder: Option<map.gui.files.Holder> = .None
+    if windows.view_.instance(own.slot) is .Some(instance) && instance.layout() is .Some(layout) && holder_of(layout, spots.list) is .Some(at) { holder = .Some(layout.holders[at]) }
+    if holder is .Some(room) {
+        windows.settle(slot, room, own.version, now, tick, mut canvas)
+        let shows = stamped(FRESH, version)
+        for entry in windows.slots[slot].entries { if entry.is_shown { shows = stamped(stamped(shows, entry.layout), entry.place[0].to_u32().to_u64() << 32 | entry.place[1].to_u32().to_u64()) } }
+        if windows.slots[slot].placed != .Some(shows) {
+            windows.slots[slot].placed = .Some(shows)
+            let entries: [AirEntry] = windows.slots[slot].entries
+            windows.view_.pools[0].instances[slot].place_items({ mut out =>
+                out.clear_placed()
+                if holder_of(out, spots.list) is .Some(at) { for entry in entries { if entry.is_shown && entry.instance.layout() is .Some(item) { out.place(at, entry.place, item) } } }
+            })
+        }
+        version = stamped(version, shows)
+    }
+    batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: windows.seen[found].place, cutoff: defines.naval_mission_cutoff, family: .Missions }))
+    batch.at_layer(key)
+    let painted = try windows.view_.paint(map.gui.sprites.Drawn { version, ..own }, now.art.art, mut batch)
+    match painted {
+        .Ok(_) => if now.wants_hits { windows.put_hits(own, holder, spots, key, now, missions, mut canvas) }
+        .Err(lacking) => map.gui.sprites.count_lacking(mut canvas.notes.held[tally_at(.MapIcons)], map.gui.files.AIR_MISSION_WINDOW, now.world.basis().interface, lacking)
+    }
+    if missions is .Some(all) && !all.all_supply { canvas.notes.count(.MapIcons, "${map.gui.files.AIR_MISSION_WINDOW} regional Air supply withheld: ${if all.supply_unrecorded { SUPPLY_UNRECORDED } else { SUPPLY_REFUSAL }}", 1) }
+}
+
+/// Finds the places of the missions in the list. They stay until the window around them is laid out anew or lists others.
+priv fn AirWindows.place_entries(mut windows: AirWindows, slot: u64, room: map.gui.files.Holder) {
+    let shown: u64 = 0
+    for entry in windows.slots[slot].entries { if entry.is_shown { shown += 1 } }
+    let places: Vec<(u64, [i32; 2])> = []
+    if windows.view_.window() is .Some(around) && around.element(room.path).list() is .Some(list) { places = map.gui.files.list_places(list, room.content, windows.kit.size, shown, room.position) }
+    let nth: u64 = 0
+    for at in 0..windows.slots[slot].entries.len() {
+        if !windows.slots[slot].entries[at].is_shown { continue }
+        for own in places { if own.0 == nth { windows.slots[slot].entries[at].place = own.1 } }
+        nth += 1
+    }
+}
+/// Lets time pass for the missions in the list and lays out what changed. `version` is the number of the layout of the window around them.
+priv fn AirWindows.settle(mut windows: AirWindows, slot: u64, room: map.gui.files.Holder, version: u64, now: Picture, tick: map.gui.files.Tick, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let listed: u64 = 0
+    for entry in windows.slots[slot].entries { if entry.is_shown { listed = listed | (1u64 << entry.mission.to_u64()) } }
+    if listed == 0 || windows.kit.window.is_empty() { return }
+    let stamp = stamped(stamped(FRESH, version), listed)
+    if windows.slots[slot].listed_of != .Some(stamp) {
+        windows.slots[slot].listed_of = .Some(stamp)
+        windows.place_entries(slot, room)
+    }
+    let given = now.given()
+    for at in 0..windows.slots[slot].entries.len() {
+        if !windows.slots[slot].entries[at].is_shown { continue }
+        windows.slots[slot].entries[at].instance.tick(given, windows.kit.window[0], tick, mut canvas.walk)
+        if windows.slots[slot].entries[at].instance.active(windows.kit.window[0]) { windows.are_entries_running = true }
+        if windows.slots[slot].entries[at].instance.lay(given, windows.kit.window[0], map.gui.files.LayFor { regions: false, stamp: now.art_stamp(), flag_stamp: .None }, mut canvas.walk) {
+            windows.kit.layouts += 1
+            windows.slots[slot].entries[at].layout = windows.kit.layouts
+        }
+        let refused = windows.slots[slot].entries[at].instance.refused()
+        if refused.len() > 0 { map.gui.sprites.count_refused(mut canvas.notes.held[tally_at(.MapIcons)], map.gui.files.AIR_MISSION_ENTRY_WINDOW, refused) }
+        if windows.slots[slot].entries[at].instance.layout() is .Some(layout) && layout.diagnostics.len() > 0 { map.gui.sprites.count_noted(mut canvas.notes.held[tally_at(.MapIcons)], map.gui.files.AIR_MISSION_ENTRY_WINDOW, layout.diagnostics) }
+    }
+}
+
+priv fn AirWindows.put_hits(mut windows: AirWindows, own: map.gui.sprites.Drawn<u32>, holder: Option<map.gui.files.Holder>, spots: AirSpots, key: u64, now: Picture, missions: Option<view AirMissions>, mut canvas: Canvas) {
+    let slot = own.slot.at.to_u64()
+    let .Some(instance) = windows.view_.instance(own.slot) else { return }
+    let .Some(layout) = instance.layout() else { return }
+    let air: Option<AreaAir> = if missions is .Some(all) { all.find(own.owner) } else { .None }
+    if holder is .Some(room) { for entry in windows.slots[slot].entries {
+        if !entry.is_shown { continue }
+        let .Some(item) = entry.instance.layout() else { continue }
+        lay_held(mut windows.kit.held, .Some(layout), room, entry.place, item)
+        let parts = windows.kit.spots[0]
+        if entry.mission == SUPPLY_MISSION && air is .Some(told) && told.supply is .Some(_) {
+            for spot in [parts.supply_icon, parts.supply_count, parts.supply_small] {
+                let found = map.gui.sprites.hit_rectangle(windows.kit.window[0], spot, windows.kit.held, own.origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+                if found is .Some(hit) { canvas.hits.air_missions.push(AirMissionHit { area: own.owner, part: .Supply, rect: hit.rect, layer: key }) }
+            }
+        }
+        let found = map.gui.sprites.hit_rectangle(windows.kit.window[0], parts.button, windows.kit.held, own.origin, now.art, .Drawn, mut canvas.notes.held[tally_at(.MapIcons)])
+        if found is .Some(hit) { canvas.hits.air_missions.push(AirMissionHit { area: own.owner, part: .Mission(entry.mission), rect: hit.rect, layer: key }) }
+    } }
+    if !(air is .Some(told) && told.ground_crews is .Some(_)) { return }
+    let .Some(window) = windows.view_.window() else { return }
+    let found = map.gui.sprites.hit_rectangle(window, spots.crews, layout, own.origin, now.art, .Drawn, mut canvas.notes.held[tally_at(.MapIcons)])
+    if found is .Some(hit) { canvas.hits.air_missions.push(AirMissionHit { area: own.owner, part: .GroundCrews, rect: hit.rect, layer: key }) }
+}

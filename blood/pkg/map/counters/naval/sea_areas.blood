@@ -16,7 +16,7 @@ pub struct AreaStatus {
     /// Those of ours that hunt convoys: places in `SeaAreas.raiders`.
     pub raiders: Result<map.gui.files.Span, str>
 }
-/// A task force of ours that hunts convoys, and how far it has found them, in 1,000ths of a percent.
+/// A task force of ours that hunts convoys, and how far it has found them, in 100,000ths of a percent.
 @derive(Copy, Eq)
 pub struct Raider { pub force: u64, pub spotted: Option<i64> }
 

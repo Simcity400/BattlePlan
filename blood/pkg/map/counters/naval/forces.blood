@@ -65,6 +65,8 @@ pub struct SeaForces {
     /// The task forces that the hour has, rising, and whether that is all of them: a window goes on only for one of these.
     recorded: Vec<u64>
     are_all_recorded: bool
+    /// The signs of countries that fight a civil war, for those with forces in `at_sea`.
+    signs: CivilSigns
     room: ForceRoom
 }
 
@@ -220,6 +222,7 @@ pub fn SeaForces.nothing() -> SeaForces {
     SeaForces {
         at_sea: [], in_port: [], ports: [], refused: [], standing: [], unplaced_ports: 0, port_refused: [], are_bases_whole: false, is_order_recorded: false, ours: 0, aggression: []
         ships_are_whole: false, ships_are_told: false, sea_terms: [], port_terms: [], sea_ways: [], steps: [], hulls: [], models: [], recorded: [], are_all_recorded: false
+        signs: CivilSigns.nothing()
         room: ForceRoom {
             rows: [], values: [], work: [], bytes: [], path: [], alternate: [], places: [], country_of: [], roster: [], docked: [], undecided: [], way: map.reads.routes.WayRoom.new(), ships: ShipRoom.nothing(), taken: []
         }
@@ -232,6 +235,7 @@ pub fn SeaForces.reads() -> Vec<record.file.Column> {
     columns.push(rows_of(.NavalBases))
     for own in [MOTION_TARGET, MOTION_ROLE] { columns.push(own.column) }
     for own in [MOTION_PATH, MOTION_ALTERNATE, ORDER_MIXED, ORDER_NAVAL] { columns.push(own.column) }
+    for own in CivilSigns.reads() { if !columns.contains(own) { columns.push(own) } }
     columns
 }
 /// Those of `gather`.
@@ -264,7 +268,10 @@ pub fn SeaForces.build(mut out: SeaForces, given: map.layers.run.LayerGiven) nee
         out.read_fleets(hour, forces)?
         out.read_prides(hour)?
         out.read_ships(hour, forces, vision.seen.ours)?
-        if wants_ships { out.place_at_sea(hour, relations, vision, still, basis, given.mode().shows().unit_kinds)? }
+        if wants_ships {
+            out.place_at_sea(hour, relations, vision, still, basis, given.mode().shows().unit_kinds)?
+            out.signs.read(hour, out.at_sea, still.ideologies, given.world.version())?
+        }
         if wants_ports && out.is_order_recorded { out.place_in_port(hour, relations, vision, still, basis)? }
     }
     // Also where no task force was recorded at all: a port whose list names some is not an empty one.
