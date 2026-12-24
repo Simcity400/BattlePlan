@@ -10,15 +10,15 @@ priv const HEAD: u64 = 80
 pub linear struct Store {
     priv library: str
     priv folder: Option<str>
-    priv held: std.sync.Mutex<Held>
+    priv compiler: std.sync.Mutex<Option<Result<ShaderCompiler, str>>>
+    /// By the key of a stage's text, in letters.
+    priv answers: std.sync.Mutex<Map<str, Result<Vec<u8>, str>>>
+    priv turns: Turns
+    priv told: std.sync.Mutex<Told>
 }
 
-priv struct Held {
-    compiler: Option<Result<ShaderCompiler, str>>
-    /// By key.
-    answers: Map<str, Result<Vec<u8>, str>>
-    told: Told
-}
+/// The turn of loading the compiler. No text has it for its key.
+priv const LOADING: [u8; 32] = [0; 32]
 
 /// What the store did since it was opened.
 pub struct Told {
@@ -27,27 +27,32 @@ pub struct Told {
     pub bytes: u64 = 0
     /// Files that could not be read or written, each in words for a person.
     pub warnings: Vec<str> = []
+    /// For the app's log alone: what is not as it was expected, though nothing is missing.
+    pub log: Vec<str> = []
 }
 
 /// `library` is the whole path of DXC, which is loaded when the first text needs it. Without a `folder` nothing is written.
 pub fn Store.open(library: str, folder: Option<str>) -> Store {
-    Store { library: library.clone(), folder: folder.clone(), held: std.sync.Mutex.new(Held { compiler: .None, answers: Map.new(), told: Told {} }) }
+    Store { library: library.clone(), folder: folder.clone(), compiler: std.sync.Mutex.new(.None), answers: std.sync.Mutex.new(Map.new()), turns: Turns.new(), told: std.sync.Mutex.new(Told {}) }
 }
 
 pub fn Store.close(move store: Store) {
-    let Store { held, .. } = move store
-    let _ = std.sync.Mutex.into_inner(move held)
+    let Store { compiler, answers, turns, told, .. } = move store
+    let _ = std.sync.Mutex.into_inner(move compiler)
+    let _ = std.sync.Mutex.into_inner(move answers)
+    Turns.close(move turns)
+    let _ = std.sync.Mutex.into_inner(move told)
 }
 
-pub fn Store.told(store: Store) -> Told { store.held.with { mut held => held.told.clone() } }
+pub fn Store.told(store: Store) -> Told { store.told.with { mut told => told.clone() } }
 
 /// Forgets what failed, so that it is tried again, the loading of the compiler too.
 pub fn Store.retry_failures(store: Store) {
-    store.held.with { mut held =>
-        if held.compiler is .Some(found) && found is .Err(_) { held.compiler = .None }
+    store.compiler.with { mut found => if found is .Some(.Err(_)) { found = .None } }
+    store.answers.with { mut answers =>
         let failed: Vec<str> = []
-        held.answers.for_each { key, answer => if answer is .Err(_) { failed.push(key.clone()) } }
-        for key in failed { let _ = held.answers.remove(key) }
+        answers.for_each { key, answer => if answer is .Err(_) { failed.push(key.clone()) } }
+        for key in failed { let _ = answers.remove(key) }
     }
 }
 
@@ -57,7 +62,9 @@ fn hex(key: [u8; 32]) -> str {
     out
 }
 
-priv fn Store.warn(store: Store, why: str) { store.held.with { mut held => if !held.told.warnings.contains(why) { held.told.warnings.push(why.clone()) } } }
+priv fn Store.warn(store: Store, why: str) { store.told.with { mut told => if !told.warnings.contains(why) { told.warnings.push(why.clone()) } } }
+
+fn Store.log(store: Store, line: str) { store.told.with { mut told => if !told.log.contains(line) { told.log.push(line.clone()) } } }
 
 priv fn Store.path(store: Store, key: str) -> Option<str> { if store.folder is .Some(folder) { .Some(std.path.join(folder, "$key.spv")) } else { .None } }
 
@@ -85,7 +92,7 @@ priv fn Store.from_file(store: Store, key: [u8; 32], name: str) -> Option<Vec<u8
     if !(std.sys.Fs.exists(path) ?? false) { return .None }
     let read = try std.sys.Fs.read(path)
     if read is .Ok(file) && opened(key, file) is .Some(words) {
-        store.held.with { mut held => held.told.from_files += 1 }
+        store.told.with { mut told => told.from_files += 1 }
         return .Some(words)
     }
     store.warn("invalid shader cache $path: recompiling")
@@ -109,13 +116,19 @@ priv fn Store.load(store: Store) -> Result<ShaderCompiler, str> needs { Compilin
 }
 
 priv fn Store.compiler(store: Store) -> ShaderCompiler needs { Compiling } fails { ShaderFault } {
-    let known = store.held.with { mut held => held.compiler.clone() }
-    // Two workers may load the library at once; the system then counts it twice and it stays the same one.
-    let found = known ?? store.load()
-    store.held.with { mut held => held.compiler = .Some(found.clone()) }
-    match found {
-        .Ok(compiler) => compiler
-        .Err(why) => fail ShaderFault { why }
+    loop {
+        if store.compiler.with({ mut found => found.clone() }) is .Some(known) {
+            match known {
+                .Ok(compiler) => return compiler
+                .Err(why) => fail ShaderFault { why: why.clone() }
+            }
+        }
+        if !store.turns.begin(LOADING) { continue }
+        if store.compiler.with({ mut found => found.is_none() }) {
+            let loaded = store.load()
+            store.compiler.with { mut found => found = .Some(loaded.clone()) }
+        }
+        store.turns.done(LOADING)
     }
 }
 
@@ -125,20 +138,28 @@ priv fn whole_words(words: Vec<u8>) -> bool { words.len() >= 20 && words.len() %
 /// The compiler's answer to one stage: from memory, from the cache folder, or made now. The lean text is compiled. When the
 /// compiler has something against it, the whole text is, whose lines its complaint then names.
 pub fn Store.answer(store: Store, text: StageText) -> Vec<u8> needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    let name = hex(text.key)
-    let known = store.held.with { mut held => held.answers.get_cloned(name) }
-    let answer = known ?? store.make(text, name)
-    match answer {
+    match store.make(text) {
         .Ok(words) => words
         .Err(why) => fail ShaderFault { why: "${text.stage.name()} DXC: $why" }
     }
 }
 
-priv fn Store.make(store: Store, text: StageText, name: str) -> Result<Vec<u8>, str> needs { Compiling, std.sys.Fs } {
-    let answer: Result<Vec<u8>, str> = if store.from_file(text.key, name) is .Some(words) { .Ok(words) } else { store.compiled_text(text) }
-    store.held.with { mut held => held.answers.insert(name.clone(), answer.clone()) }
-    answer
+/// Two tasks that ask for the same text get it from the one that began first.
+priv fn Store.make(store: Store, text: StageText) -> Result<Vec<u8>, str> needs { Compiling, std.sys.Fs } {
+    let name = hex(text.key)
+    loop {
+        if store.known(name) is .Some(answer) { return answer.clone() }
+        if !store.turns.begin(text.key) { continue }
+        if store.known(name) is .None {
+            let answer: Result<Vec<u8>, str> = if store.from_file(text.key, name) is .Some(words) { .Ok(words) } else { store.compiled_text(text) }
+            store.answers.with { mut answers => answers.insert(name.clone(), answer.clone()) }
+        }
+        store.turns.done(text.key)
+    }
 }
+
+priv fn Store.known(store: Store, name: str) -> Option<Result<Vec<u8>, str>> { store.answers.with { mut answers => answers.get_cloned(name) } }
+priv fn Store.has(store: Store, name: str) -> bool { store.answers.with { mut answers => answers.contains(name) } }
 
 priv fn Store.compiled_text(store: Store, text: StageText) -> Result<Vec<u8>, str> needs { Compiling, std.sys.Fs } {
     let answer = try store.compile_now(text)
@@ -166,9 +187,9 @@ priv fn Store.compile_now(store: Store, text: StageText) -> Vec<u8> needs { Comp
 
 priv fn Store.keep(store: Store, key: [u8; 32], words: Vec<u8>) needs { std.sys.Fs } {
     store.to_file(key, hex(key), words)
-    store.held.with { mut held =>
-        held.told.compiled += 1
-        held.told.bytes += words.len()
+    store.told.with { mut told =>
+        told.compiled += 1
+        told.bytes += words.len()
     }
 }
 
@@ -187,7 +208,7 @@ pub fn Store.waiting(store: Store, texts: Vec<StageText>) -> Vec<Waiting> needs 
     let seen: Set<str> = Set.new()
     for at in 0..texts.len() {
         let name = hex(texts[at].key)
-        if !seen.insert(name.clone()) || store.held.with({ mut held => held.answers.contains(name) }) { continue }
+        if !seen.insert(name.clone()) || store.has(name) { continue }
         if store.path(name) is .Some(path) && (std.sys.Fs.exists(path) ?? false) { continue }
         out.push(Waiting { at, weight: texts[at].lean.len() })
     }
@@ -201,7 +222,7 @@ pub fn Store.prepare(store: Store, texts: Vec<StageText>) needs { Compiling, std
     let seen: Set<str> = Set.new()
     for at in 0..texts.len() {
         let name = hex(texts[at].key)
-        if seen.insert(name.clone()) && !store.held.with({ mut held => held.answers.contains(name) }) { order.push(at) }
+        if seen.insert(name.clone()) && !store.has(name) { order.push(at) }
     }
     let next: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     std.tasks.parallel_for(std.num.min(order.len(), std.tasks.Tasks.width())) { _ =>
@@ -212,7 +233,7 @@ pub fn Store.prepare(store: Store, texts: Vec<StageText>) needs { Compiling, std
             }
             if place >= order.len() { break }
             let text: view StageText = texts[order[place]]
-            let _ = store.make(text, hex(text.key))
+            let _ = store.make(text)
         }
     }
     let _ = std.sync.Mutex.into_inner(move next)

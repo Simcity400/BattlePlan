@@ -4,6 +4,8 @@
 /// `parity_x4 order GAME USER WORK DXC OUT`  what a first load has to compile, and with how much text.
 /// `parity_x4 effects GAME USER WORK DXC OUT` effects with a visual mod over the recording's files, and what they fall back to.
 /// `parity_x4 card GAME USER WORK DXC OUT`   makes every form of every pass on the graphics card.
+/// `parity_x4 draws GAME USER WORK DXC OUT THEIRS` draws every program in every form and compares with the pictures of the Rust side.
+/// `parity_x4 vertices CASES OUT`            made-up vertices, packed for a stage.
 /// `parity_x4 passes GAME USER WORK DXC OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
 namespace parity_x4
 
@@ -30,6 +32,19 @@ priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
     match args[0] {
         "source" => {
             source(args[1], args[2])?
+            true
+        }
+        "vertices" => {
+            vertices(args[1], args[2])?
+            true
+        }
+        "draws" => {
+            if args.len() != 7 { fail Broken { why: "usage: draws GAME USER WORK DXC OUT THEIRS" } }
+            let mount = mounted(args[1], args[2], args[3])?
+            defer { let _ = mount.close() }
+            let out = std.bytes.Bytes.new()
+            draws(mount.layers(), args[3], args[4], args[6], mut out)?
+            write(args[5], std.bytes.Bytes.into_vec(move out))?
             true
         }
         "facts" | "wgsl" | "order" | "effects" | "card" => {

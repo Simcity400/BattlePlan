@@ -13,12 +13,13 @@ pub struct Effect {
     priv recorded: Option<Box<Effect>>
 }
 
-priv fn effect_of(program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>, layers: content.layers.Layers) -> Effect {
+priv fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>) -> Effect {
     let edited: Vec<(u64, content.gui.pdxshader.program.Program)> = []
     for at in 0..program.techniques.len() {
         match without_zero_work(program, program.techniques[at].name) {
             .Edited(own) => edited.push((at, own.view().to_owned()))
-            .Unknown(why) => layers.note_shader_warning(why)
+            // The file is drawn as it is written, so this is nothing for the player.
+            .Unknown(why) => store.log(why)
             .Other => ()
         }
     }
@@ -35,10 +36,10 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
         if base is .Ok(own_base) {
             if shown is .Err(refused) {
                 layers.note_overlay_refusal("shader $name (${refused.why})")
-                own = .Some(effect_of(own_base, globals, caller, .None, layers))
+                own = .Some(store.effect_of(own_base, globals, caller, .None))
             } else if shown is .Ok(program) && program.identity != own_base.identity {
-                let base_effect = effect_of(own_base, globals, caller, .None, layers)
-                let effect = effect_of(program, globals, caller, .Some(Box.new(base_effect.clone())), layers)
+                let base_effect = store.effect_of(own_base, globals, caller, .None)
+                let effect = store.effect_of(program, globals, caller, .Some(Box.new(base_effect.clone())))
                 if store.refusal(effect, base_effect) is .Some(why) {
                     layers.note_overlay_refusal("shader $name ($why)")
                     own = .Some(base_effect)
@@ -50,7 +51,7 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
     }
     let effect = if own is .Some(chosen) { chosen.clone() } else {
         match shown {
-            .Ok(program) => effect_of(program, globals, caller, .None, layers)
+            .Ok(program) => store.effect_of(program, globals, caller, .None)
             .Err(refused) => fail ShaderFault { why: refused.why.clone() }
         }
     }
@@ -58,14 +59,26 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
     effect
 }
 
+/// The same file with other defines of the caller, such as the ones for an animated sprite. With a visual mod the file has to stand
+/// for the recording's with these defines as well. Every technique may be compiled for that, so keep the answer.
+pub fn Store.variant(store: Store, effect: Effect, layers: content.layers.Layers, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } {
+    if caller == effect.caller { return effect.clone() }
+    let .Some(recorded) = effect.recorded else { return Effect { caller: caller.clone(), ..effect.clone() } }
+    let base = Effect { caller: caller.clone(), ..recorded.view().to_owned() }
+    let shown = Effect { caller: caller.clone(), recorded: .Some(Box.new(base.clone())), ..effect.clone() }
+    let .Some(why) = store.refusal(shown, base) else { return shown }
+    layers.note_overlay_refusal("shader ${effect.program.effect} with [${std.text.join([game.text.quoted(define) for define in caller], ", ")}] ($why)")
+    base
+}
+
 /// Why the shown file can't stand for the recording's.
 priv fn Store.refusal(store: Store, shown: Effect, base: Effect) -> Option<str> needs { content.Reading, Compiling } {
     for technique in base.program.techniques {
-        if (try store.compiled(base, technique.name)) is .Err(_) { continue }
+        if (try store.shown(base, technique.name)) is .Err(_) { continue }
         if shown.place(technique.name) is .None { return .Some("its technique ${technique.name} is missing") }
-        let made = try store.compiled(shown, technique.name)
+        let made = try store.shown(shown, technique.name)
         if made is .Ok(_) { continue }
-        let written = try store.compiled(shown.as_written(), technique.name)
+        let written = try store.shown(shown.as_written(), technique.name)
         if shown.edited.len() > 0 && written is .Ok(_) { continue }
         if made is .Err(fault) { return .Some("its technique ${technique.name} does not compile: ${fault.why}") }
     }
@@ -87,8 +100,18 @@ fn Effect.defines(effect: Effect) -> Vec<str> {
     out
 }
 
-/// Both stages of a technique.
+/// Both stages of a technique. Its texts are put together and its facts worked out at each call: ask once and keep the answer.
 pub fn Store.compiled(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let own = store.shown(effect, technique)?
+    // Draws that are joined must also be joined after a fall back to the recording's own file.
+    if own.joins && effect.recorded is .Some(recorded) {
+        let other = try store.shown(recorded.view(), technique)
+        own.joins = if other is .Ok(base) { base.joins } else { false }
+    }
+    own
+}
+
+priv fn Store.shown(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let .Some(place) = effect.place(technique) else { fail ShaderFault { why: "effect ${game.text.quoted(effect.program.effect)} has no technique ${game.text.quoted(technique)}" } }
     let source = effect.source(place)
     store.technique(source, source.techniques[place], effect.defines())?
@@ -120,9 +143,9 @@ priv fn Effect.as_written(effect: Effect) -> Effect { Effect { edited: [], ..eff
 
 /// What to draw with when `effect` failed for `why`: the file without our edits first, then the recording's own. Nothing when both
 /// have failed.
-pub fn Effect.fall_back(effect: Effect, layers: content.layers.Layers, why: str) -> Option<Effect> {
+pub fn Store.fall_back(store: Store, effect: Effect, layers: content.layers.Layers, why: str) -> Option<Effect> {
     if effect.edited.len() > 0 {
-        layers.note_shader_warning("shader ${effect.program.effect}: its edited form does not run, so it runs as written: $why")
+        store.log("shader ${effect.program.effect}: its edited form does not run, so it runs as written: $why")
         return .Some(effect.as_written())
     }
     if effect.recorded is .Some(recorded) {
@@ -133,22 +156,15 @@ pub fn Effect.fall_back(effect: Effect, layers: content.layers.Layers, why: str)
 }
 
 /// Builds something from an effect, and again from what it falls back to for as long as that is refused.
-pub fn with_fall_back<T>(effect: Effect, layers: content.layers.Layers, build: |Effect| -> Result<T, ShaderFault>) -> T fails { ShaderFault } {
+pub fn Store.with_fall_back<T>(store: Store, effect: Effect, layers: content.layers.Layers, build: |Effect| -> Result<T, ShaderFault>) -> T fails { ShaderFault } {
     let own = effect.clone()
     loop {
         let made = build(own)
         if made is .Err(fault) {
-            let .Some(next) = own.fall_back(layers, fault.why) else { fail fault.clone() }
+            let .Some(next) = store.fall_back(own, layers, fault.why) else { fail fault.clone() }
             own = next
             continue
         }
         if move made is .Ok(done) { return done }
     }
-}
-
-/// Whether many draws of a technique may become one, whichever of the files they are drawn with in the end.
-pub fn Store.independent_draws(store: Store, effect: Effect, technique: str) -> bool needs { Compiling, std.sys.Fs } {
-    let made = try store.compiled(effect, technique)
-    let own = if made is .Ok(compiled) { compiled.independent_draws() } else { false }
-    if effect.recorded is .Some(recorded) { own && store.independent_draws(recorded.view(), technique) } else { own }
 }

@@ -11,6 +11,8 @@ const MULTIPLY_WHOLE: u32 = 132
 const DIVIDE_WHOLE: u32 = 134
 const DIVIDE_SIGNED: u32 = 135
 const REMAINDER: u32 = 137
+const SIGNED_REMAINDER: u32 = 138
+const SUBTRACT_WHOLE: u32 = 130
 const SCALE: u32 = 142
 const OR: u32 = 166
 const AND: u32 = 167
@@ -58,13 +60,15 @@ struct Edit {
     changed: Map<u64, Vec<u32>>
     /// New code before the first instruction behind the variables of the first block.
     first: Vec<u32>
+    /// New variables of a function, by the place of the function.
+    locals: Map<u64, Vec<u32>>
 }
 
 fn Edit.of(move from: Spirv) -> Edit {
     let glsl: u32 = 0
     for i in 0..from.count() { if from.opcode(i) == EXTENSION_IMPORT && is_glsl(from.at(i)) { glsl = from.at(i)[1] } }
     let next = from.words[3]
-    Edit { from, next, declared: [], decorated: [], capabilities: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [] }
+    Edit { from, next, declared: [], decorated: [], capabilities: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
 }
 
 fn Edit.id(mut edit: Edit) -> u32 {
@@ -175,6 +179,8 @@ fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
     for word in from.words.view_of()[..HEADER] { out.push(word) }
     out[3] = edit.next
     let (in_types, in_code, in_block, begun, imported) = (false, false, false, false, edit.had_glsl || edit.glsl == 0)
+    // Whether the variables of the function at `function` are through.
+    let (function, named): (u64, bool) = (0, false)
     for capability in edit.capabilities { put(mut out, CAPABILITY, [capability]) }
     for i in 0..from.count() {
         let words = from.at(i)
@@ -198,13 +204,18 @@ fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
             in_code = true
             for word in edit.declared { out.push(word) }
         }
-        if in_code && !begun {
-            if in_block && opcode != VARIABLE {
-                begun = true
-                for word in edit.first { out.push(word) }
-            }
-            if opcode == LABEL { in_block = true }
+        if opcode == FUNCTION {
+            function = i
+            in_block = false
+            named = false
         }
+        if in_block && !named && opcode != VARIABLE {
+            named = true
+            for word in edit.locals.lookup(function) ?? [] { out.push(word) }
+            if !begun { for word in edit.first { out.push(word) } }
+            begun = true
+        }
+        if in_code && opcode == LABEL { in_block = true }
         if opcode == ENTRY_POINT && edit.interface.len() > 0 {
             let entry = edit.changed.lookup(i) ?? words.to_vec()
             out.push((entry.len() + edit.interface.len()).to_u32() << 16 | ENTRY_POINT)

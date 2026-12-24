@@ -1,6 +1,6 @@
 /// What the graphics library's own translator adds to every shader and a driver that is handed SPIR-V directly would go without:
-/// values where nothing was written, places inside their arrays, whole numbers that fit, and no division by nothing. The Rust app's
-/// shaders all go through that translator, so these are part of its picture.
+/// values where nothing was written, places inside their arrays, whole numbers that fit, no division by nothing, and loops that end.
+/// The Rust app's shaders all go through that translator, so these are part of its picture.
 namespace shade
 
 const RELAXED: u32 = 0
@@ -38,11 +38,13 @@ fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFa
             TO_WHOLE | TO_SIGNED => edit.fit_number(i, words)
             CHAIN | CHAIN_IN_BOUNDS => edit.stay_inside(i, words)
             EXTRACT_AT => edit.stay_in_vector(i, words)
-            DIVIDE_WHOLE | DIVIDE_SIGNED | REMAINDER | 138 | 139 => edit.divide_safely(i, words)
+            DIVIDE_WHOLE | DIVIDE_SIGNED | REMAINDER | SIGNED_REMAINDER => edit.divide_safely(i, words)
+            139 => fail ShaderFault { why: "a stage takes a remainder with the sign of its divisor, which the shader language doesn't have" }
             _ => ()
         }
     }
     edit.hoist_undefined()
+    edit.count_rounds()?
     edit.work_out_constants()
     edit.finish()?.in_text_order()?
 }
@@ -162,6 +164,13 @@ priv fn Edit.divide_safely(mut edit: Edit, i: u64, words: Vec<u32>) {
         bad = edit.make(OR, truths, [bad, over])
     }
     let divisor = edit.make(SELECT, ty, [bad, one, words[4]])
-    put(mut edit.code, opcode, [words[1], words[2], words[3], divisor])
+    if opcode == SIGNED_REMAINDER {
+        // Vulkan leaves open what the instruction itself answers for less than nothing, and NVIDIA's cards answer wrongly.
+        let times = edit.make(DIVIDE_SIGNED, words[1], [words[3], divisor])
+        let taken = edit.make(MULTIPLY_WHOLE, words[1], [times, divisor])
+        put(mut edit.code, SUBTRACT_WHOLE, [words[1], words[2], words[3], taken])
+    } else {
+        put(mut edit.code, opcode, [words[1], words[2], words[3], divisor])
+    }
     edit.keep(i)
 }

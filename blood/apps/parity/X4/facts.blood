@@ -132,7 +132,7 @@ priv fn tell_half(mut out: str, name: str, half: shade.Half) {
     out.push("$name samplers [${std.text.join(["$own" for own in samplers], ", ")}] pairs [${std.text.join(["(${pair.texture}, ${pair.sampler})" for pair in facts.pairs], ", ")}]\n")
     out.push("$name inputs ${std.text.join(["${input.location}:${input.semantic}:${input.components}:${kind_name(input.kind)}" for input in facts.inputs], " ")}\n")
     out.push("$name independent ${facts.independent} own index ${half.words().reads_own_instance()} strip safe ${name != "vertex" || half.words().is_strip_safe()}\n")
-    out.push("$name clock ${clock_text(half.clock())}\n")
+    out.push("$name clock ${clock_text(half.clock)}\n")
     for slot in facts.textures { out.push("$name texel ${slot.binding} ${half.words().by_texel(slot.binding, "page") ?? ""}\n") }
     out.push("$name zeros ${zeros_text(half)}\n")
 }
@@ -344,7 +344,7 @@ priv fn tell_settling(mut out: str, compiled: shade.Compiled) {
     for strip in [false, true] { out.push("joined $strip Ok(${if compiled.why_not_batched(strip) is .Some(why) { "Some(\"$why\")" } else { "None" }})\n") }
     let words: Vec<shade.Word> = []
     for half in [compiled.vertex.clone(), compiled.pixel.clone()] {
-        for own in half.clock().bounded { for list in [own.terms.clone(), own.per.clone()] { for term in list {
+        for own in half.clock.bounded { for list in [own.terms.clone(), own.per.clone()] { for term in list {
             let word = shade.Word { binding: term.word.binding / 2, offset: term.word.offset }
             if !words.contains(word) { words.push(word) }
         } } }
@@ -375,11 +375,11 @@ priv fn tell_form(mut out: str, compiled: shade.Compiled, state: shade.State, as
 }
 
 priv fn tell_batch(mut out: str, compiled: shade.Compiled, state: shade.State, by_hand: u32, form: str, words: Option<str>, id: u64) needs { std.sys.Fs, sys.maths.C } {
-    let made = try compiled.batch_words(state, by_hand)
+    let made = try compiled.words(state, shade.PassAsk { targets: [], by_hand, sprites: true })
     match made {
         .Err(_) => out.push("$form-batch !\n")
         .Ok(own) => {
-            out.push("$form-batch [${std.text.join(["(${row.binding}, ${row.stride})" for row in own.rows], ", ")}] input ${own.number_at}\n")
+            out.push("$form-batch [${std.text.join(["(${block.binding}, ${block.stride ?? 0})" for block in own.blocks], ", ")}] input ${own.sprites ?? 0}\n")
             if words is .Some(folder) { keep_words(folder, "$id.$form-batch", own.vertex, own.pixel, own.places) }
         }
     }
@@ -417,5 +417,16 @@ fn order(layers: content.layers.Layers, work: str, library: str, mut out: std.by
     let told = store.told()
     out.push_str("compiled ${told.compiled}, from files ${told.from_files}, waiting now ${store.waiting(texts).len()}, warnings ${told.warnings.len()}\n")
     for why in told.warnings { out.push_str("$why\n") }
+    shade.Store.close(move store)
+    asked_at_once(texts, library, mut out)
+}
+
+/// One text that many tasks ask for at the same time, with nothing kept anywhere.
+priv fn asked_at_once(texts: Vec<shade.StageText>, library: str, mut out: std.bytes.Bytes) needs { All } {
+    let store = shade.Store.open(library, .None)
+    let same = [texts[0].clone() for _ in 0u64..16]
+    let answers = std.tasks.par_map(same) { text => (try store.answer(text)).ok() }
+    let right = std.slice.all(answers, { answer => answer is .Some(_) && answer == answers[0] })
+    out.push_str("asked by ${answers.len()} at once, ${if right { "all answered alike" } else { "NOT alike" }}, compiled ${store.told().compiled}\n")
     shade.Store.close(move store)
 }

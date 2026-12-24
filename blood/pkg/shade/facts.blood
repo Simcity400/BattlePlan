@@ -77,7 +77,37 @@ struct Declared {
     samplers: Vec<u32>
 }
 
+/// What a stage may ask of the card: the abilities that the library switches on wherever a card has them. They are the ones of
+/// matrices, plain shaders, a program for each sample, pictures with one side, cubes in layers, the size of a picture, and slopes.
+priv const SWITCHED_ON: [u32; 8] = [0, 1, 35, 43, 44, 45, PICTURE_QUESTIONS, COARSE_SLOPES]
+
+priv fn ability_name(ability: u32) -> str {
+    match ability {
+        2 => "Geometry"
+        9 => "Float16"
+        10 => "Float64"
+        11 => "Int64"
+        22 => "Int16"
+        25 => "ImageGatherExtended"
+        32 => "ClipDistance"
+        33 => "CullDistance"
+        42 => "MinLod"
+        57 => "MultiViewport"
+        _ => "number $ability"
+    }
+}
+
+/// Vulkan leaves open what a driver does with a stage that uses an ability nobody switched on, and nobody else looks.
+priv fn Spirv.check_abilities(spirv: Spirv, stage: Stage) fails { ShaderFault } {
+    for i in 0..spirv.count() {
+        if spirv.opcode(i) != CAPABILITY { break }
+        let ability = spirv.at(i)[1]
+        if !std.slice.any(SWITCHED_ON, { own => own == ability }) { fail ShaderFault { why: "${stage.name()}: asks the card for the ability ${ability_name(ability)}, which the map never switches on" } }
+    }
+}
+
 fn Spirv.facts(spirv: Spirv, stage: Stage, declared: Declared) -> Facts fails { ShaderFault } {
+    spirv.check_abilities(stage)?
     let out = Facts { independent: spirv.is_independent() }
     let globals = spirv.globals()
     for global in globals {
@@ -194,7 +224,7 @@ priv fn Spirv.spots(spirv: Spirv, path: Path, ty: u32) -> Vec<Spot> {
 }
 
 /// The components that are read of a loaded vector, or nothing when something else is done with it as a whole.
-priv fn Spirv.components_read(spirv: Spirv, value: u32, width: u32) -> Option<Vec<u32>> {
+priv fn Spirv.components_read(spirv: Spirv, value: u32) -> Option<Vec<u32>> {
     let out: Vec<u32> = []
     let whole = false
     for i in 0..spirv.count() {
@@ -215,7 +245,6 @@ priv fn Spirv.components_read(spirv: Spirv, value: u32, width: u32) -> Option<Ve
         }
         spirv.each_read(i) { id => if id == value { whole = true } }
     }
-    let _ = width
     if whole { .None } else { .Some(out) }
 }
 
@@ -242,7 +271,7 @@ priv fn Spirv.block_reads(spirv: Spirv, block: Global) -> Vec<ByteRange> {
         if path.root != block.id { continue }
         let spots = spirv.spots(path, block.ty)
         let ty = words[1]
-        let picks: Option<Vec<u32>> = if spirv.made_by(ty) == TYPE_VECTOR { spirv.components_read(words[2], spirv.parts(ty).to_u32()) } else { .None }
+        let picks: Option<Vec<u32>> = if spirv.made_by(ty) == TYPE_VECTOR { spirv.components_read(words[2]) } else { .None }
         for spot in spots {
             if picks is .Some(components) && spirv.made_by(spot.ty) == TYPE_VECTOR {
                 for component in components {

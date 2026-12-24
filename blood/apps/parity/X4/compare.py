@@ -13,11 +13,19 @@ words   walk.py over the words of every form of every program, those `facts` kep
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
 order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged file is made again
+made    a shader file of constructs that the game doesn't use and a mod could (made.py): facts and words. LOOSER names the few
+        techniques that the Rust app refuses and ours draws, and each has to be one
+vertices  made-up vertices in the game's layouts, packed for a stage
+draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six forms with two sets of made-up inputs, drawn by the
+        Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats. Needs a card ticket. --kept: the Rust side's
+        pictures of an earlier run are taken again
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
-import argparse, ast, collections, json, random, shutil, subprocess, sys
+import argparse, ast, collections, json, os, random, re, shutil, subprocess, sys
 from pathlib import Path
+
+import made
 
 ROOT = Path(__file__).resolve().parents[4]
 OURS = ("plain", "manual")
@@ -38,8 +46,29 @@ WRONG = [
     ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
     ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
     ("batch.blood", "slot.kind != .D2", "slot.kind == .D3", "joined"),
+    ("loops.blood", "let borrows = edit.make(WHOLE_EQUAL, truth, [low, none])", "let borrows = edit.make(WHOLE_EQUAL, truth, [low, one])", "rounds"),
+    ("vertices.blood", "stride = (stride + size + 3) & ~3", "stride = stride + size", "vertices"),
+    ("passes.blood", "a.rows != b.rows || a.stream_by_rows != b.stream_by_rows", "a.stream_by_rows != b.stream_by_rows", "draw rows"),
+    ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key == key && key[0] == 256u64.to_u8() + 1 { return .Some(one.done.share()) }", "order twice"),
     ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
 ]
+
+
+# Techniques of made.py that the Rust app refuses and ours draws, each with the word of its reason.
+LOOSER = {
+    "Broken": "not_declared", "More": "MissingSpecialType", "Lod": "ImageQueryLod", "Bones": "MemberOverlap", "Cover": "InvalidBuiltInType", "Nested": "invalid access Bitcast",
+}
+# Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
+# makes the pipeline, which `draws` over the same files shows.
+STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
+
+
+def quiet(work):
+    """The folders of the player's own data for a program of the Rust app: ours, never theirs."""
+    own = {name: str(work / "env" / name) for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
+    for place in own.values():
+        Path(place).mkdir(parents=True, exist_ok=True)
+    return {**os.environ, **own}
 
 
 def lines_of(path):
@@ -59,6 +88,8 @@ def in_common(under, line):
     head = line.split(" ")[0]
     if head in ("bounds", "flag"):
         return None
+    if head == "refused" and LOOSE_WORDS:
+        return "refused"
     if head in OURS and line.split(" ")[1] == "batch":
         rest = line.split(" ", 2)[2]
         return f"{head}-batch " + ("!" if rest.startswith("!") else rest.split(" varying")[0])
@@ -71,6 +102,9 @@ def in_common(under, line):
             return f"{head} {stage} " + ("!" if rest.startswith("!") else "ok")
         return f"{head} " + ("!" if rest.startswith("!") else rest.split(" carry")[0])
     return line
+
+
+LOOSE_WORDS = []
 
 
 def told(path, rust):
@@ -92,6 +126,8 @@ def told(path, rust):
                 continue
             if head[0] in OURS:
                 line = f"{head[0]}-tint " + ("!" if head[2].startswith("!") else "ok")
+        elif LOOSE_WORDS and line.startswith("refused "):
+            line = "refused"
         elif line.startswith(OURS):
             head, rest = line.split(" ", 1)
             line = f"{head} " + ("!" if rest.startswith("!") else rest[3:] if rest.startswith("ok [") else "ok" if head in OURS or head.endswith("-tint") else "[]" if rest == "ok" else rest)
@@ -109,7 +145,8 @@ def differences(name, ours, theirs, shown=8):
                 a[other] += a.pop(key)
     kinds = collections.Counter()
     for (under, line), count in ((a - b) + (b - a)).items():
-        kinds[" ".join(w for w in line.split()[:2] if not w[:1].isdigit())] += count
+        words = line.split()
+        kinds[" ".join(w for w in (words[:1] + words[2:3] if words[0] == "draw" else words[:2]) if not w[:1].isdigit())] += count
     for side, rest in (("blood", a - b), ("rust ", b - a)):
         for (under, line), _ in list(rest.items())[:shown]:
             print(f"  {side} {under}: {line[:260]}")
@@ -134,10 +171,11 @@ def wrong_tree(target):
         (target / "blood" / "pkg" / "shade" / file).write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
 
 
-def with_shaders(user, shaders, work):
-    """A stack like `user` with one more mod that holds every shader file below a gfx/FX of the folder, and the names of new effects."""
+def with_shaders(user, shaders, work, alone):
+    """A stack like `user` with one more mod that holds every shader file below a gfx/FX of the folder, and the names of new effects,
+    or of these `alone`."""
     stack = work / f"stack-{shaders.name}"
-    names = (work.parent / "files.txt").read_text().splitlines()
+    names = [] if alone else (work.parent / "files.txt").read_text().splitlines()
     shutil.rmtree(stack, ignore_errors=True)
     shutil.copytree(user, stack)
     for path in sorted(shaders.rglob("*")):
@@ -183,6 +221,85 @@ def with_look(user, game, work):
     return stack
 
 
+def made_up_vertices(path, count=4000):
+    """Vertices of the game's windows, and streams of vertices whose bytes are known in part."""
+    chance = random.Random(11)
+    names = ["POSITION", "position0", "TEXCOORD", "TEXCOORD0", "TexCoord1", "COLOR", "COLOR0", "COLOR1", "NORMAL", "POSITION1"]
+    formats = {"Float32": 4, "Float32x2": 8, "Float32x3": 12, "Float32x4": 16, "Uint8x4": 4, "Unorm8x4": 4, "Sint16x2": 4, "Sint16x4": 8, "Uint32": 4, "Uint8x2": 2, "Uint16x2": 4}
+    own = [["POSITION", "TEXCOORD0"], ["POSITION0", "TEXCOORD", "COLOR", "COLOR1"], ["POSITION", "TEXCOORD0", "TEXCOORD1"], ["POSITION"]]
+    lines = []
+    for _ in range(count):
+        kind = chance.randrange(4)
+        plain = chance.random() < 0.8
+        inputs = [(name, chance.randint(1, 4), chance.choice("fiu") if kind == 3 else "f") for name in chance.sample(own[kind], chance.randint(1, len(own[kind])))]
+        if not plain:
+            inputs.append((chance.choice(names), chance.randint(1, 4), chance.choice("fiu")))
+        stride, number = [20, 28, 24, 8][kind] + chance.choice([0, 0, 4]), chance.randint(1, 5)
+        size = stride * number + (0 if not plain or chance.random() < 0.7 else -chance.randint(1, stride))
+        lines.append(f"windows|{kind}|{stride}|{number}|{chance.randbytes(size).hex()}|" + ",".join(":".join(map(str, one)) for one in inputs))
+        layouts, buffers = [], []
+        for slot in range(chance.randint(1, 3)):
+            attributes, at = [], chance.choice([0, 0, 4, 2])
+            for location in range(chance.choice([0, 1, 2, 3, 4])):
+                name = chance.choice(list(formats))
+                attributes.append((name, at, location + slot * 5))
+                at += formats[name] + chance.choice([0, 0, 0, 2, 4])
+            chance.shuffle(attributes)
+            stride = at + chance.choice([0, 0, 4]) if chance.random() < 0.97 else 2 ** 62
+            layouts.append(f"{chance.choice('vvi')}{stride}:" + ",".join("@".join(map(str, one)) for one in attributes))
+            what = chance.random()
+            if what < 0.03: continue
+            if what < 0.1: buffers.append(str(slot)); continue
+            size, spans, start = chance.randint(0, 260), [], 0
+            while start < size and chance.random() < 0.9:
+                begin = start + chance.choice([0, 0, 0, chance.randint(0, 9)])
+                end = min(size, begin + chance.choice([size, size, chance.randint(1, 90)]))
+                if begin < end: spans.append(f"{begin}-{end}")
+                start = end + chance.choice([0, 1])
+            buffers.append(f"{slot}:{size}:{chance.choice([0, 0, 4, 7, 2 ** 63])}:{chance.randbytes(size).hex()}:{','.join(spans)}")
+        lines.append(f"streams|{chance.randint(0, 6)}|{chance.randint(0, 3)}|{';'.join(layouts)}|{';'.join(buffers)}")
+    path.write_text("\n".join(lines) + "\n", newline="\n")
+
+
+def looser(theirs, ours):
+    """Copies of both answers without the made-up techniques that only one side refuses, whose words are taken away too, and how many of
+    those LOOSER and STRICTER don't name for their reason."""
+    refusals = [{}, {}]
+    for side, path in enumerate((theirs, ours)):
+        name = None
+        for line in path.read_text(encoding="utf-8", errors="surrogateescape").split("\n"):
+            if line.startswith("compiled "):
+                name = line.split(" ")[3]
+            elif line.startswith("refused ") and name:
+                refusals[side].setdefault(name, line)
+    wrong, away = set(), set()
+    for side, known, who in ((0, LOOSER, "the Rust app"), (1, STRICTER, "ours")):
+        only = {name for name in refusals[side] if name not in refusals[1 - side]}
+        for name in sorted(only):
+            print(f"  refused by {who} alone: {name}: {refusals[side][name][:200]}")
+        wrong |= {name for name in only ^ set(known)} | {name for name in only & set(known) if known[name] not in refusals[side][name]}
+        away |= only
+    copies = []
+    for path in (theirs, ours):
+        kept, name = [], None
+        for line in path.read_text(encoding="utf-8", errors="surrogateescape").split("\n"):
+            if line.startswith("compiled "):
+                name = line.split(" ")[3]
+                if name in away:
+                    for folder in (f"{theirs}.wgsl", f"{ours}.spv"):
+                        for left in Path(folder).glob(f"{line.split(' ')[1]}.*"):
+                            left.unlink()
+            elif line.startswith(("technique ", "program ")):
+                name = None
+            if name not in away:
+                kept.append(line)
+        copies.append(path.with_name(path.name + ".both"))
+        copies[-1].write_text("\n".join(kept), encoding="utf-8", errors="surrogateescape", newline="\n")
+    if wrong:
+        print("  not as LOOSER and STRICTER say:", sorted(wrong))
+    return *copies, len(wrong)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("rust", "blood", "dxc", "game", "user", "work"):
@@ -191,14 +308,22 @@ def main():
     parser.add_argument("--wrong", action="store_true")
     parser.add_argument("--wrong-tree", type=Path)
     parser.add_argument("--texts", action="store_true", help="keep every form's words, for walk.py")
+    parser.add_argument("--kept", action="store_true", help="take the Rust side's pictures of an earlier run")
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
+    args.made = False
     if args.wrong_tree:
         return wrong_tree(args.wrong_tree)
+    if args.kinds == ["made"]:
+        args.shaders = args.work / "made-shaders"
+        made.write(args.shaders)
+        args.texts, args.kinds, args.made = True, ["facts", "words"], True
+        LOOSE_WORDS.append(True)
     if args.shaders:
         args.work = args.work / args.shaders.name
     args.work.mkdir(parents=True, exist_ok=True)
-    user = with_shaders(args.user, args.shaders, args.work) if args.shaders else args.user
+    user = with_shaders(args.user, args.shaders, args.work, args.made) if args.shaders else args.user
+    rust = {"check": True, "env": quiet(args.work)}
     failed, kinds, stack = 0, collections.Counter(), user.name
     places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
     for kind in args.kinds or ["facts", "words", "source", "effects", "order"]:
@@ -206,26 +331,47 @@ def main():
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
             if not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
-                subprocess.run([args.rust, what, *places, theirs], check=True)
+                subprocess.run([args.rust, what, *places, theirs], **rust)
             ours.write_bytes(b"")
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
+            theirs, ours, others = looser(theirs, ours) if args.made else (theirs, ours, 0)
             count, found = differences(f"{stack} {kind}", ours, theirs)
+            count += others
         elif kind == "words":
             facts = args.work / f"{stack}-facts"
-            run = subprocess.run([sys.executable, Path(__file__).with_name("walk.py"), f"{facts}.blood.spv", f"{facts}.rust.wgsl", "2"], text=True, capture_output=True, timeout=3600)
+            run = subprocess.run([sys.executable, Path(__file__).with_name("walk.py"), f"{facts}.blood.spv", f"{facts}.rust.wgsl", "2"], text=True, capture_output=True, timeout=7200)
             print("\n".join(line[:260] for line in run.stdout.splitlines()[-9:]) + run.stderr)
             found = collections.Counter({f"words {what}": n for what, n in ast.literal_eval(run.stdout[run.stdout.rindex("{"):run.stdout.rindex("}") + 1]).items()})
             count = run.returncode
             print(f"{'FAIL' if count else 'PASS'} {stack} words: {found['words outputs']} outputs of {found['words stages']} different pairs of stages")
         elif kind == "effects":
             look = [places[0], str(with_look(user, args.game, args.work)).replace("\\", "/"), *places[2:]]
-            subprocess.run([args.rust, "effects", *look, theirs], check=True)
+            run = subprocess.run([args.rust, "effects", *look, theirs], **rust, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+            # What the Rust app says of the shaders in its log alone.
+            logged = sorted({line for line in run.stderr.splitlines() if re.match(r"map shader .*runs as written|shader .*its edited form", line)})
+            theirs.write_text(theirs.read_text(encoding="utf-8") + "".join(f"log {line}\n" for line in logged), encoding="utf-8", newline="\n")
             subprocess.run([args.blood, "effects", *look, ours], check=True, timeout=3600)
             count, found = differences(f"{stack} {kind}", ours, theirs)
+        elif kind == "vertices":
+            cases = args.work / "vertices.txt"
+            made_up_vertices(cases)
+            subprocess.run([args.rust, "vertices", cases, theirs], **rust)
+            subprocess.run([args.blood, "vertices", cases, ours], check=True, timeout=600)
+            count, found = differences(f"made-up {kind}", ours, theirs)
+        elif kind == "draws":
+            if not (args.kept and theirs.exists()):
+                subprocess.run([args.rust, "draws", *places, theirs], **rust)
+            subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)
+            count, found = differences(f"{stack} {kind}", ours, theirs, 40)
+            lines = ours.read_text(encoding="utf-8").splitlines()
+            pictures = [line for line in lines if " filled " in line]
+            empty = sum(line.endswith(" filled 0") for line in pictures)
+            forms = collections.Counter(line.split(" ")[2] for line in pictures)
+            print(f"  {len(pictures)} pictures of {sum(line.startswith('drawn') for line in lines)} programs, {empty} of them empty, {len(pictures) * 16384} pixels; {dict(forms)}, retained {sum(line.endswith(' retained') for line in lines)}")
         elif kind == "source":
             cases = args.work / "cases.bin"
             broken_texts(cases)
-            subprocess.run([args.rust, "source", cases, theirs], check=True)
+            subprocess.run([args.rust, "source", cases, theirs], **rust)
             subprocess.run([args.blood, "source", cases, ours], check=True, timeout=600)
             count, found = differences(f"made-up {kind}", ours, theirs)
         else:
@@ -248,6 +394,10 @@ def main():
             count, found = 0 if right else 1, collections.Counter()
             if not told_lines[2][1].startswith("compiled 1,"):
                 found["order damaged"] = 1
+            once = next(line for line in lines if line.startswith("asked by "))
+            print(f"{'PASS' if once.endswith(' compiled 1') else 'FAIL'} {stack} {kind}: one text, {once}")
+            if not once.endswith(" compiled 1"):
+                found["order twice"], count = 1, count + 1
         failed += count > 0
         kinds += found
     if args.wrong:
