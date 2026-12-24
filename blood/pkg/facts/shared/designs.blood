@@ -81,7 +81,7 @@ priv fn tag_of(holding: facts.kit.Holding, slot: u32) -> Result<str, str> {
     }
 }
 /// The tag whose names a design takes when it has none of its own: that of the country it was licensed from, or its maker's.
-priv fn Designs.naming_tag(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, creator: u32, origin: u32) -> Result<Option<str>, str> {
+fn Designs.naming_tag(designs: Designs, tables: facts.kit.Tables, holding: facts.kit.Holding, creator: u32, origin: u32) -> Result<Option<str>, str> {
     if origin.to_i32() > 0 { return some_tag(tag_of(holding, linked(tables, origin)?)?) }
     if creator == 0 { return .Ok(.None) }
     let slot = linked(tables, creator)?

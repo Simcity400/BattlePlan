@@ -111,7 +111,8 @@ pub fn province_name(query: PlaceQuery) -> value.Value<value.Text> needs { facts
         }
     }
     if state != 0 {
-        let (custom, owner) = (query.state_custom ?? [], query.state_owner ?? [])
+        let custom: Vec<u8> = if query.state_custom is .Some(own) { own.clone() } else { [] }
+        let owner: Vec<u8> = if query.state_owner is .Some(own) { own.clone() } else { [] }
         let name = state_name(state, .Some(custom.view_of()), .Some(owner.view_of()))
         let .Known(text) = name else { return partial_text(words, text_reason(name)) }
         return if point_refused is .Some(why) { partial_text(text.text(), why) } else { name }

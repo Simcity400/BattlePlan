@@ -230,7 +230,7 @@ pub fn Commands.actors(commands: Commands, hour: i32) -> Vec<ActorHour> {
         let is_pause_unknown = holds_hour(session.of.paused_unknown_hours, hour)
         for actor in session.of.actors {
             for seen in actor.observations {
-                let time = if spans is .Some(own) { session.measured(own, seen.at, seen.end) } else { .None }
+                let time: Option<ClockTicks> = if spans is .Some(own) { session.measured(own, seen.at, seen.end) } else { .None }
                 let (counts, incomplete) = seen.counts_at(hour)
                 if time is .None && counts == NO_ORDERS && !incomplete { continue }
                 actors.push(ActorHour {

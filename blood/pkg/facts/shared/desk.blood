@@ -263,7 +263,8 @@ pub fn Words.refused(words: Words) -> Option<view str> { if words.refused is .So
 /// A word that the app knows by its number: that number, once the recording has shown that it still is this word.
 pub fn fixed_word(tables: facts.kit.Tables, token: game.values.fixed_tokens.FixedToken) -> Result<u32, str> {
     let .Some(word) = spelling(tables, token.id())? else { return .Err(token.unproven()) }
-    match try token.verify(word) {
+    let verified = try token.verify(word)
+    match verified {
         .Ok(_) => .Ok(token.id())
         .Err(game.Refused { why }) => .Err(why)
     }
