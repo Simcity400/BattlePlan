@@ -390,7 +390,7 @@ pub fn Card.wait(card: Card, sent: Sent) needs { Gpu } fails { CardFault } {
     card.check()?
 }
 
-/// Puts `bytes` into a buffer before the next work that is sent. Each call makes a buffer of its own; frames use a `Ring`.
+/// Puts `bytes` into a buffer before the next work that is sent, by whichever hand. Each call makes a buffer of its own; frames use a `Ring`.
 pub fn Card.write(card: Card, buffer: Buffer, at: u64, bytes: [u8]) needs { Gpu } fails { CardFault } {
     Calls.write_buffer(card.queue, buffer, at, bytes)
     card.check()?

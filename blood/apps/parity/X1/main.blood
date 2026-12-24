@@ -10,7 +10,8 @@
 /// `x1 broken`             what the user is told of a window that is gone, with the last errors of wgpu's own layers.
 /// `x1 lost`               loses the card while its window is resized or its picture is out, and opens another for the same window.
 /// `x1 orders`             asks too early, lets frames fail, and closes card, window and surface in another order, with a picture out.
-/// Those up to `broken` are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 seen`               reads from the system what a window shows, before and after twenty frames that failed.
+/// Those up to `broken` and this one are asked of the oracle too, in the same words. The rest has no other side:
 /// `x1 hands PLANS OUT`    the cases by two tasks at once, each with its own hand on the card, for the oracle's answers. Then a window
 ///                         that is drawn in and changes its size while others load, and a card that is lost to two tasks.
 /// `x1 damaged PLANS`      saved stores of pipelines that were damaged since, none of which may reach the driver.
@@ -119,6 +120,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, 
             return passed
         }
         "broken" => return broken(ask())?
+        "seen" => return seen(ask())?
         "lost" => return lost(ask())?
         "orders" => return orders(ask())?
         "stays" => return stays(ask())?
@@ -164,7 +166,7 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | damaged PLANS | memory | window | broken | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | damaged PLANS | memory | window | broken | seen | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
     try {
         provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks, std.sys.Clock.Live } { if run(args)? { 0u8 } else { 1u8 } }
     } catch {

@@ -51,7 +51,6 @@ pub enum Acquired {
     /// `stale` where it still shows, but the window should be configured again.
     Ready { texture: Texture, stale: bool }
     Timeout
-    /// There is none until the window is configured again: it has changed, or its last picture went back unseen.
     Outdated
     Lost
     Occluded
@@ -105,9 +104,8 @@ pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) need
     card.check()?
 }
 
-/// The picture to draw next, one at a time. It is released after `present`, or without it when its frame has failed. No driver takes
-/// a picture back that was not shown: Vulkan counts it as taken for good, and Direct3D 12 makes a later one wait a whole second.
-/// So the next answers are `.Outdated`, until the window is configured, which gets all its pictures back.
+/// The picture to draw next, one at a time. It is released after `present`, or without it when its frame has failed: then it is the
+/// next one again, with whatever was drawn in it, because no driver takes a picture back that was not shown.
 pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu } fails { CardFault } {
     let given = CSurfaceTexture { next: 0, texture: 0, status: 0 }
     Calls.acquire(surface.raw, mut given)

@@ -2,7 +2,7 @@ version = "v29.0.1.1"
 address = "https://github.com/gfx-rs/wgpu-native"
 commit = "6aed50955d934ac36049ba8d002034841633ae02"
 into = "pkg/wgpu/lib"
-patches = ["errors-are-values.patch", "wgpu-30.patch", "handles.patch", "offers.patch", "awake.patch", "window-usages.patch", "own-spirv.patch", "adapters-once.patch", "picture-out.patch", "last-errors.patch", "amd-stays.patch", "one-at-a-time.patch"]
+patches = ["errors-are-values.patch", "wgpu-30.patch", "handles.patch", "offers.patch", "awake.patch", "window-usages.patch", "own-spirv.patch", "adapters-once.patch", "one-at-a-time.patch", "picture-out.patch", "last-errors.patch", "amd-stays.patch"]
 
 [cargo]
 submodules = ["ffi/webgpu-headers"]

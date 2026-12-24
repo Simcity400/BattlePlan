@@ -1,5 +1,5 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index 01aa449..1822510 100644
+index 56adb0e..4982bce 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -7,7 +7,7 @@ use conv::{
@@ -33,30 +33,29 @@ index 01aa449..1822510 100644
      texture_data: TextureData,
  }
  
-@@ -377,6 +384,8 @@ impl Drop for WGPUSurfaceImpl {
-         if thread::panicking() {
-             return;
+@@ -373,9 +380,19 @@ pub struct WGPUSurfaceImpl {
+ }
+ impl Drop for WGPUSurfaceImpl {
+     fn drop(&mut self) {
+-        if !thread::panicking() {
+-            self.context.surface_drop(self.id);
++        if thread::panicking() {
++            return;
          }
 +        let quiet = self.quiet();
 +        let _alone = quiet.as_ref().map(|quiet| quiet.write());
-         if let Picture::Held(picture) = mem::take(&mut *self.out.lock()) {
-             let put = put_back(&self.context, self.id, picture);
-             if let (Err(cause), Some(data)) = (put, self.data.lock().as_ref()) {
-@@ -387,6 +396,13 @@ impl Drop for WGPUSurfaceImpl {
-     }
- }
- 
++        self.context.surface_drop(self.id);
++    }
++}
++
 +impl WGPUSurfaceImpl {
 +    /// Of the device that it was set up for last.
 +    fn quiet(&self) -> Option<Quiet> {
 +        self.data.lock().as_ref().map(|data| data.quiet.clone())
-+    }
-+}
-+
- /// What became of the picture that a window gave last.
- #[derive(Clone, Copy, Default, PartialEq)]
- enum Picture {
-@@ -1071,6 +1087,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+     }
+ }
+ 
+@@ -1009,6 +1026,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
                      queue: Arc::new(QueueId {
                          context: context.clone(),
                          id: queue_id,
@@ -64,7 +63,7 @@ index 01aa449..1822510 100644
                      }),
                      error_sink: error_sink.clone(),
                  }
-@@ -3559,6 +3576,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3481,6 +3499,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
          })
          .collect::<SmallVec<[_; 4]>>();
  
@@ -72,9 +71,9 @@ index 01aa449..1822510 100644
      if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
          handle_error(error_sink, cause.1, None, "wgpuQueueSubmit");
      }
-@@ -4553,12 +4571,14 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
-         return handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure");
-     }
+@@ -4469,12 +4488,14 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+         WGPUSType_SurfaceConfigurationExtras => native::WGPUSurfaceConfigurationExtras
+     ));
  
 +    let _alone = device.queue.quiet.write();
      match context.surface_configure(surface.id, device.id, &surface_config) {
@@ -87,7 +86,7 @@ index 01aa449..1822510 100644
                  texture_data: TextureData {
                      usage: config.usage,
                      dimension: native::WGPUTextureDimension_2D,
-@@ -4754,6 +4774,8 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
+@@ -4648,6 +4669,8 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
      let surface = surface.as_ref().expect("invalid surface");
      let context = &surface.context;
  
@@ -96,7 +95,7 @@ index 01aa449..1822510 100644
      let _status = match context.surface_present(surface.id) {
          Ok(status) => status,
          Err(cause) => {
-@@ -5003,6 +5025,7 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+@@ -4901,6 +4924,7 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
          })
          .collect::<SmallVec<[_; 4]>>();
  
