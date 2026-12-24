@@ -46,5 +46,6 @@ pub struct LandNotes {
 }
 pub fn LandNotes.nothing() -> LandNotes { LandNotes { counts: LandCounts.default(), level: .None, held: Vec.from_fn(LAND_NOTE_GROUPS) { _ => std.BTreeMap.new() } } }
 
-/// Adds the finished lines of a group, in the app's words and order. It makes texts: for the report only.
-pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, mut lines: Vec<str>) { sys.missing() }
+/// Adds the finished lines of a group, in the app's words and order. `made` and `hour` are those of the last picture: why a colour or a friend is not
+/// known is said by the hour. It makes texts: for the report only.
+pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, made: map.layers.counters.Made, hour: map.hour.Hour, mut lines: Vec<str>) { sys.missing() }

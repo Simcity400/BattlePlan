@@ -5,15 +5,13 @@ namespace map.counters.land
 /// What a picture's columns are made of besides `Picture`. Everything is lent; copy it, pass it on.
 @derive(Copy)
 pub struct StackGiven {
-    /// The results of the hour's layers. Without `counters` no divisions are drawn, without `guns` no guns, without `countries` or `viewer` nothing.
+    /// The results of the hour's layers. Without `counters` no divisions are drawn, without `guns` no guns, without `naval_forces` no ships, without
+    /// `countries` or `viewer` nothing.
     pub made: map.layers.counters.Made
-    /// Ships at sea stand in the same columns. None where their layer is not shown.
-    pub forces: Option<view map.counters.naval.SeaForces>
-    pub looks: view StackLooks
     pub settings: CounterSettings
     /// The unit whose counter the pointer is on: its column is lifted above the others.
     pub hovered: Option<map.base.Unit>
-    /// Another number whenever `forces`, `settings` or `hovered` is another. Those of `made` it has itself.
+    /// Another number whenever `settings` or `hovered` is another. Those of `made` it has itself.
     pub version: u64
 }
 
@@ -44,7 +42,7 @@ pub struct StackWindows {
 /// The lists that the work above needs. They stay, so that nothing is allocated in a picture.
 struct StackRoom {
     /// What the last picture was made of: the versions of the layers, those of `StackGiven` and of the selection, and the camera.
-    versions: [u64; 9]
+    versions: [u64; 13]
     version: u64
     picked: u64
     camera: Option<map.base.Camera>
@@ -52,7 +50,7 @@ struct StackRoom {
 
 pub fn StackWindows.new() -> StackWindows {
     StackWindows {
-        room: StackRoom { versions: [0; 9], version: 0, picked: 0, camera: .None }, flotillas: map.counters.naval.Flotillas.new(), columns: [], plates: []
+        room: StackRoom { versions: [0; 13], version: 0, picked: 0, camera: .None }, flotillas: map.counters.naval.Flotillas.new(), columns: [], plates: []
         hits: LandHits.nothing(), notes: LandNotes.nothing(), pointed: .None, is_running: false
     }
 }
