@@ -34,6 +34,7 @@ pub fn StrategicOperatives.walk(game_state: u64, mut output: Vec<StrategicOperat
     let countries = engine.country.CountryReader.new(game_state)?
     let manager = object<engine.parts.StrategicOperativeManager>(object<engine.world.GameState>(game_state).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, INFLUENCE_FIELD)?)
     if manager.address == 0 { return .None }
+    if manager.address > std.u64.MAX - engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset { return refused(INFLUENCE_SITE)? }
     let objects = need(manager.list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, engine.parts.StrategicOperativeManager.OPERATIVE_STRIDE), "strategic operative vector unreadable or invalid")?
     let resolver = engine.equipment.ScopedResolver.new()
     let cursor = engine.politics.CountryCursor { ahead: 64, counts_slots: true }

@@ -251,6 +251,7 @@ test "a table of tokens that does not add up is refused" {
     assert engine.country.why(try won_in(made.world.made.without(made.tokens + 129 * 4 + 3, 1))) == "operation token vector payload unreadable"
     assert engine.country.why(try won_in(made.world.made.with_32(made.data + 4 * 0x28 + 8, 2))) == "duplicate operation token target identity"
     assert (try won_in(made.world.made.with_32(entry + 8, 4))) is .Err(_)
+    assert engine.country.why(try won_in(made.world.made.with_64(entry + 0x10, std.u64.MAX))) == "operation token vector address overflow"
 }
 
 // ---- the lists of the agency window ----

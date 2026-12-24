@@ -83,7 +83,10 @@ priv fn push_tokens(countries: engine.country.CountryReader, owner: u32, map: To
         if distance == 0 { continue }
         if distance == 255 { return refused("operation token map sentinel inside census")? }
         let target = std.bytes.load_u32_le(entry, 0x08)
-        let own = need(engine.memory.List.from_header(entry[0x10..], 4), "operation token vector unreadable or invalid")?
+        let own = engine.memory.List { data: std.bytes.load_u64_le(entry, 0x10), count: std.bytes.load_u32_le(entry, 0x1c) }
+        let capacity = std.bytes.load_u32_le(entry, 0x18)
+        if own.count > capacity || capacity > 0x7fff_ffff || (own.count != 0 && own.data == 0) { return refused("operation token vector unreadable or invalid")? }
+        if own.count.to_u64() * 4 > std.u64.MAX - own.data { return refused("operation token vector address overflow")? }
         let home = (std.bytes.load_u32_le(entry, 0) & map.mask).to_u64()
         if distance > map.overflow || home + distance.to_u64() - 1 != index { return refused("operation token map probe distance invalid")? }
         found += 1

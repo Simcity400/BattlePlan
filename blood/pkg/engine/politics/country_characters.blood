@@ -213,6 +213,7 @@ priv fn push_pool<A: AvailableCarry>(
         for i in 0..count {
             let role = roles.object(i)
             if role.address == 0 { return refused(of.null)? }
+            if role.address > std.u64.MAX - (if of.has_slot { engine.equipment.Advisor.SLOT.offset } else { engine.equipment.Advisor.IDEA_TOKEN.offset }) { return refused("character address overflow")? }
             if !roles.is_whole(i) { return refused(of.fields)? }
             if std.bytes.load_u64_le(need(roles.bytes(i, 0, 8), of.fields)?, 0) != table { return refused(of.table)? }
             let character = roles.get(i, engine.equipment.Advisor.CHARACTER) ?? 0

@@ -90,6 +90,7 @@ priv fn push_children(country: engine.memory.Country, keys: CountryStabilityKeys
         for i in 0..page.len() { if child_entries(heads, i) is .Some(entries) { engine.memory.Memory.hint(entries.data, std.num.min(entries.count.to_u64(), ENTRIES_AT_ONCE) * engine.parts.ModifierEntry.STRIDE) } }
         for i in 0..page.len() {
             let modifier = object<engine.world.Modifier>(stability_target(page[i])?)
+            if modifier.address > std.u64.MAX - engine.world.Modifier.DISPLAY_NAME.offset { return refused(NO_SITE)? }
             let lost = "country modifier child unreadable"
             if std.bytes.load_u64_le(need(heads.bytes(i, 0, 8), lost)?, 0) != table { return refused("country modifier child vtable mismatch")? }
             let name = text_header(need(heads.bytes(i, engine.world.Modifier.DISPLAY_NAME.offset, 32), lost)?, 0)

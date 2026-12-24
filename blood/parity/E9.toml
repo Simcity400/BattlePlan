@@ -1,0 +1,26 @@
+unit = "E9"
+folders = ["pkg/engine/politics", "pkg/engine/intel"]
+build = "python tools/cargo.py --local build --release -p trace-replay"
+compare = "python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR"
+inputs = "the game's program and the packed traces eng_paused (1 capture) and eng_day (25 captures) of unit Z6; what is made up is drawn by the Rust side and lies in OUT/told.*"
+
+[[case]]
+kind = "trace"
+part = "trace"
+what = "what every reader of both folders answers in each captured hour, with what carries go on from hour to hour, and over the last hour's memory with words that changed or are gone; before them the names, sites and numbers that others use"
+rust = "state trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT"
+blood = "parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT"
+
+[[case]]
+kind = "vectors"
+part = "made"
+what = "the same readers over the last hour's memory with made-up agencies, upgrades, operatives, missions, networks, influence, operations, tokens, sources of knowledge, collaboration, players, elections, factions, balances of power, wars, a camera and nested modifiers put into it, whole and with the made-up part damaged"
+rust = "state made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT"
+blood = "parity_e9 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT"
+
+[[case]]
+kind = "vectors"
+part = "single"
+what = "a small made-up world in which one word of each field that a group of readers reads is broken alone: gone, zero, all ones, or one bit turned over; both sides write what differs from the whole memory"
+rust = "state single GAME_FILE TRACE CAPTURES GRAFTS PICKS FILE OUT"
+blood = "parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS PICKS FILE OUT"
