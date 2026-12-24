@@ -13,5 +13,5 @@ fn treat_file(path: str, into: str, mut out: std.bytes.Bytes) -> u8 needs { reco
 priv fn treat_into(container: record.file.Container, into: str) -> record.write.Treated needs { record.write.Writing } fails { record.write.NotWritten } {
     let _ = try std.sys.Fs.remove(into)
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
-    record.write.treat(container, move fd, { => true })?
+    record.write.treat(container, move fd, [], [], { => true })?
 }
