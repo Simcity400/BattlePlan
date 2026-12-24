@@ -268,14 +268,18 @@ priv fn two_runs() -> (History, Wanted) {
     history.rows.take([news])
     // Rows 1, 4 and 5 have the same number in both, the row 3 another one. The value 70 has another code in each run.
     for (run, cells) in [(1u32, [70i64, 8, 30, 70, 70]), (2, [31, 70, 5, 70, 70])] {
-        let (alive, values) = (Traced.new(.Number, 100, 200), Traced.new(.Number, 100, 200))
-        for cell in cells {
-            alive.start.push(alive.coder.number(1))
-            values.start.push(values.coder.number(cell))
+        let (there, held_cells) = (record.file.Plane.with_capacity(.Number, 5), record.file.Plane.with_capacity(.Number, 5))
+        for row in 0..5u64 {
+            there.put_number(row, 1)
+            held_cells.put_number(row, cells[row])
         }
-        let origin = Origin { first: 100, last: 200, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: run.to_u64(), stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
+        let (alive, values) = (record.file.Trace.over(100, 200), record.file.Trace.over(100, 200))
+        alive.opened(there, 100)
+        values.opened(held_cells, 100)
+        let press = record.held.Press.new()
+        let origin = record.held.Origin { first: 100, last: 200, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: run.to_u64(), stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
         let held = RunHistory {
-            run, first: 100, through: 200, place: .None, lanes: [alive.eras(origin, 1), alive.eras(origin, 1), values.eras(origin, 1)], marks: []
+            run, first: 100, through: 200, place: .None, lanes: [press.eras(alive, origin, 1), press.eras(alive, origin, 1), press.eras(values, origin, 1)], marks: []
             tables: [RunTable { source: .Held, stands: [record.hour.StandingFrom { from: std.i32.MIN, standing: .Complete }], truncatable: false }], rules: [], notes: .Ok(.None)
         }
         held.mark([0, 0, 0])
