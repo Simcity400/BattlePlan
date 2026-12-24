@@ -13,6 +13,8 @@ pub struct Art {
     /// Which of `fonts` a name stands for.
     font_names: Vec<(Vec<u8>, u32)>
     fonts: Vec<map.gui.files.Font>
+    /// What the files of each font say, for the app's own texts.
+    font_files: Vec<FontFiles>
     text_colors: std.BTreeMap<u8, [f32; 4]>
     files: Vec<(Vec<u8>, map.gui.files.TextureFile)>
     /// What became of every picture that was read, so that nobody reads it twice.
@@ -50,7 +52,7 @@ struct Loaded {
 }
 
 fn Art.empty() -> Art {
-    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], text_colors: std.BTreeMap.new(), files: [], read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
+    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
 }
 
 pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
@@ -166,6 +168,11 @@ pub fn Art.find_font(art: Art, name: [u8]) -> Option<map.gui.files.FontId> {
     .None
 }
 pub fn Art.font(art: Art, font: map.gui.files.FontId) -> view map.gui.files.Font from { art } { art.fonts[font.at.to_u64()] }
+
+/// What the files of a font say.
+pub fn Art.font_files(art: Art, font: map.gui.files.FontId) -> view FontFiles from { art } { art.font_files[font.at.to_u64()] }
+/// The colours that every font knows by a letter.
+pub fn Art.text_colors(art: Art) -> view std.BTreeMap<u8, [f32; 4]> from { art } { art.text_colors }
 
 pub fn Art.texture_file(art: Art, path: [u8]) -> Option<map.gui.files.TextureFile> {
     for own in art.files { if own.0.view_of() == path { return .Some(own.1.clone()) } }

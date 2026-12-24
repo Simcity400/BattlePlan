@@ -177,3 +177,19 @@ fn CardPictures.bytes(pictures: CardPictures) -> u64 {
     for stack in pictures.stacks { if stack is .Some(own) { sum += own.bytes } }
     sum
 }
+
+/// Puts one picture on the card that others may be written into.
+pub fn Art.add_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> map.gui.files.PictureId needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let own = map.gui.files.PictureId { at: art.pictures.next(true) }
+    art.pictures.take(NewPictures.put(card, mut uploads, [picture.clone()])?, true)
+    art.version += 1
+    own
+}
+/// Writes texels of four bytes into a part of a picture.
+pub fn Art.write_picture(art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: map.gui.files.PictureId, at: [u32; 2], size: [u32; 2], texels: [u8]) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Some(place) = art.pictures.place(picture) else { return }
+    let .Some(stack) = art.pictures.stack(place) else { return }
+    uploads.level(card, wgpu.Texels { texture: stack.texture, x: at[0], y: at[1], z: place.layer }, texels, stack.format, size[0], size[1])?
+}
+/// Lets go of a picture that `add_picture` gave. The card frees it once the pictures that show it are drawn.
+pub fn Art.drop_picture(mut art: Art, picture: map.gui.files.PictureId) needs { wgpu.Gpu } { art.pictures.drop(picture) }

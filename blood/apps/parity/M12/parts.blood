@@ -308,7 +308,7 @@ fn Teller.quad(teller: Teller, own: map.gui.sprites.Quad) -> str {
     if own.rotation is .Some(value) { line.f([value]) } else { line.raw("-") }
     line.n(own.layer)
     line.f([own.shade])
-    if own.anchor is .Some(anchor) {
+    if teller.batch.anchor_of(own) is .Some(anchor) {
         line.raw("a")
         line.f(anchor.world)
         line.f([anchor.cutoff])
@@ -354,6 +354,8 @@ fn wanted_in(line: str, mut wanted: map.gui.sprites.Wanted) {
 fn quads(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure, Broken } {
     let wanted = map.gui.sprites.Wanted.nothing()
     for line in lines { if std.text.starts_with(line, "part ") { wanted_in(line, mut wanted) } }
+    // Letters on a picture of their own come without the name of their font.
+    for font in given.registry.fonts.fonts() { let _ = wanted.fonts.insert(font.facts.name.clone()) }
     let art = map.gui.sprites.Art.begin(given)
     art.take(art.read(given, wanted, true)?)
     for line in art.warnings { std.sys.Stdio.eprintln(line) }

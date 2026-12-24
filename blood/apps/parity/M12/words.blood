@@ -81,6 +81,11 @@ fn Words.f(mut words: Words) -> f32 {
     for byte in words.next() { bits = bits << 4 | digit(byte) }
     std.f32.from_bits(bits)
 }
+fn Words.f64(mut words: Words) -> f64 {
+    let bits: u64 = 0
+    for byte in words.next() { bits = bits << 4 | digit(byte).to_u64() }
+    std.f64.from_bits(bits)
+}
 fn Words.two(mut words: Words) -> [f32; 2] {
     let a = words.f()
     let b = words.f()

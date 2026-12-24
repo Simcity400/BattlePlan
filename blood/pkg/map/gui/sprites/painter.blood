@@ -172,6 +172,11 @@ fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [u32; 2] {
     let inverse = 1.0f32 / ui_scale
     [(size[0].to_f32() * inverse).to_u32(), (size[1].to_f32() * inverse).to_u32()]
 }
+/// The size of a picture in whole pixels of the interface.
+pub fn extent_of(size: [u32; 2], ui_scale: f32) -> [i32; 2] {
+    let own = gui_viewport(size, ui_scale)
+    [own[0].to_i32(), own[1].to_i32()]
+}
 
 /// Which of three ways the app's own shader reads a picture: as it is, held within its cell, or averaged when it is made smaller.
 priv fn filter_mode(scale: f32) -> f32 { if scale == 1.0f32 { 0.0 } else if scale > 1.0f32 { 1.0 } else { 2.0 } }
@@ -241,6 +246,7 @@ priv fn Painter.empty(mut painter: Painter) needs { wgpu.Gpu } {
 priv fn Painter.sort(mut painter: Painter, batch: Batch) {
     for at in 0..batch.quads.len() {
         let quad = batch.quads[at]
+        if quad.hidden { continue }
         let band: u64 = if quad.present is .Some(present) { present.rank.to_u64() } else { 1u64 << 32 }
         painter.keys.push(OrderKey { band, layer: quad.layer, picture: if quad.exact is .Some(_) { 0 } else { quad.picture.at }, at: at.to_u32() })
     }

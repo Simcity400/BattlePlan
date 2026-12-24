@@ -1,0 +1,196 @@
+/// Letters that the app places itself, and the flags of all countries.
+namespace parity_m12
+
+fn texts(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
+    let wanted = map.gui.sprites.Wanted.nothing()
+    for text in lines { if std.text.starts_with(text, "font ") {
+        let words = Words.of(text)
+        let _ = words.next()
+        let _ = wanted.fonts.insert(words.name())
+    } }
+    let art = map.gui.sprites.Art.begin(given)
+    art.take(art.read(given, wanted, true)?)
+    let batch = map.gui.sprites.Batch.new()
+    let names = Names { paths: [] }
+    let teller = Teller { art, names, batch }
+    let room = map.gui.sprites.LabelRoom.new()
+    let glyphs: Vec<map.gui.sprites.TextGlyph> = []
+    let current: Option<map.gui.files.FontId> = .None
+    for text in lines {
+        let words = Words.of(text)
+        match words.text() {
+            "font" => {
+                let name = words.name()
+                let line = Line.new("font")
+                line.w(name)
+                current = if given.registry.fonts.get(name) is .Some(_) { art.find_font(name) } else { .None }
+                if current is .Some(font) && art.font_files(font).refused is .None {
+                    line.s(map.gui.sprites.font_summary(art, font))
+                    line.f(map.gui.sprites.font_color(art.font(font)))
+                    for own in art.font_files(font).logged { line.s(own) }
+                } else {
+                    line.raw("refused")
+                    line.s(if current is .Some(font) && art.font_files(font).refused is .Some(why) { why.clone() } else { "interface/*.gfx declares no bitmapfont ${game.text.quoted(std.text.from_utf8_lossy(name))}" })
+                }
+                out.push(line.done())
+            }
+            "text" => {
+                let .Some(font) = current else { continue }
+                let sample = std.text.from_utf8_lossy(words.name())
+                let limit = words.f()
+                let which = words.u()
+                let dots = words.b()
+                let own = art.font(font)
+                map.gui.sprites.lay_label(own, art.text_colors(), sample, [10.25, 20.5], if which == 0 { .Left } else if which == 1 { .Centre } else { .Right }, if limit < 0.0f32 { .None } else { .Some(limit) }, dots, [0.2, 0.4, 0.6, 0.8], mut room, mut glyphs)
+                let line = Line.new("text")
+                line.s(sample)
+                line.f([limit])
+                line.n(which)
+                line.b(dots)
+                line.f([map.gui.sprites.measure(own, sample)])
+                line.n(glyphs.len())
+                for one in glyphs {
+                    teller.picture(mut line, one.picture)
+                    line.f(one.rect)
+                    line.f(one.uv)
+                    line.f(one.color)
+                }
+                out.push(line.done())
+            }
+            "runs" => {
+                let sample = std.text.from_utf8_lossy(words.name())
+                let line = Line.new("runs")
+                line.s(sample)
+                line.s(map.gui.sprites.strip_markup(sample))
+                if map.gui.sprites.unsupported_control(sample) is .Some(why) { line.s(why) } else { line.raw("-") }
+                for one in map.gui.sprites.color_runs(sample, { code => if code == 'x' { .None } else { .Some([0.5, 0.25, code.to_f32() / 255.0f32, 1.0]) } }) {
+                    line.n(one.letter.to_u64())
+                    if one.color is .Some(color) { line.f(color) } else { line.raw("-") }
+                    line.b(one.breaks_pair)
+                }
+                out.push(line.done())
+            }
+            _ => ()
+        }
+    }
+    for declared in [map.gui.sprites.DeclaredFonts { counter: .Some("hoi_18mbs"), arrow: .Some("hoi_20b") }, map.gui.sprites.DeclaredFonts { counter: .None, arrow: .None }, map.gui.sprites.DeclaredFonts { counter: .Some("no_such"), arrow: .Some("tahoma_60") }] {
+        let own = map.gui.sprites.Art.begin(given)
+        let few = map.gui.sprites.Wanted.nothing()
+        declared.want(given.registry, mut few)
+        own.take(own.read(given, few, true)?)
+        let made = try map.gui.sprites.MapFonts.choose(own, given.registry, declared, given.layers.shows_visual_mods())
+        match move made {
+            .Ok(fonts) => {
+                for line in fonts.summary(own) { out.push("fonts ${word(std.bytes.of_str(line))}") }
+                out.push("arrow ${if fonts.arrow is .Some(font) { word(own.font(font).name) } else { "-" }}")
+                for line in fonts.warnings { out.push("warning ${word(std.bytes.of_str(line))}") }
+            }
+            .Err(failure) => out.push("fonts refused ${word(std.bytes.of_str(failure.why))}")
+        }
+    }
+}
+
+priv const TAGS: [str; 6] = ["GER", "USA", "SOV", "ZZZ", "ENG", "JAP"]
+
+/// Reads what was asked for of one set and shows it.
+priv fn settle(mut flags: map.gui.sprites.Flags, layers: content.layers.Layers, set: content.gui.flags.FlagSet) needs { All } {
+    let own = flags.read(layers, set, { mut _ => () })
+    flags.take(move own)
+}
+priv fn told_flag(own: Result<Option<map.gui.files.Texture>, map.gui.files.NoFlag>) -> str {
+    match own {
+        .Ok(.Some(found)) => {
+            let sides: Vec<str> = []
+            for side in found.uv { sides.push("${side.to_bits()}") }
+            "Ok(Some(([${std.text.join(sides, ", ")}], [${found.size[0]}, ${found.size[1]}])))"
+        }
+        .Ok(.None) => "Ok(None)"
+        .Err(failure) => "Err(${game.text.quoted(failure.why)})"
+    }
+}
+
+fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
+    let rules = content.defines.read(given.layers)?
+    let kinds: [content.gui.flags.FlagSet; 3] = [.Small, .Medium, .Normal]
+    let sets = Vec.new_linear<map.gui.sprites.Flags>()
+    defer for own in move sets { own.close() }
+    for kind in kinds { sets.push(map.gui.sprites.Flags.find(given.layers, kind, kind.cell(rules)?, map.base.PAGE_SIDE)?) }
+    let art = map.gui.sprites.Art.begin(given)
+    let countries = map.gui.sprites.CountryFlags { slots: [if tag == "USA" { .None } else { .Some(map.gui.sprites.CountryFlag { tag: tag.clone(), keys: ["${tag}_fascism", tag.clone()], refusal: if tag == "ENG" { .Some("nobody rules there") } else { .None } }) } for tag in TAGS] }
+    let (at, turn): (u64, u64) = (0, 0)
+    let told_pages = false
+    for text in lines {
+        let words = Words.of(text)
+        let what = words.text()
+        if what == "set" {
+            at = if words.text() == "Small" { 0 } else if sets[0].loaded() > 0 && sets[1].loaded() == 0 { 1 } else { 2 }
+            turn = 0
+            let size = sets[at].cell_size()
+            out.push("set ${if at == 0 { "Small" } else if at == 1 { "Medium" } else { "Normal" }} ${sets[at].len()} [${size[0]}, ${size[1]}]")
+        }
+        if what == "flag" {
+            let key = std.text.from_utf8_lossy(words.name())
+            let line = Line.new("flag")
+            line.s(key)
+            line.b(sets[at].contains(key))
+            sets[at].want([key.clone(), "GER"])
+            settle(mut sets[at], given.layers, kinds[at])
+            line.b(sets[at].contains(key))
+            if sets[at].resolve([key.clone(), "GER"]) is .Some((page, uv)) {
+                line.s(sets[at].key_at(page, uv) ?? "")
+                line.f(uv)
+            } else { line.raw("-") }
+            line.n(sets[at].loaded())
+            line.n(sets[at].refused.to_u64())
+            let letters: Vec<u32> = []
+            for letter in "$key${if turn % 2 == 0 { "_x" } else { "" }}".chars() {
+                let code: u32 = letter
+                letters.push(code)
+            }
+            if sets[at].key_prefix(letters) is .Some(length) { line.n(length) } else { line.raw("-") }
+            out.push(line.done())
+            turn += 1
+        }
+        if what == "case" {
+            let key = words.text()
+            out.push("case $key ${sets[0].contains(key)} ${sets[1].contains(key)} ${sets[2].contains(key)}")
+        }
+        if what == "page" && !told_pages {
+            told_pages = true
+            for which in 0u64..3 { for page in 0..sets[which].page_count() { out.push("page ${sets[which].page_size()[0]}x${sets[which].page_size()[1]} ${hex_of(std.crypto.sha256(sets[which].page_texels(page)))}") } }
+        }
+        if what is "text" | "resolved" | "shield" {
+            if what != "resolved" {
+                // A country's flags are asked for together, before anybody shows them.
+                let first = std.text.from_utf8_lossy(words.name())
+                let set: u64 = if what == "text" { 0 } else { 2 }
+                for slot in 0..countries.slots.len() { if countries.slots[slot] is .Some(country) && (country.tag == first.split("\0")[0] || "$slot" == first || slot == 0 && first is "6" | "90") { sets[set].want(country.keys) } }
+                settle(mut sets[0], given.layers, .Small)
+                settle(mut sets[2], given.layers, .Normal)
+            }
+            for again in [true, false] {
+                let window = map.gui.sprites.WindowArt { art, flags: .Some(map.gui.sprites.WindowFlags { small: sets[0], large: sets[2], countries }) }
+                let own = Words.of(text)
+                let _ = own.next()
+                let told = "$what ${std.text.from_utf8_lossy(own.next())} "
+                own.at = what.len() + 1
+                if what == "shield" {
+                    let found = try map.gui.files.Pictures.shield_flag(window, false, own.i())
+                    let size = sets[2].cell_size()
+                    told.push(match found {
+                        .Ok(.Some((_, sides))) => "Ok(Some(([${size[0]}, ${size[1]}], [${sides[0].to_bits()}, ${sides[1].to_bits()}, ${sides[2].to_bits()}, ${sides[3].to_bits()}])))"
+                        .Ok(.None) => "Ok(None)"
+                        .Err(failure) => "Err(${game.text.quoted(failure.why)})"
+                    })
+                } else {
+                    let tag = std.text.from_utf8_lossy(own.name())
+                    let found = if what == "text" { try map.gui.files.Pictures.text_flag(window, tag) } else { try map.gui.files.Pictures.resolved_text_flag(window, tag) }
+                    told.push(told_flag(found))
+                }
+                if !again { out.push(told) }
+                settle(mut sets[0], given.layers, .Small)
+                settle(mut sets[2], given.layers, .Normal)
+            }
+        }
+    }
+}

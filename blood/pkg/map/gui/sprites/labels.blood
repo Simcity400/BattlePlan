@@ -1,0 +1,261 @@
+/// Letters of the game's bitmap fonts that the app places itself: numbers on counters and names over the map.
+namespace map.gui.sprites
+
+/// A letter to draw, as a part of a picture.
+@derive(Copy, Eq)
+pub struct TextGlyph { pub picture: map.gui.files.PictureId, pub rect: [f32; 4], pub uv: [f32; 4], pub color: [f32; 4] }
+
+@derive(Copy, Eq, Default)
+pub enum Align {
+    @std.Default(default)
+    Left
+    Centre
+    Right
+}
+
+/// Lists for laying out one text after the other.
+pub struct LabelRoom {
+    letters: Vec<u32> = []
+    laid: map.gui.files.Laid
+    stack: Vec<[f32; 4]> = []
+    pieces: Vec<map.gui.files.Piece> = []
+}
+pub fn LabelRoom.new() -> LabelRoom { LabelRoom { laid: map.gui.files.Laid.default() } }
+
+/// A letter that no font has, for one that the font lacks: it takes no room and, other than a real one, gets no question mark.
+priv const NO_LETTER: u32 = 1
+
+/// The letters of a text on one line from `origin` on. In a room of `width` pixels the text ends with three dots where it does not fit, if
+/// `dots`; without a room every letter is shown that the font has. A letter without a page moves the pen and shows nothing.
+pub fn lay_label(font: map.gui.files.Font, common: std.BTreeMap<u8, [f32; 4]>, text: str, origin: [f32; 2], align: Align, width: Option<f32>, dots: bool, color: [f32; 4], mut room: LabelRoom, mut out: Vec<TextGlyph>) {
+    out.clear()
+    room.letters.clear()
+    map.gui.files.letters_of(text, mut room.letters)
+    let nowhere: map.gui.files.Limits = map.gui.files.Limits { width: std.i32.MAX, height: std.i32.MAX, border: [0, 0], newlines: false, preserve_indent: false, ellipsis: false, multiline: false, special: true, icons_add_height: false }
+    let limit: Option<i32> = if width is .Some(own) { .Some(own.to_i32()) } else { .None }
+    if limit is .Some(own) {
+        if own <= 0 { return }
+        if (try map.gui.files.lay_letters(font, room.letters, map.gui.files.Limits { width: own, ellipsis: dots, ..nowhere }, false, { _ => .None }, { _ => .None }, { _ => "" }, mut room.laid)) is .Err(_) { return }
+        room.letters.clear()
+        for letter in room.laid.text { room.letters.push(letter) }
+    } else { hide_unknown(font, mut room.letters) }
+    if (try map.gui.files.lay_letters(font, room.letters, nowhere, false, { _ => .None }, { _ => .None }, { _ => "" }, mut room.laid)) is .Err(_) { return }
+    let shown = if room.laid.widths.len() > 0 { room.laid.widths[0] } else { 0 }
+    let offset = if limit is .Some(own) { match align { .Left => 0, .Centre => own / 2 - shown / 2, .Right => own - shown } } else { 0 }
+    let colors = map.gui.files.Colors { own: color, font: font.text_colors, common }
+    if (try map.gui.files.draw_letters(font, room.laid, true, 0, { _, _ => 0 }, colors, { _ => .None }, { _ => "" }, mut room.stack, mut room.pieces)) is .Err(_) { return }
+    let (x, y) = (origin[0] + offset.to_f32(), origin[1])
+    for piece in room.pieces {
+        match piece {
+            .Glyph { glyph, at, color: own } => {
+                let quad = font.quad(glyph)
+                if quad.picture == map.gui.files.PictureId.NONE || glyph.width <= 0 || glyph.height <= 0 { continue }
+                out.push(TextGlyph { picture: quad.picture, rect: [x + at[0].to_f32(), y + at[1].to_f32(), glyph.width.to_f32(), glyph.height.to_f32()], uv: quad.uv, color: own })
+            }
+            .Plate { at, size, color: own } => out.push(TextGlyph { picture: map.gui.files.PictureId.WHITE, rect: [x + at[0].to_f32(), y + at[1].to_f32(), size[0].to_f32(), size[1].to_f32()], uv: [0.0, 0.0, 1.0, 1.0], color: own })
+            _ => ()
+        }
+    }
+}
+
+/// The letter of a font that is drawn for one: a hyphen for a dash that it lacks.
+fn map_glyph(font: map.gui.files.Font, letter: u32) -> Option<map.gui.files.Glyph> {
+    if font.own(letter) is .Some(own) { return .Some(own) }
+    if letter is 0x2014 | 0x2013 { font.own('-') } else { .None }
+}
+
+/// Marks and what belongs to them stay as they are.
+priv fn hide_unknown(font: map.gui.files.Font, mut letters: Vec<u32>) {
+    let at: u64 = 0
+    while at < letters.len() {
+        if map.gui.files.special(letters[at..]) is .Some((length, _)) {
+            at += length
+            continue
+        }
+        if letters[at] > 0x1f && map_glyph(font, letters[at]) is .None && map.gui.files.unrecorded_at(letters[at..]) is .None { letters[at] = NO_LETTER }
+        at += 1
+    }
+}
+
+pub fn Batch.text(mut batch: Batch, glyphs: [TextGlyph]) { for own in glyphs { batch.push(Quad { picture: own.picture, rect: own.rect, uv: own.uv, color: own.color }) } }
+
+/// A letter with the colour that a mark before it asked for. A mark also ends the pair that two letters make.
+@derive(Copy, Eq)
+pub struct StyledLetter { pub letter: u32, pub color: Option<[f32; 4]>, pub breaks_pair: bool }
+
+/// The letters of a text without its colour marks. `lookup` tells the colour for a mark's letter.
+pub fn color_runs(text: str, lookup: (u32) -> Option<[f32; 4]>) -> Vec<StyledLetter> {
+    let out: Vec<StyledLetter> = []
+    let color: Option<[f32; 4]> = .None
+    let stack: Vec<Option<[f32; 4]>> = []
+    let breaks_pair = false
+    let after_mark = false
+    let letters: Vec<u32> = []
+    map.gui.files.letters_of(text, mut letters)
+    for letter in letters {
+        if after_mark {
+            after_mark = false
+            if letter == '!' && stack.len() > 1 {
+                color = stack[stack.len() - 2]
+                stack.truncate(stack.len() - 1)
+            } else if letter == '!' {
+                color = .None
+                stack.push(.None)
+            } else if lookup(letter) is .Some(found) {
+                color = .Some(map.gui.files.packed(found))
+                stack.push(color)
+            }
+            continue
+        }
+        if letter == map.gui.files.COLOR_MARK {
+            breaks_pair = true
+            after_mark = true
+            continue
+        }
+        out.push(StyledLetter { letter, color, breaks_pair })
+        breaks_pair = false
+    }
+    out
+}
+
+/// How wide a text is on one line.
+pub fn measure(font: map.gui.files.Font, text: str) -> f32 {
+    let width = 0.0f32
+    let previous: Option<u32> = .None
+    for own in color_runs(text, { _ => .None }) {
+        if own.breaks_pair { previous = .None }
+        let .Some(glyph) = map_glyph(font, own.letter) else { continue }
+        if previous is .Some(before) { width += font.kerning(before, own.letter).to_f32() }
+        width += glyph.advance.to_f32()
+        previous = .Some(own.letter)
+    }
+    width
+}
+
+/// The words of a text without marks, icons and flags.
+pub fn strip_markup(text: str) -> str {
+    let out = ""
+    for piece in content.texts.localisation.pieces(text) { if piece is .Text(own) { out.push(own) } }
+    game.text.trim(out).to_owned()
+}
+
+/// The first mark of a text that names over the map cannot show.
+pub fn unsupported_control(text: str) -> Option<str> {
+    for piece in content.texts.localisation.pieces(text) { if !(piece is .Text(_) | .Colour(_) | .Control14) { return .Some(piece.describe()) } }
+    .None
+}
+
+/// The files of a font, as the app's own texts judge them.
+pub struct FontFiles {
+    pub stem: str
+    pub base: i32
+    pub glyphs: u64
+    /// How many of its files' pages there are.
+    pub pages: u64
+    pub files: u64
+    /// Why no text of the app is written with it.
+    pub refused: Option<str>
+    pub logged: Vec<str>
+    /// Its pictures that are no part of the recording's content identity.
+    pub uncovered: Vec<str>
+}
+
+/// Which fonts the game's files name for numbers on counters and beside arrows.
+pub struct DeclaredFonts { pub counter: Option<str>, pub arrow: Option<str> }
+
+/// The fonts of the texts over the map. None where a text is not drawn; `warnings` then says why.
+pub struct MapFonts {
+    pub map: Option<map.gui.files.FontId>
+    pub counter: Option<map.gui.files.FontId>
+    pub arrow: Option<map.gui.files.FontId>
+    map_name: str
+    pub warnings: Vec<str>
+}
+/// The font of the names of countries and states.
+pub const MAP_FONT: str = "tahoma_60"
+
+priv fn font_name(registry: content.gui.native.resources.Registry, name: Option<str>) -> Option<Vec<u8>> { if registry.fonts.get_or_fallback(std.bytes.of_str(name ?? "")) is .Some(own) { .Some(own.facts.name.clone()) } else { .None } }
+
+/// Adds the fonts that `choose` will look for.
+pub fn DeclaredFonts.want(declared: DeclaredFonts, registry: content.gui.native.resources.Registry, mut wanted: Wanted) {
+    for name in [declared.counter.clone(), .Some(MAP_FONT), declared.arrow.clone()] { if font_name(registry, name) is .Some(own) { let _ = wanted.fonts.insert(own) } }
+}
+
+/// Fails where a visual mod shows a font that no text can be written with: then the map is shown without visual mods.
+pub fn MapFonts.choose(art: Art, registry: content.gui.native.resources.Registry, declared: DeclaredFonts, has_visual_mods: bool) -> MapFonts fails { content.Failure } {
+    let out = MapFonts { map: .None, counter: .None, arrow: .None, map_name: MAP_FONT, warnings: [] }
+    match usable(art, registry, declared.counter) {
+        .Ok(own) => out.counter = .Some(own)
+        .Err(why) => {
+            if has_visual_mods { fail content.Failure.invalid("unit counter font: $why") }
+            out.warnings.push("Unit counter counts are not drawn: $why.")
+        }
+    }
+    let map_name = font_name(registry, .Some(MAP_FONT))
+    if map_name is .Some(name) {
+        out.map_name = std.text.from_utf8_lossy(name)
+        if out.map_name != MAP_FONT { out.warnings.push("1 map-name font fallback: $MAP_FONT is absent; using ${out.map_name}.") }
+    }
+    match usable(art, registry, .Some(MAP_FONT)) {
+        .Ok(own) => out.map = .Some(own)
+        .Err(why) => {
+            if has_visual_mods { fail content.Failure.invalid("map-name font: $why") }
+            out.warnings.push(if map_name is .Some(_) { "1 map-name font refusal: ${out.map_name}: $why; country and state names are not drawn." } else { "1 map-name font refusal: no bitmapfont is declared for $MAP_FONT; country and state names are not drawn." })
+        }
+    }
+    let arrow_name = font_name(registry, declared.arrow)
+    if out.map is .None && arrow_name is .Some(name) && std.text.from_utf8_lossy(name) == out.map_name { out.warnings.push("1 battle-plan font refusal: ${out.map_name} also failed as the map-name font; battle-plan labels are not drawn.") } else {
+        match usable(art, registry, declared.arrow) {
+            .Ok(own) => out.arrow = .Some(own)
+            .Err(why) => {
+                if has_visual_mods { fail content.Failure.invalid("battle-plan font: $why") }
+                out.warnings.push("Battle-plan labels are not drawn: $why.")
+            }
+        }
+    }
+    let uncovered: std.BTreeSet<str> = std.BTreeSet.new()
+    for font in out.different() {
+        let files = art.font_files(font)
+        for line in files.logged { out.warnings.push("Map text: $line, as in the game.") }
+        for path in files.uncovered { let _ = uncovered.insert(path.clone()) }
+    }
+    if !uncovered.is_empty() {
+        let names: Vec<str> = []
+        uncovered.for_each { path => names.push(path.clone()) }
+        out.warnings.push("Map text: ${names.len()} font file(s) are outside the content coverage policy and are not hash-verified: ${std.text.join(names, ", ")}.")
+    }
+    out
+}
+
+/// Each font once.
+priv fn MapFonts.different(fonts: MapFonts) -> Vec<map.gui.files.FontId> {
+    let out: Vec<map.gui.files.FontId> = []
+    for own in [fonts.map, fonts.counter, fonts.arrow] { if own is .Some(font) && !std.slice.any(out, { other => other == font }) { out.push(font) } }
+    out
+}
+
+priv fn usable(art: Art, registry: content.gui.native.resources.Registry, name: Option<str>) -> Result<map.gui.files.FontId, str> {
+    let .Some(own) = font_name(registry, name) else { return .Err("no bitmapfont is declared") }
+    let .Some(font) = art.find_font(own) else { return .Err("bitmapfont ${game.text.quoted(std.text.from_utf8_lossy(own))} was not read") }
+    if art.font_files(font).refused is .Some(why) { return .Err(why.clone()) }
+    .Ok(font)
+}
+
+/// One line for each font that texts are written with.
+pub fn MapFonts.summary(fonts: MapFonts, art: Art) -> Vec<str> {
+    let out: Vec<str> = []
+    if fonts.map is .None { out.push("${fonts.map_name} (): lineHeight 0, base 0, 0 glyphs on 0 page(s) in 0 file(s)") }
+    for own in [fonts.map, fonts.counter] { if own is .Some(font) { out.push(font_summary(art, font)) } }
+    if fonts.arrow is .Some(font) && fonts.map != fonts.arrow && fonts.counter != fonts.arrow { out.push(font_summary(art, font)) }
+    out
+}
+pub fn font_summary(art: Art, font: map.gui.files.FontId) -> str {
+    let (own, files) = (art.font(font), art.font_files(font))
+    "${std.text.from_utf8_lossy(own.name)} (${files.stem}): lineHeight ${own.line_height}, base ${files.base}, ${files.glyphs} glyphs on ${files.pages} page(s) in ${files.files} file(s)"
+}
+/// The colour that a font's file gives its letters.
+pub fn font_color(font: map.gui.files.Font) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for at in 0u32..4 { out[(if at < 3 { 2 - at } else { 3 }).to_u64()] = ((font.color >> (at * 8)) & 0xff).to_f32() / 255.0f32 }
+    out
+}

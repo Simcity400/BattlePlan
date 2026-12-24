@@ -89,10 +89,14 @@ pub struct Quad {
     /// Lights a picture up under the pointer.
     pub shade: f32 = 0.0
     pub exact: Option<Exact> = .None
-    pub anchor: Option<IconAnchor> = .None
+    /// The number of its anchor in the batch, or `NO_ANCHOR`.
+    pub anchor: u32 = NO_ANCHOR
     pub present: Option<Present> = .None
     pub zoom: Option<Zoom> = .None
+    /// A free camera doesn't see it.
+    pub hidden: bool = false
 }
+pub const NO_ANCHOR: u32 = 0xffff_ffff
 
 /// Below the pointer's card all lies in layers: the band of its kind, its icon, and one of 32 places in it.
 pub const CHILD_SLOTS: u32 = 32
@@ -121,12 +125,17 @@ pub struct Batch {
     /// An anchor for one element.
     part_anchor: Option<(map.gui.files.Spot, IconAnchor)> = .None
     current: Option<IconAnchor> = .None
+    /// The number of `current`, once a sprite has it.
+    current_number: u32 = NO_ANCHOR
+    /// Each anchor once, in the order in which sprites came with them.
+    pub anchors: Vec<IconAnchor> = []
+    numbers: Map<AnchorKey, u32>
     tracks: Vec<Track> = []
     /// Rises whenever the batch is filled anew.
     pub painting: u64 = 0
 }
 
-pub fn Batch.new() -> Batch { Batch {} }
+pub fn Batch.new() -> Batch { Batch { numbers: Map.new() } }
 
 pub fn Batch.clear(mut batch: Batch) {
     batch.quads.clear()
@@ -140,7 +149,9 @@ pub fn Batch.clear(mut batch: Batch) {
     batch.layer = 0
     batch.anchor = .None
     batch.part_anchor = .None
-    batch.current = .None
+    batch.set_current(.None)
+    batch.anchors.clear()
+    batch.numbers.clear()
     batch.tracks.clear()
     batch.painting += 1
 }
@@ -151,13 +162,31 @@ pub fn Batch.at_layer(mut batch: Batch, layer: u64) { batch.layer = layer }
 pub fn Batch.at_anchor(mut batch: Batch, anchor: Option<IconAnchor>) {
     batch.anchor = anchor
     batch.part_anchor = .None
+    batch.set_current(anchor)
+}
+priv fn Batch.set_current(mut batch: Batch, anchor: Option<IconAnchor>) {
+    if batch.current == anchor { return }
     batch.current = anchor
+    batch.current_number = NO_ANCHOR
+}
+priv fn Batch.number_of(mut batch: Batch, anchor: IconAnchor) -> u32 {
+    let key = anchor.key()
+    if batch.numbers.get_cloned(key) is .Some(own) { return own }
+    let own = batch.anchors.len().to_u32()
+    batch.anchors.push(anchor)
+    batch.numbers.insert(key, own)
+    own
+}
+/// The anchor that sprites get now.
+priv fn Batch.anchored(mut batch: Batch) -> u32 {
+    if batch.current_number == NO_ANCHOR && batch.current is .Some(own) { batch.current_number = batch.number_of(own) }
+    batch.current_number
 }
 
 /// One element of a window gets another anchor than the rest of it.
 pub fn Batch.at_part_anchor(mut batch: Batch, path: map.gui.files.Spot, anchor: IconAnchor) { batch.part_anchor = .Some((path, anchor)) }
 
-fn Batch.at_part(mut batch: Batch, path: map.gui.files.Spot) { batch.current = if batch.part_anchor is .Some(own) && own.0 == path { .Some(own.1) } else { batch.anchor } }
+fn Batch.at_part(mut batch: Batch, path: map.gui.files.Spot) { batch.set_current(if batch.part_anchor is .Some(own) && own.0 == path { .Some(own.1) } else { batch.anchor }) }
 
 /// The number that anchors of a moving icon name it by, until the batch is cleared.
 pub fn Batch.add_track(mut batch: Batch, move track: Track) -> u32 {
@@ -167,10 +196,23 @@ pub fn Batch.add_track(mut batch: Batch, move track: Track) -> u32 {
 
 pub fn Batch.moves(batch: Batch) -> bool { !batch.tracks.is_empty() }
 
+priv fn Batch.track_of(batch: Batch, anchor: IconAnchor) -> u64 { if anchor.moves is .Some(track) && track.to_u64() < batch.tracks.len() { track.to_u64() } else { std.u64.MAX } }
+/// -1 when the hour lies before the first place of what the icon stands for, 1 behind the last, else 0.
+fn Batch.outside(batch: Batch, anchor: IconAnchor, head: Head) -> i32 {
+    let track = batch.track_of(anchor)
+    if track == std.u64.MAX { 0 } else { batch.tracks[track].outside(head) }
+}
 /// Where an anchor stands at an hour.
-fn Batch.stands(batch: Batch, anchor: IconAnchor, head: Head) -> [f32; 3] { if anchor.moves is .Some(track) { batch.tracks[track.to_u64()].at(head) } else { anchor.world } }
+fn Batch.stands(batch: Batch, anchor: IconAnchor, head: Head) -> [f32; 3] {
+    let track = batch.track_of(anchor)
+    if track == std.u64.MAX { anchor.world } else { batch.tracks[track].at(head) }
+}
 
-pub fn Batch.push(mut batch: Batch, quad: Quad) { batch.quads.push(Quad { layer: batch.layer, anchor: batch.current, ..quad }) }
+pub fn Batch.push(mut batch: Batch, quad: Quad) {
+    let anchor = batch.anchored()
+    batch.quads.push(Quad { layer: batch.layer, anchor, ..quad })
+}
+pub fn Batch.anchor_of(batch: Batch, quad: Quad) -> Option<IconAnchor> { if quad.anchor == NO_ANCHOR { .None } else { .Some(batch.anchors[quad.anchor.to_u64()]) } }
 
 /// A frame of a sheet in a rectangle.
 pub fn Batch.scaled(mut batch: Batch, sheet: Sheet, frame: u32, at: [f32; 2], size: [f32; 2], color: [f32; 4]) { batch.push(Quad { picture: sheet.picture, rect: [at[0], at[1], size[0], size[1]], uv: sheet.frame_uv(frame), color }) }
@@ -204,6 +246,7 @@ pub fn Batch.bar(mut batch: Batch, sheet: Sheet, at: [f32; 2], size: [f32; 2], p
 pub fn Batch.append(mut batch: Batch, other: Batch) {
     let tracks = batch.tracks.len()
     for own in other.tracks { batch.tracks.push(own.clone()) }
+    let last = (NO_ANCHOR, NO_ANCHOR)
     for at in 0..other.quads.len() {
         let quad = other.quads[at]
         if quad.exact is .Some(exact) && exact.draw != NO_DRAW {
@@ -211,7 +254,14 @@ pub fn Batch.append(mut batch: Batch, other: Batch) {
             batch.draws.push(draw)
             quad.exact = .Some(Exact { draw: (batch.draws.len() - 1).to_u32(), ..exact })
         }
-        if quad.anchor is .Some(anchor) && anchor.moves is .Some(track) { quad.anchor = .Some(IconAnchor { moves: .Some(track + tracks.to_u32()), ..anchor }) }
+        if quad.anchor != NO_ANCHOR {
+            if quad.anchor != last.0 {
+                let anchor = other.anchors[quad.anchor.to_u64()]
+                if anchor.moves is .Some(track) { anchor.moves = .Some(track + tracks.to_u32()) }
+                last = (quad.anchor, batch.number_of(anchor))
+            }
+            quad.anchor = last.1
+        }
         batch.quads.push(quad)
     }
 }

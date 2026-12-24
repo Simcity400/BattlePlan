@@ -1,0 +1,272 @@
+/// Icons under cameras that move, tooltips, and the time that a picture shows, in the order of reference/moves.rs.
+namespace parity_m12
+
+priv const FAMILIES: [map.gui.sprites.IconFamily; 5] = [.Pins, .Bases, .Raids, .Labels, .Columns]
+
+priv fn camera_in(mut words: Words, size: map.base.MapSize, defines: map.base.MapDefines) -> map.base.Camera {
+    let center = words.two()
+    let height = words.f()
+    let pose: map.base.Pose = .Map
+    if words.is("free") {
+        let angles = words.two()
+        let roll = words.f()
+        let lens = words.two()
+        let far = words.f()
+        pose = .Free(map.base.Free { yaw: angles[0], pitch: angles[1], roll, lens: map.base.Lens { fov_y: lens[0], near: lens[1], far } })
+    }
+    map.base.Camera { center, height, map: size, defines, pose }
+}
+
+priv fn quad_in(mut words: Words) -> map.gui.sprites.Quad {
+    let _ = words.next()
+    let rect = words.four()
+    let uv = words.four()
+    let color = words.four()
+    for _ in 0u64..5 { let _ = words.next() }
+    let exact: Option<map.gui.sprites.Exact> = .None
+    if words.is("e") {
+        let corners: [[f32; 2]; 4] = [words.two(), words.two(), words.two(), words.two()]
+        let scissor: Option<[i32; 4]> = .None
+        if words.is("c") { scissor = .Some([words.i(), words.i(), words.i(), words.i()]) }
+        exact = .Some(map.gui.sprites.Exact { corners, scissor, draw: map.gui.sprites.NO_DRAW })
+    }
+    map.gui.sprites.Quad { picture: map.gui.files.PictureId.NONE, rect, uv, color, exact }
+}
+
+/// The icons of one scene under cameras that move.
+priv struct Scene {
+    batch: map.gui.sprites.Batch
+    shifts: map.gui.sprites.Shifts
+    looks: map.gui.sprites.Looks
+    anchors: Vec<map.gui.sprites.IconAnchor> = []
+    /// The sprites with the numbers of their anchors, until their layers are told.
+    given: Vec<(map.gui.sprites.Quad, i32)> = []
+    anchor: i32 = -1
+    pushed: u64 = 0
+    steps: u64 = 0
+    told: bool = false
+    number: u64 = 0
+}
+
+fn moves(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) needs { All } fails { content.Failure } {
+    let rules = content.defines.read(given.layers)?
+    let defines = map.base.MapDefines.load(rules, map.base.stored_tilt(23.0f32))?
+    let size = map.base.MapSize { width: given.map_size[0], height: given.map_size[1] }
+    let wide = size.width.to_u64()
+    let heights: Vec<u8> = Vec.from_fn(wide * size.height.to_u64()) { at => (96 + (at % wide / 40 * 37 + at / wide / 40 * 91) % 60).to_u8() }
+    let field = map.base.HeightField { width: size.width, height: size.height, values: heights }
+    let sight = map.gui.sprites.TerrainSight.new(field)
+    let art = map.gui.sprites.Art.begin(given)
+    let names = Names { paths: [] }
+    let scene = Scene { batch: map.gui.sprites.Batch.new(), shifts: map.gui.sprites.Shifts.new(), looks: map.gui.sprites.Looks.new() }
+    let placed = map.base.Camera { center: [0.0, 0.0], height: 100.0, map: size, defines, pose: .Map }
+    let camera = placed
+    let tips = map.gui.sprites.TooltipDefines.read(rules)?
+    let small = Small { tips, state: map.gui.sprites.HoverState.new(), head: map.gui.sprites.FrameHead.new(), interval: 0.0 }
+    for text in lines {
+        let words = Words.of(text)
+        match words.text() {
+            "scene" => {
+                scene.number = words.u()
+                scene.batch.clear()
+                scene.shifts.clear()
+                scene.anchors.clear()
+                scene.given.clear()
+                scene.pushed = 0
+                scene.steps = 0
+                scene.told = false
+                out.push(text.clone())
+            }
+            "anchor" => {
+                scene.anchor_in(mut words, size.x())
+                out.push(text.clone())
+            }
+            "icon" => {
+                let _ = words.next()
+                scene.anchor = words.i()
+                out.push(text.clone())
+            }
+            "quad" => {
+                if scene.told && scene.steps == 0 {
+                    let (quad, anchor) = scene.given[scene.pushed]
+                    for _ in 0u64..14 { let _ = words.next() }
+                    scene.batch.at_layer(words.u())
+                    scene.batch.at_anchor(if anchor < 0 { .None } else { .Some(scene.anchors[anchor.to_u64()]) })
+                    scene.batch.push(quad)
+                    scene.pushed += 1
+                    let teller = Teller { art, names, batch: scene.batch }
+                    out.push(teller.quad(scene.batch.quads[scene.batch.quads.len() - 1]))
+                } else if !scene.told {
+                    scene.given.push((quad_in(mut words), scene.anchor))
+                    out.push(text.clone())
+                }
+            }
+            "placed" => {
+                placed = camera_in(mut words, size, defines)
+                out.push(text.clone())
+            }
+            "told" => {
+                scene.told = true
+                out.push(text.clone())
+            }
+            "camera" => {
+                camera = camera_in(mut words, size, defines)
+                out.push(text.clone())
+            }
+            "head" => {
+                out.push(text.clone())
+                let hour = words.i()
+                let head = map.gui.sprites.Head { hour, fraction: words.f() }
+                let allow_zoom = words.b()
+                let extent: [i32; 2] = [words.i(), words.i()]
+                scene.steps += 1
+                let step = map.gui.sprites.CameraMove { placed, camera, viewport: [1920, 1080], extent, head, allow_zoom }
+                let moved = try scene.shifts.move_to(mut scene.batch, step)
+                match moved {
+                    .Ok(own) => {
+                        out.push("moved ${own.anchors} ${own.anchors_moved} ${own.movers} ${own.movers_still} ${own.step_max} ${own.quads} [${own.steps[0]}, ${own.steps[1]}, ${own.steps[2]}, ${own.steps[3]}] ${own.travel_milli} ${own.tracked} ${own.before_samples} ${own.past_samples} ${bits_of(scene.shifts.largest)}")
+                        scene.tell(art, names, mut out)
+                    }
+                    .Err(why) => out.push("refused ${word(std.bytes.of_str(why.why()))}")
+                }
+                for family in FAMILIES { for icon in [0u32, 7u32, 13u32] { if scene.shifts.of(family, map.gui.sprites.layer(2, icon, 4)) is .Some(own) { out.push("of ${family_name(family)} $icon ${own[0]} ${own[1]}") } } }
+                if scene.steps == 5 { for hidden in [false, true] {
+                    let ground: Option<map.gui.sprites.Ground> = if hidden { .Some(map.gui.sprites.Ground { field, sight }) } else { .None }
+                    scene.looks.present(mut scene.batch, map.gui.sprites.Seen { camera, viewport: [1920, 1080], ui_scale: if scene.number % 5 == 0 { 1.25 } else { 1.0 }, ground, head: map.gui.sprites.Head { hour: 104, fraction: 0.25 } })
+                    out.push("presented ${scene.looks.is_empty}")
+                    scene.tell(art, names, mut out)
+                    for family in FAMILIES { for icon in 0u32..20 { if scene.looks.hit(family, map.gui.sprites.layer(2, icon, 4), [300.0, 200.0]) is .Some((point, rank)) { out.push("hit ${family_name(family)} $icon ${bits_of(point[0])} ${bits_of(point[1])} $rank") } } }
+                } }
+            }
+            _ => small.line(text, mut out)
+        }
+    }
+}
+
+priv fn Scene.anchor_in(mut scene: Scene, mut words: Words, width: f32) {
+    let world: [f32; 3] = [words.f(), words.f(), words.f()]
+    let cutoff = words.f()
+    let name = words.text()
+    let family = FAMILIES[std.slice.find_index(FAMILIES, { own => family_name(own) == name }) ?? 0]
+    let count = words.u()
+    let moves: Option<u32> = .None
+    if count > 0 {
+        let stops: Vec<map.gui.sprites.Stop> = []
+        for _ in 0..count {
+            let hour = words.i()
+            stops.push(map.gui.sprites.Stop { hour, at: [words.f(), words.f(), words.f()] })
+        }
+        moves = .Some(scene.batch.add_track(map.gui.sprites.Track.new(stops, width)))
+    }
+    scene.anchors.push(map.gui.sprites.IconAnchor { world, cutoff, family, moves })
+}
+
+/// All sprites that are seen: those that stand on the map first, as the Rust side lists them for a free camera.
+priv fn Scene.tell(scene: Scene, art: map.gui.sprites.Art, names: Names, mut out: Vec<str>) {
+    let teller = Teller { art, names, batch: scene.batch }
+    let is_free = std.slice.any(scene.batch.quads, { own => own.hidden || own.present is .Some(_) })
+    for free in [true, false] { for own in scene.batch.quads { if !own.hidden && (if is_free { (own.anchor != map.gui.sprites.NO_ANCHOR) == free } else { !free }) { out.push(teller.quad(own)) } } }
+}
+
+fn bits_of(value: f32) -> str {
+    let line = Line.new("")
+    line.f([value])
+    std.text.from_utf8_lossy(std.bytes.of_str(line.done())[1..])
+}
+fn bits64_of(value: f64) -> str {
+    let bits = value.to_bits()
+    let bytes: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for at in 0u64..8 { bytes[at] = (bits >> (56 - at.to_u32() * 8) & 0xff).to_u8() }
+    hex_of(bytes)
+}
+
+/// What follows the scenes.
+priv struct Small { tips: map.gui.sprites.TooltipDefines, state: map.gui.sprites.HoverState, head: map.gui.sprites.FrameHead, interval: f64, point: [f32; 2] = [0.0, 0.0], size: [i32; 2] = [0, 0], viewport: [i32; 2] = [0, 0] }
+
+priv fn Small.line(mut small: Small, text: str, mut out: Vec<str>) {
+    let words = Words.of(text)
+    let tips = small.tips
+    match words.text() {
+        "tips" => out.push("tips [${tips.offsets[0]}, ${tips.offsets[1]}, ${tips.offsets[2]}, ${tips.offsets[3]}] [${tips.timing[0].to_bits()}, ${tips.timing[1].to_bits()}, ${tips.timing[2].to_bits()}]")
+        "point" => {
+            let point = words.two()
+            let size: [i32; 2] = [words.i(), words.i()]
+            let viewport: [i32; 2] = [words.i(), words.i()]
+            let alignment = words.u().to_u8()
+            let at = map.gui.sprites.window_point(point, size, alignment)
+            out.push("point ${bits_of(point[0])} ${bits_of(point[1])} ${size[0]} ${size[1]} ${viewport[0]} ${viewport[1]} $alignment = ${at[0]} ${at[1]} ${map.gui.sprites.is_inside(at, size, viewport)} ${map.gui.sprites.is_admitted(at, size, viewport)}")
+            small.point = point
+            small.size = size
+            small.viewport = viewport
+        }
+        "place" => {
+            let line = Line.new("place")
+            let anchor: Option<map.gui.sprites.Explicit> = .None
+            let kind = words.text()
+            line.raw(kind)
+            if kind == "naval" {
+                let window = words.four()
+                line.f(window)
+                anchor = .Some(.NavalWindow(window))
+            } else if kind == "at" {
+                let at = words.two()
+                let below = words.b()
+                line.f(at)
+                line.b(below)
+                anchor = .Some(.At { at, below })
+            }
+            let wrap = words.f()
+            line.f([wrap])
+            line.raw("=")
+            line.f(map.gui.sprites.TooltipPosition { point: small.point, anchor }.placed([small.size[0].to_f32(), small.size[1].to_f32()], [small.viewport[0].to_f32(), small.viewport[1].to_f32()], tips.offsets, wrap))
+            out.push(line.done())
+        }
+        "hover" => {
+            let line = Line.new("hover")
+            let millis = words.u()
+            let what = words.u()
+            let place = words.u()
+            let province = words.u()
+            for own in [millis, what, place, province] { line.n(own) }
+            let point: Option<[f32; 2]> = .None
+            if what != 5 {
+                let own = words.two()
+                point = .Some(own)
+                line.f(own)
+            } else { line.raw("-") }
+            line.raw("=")
+            let texts: [(str, Option<str>, Option<str>); 5] = [("Title", .None, .None), ("Title", .Some("Later"), .None), ("", .Some("Only later"), .Some("Ctrl")), ("", .None, .None), ("Other", .Some(""), .Some("K"))]
+            small.state.bind_province(.Some(province.to_u32()))
+            let hit: Option<map.gui.sprites.TooltipHit> = .None
+            if what < 5 {
+                let own: view (str, Option<str>, Option<str>) = texts[what]
+                hit = .Some(map.gui.sprites.TooltipHit { text: own.0, delayed: if own.1 is .Some(more) { .Some(more) } else { .None }, shortcut: if own.2 is .Some(more) { .Some(more) } else { .None }, rect: [place.to_f32(), 1.0, 5.0, 5.0] })
+            }
+            let now = millis * 1_000_000
+            if small.state.shown(hit, point, now, tips.timing) {
+                line.s(small.state.text)
+                line.f(small.state.point)
+            } else { line.raw("-") }
+            line.b(small.state.whole())
+            line.b(small.state.waits())
+            if small.state.next_change(now, tips.timing) is .Some(left) { line.n(left) } else { line.raw("-") }
+            out.push(line.done())
+        }
+        "interval" => {
+            small.interval = words.f64()
+            out.push(text.clone())
+        }
+        "frame" => {
+            let clock = words.f64()
+            let hour = words.text()
+            let own = Words.of(hour)
+            let published: Option<i32> = if hour == "-" { .None } else { .Some(own.i()) }
+            let speed = words.f64()
+            let moving = words.b()
+            let head = small.head.take(map.gui.sprites.Frame { clock, published, speed, moving, interval: small.interval })
+            let shown = map.gui.sprites.shown_head(head, published)
+            out.push("frame ${bits64_of(clock)} $hour ${bits64_of(speed)} ${if moving { "1" } else { "0" }} = ${head.hour} ${bits_of(head.fraction)} ${shown.hour} ${bits_of(shown.fraction)}")
+        }
+        _ => ()
+    }
+}

@@ -1,0 +1,24 @@
+/// The windows of the game's interface that stand over the map, one for each thing they tell of, kept from picture to picture.
+namespace map.gui.sprites
+
+/// The whole pixel where a window of a size begins whose place is `screen`. `alignment` says which point of the window that is.
+pub fn window_point(screen: [f32; 2], size: [i32; 2], alignment: u8) -> [i32; 2] {
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 {
+        let (centre, far) = if axis == 0 { (0x10u8, 0x20u8) } else { (2u8, 4u8) }
+        let value = screen[axis] - if alignment & centre != 0 { size[axis].to_f32() * 0.5f32 } else if alignment & far != 0 { size[axis].to_f32() } else { 0.0f32 }
+        let rounded = if value >= 0.0f32 { value + 0.5f32 } else { value - 0.5f32 }
+        // What the processor gives for a number that is none.
+        out[axis] = if rounded.is_finite() && rounded >= -2_147_483_648.0f32 && rounded < 2_147_483_648.0f32 { rounded.to_i32() } else { std.i32.MIN }
+    }
+    out
+}
+
+/// Whether a window can be seen at all.
+pub fn on_screen(origin: [f32; 2], size: [f32; 2], extent: [f32; 2]) -> bool { origin[0] + size[0] >= 0.0f32 && origin[1] + size[1] >= 0.0f32 && origin[0] <= extent[0] && origin[1] <= extent[1] }
+/// Whether it stands in the room around the picture that windows are laid out in, so that a camera may move a little.
+pub fn admitted(origin: [f32; 2], size: [f32; 2], extent: [f32; 2]) -> bool { on_screen([origin[0] + PAD, origin[1] + PAD], size, [extent[0] + 2.0f32 * PAD, extent[1] + 2.0f32 * PAD]) }
+
+priv fn floats(own: [i32; 2]) -> [f32; 2] { [own[0].to_f32(), own[1].to_f32()] }
+pub fn is_inside(point: [i32; 2], size: [i32; 2], viewport: [i32; 2]) -> bool { on_screen(floats(point), floats(size), floats(viewport)) }
+pub fn is_admitted(point: [i32; 2], size: [i32; 2], viewport: [i32; 2]) -> bool { admitted(floats(point), floats(size), floats(viewport)) }

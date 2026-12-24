@@ -40,7 +40,7 @@ pub struct Delivery {
     first: bool
     shown: Vec<(u32, Shown)> = []
     extra_names: Vec<Vec<u8>> = []
-    fonts: Vec<(Vec<u8>, map.gui.files.Font)> = []
+    fonts: Vec<(Vec<u8>, map.gui.files.Font, FontFiles)> = []
     files: Vec<(Vec<u8>, map.gui.files.TextureFile)> = []
     read: Map<(u8, Vec<u8>), Loaded>
     missing_fonts: Vec<(str, str)> = []
@@ -140,9 +140,10 @@ pub fn Art.take(mut art: Art, move own: Delivery) {
         art.places[at.to_u64()] = art.here.len().to_u32()
         art.here.push(sprite)
     }
-    for (name, font) in move fonts {
+    for (name, font, files) in move fonts {
         art.font_names.push((name, art.fonts.len().to_u32()))
         art.fonts.push(font)
+        art.font_files.push(files)
     }
     for file in move files { art.files.push(file) }
     for (key, loaded) in move read.into_entries() { art.read.insert(key, loaded) }
@@ -279,13 +280,16 @@ priv fn Work.texture(mut work: Work, reader: Reader, from: From, layers: content
             Loaded { picture, size, missing: .None, refused: .None }
         }
         .Ok(.Err(why)) => {
-            let refused: Option<(map.gui.files.RefusalKind, str)> = if why.native_failure() { .None } else if why is .Device { .. } | .OverBudget { .. } { .Some((.MissingInput, why.why())) } else { .Some((.UndefinedRead, why.why())) }
+            let refused: Option<(map.gui.files.RefusalKind, str)> = if refusal_of(why) is .Some(kind) { .Some((kind, why.why())) } else { .None }
             Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some(why.why()), refused }
         }
     }
     work.out.read.insert(key, loaded.clone())
     loaded
 }
+
+/// None where the game itself shows nothing. Else nobody can say what it shows.
+fn refusal_of(why: content.layers.textures.NoTexture) -> Option<map.gui.files.RefusalKind> { if why.native_failure() { .None } else if why is .Device { .. } | .OverBudget { .. } { .Some(.MissingInput) } else { .Some(.UndefinedRead) } }
 
 /// Why a picture of the sprite or font that is being read is not there.
 priv fn Work.first_failure(work: Work, reader: Reader) -> Option<str> {
@@ -477,13 +481,13 @@ priv fn Work.font(mut work: Work, reader: Reader, name: Vec<u8>) needs { content
     match move shown { .Ok(own) => work.keep_font(reader, name, own.0, own.1), .Err(failure) => fail failure }
 }
 
-priv struct FontNotes { refused: Vec<str>, missing: Vec<(str, str)>, uncovered: Vec<Vec<u8>> }
+priv struct FontNotes { refused: Vec<str>, missing: Vec<(str, str)>, uncovered: Vec<Vec<u8>>, files: FontFiles }
 
 priv fn Work.keep_font(mut work: Work, reader: Reader, name: Vec<u8>, move font: map.gui.files.Font, notes: FontNotes) {
     for line in notes.refused { reader.given.layers.note_refused(line.clone()) }
     for own in notes.missing { work.out.missing_fonts.push(own.clone()) }
     for path in notes.uncovered { let _ = work.out.uncovered.insert(path.clone()) }
-    work.out.fonts.push((name.clone(), font))
+    work.out.fonts.push((name.clone(), font, notes.files.clone()))
 }
 
 /// The bytes of a font's file, or of the recording's where a mod's cannot be read.
@@ -516,7 +520,8 @@ priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: conte
         files.push((path, bytes))
     }
     let glyphs = content.gui.native.fonts.load_glyphs(family, { path => if std.slice.find_index(files, { own => own.0.view_of() == path }) is .Some(at) { files[at].1.clone() } else { .None } })
-    let notes = FontNotes { refused: [], missing: [], uncovered: [] }
+    let quoted = game.text.quoted(std.text.from_utf8_lossy(font.facts.name))
+    let notes = FontNotes { refused: [], missing: [], uncovered: [], files: FontFiles { stem: if family.files.is_empty() { "" } else { std.text.from_utf8_lossy(family.files[0]) }, base: glyphs.base ?? 0, glyphs: glyphs.glyphs.len(), pages: 0, files: glyphs.pages.len(), refused: .None, logged: [], uncovered: [] } }
     let broken: Option<str> = if glyphs.missing.len() > 0 { .Some("font file ${glyphs.missing[0]} (no stack gives it)") } else if unreadable.len() > 0 { .Some("font file ${unreadable[0]}") } else { .None }
     for file in glyphs.missing {
         notes.refused.push("font file $file")
@@ -527,12 +532,20 @@ priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: conte
     for why in unreadable { refusals.push((.MissingResource, why.clone())) }
     let pages: Vec<map.gui.files.FontPage> = []
     work.touched.clear()
-    for page in glyphs.pages {
+    let page_refused: Option<str> = .None
+    for at in 0..glyphs.pages.len() {
+        let page = glyphs.pages[at].clone()
         let own = work.texture(reader, from, layers, page)?
         if own.missing is .Some(_) { notes.refused.push("font page ${std.text.from_utf8_lossy(page)}") }
+        let file = if at < family.files.len() { "${std.text.from_utf8_lossy(family.files[at])}.fnt" } else { "" }
+        if glyphs.missing.contains(file) { notes.files.logged.push("bitmapfont $quoted: missing font file $file, whose glyphs it does not have") } else if own.missing is .Some(why) {
+            if own.refused is .None { notes.files.logged.push("bitmapfont $quoted page $why; its glyphs advance and draw nothing") } else if page_refused is .None { page_refused = .Some("bitmapfont $quoted page $why") }
+        } else { notes.files.pages += 1 }
+        if !layers.covered(page) { notes.files.uncovered.push(std.text.from_utf8_lossy(page.view_of()[..if std.bytes.ends_with(page, ".tga") { page.len() - 4 } else { page.len() }])) }
         pages.push(map.gui.files.FontPage { picture: own.picture, size: extent(own), missing: if own.missing is .Some(_) { .Some(page.clone()) } else { .None } })
     }
     if broken is .None { broken = work.first_failure(reader) }
     work.take_refusals(reader, mut refusals)
+    notes.files.refused = if font.facts.refusals.len() > 0 { .Some("bitmapfont $quoted is refused: ${std.text.join([own.text() for own in font.facts.refusals], "; ")}") } else if unreadable.len() > 0 { .Some(unreadable[0].clone()) } else if glyphs.glyphs.is_empty() { .Some("bitmapfont $quoted loads no characters") } else if glyphs.line_height is .None || glyphs.base is .None { .Some("bitmapfont $quoted: its first file gives no lineHeight or base") } else { page_refused }
     (map.gui.files.Font.new(font.facts, glyphs, move pages, move refusals), notes, broken)
 }

@@ -1,5 +1,8 @@
 /// `parity_m12 quads GAME USER CACHE OUT RUST DXC`     the parts in the file RUST, which reference/main.rs wrote, as draws.
 /// `parity_m12 info GAME USER CACHE OUT RUST DXC`      the sprites, fonts and pictures that RUST names, as they are loaded.
+/// `parity_m12 texts GAME USER CACHE OUT RUST DXC`     the texts of RUST, laid out with every font.
+/// `parity_m12 flags GAME USER CACHE OUT RUST DXC`     the flags that RUST asks for, one after the other.
+/// `parity_m12 moves GAME USER CACHE OUT RUST DXC`     icons under cameras that move, tooltips, and the time that a picture shows.
 /// `parity_m12 pictures GAME USER CACHE OUT RUST DXC [FOLDER]`  the pictures of RUST, drawn on the card. FOLDER gets their pixels.
 namespace parity_m12
 
@@ -60,6 +63,9 @@ priv fn cases(mount: content.layers.Mount, args: Vec<str>, shaders: shade.Store,
             Broken { why } => fail Broken { why }
         }
         "info" => info(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "texts" => texts(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "flags" => flags(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
+        "moves" => moves(given, lines, mut out) catch { content.Failure { why, .. } => fail Broken { why } }
         _ => fail Broken { why: "what is ${args[0]}?" }
     }
 }

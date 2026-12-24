@@ -371,12 +371,20 @@ fn texts(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
 struct Countries(Arc<lazy_icons::LazyFlags>, Arc<lazy_icons::LazyFlags>);
 const TAGS: [&str; 6] = ["GER", "USA", "SOV", "ZZZ", "ENG", "JAP"];
 impl FlagSource for Countries {
-    fn tag_slot(&self, tag: &[u8]) -> Result<Option<u32>, String> { if tag == b"bad" { return Err("a bad tag".into()) } Ok(TAGS.iter().position(|own| own.as_bytes() == tag).map(|at| at as u32)) }
-    fn first_tag_slot(&self) -> Result<u32, String> { Ok(4) }
-    fn atlas_len(&self, _: bool) -> Result<i32, String> { Ok(5) }
+    fn tag_slot(&self, tag: &[u8]) -> Result<Option<u32>, String> {
+        let tag = std::str::from_utf8(tag).unwrap();
+        TAGS.iter().position(|own| *own == tag && tag != "USA").map(|at| Some(at as u32)).ok_or_else(|| format!("tag {tag} has no recorded country: whether the country database holds it, and its slot, are not recorded"))
+    }
+    fn first_tag_slot(&self) -> Result<u32, String> { unreachable!() }
+    fn atlas_len(&self, _: bool) -> Result<i32, String> { Ok(TAGS.len() as i32) }
     fn atlas_record(&self, small: bool, index: i32) -> Result<FlagRecord, String> {
         let atlas = if small { &self.0 } else { &self.1 };
-        Ok(match native_flags::resolved_flag_cell(atlas, TAGS[index as usize], small) { Some(cell) => FlagRecord::Cell { coords: [cell.uv[0], cell.uv[1], cell.uv[2] - cell.uv[0], cell.uv[3] - cell.uv[1]], page: Some(cell) }, None => FlagRecord::Cell { coords: [0.0; 4], page: None } })
+        if index == 1 { return Err("country slot 1's tag is not recorded, so its flag record is unknown".into()) }
+        Ok(match atlas.acquire(&[&format!("{}_fascism", TAGS[index as usize]), TAGS[index as usize]]) {
+            Some((texture, [u0, v0, u1, v1])) => FlagRecord::Cell { coords: [u0, v0, u1 - u0, v1 - v0], page: Some(native_gui::Texture { texture, uv: [0.0, 0.0, 1.0, 1.0], size: atlas.cell_size().map(|side| side as i32) }) },
+            None if index == 4 => return Err("nobody rules there".into()),
+            None => FlagRecord::Invalid,
+        })
     }
 }
 
@@ -391,7 +399,7 @@ fn flags(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
         out.push(format!("set {:?} {} {:?}", set, own.len(), own.cell_size()));
         let keys: Vec<String> = read.layers.art_paths().filter_map(|path| { let path = std::str::from_utf8(path).ok()?.to_ascii_lowercase(); let name = path.strip_prefix(set.directory())?.strip_suffix(".tga")?.to_owned(); (!name.contains('/')).then_some(name) }).collect();
         let mut dice = Dice(set as u64 + 3);
-        let mut asked: Vec<String> = ["GER", "ger", "SOV_communism", "GER_fascism", "NOPE", "USA_democratic", "ENG", ""].map(str::to_owned).to_vec();
+        let mut asked: Vec<String> = ["GER", "SOV_communism", "GER_fascism", "NOPE", "USA_democratic", "ENG", ""].map(str::to_owned).to_vec();
         for _ in 0..1200 { asked.push(keys[dice.below(keys.len() as u64) as usize].to_uppercase()) }
         for (at, key) in asked.iter().enumerate() {
             let before = own.contains(key);
@@ -406,16 +414,17 @@ fn flags(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
         }
         sets.push(own);
     }
+    for key in ["ger", "Ger_Fascism", "nope"] { out.push(format!("case {key} {}", sets.iter().map(|own| own.contains(key).to_string()).collect::<Vec<_>>().join(" "))) }
     for (id, page) in lazy.snapshot() { let _ = id; out.push(format!("page {}x{} {}", page.texture.width, page.texture.height, digest(&page.texture.base().data[..]))) }
     let countries = Countries(Arc::clone(&sets[0]), Arc::clone(&sets[2]));
-    for tag in ["GER", "GER\0x", "US", "ZZZ", "XXX", "bad", "SOV"] {
+    for tag in ["GER", "GER\0x", "US", "USA", "ZZZ", "XXX", "SOV", "JAP_democratic"] {
         lazy.settle();
         let _ = native_flags::text_flag(&countries, tag);
         lazy.settle();
         out.push(format!("text {} {:?}", word(tag.as_bytes()), native_flags::text_flag(&countries, tag).map(|own| own.map(|own| (own.uv.map(f32::to_bits), own.size)))));
         out.push(format!("resolved {} {:?}", word(tag.as_bytes()), native_flags::resolved_text_flag(&sets[0], tag.as_bytes()).map(|own| own.map(|own| (own.uv.map(f32::to_bits), own.size)))));
     }
-    for index in [-1, 0, 3, 4, 5, 90] { let _ = native_flags::shield_flag(&countries, false, index); lazy.settle(); out.push(format!("shield {index} {:?}", native_flags::shield_flag(&countries, false, index).map(|own| own.map(|(own, coords)| (own.size, coords.map(f32::to_bits)))))) }
+    for index in [-1, 0, 1, 2, 3, 4, 5, 6, 90] { let _ = native_flags::shield_flag(&countries, false, index); lazy.settle(); out.push(format!("shield {index} {:?}", native_flags::shield_flag(&countries, false, index).map(|own| own.map(|(own, coords)| (own.size, coords.map(f32::to_bits)))))) }
     Ok(())
 }
 
