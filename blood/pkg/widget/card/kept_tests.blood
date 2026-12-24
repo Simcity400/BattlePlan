@@ -19,20 +19,22 @@ priv fn some_card(turn: u64) -> Given {
     if turn >= 4 { let _ = try rows.remove(6) }
     // Now all have the same day, and the heading says it for them.
     if turn >= 5 { for i in 1..8u64 { let key = rows[i].key.text.clone(); rows[i] = dated(key, "Thing $i", 24) } }
-    if turn >= 6 { let key = rows[2].key.text.clone(); rows[2] = dated(key, "Thing 2", 72) }
+    // Another day for all of them: only the heading looks different.
+    if turn >= 11 { for i in 1..8u64 { let key = rows[i].key.text.clone(); rows[i] = dated(key, "Thing $i", 48 + if turn == 12 { 24 } else { 0 }) } }
+    if turn >= 6 && turn < 11 { let key = rows[2].key.text.clone(); rows[2] = dated(key, "Thing 2", 72) }
     let own = Given { now: made(rows.clone()), stamp: draw.marks.Stamp { bits: turn } }
     if turn >= 7 {
         if turn >= 8 { rows[8] = dated("m", "x", 0) }
         own.next = .Some(made(rows))
     }
-    if turn >= 9 { own.folds = [value.RowKey.of("s")] }
+    if turn == 9 || turn == 10 { own.folds = [value.RowKey.of("s")] }
     own
 }
 test "cards that keep rows look like some laid out from nothing" {
     provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         let kit = widget.family.Kit.new()
         let laid: Option<Layout> = .None
-        for turn in 1..11u64 {
+        for turn in 1..13u64 {
             let given = some_card(turn)
             let list = widget.core.ListState { hover: .Some(Target.Row(value.RowKey.of("k${turn % 5}")).key()) }
             let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 420.0, 200.0), measure: .None, foot: .None, list, across: 0.0 }
