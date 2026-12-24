@@ -182,7 +182,7 @@ priv const DOCTRINE_WHOLE: engine.memory.Field<DoctrineNode, i32> = engine.memor
 priv const DOCTRINE_PART: engine.memory.Field<DoctrineNode, i32> = engine.memory.Field { offset: 0x2c }
 priv const DOCTRINE_MODIFIER: engine.memory.Field<DoctrineNode, u64> = engine.memory.Field { offset: 0x30 }
 
-priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, mut to: Vec<Source>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, each: (Source) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let read = try engine.memory.TreeCursor.read(task.wrapping_add(TaskForce.DOCTRINES.offset))
     let .Ok(tree) = read else { fail engine.memory.Refused { why: "naval doctrine tree header invalid" } }
     let cursor = tree
@@ -201,7 +201,7 @@ priv fn doctrine_sources(task: u64, mut keys: DoctrineKeys, mut to: Vec<Source>)
         let part = naval(node, DOCTRINE_PART)?.to_i64()
         let weights = [part, naval(node, DOCTRINE_WHOLE)?.to_i64()]
         let accumulator = weapon_part(modifier, ACCUMULATOR)?
-        to.push(Source { row: SourceRow { scope: 4, index, selector: selector.to_u32(), dynamic_keys, weights }, accumulator: .Some(accumulator) })
+        each(Source { row: SourceRow { scope: 4, index, selector: selector.to_u32(), dynamic_keys, weights }, accumulator: .Some(accumulator) })?
         index += 1
     }
 }
@@ -273,25 +273,6 @@ priv fn relation_source(game: u64, task: u64, location: engine.memory.Object<eng
     }
     let accumulator = weapon_part(relation, engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset)?
     .Some(Source { row: SourceRow { scope: 16, index: owner, selector: target }, accumulator: .Some(accumulator) })
-}
-
-priv fn read_location(game: u64, task: u64, location: u64, country: u32, mut ocean: Option<u64>) -> KeptLocation needs { engine.memory.Game } fails { engine.memory.Refused } {
-    check_table(location, engine.world.Province.VTABLE_RVA, WEAPON)?
-    let place = the<engine.world.Province>(location)
-    let province = naval(place, engine.world.Province.ID)?
-    let relation = relation_source(game, task, place, country)?
-    let definition = naval(place, engine.world.Province.STRATEGIC_REGION)?
-    let terrain = terrain_kept(definition, mut ocean)?
-    let terrain_name = text_or(weapon_part(terrain, engine.parts.TerrainType.NAME.offset)?, "naval selected terrain name invalid")?
-    let weather = naval(the<engine.world.GameState>(game), engine.world.GameState.WEATHER_MANAGER)?
-    check_table(weather, engine.world.WeatherManager.VTABLE_RVA, WEAPON)?
-    let manager = the<engine.world.WeatherManager>(weather)
-    let number = naval(the<engine.world.StrategicRegion>(definition), engine.world.StrategicRegion.ID)?
-    let areas = naval_list(manager, WEATHER_AREAS, WEATHER_AREA_STRIDE, NO_LIST)?
-    let area = weapon_part(element_or(areas, number, WEATHER_AREA_STRIDE, NO_ELEMENT)?, WEATHER_AREA_MODIFIER)?
-    let provinces = naval_list(manager, WEATHER_PROVINCES, WEATHER_PROVINCE_STRIDE, NO_LIST)?
-    let record = element_or(provinces, province, WEATHER_PROVINCE_STRIDE, NO_ELEMENT)?
-    KeptLocation { relation, terrain, terrain_name, area, record, night: naval(the<ProvinceWeather>(record), ProvinceWeather.NIGHT)? }
 }
 
 /// The weights of the game's defines, then which features are on and whether they limit any modifier.
@@ -371,12 +352,20 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
     push_source(modifier_source(2, weapon_part(ship, Ship.MODIFIER.now().offset)?)?, mut to, mut memo.terms)?
     let experience = naval(vessel, Ship.EXPERIENCE_OBJECT.now())?
     push_source(modifier_source(3, weapon_part(experience, MEDALS_MODIFIER)?)?, mut to, mut memo.terms)?
-    if !memo.task_doctrines.contains(task) {
+    // Each source is read with its terms before the next one, so that of two broken things the first gives the reason.
+    if memo.task_doctrines.contains(task) {
+        if memo.task_doctrines.get_view(task) is .Some(sources) { for i in 0..sources.len() { push_source(sources[i], mut to, mut memo.terms)? } }
+    } else {
         let sources: Vec<Source> = []
-        doctrine_sources(task, mut memo.doctrines, mut sources)?
+        let keys = std.mem.replace(mut memo.doctrines, DoctrineKeys { known: Map.new() })
+        let walked = try doctrine_sources(task, mut keys) { source =>
+            sources.push(source.clone())
+            push_source(source, mut to, mut memo.terms)?
+        }
+        memo.doctrines = move keys
+        if walked is .Err(refusal) { fail engine.memory.Refused { why: refusal.why.clone() } }
         let _ = memo.task_doctrines.insert(task, move sources)
     }
-    if memo.task_doctrines.get_view(task) is .Some(sources) { for i in 0..sources.len() { push_source(sources[i], mut to, mut memo.terms)? } }
     let location = naval(unit, engine.army.Unit.LOCATION)?
     let terrain: Option<u64> = .None
     if location != 0 { terrain = .Some(push_location(game, task, location, mut row, mut to, mut memo)?) }
@@ -389,15 +378,19 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
         let count = naval(hit, CRITICAL_COUNT)?.to_i64()
         push_source(Source { row: SourceRow { scope: 11, index, weights: [count, 0] }, accumulator: .Some(weapon_part(definition, CRITICAL_ACCUMULATOR)?) }, mut to, mut memo.terms)?
     }
-    if !memo.task_influences.contains(task) {
+    if memo.task_influences.contains(task) {
+        if memo.task_influences.get_view(task) is .Some(sources) { for i in 0..sources.len() { push_source(sources[i], mut to, mut memo.terms)? } }
+    } else {
         let sources: Vec<Source> = []
         let officers = naval_list(force, TaskForce.INFLUENCES, 8, NO_LIST)?
         for index in 0..officers.count {
-            influence_sources(naval(the<NavalObject>(element_or(officers, index, 8, NO_ELEMENT)?), FIRST_WORD)?, index) { source => sources.push(source.clone()) }?
+            influence_sources(naval(the<NavalObject>(element_or(officers, index, 8, NO_ELEMENT)?), FIRST_WORD)?, index) { source =>
+                sources.push(source.clone())
+                push_source(source, mut to, mut memo.terms)?
+            }?
         }
         let _ = memo.task_influences.insert(task, move sources)
     }
-    if memo.task_influences.get_view(task) is .Some(sources) { for i in 0..sources.len() { push_source(sources[i], mut to, mut memo.terms)? } }
     if memo.globals.is_none() { memo.globals = .Some(global_sources()?) }
     if memo.globals is .Some(globals) { for global in globals { to.sources.push(SourceRow { terms: [to.terms.len(), 0], ..global.clone() }) } }
     row.sources = [start, to.sources.len() - start]
@@ -458,10 +451,7 @@ priv fn push_equipment(ship: u64, mut to: InfluenceBuffers, mut terms: TermMemo)
 
 /// Pushes what the place adds, and answers its terrain.
 priv fn push_location(game: u64, task: u64, location: u64, mut row: ContextRow, mut to: InfluenceBuffers, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if !memo.locations.contains((task, location)) {
-        let kept = read_location(game, task, location, row.country, mut memo.ocean)?
-        let _ = memo.locations.insert((task, location), move kept)
-    }
+    if !memo.locations.contains((task, location)) { return push_new_location(game, task, location, mut row, mut to, mut memo)? }
     let .Some(place) = memo.locations.get_view((task, location)) else { return 0 }
     if place.relation is .Some(relation) { push_source(relation, mut to, mut memo.terms)? }
     row.terrain_name = place.terrain_name.clone()
@@ -471,6 +461,32 @@ priv fn push_location(game: u64, task: u64, location: u64, mut row: ContextRow, 
     push_source(modifier_source(6, area)?, mut to, mut memo.terms)?
     push_source(modifier_source(7, weapon_part(record, WEATHER_PROVINCE_MODIFIER)?)?, mut to, mut memo.terms)?
     push_source(modifier_source(8, weapon_part(task, TaskForce.MODIFIER.offset)?)?, mut to, mut memo.terms)?
+    terrain
+}
+/// The same for a place that was not met before. Each source is read with its terms before anything behind it.
+priv fn push_new_location(game: u64, task: u64, location: u64, mut row: ContextRow, mut to: InfluenceBuffers, mut memo: SourceMemo) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(location, engine.world.Province.VTABLE_RVA, WEAPON)?
+    let place = the<engine.world.Province>(location)
+    let province = naval(place, engine.world.Province.ID)?
+    let relation = relation_source(game, task, place, row.country)?
+    if relation is .Some(source) { push_source(source, mut to, mut memo.terms)? }
+    let definition = naval(place, engine.world.Province.STRATEGIC_REGION)?
+    let terrain = terrain_kept(definition, mut memo.ocean)?
+    row.terrain_name = text_or(weapon_part(terrain, engine.parts.TerrainType.NAME.offset)?, "naval selected terrain name invalid")?
+    push_terrain(task, terrain, row.ship_class, mut to, mut memo)?
+    let weather = naval(the<engine.world.GameState>(game), engine.world.GameState.WEATHER_MANAGER)?
+    check_table(weather, engine.world.WeatherManager.VTABLE_RVA, WEAPON)?
+    let manager = the<engine.world.WeatherManager>(weather)
+    let number = naval(the<engine.world.StrategicRegion>(definition), engine.world.StrategicRegion.ID)?
+    let areas = naval_list(manager, WEATHER_AREAS, WEATHER_AREA_STRIDE, NO_LIST)?
+    let area = weapon_part(element_or(areas, number, WEATHER_AREA_STRIDE, NO_ELEMENT)?, WEATHER_AREA_MODIFIER)?
+    push_source(modifier_source(6, area)?, mut to, mut memo.terms)?
+    let provinces = naval_list(manager, WEATHER_PROVINCES, WEATHER_PROVINCE_STRIDE, NO_LIST)?
+    let record = element_or(provinces, province, WEATHER_PROVINCE_STRIDE, NO_ELEMENT)?
+    push_source(modifier_source(7, weapon_part(record, WEATHER_PROVINCE_MODIFIER)?)?, mut to, mut memo.terms)?
+    row.night = naval(the<ProvinceWeather>(record), ProvinceWeather.NIGHT)?
+    push_source(modifier_source(8, weapon_part(task, TaskForce.MODIFIER.offset)?)?, mut to, mut memo.terms)?
+    let _ = memo.locations.insert((task, location), KeptLocation { relation: move relation, terrain, terrain_name: row.terrain_name.clone(), area, record, night: row.night })
     terrain
 }
 
