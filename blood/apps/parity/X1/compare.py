@@ -47,6 +47,7 @@ WORDS_OF_31 = {
     "too-many-uniforms": str,
     "too-many-storage-textures": str,
     "limit-storage-900": str,
+    "limit-moving-uniforms-900": str,
 }
 HOME = Path(tempfile.gettempdir()) / "x1-home"
 
@@ -85,7 +86,7 @@ def answers(folder):
 
 
 def our_answers(folder):
-    """What ours answered. Seven refusals of bgpu are worded by wgpu 31, and are turned into the words of 30 here: only these jobs, and
+    """What ours answered. Eight refusals of bgpu are worded by wgpu 31, and are turned into the words of 30 here: only these jobs, and
     only these words."""
     found = answers(folder)
     if ON_BGPU:
@@ -95,14 +96,17 @@ def our_answers(folder):
     return found
 
 
-def memory_of_31(told):
-    """wgpu 31 keeps what it says of a texture from outside in a buffer of 256 bytes with Vulkan, wgpu 30 in one of 208."""
-    lines = told.splitlines()
-    if "Unlabeled buffer 208" in told:
-        held, _, most = lines[0].removeprefix("memory ").split()
-        pieces = lines[1].removeprefix("pieces ").replace("Unlabeled buffer 208", "Unlabeled buffer 256", 1).split(", ")
-        lines[:2] = [f"memory {int(held) + 48} of {most}", "pieces " + ", ".join(sorted(pieces))]
-    return "\n".join(lines) + "\n"
+def memory_of_31(told, mine):
+    """What bgpu may hold beside wgpu 30's `told`. wgpu 31 keeps what it says of a texture from outside in a buffer of 256 bytes with
+    Vulkan, wgpu 30 in one of 208. A piece is told with the gap behind it, which ends where the card wants the next one to begin, so the
+    whole grows by those 48 bytes or by nothing, and single pieces differ by less than 256. Answers `mine` if that is all."""
+    def read(text):
+        first, second = text.splitlines()[:2]
+        held, _, most = first.removeprefix("memory ").split()
+        return int(held), most, sorted((name, int(size)) for name, _, size in (piece.rpartition(" ") for piece in second.removeprefix("pieces ").split(", ")))
+    (held, most, pieces), (ours, our_most, our_pieces) = read(told), read(mine)
+    alike = [name for name, _ in pieces] == [name for name, _ in our_pieces] and all(abs(a - b) < 256 for (_, a), (_, b) in zip(pieces, our_pieces))
+    return mine if ours - held in (0, 48) and most == our_most and alike else told
 
 
 def asked_of_rust(ask, env, folder):
@@ -168,9 +172,10 @@ def on_card(ask, card, plans):
     for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), told):
         print(f"  {line}")
     its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
-    if ON_BGPU:
-        its.stdout = memory_of_31(its.stdout)
-    print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
+    mine = run(ask.program, "memory", **env)
+    if ON_BGPU and "dx12" not in card:
+        its.stdout = memory_of_31(its.stdout, mine.stdout)
+    print("  " + "\n  ".join(same_lines(f"{where}: memory", its, mine)))
     named = out / "named" / ask.oracle.name
     named.parent.mkdir(exist_ok=True)
     for file in (ask.program, *ask.program.parent.glob("*wgpu_native.[ds]*")):

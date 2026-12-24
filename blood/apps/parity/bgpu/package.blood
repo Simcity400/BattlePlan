@@ -3,7 +3,7 @@
 Package {
     name: "parity_bgpu"
     entry: "parity_bgpu.main"
-    caps: [.Env, .Stdio, .Clock, .Scheduler]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Scheduler]
     ffi: Ffi { symbols: ["GetModuleHandleW", "CreateWindowExW", "DestroyWindow"], windows: Link { libs: ["user32"] } }
     deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
 }

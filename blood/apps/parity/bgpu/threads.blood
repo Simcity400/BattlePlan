@@ -141,7 +141,7 @@ fn shown() -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Env } fails
         let window = Windows.create(0, 32_770, 0, 0x8000_0000, 0, 0, 320, 200, 0, 0, instance, 0)
         defer { let _ = Windows.destroy(window) }
         shown_in(.Windows { instance, window })?
-    } else { true }
+    } else { no_window("shown")? }
 }
 
 priv fn shown_in(place: wgpu.Window) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
@@ -171,7 +171,12 @@ fn storm(tasks: u64, turns: u64, lose: bool) -> bool needs { wgpu.Gpu, Windows, 
         let window = Windows.create(0, 32_770, 0, 0x8000_0000, 0, 0, 320, 200, 0, 0, instance, 0)
         defer { let _ = Windows.destroy(window) }
         storm_in(.Windows { instance, window }, tasks, turns, lose)?
-    } else { true }
+    } else { no_window("storm")? }
+}
+
+priv fn no_window(mode: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("NOTE $mode: this opens windows of Windows only\n")?
+    true
 }
 
 priv fn storm_in(place: wgpu.Window, tasks: u64, turns: u64, lose: bool) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
