@@ -256,6 +256,8 @@ fn CasualtyEntry.stretch_at(entry: CasualtyEntry, life: LineLife, found: Casualt
     while next > life.from && found.lives[next.to_u64() - 1].first > hour { next -= 1 }
     if next > life.from { .Some(next.to_u64() - 1) } else { .None }
 }
+/// Whether a relation is there at an hour that could be told.
+fn CasualtyEntry.goes_on(entry: CasualtyEntry, life: LineLife, found: Casualties, hour: i32) -> bool { if entry.stretch_at(life, found, hour) is .Some(stretch) { found.lives[stretch].last >= hour } else { false } }
 /// When a stretch began. One that was there in the first hour of the run goes on from the run before, if it went on there.
 fn CasualtyEntry.begun(entry: CasualtyEntry, life: LineLife, found: Casualties, stretch: u64) -> i32 {
     let first = found.lives[stretch].first

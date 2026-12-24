@@ -115,8 +115,8 @@ impl facts.sweep.Sweep for FactionNamesSweep {
             let stored = table.bytes(FACTION_FIELDS[0], row) ?? []
             let (kind, text): (u8, Vec<u8>) = if stored.is_empty() { template_of(past.tables, small(table.number(FACTION_FIELDS[1], row))) } else { (STORED, stored.to_vec()) }
             let before = sweep.last.get_cloned(faction)
-            // Words that cannot be read take no name away.
-            if kind == UNREAD_WORDS && before is .Some(_) { continue }
+            // Without the words of the hour no name is taken away, but a stored one counts.
+            if kind != STORED && before is .Some(_) && !past.at(facts.kit.LEXICAL_TOKENS).complete() { continue }
             let place: Option<u32> = if needs_text(kind) { .Some(place_of_bytes(mut sweep.found.texts, text)) } else { .None }
             if before is .Some(at) && sweep.found.names[at].kind == kind && sweep.found.names[at].text == place { continue }
             sweep.last.insert(faction, sweep.found.names.len())

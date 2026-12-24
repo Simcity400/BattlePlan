@@ -79,6 +79,24 @@ priv fn ledger_at(table: facts.kit.TableAt, row: u32) -> game.values.war_partici
         lend_lease_sent: cell_of(table, PARTICIPATION_FIELDS[10], row)?, lend_lease_received: cell_of(table, PARTICIPATION_FIELDS[11], row)?
     }
 }
+/// What one side of a war did, by its members in the order in which the game lists them, or why that is not known. `tags`: under which tag each
+/// of them stood, and whether another slot had the same; empty where the hour tells it.
+struct SideNow { sums: Vec<MemberSums>, unknown: str, tags: Vec<(str, bool)> }
+/// Both sides of a group, that of the viewpoint first. `has_group`: whether the war is one of the game's own groups. `active` as below.
+fn both_sides(has_group: bool, ledgers: Ledgers, first: [u32], second: [u32], active: (u32, u32) -> bool) -> Vec<SideNow> {
+    let sides: Vec<SideNow> = []
+    sides.push(side_now(has_group, ledgers, first, second, active))
+    sides.push(side_now(has_group, ledgers, second, first, active))
+    sides
+}
+priv fn side_now(has_group: bool, ledgers: Ledgers, own: [u32], opponents: [u32], active: (u32, u32) -> bool) -> SideNow {
+    if !has_group { return SideNow { sums: [], unknown: NO_GROUP, tags: [] } }
+    if !ledgers.failed.is_empty() { return SideNow { sums: [], unknown: ledgers.failed.clone(), tags: [] } }
+    match move ledgers.side(own, opponents, active) {
+        .Ok(sums) => SideNow { sums: move sums, unknown: "", tags: [] }
+        .Err(why) => SideNow { sums: [], unknown: why, tags: [] }
+    }
+}
 /// The sums of one side of a war, a member at a time. `active`: whether two slots fight each other.
 fn Ledgers.side(ledgers: Ledgers, own: [u32], opponents: [u32], active: (u32, u32) -> bool) -> Result<Vec<MemberSums>, str> {
     let sums: Vec<MemberSums> = []

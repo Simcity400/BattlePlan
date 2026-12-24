@@ -97,16 +97,18 @@ pub fn faction_pools(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
     lines.sort_by_key { line => line.key }
     for line in lines {
         answer.keys.push(line.key)
-        // What the names are made from: the faction, what kind of row it is, and who.
+        // What the names are made from: the faction, what kind of row it is, and who. A resource also has its number, by which it is painted,
+        // whether or not it has a name.
         answer.ids.push(if line.key.high == UNREAD { .Nothing } else { .Number(line.key.high) })
         answer.ids.push(.Number(if line.key.high == UNREAD { line.key.low } else { line.key.low >> 32 }))
         answer.ids.push(line.who)
+        answer.ids.push(if line.key.high != UNREAD && line.key.low >> 32 == OF_RESOURCE { .Number(line.key.low & 0xffff_ffff) } else { .Nothing })
         answer.push_said(POOLS_MANPOWER, line.manpower.0, line.manpower.1)
         answer.push_said(POOLS_AMOUNT, line.amount.0, line.amount.1)
     }
     answer
 }
-priv const POOL_IDS: u64 = 3
+priv const POOL_IDS: u64 = 4
 
 /// Which factions have unlocked a pool; empty when that table is not whole. By faction.
 priv fn unlocked(tables: facts.kit.Tables, field: facts.kit.Field) -> std.BTreeMap<u64, bool> {
@@ -279,7 +281,8 @@ pub fn faction_pool_names(tables: facts.kit.Tables, desk: facts.shared.Desk, ans
     names.held = names.held.and(desk.held([.Resources, .Words]))
     names
 }
-/// Resources have a place among the colours for series, which `Names.paints` cannot say yet (`needs` of F9: `facts.kit.PartPaint`).
+/// The colour of a resource is the one for series with its number modulo 256, the fourth id of its row, and that of the reserved country the
+/// first. `Names.paints` cannot say that before blood/F1 is merged (`needs` of F9: `facts.kit.PartPaint`), so until then there is none.
 priv fn put_pool_name(name: value.Value<value.Text>, art: Option<facts.kit.Art>, tag: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
     names.texts[POOLS_NAME].push(.Some(name.clone()))
     names.texts[POOLS_TAG].push(tag.clone())
@@ -294,8 +297,10 @@ priv fn put_reserved(tag: str, mut names: facts.kit.Names) needs { facts.kit.Con
 }
 priv fn put_doctrine(tables: facts.kit.Tables, word: u32, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let told = facts.shared.spelling(tables, word)
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
     let spelling: str = match told {
-        .Err(why) => { put_pool_name(unnamed(why), .None, .None, mut names); return }
+        // Here a table that is not whole is not called by its name, and a word that is no text counts as one that nobody recorded.
+        .Err(_) => { put_pool_name(unnamed(if words.complete() { NO_DOCTRINE_SPELLING } else { words.refusal().why }), .None, .None, mut names); return }
         .Ok(.None) => { put_pool_name(unnamed(NO_DOCTRINE_SPELLING), .None, .None, mut names); return }
         .Ok(.Some(own)) => own.clone()
     }
@@ -325,7 +330,7 @@ fn without_script(name: value.Value<value.Text>, what: str) -> value.Value<value
     let .Some(open) = (try shown.find("[")).ok() else { return name.clone() }
     let rest: view str = shown[open..]
     let end = if (try rest.find("]")).ok() is .Some(close) { close + 1 } else { rest.len() }
-    unnamed("$what holds the scripted expression \"${rest[..end]}\", which the game evaluates for the faction and viewer at the hour")
+    unnamed("$what holds the scripted expression ${game.text.quoted(rest[..end])}, which the game evaluates for the faction and viewer at the hour")
 }
 
 priv const TABLE_WORDS: [str; 5] = ["manpower", "resources", "research", "unlocks", "doctrine"]

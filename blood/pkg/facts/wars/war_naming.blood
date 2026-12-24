@@ -69,52 +69,42 @@ struct WarSides { instigator: u32, defender: u32, side: u32, allied: [Result<boo
 fn OverviewNow.sides(now: OverviewNow, pair: (u32, u32)) -> Option<WarSides> {
     let relation: view game.model.war_overview.Relation = now.world.relations.get_view(pair)?
     let (instigator, defender, side) = game.model.war_overview.naming_sides(relation)
-    .Some(WarSides { instigator, defender, side, allied: [now.is_allied(instigator), now.is_allied(defender)] })
+    .Some(WarSides { instigator, defender, side, allied: [allied_in(now.world, now.view, instigator), allied_in(now.world, now.view, defender)] })
 }
-priv fn OverviewNow.is_allied(now: OverviewNow, target: u32) -> Result<bool, str> {
-    let told = try now.world.allied(now.view, .Some(now.view), target)
+priv fn allied_in(world: game.model.war_overview.World, view: u32, target: u32) -> Result<bool, str> {
+    let told = try world.allied(view, .Some(view), target)
     match told { .Ok(allied) => .Ok(allied), .Err(refused) => .Err(refused.why.clone()) }
 }
 
 /// The same out of the tables of an hour whose overview nobody has read: only the rows of the two countries are looked for, and no size of an
 /// army, so the name of a war stays for as long as nothing changes that it rests on.
 fn sides_at(tables: facts.kit.Tables, stands: Stands, view: u32, pair: (u32, u32)) -> Option<WarSides> {
+    let world = game.model.war_overview.World.new()
     let relations: view facts.kit.TableAt = tables.at(facts.kit.WAR_RELATIONS)
-    let fought: Vec<u32> = []
     let named: Option<(u32, u32, u32)> = .None
     for row in relations.rows() {
         let key = relations.key(row)
         let a = stands.slot_of(tables, (key.low >> 32).to_u32()) catch { _ => continue }
         let b = stands.slot_of(tables, key.low.to_u32()) catch { _ => continue }
-        if a == view { fought.push(b) }
-        if b == view { fought.push(a) }
+        if a == view || b == view { world.relations.insert(game.model.war_overview.pair(a, b), game.model.war_overview.Relation { first_country: a, second_country: b, start_hour: 0, first_was_instigator: 0 }) }
         if game.model.war_overview.pair(a, b) == pair { named = .Some(if (relations.number(FIRST_BEGAN, row) ?? 0).to_u8() != 0 { (a, b, 0) } else { (b, a, 1) }) }
     }
     let .Some((instigator, defender, side)) = named else { return .None }
-    let factions: Map<u32, u64> = Map.new()
     let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
     for row in members.rows() {
         let slot = stands.slot_of(tables, members.key(row).low.to_u32()) catch { _ => continue }
-        factions.insert(slot, (members.number(MEMBER_FACTION, row) ?? 0).to_u64())
+        world.factions.insert(slot, (members.number(MEMBER_FACTION, row) ?? 0).to_u64())
     }
-    .Some(WarSides { instigator, defender, side, allied: [allied_with(tables, stands, view, instigator, fought, factions), allied_with(tables, stands, view, defender, fought, factions)] })
-}
-/// `game.model.war_overview.World.allied` for one country, by what was looked up.
-priv fn allied_with(tables: facts.kit.Tables, stands: Stands, view: u32, target: u32, fought: [u32], factions: Map<u32, u64>) -> Result<bool, str> {
-    let world = game.model.war_overview.World.new()
-    if fought.any({ own => own == target }) { world.relations.insert(game.model.war_overview.pair(view, target), game.model.war_overview.Relation { first_country: view, second_country: target, start_hour: 0, first_was_instigator: 0 }) }
-    for slot in [view, target] { if factions.get_cloned(slot) is .Some(faction) { world.factions.insert(slot, faction) } }
     let scores: view facts.kit.TableAt = tables.at(facts.kit.WAR_OVERVIEW_COUNTRIES)
     if scores.complete() {
-        for held in stands.numbers {
-            if held.0 != target { continue }
-            let .Some(row) = scores.find(0, held.1.to_u64()) else { continue }
+        for row in scores.rows() {
+            let slot = stands.slot_of(tables, scores.key(row).low.to_u32()) catch { _ => continue }
+            if slot != instigator && slot != defender { continue }
             let (subject, available) = (scores.number(SCORE_SUBJECT, row) ?? 0, scores.number(SCORE_AVAILABLE, row) ?? 0)
-            world.scores.insert(target, game.model.war_overview.Score { major: 0, divisions: 0, factories: 0, view_subject: subject.to_u8(), score_available: available.to_u8() })
+            world.scores.insert(slot, game.model.war_overview.Score { major: 0, divisions: 0, factories: 0, view_subject: subject.to_u8(), score_available: available.to_u8() })
         }
     }
-    let told = try world.allied(view, .Some(view), target)
-    match told { .Ok(allied) => .Ok(allied), .Err(refused) => .Err(refused.why.clone()) }
+    .Some(WarSides { instigator, defender, side, allied: [allied_in(world, view, instigator), allied_in(world, view, defender)] })
 }
 
 /// The operands of a war's name. `pair`: the slots of the relation that it is called after.
@@ -248,8 +238,7 @@ priv fn look_of(tables: facts.kit.Tables, stands: Stands, slot: u32) -> (FoundLo
     let politics: view facts.kit.TableAt = tables.at(facts.kit.POLITICS)
     let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
     let autonomy: view facts.kit.TableAt = tables.at(facts.kit.AUTONOMY)
-    for held in stands.numbers {
-        if held.0 != slot { continue }
+    for held in numbers_in(stands.numbers, slot) {
         let number = held.1.to_u64()
         let .Some(row) = appearance.find(0, number) else { continue }
         let overlord = appearance.number(LOOK_OVERLORD, row) ?? 0

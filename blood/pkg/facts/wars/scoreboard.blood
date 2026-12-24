@@ -77,24 +77,26 @@ pub fn scoreboard(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.
     // A table that is not whole gives every row the same reason.
     let refused: Vec<u16> = []
     for table in BOARD_TABLES { refused.push(if tables.at(table).complete() { 0 } else { answer.say(.NotRecorded, value.Reason.of(tables.at(table).refusal().why)) }) }
+    let numbers = slot_numbers(tables)
     for slot in slots {
         if !is_told(desk, slot) { continue }
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
         answer.ids.push(.Number(slot.to_u64()))
-        let ids = desk.ids_of(tables, slot)
+        // What was produced also counts for numbers that only the links lead to the slot. The other tables are asked for its holders alone.
+        let (holders, ids) = (numbers_in(numbers, slot), desk.ids_of(tables, slot))
         for measure in 0..refused.len() {
             if refused[measure] != 0 { answer.push_said(measure, 0, refused[measure]); continue }
             if measure == PRODUCED { answer.push(measure, produced(tables.at(facts.kit.PRODUCED_VALUES), ids, before)); continue }
             let table: view facts.kit.TableAt = tables.at(BOARD_TABLES[measure])
-            let row: Option<u32> = if measure < BY_SLOT { table.find(0, slot.to_u64()) } else { first_of_ids(table, ids) }
+            let row: Option<u32> = if measure < BY_SLOT { table.find(0, slot.to_u64()) } else { row_of_holder(table, holders) }
             answer.push(measure, if row is .Some(own) { if table.number(BOARD_FIELDS[measure], own) is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(BOARD_MISSING[measure]) } } else { .Nothing })
         }
     }
     note_unplaced(desk, mut answer)
     answer
 }
-priv fn first_of_ids(table: facts.kit.TableAt, ids: [u32]) -> Option<u32> {
-    for id in ids { if table.find(0, id.to_u64()) is .Some(row) { return .Some(row) } }
+priv fn row_of_holder(table: facts.kit.TableAt, holders: [(u32, u32)]) -> Option<u32> {
+    for held in holders { if table.find(0, held.1.to_u64()) is .Some(row) { return .Some(row) } }
     .None
 }
 /// What the countries that stood in a slot have produced, in this run and before.

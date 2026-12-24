@@ -60,7 +60,7 @@ pub fn label_row(answer: facts.kit.Answer, row: u64) -> LabelRow {
     .Capitulation { war, slot: (number_id(answer, at + 2) >> 1).to_u32(), hour: number_id(answer, at + 3).to_u32().to_i32() }
 }
 /// First the capitulations in the order in which they were seen, then the wars by `WarId.rank`. In a frame: a search by halves for the
-/// scene and some dozens of rows; no table is looked at, and the names are made from the ids and only for the rows that are shown. In an hour
+/// look and some dozens of rows; no table is looked at, and the names are made from the ids and only for the rows that are shown. In an hour
 /// whose overview cannot be read everything stays as it was.
 pub fn war_labels(at: record.file.RunHour, found: WarOverview, entry: WarsEntry) -> facts.kit.Answer {
     let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0, 0])
@@ -81,17 +81,17 @@ pub fn war_labels(at: record.file.RunHour, found: WarOverview, entry: WarsEntry)
             answer.push(LABELS_HOUR, .Known(fall.capitulated.to_i64()))
         }
     }
-    let scene = found.scene_at(hour)
+    let look = entry.look_at(hour)
     let is_lit = !is_dark_at(found.dark, hour)
     for war in 0..entry.wars.len() {
         let own: view LineWar = entry.wars[war]
         if own.known.is_empty() && own.first > hour { continue }
         answer.keys.push(facts.kit.RowKey { high: own.id.rank(), low: 0 })
-        let roster: Option<u64> = if is_lit { entry.roster_in(scene, war) } else { .None }
+        let roster: Option<u64> = if is_lit { entry.roster_in(look, war) } else { .None }
         if roster is .Some(place) {
             let sight = entry.rosters[place].sights[0]
             let ends = ends_of(found.sights[sight.to_u64()])
-            let view = found.scenes[scene ?? 0].slot
+            let view = entry.view_in(found, look ?? 0)
             push_war_figures(mut answer, view, found.viewpoint_attacks(sight), ends)
             answer.ids.push(.Number(KIND_OPEN))
             answer.ids.push(.Number(own.id.rank()))
@@ -130,10 +130,10 @@ priv fn yes_or_no(answer: Option<bool>) -> facts.kit.Figure { if answer is .Some
 priv fn WarsEntry.held_around(entry: WarsEntry, found: WarOverview, hour: i32) -> record.hour.Held {
     let held = record.hour.Held.EVER
     let edges: Vec<i32> = []
-    if found.scene_at(hour) is .Some(scene) {
-        edges.push(found.scenes[scene].hour)
-        if scene + 1 < found.scenes.len() { edges.push(found.scenes[scene + 1].hour) }
-    } else if !found.scenes.is_empty() { edges.push(found.scenes[0].hour) }
+    if entry.look_at(hour) is .Some(look) {
+        edges.push(entry.looks[look].hour)
+        if look + 1 < entry.looks.len() { edges.push(entry.looks[look + 1].hour) }
+    } else if !entry.looks.is_empty() { edges.push(entry.looks[0].hour) }
     for dark in found.dark {
         edges.push(dark.first)
         edges.push(dark.last.saturating_add(1))
@@ -178,11 +178,11 @@ priv fn pair_of_ends(ends: u64) -> Option<(u32, u32)> { if ends == UNKNOWN_ENDS 
 fn WarsEntry.push_label_ids(entry: WarsEntry, found: WarOverview, war: WarId, hour: i32, mut answer: facts.kit.Answer) {
     let place = entry.wars.view_of().partition_point({ held => held.id < war })
     if place < entry.wars.len() && entry.wars[place].id == war {
-        let scene = found.scene_at(hour)
-        let roster: Option<u64> = if is_dark_at(found.dark, hour) { .None } else { entry.roster_in(scene, place) }
+        let look = entry.look_at(hour)
+        let roster: Option<u64> = if is_dark_at(found.dark, hour) { .None } else { entry.roster_in(look, place) }
         if roster is .Some(at) {
             let ends = ends_of(found.sights[entry.rosters[at].sights[0].to_u64()])
-            answer.ids.push(.Number(found.scenes[scene ?? 0].slot.to_u64()))
+            answer.ids.push(.Number(entry.view_in(found, look ?? 0).to_u64()))
             answer.ids.push(.Number(if ends is .Some((instigator, defender)) { (instigator.to_u64() << 32) | defender.to_u64() } else { UNKNOWN_ENDS }))
             return
         }
@@ -267,8 +267,9 @@ pub fn war_contributions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
     let answer = facts.kit.Answer.new(at, SHARE_DECIMALS)
     let hour = at.hour
     let is_lit = !is_dark_at(found.dark, hour)
-    let scene = found.scene_at(hour)
-    let has_open = is_lit && scene is .Some(_)
+    let look = entry.look_at(hour)
+    // In peace nothing has to be reckoned, and the answer holds until somebody fights.
+    let has_open = if look is .Some(shown) { is_lit && !entry.seats_of(shown).is_empty() } else { false }
     let slots: Map<u32, u32> = if has_open { slots_by_number(tables, { slot => is_told(desk, slot) }) } else { Map.new() }
     let ledgers = if has_open { ledgers_at(tables, slots) } else { Ledgers { failed: "", scores: Map.new(), histories: Map.new() } }
     let fighting: Set<(u32, u32)> = if has_open { fighting_at(tables, slots) } else { Set.new() }
@@ -276,12 +277,15 @@ pub fn war_contributions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
     for war in 0..entry.wars.len() {
         let own: view LineWar = entry.wars[war]
         if own.known.is_empty() && own.first > hour { continue }
-        let roster: Option<u64> = if is_lit { entry.roster_in(scene, war) } else { .None }
-        if roster is .Some(place) {
-            let rows = open_rows(entry.rosters[place], found.viewpoint_attacks(entry.rosters[place].sights[0]), hour, ledgers, fighting, factors)
+        let place: Option<u64> = if is_lit { entry.roster_in(look, war) } else { .None }
+        if place is .Some(seat) {
+            let roster: view Roster = entry.rosters[seat]
+            // The hour names the members, so no tag is looked up.
+            let sides = both_sides(roster.shown is .Some(_), ledgers, roster.first, roster.second, { a, b => fighting.contains(game.model.war_overview.pair(a, b)) })
+            let rows = share_rows(roster, sides, found.viewpoint_attacks(roster.sights[0]), hour, factors)
             let now: Vec<u32> = [row.slot for row in rows]
             // Members that left while nobody saw it stand among the others, by slot.
-            let older = entry.older_rows(found, war, scene, hour, now)
+            let older = entry.older_rows(found, war, look, hour, now)
             let next: u64 = 0
             if entry.last_note(war, hour) is .Some(note) {
                 for row in rows {
@@ -296,30 +300,6 @@ pub fn war_contributions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
     // Every row of a war that goes on says of which hour it is.
     answer.held = if has_open { record.hour.Held.at(hour) } else { entry.held_around(found, hour) }
     answer
-}
-/// The members of a war that goes on, each once, by slot. The hour names them, so no tag is looked up.
-priv fn open_rows(roster: Roster, attacks: Option<bool>, hour: i32, ledgers: Ledgers, fighting: Set<(u32, u32)>, factors: Result<LeaseFactors, str>) -> Vec<ShareRow> {
-    let rows: Vec<ShareRow> = []
-    let met: Set<u32> = Set.new()
-    for side in 0..2u8 {
-        let own: [u32] = if side == 0 { roster.first.view_of() } else { roster.second.view_of() }
-        let opponents: [u32] = if side == 0 { roster.second.view_of() } else { roster.first.view_of() }
-        let (sums, unknown) = side_sums(roster.has_group, ledgers, own, opponents, { a, b => fighting.contains(game.model.war_overview.pair(a, b)) })
-        let figures: Vec<[i64; 12]> = []
-        match factors {
-            .Ok(held) => figures = side_figures(sums, held)
-            .Err(why) => if unknown.is_empty() { unknown = why.clone() }
-        }
-        for at in 0..own.len() {
-            if !met.insert(own[at]) { continue }
-            rows.push(ShareRow {
-                slot: own[at], side, attacks: attacks_of(attacks, side), participants: roster.participants, as_of: hour, outside: roster.outside, tag: "", shared: false
-                figures: if unknown.is_empty() { figures[at] } else { [0; 12] }, unknown: unknown.clone()
-            })
-        }
-    }
-    rows.sort_by_key { row => row.slot }
-    rows
 }
 priv fn push_share(mut answer: facts.kit.Answer, war: WarId, row: ShareRow, is_active: bool, is_named_by_hour: bool) {
     answer.keys.push(facts.kit.RowKey { high: war.rank(), low: row.slot.to_u64() })

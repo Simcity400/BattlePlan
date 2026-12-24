@@ -32,18 +32,20 @@ priv const KIND_WHOLE: u64 = 1
 priv const KIND_WAR: u64 = 2
 priv const KIND_ENEMY: u64 = 3
 priv fn part_key(owner: Witnessed, kind: u64, war: WarBucket, place: u32, enemy: Option<Enemy>) -> facts.kit.RowKey {
-    let of_war: u64 = match war { .Client(_) => 0, .Own(_) => 1, .NotRead => 2, .Unread => 3 }
+    let of_war = kind_of(war)
     let (is_unnamed, code): (u64, u64) = if enemy is .Some(who) {
         match who { .Witnessed(seen) => (0, ((seen.slot & 0x3f_ffff).to_u64() << 10) | (seen.ordinal & 0x3ff).to_u64()), .Unnamed(slot) => (1, (slot & 0x3f_ffff).to_u64() << 10) }
     } else { (0, 0) }
     facts.kit.RowKey { high: (owner.slot.to_u64() << 32) | owner.ordinal.to_u64(), low: (kind << 62) | (is_unnamed << 61) | (of_war << 59) | ((place & 0x7ff_ffff).to_u64() << 32) | code }
 }
+priv fn kind_of(war: WarBucket) -> u64 { match war { .Client(_) => 0, .Own(_) => 1, .NotRead => 2, .Unread => 3 } }
 /// Whose row it is, or nothing for the one that says what could not be told.
 pub fn breakdown_country(key: facts.kit.RowKey) -> Option<u32> { if key.low >> 62 == 0 { .None } else { .Some((key.high >> 32).to_u32()) } }
 
 /// The ids of a row: its country, the war by `WarId.rank`, the enemy, what stands beside the name, and three of which its name is made.
-/// Of a war: two as in `wars.war-labels`, and a number that is another one whenever the order of its enemies is, because a war that the game
-/// does not name is called by them. Of an enemy that is called as at an earlier hour: that hour.
+/// Of a war: two as in `wars.war-labels`, and the `naming_number` of its country, because a war that the game does not name is called by its
+/// enemies, and two of one name are told apart. Of an enemy: the hour as in which it is called, if that is an earlier one, nothing, and the kind
+/// of its war, because two wars of different kinds may have the same rank.
 const PART_IDS: u64 = 7
 /// Looks into the row's ids and its key; free in a loop.
 pub fn breakdown_row(answer: facts.kit.Answer, row: u64) -> BreakdownRow {
@@ -156,7 +158,7 @@ priv fn BreakdownEntry.lives_at(entry: BreakdownEntry, table: facts.kit.TableAt,
 fn was_read(table: facts.kit.TableAt, row: u32) -> bool { table.holds(row) }
 
 /// A row before it is put into the answer. `value`: the figure with what is said about it. `beside`: what stands beside the name.
-priv struct PartRow { owner: u32, kind: u64, war: WarBucket, enemy: u32, slot: u32, value: PartSum, doubt: str, beside: str, last: Option<i32>, called_at: Option<i32>, order: u64 }
+priv struct PartRow { owner: u32, kind: u64, war: WarBucket, enemy: u32, slot: u32, value: PartSum, doubt: str, beside: str, last: Option<i32>, called_at: Option<i32>, naming: u64 }
 priv struct PartRows { wholes: Vec<PartRow>, wars: Vec<PartRow>, enemies: Vec<PartRow> }
 
 /// Adds up what one country took. The sides from `first` to `end` are its own, those of one enemy together. `issue`: why its figures may not
@@ -200,6 +202,7 @@ priv fn BreakdownEntry.sum_up(entry: BreakdownEntry, owner: u64, first: u64, end
     if wars.is_empty() && issue.is_empty() && truncated.is_empty() { return }
     let order: Vec<u64> = [at for at in 0..wars.len()]
     order.sort_by { a, b => wars[a].war.cmp(wars[b].war) }
+    let naming = naming_number(wars, order, enemies)
     for enemy in enemies { wars[enemy.war].sum.add(enemy.sum.units, enemy.sum.why) }
     let whole = NOT_YET
     for war in order {
@@ -209,16 +212,16 @@ priv fn BreakdownEntry.sum_up(entry: BreakdownEntry, owner: u64, first: u64, end
             .Own(_) => OWN_WAR
             .NotRead => not_read_between(wars[war].first, wars[war].last)
         }
-        rows.wars.push(PartRow { owner: owner.to_u32(), kind: KIND_WAR, war: wars[war].war, enemy: NOBODY, slot: 0, value: wars[war].sum.clone(), doubt: issue.clone(), beside, last: .None, called_at: .None, order: order_of_enemies(enemies, war) })
+        rows.wars.push(PartRow { owner: owner.to_u32(), kind: KIND_WAR, war: wars[war].war, enemy: NOBODY, slot: 0, value: wars[war].sum.clone(), doubt: issue.clone(), beside, last: .None, called_at: .None, naming })
         for enemy in enemies {
             if enemy.war != war { continue }
             rows.enemies.push(PartRow {
                 owner: owner.to_u32(), kind: KIND_ENEMY, war: wars[war].war, enemy: enemy.enemy, slot: enemy.slot, value: enemy.sum.clone(), doubt: issue.clone()
-                beside: if enemy.last is .Some(day) { "Last fought ${value.date.format_day(day)}" } else { "" }, last: if enemy.enemy == NOBODY { enemy.last } else { .None }, called_at: enemy.last, order: 0
+                beside: if enemy.last is .Some(day) { "Last fought ${value.date.format_day(day)}" } else { "" }, last: if enemy.enemy == NOBODY { enemy.last } else { .None }, called_at: enemy.last, naming: kind_of(wars[war].war)
             })
         }
     }
-    let nothing = PartRow { owner: owner.to_u32(), kind: KIND_WHOLE, war: .Unread, enemy: NOBODY, slot: 0, value: whole.clone(), doubt: "", beside: "", last: .None, called_at: .None, order: 0 }
+    let nothing = PartRow { owner: owner.to_u32(), kind: KIND_WHOLE, war: .Unread, enemy: NOBODY, slot: 0, value: whole.clone(), doubt: "", beside: "", last: .None, called_at: .None, naming: 0 }
     if !truncated.is_empty() {
         let missing = PartSum { units: game.number.Wide.ZERO, why: truncated.clone() }
         rows.wars.push(PartRow { kind: KIND_WAR, value: missing.clone(), beside: truncated.clone(), ..nothing.clone() })
@@ -238,20 +241,28 @@ priv fn not_read_between(first: i32, last: Option<i32>) -> str {
     let from = value.date.format_day(first)
     if last is .Some(day) { "Wars were not recorded while these countries fought, from $from to ${value.date.format_day(day)}" } else { "Wars were not recorded while these countries fought, from $from" }
 }
-/// A number for the two costliest enemies of a war and how many there are: all that a war called by its enemies is called by.
-priv fn order_of_enemies(enemies: [EnemySum], war: u64) -> u64 {
-    let (first, second, count): (Option<u64>, Option<u64>, u64) = (.None, .None, 0)
-    for at in 0..enemies.len() {
-        if enemies[at].war != war { continue }
-        count += 1
-        if first is .None || is_costlier(enemies[at], enemies[first ?? at]) {
-            second = first
-            first = .Some(at)
-        } else if second is .None || is_costlier(enemies[at], enemies[second ?? at]) { second = .Some(at) }
+/// A number that is another one whenever the wars of a country may be called otherwise: which wars it has, and in each the order of the enemies
+/// by what was lost to them, with those that are equal. `order`: the wars in the order of their rows.
+priv fn naming_number(wars: [WarSum], order: [u64], enemies: [EnemySum]) -> u64 {
+    let number: u64 = 0
+    for war in order {
+        number = mixed(number, kind_of(wars[war].war) + 1)
+        if wars[war].war is .Client(id) { number = mixed(number, id.rank()) }
+        if wars[war].war is .Own(id) { number = mixed(number, id.rank()) }
+        let own: Vec<u64> = [at for at in 0..enemies.len() if enemies[at].war == war]
+        own.sort_by { a, b => if is_costlier(enemies[a], enemies[b]) { Ordering.Less } else if is_costlier(enemies[b], enemies[a]) { Ordering.Greater } else { a.cmp(b) } }
+        for at in 0..own.len() {
+            let enemy: view EnemySum = enemies[own[at]]
+            number = mixed(number, (enemy.enemy.to_u64() << 32) | enemy.slot.to_u64())
+            if at > 0 && !is_costlier(enemies[own[at - 1]], enemy) { number = mixed(number, 1) }
+        }
     }
-    ((enemy_code(enemies, first) << 36) ^ (enemy_code(enemies, second) << 12)) ^ count
+    number
 }
-priv fn enemy_code(enemies: [EnemySum], at: Option<u64>) -> u64 { if at is .Some(place) { ((enemies[place].enemy ^ enemies[place].slot).to_u64() + 1) & 0xff_ffff } else { 0 } }
+priv fn mixed(number: u64, more: u64) -> u64 {
+    let next = (number ^ more).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    next ^ (next >> 32)
+}
 priv fn is_costlier(a: EnemySum, b: EnemySum) -> bool {
     if a.sum.why.is_empty() != b.sum.why.is_empty() { return a.sum.why.is_empty() }
     a.sum.why.is_empty() && a.sum.units.cmp(b.sum.units) is .Greater
@@ -283,7 +294,7 @@ priv fn BreakdownEntry.push_part(entry: BreakdownEntry, row: PartRow, now: [Coun
         answer.ids.push(if called_at is .Some(when) { .Number(when.to_u32().to_u64()) } else { .Nothing })
         answer.ids.push(.Nothing)
     }
-    answer.ids.push(.Number(row.order))
+    answer.ids.push(.Number(row.naming))
     if row.value.why.is_empty() { push_sum(mut answer, PARTS_VALUE, .Some(row.value.units), if row.doubt.is_empty() { .None } else { .Some((.Partial, row.doubt)) }, "") } else { answer.push(PARTS_VALUE, facts.kit.Figure.missing(row.value.why)) }
     let last: Option<i32> = if row.kind == KIND_WHOLE { gone_at(now[row.owner.to_u64()]) } else if row.kind == KIND_ENEMY && row.enemy != NOBODY { gone_at(now[row.enemy.to_u64()]) } else { row.last }
     answer.push(PARTS_LAST_HOUR, if last is .Some(when) { .Known(when.to_i64()) } else { .Nothing })

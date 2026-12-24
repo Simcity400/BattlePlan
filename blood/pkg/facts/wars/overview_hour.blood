@@ -47,6 +47,10 @@ fn Stands.at(tables: facts.kit.Tables) -> Stands {
         let is_one = at + 1 == holding.pairs.len() || holding.pairs[at + 1].slot != pair.slot
         holders.push(SlotHolder { slot: pair.slot, tag: if is_one { holding.tags.get_cloned(pair.number) ?? "" } else { "" }, shared: is_one && (slots_of.get_cloned(pair.number) ?? 0) > 1 })
     }
+    Stands { holders, numbers: slot_numbers(tables) }
+}
+/// The numbers of the countries that hold each slot, by slot, each once. A country that only the links lead to a slot is not among them.
+fn slot_numbers(tables: facts.kit.Tables) -> Vec<(u32, u32)> {
     let table: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
     let numbers: Vec<(u32, u32)> = []
     for row in table.rows() {
@@ -55,7 +59,14 @@ fn Stands.at(tables: facts.kit.Tables) -> Stands {
     }
     numbers.sort()
     numbers.dedup()
-    Stands { holders, numbers }
+    numbers
+}
+/// Those of one slot.
+fn numbers_in(numbers: [(u32, u32)], slot: u32) -> [(u32, u32)] from { numbers } {
+    let from = numbers.partition_point({ held => held.0 < slot })
+    let to = from
+    while to < numbers.len() && numbers[to].0 == slot { to += 1 }
+    numbers[from..to]
 }
 fn Stands.holder(stands: Stands, slot: u32) -> Option<u64> {
     let at = stands.holders.view_of().partition_point({ held => held.slot < slot })
@@ -69,9 +80,11 @@ fn Stands.slot_of(stands: Stands, tables: facts.kit.Tables, country: u32) -> u32
 }
 /// The number of the country in a slot, or `country` where the slot has none or several.
 priv fn Stands.number_in(stands: Stands, slot: u32, country: u32) -> u32 {
-    let at = stands.numbers.view_of().partition_point({ held => held.0 < slot })
-    if at == stands.numbers.len() || stands.numbers[at].0 != slot || (at + 1 < stands.numbers.len() && stands.numbers[at + 1].0 == slot) { country } else { stands.numbers[at].1 }
+    let own = numbers_in(stands.numbers, slot)
+    if own.len() == 1 { own[0].1 } else { country }
 }
+/// The tag of a slot, empty where nobody stands or several tags claim it, and whether another slot has the same.
+fn Stands.called(stands: Stands, slot: u32) -> (str, bool) { if stands.holder(slot) is .Some(at) { (stands.holders[at].tag.clone(), stands.holders[at].shared) } else { ("", false) } }
 /// The tag of a slot that one tag holds.
 fn Stands.tag(stands: Stands, slot: u32) -> str fails { game.Refused } {
     let .Some(at) = stands.holder(slot) else { fail game.Refused { why: NOT_HELD_COUNTRY } }
@@ -244,8 +257,11 @@ struct OpenWar { index: u64, id: WarId, relations: Vec<WarRelation> }
 struct Following { wars: u64, view: Option<(u32, u32)>, open: Vec<OpenWar> }
 fn Following.nothing() -> Following { Following { wars: 0, view: .None, open: [] } }
 /// The groups of one war, by their places in the scene.
+@derive(Eq)
 struct WarGroups { index: u64, id: WarId, groups: Vec<u64> }
-/// The wars of a scene in the order of their first groups. `groups`: the relations of each, and the one that it is called after.
+/// The wars of a scene in the order of their first groups. `groups`: the relations of each, and the one that it is called after. Two groups that
+/// were one war may be two when the same scene is looked at again: a group that joined a war for a relation that it shared with another group
+/// does not find it any more once the war is taken by a third.
 fn Following.see(mut following: Following, view: (u32, u32), groups: [game.model.war_overview.SeenGroup<WarRelation>], hour: i32) -> Vec<WarGroups> {
     if following.view != .Some(view) { following.open = [] }
     following.view = .Some(view)

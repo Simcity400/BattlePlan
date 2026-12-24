@@ -110,15 +110,7 @@ priv fn StrengthDrawing.put_factories(mut drawing: StrengthDrawing, past: facts.
     }
 }
 priv fn StrengthDrawing.look_at_holders(mut drawing: StrengthDrawing, tables: facts.kit.Tables) {
-    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
-    let ids: Vec<(u32, u32)> = []
-    for row in holders.rows() {
-        let key = holders.key(row)
-        if (key.high >> 32).to_u32() != NOBODY && (key.low >> 32).to_u32() != NOBODY { ids.push(((key.low >> 32).to_u32(), key.low.to_u32())) }
-    }
-    ids.sort()
-    ids.dedup()
-    drawing.ids = ids
+    drawing.ids = slot_numbers(tables)
     drawing.holding = [facts.kit.Holding.at(tables)]
 }
 /// The factories of the member with this number in the game.
@@ -127,16 +119,14 @@ priv fn StrengthDrawing.member(drawing: StrengthDrawing, tables: facts.kit.Table
     let .Some(slot) = linked else { return .Err("A member (country $country) is not linked to a recorded country at this hour") }
     if !drawing.holding[0].held(slot) { return .Err("A member (slot $slot) is not present at this hour") }
     let factories: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_FACTORIES)
-    let next = drawing.ids.view_of().partition_point({ own => own.0 < slot })
-    while next < drawing.ids.len() && drawing.ids[next].0 == slot {
-        if factories.find(0, drawing.ids[next].1.to_u64()) is .Some(row) {
+    for held in numbers_in(drawing.ids, slot) {
+        if factories.find(0, held.1.to_u64()) is .Some(row) {
             return match counted_factories(factories, row, drawing.strength.count) {
                 .Ok(count) => .Ok(count)
                 .Err(.NotWhole) => .Err(NOT_WHOLE)
                 .Err(.NotRecorded) => .Err("A member's value (${drawing.tags_of(slot)}) is not recorded at this hour")
             }
         }
-        next += 1
     }
     .Err("A member's value (${drawing.tags_of(slot)}) is not recorded at this hour")
 }
