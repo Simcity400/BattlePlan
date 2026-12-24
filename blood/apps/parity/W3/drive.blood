@@ -19,10 +19,12 @@ priv struct BarsHeld { given: Option<widget.bars.BarsGiven>, laid: Option<widget
 priv enum Family { Bars }
 
 priv fn hour_of(s: Shown) -> i32 { s.hour }
-priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+/// Answers whether it was built.
+priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     s.given.frame.back = s.drilling.frame(drillable(s, family))
-    if s.w.keep(s.given, hour_of(s), cx) { return }
+    if s.w.keep(s.given, hour_of(s), cx) { return false }
     match family { .Bars => build_bars(mut s, fades, cx, design) }
+    true
 }
 /// The body would look different: another stamp.
 priv fn stamp(mut s: Shown) { s.given.data = .Some(draw.marks.Stamp.of((s.rows, s.choice))) }
@@ -183,7 +185,7 @@ priv fn obey(mut s: Shown, family: Family, meant: widget.core.Meant, mut done: V
         }
     }
 }
-priv fn act(mut s: Shown, family: Family, mut g: Given, mut out: str, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn act(mut s: Shown, family: Family, mut g: Given, mut out: str, mut is_looked: bool, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let f = cx.styles.frame
     let what = g.int()
     let x = g.float()
@@ -215,7 +217,10 @@ priv fn act(mut s: Shown, family: Family, mut g: Given, mut out: str, cx: widget
             obey(mut s, family, meant, mut done, f)
         }
     }
-    out.push("did $what ${std.text.join(done, ";")}\n tip ${tip_text(card_of(mut s, family, cx))}\n")
+    out.push("did $what ${std.text.join(done, ";")}\n")
+    // What a click does is known only once the pointer was looked at.
+    if what < 6 || is_looked { out.push(" tip ${tip_text(card_of(mut s, family, cx))}\n") }
+    if what < 6 { is_looked = true }
 }
 
 priv fn read_model(mut s: Shown, family: Family, mut g: Given) {
@@ -246,6 +251,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
     let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
     let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }, around, history, hour: 0, rows: 0, choice: 0, drilling: widget.core.Drilling.rooted([]), bars: BarsHeld { given: .None, laid: .None } }
     let step: u64 = 0
+    let is_looked = false
     loop {
         let word = g.word()
         match word {
@@ -272,12 +278,13 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
             "zoom" => s.given.zoom = g.float()
             "names" => s.given.names = g.flag()
             "build" => {
-                renew(mut s, family, if g.flag() { SOFT } else { draw.marks.Fades.NONE }, cx, design)
+                let _ = renew(mut s, family, if g.flag() { SOFT } else { draw.marks.Fades.NONE }, cx, design)
                 out.push("step $step\n")
                 step += 1
+                is_looked = false
                 see(mut s, family, mut out, false, cx)
             }
-            "act" => act(mut s, family, mut g, mut out, cx)
+            "act" => act(mut s, family, mut g, mut out, mut is_looked, cx)
             "pose" => {
                 let dt = g.float()
                 let fraction = g.float()
@@ -289,8 +296,8 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
                 obey(mut s, family, meant, mut done, cx.styles.frame)
                 let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
                 if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
-                renew(mut s, family, SOFT, cx, design)
-                out.push("frame ${p(due)}\n")
+                let is_built = renew(mut s, family, SOFT, cx, design)
+                out.push("frame ${p(due)} $is_built\n")
                 see(mut s, family, mut out, true, cx)
             }
             _ => assert false

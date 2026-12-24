@@ -128,7 +128,7 @@ where
             revision += 1;
             given.word("look");
         }
-        if d.one_in(6) {
+        if CAME.load(Ordering::Relaxed) == 0 && d.one_in(6) {
             CAME.fetch_add(1, Ordering::Relaxed);
             given.word("came");
         }
@@ -178,6 +178,7 @@ where
         }
         writeln!(out, "step {step}").unwrap();
         see(&mut panel, &mut seen, out, false);
+        let mut is_looked = false;
         for _ in 0..d.below(4) {
             let room = panel.picture_rect().unwrap();
             let at = match d.below(5) {
@@ -219,7 +220,10 @@ where
                 }
             };
             writeln!(out, "did {what} {}", done.iter().map(intent_text).collect::<Vec<_>>().join(";")).unwrap();
-            writeln!(out, " tip {}", tip_text(panel.tooltip())).unwrap();
+            if what < 6 || is_looked {
+                writeln!(out, " tip {}", tip_text(panel.tooltip())).unwrap();
+            }
+            is_looked |= what < 6;
         }
         for frame in 0..=d.below(3) {
             let clock = Clock {
@@ -238,10 +242,11 @@ where
             given.flag(clock.reduced);
             given.flag(clock.reset);
             let _ = panel.pose(cx, &clock);
-            if panel.needs_rebuild(cx) {
+            let is_due = panel.needs_rebuild(cx);
+            if is_due {
                 let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
             }
-            writeln!(out, "frame {}", p(&panel.due())).unwrap();
+            writeln!(out, "frame {} {is_due}", p(&panel.due())).unwrap();
             see(&mut panel, &mut seen, out, true);
         }
     }
