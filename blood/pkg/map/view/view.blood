@@ -1,0 +1,199 @@
+/// One view of the map: the live map, a preview or a film. It holds the hour that it shows, everything that glides, its targets and
+/// pipelines, and it draws the ground with all that stands on it. The game's interface over it is drawn by whoever owns the view.
+///
+/// ```blood
+/// // once
+/// let view_ = map.view.View.open(card, given, held.history, camera, shape, format, move first)?
+/// // a picture
+/// match view_.go(given, source, turn, mut card, mut ring)? {
+///     .Same => {}
+///     .Draw | .Half(_) => {
+///         // the interface is laid out here while other threads write the ground down
+///         let _ = view_.draw(given, source, card, mut ring) { shown => counters.lay(shown) }?
+///         view_.hand_over(mut pieces, mut work)                    // before the window's own commands
+///     }
+/// }
+/// // in the pass of the window's picture
+/// view_.paint(mut pass, [0, 0], [0, 0, width, height])
+/// painter.paint(mut pass, ..)
+/// // behind it
+/// view_.sent(sent)                                                 // or `view_.lost()` when nothing reached the card
+/// let _ = view_.finish_ahead(given, card)?                         // while the time stands still
+/// ```
+///
+/// **The limit of a drag's step is 4 ms at the 95th percentile, processor and card together, whatever the hour.** Far from the ground the view
+/// shares it out so: `go` 1.05 ms (light and input 0.10, columns 0.15, layers with colours, cells and lines 0.50, writing and sending the first half
+/// 0.30), the card 0.50 for the colours and 0.70 for the rest of that half, `draw` beside it, the second half 0.20, the last signal 0.25. Near the
+/// ground there is one send, and `go` lasts up to 1.5 ms on 4 cores.
+///
+/// Nothing in `go`, `draw`, `hand_over` or `paint` takes memory once the lists have grown.
+namespace map.view
+
+/// What it takes to go to an hour and draw it.
+pub bundle ViewWork = { SlotWork, wgpu.Gpu }
+
+pub linear struct View {
+    /// The hour and the results of its layers.
+    pub slot: HourSlot
+    pub camera: map.base.Camera
+    pub shape: ViewShape
+    /// One, or none while the view is away.
+    targets: Vec<Targets>
+    passes: Vec<PassSet>
+    constants: map.base.Constants
+    writes: map.base.Writes
+    /// What was written down for the picture that is not sent yet.
+    pieces: Vec<wgpu.Piece>
+    work: Vec<wgpu.CommandBuffer>
+}
+
+/// Takes the pipelines for the parts of the first picture (`PassSet.open`) and makes the targets. `format` is that of the picture which `paint`
+/// draws into. A few ms: do it beside the pictures.
+pub fn View.open(card: wgpu.Card, given: MapGiven, history: map.hour.History, camera: map.base.Camera, shape: ViewShape, format: wgpu.TextureFormat, move first: PassSet) -> View needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let PassSet { .. } = move first
+    sys.missing()
+}
+
+/// Gives everything back, whatever is still under way on the card. What was written down and not sent goes back to `ring`.
+pub fn View.close(move view_: View, mut ring: wgpu.Ring) needs { wgpu.Gpu } {
+    let View { targets, passes, pieces, work, .. } = move view_
+    for piece in move pieces { ring.give_back(move piece) }
+    for commands in move work { commands.discard() }
+    for own in move passes { own.release() }
+    for own in move targets { own.release() }
+    sys.missing()
+}
+
+/// What `go` found.
+@derive(Copy, Eq)
+pub enum Gone {
+    /// The picture that is there is right to the last pixel. Nothing has to be drawn.
+    Same
+    /// Call `View.draw`.
+    Draw
+    /// The same, and the first half of the picture is with the card already.
+    Half(wgpu.Sent)
+}
+
+/// Goes to the hour, the camera and the options of `turn`. Far from the ground, when the hour is another one, it sends the first half of the
+/// picture at once: colours, snow, sea bed and everything that lies flat on the ground, so that the card works while the rest is written down.
+///
+/// Fails for an hour outside of the line and shows what it showed. When the card fails, call `lost`, and open everything anew if `CardFault.lost`.
+pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } { sys.missing() }
+
+/// What a picture shows, for whoever lays the interface over it. More may come to it: take it apart by names only.
+@derive(Copy)
+pub struct Shown {
+    pub hour: map.hour.Hour
+    pub layers: view map.layers.run.Layers
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    /// From the world to the picture: `Camera.view_projection`, worked out once.
+    pub matrix: [[f32; 4]; 4]
+    /// Which boxes of the ground this picture shows.
+    pub admission: view map.base.Admission
+    pub went: Went
+}
+
+/// Writes the rest of the picture down on other threads. `beside` runs on this one meanwhile, and its answer comes back. With lists that were
+/// finished ahead and still fit, the ground costs a copy of what is new, under 0.1 ms.
+pub fn View.draw<T>(mut view_: View, given: MapGiven, source: Source, card: wgpu.Card, mut ring: wgpu.Ring, beside: (Shown) -> T) -> T needs { ViewWork } fails { wgpu.CardFault } { sys.missing() }
+
+/// Puts what has to be sent behind these lists, for `Ring.send` or for the frame of the window. They go before the commands that paint.
+pub fn View.hand_over(mut view_: View, mut pieces: Vec<wgpu.Piece>, mut work: Vec<wgpu.CommandBuffer>) { sys.missing() }
+
+/// Draws the ground into a picture that somebody has open: its top left corner at `at`, and only what lies within `cut` (left, top, right, bottom).
+/// While the hour moves the colours are finished right here, which saves the card a whole picture; otherwise it copies the finished
+/// one. One draw. It leaves the pass with a pipeline, groups and a cut of its own: set yours anew.
+///
+/// `at` and the window's picture have no part in what the pixels are: the same view has the same ones everywhere.
+pub fn View.paint(view_: View, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4]) needs { wgpu.Gpu } { sys.missing() }
+
+/// The picture was sent. Nothing.
+pub fn View.sent(mut view_: View, sent: wgpu.Sent) { sys.missing() }
+/// It never reached the card: the next one brings everything. What was handed over is not the view's any more.
+pub fn View.lost(mut view_: View) { sys.missing() }
+
+/// Finishes the lists of the next picture while nobody waits: one for this camera with the hour standing still, and one for a step of the hour.
+/// Whether there is more to do, so call it again. Each call at most 1 ms. A list is thrown away when the camera, the size, the options, the
+/// parts of the map, a pipeline or a buffer is another one.
+pub fn View.finish_ahead(mut view_: View, given: MapGiven, card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } { sys.missing() }
+
+/// In how many seconds the picture is another one although the hour and the camera stand: 0 while something moves, none when nothing will.
+/// Nothing.
+pub fn View.next_due(view_: View) -> Option<f32> { sys.missing() }
+
+/// Everything begins at its end value with the next picture: after a pause in which nobody looked.
+pub fn View.restart(mut view_: View) { sys.missing() }
+
+// ---- Going away and coming back.
+
+/// Nobody sees the view: its targets go back to the card, 20 to 200 MB. The hour, the layers and the pipelines stay.
+pub fn View.leave(mut view_: View) needs { wgpu.Gpu } { sys.missing() }
+pub fn View.is_away(view_: View) -> bool { sys.missing() }
+/// New targets (`Targets.open`, beside the pictures): of the same shape after `leave`, or of another one when the window has another size. The next picture
+/// is drawn whole.
+pub fn View.give_targets(mut view_: View, move targets: Targets) needs { wgpu.Gpu } {
+    let Targets { .. } = move targets
+    sys.missing()
+}
+
+/// Which parts of the still map the view has no pipelines for in this shape, although they have arrived. Empty when all is there. Nothing.
+pub fn View.lacks(view_: View, world: map.world.World, shape: ViewShape) -> Vec<map.world.Step> { sys.missing() }
+/// Takes them in between two pictures. Those of another quality replace the old ones.
+pub fn View.take(mut view_: View, move made: PassSet) needs { wgpu.Gpu } {
+    let PassSet { .. } = move made
+    sys.missing()
+}
+
+// ---- Questions.
+
+/// A place on the ground, and whose it is.
+@derive(Copy, Eq)
+pub struct GroundHit { pub point: [f32; 3], pub province: Option<u32> }
+
+/// What lies under a point of the picture as it was drawn last. None beside the map. Under 10 us.
+pub fn View.pick(view_: View, world: map.world.World, at: [f32; 2]) -> Option<GroundHit> needs { sys.maths.C } { sys.missing() }
+
+/// Who makes a sound. The number stays the same as long as it is the same sound of the same thing.
+@derive(Copy, Eq)
+pub enum SoundMaker { Model(u64), Weather(u64) }
+
+@derive(Copy, Eq)
+pub struct ViewSound {
+    pub maker: SoundMaker
+    pub position: [f32; 3]
+    /// Seconds since it began.
+    pub age: f32
+    pub in_combat: bool
+}
+
+/// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
+/// come from the layer of sounds. Once a picture; some ns for each.
+pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) { sys.missing() }
+
+/// What the last picture took, for reports and comparisons.
+@derive(Copy, Eq)
+pub struct ViewCounted {
+    pub draws: u64
+    pub triangles: u64
+    pub bytes_written: u64
+    /// How many layers were built, and how many pipelines and lists.
+    pub layers_built: u64
+    pub pipelines_made: u64
+    /// Whether the lists that were finished ahead did fit.
+    pub was_ahead: bool
+}
+pub fn View.counted(view_: View) -> ViewCounted { sys.missing() }
+
+/// What a person should know about the picture: passes that are left out, in the app's words and order. It makes texts: not in a frame.
+pub fn View.told(view_: View, world: map.world.World) -> Vec<str> { sys.missing() }
+
+/// What the view takes on the card.
+pub fn View.bytes(view_: View) -> u64 { sys.missing() }
+
+/// The finished ground, four bytes a pixel in the order red, green, blue, alpha, the top row first. It waits for the card: for films of one picture and
+/// comparisons.
+pub fn View.read(view_: View, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+/// The scene before its colours are finished, eight bytes a pixel (Rgba16Float) in the size of the world.
+pub fn View.read_scene(view_: View, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }

@@ -1,0 +1,62 @@
+/// Ways over the map as the game counts them: 100,000 to a pixel, to the east and to the north (crates/viewer-gpu/src/ribbon_fixed.rs).
+/// The sums are the game's own, with divisions that cut towards nothing, so that a way bends as it does there.
+///
+/// All of it costs some nanoseconds a point. No memory is taken but by points that come to a list.
+namespace map.view.ribbons
+
+pub const SCALE: i64 = 100000
+
+/// How strongly and how often a way is smoothed, as `ORDER_MOVE_SMOOTHNESS` with `ORDER_MOVE_SMOOTHEN_PASSES`.
+@derive(Copy, Eq)
+pub struct Smoothing { pub smoothness: i64, pub passes: u32 }
+
+/// The way of length one in the same direction. A way without a length stays one; what is too long gives the game's own odd number.
+pub fn unit_way(way: [i64; 2]) -> [i64; 2] { sys.missing() }
+
+/// A way in so many equal parts.
+pub fn divided(way: [i64; 2], count: i64) -> [i64; 2] { sys.missing() }
+
+/// Above 0 when `b` lies to the left of `a`.
+pub fn cross_y(a: [i64; 2], b: [i64; 2]) -> i64 { sys.missing() }
+
+/// The way turned by a quarter, with the game's own sine.
+pub fn quarter_turn(way: [i64; 2]) -> [i64; 2] { sys.missing() }
+
+/// The whole pixels that are nearest.
+pub fn rounded(value: i64) -> i64 { sys.missing() }
+
+/// Smooths the points from place `first` on, each between its neighbours as they were. The two ends stay.
+pub fn smooth(mut points: Vec<[i64; 2]>, first: u64, smoothness: i64) { sys.missing() }
+
+/// Puts a point between every two from place `first` on.
+pub fn subdivide(mut points: Vec<[i64; 2]>, first: u64) { sys.missing() }
+
+/// Smooths the way that begins at place `first` and ends with the list, as an order of the game asks for it.
+///
+/// ```blood
+/// let first = ribbons.points.len()
+/// for province in path { ribbons.points.push(map.view.ribbons.from_pixel(center_of(province))) }
+/// map.view.ribbons.curve(mut ribbons.points, first, arrows.orders.order_move, true)
+/// ```
+pub fn curve(mut points: Vec<[i64; 2]>, first: u64, smoothing: Smoothing, subdivided: bool) { sys.missing() }
+
+pub fn from_pixel(at: [i32; 2]) -> [i64; 2] { sys.missing() }
+
+/// The nearest point of a place in pixels: its first and third number (Rust: `unit_pose::fixed`).
+pub fn from_place(at: [f32; 3]) -> [i64; 2] { sys.missing() }
+
+/// The place in pixels: to the east and to the north.
+pub fn to_world(point: [i64; 2]) -> [f32; 2] { sys.missing() }
+
+/// How far apart two places of the map are.
+pub fn span(a: [f32; 2], b: [f32; 2]) -> f32 { sys.missing() }
+
+/// Draws the corners of a way in and out where it turns sharply, as the game does for arrows of moving units and of raids over land.
+pub fn smooth_sharp_turns(mut points: Vec<[f32; 3]>, amount: f32) { sys.missing() }
+
+/// A way straight from one place to another, over the map's seam where that is shorter: in pieces of at most `length`, and at most so many of
+/// them (Rust: `unit_pose::straight_controls`). It comes to the list.
+pub fn straight_way(from_: [f32; 3], to: [f32; 3], width: f32, pieces: Option<(f32, i32)>, mut points: Vec<[i64; 2]>) { sys.missing() }
+
+/// The copy of `x` that lies nearest to `reference` on a map of this width.
+pub fn beside(x: f32, reference: f32, width: f32) -> f32 { sys.missing() }

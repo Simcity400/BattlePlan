@@ -1,0 +1,55 @@
+/// The light of an hour, and the numbers that every shader of the map gets once a picture (crates/viewer-gpu/src/frame.rs).
+namespace map.view
+
+/// Where the sun stands.
+@derive(Copy, Eq)
+pub struct DayNight {
+    /// How much of the day has passed.
+    pub hour_fraction: f32
+    pub sun: [f32; 3]
+    /// 0 when day and night are switched off, 1 when they show. In between while one turns into the other.
+    pub strength: f32
+}
+
+/// At the beginning of an hour, at full strength. Under 50 ns.
+pub fn DayNight.at(hour: i32) -> DayNight { sys.missing() }
+/// When so much of the hour has passed.
+pub fn DayNight.within(hour: i32, fraction: f64) -> DayNight { sys.missing() }
+pub fn DayNight.with_cycle(light: DayNight, is_shown: bool) -> DayNight { DayNight { strength: if is_shown { 1.0f32 } else { 0.0f32 }, ..light } }
+
+/// The hour and the sun as shaders take them.
+pub fn DayNight.numbers(light: DayNight) -> [f32; 4] { [light.hour_fraction, light.sun[0], light.sun[1], light.sun[2]] }
+
+/// Whether two are so far apart that a picture shows it (Rust: `blending_to`).
+pub fn DayNight.differs(light: DayNight, other: DayNight) -> bool { sys.missing() }
+
+/// How many seconds the game takes for an hour at each of its five speeds (`NGame.GAME_SPEED_SECONDS`).
+@derive(Copy, Eq)
+pub struct GameSpeeds { pub seconds: [f64; 5] }
+pub fn GameSpeeds.read(defines: content.defines_values.Defines) -> GameSpeeds fails { content.Failure } { sys.missing() }
+/// Which speed of the game this is most like, 0 to 4.
+pub fn GameSpeeds.level(speeds: GameSpeeds, hours_per_second: f64) -> u64 { sys.missing() }
+/// At the fastest one the game shows no day and night.
+pub fn GameSpeeds.shows_cycle(speeds: GameSpeeds, is_playing: bool, hours_per_second: f64) -> bool { sys.missing() }
+
+/// How dark shadows are, and how much of the fog of war shows, from this height of the eye: 0 to 1.
+pub fn shadow_fade(defines: map.base.MapDefines, height: f32) -> f32 { sys.missing() }
+pub fn fog_fade(defines: map.base.MapDefines, height: f32, fog: bool) -> f32 { sys.missing() }
+
+@derive(Copy)
+pub struct FrameGiven {
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    pub light: DayNight
+    /// The clock that the game's shaders move by.
+    pub time: f32
+    pub fog: bool
+    /// `SnowShown.faded`.
+    pub snow_fade: f32 = 1.0f32
+    /// What the map mode sets for its two colour layers: from how far on, and where the outline ends (`map.modes.Painting.constants`).
+    pub channels: [Option<[f32; 2]>; 2] = [.None, .None]
+}
+
+/// The constants of a picture as `Constants` takes them, `map.base.FRAME_BYTES` of them. None for a camera that sees nothing. Some 200 ns, for each
+/// copy of the map in view.
+pub fn frame_constants(given: FrameGiven) -> Option<[f32; 104]> needs { sys.maths.C } { sys.missing() }
