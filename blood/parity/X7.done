@@ -4,8 +4,9 @@ commit     ba41bb6e6cba5428d80cfaf6a97dd70b522d8d26 on blood/X7, with t3/rewrite
 reference  19f46a0997: winit 0.30.13, egui-winit 0.36.2, arboard 3.6.1, rfd, ureq 3.6.0, accesskit as Cargo.lock pins them
 compiler   the pin of blood/toolchain/pin.toml; check, build and tests also with our patched one
 reader     read twice on 2026-12-24. First four findings, then six: a wheel told several times on Wayland, fingers but the first
-           dropped, Alt with Space, the screen saver over a full screen, the caret unchecked, small ones. All real, all repaired, and a
-           pen that pressed twice, found on the way. The repairs of the second reading have to be read by a fresh reviewer.
+           dropped, Alt with Space, the screen saver over a full screen, the caret unchecked, small ones. All real, all repaired. Found and
+           repaired on the way: a dropped file never arrived, a pen pressed twice, and what an input method finished on Windows came as
+           typed text. All this has to be read by a fresh reviewer.
 
 COMPARED (parity/X7.toml says how)
 python compare.py x7.exe window-oracle.exe WORK
@@ -17,41 +18,38 @@ python3 linux.py x7 window-oracle WORK
     X7 on Linux: 13 cases, 1240 lines compared, 0 differ      with BLOOD_RT_GUARD=1
     X7 on Linux: 13 cases, 1240 lines compared, 0 differ      with BLOOD_RT_SCRUB=1, on 5b4dac2d1b (*)
 Not against the Rust program, but against what follows from the C headers, the input itself or winit's source: headers, sound, the
-addresses of fetch, hold on Windows, methods, wayland, scroll, cursors, fingers on Linux. On Linux `keys` leaves out the lines about modifiers alone (see
+addresses of fetch, hold on Windows, methods, themes, wayland, scroll, cursors, and on Linux fingers and pick. On Linux `keys` leaves out the lines about modifiers alone (see
 the allowed differences).
 
 WRONG VALUES, all found, in one build for each system
-    Windows  desk (Alt with Space) keys; desk (place of a finger, a pen as SDL's finger) and input (a finger's last place) fingers; desk (the
-             caret's x and y swapped) methods; tray (light taskbar) system; desk (warp hint) hold; desk (input methods after the keyboard moves) methods; desk (place) place; desk (theme) theme;
+    Windows  desk (Alt with Space) keys; desk (place of a finger, a pen as SDL's finger), input (a finger's last place) and sdl (the words
+             around a drop) fingers; input (the part being changed) and desk (SDL hears the message too) composing; desk (the caret's x
+             and y swapped) methods; tray (light taskbar) system; desk (a new theme) themes; desk (warp hint) hold; desk (input methods after the keyboard moves) methods; desk (place) place; desk (theme) theme;
              desk (held keys) keys; desk (order when the keyboard goes) keys; desk (wheel) keys; input keys; sdl headers;
              win32 (frame) shapes; win32 (kind of a setting) system; overlay; tray; clipboard clip; dialog pick; access (role)
              headers; access (size of a set) reader; download fetch; proxy proxies; sound; changes by its tests
     Linux    desk/wayland (a listener for each word of the seat, and a pointer never forgotten, each alone) scroll; desk (place of a finger)
-             fingers; changes (a refused folder) by its tests; desk/x11 grab; desk (wheel heard twice) wayland; desk (hand cursor) cursors, on X11 and Wayland;
+             fingers; dialog (the place it opens in) pick; changes (a refused folder) by its tests; desk/x11 grab; desk (wheel heard twice) wayland; desk (hand cursor) cursors, on X11 and Wayland;
              desk (text input) methods; desk (warp hint) hold; clipboard copy; download fetch; proxy proxies; input keys;
              changes by its tests
 
 TESTS, python tools/blood.py test pkg/window
-    ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0      Linux
-    ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0      Linux, patched compiler
-    ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0      Windows
-    ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0      Windows, guarded
-    Also with BLOOD_RT_SCRUB=1 on both systems, on 5b4dac2d1b (*). The libraries behind the old code are not ours, so there were no
+    ok listed=0 picked=26 executed=26 passed=26 failed=0 skipped=0 refused=0      Linux; the same guarded, scrubbed and with the patched compiler
+    ok listed=0 picked=25 executed=25 passed=25 failed=0 skipped=1 refused=0      Windows; the same guarded. The one left out is for Linux only
+    The libraries behind the old code are not ours, so there were no
     unit tests to port. No stub left.
-
-(*) Since then the package changed only how the keys that are down are handed over and one name in desk/wayland.blood.
 
 A held pointer on a busy computer: a step counts twice now and then, in the Rust program as in ours, when the next move overtakes the
 way back to the middle. So `hold` on Linux has four tries.
 
-public functions and asks that no case reaches: Told.Dropped, window.dialog.begin_with_sdl (Linux dialogs), a call of
-window.tray.call_running that is answered (its test calls a program that is not there), and the screen saver with Windows itself: only the
-rule is tested, because a mistake would start it for whoever sits at the computer.
-not covered: composing with an input method, a real touch screen and a real pen (only their messages, on Windows and Wayland), touch on X11,
-which no program can play, a file really dropped, a change of theme or scale while running, several
-screens, a real mouse held on Windows, a real touchpad, AltGr with a real layout (only the rule is tested), how the overlay blends, the
-icon in the person's own taskbar, taking the focus on the visible desktop, Linux file dialogs and screen readers, real sound on Linux,
-the file clipboard on Wayland, refused certificates, a proxy that is itself reached over HTTPS on Windows (refused in words).
+public functions and asks that no case reaches: a call of window.tray.call_running that is answered (its test calls a program that is not
+there), and the screen saver with Windows itself: only the rule is tested, because a mistake would start it for whoever sits at the
+computer.
+not covered: a real input method, touch screen and pen (only their messages, on Windows and, for fingers, Wayland), touch on X11, which no
+program can play, composing and a dropped file on Linux (the file goes the same way through SDL as on Windows), a change of scale while
+running, several screens, a real mouse held on Windows, a real touchpad, AltGr with a real layout (only the rule is tested), how the
+overlay blends, the icon in the person's own taskbar, taking the focus on the visible desktop, Linux file dialogs through the desktop's
+portal, screen readers and real sound on Linux, the file clipboard on Wayland, refused certificates, a proxy that is itself reached over HTTPS on Windows (refused in words).
 
 catch_unwind: none in what this package replaces. Those of app-runtime/src/window.rs:902 and app-update/src/lib.rs:245 and :484 belong
 to the units that port these crates. A panic of a library becomes a failure as a value (Failed, Refused, Unreachable, CutOff).
