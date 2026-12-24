@@ -33,6 +33,19 @@ pub fn Retold.after(kind: record.file.ColumnKind, hour: i32) -> Retold {
 /// Keeps the changes after `hour`, and as the opening the cells as they are then.
 pub fn Retold.opening_at(kind: record.file.ColumnKind, hour: i32) -> Retold { Retold { moves_opening: true, ..Retold.after(kind, hour) } }
 
+/// Room is made for no more changes than this at first, whatever a file says of their number.
+priv const MOST_EXPECTED: u64 = 1_048_576
+
+/// Makes room for so many changes, so that the lists don't grow step by step.
+fn Retold.expect(mut told: Retold, changes: u64) {
+    let room = std.num.min(changes, MOST_EXPECTED)
+    told.hours = Vec.with_capacity(room)
+    told.rows = Vec.with_capacity(room)
+    told.states = Vec.with_capacity(room)
+    told.steps = Vec.with_capacity(room)
+    told.edits = Vec.with_capacity(room)
+}
+
 priv fn Retold.hear(mut told: Retold, row: u64, hour: i32, cell: Cell) {
     if hour > told.after {
         let step: i64 = 0
@@ -74,7 +87,7 @@ impl record.file.Watcher for Retold {
 pub fn Retold.run(told: Retold, after: i32) -> ChangeRun fails { record.file.Refused } {
     if told.refused is .Some(why) { fail why.clone() }
     // By hour and then by row: a decoder tells each row's changes in the order of their hours, but row after row.
-    let run = ChangeRun.after(after)
+    let run = ChangeRun.with_room(after, told.hours.len(), told.heap.len())
     for place in told.by_hour() {
         let at = place.to_u64()
         run.take(told.hours[at], told.rows[at], told.states[at], told.steps[at])
@@ -124,6 +137,7 @@ priv fn Retold.is_in_order(told: Retold, places: [u32]) -> bool {
 /// The snapshot of an epoch with these `parts`, and its changes up to the hour `through`.
 pub fn retell_epoch(sections: record.file.Sections, kind: record.file.ColumnKind, entry: record.file.EpochEntry, parts: [record.file.EpochPart], through: i32) -> Retold fails { record.file.Refused } {
     let told = Retold.after(kind, std.i32.MIN)
+    told.expect(entry.changes.to_u64())
     let _ = sections.watch(entry, parts, through, record.file.EVERY_CHUNK, mut told)?
     told
 }

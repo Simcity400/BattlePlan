@@ -27,6 +27,7 @@ pub const MOST_GROWN: u64 = 10
 struct PressedTable {
     run: u32
     name: str
+    version: u32
     directory: record.file.TableDirectory
     sections: Vec<Pressed>
     bytes: u64
@@ -81,7 +82,7 @@ priv fn FoundTable.declared(found: FoundTable) -> record.file.TableDirectory {
 
 /// Encodes and packs a table that `check_found` let pass.
 fn press_found(found: FoundTable, first: i32, through: i32, press: Press, mut presses: Presses, stop: Stop) -> PressedTable needs { codec.zstd.Library } fails { NotWritten } {
-    let table = PressedTable { run: found.run, name: found.name.clone(), directory: found.declared(), sections: [], bytes: 0, worth: found.worth, is_kept: false }
+    let table = PressedTable { run: found.run, name: found.name.clone(), version: found.version, directory: found.declared(), sections: [], bytes: 0, worth: found.worth, is_kept: false }
     table.directory.standings.push(record.file.StandingRun { from: first, standing: .Complete })
     let raws: Vec<Vec<u8>> = []
     if found.born is .Some(born) { table.add_log(found, born, mut raws)? } else { table.add_rows(found, first, through, mut raws)? }
@@ -142,35 +143,28 @@ priv fn PressedTable.add_log(mut table: PressedTable, found: FoundTable, born: [
     }
 }
 
-/// A table of this kind out of a recording, or nothing when it is made in another way than `add_found` does it.
-fn read_found(container: record.file.Container, directory: record.file.RunDirectory, at: u64, form: record.file.Form, mut unpacker: record.file.Unpacker, stop: Stop) -> Option<FoundTable> needs { record.file.Reading } fails { NotWritten } {
-    let table = directory.tables[at]
-    let is_whole = table.standings.len() == 1 && table.standings[0].standing == .Complete && table.standings[0].from == directory.first && table.amendments.is_empty()
-    if !is_whole { return .None }
-    let found = FoundTable { run: directory.run, name: form.name.clone(), version: form.version, keys: [], columns: [], born: .None, worth: 0 }
-    if table.shape == .Log {
-        let record.file.LogRows { born, keys, columns, .. } = whole_log(container, table, mut unpacker) catch { why => fail .Held(why) }
-        found.born = .Some(born)
-        found.keys = keys
-        found.columns = columns
-        return .Some(found)
-    }
-    found.keys = table_keys(container, table, mut unpacker) catch { why => fail .Held(why) }
-    for column in table.columns {
-        let epochs = all_epochs(container, column, mut unpacker) catch { why => fail .Held(why) }
-        if epochs.len() != 1 { return .None }
-        let entry = epochs[0].entry
-        if entry.first != directory.first || entry.last != directory.through || entry.changes != 0 || entry.keys.to_u64() != found.keys.len() { return .None }
-        let opening = epochs[0].told(container, column.kind, mut unpacker, stop)?.opening
-        if opening.len() != found.keys.len() { return .None }
-        if column.field == .Alive {
-            for row in 0..opening.len() { if !Cell.in_plane(opening, row).same(.Number(0)) { return .None } }
-            continue
+/// A table of this kind out of a recording, with its sections as they are when the recording is packed, else packed small. Nothing
+/// when it lies in pages, which none does that `add_found` writes.
+fn kept_found(container: record.file.Container, table: record.file.TableDirectory, run: u32, form: record.file.Form, is_packed: bool, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Option<PressedTable> needs { record.file.Reading } fails { NotWritten } {
+    if table.columns.any({ column => !column.years.is_empty() }) { return .None }
+    let kept = PressedTable { run, name: form.name.clone(), version: form.version, directory: table.clone(), sections: [], bytes: COLUMN_BYTES * table.columns.len(), worth: 0, is_kept: true }
+    let extents: Vec<record.file.Extent> = []
+    table_extents(table, mut extents)
+    let places: Map<u64, record.file.Extent> = Map.new()
+    for extent in extents {
+        if places.get_cloned(extent.offset) is .Some(_) { continue }
+        stop.check()?
+        let held = Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }
+        let pressed = if is_packed && extent.codec != .ZstdOn { held } else {
+            let raw = container.section(extent, mut unpacker) catch { why => fail .Held(why) }
+            smaller(held, raw, mut presses, mut unpacker, stop)?
         }
-        if column.field != .Value(found.columns.len().to_u16()) { return .None }
-        found.columns.push(opening)
+        kept.bytes += pressed.bytes.len()
+        places.insert(extent.offset, record.file.Extent { offset: kept.sections.len(), ..nowhere() })
+        kept.sections.push(pressed)
     }
-    .Some(found)
+    move_table(mut kept.directory, { extent => places.get_cloned(extent.offset) ?? extent })
+    .Some(kept)
 }
 
 /// Stores the sections of a table and returns what the directory says of it.
@@ -178,9 +172,7 @@ fn Writer.store_found(mut writer: Writer, table: PressedTable) -> record.file.Ta
     let directory = table.directory.clone()
     let placed: Vec<record.file.Extent> = []
     for section in table.sections { placed.push(writer.file.store(section)?) }
-    for block in mut directory.key_blocks { block.section.extent = placed[block.section.extent.offset] }
-    for block in mut directory.log_blocks { block.section.extent = placed[block.section.extent.offset] }
-    for column in mut directory.columns { column.recent = moved_epochs(column.recent, { extent => placed[extent.offset] }) }
+    move_table(mut directory, { extent => placed[extent.offset] })
     directory
 }
 
@@ -190,19 +182,29 @@ fn bytes_of(pressed: [PressedTable]) -> u64 {
     bytes
 }
 
-/// Leaves out tables until the others take no more than `room`: of the new ones those that save least time a byte, and only then
-/// of the ones that the recording held the longest. Returns how many went.
-fn drop_beyond(mut pressed: Vec<PressedTable>, room: u64) -> u64 {
-    let dropped: u64 = 0
+/// A table that there was no room for.
+pub struct LeftOut {
+    pub run: u32
+    pub name: str
+    pub version: u32
+}
+
+/// What the mark of a treatment takes at most for each of them beside the name.
+const LEFT_OUT_BYTES: u64 = 12
+
+/// Leaves out tables until the others and the names of those that went take no more than `room`: of the new ones those that save
+/// least time a byte, and only then of the ones that the recording held the longest.
+fn drop_beyond(mut pressed: Vec<PressedTable>, room: u64) -> Vec<LeftOut> {
+    let gone: Vec<LeftOut> = []
     let bytes = bytes_of(pressed)
-    while bytes > room {
+    while !pressed.is_empty() && bytes > room {
         let least: u64 = 0
         for at in 1..pressed.len() { if goes_before(pressed[at], pressed[least]) { least = at } }
-        bytes -= pressed[least].bytes
-        let _ = pressed.remove(least) catch { std.NotFound {} => return dropped }
-        dropped += 1
+        gone.push(LeftOut { run: pressed[least].run, name: pressed[least].name.clone(), version: pressed[least].version })
+        bytes = bytes - pressed[least].bytes + pressed[least].name.len() + LEFT_OUT_BYTES
+        let _ = pressed.remove(least) catch { std.NotFound {} => return gone }
     }
-    dropped
+    gone
 }
 
 priv fn goes_before(table: PressedTable, other: PressedTable) -> bool {
@@ -230,10 +232,10 @@ pub fn Writer.add_found(mut writer: Writer, tables: [FoundTable]) -> u64 needs {
     let (held, stays) = writer.found_bytes(directories, tables)
     let others = named_bytes(writer.named)
     let room = (writer.file.len().saturating_sub(held + others) / 100 * MOST_GROWN).saturating_sub(stays + others)
-    let left_out = drop_beyond(mut pressed, room)
+    let gone = drop_beyond(mut pressed, room)
     let done = try writer.put_found(directories, tables, pressed)
     writer.or_shut(move done)?
-    left_out
+    gone.len()
 }
 
 /// The directories of the runs that ended, in their order.
