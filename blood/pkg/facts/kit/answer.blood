@@ -58,7 +58,10 @@ pub struct Answer {
 @derive(Eq)
 pub struct PartColumn { pub column: u64, pub figures: u64, pub key: str, pub id: NameId }
 /// What the part columns are called, one entry for each.
-pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<Rgb>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
+pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<PartPaint>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
+/// The colour that the recording has for a part, or one of those that a chart gives out by number.
+@derive(Copy, Eq)
+pub enum PartPaint { Recorded(Rgb), Series(u8) }
 /// A colour as the recording has it.
 @derive(Copy, Eq)
 pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }
@@ -90,15 +93,15 @@ pub fn Answer.refused(at: record.file.RunHour, decimals: [u8], move missing: val
     answer
 }
 
-/// Drops the rows whose keys are not wanted. What is said stays, also where only a dropped row said it.
-pub fn Answer.keep_only(mut answer: Answer, wanted: RowKey -> bool) {
+/// Drops the rows that are not wanted. What is said stays, also where only a dropped row said it.
+pub fn Answer.keep_only(mut answer: Answer, wanted: [bool]) {
     let count = answer.keys.len()
     if count == 0 { return }
     let ids = answer.ids.len() / count
     let next: u64 = 0
     let kept: Vec<u32> = []
     for row in 0..count {
-        if !wanted(answer.keys[row]) { continue }
+        if !wanted[row] { continue }
         kept.push(row.to_u32())
         if next != row {
             answer.keys[next] = answer.keys[row]

@@ -26,6 +26,25 @@ pub struct Answers {
 }
 pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], made: 0, hours: [], known: Known { of: [] } } }
 
+/// The recording was opened anew, with more hours or rewritten: everything is read and worked out again by the next question. What was
+/// given stays until then, and an answer that shows the same as before keeps its version.
+pub fn Answers.start_anew(mut answers: Answers) {
+    answers.hours.clear()
+    for given in mut answers.of {
+        given.answer.held = facts.kit.no_hour(given.answer.at.hour)
+        given.book = facts.kit.NameBook.new()
+        given.widths.clear()
+    }
+    for given in mut answers.pages {
+        given.page.answer.held = facts.kit.no_hour(given.page.answer.at.hour)
+        given.book = facts.kit.NameBook.new()
+    }
+    for given in mut answers.charts {
+        given.lines.held = facts.kit.no_hour(given.lines.hour)
+        given.lines.forget()
+    }
+}
+
 /// What the datasets of a page read, so that it is put together once and not at every question.
 struct Known { of: Vec<Reads> }
 struct Reads { dataset: Dataset, figures: Vec<facts.kit.Field>, tables: Vec<facts.kit.Wanted>, names: Vec<facts.kit.Wanted>, keys: Vec<facts.kit.Wanted> }
@@ -97,9 +116,11 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         .OccupationReserve => drawn_rows(tables, ask)
     }
     answer.held = answer.held.and(tables.held(fields))
-    if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
+    if !ask.which.is_all() { answer.keep_only(rows_taken(ask, answer)) }
     answer
 }
+priv fn rows_taken(ask: Ask, answer: facts.kit.Answer) -> Vec<bool> { [ask.which.takes(ask.dataset.country_of(answer, row), answer.keys[row]) for row in 0..answer.keys.len()] }
+
 /// What the lines of a dataset hold at one hour, a row for each line. Which country holds a slot is another dataset's to say.
 priv fn column_rows(tables: facts.kit.Tables, ask: Ask) -> facts.kit.Answer {
     let scale: value.number.Scale = if ask.dataset.descriptor().columns.is_empty() { .Decimal(0) } else { ask.dataset.descriptor().columns[0].scale() }

@@ -246,6 +246,11 @@ priv fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Bloc
     }
     block
 }
+/// Lets go of everything that was read, for the next question to read it anew. What is shown goes with it.
+fn Lines.forget(mut lines: Lines) {
+    lines.blocks.clear()
+    lines.open_for = no_hour(lines.hour)
+}
 /// Takes in hours that were drawn one by one.
 fn Lines.take_open(mut lines: Lines, mut points: Points) {
     points.settle_single()

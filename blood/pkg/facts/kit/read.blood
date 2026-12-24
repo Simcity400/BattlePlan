@@ -179,8 +179,13 @@ priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Want
     table.whole = stand
     table.stand = stand
     table.stood = stood
-    let record.hour.Planes { alive, columns, .. } = move planes
+    let record.hour.Planes { alive, columns, read, .. } = move planes
     table.alive = move alive
+    // Which rows were read changes from hour to hour.
+    if read is .Some(marks) {
+        table.stood = table.stood.and(record.hour.Held { from: marks.since, until: marks.until })
+        table.marks = marks
+    } else { table.marks = record.file.Plane.unrecorded(.Number, 0) }
     table.take_columns(directory, wished, move columns)
 }
 /// Puts columns that were read in their places. A column that the run does not declare, because the recorder that wrote it did not
@@ -277,7 +282,7 @@ priv fn Tables.step_wished(mut tables: Tables, on: record.file.Recording, kept: 
     let fresh: Vec<Wanted> = []
     for table in wished {
         let place = tables.place(table.table)
-        if !tables.held[place].has_cells() || !tables.held[place].stood.holds(at.hour) { left.push(table.clone()); continue }
+        if !tables.held[place].has_cells() || tables.held[place].whole != .Complete || !tables.held[place].stood.holds(at.hour) { left.push(table.clone()); continue }
         if tables.ahead.find_index({ ahead => ahead.reaches(table.table, table.fields, at.hour) }) is .Some(own) {
             if step_on(mut tables.held[place], mut tables.ahead[own], at.hour) { continue }
             // Its cells are nowhere any more, so all of it is read.
