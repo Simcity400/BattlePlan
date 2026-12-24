@@ -243,6 +243,14 @@ priv fn across(row: [u32; 256], places: [i16; 128], i: u64) -> u32 {
 @inline(always)
 pub fn Prices.nothing(prices: Prices, kind: u64, start: u32) -> u32 { prices.tables[kind & 3][0][start.to_u64() & 255] }
 
+/// What eight blocks of 16x16 luma cost that have nothing but their first levels.
+@inline(always) @overflow(wrap)
+pub fn Prices.nothing_together(prices: Prices, starts: simd<i16, 8>) -> u32 {
+    let s = starts.to_array()
+    let row = prices.tables[REST][1]
+    entry(row, s[0]) + entry(row, s[1]) + entry(row, s[2]) + entry(row, s[3]) + entry(row, s[4]) + entry(row, s[5]) + entry(row, s[6]) + entry(row, s[7])
+}
+
 /// Loaded from entry 15 - last on, the places up to `last` are kept and those behind it cut away.
 priv const KEEP: [i16; 32] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 

@@ -51,14 +51,7 @@ pub fn Room.choose(
     for mode in 0..count {
         let at = (answer.at ^ 1) & 1
         codec.webp.vp8.guess.whole(edges, mode, 0, mut room.guess)
-        codec.webp.vp8.transform.coefficients(source, room.guess, mut room.back)
-        room.first_levels(at, job, s.chroma_first)
-        let zeros = if s.chroma.coarse {
-            codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.chroma, mut room.back, mut room.ways[at].levels)
-        } else {
-            codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.chroma, mut room.back, mut room.ways[at].levels)
-        }
-        let marks = codec.webp.vp8.transform.rebuilt_plain(source, room.guess, room.back, mut room.ways[at].seen)
+        let (marks, zeros) = room.coded(at, job, source, s)
         let squares = if codec.webp.vp8.transform.far_off(marks) { squares_exactly(source, room.ways[at].seen) } else { codec.webp.vp8.whole.total(marks) }
         let penalty = if mode > 0 && 120 - std.simd.i16x8.reduce_add(zeros) <= 2 { PENALTY } else { 0 }
         let score = 256 * squares.to_i64() + ((NAMES[mode] + penalty) * s.lambda_chroma).to_i64()
@@ -87,6 +80,25 @@ pub fn Room.choose(
     }
     answer
 }
+
+/// Levels and pixels of the guess: answers the squares, and how many levels behind the first are 0 in each block.
+@inline(always) @overflow(wrap)
+priv fn Room.coded(mut room: Room, at: u64, job: Job, source: [simd<i16, 8>; 16], s: codec.webp.vp8.Settings) -> (simd<i16, 8>, simd<i16, 8>) {
+    if codec.webp.vp8.transform.still(source, room.guess, s.still_chroma.rest, mut room.back[0]) {
+        room.ways[at].levels = codec.webp.vp8.transform.Levels.new()
+        room.first_levels(at, job, s.chroma_first)
+        return (codec.webp.vp8.transform.raised(source, room.guess, room.back[0], mut room.ways[at].seen), std.simd.i16x8.splat(15))
+    }
+    codec.webp.vp8.transform.coefficients(source, room.guess, mut room.back)
+    room.first_levels(at, job, s.chroma_first)
+    let zeros = if s.chroma.coarse {
+        codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.chroma, mut room.back, mut room.ways[at].levels)
+    } else {
+        codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.chroma, mut room.back, mut room.ways[at].levels)
+    }
+    (codec.webp.vp8.transform.rebuilt_plain(source, room.guess, room.back, mut room.ways[at].seen), zeros)
+}
+
 /// The lanes of the blocks in the order of the file.
 priv const LANE: [u8; 8] = [0, 4, 1, 5, 2, 6, 3, 7]
 

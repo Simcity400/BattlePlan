@@ -9,8 +9,9 @@ namespace codec.webp.vp8.whole
 priv const NAMES: [i32; 4] = [663, 919, 872, 919]
 
 /// One mode before its pixels: the coefficients as the decoder will see them and the levels of both halves in lanes, the first levels in
-/// the order of the file, a flag for each block with levels (bit 24: the first ones), and the price of it all.
-pub struct Way { back: [[simd<i16, 8>; 16]; 2], levels: [codec.webp.vp8.transform.Levels; 2], first: [i16; 16], filled: u32, price: i32 }
+/// the order of the file, a flag for each block with levels (bit 24: the first ones), and the price of it all. In a half that is `still` there
+/// are no levels but the first, and only the first coefficients are worked out.
+pub struct Way { back: [[simd<i16, 8>; 16]; 2], levels: [codec.webp.vp8.transform.Levels; 2], first: [i16; 16], still: [bool; 2], filled: u32, price: i32 }
 
 pub struct Room {
     ways: [Way; 4]
@@ -27,7 +28,7 @@ pub fn Room.new() -> Room {
 }
 priv fn way() -> Way {
     let back: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
-    Way { back: [back, back], levels: [codec.webp.vp8.transform.Levels.new(), codec.webp.vp8.transform.Levels.new()], first: [0; 16], filled: 0, price: 0 }
+    Way { back: [back, back], levels: [codec.webp.vp8.transform.Levels.new(), codec.webp.vp8.transform.Levels.new()], first: [0; 16], still: [false; 2], filled: 0, price: 0 }
 }
 
 /// What the macroblock needs to know of its surroundings.
@@ -97,9 +98,9 @@ priv fn Room.price(
 ) {
     let m = mode & 3
     codec.webp.vp8.guess.whole(edges, m, 0, mut room.guess)
-    codec.webp.vp8.transform.coefficients(source[0], room.guess, mut room.ways[m].back[0])
+    room.ways[m].forward(0, source[0], room.guess, s)
     codec.webp.vp8.guess.whole(edges, m, 4, mut room.guess)
-    codec.webp.vp8.transform.coefficients(source[1], room.guess, mut room.ways[m].back[1])
+    room.ways[m].forward(1, source[1], room.guess, s)
     let a = codec.webp.vp8.lanes.in_blocks(room.ways[m].back[0][0])
     let b = codec.webp.vp8.lanes.in_blocks(room.ways[m].back[1][0])
     let (early, late) = first_levels(mut a, mut b, s.first)
@@ -109,15 +110,8 @@ priv fn Room.price(
     std.simd.i16x8.store_slice(late, mut room.ways[m].first, 8)
     let some_first = ((early | late) != std.simd.i16x8.splat(0)).any()
 
-    let zeros = if s.luma.coarse {
-        let upper = codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.luma, mut room.ways[m].back[0], mut room.ways[m].levels[0])
-        (upper, codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.luma, mut room.ways[m].back[1], mut room.ways[m].levels[1]))
-    } else {
-        let upper = codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.luma, mut room.ways[m].back[0], mut room.ways[m].levels[0])
-        (upper, codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.luma, mut room.ways[m].back[1], mut room.ways[m].levels[1]))
-    }
-    let upper = some_levels(zeros.0)
-    let lower = some_levels(zeros.1)
+    let upper = room.ways[m].quantise(0, s)
+    let lower = room.ways[m].quantise(1, s)
     let (starts, next) = starts_of(upper, lower, job)
     let price = prices.single(codec.webp.vp8.prices.FIRST, codec.webp.vp8.prices.start(job.first_neighbours), early, late)
     price += room.paid(m, 0, starts, prices) + room.paid(m, 1, next, prices)
@@ -126,9 +120,19 @@ priv fn Room.price(
     room.ways[m].price = price.to_i32()
 }
 
-/// All ones for the blocks with a level behind the first.
+/// The coefficients of one half.
 @inline(always)
-priv fn some_levels(zeros: simd<i16, 8>) -> simd<i16, 8> {
+priv fn Way.forward(mut way: Way, half: u64, source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], s: codec.webp.vp8.Settings) {
+    way.still[half] = codec.webp.vp8.transform.still(source, guess, s.still.rest, mut way.back[half][0])
+    if !way.still[half] { codec.webp.vp8.transform.coefficients(source, guess, mut way.back[half]) }
+}
+
+/// Quantises one half but for the first coefficients. Answers all ones for the blocks with a level.
+@inline(always)
+priv fn Way.quantise(mut way: Way, half: u64, s: codec.webp.vp8.Settings) -> simd<i16, 8> {
+    if way.still[half] { return std.simd.i16x8.splat(0) }
+    let zeros = if s.luma.coarse { codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Coarse {}, s.luma, mut way.back[half], mut way.levels[half]) }
+        else { codec.webp.vp8.transform.quantised(codec.webp.vp8.quantiser.Fine {}, s.luma, mut way.back[half], mut way.levels[half]) }
     std.simd.i16x8.select(zeros == std.simd.i16x8.splat(15), std.simd.i16x8.splat(0), std.simd.i16x8.splat(-1))
 }
 
@@ -164,6 +168,7 @@ pub fn rows(neighbours: simd<i16, 8>) -> simd<i16, 8> {
 /// The price of eight blocks without their first levels.
 @inline(always) @overflow(wrap)
 priv fn Room.paid(mut room: Room, m: u64, half: u64, starts: simd<i16, 8>, prices: codec.webp.vp8.prices.Prices) -> u32 {
+    if room.ways[m].still[half] { return prices.nothing_together(starts) }
     let largest = codec.webp.vp8.prices.places(room.ways[m].levels[half].sizes, starts, false, mut room.places)
     if (largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any() { return long_prices(room.ways[m].levels[half].sizes, codec.webp.vp8.prices.REST, starts, prices) }
     codec.webp.vp8.prices.paid_together(prices.tables[codec.webp.vp8.prices.REST], room.places)
@@ -233,12 +238,18 @@ priv fn Room.pixels(
 ) -> (i32, i32) {
     let m = mode & 3
     let a = at & 1
+    room.ways[m].complete()
     codec.webp.vp8.guess.whole(edges, m, 0, mut room.guess)
     let upper = codec.webp.vp8.transform.rebuilt(source[0], textures[0], room.guess, room.ways[m].back[0], mut room.seen[a][0])
     codec.webp.vp8.guess.whole(edges, m, 4, mut room.guess)
     let lower = codec.webp.vp8.transform.rebuilt(source[1], textures[1], room.guess, room.ways[m].back[1], mut room.seen[a][1])
     if codec.webp.vp8.transform.far_off(upper.squares) || codec.webp.vp8.transform.far_off(lower.squares) { return exactly(source, room.seen[a]) }
     (total(upper.squares) + total(lower.squares), total(upper.texture) + total(lower.texture))
+}
+/// Writes the coefficients of a still half out, which are 0 but for the first.
+@inline(always)
+priv fn Way.complete(mut way: Way) {
+    for half in 0..2u64 { if way.still[half] { for i in 1..16u64 { way.back[half][i] = std.simd.i16x8.splat(0) } } }
 }
 @cold
 priv fn exactly(source: [[simd<i16, 8>; 16]; 2], seen: [[i16; 128]; 2]) -> (i32, i32) {
@@ -263,8 +274,10 @@ pub fn Room.write(room: Room, answer: Answer, mut made: [u8; 512], mut block: co
     block.by_fours = false
     block.luma_modes[0] = m.to_u8()
     block.first = room.ways[m].first
-    levels_down(room.ways[m].levels[0].signed, 0, mut block.luma)
-    levels_down(room.ways[m].levels[1].signed, 128, mut block.luma)
+    for half in 0..2u64 {
+        if room.ways[m].still[half] { for i in 0..16u64 { std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut block.luma, 128 * half + 8 * i) } }
+        else { levels_down(room.ways[m].levels[half].signed, 128 * half, mut block.luma) }
+    }
     for b in 0..16u64 { block.luma[16 * b] = 0 }
     block.filled = answer.filled
     block.mode_bits = answer.name.to_u32()

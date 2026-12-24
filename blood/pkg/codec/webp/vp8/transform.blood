@@ -261,6 +261,41 @@ pub fn coefficients(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], mut o
     out[15] = v[3]
 }
 
+/// Whether nothing but first levels can be left of eight blocks, see `quantiser.Still`. Then `first` holds their first coefficients.
+@inline(never) @overflow(wrap)
+pub fn still(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], rest: i32, mut first: simd<i16, 8>) -> bool {
+    let sum = std.simd.i16x8.splat(0)
+    let squares = sum
+    for i in 0..16u64 {
+        let d = source[i] - guess[i]
+        sum = sum + d
+        squares = codec.webp.vp8.lanes.add_unsigned(squares, d * d)
+    }
+    let size = codec.webp.vp8.lanes.magnitude(sum)
+    let four = std.simd.i32x4.splat(4)
+    let one = codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.low_numbers(size))
+    let other = codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.high_numbers(size))
+    let low = (codec.webp.vp8.lanes.low_numbers(squares) << four) - std.simd.i16x8.madd(one, one)
+    let high = (codec.webp.vp8.lanes.high_numbers(squares) << four) - std.simd.i16x8.madd(other, other)
+    let most = std.simd.i32x4.splat(rest)
+    first = ((sum << std.simd.i16x8.splat(3)) + std.simd.i16x8.splat(7)) >> std.simd.i16x8.splat(4)
+    // Squares that have reached their end say nothing.
+    ((low > most) | (high > most)).bitmask() == 0 && !(squares == std.simd.i16x8.splat(-1)).any()
+}
+
+/// `rebuilt_plain` for eight blocks with nothing but first coefficients.
+@inline(never) @overflow(wrap)
+pub fn raised(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], first: simd<i16, 8>, mut seen: [i16; 128]) -> simd<i16, 8> {
+    let by = first + std.simd.i16x8.splat(4)
+    let squares = std.simd.i16x8.splat(0)
+    for i in 0..16u64 {
+        let v = clipped(by, guess[i])
+        std.simd.i16x8.store_slice(v, mut seen, 8 * i)
+        squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v, source[i]))
+    }
+    squares
+}
+
 /// One coefficient of eight blocks: to its level, and to what the decoder will see.
 @inline(always) @overflow(wrap)
 priv fn level<Q: codec.webp.vp8.quantiser.Quantiser>(

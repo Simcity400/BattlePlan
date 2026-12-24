@@ -24,6 +24,8 @@ pub struct Settings {
     lambda_texture: i32
     /// What proves that a 4x4 block of luma has no levels.
     still: codec.webp.vp8.quantiser.Still
+    /// What proves that eight blocks of chroma have no levels but the first.
+    still_chroma: codec.webp.vp8.quantiser.Still
     /// Above this many squared differences a macroblock without details counts for `Chooser.sharpest`.
     least_squares: i32
 }
@@ -109,6 +111,7 @@ fn Settings.at(index: u64, filter_strength: u32) -> Settings {
         lambda_mode: std.num.max((mean * mean) >> 7, 1)
         lambda_texture: std.num.max((50 * mean) >> 5, 1)
         still: luma.still()
+        still_chroma: colours.still()
         least_squares: 20 * first.to_i32()
     }
 }
