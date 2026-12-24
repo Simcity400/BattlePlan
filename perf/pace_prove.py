@@ -37,9 +37,10 @@ def held_by_interval(times, ratio):
 
 def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0, added=1.0, rates=1.0, past=0.5, answers=None, behind=None, settled=None, walk=False,
             starts_scatter=0.0, tail=(1.0, 1.0), memory=(100.0, 80.0), peak=None, card=(0.0, 0.0), outside=(0.0, 0.0), waits_ms=0.0, cores=CORES, emptied=False, began="2026-01-01 10:00:00",
-            ended="2026-01-01 10:10:00", programs=None):
+            ended="2026-01-01 10:10:00", programs=None, spikes=None):
     """The lines of a run made up of these. Pairs are (Rust, Blood). `answers` and `behind` are functions of side, pair and round,
-    `tail` is how much longer one round in ten takes, `peak` what was held at most, in MiB like `memory` and `card`."""
+    `tail` is how much longer one round in ten takes, `peak` what was held at most, in MiB like `memory` and `card`. `spikes` names for a side the one round of a start, by pair and
+    place, that takes so many times as long."""
     rng = random.Random(3)
     peak = peak or memory
     base = {"rust": rust_ms, "blood": rust_ms * ratio, "control": rust_ms * control, "rust_added": rust_ms, "blood_added": rust_ms * ratio}
@@ -57,8 +58,9 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
             for side in SIDES:
                 ours = side.startswith("blood")
                 rounds = []
+                where, factor = (spikes or {}).get(side, (None, 1))
                 for place in range(10):
-                    length = 1e6 * (base[side] * rng.gauss(1, 0.01) * (shift if ours else 1) * (tail[ours] if place == 9 else 1) + more.get(side, 0))
+                    length = 1e6 * (base[side] * rng.gauss(1, 0.01) * (shift if ours else 1) * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) + more.get(side, 0))
                     rounds.append({**dict.fromkeys(("thread", "process", "chain"), length), "wall": length / past, "passed": length / past + waits_ms * 1e6, "card": length if clock == "card" else 0.0,
                                    "outside": outside[ours] * 1e6, "behind": off(side, pair, place)})
                 mib = {"private": memory[ours], "committed": memory[ours], "peak_private": peak[ours], "peak_committed": peak[ours], "card": card[ours]}
@@ -142,6 +144,8 @@ def prove_rows(check):
     fails("a seventh of Rust", {"a tenth of Rust"}, ordinary, 0.5, ratio=0.15)
     fails("0.099 of Rust, give or take", {"a tenth of Rust"}, ordinary, 0.5, ratio=0.098, starts_scatter=0.06)
     fails("0.098 of the baseline, give or take", {"a tenth of the baseline"}, ordinary, 1.3, ratio=0.0754, starts_scatter=0.06)
+    fails("one round in the middle that is slower than all of Rust's", {"the slowest round"}, ordinary, 0.8, ratio=0.05, spikes={"blood": ((2, 5), 25)})
+    fails("a first round slower than Rust's", {"the first round"}, ordinary, 0.8, ratio=0.05, spikes={"blood": ((0, 0), 25), "rust": ((3, 3), 3)})
     fails("three times Rust's memory", {"memory beside Rust"}, ordinary, 0.8, memory=(100, 300))
     fails("a third of Rust's memory", set(), ordinary, 0.8, memory=(300, 100))
     fails("more only while it works", {"memory beside Rust"}, ordinary, 0.8, memory=(100, 100), peak=(110, 300))

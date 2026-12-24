@@ -207,6 +207,9 @@ def conditions(run, row, result):
         found["a tenth of Rust"] = result["high"] <= GOAL, f"{result['ratio']:.4f} [{result['low']:.4f}, {result['high']:.4f}]"
         if goal_ms(row):
             found["a tenth of the baseline"] = high <= goal_ms(row) * 1e6, f"{shown(point)} [{shown(low)}, {shown(high)}], allowed {goal_ms(row):.4g} ms"
+        for name, of in (("the first round", lambda rounds: rounds[0]), ("the slowest round", max)):
+            ratio = interval_of_logs([[of([one[run.clock] for one in run.rounds("blood", group)]) / of([one[run.clock] for one in run.rounds("rust", group)])] for group in run.groups])
+            found[name] = ratio[2] <= 1, f"{ratio[0]:.4f} [{ratio[1]:.4f}, {ratio[2]:.4f}] of Rust's in each start, allowed 1"
     grown = {MEMORY[name]: ratio for name, ratio in result["memory"].items() if ratio[2] > noise}
     found["memory beside Rust"] = not grown, ", ".join(f"{name} {ratio[0]:.2f} [{ratio[1]:.2f}, {ratio[2]:.2f}]" for name, ratio in grown.items()) or f"nothing over {noise:.2f}"
     over = []

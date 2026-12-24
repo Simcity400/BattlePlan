@@ -11,7 +11,7 @@ the app sets a mark before and after the wait. The length is the sum over the st
 by four cores, whichever is more, and at least the time that the app itself asked a timer for. The card's time comes on top.
 
 A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
-baseline. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
+baseline. Neither the first round of a start nor its slowest may be worse than Rust's. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
 four milliseconds, all at the 95th percentile (at). For these the length on four cores has to stay below the goal, and so has the
 time that really passes on a machine of its own, for the part without a card. The eight processors of such a machine at Boat are
 eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a

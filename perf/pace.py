@@ -51,7 +51,7 @@ With `--row` the run is held against that row of operations.toml: on four cores 
 row's percentile, a cold row without a round to warm up. It ends with 4 when the row does not hold in it, that is unless
     the upper end of Blood against Rust is at most a tenth, and the upper end of Blood's own length at most a tenth of the
     committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both. Where the baseline timed a map
-    that stood still, only the comparison with Rust counts,
+    that stood still, only the comparison with Rust counts. Neither the first round of a start nor its slowest is worse than Rust's,
     Blood holds no more memory than Rust in the same turns, nor than the baseline: of its own and committed, now and at most,
     and of the card. The baseline's own 5 percent are allowed,
     Blood's other threads do no more than Rust's outside the clock, between the rounds and in the 50 ms behind each turn,
