@@ -1,7 +1,7 @@
 /// The weather of the strategic regions as it was read last: its flags, what it does to units, planes and ships, where the efficiency of planes comes from, and the ice on its seas (Rust: `capture_combat`, `capture_custom_sea` and `air_efficiency.rs`).
 namespace collector.world.weather
 
-priv const NO_TABLE: str = "weather record vtable withheld"
+const NO_TABLE: str = "weather record vtable withheld"
 /// The modifiers of a region that a row shows. The first one is what planes detect.
 priv const TERMS: [u32; 8] = [
     1, game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.ARMY_SPEED_FACTOR, game.values.modifier_keys.AIR_ATTACK_FACTOR
@@ -52,7 +52,7 @@ fn Areas.read(mut areas: Areas, reader: engine.world.WeatherManagerReader, run: 
 priv fn Areas.make_room(mut areas: Areas, fresh: [(engine.world.WeatherManagerRegionWeatherRow, Option<engine.memory.List>)]) {
     areas.rows = [one.0 for one in fresh]
     areas.terms = Vec.filled(fresh.len(), .None)
-    areas.trees = Vec.from_fn(fresh.len()) { _ => .None }
+    areas.trees = Vec.filled(fresh.len(), .None)
     areas.seas = Spans.of(fresh.len())
     areas.is_new = true
 }

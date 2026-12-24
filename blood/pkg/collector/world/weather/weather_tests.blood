@@ -13,7 +13,7 @@ priv const UNREADABLE: u64 = 0x7777_0000
 
 /// A game with weather, whose map is 12 by 8 points, so that it is shown in 3 by 2 cells. The update stands at `cursor` and `area`.
 priv struct Sky { made: collector.world.Made, manager: u64, provinces: u64, areas: u64, clocks: u64, snow: u64, cursor: u32, area: u32, seed: u32 }
-priv fn sky() -> Sky {
+priv fn new_sky() -> Sky {
     let made = collector.world.Made.new(0x1000)
     let manager = made.alloc(MANY)
     made.put_64(collector.world.GAME + engine.world.GameState.WEATHER_MANAGER.offset, manager)
@@ -57,7 +57,7 @@ priv fn sky() -> Sky {
     Sky { made: move made, manager, provinces, areas, clocks, snow, cursor: 0, area: 0, seed: 0 }
 }
 priv fn Sky.province(sky: Sky, place: u32) -> u64 { sky.provinces + place.to_u64() * engine.world.WeatherManagerProvinceWeather.STRIDE }
-priv fn Sky.region(sky: Sky, place: u32) -> u64 { sky.areas + place.to_u64() * engine.world.WeatherManagerRegionWeather.STRIDE }
+priv fn Sky.area_of(sky: Sky, place: u32) -> u64 { sky.areas + place.to_u64() * engine.world.WeatherManagerRegionWeather.STRIDE }
 priv fn Sky.put_snow(mut sky: Sky, place: u32, snow: u64) {
     let at = sky.province(place) + engine.world.WeatherManagerProvinceWeather.SNOW.offset
     sky.made.put_64(at, snow)
@@ -67,7 +67,7 @@ priv fn Sky.put_temperature(mut sky: Sky, place: u32, temperature: u64) {
     sky.made.put_64(at, temperature)
 }
 priv fn Sky.put_light_rain(mut sky: Sky, place: u32, light_rain: u8) {
-    let at = sky.region(place) + LIGHT_RAIN_AT
+    let at = sky.area_of(place) + LIGHT_RAIN_AT
     sky.made.put_8(at, light_rain)
 }
 priv fn Sky.put_gates(mut sky: Sky, second: u8) { sky.made.put_8(sky.manager + engine.world.WeatherManager.SUSPEND_FLAGS.offset + 1, second) }
@@ -118,7 +118,7 @@ priv fn plain(place: u32) -> record.tables.domains.weather.WeatherProvinceRow {
         modifiers: .Value(.Some(record.tables.domains.weather.ProvinceWeatherModifiers { entries: [] })), daylight: .Value(.None), static_modifiers: .Value(.Some(record.tables.domains.weather.ProvinceStaticModifiers { entries: [] }))
     }
 }
-priv fn region(place: u32, light_rain: u8) -> record.tables.domains.weather.WeatherRegionRow {
+priv fn area_of(place: u32, light_rain: u8) -> record.tables.domains.weather.WeatherRegionRow {
     let none: Option<i64> = .None
     record.tables.domains.weather.WeatherRegionRow {
         id: place, max_snow: 800_000, light_rain, heavy_rain: 0, snow: 0, blizzard: 0, sandstorm: 0, arctic_water: 0, attack: .Value(record.rows.Witnessed { value: .None })
@@ -131,9 +131,9 @@ priv fn region(place: u32, light_rain: u8) -> record.tables.domains.weather.Weat
 test "an hour reads what the game's update took and nothing else, and everything after a foreign write" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(), 16) != 0
-        let (sky, weather) = (sky(), Weather.new())
+        let (sky, weather) = (new_sky(), Weather.new())
         let first = hour(mut weather, sky, 1)
-        assert first.regions == .Whole([region(0, 0), region(1, 0), region(2, 0)])
+        assert first.regions == .Whole([area_of(0, 0), area_of(1, 0), area_of(2, 0)])
         assert first.provinces is .Whole(_) && numbers(first.provinces) == [0u32, 1, 2, 3, 4, 5, 6, 7]
         let rows = rows_of(first.provinces)
         assert rows[3] == plain(3)
@@ -147,7 +147,7 @@ test "an hour reads what the game's update took and nothing else, and everything
         sky.put_light_rain(0, 1)
         sky.put_light_rain(2, 1)
         let second = hour(mut weather, sky, 2)
-        assert second.regions == .Changed { on: 1, rows: [region(0, 1)], gone: [], kept: [] }
+        assert second.regions == .Changed { on: 1, rows: [area_of(0, 1)], gone: [], kept: [] }
         assert numbers(second.provinces) == [0u32, 2] && rows_of(second.provinces)[1] == record.tables.domains.weather.WeatherProvinceRow { snow: 9, ..plain(2) }
         // Provinces 3 to 5 and region 1, and the map shows snow in another one.
         sky.goes_on()
@@ -172,7 +172,7 @@ test "an hour reads what the game's update took and nothing else, and everything
 test "the pass of temperatures goes on for every hour that is proved, and begins anew after any other" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(), 16) != 0
-        let (sky, weather) = (sky(), Weather.new())
+        let (sky, weather) = (new_sky(), Weather.new())
         let first = pass_of(hour(mut weather, sky, 1).provinces)
         let temperatures: Vec<i64> = [100 + place for place in 0i64..HOW_MANY.to_i64()]
         assert first == record.tables.domains.weather.TemperaturePass { anchor: 1, cursor: 0, anchor_seed: .None, hours: [], witness: .Some(record.tables.domains.weather.temperature.witness(temperatures)) }
@@ -185,12 +185,14 @@ test "the pass of temperatures goes on for every hour that is proved, and begins
         // The weather is held still for an hour, and the clocks with it.
         sky.put_gates(1)
         let held = hour(mut weather, sky, 3).provinces
-        assert pass_of(held).hours == [Option.Some(7u32), .None] && numbers(held).len() == 8 && rows_of(held)[1].clock_local_hour == .Value(6) && rows_of(held)[1].temperature_temperature == .Value(101)
+        let hours: Vec<Option<u32>> = [.Some(7), .None]
+        assert pass_of(held).hours == hours && numbers(held).len() == 8 && rows_of(held)[1].clock_local_hour == .Value(6) && rows_of(held)[1].temperature_temperature == .Value(101)
         assert rows_of(held)[0].daylight is .Value(.Some(daylight)) && !daylight.updated && daylight.held == .Some([0i64, 0, 0])
         sky.put_gates(0)
         sky.goes_on()
         let moving = hour(mut weather, sky, 4).provinces
-        assert pass_of(moving).hours == [Option.Some(7u32), .None, .Some(14)] && numbers(moving).len() == 8 && rows_of(moving)[1].clock_source == .Value(0)
+        hours.push(.Some(14))
+        assert pass_of(moving).hours == hours && numbers(moving).len() == 8 && rows_of(moving)[1].clock_source == .Value(0)
         // A temperature that the update didn't move.
         sky.goes_on()
         sky.put_temperature(1, 5)
@@ -253,7 +255,7 @@ priv fn days_of(told: collector.projection.Told<record.tables.domains.weather.We
 test "what scripts put on a province is read at midnight and after a foreign write" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(), 16) != 0
-        let (sky, weather) = (sky(), Weather.new())
+        let (sky, weather) = (new_sky(), Weather.new())
         let flooded = sky.define("flooded")
         sky.put_static(1, flooded, 3)
         assert days_of(hour(mut weather, sky, 21).provinces, 1) == .Some(3)
@@ -277,15 +279,15 @@ test "what scripts put on a province is read at midnight and after a foreign wri
 test "what can't be read of a province or a region costs only that, and is tried again at every hour" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(), 16) != 0
-        let (sky, weather) = (sky(), Weather.new())
+        let (sky, weather) = (new_sky(), Weather.new())
         let modifiers = sky.province(6) + engine.world.WeatherManagerProvinceWeather.MODIFIERS.offset
         let statics = sky.province(7) + engine.world.WeatherManagerProvinceWeather.STATIC_MODIFIERS.offset
-        let sea = sky.region(2) + engine.world.WeatherManagerRegionWeather.CUSTOM_SEA.offset
+        let sea = sky.area_of(2) + engine.world.WeatherManagerRegionWeather.CUSTOM_SEA.offset
         for header in [modifiers, statics, sea] { sky.made.put_list(header, UNREADABLE, 2) }
         let first = hour(mut weather, sky, 1)
         let rows = rows_of(first.provinces)
         assert rows[6] == record.tables.domains.weather.WeatherProvinceRow { modifiers: .Value(.None), ..plain(6) } && rows[7] == record.tables.domains.weather.WeatherProvinceRow { static_modifiers: .Value(.None), ..plain(7) }
-        assert first.regions == .Whole([region(0, 0), region(1, 0), record.tables.domains.weather.WeatherRegionRow { custom_sea: .Value(.None), ..region(2, 0) }])
+        assert first.regions == .Whole([area_of(0, 0), area_of(1, 0), record.tables.domains.weather.WeatherRegionRow { custom_sea: .Value(.None), ..area_of(2, 0) }])
         sky.goes_on()
         let again = hour(mut weather, sky, 2)
         assert numbers(again.provinces) == [0u32] && again.regions == .Same { on: 1 }
@@ -302,20 +304,20 @@ test "what can't be read of a province or a region costs only that, and is tried
         let later = hour(mut weather, sky, 3)
         assert numbers(later.provinces) == [0u32, 6, 7] && weather.counts() == Counts { hours_in_part: 2, hours_whole: 1 }
         assert rows_of(later.provinces)[1].modifiers == .Value(.Some(record.tables.domains.weather.ProvinceWeatherModifiers { entries: [record.tables.domains.weather.ProvinceModifierEntry { key: game.values.modifier_keys.ARMY_SPEED_FACTOR, value: 25_000 }] }))
-        assert later.regions == .Changed { on: 2, rows: [record.tables.domains.weather.WeatherRegionRow { custom_sea: .Value(.Some([1, -1])), ..region(2, 0) }], gone: [], kept: [] }
+        assert later.regions == .Changed { on: 2, rows: [record.tables.domains.weather.WeatherRegionRow { custom_sea: .Value(.Some([1, -1])), ..area_of(2, 0) }], gone: [], kept: [] }
         collector.timing.Marking.close(marks())
     }
 }
 
 test "a region's modifiers stand in their columns" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
-        let (sky, weather) = (sky(), Weather.new())
+        let (sky, weather) = (new_sky(), Weather.new())
         let entries = sky.made.alloc(TERMS.len() * 16)
         for i in 0..TERMS.len() {
             sky.made.put_32(entries + i * 16, TERMS[i])
             sky.made.put_64(entries + i * 16 + 8, 10 + i)
         }
-        let (second, third) = (sky.region(1) + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, sky.region(2) + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset)
+        let (second, third) = (sky.area_of(1) + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, sky.area_of(2) + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset)
         sky.made.put_list(second, entries, TERMS.len().to_u32())
         sky.made.put_list(third, UNREADABLE, 1)
         let rows: Vec<record.tables.domains.weather.WeatherRegionRow> = match hour(mut weather, sky, 1).regions {
@@ -332,11 +334,11 @@ test "a region's modifiers stand in their columns" {
 test "a table that can't be read says why, costs the other one nothing, and is told whole the next time" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(marks(), 16) != 0
-        let (sky, weather) = (sky(), Weather.new())
+        let (sky, weather) = (new_sky(), Weather.new())
         let at: i32 = 1
         for (hole, is_region, why) in [
             (sky.manager + engine.world.WeatherManager.MAX_SNOW.offset, true, "weather snow ceiling unreadable")
-            (sky.region(1) + LIGHT_RAIN_AT, true, "weather region fields unreadable")
+            (sky.area_of(1) + LIGHT_RAIN_AT, true, "weather region fields unreadable")
             (sky.province(4) + engine.world.WeatherManagerProvinceWeather.DRIFT.offset, false, "weather province fields unreadable")
             (sky.snow + 7, false, "weather display bytes unreadable")
             (sky.clocks + HOUR_AT, false, "weather clock fields unreadable")
@@ -365,8 +367,8 @@ test "a table that can't be read says why, costs the other one nothing, and is t
 
 priv fn hand(cursor: i32, budget: i32) -> Hand { Hand { data: 1, count: 10, cursor, budget } }
 test "where the hand stands tells what an hour has written" {
-    for (before, budget, after, run) in [
-        (0i32, 3i32, 3i32, Option.Some(Run { first: 0, length: 3, count: 10 }))
+    let cases: Vec<(i32, i32, i32, Option<Run>)> = [
+        (0, 3, 3, .Some(Run { first: 0, length: 3, count: 10 }))
         (8, 3, 1, .Some(Run { first: 8, length: 3, count: 10 }))
         (4, 0, 5, .Some(Run { first: 4, length: 1, count: 10 }))
         (4, -7, 5, .Some(Run { first: 4, length: 1, count: 10 }))
@@ -376,7 +378,8 @@ test "where the hand stands tells what an hour has written" {
         (10, 3, 10, .None)
         (-1, 3, 2, .None)
         (9, 3, -1, .None)
-    ] { assert hand(after, budget).since(hand(before, budget)) == run }
+    ]
+    for (before, budget, after, run) in cases { assert hand(after, budget).since(hand(before, budget)) == run }
     assert hand(3, 3).since(Hand { data: 2, ..hand(0, 3) }).is_none() && hand(3, 3).since(Hand { count: 11, ..hand(0, 3) }).is_none() && hand(3, 3).since(hand(0, 2)).is_none()
     let run = Run { first: 8, length: 3, count: 10 }
     for place in 0u32..10 { assert run.holds(place) == (place == 0 || place >= 8) }
