@@ -1,0 +1,102 @@
+/// How a design that was touched is seen to be as it was without reading it again: the game touches hundreds of designs at midnight and changes few of them (Rust: `design_changes/witness.rs`).
+///
+/// Of every place that a design was read from its address is kept, and one number for what lay in all of them. The next time they are copied in one pass and reckoned up again. The addresses lead from one
+/// object to the next, and each of them lies in a place that is reckoned up too. So if nothing differs, whoever reads the design goes the same way and finds the same.
+namespace collector.production.designs
+
+/// The places rise and don't touch each other. None of them: nobody has read the design in this way yet.
+struct Witness { spans: Vec<engine.memory.Copied>, length: u64, digest: u64 }
+fn Witness.none() -> Witness { Witness { spans: [], length: 0, digest: 0 } }
+fn Witness.is_none(witness: Witness) -> bool { witness.spans.is_empty() }
+
+/// `spans` in any order, as they were read. What lies there now is what was read, for the gate is closed.
+fn Witness.of(move spans: Vec<engine.memory.Copied>, mut room: Vec<u8>) -> Witness needs { engine.memory.Memory } {
+    spans.sort_by { a, b => a.address.cmp(b.address) }
+    let places: Vec<engine.memory.Copied> = []
+    let length: u64 = 0
+    for span in spans {
+        let end = span.address + span.length.to_u64()
+        let last = places.len()
+        if last > 0 {
+            let before = places[last - 1].address + places[last - 1].length.to_u64()
+            if span.address <= before {
+                if end > before {
+                    places[last - 1].length += (end - before).to_u32()
+                    length += end - before
+                }
+                continue
+            }
+        }
+        places.push(engine.memory.Copied { address: span.address, start: length.to_u32(), length: span.length })
+        length += span.length.to_u64()
+    }
+    let witness = Witness { spans: move places, length, digest: 0 }
+    let .Some(digest) = witness.reckoned(mut room) else { return Witness.none() }
+    witness.digest = digest
+    witness
+}
+/// Whether every place holds what it held. `room` is only there to be used again.
+fn Witness.holds(witness: Witness, mut room: Vec<u8>) -> bool needs { engine.memory.Memory } { !witness.is_none() && witness.reckoned(mut room) == .Some(witness.digest) }
+
+priv fn Witness.reckoned(witness: Witness, mut room: Vec<u8>) -> Option<u64> needs { engine.memory.Memory } {
+    if room.len() < witness.length { room.resize_u8(witness.length, 0) }
+    let whole = engine.memory.Memory.spans(witness.spans, mut room)
+    // A memory that has no quicker way does them one by one, and the first that can't be read is tried once more.
+    for i in whole..witness.spans.len() {
+        let from = witness.spans[i].start.to_u64()
+        if !engine.memory.read_bytes(witness.spans[i].address, mut room[from..from + witness.spans[i].length.to_u64()]) { return .None }
+    }
+    .Some(std.hash.wyhash(room[..witness.length], 0))
+}
+
+/// Notes where a design is read from.
+service Seen {
+    /// Forgets what was noted.
+    fn begin()
+    /// The places since then. `.None` when one of them couldn't be read: that isn't seen to be as it was.
+    fn places() -> Option<Vec<engine.memory.Copied>>
+}
+priv struct Places { spans: Vec<engine.memory.Copied>, is_whole: bool }
+/// Below this nothing can ever be read: a pointer to nobody, whose own place is noted.
+priv const FIRST_ADDRESS: u64 = 0x1_0000
+
+priv fn Places.note(mut places: Places, address: u64, length: u64) {
+    if length == 0 { return }
+    let last = places.spans.len()
+    if last > 0 && places.spans[last - 1].address + places.spans[last - 1].length.to_u64() == address { places.spans[last - 1].length += length.to_u32() }
+    else { places.spans.push(engine.memory.Copied { address, start: 0, length: length.to_u32() }) }
+}
+priv fn Places.miss(mut places: Places, address: u64) { if address >= FIRST_ADDRESS { places.is_whole = false } }
+
+layer Seeing(): engine.memory.Memory, Seen needs { engine.memory.Memory } {
+    let noted: Shared<Mutex<Places>> = Shared.new_mutex(Places { spans: [], is_whole: true })
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let word = engine.memory.Memory.word(address, width)
+        let is_read = word.is_some()
+        Shared.with_mutex(noted) { mut places => if is_read { places.note(address, width) } else { places.miss(address) } }
+        word
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let is_read = engine.memory.Memory.copy(address, mut to)
+        let length = to.len()
+        Shared.with_mutex(noted) { mut places => if is_read { places.note(address, length) } else { places.miss(address) } }
+        is_read
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
+        Shared.with_mutex(noted) { mut places =>
+            for row in 0..whole { for part in parts { places.note(objects[row].wrapping_add(part.from), part.length) } }
+            if whole < objects.len() { places.miss(objects[whole]) }
+        }
+        whole
+    }
+    fn hint(address: u64, length: u64) { engine.memory.Memory.hint(address, length) }
+    fn begin() {
+        Shared.with_mutex(noted) { mut places =>
+            places.spans.clear()
+            places.is_whole = true
+        }
+    }
+    fn places() -> Option<Vec<engine.memory.Copied>> { Shared.with_mutex(noted) { mut places => if places.is_whole { .Some(std.mem.take(mut places.spans)) } else { .None } } }
+}

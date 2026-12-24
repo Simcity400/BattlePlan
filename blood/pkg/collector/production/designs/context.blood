@@ -1,0 +1,443 @@
+/// What a country's designer goes by: the modifiers that make a design dearer or cheaper, and the designs that the country gets cheaper a number of times (`DesignCountryModifiers`,
+/// `DesignCountryTemplates`; Rust: `design_context.rs`).
+///
+/// **Which modifiers.** Those that one of the country's own designs asks for (`Known.keys`), those that an organisation of the country asks for when it has made a design, and for every country the height of a
+/// division and what the content asks for: each kind of battalion, module and archetype. Of the last a value of 0 isn't told, for whoever finds no row knows it.
+///
+/// **What is read.** A country whose modifiers were worked out anew (`countries.VISIBILITY`) or for which something else is asked, and then all of it: its list is copied in one piece whatever is wanted of it. The
+/// countries are shared among the readers' crew.
+namespace collector.production.designs
+
+/// A country by the number that its designs name, which may be another one than its own.
+struct Country {
+    number: u32
+    /// Its own, or 0 as long as nobody could tell.
+    owner: u32
+    /// What designs and organisations ask for, rising, and how many of them.
+    asked: Vec<(u32, u32)>
+    designs: u32
+    /// Whether the content asks as well.
+    is_listed: bool
+    is_old: bool
+    has_old_templates: bool
+    modifiers: Vec<record.tables.domains.economy.DesignCountryModifierRow>
+    templates: record.tables.domains.economy.DesignCountryTemplatesRow
+}
+priv fn Country.new(number: u32) -> Country { Country { number, owner: 0, asked: [], designs: 0, is_listed: false, is_old: true, has_old_templates: false, modifiers: [], templates: no_templates(number, NOT_READ) } }
+/// In place of a failure: nobody has read them yet, so no row stands for this country.
+priv const NOT_READ: u8 = 255
+priv fn no_templates(country: u32, failure: u8) -> record.tables.domains.economy.DesignCountryTemplatesRow { record.tables.domains.economy.DesignCountryTemplatesRow { country, uses: [], factors: [], equipment: [], failure } }
+
+struct Context {
+    countries: Vec<Country>
+    places: Map<u32, u32>
+    /// What the content asks for, rising, and how often the content had been loaded when it was read.
+    content: Vec<u32>
+    content_of: Option<u64>
+    /// False when something that a design asks for couldn't be read: then nothing is told until all designs are read again.
+    is_known: bool
+    /// Those whose rows differ from what was told, by their places.
+    changed: Vec<u32>
+    changed_templates: Vec<u32>
+    has_templates: bool
+    modifiers_told: collector.projection.Keys
+    templates_told: collector.projection.Keys
+    /// What the jobs of the hour before had, for the room and for what is known of the modifiers' definitions.
+    spare: Vec<Spare>
+}
+struct Spare { memo: engine.world.DefinitionMemo, room: Vec<u8> }
+fn Context.new() -> Context {
+    Context { countries: [], places: Map.new(), content: [], content_of: .None, is_known: false, changed: [], changed_templates: [], has_templates: false, modifiers_told: collector.projection.Keys.new(), templates_told: collector.projection.Keys.new(), spare: [] }
+}
+/// Nobody asks for anything any more, and nothing that was told stands. What is known of the content stays.
+fn Context.forget(mut context: Context) {
+    context.countries = []
+    context.places.clear()
+    context.is_known = false
+    context.changed.clear()
+    context.changed_templates.clear()
+    context.modifiers_told.forget()
+    context.templates_told.forget()
+}
+/// All designs are read anew, and `add` is told of each.
+fn Context.begin(mut context: Context) {
+    context.forget()
+    context.is_known = true
+}
+
+priv fn Context.place(mut context: Context, number: u32) -> u64 {
+    if context.places.lookup(number) is .Some(place) { return place.to_u64() }
+    let place = context.countries.len()
+    context.places.insert(number, place.to_u32())
+    context.countries.push(Country.new(number))
+    place
+}
+priv fn Country.ask(mut country: Country, key: u32) {
+    let at = place_among(country.asked, key)
+    if at < country.asked.len() && country.asked[at].0 == key {
+        country.asked[at].1 += 1
+        return
+    }
+    let _ = try country.asked.insert(at, (key, 1))
+    country.is_old = true
+}
+priv fn Country.ask_no_more(mut country: Country, key: u32) {
+    let at = place_among(country.asked, key)
+    if at == country.asked.len() || country.asked[at].0 != key { return }
+    country.asked[at].1 -= 1
+    if country.asked[at].1 == 0 {
+        let _ = try country.asked.remove(at)
+        country.is_old = true
+    }
+}
+/// The place of the first entry that isn't below the key.
+priv fn place_among(asked: [(u32, u32)], key: u32) -> u64 {
+    let low: u64 = 0
+    let high = asked.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if asked[middle].0 < key { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Changing the organisation costs influence, by a modifier of the organisation's country.
+priv const ORGANISATION_CHANGE: u32 = 0x269
+
+/// A design is there, or is read anew.
+fn Context.add(mut context: Context, design: Known) {
+    if !design.has_keys {
+        context.is_known = false
+        return
+    }
+    let place = context.place(design.definition.identity.creator_link)
+    for key in design.keys { context.countries[place].ask(key) }
+    context.countries[place].designs += 1
+    if context.countries[place].designs == 1 { context.countries[place].has_old_templates = true }
+    context.add_maker(design.maker)
+}
+/// The same design as it was, before it goes or is read anew.
+fn Context.take_away(mut context: Context, design: Known) {
+    if !design.has_keys { return }
+    let place = context.place(design.definition.identity.creator_link)
+    for key in design.keys { context.countries[place].ask_no_more(key) }
+    context.countries[place].designs = context.countries[place].designs.saturating_sub(1)
+    if context.countries[place].designs == 0 { context.countries[place].has_old_templates = true }
+    context.take_maker(design.maker)
+}
+/// Whether two readings of a design ask for the same: then nothing needs to be counted.
+fn asks_for_the_same(a: Known, b: Known) -> bool {
+    a.has_keys && b.has_keys && a.definition.identity.creator_link == b.definition.identity.creator_link && a.maker == b.maker && a.keys == b.keys
+}
+fn Context.add_maker(mut context: Context, maker: Option<u32>) {
+    let .Some(number) = maker else { return }
+    let place = context.place(number)
+    context.countries[place].ask(ORGANISATION_CHANGE)
+}
+fn Context.take_maker(mut context: Context, maker: Option<u32>) {
+    let .Some(number) = maker else { return }
+    let place = context.place(number)
+    context.countries[place].ask_no_more(ORGANISATION_CHANGE)
+}
+
+/// How many countries a job of the crew reads.
+priv const COUNTRIES_A_JOB: u64 = 16
+
+/// Behind the closed gate, once the designs of the hour are known. `since`: the look at which everything here was right. `is_anew`: all designs were read, so all countries are looked at. `sees_templates`: the
+/// hooks stand that tell of the cheaper designs; without them the game may be writing to them right now.
+fn Context.read(mut context: Context, at: collector.observe.events.market.At, since: u32, is_anew: bool, sees_templates: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
+    context.has_templates = sees_templates
+    if !context.is_known { return }
+    let reloads = collector.slots.Slot.DesignContentReloads.load()
+    if is_anew || context.content_of != .Some(reloads) { context.read_content(at.game, reloads, mut withheld) }
+    context.find_old(since, is_anew)
+    let jobs = context.jobs(at.game, sees_templates)
+    if jobs.is_empty() { return }
+    let done = collector.production.each_share<CountriesJob, CountriesRead>(collector.workers.Crews.production_design_countries(), move jobs, { move job => countries_read(move job) })
+    let .Some(all) = move done else {
+        context.is_known = false
+        return
+    }
+    for part in move all {
+        let CountriesRead { countries, spare, withheld: own } = move part
+        withheld.add(own)
+        context.spare.push(move spare)
+        for one in move countries { context.take(move one, sees_templates) }
+    }
+}
+priv fn Context.take(mut context: Context, move read: CountryRead, sees_templates: bool) {
+    let CountryRead { place, owner, modifiers, templates } = move read
+    let at = place.to_u64()
+    context.countries[at].owner = owner
+    if context.countries[at].is_old {
+        context.countries[at].is_old = false
+        if context.countries[at].modifiers != modifiers {
+            context.countries[at].modifiers = move modifiers
+            context.changed.push(place)
+        }
+    }
+    if sees_templates && context.countries[at].has_old_templates {
+        context.countries[at].has_old_templates = false
+        if context.countries[at].templates != templates {
+            context.countries[at].templates = move templates
+            context.changed_templates.push(place)
+        }
+    }
+}
+
+/// What the content asks for, and which countries there are. A part of it that can't be read takes all of it, and then only the designs ask.
+priv fn Context.read_content(mut context: Context, world: u64, reloads: u64, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    if context.content_of != .Some(reloads) || context.content.is_empty() {
+        // What is known of the definitions of the modifiers is of the content before.
+        for spare in context.spare { spare.memo.clear() }
+        let read = withheld.reading(.DesignCountryModifiers, { => try content_keys() })
+        context.content_of = .Some(reloads)
+        context.content = if move read is .Ok(keys) { move keys } else { [] }
+    }
+    let listed = withheld.reading(.DesignCountryModifiers, { => try countries_listed(world) })
+    for i in 0..context.countries.len() {
+        if context.countries[i].is_listed {
+            context.countries[i].is_listed = false
+            context.countries[i].is_old = true
+        }
+    }
+    if move listed is .Ok(numbers) { if !context.content.is_empty() { for number in numbers { context.admit(number) } } }
+}
+priv fn Context.admit(mut context: Context, number: u32) {
+    let place = context.place(number)
+    if context.countries[place].is_listed { return }
+    context.countries[place].is_listed = true
+    context.countries[place].is_old = true
+}
+priv fn countries_listed(world: u64) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.country.CountryReader.new(world)?
+    let numbers: Vec<u32> = []
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { numbers.push(country.id) } }
+    numbers
+}
+
+/// Marks the countries whose rows can't be taken over from the hour before.
+priv fn Context.find_old(mut context: Context, since: u32, is_anew: bool) needs { collector.timing.Marking } {
+    let touched: Vec<u64> = []
+    if is_anew || !collector.observe.changes.countries.VISIBILITY.touched(since, mut touched) {
+        for i in 0..context.countries.len() { context.countries[i].is_old = true }
+        touched.clear()
+    }
+    touched.sort_u64()
+    if !touched.is_empty() {
+        for i in 0..context.countries.len() { if holds(touched, context.countries[i].own_number()) { context.countries[i].is_old = true } }
+        // One that nobody has known before has come into the world.
+        if !context.content.is_empty() { for number in touched { if number <= std.u32.MAX.to_u64() { context.admit(number.to_u32()) } } }
+    }
+    let written: Vec<u64> = []
+    let is_vouched = !is_anew && TEMPLATES.touched(since, mut written)
+    written.sort_u64()
+    if is_vouched && written.is_empty() { return }
+    for i in 0..context.countries.len() {
+        if context.countries[i].designs > 0 && (!is_vouched || holds(written, context.countries[i].own_number())) { context.countries[i].has_old_templates = true }
+    }
+}
+priv fn Country.own_number(country: Country) -> u64 { if country.owner != 0 { country.owner.to_u64() } else { country.number.to_u64() } }
+
+/// Of whom something is to be read, and what.
+struct Wanted { place: u32, number: u32, asked: Vec<u32>, is_listed: bool, wants_modifiers: bool, wants_templates: bool }
+struct CountriesJob { world: u64, wanted: Vec<Wanted>, content: Vec<u32>, spare: Spare }
+struct CountryRead { place: u32, owner: u32, modifiers: Vec<record.tables.domains.economy.DesignCountryModifierRow>, templates: record.tables.domains.economy.DesignCountryTemplatesRow }
+struct CountriesRead { countries: Vec<CountryRead>, spare: Spare, withheld: collector.memory.Withheld }
+
+/// For whom nobody asks any more nothing is read: his rows go.
+priv fn Context.jobs(mut context: Context, world: u64, sees_templates: bool) -> Vec<CountriesJob> {
+    let wanted: Vec<Wanted> = []
+    for i in 0..context.countries.len() {
+        let wants_templates = sees_templates && context.countries[i].has_old_templates
+        if !context.countries[i].is_old && !wants_templates { continue }
+        wanted.push(Wanted {
+            place: i.to_u32(), number: context.countries[i].number, asked: [one.0 for one in context.countries[i].asked], is_listed: context.countries[i].is_listed
+            wants_modifiers: context.countries[i].is_old, wants_templates: wants_templates && context.countries[i].designs > 0
+        })
+    }
+    let jobs: Vec<CountriesJob> = []
+    let some: Vec<Wanted> = []
+    let left = wanted.len()
+    for one in move wanted {
+        some.push(move one)
+        left -= 1
+        if some.len() >= COUNTRIES_A_JOB && left >= COUNTRIES_A_JOB / 2 || left == 0 {
+            let spare = context.spare.pop() catch { std.NotFound { .. } => Spare { memo: engine.world.DefinitionMemo.try_with_capacity(context.content.len() + 64), room: [] } }
+            jobs.push(CountriesJob { world, wanted: std.mem.take(mut some), content: context.content.clone(), spare: move spare })
+        }
+    }
+    jobs
+}
+
+fn countries_read(move job: CountriesJob) -> CountriesRead needs { engine.memory.Game } {
+    let CountriesJob { world, wanted, content, spare } = move job
+    let withheld = collector.memory.Withheld.nothing()
+    let countries: Vec<CountryRead> = Vec.with_capacity(wanted.len())
+    let reader = withheld.reading(.DesignCountryModifiers, { => try engine.country.CountryReader.new(world) })
+    for one in wanted {
+        let found: Option<engine.memory.Country> = if reader is .Ok(known) { withheld.reading(.DesignCountryModifiers, { => (try known.resolve(one.number)).ok() }) } else { .None }
+        let modifiers: Vec<record.tables.domains.economy.DesignCountryModifierRow> = []
+        if one.wants_modifiers { withheld.reading(.DesignCountryModifiers, { => push_modifiers(found, one, content, mut spare, mut modifiers) }) }
+        let templates = if one.wants_templates { withheld.reading(.DesignCountryTemplates, { => templates_of(found, one.number) }) } else { no_templates(one.number, NOT_READ) }
+        countries.push(CountryRead { place: one.place, owner: if found is .Some(country) { country.id } else { 0 }, modifiers: move modifiers, templates: move templates })
+    }
+    CountriesRead { countries: move countries, spare: move spare, withheld: move withheld }
+}
+
+@c_fn("collector_production_design_countries")
+fn countries_door(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<CountriesJob, CountriesRead>(job, { move job => countries_read(move job) }) } } ?? 0
+    }
+}
+
+/// Why a value is missing: the country can't be found, or the value can't be read.
+priv const NO_COUNTRY: u8 = 1
+priv const NO_VALUE: u8 = 2
+
+/// The rows of a country, by their modifiers.
+priv fn push_modifiers(country: Option<engine.memory.Country>, wanted: Wanted, content: [u32], mut spare: Spare, mut rows: Vec<record.tables.domains.economy.DesignCountryModifierRow>) needs { engine.memory.Game } {
+    let height = record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT
+    let explicit = wanted.asked.clone()
+    if wanted.is_listed && holds_key(content, height) && !holds_key(explicit, height) {
+        explicit.push(height)
+        explicit.sort()
+    }
+    let listed: Vec<u32> = if wanted.is_listed { content.to_vec() } else { [] }
+    let .Some(owner) = country else {
+        for key in explicit { rows.push(record.tables.domains.economy.DesignCountryModifierRow { country: wanted.number, modifier: key, value: .None, failure: NO_COUNTRY }) }
+        for key in listed { if !holds_key(explicit, key) { rows.push(record.tables.domains.economy.DesignCountryModifierRow { country: wanted.number, modifier: key, value: .None, failure: NO_COUNTRY }) } }
+        rows.sort_by { a, b => a.modifier.cmp(b.modifier) }
+        return
+    }
+    let modifiers = owner.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset)
+    engine.world.ModifierAccumulator.requested_effective_many_with_census_memo(modifiers, explicit, listed, [], mut spare.room, spare.memo) { key, value =>
+        let known: Option<i64> = if value is .Ok(amount) { .Some(amount) } else { .None }
+        let goes_without_saying = known == .Some(0) && key != height && holds_key(listed, key)
+        if !goes_without_saying { rows.push(record.tables.domains.economy.DesignCountryModifierRow { country: wanted.number, modifier: key, value: known, failure: if known.is_some() { 0 } else { NO_VALUE } }) }
+    }
+    rows.sort_by { a, b => a.modifier.cmp(b.modifier) }
+}
+priv fn holds_key(rising: [u32], key: u32) -> bool {
+    let low: u64 = 0
+    let high = rising.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if rising[middle] < key { low = middle + 1 } else { high = middle }
+    }
+    low < rising.len() && rising[low] == key
+}
+
+priv fn templates_of(country: Option<engine.memory.Country>, number: u32) -> record.tables.domains.economy.DesignCountryTemplatesRow needs { engine.memory.Game } {
+    let .Some(owner) = country else { return no_templates(number, NO_COUNTRY) }
+    match (try entries_of(owner)) {
+        .Ok(entries) => {
+            let row = no_templates(number, 0)
+            for entry in entries {
+                row.uses.push(entry.uses)
+                row.factors.push(entry.factor)
+                row.equipment.push(entry.equipment.clone())
+            }
+            row
+        }
+        .Err(_) => no_templates(number, NO_VALUE)
+    }
+}
+priv fn entries_of(country: engine.memory.Country) -> Vec<engine.equipment.DesignTemplate> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let production = engine.memory.Object<engine.country.Country> { address: country.pointer }.expect(engine.country.Country.PRODUCTION_STATUS, "design template production owner unreadable")?
+    let owner = engine.memory.Object<engine.equipment.ProductionStatus> { address: production }.read(engine.equipment.ProductionStatus.COUNTRY)
+    if owner != .Some(country.pointer) { fail engine.memory.Refused { why: "design template country backlink mismatch" } }
+    engine.equipment.ProductionStatusDesignTemplates.read_templates(production)?
+}
+
+/// The modifiers that every kind of battalion, module and archetype names for what it costs to design with it, and the height of a division.
+fn content_keys() -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let keys: Vec<u32> = [record.tables.domains.economy.DesignCountryModifierRow.BRIGADE_HEIGHT]
+    engine.army.SubUnitDefinitionDatabase.read()?.vector().pointers("design sub-unit database entry unreadable") { index, pointer =>
+        if index != 0 { if battalion_key(pointer)? is .Some(key) { keys.push(key) } }
+    }?
+    let database = equipment_database()?
+    let modules = listed_in(database, engine.parts.EquipmentDatabase.MODULE_DEFINITIONS.offset, "design equipment module definitions invalid")?
+    modules.pointers("design equipment module entry unreadable") { index, pointer => if index != 0 { keys.push(module_key(pointer)?) } }?
+    let archetypes = listed_in(database, engine.parts.EquipmentDatabase.ARCHETYPES.offset, "design equipment archetype list invalid")?
+    archetypes.pointers("design equipment archetype entry unreadable") { _index, pointer =>
+        let key = archetype_key(pointer)?
+        if key != 0 { keys.push(key) }
+    }?
+    keys.sort()
+    keys.dedup()
+    keys
+}
+priv fn listed_in(database: u64, offset: u64, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(database.wrapping_add(offset), 8) else { fail engine.memory.Refused { why: why.clone() } }
+    if list.count == 0 { fail engine.memory.Refused { why: why.clone() } }
+    list
+}
+priv fn equipment_database() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = engine.memory.read<u64>(exe.sites.at(engine.parts.EquipmentDatabase.SINGLETON_RVA) ?? 0) ?? 0
+    if database == 0 { fail engine.memory.Refused { why: "design equipment database pointer unreadable or null" } }
+    let object: engine.memory.Object<engine.parts.EquipmentDatabase> = engine.memory.Object { address: database }
+    if !object.is_at(engine.parts.EquipmentDatabase.VTABLE_RVA) { fail engine.memory.Refused { why: "design equipment database identity mismatch" } }
+    database
+}
+/// A battalion of no group can't be put into a division.
+priv fn battalion_key(address: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { fail engine.memory.Refused { why: "design sub-unit database entry null" } }
+    let kind: engine.memory.Object<engine.army.SubUnitDefinition> = engine.memory.Object { address }
+    if !kind.is_at(engine.army.SubUnitDefinition.VTABLE_RVA) || kind.read(engine.army.SubUnitDefinition.IS_REAL) != .Some(1) { fail engine.memory.Refused { why: "design sub-unit definition identity mismatch" } }
+    if kind.expect(engine.army.SubUnitDefinition.GROUP.now(), "design sub-unit group unreadable")? == 0 { return .None }
+    .Some(kind.expect(engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.now(), "design sub-unit edit cost modifier unreadable")?)
+}
+priv fn module_key(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { fail engine.memory.Refused { why: "design equipment module entry null" } }
+    let module: engine.memory.Object<engine.parts.EquipmentModule> = engine.memory.Object { address }
+    if !module.is_at(engine.parts.EquipmentModule.VTABLE_RVA) { fail engine.memory.Refused { why: "design equipment module identity mismatch" } }
+    module.expect(engine.parts.EquipmentModule.DESIGN_COST_MODIFIER, "design equipment module cost modifier unreadable")?
+}
+priv fn archetype_key(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { fail engine.memory.Refused { why: "design equipment archetype entry null" } }
+    let kind: engine.memory.Object<engine.equipment.EquipmentType> = engine.memory.Object { address }
+    if !kind.is_at(engine.equipment.EquipmentType.VTABLE_RVA) || kind.read(engine.equipment.EquipmentType.IS_ARCHETYPE.now()) != .Some(1) { fail engine.memory.Refused { why: "design equipment archetype identity mismatch" } }
+    kind.expect(engine.equipment.EquipmentType.DESIGN_COST_MODIFIER.now(), "design equipment archetype cost modifier unreadable")?
+}
+
+/// Once the gate is open.
+fn Context.tell_modifiers(mut context: Context, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.DesignCountryModifierRow> {
+    let changed = std.mem.take(mut context.changed)
+    if !context.is_known {
+        context.modifiers_told.forget()
+        return .Unavailable("design country context unavailable")
+    }
+    let rows: Vec<record.tables.domains.economy.DesignCountryModifierRow> = []
+    if !context.modifiers_told.stands(at) {
+        for country in context.countries { rows.append_copy(country.modifiers) }
+        let count = rows.len()
+        return context.modifiers_told.tell_whole(at, .Rows(count), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = []
+    for place in changed {
+        covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.DesignCountryModifierRow>(context.countries[place.to_u64()].number))
+        rows.append_copy(context.countries[place.to_u64()].modifiers)
+    }
+    context.modifiers_told.tell(at, covers, move rows)
+}
+fn Context.tell_templates(mut context: Context, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.DesignCountryTemplatesRow> {
+    let changed = std.mem.take(mut context.changed_templates)
+    if !context.is_known || !context.has_templates {
+        context.templates_told.forget()
+        return .Unavailable("design production-template writer certificate unavailable")
+    }
+    let rows: Vec<record.tables.domains.economy.DesignCountryTemplatesRow> = []
+    if !context.templates_told.stands(at) {
+        for country in context.countries { if country.templates.failure != NOT_READ { rows.push(country.templates.clone()) } }
+        let count = rows.len()
+        return context.templates_told.tell_whole(at, .Rows(count), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = []
+    for place in changed {
+        covers.push(collector.projection.Range.one(uint.U128.from_u64(context.countries[place.to_u64()].number.to_u64())))
+        if context.countries[place.to_u64()].templates.failure != NOT_READ { rows.push(context.countries[place.to_u64()].templates.clone()) }
+    }
+    context.templates_told.tell(at, covers, move rows)
+}
