@@ -92,6 +92,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
     let nested_column = std.meta.declared_use(s, "record.rows.nested_column")?
     let stepped_column = std.meta.declared_use(s, "record.rows.stepped_column")?
     let skip = std.meta.declared_use(s, "record.rows.skip_cell")?
+    let unrecorded_bit = std.meta.declared_use(s, "record.rows.unrecorded_bit")?
+    let unrecorded_nested_bit = std.meta.declared_use(s, "record.rows.unrecorded_nested_bit")?
     let target = s.target
     let row = std.meta.param(mut b, 0)
     let old = std.meta.param(mut b, 1)
@@ -101,7 +103,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
     let inits: Vec<std.meta.FieldInit> = []
     let columns: Vec<std.meta.Expr> = []
     let differing = quote { 0u64 }
-    let has_steps = quote { false }
+    let unrecorded = quote { 0u64 }
+    let rounds: Vec<std.meta.Expr> = []
     let puts: Vec<std.meta.Expr> = []
     let takes: Vec<std.meta.Expr> = []
     for i in 0..plan.columns.len() {
@@ -110,16 +113,20 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         let name = c.name.clone()
         let ty = c.ty
         let bit = 1u64 << i
+        // Only `Recorded` can lack a value, and most columns are none.
+        if std.meta.instance_item(s, ty, "record.rows.Recorded").is_some() {
+            unrecorded = if c.nested { quote { $unrecorded | $unrecorded_nested_bit($row.$field, $bit) } } else { quote { $unrecorded | $unrecorded_bit($row.$field, $bit) } }
+        }
         differing = quote { $differing | (if $row.$field == $old.$field { 0u64 } else { $bit }) }
         if c.nested {
             columns.push(quote { $nested_column::<$(ty)>($name) })
-            has_steps = quote { $has_steps || $value.has_steps::<$(ty)>() }
+            rounds.push(quote { if $value.has_steps::<$(ty)>() { $value.round(mut $row.$field) } })
             inits.push(std.meta.FieldInit { name: field.clone(), value: quote { $value.zero::<$(ty)>() } })
         } else {
             if c.step == 0 { columns.push(quote { $number_column::<$(ty)>($name) }) } else {
                 let step = step_of(mut b, n, c)
                 columns.push(quote { $stepped_column::<$(ty)>($name, $step) })
-                has_steps = quote { true }
+                rounds.push(quote { $row.$field = $(n.stepped).round($row.$field, $step) })
             }
             inits.push(std.meta.FieldInit { name: field.clone(), value: quote { $(n.cell).blank::<$(ty)>() } })
         }
@@ -180,7 +187,8 @@ priv fn emit_row(s: std.meta.Schema, plan: RowPlan) -> std.meta.DerivePlan fails
         std.meta.ImplFn { name: "check_taken", overflow: .Default, body: quote { ..$taken; } },
         std.meta.ImplFn { name: "settle", overflow: .Default, body: quote { ..$settles; } },
         std.meta.ImplFn { name: "differing", overflow: .Default, body: differing },
-        std.meta.ImplFn { name: "has_steps", overflow: .Default, body: has_steps },
+        std.meta.ImplFn { name: "unrecorded", overflow: .Default, body: unrecorded },
+        std.meta.ImplFn { name: "round", overflow: .Default, body: quote { ..$rounds; } },
         std.meta.ImplFn { name: "put_cells", overflow: .Default, body: quote { ..$puts; } },
         std.meta.ImplFn { name: "take_cells", overflow: .Default, body: quote { ..$takes; } },
     ]

@@ -1,0 +1,317 @@
+/// The rows of one table at one hour, by slot. A row keeps its slot as long as it lives, and the journal names rows by it.
+/// The collector holds such a table to find what changed, the recorder to know what the changes lead to.
+namespace record.columnar.table
+
+/// Slots are 32 bits wide in the journal, and the last one stands for none.
+pub const SLOTS: u64 = 4_294_967_295
+
+/// What a cell holds.
+pub enum Value {
+    /// The recorder does not know.
+    Unrecorded
+    /// An optional number that is not there.
+    Missing
+    /// A number, or 1 and 0 for true and false. One of U64 stands here as its bits.
+    Number(i64)
+    /// A text, by its number in the run's list of strings.
+    Text(u32)
+    /// The items of a list one after the other, lowest byte first, or the bytes of a nested value.
+    List([u8])
+}
+
+pub fn Value.same(a: Value, b: Value) -> bool {
+    match a {
+        .Unrecorded => b is .Unrecorded
+        .Missing => b is .Missing
+        .Number(number) => b is .Number(other) && number == other
+        .Text(id) => b is .Text(other) && id == other
+        .List(bytes) => b is .List(other) && bytes == other
+    }
+}
+
+pub struct Column {
+    pub kind: record.rows.Kind
+    /// Numbers, and the numbers of texts.
+    numbers: Narrow
+    /// The truth of a Bool, or whether an optional number is there.
+    bits: Flags
+    lists: Vec<ListPage>
+    unrecorded: Flags
+}
+
+/// The keys of the slots, each in two halves: the upper one is 0 in most tables.
+struct Keys { high: Narrow, low: Narrow }
+
+@inline
+fn Keys.at(keys: Keys, slot: u64) -> uint.U128 { uint.U128.from_halves(keys.high.get(slot).to_u64(), keys.low.get(slot).to_u64()) }
+
+pub struct Table {
+    pub columns: Vec<Column>
+    live: Flags
+    /// How many rows live.
+    rows: u64
+    /// One more than the highest slot that was ever used.
+    slots: u64
+    /// No slot below is free.
+    free_from: u64
+    keys: Keys
+    /// Without buckets, unless rows are looked up by key.
+    index: KeyIndex
+    /// The keys and cells while they are packed.
+    frozen: Frozen
+}
+
+priv fn is_signed(kind: record.rows.Kind) -> bool { kind is .I8 | .I16 | .I32 | .I64 | .OptionalI32 | .OptionalI64 }
+pub fn is_optional(kind: record.rows.Kind) -> bool { kind is .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 }
+pub fn is_list(kind: record.rows.Kind) -> bool { kind is .U32List | .U64List | .Opaque }
+
+pub fn Table.new(kinds: [record.rows.Kind]) -> Table {
+    Table {
+        columns: [Column { kind, numbers: Narrow.new(is_signed(kind)), bits: Flags.none(), lists: [], unrecorded: Flags.none() } for kind in kinds]
+        live: Flags.none(), rows: 0, slots: 0, free_from: 0, keys: Keys { high: Narrow.new(false), low: Narrow.new(false) }, index: KeyIndex { buckets: [], held: 0 }, frozen: Frozen { pieces: [], had_index: false }
+    }
+}
+
+pub fn Table.kinds(table: Table) -> Vec<record.rows.Kind> { [column.kind for column in table.columns] }
+pub fn Table.rows(table: Table) -> u64 { table.rows }
+pub fn Table.slots(table: Table) -> u64 { table.slots }
+
+@inline
+pub fn Table.holds(table: Table, slot: u64) -> bool { table.live.get(slot) }
+
+/// The first row from slot `from` on, or `NONE`: `let slot = t.next(0); while slot != NONE { ..; slot = t.next(slot + 1) }`.
+@inline
+pub fn Table.next(table: Table, from: u64) -> u64 { table.live.next(from) }
+
+/// The key of a slot that holds a row.
+@inline
+pub fn Table.key(table: Table, slot: u64) -> uint.U128 { table.keys.at(slot) }
+
+/// The slot of a key, or `NONE`. Without `index_keys` it looks at every row.
+pub fn Table.find(table: Table, key: uint.U128) -> u64 {
+    if table.index.is_there() { return table.index.find(table.keys, key) }
+    let slot = table.next(0)
+    while slot != NONE && table.key(slot) != key { slot = table.next(slot + 1) }
+    slot
+}
+
+/// The same when the row was in slot `hint` before.
+@inline
+pub fn Table.find_near(table: Table, key: uint.U128, hint: u64) -> u64 { if table.holds(hint) && table.key(hint) == key { hint } else { table.find(key) } }
+
+/// Makes `find` fast from now on.
+pub fn Table.index_keys(mut table: Table) {
+    if table.index.is_there() { return }
+    table.index = KeyIndex.with_room(table.rows)
+    let slot = table.next(0)
+    while slot != NONE {
+        table.index.add(table.keys, slot)
+        slot = table.next(slot + 1)
+    }
+}
+
+/// The lowest slot without a row.
+pub fn Table.lowest_free(mut table: Table) -> u64 {
+    table.free_from = table.live.next_clear(table.free_from)
+    table.free_from
+}
+
+/// The first slot from `from` on without a row.
+pub fn Table.next_free(table: Table, from: u64) -> u64 { table.live.next_clear(from) }
+
+/// `0x7f`: a key as people read it.
+pub fn key_text(key: uint.U128) -> str {
+    let digits = key.to_hex_bytes_lower()
+    let first: u64 = 0
+    while first < 31 && digits[first] == '0' { first += 1 }
+    "0x${std.text.from_utf8_lossy(digits[first..])}"
+}
+
+/// A new row whose cells are 0, missing, empty or false. The key must be new to the table.
+pub fn Table.insert(mut table: Table, slot: u64, key: uint.U128) fails { record.Invalid } {
+    if slot >= SLOTS { fail record.Invalid { why: "A table: more than 4,294,967,295 rows, the format's slot width" } }
+    if table.holds(slot) { fail record.Invalid { why: "Insert names slot $slot, which holds a row" } }
+    if table.index.is_there() {
+        let held = table.index.find(table.keys, key)
+        if held != NONE { fail record.Invalid { why: "Row key ${key_text(key)} at slot $slot is already held at slot $held" } }
+    }
+    if slot >= table.slots { table.slots = slot + 1 }
+    table.keys.high.set(slot, key.high_u64().to_i64(), table.slots)
+    table.keys.low.set(slot, key.low_u64().to_i64(), table.slots)
+    table.live.set(slot)
+    table.rows += 1
+    if table.index.is_there() { table.index.add(table.keys, slot) }
+}
+
+/// Takes a row away. Its cells are blank again.
+pub fn Table.delete(mut table: Table, slot: u64) -> uint.U128 fails { record.Invalid } {
+    if !table.holds(slot) { fail record.Invalid { why: "Delete names slot $slot, which holds no row" } }
+    let key = table.key(slot)
+    if table.index.is_there() { table.index.remove(table.keys, slot) }
+    table.live.clear(slot)
+    table.rows -= 1
+    if slot < table.free_from { table.free_from = slot }
+    table.keys.high.set(slot, 0, table.slots)
+    table.keys.low.set(slot, 0, table.slots)
+    for column in mut table.columns {
+        column.numbers.set(slot, 0, table.slots)
+        column.bits.clear(slot)
+        column.unrecorded.clear(slot)
+        put_list(mut column.lists, slot, [])?
+    }
+    key
+}
+
+pub fn Table.check_holds(table: Table, slot: u64) fails { record.Invalid } {
+    if !table.holds(slot) { fail record.Invalid { why: "A change names slot $slot, which holds no row" } }
+}
+
+/// Sets a cell of a row. A value of another kind than the column's is refused.
+@inline
+pub fn Table.set(mut table: Table, slot: u64, column: u64, value: Value) fails { record.Invalid } {
+    table.columns[column].set(slot, value, table.slots)?
+}
+
+priv fn Column.set(mut column: Column, slot: u64, value: Value, slots: u64) fails { record.Invalid } {
+    match value {
+        .Unrecorded => {
+            column.unrecorded.set(slot)
+            return
+        }
+        .Number(number) => {
+            if column.kind == .Bool { column.bits.put(slot, number != 0) } else {
+                if !column.kind.is_number() { fail column.refuses("number") }
+                column.numbers.set(slot, number, slots)
+                if is_optional(column.kind) { column.bits.set(slot) }
+            }
+        }
+        .Missing => {
+            if !is_optional(column.kind) { fail column.refuses("missing") }
+            column.numbers.set(slot, 0, slots)
+            column.bits.clear(slot)
+        }
+        .Text(id) => {
+            if column.kind != .Bytes { fail column.refuses("text") }
+            column.numbers.set(slot, id.to_i64(), slots)
+        }
+        .List(bytes) => {
+            if !is_list(column.kind) { fail column.refuses("list") }
+            put_list(mut column.lists, slot, bytes)?
+        }
+    }
+    column.unrecorded.clear(slot)
+}
+
+@cold
+priv fn Column.refuses(column: Column, what: str) -> record.Invalid { record.Invalid { why: "A $what value for a ${column.kind.name()} column" } }
+
+/// A cell of a row.
+@inline
+pub fn Table.value(table: Table, slot: u64, column: u64) -> Value from { table } {
+    if table.columns[column].unrecorded.get(slot) { .Unrecorded } else { table.columns[column].held(slot) }
+}
+
+/// What a cell held last, also when the recorder no longer knows it. Changes to a cell start from here.
+pub fn Column.held(column: Column, slot: u64) -> Value from { column } {
+    match column.kind {
+        .Bool => .Number(if column.bits.get(slot) { 1 } else { 0 })
+        .OptionalI32 | .OptionalU32 | .OptionalI64 | .OptionalU64 => if column.bits.get(slot) { .Number(column.numbers.get(slot)) } else { .Missing }
+        .Bytes => .Text(column.numbers.get(slot).to_u32())
+        .U32List | .U64List | .Opaque => .List(list_at(column.lists, slot))
+        _ => .Number(column.numbers.get(slot))
+    }
+}
+
+@inline
+pub fn Column.is_recorded(column: Column, slot: u64) -> bool { !column.unrecorded.get(slot) }
+
+pub fn Column.count_unrecorded(column: Column) -> u64 { column.unrecorded.count() }
+
+/// The number of a cell that holds one. 0 for one that is missing.
+@inline
+pub fn Column.number(column: Column, slot: u64) -> i64 { if column.kind == .Bool { if column.bits.get(slot) { 1 } else { 0 } } else { column.numbers.get(slot) } }
+
+/// Whether an optional number is there.
+@inline
+pub fn Column.is_there(column: Column, slot: u64) -> bool { column.bits.get(slot) }
+
+@inline
+pub fn Column.list(column: Column, slot: u64) -> [u8] from { column } { list_at(column.lists, slot) }
+
+/// Gives back room that the rows no longer need.
+pub fn Table.fit(mut table: Table) {
+    if table.is_frozen() { return }
+    while table.slots > 0 && !table.holds(table.slots - 1) { table.slots -= 1 }
+    let slots = table.slots
+    table.live.cut(slots)
+    table.free_from = std.num.min(table.free_from, slots)
+    table.keys.high.fit(slots)
+    table.keys.low.fit(slots)
+    for column in mut table.columns {
+        column.numbers.fit(slots)
+        column.bits.cut(slots)
+        column.unrecorded.cut(slots)
+        fit_lists(mut column.lists, slots)
+    }
+}
+
+/// The memory the rows take.
+pub fn Table.bytes(table: Table) -> u64 {
+    let bytes = table.live.bytes() + table.keys.high.bytes.cap() + table.keys.low.bytes.cap()
+    bytes += table.index.buckets.cap() * 4
+    for column in table.columns { bytes += column.numbers.bytes.cap() + column.bits.bytes() + column.unrecorded.bytes() + lists_bytes(column.lists) }
+    bytes + packed_bytes(table.frozen.pieces)
+}
+
+/// Puts the rows in `slots` into the order of their keys. The slots rise.
+pub fn Table.order(mut table: Table, slots: [u32]) fails { record.Invalid } {
+    let by_key = Vec.from_fn(slots.len()) { i => i.to_u32() }
+    by_key.sort_unstable_by { a, b => table.key(slots[a.to_u64()].to_u64()).cmp(table.key(slots[b.to_u64()].to_u64())) }
+    // Where each row must go, by its place among the slots.
+    let place = Vec.filled(slots.len(), 0u32)
+    for i in 0..by_key.len() { place[by_key[i].to_u64()] = i.to_u32() }
+    for at in 0..slots.len() {
+        while place[at].to_u64() != at {
+            let to = place[at].to_u64()
+            table.swap(slots[at].to_u64(), slots[to].to_u64())?
+            place.swap(at, to)
+        }
+    }
+}
+
+/// Lets two rows change their slots.
+priv fn Table.swap(mut table: Table, a: u64, b: u64) fails { record.Invalid } {
+    let slots = table.slots
+    let indexed = table.index.is_there()
+    if indexed {
+        table.index.remove(table.keys, a)
+        table.index.remove(table.keys, b)
+    }
+    table.keys.high.swap(a, b, slots)
+    table.keys.low.swap(a, b, slots)
+    if indexed {
+        table.index.add(table.keys, a)
+        table.index.add(table.keys, b)
+    }
+    for column in mut table.columns {
+        column.numbers.swap(a, b, slots)
+        column.bits.swap(a, b)
+        column.unrecorded.swap(a, b)
+        let first = list_at(column.lists, a).to_vec()
+        let second = list_at(column.lists, b).to_vec()
+        put_list(mut column.lists, a, second)?
+        put_list(mut column.lists, b, first)?
+    }
+}
+
+priv fn Narrow.swap(mut numbers: Narrow, a: u64, b: u64, slots: u64) {
+    let (first, second) = (numbers.get(a), numbers.get(b))
+    numbers.set(a, second, slots)
+    numbers.set(b, first, slots)
+}
+
+priv fn Flags.swap(mut flags: Flags, a: u64, b: u64) {
+    let (first, second) = (flags.get(a), flags.get(b))
+    flags.put(a, second)
+    flags.put(b, first)
+}

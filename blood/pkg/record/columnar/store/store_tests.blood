@@ -1,0 +1,250 @@
+namespace record.columnar.store
+
+priv const KINDS: [record.rows.Kind; 5] = [.I32, .OptionalU64, .Bytes, .U32List, .Bool]
+
+priv fn shape(name: str, is_log: bool, keeps_last: bool) -> TableShape {
+    TableShape { name: name.clone(), columns: ["one", "two", "three", "four", "five"], kinds: KINDS.to_vec(), is_log, keeps_last, freezes: true }
+}
+
+/// Cells that follow from two numbers.
+priv fn cells_of(row: u64, turn: u64, list: [u8]) -> Vec<record.columnar.table.Value> from { list } {
+    let cells: Vec<record.columnar.table.Value> = []
+    cells.push(.Number((row * 9).to_i64() - (turn * 40).to_i64()))
+    cells.push(if (row + turn) % 3 == 0 { .Missing } else { .Number((row << 33).to_i64()) })
+    cells.push(.Text(((row + turn) % 2).to_u32()))
+    cells.push(.List(list[..(row + turn) % 5 * 4]))
+    cells.push(if turn % 4 == 3 { .Unrecorded } else { .Number((row % 2).to_i64()) })
+    cells
+}
+
+priv const ITEMS: [u8; 20] = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0]
+
+test "given keys are the ones a plain list holds, also packed and saved" {
+    provide { codec.zstd.Library } {
+        let given = GivenKeys.new()
+        let plain: std.BTreeSet<u64> = std.BTreeSet.new()
+        let random = std.rand.seeded(5)
+        for i in 0..30_000u64 {
+            let key = if i % 3 == 0 { random.below(60_000) } else { 100_000 + i * 2 - i % 7 }
+            given.add(uint.U128.from_u64(key))
+            let _ = plain.insert(key)
+        }
+        let kept = std.bytes.Bytes.new()
+        given.put(mut kept)
+        let at: u64 = 0
+        let again = GivenKeys.take(kept, mut at)?
+        assert at == kept.len()
+        assert again.runs() == given.runs()
+        let count: u64 = 0
+        for run in given.runs() { count += run.last.low_u64() - run.first.low_u64() + 1 }
+        assert count == plain.len()
+        for _ in 0..3_000 {
+            let key = random.below(200_000)
+            assert given.holds(uint.U128.from_u64(key)) == plain.contains(key)
+            assert again.holds(uint.U128.from_u64(key)) == plain.contains(key)
+        }
+        let held = GivenKeys.new()
+        for run in given.runs() { held.hold(run) }
+        assert held.runs() == given.runs() && !held.is_empty() && GivenKeys.new().is_empty()
+        // Without the runs this would take 16 bytes a key.
+        assert given.bytes() < 300_000
+        let refused = try GivenKeys.take(kept.view_of()[..kept.len() - 1], mut 0u64)
+        assert refused is .Err(_)
+    }
+}
+
+test "listed rows are the ones a plain list holds" {
+    let listed = Listed.none()
+    let plain: Vec<bool> = []
+    let random = std.rand.seeded(9)
+    for turn in 0..400u64 {
+        for _ in 0..random.below(90) {
+            listed.append(plain.len())
+            plain.push(true)
+        }
+        let from = random.below(plain.len() + 1)
+        let end = std.num.min(from + random.below(if turn % 5 == 0 { 2_000 } else { 9 }), plain.len())
+        let all = true
+        for row in from..end { if !plain[row] { all = false } }
+        assert listed.has_all(from, end) == all
+        listed.clear(from, end)
+        for row in from..end { plain[row] = false }
+        let count: u64 = 0
+        let row = listed.next(0)
+        while row != NONE {
+            assert plain[row] && listed.get(row)
+            count += 1
+            row = listed.next(row + 1)
+        }
+        let held: u64 = 0
+        for there in plain { if there { held += 1 } }
+        assert count == held && listed.count() == held && listed.is_empty() == (held == 0)
+    }
+}
+
+test "a writer's rows land in the order of their keys, and rows that go go last" {
+    provide { codec.zstd.Library } {
+        let shapes = [shape("a", false, false)]
+        let store = Store.new(shapes)
+        store.begin_run(10)
+        store.begin_hour(10, [b"x", b"y"])?
+        let lent = store.lend(0)?
+        for row in [7u64, 3, 9, 1] { assert lent.set(uint.U128.from_u64(row), cells_of(row, 0, ITEMS))? }
+        assert !lent.set(uint.U128.from_u64(3), cells_of(3, 1, ITEMS))?
+        store.take_back(mut lent)
+        store.land(lent)?
+        store.end_hour()?
+        let keys = [store.rows(0).key(slot).low_u64() for slot in 0u64..4]
+        assert keys == [1u64, 3, 7, 9]
+        store.keep_previous(0)
+        store.begin_hour(11, [])?
+        let lent = store.lend(0)?
+        let _ = lent.set(uint.U128.from_u64(9), cells_of(9, 1, ITEMS))?
+        let _ = lent.set(uint.U128.from_u64(2), cells_of(2, 1, ITEMS))?
+        lent.delete(uint.U128.from_u64(3))
+        lent.delete(uint.U128.from_u64(9))
+        // Until it lands the writer sees new rows, but changed ones as they were.
+        assert lent.kinds() == KINDS.to_vec() && lent.rows().rows() == 5 && lent.rows().value(3, 0) is .Number(81)
+        assert store.rows(0).rows() == 0
+        store.take_back(mut lent)
+        store.land(lent)?
+        store.end_hour()?
+        let changes = store.tables[0].changes.clone()
+        assert changes.inserted == [4u32]
+        assert changes.deleted == [Gone { slot: 1, key: uint.U128.from_u64(3) }]
+        assert changes.columns == [0u32, 1, 2, 3] && changes.has_written() && !Changes.none().has_written()
+        assert changes.written(0) == [3u32]
+        assert changes.previous_value(0) is .Number(81)
+        assert changes.dropped_value(0, 0, 5) is .Number(27)
+        store.begin_hour(12, [])?
+        let lent = store.lend(0)?
+        let _ = lent.set(uint.U128.from_u64(50), cells_of(50, 1, ITEMS))?
+        lent.undo()?
+        store.take_back(mut lent)
+        store.land(lent)?
+        assert store.rows(0).rows() == 4 && store.present.is_empty()
+    }
+}
+
+/// 3,000 rows in slots of another order than their keys.
+priv fn filled() -> Store needs { codec.zstd.Library } fails { record.Invalid } {
+    let shapes = [shape("a", false, false)]
+    let store = Store.new(shapes)
+    store.begin_run(0)
+    store.begin_hour(0, [b"x", b"y"])?
+    store.open(0)
+    for row in 0..3_000u64 {
+        let slot = (row * 7 % 3_000).to_u32()
+        store.insert_at(0, slot, uint.U128.from_u64(row))?
+        let cells = cells_of(row, row % 4, ITEMS)
+        for column in 0u64..5 { store.write(0, slot, column, cells[column])? }
+    }
+    store.end_hour()?
+    store
+}
+
+test "a table that few hours use is packed, holds the same afterwards and takes less room" {
+    provide { codec.zstd.Library } {
+        let (store, whole) = (filled()?, filled()?)
+        whole.tables[0].rows.fit()
+        store.tidy()
+        assert store.tables[0].rows.is_frozen()
+        assert store.tables[0].rows.bytes() * 2 < whole.tables[0].rows.bytes() && store.bytes() * 2 < whole.bytes()
+        store.thaw(0)
+        for slot in 0..3_000u64 {
+            assert store.rows(0).key(slot) == whole.rows(0).key(slot)
+            for column in 0u64..5 { assert record.columnar.table.Value.same(store.rows(0).value(slot, column), whole.rows(0).value(slot, column)) }
+        }
+    }
+}
+
+test "the cells of a new row that nobody writes count as unrecorded" {
+    provide { codec.zstd.Library } {
+        let shapes = [shape("a", false, false)]
+        let store = Store.new(shapes)
+        store.begin_run(0)
+        for hour in 0i32..2 {
+            store.begin_hour(hour, [])?
+            store.open(0)
+            let slot = store.insert(0, uint.U128.from_u64(hour.to_u64() + 5))?
+            store.write(0, slot, 0, .Number(4))?
+            store.write(0, slot, 4, .Unrecorded)?
+            store.end_hour()?
+            assert store.rows(0).value(slot.to_u64(), 1) is .Unrecorded
+            assert store.tables[0].unwritten == (hour.to_u64() + 1) * 3
+        }
+    }
+}
+
+/// The journal of a table with one writer, an hour at a time.
+priv struct Journal { writer: record.columnar.writer.TableWriter, texts: record.columnar.texts.Texts, hour: i32 }
+
+priv fn Journal.next(mut journal: Journal, mut intake: Intake, mut store: Store, rows: [u64], turn: u64) needs { codec.zstd.Library } fails { record.Invalid } {
+    let batch = record.columnar.writer.Batch.new(KINDS, false)
+    for row in rows {
+        let cells = record.rows.Cells.new()
+        cells.push_number(row.to_i64())
+        cells.push_optional(.None)
+        cells.push_bytes(b"text")
+        cells.push_bytes(ITEMS[..8])
+        cells.push_number((turn % 2).to_i64())
+        batch.push(uint.U128.from_u64(row), cells)?
+    }
+    let known = journal.texts.len()
+    let prepared = journal.writer.prepare(mut journal.texts, .Complete, batch)?
+    let appends = [journal.texts.at(id) for id in known..journal.texts.len()]
+    let manifest = record.columnar.section.Manifest {
+        branch: 0, hour: journal.hour, flags: 0, total_ns: 0, pool_bytes: 0, dropped_frames: 0, appends, statuses: [.Complete], read: [1], samples: [], sections: []
+    }
+    if prepared.section is .Some(bytes) { manifest.sections.push(record.columnar.section.Section { table: 0, bytes: bytes.len(), columns: prepared.columns.clone(), ops: prepared.ops }) }
+    intake.begin_hour(mut store, manifest)?
+    if prepared.section is .Some(bytes) { intake.take(mut store, manifest.sections[0], bytes)? }
+    intake.finish_sections(mut store)?
+    store.end_hour()?
+    journal.writer.commit(.Some(prepared), .Complete, true, .AsRead, journal.hour)?
+    journal.hour += 1
+}
+
+test "a log takes new rows and forgets old ones, and a changed row makes it unavailable, also after a restart" {
+    provide { codec.zstd.Library } {
+        let shapes = [shape("Log", true, false)]
+        let store = Store.new(shapes)
+        store.begin_run(0)
+        let intake = Intake.new(1, [])
+        let journal = Journal { writer: record.columnar.writer.TableWriter.new(KINDS), texts: record.columnar.texts.Texts.new(), hour: 0 }
+        journal.next(mut intake, mut store, [1u64, 2, 3], 0)?
+        assert store.rows(0).rows() == 3 && store.tables[0].count == 3
+        journal.next(mut intake, mut store, [3u64, 4], 0)?
+        assert store.rows(0).rows() == 1 && store.tables[0].appended_from() == 3
+        assert store.tables[0].changes.forgotten == [RowRun { first: 0, end: 2 }]
+        assert store.tables[0].listed.next(0) == 2
+        let state = std.bytes.Bytes.new()
+        intake.save(mut state)
+        let again = Intake.new(1, [])
+        again.load(state)?
+        let same = std.bytes.Bytes.new()
+        again.save(mut same)
+        assert same.view_of() == state.view_of()
+        // Row 1 was given in the first hour.
+        journal.next(mut again, mut store, [1u64, 3, 4], 0)?
+        let .Unavailable { reason } = store.tables[0].status else { assert false }
+        assert store.strings.get(reason) is .Some(why) && why == b"a log row changed after it was written: Log key 0x1 given again"
+        journal.next(mut again, mut store, [1u64, 3, 4, 9], 0)?
+        assert store.tables[0].status == .Unavailable { reason }
+        assert store.tables[0].count == 4 && intake.given_bytes() > 0
+    }
+}
+
+test "a log row whose cell changes is named with its key and column" {
+    provide { codec.zstd.Library } {
+        let shapes = [shape("Log", true, false)]
+        let store = Store.new(shapes)
+        store.begin_run(0)
+        let intake = Intake.new(1, [])
+        let journal = Journal { writer: record.columnar.writer.TableWriter.new(KINDS), texts: record.columnar.texts.Texts.new(), hour: 0 }
+        journal.next(mut intake, mut store, [18u64], 0)?
+        journal.next(mut intake, mut store, [18u64], 1)?
+        let .Unavailable { reason } = store.tables[0].status else { assert false }
+        assert store.strings.get(reason) is .Some(why) && why == b"a log row changed after it was written: Log key 0x12 column five"
+    }
+}

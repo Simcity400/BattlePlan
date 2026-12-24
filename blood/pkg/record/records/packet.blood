@@ -1,0 +1,147 @@
+/// A packet of commands: a batch, packed, with the branch and the ticks it belongs to.
+namespace record.records
+
+const LARGEST: u64 = 1_073_741_824
+/// Shorter batches stay unpacked.
+const PACK_FROM: u64 = 1_024
+const PACKING: codec.zstd.Effort = codec.zstd.Effort { level: 3, window_log: 0, long_distance: false, tells_length: true }
+
+@derive(Copy, Eq)
+pub struct PacketHead {
+    pub branch: u64
+    /// Which capture and which world of the game the commands come from. Neither is 0.
+    pub capture: u64
+    pub world: u64
+    pub ordinal: u64
+    pub from_qpc: u64
+    pub to_qpc: u64
+    /// How many commands could not be kept.
+    pub lost: u64
+}
+
+/// How the branch began, for a packet that comes before any frame of it.
+@derive(Eq)
+pub struct Phase { pub start: BranchStart, pub campaign: [u8; 36], pub qpc: u64, pub hour: i32, pub load_signal: i64 }
+
+@derive(Eq)
+pub struct Packet { pub head: PacketHead, pub phase: Option<Phase>, raw_length: u32, packed: bool, layout: Layout, data: Vec<u8> }
+
+/// The game's mark of the last load. 0 stands for none.
+pub fn load_marker(raw: i64) -> Option<i64> { if raw == 0 { .None } else { .Some(raw) } }
+
+pub fn Phase.check(phase: Phase) fails { record.Invalid } {
+    phase.start.check()?
+    if phase.qpc == 0 || phase.hour < phase.start.first_hour || !record.witness.is_campaign_uuid(phase.campaign) { fail record.Invalid { why: "invalid command phase identity" } }
+}
+
+pub fn Packet.layout(packet: Packet) -> Layout { packet.layout }
+
+/// The memory that the packed commands take.
+pub fn Packet.bytes(packet: Packet) -> u64 { packet.data.cap() }
+
+pub fn Packet.pack(head: PacketHead, batch: Batch) -> Packet needs { codec.zstd.Library } fails { record.Invalid } {
+    if head.from_qpc > head.to_qpc || head.world == 0 || head.capture == 0 { fail record.Invalid { why: "invalid command packet interval" } }
+    let raw = std.bytes.Bytes.new()
+    batch.put(head.from_qpc, head.to_qpc, .Clock, mut raw)?
+    Packet.stored(head, .None, .Clock, raw)?
+}
+
+fn Packet.stored(head: PacketHead, phase: Option<Phase>, layout: Layout, raw: [u8]) -> Packet needs { codec.zstd.Library } fails { record.Invalid } {
+    if raw.len() > LARGEST { fail record.Invalid { why: "command packet exceeds record bound" } }
+    let packed: Vec<u8> = []
+    if raw.len() > PACK_FROM {
+        let packer = codec.zstd.Packer.open(PACKING) catch { codec.zstd.Refused { why } => fail record.Invalid { why } }
+        defer packer.close()
+        packer.pack(raw, mut packed) catch { codec.zstd.Refused { why } => fail record.Invalid { why } }
+    }
+    let shorter = raw.len() > PACK_FROM && packed.len() < raw.len()
+    Packet { head, phase: phase.clone(), raw_length: raw.len().to_u32(), packed: shorter, layout, data: if shorter { packed.view_of().to_vec() } else { raw.to_vec() } }
+}
+
+priv fn Packet.raw(packet: Packet, mut unpacker: codec.zstd.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid } {
+    let length = packet.raw_length.to_u64()
+    if !packet.packed {
+        if packet.data.len() != length { fail record.Invalid { why: "command packet length mismatch" } }
+        return packet.data.clone()
+    }
+    if length > LARGEST { fail record.Invalid { why: "command packet exceeds record bound" } }
+    let raw = Vec.zeroed_u8(length)
+    let room = raw.slice_mut(0, length)
+    let written = unpacker.unpack(packet.data, mut room) catch { codec.zstd.Refused { why } => fail record.Invalid { why } }
+    if written != length { fail record.Invalid { why: "command packet length mismatch" } }
+    raw
+}
+
+/// The commands. One unpacker serves packet after packet.
+pub fn Packet.unpack(packet: Packet, mut unpacker: codec.zstd.Unpacker) -> Batch needs { codec.zstd.Library } fails { record.Invalid } {
+    Batch.take(packet.raw(mut unpacker)?, packet.head.from_qpc, packet.head.to_qpc, packet.layout)?
+}
+
+/// A packet of the earlier layout as it is written today: without the names of the players' platform.
+priv fn Packet.renewed(packet: Packet) -> Packet needs { codec.zstd.Library } fails { record.Invalid } {
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    let raw = packet.raw(mut unpacker)?
+    let batch = Batch.take(raw, packet.head.from_qpc, packet.head.to_qpc, packet.layout)?
+    let again = std.bytes.Bytes.new()
+    batch.put(packet.head.from_qpc, packet.head.to_qpc, packet.layout, mut again)?
+    if again.view_of() == raw.view_of() { packet.clone() } else { Packet.stored(packet.head, packet.phase, packet.layout, again)? }
+}
+
+fn Packet.put(packet: Packet, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
+    if packet.layout == .Earlier { packet.renewed()?.put_as_is(mut out)? } else { packet.put_as_is(mut out)? }
+}
+
+priv fn Packet.put_as_is(packet: Packet, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let head = packet.head
+    for value in [head.branch, head.capture, head.world, head.ordinal, head.from_qpc, head.to_qpc - head.from_qpc, head.lost] { record.codec.push_varint_u64(mut out, value) }
+    put_flag(mut out, packet.phase.is_some())
+    if packet.phase is .Some(phase) {
+        phase.check()?
+        if phase.start.id != head.branch { fail record.Invalid { why: "command phase differs from packet" } }
+        phase.start.put(mut out)?
+        out.push_bytes(phase.campaign)
+        out.push_u64_le(phase.qpc)
+        put_i32(mut out, phase.hour)
+        out.push_u64_le(phase.load_signal.to_u64())
+    }
+    put_flag(mut out, packet.packed)
+    record.codec.push_varint_u64(mut out, packet.raw_length.to_u64())
+    record.codec.push_varint_u64(mut out, packet.data.len())
+    out.push_bytes(packet.data)
+}
+
+priv fn take_phase(bytes: [u8], mut at: u64) -> Option<Phase> fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => return .None
+        1 => ()
+        _ => fail record.Invalid { why: "invalid command phase option" }
+    }
+    let start = BranchStart.take(bytes, mut at)?
+    let field = record.codec.take(bytes, mut at, 36)?
+    let campaign = [0u8; 36]
+    for i in 0u64..36 { campaign[i] = field[i] }
+    let qpc = take_u64(bytes, mut at)?
+    let hour = take_i32(bytes, mut at)?
+    let phase = Phase { start, campaign, qpc, hour, load_signal: take_u64(bytes, mut at)?.to_i64() }
+    phase.check()?
+    .Some(phase)
+}
+
+fn Packet.take(bytes: [u8], mut at: u64, layout: Layout) -> Packet fails { record.Invalid } {
+    let numbers = [0u64; 7]
+    for i in 0u64..7 {
+        numbers[i] = narrow_u64(record.codec.take_varint(bytes, mut at)?)?
+        if i == 5 && numbers[5] > std.u64.MAX - numbers[4] { fail record.Invalid { why: "command packet interval overflow" } }
+    }
+    let head = PacketHead { branch: numbers[0], capture: numbers[1], world: numbers[2], ordinal: numbers[3], from_qpc: numbers[4], to_qpc: numbers[4] + numbers[5], lost: numbers[6] }
+    let phase = take_phase(bytes, mut at)?
+    let packed = take_flag(bytes, mut at)?
+    let raw_length = narrow_u32(record.codec.take_varint(bytes, mut at)?)?
+    let length = narrow_u64(record.codec.take_varint(bytes, mut at)?)?
+    if length > LARGEST { fail record.Invalid { why: "command packet exceeds record bound" } }
+    let data = record.codec.take(bytes, mut at, length)?.to_vec()
+    let good = head.world != 0 && head.capture != 0 && raw_length.to_u64() <= LARGEST && (packed || length == raw_length.to_u64())
+    if !good || phase is .Some(phase) && phase.start.id != head.branch { fail record.Invalid { why: "invalid command packet header" } }
+    Packet { head, phase, raw_length, packed, layout, data }
+}

@@ -1,0 +1,7 @@
+/// Compares the journal, the recorder's store and its records with those the Rust app writes.
+Package {
+    name: "parity_r5"
+    entry: "parity_r5.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

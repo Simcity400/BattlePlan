@@ -1,0 +1,70 @@
+/// Numbers in Inter's digits of equal width. They change with every hour, so they are put together from a table instead of shaped.
+namespace glyph
+
+/// A digit or sign at one size and weight. The advance counts in ems.
+@derive(Copy) pub struct Numeral { id: GlyphId, advance: f32 }
+/// `.None` until asked for, then `.Some(.None)` for a character that has no one glyph of its own.
+pub struct Numerals { ascii: Vec<Option<Option<Numeral>>>, others: Vec<(u32, Option<Numeral>)> }
+@derive(Copy, Eq, Hash) pub struct NumeralKey { size: u32, weight: u16 }
+
+@derive(Copy, Eq, Hash) pub struct DigitKey { character: u32, weight: u16 }
+@derive(Copy) pub struct EqualDigit { glyph: u32, advance: f32 }
+
+/// Digits and the signs that stand between them.
+priv fn is_numeral(c: u32) -> bool { (c >= '0' && c <= '9') || c == ',' || c == '.' || c == '%' || c == ' ' || c == '/' || c == 'k' || c == 'M' || c == 'B' || c == 'K' || c == 0x2265 }
+
+/// The glyph of a character in its form of equal width, when Inter's first part has it and one glyph draws it.
+priv fn State.digit(mut state: State, c: u32, weight: u16) -> Option<EqualDigit> needs { glyph.shape.HarfBuzz } {
+    let key = DigitKey { character: c, weight }
+    if state.digits.get_cloned(key) is .Some(known) { return known }
+    let found: Option<EqualDigit> = .None
+    if state.faces.covers(0, [c]) {
+        let one = std.bytes.Bytes.new()
+        glyph.shape.push_char(mut one, c)
+        let shaper = state.faces.shaper(0, weight)
+        let shaped = shaper.shape(std.text.from_utf8_lossy(one), 0, one.len(), glyph.shape.Ask { flags: 0, right_to_left: false, script: .None, equal_digits: true })
+        if shaped.infos.len() == 1 { found = .Some(EqualDigit { glyph: shaped.infos[0].glyph, advance: shaped.positions[0].advance.to_f32() / state.faces.faces[0].upem }) }
+    }
+    let _ = state.digits.insert(key, found)
+    found
+}
+
+priv fn State.numeral(mut state: State, c: u32, style: TypeStyle) -> Option<Numeral> needs { glyph.shape.HarfBuzz } {
+    let key = NumeralKey { size: style.size.to_bits(), weight: style.weight }
+    if state.numerals.get_view(key) is .Some(table) {
+        if c < 128 { if table.ascii[c.to_u64()] is .Some(known) { return known } }
+        else { for other in table.others { if other.0 == c { return other.1 } } }
+    } else { let _ = state.numerals.insert(key, Numerals { ascii: [Option<Option<Numeral>>.None for _ in 0..128], others: [] }) }
+    let found: Option<Numeral> = .None
+    if state.digit(c, style.weight) is .Some(digit) {
+        let id = state.number(GlyphKey { face: 0, glyph: digit.glyph, size: sixty_fourths(style.size), weight: style.weight })
+        found = .Some(Numeral { id, advance: digit.advance })
+    }
+    let _ = state.numerals.modify(key) { mut table => if c < 128 { table.ascii[c.to_u64()] = .Some(found) } else { table.others.push((c, found)) } }
+    found
+}
+
+/// The width of a number, `.None` for a text that is more than that.
+pub fn State.numeral_width(mut state: State, words: str, style: TypeStyle) -> Option<f32> needs { glyph.shape.HarfBuzz } {
+    if !style.tabular || style.tracking != 0.0 { return .None }
+    for c in words.chars() { if !is_numeral(c) { return .None } }
+    let pen: f32 = 0.0
+    for c in words.chars() {
+        let .Some(one) = state.numeral(c, style) else { return .None }
+        pen += one.advance * style.size
+    }
+    .Some(pen)
+}
+pub fn State.compose(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>) -> Option<ShapedText> needs { glyph.shape.HarfBuzz } {
+    let .Some(width) = state.numeral_width(words, style) else { return .None }
+    if max_width is .Some(most) { if width > most + 0.01 { return .None } }
+    let glyphs: Vec<PlacedGlyph> = Vec.with_capacity(words.len())
+    let pen: f32 = 0.0
+    for c in words.chars() {
+        let .Some(one) = state.numeral(c, style) else { return .None }
+        glyphs.push(PlacedGlyph { id: one.id, x: pen.round().to_i32(), y: 0 })
+        pen += one.advance * style.size
+    }
+    let (ascent, descent, upem) = (state.faces.faces[0].ascent, state.faces.faces[0].descent, state.faces.faces[0].upem)
+    .Some(ShapedText { glyphs, width: pen, ascent: ascent * style.size / upem, descent: descent * style.size / upem, truncated: false })
+}

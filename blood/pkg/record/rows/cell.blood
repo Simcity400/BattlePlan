@@ -171,18 +171,22 @@ impl Cell for Vec<u64> {
 pub trait Stepped {
     fn units(x: Self, step: Step) -> Self from {}
     fn value(units: Self, step: Step) -> Self from {} fails { record.Invalid }
+    fn round(x: Self, step: Step) -> Self from {}
 }
 impl Stepped for i64 {
     fn units(x: i64, step: Step) -> i64 { step.units(x) }
     fn value(units: i64, step: Step) -> i64 fails { record.Invalid } { step.value(units)? }
+    fn round(x: i64, step: Step) -> i64 { step.round(x) }
 }
 impl Stepped for Option<i64> {
     fn units(x: Option<i64>, step: Step) -> Option<i64> { if x is .Some(value) { .Some(step.units(value)) } else { .None } }
     fn value(units: Option<i64>, step: Step) -> Option<i64> fails { record.Invalid } { if units is .Some(value) { .Some(step.value(value)?) } else { .None } }
+    fn round(x: Option<i64>, step: Step) -> Option<i64> { if x is .Some(value) { .Some(step.round(value)) } else { .None } }
 }
 impl Stepped for [i64; 2] {
     fn units(x: [i64; 2], step: Step) -> [i64; 2] { [step.units(x[0]), step.units(x[1])] }
     fn value(units: [i64; 2], step: Step) -> [i64; 2] fails { record.Invalid } { [step.value(units[0])?, step.value(units[1])?] }
+    fn round(x: [i64; 2], step: Step) -> [i64; 2] { [step.round(x[0]), step.round(x[1])] }
 }
 
 /// A column with `nested` keeps a value of any shape as bytes.

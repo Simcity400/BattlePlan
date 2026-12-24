@@ -4,6 +4,8 @@ namespace record.rows
 
 pub fn put_array<T: Value>(x: [T], mut out: std.bytes.Bytes) fails { record.Invalid } { for item in x { Value.put(item, mut out)? } }
 
+pub fn round_items<T: Value>(mut x: [T]) { for item in mut x { Value.round(mut item) } }
+
 pub fn all_zero<T: Value>(x: [T]) -> bool {
     if !Value.has_zero<T>() { return false }
     for item in x { if !Value.is_zero(item) { return false } }
@@ -26,6 +28,7 @@ impl<T: Value> Value for [T; 0] {
     }
     fn least() -> u64 { Value.least<T>() * 0 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 0]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -40,6 +43,7 @@ impl<T: Value> Value for [T; 1] {
     }
     fn least() -> u64 { Value.least<T>() * 1 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 1]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -54,6 +58,7 @@ impl<T: Value> Value for [T; 2] {
     }
     fn least() -> u64 { Value.least<T>() * 2 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 2]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -68,6 +73,7 @@ impl<T: Value> Value for [T; 3] {
     }
     fn least() -> u64 { Value.least<T>() * 3 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 3]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -82,6 +88,7 @@ impl<T: Value> Value for [T; 4] {
     }
     fn least() -> u64 { Value.least<T>() * 4 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 4]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -96,6 +103,7 @@ impl<T: Value> Value for [T; 5] {
     }
     fn least() -> u64 { Value.least<T>() * 5 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 5]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -110,6 +118,7 @@ impl<T: Value> Value for [T; 6] {
     }
     fn least() -> u64 { Value.least<T>() * 6 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 6]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -124,6 +133,7 @@ impl<T: Value> Value for [T; 7] {
     }
     fn least() -> u64 { Value.least<T>() * 7 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 7]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -138,6 +148,7 @@ impl<T: Value> Value for [T; 8] {
     }
     fn least() -> u64 { Value.least<T>() * 8 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 8]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -152,6 +163,7 @@ impl<T: Value> Value for [T; 9] {
     }
     fn least() -> u64 { Value.least<T>() * 9 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 9]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -166,6 +178,7 @@ impl<T: Value> Value for [T; 10] {
     }
     fn least() -> u64 { Value.least<T>() * 10 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 10]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -180,6 +193,7 @@ impl<T: Value> Value for [T; 11] {
     }
     fn least() -> u64 { Value.least<T>() * 11 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 11]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -194,6 +208,7 @@ impl<T: Value> Value for [T; 12] {
     }
     fn least() -> u64 { Value.least<T>() * 12 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 12]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -208,6 +223,7 @@ impl<T: Value> Value for [T; 14] {
     }
     fn least() -> u64 { Value.least<T>() * 14 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 14]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -222,6 +238,7 @@ impl<T: Value> Value for [T; 15] {
     }
     fn least() -> u64 { Value.least<T>() * 15 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 15]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -236,6 +253,7 @@ impl<T: Value> Value for [T; 16] {
     }
     fn least() -> u64 { Value.least<T>() * 16 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 16]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -250,6 +268,7 @@ impl<T: Value> Value for [T; 17] {
     }
     fn least() -> u64 { Value.least<T>() * 17 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 17]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -264,6 +283,7 @@ impl<T: Value> Value for [T; 18] {
     }
     fn least() -> u64 { Value.least<T>() * 18 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 18]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -278,6 +298,7 @@ impl<T: Value> Value for [T; 19] {
     }
     fn least() -> u64 { Value.least<T>() * 19 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 19]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -292,6 +313,7 @@ impl<T: Value> Value for [T; 22] {
     }
     fn least() -> u64 { Value.least<T>() * 22 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 22]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -306,6 +328,7 @@ impl<T: Value> Value for [T; 23] {
     }
     fn least() -> u64 { Value.least<T>() * 23 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 23]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -320,6 +343,7 @@ impl<T: Value> Value for [T; 24] {
     }
     fn least() -> u64 { Value.least<T>() * 24 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 24]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -334,6 +358,7 @@ impl<T: Value> Value for [T; 27] {
     }
     fn least() -> u64 { Value.least<T>() * 27 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 27]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -348,6 +373,7 @@ impl<T: Value> Value for [T; 36] {
     }
     fn least() -> u64 { Value.least<T>() * 36 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 36]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -362,6 +388,7 @@ impl<T: Value> Value for [T; 52] {
     }
     fn least() -> u64 { Value.least<T>() * 52 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 52]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }
 
@@ -376,5 +403,6 @@ impl<T: Value> Value for [T; 80] {
     }
     fn least() -> u64 { Value.least<T>() * 80 }
     fn has_steps() -> bool { Value.has_steps<T>() }
+    fn round(mut x: [T; 80]) { round_items(mut x) }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }

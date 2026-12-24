@@ -20,3 +20,29 @@ test "spotting lanes that lie in another table are no empty lanes" {
     let read: Result<SpottingLanes, record.Invalid> = try record.rows.Value.take([2], mut at)
     assert read.is_err()
 }
+
+test "a mission's modifiers are refused where an older recording lacks them" {
+    let country: NavalMissionCountryRow = record.rows.Row.blank(uint.U128.ZERO)
+    let commander: NavalMissionCommanderRow = record.rows.Row.blank(uint.U128.ZERO)
+    country.detection = .Value(.Some(4))
+    assert country.value(game.values.modifier_keys.NAVAL_DETECTION)? == .Some(4) && commander.value(game.values.modifier_keys.NAVAL_DETECTION)? == .None
+    country.detection = .NotRecorded
+    country.speed = .NotRecorded
+    country.spotting = .NotRecorded
+    country.night_spotting = .NotRecorded
+    country.visibility = .NotRecorded
+    commander.detection = .NotRecorded
+    commander.speed = .NotRecorded
+    commander.spotting = .NotRecorded
+    commander.night_spotting = .NotRecorded
+    commander.visibility = .NotRecorded
+    let keys: [u32; 5] = [
+        game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.SPOTTING_CHANCE
+        game.values.modifier_keys.NIGHT_SPOTTING_CHANCE, game.values.modifier_keys.NAVY_VISIBILITY
+    ]
+    let names: [str; 5] = ["detection", "speed", "spotting", "night_spotting", "visibility"]
+    for at in 0u64..5 {
+        assert (try country.value(keys[at])) is .Err(refused) && refused.why == "naval mission ${names[at]} not recorded"
+        assert (try commander.value(keys[at])) is .Err(other) && other.why == "naval mission ${names[at]} not recorded"
+    }
+}

@@ -1,0 +1,45 @@
+/// The small pure functions of `draw.marks` that no sheet reaches.
+namespace parity_d1
+
+pub fn geometry_answers(cases: str, mut out: str) needs { sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let looks = [draw.style.Tokens.resolved(design, design.built[0], draw.style.Scale.ONE), draw.style.Tokens.resolved(design, design.built[1], draw.style.Scale.ONE)]
+    let case: u64 = 0
+    for line in cases.lines() {
+        let words = line.split("\t")
+        let w = Words.of(words[0])
+        let _ = w.word()
+        let v = [w.f() for _ in 0..12]
+        let (a, b) = (draw.marks.Rect.of(v[0], v[1], v[2], v[3]), draw.marks.Rect.of(v[4], v[5], v[6], v[7]))
+        let p = draw.marks.Point { x: v[8], y: v[9] }
+        let c = w.color()
+        let d = w.color()
+        let answer = "${rect_text(a.centred(v[8], v[9]))} ${rect_text(plus(a.rounded()))} ${rect_text(a.union(b))} ${rect_text(a.moved(v[8], v[9]))} ${rect_text(a.inset(v[8]))} "
+        answer.push("${a.is_empty()} ${a.intersects(b)} ${a.contains(p)} ${bits(a.centre().x)} ${bits(a.centre().y)} ")
+        let t = draw.marks.Transform.projecting((v[0], v[1]), (v[2], v[3]), (v[4], v[5]), (v[6], v[7]))
+        let q = t.point(p)
+        answer.push("${bits(t.translate.x)} ${bits(t.translate.y)} ${bits(t.scale.x)} ${bits(t.scale.y)} ${bits(q.x)} ${bits(q.y)} ")
+        let wave = draw.marks.Wave.dimming(v[0], v[1], v[2]).phased(v[3])
+        answer.push("${bits(wave.low)} ${bits(wave.phase)} ${bits(wave.at(0.75, v[4]))} ")
+        let e = draw.marks.BandEdges { a0: v[0], a1: v[1], b0: v[2], b1: v[3] }
+        let f = e.toward(draw.marks.BandEdges { a0: v[4], a1: v[5], b0: v[6], b1: v[7] }, 0.3f32)
+        let at = e.at(v[8] / 300.0, v[9] / 300.0)
+        answer.push("${bits(f.a0)} ${bits(f.a1)} ${bits(f.b0)} ${bits(f.b1)} ${bits(at.0)} ${bits(at.1)} ${bits(e.span().0)} ${bits(e.span().1)} ")
+        let tint = c.tint_over(d)
+        answer.push("[\"${bits(tint[0])}\", \"${bits(tint[1])}\", \"${bits(tint[2])}\"] ")
+        for color in [draw.marks.Rgba.from_hex(c.bits & 0xff_ffff), c.with_alpha(v[8] / 300.0), draw.marks.Rgba.from_colour(looks[0].colour.get(.SurfaceCanvas))] { put_word(mut answer, color.bits); answer.push(" ") }
+        answer.push("${rect_text(a.with_x(v[8], v[9]))} ${rect_text(a.with_y(v[8], v[9]))} ")
+        let sheet = draw.marks.Sheet.new()
+        let _ = sheet.out.slot(draw.marks.Key { bits: 3 }, t)
+        if sheet.out.slot_transform(draw.marks.Key { bits: 3 }) is .Some(held) { answer.push("Some([\"${bits(held.translate.x)}\", \"${bits(held.translate.y)}\", \"${bits(held.scale.x)}\", \"${bits(held.scale.y)}\", \"${bits(held.opacity)}\"]) ") }
+        answer.push("${sheet.out.slot_transform(draw.marks.Key { bits: 4 }).is_none()} ")
+        sheet.out.glass_surface(draw.marks.Key { bits: 2 }, b, looks[case % 2].material(draw.style.GlassSurface.ALL[case % 4]), if case % 2 == 0 { .Live } else { .Backdrop })
+        sheet.settle(draw.marks.Fades.NONE)
+        let list = sheet.draw_list()
+        for i in 0..list.len() { if i > 0 { answer.push(" ") }; put_mark(mut answer, list[i].0) }
+        put_line(mut out, words, 1, answer)
+        case += 1
+    }
+}
+/// Without the sign of 0: which of 0 and -0 is the smaller is left open by Rust itself.
+priv fn plus(r: draw.marks.Rect) -> draw.marks.Rect { draw.marks.Rect.of(r.x0 + 0.0, r.y0 + 0.0, r.x1 + 0.0, r.y1 + 0.0) }

@@ -132,7 +132,8 @@ test "an hour goes on from the anchor and has to agree with the recorded witness
     let memo = Memo.holding()
     for hours in [1u64, 3, 2, 0] {
         let expected = after(content(), 1, anchored(), seeds[..hours])?
-        memo.states(1, HOUR - 1 + hours.to_i32(), rows(anchored(), HOUR - 1, seeds[..hours], expected.witness()), plan, .None)?
+        let states = memo.states(1, HOUR - 1 + hours.to_i32(), rows(anchored(), HOUR - 1, seeds[..hours], expected.witness()), plan, .None)?
+        assert states == expected.states
         assert memo.simulation() is .Some(simulation) && simulation == expected
     }
     // The pass of hour 0 is the shortest: the hours that were kept behind it are none of its.
@@ -144,6 +145,23 @@ test "an hour goes on from the anchor and has to agree with the recorded witness
     assert memo.held() == 0 && memo.held_bytes() == 0
 }
 
+test "an hour that is refused gives no temperatures, and the next one goes on" {
+    let plan: Result<Plan, str> = .Ok(Plan.new(content()))
+    let seeds: Vec<Option<u32>> = [.Some(0x9e37_79b9), .None]
+    let first = after(content(), 1, anchored(), seeds[..1])?
+    let second = after(content(), 1, anchored(), seeds)?
+    let memo = Memo.new()
+    assert memo.states(1, HOUR, rows(anchored(), HOUR - 1, seeds[..1], first.witness()), plan, .None)? == first.states
+    let unread = rows(anchored(), HOUR - 1, seeds, second.witness())
+    unread[0].temperature_pass = .Value(.None)
+    assert (try memo.states(1, HOUR + 1, unread, plan, .None)) is .Err(why) && why.why == "the collector did not read this hour's temperature pass whole"
+    let unproven = rows(anchored(), HOUR - 1, seeds, second.witness())
+    unproven[0].temperature_pass = .Value(.Some(record.tables.domains.weather.TemperaturePass { anchor: HOUR - 1, cursor: 1, anchor_seed: .None, hours: seeds.clone(), witness: .None }))
+    assert (try memo.states(1, HOUR + 1, unproven, plan, .None)) is .Err(other) && other.why.contains("carries no witness")
+    assert memo.simulation() is .Some(held) && held.hour == HOUR
+    assert memo.states(1, HOUR + 1, rows(anchored(), HOUR - 1, seeds, second.witness()), plan, .None)? == second.states
+}
+
 test "temperatures that were recorded every hour need nothing else" {
     let rows = rows([state(5, 0, 0, 0), state(-6, 0, 0, 0)], 0, [], 0)
     for i in 0u64..2 {
@@ -153,6 +171,6 @@ test "temperatures that were recorded every hour need nothing else" {
         rows[i].temperature_pass = .NotRecorded
     }
     let memo = Memo.new()
-    memo.states(1, 0, rows, .Err("no content"), .None)?
-    assert memo.simulation() is .Some(simulation) && [own.temperature for own in simulation.states] == [5, -6]
+    let states = memo.states(1, 0, rows, .Err("no content"), .None)?
+    assert [own.temperature for own in states] == [5, -6]
 }

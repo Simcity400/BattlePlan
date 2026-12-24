@@ -1,0 +1,69 @@
+/// What a theme sets besides its colours, and the themes the app comes with.
+namespace draw.style
+
+@derive(Copy, Eq, Hash)
+pub enum ThemeKind { BuiltIn, Palette, Signature }
+@derive(Copy, Eq, Hash)
+pub enum BackdropStyle { Ambient, Solid, Image, Clear }
+@derive(Copy, Eq, Hash)
+pub enum Pattern { None, Grid, Grain, Contours, Scanlines }
+@derive(Copy, Eq, Hash)
+pub enum PanelStyle { Glass, Flat, Outlined }
+pub fn PanelStyle.applied(style: PanelStyle, colours: ColourRoles) -> ColourRoles {
+    let out = colours
+    if style is .Glass { return out }
+    out.set(.GlassPanel, colours.get(.GlassPanelFlat))
+    out.set(.PanelRimTop, colours.get(.PanelRimTop).with_alpha(0.0))
+    if style is .Outlined {
+        out.set(.PanelRim, colours.get(.PanelOutline))
+        out.set(.GlassEdge, colours.get(.PanelOutline))
+    }
+    out
+}
+
+/// The radius of every role and the setting that scales them all.
+@derive(Copy, Eq)
+pub struct Corners { pub scale: f32, pub radii: Radii }
+@derive(Copy, Eq)
+pub struct CornersSetting { pub reference: f32, pub min: f32, pub max: f32, pub role_max: f32 }
+pub fn is_round(radius: f32) -> bool { radius > CORNERS_SETTING.role_max }
+pub fn Corners.within(corners: Corners) -> Corners {
+    let scale = if corners.scale.is_nan() { CORNERS_SETTING.reference } else { corners.scale.clamp(CORNERS_SETTING.min, CORNERS_SETTING.max) }
+    let radii = Radii.from_roles { role =>
+        let r = corners.radii.get(role)
+        if is_round(r) { ROUND } else if r.is_nan() { 0.0 } else { r.max(0.0) }
+    }
+    Corners { scale, radii }
+}
+pub fn Corners.drawn(corners: Corners, role: RadiusRole) -> f32 {
+    let r = corners.radii.get(role)
+    if is_round(r) { ROUND } else { r * corners.scale / CORNERS_SETTING.reference }
+}
+pub fn Corners.at(corners: Corners, scale: Scale) -> Radii { Radii.from_roles { role => scale.px(corners.drawn(role)) } }
+
+@derive(Copy, Eq)
+pub struct ThemeStyle { pub backdrop: BackdropStyle, pub pattern: Pattern, pub panels: PanelStyle, pub glass: f32, pub corners: Corners }
+@derive(Eq)
+pub struct ThemeFonts { pub titles: str, pub text: str, pub figures: str }
+/// One mode of a theme: its inputs, and the colours it sets itself.
+@derive(Eq)
+pub struct ThemeHalf { pub inputs: ThemeInputs, pub colours: Vec<(ColourRole, Colour)>, pub series: Vec<Srgb8> }
+@derive(Eq)
+pub struct BuiltInTheme { pub id: str, pub name: str, pub mood: str, pub kind: ThemeKind, pub halves: [ThemeHalf; 2], pub style: ThemeStyle, pub fonts: ThemeFonts }
+pub fn BuiltInTheme.half(theme: BuiltInTheme, mode: Mode) -> view ThemeHalf { theme.halves[mode.index()] }
+pub fn BuiltInTheme.overrides(theme: BuiltInTheme, mode: Mode) -> Overrides {
+    let half = theme.halves[mode.index()]
+    let series: Vec<(u64, Srgb8)> = []
+    for i in 0..half.series.len() { series.push((i, half.series[i])) }
+    Overrides { colours: half.colours.clone(), series: move series }
+}
+
+/// Colours a theme sets instead of those worked out. The last one given for a role counts.
+@derive(Eq)
+pub struct Overrides { pub colours: Vec<(ColourRole, Colour)>, pub series: Vec<(u64, Srgb8)> }
+pub fn Overrides.is_empty(overrides: Overrides) -> bool { overrides.colours.is_empty() && overrides.series.is_empty() }
+pub fn Overrides.colour(overrides: Overrides, role: ColourRole) -> Option<Colour> {
+    let found: Option<Colour> = .None
+    for item in overrides.colours { if item.0 == role { found = .Some(item.1) } }
+    found
+}
