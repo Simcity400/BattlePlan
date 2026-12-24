@@ -123,7 +123,7 @@ import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, Failed, Run, goal_ms, judge, median, operations, quantile, least_of, row_named, shown, tell, waits_of
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, operations, quantile, least_of, row_named, shown, tell, waits_of
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
@@ -336,6 +336,9 @@ def chain(options, begin):
     waits, more = waits_of(least), [longer for _, longer in least.values()]
     if waits:
         print(f"  A WAIT THAT NOBODY TOLD OF in {len(waits)} of the {len(least)} rounds of a start, {shown(max(waits))} at most, in the best of {len(starts)} starts")
+    often = [one["untold"] for one in counted if one["untold"] >= UNTOLD_US * 1000]
+    if often:
+        print(f"  in {len(often)} of all {len(counted)} rounds the thread waits without saying so, {shown(median(often))} at the median of those")
     print(f"  the waits it told of took {shown(median(more))} longer than what they were for, {shown(max(more))} at most, in the best of {len(starts)} starts")
     late = sum(bool(one["behind"]) for one in (*counted, *plain))
     if late:
