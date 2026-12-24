@@ -1,0 +1,278 @@
+/// The load: which parts the first picture needs, and in which order they are read.
+namespace map.world
+
+/// What reading the still map needs of the outside world.
+pub bundle Loading = { content.Reading, sys.maths.C, lua.Native, shade.Loader, shade.Com, wgpu.Calls, wgpu.Memory, sys.process.Native }
+
+/// What a part is read from.
+@derive(Copy)
+pub struct LoadGiven {
+    pub basis: view Basis
+    /// Lends the card to make things on. Nobody but its owner sends.
+    pub card: view wgpu.Card
+    /// The compiler's answers, with the installation's folder for them.
+    pub shaders: view shade.Store
+    pub ask: view LoadAsk
+    /// What the pictures may be used for besides being drawn with: a comparison copies them back.
+    pub extra_usage: u64 = 0
+}
+
+/// Shaders of one file that a part draws with.
+pub struct ProgramAsk {
+    /// As `gfx/FX/pdxmap.shader`.
+    pub file: str
+    pub techniques: Vec<str>
+    /// What the part defines besides what holds for the whole map.
+    pub defines: Vec<str> = []
+}
+
+/// The file as the map draws with it, with the defines of the part. Where a visual mod's file does not go with them, the recording's own.
+pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } { given.shaders.variant(given.basis.effect(ProgramAsk { file: ask.file.clone(), techniques: [] })?, given.basis.layers(), ask.defines) }
+
+/// A part that was read, or why it was not, and what it brings to the card.
+pub linear struct Arrival {
+    pub step: Step
+    pub made: Result<Parts, str>
+    uploads: map.base.Uploads
+    /// The processor cycles of the thread that read it.
+    pub took: u64
+}
+
+/// The parts that a picture with these options from this height needs. Every other part may come later. In doubt a part is needed: one
+/// too many costs time, one too few leaves something out.
+pub fn needed(basis: Basis, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, interface: bool) -> Vec<Step> {
+    needed_at(options, camera, basis.limits, basis.camera.tree_fade[1] + map.base.WATER_HEIGHT, interface)
+}
+
+/// The same from the numbers themselves. Trees have faded out at the height `trees_until`.
+fn needed_at(options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, trees_until: f32, interface: bool) -> Vec<Step> {
+    let graphics = options.graphics
+    let wanted: Vec<bool> = Vec.filled(STEPS, false)
+    // What is drawn whatever the hour says: the land, how its colours are laid on, the table with the Great Wall, and what finishes it.
+    for step in [Step.Relief, Step.Ground, Step.Snow, Step.Fills, Step.Intel, Step.Table, Step.Finish] { wanted[step.index()] = true }
+    if graphics.borders { wanted[Step.Borders.index()] = true }
+    if graphics.rivers { wanted[Step.Rivers.index()] = true }
+    if graphics.trees && camera.below(trees_until) { wanted[Step.Trees.index()] = true }
+    if interface { for step in [Step.Sprites, Step.Controls] { wanted[step.index()] = true } }
+    for layer in map.layers.run.LayerSet.of(options, camera, limits).layers { for step in layer.steps(options) { wanted[step.index()] = true } }
+    [Step.of(at) for at in 0..STEPS if wanted[at]]
+}
+
+/// The parts that a layer's result is drawn with.
+fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.run.MapOptions) -> Vec<Step> {
+    match layer {
+        .Weather => if options.graphics.weather { [Step.Weather] } else { [] }
+        .Strikes => [Step.Strikes]
+        .MapText => [Step.Sprites, Step.Letters]
+        .Convoys | .Orders | .Radar => [Step.Arrows]
+        .Ships | .Units => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
+        .Aircraft => [Step.Aircraft]
+        .Scripts => [Step.Raids]
+        .IntelIcons => [Step.Raids, Step.Sprites]
+        .Buildings => [Step.Buildings, Step.Sprawl]
+        .ResourceIcons | .OccupationMarks | .Labels => [Step.GroundIcons, Step.Sprites]
+        .Counters | .GunCounters | .LandMarkers => [Step.Counters, Step.LandCounters, Step.Sprites]
+        .NavalMarkers | .BaseCounters | .AirMissionCounters => [Step.Counters, Step.NavalCounters, Step.Sprites]
+        .Rails => [Step.Rails]
+        .Trains => [Step.Rails, Step.Trains]
+        .Names => [Step.Letters]
+        .Sounds => [Step.Sounds]
+        // They work for others, or lay colours over the ground.
+        .Viewer | .Political | .ModeFills | .Vision | .Intel | .Snow | .Naval | .Engagements | .Relations => []
+    }
+}
+
+/// All other parts, in the order in which they are read.
+pub fn later(first: Vec<Step>) -> Vec<Step> { [Step.of(at) for at in 0..STEPS if !first.contains(Step.of(at))] }
+
+/// Something that a thread does by itself.
+@derive(Copy)
+enum Job {
+    /// Has the compiler's answer to a text ready, by its place in `Plan.texts`.
+    Compile(u64)
+    /// Reads a part, by its place in `Plan.steps`.
+    Read(u64)
+}
+
+/// The jobs of a load. A part waits until its shaders are compiled, so that no two threads compile the same one.
+struct Plan {
+    steps: Vec<Step>
+    texts: Vec<shade.StageText>
+    /// For each step how many of its texts are not ready yet.
+    open: Vec<u64>
+    /// For each text the steps that wait for it.
+    waiters: Vec<Vec<u64>>
+    ready: Vec<Job>
+}
+
+/// How long a job is compared with others, in microseconds of one thread. A compiler takes about one for each byte of a text, a cached
+/// answer nearly none.
+fn Plan.weight(plan: Plan, job: Job) -> u64 {
+    match job {
+        .Compile(at) => plan.texts[at].lean.len()
+        .Read(at) => plan.steps[at].weight()
+    }
+}
+
+/// What a part took when it was measured last. It orders the work and nothing else, so an old number costs time and no more.
+fn Step.weight(step: Step) -> u64 {
+    match step {
+        .Relief => 180000
+        .Borders | .Figures | .Aircraft | .Sprites => 160000
+        .Trees | .Buildings | .Rivers | .Rails | .Raids | .Counters => 60000
+        .Letters | .Intel | .Table | .Sprawl => 40000
+        _ => 20000
+    }
+}
+
+fn Plan.of(given: LoadGiven, steps: [Step]) -> Plan needs { Loading, PartReader } {
+    let plan = Plan { steps: steps.to_vec(), texts: [], open: Vec.filled(steps.len(), 0u64), waiters: [], ready: [] }
+    for at in 0..steps.len() {
+        for ask in PartReader.programs(steps[at], given.ask) {
+            // A file that cannot be read is told by the part itself, which asks for it again.
+            let read = try given.basis.effect(ask)
+            let .Ok(effect) = read else { continue }
+            for text in effect.texts(ask.techniques) {
+                let place = plan.texts.find_index({ held => held.key == text.key }) ?? plan.texts.len()
+                if place == plan.texts.len() {
+                    plan.texts.push(text.clone())
+                    plan.waiters.push([])
+                }
+                if plan.waiters[place].contains(at) { continue }
+                plan.waiters[place].push(at)
+                plan.open[at] = plan.open[at] + 1
+            }
+        }
+    }
+    // What memory and the cache folder already hold takes no time, and the part that asks for it reads it itself.
+    let missing = Vec.filled(plan.texts.len(), false)
+    for waiting in given.shaders.waiting(plan.texts) { missing[waiting.at] = true }
+    for at in 0..plan.texts.len() { if missing[at] { plan.ready.push(.Compile(at)) } else { for step in plan.waiters[at] { plan.open[step] = plan.open[step] - 1 } } }
+    for at in 0..steps.len() { if plan.open[at] == 0 { plan.ready.push(.Read(at)) } }
+    plan
+}
+
+/// Takes the longest job that can be done now.
+fn Plan.next(mut plan: Plan) -> Option<Job> {
+    if plan.ready.is_empty() { return .None }
+    let best: u64 = 0
+    for at in 1..plan.ready.len() { if plan.weight(plan.ready[at]) > plan.weight(plan.ready[best]) { best = at } }
+    let job = plan.ready[best]
+    plan.ready[best] = plan.ready[plan.ready.len() - 1]
+    plan.ready.truncate(plan.ready.len() - 1)
+    .Some(job)
+}
+
+fn Plan.done(mut plan: Plan, job: Job) {
+    let .Compile(at) = job else { return }
+    for step in plan.waiters[at] {
+        plan.open[step] = plan.open[step] - 1
+        if plan.open[step] == 0 { plan.ready.push(.Read(step)) }
+    }
+}
+
+/// What the threads of a load share.
+struct Running {
+    plan: Plan
+    /// Jobs that nobody has finished yet, those that wait for others included.
+    left: u64
+}
+
+/// Who reads the parts. A program provides `PartReader.Own`, which calls the part itself; a trial puts another one in its place.
+pub shareable service PartReader {
+    fn programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk>
+    /// The part with what it brings to the card, or why there is none.
+    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads) -> Result<Parts, str>
+}
+pub layer PartReader.Own: PartReader needs { Loading } {
+    fn programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk> { step.programs(ask) }
+    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads) -> Result<Parts, str> { parts_or_why(step, given, mut uploads) }
+}
+
+/// Reads `steps` on as many threads as the computer has, the longest first, and hands each over as soon as it is done. It ends when
+/// all are handed over; a part that fails says so in its place. Whoever wants no more closes `arrivals`: then nothing new is begun.
+pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
+    let plan = Plan.of(given, steps)
+    let texts = plan.texts.clone()
+    let left = steps.len()
+    for job in plan.ready { if job is .Compile(_) { left += 1 } }
+    if left == 0 { return }
+    // One ticket for each job that can be begun; a thread without one sleeps.
+    let tickets: std.sync.Channel<bool> = std.sync.Channel.new(0)
+    for _ in 0..plan.ready.len() { let _ = tickets.send(true) }
+    let running = std.sync.Mutex.new(Running { plan: move plan, left })
+    std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width(), 1)) { _ => work(given, texts, running, tickets, arrivals) }
+    let _ = std.sync.Mutex.into_inner(move running)
+    std.sync.Channel.release(move tickets)
+}
+
+/// What one thread does until there is nothing left.
+priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
+    loop {
+        let _ = tickets.recv() catch { std.sync.ChannelClosed {} => return }
+        let taken = running.with { mut now => now.plan.next() }
+        let .Some(job) = taken else { return }
+        let wanted = true
+        match job {
+            .Compile(at) => {
+                // The store keeps the refusal, and the part that draws with it tells it.
+                let _ = try given.shaders.answer(texts[at])
+            }
+            .Read(at) => {
+                let step = running.with { mut now => now.plan.steps[at] }
+                wanted = hand_over(arrivals, read_one(given, step))
+            }
+        }
+        let begin = running.with { mut now =>
+            let before = now.plan.ready.len()
+            now.plan.done(job)
+            // When one thread found that nobody wants more, the others end behind it.
+            now.left = if wanted { now.left.saturating_sub(1) } else { 0 }
+            if now.left == 0 { Option<u64>.None } else { Option.Some(now.plan.ready.len() - before) }
+        }
+        let .Some(more) = begin else {
+            tickets.close()
+            return
+        }
+        for _ in 0..more { let _ = tickets.send(true) }
+    }
+}
+
+/// Whether somebody took it.
+priv fn hand_over(arrivals: std.sync.Channel<Arrival>, move arrival: Arrival) -> bool needs { wgpu.Gpu } {
+    match move arrivals.send(move arrival) {
+        .Ok(_) => true
+        .Err(refused) => {
+            match move refused {
+                .Full { item } => item.discard()
+                .Closed { item } => item.discard()
+            }
+            false
+        }
+    }
+}
+
+/// Gives back a part that nobody wants any more.
+pub fn Arrival.discard(move arrival: Arrival) needs { wgpu.Gpu } {
+    let Arrival { made, uploads, .. } = move arrival
+    if made is .Ok(parts) { parts.release() }
+    uploads.discard()
+}
+
+/// Reads a part with everything that can go wrong in words.
+fn read_one(given: LoadGiven, step: Step) -> Arrival needs { Loading, PartReader } {
+    let begun = sys.process.Native.thread_cycles()
+    let uploads = map.base.Uploads.new(given.card)
+    uploads.extra_usage = given.extra_usage
+    let made = PartReader.read(given, step, mut uploads)
+    Arrival { step, made, uploads, took: sys.process.Native.thread_cycles() - begun }
+}
+
+priv fn parts_or_why(step: Step, given: LoadGiven, mut uploads: map.base.Uploads) -> Result<Parts, str> needs { Loading } {
+    let own = read_part(step, given, mut uploads) catch {
+        content.Failure { why, .. } => return .Err(why.clone())
+        shade.ShaderFault { why } => return .Err(why.clone())
+        wgpu.CardFault { why, .. } => return .Err(why.clone())
+    }
+    .Ok(own)
+}

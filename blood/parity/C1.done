@@ -1,0 +1,63 @@
+commit     b8b3e957cb (code and programs of this comparison; only this file and C1.toml came after it)
+reference  19f46a0997, whose content crates equal those of this branch, linked from the checkout blood-reference; the layers' crate
+           is compiled anew for the oracle with the feature that writes packs. For the file of content hashes main at 236b92d96d
+compiler   the pin of blood/toolchain/pin.toml, BLOOD_CPU=generic, release. Not tried with the patched compiler
+reader     a second agent read the code of 2db3bf5e69 and found six faults, all real: keys that ignored what the files hold, Workshop
+           mods known only in the disk's own letters, integrated DLC without names, junctions in mods, functions neither ported nor
+           listed, and areas that no case reached. This is the state after their repair; nobody has read the repair yet
+
+blood check                                                        ok: check
+blood lint of the unit's folders                                   0 warnings, 46 pieces of advice
+blood test of the unit's folders and pkg/sys/files                 18 of 18 passed on Windows; 17 of 17 on Linux (before the last merge)
+
+compare.py --without-tables --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM   (what each kind compares: C1.toml)
+    numbers: 0 of 559295 lines differ
+    grammar: 0 of 34047 lines differ
+    textures: 0 of 39031 lines differ
+    pictures: 0 of 105877 lines differ
+    sizes: 0 of 3087 lines differ
+    cursors: 0 of 1200 lines differ
+    mounts: 0 of 18158 lines differ
+    packs: 0 of 1703 lines differ (made up); 0 of 42097 (real, damaged and made up)
+    recorded: 0 of 55590 lines differ
+    defines: 0 of 163306 lines differ
+    visual: 0 of 40888 lines differ
+    extra: 0 of 235832 lines differ
+    changes: 0 of 1958 lines differ
+    helpers: 0 of 88398 lines differ
+    places: 0 of 564 lines differ
+hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME
+    new: 87 lines, found: 277, changed: 22, impossible date: 22, uninstalled: 9, game: 82: 0 differ
+    hashes: 0 of 42484 lines and rows differ
+Joined with C2 to C5 in a trial checkout, a program of its own, without --without-tables: recorded: 0 of 55607 lines differ
+BLOOD_RT_SCRUB=1 with the same program: changes, helpers, mounts, extra, visual, packs (made up), places, sizes, cursors: 0 differ.
+BLOOD_RT_GUARD=1: changes, helpers, visual, packs (made up), places, sizes, cursors, and 6 of the 46 cases of extra (18388 lines): 0 differ.
+Not finished with GUARD: mounts and the whole of extra (ended after 18 and 23 minutes). Neither was run on numbers, grammar, textures,
+pictures, defines, recorded and hashes with this program.
+Wrong values, nine in one program, each found:
+    parser          a gap after the sixth file does not count      helpers, 31 lines
+    image           one byte more for a level five wide            helpers, 7 lines
+    defines_values  a whole number is rounded, not cut             defines, 7,536 lines
+    layers          a key without the digests of the files         changes, 12 lines
+    layers          a file that a read found changed is forgotten  changes, 7 lines
+    layers          "." counts as a folder of a Windows path       places, 16 lines (the case was missing at first and was added)
+    layers          one word of the note on withheld mods          extra, 5 lines
+    layers          one byte more in a written pack                extra, 10 lines
+    layers          a link to a folder above the walked one        visual, 1 line (the case was missing at first and was added)
+
+Every public function of the four folders and of pkg/sys/files/names.blood, 273, by who calls it: the comparison's program 234, only the
+small tests 12, only other functions of the unit 27, nobody none.
+    only tests: Scanned.stored, Item.quoted, block_pixels, folder_text, Layers.stopped_by, Layers.check_stop, Notebook.so_far, hidden_by,
+    Mount.deafen, Mount.stirrings, sys.files.canonical, sys.files.is_junction
+    only others: scan_i64, Item.has_key, same_word, is_database_file, resolve_with, installed_mods, Layer.covered_files, Layer.is_overlay,
+    ChangedLayer.refusal, Notes.uncovered_path, Notes.overlay_path, overlay_refusal_line, display, Stop.requested, Stop.check,
+    Pack.language_name, is_art, withholds_fact, Layers.is_overlay_layer, Layers.unproven_layer, Layers.note_refused,
+    Layers.note_overlay_refusal, plan_visual, visual_revision, apply_visual, apply_aircraft, visual.revision
+
+Not ported: disk_cache, saved, kept, blocks and content/cached (the caches on disk, decided by the lead); the graph of products and its
+generations (`product`, `retained_*`, `derived`, `enter_load`: a reader's caller keeps what it has read; `Mount.validate`, `admit`, `listen` and
+`stir` tell of changes); io_counts, parse_counts and heap_bytes (measurements); the purpose of a logged read (take one log for each); the
+installed tables (`executable.with_installed_tables`, unit C2); content/facts/carried.rs, a writer for tests.
+Unit tests of the five Rust crates: none. The cases of mod_stack.rs were not run as such; those about files that change are in `changes` and
+`hashes`. catch_unwind in parallel.rs and parallel/dag.rs: std.tasks.par_map with failures as values, and a trap ends the program.
+Linux: the tests, not the comparison. speed: not timed.

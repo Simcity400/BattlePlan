@@ -1,0 +1,13 @@
+/// What counters show besides the hour. Unit M15 writes it.
+namespace map.counters.base
+
+/// What it holds of the game's files, and on the card.
+pub struct Counters {}
+
+pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn Counters.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+
+/// Gives back what it holds on the card.
+pub fn Counters.release(part: Counters) needs { wgpu.Gpu } { sys.missing() }

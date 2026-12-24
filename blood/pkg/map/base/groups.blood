@@ -1,0 +1,27 @@
+/// Rows by what they belong to.
+namespace map.base
+
+/// The places of the rows of each group, in the order of the table.
+pub struct Groups { pairs: Vec<(u64, u32)> }
+
+/// `keys` says for each row to which group it belongs, if to any.
+pub fn Groups.of(keys: Vec<Option<u64>>) -> Groups {
+    let pairs: Vec<(u64, u32)> = []
+    for at in 0..keys.len() { if keys[at] is .Some(key) { pairs.push((key, at.to_u32())) } }
+    pairs.sort()
+    Groups { pairs }
+}
+
+/// The key and the place of each row of a group.
+pub fn Groups.at(groups: Groups, key: u64) -> [(u64, u32)] from { groups } {
+    let from = groups.pairs.view_of().partition_point({ pair => pair.0 < key })
+    let to = groups.pairs.view_of().partition_point({ pair => pair.0 <= key })
+    groups.pairs[from..to]
+}
+
+/// Every key that a row has, rising.
+pub fn Groups.keys(groups: Groups) -> Vec<u64> {
+    let keys = [pair.0 for pair in groups.pairs]
+    keys.dedup()
+    keys
+}

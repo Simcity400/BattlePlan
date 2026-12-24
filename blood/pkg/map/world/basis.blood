@@ -1,0 +1,170 @@
+/// The basis: what several parts and layers of the map read of the game's files. It is whole before the first part is read, and
+/// nothing changes it afterwards.
+namespace map.world
+
+/// What is loaded, for whom, and for which first picture.
+pub struct LoadAsk {
+    /// The player's own folder of the game, whose settings count.
+    pub user_dir: str
+    /// The recorded game's language, without `l_`.
+    pub language: str
+    pub game_version: str
+    /// The app's own version. What another one kept is made anew.
+    pub program: str
+    /// 0 is the finest of three.
+    pub texture_quality: u8
+    pub opening: Opening
+    /// The app's folder for what is made of the installation's files, or none. Nothing that a recording carries is ever put there.
+    pub cache: Option<str>
+}
+
+/// The picture that the map opens with. It decides what is read first.
+pub struct Opening {
+    pub options: map.layers.run.MapOptions
+    /// None for the game's own: the whole map from south to north.
+    pub placement: Option<map.base.Placement>
+    pub viewport: [u32; 2]
+    /// Whether the interface is drawn over the map. A free camera has none.
+    pub interface: bool
+}
+
+/// What a reader of the basis is given, before the basis exists.
+@derive(Copy)
+pub struct BasisGiven {
+    pub layers: content.layers.Layers
+    pub ask: view LoadAsk
+    pub decode: content.image.Decode
+    kept: view Kept
+}
+
+/// The pictures of the map that say what lies where, one byte a province pixel.
+pub struct Bitmaps {
+    /// How high the land lies.
+    pub heights: content.image.Indexed
+    pub rivers: content.image.Indexed
+    pub trees: content.image.Indexed
+    /// The kind of terrain, as a place in the palette.
+    pub terrain: content.image.Indexed
+    /// Which picture of the terrain atlas each palette entry shows.
+    pub atlas_of_palette: [u8; 256]
+    /// Where snow always lies, and where towns may spread.
+    pub permanent_snow: map.base.BitMask
+    pub spawn_city: map.base.BitMask
+}
+
+/// How land units find their way, for arrival times and paths.
+pub struct Movement {
+    pub map: content.map.movement.MovementMap
+    pub defines: content.map.movement.MovementDefines
+}
+
+pub linear struct Basis {
+    /// The game's files, for what is only read when an hour asks for it.
+    pub mount: content.layers.Mount
+    pub language: str
+    pub game_version: str
+    pub texture_quality: u8
+    pub decode: content.image.Decode
+    pub rules: content.defines_values.Defines
+    /// The rules with those for graphics from the visual mods. One, or none when no mod changes any.
+    pub art_rules: Vec<content.defines_values.Defines>
+    pub names: content.names.key_name_products.KeyNameProducts
+    pub provinces: content.map.MapData
+    pub geometry: map.base.ProvinceGeometry
+    pub regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>
+    pub states: content.map.states.States
+    pub adjacencies: Vec<content.map.adjacencies.Adjacency>
+    pub terrain: content.script.terrain.TerrainDefinitions
+    pub files: content.script.terrain.DefaultMap
+    pub bitmaps: Bitmaps
+    pub movement: Movement
+    pub texts: content.texts.localisation.Localisation
+    pub interface: map.gui.files.Interface
+    /// The shader files of the map, by the place of their names in `EFFECTS`.
+    effects: Vec<Result<shade.Effect, str>>
+    pub camera: map.base.MapDefines
+    pub limits: map.layers.run.Limits
+    pub settings: GameSettings
+    /// What a person should hear about the files.
+    pub warnings: Vec<str>
+    pub costs: Vec<Cost>
+    region_notes: Vec<str>
+    kept: Kept
+    /// The pieces that no cache had.
+    pub made: Vec<Piece>
+}
+
+/// How many cycles of its own thread a reader took. What it shared out to other threads is not in it.
+pub struct Cost {
+    pub what: str
+    pub cycles: u64
+}
+
+/// What the player set in the game.
+pub struct GameSettings {
+    pub options: content.settings.MapOptions
+    pub display: Result<content.settings.Display, str>
+    pub keybinds: Result<content.settings.keybinds.Keybinds, str>
+    pub audio: content.settings.map_display.MapAudio
+    pub dev_master: f32
+    /// Whether names of strategic regions are shown.
+    pub strategic_names: bool
+    pub full_resolution: bool
+    pub zoom_speed: f32
+    pub camera_speed: f32
+    pub scroll_speed: f32
+    pub edge_scrolling: bool
+}
+
+/// Reads the basis, its readers side by side. The mount is the recording's; on a failure it is closed and the map is not drawn.
+pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store) -> Basis needs { Loading } fails { content.Failure } {
+    match move (try read_contents(mount.layers(), ask, shaders)) {
+        .Ok(contents) => basis_of(move mount, ask, move contents)
+        .Err(failure) => {
+            let _ = mount.close()
+            fail failure
+        }
+    }
+}
+
+pub fn Basis.close(move basis: Basis) {
+    let Basis { mount, .. } = move basis
+    let _ = mount.close()
+}
+
+/// The recorded files, artwork from the visual mods.
+pub fn Basis.layers(basis: Basis) -> content.layers.Layers from { basis } { basis.mount.layers() }
+
+pub fn Basis.size(basis: Basis) -> map.base.MapSize { map.base.MapSize.of(basis.provinces) }
+
+/// The land that a pointer picks from.
+pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { map.base.PickedLand { width: basis.provinces.width, height: basis.provinces.height, provinces: basis.provinces.province_ids, heights: basis.bitmaps.heights.indices } }
+
+pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.base.HeightField { width: basis.bitmaps.heights.width, height: basis.bitmaps.heights.height, values: basis.bitmaps.heights.indices } }
+
+/// The rules that say how things look: the visual mods' if the layers show them.
+pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.rules } }
+
+/// Every shader file that the map draws with. The two of the arrows are named by a file of the game besides.
+pub const EFFECTS: [str; 17] = [
+    "gfx/FX/pdxmap.shader", "gfx/FX/border.shader", "gfx/FX/strait.shader", "gfx/FX/river.shader", "gfx/models/supply/railroad.shader", "gfx/FX/tree.shader"
+    "gfx/FX/pdxwater.shader", "gfx/FX/sky.shader", "gfx/FX/pdxmesh.shader", "gfx/FX/mapname.shader", "gfx/FX/particle.shader", "gfx/FX/shadowblur.shader"
+    "gfx/FX/downsample.shader", "gfx/FX/downsample_luminance.shader", "gfx/FX/bloom.shader"
+    "gfx/FX/restorescene.shader", "gfx/FX/lut_blender.shader"
+]
+
+/// A shader file with the defines that a part adds.
+pub fn Basis.effect(basis: Basis, ask: ProgramAsk) -> shade.Effect fails { shade.ShaderFault } {
+    for at in 0..EFFECTS.len() {
+        if EFFECTS[at] != ask.file { continue }
+        match basis.effects[at] {
+            .Ok(effect) => {
+                let own = effect.clone()
+                own.caller = ask.defines.clone()
+                return own
+            }
+            .Err(why) => fail shade.ShaderFault { why: why.clone() }
+        }
+    }
+    fail shade.ShaderFault { why: "${ask.file} is not among the map's shader files" }
+}

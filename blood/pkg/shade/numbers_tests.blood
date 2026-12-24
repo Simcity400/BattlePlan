@@ -1,0 +1,159 @@
+/// Small modules written by hand: what is read of a constant block, what a clock settles on, and what a cut module is refused for.
+namespace shade
+
+priv fn name_words(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for at in 0..text.len() / 4 + 1 {
+        let word: u32 = 0
+        for k in 0..4u64 { if at * 4 + k < text.len() { word = word | text.byte(at * 4 + k).to_u32() << (8 * k).to_u32() } }
+        out.push(word)
+    }
+    out
+}
+
+/// A pixel stage with one block of eight floats in two vectors. `body` begins with the values 20 and up free, and 19 is the output.
+/// Types: 1 float, 2 vector of four, 3 block, 4 pointer to it, 5 pointer to a vector in it, 6 whole number, 7 pointer to the output.
+/// 49 is a truth. 46 is a flat picture at binding 1 with a sampler, 47, at binding 1, if the body loads it; 45 is a vector of two, 42 a picture with its sampler, 48 a place.
+fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
+    let words: Vec<u32> = [0x0723_0203, 0x0001_0000, 0, 60, 0]
+    let pictured = std.slice.any(body, { own => own.0 == LOAD && own.1[2] == 46 })
+    let main = [4u32, 17].to_vec()
+    for word in name_words("main") { main.push(word) }
+    main.push(19)
+    put(mut words, CAPABILITY, [1])
+    put(mut words, 14, [0, 1])
+    put(mut words, ENTRY_POINT, main)
+    put(mut words, DECORATE, [18, SET, 0])
+    put(mut words, DECORATE, [18, BINDING, 3])
+    put(mut words, DECORATE, [19, LOCATION, 0])
+    put(mut words, DECORATE, [3, IS_BLOCK])
+    put(mut words, MEMBER_DECORATE, [3, 0, OFFSET, 0])
+    put(mut words, MEMBER_DECORATE, [3, 1, OFFSET, 16])
+    if pictured { for (id, set) in [(46u32, 1u32), (47u32, 2u32)] {
+        put(mut words, DECORATE, [id, SET, set])
+        put(mut words, DECORATE, [id, BINDING, 1])
+    } }
+    put(mut words, TYPE_FLOAT, [1, 32])
+    put(mut words, TYPE_VECTOR, [2, 1, 4])
+    put(mut words, TYPE_STRUCT, [3, 2, 2])
+    put(mut words, TYPE_POINTER, [4, IN_UNIFORM, 3])
+    put(mut words, TYPE_POINTER, [5, IN_UNIFORM, 2])
+    put(mut words, TYPE_INT, [6, 32, 1])
+    put(mut words, TYPE_POINTER, [7, IN_OUTPUT, 1])
+    put(mut words, 19, [8])
+    put(mut words, 33, [9, 8])
+    put(mut words, CONSTANT, [6, 10, 0])
+    put(mut words, CONSTANT, [6, 11, 1])
+    put(mut words, CONSTANT, [1, 12, (0.0f32).to_bits()])
+    put(mut words, CONSTANT, [1, 13, (2.0f32).to_bits()])
+    put(mut words, TYPE_IMAGE, [40, 1, 1, 0, 0, 0, 1, 0])
+    put(mut words, TYPE_SAMPLER, [41])
+    put(mut words, 27, [42, 40])
+    put(mut words, TYPE_POINTER, [43, IN_CONSTANTS, 40])
+    put(mut words, TYPE_POINTER, [44, IN_CONSTANTS, 41])
+    put(mut words, TYPE_VECTOR, [45, 1, 2])
+    put(mut words, CONSTANT_PARTS, [45, 48, 12, 13])
+    put(mut words, TYPE_BOOL, [49])
+    put(mut words, EXTENSION_IMPORT, [14, 0x4c53_4c47, 0x6474_732e, 0x3035_342e, 0])
+    put(mut words, VARIABLE, [4, 18, IN_UNIFORM])
+    put(mut words, VARIABLE, [7, 19, IN_OUTPUT])
+    if pictured { for (id, ty) in [(46u32, 43u32), (47u32, 44u32)] { put(mut words, VARIABLE, [ty, id, IN_CONSTANTS]) } }
+    put(mut words, FUNCTION, [8, 17, 0, 9])
+    put(mut words, LABEL, [16])
+    for (opcode, operands, count) in body { put(mut words, opcode, operands[..count]) }
+    put(mut words, 253, [])
+    put(mut words, FUNCTION_END, [])
+    bytes_of(words)
+}
+
+/// `clamp( (block.b.x - block.a.y) * 2, 0, 2 )`: a picture that stands still two seconds and a half after `a.y`.
+priv fn rising() -> Vec<u8> {
+    module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (CHAIN, [5, 22, 18, 11, 0, 0], 4), (LOAD, [2, 23, 22, 0, 0, 0], 3)
+        (EXTRACT, [1, 24, 23, 0, 0, 0], 4), (EXTRACT, [1, 25, 21, 1, 0, 0], 4), (SUBTRACT, [1, 26, 24, 25, 0, 0], 4), (MULTIPLY, [1, 27, 26, 13, 0, 0], 4)
+        (EXTENSION, [1, 28, 14, MIN, 27, 13], 6), (EXTENSION, [1, 29, 14, MAX, 28, 12], 6), (STORE, [19, 28, 0, 0, 0, 0], 2)
+    ])
+}
+
+test "only the bytes that are read count" {
+    let spirv = Spirv.read(rising())?
+    let facts = spirv.facts(.Pixel, Declared { blocks: [3], samplers: [] })?
+    assert facts.blocks == [Block { binding: 3, size: 32, reads: [ByteRange { start: 4, end: 8 }, ByteRange { start: 16, end: 20 }] }]
+    assert facts.independent && facts.textures.is_empty() && facts.inputs.is_empty()
+    assert (try spirv.facts(.Pixel, Declared { blocks: [], samplers: [] })) is .Err(_)
+    let out: Vec<u8> = []
+    facts.blocks[0].put_read([1, 2, 3, 4, 5, 6, 7], mut out)
+    assert out == [5u8, 6, 7, 0, 0, 0, 0, 0]
+    assert (try facts.blocks[0].check_written(32, [ByteRange { start: 0, end: 12 }, ByteRange { start: 16, end: 20 }])) is .Ok(_)
+    assert (try facts.blocks[0].check_written(32, [ByteRange { start: 0, end: 6 }])) is .Err(_)
+}
+
+test "a value between two bounds settles, and one that follows the time does not" {
+    let spirv = Spirv.read(rising())?
+    let clock = clock_of(spirv, [], .None)
+    let (time, since) = (Word { binding: 3, offset: 16 }, Word { binding: 3, offset: 4 })
+    assert clock.direct.is_empty() && clock.bounded.len() == 1
+    assert clock.settles(time, since) is .Some(settling) && settling.after >= 1.0 && settling.after < 1.001 && settling.reached(1.1, 60.0) && !settling.reached(0.9, 60.0)
+    // Against another start it never does, and a constant nobody reads changes nothing.
+    assert clock.settles(time, Word { binding: 3, offset: 8 }) is .None && clock.settles(Word { binding: 3, offset: 12 }, since) == .Some(Settling.NOW)
+}
+
+/// What a window asks for each of its sprites in a frame, which has to be there already.
+@budget(max_heap_allocs: 0)
+priv fn asked_in_a_frame(compiled: Compiled) -> bool { compiled.joins && compiled.settles(1, 16, 4) is .Some(settling) && settling.after >= 1.0 }
+
+test "what a frame asks of a technique was worked out before" {
+    let clock = clock_of(Spirv.read(rising())?, [], .None)
+    let plain = Half { raw: [], spirv: Spirv.read(rising())?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
+    assert asked_in_a_frame(Compiled { name: "a", vertex: plain.clone(), pixel: Half { clock, ..plain }, joins: true })
+}
+
+test "a constant that is nothing takes what it is multiplied with along" {
+    let spirv = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 24, 21, 0, 0, 0], 4), (EXTRACT, [1, 25, 21, 1, 0, 0], 4)
+        (EXTENSION, [1, 26, 14, MAX, 25, 12], 6), (EXTENSION, [1, 27, 14, MIN, 26, 13], 6), (MULTIPLY, [1, 28, 24, 27, 0, 0], 4), (STORE, [19, 28, 0, 0, 0, 0], 2)
+    ]))?
+    let half = Half { raw: [], spirv, facts: Facts {}, clock: Clock {}, key: [0; 32] }
+    let (zero, other) = (Word { binding: 3, offset: 0 }, Word { binding: 3, offset: 4 })
+    assert half.follows([other], [], .None) && !half.follows([other], [zero], .None)
+}
+
+test "an ability that no card is asked for is refused by its name" {
+    let declared = Declared { blocks: [3], samplers: [] }
+    let words = words_of(rising())?
+    // The ability is the first instruction behind the header.
+    assert words[5] == 2u32 << 16 | CAPABILITY && words[6] == 1
+    for (ability, name) in [(11u32, "Int64"), (2u32, "Geometry"), (4_999u32, "number 4999")] {
+        words[6] = ability
+        assert (try Spirv.of(words.clone())?.facts(.Pixel, declared)) is .Err(fault) && fault.why.contains(name)
+    }
+}
+
+test "a cut module is refused" {
+    let whole = rising()
+    for length in 0..whole.len() {
+        let cut = whole.view_of()[..length]
+        if length % 4 != 0 {
+            assert (try direct3d_numbers(cut)) is .Err(_) && (try Spirv.read(cut)) is .Err(_)
+        } else if length < 20 { assert (try Spirv.read(cut)) is .Err(_) }
+    }
+    assert Spirv.read(whole)?.to_bytes() == whole
+}
+
+test "the driver gets values where nothing was written, and places without gaps" {
+    let spirv = Spirv.read(rising())?
+    let places = Places { groups: [[1, 3], [], []] }
+    let made = spirv.clone().for_driver(places)?
+    assert made.decorated(18, BINDING) == .Some(1) && made.making(19).len() == 5
+    assert (try spirv.for_driver(Places { groups: [[1], [], []] })) is .Err(_)
+}
+
+test "a block that is read by rows is a buffer, and its first row stands in a block of its own" {
+    let done = Spirv.read(rising())?.by_instance(.Pixel, 1 << 3, .None, .Some(2))?
+    assert done.rows == [RowBlock { binding: 3, stride: 32 }]
+    let bound: Vec<u32> = []
+    for global in done.spirv.globals() { if global.storage == IN_UNIFORM { bound.push(done.spirv.decorated(global.id, BINDING) ?? 0) } }
+    bound.sort()
+    assert bound == [3u32, ROWS_BINDING]
+    assert std.slice.any(done.spirv.globals(), { own => own.storage == IN_INPUT && done.spirv.decorated(own.id, LOCATION) == .Some(2) && done.spirv.decorated(own.id, FLAT) is .Some(_) })
+}

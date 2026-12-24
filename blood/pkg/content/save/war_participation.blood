@@ -1,0 +1,66 @@
+namespace content.save.war_participation
+
+@derive(Eq)
+pub struct Ledger {
+    pub first: Vec<u8>
+    pub second: Vec<u8>
+    pub equipment_damage: i64
+    pub province_capture: i64
+    pub air_damage: i64
+    pub strategic_bombing: i64
+    pub sunk_ships: i64
+    pub sunk_convoys: i64
+    pub casualties: i64
+    pub lend_lease_sent: i64
+    pub lend_lease_received: i64
+    pub captured_provinces: Vec<i32>
+}
+
+@derive(Eq)
+pub struct DeliveryHistory {
+    pub owner: Vec<u8>
+    pub target: Vec<u8>
+    pub industry_sent: i64
+    pub fuel_sent: i64
+    pub industry_received: i64
+    pub fuel_received: i64
+}
+
+pub fn parse_delivery_history(owner: [u8], target: [u8], items: content.save.Fields) -> DeliveryHistory fails { content.Failure } {
+    DeliveryHistory {
+        owner: owner.to_vec()
+        target: target.to_vec()
+        industry_sent: items.required_decimal("ic_given")?.raw
+        fuel_sent: items.required_decimal("fuel_given")?.raw
+        industry_received: items.required_decimal("ic_received")?.raw
+        fuel_received: items.required_decimal("fuel_received")?.raw
+    }
+}
+
+pub fn parse(given: [content.parser.Item]) -> Ledger fails { content.Failure } {
+    let items = content.save.Fields { items: given }
+    let captured_provinces: Vec<i32> = []
+    if items.block("captured_provinces")? is .Some(entries) {
+        if entries.len() == 0 { fail content.save.invalid("war participation emits captured provinces only for a nonempty set") }
+        for at in 0..entries.len() {
+            entries.unnamed(at, "war captured-province set has a keyed entry")?
+            let province: i32 = entries.int_at(at)?
+            if at > 0 && captured_provinces[at - 1] >= province { fail content.save.invalid("war captured-province set is not in signed key order") }
+            captured_provinces.push(province)
+        }
+    }
+    Ledger {
+        first: items.required("first")?
+        second: items.required("second")?
+        equipment_damage: items.required_decimal("equipment_damage")?.raw
+        province_capture: items.required_decimal("province_capture")?.raw
+        air_damage: items.required_decimal("air_damage_str")?.raw
+        strategic_bombing: items.required_decimal("strategic_air")?.raw
+        sunk_ships: items.required_decimal("sunk_ship")?.raw
+        sunk_convoys: items.required_decimal("convoy_attack")?.raw
+        casualties: items.required_decimal("casualties")?.raw
+        lend_lease_sent: items.required_decimal("lend_lease_sent")?.raw
+        lend_lease_received: items.required_decimal("lend_lease_received")?.raw
+        captured_provinces
+    }
+}

@@ -1,0 +1,358 @@
+/// Every program drawn on a card in every form a pass can have, with made-up constants, pictures and vertices, and compared pixel by
+/// pixel with what the Rust app's own code draws of the same. What stands in the buffers is what `examples/x4/draw.rs` puts there.
+namespace parity_x4
+
+priv const SIDE: u32 = 128
+priv const PICTURE: u32 = 64
+priv const FORMS: [str; 6] = ["plain", "rows", "stream", "tint", "hand", "sprites"]
+
+priv fn wave(at: u64, by: f32) -> f32 { ((at * 7919 + 104_729) % 1009).to_f32() / 1009.0f32 * by }
+
+priv fn garbage(size: u32, row: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for word in 0..size.to_u64() / 4 { out.push_u32_le((wave(word * 3 + 11 + row * 131, 3.0) - 1.0f32).to_bits()) }
+    out
+}
+
+/// The first two sets leave the places of a vertex stage as they are, the third one moves them all a little.
+priv fn constants(size: u32, pixel: bool, set: u32) -> Vec<u8> {
+    let second = set != 0
+    let out: Vec<u8> = []
+    if set == 2 && !pixel {
+        for word in 0..size.to_u64() / 4 { out.push_u32_le(((if word % 16 % 5 == 0 { 1.0f32 } else { 0.0f32 }) + wave(word * 3 + 11, 0.35) - 0.12f32).to_bits()) }
+        return out
+    }
+    for word in 0..size.to_u64() / 4 {
+        if second {
+            let value: f32 = if pixel { wave(word + 313, 0.9) + 0.05f32 } else if word % 16 % 5 == 0 { 1.0 } else { 0.0 }
+            out.push_u32_le(value.to_bits())
+            continue
+        }
+        let one = (1.0f32).to_bits()
+        let bits: u32 = if word < 16 { if word % 5 == 0 { one } else { 0 } } else if word == 24 { 5 } else if word == 25 { 13 } else if word == 26 { 1 } else if !pixel && word >= 28 && word < 48 { 0 } else if !pixel && word >= 48 && word < 112 { if (word - 48) % 16 % 5 == 0 { one } else { 0 } } else { (wave(word, 3.0) - 1.0f32).to_bits() }
+        out.push_u32_le(bits)
+    }
+    out
+}
+
+/// What stands behind the inputs of a vertex.
+@derive(Copy)
+priv enum Tail {
+    Nothing
+    Colour
+    Sprite(u32)
+}
+
+priv fn six(facts: shade.Facts, second: bool, wrong: bool, tail: Tail, mut out: Vec<u8>) {
+    for corner in [0u64, 1, 2, 2, 1, 3] {
+        let place: [f32; 2] = [(corner % 2).to_f32(), (corner / 2).to_f32()]
+        for input in facts.inputs {
+            for k in 0..input.components.to_u64() {
+                let own = place[if k != 0 { 1 } else { 0 }]
+                let position = input.semantic.starts_with("POSITION")
+                let bits: u32 = if wrong { wave(corner * 7 + k, 2.0).to_bits() } else if input.kind != .Real { 0 } else if second && position && k > 1 { (if k == 2 { 0.5f32 } else { 1.0f32 }).to_bits() } else if position { (own * 2.0f32 - 1.0f32).to_bits() } else if input.semantic == "TEXCOORD0" { (own * 1.7f32 - 0.3f32).to_bits() } else { wave(corner * 4 + k, 1.3).to_bits() }
+                out.push_u32_le(bits)
+            }
+        }
+        match tail {
+            .Nothing => ()
+            .Colour => for k in 0u64..4 { out.push_u32_le(wave(corner * 4 + k + 900, 1.0).to_bits()) }
+            .Sprite(number) => out.push_u32_le(number)
+        }
+    }
+}
+
+priv fn vertices_of(facts: shade.Facts, form: str, second: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match form {
+        "sprites" => {
+            six(facts, second, false, .Sprite(0), mut out)
+            six(facts, second, false, .Sprite(1), mut out)
+        }
+        "tint" => six(facts, second, false, .Colour, mut out)
+        "stream" => {
+            six(facts, second, true, .Nothing, mut out)
+            six(facts, second, false, .Nothing, mut out)
+        }
+        _ => six(facts, second, false, .Nothing, mut out)
+    }
+    if out.is_empty() { out = Vec.filled(16, 0u8) }
+    out
+}
+
+/// All that one picture needs, given back when it is done.
+priv struct Held {
+    buffers: Vec<wgpu.Buffer> = []
+    textures: Vec<wgpu.Texture> = []
+    views: Vec<wgpu.TextureView> = []
+    groups: Vec<wgpu.BindGroup> = []
+}
+
+priv fn Held.release(held: Held) needs { wgpu.Gpu } {
+    for group in held.groups { group.release() }
+    for view in held.views { view.release() }
+    for texture in held.textures { texture.release() }
+    for buffer in held.buffers { buffer.release() }
+}
+
+priv fn Held.filled(mut held: Held, card: wgpu.Card, usage: u64, bytes: Vec<u8>) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let buffer = card.new_filled(wgpu.BufferAsk { size: bytes.len(), usage }, bytes)?
+    held.buffers.push(buffer)
+    buffer
+}
+
+priv fn Held.picture(mut held: Held, card: wgpu.Card, kind: shade.TextureKind, seed: u64, layered: bool) -> wgpu.TextureView needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let depth: u32 = match kind {
+        .Cube => 6
+        .D3 => 8
+        .D2 => if layered { 2 } else { 1 }
+    }
+    let texture = card.new_texture(wgpu.TextureAsk {
+        size: wgpu.Extent { width: PICTURE, height: PICTURE, layers: depth }, dimension: if kind == .D3 { .D3 } else { .D2 }, format: .Rgba8Unorm, mips: 7
+        usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST
+    })?
+    held.textures.push(texture)
+    for mip in 0u32..7 {
+        let side = PICTURE >> mip
+        for z in 0..if kind == .D3 { std.num.max(depth >> mip, 1) } else { depth } {
+            let layer = if layered { 1 - z } else { z }
+            let bytes: Vec<u8> = []
+            for at in 0..(side * side * 4).to_u64() { bytes.push(((at * 2_654_435 + seed * 977 + layer.to_u64() * 131 + mip.to_u64() * 17) >> 7 & 255).to_u8()) }
+            card.write_texture(wgpu.Texels { texture, mip, z }, bytes, side * 4, side, wgpu.Extent { width: side, height: side })?
+        }
+    }
+    let view = card.new_view(texture, wgpu.ViewAsk {
+        format: .Rgba8Unorm, dimension: if layered { .D2Array } else { match kind { .Cube => .Cube, .D3 => .D3, .D2 => .D2 } }, mips: 7, layers: if kind == .D3 { 1 } else { depth }
+    })?
+    held.views.push(view)
+    view
+}
+
+priv struct Drawing { why: str }
+
+priv fn ask_for(compiled: shade.Compiled, state: shade.State, form: str, mask: u32) -> shade.PassAsk {
+    let ask = ask_of(compiled, state, std.slice.find_index(FORMS, { own => own == form }) ?? 0)
+    ask.by_hand = mask
+    ask.targets = [wgpu.ColorTarget { format: .Rgba32Float }]
+    ask
+}
+
+/// The pictures a pass filters at all, for the form that does it by hand.
+priv fn filtered(pass: shade.Pass) -> u32 {
+    let mask: u32 = 0
+    for slot in pass.textures { if slot.filtered { mask = mask | 1u32 << slot.binding } }
+    mask
+}
+
+priv fn drawn(mut card: wgpu.Card, pass: shade.Pass, compiled: shade.Compiled, form: str, set: u32) -> Vec<u8> needs { wgpu.Gpu } fails { Drawing } {
+    let held = Held {}
+    let done = try draw_one(mut card, mut held, pass, compiled, form, set)
+    held.release()
+    match done {
+        .Ok(bytes) => bytes
+        .Err(fault) => fail Drawing { why: fault.why }
+    }
+}
+
+priv fn pad(mut bytes: Vec<u8>) -> u32 {
+    while bytes.len() % wgpu.OFFSET_STEP != 0 { bytes.push(0) }
+    bytes.len().to_u32()
+}
+
+priv fn draw_one(mut card: wgpu.Card, mut held: Held, pass: shade.Pass, compiled: shade.Compiled, form: str, set: u32) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let sprites = form == "sprites"
+    let (uniform, offsets, blocks): (Vec<u8>, Vec<u32>, Vec<wgpu.Entry>) = ([], [], [])
+    let moving: Vec<(u32, u64)> = []
+    for block in pass.blocks {
+        let pixel = block.binding % 2 == 1
+        if block.stride is .Some(stride) {
+            let bytes: Vec<u8> = []
+            let good = if sprites { 9u64 } else { (block.binding % 3 + 1).to_u64() }
+            for row in 0u64..if sprites { 3 } else { 4 } {
+                let own = if sprites && row > 0 || row == good { constants(stride, pixel, set) } else { garbage(stride, row) }
+                bytes.push_bytes(own)
+            }
+            let size = bytes.len()
+            let buffer = held.filled(card, wgpu.BufferUsage.STORAGE, bytes)?
+            blocks.push(wgpu.Entry { binding: block.place, bound: .Buffer(wgpu.Span { buffer, at: 0, len: size }) })
+        } else {
+            offsets.push(pad(mut uniform))
+            uniform.push_bytes(constants(block.size, pixel, set))
+            moving.push((block.place, block.size.to_u64()))
+        }
+    }
+    if pass.has_rows {
+        offsets.push(pad(mut uniform))
+        for binding in 0u32..32 { uniform.push_u32_le(if binding == 28 { 2 } else if binding < 28 { binding % 3 } else { 0 }) }
+        moving.push((pass.rows_place, shade.ROWS_BYTES))
+    }
+    if uniform.is_empty() { uniform.push(0) }
+    let _ = pad(mut uniform)
+    let one = held.filled(card, wgpu.BufferUsage.UNIFORM, uniform)?
+    for (place, size) in moving { blocks.push(wgpu.Entry { binding: place, bound: .Buffer(wgpu.Span { buffer: one, at: 0, len: size }) }) }
+    let own = vertices_of(compiled.vertex.facts, form, set != 0)
+    let count = own.len()
+    let stream = held.filled(card, wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.STORAGE, own)?
+    if pass.has_stream {
+        let bases: Vec<u8> = []
+        for base in [5u32, 5, 3, 6] { bases.push_u32_le(base) }
+        let buffer = held.filled(card, wgpu.BufferUsage.STORAGE, bases)?
+        blocks.push(wgpu.Entry { binding: pass.rows_place + 1, bound: .Buffer(wgpu.Span { buffer: stream, at: 0, len: count }) })
+        blocks.push(wgpu.Entry { binding: pass.rows_place + 2, bound: .Buffer(wgpu.Span { buffer, at: 0, len: 16 }) })
+    }
+    if sprites {
+        let records: Vec<u8> = []
+        for (sides, layer, row) in [([-1.0f32, -1.0, 0.0, 1.0], 1u32, 1u32), ([0.0f32, -1.0, 1.0, 1.0], 0u32, 2u32)] {
+            for side in sides { records.push_u32_le(side.to_bits()) }
+            for _ in 0u32..32 { records.push_u32_le(layer) }
+            for _ in 0u32..28 { records.push_u32_le(row) }
+        }
+        let buffer = held.filled(card, wgpu.BufferUsage.STORAGE, records)?
+        blocks.push(wgpu.Entry { binding: pass.rows_place, bound: .Buffer(wgpu.Span { buffer, at: 0, len: 2 * shade.RECORD_BYTES.to_u64() }) })
+    }
+    let pictures: Vec<wgpu.Entry> = []
+    for slot in pass.textures { pictures.push(wgpu.Entry { binding: slot.place, bound: .View(held.picture(card, slot.kind, slot.binding.to_u64(), sprites)?) }) }
+    let first = card.new_group(pass.layouts[0], blocks)?
+    held.groups.push(first)
+    let sampled = card.new_group(pass.layouts[1], pictures)?
+    held.groups.push(sampled)
+    let target = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: SIDE, height: SIDE }, format: .Rgba32Float, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+    held.textures.push(target)
+    let view = card.new_view(target, wgpu.ViewAsk { format: .Rgba32Float })?
+    held.views.push(view)
+    let encoder = card.encoder()
+    let on = encoder.render("draws", [wgpu.ColorAttachment { view, load: .Clear }], .None)
+    on.set_pipeline(pass.pipeline)
+    on.set_group(0, first, offsets)
+    on.set_group(1, sampled, [])
+    on.set_group(2, pass.samplers, [])
+    if !pass.has_stream { on.set_vertex(0, wgpu.Span { buffer: stream, at: 0, len: count }) }
+    on.draw(if sprites { 12 } else { 6 }, if pass.has_rows { 2 } else { 1 }, 0, 0)
+    wgpu.RenderPass.end(move on)
+    let _ = card.send_one(encoder.finish()?)?
+    card.read_texture(target, .Rgba32Float, SIDE, SIDE)?
+}
+
+/// How many pixels hold anything, and how many differ from the picture in a file of the other side.
+priv fn told_pixels(own: Vec<u8>, theirs: Vec<u8>) -> str {
+    let (filled, wrong, first): (u64, u64, Option<u64>) = (0, 0, .None)
+    if own.len() != theirs.len() { return "filled ? of another size" }
+    for at in 0..own.len() / 16 {
+        let pixel = own.view_of()[at * 16..at * 16 + 16]
+        if !std.slice.all(pixel, { byte => byte == 0 }) { filled += 1 }
+        if pixel == theirs.view_of()[at * 16..at * 16 + 16] { continue }
+        wrong += 1
+        if first is .None { first = .Some(at) }
+    }
+    if first is .None { return "filled $filled" }
+    let at = first ?? 0
+    let values = ["${std.f32.from_bits(std.bytes.load_u32_le(own, at * 16 + 4 * k))}/${std.f32.from_bits(std.bytes.load_u32_le(theirs, at * 16 + 4 * k))}" for k in 0u64..4]
+    "filled $filled DIFFERENT $wrong, the first at ${at % SIDE.to_u64()}, ${at / SIDE.to_u64()}: ${std.text.join(values, " ")}"
+}
+
+fn draws(layers: content.layers.Layers, work: str, library: str, theirs: str, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+    let ask = wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
+    let card = wgpu.Card.open(ask) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    defer wgpu.Card.close(move card)
+    std.sys.Stdio.eprintln("${card.about.name}, own words ${card.has(wgpu.Feature.OWN_SPIRV)}")
+    let files = files_of(work)?
+    let store = shade.Store.open(library, .None)
+    let passes = shade.Passes.open()
+    draw_all(mut card, passes, store, layers, files, theirs, mut out)
+    shade.Passes.close(move passes)
+    shade.Store.close(move store)
+}
+
+priv struct Program {
+    line: str
+    program: content.gui.pdxshader.program.Program
+    technique: u64
+    defines: Vec<str>
+}
+
+/// Every technique with every set of defines, those with equal texts once.
+priv fn programs_of(layers: content.layers.Layers, files: Vec<str>) -> Vec<Program> needs { All } {
+    let out: Vec<Program> = []
+    let seen: Set<str> = Set.new()
+    for name in files {
+        let read = try content.gui.pdxshader.program.read(layers, name)
+        let .Ok(own) = read else { continue }
+        for t in 0..own.techniques.len() {
+            let forms = [("own", own.clone())].to_vec()
+            if shade.without_zero_work(own, own.techniques[t].name) is .Edited(edited) { forms.push(("edited", edited.view().to_owned())) }
+            for (form, source) in forms {
+                for c in 0u64..13 {
+                    let defines = shade.map_defines([5632, 2048], false)
+                    for word in CHOICES[c] { if !word.is_empty() { defines.push(word.clone()) } }
+                    let vertex = try source.hlsl(source.techniques[t], .Vertex, defines)
+                    let pixel = try source.hlsl(source.techniques[t], .Pixel, defines)
+                    let .Ok(a) = vertex else { continue }
+                    let .Ok(b) = pixel else { continue }
+                    if !seen.insert("${sha(a)}${sha(b)}") { continue }
+                    out.push(Program { line: "${content.escape_ascii(name)} ${own.techniques[t].name} $form $c", program: source.clone(), technique: t, defines })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn draw_all(mut card: wgpu.Card, passes: shade.Passes, store: shade.Store, layers: content.layers.Layers, files: Vec<str>, theirs: str, mut out: std.bytes.Bytes) needs { All } {
+    let programs = programs_of(layers, files)
+    let texts: Vec<shade.StageText> = []
+    for own in programs { for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let made = try shade.stage_text(own.program, own.program.techniques[own.technique], stage, own.defines)
+        if made is .Ok(text) { texts.push(text.clone()) }
+    } }
+    store.prepare(texts)
+    let wanted = (std.sys.Env.var("X4_FORMS") ?? "plain,rows,stream,tint,hand,sprites").split(",")
+    let seen: Set<str> = Set.new()
+    for own in programs {
+        let compiled = try store.technique(own.program, own.program.techniques[own.technique], own.defines)
+        let state = try shade.State.of(own.program, own.program.techniques[own.technique])
+        let .Ok(both) = compiled else { continue }
+        if !seen.insert("${sha(both.vertex.raw_words())}${sha(both.pixel.raw_words())}${own.program.effect}") { continue }
+        let name = own.line.replace("/", "_").replace(" ", "_")
+        out.push_str("drawn $name\n")
+        for form in wanted {
+            let head = "draw $name $form"
+            let .Ok(authored) = state else {
+                out.push_str("$head !\n")
+                continue
+            }
+            let mask: u32 = 0
+            if form == "hand" {
+                let plain = try passes.pass(card, both, authored, ask_for(both, authored, "plain", 0))
+                if plain is .Ok(pass) { mask = filtered(pass) }
+                if mask == 0 && plain is .Ok(_) {
+                    out.push_str("$head retained\n")
+                    continue
+                }
+            }
+            let ask = ask_for(both, authored, form, mask)
+            // Draws that can't be joined are no fault: they are drawn one by one then.
+            if (form == "rows" || form == "stream" || form == "sprites") && (try both.words(authored, ask)) is .Err(_) {
+                out.push_str("$head retained\n")
+                continue
+            }
+            let made = try passes.pass(card, both, authored, ask)
+            match made {
+                .Err(fault) => out.push_str("$head !${one_line(fault.why)}\n")
+                .Ok(pass) => {
+                    if form == "rows" && !pass.has_rows {
+                        out.push_str("$head retained\n")
+                        continue
+                    }
+                    for set in 0u32..3 {
+                        let picture = try drawn(mut card, pass, both, form, set)
+                        let other = try std.sys.Fs.read("$theirs/$name.$form.$set.bin")
+                        out.push_str("$head $set ${match picture {
+                            .Err(fault) => "!${one_line(fault.why)}"
+                            .Ok(bytes) => if other is .Ok(file) { told_pixels(bytes, file) } else { "filled ? without a picture of the other side" }
+                        }}\n")
+                    }
+                }
+            }
+        }
+    }
+}

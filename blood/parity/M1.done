@@ -1,0 +1,50 @@
+Unit M1: pkg/map/base (with pkg/map/base/sight) and pkg/map/world
+commit     42053bd3f3 on blood/M1, with t3/rewrite-repo-in-blood-1 at 9410a25958, blood/X4 87b295afd1, blood/X1 1243b2ab4d, blood/M3 210a314bb9
+           and blood/R7 of 22:35, which were not joined yet. Behind it: this file, M3's 4a56f47a2c and R7's ab242ccfea (their own comparisons)
+reference  crates/ at f9f36cf7ca, asked by blood/apps/parity/M1/reference (reference.py lays it in and builds it)
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests
+           The judged programs were built with FRESH=1
+reader     none yet
+
+COMPARED, on Windows, Vulkan, the card that both programs choose by themselves (M1.toml says what each kind asks)
+    basis of vanilla, campaign, modded, odd, pow2; relief of vanilla in two qualities, campaign, odd, pow2, torn; uploads; facts of
+    vanilla, modded, odd                     320 pieces, 1,067,406,359 bytes, 0 differ
+    basis from an empty cache folder          92 pieces,   391,897,279 bytes, 0 differ
+    the same from the filled one              92 pieces,   391,897,279 bytes, 0 differ
+    hours of long8 and facts of the campaign 151 pieces,    37,890,953 bytes, 0 differ
+    hours of uk8 (modded)                    140 pieces,    17,144,422 bytes, 0 differ
+The load list by itself (`load`): 32 parts in one go, 32 different, 0 before their shaders, 34 texts compiled; the second start compiles
+nothing; when nobody takes any, it ends with 0 parts handed over.
+
+WRONG VALUES
+35 in one build, in 27 files: all 35 found, each in the piece or the lines that wrong.py names. Without one of their own are
+base/provinces, groups and materials and world/basis, reading, world, parts and step. That program was built at b53b58c22f; since then the folders got a counter in Parts and the refusal in Limitations.of. The first
+round found 29 of 34. Five questions were too weak and were sharpened on both sides: icons with every frame, frames that a sheet lacks,
+guesses between bounds, and the panel over made-up doctrine levels, strengths and attrition, which no recording at hand holds.
+A piece that is no text counts as a whole: that a wrong value there was found by its own change follows from the file alone.
+
+TESTS
+python tools/blood.py test pkg/map/base pkg/map/base/sight pkg/map/world
+    ok picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0
+The same with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1, --guard and the patched compiler. With pkg/map/hour, pkg/map/layers/run,
+pkg/content/layers and pkg/content/map: 114 of 114.
+check: ok with both compilers. lint of the two folders: 0 warnings; advice on large values that copy and on flags.
+
+PUBLIC FUNCTIONS THAT NO CASE REACHES
+SiteSlots.for_each_base is called by the comparison only. Camera.placement, Camera.pan_direction, page_limit, ProvinceGeometry.centroid,
+is_drawn, is_admitted, TerrainContent.combat_widths, Vision.province_fog and Basis.rules_for wait for their users (M2, M5, M9, M13).
+
+CAUGHT PANICS of the Rust code, and what stands in their place
+viewer-playback/document.rs 205 (a reader of the load that ends in a fault gives its part up): every reader answers with content.Failure,
+    and Parts.arrive says which part is not shown and why; a trap would end the program, so counts and places out of files are checked
+viewer-runtime errors.rs 32, parallel.rs 246, 255, 382, builder_pool.rs 42: std.tasks takes the place of these pools
+
+COUNTS OF WORK for the campaign's mods (processor time of all threads together, no wall time)
+without a cache 6.5 to 8 s: texts 4.2 to 5.0, states 1.0 to 1.5, rules and names 0.41 to 0.72, provinces 0.31 to 0.47, regions 0.25 to
+    0.30, movement 0.16 to 0.27, the 17 shader files 0.03 to 0.14, terrain 0.05 to 0.08
+with the cache 0.73 to 1.05 s, most of it rules and names. The cache holds 24 MB in five files
+the ground's pictures: 78,381,536 bytes to the card, 0.08 to 0.38 s
+
+LEFT OUT, with the reasons in the unit's notes
+    map-products (its answers belong to the layers M5, M6, M8, M13, M14 and to G4), gpu_contract's Targets (M2), map-content's combat inputs
+    and triggers (S1, M19), viewer-runtime's pools, memos, priorities, profile and frame budget, perspective/incremental, province_schedule

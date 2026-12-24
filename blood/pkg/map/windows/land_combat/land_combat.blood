@@ -1,0 +1,13 @@
+/// The window of a land battle. Unit M19 writes it.
+namespace map.windows.land_combat
+
+/// What it holds of the game's files, and on the card.
+pub struct LandCombat {}
+
+pub fn LandCombat.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> LandCombat needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn LandCombat.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+
+/// Gives back what it holds on the card.
+pub fn LandCombat.release(part: LandCombat) needs { wgpu.Gpu } { sys.missing() }

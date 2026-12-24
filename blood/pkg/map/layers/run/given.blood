@@ -1,0 +1,121 @@
+/// What a layer is given for an hour, and how it gets at the layers before it.
+namespace map.layers.run
+
+/// What building a layer may use: other threads, for a layer that is long, and the C library's maths, which Rust uses too.
+pub bundle Building = { std.tasks.Tasks, sys.maths.C, sys.maths.C64 }
+
+/// Everything a layer may know. What it does not find here it must not depend on: the hour before, the clock or a file. Whatever it
+/// asks for here becomes part of what its result was made of, so that the result is kept just as long as it holds.
+pub struct LayerGiven {
+    /// The layer that is built.
+    pub layer: Layer
+    /// The recorded values. It gives the columns that the layer named (`Layer.reads`) and refuses all others.
+    pub hour: map.hour.Hour
+    pub world: view map.world.World
+    pub options: view MapOptions
+    priv eye: Heights
+    priv in_view: Ground
+    /// Filled with what the layer asked for.
+    priv used: view Used
+    /// The results of the waves before.
+    earlier: view Layers
+}
+
+/// What a layer has asked for besides rows. Its threads may ask side by side.
+struct Used {
+    hours: map.hour.Asked
+    priv camera: std.sync.Atomic<bool>
+    priv ground: std.sync.Atomic<bool>
+}
+
+fn Used.nothing() -> Used { Used { hours: map.hour.Asked.nothing(), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false) } }
+
+/// Where a result holds: in these hours, and seen from there. None where it holds from everywhere.
+@derive(Copy)
+struct Holds {
+    hours: map.hour.Hours
+    camera: Option<Heights>
+    ground: Option<Ground>
+}
+
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, camera: .None, ground: .None } }
+
+fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
+
+fn Used.looks_at(used: Used) { used.ground.store(true, .Release) }
+
+fn Used.holds(used: Used, scene: Scene) -> Holds { Holds { hours: used.hours.hours(), camera: if used.camera.load(.Acquire) { .Some(scene.camera) } else { .None }, ground: if used.ground.load(.Acquire) { .Some(scene.ground) } else { .None } } }
+
+fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
+    if holds.camera is .Some(camera) && camera != scene.camera { return false }
+    if holds.ground is .Some(ground) && ground != scene.ground { return false }
+    holds.hours.hold(hour)
+}
+
+/// How high the camera stands. The layer is built anew whenever that is another height.
+pub fn LayerGiven.camera(given: LayerGiven) -> Heights {
+    given.used.sees_from()
+    given.eye
+}
+
+/// The ground in view, for a layer that leaves out what lies outside of it. It is built anew whenever the camera moves.
+pub fn LayerGiven.ground(given: LayerGiven) -> Ground {
+    given.used.looks_at()
+    given.in_view
+}
+
+/// What one picture gives all layers alike.
+pub struct Scene {
+    pub hour: map.hour.Hour
+    pub world: view map.world.World
+    pub options: view MapOptions
+    pub camera: Heights
+    pub ground: Ground
+}
+
+/// What a layer of a wave is given.
+fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers) -> LayerGiven from { scene, chosen, used, earlier } {
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, eye: scene.camera, in_view: scene.ground, used, earlier }
+}
+
+priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }
+
+/// The result of another layer, which this one must name in `Layer.after`, for the hour of this scene.
+fn LayerGiven.result(given: LayerGiven, layer: Layer) -> view LayerOut from { given } fails { map.hour.Withheld } {
+    let needs = given.layer.after()
+    if needs[0] != .Some(layer) && needs[1] != .Some(layer) { fail refused(given.layer, "it reads the ${layer.name()} layer, which it does not name among those it needs") }
+    let .Some(slot) = given.earlier.slot(layer) else { fail refused(given.layer, "it reads the ${layer.name()} layer, which is not registered before it") }
+    if slot.fault is .Some(_) { fail refused(given.layer, "the ${layer.name()} layer it reads is refused") }
+    if !slot.stands_at(given.hour) { fail refused(given.layer, "the ${layer.name()} layer it reads is not built") }
+    slot.out
+}
+
+pub fn LayerGiven.viewer(given: LayerGiven) -> view map.reads.Viewer from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Viewer)?.viewer.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.vision(given: LayerGiven) -> view map.reads.Vision from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Vision)?.vision.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.naval(given: LayerGiven) -> view map.layers.political.Naval from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Naval)?.naval.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.engagements(given: LayerGiven) -> view map.reads.Engagements from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Engagements)?.engagements.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.relations(given: LayerGiven) -> view map.layers.counters.Relations from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Relations)?.relations.view_of()
+    made[0]
+}
+
+pub fn LayerGiven.rails(given: LayerGiven) -> view map.layers.infrastructure.Rails from { given } fails { map.hour.Withheld } {
+    let made = given.result(.Rails)?.rails.view_of()
+    made[0]
+}

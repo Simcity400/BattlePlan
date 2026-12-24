@@ -1,0 +1,166 @@
+namespace map.base
+
+/// Three provinces: 1 in the west, 2 in the east, and 3 as one pixel inside of 2. The map goes on in the east where it ends in the west.
+priv const LAND: [u32; 24] = [
+    1, 1, 2, 2, 2, 2
+    1, 1, 2, 3, 2, 2
+    1, 1, 2, 2, 2, 2
+    1, 1, 2, 2, 2, 0
+]
+priv fn land(ids: [u32]) -> ProvinceMap from { ids } { ProvinceMap { width: 6, height: 4, ids } }
+
+test "provinces are found by place and by pixel" {
+    let ids = LAND.to_vec()
+    let map = land(ids)
+    assert map.is_well_formed()
+    assert map.at(3.5f32, 2.1f32) == .Some(3) && map.at(3.5f32, 1.9f32) == .Some(2)
+    // Where no province lies and beyond the map there is none.
+    assert map.at(5.0f32, 0.0f32) == .None && map.at(6.0f32, 0.0f32) == .None && map.at(std.f32.NAN, 0.0f32) == .None
+    assert map.id_at(-1, 0) == .Some(2) && map.id_at(6, 0) == .Some(1) && map.id_at(0, 4) == .None
+    assert map.at_pixel(3, 2) == 3 && map.at_pixel(-1, 0) == 0
+    let run = map.run_at(1, 2)
+    assert run == RowRun { start: 2, end: 3, id: 2 }
+}
+
+test "the borders, middles and sizes of provinces" {
+    provide { std.tasks.PoolTasks } {
+        let ids = LAND.to_vec()
+        let own = ProvinceGeometry.build(land(ids))?
+        assert own.pixel_count(1) == .Some(8) && own.pixel_count(3) == .Some(1) && own.pixel_count(9) == .None
+        assert own.map_position(3) == .Some([3, 2]) && own.provinces() == 4
+        // The middle of 2 is the one pixel of 3, so its centre is the first of its own pixels that lies next to it.
+        assert own.map_position(2) == .Some([3, 1]) && own.center(2) == .Some([3, 1])
+        assert own.borders.get(3, 2) == .Some([[3u16, 2u16]]) && own.borders.get(3, 1) == .None
+        // Its four neighbours, walked from one with the fewest others around it.
+        let around = own.borders.get(2, 3) ?? []
+        assert around.len() == 4
+        // The west end borders the east end, but not in the row that ends in no province.
+        let seam = own.borders.get(1, 2) ?? []
+        assert seam.len() == 7 && seam.find_index({ point => point[0] == 0 }) is .Some(_)
+        let out = std.buf.new<u8>()
+        own.pack(mut out)
+        let bytes = out.view_of().to_vec()
+        let reader = bind.reader_with_limit(bytes, bytes.len())?
+        assert ProvinceGeometry.unpack(bytes, mut reader)? == own
+        let cut = bind.reader_with_limit(bytes, bytes.len())?
+        assert (try ProvinceGeometry.unpack(bytes[..bytes.len() - 1], mut cut)) is .Err(_)
+    }
+}
+
+test "a border is walked from its end" {
+    let line: Vec<[u16; 2]> = [[5, 1], [3, 1], [4, 1], [6, 1], [2, 1]]
+    let walked = sort_edge_pixels(line)
+    assert walked.len() == 5 && (walked[0] == [2u16, 1u16] || walked[0] == [6u16, 1u16])
+    for at in 1..5 { assert (walked[at][0].to_i32() - walked[at - 1][0].to_i32()).abs() == 1 }
+}
+
+test "one bit for each pixel" {
+    let mask = BitMask.of(10)
+    mask.set(9, true)
+    mask.set(0, true)
+    mask.set(0, false)
+    assert mask.get(9) == .Some(true) && mask.get(0) == .Some(false) && mask.get(10) == .None && mask.count_ones() == 1
+    assert mask.packed() == [0u8, 2u8] && BitMask.from_packed([1u8], 9) == .None && BitMask.from_packed([0u8, 2u8], 10) == .Some(mask)
+}
+
+test "the height of the ground and of the water" {
+    let field = HeightField { width: 2, height: 2, values: [200u8, 200u8, 100u8, 100u8] }
+    field.validate()?
+    assert field.surface_height(0.0f32, 0.0f32) == 10.0f32 && field.surface_height(0.0f32, 1.0f32) == 20.0f32
+    // The water covers what is lower, and nothing is asked of a field that is too small.
+    assert HeightField { width: 2, height: 2, values: [0u8, 0u8, 0u8, 0u8] }.surface_height(0.5f32, 0.5f32) == WATER_HEIGHT
+    assert HeightField { width: 2, height: 2, values: [0u8] }.surface_height(0.5f32, 0.5f32) == WATER_HEIGHT
+    assert field.fixed_height(50000, 100000, 2) == 20.0f32
+    assert (try HeightField { width: 0, height: 2, values: [] }.validate()) is .Err(_)
+}
+
+priv const NO_FIELD: FieldDefines = FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const DEFINES: MapDefines = MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
+    gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 0.0f32, cubemap: 0.0f32
+    country_names_cutoff: 0.0f32, gradient_field: NO_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+priv const SIZE: MapSize = MapSize { width: 5632, height: 2048 }
+priv const SCREEN: [u32; 2] = [1920, 1080]
+
+test "the map's camera looks at its own place, and a pixel leads back to it" {
+    provide { sys.maths.C } {
+        let camera = Placement.over([1000.0f32, 900.0f32], 400.0f32).on(SIZE, DEFINES)
+        let middle = camera.project([1000.0f32, WATER_HEIGHT, 900.0f32], SCREEN) ?? [0.0f32, 0.0f32]
+        assert (middle[0] - 960.0f32).abs() < 0.01f32 && (middle[1] - 540.0f32).abs() < 0.01f32
+        let back = camera.unproject_ground([960.0f32, 540.0f32], SCREEN) ?? [0.0f32, 0.0f32]
+        assert (back[0] - 1000.0f32).abs() < 0.01f32 && (back[1] - 900.0f32).abs() < 0.01f32
+        // A copy of the map lies nearer to the middle than the map itself.
+        assert camera.wrap_offset_with(camera.view_projection(SCREEN), [6600.0f32, WATER_HEIGHT, 900.0f32], SCREEN) == -5632.0f32
+        let opening = Camera.opening(SIZE, DEFINES, SCREEN, .None)
+        let seen = opening.visible_ground(SCREEN, 0.0f32) ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        assert (seen[3] - seen[1] - 2048.0f32).abs() < 1.0f32 && (seen[3] + seen[1] - 2048.0f32).abs() < 1.0f32
+        opening.validate()?
+        assert (try Camera { height: 9.5f32, ..opening }.validate()) is .Err(_)
+    }
+}
+
+test "a camera at rest is its own, and one that moves a little keeps what was chosen" {
+    provide { sys.maths.C } {
+        let hold = Hold.new()
+        let camera = Placement.over([1000.0f32, 900.0f32], 400.0f32).on(SIZE, DEFINES)
+        assert hold.at(camera, SCREEN).1 == Slack.NONE
+        let near = Camera { center: [1001.0f32, 900.0f32], ..camera }
+        assert hold.at(near, SCREEN).1 == Slack.PAN
+        let nearer = Camera { center: [1003.0f32, 900.0f32], ..camera }
+        let (kept, slack) = hold.at(nearer, SCREEN)
+        assert kept == near && slack == Slack.PAN
+        assert hold.at(nearer, SCREEN) == (nearer, Slack.NONE)
+        assert hold.at(Camera { center: [1100.0f32, 900.0f32], ..camera }, SCREEN).0.center[0] == 1100.0f32
+    }
+}
+
+test "the province under a pixel, and what a camera admits" {
+    provide { sys.maths.C } {
+        let small = MapSize { width: 64, height: 32 }
+        let provinces: Vec<u32> = Vec.from_fn(64 * 32) { at => if at % 64 < 32 { 1u32 } else { 2 } }
+        let heights: Vec<u8> = Vec.filled(64 * 32, 100u8)
+        let picked = PickedLand { width: 64, height: 32, provinces, heights }
+        let camera = Camera { map: small, ..Placement.over([20.0f32, 16.0f32], 40.0f32).on(small, DEFINES) }
+        assert pick(camera, [960.0f32, 540.0f32], SCREEN, picked)? == .Some(1)
+        assert pick(Camera { center: [44.0f32, 16.0f32], ..camera }, [960.0f32, 540.0f32], SCREEN, picked)? == .Some(2)
+        assert (try pick(camera, [960.0f32, 540.0f32], SCREEN, PickedLand { heights: [], ..picked })) is .Err(_)
+        let admission = Admission.new(Placement.over([1000.0f32, 900.0f32], 100.0f32).on(SIZE, DEFINES), SCREEN)
+        assert admission.admits([990.0f32, 890.0f32, 1010.0f32, 910.0f32]) && !admission.admits([3000.0f32, 890.0f32, 3010.0f32, 910.0f32])
+    }
+    assert seam_copies(-10.0f32, 5700.0f32, 5632.0f32) == [1, -1] && seam_copies(1.0f32, 2.0f32, 5632.0f32).is_empty()
+}
+
+test "cells on pages" {
+    let pages = CellPages.plan([100, 50], 8192, "flags")?
+    assert pages.columns == 32 && pages.rows == 32 && pages.locate(1025) == (1u32, [100u32, 0u32])
+    let (page, uv) = pages.uv(70)
+    assert pages.cell_at(page, uv) == .Some(70)
+    assert (try CellPages.plan([100, 50], 64, "flags")) is .Err(why) && why.why == "flags: a 100 x 50 cell does not fit a 64 px texture"
+    let wide = CellPages.plan([1, 1], 8192, "dots")?
+    let bytes = Vec.filled(wide.page_bytes(), 0u8)
+    wide.blit(mut bytes, [1, 1], [1u8, 2u8, 3u8, 4u8])
+    assert bytes[(32 + 1) * 4..(32 + 1) * 4 + 4] == [1u8, 2u8, 3u8, 4u8]
+}
+
+test "slopes keep their length in every smaller size" {
+    provide { std.tasks.PoolTasks } {
+        let levels = slope_levels(content.image.Rgba { width: 4, height: 2, pixels: [128, 128, 255, 9, 128, 128, 255, 9, 255, 128, 128, 0, 255, 128, 128, 0, 128, 128, 255, 9, 128, 128, 255, 9, 255, 128, 128, 0, 255, 128, 128, 3] })
+        assert levels.len() == 3 && levels[1].size == [2u32, 1u32] && levels[2].size == [1u32, 1u32]
+        assert levels[1].texels == [128u8, 128u8, 255u8, 9u8, 255u8, 128u8, 128u8, 1u8]
+        // Halfway between up and east.
+        assert levels[2].texels[..3] == [218u8, 128u8, 218u8]
+    }
+}
+
+test "a picture that no card takes is refused by name" {
+    let flat = content.image.Texture.from_rgba(content.image.Rgba { width: 2, height: 3, pixels: Vec.filled(24, 0u8) })
+    check_picture("sky", flat, .Srgb)?
+    let cube = content.image.Texture { faces: 6, ..flat.clone() }
+    assert (try check_picture("sky", cube, .Srgb)) is .Err(why) && why.why == "sky is a 2 x 3 cube map; this device requires square cube-map faces"
+    let coarse = content.image.Texture { format: .B5G6R5, ..flat.clone() }
+    assert (try check_picture("sky", coarse, .Srgb)) is .Err(why) && why.why == "a B5G6R5 texture has no sRGB format in the engine"
+}

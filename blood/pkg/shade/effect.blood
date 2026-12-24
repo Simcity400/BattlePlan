@@ -1,367 +1,170 @@
-/// The game's own shader files (`gfx/FX/*.shader` and `*.fxh`): what they declare, and the HLSL text of
-/// one technique, put together in the order the game does.
+/// A shader file as it is shown: with the player's visual mods, or as the recording has it where such a mod's file is missing a
+/// technique, does not compile or makes no pipeline. Nothing is left out without a note.
 namespace shade
 
-/// Why a shader can't be had.
-pub struct ShaderFault { pub why: str }
-
-pub struct EffectSampler {
-    name: str
-    slot: u32 = 0
-    kind: str = "2d"
-    mag: str = "linear"
-    min: str = "linear"
-    mip: str = "linear"
-    u: str = "wrap"
-    v: str = "wrap"
-    least_level: u32 = 0
-    greatest_level: u32 = 1024
-}
-
-priv struct Named {
-    name: str
-    text: str
-}
-
-priv struct Snippet {
-    path: str
-    name: str
-    text: str
-}
-
-priv struct ConstantBlock {
-    slot: u32
-    members: str
-}
-
-/// What one stage of a file declares. Shared declarations have a stage of their own.
-pub struct EffectStage {
-    samplers: Vec<EffectSampler> = []
-    priv blocks: Vec<ConstantBlock> = []
-    priv structs: Vec<Named> = []
-    priv shared: Vec<Snippet> = []
-    priv entries: Vec<Snippet> = []
-}
-
-pub struct Technique {
-    name: str
-    vertex: str = ""
-    pixel: str = ""
-    defines: Vec<str> = []
-}
-
 pub struct Effect {
-    both: EffectStage
-    vertex: EffectStage
-    pixel: EffectStage
-    techniques: Vec<Technique>
-    priv header: Snippet
+    pub program: content.gui.pdxshader.program.Program
+    /// What holds for every shader of the map, and what the caller adds.
+    pub globals: Vec<str>
+    pub caller: Vec<str>
+    /// The program with a technique's empty work left out, by the technique's place.
+    priv edited: Vec<(u64, content.gui.pdxshader.program.Program)>
+    /// The recording's own file, where a visual mod shows another one.
+    priv recorded: Option<Box<Effect>>
 }
 
-priv enum Token {
-    Word(str)
-    Quoted(str)
-    Code(str)
-    Mark(u8)
-    End
-}
-
-priv struct Reader {
-    text: str
-    at: u64 = 0
-}
-
-priv fn is_space(c: u8) -> bool { c == ' ' || c >= '\t' && c <= '\r' }
-priv fn is_mark(c: u8) -> bool { c == '=' || c == '<' || c == '>' || c == '{' || c == '}' || c == '(' || c == ')' || c == ',' }
-/// A semicolon starts a comment in these files, as a hash does.
-priv fn starts_comment(c: u8) -> bool { c == '#' || c == ';' || c == '!' }
-
-priv fn Reader.skip_line(mut reader: Reader) { while reader.at < reader.text.len() && reader.text.byte(reader.at) != '\n' { reader.at += 1 } }
-
-/// The text up to `]]`. The rest of the line that opens the code is not part of it.
-priv fn Reader.code(mut reader: Reader) -> str {
-    let from = reader.at
-    while from < reader.text.len() && is_space(reader.text.byte(from)) && reader.text.byte(from) != '\n' { from += 1 }
-    if from < reader.text.len() && reader.text.byte(from) == '\n' { from += 1 }
-    let end = reader.text.find_from("]]", from) ?? reader.text.len()
-    reader.at = std.num.min(end + 2, reader.text.len())
-    let code = reader.text[from..end].clone()
-    code
-}
-
-priv fn Reader.next(mut reader: Reader) -> Token {
-    while reader.at < reader.text.len() {
-        let c = reader.text.byte(reader.at)
-        if is_space(c) { reader.at += 1 } else if starts_comment(c) { reader.skip_line() } else { break }
-    }
-    if reader.at >= reader.text.len() { return .End }
-    let c = reader.text.byte(reader.at)
-    let from = reader.at
-    reader.at += 1
-    if is_mark(c) { return .Mark(c) }
-    if c == '"' {
-        while reader.at < reader.text.len() && reader.text.byte(reader.at) != '"' { reader.at += 1 }
-        reader.at += 1
-        let quoted = reader.text[from + 1..reader.at - 1].clone()
-        return .Quoted(move quoted)
-    }
-    while reader.at < reader.text.len() {
-        let c = reader.text.byte(reader.at)
-        if is_space(c) || is_mark(c) || starts_comment(c) || c == '"' { break }
-        reader.at += 1
-    }
-    let word = reader.text[from..reader.at].clone()
-    if word == "[[" { .Code(reader.code()) } else { .Word(move word) }
-}
-
-/// The next word or quoted text, or an empty one at a closing brace or the end. Other marks are passed over.
-priv fn Reader.word(mut reader: Reader) -> str {
-    loop {
-        match reader.next() {
-            .Word(text) | .Quoted(text) => return text.clone()
-            .Mark(c) => { if c == '}' { return "" } }
-            .Code(_) => ()
-            .End => return ""
+priv fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>) -> Effect {
+    let edited: Vec<(u64, content.gui.pdxshader.program.Program)> = []
+    for at in 0..program.techniques.len() {
+        match without_zero_work(program, program.techniques[at].name) {
+            .Edited(own) => edited.push((at, own.view().to_owned()))
+            // The file is drawn as it is written, so this is nothing for the player.
+            .Unknown(why) => store.log(why)
+            .Other => ()
         }
     }
+    Effect { program: program.clone(), globals: globals.clone(), caller: caller.clone(), edited, recorded }
 }
 
-/// The next word in lower case, which is how the game compares its own words.
-priv fn Reader.key(mut reader: Reader) -> str { std.text.ascii_lower_str(reader.word()) }
-
-priv fn Reader.code_after(mut reader: Reader) -> str { if reader.next() is .Code(text) { text.clone() } else { "" } }
-
-priv fn Reader.words(mut reader: Reader) -> Vec<str> {
-    let out: Vec<str> = []
-    loop {
-        let word = reader.word()
-        if word.is_empty() { return out }
-        out.push(move word)
-    }
-}
-
-priv fn whole(text: str, otherwise: u32) -> u32 { (std.num.parse_u64(text) ?? otherwise.to_u64()).to_u32() }
-
-priv fn read_samplers(mut reader: Reader, mut stage: EffectStage) {
-    loop {
-        let name = reader.word()
-        if name.is_empty() { return }
-        let sampler = EffectSampler { name }
-        loop {
-            let key = reader.key()
-            if key.is_empty() { break }
-            let value = reader.key()
-            match key {
-                "index" => sampler.slot = whole(value, 0)
-                "type" => sampler.kind = value
-                "magfilter" => sampler.mag = value
-                "minfilter" => sampler.min = value
-                "mipfilter" => sampler.mip = value
-                "addressu" => sampler.u = value
-                "addressv" => sampler.v = value
-                "mipmapminlod" => sampler.least_level = whole(value, 0)
-                "mipmapmaxlod" => sampler.greatest_level = whole(value, 1024)
-                _ => ()
+/// Reads and checks a file. With visual mods every technique that the recording's own file has must be there and compile.
+pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], globals: Vec<str>, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } fails { ShaderFault } {
+    let shown = try content.gui.pdxshader.program.read(layers, file)
+    let name = std.text.from_utf8_lossy(file)
+    let own: Option<Effect> = .None
+    if layers.without_overlays() is .Some(recorded) {
+        let base = try content.gui.pdxshader.program.read(recorded, file)
+        if base is .Ok(own_base) {
+            if shown is .Err(refused) {
+                layers.note_overlay_refusal("shader $name (${refused.why})")
+                own = .Some(store.effect_of(own_base, globals, caller, .None))
+            } else if shown is .Ok(program) && program.identity != own_base.identity {
+                let base_effect = store.effect_of(own_base, globals, caller, .None)
+                let effect = store.effect_of(program, globals, caller, .Some(Box.new(base_effect.clone())))
+                if store.refusal(effect, base_effect) is .Some(why) {
+                    layers.note_overlay_refusal("shader $name ($why)")
+                    own = .Some(base_effect)
+                } else {
+                    own = .Some(effect)
+                }
             }
         }
-        stage.samplers.push(move sampler)
     }
-}
-
-priv fn read_struct(mut reader: Reader) -> Named {
-    let name = reader.word()
-    let text = ""
-    loop {
-        let kind = reader.word()
-        if kind.is_empty() { return Named { name, text } }
-        if kind.starts_with("@") {
-            text.push(if kind == "@ifdef" { "#ifdef ${reader.word()}\n" } else { "#${kind[1..]}\n" })
-            continue
-        }
-        let member = reader.word()
-        let _ = reader.word()
-        text.push("$kind $member : ${reader.word()};\n")
-    }
-}
-
-priv fn read_block(mut reader: Reader) -> ConstantBlock {
-    let slot = whole(reader.word(), 0)
-    let _ = reader.word()
-    let words = reader.words()
-    let members = ""
-    for i in 0..words.len() / 2 { members.push("${words[i * 2]} ${words[i * 2 + 1]};\n") }
-    ConstantBlock { slot, members }
-}
-
-/// Reads one declaration when `key` names one that a stage may hold.
-priv fn read_declaration(mut reader: Reader, key: str, path: str, mut stage: EffectStage) {
-    match key {
-        "samplers" => read_samplers(mut reader, mut stage)
-        "vertexstruct" => stage.structs.push(read_struct(mut reader))
-        "constantbuffer" => stage.blocks.push(read_block(mut reader))
-        "maincode" => {
-            let name = reader.word()
-            stage.entries.push(Snippet { path: path.clone(), name, text: reader.code_after() })
-        }
-        "code" => {
-            let last = stage.shared.len() - 1
-            stage.shared[last].text.push(reader.code_after())
-        }
-        _ => ()
-    }
-}
-
-priv fn read_stage(mut reader: Reader, path: str, mut stage: EffectStage) {
-    loop {
-        let key = reader.key()
-        if key.is_empty() { return }
-        read_declaration(mut reader, key, path, mut stage)
-    }
-}
-
-priv fn read_technique(mut reader: Reader) -> Technique {
-    let technique = Technique { name: reader.word() }
-    loop {
-        let key = reader.key()
-        match key {
-            "" => return technique
-            "vertexshader" => technique.vertex = reader.word()
-            "pixelshader" => technique.pixel = reader.word()
-            "defines" => technique.defines = reader.words()
-            _ => { let _ = reader.word() }
+    let effect = if own is .Some(chosen) { chosen.clone() } else {
+        match shown {
+            .Ok(program) => store.effect_of(program, globals, caller, .None)
+            .Err(refused) => fail ShaderFault { why: refused.why.clone() }
         }
     }
-}
-
-const FOLDER: str = "gfx/FX/"
-
-priv fn read_part(game: str, path: str) -> str needs { std.sys.Fs } fails { ShaderFault } {
-    std.sys.Fs.read_text(std.path.join(game, path)) catch {
-        std.sys.IoError { .. } => fail ShaderFault { why: "$path could not be read" }
-        std.Malformed { at } => fail ShaderFault { why: "$path is not text at byte $at" }
-    }
-}
-
-/// Reads a file after the files it includes, each once.
-priv fn read_file(game: str, name: str, mut seen: Set<str>, mut effect: Effect) needs { std.sys.Fs } fails { ShaderFault } {
-    let path = "$FOLDER$name"
-    if !seen.insert(path.clone()) { return }
-    let reader = Reader { text: read_part(game, path)? }
-    let techniques: Vec<Technique> = []
-    let (both, vertex, pixel) = (EffectStage {}, EffectStage {}, EffectStage {})
-    for stage in [0u8, 1, 2] {
-        let snippet = Snippet { path: path.clone(), name: "", text: "" }
-        if stage == 0 { both.shared.push(snippet) } else if stage == 1 { vertex.shared.push(snippet) } else { pixel.shared.push(snippet) }
-    }
-    while reader.at < reader.text.len() {
-        let key = reader.key()
-        match key {
-            "includes" => for other in reader.words() { read_file(game, other, mut seen, mut effect)? }
-            "vertexshader" => read_stage(mut reader, path, mut vertex)
-            "pixelshader" => read_stage(mut reader, path, mut pixel)
-            "effect" => techniques.push(read_technique(mut reader))
-            "blendstate" | "depthstencilstate" | "rasterizerstate" => { let _ = reader.words() }
-            _ => read_declaration(mut reader, key, path, mut both)
-        }
-    }
-    effect.techniques = move techniques
-    effect.both.append(move both)
-    effect.vertex.append(move vertex)
-    effect.pixel.append(move pixel)
-}
-
-priv fn EffectStage.append(mut stage: EffectStage, move more: EffectStage) {
-    let EffectStage { samplers, blocks, structs, shared, entries } = more
-    stage.samplers.append_move(move samplers)
-    stage.blocks.append_move(move blocks)
-    stage.structs.append_move(move structs)
-    stage.shared.append_move(move shared)
-    stage.entries.append_move(move entries)
-}
-
-pub fn Effect.load(game: str, name: str) -> Effect needs { std.sys.Fs } fails { ShaderFault } {
-    let header = "${FOLDER}defines_hlsl_dx11.fxh"
-    let effect = Effect {
-        both: EffectStage {}, vertex: EffectStage {}, pixel: EffectStage {}, techniques: []
-        header: Snippet { path: header.clone(), name: "", text: read_part(game, header)? }
-    }
-    let seen: Set<str> = Set.new()
-    read_file(game, name, mut seen, mut effect)?
+    for warning in effect.program.warnings { layers.note_shader_warning(warning.clone()) }
     effect
 }
 
-pub fn Effect.technique(effect: Effect, name: str) -> Technique fails { ShaderFault } {
-    for technique in effect.techniques { if technique.name == name { return technique.clone() } }
-    fail ShaderFault { why: "The shader has no part called $name" }
+/// The same file with other defines of the caller, such as the ones for an animated sprite. With a visual mod the file has to stand
+/// for the recording's with these defines as well. Every technique may be compiled for that, so keep the answer.
+pub fn Store.variant(store: Store, effect: Effect, layers: content.layers.Layers, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } {
+    if caller == effect.caller { return effect.clone() }
+    let .Some(recorded) = effect.recorded else { return Effect { caller: caller.clone(), ..effect.clone() } }
+    let base = Effect { caller: caller.clone(), ..recorded.view().to_owned() }
+    let shown = Effect { caller: caller.clone(), recorded: .Some(Box.new(base.clone())), ..effect.clone() }
+    let .Some(why) = store.refusal(shown, base) else { return shown }
+    layers.note_overlay_refusal("shader ${effect.program.effect} with [${std.text.join([game.text.quoted(define) for define in caller], ", ")}] ($why)")
+    base
 }
 
-@derive(Copy, Eq)
-pub enum Stage {
-    Vertex
-    Pixel
+/// Why the shown file can't stand for the recording's.
+priv fn Store.refusal(store: Store, shown: Effect, base: Effect) -> Option<str> needs { content.Reading, Compiling } {
+    for technique in base.program.techniques {
+        if (try store.shown(base, technique.name)) is .Err(_) { continue }
+        if shown.place(technique.name) is .None { return .Some("its technique ${technique.name} is missing") }
+        let made = try store.shown(shown, technique.name)
+        if made is .Ok(_) { continue }
+        let written = try store.shown(shown.as_written(), technique.name)
+        if shown.edited.len() > 0 && written is .Ok(_) { continue }
+        if made is .Err(fault) { return .Some("its technique ${technique.name} does not compile: ${fault.why}") }
+    }
+    .None
 }
 
-pub fn Effect.stage(effect: Effect, stage: Stage) -> view EffectStage { if stage is .Vertex { effect.vertex } else { effect.pixel } }
+/// The place of a technique, whose name counts in any case.
+pub fn Effect.place(effect: Effect, technique: str) -> Option<u64> { std.slice.find_index(effect.program.techniques, { own => std.text.eq_ignore_ascii_case(own.name, technique) }) }
 
-/// The constant blocks a stage can read, shared ones first.
-pub fn Effect.block_slots(effect: Effect, stage: Stage) -> Vec<u32> {
-    let slots: Vec<u32> = []
-    for block in effect.both.blocks { slots.push(block.slot) }
-    for block in effect.stage(stage).blocks { slots.push(block.slot) }
-    slots
+/// The program a technique is compiled from.
+fn Effect.source(effect: Effect, place: u64) -> view content.gui.pdxshader.program.Program from { effect } {
+    for at in 0..effect.edited.len() { if effect.edited[at].0 == place { return effect.edited[at].1 } }
+    effect.program
 }
 
-priv fn push_snippet(mut out: str, snippet: Snippet) { out.push("\n#line 1 \"${snippet.path}\"\n${snippet.text}\n") }
-
-priv fn push_sampler(mut out: str, sampler: EffectSampler) {
-    let kind = if sampler.kind == "cube" { "Cube" } else { "2D" }
-    let name: view str = sampler.name
-    let slot = sampler.slot
-    out.push("Texture$kind ${name}_Texture : register(t$slot);\n")
-    out.push("SamplerState ${name}_Sampler : register(s$slot);\n")
-    out.push("#define $name CreateSampler$kind(${name}_Texture, ${name}_Sampler)\n")
-}
-
-priv fn push_blocks(mut out: str, blocks: Vec<ConstantBlock>) {
-    for block in blocks { out.push("cbuffer dx11_cb${block.slot} : register(b${block.slot}) {\n${block.members}\n}\n") }
-}
-
-priv fn push_structs(mut out: str, structs: Vec<Named>) { for shape in structs { out.push("struct ${shape.name} {\n${shape.text}\n};\n") } }
-
-/// A shader may not make the compiler open files on this computer. The viewer rewrites such lines; no
-/// shader of the map has one, so here they are refused.
-const NO_FILES: str = "#undef __has_include\n#undef __has_include_next\n#line 1\n"
-
-/// The text the shader compiler gets. `defines` hold for every shader of the map.
-pub fn Effect.hlsl(effect: Effect, technique: Technique, stage: Stage, defines: Vec<str>) -> str fails { ShaderFault } {
-    let own: view EffectStage = effect.stage(stage)
-    let entry = if stage is .Vertex { technique.vertex } else { technique.pixel }
-    let out = "$NO_FILES#define ${if stage is .Vertex { "VERTEX_SHADER" } else { "PIXEL_SHADER" }}\n"
-    for define in defines { out.push("#define $define\n") }
-    for define in technique.defines { out.push("#define $define\n") }
-    push_snippet(mut out, effect.header)
-    for sampler in own.samplers { push_sampler(mut out, sampler) }
-    push_blocks(mut out, effect.both.blocks)
-    push_blocks(mut out, own.blocks)
-    push_structs(mut out, effect.both.structs)
-    push_structs(mut out, own.structs)
-    for snippet in effect.both.shared { push_snippet(mut out, snippet) }
-    for snippet in own.shared { push_snippet(mut out, snippet) }
-    push_snippet(mut out, entry_of(effect.both, own, entry)?)
-    if out.contains("#include") || out.contains("\0") { fail ShaderFault { why: "${effect.header.path} includes a file by itself" } }
+fn Effect.defines(effect: Effect) -> Vec<str> {
+    let out = effect.globals.clone()
+    for own in effect.caller { out.push(own.clone()) }
     out
 }
 
-priv fn entry_of(both: EffectStage, own: EffectStage, name: str) -> Snippet fails { ShaderFault } {
-    for snippet in both.entries { if snippet.name == name { return snippet.clone() } }
-    for snippet in own.entries { if snippet.name == name { return snippet.clone() } }
-    fail ShaderFault { why: "The shader has no part called $name" }
+/// Both stages of a technique. Its texts are put together and its facts worked out at each call: ask once and keep the answer.
+pub fn Store.compiled(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let own = store.shown(effect, technique)?
+    // Draws that are joined must also be joined after a fall back to the recording's own file.
+    if own.joins && effect.recorded is .Some(recorded) {
+        let other = try store.shown(recorded.view(), technique)
+        own.joins = if other is .Ok(base) { base.joins } else { false }
+    }
+    own
 }
 
-/// What the viewer defines for a map of this size: three decimals, and no padding to powers of two.
-pub fn map_defines(map: [u32; 2]) -> Vec<str> {
-    ["MAP_SIZE_X ${map[0]}.000", "MAP_SIZE_Y ${map[1]}.000", "GRADIENT_BORDERS", "MAP_POW2_X 1.000", "MAP_POW2_Y 1.000", "FOW_POW2_X 1.000", "FOW_POW2_Y 1.000"]
+priv fn Store.shown(store: Store, effect: Effect, technique: str) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let .Some(place) = effect.place(technique) else { fail ShaderFault { why: "effect ${game.text.quoted(effect.program.effect)} has no technique ${game.text.quoted(technique)}" } }
+    let source = effect.source(place)
+    store.technique(source, source.techniques[place], effect.defines())?
 }
 
-/// Vertex shaders bind slot n at 2n, pixel shaders at 2n + 1.
-pub fn binding_of(slot: u32, stage: Stage) -> u32 { if stage is .Vertex { slot * 2 } else { slot * 2 + 1 } }
+/// The texts of an effect's techniques, for `Store.prepare` and `Store.waiting`. One that can't be put together is left to
+/// `Store.compiled`, which says why.
+pub fn Effect.texts(effect: Effect, techniques: [str]) -> Vec<StageText> {
+    let out: Vec<StageText> = []
+    for name in techniques {
+        let .Some(place) = effect.place(name) else { continue }
+        let source = effect.source(place)
+        for stage in [Stage.Vertex, Stage.Pixel] {
+            let text = try stage_text(source, source.techniques[place], stage, effect.defines())
+            if text is .Ok(own) { out.push(own.clone()) }
+        }
+    }
+    out
+}
+
+/// How a technique's file has it draw.
+pub fn Effect.state(effect: Effect, technique: str) -> State fails { ShaderFault } {
+    let .Some(place) = effect.place(technique) else { fail ShaderFault { why: "effect ${game.text.quoted(effect.program.effect)} has no technique ${game.text.quoted(technique)}" } }
+    State.of(effect.program, effect.program.techniques[place])?
+}
+
+/// The file without our edits.
+priv fn Effect.as_written(effect: Effect) -> Effect { Effect { edited: [], ..effect.clone() } }
+
+/// What to draw with when `effect` failed for `why`: the file without our edits first, then the recording's own. Nothing when both
+/// have failed.
+pub fn Store.fall_back(store: Store, effect: Effect, layers: content.layers.Layers, why: str) -> Option<Effect> {
+    if effect.edited.len() > 0 {
+        store.log("shader ${effect.program.effect}: its edited form does not run, so it runs as written: $why")
+        return .Some(effect.as_written())
+    }
+    if effect.recorded is .Some(recorded) {
+        layers.note_overlay_refusal("shader ${effect.program.effect} ($why)")
+        return .Some(recorded.view().to_owned())
+    }
+    .None
+}
+
+/// Builds something from an effect, and again from what it falls back to for as long as that is refused.
+pub fn Store.with_fall_back<T>(store: Store, effect: Effect, layers: content.layers.Layers, build: |Effect| -> Result<T, ShaderFault>) -> T fails { ShaderFault } {
+    let own = effect.clone()
+    loop {
+        let made = build(own)
+        if made is .Err(fault) {
+            let .Some(next) = store.fall_back(own, layers, fault.why) else { fail fault.clone() }
+            own = next
+            continue
+        }
+        if move made is .Ok(done) { return done }
+    }
+}

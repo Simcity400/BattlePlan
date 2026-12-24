@@ -1,0 +1,168 @@
+/// The forms of a stage: its order, arithmetic on constants, samplers that a card has no word for, and many sprites in one draw.
+namespace shade
+
+priv fn sampler(bias: f32, u: content.gui.pdxshader.Address, filter: content.gui.pdxshader.program.Filter) -> Vec<SamplerFact> {
+    [SamplerFact { binding: 1, sampler: content.gui.pdxshader.program.Sampler { name: "Picture", index: 1, cube: false, mag: filter, min: filter, mip: filter, u, v: .Clamp, w: .Clamp, lod_bias: bias, min_lod: 0, max_lod: 1024 } }]
+}
+
+/// Writes the first number of the picture at a place.
+priv fn picture() -> Vec<u8> {
+    module_with([
+        (LOAD, [40, 20, 46, 0, 0, 0], 3), (LOAD, [41, 21, 47, 0, 0, 0], 3), (SAMPLED_IMAGE, [42, 22, 20, 21, 0, 0], 4)
+        (SAMPLE, [2, 23, 22, 48, 0, 0], 4), (EXTRACT, [1, 24, 23, 0, 0, 0], 4), (STORE, [19, 24, 0, 0, 0, 0], 2)
+    ])
+}
+priv fn slots() -> Vec<TextureSlot> { [TextureSlot { binding: 1, kind: .D2 }] }
+
+priv fn opcodes(spirv: Spirv) -> Vec<u32> { [spirv.opcode(i) for i in 0..spirv.count()] }
+priv fn first_of(spirv: Spirv, opcode: u32) -> Vec<u32> {
+    for i in 0..spirv.count() { if spirv.opcode(i) == opcode { return spirv.at(i).to_vec() } }
+    []
+}
+
+test "a value that is read once is worked out where it is read, one that is read twice stays" {
+    let spirv = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 0, 0, 0], 4), (EXTRACT, [1, 23, 21, 1, 0, 0], 4)
+        (MULTIPLY, [1, 24, 22, 13, 0, 0], 4), (MULTIPLY, [1, 25, 23, 23, 0, 0], 4), (ADD, [1, 26, 25, 25, 0, 0], 4), (SUBTRACT, [1, 27, 26, 24, 0, 0], 4), (STORE, [19, 27, 0, 0, 0, 0], 2)
+    ]))?
+    let ordered = spirv.in_text_order()?
+    let made: Vec<u32> = []
+    for i in 0..ordered.count() { if ordered.at(i).len() > 3 && ordered.at(i)[2] >= 22 && ordered.at(i)[2] <= 27 && ordered.at(i)[1] == 1 { made.push(ordered.at(i)[2]) } }
+    assert made == [23u32, 25, 26, 22, 24, 27]
+    assert ordered.in_text_order()?.to_bytes() == ordered.to_bytes()
+}
+
+test "arithmetic on constants is done, but not on a value with a name" {
+    let none = Places { groups: [[3], [1], [1]] }
+    let spirv = Spirv.read(module_with([
+        (ADD, [1, 20, 13, 13, 0, 0], 4), (DIVIDE, [1, 21, 13, 20, 0, 0], 4), (MULTIPLY, [1, 22, 21, 21, 0, 0], 4), (DIVIDE, [1, 23, 13, 12, 0, 0], 4), (ADD, [1, 24, 22, 23, 0, 0], 4), (STORE, [19, 24, 0, 0, 0, 0], 2)
+    ]))?.for_driver(none)?
+    // 2 / (2 + 2) is a constant; it is read twice, so its square is not one, and neither is 2 / 0.
+    assert spirv.making(21).to_vec() == [4u32 << 16 | CONSTANT, 1, 21, (0.5f32).to_bits()] && spirv.making(20).is_empty()
+    assert spirv.made_by(22) == MULTIPLY && spirv.made_by(23) == DIVIDE
+}
+
+test "a remainder of whole numbers with a sign is worked out without the card's own" {
+    let places = Places { groups: [[3], [1], [1]] }
+    let made = Spirv.read(module_with([(SIGNED_REMAINDER, [6, 20, 10, 11, 0, 0], 4), (FROM_SIGNED, [1, 21, 20, 0, 0, 0], 3), (STORE, [19, 21, 0, 0, 0, 0], 2)]))?.for_driver(places)?
+    let own = opcodes(made)
+    assert !own.contains(SIGNED_REMAINDER)
+    let less = first_of(made, SUBTRACT_WHOLE)
+    let times = made.making(less[4]).to_vec()
+    let divided = made.making(times[3]).to_vec()
+    // 10 - ( 10 / guarded ) * guarded
+    assert less[2] == 20 && less[3] == 10 && times[0] & 0xffff == MULTIPLY_WHOLE && divided[0] & 0xffff == DIVIDE_SIGNED && divided[3] == 10 && divided[4] == times[4] && made.made_by(times[4]) == SELECT
+    assert (try Spirv.read(module_with([(139, [6, 20, 10, 11, 0, 0], 4), (STORE, [19, 12, 0, 0, 0, 0], 2)]))?.for_driver(places)) is .Err(_)
+}
+
+test "a loop counts its rounds, and what comes out of it knows where from" {
+    let spirv = Spirv.read(module_with([
+        (BRANCH, [30, 0, 0, 0, 0, 0], 1), (LABEL, [30, 0, 0, 0, 0, 0], 1), (PHI, [6, 31, 10, 16, 34, 33], 6), (FEWER, [49, 35, 31, 11, 0, 0], 4)
+        (LOOP, [32, 33, 0, 0, 0, 0], 3), (BRANCH_IF, [35, 36, 32, 0, 0, 0], 3), (LABEL, [36, 0, 0, 0, 0, 0], 1), (BRANCH, [33, 0, 0, 0, 0, 0], 1)
+        (LABEL, [33, 0, 0, 0, 0, 0], 1), (ADD_WHOLE, [6, 34, 31, 11, 0, 0], 4), (BRANCH, [30, 0, 0, 0, 0, 0], 1)
+        (LABEL, [32, 0, 0, 0, 0, 0], 1), (PHI, [6, 37, 31, 30, 0, 0], 4), (FROM_SIGNED, [1, 38, 37, 0, 0, 0], 3), (STORE, [19, 38, 0, 0, 0, 0], 2)
+    ]))?
+    let made = spirv.for_driver(Places { groups: [[3], [1], [1]] })?
+    let own = opcodes(made)
+    own.retain { opcode => opcode == LOOP || opcode == BRANCH || opcode == BRANCH_IF || opcode == CHOICE || opcode == LABEL || opcode == SUBTRACT_WHOLE || opcode == STORE || opcode == PHI }
+    assert own == [LABEL, BRANCH, LABEL, PHI, LOOP, BRANCH, LABEL, CHOICE, BRANCH_IF, LABEL, SUBTRACT_WHOLE, STORE, BRANCH, LABEL, BRANCH_IF, LABEL, BRANCH, LABEL, BRANCH, LABEL, PHI, STORE]
+    // The way out is reached from the counting, with nothing, and from the block that now holds the loop's own question.
+    let out = made.making(37).to_vec()
+    assert out.len() == 7 && out[3] == 31 && out[4] != 30 && made.made_by(out[5]) == NULL && out[6] != 30 && out[6] != out[4]
+    assert made.making(31)[4] == 16 && made.making(31)[6] == 33
+    let counters = [i for i in 0..made.count() if made.opcode(i) == VARIABLE && made.at(i)[3] == IN_FUNCTION]
+    assert counters.len() == 1 && made.at(counters[0]).len() == 5
+}
+
+/// A block with one matrix that lies row by row: 50 its type, 51 the struct, 52 a pointer to it, 53 one to the matrix, 54 one to a
+/// row, 55 the block at binding 5, and 56 and 57 the whole numbers 2 and 3.
+priv fn with_matrix(body: [(u32, [u32; 6], u64)]) -> Vec<u32> fails { ShaderFault } {
+    let spirv = Spirv.read(module_with(body))?
+    let edit = Edit.of(move spirv)
+    for (opcode, operands, count) in [
+        (TYPE_MATRIX, [50u32, 2, 4, 0], 3u64), (TYPE_STRUCT, [51u32, 50, 0, 0], 2u64), (TYPE_POINTER, [52u32, IN_UNIFORM, 51, 0], 3u64), (TYPE_POINTER, [53u32, IN_UNIFORM, 50, 0], 3u64), (TYPE_POINTER, [54u32, IN_UNIFORM, 2, 0], 3u64)
+        (CONSTANT, [6u32, 56, 2, 0], 3u64), (CONSTANT, [6u32, 57, 3, 0], 3u64), (VARIABLE, [52u32, 55, IN_UNIFORM, 0], 3u64)
+    ] { put(mut edit.declared, opcode, operands[..count]) }
+    for (target, kind, value) in [(55u32, SET, 0u32), (55u32, BINDING, 5u32)] { edit.decorate(target, kind, [value]) }
+    edit.decorate(51, IS_BLOCK, [])
+    for (kind, value) in [(OFFSET, 0u32), (7u32, 16u32)] { put(mut edit.decorated, MEMBER_DECORATE, [51, 0, kind, value]) }
+    put(mut edit.decorated, MEMBER_DECORATE, [51, 0, ROW_MAJOR])
+    edit.finish()?.words.clone()
+}
+
+priv fn chosen(spirv: Spirv, wanted: [u32]) -> Vec<u32> {
+    let out = opcodes(spirv)
+    out.retain { opcode => std.slice.any(wanted, { own => own == opcode }) }
+    out
+}
+
+test "a matrix is loaded by columns and turned, and a part of it is taken from that" {
+    let places = Places { groups: [[3, 5], [], []] }
+    let whole = Spirv.of(with_matrix([(CHAIN, [53, 20, 55, 10, 0, 0], 4), (LOAD, [50, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 0, 1, 0], 5), (STORE, [19, 22, 0, 0, 0, 0], 2)])?)?.for_driver(places)?
+    assert whole.decoration(51, 0, ROW_MAJOR) is .None && whole.decoration(51, 0, COLUMN_MAJOR) is .Some(_)
+    assert chosen(whole, [LOAD, 84, EXTRACT]) == [LOAD, 84, EXTRACT] && whole.made_by(21) == 84
+    // One row, by a number that is written down.
+    let part = Spirv.of(with_matrix([(CHAIN, [54, 20, 55, 10, 56, 0], 5), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 1, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)])?)?.for_driver(places)?
+    assert chosen(part, [LOAD, 84, EXTRACT]) == [LOAD, 84, EXTRACT, EXTRACT] && part.making(21)[4] == 2 && part.type_of(part.making(21)[3]) == 50
+    // One that is worked out leaves the matrix as it lies.
+    let moved = Spirv.of(with_matrix([
+        (CHAIN, [5, 23, 18, 10, 0, 0], 4), (LOAD, [2, 24, 23, 0, 0, 0], 3), (EXTRACT, [1, 25, 24, 0, 0, 0], 4), (TO_SIGNED, [6, 26, 25, 0, 0, 0], 3)
+        (CHAIN, [54, 20, 55, 10, 26, 0], 5), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 1, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)
+    ])?)?.for_driver(places)?
+    assert moved.decoration(51, 0, ROW_MAJOR) is .Some(_) && !opcodes(moved).contains(84)
+}
+
+test "a block is read through one pointer that is taken where the stage begins" {
+    let made = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (CHAIN, [5, 22, 18, 11, 0, 0], 4), (LOAD, [2, 23, 22, 0, 0, 0], 3)
+        (EXTRACT, [1, 24, 21, 0, 0, 0], 4), (EXTRACT, [1, 25, 23, 1, 0, 0], 4), (ADD, [1, 26, 24, 25, 0, 0], 4), (STORE, [19, 26, 0, 0, 0, 0], 2)
+    ]))?.for_driver(Places { groups: [[3], [], []] })?
+    let chains = [i for i in 0..made.count() if made.opcode(i) == CHAIN]
+    let first = made.at(chains[0]).to_vec()
+    assert chains.len() == 3 && first[3] == 18 && made.whole(first[4]) == .Some(0) && made.pointee(first[1]) == 3
+    assert made.at(chains[1])[3] == first[2] && made.at(chains[2])[3] == first[2] && made.at(chains[2]).len() == 5
+    // The variable is a struct around the program's own, and only that one is a block.
+    let outer = made.pointee(made.making(18)[1])
+    assert made.making(outer).len() == 3 && made.making(outer)[2] == 3 && made.decorated(outer, IS_BLOCK) is .Some(_) && made.decorated(3, IS_BLOCK) is .None && made.decoration(outer, 0, OFFSET) == .Some(0)
+}
+
+test "a sampler's bias is handed over with every reading" {
+    provide { sys.maths.C } {
+        let plain = Spirv.read(picture())?
+        assert plain.clone().sampled(slots(), sampler(0.0, .Clamp, .Linear), 0)?.to_bytes() == picture()
+        let moved = plain.clone().sampled(slots(), sampler(-0.4, .Clamp, .Linear), 0)?
+        let words = first_of(moved, SAMPLE)
+        assert words[5] == BIAS && moved.making(words[6])[3] == (-0.4f32).to_bits()
+        assert (try plain.clone().sampled([], sampler(0.0, .Clamp, .Linear), 0)) is .Err(_) && (try plain.clone().sampled(slots(), [], 0)) is .Err(_)
+    }
+}
+
+test "a picture that is mirrored once takes its level from the place before it is folded" {
+    provide { sys.maths.C } {
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Linear), 0)?
+        let words = first_of(made, SAMPLE_EXPLICIT)
+        assert words[5] == GRADIENT && opcodes(made).contains(213) && opcodes(made).contains(214) && !opcodes(made).contains(SAMPLE)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Anisotropic), 0)) is .Err(_)
+    }
+}
+
+test "a picture the card won't filter is read texel by texel" {
+    provide { sys.maths.C } {
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Border, .Linear), 2)?
+        let own = opcodes(made)
+        own.retain { opcode => opcode == SAMPLE || opcode == SAMPLE_EXPLICIT || opcode == FETCH }
+        assert own == Vec.filled(8, FETCH)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Clamp, .Anisotropic), 2)) is .Err(_)
+    }
+}
+
+test "many sprites read their own layer and leave what lies outside their scissor" {
+    let made = Spirv.read(picture())?.batched_pixel(5)?
+    let own = opcodes(made.spirv)
+    assert made.rows.is_empty() || made.rows[0].binding == 3
+    assert own.contains(252) && std.slice.any(made.spirv.globals(), { global => made.spirv.decorated(global.id, BINDING) == .Some(SPRITES_BINDING) })
+    let image = first_of(made.spirv, TYPE_IMAGE)
+    let sampled = first_of(made.spirv, SAMPLE)
+    assert std.slice.any([i for i in 0..made.spirv.count()], { i => made.spirv.opcode(i) == TYPE_IMAGE && made.spirv.at(i)[5] == 1 }) && image.len() == 9
+    assert made.spirv.parts(made.spirv.type_of(sampled[4])) == 3
+}

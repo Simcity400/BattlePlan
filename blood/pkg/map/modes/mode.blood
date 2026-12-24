@@ -1,0 +1,128 @@
+/// The map modes and what each of them shows (crates/viewer-map-modes/src/map_mode, crates/viewer-foundation/src/mode_visibility.rs).
+namespace map.modes
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Stock {
+    Default
+    StrategicAir
+    StrategicNavy
+    Operatives
+    States
+    Supply
+    Resistance
+    Compliance
+    Resources
+    Diplomacy
+    Factions
+    Players
+    Infrastructure
+    Manpower
+    Ideology
+    Terrain
+    Raids
+}
+
+/// By number, as the app's settings, its command line and its reports name them.
+const TOKENS: [str; 17] = [
+    "default", "strategic_air", "strategic_navy", "operatives", "states", "supply", "resistance", "compliance", "resources", "diplomacy", "factions"
+    "players", "infrastructure", "manpower", "ideology", "terrain", "raids"
+]
+
+pub fn Stock.token(stock: Stock) -> str { TOKENS[std.arena.Ordinal.index(stock)].clone() }
+
+@derive(Eq)
+pub enum MapMode {
+    Stock(Stock)
+    /// One that a mod's scripts declare, by its name.
+    Scripted(str)
+}
+
+priv const SCRIPTED_PREFIX: str = "scripted:"
+
+pub fn MapMode.parse(token: str) -> Option<MapMode> {
+    if token.starts_with(SCRIPTED_PREFIX) {
+        let name: view str = token[SCRIPTED_PREFIX.len()..token.len()]
+        return if name.is_empty() { .None } else { .Some(.Scripted(name.to_owned())) }
+    }
+    for at in 0..TOKENS.len() { if TOKENS[at] == token { return .Some(.Stock(std.arena.Ordinal.of(at))) } }
+    .None
+}
+
+pub fn MapMode.token(mode: MapMode) -> str {
+    match mode {
+        .Stock(stock) => stock.token()
+        .Scripted(name) => "$SCRIPTED_PREFIX$name"
+    }
+}
+
+pub fn MapMode.is(mode: MapMode, stock: Stock) -> bool { mode is .Stock(held) && held == stock }
+
+/// Which table of priorities orders the icons.
+@derive(Copy, Eq)
+pub enum PriorityTable { Default, StrategicAir, StrategicNavy, Operatives, States, Resistance, Resources, Diplomacy, Factions, Players, Infrastructure, Manpower, Ideology }
+
+@derive(Copy, Eq)
+pub enum UnitKinds { All, CarrierFleets, Nothing }
+
+@derive(Copy, Eq)
+pub enum RaidReach { Normal, RaidMode }
+
+@derive(Copy, Eq)
+pub struct Visibility {
+    pub priorities: PriorityTable
+    pub political_mode: bool
+    pub unit_counters: bool
+    pub unit_kinds: UnitKinds
+    pub army_opacity: f32
+    pub strategic_grouping: bool
+    pub province_icons: bool
+    pub land_models: bool
+    pub unit_arrows: bool
+    pub label_text: bool
+    pub raid_icons: Option<RaidReach>
+    pub naval_missions: bool
+    pub faction_pins: bool
+    pub fog_of_war: bool
+    pub province_borders: bool
+    pub adjacency_rules: bool
+    pub trade_routes: bool
+    pub resource_icons: bool
+}
+
+pub const Visibility.POLITICAL: Visibility = Visibility {
+    priorities: .Default, political_mode: true, unit_counters: true, unit_kinds: .All, army_opacity: 1.0f32, strategic_grouping: false, province_icons: true
+    land_models: true, unit_arrows: true, label_text: true, raid_icons: .Some(RaidReach.Normal), naval_missions: true, faction_pins: true, fog_of_war: true
+    province_borders: true, adjacency_rules: false, trade_routes: false, resource_icons: false
+}
+
+/// A mode that colours the ground by something else than who holds it.
+priv fn other(priorities: PriorityTable) -> Visibility {
+    Visibility { priorities, political_mode: false, raid_icons: .None, faction_pins: false, fog_of_war: false, ..Visibility.POLITICAL }
+}
+
+pub fn MapMode.shows(mode: MapMode) -> Visibility {
+    let .Stock(stock) = mode else { return other(.States) }
+    let base = Visibility { political_mode: stock == .Default, ..Visibility.POLITICAL }
+    match stock {
+        .Default => base
+        .StrategicAir => Visibility { priorities: .StrategicAir, unit_kinds: .CarrierFleets, strategic_grouping: true, naval_missions: false, fog_of_war: false, ..base }
+        .StrategicNavy => Visibility { priorities: .StrategicNavy, army_opacity: 0.5f32, strategic_grouping: true, adjacency_rules: true, trade_routes: true, ..base }
+        .Operatives => Visibility { priorities: .Operatives, unit_kinds: .Nothing, unit_arrows: false, faction_pins: false, fog_of_war: false, ..base }
+        .States => other(.States)
+        .Supply => Visibility { adjacency_rules: true, trade_routes: true, ..other(.Default) }
+        .Resistance | .Compliance => Visibility { fog_of_war: true, ..other(.Resistance) }
+        .Resources => Visibility {
+            unit_counters: false, label_text: false, province_borders: false, adjacency_rules: true, trade_routes: true, resource_icons: true, ..other(.Resources)
+        }
+        .Diplomacy => other(.Diplomacy)
+        .Factions => other(.Factions)
+        .Players => Visibility { fog_of_war: true, ..other(.Players) }
+        .Infrastructure => Visibility { province_borders: false, ..other(.Infrastructure) }
+        .Manpower => Visibility { province_borders: false, ..other(.Manpower) }
+        .Ideology => other(.Ideology)
+        .Terrain => other(.Default)
+        .Raids => Visibility {
+            unit_counters: false, province_icons: false, land_models: false, unit_arrows: false, raid_icons: .Some(RaidReach.RaidMode), naval_missions: false, ..other(.States)
+        }
+    }
+}

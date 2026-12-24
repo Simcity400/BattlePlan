@@ -1,0 +1,40 @@
+unit = "M1"
+folders = ["pkg/map/base", "pkg/map/world"]
+compare = "python blood/apps/parity/M1/compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WORK --dxc DXC [--recording FILE --hours FILE --names FILE] KIND .."
+rust = "the example m1 of crates/viewer-playback out of blood/apps/parity/M1/reference (python blood/apps/parity/M1/reference.py TREE OUT)"
+build = "python tools/blood.py build apps/parity/M1 -o OURS"
+wrong = "python blood/apps/parity/M1/wrong.py"
+inputs = """
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla), the campaign's mods (campaign) and a visual mod
+(modded). The stacks odd, torn and pow2 are made by compare.py. DXC is the app's own compiler. HOURS are twenty hours of a recording
+each, NAMES the names of the game's modifiers as R7's reference writes them."""
+
+[[case]]
+name = "basis"
+kind = "bytes"
+what = "what several parts read: provinces with their neighbours, middles, sizes and boxes, regions, height, rivers, trees, terrain, snow and town masks, camera defines, the audit of the shader files, warnings; and 4,000 made-up cameras: views, projections, picking rays, 16,000 picks, admission, held cameras, pages of cells. For vanilla, campaign, modded, odd and pow2, from an empty and from a filled cache"
+
+[[case]]
+name = "relief"
+kind = "bytes"
+what = "the ground's pictures as they lie on the card, every layer and size read back, made through the load list; three qualities, odd sizes and forms, sides of powers of two, and a torn file that both refuse in the same words"
+
+[[case]]
+name = "uploads"
+kind = "bytes"
+what = "sixty made-up pictures of all seven forms, flat and cubes, with sides that are no multiple of four, in both colour spaces"
+
+[[case]]
+name = "facts"
+kind = "texts"
+what = "the rules that need only the files: names of victory points, hover texts of every 151st key, recorded texts in another language, the sheet of counter pictures, the sites of all buildings, who lies beside whom, the speeds of ships by terrain, 20,000 rounds of guesses, shares, missions, intelligence and visibility, and 3,000 sorts with the number of questions asked"
+
+[[case]]
+name = "hours"
+kind = "texts"
+what = "the rules about an hour at 20 hours of long8 and of the modded uk8: countries, allegiance, colours of subjects, five viewers with every province, unit and base they see, the division panel, border conflicts, known templates, arrival times, resources. Then the panel once more with doctrine levels, conflicts, strengths and attrition that no recording holds, made up alike on both sides"
+
+[[case]]
+name = "load"
+kind = "order"
+what = "ours alone, `parity_m1 load`: 32 made-up parts that draw with the game's 17 shader files, through the load list. Every part comes once, none before its shaders, each text is compiled once, a second start compiles nothing, and when nobody takes any more the load ends with nothing handed over"

@@ -1,0 +1,12 @@
+/// The viewer layer. Unit M4 writes it.
+namespace map.reads
+
+/// What it makes of an hour.
+pub struct Viewer {}
+
+pub fn Viewer.nothing() -> Viewer { Viewer {} }
+
+pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the report of the map says about it: whose view is shown, and why his (Rust: `Limitations.note_perspective`).
+pub fn Viewer.notes(made: Viewer, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

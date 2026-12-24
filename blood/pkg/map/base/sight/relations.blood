@@ -1,0 +1,258 @@
+/// The countries of an hour: their numbers, tags and flags, who stands with whom, and whose colour a subject wears.
+namespace map.base.sight
+
+/// A table without which the map itself cannot be drawn.
+pub fn core<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} fails { record.Invalid } {
+    frame.check_complete(record.derive.Tabled.table<T>()) catch { record.Invalid { why } => fail record.Invalid { why: "$why; the core tables Provinces, CountryLinks and Countries carry the political map itself, so this hour cannot be drawn" } }
+    frame.complete<T>()?
+}
+
+/// Every country of the hour by its slot.
+pub struct CountryIndex {
+    pub links: record.derive.Links
+    pub tags: std.BTreeMap<u32, str>
+    /// The number of each slot.
+    pub ids: std.BTreeMap<u32, u32>
+    /// By slot, the tag that a country goes by and the one that it began with.
+    pub flag_tags: std.BTreeMap<u32, FlagTags>
+}
+@derive(Eq)
+pub struct FlagTags {
+    pub cosmetic: Result<str, str>
+    pub original: Result<str, str>
+}
+pub const COUNTRY_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag original_tag original_tag_reference" }
+]
+
+const COUNTRY_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(COUNTRY_READS)
+
+pub fn CountryIndex.read(frame: record.derive.Frame) -> CountryIndex fails { record.Invalid } {
+    frame.check_reads(COUNTRY_NEEDS)?
+    let rows: Vec<record.tables.domains.world.CountryLinkRow> = core(frame)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = core(frame)?
+    let looks: record.derive.Available<record.tables.domains.presentation.CountryAppearanceRow> = frame.available()?
+    let index = CountryIndex { links: record.derive.Links.of_rows(rows), tags: std.BTreeMap.new(), ids: std.BTreeMap.new(), flag_tags: std.BTreeMap.new() }
+    for country in countries {
+        index.tags.insert(country.canonical_slot, std.text.from_utf8_lossy(country.tag))
+        index.ids.insert(country.canonical_slot, country.id)
+        let at = looks.rows.view_of().partition_point({ row => row.country < country.id })
+        // Of two countries with one slot the later counts, also when it has no flag.
+        let _ = index.flag_tags.remove(country.canonical_slot)
+        if at == looks.rows.len() || looks.rows[at].country != country.id { continue }
+        let own = try std.text.from_utf8_slice(looks.rows[at].cosmetic_tag)
+        let first = try record.tables.country.original_tag(country, looks.rows[at])
+        index.flag_tags.insert(country.canonical_slot, FlagTags {
+            cosmetic: if own is .Ok(tag) { .Ok(tag) } else { .Err("country cosmetic tag is not UTF-8") }
+            original: match first { .Ok(tag) => .Ok(tag.clone()), .Err(gap) => .Err(gap.why.clone()) }
+        })
+    }
+    index
+}
+
+/// How another country stands to the one that looks.
+@derive(Copy, Eq)
+pub enum Allegiance { Enemy, Allied, Ours, Other }
+/// The place of its colour in the counters' pictures.
+pub fn Allegiance.index(side: Allegiance) -> u32 { match side { .Enemy => 0, .Allied => 1, .Ours => 2, .Other => 4 } }
+
+/// The colours of counters by allegiance.
+@derive(Copy)
+pub struct Tints { pub ours: [f32; 4], pub allied: [f32; 4], pub enemy: [f32; 4], pub other: [f32; 4] }
+pub fn Tints.read(defines: content.defines_values.Defines) -> Tints fails { content.Failure } {
+    Tints { ours: tint(defines, "COUNTER_MODE_ALLEGIANCE_OURS")?, allied: tint(defines, "COUNTER_MODE_ALLEGIANCE_ALLIED")?, enemy: tint(defines, "COUNTER_MODE_ALLEGIANCE_ENEMY")?, other: tint(defines, "COUNTER_MODE_ALLEGIANCE_OTHER")? }
+}
+priv fn tint(defines: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {
+    let values = defines.numbers("NGraphics", name)?
+    if values.len() != 4 { fail content.Failure.invalid("NDefines.NGraphics.$name is not four numbers") }
+    [values[0].to_f32(), values[1].to_f32(), values[2].to_f32(), values[3].to_f32()]
+}
+pub fn Tints.of(tints: Tints, side: Allegiance) -> [f32; 4] { match side { .Enemy => tints.enemy, .Allied => tints.allied, .Ours => tints.ours, .Other => tints.other } }
+
+/// Who fights us, by slot, with ourselves.
+pub fn war_table(frame: record.derive.Frame, links: record.derive.Links, ours: u32) -> std.BTreeMap<u32, Allegiance> fails { record.Invalid } {
+    frame.check_reads(WAR_TABLE_NEEDS)?
+    let table: std.BTreeMap<u32, Allegiance> = std.BTreeMap.new()
+    table.insert(ours, .Ours)
+    let wars: record.derive.Available<record.tables.domains.world.WarRelationRow> = frame.available()?
+    for war in wars.rows {
+        if !content.tables.ongoing(war.start_hour, war.end_hour, frame.hour) { continue }
+        let .Some(first) = links.slot(war.first_country) else { continue }
+        let .Some(second) = links.slot(war.second_country) else { continue }
+        if first != ours && second != ours { continue }
+        let other = if first == ours { second } else { first }
+        if other != ours { table.insert(other, .Enemy) }
+    }
+    table
+}
+pub const WAR_TABLE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .WarRelations, columns: "start_hour end_hour" }]
+const WAR_TABLE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(WAR_TABLE_READS)
+
+/// How counters colour every country.
+pub fn counter_table(relations: record.derive.visibility.Relations, links: record.derive.Links, ours: u32) -> std.BTreeMap<u32, Allegiance> {
+    let table: std.BTreeMap<u32, Allegiance> = std.BTreeMap.new()
+    table.insert(ours, .Ours)
+    links.for_each { _, slot => table.insert(slot, if slot == ours { .Ours } else if relations.shared(ours, slot) { .Allied } else if relations.at_war(ours, slot) { .Enemy } else { .Other }) }
+    table
+}
+
+/// Whom each country fights beside, as the game itself keeps it for its counters.
+pub struct NativeRelations {
+    countries: std.BTreeMap<u32, NativeCountry>
+    missing: str
+}
+struct NativeCountry {
+    beside: Result<Vec<u32>, str>
+    zero_war: Result<[u8; 2], str>
+}
+pub const NATIVE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .CountryCounterInputs, columns: "co_belligerents zero_war" }]
+const NATIVE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(NATIVE_READS)
+
+pub fn NativeRelations.read(frame: record.derive.Frame, links: record.derive.Links) -> NativeRelations fails { record.Invalid } {
+    frame.check_reads(NATIVE_NEEDS)?
+    let stand: record.derive.Stand = if frame.table(.CountryCounterInputs) is .Some(held) { held.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
+    let missing = match stand {
+        .Complete => "CountryCounterInputs has no row for this owner"
+        .Truncated { missing } => "CountryCounterInputs is truncated ($missing rows not reached) and has no row for this owner"
+        .Unavailable { reason } => "CountryCounterInputs is unavailable ($reason)"
+        .NotRecorded { capture } => "CountryCounterInputs is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
+    }
+    let countries: std.BTreeMap<u32, NativeCountry> = std.BTreeMap.new()
+    let rows: record.derive.Available<record.tables.domains.presentation.CountryCounterInputRow> = frame.available()?
+    for row in rows.rows {
+        let .Some(slot) = links.slot(row.country) else { continue }
+        if countries.contains(slot) {
+            let why = "CountryCounterInputs has multiple rows for this canonical owner"
+            let _ = countries.replace(slot, NativeCountry { beside: .Err(why.clone()), zero_war: .Err(why) })
+            continue
+        }
+        countries.insert(slot, NativeCountry { beside: beside_of(row), zero_war: zero_war_of(row) })
+    }
+    NativeRelations { countries, missing }
+}
+priv fn beside_of(row: record.tables.domains.presentation.CountryCounterInputRow) -> Result<Vec<u32>, str> {
+    let field = "CountryCounterInputs.co_belligerents"
+    match row.co_belligerents {
+        .NotRecorded => .Err("$field not recorded")
+        .Value(.None) => .Err("$field was refused during capture")
+        .Value(.Some(targets)) => {
+            for at in 1..std.num.max(targets.len(), 1) { if targets[at - 1] >= targets[at] { return .Err("$field is not sorted and unique") } }
+            .Ok(targets.clone())
+        }
+    }
+}
+priv fn zero_war_of(row: record.tables.domains.presentation.CountryCounterInputRow) -> Result<[u8; 2], str> {
+    let field = "CountryCounterInputs.zero_war"
+    match row.zero_war {
+        .NotRecorded => .Err("$field not recorded")
+        .Value(.None) => .Err("$field was refused during capture")
+        .Value(.Some(war)) => if war[0] == 1 || war == [0, 0] { .Ok(war) } else { .Err("$field has invalid pointer presence") }
+    }
+}
+priv fn NativeRelations.country(relations: NativeRelations, owner: u32) -> view NativeCountry from { relations } fails { record.Invalid } {
+    let .Some(own) = relations.countries.get_view(owner) else { fail record.Invalid { why: "country slot $owner: ${relations.missing}" } }
+    own
+}
+pub fn NativeRelations.is_co_belligerent(relations: NativeRelations, owner: u32, target: u32) -> bool fails { record.Invalid } {
+    match relations.country(owner)?.beside {
+        .Ok(targets) => targets.contains(target)
+        .Err(why) => fail record.Invalid { why: "country slot $owner: $why" }
+    }
+}
+/// Whether the country fights the one without a number.
+pub fn NativeRelations.is_zero_at_war(relations: NativeRelations, owner: u32) -> bool fails { record.Invalid } {
+    match relations.country(owner)?.zero_war {
+        .Ok(war) => war[0] != 0 && war[1] == 0
+        .Err(why) => fail record.Invalid { why: "country slot $owner: $why" }
+    }
+}
+
+/// Whose colour each subject wears.
+pub struct Inheritance {
+    pub inherited: std.BTreeMap<u32, u32>
+    /// Subjects of which nobody can tell, with the reason.
+    pub undecided: std.BTreeMap<u32, str>
+    pub with_status: std.BTreeSet<u32>
+    pub subjects: std.BTreeSet<u32>
+    /// Why a country without a status may still have one.
+    pub absent: Option<str>
+}
+pub const INHERITANCE_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .Autonomy, columns: "state" }
+    record.derive.Reads { table: .Subjects, columns: "start_hour end_hour cancel" }
+]
+
+const INHERITANCE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(INHERITANCE_READS)
+
+/// The slot whose colour a slot wears in the end.
+pub fn Inheritance.source(own: Inheritance, slot: u32) -> u32 fails { record.Invalid } {
+    let source = slot
+    let visited: Vec<u32> = []
+    loop {
+        if visited.contains(source) { fail record.Invalid { why: "cycle in subject colour inheritance" } }
+        visited.push(source)
+        if own.undecided.get_cloned(source) is .Some(why) { fail record.Invalid { why: "country slot $source's colour source is unknown: $why" } }
+        if own.absent is .Some(why) && !own.with_status.contains(source) { fail record.Invalid { why: "country slot $source's current autonomy status is unknown: $why" } }
+        let .Some(overlord) = own.inherited.get_cloned(source) else { return source }
+        source = overlord
+    }
+}
+
+pub fn colour_slot(links: record.derive.Links, reference: u32, role: str) -> u32 fails { record.Invalid } { links.slot_or(reference, "political fill references missing country link $reference for $role")? }
+pub fn is_active_subject(row: record.tables.domains.politics.SubjectRow, hour: i32) -> bool { row.cancel == 0 && content.tables.ongoing(row.start_hour, row.end_hour, hour) }
+
+/// `land` says which kinds of autonomy wear the overlord's colour.
+pub fn Inheritance.read(frame: record.derive.Frame, links: record.derive.Links, land: content.map.MapData) -> Inheritance fails { record.Invalid } {
+    frame.check_reads(INHERITANCE_NEEDS)?
+    let states: std.BTreeMap<u32, Vec<u8>> = std.BTreeMap.new()
+    let autonomy: record.derive.Available<record.tables.domains.politics.AutonomyRow> = frame.available()?
+    for row in autonomy.rows {
+        let slot = colour_slot(links, row.subject, "autonomy colour")?
+        if states.replace(slot, row.state.clone()) is .Some(before) && before != row.state { fail record.Invalid { why: "country slot $slot has conflicting current autonomy definitions" } }
+    }
+    let overlords: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let conflicting: std.BTreeSet<u32> = std.BTreeSet.new()
+    let own = Inheritance { inherited: std.BTreeMap.new(), undecided: std.BTreeMap.new(), with_status: std.BTreeSet.new(), subjects: std.BTreeSet.new(), absent: gap_of(frame, .Autonomy) }
+    let subjects: record.derive.Available<record.tables.domains.politics.SubjectRow> = frame.available()?
+    for row in subjects.rows {
+        if !is_active_subject(row, frame.hour) { continue }
+        let subject = colour_slot(links, row.subject, "subject colour")?
+        let overlord = colour_slot(links, row.overlord, "subject colour")?
+        if overlords.replace(subject, overlord) is .Some(before) && before != overlord { let _ = conflicting.insert(subject) }
+        let _ = own.subjects.insert(subject)
+    }
+    for subject in states.keys_cloned() {
+        let _ = own.with_status.insert(subject)
+        let state = states.get_cloned(subject) ?? []
+        if state.is_empty() { continue }
+        let .Some(inherit) = land.country_colors.use_overlord_color.get_cloned(state) else {
+            own.undecided.insert(subject, "its current autonomy definition ${std.text.from_utf8_lossy(state)} is not an autonomy state the content defines, so its use_overlord_color flag is unknown")
+            continue
+        }
+        if !inherit { continue }
+        if conflicting.contains(subject) { fail record.Invalid { why: "country slot $subject has conflicting colour overlords" } }
+        if overlords.get_cloned(subject) is .Some(overlord) { own.inherited.insert(subject, overlord) } else {
+            own.undecided.insert(subject, if gap_of(frame, .Subjects) is .Some(gap) { "its current autonomy inherits, and $gap" } else { "its current autonomy inherits, but no active Subjects row names its overlord" })
+        }
+    }
+    own
+}
+/// What is missing of a table, if anything is.
+priv fn gap_of(frame: record.derive.Frame, table: record.tables.Table) -> Option<str> {
+    let .Some(held) = frame.table(table) else { return .Some("${table.name()} is unavailable: ${record.derive.NOT_SELECTED}") }
+    match held.stand {
+        .Complete => .None
+        .Truncated { missing } => .Some("${table.name()} is truncated ($missing missing rows)")
+        .Unavailable { reason } => .Some("${table.name()} is unavailable: $reason")
+        .NotRecorded { capture } => .Some("${table.name()} is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording")
+    }
+}
+
+/// Whether the campaign has naval mines, which came with Man the Guns.
+pub fn has_naval_mines(frame: record.derive.Frame) -> bool fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.SimulationFeatureRow> = frame.complete()?
+    if rows.len() != 1 { fail record.Invalid { why: "naval mines DLC feature: the DLC mask needs one SimulationFeatures row" } }
+    rows[0].dlc_mask & 0x10 != 0
+}

@@ -1,0 +1,13 @@
+/// Impacts and explosions. Unit M9 writes it.
+namespace map.models
+
+/// What it holds of the game's files, and on the card.
+pub struct Strikes {}
+
+pub fn Strikes.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Strikes needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn Strikes.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+
+/// Gives back what it holds on the card.
+pub fn Strikes.release(part: Strikes) needs { wgpu.Gpu } { sys.missing() }

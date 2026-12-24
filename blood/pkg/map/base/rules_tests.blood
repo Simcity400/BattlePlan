@@ -1,0 +1,113 @@
+/// The small rules: words, guesses, pictures of kinds, the sites of buildings and the game's own order.
+namespace map.base
+
+test "a hover text keeps its line ends, and counts what it could not tell" {
+    let tip = Tooltip.default()
+    tip.line(false, 1, "a", .Ok("Head"))
+    tip.line(false, 2, "b", .Ok("next"))
+    tip.line(true, 1, "c", .Ok(""))
+    tip.line(true, 1, "d", .Err("gone"))
+    tip.line(true, 1, "d", .Err("gone"))
+    assert tip.title == "Head\n\nnext" && tip.body == "" && tip.refused.get_cloned("d: gone") == .Some(2)
+    assert with_newlines("x\n\n", 1) == "x\n\n" && with_newlines("", 3) == ""
+    assert examples(["a", "b"]) == "a, b" && examples(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]).ends_with("8, and 2 more")
+}
+
+test "what cannot be drawn in a text is refused" {
+    assert (try check_text("plain", false, { _ => .None })) is .Ok(_)
+    assert (try check_text("\u{13}icon x", false, { _ => .Some((2, 1)) })) is .Ok(_)
+    assert (try check_text("\u{13}icon x", false, { _ => .Some((2, 2)) })) is .Err(refused) && refused.why.contains("frame index 2 of a 2-frame sprite")
+    assert (try combat_word(30)) is .Err(_) && (combat_word(29)?) == "BM_NIGHT_MODIFIER"
+}
+
+test "a name that is no text does not take the place of the keys" {
+    assert overrides_ladder(b"Berlin") && !overrides_ladder(b"") && !overrides_ladder(b"\xff")
+    assert unreadable(b"\xff") && !unreadable(b"\x00\xff")
+    assert victory_point_keys(.Some("GER"), 7) == ["GER_VICTORY_POINTS_7", "VICTORY_POINTS_7"] && victory_point_keys(.Some(""), 7) == ["VICTORY_POINTS_7"]
+    assert icon_prefix("\u{13}pol_1|H text") == 9 && icon_prefix("text") == 0
+}
+
+test "a stored text comes back in another language when its key is known" {
+    let german = content.texts.localisation.Localisation.from_pairs("german", [("A", "Eins"), ("B", "Zwei"), ("C", "Zwei"), ("D", "Drei"), ("E", "Drei")])?
+    let english = content.texts.localisation.Localisation.from_pairs("english", [("A", "One"), ("B", "Two"), ("C", "Two"), ("D", "Three"), ("E", "Trio")])?
+    let labels = RecordedLabels.of(german)
+    assert labels.text(english, b"Eins", "it")? == "One" && labels.text(english, b"Zwei", "it")? == "Two"
+    assert labels.text(english, b"\x13x Eins", "it")? == "\u{13}x One"
+    assert (try labels.text(english, b"Drei", "it")) is .Err(refused) && refused.why.contains("2 german localisation readings")
+    assert (try labels.text(english, b"Vier", "it")) is .Err(unknown) && unknown.why.contains("no german localisation key")
+    assert labels.text(german, b"Vier", "it")? == "Vier"
+}
+
+test "a count is guessed around its true number, the same for a month" {
+    let limits: [i64; 3] = [20_000, 80_000, 30_000]
+    assert guessed_count(0, 0, 1, 43_800_000, limits) == [0, 0] && guessed_count(12, 90_000, 1, 43_800_000, limits) == [12, 12]
+    let guess = guessed_count(120, 30_000, 7, 43_800_100, limits)
+    assert guess[0] <= 120 && guess[1] >= 120 && guess[0] < guess[1]
+    assert guessed_count(120, 30_000, 7, 43_800_101, limits) == guess
+}
+
+test "missions and pictures of units" {
+    assert is_mission_active(1, 1, 0) && !is_mission_active(1, 2, 0) && !is_mission_active(1, 9, 0) && is_mission_active(1, 9, 5) && !is_mission_active(0, 1, 0)
+    assert is_engagement_refused(0, 7, 2, [0]) is .None && is_engagement_refused(0, 0, 2, [0]) == .Some(true) && is_engagement_refused(0, 0, 4, [0]) == .Some(false)
+    assert CounterClass.TaskForce.standstill(true) == 19 && CounterClass.RailwayGun.directional(false) == 30
+    assert leader_picture_path(b"GER", b"a.dds") == .Some(std.bytes.of_str("gfx/leaders/GER/a.dds")) && leader_picture_path(b"", b"a") is .None
+    assert rect_holds([0.0, 0.0, 2.0, 2.0], [0.0, 1.0]) && !rect_holds([0.0, 0.0, 2.0, 2.0], [2.0, 1.0])
+}
+
+test "the picture of a division's kind" {
+    let own = type_icon("infantry", 12, true, { name => name == "GFX_div_templ_12_small" })
+    assert own.sprite == "GFX_div_templ_12_small" && own.frame == 0
+    let other = type_icon("infantry", 13, true, { name => name == "GFX_div_templ_12_small" })
+    assert other.sprite == "GFX_unit_infantry_icon_medium_white" && other.frame == 1
+    assert custom_icon_index(-1) is .None && custom_icon_index(70_000) == .Some(4464) && custom_icon_index(32_768) is .None
+    assert is_custom_picture("GFX_div_templ_7_small") && !is_custom_picture("GFX_div_templ_07_small") && !is_custom_picture("GFX_div_templ__small") && !is_custom_picture("GFX_div_templ_32768_small")
+}
+
+test "the game's order keeps equal things in their turn, and asks as the library does" {
+    for count in [0u64, 1, 2, 31, 32, 33, 64, 65, 200, 1000] {
+        let order = game_order(count) { a, b => a % 7 < b % 7 }
+        assert order.len() == count
+        for at in 1..std.num.max(count, 1) { assert order[at - 1] % 7 < order[at] % 7 || order[at - 1] % 7 == order[at] % 7 && order[at - 1] < order[at] }
+    }
+    // A comparison that contradicts itself still gives every place once.
+    let odd = game_order(500) { a, b => (a ^ b) % 3 == 1 }
+    odd.sort()
+    for at in 0u64..500 { assert odd[at] == at }
+}
+
+test "rows by what they belong to" {
+    let groups = Groups.of([.Some(5), .None, .Some(2), .Some(5)])
+    assert [own.1 for own in groups.at(5)] == [0, 3] && groups.at(3).is_empty() && groups.keys() == [2, 5]
+}
+
+/// A state with an air base at two places and a launch site that borrows a third.
+fn made_buildings(twice: bool) -> content.names.buildings.Buildings {
+    let types = content.names.buildings.Buildings.default()
+    for name in ["air_base", "rocket_site"] {
+        let spawn = content.names.buildings.SpawnPoint { name: name.clone(), max: 1, meshes: 1, provincial: false, is_port: false }
+        types.spawn_points.insert(name.clone(), spawn)
+        types.buckets.insert(name.clone(), name.clone())
+        types.declaration_order.push(name.clone())
+        types.types.insert(name.clone(), content.names.buildings.BuildingType { name: name.clone(), air_base: name == "air_base", rocket_launch_capacity: if name == "air_base" { 0 } else { 5 }, ..content.names.buildings.BuildingType.default() })
+    }
+    if twice {
+        let _ = types.ambiguous_slots.insert("air_base")
+        types.repeated_types.insert("air_base", [content.names.buildings.BuildingType { name: "air_base", radar: true, ..content.names.buildings.BuildingType.default() }])
+    }
+    types
+}
+fn made_place(state: u32, kind: str, x: f32) -> content.map.positions.BuildingPosition { content.map.positions.BuildingPosition { state, kind: kind.clone(), x, y: 1.0, z: 2.0, rotation: 0.0, adjacent_sea: 0 } }
+
+test "a site stands at the first place that the game's list has for it" {
+    let places = [made_place(1, "air_base", 10.0), made_place(1, "air_base", 11.0), made_place(2, "air_base", 12.0), made_place(1, "floating_harbor", 10.0), made_place(1, "nothing", 10.0)]
+    let slots = SiteSlots.of(places, made_buildings(false), { x, _ => .Some(x.to_u32()) }, { _, position, _ => position.state != 2 })
+    assert slots.base(1, .AirBase) == .Some(.Some([10.0, 1.0, 2.0])) && slots.first_province(1, .AirBase) == .Some(.Some(10))
+    assert slots.base(2, .AirBase) is .None && slots.base(1, .RocketSite) is .None && slots.refused.is_empty()
+    assert slots.icons(.AirBase).get_cloned(11) is .Some(icon) && icon.state == 1 && icon.anchor == .Ok(.Record([11.0, 1.0, 2.0]))
+}
+
+test "a building that is declared twice in different ways leaves its site open" {
+    let slots = SiteSlots.of([made_place(1, "air_base", 10.0)], made_buildings(true), { x, _ => .Some(x.to_u32()) }, { _, _, _ => true })
+    assert slots.icons(.Radar).get_cloned(10) is .Some(icon) && icon.anchor is .Err(why) && why.contains("radar province is undecided: air_base")
+    assert slots.refused.get_cloned("air_base") == .Some(1)
+}

@@ -1,0 +1,2 @@
+technologies = { zz_i = { folder = { name = "x" } } }
+technologies = { zz_j = { folder = { name = "é" } parent = "é" enable_equipments = { "é" } } }

@@ -1,0 +1,13 @@
+/// The windows of naval battles and their results. Unit M20 writes it.
+namespace map.windows.naval_combat
+
+/// What it holds of the game's files, and on the card.
+pub struct NavalCombat {}
+
+pub fn NavalCombat.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> NavalCombat needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+pub fn NavalCombat.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+
+/// Gives back what it holds on the card.
+pub fn NavalCombat.release(part: NavalCombat) needs { wgpu.Gpu } { sys.missing() }
