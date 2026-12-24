@@ -137,6 +137,8 @@ struct TableDigest {
 /// hour still has cells in the file, and the reference counts them, so those are read past the question.
 @overflow(wrap)
 priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, words: Words, table: record.file.TableDirectory, fields: [record.file.Field], planes: record.hour.Planes, mut unpacker: record.file.Unpacker) -> Result<TableDigest, str> needs { record.file.Reading, std.tasks.Tasks } {
+    // Whoever asks has the table from the run's own directory.
+    if planes.standing == .NotInSession { return .Err("a read does not find the table, but it is here") }
     let keys = recording.keys_of(kept, table) catch { refused => return .Err(refused.text()) }
     let hashes: Vec<u64> = [hash_of_key(key) for key in keys]
     let counted = TableDigest { cells: 0, columns: [] }

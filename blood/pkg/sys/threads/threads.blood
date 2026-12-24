@@ -1,10 +1,11 @@
-/// Threads of our own, for the DLL: Blood's task pool cannot be shut down, so nothing there may start it.
-/// The app uses `std.tasks`.
+/// Threads of our own. The DLL has only these: Blood's task pool cannot be shut down, so nothing there may start it.
+/// The app uses `std.tasks`, and a thread of its own for whatever waits in the system (`line`).
 namespace sys.threads
 
 pub shareable extern service Native {
     fn start(entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64, trapped: std.ffi.CFn<fn(u64) -> u32>) -> u64 = "sys_thread_start"
     fn join(thread: u64) = "sys_thread_join"
+    fn alone(entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64) -> u32 = "sys_thread_alone"
 }
 
 /// A running thread. Its owner joins it.
