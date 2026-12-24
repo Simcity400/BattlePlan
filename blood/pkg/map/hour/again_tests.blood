@@ -69,9 +69,18 @@ test "an hour that is shown again is as it was, in one view and in two" {
                 // Forgetting begins with another hour: a gap has nothing, and the hour behind it is read anew.
                 alone.begin_gap(1_300)
                 assert (try alone.look(history).table_of(harmed.table)) is .Err(_) && alone.left(chosen).is_empty()
+                assert alone.look(history).standing_of(harmed.table)? is .None && alone.look(history).last_change(chosen) is .None
                 show(on, history, Near.nothing(), moment(1, 1_300), chosen, mut alone)
                 let cells: u64 = 0
                 assert alone.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+                // For the hour that is shown nothing is read a second time, for any other one everything.
+                alone.begin(moment(1, 1_300))
+                assert alone.left(chosen).is_empty()
+                // The check sees a log whose rows are others.
+                for table in mut alone.tables { if table.is_log { table.log_keys.reverse() } }
+                assert alone.differences(history, on, chosen, mut cells).any({ wrong => wrong.ends_with(" has other rows at hour 1300") })
+                alone.begin(moment(1, 1_301))
+                assert alone.left(chosen).len() == chosen.columns.len()
             }
         }
     }
@@ -172,5 +181,59 @@ test "when a table was read is known before the history holds it" {
             }
         }
         assert asked > 30
+    }
+}
+
+test "a row that somebody remembers is found again in every run, and its number is not believed" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = with_logs(on)
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let (before, now) = (HourColumns.of(history, wanted), HourColumns.of(history, wanted))
+        let chosen = now.choose(wanted)
+        let hours: Vec<Moment> = []
+        for run in on.runs { for hour in [run.directory.first, (run.directory.first + run.directory.through) / 2, run.directory.through] { hours.push(Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: run.directory.first }) } }
+        // Rows that kept their number, that have another one, and that are gone.
+        let (same, moved, gone) = (0u64, 0u64, 0u64)
+        for one in hours {
+            show(on, history, Near.nothing(), one, chosen, mut before)
+            for other in hours {
+                show(on, history, Near.nothing(), other, chosen, mut now)
+                for table in wanted.tables {
+                    let (old, new) = (try before.look(history).table_of(table.table), try now.look(history).table_of(table.table))
+                    let (.Ok(first), .Ok(second)) = (old, new) else { continue }
+                    for row in 0..first.count {
+                        let kept = first.keep(row)
+                        assert kept.key == first.key(row)
+                        if first.rows() is .None {
+                            assert (try second.again(kept)) is .Err(why) && why.why.ends_with(" is a log, in which no row can be found again")
+                            continue
+                        }
+                        let found = second.again(kept)?
+                        assert found == second.find(kept.key)
+                        if found is .Some(there) {
+                            assert second.key(there) == kept.key && second.holds(there)
+                            if there == row { same += 1 } else { moved += 1 }
+                        } else { gone += 1 }
+                    }
+                }
+            }
+        }
+        assert same > 0 && gone > 0
+        // The recording has no row that changes its number, so one is made: what was remembered as the second row was the first one.
+        let table = now.look(history).table_of(.Recorded(200))?
+        let wrong = table.keep(1)
+        wrong.row = 0
+        assert table.again(wrong)? == .Some(1) && table.again(wrong)? == table.find(wrong.key)
+        wrong.row = 1_000_000
+        assert table.again(wrong)? == .Some(1)
+        wrong.table = .Recorded(202)
+        assert (try table.again(wrong)) is .Err(why) && why.why.starts_with("a row of ")
     }
 }

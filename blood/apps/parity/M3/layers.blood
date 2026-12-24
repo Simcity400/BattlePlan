@@ -124,7 +124,8 @@ priv fn cells_told(hour: map.hour.Hour, column: record.file.Column, mut room: Ve
     let digest = chained(3, table.missing.to_u64())
     for row in 0..table.count {
         if !table.holds(row) { continue }
-        digest = chained(chained(digest, table.key(row).high), table.key(row).low)
+        // Its number as well: a layer may have that in its result, and it must not outlive it.
+        digest = chained(chained(chained(digest, row), table.key(row).high), table.key(row).low)
         digest = if cells.value(row) is .Some(number) { chained(digest, number.to_u64()) } else { chained(digest, cells.reason(row).to_u64() ^ 77) }
         if texts.value(row, mut room) is .Some(bytes) { digest = chained(digest, hash_bytes(bytes)) }
     }
@@ -223,19 +224,17 @@ priv fn Stage.go(mut stage: Stage, on: record.file.Recording, line: record.hour.
 }
 
 /// `other` is a second recording that takes the first one's place now and then, or nothing. `commits` are the lengths that the file had
-/// while it was written: with them it grows while it is shown.
+/// while it was written: with them it grows while it is shown, so it must be a copy of our own.
 fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> std.bytes.Bytes needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let random = Random { state: seed }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let (shown, whole) = if commits.is_empty() { (path.clone(), Vec<u8>.new()) } else {
-        ("grown-$seed.battleplan", std.sys.Fs.read(path) catch { _ => fail Failed { message: "$path cannot be read" } })
-    }
+    let whole: Vec<u8> = if commits.is_empty() { Vec<u8>.new() } else { std.sys.Fs.read(path) catch { _ => fail Failed { message: "$path cannot be read" } } }
     let at_commit = commits.len() / 3
-    if !commits.is_empty() { grow_to(shown, whole, commits[at_commit])? }
-    let one = record.file.Recording.open_newest(shown, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    if !commits.is_empty() { grow_to(path, whole, commits[at_commit])? }
+    let one = record.file.Recording.open_newest(path, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
     defer one.close()
-    let two = record.file.Recording.open_newest(if other.is_empty() { shown } else { other }, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    let two = record.file.Recording.open_newest(if other.is_empty() { path } else { other }, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
     defer two.close()
     one.hold_epochs()
     two.hold_epochs()
@@ -292,7 +291,7 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
             }
             9 | 10 | 11 => if !commits.is_empty() && at_commit + 1 < commits.len() {
                 at_commit = std.num.min(at_commit + 1 + random.below(6), commits.len() - 1)
-                grow_to(shown, whole, commits[at_commit])?
+                grow_to(path, whole, commits[at_commit])?
                 let found = one.newer(mut unpacker) catch { refused => fail Failed { message: refused.text() } }
                 if move found is .Some(newer) {
                     let old = std.mem.replace(mut one, newer)
@@ -367,7 +366,7 @@ priv fn Met.count(mut met: Met, before: [u64], after: [u64]) {
 }
 
 /// Puts the first `length` bytes of the recording where the view reads it.
-priv fn grow_to(shown: str, whole: [u8], length: u64) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.write(shown, whole[0..length].to_vec()) catch { _ => fail Failed { message: "$shown cannot be written" } } }
+priv fn grow_to(path: str, whole: [u8], length: u64) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.write(path, whole[0..length].to_vec()) catch { _ => fail Failed { message: "$path cannot be written" } } }
 
 /// The numbers of a file, one in each line.
 fn read_numbers(path: str) -> Vec<u64> needs { std.sys.Fs } fails { Failed } {

@@ -68,7 +68,8 @@ pub fn Hour.day(hour: Hour) -> Option<i32> {
 
 priv const HOURS_A_DAY: i64 = 24
 
-/// The rows of a table that can be believed at the hour.
+/// The rows of a table that can be believed at the hour. A row is a number here, and that number is good for this hour alone: in another
+/// part of the recording it is another row. Whoever remembers a row for the next picture takes `keep` and `again`.
 pub struct TableAt {
     priv hour: Hour
     priv place: u64
@@ -132,7 +133,7 @@ priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
 }
 
 /// The run that is shown, and the last hour up to the shown one in which one of the chosen columns may have changed, or a table began
-/// to stand as it does. Two hours with equal answers have the same cells.
+/// to stand as it does. Two hours with equal answers have the same cells, and their rows the same numbers.
 @derive(Copy, Eq)
 pub struct LastChange {
     pub run: u32
@@ -260,6 +261,29 @@ pub fn TableAt.key(table: TableAt, row: u64) -> record.file.Key {
 pub fn TableAt.find(table: TableAt, key: record.file.Key) -> Option<u64> {
     let .Some(rows) = table.rows else { return .None }
     if rows.find(key) is .Some(row) && table.holds(row) { .Some(row) } else { .None }
+}
+
+/// A row that somebody remembers from one hour to another.
+@derive(Copy, Eq)
+pub struct KeptRow {
+    pub key: record.file.Key
+    priv table: record.file.TableId
+    /// Its number when it was seen last. It is looked at first, and never believed.
+    priv row: u32
+}
+
+/// Remembers a row for another hour.
+pub fn TableAt.keep(table: TableAt, row: u64) -> KeptRow { KeptRow { key: table.key(row), table: table.hour.columns.tables[table.place].table, row: row.to_u32() } }
+
+/// The number that a remembered row has at this hour, or none when it is not there. That costs one look at its key as long as the number
+/// stays, and a search when it is another. Refuses a row of another table, and of a log, in which several rows may have the same key.
+pub fn TableAt.again(table: TableAt, kept: KeptRow) -> Option<u64> fails { Withheld } {
+    let id = table.hour.columns.tables[table.place].table
+    if kept.table != id { fail Withheld { why: "a row of ${name_of(kept.table)} was asked of ${name_of(id)}" } }
+    let .Some(rows) = table.rows else { fail Withheld { why: "${name_of(id)} is a log, in which no row can be found again" } }
+    let row = kept.row.to_u64()
+    if row < rows.len() && rows.key(row) == kept.key { return if table.holds(row) { .Some(row) } else { .None } }
+    table.find(kept.key)
 }
 
 /// Every row the run has had, by key. A log has no such order.

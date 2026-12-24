@@ -534,6 +534,9 @@ test "another recording in the same view leaves no result of the first one, and 
         old.close()
         assert bench.history.take(bench.history.follow(on))
         assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1, weather 1, snow 1"
+        // A part of the still map has arrived: any of them may have missed it.
+        bench.layers.world += 1
+        assert bench.turn(on, 1_200, mut made) == "viewer 2, radar 2, weather 2, snow 2" && bench.turn(on, 1_200, mut made) == "viewer 2, radar 2, weather 2, snow 2"
         // Another file, opened anew, with the same hours: nobody knows whether its rows are the same.
         let every = set.wanted(.Every)
         bench.history = map.hour.History.fill(other, every, every, map.hour.FAR_SHARE)
@@ -542,9 +545,9 @@ test "another recording in the same view leaves no result of the first one, and 
         bench.layers.adopt(set, bench.shown)
         // In a half that is not built now the results of the first recording are lent to nobody.
         bench.part(other, 1_200, .Beside, mut made)
-        assert told(bench.layers) == "viewer 1, radar 2: The radar layer is refused: the viewer layer it reads is not built, weather 2, snow 1"
-        assert bench.turn(other, 1_200, mut made) == "viewer 2, radar 3, weather 2, snow 2"
-        assert made.sum(0) == sum && bench.turn(other, 1_200, mut made) == "viewer 2, radar 3, weather 2, snow 2"
+        assert told(bench.layers) == "viewer 2, radar 3: The radar layer is refused: the viewer layer it reads is not built, weather 3, snow 2"
+        assert bench.turn(other, 1_200, mut made) == "viewer 3, radar 4, weather 3, snow 3"
+        assert made.sum(0) == sum && bench.turn(other, 1_200, mut made) == "viewer 3, radar 4, weather 3, snow 3"
     }
 }
 
