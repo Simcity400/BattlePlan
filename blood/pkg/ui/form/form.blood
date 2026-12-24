@@ -1,0 +1,401 @@
+/// What a bar, a menu or a dialog is laid out from: boxes in boxes, some with a text of their own, some that scroll, some that can
+/// be pressed. A form is built and laid out only when something of it changed (`needs`); scrolling it moves boxes and lays
+/// nothing out, and a form that rests costs nothing at all.
+///
+/// `M` is what the owner of the form knows about a box, above all how it is drawn. The form only keeps it.
+namespace ui.form
+
+/// How large a form may become. With a `width` it is exactly that wide.
+@derive(Copy, Eq)
+pub struct Bounds { pub width: Option<f32> = .None, pub min_width: f32 = 0.0f32, pub most_width: f32, pub most_height: f32 }
+
+/// `Over`: a drawing that lies on all of its parent, however the parent is laid out.
+priv enum Leaf { Nothing, Words { text: str, style: glyph.TypeStyle, lines: Lines }, Scrolls(u32), Over }
+priv struct Piece<M> { key: draw.marks.Key, parent: Option<u32>, leaf: Leaf, sense: Option<ui.route.Sense>, children: u32, mark: M }
+/// Where a box lies in the form, and what cuts the boxes in it.
+@derive(Copy)
+priv struct Lies { rect: draw.marks.Rect = draw.marks.Rect {}, cut: Option<draw.marks.Rect> = .None }
+
+/// A box that scrolls. `view` is what is seen of its content, which is `height` high and `width` wide.
+@derive(Copy)
+pub struct Scrolled { pub key: draw.marks.Key, pub node: u32, pub view: draw.marks.Rect, pub height: f32, pub width: f32, pub down: f32, pub across: f32 }
+/// How far each is scrolled, by key: it stays when the form is built again, and when the box is gone for a while.
+@derive(Copy)
+priv struct Offset { key: draw.marks.Key, down: widget.core.PageScroll = widget.core.PageScroll {}, across: widget.core.PageScroll = widget.core.PageScroll {} }
+/// The rows of a long list that were built, and all there are.
+@derive(Copy)
+priv struct Shown { key: draw.marks.Key, count: u64, height: f32, view: f32, first: u64, last: u64 }
+
+pub struct Form<M> {
+    priv flex: ui.flex.Flex
+    priv pieces: Vec<Piece<M>>
+    priv open: Vec<u32>
+    priv lies: Vec<Lies>
+    priv scrolls: Vec<Scrolled>
+    priv offsets: Vec<Offset>
+    priv lists: Vec<Shown>
+    priv built: Option<(draw.marks.Stamp, Bounds)>
+    /// Rises when a box may lie elsewhere.
+    pub revision: u64
+}
+pub fn Form.new<M>() -> Form<M> { Form { flex: ui.flex.Flex.new(), pieces: [], open: [], lies: [], scrolls: [], offsets: [], lists: [], built: .None, revision: 0 } }
+
+/// Whether it has to be built again: for another `stamp`, which stands for everything the build reads, for other bounds, or
+/// because rows of a long list came into view that were not built.
+pub fn Form.needs<M>(form: Form<M>, stamp: draw.marks.Stamp, bounds: Bounds) -> bool {
+    let .Some(own) = form.built else { return true }
+    if own.0 != stamp || own.1 != bounds { return true }
+    for list in form.lists {
+        let (first, last) = rows_in(list, form.down_of(list.key))
+        if first != list.first || last != list.last { return true }
+    }
+    false
+}
+/// Begins to build it, with its outermost box.
+pub fn Form.begin<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) {
+    form.flex.clear()
+    form.pieces.clear()
+    form.open.clear()
+    form.lists.clear()
+    form.scrolls.clear()
+    form.built = .None
+    let _ = form.put(key, style, .Nothing, .None, mark)
+    form.open.push(0)
+}
+priv fn Form.put<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move leaf: Leaf, sense: Option<ui.route.Sense>, move mark: M) -> u32 {
+    let parent: Option<u32> = if form.open.is_empty() { .None } else { .Some(form.open[form.open.len() - 1]) }
+    let has_content = leaf is .Words { .. }
+    let node = form.flex.add(parent, style, has_content)
+    form.pieces.push(Piece { key, parent, leaf, sense, children: 0, mark })
+    node
+}
+/// A key for the next box without a name in the box that is open: that of the box and its place among them.
+pub fn Form.next_key<M>(mut form: Form<M>) -> draw.marks.Key {
+    let up = form.open[form.open.len() - 1].to_u64()
+    let count = form.pieces[up].children
+    form.pieces[up].children += 1
+    form.pieces[up].key.child(count)
+}
+pub fn Form.add<M>(mut form: Form<M>, style: ui.flex.Style, move mark: M) -> u32 {
+    let key = form.next_key()
+    form.put(key, style, .Nothing, .None, mark)
+}
+/// A box with a name, by which it is found again in the next build.
+pub fn Form.add_as<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) -> u32 { form.put(key, style, .Nothing, .None, mark) }
+/// A box that something can be done to.
+pub fn Form.place<M>(mut form: Form<M>, key: draw.marks.Key, sense: ui.route.Sense, style: ui.flex.Style, move mark: M) -> u32 { form.put(key, style, .Nothing, .Some(sense), mark) }
+pub fn Form.words<M>(mut form: Form<M>, style: ui.flex.Style, text: str, type_style: glyph.TypeStyle, lines: Lines, move mark: M) -> u32 {
+    let key = form.next_key()
+    form.put(key, style, .Words { text: text.clone(), style: type_style, lines }, .None, mark)
+}
+pub fn Form.over<M>(mut form: Form<M>, move mark: M) -> u32 {
+    let key = form.next_key()
+    form.put(key, ui.flex.Style { position: .Loose }, .Over, .None, mark)
+}
+/// Builds what lies in a box.
+pub fn Form.within<M>(mut form: Form<M>, node: u32, build: (mut Form<M>) -> ()) {
+    form.open.push(node)
+    build(mut form)
+    form.open.truncate(form.open.len() - 1)
+}
+/// A box that is at most so high and scrolls what does not fit. `inner` is the box around its content; with `sideways` that is as
+/// wide as it likes and scrolls to the side as well.
+pub fn Form.scroller<M>(mut form: Form<M>, key: draw.marks.Key, most_height: f32, sideways: bool, move mark: M, move inner: M, build: (mut Form<M>) -> ()) {
+    let style = ui.flex.Style { axis: .Column, max_height: .Px(most_height), overflow_y: .Scroll }
+    if sideways {
+        style.overflow_x = .Scroll
+        style.align = .Start
+    }
+    let node = form.scroll_box(key, style, mark)
+    form.open.push(node)
+    let content = form.add(ui.flex.column(0.0), inner)
+    form.within(content, build)
+    form.open.truncate(form.open.len() - 1)
+}
+priv fn Form.scroll_box<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) -> u32 {
+    let k = form.scrolls.len().to_u32()
+    let node = form.put(key, style, .Scrolls(k), .None, mark)
+    form.scrolls.push(Scrolled { key, node, view: draw.marks.Rect {}, height: 0.0, width: 0.0, down: 0.0, across: 0.0 })
+    node
+}
+/// A long list of rows of one height, of which only those in view are built. `rail`: the room beside them where not all fit.
+pub fn Form.rows<M>(mut form: Form<M>, key: draw.marks.Key, count: u64, height: f32, most_height: f32, rail: f32, move mark: M, move inner: M, build: (mut Form<M>, u64) -> ()) {
+    let whole = count.to_f32() * height
+    let view = most_height.min(whole)
+    let list = Shown { key, count, height, view, first: 0, last: 0 }
+    let (first, last) = rows_in(list, form.down_of(key))
+    list.first = first
+    list.last = last
+    form.lists.push(list)
+    let node = form.scroll_box(key, ui.flex.Style { axis: .Column, height: .Px(view), shrink: 0.0, overflow_y: .Scroll }, mark)
+    form.open.push(node)
+    let padding = ui.flex.Edges { left: 0.0f32, right: if whole > view { rail } else { 0.0f32 }, top: first.to_f32() * height, bottom: (count - last).to_f32() * height }
+    let content = form.add(ui.flex.Style { padding, ..ui.flex.column(0.0) }, inner)
+    form.open.push(content)
+    for i in first..last { build(mut form, i) }
+    form.open.truncate(form.open.len() - 1)
+    form.open.truncate(form.open.len() - 1)
+}
+/// The rows in view and one more, so that a row that comes in is there already.
+priv fn rows_in(list: Shown, down: f32) -> (u64, u64) {
+    let at = down.clamp(0.0, (list.count.to_f32() * list.height - list.view).max(0.0))
+    let first = std.num.min((at / list.height).floor().to_u64(), list.count)
+    let last = std.num.min(((at + list.view) / list.height).ceil().to_u64() + 1, list.count)
+    (first, last)
+}
+
+/// Lays it out. `stamp` is the one that `needs` was asked with.
+pub fn Form.lay_out<M>(mut form: Form<M>, stamp: draw.marks.Stamp, bounds: Bounds) needs { draw.text.Measure } {
+    let root = form.flex.style(0)
+    let min_width = bounds.min_width.min(bounds.most_width)
+    form.flex.set_style(0, ui.flex.Style { width: if bounds.width is .Some(w) { .Px(w) } else { .Auto }, min_width: .Px(min_width), max_width: .Px(bounds.most_width), max_height: .Px(bounds.most_height), ..root })
+    let wrap_at = bounds.width ?? bounds.min_width
+    let flex = std.mem.replace(mut form.flex, ui.flex.Flex.new())
+    flex.lay_out(ui.flex.Room { width: .Most, height: .Most }, { node, known, room => leaf_size(form.pieces[node].leaf, wrap_at, known, room) })
+    form.flex = flex
+    form.lies.clear()
+    for _ in 0..form.pieces.len() { form.lies.push(Lies {}) }
+    form.settle(0)
+    form.built = .Some((stamp, bounds))
+}
+/// Lays it out in a window that says exactly how much room there is, as for a bar.
+pub fn Form.lay_out_in<M>(mut form: Form<M>, stamp: draw.marks.Stamp, width: f32, height: f32) needs { draw.text.Measure } {
+    let flex = std.mem.replace(mut form.flex, ui.flex.Flex.new())
+    flex.lay_out(ui.flex.Room { width: .Room(width), height: .Room(height) }, { node, known, room => leaf_size(form.pieces[node].leaf, 0.0, known, room) })
+    form.flex = flex
+    form.lies.clear()
+    for _ in 0..form.pieces.len() { form.lies.push(Lies {}) }
+    form.settle(0)
+    form.built = .Some((stamp, Bounds { most_width: width, most_height: height }))
+}
+priv fn leaf_size(leaf: Leaf, wrap_at: f32, known: ui.flex.Known, room: ui.flex.Room) -> ui.flex.Size needs { draw.text.Measure } {
+    match leaf {
+        .Words { text, style, lines } => size_of(text, style, lines, wrap_at, known, room)
+        _ => ui.flex.Size {}
+    }
+}
+/// Works out where the boxes from `from` on lie in the form, with everything scrolled as it is now.
+priv fn Form.settle<M>(mut form: Form<M>, from: u64) {
+    for i in from..form.pieces.len() {
+        let own = form.flex.place(i.to_u32())
+        let up: Option<Lies> = if form.pieces[i].parent is .Some(p) { .Some(form.lies[p.to_u64()]) } else { .None }
+        let moved = if form.pieces[i].parent is .Some(p) { form.moved_in(p) } else { draw.marks.Point {} }
+        let rect = own
+        if up is .Some(held) {
+            let (x, y) = (held.rect.x0 + moved.x, held.rect.y0 + moved.y)
+            rect = if form.pieces[i].leaf is .Over { held.rect.moved(moved.x, moved.y) } else { draw.marks.Rect.of(x + own.x0, y + own.y0, x + own.x0 + own.width(), y + own.y0 + own.height()) }
+        }
+        let cut = if up is .Some(held) { held.cut } else { Option.Some(rect) }
+        if form.pieces[i].leaf is .Scrolls(k) { cut = .Some(form.settle_scroll(k.to_u64(), i, rect, cut)) }
+        form.lies[i] = Lies { rect, cut }
+    }
+    form.revision += 1
+}
+/// How far the content of a box is moved.
+priv fn Form.moved_in<M>(form: Form<M>, node: u32) -> draw.marks.Point {
+    let .Scrolls(k) = form.pieces[node.to_u64()].leaf else { return draw.marks.Point {} }
+    draw.marks.Point { x: -form.scrolls[k.to_u64()].across, y: -form.scrolls[k.to_u64()].down }
+}
+/// Notes what a scrolling box shows and answers what is seen of its content.
+priv fn Form.settle_scroll<M>(mut form: Form<M>, k: u64, i: u64, rect: draw.marks.Rect, outer: Option<draw.marks.Rect>) -> draw.marks.Rect {
+    let own = form.flex.place(i.to_u32())
+    let (width, height) = (own.width(), own.height())
+    let sideways = form.flex.style(i.to_u32()).overflow_x is .Scroll
+    if i + 1 < form.pieces.len() && form.pieces[i + 1].parent == .Some(i.to_u32()) {
+        let content = form.flex.place((i + 1).to_u32())
+        height = content.height()
+        if sideways { width = content.width() }
+    }
+    let held = form.offset_of(form.scrolls[k].key)
+    let down = held.down.at.clamp(0.0, (height - own.height()).max(0.0))
+    let across = if sideways { held.across.at.clamp(0.0, (width - own.width()).max(0.0)) } else { 0.0 }
+    form.scrolls[k] = Scrolled { view: rect, height, width, down, across, ..form.scrolls[k] }
+    let .Some(all) = outer else { return rect }
+    let view = rect
+    // The outermost one shows its content up to the edge of the form, where there is only padding to be seen.
+    if form.pieces[i].parent == .Some(0) {
+        if !sideways {
+            view.x0 = all.x0
+            view.x1 = all.x1
+        }
+        if down == 0.0 { view.y0 = all.y0 }
+        if down + own.height() >= height { view.y1 = all.y1 }
+    }
+    meet(view, all)
+}
+/// What two boxes share, never less than nothing.
+pub fn meet(a: draw.marks.Rect, b: draw.marks.Rect) -> draw.marks.Rect {
+    let (x0, y0) = (a.x0.max(b.x0), a.y0.max(b.y0))
+    draw.marks.Rect { x0, y0, x1: a.x1.min(b.x1).max(x0), y1: a.y1.min(b.y1).max(y0) }
+}
+
+// What came of it.
+
+pub fn Form.len<M>(form: Form<M>) -> u64 { form.lies.len() }
+pub fn Form.size<M>(form: Form<M>) -> (f32, f32) { if form.lies.is_empty() { (0.0, 0.0) } else { (form.lies[0].rect.width(), form.lies[0].rect.height()) } }
+pub fn Form.key<M>(form: Form<M>, i: u64) -> draw.marks.Key { form.pieces[i].key }
+pub fn Form.mark<M>(form: Form<M>, i: u64) -> view M { form.pieces[i].mark }
+pub fn Form.text<M>(form: Form<M>, i: u64) -> Option<(view str, glyph.TypeStyle, Lines)> { if form.pieces[i].leaf is .Words { text, style, lines } { .Some((text, style, lines)) } else { .None } }
+pub fn Form.rect<M>(form: Form<M>, i: u64) -> draw.marks.Rect { form.lies[i].rect }
+/// What cuts the box, if anything but its own edges does.
+pub fn Form.clip<M>(form: Form<M>, i: u64) -> Option<draw.marks.Rect> { if form.pieces[i].parent is .Some(p) { form.lies[p.to_u64()].cut } else { .None } }
+/// What is seen of the box.
+pub fn Form.shown<M>(form: Form<M>, i: u64) -> draw.marks.Rect { if form.clip(i) is .Some(clip) { meet(form.lies[i].rect, clip) } else { form.lies[i].rect } }
+/// The last box of that key.
+pub fn Form.find<M>(form: Form<M>, key: draw.marks.Key) -> Option<u64> {
+    let i = form.lies.len()
+    while i > 0 {
+        i -= 1
+        if form.pieces[i].key == key { return .Some(i) }
+    }
+    .None
+}
+pub fn Form.scrolled<M>(form: Form<M>) -> [Scrolled] { form.scrolls }
+/// Lists every box that something can be done to, `at` being where the form begins on the page. Also those that are scrolled out
+/// of sight, because the keyboard reaches them.
+pub fn Form.put_places<M>(form: Form<M>, at: draw.marks.Point, mut into: Vec<ui.route.Place>) {
+    for i in 0..form.lies.len() { if form.pieces[i].sense is .Some(sense) { into.push(ui.route.Place { key: form.pieces[i].key, rect: form.shown(i).moved(at.x, at.y), sense }) } }
+}
+
+// Scrolling.
+
+priv fn Form.offset_of<M>(form: Form<M>, key: draw.marks.Key) -> Offset {
+    for own in form.offsets { if own.key == key { return own } }
+    Offset { key }
+}
+priv fn Form.down_of<M>(form: Form<M>, key: draw.marks.Key) -> f32 { form.offset_of(key).down.at }
+priv fn Form.offset_at<M>(mut form: Form<M>, key: draw.marks.Key) -> u64 {
+    for i in 0..form.offsets.len() { if form.offsets[i].key == key { return i } }
+    form.offsets.push(Offset { key })
+    form.offsets.len() - 1
+}
+priv fn Scrolled.most_down(s: Scrolled) -> f32 { (s.height - s.view.height()).max(0.0) }
+priv fn Scrolled.most_across(s: Scrolled) -> f32 { (s.width - s.view.width()).max(0.0) }
+/// How far a box is scrolled now, and where it is on its way to.
+pub fn Form.scroll_state<M>(form: Form<M>, key: draw.marks.Key) -> (f32, f32) { let own = form.offset_of(key).down; (own.at, own.target) }
+/// Scrolls to a place at once.
+pub fn Form.scroll_to<M>(mut form: Form<M>, key: draw.marks.Key, down: f32) {
+    let i = form.offset_at(key)
+    form.offsets[i].down = widget.core.PageScroll.resting(down)
+    form.moved(key)
+}
+priv fn Form.moved<M>(mut form: Form<M>, key: draw.marks.Key) {
+    for k in 0..form.scrolls.len() { if form.scrolls[k].key == key && !form.lies.is_empty() { return form.settle(form.scrolls[k].node.to_u64()) } }
+}
+/// A wheel or a touchpad over the form, `at` in the form. `smooth` is what a wheel went, which glides, `direct` what a touchpad
+/// did, which is followed. Answers whether something scrolls by it; the innermost box that can go on takes it.
+pub fn Form.wheel<M>(mut form: Form<M>, at: draw.marks.Point, smooth: draw.marks.Point, direct: draw.marks.Point) -> bool {
+    let (sideways, down) = (smooth.x + direct.x, smooth.y + direct.y)
+    if sideways.abs() > std.f32.EPSILON {
+        for back in 0..form.scrolls.len() {
+            let s = form.scrolls[form.scrolls.len() - 1 - back]
+            if !form.is_over(s, at) || !(s.width > s.view.width()) { continue }
+            let i = form.offset_at(s.key)
+            if smooth.x.abs() > std.f32.EPSILON { form.offsets[i].across.glide_by(-smooth.x, s.most_across()) }
+            if direct.x.abs() > std.f32.EPSILON { form.offsets[i].across.move_by(-direct.x, s.most_across()) }
+            form.moved(s.key)
+            return true
+        }
+    }
+    if down.abs() <= std.f32.EPSILON { return false }
+    for back in 0..form.scrolls.len() {
+        let s = form.scrolls[form.scrolls.len() - 1 - back]
+        if !form.is_over(s, at) { continue }
+        let target = form.offset_of(s.key).down.target
+        let end = s.height - s.view.height()
+        if !(if down > 0.0 { target > 0.0 || s.down > 0.0 } else { target < end || s.down < end }) { continue }
+        let i = form.offset_at(s.key)
+        if smooth.y.abs() > std.f32.EPSILON { form.offsets[i].down.glide_by(-smooth.y, s.most_down()) }
+        if direct.y.abs() > std.f32.EPSILON { form.offsets[i].down.move_by(-direct.y, s.most_down()) }
+        form.moved(s.key)
+        return true
+    }
+    false
+}
+priv fn Form.is_over<M>(form: Form<M>, s: Scrolled, at: draw.marks.Point) -> bool { form.shown(s.node.to_u64()).contains(at) }
+/// What scrolls goes on by one frame. Answers whether something moved or still does.
+pub fn Form.step<M>(mut form: Form<M>, dt: f32, reduced: bool, eps: f32, tokens: draw.style.Tokens) -> bool needs { sys.maths.C } {
+    let is_moving = false
+    for k in 0..form.scrolls.len() {
+        let s = form.scrolls[k]
+        let i = form.offset_at(s.key)
+        let own = form.offsets[i]
+        let down = own.down.tick(dt, s.most_down(), reduced, eps, tokens)
+        let across = own.across.tick(dt, s.most_across(), reduced, eps, tokens)
+        form.offsets[i] = own
+        if down || across { form.settle(s.node.to_u64()) }
+        is_moving = is_moving || down || across || own.down.is_moving() || own.across.is_moving()
+    }
+    is_moving
+}
+/// Whether something is on its way to where a wheel sent it.
+pub fn Form.is_scrolling<M>(form: Form<M>) -> bool {
+    for s in form.scrolls {
+        let own = form.offset_of(s.key)
+        if own.down.is_moving() || own.across.is_moving() { return true }
+    }
+    false
+}
+/// The box that scrolls around another one, the innermost.
+priv fn Form.scroller_of<M>(form: Form<M>, i: u64) -> Option<u64> {
+    let up = form.pieces[i].parent
+    while up is .Some(p) {
+        if form.pieces[p.to_u64()].leaf is .Scrolls(k) { return .Some(k.to_u64()) }
+        up = form.pieces[p.to_u64()].parent
+    }
+    .None
+}
+/// Scrolls just as far as the box needs to be seen, as when the keyboard came to it.
+pub fn Form.reveal<M>(mut form: Form<M>, i: u64) {
+    let .Some(k) = form.scroller_of(i) else { return }
+    let (s, rect) = (form.scrolls[k], form.lies[i].rect)
+    if rect.y0 < s.view.y0 { form.scroll_to(s.key, (s.down - (s.view.y0 - rect.y0)).max(0.0)) } else { if rect.y1 > s.view.y1 { form.scroll_to(s.key, (s.down + (rect.y1 - s.view.y1)).max(0.0)) } }
+}
+/// Scrolls until the box is in the middle, or until it is at the upper edge.
+pub fn Form.reveal_in_middle<M>(mut form: Form<M>, i: u64) {
+    let .Some(k) = form.scroller_of(i) else { return }
+    let (s, rect) = (form.scrolls[k], form.lies[i].rect)
+    let to = s.down + draw.marks.midpoint(rect.y0 + rect.y1, 0.0) - draw.marks.midpoint(s.view.y0 + s.view.y1, 0.0)
+    form.scroll_to(s.key, to.clamp(0.0, s.most_down()))
+}
+pub fn Form.reveal_at_top<M>(mut form: Form<M>, i: u64) {
+    let .Some(k) = form.scroller_of(i) else { return }
+    let (s, rect) = (form.scrolls[k], form.lies[i].rect)
+    form.scroll_to(s.key, (s.down + rect.y0 - s.view.y0).clamp(0.0, s.most_down()))
+}
+
+/// The rail of a scrolling box, down or across, where not all of its content fits. That of the outermost box stands in the
+/// middle of the padding beside it.
+pub fn Form.rail<M>(form: Form<M>, k: u64, across: bool, f: draw.style.FrameStyle) -> Option<widget.core.Rail> {
+    let s = form.scrolls[k]
+    let view = form.shown(s.node.to_u64())
+    let inset = f.rail_gap + f.rail_width
+    let (more_down, more_across) = (s.height - s.view.height(), s.width - s.view.width())
+    if across { return widget.core.Rail.across(draw.marks.Rect.of(view.x0, view.y0, if more_down > 0.0 { view.x1 - inset } else { view.x1 }, view.y1 - inset), s.across, more_across, f) }
+    let edge = if k == 0 { draw.marks.midpoint(view.x1 + f.rail_width, form.size().0).min(form.size().0) } else { view.x1 }
+    widget.core.Rail.down(draw.marks.Rect.of(view.x0, view.y0, edge - inset, if more_across > 0.0 { view.y1 - inset } else { view.y1 }), s.down, more_down, f)
+}
+/// The key a rail is taken hold of by.
+pub fn rail_key(scroll: draw.marks.Key, across: bool) -> draw.marks.Key { scroll.child(if across { "rail across" } else { "rail down" }) }
+/// Lists the rails as places to drag, above everything else in the form.
+pub fn Form.put_rails<M>(form: Form<M>, at: draw.marks.Point, f: draw.style.FrameStyle, mut into: Vec<ui.route.Place>) {
+    for k in 0..form.scrolls.len() { for across in [false, true] { if form.rail(k, across, f) is .Some(rail) { into.push(ui.route.Place { key: rail_key(form.scrolls[k].key, across), rect: rail.hit(f.click_slop).moved(at.x, at.y), sense: ui.route.Sense.HANDLE }) } } }
+}
+/// A rail that is held.
+@derive(Copy)
+pub struct RailHeld { scroll: draw.marks.Key, across: bool, drag: widget.core.RailDrag }
+/// Takes hold of the rail with this key at a place in the form.
+pub fn Form.grab<M>(form: Form<M>, key: draw.marks.Key, at: draw.marks.Point, f: draw.style.FrameStyle) -> Option<RailHeld> {
+    for k in 0..form.scrolls.len() { for across in [false, true] {
+        if rail_key(form.scrolls[k].key, across) != key { continue }
+        if form.rail(k, across, f) is .Some(rail) { return .Some(RailHeld { scroll: form.scrolls[k].key, across, drag: rail.grab(at) }) }
+    } }
+    .None
+}
+/// Moves boxes and lays nothing out.
+pub fn Form.drag<M>(mut form: Form<M>, held: RailHeld, at: draw.marks.Point) {
+    let i = form.offset_at(held.scroll)
+    let to = widget.core.PageScroll.resting(held.drag.offset(at))
+    if held.across { form.offsets[i].across = to } else { form.offsets[i].down = to }
+    form.moved(held.scroll)
+}
