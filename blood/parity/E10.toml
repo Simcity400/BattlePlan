@@ -24,3 +24,8 @@ what = "made-up sea battles with transports, results, ships and planes in them; 
 [[case]]
 kind = "vectors"
 what = "the places in the game that only hooks use, the lines `site`, `birth` and `slice`"
+
+[[allowed]]
+where = "the lines `influences`: NavalCombatResultSide.capture_influences over an officer with two faults at once"
+why = "Both sides refuse, and each names another of the two faults. Rust reads the terms of each of an officer's four sources before it looks at the next source; NavalShipModifierInputs.capture_influence of engine.ship (unit E5) collects the four sources first. It happens only in broken memory. compare.py counts these places by themselves; REASONS in it becomes empty again once E5's reader has Rust's order."
+approved = false

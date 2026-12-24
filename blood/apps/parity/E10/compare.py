@@ -1,5 +1,5 @@
 """Compares unit E10 with the Rust crates (Python 3.11+): what every reader of `engine.naval`, `engine.raids` and `engine.fuel`
-answers. Three parts, of which two run side by side:
+answers. Three parts, of which `--jobs N` run side by side:
 
     trace     a recorded run of the game, and its last hour again with changed and missing words
     made      that hour with made-up missions, mines, raids, results and orders of six countries in it, each game again with damage
@@ -7,7 +7,7 @@ answers. Three parts, of which two run side by side:
 
     python tools/boat.py build --release -p trace-replay --bin trace-replay --out DIR       (in the checkout RECORDER, or locally)
     python blood/apps/parity/E10/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--ship] [--only rust|blood|build]
-        [--seeds N] [--rate N] [--grafts N] [--graft-seeds N] [--graft-rate N] [--games N] [--battle-rate N]
+        [--seeds N] [--rate N] [--grafts N] [--graft-seeds N] [--graft-rate N] [--games N] [--battle-rate N] [--jobs N]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder) whose `target/release/build` holds its
@@ -42,6 +42,7 @@ options.add_argument("--graft-seeds", default="20")
 options.add_argument("--graft-rate", default="400")
 options.add_argument("--games", default="12")
 options.add_argument("--battle-rate", default="800")
+options.add_argument("--jobs", type=int, default=1)
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood", "build"])
 options = options.parse_args()
@@ -49,7 +50,7 @@ out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 SOURCES = [*(here / name for name in ("readers.rs", "fleets.rs", "bases.rs", "battles.rs", "grafts.rs")), here.parent / "E5" / "made.rs", root / "crates" / "collector-naval-details" / "src" / "naval_details_fixtures.rs"]
 CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)::", "".join(path.read_text(encoding="utf-8") for path in SOURCES)))) + ["zstd"]
-REASONS = set()
+REASONS = {"influences"}
 RUNS = {
     "battles": [options.games, options.graft_seeds, options.battle_rate],
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
@@ -157,7 +158,7 @@ def run(program, side):
         (out / f"holes.{what}.{side}").write_bytes(said.stderr)
         return what, said
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(options.jobs) as pool:
         for what, said in pool.map(one, RUNS.items()):
             print(f"{side} {what}: exit {said.returncode}, lines on standard error: {said.stderr.count(bytes([10]))}")
             if said.returncode:
