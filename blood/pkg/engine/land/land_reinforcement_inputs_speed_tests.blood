@@ -6,3 +6,41 @@ test "a share lies between nothing and twice the slowest speed" {
         (600_000, 100_000, 0, 200_000), (1, 150_000, 1, 0), (2, 150_000, 1, 200_000), (600_000, 100_000, -400_000, 0)
     ] { assert speed_share(base, factor, slowest)? == expected }
 }
+
+test "a division is used to the climate that it knows best, and of two alike the first counts" {
+    let made = engine.ship.MadeGame.new(0x2000)
+    let data = 0x100 + engine.army.Army.ACCLIMATIZATION.offset
+    made.put_list(data + engine.parts.AcclimatizationData.DATA.offset, 0x800, 2)
+    made.put_i64(data + engine.parts.AcclimatizationData.MAXIMUM.offset, 123)
+    for (place, category) in [(0u64, 0x900u64), (1, 0xa00)] {
+        made.put_u64(0x800 + place * 16, category)
+        made.put_i64(0x808 + place * 16, 99)
+        made.put_i64(category + CATEGORY_FACTOR.offset, 50_000)
+    }
+    let used = game.land.movement_factor(99, 123, 50_000)
+    assert used != FULL
+    for (active, second, expected) in [(0u64, 99i64, FULL), (0x900, 99, used), (0xa00, 99, FULL), (0xa00, 100, game.land.movement_factor(100, 123, 50_000)), (0x900, 100, FULL)] {
+        made.put_u64(data + engine.parts.AcclimatizationData.ACTIVE.offset, active)
+        made.put_i64(0x818, second)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { assert climate_factor(0x100)? == expected }
+    }
+}
+
+test "all battalions of a design count, however many a mod gives it" {
+    for shift in [0u64, 8] {
+        let made = engine.ship.MadeGame.new(0x4000)
+        made.put_list(0x100 + TEMPLATE_BATTALIONS.offset, 0x1000, 75)
+        for kind in [0x2000u64, 0x3000] { made.put_u64(kind, engine.army.SubUnitDefinition.VTABLE_RVA.at) }
+        made.put_u8(0x3000 + engine.army.SubUnitDefinition.SPECIAL_FORCES.original + shift, 1)
+        for i in 0u64..75 {
+            made.put_u64(0x1000 + i * 16, if i % 2 == 0 { 0x2000 } else { 0x3000 })
+            made.put_i32(0x1008 + i * 16, i.to_i32())
+        }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: shift != 0 }), engine.memory.Known.Nothing } {
+            let count = count_battalions(0x100)?
+            assert count.all == 2775 && count.special == 1369
+        }
+        made.put_u64(0x1000 + 74 * 16, 0x100)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: shift != 0 }), engine.memory.Known.Nothing } { assert (try count_battalions(0x100)).is_err() }
+    }
+}

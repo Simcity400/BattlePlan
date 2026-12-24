@@ -97,7 +97,7 @@ pub fn ProvinceMemo.begin(mut memo: ProvinceMemo, state: u64) needs { engine.mem
 }
 
 /// `.None` when the province is where the list says.
-priv fn ProvinceMemo.check(mut memo: ProvinceMemo, province: u32) -> Option<ProvinceCheck> needs { engine.memory.Game } {
+fn ProvinceMemo.check(mut memo: ProvinceMemo, province: u32) -> Option<ProvinceCheck> needs { engine.memory.Game } {
     if province.to_u64() < memo.found.len() && memo.found[province.to_u64()] { return .None }
     let .Some(provinces) = memo.provinces else { return .Some(.CensusUnavailable) }
     let wrong = check_province(provinces, province)

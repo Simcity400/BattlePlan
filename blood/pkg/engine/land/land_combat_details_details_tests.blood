@@ -1,0 +1,247 @@
+namespace engine.land
+
+priv const CLASH_GAME: u64 = 0x1000
+priv const CLASH: u64 = 0x3000
+priv const ASSAULT: u64 = 0x4000
+priv const HOLD: u64 = 0x5000
+priv const CLASH_A: u64 = 0x6000
+priv const CLASH_B: u64 = 0x6800
+priv const CLASH_C: u64 = 0x7000
+priv const CLASH_PROVINCE: u64 = 0x7800
+priv const CLASH_TERRAIN: u64 = 0x8200
+priv const CLASH_TACTIC: u64 = 0x8600
+priv const MARSHAL: u64 = 0xc000
+priv const MARSHAL_TRAIT: u64 = 0x1_0000
+priv const MARSHAL_TEXTS: u64 = 0x1_3000
+
+priv fn put_short(mut made: engine.ship.MadeGame, at: u64, text: [u8]) {
+    for i in 0u64..32 { made.put_u8(at + i, 0) }
+    made.put_bytes(at, text)
+    made.put_u64(at + 16, text.len())
+    made.put_u64(at + 24, 15)
+}
+
+/// A battle in which B is committed and A waits against C. It has lasted a day on the attacker's side.
+priv fn clash() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x1_4000)
+    made.put_list(CLASH_GAME + engine.world.GameState.COMBATS.offset + 8, 0x2000, 1)
+    made.put_u64(0x2000, CLASH)
+    made.put_list(CLASH_GAME + engine.world.GameState.PROVINCES.offset, 0x2100, 2)
+    made.put_u64(0x2108, CLASH_PROVINCE)
+    made.put_u64(CLASH_PROVINCE, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(CLASH_PROVINCE + engine.world.Province.ID.offset, 1)
+    made.put_u64(CLASH, engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_u64(CLASH + engine.army.LandCombat.BODY.offset, engine.army.LandCombat.BODY_VTABLE_RVA.at)
+    made.put_u64(CLASH + engine.army.LandCombat.HANDLE.offset, (0xf000_0001 << 32) | engine.army.LandCombat.TYPE_WORD.to_u64())
+    made.put_u64(CLASH + engine.army.LandCombat.PROVINCE.offset, CLASH_PROVINCE)
+    made.put_i32(CLASH + engine.army.LandCombat.DURATION.offset, 24)
+    made.put_u64(CLASH + engine.army.LandCombat.ATTACKER.offset, ASSAULT)
+    made.put_u64(CLASH + engine.army.LandCombat.DEFENDER.offset, HOLD)
+    made.put_u64(CLASH + engine.army.LandCombat.STORED_TERRAIN.offset, CLASH_TERRAIN)
+    made.put_u64(CLASH_TERRAIN, engine.parts.TerrainType.VTABLE_RVA.at)
+    made.put_u8(CLASH_TERRAIN + engine.parts.TerrainType.VALID.offset, 1)
+    put_short(mut made, CLASH_TERRAIN + engine.parts.TerrainType.NAME.offset, std.bytes.of_str("plain"))
+    made.put_u64(CLASH_TACTIC, engine.army.CombatTactic.VTABLE_RVA.at)
+    made.put_i32(CLASH_TACTIC + engine.army.CombatTactic.ID.offset, 8)
+    made.put_i32(CLASH_TACTIC + engine.army.CombatTactic.COUNTER_ID.offset, 9)
+    put_short(mut made, CLASH_TACTIC + engine.army.CombatTactic.TOKEN.offset, ['a', 0xff])
+    for (side, units, count) in [(ASSAULT, 0x4800u64, 2u32), (HOLD, 0x5800, 1)] {
+        made.put_u64(side, engine.army.LandCombatant.VTABLE_RVA.at)
+        made.put_u64(side + engine.army.LandCombatant.COMBAT.offset, CLASH)
+        made.put_u8(side + engine.army.LandCombatant.IS_ATTACKER.offset, if side == ASSAULT { 1 } else { 0 })
+        made.put_list(side + engine.army.LandCombatant.UNITS.offset, units, count)
+        made.put_list(side + engine.army.LandCombatant.COMMITTED.offset, units, 1)
+        made.put_u64(side + engine.army.LandCombatant.TACTIC.offset, CLASH_TACTIC)
+    }
+    made.put_list(ASSAULT + engine.army.LandCombatant.RESERVES.offset, 0x4808, 1)
+    for (slot, unit) in [(0x4800u64, CLASH_B), (0x4808, CLASH_A), (0x5800, CLASH_C)] { made.put_u64(slot, unit) }
+    for (unit, handle) in [(CLASH_A, 1u64), (CLASH_B, std.u64.MAX - 4), (CLASH_C, 62)] {
+        made.put_u64(unit, engine.army.Army.VTABLE_RVA.at)
+        made.put_u64(unit + engine.army.Army.SECONDARY_BASE.offset, engine.army.Army.SECONDARY_VTABLE_RVA.at)
+        made.put_u64(unit + engine.army.Unit.HANDLE.offset, handle)
+        made.put_u64(unit + engine.army.Unit.LOCATION.offset, CLASH_PROVINCE)
+    }
+    made.put_list(ASSAULT + engine.army.LandCombatant.AIR_SUPPORT.offset, 0x8800, 1)
+    made.put_u64(0x8800, 0x8900)
+    made.put_i32(0x8900 + engine.parts.LandCombatAirEntry.PLANE_COUNT.offset, -1)
+    made.put_u32(ASSAULT + engine.army.LandCombatant.ORGANISATION_LOSS_COUNT.offset, 24)
+    made.put_u64(ASSAULT + engine.army.LandCombatant.ORGANISATION_LOSS_WINDOW.offset, 0x8a00)
+    made.put_i64(0x8a00, std.i64.MIN)
+    made.put_i64(ASSAULT + engine.army.LandCombatant.AIR_STRENGTH_DAMAGE.offset, std.i64.MAX)
+    made
+}
+/// The armies of B and A have leaders of the same skill, and only A's is a field marshal.
+priv fn led_clash() -> engine.ship.MadeGame {
+    let made = clash()
+    for (unit, group, leader, skill, category, id) in [(CLASH_B, 0x9000u64, 0xa000u64, 0xe000u64, 0i32, 41u64), (CLASH_A, 0x9400, MARSHAL, 0xe200, 1, 42)] {
+        made.put_u64(unit + engine.army.Army.ORDERS_GROUP.offset, group)
+        made.put_u64(group, engine.army.OrdersGroup.VTABLE_RVA.at)
+        made.put_u64(group + engine.army.OrdersGroup.LEADER.offset, leader)
+        made.put_u64(leader, engine.army.ArmyLeader.VTABLE_RVA.at)
+        made.put_u64(leader + engine.army.UnitLeader.TYPE.offset, (id << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64())
+        made.put_u64(leader + engine.army.UnitLeader.SKILL.offset, skill)
+        made.put_i32(leader + engine.army.UnitLeader.CATEGORY.offset, category)
+        made.put_u64(skill, engine.parts.UnitLeaderSkill.VTABLE_RVA.at)
+        made.put_i32(skill + engine.parts.UnitLeaderSkill.LEVEL.offset, 4)
+    }
+    put_short(mut made, MARSHAL + engine.army.UnitLeader.TOKEN.offset, ['a', 0xff])
+    for text in [engine.army.UnitLeader.DESCRIPTION_TOKEN.offset, 0xc0, 0xe0, 0x100] { put_short(mut made, MARSHAL + text, []) }
+    made.put_u64(MARSHAL + engine.army.ArmyLeader.FORMATION_REFERENCE.offset, (19 << 32) | 4721)
+    made.put_i64(MARSHAL + engine.army.UnitLeader.EXPERIENCE.offset, std.i64.MAX)
+    made.put_list(MARSHAL + engine.army.UnitLeader.TRAIT_DATA.offset, 0xe400, 1)
+    made.put_u64(0xe400, MARSHAL_TRAIT)
+    made.put_list(MARSHAL + engine.army.UnitLeader.TRAIT_EXPERIENCE_DATA.offset, 0xe500, 1)
+    made.put_u64(0xe500, MARSHAL_TRAIT)
+    made.put_i64(0xe508, 321_000)
+    made.put_u64(MARSHAL_TRAIT, engine.parts.UnitLeaderTrait.VTABLE_RVA.at)
+    made.put_i32(MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.TOKEN_ID.offset, 1234)
+    made.put_i32(MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.ORDINAL.offset, 7)
+    made.put_u32(MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.KIND.offset, 2)
+    made.put_i32(MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.REQUIRED_EXPERIENCE.offset, 3)
+    made.put_u8(MARSHAL_TRAIT + TRAIT_RELEVANT.offset, 1)
+    put_short(mut made, MARSHAL_TRAIT + engine.parts.UnitLeaderTrait.TOKEN.offset, std.bytes.of_str("trait"))
+    made.put_modifiers(MARSHAL + engine.army.ArmyLeader.MOVEMENT_MODIFIER.offset + engine.army.ArmyLeader.MODIFIER_ACCUMULATOR.offset, 0xe600, [(0x2bu32, 7i64), (0x5f, -12_345), (0x60, 67_891)])
+    // The game's list of skills for field marshals has one entry, which is not valid.
+    made.put_list(0xe700 + 0xe8 + 0x18, 0xe900, 1)
+    made.put_u64(0xe900, 0xea00)
+    made.put_u64(0xea00, engine.parts.UnitLeaderSkill.VTABLE_RVA.at)
+    made
+}
+/// What the game keeps in its program for leaders.
+priv fn put_leader_rules(mut made: engine.ship.MadeGame) {
+    made.put_program(engine.ship.NavalCommanderInputs.SKILL_DATABASE_RVA, 0xe700)
+    made.put_program(engine.ship.NavalCommanderInputs.LEARNING_THRESHOLD_RVA, 5000)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0x8000_0002)
+}
+
+priv struct Fight { row: DetailsRow, arenas: DetailArenas }
+priv fn Fight.said(fight: Fight, span: engine.memory.Span) -> [u8] from { fight } { fight.arenas.text[span.start..span.start + span.length] }
+priv fn fight_of(made: engine.ship.MadeGame, with_members: bool) -> Result<Fight, engine.memory.Refused> {
+    let arenas = DetailArenas.new()
+    let found: Result<DetailsRow, engine.memory.Refused> = .Err(engine.memory.Refused { why: "no battle" })
+    let walk = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        let rows: Vec<engine.army.LandCombatRow> = []
+        let participants: Vec<u64> = []
+        let pointers: Vec<u64> = []
+        let commanders = LandCombatDetailsDetailsCommanders.new()
+        let leaders = LandCombatDetailsDetailsLeaders.new()
+        try engine.army.LandCombat.walk_members(CLASH_GAME, mut rows, mut participants, mut pointers) { source, members =>
+            let known: Option<engine.army.LandCombatMembers> = if with_members { .Some(members) } else { .None }
+            found = try LandCombatDetailsDetails.read_details_sharing(source, known, mut commanders, mut leaders, mut arenas)
+        }
+    }
+    if walk is .Err(refused) { return .Err(refused.clone()) }
+    match move found {
+        .Ok(row) => .Ok(Fight { row: move row, arenas: move arenas })
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "a battle keeps the game's order, its bytes, the damage and the losses of the last day" {
+    for with_members in [false, true] {
+        let fight = fight_of(clash(), with_members)?
+        let sides: view [SideDetails; 2] = fight.row.sides
+        assert fight.arenas.participants.view_of() == [std.u64.MAX - 4, 1, 62][..]
+        assert fight.row.province == 1 && fight.said(fight.row.stored_terrain_name) == std.bytes.of_str("plain") && fight.row.border_war.is_none()
+        assert sides[0].tactic_kind == 2 && sides[0].tactic_id == 8 && sides[0].tactic_counter_id == 9 && fight.said(sides[0].tactic_token) == [0x61u8, 0xff][..]
+        assert fight.arenas.air.view_of() == [-1i32][..] && sides[0].damage[0] == std.i64.MAX && sides[0].organisation_loss[0] == std.i64.MIN && sides[1].organisation_loss_count == 0
+    }
+}
+
+test "those who fight and those who wait stand in the order of their own lists" {
+    for (first, second, fighting, waiting) in [(CLASH_A, CLASH_B, 2u32, 0u32), (CLASH_B, CLASH_A, 0, 2)] {
+        let made = clash()
+        made.put_u64(0x8c00, first)
+        made.put_u64(0x8c08, second)
+        made.put_list(ASSAULT + engine.army.LandCombatant.COMMITTED.offset, 0x8c00, fighting)
+        made.put_list(ASSAULT + engine.army.LandCombatant.RESERVES.offset, 0x8c00, waiting)
+        let fight = fight_of(made, true)?
+        let side: view SideDetails = fight.row.sides[0]
+        let expected = if fighting == 2 { [1u64, std.u64.MAX - 4, 62] } else { [std.u64.MAX - 4, 1, 62] }
+        assert fight.arenas.participants.view_of() == expected[..]
+        assert side.committed_len == fighting.to_u64() && side.reserve_len == waiting.to_u64() && side.reserve_start == fighting.to_u64()
+    }
+}
+
+test "of two leaders with one skill the field marshal counts, with his traits and what he learns" {
+    let made = led_clash()
+    put_leader_rules(mut made)
+    for with_members in [false, true] {
+        let fight = fight_of(made, with_members)?
+        let side: view SideDetails = fight.row.sides[0]
+        assert side.commander >> 32 == 42 && side.commander_skill == 4 && side.commander_category == 1 && side.commander_experience == std.i64.MAX
+        assert fight.said(side.commander_name_token) == [0x61u8, 0xff][..] && side.commander_description_token.length == 0 && side.commander_formation == (19 << 32) | 4721
+        assert side.traits_len == 1 && side.learning_traits.length == 1
+        let assigned = fight.arenas.traits[side.traits_start]
+        assert assigned.definition_ordinal == 7 && assigned.relevant == 1 && assigned.token_id == 1234
+        assert fight.arenas.text[assigned.token_start..assigned.token_start + assigned.token_len] == std.bytes.of_str("trait")
+        let learning = fight.arenas.learning[side.learning_traits.start]
+        assert learning.required_experience == 3 && learning.experience == 321_000
+        let .Some(next) = side.next_skill else { assert false; return }
+        assert next.present == 1 && next.valid == 0
+        assert side.learning_threshold == .Some(5000) && side.skill_modifiers == .Some([-12_345, 67_891]) && side.side_input_refusals == [.None, .None, .None]
+        let other: view SideDetails = fight.row.sides[1]
+        assert other.commander == 0 && other.next_skill.is_none() && other.learning_threshold.is_none() && other.skill_modifiers.is_none() && other.side_input_refusals == [.None, .None, .None]
+    }
+}
+
+test "what the program keeps for leaders may be missing without the leader" {
+    let fight = fight_of(led_clash(), true)?
+    let side: view SideDetails = fight.row.sides[0]
+    assert side.commander >> 32 == 42 && side.next_skill.is_none() && side.learning_threshold.is_none() && side.skill_modifiers.is_none()
+    for refusal in side.side_input_refusals { assert refusal.is_some() }
+    assert side.commander_formation == (19 << 32) | 4721 && side.learning_traits.length == 1
+}
+
+test "a leader's texts have any length, and a broken one says which it is" {
+    let name = MARSHAL + engine.army.UnitLeader.TOKEN.offset
+    let description = MARSHAL + engine.army.UnitLeader.DESCRIPTION_TOKEN.offset
+    let made = led_clash()
+    made.put_u64(name, MARSHAL_TEXTS)
+    made.put_u64(name + 16, 300)
+    made.put_u64(name + 24, 300)
+    for i in 0u64..300 { made.put_u8(MARSHAL_TEXTS + i, 'k') }
+    made.put_u64(description, MARSHAL_TEXTS + 0x200)
+    made.put_u64(description + 24, 31)
+    let fight = fight_of(made, true)?
+    let side: view SideDetails = fight.row.sides[0]
+    assert side.commander_name_token == engine.memory.Span { start: 5, length: 300 } && side.commander_description_token == engine.memory.Span { start: 305, length: 0 }
+    assert fight.said(side.commander_name_token).all({ byte => byte == 'k' })
+    for (at, value, expected) in [
+        (description + 24, 7u64, "land combat commander description token header invalid"), (name, 0, "land combat commander name token pointer unreadable or null")
+        (description, 0, "land combat commander description token pointer unreadable or null"), (MARSHAL_TEXTS + 300, 0x78, "land combat commander name token terminator unreadable or invalid")
+    ] {
+        let broken = made.clone()
+        broken.put_u64(at, value)
+        assert why(fight_of(broken, true)) == expected
+    }
+}
+
+test "a border war says whose land it is about and what follows from it" {
+    let made = led_clash()
+    made.put_u64(CLASH, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
+    made.put_u64(CLASH + engine.army.LandCombat.BODY.offset, engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA.at)
+    made.put_u8(CLASH + engine.parts.LandBorderWarCombat.TRANSFER_STATE.offset, 9)
+    made.put_i64(CLASH + engine.parts.LandBorderWarCombat.COMBAT_WIDTH.offset, -1)
+    for (side, country, area, id) in [(ASSAULT, -7i32, 0xeb00u64, 19u32), (HOLD, 11, 0xed00, 21)] {
+        made.put_u64(side, engine.parts.LandBorderWarCombatant.VTABLE_RVA.at)
+        made.put_i32(side + engine.parts.LandBorderWarCombatant.COUNTRY.offset, country)
+        made.put_u64(side + engine.parts.LandBorderWarCombatant.STATE.offset, area)
+        made.put_u64(area, engine.world.State.VTABLE_RVA.at)
+        made.put_u32(area + engine.world.State.ID.offset, id)
+        put_short(mut made, side + engine.parts.LandBorderWarCombatant.WIN_EVENT.offset, std.bytes.of_str("e.1"))
+        put_short(mut made, side + engine.parts.LandBorderWarCombatant.LOSE_EVENT.offset, std.bytes.of_str("e.2"))
+    }
+    let fight = fight_of(made, true)?
+    let .Some(border) = fight.row.border_war else { assert false; return }
+    assert border.transfer_state == 9 && border.combat_width == -1 && border.sides[0].country == -7 && border.sides[0].state == 19 && border.sides[1].country == 11 && border.sides[1].state == 21
+    for side in border.sides { assert fight.said(side.win_event) == std.bytes.of_str("e.1") && fight.said(side.lose_event) == std.bytes.of_str("e.2") }
+    for side in [ASSAULT, HOLD] {
+        put_short(mut made, side + engine.parts.LandBorderWarCombatant.WIN_EVENT.offset, [])
+        put_short(mut made, side + engine.parts.LandBorderWarCombatant.LOSE_EVENT.offset, [])
+    }
+    let quiet = fight_of(made, true)?
+    assert quiet.arenas.text.len() == fight.arenas.text.len() - 12
+    made.put_u64(ASSAULT + engine.parts.LandBorderWarCombatant.STATE.offset, 1)
+    assert fight_of(made, true).is_err()
+}

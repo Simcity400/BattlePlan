@@ -119,3 +119,49 @@ test "an order without a way aims at nobody, and its own country gives only the 
         assert prepared(made).is_err()
     }
 }
+
+test "the unit whose way is shown is the order's first, then the army's, then the theatre's country's" {
+    let made = landing()
+    let units = [0x9999u64 - engine.army.Unit.SCHEDULED_MEMBER.offset, CARRIER - engine.army.Unit.SCHEDULED_MEMBER.offset, 0x5500, 0x5500, 0]
+    made.put_u64(0x7500, 0x9999)
+    assert way_of(made) == .Ok(units[0])
+    made.put_list(LANDING + engine.equipment.OrderInstance.ASSIGNED_MEMBER_DATA.offset, 0x7500, 0)
+    made.put_list(INVADERS_AT + engine.army.OrdersGroup.MEMBER_DATA.offset, 0x6600, 1)
+    made.put_u64(0x6600, CARRIER)
+    assert way_of(made) == .Ok(units[1])
+    made.put_list(INVADERS_AT + engine.army.OrdersGroup.MEMBER_DATA.offset, 0x6600, 0)
+    assert why(way_of(made)) == "invasion group has no theatre"
+    made.put_u64(INVADERS_AT + engine.army.OrdersGroup.THEATRE.offset, 0x6a00)
+    made.put_list(0x3000 + engine.country.Country.DIVISIONS.offset, 0x6b00, 2)
+    made.put_u64(0x6b00, 0x5500)
+    // A theatre of volunteers belongs to the country that sent them, whoever holds it.
+    for (volunteers, owner) in [(0i32, 2u32), (2, 99)] {
+        made.put_i32(0x6a00 + engine.world.Theatre.VOLUNTEERS_THEATRE.offset, volunteers)
+        made.put_u32(0x6a00 + engine.world.Theatre.OWNER.offset, owner)
+        assert way_of(made) == .Ok(units[2])
+    }
+    made.put_list(0x3000 + engine.country.Country.DIVISIONS.offset, 0x6b00, 0)
+    assert way_of(made) == .Ok(units[4])
+}
+priv fn way_of(made: engine.ship.MadeGame) -> Result<u64, engine.memory.Refused> {
+    let reserved = engine.memory.ReservedCountry.of(.Ok(engine.memory.Country { pointer: 0x100, canonical_slot: 0, id: 0 }))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), Nobody(reserved) } { try route_unit(engine.country.NativeReferenceContext.new(0x1000), LANDING, INVADERS_AT) }
+}
+
+test "the country that stands for nobody plans like any other" {
+    let made = landing()
+    made.put_u32(0x3000 + engine.country.Country.ID.offset, 0)
+    made.put_u32(INVADERS_AT + engine.army.OrdersGroup.COUNTRY.offset, 0)
+    made.put_u64(MATRIX, RELATED)
+    let reserved = engine.memory.ReservedCountry.of(.Ok(engine.memory.Country { pointer: 0x3000, canonical_slot: 0, id: 0 }))
+    // A target whose number leads to nobody is another country all the same.
+    made.put_u32(0x210c, 0)
+    let row = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), Nobody(reserved) } { read_landing()? }
+    assert row.target == 3 && row.relation_term == .Some(30_000) && row.relation_bonus == .Some(40_000)
+    // Against nobody only the bonus counts, and no list of countries is needed.
+    made.put_u32(0xb000 + engine.world.State.CONTROLLER.offset, 0)
+    made.take_away(0x1000 + engine.world.GameState.COUNTRIES.offset, 16)
+    made.take_away(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 16)
+    let alone = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), Nobody(reserved) } { read_landing()? }
+    assert alone.target == 0 && alone.country_term == -10_000 && alone.relation_term.is_none() && alone.relation_bonus == .Some(40_000)
+}

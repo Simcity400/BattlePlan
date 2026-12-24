@@ -27,7 +27,7 @@ priv fn supply_map(address: u64, stride: u64, marker: u64) -> SupplyMap needs { 
 
 /// The place that a key belongs to. The game's products wrap.
 @overflow(wrap)
-priv fn SupplyMap.home(map: SupplyMap, key: u32) -> u32 {
+priv fn home_in(map: SupplyMap, key: u32) -> u32 {
     let first = (key ^ (key >> 16)) * 0x045d_9f3b
     let second = (first ^ (first >> 16)) * 0x045d_9f3b
     (second ^ (second >> 16)) & map.mask
@@ -36,7 +36,7 @@ priv fn SupplyMap.home(map: SupplyMap, key: u32) -> u32 {
 /// The address of a key's bucket.
 priv fn find_in(map: SupplyMap, key: u32) -> Option<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
     if map.count == 0 { return .None }
-    let first = map.home(key)
+    let first = home_in(map, key)
     for distance in 1..=map.probe + 1 {
         let index = first + distance - 1
         if index >= map.mask + 1 + map.probe { break }
@@ -60,7 +60,7 @@ priv fn parent_of(parents: SupplyMap, province: u32) -> i32 needs { engine.memor
     need(engine.memory.read<i32>(bucket + 8), "supply parent unreadable")?
 }
 priv fn hint_parent(parents: SupplyMap, province: u32) needs { engine.memory.Memory } {
-    if parents.count != 0 { engine.memory.Memory.hint(parents.data + parents.home(province).to_u64() * parents.stride, parents.stride) }
+    if parents.count != 0 { engine.memory.Memory.hint(parents.data + home_in(parents, province).to_u64() * parents.stride, parents.stride) }
 }
 
 /// The table of all ways, in the supply of the whole world: by the province that supplies, then by the one supplied.
