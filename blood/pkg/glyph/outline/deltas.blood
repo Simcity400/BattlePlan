@@ -4,7 +4,7 @@ namespace glyph.outline
 /// One set of moves that applies at a place, by `share` in 16.16. `points` is `.None` when it moves every point.
 priv struct Moves { share: i32, points: Option<Points>, at: u64, end: u64 }
 /// Points by number, rising. `count` is what the font promises; a damaged list may hold fewer.
-priv struct Points { count: u64, list: Vec<u32> }
+struct Points { count: u64, list: Vec<u32> }
 
 /// The sets that apply, in the font's order. A damaged one ends the list, as in the Rust app.
 priv fn Font.moves(font: Font, glyph: u32, place: [i16]) -> Vec<Moves> fails { Broken } {
@@ -64,7 +64,7 @@ priv fn Font.moves(font: Font, glyph: u32, place: [i16]) -> Vec<Moves> fails { B
 }
 
 @overflow(wrap)
-priv fn in_tuple(peak: [u8], between: [u8], place: [i16]) -> i32 {
+fn in_tuple(peak: [u8], between: [u8], place: [i16]) -> i32 {
     let share = ONE
     let axes = peak.len() / 2
     for i in 0..axes {
@@ -88,7 +88,7 @@ priv fn in_tuple(peak: [u8], between: [u8], place: [i16]) -> i32 {
 }
 
 /// Reads a packed list of point numbers and moves `at` behind it.
-priv fn read_point_list(data: [u8], mut at: u64) -> Points {
+fn read_point_list(data: [u8], mut at: u64) -> Points {
     let first = u8_at(data, at) ?? 0
     let count = first.to_u64()
     at += 1
@@ -142,12 +142,12 @@ priv fn MoveReader.each(mut reader: MoveReader, data: [u8], wanted: u64, whole: 
 }
 
 @inline @overflow(wrap)
-priv fn shared_move(value: i32, share: i32) -> i32 { fixed_mul(value << 16, share) }
+fn shared_move(value: i32, share: i32) -> i32 { fixed_mul(value << 16, share) }
 
 /// The moves of a simple glyph's points in 16.16; the last four are the phantom points. Points without a move of their own
 /// follow their neighbours on the contour. `points` are in font units.
 @overflow(wrap)
-priv fn point_moves(font: Font, glyph: u32, place: [i16], xs: [i32], ys: [i32], ends: [u16]) -> (Vec<i32>, Vec<i32>) fails { Broken } {
+fn point_moves(font: Font, glyph: u32, place: [i16], xs: [i32], ys: [i32], ends: [u16]) -> (Vec<i32>, Vec<i32>) fails { Broken } {
     let count = xs.len()
     let dx: Vec<i32> = [0 for _ in 0..count]
     let dy: Vec<i32> = [0 for _ in 0..count]
@@ -187,7 +187,7 @@ priv fn point_moves(font: Font, glyph: u32, place: [i16], xs: [i32], ys: [i32], 
 
 /// The moves of a composite glyph's parts, and of its phantom points behind them.
 @overflow(wrap)
-priv fn part_moves(font: Font, glyph: u32, place: [i16], count: u64) -> (Vec<i32>, Vec<i32>) {
+fn part_moves(font: Font, glyph: u32, place: [i16], count: u64) -> (Vec<i32>, Vec<i32>) {
     let dx: Vec<i32> = [0 for _ in 0..count]
     let dy: Vec<i32> = [0 for _ in 0..count]
     let sets = font.moves(glyph, place) catch { Broken {} => return (dx, dy) }
