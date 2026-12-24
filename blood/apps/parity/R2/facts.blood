@@ -601,6 +601,10 @@ priv fn wars(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.
         f.say("rank", told_row(try row.rank(accounts)))
         f.say("statistics", record.tables.domains.wars.FactionAccountRow.statistics(accounts, row.account, row.kind))
     }
+    for faction in 0u64..20 {
+        let members: Vec<record.tables.domains.wars.FactionAccountRow> = drawn(f, "FactionRanks$faction")?
+        for row in members { f.say("rank in a faction", told_row(try row.rank(members))) }
+    }
     let projections: Vec<record.tables.domains.wars.FactionProjectionRow> = drawn(f, "FactionProjections")?
     for row in projections { f.say("influence_total", told_row(try row.influence_total(accounts))) }
     let justified: Vec<record.tables.domains.wars.WargoalJustificationRow> = drawn(f, "WargoalJustifications")?

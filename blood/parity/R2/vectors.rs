@@ -3450,6 +3450,15 @@ fn facts_wars(out: &mut Out, f: &mut Facts) {
         f.say("rank", told(row.rank(&accounts)));
         f.say("statistics", FactionAccountRow::statistics(&accounts, row.account, row.kind).collect::<Vec<_>>());
     }
+    for faction in 0..20 {
+        let members = 2 + faction % 5;
+        let rows = out.drawn::<FactionAccountRow>(&format!("FactionRanks{faction}"), members as usize, |row, r| {
+            (row.account, row.kind, row.ordinal) = ((r.next() % 1_000_000) as u32, 0, 0);
+            (row.rank_faction, row.rank_derived, row.rank_members) = (7, 1, members);
+            (row.rank_input_raw, row.rank_input_order) = (small(r, 2).into(), small(r, 9).into());
+        });
+        for row in &rows { f.say("rank in a faction", told(row.rank(&rows))) }
+    }
     for row in out.drawn::<FactionProjectionRow>("FactionProjections", 80, |row, r| {
         row.faction = r.next() % 60;
         if r.one_in(2) { row.faction %= 2 }
