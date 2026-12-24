@@ -317,6 +317,54 @@ test "a commander's experience is that of noon" {
     }
 }
 
+test "after a noon that was refused every commander brings what he has then" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        let _ = play_with(mut characters, 0, true, made, .None)
+        // He is touched in the morning, and waits for nothing but noon.
+        made.put_64(COMMANDS_AS + engine.army.UnitLeader.EXPERIENCE.offset, 600)
+        collector.observe.changes.leaders.LEADERS.touch_also(COMMANDS_AS)
+        assert play(mut characters, 1, made).unit_leaders is .Same { .. }
+        assert stand(play(mut characters, 2, Made.new(2))) == PROVIDED_ALL
+        let torn = realm()
+        torn.put_64(COMMANDS_AS, 0)
+        let refused = play(mut characters, 12, torn)
+        assert refused.unit_leaders == .Unavailable("unit leader vtable mismatch") && refused.unit_leader_trait_experience == .Unavailable("unit leader vtable mismatch") && stand(refused) == PROVIDED_ALL - 1
+        // Nobody has touched him since.
+        let after = play(mut characters, 13, made)
+        assert after.unit_leaders is .Whole(_) && rows_in(after.unit_leaders)[0].experience == 600 && after.unit_leader_trait_experience == .NotRead
+        assert play(mut characters, 36, made).unit_leader_trait_experience is .Whole(all) && all.len() == 1
+        assert stand(play(mut characters, 37, Made.new(2))) == PROVIDED_ALL
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "a commander of whom something is missing is read at every hour, and at every noon with what he learns" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        // What says when he is shown is nothing of the kind. No hook tells of anything here.
+        made.put_64(COMMANDS_AS + engine.army.UnitLeader.VISIBILITY_CHOICE.offset, 0xa800)
+        assert rows_in(play_with(mut characters, 0, true, made, .None).unit_leaders)[0].visible_state == .Value(.None)
+        made.put_64(COMMANDS_AS + engine.army.UnitLeader.EXPERIENCE.offset, 600)
+        made.put_64(0x7188, 41)
+        assert play(mut characters, 11, made).unit_leaders is .Same { .. }
+        let noon = play(mut characters, 12, made)
+        assert rows_in(noon.unit_leaders)[0].experience == 600 && rows_in(noon.unit_leader_trait_experience)[0].experience == 41
+        made.put_64(COMMANDS_AS + engine.army.UnitLeader.VISIBILITY_CHOICE.offset, 0)
+        assert rows_in(play(mut characters, 13, made).unit_leaders)[0].visible_state == .Value(.Some(0))
+        assert stand(play(mut characters, 14, Made.new(2))) == PROVIDED_ALL
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
 test "what can't be read costs its table the hour, and no other" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         collector.characters.portraits.open()?
