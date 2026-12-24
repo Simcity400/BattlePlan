@@ -48,3 +48,5 @@ pub fn object_file_order(interface: [Vec<u8>], gfx: [Vec<u8>]) -> Vec<Vec<u8>> {
     for path in content.layers.load_order("gfx/", "gfx", gfx) { files.push(path.clone()) }
     files
 }
+/// What stands in an item's block; `nothing`, an empty list, for an item that is no block.
+fn items_of(item: content.parser.Item, nothing: [content.parser.Item]) -> [content.parser.Item] from { item, nothing } { if item.value.items() is .Some(items) { items } else { nothing } }

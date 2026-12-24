@@ -8,6 +8,8 @@ test "cities: the building for a distance, the first group of a colour, and no c
     // The colour keeps its last eight bits.
     let .Some(group) = all.group_for(4) else { fail content.Failure.content("no group") }
     assert group.buildings.len() == 2 && group.building_for(0) is .None && group.building_for(3) is .Some(near) && near.meshes == ["one", "two"] && group.building_for(99) is .Some(far) && far.meshes == ["far"]
+    // A distance at which a building begins is its own.
+    assert group.building_for(1) is .Some(first) && first.meshes == ["one", "two"] && group.building_for(4) is .Some(next) && next.meshes == ["far"]
     for (text, why) in [
         ("types_source = a pixel_step_x = 0", "map/cities.txt has a zero pixel step"), ("types_source = a pixel_step_y = -2", "cities pixel_step_y: negative step -2")
         ("types_source = a pixel_step_x = x", "pixel_step_x = x does not scan as an integer: city settings contain a reader error; no city sprawl is built"), ("types_source = a city_group = { density = nan }", "city_group density: nonfinite value")
@@ -40,6 +42,9 @@ test "strategic regions: periods of the year, provinces that exist, and numbers 
     let own = read[0].1.clone()
     assert own.name_key == "THREE" && own.naval_terrain == .Some("ocean") && own.static_modifiers && own.static_modifier_names == ["cold"] && own.periods.len() == 2 && own.periods[0].minimum == -600_000 && own.periods[0].maximum == 1_250_000 && own.periods[0].start < own.periods[0].end && own.periods[1].start > own.periods[0].end
     assert own.native_provinces({ province => province != 6 }) == [5, 7]
+    // Days that are not two are passed over, and the period keeps the one day it begins with.
+    let three = content.map.regions.parse_file(content.script.sample_words(), "strategic_region = { id = 3 name = THREE weather = { period = { between = { 0.0 30.0 1.0 } temperature = { 1 2 3 } } } }")?
+    assert three[0].1.periods.len() == 1 && three[0].1.periods[0].start == three[0].1.periods[0].end && three[0].1.periods[0].maximum == 200_000
     for (text, why) in [("provinces = { 0 }", "strategic region provinces: unsupported province ID 0"), ("weather = { period = { temperature = { 1 } } }", "strategic region weather temperature: native range reads uninitialized values with fewer than two entries")] {
         assert failed(try content.map.regions.parse_file(content.script.sample_words(), "strategic_region = { id = 1 $text }")) == "Content: $why"
     }
