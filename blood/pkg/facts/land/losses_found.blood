@@ -168,8 +168,11 @@ priv fn LossSweep.moved_slots(mut sweep: LossSweep, past: facts.sweep.Past) -> O
         }
     }
     let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
-    // An army that becomes a group leaves the log's count, so everything is looked at again.
-    for row in past.moves(facts.kit.ORDERS_GROUPS).touched { if !past.whole && is_group(orders, row) && sweep.memory.groups.contains(orders.key(row).low) { all = true } }
+    // An army that becomes a group leaves the log's count, and the other way round, so everything is looked at again.
+    for row in past.moves(facts.kit.ORDERS_GROUPS).touched {
+        let id = orders.key(row).low
+        if !past.whole && (if is_group(orders, row) { sweep.memory.groups.contains(id) } else { sweep.memory.names.contains(id) }) { all = true }
+    }
     if all { return .None }
     let countries: Vec<u32> = []
     let months: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_MONTHS)

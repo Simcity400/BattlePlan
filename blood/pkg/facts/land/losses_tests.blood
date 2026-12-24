@@ -11,7 +11,7 @@ priv fn march(of: i32) -> i32 { game.time.month_first_hour(1939 * 12 + 2) + (of 
 
 /// How things stand from an hour on. `fights`: the log still has the army's month, with `units` lost in it.
 @derive(Copy)
-priv struct Scene { hour: i32, fights: bool = true, units: i64 = 100, readable: bool = true, germans_play: bool = true, players_read: bool = true }
+priv struct Scene { hour: i32, fights: bool = true, units: i64 = 100, readable: bool = true, germans_play: bool = true, players_read: bool = true, is_group: bool = false }
 
 priv fn number(value: i64) -> facts.kit.Made { .Number(value) }
 priv fn on_the_second() -> facts.kit.Made { number(march(2).to_i64()) }
@@ -33,7 +33,7 @@ priv fn tables_of(scene: Scene) -> Vec<facts.kit.TableAt> {
     let made: Vec<facts.kit.TableAt> = [log, months, listed, players]
     made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, GERMANS), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, ITALIANS), [facts.kit.text("ITA")])]))
     made.push(facts.kit.made_table([LINKED], .Complete, [(facts.kit.key(0, GERMANS.to_u64()), [number(5)]), (facts.kit.key(0, ITALIANS.to_u64()), [number(6)])]))
-    made.push(facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, FIRST), [number(0), number(GROUP.to_i64()), .Missing]), (facts.kit.key(0, GROUP), [number(1), number(0), .Bytes(name.into_vec())])]))
+    made.push(facts.kit.made_table([IS_GROUP, PARENT, ORDERS_NAME], .Complete, [(facts.kit.key(0, FIRST), [number(if scene.is_group { 1 } else { 0 }), number(GROUP.to_i64()), .Missing]), (facts.kit.key(0, GROUP), [number(1), number(0), .Bytes(name.into_vec())])]))
     made.push(facts.kit.made_table([READ_HOUR], .Complete, [(facts.kit.key(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | GERMANS.to_u64()), [number(march(60).to_i64())])]))
     made.push(facts.kit.made_table([DESIGN_TOKEN], .Complete, [(facts.kit.key(0, (3u64 << 32) | DESIGN_REFERENCE), [number(8)])]))
     made.push(facts.kit.made_table([WORD], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("rifle")])]))
@@ -111,6 +111,13 @@ test "that nobody played a country later in the month says nothing about what ha
     provide { facts.kit.Plain(.Ok(12)) } {
         assert told(live, Scene { hour: march(9) }, whole_line(), .Type)[0].2 == "" && told(live, still, whole_line(), .Type)[0].2 == Doubt.NotLogged.text()
     }
+}
+
+test "an army that becomes a group leaves the log, and one that a group becomes enters it" {
+    // Nothing of the log itself moves in either hour.
+    let found = find_in([Scene { hour: march(1), is_group: true }, Scene { hour: march(3) }, Scene { hour: march(6), is_group: true }], march(30))
+    assert [(month.hour, month.month) for month in found.own.months] == [(march(6) - 1, SPRING)]
+    provide { facts.kit.Plain(.Ok(12)) } { assert told(found, Scene { hour: march(9), is_group: true }, whole_line(), .Type)[0] == ("s5/m$SPRING/t:rifle_type", 100i64, "") }
 }
 
 test "whose fights are logged may be unknown, which is not the same as not logged" {
