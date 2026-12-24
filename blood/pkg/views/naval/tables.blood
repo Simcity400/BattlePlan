@@ -1,0 +1,338 @@
+/// Tables: a country's ships in dock, and the logs of battles and of ships sunk.
+namespace views.naval
+
+priv const NOT_AT_THE_HOUR: str = "Not recorded at this hour"
+priv fn absent_figure() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(NOT_AT_THE_HOUR)) }
+/// The slot of the rows of the chosen country, or nothing when it has none. Two countries of one tag cannot be shown as one.
+priv fn docked_slot(options: views.shared.Options, answer: facts.kit.Answer) -> Option<u32> fails { views.shared.Fault } {
+    if options.country(views.shared.COUNTRY) is .None { fail views.shared.choose_country() }
+    let slot: Option<u32> = .None
+    for row in 0..answer.keys.len() {
+        let own = facts.naval.yard_slot(answer, row)
+        if slot is .Some(other) && other != own { fail views.shared.shared_tag() }
+        slot = .Some(own)
+    }
+    slot
+}
+/// "Some refit lines are not listed .. (2 refit lines).", or nothing when all are there.
+fn withheld_rows(population: value.missing.Population, what: str) -> Option<str> {
+    let count = population.unplaced
+    let .Some(why) = population.refused else { return if count == 0 { .None } else { .Some("${value.format.counted(count.to_i64(), what, "${what}s")} are not listed.") } }
+    .Some(if count == 0 { why.text().to_owned() } else { "${why.text()} (${value.format.counted(count.to_i64(), what, "${what}s")})." })
+}
+/// Rows at the top, each with the rows below it. `parent_of`: the row that one stands below.
+fn docked_tree(rows: [u32], parent_of: u32 -> Option<u32>) -> Vec<(u32, Option<u32>)> {
+    let out: Vec<(u32, Option<u32>)> = []
+    let below: Vec<(u32, u32)> = []
+    for row in rows { if parent_of(row) is .Some(top) { below.push((top, row)) } }
+    for row in rows {
+        if parent_of(row) is .Some(_) { continue }
+        out.push((row, .None))
+        for own in below { if own.0 == row { out.push((own.1, .Some(row))) } }
+    }
+    out
+}
+/// What the hover card says of a ship: where its name comes from, its hull, and what it is. `from`: the place of the first of these texts.
+priv fn ship_tips(answer: facts.kit.Answer, names: facts.kit.Names, row: u64, place: u64, from: u64, hull: u64, maximum: u64) -> Vec<widget.table.TipLine> {
+    let format: value.format.Format = .Number(value.format.NumberFormat { decimals: 2 })
+    [
+        widget.table.TipLine { divider: true, ..widget.table.TipLine.words("Name", views.shared.text_at(names, from, place, NOT_AT_THE_HOUR)) }
+        widget.table.TipLine.amount("Hull strength", views.shared.figure_at(answer, hull, row, NOT_AT_THE_HOUR), format), widget.table.TipLine.amount("Maximum hull strength", views.shared.figure_at(answer, maximum, row, NOT_AT_THE_HOUR), format)
+        widget.table.TipLine.words("Design", views.shared.text_at(names, from + 1, place, NOT_AT_THE_HOUR)), widget.table.TipLine.words("Class", views.shared.text_at(names, from + 2, place, NOT_AT_THE_HOUR))
+        widget.table.TipLine.words("Task force", views.shared.text_at(names, from + 3, place, NOT_AT_THE_HOUR)), widget.table.TipLine.words("Repair policy", views.shared.text_at(names, from + 4, place, NOT_AT_THE_HOUR))
+    ]
+}
+/// The key of the row that one stands below, where that is listed.
+priv fn key_of(rows: [(u32, Option<u32>)], keys: [str], row: u32) -> Option<str> { if rows.find_index({ own => own.0 == row }) is .Some(at) { .Some(keys[at].clone()) } else { .None } }
+/// A figure that is known without any doubt.
+priv fn exact_at(answer: facts.kit.Answer, figure: u64, row: u64) -> Option<i64> { if answer.figures[figure].said[row] == 0 { .Some(answer.figures[figure].units[row]) } else { .None } }
+
+/// `refits/default`. In a frame: nothing until a line, a ship or its strength moves; else a row for each of the country's lines and ships.
+fn refits_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<(u32, Option<u32>)> = {
+        let answer = work.answer(0)?
+        let _ = docked_slot(options, answer)?
+        docked_tree([row.to_u32() for row in 0..answer.keys.len()], { row => facts.naval.yard_parent(answer, row.to_u64()) })
+    }
+    let wanted: Vec<u32> = [own.0 for own in rows]
+    let names = views.shared.Work.names(on, mut work, 0, wanted)?
+    let keys = views.shared.Work.keys(on, mut work, 0, wanted)?
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    let name = table.names("name", "Refit To")
+    table.pin(name)
+    let progress = table.figures("progress", "Progress", .Progress)
+    let strength = table.figures("strength", "Strength", .Progress)
+    let dockyards = table.figures("dockyards", "Dockyards", .Integer)
+    for column in [progress, strength, dockyards] { table.fill(column, absent_figure()) }
+    for column in [progress, strength] { table.columns[column.at].has_bars = true }
+    table.sort(progress, .Descending)
+    if withheld_rows(answer.population, "refit line") is .Some(why) { table.warn(why) }
+    let (lines, total): (u64, Option<i64>) = (0, .Some(0))
+    for own in rows {
+        if own.1 is .Some(_) { continue }
+        lines += 1
+        total = if total is .Some(sum) && exact_at(answer, facts.naval.REFITS_DOCKYARDS, own.0.to_u64()) is .Some(count) { .Some(sum + count) } else { .None }
+    }
+    if lines == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Refits" }) } else if total is .Some(sum) { table.spec.title = .Some(value.format.counted(sum, "dockyard", "dockyards")) }
+    let ic: value.format.Format = .Number(value.format.NumberFormat { decimals: 2, unit: .Some("IC") })
+    for place in 0..rows.len() {
+        let row = rows[place].0.to_u64()
+        let line = widget.table.Line.new(keys[place])
+        line.put(name, views.shared.who_cell(names, place, 2, .None, .Some(0)))
+        line.put(progress, views.shared.track_cell(views.shared.figure_at(answer, facts.naval.REFITS_PROGRESS, row, NOT_AT_THE_HOUR)))
+        line.put(strength, views.shared.track_cell(views.shared.figure_at(answer, facts.naval.REFITS_STRENGTH, row, NOT_AT_THE_HOUR)))
+        line.amount(dockyards, views.shared.figure_at(answer, facts.naval.REFITS_DOCKYARDS, row, NOT_AT_THE_HOUR))
+        if rows[place].1 is .Some(top) {
+            line.info.parent = key_of(rows, keys, top)
+            line.info.tips = ship_tips(answer, names, row, place, 3, facts.naval.REFITS_HULL, facts.naval.REFITS_MAXIMUM)
+        } else {
+            line.info.tips = [
+                widget.table.TipLine { divider: true, ..widget.table.TipLine.amount("Work done", views.shared.figure_at(answer, facts.naval.REFITS_DONE, row, NOT_AT_THE_HOUR), ic) }
+                widget.table.TipLine.amount("Cost", views.shared.figure_at(answer, facts.naval.REFITS_COST, row, NOT_AT_THE_HOUR), ic), widget.table.TipLine.amount("Remaining cost", views.shared.figure_at(answer, facts.naval.REFITS_REMAINING, row, NOT_AT_THE_HOUR), ic)
+                widget.table.TipLine.amount("Ships", views.shared.figure_at(answer, facts.naval.REFITS_SHIPS, row, NOT_AT_THE_HOUR), .Integer)
+            ]
+        }
+        if options.country(views.shared.COUNTRY) is .Some(tag) { line.info.country = .Some(tag.to_owned()) }
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}
+
+/// `3 Waiting · 2 Of 10 Dockyards In Use`, or nothing when neither is known.
+fn repair_summary(waiting: Option<i64>, used: Option<i64>, limit: Option<i64>) -> Option<str> {
+    let parts: Vec<str> = []
+    if waiting is .Some(count) && count > 0 { parts.push("$count Waiting") }
+    if used is .Some(own) && limit is .Some(most) { parts.push("$own Of $most Dockyards In Use") }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, " \u{b7} ")) }
+}
+priv const ON_PORT: str = "Shown on the port"
+/// `dockyards-and-repairs/default`. In a frame: nothing until a port, its queue or a ship in it moves; else a row for each port where something is
+/// repaired and each ship that waits.
+fn repairs_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (rows, country): (Vec<(u32, Option<u32>)>, Option<u64>) = {
+        let answer = work.answer(0)?
+        let _ = docked_slot(options, answer)?
+        // The country's own row comes first and is not a port.
+        let own: Option<u64> = answer.keys.find_index({ key => key.high >> 32 == 0 })
+        let all = docked_tree([row.to_u32() for row in 0..answer.keys.len() if answer.keys[row].high >> 32 != 0], { row => facts.naval.repairs_parent(answer, row.to_u64()) })
+        ([held for held in all if held.1 is .Some(_) || all.any({ other => other.1 == .Some(held.0) }) || !is_idle_port(answer, held.0.to_u64())], own)
+    }
+    let wanted: Vec<u32> = [own.0 for own in rows]
+    let names = views.shared.Work.names(on, mut work, 0, wanted)?
+    let keys = views.shared.Work.keys(on, mut work, 0, wanted)?
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Port", "Ports"))
+    let name = table.names("name", "Port")
+    table.pin(name)
+    let waiting = table.figures("waiting", "Ships Waiting", .Integer)
+    let order = table.figures("priority-order", "Repair Policy", .Integer)
+    table.columns[order.at].visibility = .Hidden
+    table.columns[order.at].can_hide = false
+    table.columns[order.at].can_sort = false
+    let priority = table.words("priority", "Repair Policy")
+    table.columns[priority.at].sort_by = .Some(order.at)
+    let dockyards = table.figures("dockyards", "Repair Dockyards", .Integer)
+    table.columns[dockyards.at].unit = .Some("Dockyards")
+    let strength = table.figures("strength", "Strength", .Progress)
+    table.columns[strength.at].has_bars = true
+    for column in [waiting, order, dockyards, strength] { table.fill(column, absent_figure()) }
+    table.sort(waiting, .Descending)
+    if withheld_rows(answer.population, "repair port") is .Some(why) { table.warn(why) }
+    if country is .Some(row) {
+        if repair_summary(exact_at(answer, facts.naval.REPAIRS_WAITING, row), exact_at(answer, facts.naval.REPAIRS_DOCKYARDS, row), exact_at(answer, facts.naval.REPAIRS_LIMIT, row)) is .Some(title) {
+            let _ = table.pane(widget.table.Pane { key: "queue", title: known_words(title) })
+            table.spec.title = .Some(title)
+        }
+    }
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Repairs" }) }
+    let on_port: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of(ON_PORT))
+    for place in 0..rows.len() {
+        let row = rows[place].0.to_u64()
+        let is_ship = rows[place].1 is .Some(_)
+        let policy = views.shared.text_at(names, 7, place, NOT_AT_THE_HOUR)
+        let line = widget.table.Line.new(keys[place])
+        line.put(name, views.shared.who_cell(names, place, 2, .None, .Some(0)))
+        line.amount(waiting, if is_ship { on_port } else { views.shared.figure_at(answer, facts.naval.REPAIRS_WAITING, row, NOT_AT_THE_HOUR) })
+        line.amount(order, views.shared.figure_at(answer, facts.naval.REPAIRS_PRIORITY, row, NOT_AT_THE_HOUR))
+        line.put(priority, widget.table.Words { text: if is_ship { value.not_applicable(value.Reason.of(ON_PORT)) } else { policy } })
+        line.amount(dockyards, views.shared.figure_at(answer, facts.naval.REPAIRS_DOCKYARDS, row, NOT_AT_THE_HOUR))
+        line.put(strength, views.shared.track_cell(views.shared.figure_at(answer, facts.naval.REPAIRS_STRENGTH, row, NOT_AT_THE_HOUR)))
+        if rows[place].1 is .Some(top) {
+            line.info.parent = key_of(rows, keys, top)
+            line.info.tips = ship_tips(answer, names, row, place, 3, facts.naval.REPAIRS_HULL, facts.naval.REPAIRS_MAXIMUM)
+        } else {
+            line.info.tips = [
+                widget.table.TipLine { divider: true, restates: .Some(.Column("priority")), ..widget.table.TipLine.words("Repair policy", policy) }
+                widget.table.TipLine { restates: .Some(.Column("waiting")), ..widget.table.TipLine.amount("Ships waiting", views.shared.figure_at(answer, facts.naval.REPAIRS_WAITING, row, NOT_AT_THE_HOUR), .Integer) }
+            ]
+        }
+        if options.country(views.shared.COUNTRY) is .Some(tag) { line.info.country = .Some(tag.to_owned()) }
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}
+/// Nobody waits at the port, and no dockyard works for it.
+priv fn is_idle_port(answer: facts.kit.Answer, row: u64) -> bool { exact_at(answer, facts.naval.REPAIRS_WAITING, row) == .Some(0) && (exact_at(answer, facts.naval.REPAIRS_DOCKYARDS, row) ?? 0) == 0 }
+
+/// The country in a column with slots, as it was called then, or the reason why nobody knows it. Nothing where the row names none.
+priv fn who_was(on: views.shared.Ground, answer: facts.kit.Answer, figure: u64, row: u64, hour: i32) -> Option<widget.table.Who> needs { facts.kit.Content } {
+    if answer.is_nothing(figure, row) { return .None }
+    if exact_at(answer, figure, row) is .Some(slot) {
+        let who = views.shared.who_then(on.tenures, slot.to_u32(), hour)
+        return .Some(widget.table.Who { name: who.name.clone(), paint: views.shared.data_paint(who.paint), art: who.art.clone() })
+    }
+    let told = answer.figure(figure, row)
+    .Some(widget.table.Who { name: value.not_recorded(if told.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_READING) }) })
+}
+priv const NO_READING: str = "The naval battles log holds no reading here"
+priv const NO_TEXT: str = "The sinkings log holds no text here"
+
+/// `ships-sunk/default`. In a frame: nothing until a ship is sunk or somebody turns the page; else the rows of the page.
+fn sinkings_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let wanted: Vec<u32> = [row.first for row in work.page(0)?.rows]
+    let names = views.shared.Work.page_names(on, mut work, 0, wanted)?
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let table = views.shared.log_table(on, options, [], page)
+    let date = table.dates("date", "Date")
+    let countries = table.flags("countries", "Sunk By \u{2192} Owner")
+    table.columns[countries.at].short = .Some("By \u{2192} Of")
+    table.columns[countries.at].is_led = true
+    let ship = table.names("ship", "Ship")
+    let class = table.words("class", "Class")
+    let sea_zone = table.words("sea_zone", "Sea Zone")
+    let cause = table.words("cause", "Cause")
+    table.spec.title = .Some("Ships sunk")
+    for place in 0..page.rows.len() {
+        let (row, born, id) = (page.rows[place].first.to_u64(), page.rows[place].born, page.rows[place].id)
+        let hour = if exact_at(answer, facts.naval.SINKINGS_DATE, row) is .Some(own) { own.to_i32() } else { born }
+        let line = widget.table.Line.new("$born-$id")
+        line.info.hour = .Some(hour)
+        line.at_hour(date, hour)
+        let flags: Vec<widget.table.Who> = []
+        for figure in [facts.naval.SINKINGS_KILLER, facts.naval.SINKINGS_VICTIM] { if who_was(on, answer, figure, row, hour) is .Some(who) { flags.push(who) } }
+        line.put(countries, widget.table.Listed { items: flags })
+        line.put(ship, widget.table.Who { name: views.shared.text_at(names, facts.naval.SINKINGS_SHIP_TEXT, place, NO_TEXT), art: names.arts[0][place].clone() })
+        line.put(class, widget.table.Words { text: views.shared.text_at(names, facts.naval.SINKINGS_CLASS_TEXT, place, NO_TEXT) })
+        line.put(sea_zone, widget.table.Words { text: views.shared.text_at(names, facts.naval.SINKINGS_SEA_TEXT, place, NO_TEXT) })
+        line.put(cause, widget.table.Words { text: capitalised(views.shared.text_at(names, facts.naval.SINKINGS_CAUSE_TEXT, place, NO_TEXT)) })
+        // The recorder may have met the ship in the list days after it sank.
+        if !value.date.same_day(born, hour) { line.info.tips = [widget.table.TipLine.words("First recorded", known_words(value.date.format_date_time(born)))] }
+        if facts.naval.sinking_combat(answer, row) is .Ok(_) {
+            line.info.detail = .Some(widget.table.Detail { window: SINKING_WINDOW.clone(), name: "Ship Sunk", subject: game.model.naval_battle.encode_sinking_subject(hour, game.model.battle_link.OccurrenceId { born, id }) })
+        }
+        table.push(move line)
+    }
+    table.spec.end_note = .Some(value.format.counted(page.total.to_i64(), "Sinking", "Sinkings"))
+    views.shared.log_built(on, options, move table, page, "No Sinkings", "No Sinkings For ")?
+}
+/// The same words with a large first letter.
+fn capitalised(text: value.Value<value.Text>) -> value.Value<value.Text> {
+    match text {
+        .Known(own) => known_words(with_capital(own.text()))
+        .Part { value: own, reason, bound } => if (try value.Text.of(with_capital(own.text()))) is .Ok(held) { .Part { value: held, reason: reason.clone(), bound } } else { text.clone() }
+        _ => text.clone()
+    }
+}
+priv fn with_capital(text: str) -> str {
+    if text.is_empty() { return "" }
+    let first = std.text.decode_char(text, 0)
+    let head: view str = text[..first.len]
+    "${game.text.upper(head)}${text[first.len..]}"
+}
+
+const BY_IC: str = "total_ic"
+priv const BATTLE_SORTS: [views.shared.LogSort; 2] = [
+    views.shared.LogSort { choice: BY_IC, shown: BY_IC, stored: facts.naval.BATTLES_ATTACKER_IC_COLUMN, descending: true }
+    views.shared.LogSort { choice: views.shared.BY_DATE, shown: "date", stored: facts.naval.BATTLES_DATE_COLUMN, descending: true }
+]
+/// The battles that the search finds, those of the chosen country if one is chosen, by what both sides lost together or by date.
+fn battles_ask(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    let ask = views.shared.log_ask(options, on, BATTLE_SORTS, .Some(views.shared.LogCountries { column: facts.naval.BATTLES_COUNTRY, option: views.shared.COUNTRY.clone() }))
+    if ask.sift.order is .Some(order) { if order.column == facts.naval.BATTLES_ATTACKER_IC_COLUMN { ask.sift.order = .Some(facts.kit.LogOrder { plus: .Some(facts.naval.BATTLES_DEFENDER_IC_COLUMN), ..order }) } }
+    ask
+}
+priv const ATTACKER: str = "Atk"
+priv const DEFENDER: str = "Def"
+priv const WON: str = "Won"
+priv const LOST: str = "Lost"
+priv const IC_TOO_LARGE: str = "The combined IC loss is too large to show"
+/// How a battle stands: for the chosen country, if it led one side, whether it won. `leads`: whether that is so of the attacker and the defender.
+fn battle_state(status: game.model.naval_battle.NavalBattleStatus, leads: [bool; 2]) -> widget.table.Status {
+    let word = known_words(status.name())
+    match status {
+        .Ongoing => widget.table.Status { word, mark: .Half, tone: .Accent }
+        .Unknown => widget.table.Status { word, mark: .Outline, tone: .Grey }
+        _ => {
+            if leads[0] == leads[1] { return widget.table.Status { word, mark: .Fill, tone: .Plain } }
+            let is_won = leads[0] == (status == .AttackerWon)
+            if is_won { widget.table.Status { word: known_words(WON), mark: .Won, tone: .Positive } } else { widget.table.Status { word: known_words(LOST), mark: .Lost, tone: .Negative } }
+        }
+    }
+}
+/// What the hover card says of a side's convoys, where it had any.
+fn convoy_tips(side: str, convoys: value.Value<value.number.Fixed>, sunk: value.Value<value.number.Fixed>) -> Vec<widget.table.TipLine> {
+    if convoys.is_nothing() && sunk.is_nothing() { return [] }
+    [widget.table.TipLine.amount("Convoys ($side)", convoys, .Integer), widget.table.TipLine { tone: .Negative, ..widget.table.TipLine.amount("Convoys Sunk ($side)", sunk, .Integer) }]
+}
+/// `naval-battles/default`. In a frame: nothing until a battle begins, changes or ends; else the rows of the page.
+fn battles_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let wanted: Vec<u32> = [row.first for row in work.page(0)?.rows]
+    let names = views.shared.Work.page_names(on, mut work, 0, wanted)?
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let own_slots: Vec<u32> = if options.country(views.shared.COUNTRY) is .Some(tag) { views.shared.slots_ever(on.tenures, tag) } else { [] }
+    let table = views.shared.log_table(on, options, BATTLE_SORTS, page)
+    let ic: value.format.Format = .Number(value.format.NumberFormat { decimals: 1 })
+    let date = table.dates("date", "Date")
+    let countries = table.flags("countries", "Attacker And Defender")
+    table.columns[countries.at].is_led = true
+    let battle = table.words("battle", "Battle")
+    let total = table.figures(BY_IC, "IC Lost", ic)
+    table.columns[total.at].can_hide = false
+    let lost = table.pairs("ic_lost", "IC Lost By Side", ic, ATTACKER, DEFENDER)
+    let sunk = table.pairs("ships_sunk", "Ships Sunk", .Integer, ATTACKER, DEFENDER)
+    let ships = table.pairs("ships", "Ships", .Integer, ATTACKER, DEFENDER)
+    let result = table.statuses("result", "Result")
+    for at in [total.at, lost.at, sunk.at] { table.columns[at].tone = .Negative }
+    for at in [lost.at, result.at] { table.columns[at].visibility = .Expanded }
+    table.columns[result.at].widest = [WON.clone(), LOST.clone()]
+    table.spec.title = .Some("Naval battles")
+    views.shared.log_order(options, BATTLE_SORTS, mut table)
+    for place in 0..page.rows.len() {
+        let (row, born, id) = (page.rows[place].first.to_u64(), page.rows[place].born, page.rows[place].id)
+        let hour = if exact_at(answer, facts.naval.BATTLES_DATE, row) is .Some(own) { own.to_i32() } else { born }
+        let line = widget.table.Line.new("$born-$id")
+        line.info.hour = .Some(hour)
+        line.at_hour(date, hour)
+        let flags: Vec<widget.table.Who> = []
+        let leads: [bool; 2] = [false, false]
+        for side in 0..2u64 {
+            if who_was(on, answer, facts.naval.BATTLES_ATTACKER + side, row, hour) is .Some(who) { flags.push(who) }
+            if exact_at(answer, facts.naval.BATTLES_ATTACKER + side, row) is .Some(slot) { leads[side] = own_slots.contains(slot.to_u32()) }
+        }
+        line.put(countries, widget.table.Listed { items: flags })
+        line.put(battle, widget.table.Words { text: views.shared.text_at(names, facts.naval.BATTLES_PLACE_TEXT, place, NO_READING) })
+        let of_both: [value.Value<value.number.Fixed>; 2] = [views.shared.figure_at(answer, facts.naval.BATTLES_ATTACKER_IC, row, NO_READING), views.shared.figure_at(answer, facts.naval.BATTLES_DEFENDER_IC, row, NO_READING)]
+        line.amount(total, value.sum(of_both) catch { std.Overflow {} => value.not_recorded(value.Reason.of(IC_TOO_LARGE)) })
+        line.put(lost, widget.table.Pair { a: of_both[0].clone(), b: of_both[1].clone() })
+        line.put(sunk, sides_at(answer, facts.naval.BATTLES_ATTACKER_SUNK, row))
+        line.put(ships, sides_at(answer, facts.naval.BATTLES_ATTACKER_SHIPS, row))
+        let status = facts.naval.battle_status(answer, row)
+        line.put(result, battle_state(status, leads))
+        let (convoys, convoys_sunk) = (sides_at(answer, facts.naval.BATTLES_ATTACKER_CONVOYS, row), sides_at(answer, facts.naval.BATTLES_ATTACKER_CONVOYS_SUNK, row))
+        let tips = convoy_tips(ATTACKER, convoys.a, convoys_sunk.a)
+        for tip in convoy_tips(DEFENDER, convoys.b, convoys_sunk.b) { tips.push(tip.clone()) }
+        if !tips.is_empty() { tips[0].divider = true }
+        line.info.tips = tips
+        line.info.is_live = status == .Ongoing
+        if facts.naval.battle_key_of(answer, row) is .Some(key) { line.info.detail = .Some(widget.table.Detail { window: BATTLE_WINDOW.clone(), name: "Naval Battle", subject: "${key.encode()}@$born.$id" }) }
+        table.push(move line)
+    }
+    table.spec.end_note = .Some(value.format.counted(page.total.to_i64(), "Battle", "Battles"))
+    views.shared.log_built(on, options, move table, page, "No Naval Battles", "No Naval Battles For ")?
+}
+/// The attacker's figure and the defender's, which stands behind it.
+priv fn sides_at(answer: facts.kit.Answer, figure: u64, row: u64) -> widget.table.Pair { widget.table.Pair { a: views.shared.figure_at(answer, figure, row, NO_READING), b: views.shared.figure_at(answer, figure + 1, row, NO_READING) } }

@@ -739,7 +739,8 @@ pub fn region_names(answer: facts.kit.Answer, rows: [u32], unlisted: str) -> fac
     for row in rows { names.texts[0].push(.Some(region_name(if answer.ids[row.to_u64()] is .Number(area) { area.to_u32() } else { 0 }, unlisted))) }
     names
 }
-priv fn region_name(area: u32, unlisted: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+/// The name of one region out of the game's files, for a view that shows regions without rows.
+pub fn region_name(area: u32, unlisted: str) -> value.Value<value.Text> needs { facts.kit.Content } {
     match facts.kit.Content.strategic_area(area) {
         .Err(why) => unnamed_region(area, why)
         .Ok(.None) => unnamed_region(area, unlisted)
