@@ -41,8 +41,8 @@ WRONG VALUES, 16 programs, each compiled with one of them. All 16 were found; 15
     frame   a pixel that is touched in part does not count                          119, 320, not played
     acts    nothing changed here; D1 found one of its own
 The last of `card` was found by no tape. The case that finds it was written because of that.
-These 16 ran before the review. With its repair came 20 more. Twelve stood in one release program, each behind a switch that was seen to
-work (the program finds nothing while none is on). "Alone": how many checks without Rust fail; then pictures that differ on a tape:
+These 16 ran before the review. With its repair came 20 more. Twelve stood in one release program built from 73c6178e8b's
+code, each behind a switch of its own; with none on it finds nothing. Eleven were found, so their switches worked. "Alone": how many checks without Rust fail; then pictures that differ on a tape:
     card    a ground is told apart by its address only (the fault found)            alone 1
     card    a sheet told whole is not drawn whole (the fault found)                 alone 3, 89 of 320 random pictures; full0 27, anew 27
     card    places beyond a new sheet's marks are not let go (the fault found)      alone 3; full0 55
