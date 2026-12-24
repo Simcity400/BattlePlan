@@ -45,12 +45,14 @@ fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracl
 priv struct Census {
     since: i32
     compared: u64
-    /// Hours in which one of the two could not be read.
+    /// Hours in which a value of one of the two is damaged.
     unavailable: u64
     /// Rows of which the recorder does not know what they were made for.
     unclassified: u64
 }
 priv fn Census.observe(mut census: Census, frame: record.derive.Frame, mut report: oracle.Report) fails { record.Invalid } {
+    // The visit goes by the recorder's notes, which count a read that did not get the whole table too. The Rust app passes over it.
+    if !oracle.daily_read(frame, .ProductionLineOutput) || !oracle.daily_read(frame, .ProductionLines) { return }
     let outputs: Result<Vec<record.tables.domains.economy.ProductionLineOutputRow>, record.Invalid> = try frame.complete()
     let lines: Result<Vec<record.tables.domains.economy.ProductionLineRow>, record.Invalid> = try frame.complete()
     if outputs.is_err() || lines.is_err() {
@@ -101,6 +103,14 @@ priv fn Census.finish(census: Census, mut report: oracle.Report) {
     if census.unavailable != 0 { report.limitation("production line output or its census unavailable at a read prevents that publication's census self-check", "ProductionLineOutput census: ${census.unavailable}") }
 }
 
+test "an hour in which a table was cut short is passed over" {
+    let frame = record.derive.Frame.empty(9)
+    frame.put(record.derive.Held.without(.ProductionLineOutput, .Truncated { missing: 1 }))
+    let census = Census { since: 3, compared: 0, unavailable: 0, unclassified: 0 }
+    let report = oracle.Report.new(.None)
+    census.observe(frame, mut report)?
+    assert census.unavailable == 0 && report.differences.is_empty()
+}
 test "output is held against the lines of its hour" {
     let line = record.tables.domains.economy.ProductionLineRow {
         handle: 5, country: 1, kind: 0, variant: 2, mio: 0, active_factories: 0, requested_factories: 0, cost_raw: 0, speed_raw: 0, produced_raw: record.rows.Retired { value: 0 }, priority: 0, amount: 0, max_factories: 0, efficiency_raw: 0

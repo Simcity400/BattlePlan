@@ -193,8 +193,6 @@ fn compare_auxiliaries(captured: oracle.Captured, save: content.save.intel.Pack,
         first = end
     }
     let matched: u64 = 0
-    // What no saved network has.
-    let left: std.BTreeMap<(u32, Vec<u8>), Vec<Told>> = std.BTreeMap.new()
     if oracle.there(save.strategic_operatives) is .Some(operatives) {
         operatives.for_each { _, operative =>
             for network in operative.networks {
@@ -203,15 +201,12 @@ fn compare_auxiliaries(captured: oracle.Captured, save: content.save.intel.Pack,
                 let expected = expected_of(network, tokens)?
                 let rest: Vec<Told> = []
                 matched += compare_network(own, expected, "network_auxiliary.${operative.index}.${std.text.from_utf8_lossy(network.target)}", mut rest, mut report)
-                if !rest.is_empty() { left.insert(key, rest) }
+                if !rest.is_empty() { held.insert(key, rest) }
             }
         }
     }
+    // What is left no saved network has.
     held.for_each { key, own =>
-        let rest: Vec<Told> = [Told { entry: one.entry, country: one.country.clone() } for one in own]
-        left.insert(key.clone(), rest)
-    }
-    left.for_each { key, own =>
         for at in 0..own.len() {
             let place = (key.0, key.1.clone(), (own[at].entry.kind, own[at].entry.subnetwork, own[at].entry.ordinal))
             report.difference("network_auxiliary.${oracle.debugged(place)}", shown_pair(own[at]), "absent saved occurrence")

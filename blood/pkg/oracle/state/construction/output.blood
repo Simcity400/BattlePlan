@@ -184,14 +184,12 @@ priv fn Hour.published(hour: Hour, output: record.tables.domains.economy.Constru
 }
 
 priv fn OutputCheck.observe(mut check: OutputCheck, frame: record.derive.Frame, mut report: oracle.Report) fails { record.Invalid } {
+    // An hour in which one of the three was not read whole is passed over as in the Rust app: the next one is held against the one before.
+    if !oracle.daily_read(frame, .ConstructionLineOutput) || !oracle.daily_read(frame, .BuildingConstruction) || !oracle.daily_read(frame, .RailwayConstruction) { return }
     let outputs: Result<Vec<record.tables.domains.economy.ConstructionLineOutputRow>, record.Invalid> = try frame.complete()
     let buildings: Result<Vec<record.tables.domains.economy.BuildingConstructionRow>, record.Invalid> = try frame.complete()
     let railways: Result<Vec<record.tables.domains.economy.RailwayConstructionRow>, record.Invalid> = try frame.complete()
-    if outputs.is_err() || buildings.is_err() || railways.is_err() {
-        check.last_hour = .None
-        check.last = []
-        return
-    }
+    if outputs.is_err() || buildings.is_err() || railways.is_err() { return }
     let rows = record.derive.kept(outputs)?
     let hour = Hour.of(frame, buildings.ok() ?? [], railways.ok() ?? [])?
     for line in hour.buildings { let _ = check.queued.insert(line.id) }
@@ -465,3 +463,59 @@ priv fn OutputCheck.finish(check: OutputCheck, compared: i32, mut report: oracle
     )
 }
 priv fn note_count(count: u64, reason: str, mut report: oracle.Report) { if count > 0 { report.limitation(reason, "ConstructionLineOutput: $count") } }
+
+priv fn example_output(railway: bool, ticks: i32, spent: i64) -> record.tables.domains.economy.ConstructionLineOutputRow {
+    record.tables.domains.economy.ConstructionLineOutputRow {
+        line: 5, railway, construction_raw: spent, repair_raw: 0, bank_raw: 0, instant_raw: 0, carry_raw: 0, ticks, since_hour: 0, observed_since_creation: true, linked: false, ended: false, exact: true, repair_ticks: 0
+        completion: .NotRecorded, count_reset: .NotRecorded, country: .NotRecorded, building_type: .NotRecorded, target_flags: .NotRecorded, target_location: .NotRecorded, target_state: .NotRecorded, target_country: .NotRecorded
+        route_first: .NotRecorded, route_last: .NotRecorded, built_levels: .NotRecorded, repaired_levels: .NotRecorded
+    }
+}
+/// A line of country 1 for a building whose levels cost 100 each.
+priv fn example_building(amount: i32, produced: i64, level: i16, spent: i64, state_owner: u32) -> Published {
+    let building = record.tables.domains.economy.BuildingRow { location: 3, building_type: 7, ordinal: 0, status_flags: 0, country: 0, level, healthy_level: level, partial_health: 0, active: true }
+    Published { output: example_output(false, 0, spent), produced, cost: 100, amount, country: .Some(1), state_owner: .Some(state_owner), building: .Some(building) }
+}
+/// A line that works on the last stretch of its railway.
+priv fn example_railway(amount: i32, produced: i64, level: Option<i32>, ticks: i32, spent: i64) -> Published {
+    Published { output: example_output(true, ticks, spent), produced, cost: 100, amount, country: .Some(1), end: .Some(RailwayEnd { start: 1, end: 2, level, is_selected: true }) }
+}
+test "an hour in which a table was cut short is passed over" {
+    let frame = record.derive.Frame.empty(9)
+    frame.put(record.derive.Held.without(.ConstructionLineOutput, .Truncated { missing: 1 }))
+    let check = OutputCheck.new()
+    check.last_hour = .Some(3)
+    let report = oracle.Report.new(.None)
+    check.observe(frame, mut report)?
+    assert check.last_hour == .Some(3) && report.differences.is_empty()
+}
+test "finished levels, an added count and a cleared one are told apart" {
+    let check = OutputCheck.new()
+    let report = oracle.Report.new(.None)
+    let nothing: std.BTreeSet<(bool, u32, u32)> = std.BTreeSet.new()
+    let hours = Stretch { from: 3, to: 27 }
+    let was = example_building(2, 30, 1, 0, 1)
+    check.compare(was, example_building(1, 10, 2, 80, 1), hours, nothing, mut report)
+    assert check.buildings == 1 && check.count_additions == 0 && check.ownership_resets == 0
+    check.compare(was, example_building(2, 10, 2, 80, 1), hours, nothing, mut report)
+    assert check.buildings == 2 && check.count_additions == 1 && check.uncertified.contains(5)
+    check.compare(was, example_building(0, 10, 1, 80, 2), hours, nothing, mut report)
+    assert check.buildings == 3 && check.ownership_resets == 1 && report.differences.is_empty()
+    check.compare(was, example_building(1, 10, 1, 80, 1), hours, nothing, mut report)
+    assert check.buildings == 3 && report.differences == [
+        "ConstructionLineOutput 5 unexplained remaining-count decrease 3..27: replay \"2 -> 1; target growth Some(0); canonical owners Some(1) -> Some(1), line country Some(1)\", save \"completed target levels or the witnessed old-owner count reset on a positive ownership transfer\""
+    ]
+}
+test "what is left on the last stretch of a railway may be thrown away" {
+    let check = OutputCheck.new()
+    let report = oracle.Report.new(.None)
+    let nothing: std.BTreeSet<(bool, u32, u32)> = std.BTreeSet.new()
+    let hours = Stretch { from: 3, to: 27 }
+    let was = example_railway(1, 90, .Some(0), 1, 0)
+    check.compare(was, example_railway(0, 100, .Some(1), 2, 30), hours, nothing, mut report)
+    assert check.railways == 1 && check.terminal_spills == 1
+    check.compare(was, example_railway(0, 100, .None, 2, 30), hours, nothing, mut report)
+    assert check.railways == 1 && check.missing_terminal_levels == 1 && report.differences.is_empty()
+    check.compare(was, example_railway(0, 100, .Some(0), 2, 30), hours, nothing, mut report)
+    assert check.railways == 1 && report.differences == ["ConstructionLineOutput 5.construction_raw added from hour 3 to 27: replay 30, save \"10 progress including completed levels; railway discarded carry bound 0\""]
+}
