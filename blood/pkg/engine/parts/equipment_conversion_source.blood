@@ -1,0 +1,6 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct EquipmentConversionSource {}
+
+pub const EquipmentConversionSource.SOURCE_VARIANT: engine.memory.Field<EquipmentConversionSource, u64> = engine.memory.Field { offset: 0x10 }

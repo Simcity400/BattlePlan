@@ -90,7 +90,7 @@ priv fn uploads(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.Uns
 /// Sixteen numbers and a row of texels from a compute pass, five of them from one whose size is in a buffer.
 priv fn computed(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let layout = card.new_group_layout([
-        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4, moves: false } }
         wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.COMPUTE, reads: .StorageTexture { access: .WriteOnly, format: .Rgba8Unorm, dimension: .D2 } }
     ])?
     defer layout.release()

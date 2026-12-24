@@ -1,0 +1,25 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct CommandInputs {}
+
+pub const CommandInputs.REMOVED_PLAYER_KEY: engine.memory.Field<CommandInputs, i32> = engine.memory.Field { offset: 0x2c }
+pub const CommandInputs.SESSION_STATE: engine.memory.Field<CommandInputs, i32> = engine.memory.Field { offset: 0x30 }
+pub fn CommandInputs.sites() -> [CommandInputsSite; 10] { sys.missing() }
+
+@derive(Copy)
+pub struct CommandInputsHeader { pub vtable: u64, pub player: i32, pub sequence: u32 }
+
+pub struct CommandInputsPlayer { pub key: i32, pub country: u32, pub name: Option<engine.memory.TextAt> }
+
+pub struct CommandInputsSite { pub rva: exe.Rva, pub spans: Vec<u64> }
+
+pub fn CommandInputs.autonomous(state: u64, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.country_tag(state: u64, country: u32) -> Option<engine.memory.TextAt> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.header(command: u64) -> CommandInputsHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.idler_paused(idler: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.idler_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.in_game_idler() -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.manual_country(state: u64, command_country: u32, actor_country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.paused() -> Option<bool> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CommandInputs.player_at(pointer: u64) -> CommandInputsPlayer needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

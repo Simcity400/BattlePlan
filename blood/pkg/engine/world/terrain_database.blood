@@ -1,0 +1,8 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct TerrainDatabase {}
+
+pub const TerrainDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd4f0 }
+
+pub fn TerrainDatabase.terrain_attacks(mut output: Vec<(i32, i64)>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

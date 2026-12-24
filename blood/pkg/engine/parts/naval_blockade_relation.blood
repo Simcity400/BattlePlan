@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct NavalBlockadeRelation {}
+
+pub const NavalBlockadeRelation.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x1a14860 }
+pub const NavalBlockadeRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9ac68 }

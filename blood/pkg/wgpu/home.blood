@@ -27,6 +27,7 @@ priv enum Object {
     Render(bgpu_core.RenderPipelineId)
     Compute(bgpu_core.ComputePipelineId)
     Commands(bgpu_core.CommandBufferId)
+    Queries(bgpu_core.QuerySetId)
 }
 
 priv fn drop_object(device: bgpu_core.Device, object: Object) needs { bgpu_hal.Gpu } {
@@ -42,6 +43,7 @@ priv fn drop_object(device: bgpu_core.Device, object: Object) needs { bgpu_hal.G
         .Render(id) => device.drop_render_pipeline(id)
         .Compute(id) => device.drop_compute_pipeline(id)
         .Commands(id) => device.drop_command_buffer(id)
+        .Queries(id) => device.drop_query_set(id)
     }
 }
 
@@ -52,6 +54,8 @@ pub shareable service Cards {
     priv fn leave(number: u32)
     /// Does nothing once the card is closed.
     priv fn give_back(number: u32, object: Object)
+    /// What open cards made and nobody gave back.
+    priv fn held() -> str
 }
 
 pub layer Cards.Known: Cards needs { bgpu_hal.Gpu, std.Log } {
@@ -60,6 +64,7 @@ pub layer Cards.Known: Cards needs { bgpu_hal.Gpu, std.Log } {
     fn enter(move device: bgpu_core.Device) -> u32 { add_card(book, move device) }
     fn leave(number: u32) { remove_card(book, number) }
     fn give_back(number: u32, object: Object) { give_to_card(book, number, object) }
+    fn held() -> str { held_in(book) }
 }
 
 priv fn add_card(book: std.sync.Shared<std.sync.Mutex<Book>>, move device: bgpu_core.Device) -> u32 {
@@ -83,6 +88,14 @@ priv fn remove_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32) ne
 priv fn give_to_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32, object: Object) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(book, |mut b: Book| {
         for i in 0..b.open.len_linear() { if b.open[i].number == number { drop_object(b.open[i].device, object) } }
+    })
+}
+
+priv fn held_in(book: std.sync.Shared<std.sync.Mutex<Book>>) -> str {
+    std.sync.Shared.with_mutex(book, |mut b: Book| -> str {
+        let parts: Vec<str> = []
+        for i in 0..b.open.len_linear() { for one in b.open[i].device.undropped() { parts.push("${one.1} ${one.0.name()}") } }
+        std.text.join(parts, ", ")
     })
 }
 

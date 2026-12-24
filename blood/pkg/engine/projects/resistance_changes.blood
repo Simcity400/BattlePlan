@@ -1,0 +1,11 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct ResistanceChanges {}
+
+pub fn ResistanceChanges.sites() -> [ResistanceChangesSite; 25] { sys.missing() }
+
+@derive(Copy)
+pub enum ResistanceChangesReceiver { Resistance, Diplomacy, Relation, OccupationData, OccupationHolder }
+
+pub struct ResistanceChangesSite { pub name: str, pub rva: exe.Rva, pub receiver: ResistanceChangesReceiver }

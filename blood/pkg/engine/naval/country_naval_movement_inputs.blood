@@ -1,0 +1,21 @@
+namespace engine.naval
+
+@derive(Eq)
+pub struct CountryNavalMovementInputsBounds { pub navy_slots: Result<u64, engine.memory.Refused> }
+
+pub struct CountryNavalMovementInputsReader {}
+
+pub struct NavyInputs { pub slot: u32, pub present: bool }
+
+pub fn NavyInputs.clear(mut inputs: NavyInputs) { sys.missing() }
+pub fn NavyInputs.ledger_navy(inputs: NavyInputs) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn NavyInputs.registered_missions(inputs: NavyInputs) -> Option<u32> { sys.missing() }
+pub fn NavyInputs.presence_bytes(inputs: NavyInputs) -> Option<[u8; 17]> { sys.missing() }
+pub fn NavyInputs.hubs_array(inputs: NavyInputs) -> Option<engine.memory.List> { sys.missing() }
+pub fn NavyInputs.take_ledger_regions(mut inputs: NavyInputs) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
+pub fn NavyInputs.capture_launch(mut inputs: NavyInputs, mut scratch: Vec<engine.country.CountryLaunchSourcesOccurrence>, mut output: Vec<engine.country.LaunchNavalBase>) -> engine.country.NavalCapture needs { engine.memory.Game } { sys.missing() }
+pub fn CountryNavalMovementInputsReader.new(state: u64) -> CountryNavalMovementInputsReader needs { engine.memory.Game } { sys.missing() }
+pub fn CountryNavalMovementInputsReader.bounds(reader: CountryNavalMovementInputsReader) -> CountryNavalMovementInputsBounds { sys.missing() }
+pub fn CountryNavalMovementInputsReader.clear(mut reader: CountryNavalMovementInputsReader) { sys.missing() }
+pub fn CountryNavalMovementInputsReader.observe_navy(reader: CountryNavalMovementInputsReader, slot: u32) -> NavyInputs fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryNavalMovementInputsReader.observe_navies_range(reader: CountryNavalMovementInputsReader, count: u64, each: (u32, Result<NavyInputs, engine.memory.Refused>) -> ()) { sys.missing() }

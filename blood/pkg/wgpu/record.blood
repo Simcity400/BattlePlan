@@ -80,7 +80,7 @@ pub fn Encoder.finish(move encoder: Encoder) -> CommandBuffer needs { Gpu } fail
     let wrong = std.sync.Shared.with_mutex(ended, |mut e: Ended| -> str { e.wrong.clone() })
     close_ended(move ended)
     check_device(device)?
-    if !wrong.is_empty() { fail CardFault { why: "In CommandEncoder::finish\n  $wrong" } }
+    if !wrong.is_empty() { fail CardFault { why: wrong } }
     commands
 }
 
@@ -105,6 +105,19 @@ pub fn Encoder.copy_to_buffer(mut encoder: Encoder, from: Texels, to: Buffer, at
     encoder.core.copy_texture_to_buffer(from.raw(), texels_in(to, at, row, rows), size.raw())
 }
 
+/// Notes when the card comes by here, at place `at` of `set`. For a card that was opened `timed`.
+pub fn Encoder.time(mut encoder: Encoder, set: QuerySet, at: u32) needs { Gpu } {
+    encoder.catch_up()
+    encoder.core.write_timestamp(set.id, at)
+}
+
+/// Writes `count` answers from place `first` on into a buffer with `BufferUsage.QUERY_RESOLVE`, eight bytes each, at a
+/// multiple of `OFFSET_STEP`.
+pub fn Encoder.resolve(mut encoder: Encoder, set: QuerySet, first: u32, count: u32, to: Buffer, at: u64) needs { Gpu } {
+    encoder.catch_up()
+    encoder.core.resolve_query_set(set.id, first, count, to.id, at)
+}
+
 pub fn Encoder.copy_texture(mut encoder: Encoder, from: Texels, to: Texels, size: Extent) needs { Gpu } {
     encoder.catch_up()
     encoder.core.copy_texture_to_texture(from.raw(), to.raw(), size.raw())
@@ -121,14 +134,25 @@ pub struct ColorAttachment {
 }
 
 @derive(Copy)
+pub struct DepthOps {
+    pub load: LoadOp = .Load
+    pub store: StoreOp = .Store
+    pub clear: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct StencilOps {
+    pub load: LoadOp = .Load
+    pub store: StoreOp = .Store
+    pub clear: u32 = 0
+}
+
+/// A part that its format lacks has to be none. One that is none all the same is read and never written.
+@derive(Copy)
 pub struct DepthAttachment {
     pub view: TextureView
-    pub depth_load: LoadOp = .Load
-    pub depth_store: StoreOp = .Store
-    pub depth_clear: f32 = 1.0
-    pub stencil_load: LoadOp = .Load
-    pub stencil_store: StoreOp = .Store
-    pub stencil_clear: u32 = 0
+    pub depth: Option<DepthOps>
+    pub stencil: Option<StencilOps> = .None
 }
 
 pub linear struct RenderPass {
@@ -138,15 +162,33 @@ pub linear struct RenderPass {
 }
 
 fn DepthAttachment.raw(d: DepthAttachment) -> bgpu_core.RenderPassDepthStencilAttachment {
-    let depth: bgpu_types.LoadOp<Option<f32>> = if d.depth_load == .Clear { .Clear(.Some(d.depth_clear)) } else { .Load }
-    let stencil: bgpu_types.LoadOp<Option<u32>> = if d.stencil_load == .Clear { .Clear(.Some(d.stencil_clear)) } else { .Load }
-    bgpu_core.RenderPassDepthStencilAttachment {
-        view: d.view.id, depth: bgpu_core.PassChannel { load_op: .Some(depth), store_op: .Some(d.depth_store.raw()) }
-        stencil: bgpu_core.PassChannel { load_op: .Some(stencil), store_op: .Some(d.stencil_store.raw()) }
+    let (depth, stencil) = (bgpu_core.PassChannel<f32> { read_only: true }, bgpu_core.PassChannel<u32> { read_only: true })
+    if d.depth is .Some(ops) { depth = bgpu_core.PassChannel { load_op: .Some(if ops.load == .Clear { .Clear(.Some(ops.clear)) } else { .Load }), store_op: .Some(ops.store.raw()) } }
+    if d.stencil is .Some(ops) { stencil = bgpu_core.PassChannel { load_op: .Some(if ops.load == .Clear { .Clear(.Some(ops.clear)) } else { .Load }), store_op: .Some(ops.store.raw()) } }
+    bgpu_core.RenderPassDepthStencilAttachment { view: d.view.id, depth, stencil }
+}
+
+/// What a pass was asked to do with its pictures in a word that names nothing.
+priv fn wrong_ops(colors: [ColorAttachment], depth: Option<DepthAttachment>) -> str {
+    let unnamed = false
+    for color in colors { if color.load == .Undefined || color.store == .Undefined { unnamed = true } }
+    if depth is .Some(d) {
+        if d.depth is .Some(ops) && (ops.load == .Undefined || ops.store == .Undefined) { unnamed = true }
+        if d.stencil is .Some(ops) && (ops.load == .Undefined || ops.store == .Undefined) { unnamed = true }
     }
+    if unnamed { "In CommandEncoder::begin_render_pass\n  How it begins or ends with a picture names nothing" } else { "" }
 }
 
 pub fn Encoder.render(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>) -> RenderPass needs { Gpu } {
+    encoder.begin(label, colors, depth, .None)
+}
+
+/// The same with room for the samples that `RenderPass.begin_count` counts.
+pub fn Encoder.render_counted(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, set: QuerySet) -> RenderPass needs { Gpu } {
+    encoder.begin(label, colors, depth, .Some(set.id))
+}
+
+priv fn Encoder.begin(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, counted: Option<bgpu_core.QuerySetId>) -> RenderPass needs { Gpu } {
     encoder.catch_up()
     let raws: Vec<Option<bgpu_core.RenderPassColorAttachment>> = Vec.with_capacity(colors.len())
     for color in colors {
@@ -155,9 +197,9 @@ pub fn Encoder.render(mut encoder: Encoder, label: str, colors: [ColorAttachment
         raws.push(.Some(bgpu_core.RenderPassColorAttachment { view: color.view.id, resolve_target: resolve, load, store: color.store.raw() }))
     }
     let raw_depth: Option<bgpu_core.RenderPassDepthStencilAttachment> = if depth is .Some(d) { .Some(d.raw()) } else { .None }
-    let core = encoder.core.begin_render_pass(bgpu_core.RenderPassDescriptor { label, color_attachments: raws, depth_stencil_attachment: raw_depth })
+    let core = encoder.core.begin_render_pass(bgpu_core.RenderPassDescriptor { label, color_attachments: raws, depth_stencil_attachment: raw_depth, occlusion_query_set: counted })
     encoder.behind = true
-    RenderPass { core: move core, ended: encoder.ended.share() }
+    RenderPass { core: move core, ended: encoder.ended.share(), wrong: wrong_ops(colors, depth) }
 }
 
 pub fn RenderPass.end(move pass: RenderPass) needs { Gpu } {
@@ -169,24 +211,30 @@ pub fn RenderPass.end(move pass: RenderPass) needs { Gpu } {
     close_ended(move ended)
 }
 
-/// Refuses a span of nothing, which bgpu would take: what draws from it is a mistake in our code.
-priv fn RenderPass.takes(mut pass: RenderPass, span: Span, what: str) -> bool {
-    if span.len != 0 { return true }
-    if pass.wrong.is_empty() { pass.wrong = "In a $what command\n  The span is empty" }
-    false
-}
+/// From here to `end_count` the card counts the samples that are drawn, at place `at` of the pass's set. Only whether there
+/// were any is the same on every card.
+pub fn RenderPass.begin_count(mut pass: RenderPass, at: u32) needs { Gpu } { pass.core.begin_occlusion_query(at) }
+pub fn RenderPass.end_count(mut pass: RenderPass) needs { Gpu } { pass.core.end_occlusion_query() }
+
+/// Keeps the first thing that was asked for wrongly and that bgpu would take. `Encoder.finish` says it.
+priv fn RenderPass.refuse(mut pass: RenderPass, call: str, why: str) { if pass.wrong.is_empty() { pass.wrong = "In RenderPass::$call\n  $why" } }
 
 pub fn RenderPass.set_pipeline(mut pass: RenderPass, pipeline: RenderPipeline) needs { Gpu } { pass.core.set_pipeline(pipeline.id) }
 
 /// `offsets` holds one for each binding of the group that moves, in the order of the bindings.
 pub fn RenderPass.set_group(mut pass: RenderPass, slot: u32, group: BindGroup, offsets: [u32]) needs { Gpu } { pass.core.set_bind_group(slot, .Some(group.id), offsets) }
 
+/// A span of nothing is a mistake in our code, though bgpu would take it.
 pub fn RenderPass.set_vertex(mut pass: RenderPass, slot: u32, span: Span) needs { Gpu } {
-    if pass.takes(span, "set_vertex_buffer") { pass.core.set_vertex_buffer(slot, .Some(span.buffer.id), span.at, span.size()) }
+    if span.len == 0 { pass.refuse("set_vertex_buffer", "The span is empty") } else { pass.core.set_vertex_buffer(slot, .Some(span.buffer.id), span.at, span.size()) }
 }
 
 pub fn RenderPass.set_index(mut pass: RenderPass, span: Span, format: IndexFormat) needs { Gpu } {
-    if pass.takes(span, "set_index_buffer") { pass.core.set_index_buffer(span.buffer.id, format.raw() ?? .Uint16, span.at, span.size()) }
+    if format.raw() is .Some(width) && span.len != 0 {
+        pass.core.set_index_buffer(span.buffer.id, width, span.at, span.size())
+    } else {
+        pass.refuse("set_index_buffer", if span.len == 0 { "The span is empty" } else { "The width of the indices names nothing" })
+    }
 }
 
 pub fn RenderPass.set_blend(mut pass: RenderPass, color: Color) needs { Gpu } { pass.core.set_blend_constant(bgpu_types.Color { r: color.r, g: color.g, b: color.b, a: color.a }) }

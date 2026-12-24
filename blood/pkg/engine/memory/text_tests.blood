@@ -1,0 +1,92 @@
+namespace engine.memory
+
+/// A text object at 0x1000 whose long text lies at 0x1100.
+priv fn text_image(text: [u8]) -> Vec<u8> {
+    let is_inline = text.len() <= 15
+    let bytes = Vec.zeroed_u8(if is_inline { 0x20 } else { 0x101 + text.len() })
+    let at: u64 = if is_inline { 0 } else { 0x100 }
+    sys.bytes.copy(mut bytes[at..at + text.len()], text)
+    if !is_inline { bytes.put_u64_le(0, 0x1100) }
+    bytes.put_u64_le(0x10, text.len())
+    bytes.put_u64_le(0x18, if is_inline { 15 } else { text.len() })
+    bytes
+}
+priv fn why_of<T>(result: Result<T, Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
+
+test "a text of any length is read whole, and a missing end refuses it" {
+    for length in [0u64, 1, 15, 16, 255, 256, 257, 4095, 4096, 4097, 5000, 9000] {
+        let text = Vec.filled(length, 0xffu8)
+        let image = text_image(text)
+        provide { Memory.Recorded(Image.at(0x1000, image.clone())) } {
+            assert read_text(0x1000)? == text
+            assert TextAt.read(0x1000)?.bytes()? == text
+            if length <= 256 { assert read_text_within(0x1000, 256)? == text }
+            else { assert why_of(try read_text_within(0x1000, 256)) == "string invalid or outside fixed buffer" }
+        }
+        let last = image.len() - 1
+        if length <= 15 { image[length] = 1 } else { image[last] = 1 }
+        // With 15 bytes the next byte is the length, which is then another one.
+        if length != 15 && length != 0 { provide { Memory.Recorded(Image.at(0x1000, image.clone())) } {
+            assert why_of(try read_text(0x1000)) == "string terminator unreadable or invalid"
+            assert why_of(try TextAt.read(0x1000)) == "string terminator unreadable or invalid"
+        } }
+    }
+}
+
+test "only the bytes of a text are read" {
+    // 0x1000 is a short text, 0x1020 one whose bytes lie at 0x1040, and nothing lies behind its end.
+    let bytes = Vec.zeroed_u8(0x45)
+    sys.bytes.copy(mut bytes[..3], b"GER")
+    bytes.put_u64_le(0x10, 3)
+    bytes.put_u64_le(0x18, 15)
+    bytes.put_u64_le(0x20, 0x1040)
+    bytes.put_u64_le(0x30, 4)
+    bytes.put_u64_le(0x38, 31)
+    sys.bytes.copy(mut bytes[0x40..0x44], b"A\x00\xffB")
+    provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
+        assert read_text_within(0x1000, 3)? == b"GER" && (try read_text_within(0x1000, 2)).is_err()
+        assert read_text(0x1020)? == b"A\x00\xffB"
+        let short = TextAt.read(0x1000)?
+        let long = TextAt.read(0x1020)?
+        assert short.heap_payload().is_none() && long.heap_payload() == .Some((0x1040, 4))
+        let part: [u8; 2] = [0; 2]
+        long.read_chunk(2, mut part)?
+        assert part == b"\xffB"
+        assert why_of(try long.read_chunk(3, mut part)) == "string chunk exceeds payload"
+        assert why_of(try long.read_chunk(std.u64.MAX, mut part)) == "string chunk exceeds payload"
+        assert long.is_same(long)? && !long.is_same(short)?
+        let many: Vec<u8> = b"held"
+        assert append_text(0x1020, mut many)? == Span { start: 4, length: 4 } && append_text(0x1000, mut many)? == Span { start: 8, length: 3 }
+        assert many == b"heldA\x00\xffBGER" && Span { start: 8, length: 3 }.of(many) == b"GER"
+    }
+}
+
+test "a length that the game cannot mean is refused before anything is reserved for it" {
+    let bytes = text_image(Vec.filled(40, 7u8))
+    for (length, capacity, why) in [(41u64, 40u64, "string layout invalid"), (3, 14, "string layout invalid"), (1 << 40, 1 << 41, "string terminator unreadable or invalid"), (std.u64.MAX, std.u64.MAX, "string terminator unreadable or invalid")] {
+        bytes.put_u64_le(0x10, length)
+        bytes.put_u64_le(0x18, capacity)
+        provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } { assert why_of(try read_text(0x1000)) == why }
+    }
+    let kept: Vec<u8> = [1, 2]
+    provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } { assert why_of(try push_bytes(0x1000, 1 << 50, mut kept, "gone")) == "gone" }
+    assert kept == [1, 2]
+}
+
+test "the ends of several texts are checked together" {
+    let bytes = text_image(Vec.filled(40, 7u8))
+    provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } {
+        let text = Literal.read(0x1000)?
+        Literal.check([text, text])?
+        let both: Vec<u8> = []
+        Literal.push_all([text, text], mut both)?
+        assert both == Vec.filled(80, 7u8) && text.source() == 0x1100
+    }
+    bytes.truncate(0x110)
+    provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } {
+        let text = Literal.read(0x1000)?
+        assert why_of(try Literal.check([text])) == "character string terminator unreadable or invalid"
+        let kept: Vec<u8> = [1]
+        assert why_of(try Literal.push_all([text], mut kept)) == "character string bytes unreadable" && kept == [1]
+    }
+}

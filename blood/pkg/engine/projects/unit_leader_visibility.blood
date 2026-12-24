@@ -1,0 +1,6 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct UnitLeaderVisibility {}
+
+pub fn UnitLeaderVisibility.visibility(leader: u64, character: u64, mut names: Vec<u8>, mut used: u64) -> (u8, Option<(u64, u64, u32)>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

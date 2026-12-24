@@ -1,0 +1,20 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalCombatAirEntry {}
+
+@derive(Eq)
+pub struct NavalCombatAirEntryDetailsRow {
+    pub variant: u64
+    pub variant_summary_inputs: [i64; 2]
+    pub initial_planes: i32
+    pub current_planes: i32
+    pub lost_planes: i32
+    pub country: u32
+    pub name: Vec<u8>
+    pub naval_hits: [u64; 2]
+    pub air_hits: [[u64; 2]; 2]
+}
+
+pub fn NavalCombatAirEntry.capture_details(pointer: u64, mut buffers: HitBuffers) -> NavalCombatAirEntryDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatAirEntryDetailsRow.allocated_bytes(row: NavalCombatAirEntryDetailsRow) -> u64 { sys.missing() }

@@ -1,0 +1,159 @@
+/// Short rules, one namespace for each subject.
+namespace game.model.autonomy
+
+/// How far a subject stands between two levels of autonomy, in 1/100,000.
+pub fn progress_milli(score: i64, lower: i64, upper: i64) -> i64 {
+    let above = positive_gap(score, lower)
+    let below = positive_gap(upper, score)
+    if above == 0 { return 0 }
+    if below == 0 { return 100_000 }
+    let raised = uint.U128.from_u64(above).wrapping_mul_u64(100_000)
+    let room = uint.U128.from_u64(above).wrapping_add(uint.U128.from_u64(below))
+    (raised.div(room) catch { std.DivByZero {} => uint.U128.ZERO }).low_u64().to_i64()
+}
+/// `a - b`, or 0 when `b` is larger.
+@overflow(wrap)
+priv fn positive_gap(a: i64, b: i64) -> u64 { if a > b { a.to_u64() - b.to_u64() } else { 0 } }
+
+pub fn is_active_subject(start_hour: i32, end_hour: i32, cancel: u8, hour: i32) -> bool { cancel == 0 && !(end_hour > start_hour && hour >= end_hour) }
+
+namespace game.model.doctrines
+
+/// The mastery each step needs in all. The first step that is not known decides the answer.
+pub fn cumulative_thresholds(steps: [Result<i64, str>]) -> Vec<i64> fails { game.Refused } {
+    let sum: i64 = 0
+    let out: Vec<i64> = []
+    for step in steps {
+        let delta = match step { .Ok(value) => value, .Err(why) => fail game.Refused { why: why.clone() } }
+        if delta < 0 { fail game.Refused { why: "Doctrine reward mastery threshold is negative" } }
+        sum = sum.checked_add(delta) catch { std.Overflow {} => fail game.Refused { why: "Doctrine reward mastery thresholds overflowed i64" } }
+        out.push(sum)
+    }
+    out
+}
+pub fn track_ceiling(cumulative: [i64]) -> Option<i64> {
+    if cumulative.len() == 0 { return .None }
+    let last = cumulative[cumulative.len() - 1]
+    if last > 0 { .Some(last) } else { .None }
+}
+
+namespace game.model.guarantees
+
+/// The hour a guarantee began. Its own date counts only if both countries are the same now as they were then.
+pub fn guarantee_date<T: std.Eq>(read_hour: i32, dated: Option<i32>, at_read: [Option<T>; 2], at_start: [Option<T>; 2]) -> (i32, bool) {
+    let exact = at_read[0] is .Some(_) && at_read[1] is .Some(_) && at_start[0] == at_read[0] && at_start[1] == at_read[1]
+    (if exact { dated ?? read_hour } else { read_hour }, exact)
+}
+
+namespace game.model.naval_management
+
+pub const ANY_CLASS: i32 = -1
+
+pub fn composition_chosen(token: u32, unselected: u32) -> bool { token != unselected }
+/// The task force a repaired ship goes back to.
+pub fn rejoins(target: u64, is_task_force: u64 -> bool) -> Option<u64> { if target != 0 && is_task_force(target) { .Some(target) } else { .None } }
+/// How many ships each task force has. `witnessed` names a ship's task force, once for each ship.
+pub fn ships_by_task_force(witnessed: [u64]) -> Vec<(u64, u32)> {
+    let sorted = witnessed.to_vec()
+    sorted.sort()
+    let counts: Vec<(u64, u32)> = []
+    for task_force in sorted {
+        let last = counts.len()
+        if last > 0 && counts[last - 1].0 == task_force { counts[last - 1].1 += 1 } else { counts.push((task_force, 1)) }
+    }
+    counts
+}
+/// A place counted from 1.
+pub fn position(ordinal: u32) -> u64 { ordinal.to_u64() + 1 }
+
+namespace game.model.naval_yards
+
+/// The health a ship is measured against, never below the least the game allows.
+pub fn ship_maximum(maximum_strength: i64) -> i64 { std.num.max(maximum_strength, 100) }
+pub fn finite(raw: i64) -> bool { raw != std.i64.MAX && raw != std.i64.MIN && raw != std.i64.MIN + 1 }
+pub fn refit_cost(cost_raw: i64) -> Option<i64> { if cost_raw > 0 && cost_raw != std.i64.MAX { .Some(cost_raw) } else { .None } }
+/// Hundredths of a percent, cut.
+pub fn share_hundredths(part: i64, whole: i64) -> Option<i64> {
+    if whole <= 0 { return .None }
+    let raised = uint.U128.from_u64(std.num.clamp(part, 0, whole).to_u64()).wrapping_mul_u64(10_000)
+    .Some((raised.div(uint.U128.from_u64(whole.to_u64())) catch { std.DivByZero {} => uint.U128.ZERO }).low_u64().to_i64())
+}
+
+namespace game.model.nuclear_strikes
+
+pub const BUILDING_LEVEL_HEALTH: i64 = 10_000_000
+/// The decimals of a building's health.
+pub const BUILDING_LEVEL_SCALE: u8 = 7
+pub fn building_damage_raw(amounts_raw: [i64]) -> game.number.Wide {
+    let sum = game.number.Wide.ZERO
+    for raw in amounts_raw { sum = sum.wrapping_add(game.number.Wide.from_i64(raw)) }
+    sum
+}
+
+namespace game.model.nukes
+
+/// The word for the game's n-th kind of bomb.
+pub fn type_token(ordinal: u32) -> Option<game.values.fixed_tokens.FixedToken> {
+    match ordinal {
+        0 => .Some(.NuclearBomb)
+        1 => .Some(.ThermonuclearBomb)
+        _ => .None
+    }
+}
+pub fn stockpile_total(counts: [i32]) -> i32 {
+    let sum: i32 = 0
+    for count in counts { sum = sum.wrapping_add(count) }
+    sum
+}
+
+namespace game.model.occupation
+
+/// Nothing for no states, or for a sum that stands for "not a number" in the game.
+pub fn mean(sum: i64, count: i64) -> Option<i64> { if count <= 0 || sum <= std.i64.MIN + 1 || sum == std.i64.MAX { .None } else { .Some(sum / count) } }
+
+namespace game.model.power_spending
+
+pub const IDEA_CATEGORY: str = "ideas:"
+
+/// The game's icon for what political power went into.
+pub fn category_icon(category: str) -> Option<str> {
+    match category {
+        "advisors" | "ideas" => .Some("pol_idea")
+        "laws" => .Some("change_government")
+        "decisions" => .Some("decision_icon_small")
+        "diplomacy" => .Some("war_score")
+        "dailyCosts" => .Some("pol_power")
+        "organisationUpkeep" => .Some("industry_texticon")
+        "scriptEffects" => .Some("icons_mods")
+        "autonomy" => .Some("autonomy_texticon")
+        "scientists" => .Some("research_icon")
+        "traits" => .Some("doctrine_mastery")
+        "promotions" => .Some("hq_texticon")
+        "tactics" => .Some("in_combat")
+        "raids" => .Some("generic_war_escalation_text_icon")
+        _ => if category.starts_with(IDEA_CATEGORY) { .Some("pol_idea") } else { .None }
+    }
+}
+
+namespace game.model.raids
+
+pub fn finite(raw: i64) -> bool { raw != std.i64.MAX && raw > std.i64.MIN + 1 }
+/// A raid is under way once it moved.
+pub fn launched(phase: i32, travelled: Option<i64>) -> bool { phase == game.values.raids.PHASE_IN_PROGRESS || (travelled is .Some(distance) && distance != 0 && finite(distance)) }
+pub fn successful(outcome: i32) -> bool { outcome == game.values.raids.OUTCOME_SUCCESS || outcome == game.values.raids.OUTCOME_CRITICAL_SUCCESS }
+pub fn succeeded(phase: i32, outcome: i32) -> bool { phase == game.values.raids.PHASE_ENDED && successful(outcome) }
+
+namespace game.model.wargoals
+
+@derive(Copy, Eq, Ord)
+pub enum GoalState { AtWar, Ready, InUse, Expired, Unknown }
+
+pub fn goal_state(at_war: Option<bool>, available: bool, expires: Option<i32>, hour: i32) -> GoalState {
+    let .Some(fighting) = at_war else { return .Unknown }
+    if fighting { .AtWar } else if expires is .Some(end) && end <= hour { .Expired } else if available { .Ready } else { .InUse }
+}
+/// Whether a justification stands still because its daily price can't be paid.
+pub fn justification_paused(pay_upfront: bool, daily_cost_raw: i64, political_power_raw: Option<i64>) -> Option<bool> {
+    if pay_upfront || daily_cost_raw <= 0 { return .Some(false) }
+    .Some(political_power_raw? < daily_cost_raw)
+}

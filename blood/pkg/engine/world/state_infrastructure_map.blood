@@ -1,0 +1,30 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct StateInfrastructureMap {}
+
+pub const StateInfrastructureMap.QUEUE_BYTES: u64 = 34
+
+pub struct StateInfrastructureMapCache {}
+
+pub struct StateInfrastructureMapHeld {}
+
+pub struct StateInfrastructureMapHour {}
+
+@derive(Copy, Eq)
+pub struct StateInfrastructureMapInfrastructure { pub building_type: u32, pub level: i32, pub maximum: i32 }
+
+pub struct StateInfrastructureMapProof {}
+
+pub fn StateInfrastructureMap.gather_queues(instances: [u64], mut bytes: [u8], mut complete: [bool]) needs { engine.memory.Game } { sys.missing() }
+pub fn StateInfrastructureMap.snapshot(game: u64, census: engine.memory.Outcome, mut rows: [StateRow]) needs { engine.memory.Game } { sys.missing() }
+pub fn StateInfrastructureMapCache.forget(mut cache: StateInfrastructureMapCache) { sys.missing() }
+pub fn StateInfrastructureMapCache.allocated_bytes(cache: StateInfrastructureMapCache) -> u64 { sys.missing() }
+pub fn StateInfrastructureMapHeld.instance(held: StateInfrastructureMapHeld) -> Option<u64> { sys.missing() }
+pub fn StateInfrastructureMapHour.new(game: u64, mut cache: StateInfrastructureMapCache, reuse: bool) -> StateInfrastructureMapHour needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StateInfrastructureMapHour.proves(hour: StateInfrastructureMapHour) -> bool { sys.missing() }
+pub fn StateInfrastructureMapHour.state_of(mut hour: StateInfrastructureMapHour, id: u32) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn StateInfrastructureMapHour.fresh(mut hour: StateInfrastructureMapHour, state: u64) -> (StateInfrastructureMapHeld, StateInfrastructureMapProof) fails { engine.memory.Refused } { sys.missing() }
+pub fn StateInfrastructureMapHour.quiet(mut hour: StateInfrastructureMapHour, held: StateInfrastructureMapHeld, proof: StateInfrastructureMapProof, queue: Option<view [u8; 34]>, category: u64) -> bool { sys.missing() }
+pub fn StateInfrastructureMapHour.carried(mut hour: StateInfrastructureMapHour, state: u64, move held: StateInfrastructureMapHeld) -> StateInfrastructureMapProof fails { engine.memory.Refused } { sys.missing() }
+pub fn StateInfrastructureMapProof.value(proof: StateInfrastructureMapProof) -> StateInfrastructureMapInfrastructure { sys.missing() }

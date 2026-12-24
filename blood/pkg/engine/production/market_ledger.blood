@@ -1,0 +1,57 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct MarketLedger {}
+
+pub const MarketLedger.CONTRACT_HISTORY_COLLECTED: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x240 }
+pub const MarketLedger.CONTRACT_HISTORY_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x238 }
+pub const MarketLedger.CONTRACT_HISTORY_FACTORY: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x230 }
+pub const MarketLedger.CONTRACT_META_CIC: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x210 }
+pub const MarketLedger.CONTRACT_META_CONVOYS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x218 }
+pub const MarketLedger.CONTRACT_META_EFFICIENCY: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x220 }
+pub const MarketLedger.CONTRACT_PERIOD_DAYS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x268 }
+pub const MarketLedger.CONTRACT_ROUTE_LENGTH: engine.memory.Field<MarketLedger, i32> = engine.memory.Field { offset: 0x1b0 }
+pub const MarketLedger.CONTRACT_ROUTE_LOSSES: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x1c8 }
+pub const MarketLedger.CONTRACT_ROUTE_POOL: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
+pub const MarketLedger.CONTRACT_ROUTE_REQUEST: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x168 }
+pub const MarketLedger.CONTRACT_ROUTE_TYPE: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x1b4 }
+pub const MarketLedger.CONTRACT_VARIABLES: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x2f0 }
+pub const MarketLedger.COUNTRY_BACKLINK: engine.memory.Field<MarketLedger, u64> = engine.memory.Field { offset: 0x68 }
+pub const MarketLedger.DEFINITION_COST_VALID: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xc0 }
+pub const MarketLedger.DEFINITION_TOTAL_COST: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xd0 }
+pub const MarketLedger.DRAFT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const MarketLedger.DRAFT_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
+
+@derive(Eq)
+pub struct MarketLedgerCountry {
+    pub country: u32
+    pub stockpile: MarketLedgerPool
+    pub price_levels: Vec<PriceLevel>
+    pub subsidies: Vec<MarketLedgerSubsidy>
+    pub subsidy_total_raw: i64
+    pub auto_send_market_access: bool
+}
+
+@derive(Copy, Eq)
+pub struct MarketLedgerDemand { pub stockpile: bool, pub price_levels: bool, pub subsidies: bool, pub automation: bool }
+
+@derive(Eq)
+pub struct MarketLedgerDraft { pub equipment: MarketLedgerPool, pub price_levels: Vec<PriceLevel>, pub subsidies: Vec<MarketLedgerSubsidy> }
+
+@derive(Copy, Eq)
+pub struct MarketLedgerEquipment { pub variant: u64, pub amount_raw: i64 }
+
+@derive(Eq)
+pub struct MarketLedgerPool { pub allow_zero: bool, pub equipment: Vec<MarketLedgerEquipment> }
+
+@derive(Eq)
+pub struct MarketLedgerSubsidy { pub cic_raw: i64, pub archetype: u32, pub kind: u8, pub targets: Vec<u32>, pub trigger: Vec<u8> }
+
+@derive(Copy, Eq)
+pub struct PriceLevel { pub variant: u64, pub level: i32 }
+
+pub fn MarketLedger.contract_terms(address: u64, id: u64, mut terms: MarketLedgerDraft, mut agreed_prices: MarketLedgerPool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MarketLedger.country(country: engine.memory.Country, manager: u64, demand: MarketLedgerDemand, mut output: MarketLedgerCountry) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MarketLedger.draft(address: u64, mut output: MarketLedgerDraft) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MarketLedger.pool(address: u64, mut output: MarketLedgerPool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MarketLedgerDemand.any(demand: MarketLedgerDemand) -> bool { sys.missing() }

@@ -1,0 +1,19 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct MapAirCountryRegionModifier {}
+
+pub const MapAirCountryRegionModifier.GROUND_CREWS_CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x713070 }
+pub const MapAirCountryRegionModifier.GROUND_CREWS_DISABLE_RVA: exe.Rva = exe.Rva { at: 0x730e80 }
+pub const MapAirCountryRegionModifier.GROUND_CREWS_ENABLE_RVA: exe.Rva = exe.Rva { at: 0x7313f0 }
+
+pub struct CountryMap {}
+
+pub struct MapAirCountryRegionModifierRegion {}
+
+pub fn MapAirCountryRegionModifier.country_map(country: u64) -> CountryMap needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryMap.visit(move map: CountryMap, each: (u64, u32, MapAirCountryRegionModifierRegion) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn CountryMap.area(move map: CountryMap, area: u64) -> Option<MapAirCountryRegionModifierRegion> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirCountryRegionModifierRegion.object(move area: MapAirCountryRegionModifierRegion) -> u64 { sys.missing() }
+pub fn MapAirCountryRegionModifierRegion.ground_crews(move area: MapAirCountryRegionModifierRegion) -> Option<u8> needs { engine.memory.Game } { sys.missing() }
+pub fn MapAirCountryRegionModifierRegion.efficiency(move area: MapAirCountryRegionModifierRegion) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

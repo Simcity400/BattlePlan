@@ -1,0 +1,26 @@
+namespace engine.politics
+
+pub const FactionUpgradeStatus.DOCTRINE_SHARING: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x78 }
+pub const FactionUpgradeStatus.RESEARCH_SHARING: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const FactionUpgradeStatus.SLOTS: u64 = 152
+pub const FactionUpgradeStatus.SLOT_STRIDE: u64 = 424
+pub const FactionUpgradeStatus.STATUS: engine.memory.Field<FactionUpgradeStatus, engine.memory.Place> = engine.memory.Field { offset: 0x838 }
+pub const FactionUpgradeStatus.UNSET_CHANGE_HOUR_RVA: exe.Rva = exe.Rva { at: 0x30feb68 }
+
+pub struct FactionUpgradeStatus {}
+
+@derive(Eq)
+pub struct FactionUpgradeStatusSlot {
+    pub owner_country: u32
+    pub advisor_character: Option<u64>
+    pub spymaster_change_hour: i32
+    pub spymaster: engine.world.ModifierSnapshot
+    pub modifier: engine.world.ModifierSnapshot
+}
+
+pub fn FactionUpgradeStatus.authenticate(faction: u64) -> FactionUpgradeStatus needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionUpgradeStatus.member_upgrades_into(status: FactionUpgradeStatus, mut output: Vec<engine.country.FactionMemberStatusUpgrade>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionUpgradeStatus.research_into(status: FactionUpgradeStatus, mut output: engine.equipment.TechnologySharingFactionSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionUpgradeStatus.doctrine_into(status: FactionUpgradeStatus, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionUpgradeStatus.slots(status: FactionUpgradeStatus) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionUpgradeStatus.slot_into(status: FactionUpgradeStatus, slots: engine.memory.List, ordinal: u32, mut slot: FactionUpgradeStatusSlot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

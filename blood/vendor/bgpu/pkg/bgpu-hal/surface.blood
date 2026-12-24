@@ -82,6 +82,15 @@ pub fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>, f
     }
 }
 
+/// Asks the driver to keep the GPU's clocks up for as long as the surface is configured as it is now, or to let them go
+/// again, and says whether it took that. Only NVIDIA's has such a switch, with Vulkan.
+pub fn Surface.keep_awake(s: Surface, device: Device, on: bool) -> bool needs { Gpu } {
+    match s.backend {
+        .Vulkan => s.vulkan[0].keep_awake(device.vulkan[0], on),
+        .Noop | .Dx12 | .Gles => false,
+    }
+}
+
 /// Gives back an acquired texture without showing it.
 pub fn Surface.discard_texture(s: Surface, texture: SurfaceTexture) needs { Gpu, std.Log } {
     match s.backend {

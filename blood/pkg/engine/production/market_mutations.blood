@@ -1,0 +1,12 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct MarketMutations {}
+
+pub const MarketMutations.CONTRACT_REMOVAL_SITE: u64 = 30
+pub const MarketMutations.FUEL_LOST_SITE: u64 = 29
+pub const MarketMutations.FUEL_SENT_SITE: u64 = 4
+pub const MarketMutations.RETIRED_REFERENCE_ID: u32 = 0xfffe
+pub fn MarketMutations.sites() -> [MarketMutationsSite; 31] { sys.missing() }
+
+pub struct MarketMutationsSite { pub name: str, pub rva: exe.Rva, pub call_target: Option<exe.Rva> }

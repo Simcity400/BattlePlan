@@ -113,6 +113,19 @@ pub fn Surface.display_hdr_info(s: Surface, a: Adapter) -> bgpu_types.DisplayHdr
     })
 }
 
+/// Asks the driver to keep the GPU's clocks up, or to let them go again, and says whether it has such a switch. A new
+/// configuration begins without it.
+pub fn Surface.keep_awake(s: Surface, d: Device, on: bool) -> bool needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> bool {
+        if x.device.len_linear() == 0 { return false }
+        std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool {
+            if !l.state.slot[0].valid { return false }
+            let .Some(i) = x.raw_of(l.gear.hal.backend()) else { return false }
+            x.raws[i].keep_awake(l.gear.hal, on)
+        })
+    })
+}
+
 /// What it was configured with last.
 pub fn Surface.get_configuration(s: Surface) -> Option<bgpu_types.SurfaceConfiguration> {
     std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> Option<bgpu_types.SurfaceConfiguration> { x.config.clone() })

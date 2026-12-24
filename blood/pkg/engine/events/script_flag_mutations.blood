@@ -1,0 +1,11 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ScriptFlagMutations {}
+
+pub fn ScriptFlagMutations.mutations() -> [(AdvisorMutationsMutationSite, ScriptFlagMutationsReceiver); 10] { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum ScriptFlagMutationsReceiver { Manager, Rows }
+
+pub fn ScriptFlagMutations.manager(move receiver: ScriptFlagMutationsReceiver, argument: u64) -> u64 { sys.missing() }

@@ -1,0 +1,7 @@
+namespace engine.country
+
+pub const CountryIntelRow.NAVY: engine.memory.Field<CountryIntelRow, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const CountryIntelRow.STRIDE: u64 = 0x20
+
+@derive(Copy, Eq)
+pub struct CountryIntelRow { pub owner_country: u32, pub target_index: u32, pub army: i64, pub air: i64, pub civilian: i64, pub navy: i64 }

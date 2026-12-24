@@ -1,0 +1,7 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct WarRelationGoals {}
+
+pub const WarRelationGoals.RECIPIENT: engine.memory.Field<WarRelationGoals, u32> = engine.memory.Field { offset: 0x3c }
+pub const WarRelationGoals.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a59250 }

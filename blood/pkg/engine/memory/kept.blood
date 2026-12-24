@@ -1,0 +1,69 @@
+/// Keeping what was read: values that stand while a signal of the game's writes does, and small memories.
+namespace engine.memory
+
+/// A value and the signal under which it was read. While the signal stays the same, the value is carried over.
+pub struct Certified<T, C> { pub value: T, priv proof: Proof<C> }
+priv enum Proof<C> { Vacant, Pending(C), Current(C) }
+
+pub fn Certified.new<T, C>(move value: T) -> Certified<T, C> { Certified { value: move value, proof: .Vacant } }
+
+/// The signal under which the value stands.
+pub fn Certified.current<T, C: std.Clone>(kept: Certified<T, C>) -> Option<C> { if kept.proof is .Current(signal) { .Some(signal.clone()) } else { .None } }
+
+/// Whether the value still stands. If not, `finish` has to follow a new reading: until then nothing stands.
+pub fn Certified.is_carried<T, C: std.Eq>(mut kept: Certified<T, C>, move before: Option<C>) -> bool {
+    let stands = if kept.proof is .Current(signal) && before is .Some(now) { signal == now } else { false }
+    if !stands { kept.proof = if before is .Some(signal) { .Pending(signal) } else { .Vacant } }
+    stands
+}
+
+/// Reads the value anew. It stands from now on if `signal` answers what it answered before the reading.
+pub fn Certified.finish<T, C: std.Eq + std.Storable>(mut kept: Certified<T, C>, signal: T -> Option<C>, read: (mut T) -> () fails E) fails E {
+    let proof = std.mem.replace(mut kept.proof, .Vacant)
+    read(mut kept.value)?
+    if proof is .Pending(before) && signal(kept.value) is .Some(after) && before == after { kept.proof = .Current(after) }
+}
+
+/// The last few answers of a question that is asked again soon.
+pub struct Recent<K, V> { priv entries: Vec<(K, V)>, priv next: u64, priv limit: u64 }
+
+pub fn Recent.new<K, V>(limit: u64) -> Recent<K, V> {
+    assert limit > 0
+    Recent { entries: [], next: 0, limit }
+}
+pub fn Recent.get<K: std.Eq, V: std.Copy>(recent: Recent<K, V>, key: K) -> Option<V> {
+    for entry in recent.entries { if entry.0 == key { return .Some(entry.1) } }
+    .None
+}
+pub fn Recent.clear<K, V>(mut recent: Recent<K, V>) {
+    recent.entries.clear()
+    recent.next = 0
+}
+/// Keeps an answer in the place of the oldest one.
+pub fn Recent.insert<K, V>(mut recent: Recent<K, V>, move key: K, move value: V) {
+    if recent.entries.len() < recent.limit { recent.entries.push((move key, move value)) }
+    else { recent.entries[recent.next] = (move key, move value) }
+    recent.next = (recent.next + 1) % recent.limit
+}
+
+/// Which slots of a table a walk has met. Slots from `DIRECT` on are left to the caller's own way of looking.
+pub struct SlotSet { priv words: Vec<u64>, priv marked: Vec<u32> }
+pub const SlotSet.DIRECT: u32 = 0x1_0000
+priv const SLOT_WORDS: u64 = 1024
+
+pub fn SlotSet.new() -> SlotSet { SlotSet { words: Vec.filled(SLOT_WORDS, 0u64), marked: [] } }
+
+/// Marks a slot, and answers whether it was marked before.
+pub fn SlotSet.insert(mut set: SlotSet, slot: u32, seen_before: () -> bool fails E) -> bool fails E {
+    if slot >= SlotSet.DIRECT { return seen_before()? }
+    let word = (slot / 64).to_u64()
+    let bit = 1u64 << (slot % 64)
+    if set.words[word] & bit != 0 { return true }
+    set.words[word] |= bit
+    set.marked.push(slot)
+    false
+}
+pub fn SlotSet.clear(mut set: SlotSet) {
+    for slot in set.marked { set.words[(slot / 64).to_u64()] = 0 }
+    set.marked.clear()
+}

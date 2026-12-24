@@ -1,0 +1,103 @@
+/// How fast a division moves and when it arrives, in the game's own steps. Its sums wrap.
+namespace game.values.movement
+
+pub const ONE: i64 = 100_000
+
+/// How much of the enemy's air support a division's anti-air takes away.
+@overflow(wrap)
+pub fn air_defense_value(defense: i64, denominator: i64, reduction: i64) -> i64 fails { game.Refused } {
+    if defense == 0 { return 0 }
+    let power = game.values.fixed5.power(defense, 150_000)?
+    let ratio = game.values.fixed5.fraction(power, power + denominator)?
+    ratio * reduction / ONE
+}
+
+@inline
+@overflow(wrap)
+priv fn product(a: i64, b: i64) -> i64 { a * b / ONE }
+
+/// A speed with the railway's or the ship's factor on it.
+pub fn scaled(speed: i64, scale: i64) -> i64 { product(speed, scale) }
+
+/// A river: the crossing modifier, its adjustment and the river itself.
+@derive(Copy, Eq)
+pub struct River { pub combined: i64, pub adjustment: i64, pub river: i64 }
+/// What one step of the way adds.
+@derive(Copy, Eq, Default)
+pub struct NormalEdgeOperands { pub additive: i64, pub river: Option<River> }
+
+/// What the division brings to every step: its modifiers, and the factors for its organisation and fuel.
+@derive(Copy, Eq)
+pub struct PreparedNormalSpeed { pub modifier: i64, pub base_speed: i64, pub organisation: Option<i64>, pub fuel: Option<i64>, pub outer_scale: i64 }
+
+@overflow(wrap)
+priv fn edge_modifier(edge: NormalEdgeOperands) -> i64 {
+    let .Some(river) = edge.river else { return edge.additive }
+    let adjustment = if river.adjustment < 0 { product(river.combined, river.adjustment) } else { river.adjustment }
+    edge.additive + adjustment + product(std.num.max(ONE + river.combined, 0), river.river)
+}
+
+@overflow(wrap)
+pub fn PreparedNormalSpeed.evaluate(prepared: PreparedNormalSpeed, edge: NormalEdgeOperands) -> i64 {
+    let speed = product(prepared.base_speed, prepared.modifier + edge_modifier(edge))
+    if prepared.organisation is .Some(factor) { speed = product(factor, speed) }
+    if prepared.fuel is .Some(factor) { speed = product(factor, speed) }
+    product(std.num.max(speed, ONE), prepared.outer_scale)
+}
+
+/// One step of a way.
+@derive(Copy, Eq, Default)
+pub struct EtaLeg { pub distance: i64, pub speed: i64 }
+/// The legs of many divisions lie in one list; `leg_start` and `leg_len` say which are this one's.
+@derive(Copy, Eq, Default)
+pub struct EtaInputs {
+    pub division: u64
+    pub next: u32
+    pub destination: u32
+    pub path_total: u32
+    pub leg_start: u64
+    pub leg_len: u64
+    pub next_leg_count: u64
+    pub numerator: i64
+    pub current_speed: i64
+}
+
+/// Hours in 1/100,000 for a distance at a speed.
+@overflow(wrap)
+pub fn eta_ratio(value: i64, divisor: i64) -> i64 fails { game.Refused } {
+    if divisor == 0 || value.to_u64() + 0x7fff_ffff_ffff_fffe >= 0xffff_ffff_ffff_fffd { return 0xffff_ffff }
+    (value * ONE).checked_div(divisor) catch {
+        std.Overflow {} => fail game.Refused { why: "ETA native signed division overflows" }
+        std.DivByZero {} => 0xffff_ffff
+    }
+}
+
+/// The time of all legs less what is already behind the division. A leg without speed ends the reckoning at 0.
+priv fn route_duration(input: EtaInputs, legs: [EtaLeg]) -> i64 fails { game.Refused } {
+    let duration: i64 = 0
+    for leg in legs {
+        if leg.speed == 0 { return 0 }
+        duration = duration.wrapping_add(eta_ratio(leg.distance, leg.speed)?)
+    }
+    duration.wrapping_sub(eta_ratio(input.numerator, input.current_speed)?)
+}
+
+/// The time to the next province and to the end of the way.
+pub fn eta_remaining(input: EtaInputs, legs: [EtaLeg]) -> (i64, i64) fails { game.Refused } {
+    if input.next_leg_count > 1 || input.next_leg_count > input.leg_len || input.leg_len > input.path_total.to_u64() { fail game.Refused { why: "ETA owned leg counts invalid" } }
+    let end = input.leg_start.checked_add(input.leg_len) catch { std.Overflow {} => fail game.Refused { why: "ETA owned leg range overflow" } }
+    if end > legs.len() { fail game.Refused { why: "ETA owned leg range invalid" } }
+    if input.path_total == 0 { return (0, 0) }
+    if input.next == 0 || input.destination == 0 { fail game.Refused { why: "ETA owned route endpoints missing" } }
+    let next = route_duration(input, legs[input.leg_start..input.leg_start + input.next_leg_count])?
+    let all = route_duration(input, legs[input.leg_start..end])?
+    (next, all)
+}
+
+/// Whole hours, rounded up.
+@overflow(wrap)
+pub fn eta_hours(duration: i64) -> i64 {
+    let quotient = duration / ONE
+    if duration == quotient * ONE { return quotient }
+    (quotient + (if duration > 0 { 1i64 } else { 0 })) * ONE / ONE
+}

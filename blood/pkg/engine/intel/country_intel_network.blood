@@ -1,0 +1,52 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct CountryIntelNetwork {}
+
+pub const CountryIntelNetwork.LOCAL_NETWORK: engine.memory.Field<CountryIntelNetwork, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const CountryIntelNetwork.STATIC_SOURCE_REFERENCE: engine.memory.Field<CountryIntelNetwork, engine.memory.Place> = engine.memory.Field { offset: 0xa8 }
+
+@derive(Eq)
+pub struct CountryIntelNetworkRow {
+    pub native_ordinal: u32
+    pub owner_country: u32
+    pub target_country: u32
+    pub state_id: i32
+    pub strength_raw: Option<i64>
+    pub subnetwork_selector: i32
+    pub local_strength_raw: i64
+    pub gain_raw: i64
+    pub gain_from_operatives_raw: i64
+    pub gain_from_adjacency_raw: i64
+    pub local_quiet: u8
+    pub gain_factor_raw: Option<i64>
+    pub strength_target_raw: Option<i64>
+    pub target_from_operatives_raw: Option<i64>
+    pub target_from_counterintelligence_raw: Option<i64>
+    pub subnetwork_quiet: u8
+}
+
+@derive(Copy, Eq)
+pub struct CountryIntelNetworkSummary {
+    pub native_pointer: u64
+    pub owner_country: u32
+    pub target_country: u32
+    pub ordinal: u32
+    pub covered_core_states: i32
+    pub covered_controlled_states: i32
+    pub covered_worth: i32
+    pub controlled_strength_sum: i64
+    pub core_strength_sum: i64
+    pub max_state_strength: i64
+}
+
+@derive(Eq)
+pub struct NetworkWalk { pub states: engine.memory.Outcome, pub summaries: engine.memory.Outcome }
+
+pub struct SummaryCache {}
+
+pub fn CountryIntelNetwork.walk(game_state: u64, mut output: Vec<CountryIntelNetworkRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryIntelNetwork.walk_with_cached_summaries(game_state: u64, mut states: Vec<CountryIntelNetworkRow>, mut summary_rows: Vec<CountryIntelNetworkSummary>, mut cache: SummaryCache, refresh: bool) -> NetworkWalk needs { engine.memory.Game } { sys.missing() }
+pub fn SummaryCache.new() -> SummaryCache { sys.missing() }
+pub fn SummaryCache.allocated_bytes(cache: SummaryCache) -> u64 { sys.missing() }
+pub fn SummaryCache.invalidate(mut cache: SummaryCache) { sys.missing() }

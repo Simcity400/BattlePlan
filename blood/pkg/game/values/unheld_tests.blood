@@ -1,0 +1,42 @@
+/// Joining the parts that threads gathered gives what one thread would have gathered.
+namespace game.values.unheld
+
+priv const HOURS: [Option<i32>; 4] = [.None, .Some(9), .Some(-3), .Some(40)]
+priv fn cause(at: u64) -> Option<Cause> {
+    match at % 8 {
+        0 => .Some(.CaptureMode)
+        1 => .Some(.OlderFormat)
+        2 => .Some(.FormatChanged)
+        3 => .Some(.Mod { name: "b" })
+        4 => .Some(.Mod { name: "a" })
+        5 => .Some(.GameBuild { version: "1.17" })
+        _ => .None
+    }
+}
+priv fn meet(mut unheld: Unheld, at: u64) { unheld.met("data ${at * 7 % 5}", if at % 11 == 0 { "" } else { "reason ${at % 3}" }, cause(at), HOURS[at / 3 % 4]) }
+
+test "parts joined in order equal one gathering" {
+    let whole = Unheld.new()
+    let first = Unheld.new()
+    let second = Unheld.new()
+    for at in 0u64..200 { meet(mut whole, at) }
+    for at in 0u64..90 { meet(mut first, at) }
+    for at in 90u64..200 { meet(mut second, at) }
+    first.join(second)
+    assert whole == first
+    assert whole.len() == 9
+    assert whole.groups()[0].cause == .Some(.CaptureMode)
+    assert whole.groups()[8].cause == .None && whole.groups()[8].reason == "reason 2"
+}
+
+test "of two hours the earlier one stays, and a known one replaces none" {
+    let unheld = Unheld.new()
+    assert unheld.is_empty()
+    unheld.met("ships", "why", .None, .None)
+    assert !unheld.is_empty()
+    unheld.met("ships", "why", .None, .Some(8))
+    unheld.met("ships", "why", .None, .Some(5))
+    unheld.met("ships", "why", .None, .Some(6))
+    unheld.met("air", "why", .None, .None)
+    assert unheld.groups() == [Group { cause: .None, reason: "why", data: [Datum { data: "air", first_hour: .None }, Datum { data: "ships", first_hour: .Some(5) }] }]
+}

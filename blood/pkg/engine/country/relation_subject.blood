@@ -1,0 +1,46 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct RelationSubject {}
+
+pub const RelationSubject.OVERLORD: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x10 }
+pub const RelationSubject.SUBJECT: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x14 }
+pub const RelationSubject.TYPE_ID: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x8 }
+
+@derive(Copy, Eq)
+pub struct RelationSubjectName { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct RelationSubjectNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+pub struct RelationSubjectReader { pub countries: CountryReader }
+
+@derive(Copy, Eq)
+pub struct RelationSubjectRow {
+    pub overlord: u32
+    pub subject: u32
+    pub start_hour: i32
+    pub end_hour: i32
+    pub cancel: u8
+    pub autonomy_ratio: i64
+    pub state: RelationSubjectName
+}
+
+pub fn RelationSubject.definition_name(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubject.unavailable(reason: str) -> RelationSubjectNameWalk { sys.missing() }
+pub fn RelationSubject.walk_owned(game_state: u64, mut output: Vec<RelationSubjectRow>, mut names: Vec<u8>, mut scratch: OwnedSnapshotScratch) -> RelationSubjectNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RelationSubjectReader.new(game_state: u64) -> RelationSubjectReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.from_arrays(game_state: u64, parts: [engine.memory.List; 2]) -> RelationSubjectReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.reserved(reader: RelationSubjectReader) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.arrays(reader: RelationSubjectReader) -> [engine.memory.List; 2] { sys.missing() }
+pub fn RelationSubjectReader.count(reader: RelationSubjectReader) -> u32 { sys.missing() }
+pub fn RelationSubjectReader.at(reader: RelationSubjectReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.resolve(reader: RelationSubjectReader, raw: u32) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.of_pointer(reader: RelationSubjectReader, pointer: u64) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.link(reader: RelationSubjectReader, raw: u32) -> Option<u32> fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.read_at(reader: RelationSubjectReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.read_physical_at(reader: RelationSubjectReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.field<T: engine.memory.Raw>(reader: RelationSubjectReader, pointer: u64, offset: u64) -> T fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.pointer(reader: RelationSubjectReader, pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.vtable(reader: RelationSubjectReader, pointer: u64, rva: exe.Rva, reason: str) fails { engine.memory.Refused } { sys.missing() }
+pub fn RelationSubjectReader.diplomacy(reader: RelationSubjectReader, country: engine.memory.Country) -> u64 fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,19 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct AdvisorTokens {}
+
+pub const AdvisorTokens.HEADER: u64 = 25
+
+@derive(Copy, Eq)
+pub struct AdvisorTokensRow { pub start: u64, pub len: u64 }
+
+pub trait TokenCarry {
+    fn plan(mut own: Self, manager: u64, header: [u8; 25]) -> Option<(u64, u64)>
+    fn carry(mut own: Self, mut rows: [AdvisorTokensRow], mut bytes: [u8])
+    fn read(mut own: Self, rows: [AdvisorTokensRow], bytes: [u8])
+}
+
+pub fn AdvisorTokens.count(game_state: u64) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn AdvisorTokens.walk(game_state: u64, mut output: Vec<AdvisorTokensRow>, mut bytes: Vec<u8>) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn AdvisorTokens.walk_carried<A: TokenCarry>(game_state: u64, mut output: Vec<AdvisorTokensRow>, mut bytes: Vec<u8>, mut carry: A) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }

@@ -1,0 +1,18 @@
+/// The list of fixed words stays searchable, and the numbers written elsewhere are its numbers.
+namespace game.values.fixed_tokens
+
+test "the numbers ascend and lead back to their word" {
+    for place in 0..FixedToken.COUNT {
+        let token = FixedToken.at(place)
+        if place > 0 { assert FixedToken.at(place - 1).id() < token.id() }
+        assert FixedToken.of_id(token.id()) == .Some(token)
+        assert FixedToken.of_id(token.id() + 1) == (if place + 1 < FixedToken.COUNT && FixedToken.at(place + 1).id() == token.id() + 1 { Option.Some(FixedToken.at(place + 1)) } else { .None })
+    }
+    assert FixedToken.of_id(0) == .None
+    assert FixedToken.of_id(0xffff_ffff) == .None
+}
+
+test "a wrong spelling is refused by the word's own name" {
+    FixedToken.GuaranteeRelation.verify("x") catch { game.Refused { why } => { assert why == FixedToken.GuaranteeRelation.mismatch(); return } }
+    assert false
+}

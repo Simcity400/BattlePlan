@@ -1,0 +1,33 @@
+/// The military industrial organisations of a country, as the recording keeps them.
+namespace game.values.industrial_organisations
+
+@derive(Copy, Eq)
+pub struct State {
+    pub research_bonus_raw: i64 = 0
+    pub task_capacity: i32 = 0
+    pub research_assign_cost_raw: i64 = 0
+    pub production_assign_cost_raw: i64 = 0
+    pub design_team_change_cost: i32 = 0
+    pub funds_gain_factor_raw: i64 = 0
+    pub size_cost_factor_raw: i64 = 0
+    pub funds_raw: i64 = 0
+    pub size: i32 = 0
+    pub points: i32 = 0
+    pub upgrades: u8 = 0
+    pub queue_index: i32 = 0
+    pub policy: u32 = 0
+    pub cooldown_hour: Option<i32> = .None
+    pub source_location: Option<[u32; 2]> = .None
+}
+@derive(Eq, Hash, Default)
+pub struct Policy { pub token: u32, pub cost: i32, pub days: i32, pub country: u32, pub name: Vec<u8>, pub cached_score_raw: i64 }
+@derive(Eq, Default)
+pub struct CountryPolicies { pub country: u32, pub policies: Vec<Policy>, pub cost_modifier_raw: Option<i64> }
+@derive(Copy, Eq, Default)
+pub struct Technology { pub country: u32, pub handle: u32, pub index: i32, pub token: u32 }
+@derive(Copy, Eq, Default)
+pub struct Task { pub technology: Option<Technology>, pub line: Option<u64> }
+@derive(Eq, Default)
+pub struct Variable { pub name: Vec<u8>, pub value_raw: i64 }
+@derive(Eq, Default)
+pub struct Variables { pub seed: Option<u32>, pub entries: Vec<Variable> }

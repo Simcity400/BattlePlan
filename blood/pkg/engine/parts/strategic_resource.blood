@@ -1,0 +1,15 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct StrategicResource {}
+
+pub const StrategicResource.ACTIVE: engine.memory.Field<StrategicResource, u8> = engine.memory.Field { offset: 0x10 }
+pub const StrategicResource.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xc1ff60 }
+pub const StrategicResource.FACTORY_COST: engine.memory.Field<StrategicResource, i64> = engine.memory.Field { offset: 0xe0 }
+pub const StrategicResource.INDEX: engine.memory.Field<StrategicResource, i32> = engine.memory.Field { offset: 0xd8 }
+pub const StrategicResource.MODIFIER_KEY: engine.memory.Field<StrategicResource, engine.memory.Place> = engine.memory.Field { offset: 0xfc }
+pub const StrategicResource.STATE_ADDITIVE_KEY: engine.memory.Field<StrategicResource, engine.memory.Place> = engine.memory.Field { offset: 0xf0 }
+pub const StrategicResource.STATE_FACTOR_KEY: engine.memory.Field<StrategicResource, engine.memory.Place> = engine.memory.Field { offset: 0xf4 }
+pub const StrategicResource.TEMPORARY_KEY: engine.memory.Field<StrategicResource, u32> = engine.memory.Field { offset: 0xf8 }
+pub const StrategicResource.TOKEN_ID: engine.memory.Field<StrategicResource, u32> = engine.memory.Field { offset: 0x8 }
+pub const StrategicResource.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ce150 }

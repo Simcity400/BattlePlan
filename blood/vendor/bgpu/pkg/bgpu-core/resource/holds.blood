@@ -335,3 +335,24 @@ fn State.ident(s: State, kind: ResourceKind, i: u32) -> ResourceIdent {
         _ => ResourceIdent { kind, label: "" },
     }
 }
+
+fn Table.with_users<T>(t: Table<T>) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.slots.len() { if t.slots[i].users > 0 { n += 1 } }
+    n
+}
+
+/// How many resources of each kind were made and not dropped, for those kinds that have any.
+pub fn Device.undropped(d: Device) -> Vec<(ResourceKind, u64)> {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<(ResourceKind, u64)> {
+        let s = l.state.slot[0]
+        let all: [(ResourceKind, u64); 12] = [
+            (.Buffer, s.buffers.with_users()), (.Texture, s.textures.with_users()), (.TextureView, s.views.with_users()), (.Sampler, s.samplers.with_users()),
+            (.QuerySet, s.query_sets.with_users()), (.ShaderModule, s.shaders.with_users()), (.BindGroupLayout, s.layouts.with_users()), (.PipelineLayout, s.pipeline_layouts.with_users()),
+            (.BindGroup, s.groups.with_users()), (.ComputePipeline, s.compute_pipelines.with_users()), (.RenderPipeline, s.render_pipelines.with_users()), (.CommandBuffer, s.command_buffers.with_users()),
+        ]
+        let out: Vec<(ResourceKind, u64)> = []
+        for i in 0..all.len() { if all[i].1 > 0 { out.push(all[i]) } }
+        out
+    })
+}

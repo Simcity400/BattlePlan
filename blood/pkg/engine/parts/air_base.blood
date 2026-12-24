@@ -1,0 +1,21 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AirBase {}
+
+pub const AirBase.CAPACITY: engine.memory.Field<AirBase, i32> = engine.memory.Field { offset: 0x78 }
+pub const AirBase.COUNTRY_CONTAINERS: engine.memory.Field<AirBase, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+pub const AirBase.COUNTRY_CONTAINERS_COUNT: engine.memory.Field<AirBase, i32> = engine.memory.Field { offset: 0x3c }
+pub const AirBase.CREATE_COUNTRY_CONTAINER_RVA: exe.Rva = exe.Rva { at: 0xca8ca0 }
+pub const AirBase.ERASE_POOL_RVA: exe.Rva = exe.Rva { at: 0xcc0700 }
+pub const AirBase.HANDLE: engine.memory.Field<AirBase, u64> = engine.memory.Field { offset: 0x8 }
+pub const AirBase.HOST_REFERENCE: engine.memory.Field<AirBase, u64> = engine.memory.Field { offset: 0x60 }
+pub const AirBase.INCOMING_WINGS: engine.memory.Field<AirBase, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const AirBase.KIND: engine.memory.Field<AirBase, i32> = engine.memory.Field { offset: 0x7c }
+pub const AirBase.PROVINCE: engine.memory.Field<AirBase, u64> = engine.memory.Field { offset: 0x70 }
+pub const AirBase.REGISTERED_CONTAINERS: engine.memory.Field<AirBase, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+pub const AirBase.REGISTER_POOL_RVA: exe.Rva = exe.Rva { at: 0xca9250 }
+pub const AirBase.SIZE: u64 = 0x90
+pub const AirBase.STATE: engine.memory.Field<AirBase, u64> = engine.memory.Field { offset: 0x68 }
+pub const AirBase.TYPE: u32 = 65
+pub const AirBase.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d50a0 }

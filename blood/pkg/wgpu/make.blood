@@ -2,6 +2,14 @@
 /// itself, however many tasks make things side by side.
 namespace wgpu
 
+/// Refuses words that name nothing.
+priv fn known(named: bool, what: str) fails { CardFault } { if !named { fail CardFault { why: "$what names nothing" } } }
+
+/// WebGPU draws nothing in this format. wgpu 31 takes it where the card can; the Rust app's wgpu 30 ends over it.
+priv fn drawable(format: TextureFormat) fails { CardFault } {
+    if format == .Rgb9E5Ufloat { fail CardFault { why: "Nothing can be drawn in the format Rgb9E5Ufloat" } }
+}
+
 pub struct BufferAsk {
     pub label: str = ""
     pub size: u64
@@ -9,6 +17,7 @@ pub struct BufferAsk {
 }
 
 priv fn opened_buffer(card: Card, ask: BufferAsk, mapped: bool) -> Buffer needs { Gpu } fails { CardFault } {
+    known(ask.usage & ~BufferUsage.KNOWN == 0, "The usage of buffer '${ask.label}'")?
     let id = card.device.create_buffer(bgpu_types.BufferDescriptor { label: ask.label.clone(), size: ask.size, usage: ask.usage, mapped_at_creation: mapped })
     let buffer = Buffer { id, card: card.number }
     errdefer buffer.release()
@@ -44,6 +53,8 @@ pub struct TextureAsk {
 }
 
 pub fn Card.new_texture(card: Card, ask: TextureAsk) -> Texture needs { Gpu } fails { CardFault } {
+    known(ask.usage & ~TextureUsage.KNOWN == 0, "The usage of texture '${ask.label}'")?
+    if ask.usage & TextureUsage.RENDER_ATTACHMENT != 0 { drawable(ask.format)? }
     let view_formats: Vec<bgpu_types.TextureFormat> = []
     for format in ask.view_formats { view_formats.push(format.raw()?) }
     let id = card.device.create_texture(bgpu_types.TextureDescriptor {
@@ -65,10 +76,15 @@ pub struct ViewAsk {
     pub base_layer: u32 = 0
     pub layers: u32 = 1
     pub aspect: TextureAspect = .All
+    /// What the view is for, where that is less than what its texture is for. A view in an sRGB format has to leave out
+    /// storage, for which no card takes it. 0 for all the texture is for.
+    pub usage: u64 = 0
 }
 
 pub fn Card.new_view(card: Card, texture: Texture, ask: ViewAsk) -> TextureView needs { Gpu } fails { CardFault } {
+    known(ask.usage & ~TextureUsage.KNOWN == 0, "The usage of a view")?
     let id = card.device.create_view(texture.id, bgpu_types.TextureViewDescriptor {
+        usage: if ask.usage == 0 { .None } else { .Some(ask.usage.to_u32()) }
         format: .Some(ask.format.raw()?), dimension: .Some(ask.dimension.raw()?), aspect: ask.aspect.raw()
         base_mip_level: ask.base_mip, mip_level_count: .Some(ask.mips), base_array_layer: ask.base_layer, array_layer_count: .Some(ask.layers)
     })
@@ -159,8 +175,8 @@ pub enum Reads {
     /// `moves` takes an offset with each `set_group`.
     Uniform { size: u64, moves: bool }
     Storage { size: u64, moves: bool }
-    /// A buffer the shader also writes. It never moves; a group for each place does the same.
-    Written { size: u64 }
+    /// A buffer the shader also writes.
+    Written { size: u64, moves: bool }
     Texture { sample: TextureSampleType, dimension: TextureViewDimension, multisampled: bool }
     StorageTexture { access: StorageTextureAccess, format: TextureFormat, dimension: TextureViewDimension }
     Sampler(SamplerBindingType)
@@ -178,11 +194,20 @@ priv fn buffer_type(ty: bgpu_types.BufferBindingType, moves: bool, size: u64) ->
     .Buffer { ty, has_dynamic_offset: moves, min_binding_size: if size == 0 { .None } else { .Some(size) } }
 }
 
+priv fn Slot.is_known(slot: Slot) -> bool {
+    slot.visibility & ~ShaderStage.KNOWN == 0 && match slot.reads {
+        .Uniform { size, .. } | .Storage { size, .. } | .Written { size, .. } => size != WHOLE_SIZE
+        .Texture { sample, dimension, .. } => sample != .BindingNotUsed && sample != .Undefined && dimension != .Undefined
+        .StorageTexture { access, format, dimension } => access != .BindingNotUsed && access != .Undefined && format != .Undefined && dimension != .Undefined
+        .Sampler(kind) => kind != .BindingNotUsed && kind != .Undefined
+    }
+}
+
 priv fn Slot.raw(slot: Slot) -> bgpu_types.BindGroupLayoutEntry fails { CardFault } {
     let ty: bgpu_types.BindingType = match slot.reads {
         .Uniform { size, moves } => buffer_type(.Uniform, moves, size)
         .Storage { size, moves } => buffer_type(.Storage { read_only: true }, moves, size)
-        .Written { size } => buffer_type(.Storage { read_only: false }, false, size)
+        .Written { size, moves } => buffer_type(.Storage { read_only: false }, moves, size)
         .Texture { sample, dimension, multisampled } => .Texture { sample_type: sample.raw()?, view_dimension: dimension.raw()?, multisampled }
         .StorageTexture { access, format, dimension } => .StorageTexture { access: access.raw()?, format: format.raw()?, view_dimension: dimension.raw()? }
         .Sampler(kind) => .Sampler(kind.raw()?)
@@ -214,7 +239,10 @@ priv fn group_of(device: bgpu_core.Device, layout: bgpu_core.BindGroupLayoutId, 
 
 pub fn Card.new_group_layout(card: Card, slots: [Slot]) -> BindGroupLayout needs { Gpu } fails { CardFault } {
     let entries: Vec<bgpu_types.BindGroupLayoutEntry> = []
-    for slot in slots { entries.push(slot.raw()?) }
+    for slot in slots {
+        known(slot.is_known(), "A word of binding ${slot.binding}")?
+        entries.push(slot.raw()?)
+    }
     let id = group_layout_of(card.device, entries)
     let layout = BindGroupLayout { id, card: card.number }
     errdefer layout.release()
@@ -360,6 +388,16 @@ priv fn DepthStencil.raw(depth: DepthStencil) -> bgpu_types.DepthStencilState fa
     }
 }
 
+priv fn RenderAsk.is_known(ask: RenderAsk) -> bool {
+    if ask.depth is .Some(depth) && depth.format == .Undefined { return false }
+    for stream in ask.streams {
+        if stream.step == .Undefined { return false }
+        for attribute in stream.attributes { if attribute.format == .Undefined { return false } }
+    }
+    for target in ask.targets { if target.format == .Undefined || target.mask > WRITE_ALL { return false } }
+    true
+}
+
 /// The parts of a pipeline that can be refused before bgpu sees them.
 priv struct RawParts {
     attributes: Vec<Vec<bgpu_types.VertexAttribute>> = []
@@ -381,13 +419,13 @@ priv fn RenderAsk.parts(ask: RenderAsk) -> RawParts fails { CardFault } {
     parts
 }
 
-priv fn pipeline_of(device: bgpu_core.Device, ask: RenderAsk, parts: RawParts, none: [bnaga.PipelineConstant]) -> bgpu_core.RenderPipelineId needs { Gpu } {
+priv fn pipeline_of(device: bgpu_core.Device, cache: Option<bgpu_core.PipelineCacheId>, ask: RenderAsk, parts: RawParts, none: [bnaga.PipelineConstant]) -> bgpu_core.RenderPipelineId needs { Gpu } {
     let buffers: Vec<Option<bgpu_core.VertexBufferLayout>> = []
     for i in 0..ask.streams.len() { buffers.push(.Some(bgpu_core.VertexBufferLayout { array_stride: ask.streams[i].stride, step_mode: parts.steps[i], attributes: parts.attributes[i].view_of() })) }
     let fragment: Option<bgpu_core.FragmentState> = .None
     if ask.fragment is .Some(stage) { fragment = .Some(bgpu_core.FragmentState { stage: stage.raw(none), targets: parts.targets }) }
     device.create_render_pipeline(bgpu_core.RenderPipelineDescriptor {
-        label: ask.label, layout: .Some(ask.layout.id)
+        label: ask.label, layout: .Some(ask.layout.id), cache
         vertex: .Vertex(bgpu_core.VertexState { stage: ask.vertex.raw(none), buffers })
         primitive: bgpu_types.PrimitiveState {
             topology: ask.topology.raw(), strip_index_format: ask.strip_index.raw(), front_face: ask.front_face.raw(), cull_mode: ask.cull.raw(), unclipped_depth: ask.unclipped_depth
@@ -398,8 +436,10 @@ priv fn pipeline_of(device: bgpu_core.Device, ask: RenderAsk, parts: RawParts, n
 }
 
 pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline needs { Gpu } fails { CardFault } {
+    known(ask.is_known(), "A word of pipeline '${ask.label}'")?
+    for target in ask.targets { drawable(target.format)? }
     let parts = ask.parts()?
-    let pipeline = RenderPipeline { id: pipeline_of(card.device, ask, parts, []), card: card.number }
+    let pipeline = RenderPipeline { id: pipeline_of(card.device, card.store, ask, parts, []), card: card.number }
     errdefer pipeline.release()
     card.check()?
     pipeline
@@ -407,9 +447,22 @@ pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline ne
 
 pub fn Card.new_compute_pipeline(card: Card, label: str, layout: PipelineLayout, stage: Stage) -> ComputePipeline needs { Gpu } fails { CardFault } {
     let none: [bnaga.PipelineConstant; 0] = []
-    let id = card.device.create_compute_pipeline(bgpu_core.ComputePipelineDescriptor { label, layout: .Some(layout.id), stage: stage.raw(none) })
+    let id = card.device.create_compute_pipeline(bgpu_core.ComputePipelineDescriptor { label, layout: .Some(layout.id), stage: stage.raw(none), cache: card.store })
     let pipeline = ComputePipeline { id, card: card.number }
     errdefer pipeline.release()
     card.check()?
     pipeline
+}
+
+/// Room for `count` answers of the card: samples counted by `RenderPass.begin_count`, or times taken by `Encoder.time`.
+pub fn Card.new_queries(card: Card, kind: QueryType, count: u32) -> QuerySet needs { Gpu } fails { CardFault } {
+    let ty: bgpu_types.QueryType = match kind {
+        .Undefined => fail CardFault { why: "The kind of a query set names nothing" }
+        .Occlusion => .Occlusion
+        .Timestamp => .Timestamp
+    }
+    let set = QuerySet { id: card.device.create_query_set(bgpu_types.QuerySetDescriptor { ty, count }), card: card.number }
+    errdefer set.release()
+    card.check()?
+    set
 }

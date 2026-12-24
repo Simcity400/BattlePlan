@@ -1,0 +1,29 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ScriptEventSites {}
+
+pub fn ScriptEventSites.activate_targeted() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSites.delayed_entries() -> [ScriptEventSitesSite; 3] { sys.missing() }
+pub fn ScriptEventSites.delayed_pass() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSites.delayed_taps() -> [ScriptEventSitesSite; 2] { sys.missing() }
+pub const ScriptEventSites.DISPATCH_ACTOR_HOME: engine.memory.Field<ScriptEventSites, u64> = engine.memory.Field { offset: 0x1a0 }
+pub const ScriptEventSites.DISPATCH_SCOPE_HOME: engine.memory.Field<ScriptEventSites, u64> = engine.memory.Field { offset: 0x1b0 }
+pub fn ScriptEventSites.insert_fired() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSites.lifecycle_entries() -> [ScriptEventSitesSite; 4] { sys.missing() }
+pub fn ScriptEventSites.lifecycle_taps() -> [ScriptEventSitesSite; 16] { sys.missing() }
+pub fn ScriptEventSites.mission_reactivated() -> ScriptEventSitesSite { sys.missing() }
+pub const ScriptEventSites.OPTION_COMMAND_ACTOR: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x34 }
+pub const ScriptEventSites.OPTION_COMMAND_INSTANCE: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const ScriptEventSites.OPTION_COMMAND_SCOPE: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const ScriptEventSites.OPTION_COMMAND_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b6ce0 }
+pub fn ScriptEventSites.register() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSites.registry_entries() -> [ScriptEventSitesSite; 4] { sys.missing() }
+pub fn ScriptEventSites.remove_pending() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSites.retire_pending() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSites.taps() -> [ScriptEventSitesSite; 9] { sys.missing() }
+
+pub struct ScriptEventSitesSite { pub name: str, pub rva: exe.Rva }
+
+pub fn ScriptEventSitesSite.failure(move site: ScriptEventSitesSite) -> str { sys.missing() }
+pub fn ScriptEventSitesSite.label(move site: ScriptEventSitesSite) -> str { sys.missing() }

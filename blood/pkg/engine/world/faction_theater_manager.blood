@@ -1,0 +1,51 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct FactionTheaterManager {}
+
+@derive(Eq)
+pub struct FactionTheaterManagerRow {
+    pub faction: u64
+    pub ordinal: u32
+    pub icon_start: u64
+    pub icon_len: u64
+    pub name_start: u64
+    pub name_len: u64
+    pub owner: u32
+    pub commander: u64
+    pub countries_start: u64
+    pub countries_len: u64
+    pub regions_start: u64
+    pub regions_len: u64
+    pub country_count: u32
+    pub hidden_start: u64
+    pub hidden_len: u64
+}
+
+pub struct FactionTheaterManagerStorage {
+    pub rows: Vec<FactionTheaterManagerRow>
+    pub icons: Vec<u8>
+    pub names: Vec<u8>
+    pub countries: Vec<u32>
+    pub regions: Vec<u32>
+    pub hidden: Vec<u32>
+}
+
+@derive(Eq)
+pub struct FactionTheaterManagerWalk {
+    pub outcome: engine.memory.Outcome
+    pub icons_len: u64
+    pub names_len: u64
+    pub countries_len: u64
+    pub regions_len: u64
+    pub hidden_len: u64
+    pub required_rows: u64
+    pub required_icons: u64
+    pub required_names: u64
+    pub required_countries: u64
+    pub required_regions: u64
+    pub required_hidden: u64
+}
+
+pub fn FactionTheaterManager.count(game_state: u64) -> FactionTheaterManagerWalk needs { engine.memory.Game } { sys.missing() }
+pub fn FactionTheaterManager.walk(game_state: u64, mut storage: FactionTheaterManagerStorage) -> FactionTheaterManagerWalk needs { engine.memory.Game } { sys.missing() }

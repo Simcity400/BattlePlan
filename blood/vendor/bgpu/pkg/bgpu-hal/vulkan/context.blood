@@ -13,6 +13,7 @@ struct Context {
     buffer_device_address: bgpu_vk.KhrBufferDeviceAddressDevice = bgpu_vk.KhrBufferDeviceAddressDevice {}
     ray_tracing_pipeline: bgpu_vk.KhrRayTracingPipelineDevice = bgpu_vk.KhrRayTracingPipelineDevice {}
     mesh_shader: bgpu_vk.ExtMeshShaderDevice = bgpu_vk.ExtMeshShaderDevice {}
+    low_latency: bgpu_vk.NvLowLatency2Device = bgpu_vk.NvLowLatency2Device {}
     private_caps: PrivateCapabilities = PrivateCapabilities {}
     workarounds: Workarounds = Workarounds {}
     features: bgpu_types.Features = bgpu_types.Features {}

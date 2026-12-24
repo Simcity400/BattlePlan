@@ -27,6 +27,9 @@ fn Adapter.open_device(a: Adapter, features: bgpu_types.Features, limits: bgpu_t
     let extensions = a.required_device_extensions(features)
     let f = a.requested_features(extensions, features)
     add_missing(mut extensions, more.extensions)
+    // For [[Surface.keep_awake]]. Who never asks for it pays for two names.
+    let switch: Vec<str> = [bgpu_vk.NV_LOW_LATENCY2_NAME, bgpu_vk.KHR_PRESENT_ID_NAME]
+    if a.properties.supports(switch[0]) && a.properties.supports(switch[1]) { add_missing(mut extensions, switch) }
     let priorities: [f32; 1] = [1.0]
     let queues = bgpu_vk.DeviceQueueCreateInfo { queue_family_index: queue_family, queue_count: 1, p_queue_priorities: bgpu_vk.At.f32_slice(priorities) }
     let names = bgpu_vk.CStrings.new()
@@ -118,6 +121,7 @@ priv fn Adapter.context(a: Adapter, move raw: bgpu_vk.Device, extensions: Vec<st
         c.buffer_device_address = bgpu_vk.KhrBufferDeviceAddressDevice.load_partial(i, handle)
     }
     if extensions.contains(bgpu_vk.KHR_RAY_TRACING_PIPELINE_NAME) { c.ray_tracing_pipeline = bgpu_vk.KhrRayTracingPipelineDevice.load_partial(i, handle) }
+    if extensions.contains(bgpu_vk.NV_LOW_LATENCY2_NAME) { c.low_latency = bgpu_vk.NvLowLatency2Device.load_partial(i, handle) }
     if extensions.contains(bgpu_vk.EXT_MESH_SHADER_NAME) { c.mesh_shader = bgpu_vk.ExtMeshShaderDevice.load_partial(i, handle) }
     c
 }

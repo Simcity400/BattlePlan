@@ -1,0 +1,4 @@
+namespace engine.world
+
+@derive(Copy, Eq)
+pub struct CountrySupplySystemTrainEntryRow { pub variant: u64, pub count: i32 }

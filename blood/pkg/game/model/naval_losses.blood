@@ -1,0 +1,67 @@
+/// Ships and convoys lost in a month, and what of it could not be counted.
+namespace game.model.naval_losses
+
+pub const SHIPS: u8 = 0
+pub const CONVOYS: u8 = 1
+priv const HOURS_PER_YEAR: i64 = 8_760
+
+/// Hours since the epoch: which year, and which day of it from 0.
+priv fn day_of_year(hour: i32) -> (i64, i64) {
+    let elapsed = hour.to_i64() - game.time.HOUR_EPOCH.to_i64()
+    (game.number.div_euclid(elapsed, HOURS_PER_YEAR), game.number.rem_euclid(elapsed, HOURS_PER_YEAR) / 24)
+}
+/// The month from 0, and the days of the year before it.
+priv fn month_of_day(day: i64) -> (u64, i64) {
+    let (month, before): (u64, i64) = (0, 0)
+    while month < 11 && day >= before + game.time.MONTH_LENGTHS[month].to_i64() {
+        before += game.time.MONTH_LENGTHS[month].to_i64()
+        month += 1
+    }
+    (month, before)
+}
+
+/// The first hour of the month. Wraps where a year before the first `i32` hour would be needed.
+pub fn month_start(hour: i32) -> i32 {
+    let (year, day) = day_of_year(hour)
+    (game.time.HOUR_EPOCH.to_i64() + year * HOURS_PER_YEAR + month_of_day(day).1 * 24).to_i32()
+}
+/// The month from 0.
+pub fn month_index(start: i32) -> u64 { month_of_day(day_of_year(start).1).0 }
+
+pub fn counting_from(known: bool, counted_from: Option<i32>, hour: i32) -> Option<i32> { if known && counted_from is .Some(from) && from <= hour { .Some(from) } else { .None } }
+/// The hour whose count the month starts from.
+pub fn month_opening(baseline: i32, hour: i32) -> i32 { std.num.max(month_start(hour).wrapping_sub(1), baseline) }
+pub fn month_delta(now: i64, opening: Option<i64>, base: i32, hour: i32) -> Option<i64> {
+    if base >= hour { return .Some(0) }
+    (try now.checked_sub(opening?)).ok()
+}
+
+/// `1936.1.1`.
+pub fn dotted_date(hour: i32) -> str {
+    let (year, day) = day_of_year(hour)
+    let (month, before) = month_of_day(day)
+    "$year.${month + 1}.${day - before + 1}"
+}
+
+priv fn retention_note(kind: u8, from: i64) -> str {
+    let what = if kind == SHIPS { "ship sinkings" } else { "convoy losses" }
+    let date = if game.number.fit_i32(from) is .Some(hour) { dotted_date(hour) } else { "an unknown date" }
+    "Some $what may be missing from $date: hours went unread long enough for the game to forget sinkings, or its retention is not known."
+}
+priv fn combine_partial_notes(retention: Option<str>, kind: u8, uncounted: i64) -> Option<str> {
+    if uncounted <= 0 { return retention.clone() }
+    let what = if kind == SHIPS { if uncounted == 1 { "ship sinking" } else { "ship sinkings" } } else if uncounted == 1 { "convoy loss" } else { "convoy losses" }
+    let refused = "$uncounted $what could not be counted: the game listed an hour or a flag out of range."
+    if retention is .Some(reason) { .Some("$reason $refused") } else { .Some(refused) }
+}
+
+/// Why a count since the start may be too low, or nothing.
+pub fn partial_note(kind: u8, retention_from: Option<i32>, uncounted: i64) -> Option<str> {
+    let retention: Option<str> = if retention_from is .Some(from) { .Some(retention_note(kind, from.to_i64())) } else { .None }
+    combine_partial_notes(retention, kind, uncounted)
+}
+/// The same for one month. What was lost before the month began does not count against it.
+pub fn month_partial_note(kind: u8, lost_from: Option<i64>, base: i32, continuous_known: bool, uncounted_now: i64, uncounted_before: i64) -> Option<str> {
+    let retention: Option<str> = if lost_from is .Some(from) && !(from <= base.to_i64() && continuous_known) { .Some(retention_note(kind, from)) } else { .None }
+    combine_partial_notes(retention, kind, std.num.max(uncounted_now.saturating_sub(uncounted_before), 0))
+}

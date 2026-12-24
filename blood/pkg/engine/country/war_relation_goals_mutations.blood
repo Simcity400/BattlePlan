@@ -1,0 +1,13 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct WarRelationGoalsMutations {}
+
+pub fn WarRelationGoalsMutations.sites() -> [WarRelationGoalsMutationsSite; 16] { sys.missing() }
+
+@derive(Copy)
+pub enum WarRelationGoalsMutationsReceiver { Diplomacy, ConsumedGoal, Goal, Politics, ActivityInsert, ActivityPrune, Activity }
+
+pub struct WarRelationGoalsMutationsSite { pub name: str, pub rva: exe.Rva, pub receiver: WarRelationGoalsMutationsReceiver }
+
+pub fn WarRelationGoalsMutationsReceiver.part(receiver: WarRelationGoalsMutationsReceiver) -> u64 { sys.missing() }

@@ -1,0 +1,68 @@
+/// Groups that grow by joining, where no group may hold two that fight each other.
+namespace game.air
+
+priv struct Coalitions { parents: Vec<u64>, sizes: Vec<u64>, opponents: Vec<Set<u64>> }
+
+/// `opponents` holds for each one those it fights, itself never among them.
+priv fn coalitions_of(move opponents: Vec<Set<u64>>) -> Coalitions {
+    let count = opponents.len()
+    Coalitions { parents: [at for at in 0..count], sizes: Vec.filled(count, 1), opponents }
+}
+
+priv fn root_of(mut groups: Coalitions, index: u64) -> u64 {
+    let root = index
+    while groups.parents[root] != root { root = groups.parents[root] }
+    let at = index
+    while groups.parents[at] != root {
+        let next = groups.parents[at]
+        groups.parents[at] = root
+        at = next
+    }
+    root
+}
+
+/// Joins two groups that do not fight each other. The larger one keeps its root, on a tie the first.
+priv fn join_groups(mut groups: Coalitions, a: u64, b: u64) {
+    let first = root_of(mut groups, a)
+    let second = root_of(mut groups, b)
+    if first == second { return }
+    if groups.sizes[first] < groups.sizes[second] {
+        let other = first
+        first = second
+        second = other
+    }
+    assert !groups.opponents[first].contains(second)
+    groups.parents[second] = first
+    groups.sizes[first] += groups.sizes[second]
+    let theirs = std.mem.replace(mut groups.opponents[second], Set.new<u64>())
+    for opponent in theirs.items_view() {
+        let _ = groups.opponents[opponent].remove(second)
+        let _ = groups.opponents[opponent].insert(first)
+        let _ = groups.opponents[first].insert(opponent)
+    }
+}
+
+/// Those who fight the same enemy stand together, except where they fight each other: then each goes to the first
+/// group that has none of its enemies.
+priv fn join_all(mut groups: Coalitions, allies: [u64]) {
+    let roots: Vec<u64> = []
+    for ally in allies {
+        let root = root_of(mut groups, ally)
+        let place: Option<u64> = .None
+        for at in 0..roots.len() { if roots[at] == root { place = .Some(at) } }
+        if place is .None {
+            for at in 0..roots.len() {
+                if !groups.opponents[root].contains(roots[at]) {
+                    place = .Some(at)
+                    break
+                }
+            }
+        }
+        if place is .Some(at) {
+            join_groups(mut groups, root, roots[at])
+            roots[at] = root_of(mut groups, root)
+        } else {
+            roots.push(root)
+        }
+    }
+}

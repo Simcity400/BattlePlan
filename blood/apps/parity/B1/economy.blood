@@ -1,0 +1,136 @@
+/// The twins of `production`, `economy` and `damaged` in reference_model.rs.
+namespace parity.b1
+
+priv fn amount_text(amount: game.model.production_detail.Amount) -> str {
+    match amount {
+        .Known(value) => "$value"
+        .Unknown(why) => why.reason_text()
+    }
+}
+priv fn rocket(mut r: Draws) -> game.model.production_detail.RocketRow {
+    let units = r.long()
+    let units_exact = !r.one_in(4)
+    game.model.production_detail.RocketRow { units, units_exact, spent: r.long() }
+}
+priv fn design_rows(rows: Result<Vec<game.model.production_detail.DesignRow>, game.Refused>) -> str {
+    match rows {
+        .Ok(own) => p([((row.purpose, row.units), (row.inexact_rows, row.spent), row.spent_reason) for row in own])
+        .Err(why) => "!${p(why)}"
+    }
+}
+priv fn rocket_row(row: Result<game.model.production_detail.RocketRow, game.Refused>) -> str {
+    match row {
+        .Ok(own) => p((own.units, own.units_exact, own.spent))
+        .Err(why) => "!${p(why)}"
+    }
+}
+priv fn unknown_text(unknown: Option<game.model.production_detail.ProducedUnknown>) -> Option<str> { if unknown is .Some(why) { .Some(why.reason_text()) } else { .None } }
+
+/// One letter taken out, doubled or changed.
+priv fn damaged(mut r: Draws, text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    if bytes.is_empty() { return ":" }
+    let at = r.below(bytes.len())
+    match r.below(3) {
+        0 => { let _ = bytes.try_remove(at) }
+        1 => {
+            let own = bytes[at]
+            let _ = try bytes.insert(at, own)
+        }
+        _ => bytes[at] = ":;|,-+0%x@.".byte(r.below(11))
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn production(mut r: Draws, mut o: str) {
+    let a = rocket(mut r)
+    let b = rocket(mut r)
+    for count in [game.model.production_detail.ProducedCount.Units, game.model.production_detail.ProducedCount.Ic] {
+        o.push("produced ${p(amount_text(a.amount(count)))} ${p(amount_text(a.amount(count).plus(b.amount(count))))} ${p(amount_text(a.amount(count).minus(b.amount(count))))}\n")
+    }
+    let most = (try game.number.Wide.parse("170141183460469231731687303715884105727")).ok() ?? game.number.Wide.ZERO
+    let least = game.number.Wide.ZERO.wrapping_sub(most).wrapping_sub(game.number.Wide.from_i64(1))
+    let far: game.model.production_detail.Amount = .Known(most.wrapping_sub(game.number.Wide.from_u64(r.below(3))))
+    let near: game.model.production_detail.Amount = .Known(least)
+    o.push("produced far ${p(amount_text(far.plus(a.amount(.Ic))))} ${p(amount_text(near.minus(b.amount(.Ic))))}\n")
+    let units_unknown_from = r.maybe({ mut r => r.below(9).to_i32() })
+    let spending_unknown_from = r.maybe({ mut r => r.below(9).to_i32() })
+    let coverage = game.model.production_detail.ProductionCoverage { observation: .None, units_unknown_from, spending_unknown_from, reason: r.below(9).to_u8() }
+    o.push("coverage ${p(unknown_text(coverage.unknown(.Units, 4)))} ${p(unknown_text(coverage.unknown(.Ic, 4)))}\n")
+    let rows = r.many(4, { mut r =>
+        let purpose = r.below(9).to_u8()
+        let units = r.long()
+        let inexact_rows = r.long()
+        let spent = r.maybe({ mut r => r.long() })
+        game.model.production_detail.DesignRow { purpose, units, inexact_rows, spent, spent_reason: r.below(9).to_u8() }
+    })
+    let text = game.model.production_detail.encode_design_rows(rows)
+    o.push("design rows ${p(text)} ${design_rows(try game.model.production_detail.decode_design_rows(text))}\n")
+    let broken = damaged(mut r, text)
+    o.push("design rows damaged ${p(broken)} ${design_rows(try game.model.production_detail.decode_design_rows(broken))}\n")
+    let written = game.model.production_detail.encode_rocket_row(a)
+    o.push("rocket ${p(written)} ${rocket_row(try game.model.production_detail.decode_rocket_row(written))}\n")
+    let torn = damaged(mut r, written)
+    o.push("rocket damaged ${p(torn)} ${rocket_row(try game.model.production_detail.decode_rocket_row(torn))}\n")
+}
+
+priv fn some(mut r: Draws, calm: bool) -> i64 { if calm { r.below(400_000).to_i64() - 100_000 } else { r.long() } }
+priv const YEARS: [i32; 5] = [1936, 1940, 2000, -5, std.i32.MAX]
+
+priv fn economy(mut r: Draws, mut o: str) {
+    let year = YEARS[r.below(5)]
+    let calm = r.one_in(2)
+    let hour = r.hour()
+    let factor = some(mut r, calm)
+    let least = some(mut r, calm)
+    let bonus = some(mut r, calm)
+    let reduction = some(mut r, calm)
+    let rate: Option<((game.number.Wide, game.number.Wide), i64, bool)> = .None
+    if game.model.research.rate_at_hour(year, factor, least, bonus, reduction, hour) is .Some(own) { rate = .Some(((own.rate_raw, own.penalty_raw), own.ahead_days, own.floored)) }
+    o.push("rate $year $hour ${p(rate)}\n")
+    let produced = some(mut r, calm)
+    let adjustment = some(mut r, calm)
+    let imported = some(mut r, calm)
+    let used = some(mut r, calm)
+    let special_total = some(mut r, calm)
+    let production_demand = some(mut r, calm)
+    let row = game.model.resources.ResourceRow { produced, adjustment, imported, used, special_total, production_demand, to_export: some(mut r, calm) }
+    let total = r.below(3).to_i64() - 1
+    let screen = game.model.resources.screen(row, game.number.Wide.from_i64(total))
+    o.push("screen $total ${all([screen.produced, screen.imported, screen.exported, screen.special_projects, screen.production, screen.net])} ${screen.inflow()} ${screen.outflow()}\n")
+    let a = r.long()
+    let b = r.long()
+    o.push("whole $a ${game.model.resources.whole(a)} ${game.model.resources.whole_wide(game.number.Wide.from_i64(a).wrapping_mul(game.number.Wide.from_i64(b)))}\n")
+    let order = game.model.resources.balance_order(r.maybe({ mut r => r.amount() }), 4)
+    o.push("balance ${p((order.group, order.amount, order.position))}\n")
+
+    let seen: Set<(u32, u32, game.model.special_projects.HistoryEntry)> = Set.new()
+    for _ in 0..3 {
+        let entries: Vec<game.model.special_projects.HistoryEntry> = []
+        for ordinal in 0..r.below(4) {
+            let marker: u32 = if r.one_in(3) { 1 } else { 9 }
+            let option = if r.one_in(5) { 1 } else { marker }
+            entries.push(game.model.special_projects.HistoryEntry { ordinal: ordinal.to_u32(), reward: marker, option, date: r.below(20).to_i32() })
+        }
+        let owner = r.below(2).to_u32()
+        let completed: Option<(u32, i32)> = r.maybe({ mut r => (7u32, r.below(20).to_i32()) })
+        let done = game.model.special_projects.collect_completions(mut seen, 5, game.model.special_projects.ProjectHistory { owner, local: 3, history_stamp: 15, entries, completed }, 9)
+        o.push("projects ${p([((one.date, one.owner), (one.local, one.ordinal), one.definition) for one in done])}\n")
+    }
+    let offset: u32 = if r.one_in(2) { game.model.special_projects.PHASE_COMPLETED } else { 1 }
+    let finished = game.model.special_projects.is_project_completed(offset, r.below(2).to_u8())
+    o.push("project ${p(finished)} ${p(game.model.special_projects.read_is_current(r.below(40).to_i32(), 30))}\n")
+
+    let begun: Set<(u32, u32, i32)> = Set.new()
+    for now in [10i32, 20] {
+        let relations = r.many(6, { mut r =>
+            let overlord = r.below(3).to_u32()
+            let subject = r.below(4).to_u32()
+            let start_hour = r.below(20).to_i32()
+            let end_hour = r.below(30).to_i32()
+            game.model.subjects.SubjectRelation { overlord, subject, start_hour, end_hour, cancel: if r.one_in(6) { 1 } else { 0 } }
+        })
+        let starts = game.model.subjects.subject_starts(mut begun, 4, now, relations)
+        o.push("subjects ${p([(start.hour, start.subject, start.overlord) for start in starts])}\n")
+    }
+}

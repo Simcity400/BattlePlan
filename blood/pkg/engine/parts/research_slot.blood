@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct ResearchSlot {}
+
+pub const ResearchSlot.STATUS: engine.memory.Field<ResearchSlot, u64> = engine.memory.Field { offset: 0x10 }
+pub const ResearchSlot.TECHNOLOGY: engine.memory.Field<ResearchSlot, u64> = engine.memory.Field { offset: 0x18 }

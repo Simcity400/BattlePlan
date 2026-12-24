@@ -1,0 +1,35 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalCombat {}
+
+pub const NavalCombat.ATTACKER: engine.memory.Field<NavalCombat, u64> = engine.memory.Field { offset: 0x28 }
+pub const NavalCombat.DEFENDER: engine.memory.Field<NavalCombat, u64> = engine.memory.Field { offset: 0x30 }
+pub const NavalCombat.HANDLE: engine.memory.Field<NavalCombat, u64> = engine.memory.Field { offset: 0x18 }
+pub const NavalCombat.PARTICIPANTS: engine.memory.Field<NavalCombat, engine.memory.Place> = engine.memory.Field { offset: 0xf0 }
+pub const NavalCombat.PROVINCE: engine.memory.Field<NavalCombat, u64> = engine.memory.Field { offset: 0x38 }
+pub const NavalCombat.RESULT_FLAG_A: engine.memory.Field<NavalCombat, engine.memory.Place> = engine.memory.Field { offset: 0x10c }
+pub const NavalCombat.RESULT_FLAG_B: engine.memory.Field<NavalCombat, engine.memory.Place> = engine.memory.Field { offset: 0x10d }
+pub const NavalCombat.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a56d98 }
+
+@derive(Eq)
+pub struct NavalCombatCapture { pub combats: engine.memory.Outcome, pub participants: engine.memory.Outcome, pub required_group_capacity: u64 }
+
+@derive(Copy, Eq)
+pub struct NavalCombatRow {
+    pub id: u64
+    pub province: u32
+    pub attacker_positioning: i64
+    pub defender_positioning: i64
+    pub attacker_anti_air: i64
+    pub defender_anti_air: i64
+    pub registry_ordinal: u32
+}
+
+@derive(Eq)
+pub struct NavalCombatTimedCapture { pub capture: NavalCombatCapture, pub read_ticks: [u64; 2] }
+
+pub fn NavalCombat.storage_demand(game_state: u64) -> NavalCombatCapture needs { engine.memory.Game } { sys.missing() }
+pub fn NavalCombat.walk_timed(game_state: u64, mut combats: Vec<NavalCombatRow>, mut participants: Vec<NavalCombatantRow>, mut groups: Vec<u64>, now: (u64) -> u64) -> NavalCombatTimedCapture needs { engine.memory.Game } { sys.missing() }
+pub fn NavalCombatRow.key(row: NavalCombatRow) -> uint.U128 { sys.missing() }
+pub fn NavalCombatRow.allocated_bytes(row: NavalCombatRow) -> u64 { sys.missing() }

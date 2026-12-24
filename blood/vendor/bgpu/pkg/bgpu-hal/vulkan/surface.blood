@@ -232,6 +232,15 @@ fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>, fence
 /// Vulkan has no way to give an image back without presenting it, so nothing happens, as in the original.
 fn Surface.discard_texture(_s: Surface, _texture: bgpu_hal.SurfaceTexture) {}
 
+/// See the interface.
+fn Surface.keep_awake(s: Surface, device: Device, on: bool) -> bool needs { bgpu_hal.Gpu } {
+    if device.c.low_latency.set_latency_sleep_mode_fp == 0 { return false }
+    let .Some(swapchain) = s.raw_swapchain() else { return false }
+    let word: u32 = if on { 1 } else { 0 }
+    let mode = bgpu_vk.LatencySleepModeInfoNV { low_latency_mode: word, low_latency_boost: word }
+    (try device.c.low_latency.set_latency_sleep_mode(swapchain, mode)) is .Ok(_)
+}
+
 fn Queue.present(q: Queue, s: Surface, texture: bgpu_hal.SurfaceTexture, damage_rects: [bgpu_types.Rect]) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.SurfaceError } {
     if s.target is .Some {
         std.sync.Mutex.with_try(s.dxgi, |mut x: DxgiState| { x.swapchain[0].present(texture)? })

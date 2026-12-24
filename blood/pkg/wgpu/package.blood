@@ -9,5 +9,6 @@ Package {
         Dep { name: "bgpu_hal", allow_ffi: true }
         Dep { name: "bgpu_types" }
         Dep { name: "bnaga" }
+        Dep { name: "game" }
     ]
 }

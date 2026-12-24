@@ -1,0 +1,312 @@
+/// Which graphics card is taken, by the rules and in the words of the Rust app.
+namespace wgpu
+
+@derive(Copy, Eq) pub enum Backend { Vulkan, Dx12, Gl }
+
+/// Backends as C counts them; join them with `|`.
+@derive(Copy) pub struct Backends {}
+pub const Backends.VULKAN: u64 = 1
+pub const Backends.GL: u64 = 2
+pub const Backends.DX12: u64 = 8
+
+@derive(Copy, Eq) pub enum CardKind { Other, Integrated, Discrete, Virtual, Cpu }
+
+/// Whether a card of its own or the one inside the processor comes first.
+@derive(Copy, Eq) pub enum Power { Any, Low, High }
+
+/// Which card it is. The driver's own words are part of what a saved picture of its pipelines holds for.
+@derive(Eq)
+pub struct About {
+    pub name: str
+    pub kind: CardKind
+    pub backend: Backend
+    pub vendor: u32
+    pub device: u32
+    pub driver: str
+    pub driver_info: str
+}
+
+pub struct CardAsk {
+    /// Part of the adapter's name, in any case. Empty takes the best one there is.
+    pub adapter: str = ""
+    /// The only ones to look at. Without them it is Vulkan on Windows, or DirectX 12 where Vulkan finds no card, and all
+    /// there are on Linux.
+    pub backends: Option<u64> = .None
+    pub power: Power = .High
+    /// Whether frames will be timed on the card, with `Encoder.time`.
+    pub timed: bool = false
+    /// Whether finished SPIR-V is read and written again by bgpu's own compiler with Vulkan too, which checks it and adds its
+    /// guards. Without it the driver gets our bytes. DirectX always needs the translation.
+    pub translated: bool = false
+}
+
+priv fn backends_named(list: str) -> u64 {
+    let found: u64 = 0
+    for name in game.text.lower(list).split(",") {
+        found |= match game.text.trim(name) {
+            "vulkan" | "vk" => Backends.VULKAN
+            "dx12" | "d3d12" => Backends.DX12
+            "opengl" | "gles" | "gl" => Backends.GL
+            _ => 0
+        }
+    }
+    found
+}
+
+/// What the variables `WGPU_ADAPTER_NAME`, `WGPU_BACKEND` and `WGPU_POWER_PREF` ask for, as far as they are set.
+pub fn CardAsk.told(adapter: Option<str>, backends: Option<str>, power: Option<str>) -> CardAsk {
+    let ask = CardAsk {}
+    if adapter is .Some(name) { ask.adapter = game.text.trim(name).to_owned() }
+    if backends is .Some(list) && !list.is_empty() { ask.backends = .Some(backends_named(list)) }
+    if power is .Some(word) {
+        ask.power = match game.text.lower(word) {
+            "low" => .Low
+            "none" => .Any
+            _ => .High
+        }
+    }
+    ask
+}
+
+/// What the map cannot do without.
+pub const SAMPLED_TEXTURES: u32 = 19
+
+/// An adapter, as far as the choice looks at it.
+@derive(Eq)
+pub struct Candidate {
+    pub name: str
+    pub kind: CardKind
+    pub backend: Backend
+    /// It runs the map's compute shaders.
+    pub compute: bool
+    /// It reads the game's packed textures, and enough of them at once.
+    pub textures: bool
+    pub presents: bool
+}
+
+priv fn Candidate.usable(candidate: Candidate) -> bool { candidate.compute && candidate.textures && candidate.presents }
+
+priv fn Power.rank(power: Power, kind: CardKind) -> u32 {
+    match power {
+        .Any => 0
+        .Low => match kind {
+            .Integrated => 0
+            .Discrete => 1
+            .Other => 2
+            .Virtual => 3
+            .Cpu => 4
+        }
+        .High => match kind {
+            .Discrete => 0
+            .Integrated => 1
+            .Other => 2
+            .Virtual => 3
+            .Cpu => 4
+        }
+    }
+}
+
+/// The words the Rust app says these in.
+priv fn CardKind.word(kind: CardKind) -> str {
+    match kind {
+        .Other => "Other"
+        .Integrated => "IntegratedGpu"
+        .Discrete => "DiscreteGpu"
+        .Virtual => "VirtualGpu"
+        .Cpu => "Cpu"
+    }
+}
+
+priv fn Backend.word(backend: Backend) -> str {
+    match backend {
+        .Vulkan => "Vulkan"
+        .Dx12 => "Dx12"
+        .Gl => "Gl"
+    }
+}
+
+priv fn Candidate.told(candidate: Candidate) -> str {
+    let reason = if !candidate.compute {
+        "no compute shaders"
+    } else if !candidate.textures {
+        "no BC texture compression or fewer than $SAMPLED_TEXTURES sampled textures per stage"
+    } else if !candidate.presents {
+        "cannot present to the window"
+    } else {
+        "usable"
+    }
+    "${candidate.name} (${candidate.backend.word()}, ${candidate.kind.word()}): $reason"
+}
+
+/// The place of the card to take: the first of the best kind, and one that is drawn by the processor only where nothing
+/// else will do.
+pub fn choose_adapter(candidates: [Candidate], power: Power) -> u64 fails { CardFault } {
+    let (best, software): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..candidates.len() {
+        if !candidates[i].usable() { continue }
+        if candidates[i].kind == .Cpu {
+            if software == .None { software = .Some(i) }
+            continue
+        }
+        if best is .Some(at) && power.rank(candidates[at].kind) <= power.rank(candidates[i].kind) { continue }
+        best = .Some(i)
+    }
+    if best is .Some(at) { return at }
+    if software is .Some(at) { return at }
+    let seen = if candidates.is_empty() { "none" } else { std.text.join([candidate.told() for candidate in candidates], "; ") }
+    fail CardFault { why: "UnsupportedPoliticalCompute: no graphics adapter that can run the map was found, not even the platform's software renderer (adapters: $seen). A DirectX 12 or Vulkan graphics device is required." }
+}
+
+/// A dynamic offset is a multiple of this on every card, because no device is asked for a finer step.
+pub const OFFSET_STEP: u64 = 256
+
+/// What is asked of a device whose adapter can do `most`: WebGPU's own limits, and more where the map needs it.
+priv fn limits_wanted(most: bgpu_types.Limits) -> bgpu_types.Limits {
+    let limits = if most.max_storage_buffers_per_shader_stage >= 8 && most.max_compute_invocations_per_workgroup >= 64 { bgpu_types.Limits.defaults() } else { bgpu_types.Limits.downlevel_webgl2_defaults() }
+    limits.max_buffer_size = most.max_buffer_size
+    limits.max_storage_buffer_binding_size = most.max_storage_buffer_binding_size
+    limits.max_texture_dimension_1d = most.max_texture_dimension_1d
+    limits.max_texture_dimension_2d = most.max_texture_dimension_2d
+    limits.max_sampled_textures_per_shader_stage = most.max_sampled_textures_per_shader_stage
+    limits.max_samplers_per_shader_stage = most.max_samplers_per_shader_stage
+    limits.max_dynamic_uniform_buffers_per_pipeline_layout = most.max_dynamic_uniform_buffers_per_pipeline_layout
+    limits.max_dynamic_storage_buffers_per_pipeline_layout = most.max_dynamic_storage_buffers_per_pipeline_layout
+    limits.max_storage_buffers_per_shader_stage = most.max_storage_buffers_per_shader_stage
+    limits
+}
+
+fn limits_of(adapter: bgpu_core.Adapter) -> bgpu_types.Limits {
+    let limits = adapter.limits().to_owned()
+    // wgpu's check of indirect draws, which the Rust app has on and we have off with Vulkan, counts bytes in 32 bits.
+    limits.max_buffer_size = std.num.min(limits.max_buffer_size, std.u32.MAX.to_u64())
+    limits
+}
+
+priv fn about(adapter: bgpu_core.Adapter) -> About {
+    let info: view bgpu_types.AdapterInfo = adapter.info()
+    About {
+        name: info.name.clone()
+        kind: match info.device_type {
+            .DiscreteGpu => .Discrete
+            .IntegratedGpu => .Integrated
+            .VirtualGpu => .Virtual
+            .Cpu => .Cpu
+            .Other => .Other
+        }
+        backend: match info.backend {
+            .Dx12 => .Dx12
+            .Gl => .Gl
+            _ => .Vulkan
+        }
+        vendor: info.vendor, device: info.device, driver: info.driver.clone(), driver_info: info.driver_info.clone()
+    }
+}
+
+priv fn candidate(adapter: bgpu_core.Adapter, surfaces: Vec<bgpu_core.Surface>) -> Candidate needs { Gpu } {
+    let (most, about) = (limits_of(adapter), about(adapter))
+    Candidate {
+        name: about.name.clone(), kind: about.kind, backend: about.backend
+        // An adapter without compute shaders gives no workgroups.
+        compute: most.max_compute_workgroups_per_dimension != 0 && most.max_storage_buffers_per_shader_stage >= 8 && most.max_compute_invocations_per_workgroup >= 64
+        textures: adapter.features().contains(bgpu_types.Features.TEXTURE_COMPRESSION_BC) && most.max_sampled_textures_per_shader_stage >= SAMPLED_TEXTURES
+        presents: surfaces.len_linear() == 0 || adapter.is_surface_supported(surfaces[0])
+    }
+}
+
+/// The place in `known` of the one that `ask` names or that suits best.
+priv fn chosen(known: [Candidate], ask: CardAsk) -> u64 fails { CardFault } {
+    let part = game.text.trim(ask.adapter).to_owned()
+    let wanted = game.text.lower(part)
+    let named = [i for i in 0..known.len() if game.text.lower(known[i].name).contains(wanted)]
+    if named.is_empty() && !wanted.is_empty() {
+        let held = std.text.join([one.name.clone() for one in known], ", ")
+        fail CardFault { why: "UnsupportedPoliticalCompute: no graphics adapter is named like WGPU_ADAPTER_NAME ($wanted); this machine has: $held" }
+    }
+    let candidates = [Candidate { name: known[i].name.clone(), ..known[i] } for i in named]
+    named[choose_adapter(candidates, ask.power)?]
+}
+
+/// The adapter to take with the instance it is of, and the window it shall draw in, if any.
+linear struct Found {
+    instance: bgpu_core.Instance
+    surfaces: Vec<bgpu_core.Surface>
+    adapter: bgpu_core.Adapter
+    about: About
+}
+
+fn close_surfaces(move surfaces: Vec<bgpu_core.Surface>) needs { Gpu } { surfaces.drain_with(|move surface: bgpu_core.Surface| { bgpu_core.Surface.close(move surface) }) }
+
+fn Found.close(move found: Found) needs { Gpu } {
+    let Found { instance, surfaces, adapter, .. } = move found
+    bgpu_core.Adapter.close(move adapter)
+    close_surfaces(move surfaces)
+    bgpu_core.Instance.close(move instance)
+}
+
+priv fn take_adapter(instance: bgpu_core.Instance, backends: u32, surfaces: Vec<bgpu_core.Surface>, ask: CardAsk) -> bgpu_core.Adapter needs { Gpu } fails { CardFault } {
+    let adapters = instance.enumerate_adapters(backends, false)
+    let known: Vec<Candidate> = []
+    for i in 0..adapters.len_linear() { known.push(candidate(adapters[i], surfaces)) }
+    let choice = try chosen(known, ask)
+    let wanted = if choice is .Ok(at) { at } else { known.len() }
+    let (taken, at) = (Vec.new_linear<bgpu_core.Adapter>(), 0u64)
+    adapters.drain_with(|move adapter: bgpu_core.Adapter| {
+        if at == wanted { taken.push_linear(move adapter) } else { bgpu_core.Adapter.close(move adapter) }
+        at += 1
+    })
+    let why = if choice is .Err(fault) { fault.why.clone() } else { "The graphics card went away while it was chosen" }
+    let one = try { taken.pop_linear()? }
+    taken.drain_with(|move adapter: bgpu_core.Adapter| { bgpu_core.Adapter.close(move adapter) })
+    match move one {
+        .Ok(adapter) => move adapter
+        .Err(_) => fail CardFault { why }
+    }
+}
+
+priv const ALL_BACKENDS: u64 = Backends.VULKAN | Backends.DX12 | Backends.GL
+
+/// Looks among `backends`; none of them finds nothing.
+priv fn find(backends: Option<u64>, ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
+    if backends == .Some(0) { let _ = choose_adapter([], ask.power)? }
+    let (asked, raw) = (backends ?? ALL_BACKENDS, 0u32)
+    if asked & Backends.VULKAN != 0 { raw |= bgpu_types.Backends.VULKAN }
+    if asked & Backends.DX12 != 0 { raw |= bgpu_types.Backends.DX12 }
+    if asked & Backends.GL != 0 { raw |= bgpu_types.Backends.GL }
+    let instance = open_instance(raw)
+    errdefer bgpu_core.Instance.close(move instance)
+    let surfaces = Vec.new_linear<bgpu_core.Surface>()
+    errdefer close_surfaces(move surfaces)
+    if window is .Some(shown) {
+        let surface = open_surface(instance, shown)?
+        surfaces.push_linear(move surface)
+    }
+    let adapter = take_adapter(instance, raw, surfaces, ask)?
+    let known = about(adapter)
+    Found { instance: move instance, surfaces: move surfaces, adapter: move adapter, about: move known }
+}
+
+/// Vulkan first, and DirectX 12 where Vulkan has nothing or only the processor to draw with.
+priv fn find_on_windows(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
+    match move try { find(.Some(Backends.VULKAN), ask, window)? } {
+        .Ok(first) => {
+            if first.about.kind != .Cpu { return move first }
+            match move try { find(.Some(Backends.DX12), ask, window)? } {
+                .Ok(second) => {
+                    Found.close(move first)
+                    move second
+                }
+                .Err(_) => move first
+            }
+        }
+        .Err(vulkan) => {
+            match move try { find(.Some(Backends.DX12), ask, window)? } {
+                .Ok(second) => move second
+                .Err(dx12) => fail CardFault { why: "Vulkan: ${vulkan.why}; DirectX 12: ${dx12.why}" }
+            }
+        }
+    }
+}
+
+fn found_for(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
+    if ask.backends == .None && std.os.target() is .Windows { find_on_windows(ask, window)? } else { find(ask.backends, ask, window)? }
+}

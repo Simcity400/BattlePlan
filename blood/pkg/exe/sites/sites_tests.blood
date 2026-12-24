@@ -1,0 +1,134 @@
+namespace exe.sites
+
+test "masked fields do not count, also across words" {
+    // The first function of the tables has masks; a made-up run of one mask at 6 stands in for them here.
+    let at: u64 = 0
+    while mask(at) != 6 { at += 1 }
+    let six = Run { from: at, count: 1 }
+    let a: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let b = a.clone()
+    for i in 6u64..10 { b[i] = 0xaa }
+    assert fingerprint(a, six) == fingerprint(b, six)
+    assert fingerprint(a, NO_MASKS) != fingerprint(b, NO_MASKS)
+    assert fingerprint(a, six) != fingerprint(a.view_of()[..11], six)
+    assert head(a, NO_MASKS) == fingerprint(a, NO_MASKS)
+}
+
+test "the tables are in the order of their searches" {
+    for i in 1..KEY_COUNT { assert key_row(i - 1).rva < key_row(i).rva }
+    for i in 1..FUNCTION_COUNT { assert function_row(i - 1).reference < function_row(i).reference }
+    assert KEYS.len() == KEY_COUNT * 16 && FUNCTIONS.len() == FUNCTION_COUNT * 56 && VTABLES.len() == VTABLE_COUNT * 24
+    assert GLOBALS.len() == GLOBAL_COUNT * 8 && CHECKS.len() == CHECK_COUNT * 20
+    let last = key_row(KEY_COUNT - 1)
+    assert last.name.from + last.name.count == NAMES.len()
+}
+
+test "pairs are found and the first of two counts" {
+    let pairs: Vec<(u32, u32)> = [((i * 7919).to_u32(), i.to_u32()) for i in 0u64..3000]
+    pairs.push((7919, 5))
+    let table = pairs_of(pairs)
+    for i in 0u64..3000 { assert find_pair(table, (i * 7919).to_u32()) == .Some(i.to_u32()) }
+    assert find_pair(table, 1).is_none() && find_pair(table, NOWHERE).is_none() && find_pair(pairs_of([]), 1).is_none()
+}
+
+test "a table without witnesses withholds only its own key" {
+    let vtable = Vtable { name: 1, offset: 0, slots: 2, witnesses: NO_MASKS, veto: true }
+    let table: Result<u32, Reason> = .Ok(400)
+    let layout: Option<Reason> = .None
+    withhold(vtable, 1, mut table, mut layout)
+    assert layout.is_none() && table == .Err(.Unwitnessed)
+}
+
+test "Postern 1.20.2 keeps the recorded numbers of the stats" {
+    provide { Sites.Synthetic(Synthetic {}) } { assert stat_count() == 78 && native_stat_index(62) == 62 && stat_index(62) == 62 && after_strength(8) == 8 }
+    provide { Sites.Synthetic(Synthetic { is_postern_1_20_2: true }) } {
+        assert stat_count() == 79 && after_strength(8) == 16
+        assert stat_index(61) == 61 && stat_index(62) == 78 && stat_index(63) == 62 && stat_index(78) == 77
+        for id in 0..stat_count() { assert stat_index(native_stat_index(id)) == id }
+        assert stat_index(79) == 79
+    }
+}
+
+test "a made-up game remembers what it withheld until that is taken" {
+    let key = exe.Rva { at: 0x11d530 }
+    let other = exe.Rva { at: 0x11f030 }
+    provide { Sites.Synthetic(Synthetic { base: 0x1000, withheld: .Some(key), withheld_token: .Some(.Unselected) }) } {
+        assert at(other) == .Some(0x120030) && Sites.take_taint().is_none()
+        assert at(key).is_none() && at(key).is_none()
+        assert Sites.take_taint() == .Some(key) && Sites.take_taint().is_none()
+        assert (try require([other])).is_ok() && (try require([other, key])).is_err()
+        assert which(0x120030, [key, other]) == .Some(other) && which(5, [key]).is_none()
+        assert (if (try Sites.resolve(key)) is .Err(withheld) { "$withheld" == "production_modifiers::capture_buffer withheld: withheld in synthetic test" } else { false })
+        assert fixed(.Unselected) == 0x4c17 && Sites.take_tainted_token() == .Some(.Unselected) && Sites.take_tainted_token().is_none()
+        assert fixed(.WarRelation) == proven(.WarRelation)? && Sites.take_tainted_token().is_none()
+        assert (try proven(.Unselected)).is_err() && fixed_row(1).is_none()
+    }
+    provide { Sites.Pending } {
+        assert at(other).is_none() && Sites.take_taint() == .Some(other)
+        assert (if (try hook(other)) is .Err(withheld) { "$withheld" == "site withheld: the executable has not been located yet" } else { false })
+        assert (if (try proven(.Unselected)) is .Err(refusal) { refusal.why.contains("is unproven without its recorded spelling") } else { false })
+    }
+}
+
+priv const FILE_BASE: u64 = 0x10000000
+/// An image of one section with unwind data that holds nothing.
+priv fn empty_image() -> std.bytes.Bytes {
+    let file = std.bytes.Bytes.zeroed(0x20c)
+    sys.bytes.copy(mut file.slice_mut(0, 2), b"MZ")
+    file.put_u32_le(0x3c, 0x80)
+    sys.bytes.copy(mut file.slice_mut(0x80, 0x84), b"PE\0\0")
+    file.put_u16_le(0x86, 1)
+    file.put_u16_le(0x94, 0xf0)
+    file.put_u16_le(0x98, 0x20b)
+    file.put_u64_le(0xb0, FILE_BASE)
+    file.put_u32_le(0xd0, 0x2000)
+    sys.bytes.copy(mut file.slice_mut(0x188, 0x18e), b".pdata")
+    file.put_u32_le(0x190, 12)
+    file.put_u32_le(0x194, 0x1000)
+    file.put_u32_le(0x198, 12)
+    file.put_u32_le(0x19c, 0x200)
+    file
+}
+/// The same as a running game, whose one section can refuse to be read.
+layer Source.Refusing(file: view Vec<u8>, move refuses: bool): Source {
+    fn copy(rva: u64, mut to: [u8]) -> bool {
+        if rva == 0x1000 {
+            if refuses { return false }
+            return copy_from(file.view_of(), 0x200, mut to)
+        }
+        copy_from(file.view_of(), rva, mut to)
+    }
+}
+test "a section that cannot be read withholds every site until it can" {
+    let file = empty_image().into_vec()
+    let laid = FileImage.new(file, FILE_BASE)?
+    let on_disk = provide { Source.File(laid) } { Located.locate(laid.image(), true) }
+    assert (try on_disk.layouts()).is_ok() && on_disk.summary().keys == KEY_COUNT
+    let image = provide { Source.Refusing(file, false) } { Image.running(FILE_BASE)? }
+    let partial = provide { Source.Refusing(file, true) } { Located.locate(image, true) }
+    assert partial.summary().keys_verified == 0 && partial.withheld().len() == KEY_COUNT && (try partial.layouts()).is_err()
+    for (_, withheld) in partial.withheld() { assert withheld.reason == "part of the running image could not be read" }
+    let live = provide { Source.Refusing(file, false) } { Located.locate(image, true) }
+    assert (try live.layouts()).is_ok() && live.withheld() == on_disk.withheld()
+}
+
+/// Reads only whole words that begin before the end of the text.
+layer Source.Words(data: view Vec<u8>, move last: u64): Source {
+    fn copy(rva: u64, mut to: [u8]) -> bool {
+        let offset = rva - 0x200
+        if offset / 8 > last / 8 || to.len() > 8 - rva % 8 { return false }
+        copy_from(data.view_of(), offset, mut to)
+    }
+}
+test "a text is read word by word up to its end" {
+    let data: Vec<u8> = [0xff for _ in 0u64..24]
+    let text = b"sentinel"
+    for i in 0..text.len() { data[5 + i] = text[i] }
+    data[5 + text.len()] = 0
+    let section = Placed { name: b".data\0\0\0", rva: 0x200, size: 24, raw_from: 0, raw_size: 0 }
+    let reader = reader_of(Image { sections: [section], pointer_base: 0x1000, base: 0x1000 })
+    provide { Source.Words(data, 5 + text.len()) } {
+        assert text_fingerprint_at(mut reader, 0x205) == .Some(fingerprint(text, NO_MASKS))
+        assert !reader.unreadable
+    }
+}

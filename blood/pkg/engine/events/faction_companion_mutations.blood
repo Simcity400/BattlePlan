@@ -1,0 +1,13 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct FactionCompanionMutations {}
+
+pub const FactionCompanionMutations.ACCOUNT_STORE_FIRST: u64 = 21
+pub fn FactionCompanionMutations.mutations() -> [(AdvisorMutationsMutationSite, FactionCompanionMutationsFamily, FactionCompanionMutationsPatch); 79] { sys.missing() }
+
+@derive(Copy)
+pub enum FactionCompanionMutationsFamily { Rules, Programmes, Manpower, Unlocks, Accounts, Minimum, Doctrine, Pools, Advisors }
+
+@derive(Copy)
+pub enum FactionCompanionMutationsPatch { Entry, Five, Call, Tap }

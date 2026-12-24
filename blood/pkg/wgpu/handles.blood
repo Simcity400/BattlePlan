@@ -19,6 +19,7 @@ pub bundle Calls = { Cards.Known }
 @derive(Copy, Eq) pub struct BindGroup { priv id: bgpu_core.BindGroupId, priv card: u32 }
 @derive(Copy, Eq) pub struct RenderPipeline { priv id: bgpu_core.RenderPipelineId, priv card: u32 }
 @derive(Copy, Eq) pub struct ComputePipeline { priv id: bgpu_core.ComputePipelineId, priv card: u32 }
+@derive(Copy, Eq) pub struct QuerySet { priv id: bgpu_core.QuerySetId, priv card: u32 }
 
 pub fn Buffer.release(buffer: Buffer) needs { Gpu } { Cards.give_back(buffer.card, .Buffer(buffer.id)) }
 pub fn Texture.release(texture: Texture) needs { Gpu } { Cards.give_back(texture.card, .Texture(texture.id)) }
@@ -30,6 +31,12 @@ pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { Cards.give
 pub fn BindGroup.release(group: BindGroup) needs { Gpu } { Cards.give_back(group.card, .Group(group.id)) }
 pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Cards.give_back(pipeline.card, .Render(pipeline.id)) }
 pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Cards.give_back(pipeline.card, .Compute(pipeline.id)) }
+
+pub fn QuerySet.release(set: QuerySet) needs { Gpu } { Cards.give_back(set.card, .Queries(set.id)) }
+
+/// What the program made and has not released, as `2 Buffer, 1 Texture`; empty when that is nothing. A store of pipelines
+/// is the card's own and not counted.
+pub fn held_objects() -> str needs { Gpu } { Cards.held() }
 
 /// A stretch of a buffer.
 @derive(Copy, Eq)

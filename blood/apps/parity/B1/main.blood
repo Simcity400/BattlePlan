@@ -1,0 +1,47 @@
+/// usage: b1 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
+namespace parity.b1
+
+priv const PARTS: [str; 11] = ["time", "values", "land", "fuel", "air", "model", "battles", "wars", "peace", "folders", "constants"]
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    try {
+        let given = std.os.args()
+        if given.len() == 0 { return 2 }
+        let parts: Vec<str> = [part.clone() for part in PARTS]
+        for name in given.view_of()[1..] {
+            if !parts.contains(name) {
+                std.sys.Stdio.eprintln("$name is no part of this comparison")
+                return 2
+            }
+        }
+        for part in PARTS {
+            if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
+            let r = Draws { bytes: std.sys.Fs.read("${given[0]}/$part.draws")?, at: 0 }
+            let out: str = ""
+            match part {
+                "time" => time(mut r, mut out)
+                "values" => values(mut r, mut out)
+                "land" => land(mut r, mut out)
+                "fuel" => fuel(mut r, mut out)
+                "air" => air(mut r, mut out)
+                "model" => model(mut r, mut out)
+                "battles" => battles(mut r, mut out)
+                "wars" => wars(mut r, mut out)
+                "peace" => peace(mut r, mut out)
+                "folders" => folders(mut out)
+                _ => constants(mut out)
+            }
+            if !r.is_done() {
+                std.sys.Stdio.eprintln("$part: not every drawn number was used")
+                return 1
+            }
+            std.sys.write_text("${given[0]}/$part.blood", out)?
+        }
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("$path can't be read or written")
+            1
+        }
+    }
+}

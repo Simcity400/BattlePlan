@@ -1,0 +1,18 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct DynamicModifierEntry {}
+
+pub const DynamicModifierEntry.STRIDE: u64 = 0x40
+
+@derive(Copy, Eq)
+pub struct DynamicModifierEntryHeader {
+    pub scope_country: u32
+    pub scope_state: i32
+    pub days_remaining: i32
+    pub definition: u64
+    pub enabled: u8
+    pub values: engine.memory.List
+}
+
+pub fn DynamicModifierEntry.header(address: u64) -> DynamicModifierEntryHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

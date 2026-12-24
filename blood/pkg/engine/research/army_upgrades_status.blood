@@ -1,0 +1,16 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct ArmyUpgradesStatus {}
+
+@derive(Eq)
+pub struct ArmyUpgradesStatusOutcomes {
+    pub groups: engine.memory.Outcome
+    pub requests: engine.memory.Outcome
+    pub deliveries: engine.memory.Outcome
+    pub produced: engine.memory.Outcome
+}
+
+pub fn ArmyUpgradesStatus.count(sources: [engine.equipment.DivisionSource]) -> ArmyUpgradesStatusOutcomes needs { engine.memory.Game } { sys.missing() }
+pub fn ArmyUpgradesStatus.walk(sources: [engine.equipment.DivisionSource], mut groups: Vec<ArmyUpgradesRequestsRow>, mut requests: Vec<ArmyUpgradeRequestRow>, mut deliveries: Vec<UpgradeDeliveryRow>, mut produced: Vec<ProducedRow>) -> ArmyUpgradesStatusOutcomes needs { engine.memory.Game } { sys.missing() }
+pub fn ArmyUpgradesStatusOutcomes.unavailable(reason: str) -> ArmyUpgradesStatusOutcomes { sys.missing() }

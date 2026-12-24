@@ -1,0 +1,41 @@
+/// The Rust tests of the same sums (`engine-native/src/cunit.rs`, `eta_tests`).
+namespace game.values.movement
+
+priv fn row(count: u64) -> EtaInputs {
+    EtaInputs { division: 51, next: 2, destination: 3, path_total: count.to_u32(), leg_start: 0, leg_len: count, next_leg_count: if count != 0 { 1 } else { 0 }, numerator: 0, current_speed: ONE }
+}
+priv fn leg(distance: i64, speed: i64) -> EtaLeg { EtaLeg { distance, speed } }
+
+test "each leg is divided before it is added, and the way already gone is taken off" {
+    let legs = [leg(1, 3), leg(2, 3)]
+    assert eta_remaining(EtaInputs { numerator: 10, ..row(2) }, legs)? == (33_323, 99_989)
+    assert eta_remaining(EtaInputs { numerator: 200_000, ..row(2) }, legs)? == (-166_667, -100_001)
+}
+
+test "a leg without speed ends only the reckoning it is part of" {
+    let still = EtaInputs { current_speed: 0, ..row(2) }
+    assert eta_remaining(still, [leg(100_000, 100_000), leg(100_000, 0)])? == (100_000 - 0xffff_ffff, 0)
+    assert eta_remaining(still, [leg(9_223_372_036_854_775_807, 0), leg(100_000, 100_000)])? == (0, 0)
+}
+
+test "the game's marks for no answer and its wrapping sums stay as they are" {
+    let legs = [leg(9_223_372_036_854_775_807, 1)]
+    assert eta_remaining(row(1), legs)? == (0xffff_ffff, 0xffff_ffff)
+    assert eta_remaining(EtaInputs { numerator: -9_223_372_036_854_775_808, ..row(1) }, legs)? == (0, 0)
+    assert eta_remaining(EtaInputs { numerator: 7, next_leg_count: 0, ..row(1) }, legs)? == (-7, 0xffff_ffff - 7)
+    let half: i64 = 9_223_372_036_854_775_807 / 2
+    assert eta_ratio(half, 11)? == half.wrapping_mul(ONE) / 11
+    assert eta_ratio(-1, 1)? == -100_000
+    assert eta_ratio(-9_223_372_036_854_775_807, 1)? == 0xffff_ffff
+    assert (try eta_ratio(-9_223_372_036_854_775_808 / 32, -1)) is .Err(_)
+    assert eta_remaining(EtaInputs { current_speed: 0, numerator: 9_223_372_036_854_775_807, ..EtaInputs.default() }, [])? == (0, 0)
+    assert (try eta_remaining(EtaInputs { leg_start: 0xffff_ffff_ffff_ffff, ..row(1) }, legs)) is .Err(_)
+}
+
+test "hours are rounded up, also below zero, and wrap as the game's do" {
+    let wanted: [(i64, i64)] = [(0, 0), (1, 1), (99_999, 1), (100_000, 1), (100_001, 2), (-1, 0), (-99_999, 0), (-100_000, -1), (-100_001, -1)]
+    for (duration, hours) in wanted { assert eta_hours(duration) == hours }
+    let most: i64 = 9_223_372_036_854_775_807
+    assert eta_hours(most) == (most / 100_000 + 1).wrapping_mul(100_000) / 100_000
+    assert eta_hours(most) < 0
+}

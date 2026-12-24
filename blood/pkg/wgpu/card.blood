@@ -7,14 +7,6 @@ pub struct CardFault {
     pub lost: bool = false
 }
 
-@derive(Copy, Eq) pub enum Backend { Vulkan, Dx12 }
-
-pub struct CardAsk {
-    /// Part of the adapter's name, in any case. Empty takes the best one there is.
-    pub adapter: str = ""
-    pub backend: Backend = .Vulkan
-}
-
 /// What an adapter may lack. A card has those it asked for and got.
 @derive(Copy) pub struct Feature {}
 pub const Feature.TEXTURE_COMPRESSION_BC: u32 = 0x04
@@ -24,6 +16,9 @@ pub const Feature.DUAL_SOURCE_BLENDING: u32 = 0x11
 pub const Feature.ADAPTER_FORMATS: u32 = 0x0003_0002
 pub const Feature.CLAMP_TO_BORDER: u32 = 0x0003_0012
 pub const Feature.PIPELINE_CACHE: u32 = 0x0003_002B
+/// Only of a card that was asked to be `timed`, and it needs both.
+pub const Feature.TIMES: u32 = 0x09
+pub const Feature.TIMES_BETWEEN_PASSES: u32 = 0x0003_0024
 /// Finished SPIR-V goes to the driver as it is.
 pub const Feature.OWN_SPIRV: u32 = 0x0003_0033
 
@@ -32,6 +27,9 @@ const WANTED: [(u32, bgpu_types.Features); 7] = [
     (Feature.DUAL_SOURCE_BLENDING, bgpu_types.Features.DUAL_SOURCE_BLENDING), (Feature.ADAPTER_FORMATS, bgpu_types.Features.TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
     (Feature.CLAMP_TO_BORDER, bgpu_types.Features.ADDRESS_MODE_CLAMP_TO_BORDER), (Feature.PIPELINE_CACHE, bgpu_types.Features.PIPELINE_CACHE)
     (Feature.OWN_SPIRV, bgpu_types.Features.PASSTHROUGH_SHADERS)
+]
+const FOR_TIMES: [(u32, bgpu_types.Features); 2] = [
+    (Feature.TIMES, bgpu_types.Features.TIMESTAMP_QUERY), (Feature.TIMES_BETWEEN_PASSES, bgpu_types.Features.TIMESTAMP_QUERY_INSIDE_ENCODERS)
 ]
 
 /// The device, its queue and what it can do. One task owns it and sends; others may borrow it to make objects and to record.
@@ -43,8 +41,20 @@ pub linear struct Card {
     priv number: u32
     /// Shaders in SPIR-V are read and written again, as DirectX needs them.
     priv translates: bool
-    pub name: str
+    pub about: About
+    pub limits: Limits
     priv features: Vec<u32>
+    /// What its driver made of the shaders. Every pipeline goes through it, where the card keeps one.
+    priv store: Option<bgpu_core.PipelineCacheId>
+}
+
+/// The largest things a card takes.
+@derive(Copy, Eq)
+pub struct Limits {
+    pub texture_side: u32
+    pub buffer_bytes: u64
+    /// Of a buffer, what one binding shows a shader as storage.
+    pub storage_bytes: u64
 }
 
 /// Work that has been sent. The card can be asked whether it is done with it.
@@ -54,71 +64,158 @@ pub struct Sent { priv number: u64 }
 /// The card's memory comes in blocks of 4 to 8 MiB, as in the Rust app.
 const BLOCKS: bgpu_types.MemoryHints = .Manual { suballocated_device_memory_block_size: bgpu_types.U64Range { start: 4u64 << 20, end: 8u64 << 20 } }
 
-/// The place in the order of choice: a card of its own, one inside the processor, others, a processor.
-priv fn rank(kind: bgpu_types.DeviceType) -> u32 {
-    match kind {
-        .DiscreteGpu => 0
-        .IntegratedGpu => 1
-        .Cpu => 3
-        .Other | .VirtualGpu => 2
-    }
+/// The driver gets no names. wgpu's own check of what an indirect draw or dispatch reads stays only with DirectX 12, because
+/// there a shader gets the first vertex, the first instance and the number of groups from it; our code writes those numbers
+/// itself. AMD's driver tells stores of pipelines apart by the name of who made them, so ours is the Rust app's.
+fn open_instance(backends: u32) -> bgpu_core.Instance needs { Gpu } {
+    let flags = bgpu_types.InstanceFlags.DISCARD_HAL_LABELS | if backends & bgpu_types.Backends.DX12 != 0 { bgpu_types.InstanceFlags.VALIDATION_INDIRECT_CALL } else { 0 }
+    bgpu_core.Instance.new("wgpu", bgpu_types.InstanceDescriptor { backends, flags })
 }
 
-/// The adapter that comes first in that order among those whose name holds `wanted`.
-priv fn choose(instance: bgpu_core.Instance, backends: u32, wanted: str) -> bgpu_core.Adapter needs { Gpu } fails { CardFault } {
-    let part = std.text.ascii_lower_str(wanted)
-    let (best, others) = (Vec.new_linear<bgpu_core.Adapter>(), Vec.new_linear<bgpu_core.Adapter>())
-    let best_rank = std.u32.MAX
-    instance.enumerate_adapters(backends, false).drain_with(|move adapter: bgpu_core.Adapter| {
-        let place = rank(adapter.info().device_type)
-        if place < best_rank && std.text.ascii_lower_str(adapter.info().name).contains(part) {
-            best_rank = place
-            best.push_linear(move adapter)
-        } else {
-            others.push_linear(move adapter)
-        }
-    })
-    others.drain_with(|move adapter: bgpu_core.Adapter| { bgpu_core.Adapter.close(move adapter) })
-    let taken = try { best.pop_linear()? }
-    best.drain_with(|move adapter: bgpu_core.Adapter| { bgpu_core.Adapter.close(move adapter) })
-    match move taken {
-        .Ok(adapter) => move adapter
-        .Err(_) => fail CardFault { why: if wanted.is_empty() { "No graphics card was found" } else { "No graphics card is called $wanted" } }
-    }
+/// A store of pipelines that begins with `held`, or none where the device keeps nothing.
+priv fn store_of(device: bgpu_core.Device, features: Vec<u32>, held: [u8]) -> Option<bgpu_core.PipelineCacheId> needs { Gpu } fails { CardFault } {
+    if !features.contains(Feature.PIPELINE_CACHE) { return .None }
+    let store = made_store(device, held)
+    errdefer device.drop_pipeline_cache(store)
+    check_device(device)?
+    .Some(store)
 }
 
-pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
-    let backends = if ask.backend == .Vulkan { bgpu_types.Backends.VULKAN } else { bgpu_types.Backends.DX12 }
-    // The driver gets no names. wgpu's own check of indirect draws stays off, because our own code writes their counts.
-    let instance = bgpu_core.Instance.new("BattlePlan", bgpu_types.InstanceDescriptor { backends, flags: bgpu_types.InstanceFlags.DISCARD_HAL_LABELS })
-    errdefer bgpu_core.Instance.close(move instance)
-    let adapter = choose(instance, backends, ask.adapter)?
-    errdefer bgpu_core.Adapter.close(move adapter)
-    let (features, wanted): (Vec<u32>, bgpu_types.Features) = ([], bgpu_types.Features.empty())
-    for i in 0..WANTED.len() {
-        let (word, feature) = WANTED[i]
+priv fn made_store(device: bgpu_core.Device, held: [u8]) -> bgpu_core.PipelineCacheId needs { Gpu } {
+    if held.is_empty() { return device.create_pipeline_cache(bgpu_core.PipelineCacheDescriptor { label: "", data: .None, fallback: true }) }
+    device.create_pipeline_cache(bgpu_core.PipelineCacheDescriptor { label: "", data: .Some(held), fallback: true })
+}
+
+priv fn add_wanted(adapter: bgpu_core.Adapter, words: [(u32, bgpu_types.Features)], mut features: Vec<u32>, mut wanted: bgpu_types.Features) {
+    for i in 0..words.len() {
+        let (word, feature) = words[i]
         if !adapter.features().contains(feature) { continue }
         features.push(word)
         wanted.insert(feature)
     }
+}
+
+/// Opens what was found.
+priv fn card_of(move found: Found, ask: CardAsk) -> (Card, Vec<bgpu_core.Surface>) needs { Gpu } fails { CardFault } {
+    let Found { instance, surfaces, adapter, about } = move found
+    errdefer bgpu_core.Instance.close(move instance)
+    errdefer close_surfaces(move surfaces)
+    errdefer bgpu_core.Adapter.close(move adapter)
+    let (features, wanted): (Vec<u32>, bgpu_types.Features) = ([], bgpu_types.Features.empty())
+    add_wanted(adapter, WANTED, mut features, mut wanted)
+    if ask.timed { add_wanted(adapter, FOR_TIMES, mut features, mut wanted) }
+    let most = limits_of(adapter)
     let device = try {
-        adapter.request_device(bgpu_types.DeviceDescriptor { required_features: wanted, required_limits: adapter.limits().to_owned(), memory_hints: BLOCKS })?
-    } catch { e => fail CardFault { why: e.text() } }
+        adapter.request_device(bgpu_types.DeviceDescriptor { required_features: wanted, required_limits: limits_wanted(most), memory_hints: BLOCKS })?
+    } catch { e => fail CardFault { why: "Couldn’t use the graphics device: ${e.text()}" } }
+    errdefer bgpu_core.Device.close(move device)
     device.keep_uncaptured_errors(true)
-    let name = adapter.info().name.clone()
-    let translates = ask.backend != .Vulkan || !features.contains(Feature.OWN_SPIRV)
+    let store = store_of(device, features, [])?
+    let limits = Limits { texture_side: most.max_texture_dimension_2d, buffer_bytes: most.max_buffer_size, storage_bytes: most.max_storage_buffer_binding_size }
+    let translates = ask.translated || about.backend != .Vulkan || !features.contains(Feature.OWN_SPIRV)
     let number = Cards.enter(device.share())
-    Card { instance: move instance, adapter: move adapter, device: move device, number, translates, name, features }
+    (move Card { instance: move instance, adapter: move adapter, device: move device, number, translates, about: move about, limits, features: move features, store }, move surfaces)
+}
+
+pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
+    let (card, surfaces) = card_of(found_for(ask, .None)?, ask)?
+    close_surfaces(move surfaces)
+    move card
+}
+
+/// A card that can show in `window`, and the window as the card sees it.
+pub fn Card.open_for(ask: CardAsk, window: Window) -> (Card, Surface) needs { Gpu } fails { CardFault } {
+    let (card, surfaces) = card_of(found_for(ask, .Some(window))?, ask)?
+    errdefer Card.close(move card)
+    let one = try { surfaces.pop_linear()? }
+    close_surfaces(move surfaces)
+    match move one {
+        .Ok(core) => (move card, move Surface { core: move core })
+        .Err(_) => fail CardFault { why: "The window went away while its card was opened" }
+    }
 }
 
 /// Waits for the card to finish what it has. Objects that were not released go with it.
 pub fn Card.close(move card: Card) needs { Gpu } {
-    let Card { instance, adapter, device, number, .. } = move card
+    let Card { instance, adapter, device, number, store, .. } = move card
+    if store is .Some(id) { device.drop_pipeline_cache(id) }
     Cards.leave(number)
     bgpu_core.Device.close(move device)
     bgpu_core.Adapter.close(move adapter)
     bgpu_core.Instance.close(move instance)
 }
+
+/// What is said to the user of a card that is drawn by the processor.
+pub const SOFTWARE_RENDERER: str = "Software renderer: no graphics card that can run the map was found, so it is drawn on the CPU and will be slow."
+
+/// What will be missing on this card, for the log.
+pub fn Card.lacks(card: Card) -> Vec<str> {
+    let missing: Vec<str> = []
+    if !card.has(Feature.CLAMP_TO_BORDER) {
+        missing.push("the adapter lacks ADDRESS_MODE_CLAMP_TO_BORDER: compiled effects whose samplers address with Border are not drawn on this device (a viewer hardware requirement, not missing replay data)")
+    }
+    if !card.has(Feature.DUAL_SOURCE_BLENDING) {
+        missing.push("the adapter lacks DUAL_SOURCE_BLENDING: compiled effects whose blend state reads the second source colour are not drawn on this device (a viewer hardware requirement, not missing replay data)")
+    }
+    missing
+}
+
+/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What an older driver made is left out
+/// without a word. What another card made is a failure, and the store stays as it was: save it with `about`.
+pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault } {
+    let store = store_of(card.device, card.features, held)?
+    if card.store is .Some(old) { card.device.drop_pipeline_cache(old) }
+    card.store = store
+}
+
+/// What the driver has made of the shaders so far. Empty where the card keeps nothing.
+pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
+    card.check()?
+    let .Some(store) = card.store else { return [] }
+    let held = card.device.pipeline_cache_data(store)
+    card.check()?
+    held ?? []
+}
+
+/// How many samples a pixel may have in pictures of all these formats, of 1, 2, 4 and 8. Colours must be joined afterwards.
+pub fn Card.sample_counts(card: Card, formats: [TextureFormat]) -> Vec<u32> needs { Gpu } {
+    let counts: Vec<u32> = []
+    for power in 0u32..4 {
+        let all = true
+        for format in formats {
+            // The bits of `TextureFormatFeatureFlags`: two samples are bit 1, four bit 2, eight bit 3.
+            let flags = card.format_flags(format)
+            if power > 0 && (flags >> power & 1 == 0 || !format.has_depth() && flags & bgpu_types.TextureFormatFeatureFlags.MULTISAMPLE_RESOLVE == 0) { all = false }
+        }
+        if all { counts.push(1u32 << power) }
+    }
+    counts
+}
+
+priv fn Card.format_flags(card: Card, format: TextureFormat) -> u32 needs { Gpu } {
+    let raw = format.raw() catch { _ => return 0 }
+    if card.has(Feature.ADAPTER_FORMATS) { card.adapter.get_texture_format_features(raw).flags } else { raw.guaranteed_format_features(card.device.features()).flags }
+}
+
+/// What a device holds of the card's memory.
+pub struct CardMemory {
+    pub allocated: u64
+    /// With what lies free in the blocks it took.
+    pub reserved: u64
+    /// Every piece in use, by the label of what lies there.
+    pub pieces: Vec<(str, u64)>
+}
+
+/// None where the backend cannot say.
+pub fn Card.memory(card: Card) -> Option<CardMemory> needs { Gpu } {
+    let .Some(report) = card.device.generate_allocator_report() else { return .None }
+    let pieces: Vec<(str, u64)> = []
+    for piece in report.allocations { pieces.push((piece.name.clone(), piece.size)) }
+    .Some(CardMemory { allocated: report.total_allocated_bytes, reserved: report.total_reserved_bytes, pieces })
+}
+
+/// Nanoseconds in one step of the card's clock.
+pub fn Card.tick(card: Card) -> f32 needs { Gpu } { card.device.get_timestamp_period() }
 
 pub fn Card.has(card: Card, feature: u32) -> bool { card.features.contains(feature) }
 

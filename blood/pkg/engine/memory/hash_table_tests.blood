@@ -1,0 +1,49 @@
+namespace engine.memory
+
+/// A table at 0x1000 with its buckets at 0x1040: the bucket, its key, its distance and its value.
+priv fn table_image(size: u32, mask: u32, max_distance: u8, buckets: [(u64, u32, u8, u64)]) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(0x100)
+    bytes.put_u64_le(0, 0x1040)
+    bytes.put_u32_le(HashTable.SIZE.offset, size)
+    bytes.put_u32_le(HashTable.CAPACITY_OR_MASK.offset, mask)
+    bytes[HashTable.MAX_DISTANCE.offset] = max_distance
+    for (bucket, key, distance, value) in buckets {
+        let at = 0x40 + bucket * HashBucket.STRIDE
+        bytes[at + HashBucket.DISTANCE_PLUS_ONE.offset] = distance
+        bytes.put_u32_le(at + HashBucket.KEY.offset, key)
+        bytes.put_u64_le(at + HashBucket.VALUE.offset, value)
+    }
+    bytes
+}
+priv fn live(bytes: Vec<u8>) -> Result<Vec<HashEntry>, Refused> {
+    provide { Memory.Recorded(Image.at(0x1000, bytes.clone())) } {
+        let entries: Vec<HashEntry> = []
+        try {
+            HashTable.visit(0x1000) { entry => entries.push(entry) }?
+            entries
+        }
+    }
+}
+
+test "a key is found behind others, and an empty bucket's old value is never followed" {
+    let bytes = table_image(2, 3, 2, [(0, 2, 1, 0x2000), (1, 11, 2, 0x3000), (2, 10, 0, std.u64.MAX)])
+    provide { Memory.Recorded(Image.at(0x1000, bytes[..0x88].to_vec())) } {
+        assert HashTable.find(0x1000, 11)? == .Some(HashEntry { key: 11, value: 0x3000 })
+        assert HashTable.find(0x1000, 10)?.is_none()
+    }
+    provide { Memory.Recorded(Image.at(0x1000, bytes[..0x60].to_vec())) } { assert (try HashTable.find(0x1000, 11)).is_err() }
+}
+
+test "only live buckets are members, and their number must be the header's" {
+    let bucket = (1u64, 7u32, 1u8, 0x3000u64)
+    assert live(table_image(1, 2, 0, [bucket])) is .Ok(entries) && entries == [HashEntry { key: 7, value: 0x3000 }]
+    for size in [0u32, 2] { assert live(table_image(size, 2, 0, [bucket])) is .Err(Refused { why: "occupation bucket count differs from header" }) }
+}
+
+test "no storage, null values, sentinels and missing headers are told apart" {
+    assert live(Vec.zeroed_u8(17)) is .Ok(entries) && entries.is_empty()
+    assert live(table_image(1, 2, 0, [(1, 7, 1, 0)])) is .Err(Refused { why: "occupation live bucket has null value" })
+    assert live(table_image(1, 2, 0, [(1, 7, 0xff, 0x3000)])) is .Err(Refused { why: "occupation iterator sentinel inside table" })
+    assert live(Vec.zeroed_u8(16)) is .Err(Refused { why: "occupation table header unreadable" })
+    assert live(table_image(3, 2, 0, [])) is .Err(Refused { why: "occupation table size exceeds capacity" })
+}

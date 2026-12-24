@@ -1,0 +1,9 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct TechnologySharingFaction {}
+
+@derive(Eq)
+pub struct TechnologySharingFactionSnapshot { pub base_raw: i64, pub countries: Vec<u32>, pub bonuses: Vec<i64> }
+
+pub fn TechnologySharingFaction.read_into(faction: u64, status: u64, mut output: TechnologySharingFactionSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

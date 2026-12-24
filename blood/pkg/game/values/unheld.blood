@@ -1,0 +1,63 @@
+/// What a recording does not hold, gathered while its answers are made: each reason once, with the data it
+/// concerns and the first hour. Every thread gathers its own and the parts are joined.
+namespace game.values.unheld
+
+@derive(Eq, Ord, Hash)
+pub enum Cause { CaptureMode, OlderFormat, FormatChanged, Mod { name: str }, Dlc { name: str }, GameBuild { version: str }, Damage }
+
+@derive(Eq)
+pub struct Datum { pub data: str, pub first_hour: Option<i32> }
+@derive(Eq)
+pub struct Group { pub cause: Option<Cause>, pub reason: str, pub data: Vec<Datum> }
+
+/// The groups stay sorted: by cause first, then those without one by their reason. So does the data of each.
+@derive(Eq)
+pub struct Unheld { priv groups: Vec<Group> }
+
+pub fn Unheld.new() -> Unheld { Unheld { groups: [] } }
+pub fn Unheld.len(unheld: Unheld) -> u64 { unheld.groups.len() }
+pub fn Unheld.is_empty(unheld: Unheld) -> bool { unheld.groups.is_empty() }
+pub fn Unheld.groups(unheld: Unheld) -> [Group] { unheld.groups }
+
+/// The hour that is known, and the earlier of two.
+priv fn earliest(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+    let .Some(first) = a else { return b }
+    let .Some(second) = b else { return a }
+    .Some(std.num.min(first, second))
+}
+
+/// Where a group stands. Groups with a cause are told apart by it alone, the others by their reason.
+priv fn order(group: Group, cause: Option<Cause>, reason: str) -> Ordering {
+    match group.cause {
+        .Some(own) => if cause is .Some(other) { own.cmp(other) } else { .Less }
+        .None => if cause is .Some(_) { .Greater } else { group.reason.cmp(reason) }
+    }
+}
+
+/// An empty reason is no news. With a cause the first reason stays.
+pub fn Unheld.met(mut unheld: Unheld, data: str, reason: str, cause: Option<Cause>, hour: Option<i32>) {
+    if reason == "" { return }
+    let (low, high) = (0u64, unheld.groups.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if order(unheld.groups[middle], cause, reason) is .Less { low = middle + 1 } else { high = middle }
+    }
+    if low == unheld.groups.len() || !(order(unheld.groups[low], cause, reason) is .Equal) {
+        unheld.groups.insert(low, Group { cause: cause.clone(), reason: reason.clone(), data: [] }) catch { std.NotFound {} => return }
+    }
+    add_datum(mut unheld.groups[low].data, data, hour)
+}
+priv fn add_datum(mut held: Vec<Datum>, data: str, hour: Option<i32>) {
+    let at: u64 = 0
+    while at < held.len() && held[at].data < data { at += 1 }
+    if at < held.len() && held[at].data == data {
+        held[at].first_hour = earliest(held[at].first_hour, hour)
+    } else {
+        held.insert(at, Datum { data: data.clone(), first_hour: hour }) catch { std.NotFound {} => return }
+    }
+}
+
+/// Takes in what another thread met.
+pub fn Unheld.join(mut unheld: Unheld, other: Unheld) {
+    for group in other.groups { for datum in group.data { unheld.met(datum.data, group.reason, group.cause, datum.first_hour) } }
+}

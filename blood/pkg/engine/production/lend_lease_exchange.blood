@@ -1,0 +1,35 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct LendLeaseExchange {}
+
+pub const LendLeaseExchange.ACTIVE_SINCE: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x338 }
+pub const LendLeaseExchange.DELIVERED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x2d8 }
+pub const LendLeaseExchange.DELIVERED_KIND: u8 = 0
+pub const LendLeaseExchange.FUEL_DAILY: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x350 }
+pub const LendLeaseExchange.FUEL_PERCENTAGE: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x358 }
+pub const LendLeaseExchange.FUEL_SENT: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x360 }
+pub const LendLeaseExchange.FUEL_SUNK: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x368 }
+pub const LendLeaseExchange.MONTHLY_NEED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }
+pub const LendLeaseExchange.ONCE_NEED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x158 }
+pub const LendLeaseExchange.OUTGOING: engine.memory.Field<LendLeaseExchange, engine.memory.List> = engine.memory.Field { offset: 0x758 }
+pub const LendLeaseExchange.PERCENTAGE_NEED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x118 }
+pub const LendLeaseExchange.SUNK: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x298 }
+pub const LendLeaseExchange.SUNK_KIND: u8 = 1
+
+@derive(Copy, Eq)
+pub struct LendLeaseExchangeIdentity { pub id: u64, pub giver: u32, pub receiver: u32 }
+
+@derive(Copy, Eq)
+pub struct LendLeaseExchangeRow { pub giver: u32, pub exchange: u32, pub kind: u8, pub variant: u32, pub receiver: u32, pub amount_raw: i64 }
+
+@derive(Copy, Eq)
+pub struct ScheduleHeader { pub counts: [u32; 3], pub allow_zero: [bool; 3] }
+
+@derive(Copy, Eq)
+pub struct ScheduleItem { pub mode: u8, pub ordinal: u32, pub variant: u64, pub amount_raw: i64 }
+
+pub fn LendLeaseExchange.identity(exchange: u64) -> LendLeaseExchangeIdentity needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LendLeaseExchange.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LendLeaseExchange.schedules(sources: [u64; 3], header: (ScheduleHeader) -> () fails E, emit: (ScheduleItem) -> () fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn LendLeaseExchange.walk(game_state: u64, mut rows: Vec<LendLeaseExchangeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

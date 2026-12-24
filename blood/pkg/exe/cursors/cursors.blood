@@ -1,0 +1,170 @@
+/// Which cursor file the game shows for what the mouse is doing on the map.
+namespace exe.cursors
+
+/// In the order in which they are stored.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum CursorAction {
+    Normal
+    DragSelect
+    NoMove
+    AttackMove
+    AssignAir
+    PingOffensive
+    PingDefensive
+    FriendlyMove
+    MoveToEnemyProvince
+    AddUnits
+    ChainMove
+    ChainMoveNaval
+}
+pub const CursorAction.COUNT: u64 = 12
+
+pub fn CursorAction.from_u8(value: u8) -> Option<CursorAction> {
+    if value < CursorAction.COUNT { .Some(std.arena.Ordinal.of(value.to_u64())) } else { .None }
+}
+pub fn CursorAction.name(action: CursorAction) -> str {
+    match action {
+        .Normal => "normal"
+        .DragSelect => "dragselect"
+        .NoMove => "no_move"
+        .AttackMove => "attack_move"
+        .AssignAir => "assign_air"
+        .PingOffensive => "ping_offensive"
+        .PingDefensive => "ping_defensive"
+        .FriendlyMove => "friendly_move"
+        .MoveToEnemyProvince => "move_to_enemy_province"
+        .AddUnits => "add_units"
+        .ChainMove => "chain_move"
+        .ChainMoveNaval => "chain_move_naval"
+    }
+}
+
+/// The place of each action's cursor in the game's list, on the builds where that was looked up.
+priv const PINNED_ACTION_SLOTS: [(CursorAction, u32); 12] = [
+    (.Normal, 0)
+    (.DragSelect, 3)
+    (.NoMove, 5)
+    (.FriendlyMove, 6)
+    (.AttackMove, 7)
+    (.MoveToEnemyProvince, 9)
+    (.AddUnits, 11)
+    (.ChainMove, 20)
+    (.ChainMoveNaval, 21)
+    (.AssignAir, 23)
+    (.PingOffensive, 24)
+    (.PingDefensive, 25)
+]
+
+@derive(Eq)
+pub enum CursorSlot {
+    Path(str)
+    /// Why there is no file to show.
+    Unusable(str)
+}
+
+pub fn CursorSlot.validated(path: str) -> CursorSlot {
+    if path == "" { return .Unusable("empty cursor path") }
+    if is_valid_path(path) { .Path(path.clone()) } else { .Unusable("cursor path ${game.text.quoted(path)} is not a valid relative cursor file path") }
+}
+priv fn slot_of_bytes(bytes: [u8]) -> CursorSlot {
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) != bytes.len() { return .Unusable("cursor path contains an embedded NUL byte") }
+    match (try std.bytes.to_str(bytes)) { .Ok(text) => CursorSlot.validated(text), .Err(_) => .Unusable("cursor path is not valid UTF-8") }
+}
+/// A path below the game's folder, to a file with a name and an ending.
+priv fn is_valid_path(path: str) -> bool {
+    let from: u64 = 0
+    let dot: Option<u64> = .None
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        if byte < 0x20 || byte > 0x7e { return false }
+        if byte != '/' && byte != '\\' {
+            if byte == '.' { dot = .Some(i) }
+            continue
+        }
+        if !is_name(path[from..i]) { return false }
+        from = i + 1
+        dot = .None
+    }
+    if !is_name(path[from..]) { return false }
+    if dot is .Some(dot) { dot > from && dot + 1 < path.len() } else { false }
+}
+priv fn is_name(segment: str) -> bool { segment != "" && segment != "." && segment != ".." }
+
+/// What an action shows: a place in the list, or why it has none.
+@derive(Eq)
+pub struct CursorBinding { pub action: CursorAction, pub slot: Result<u32, str> }
+
+@derive(Eq)
+pub struct CursorTable {
+    pub slots: Vec<CursorSlot>
+    /// By action.
+    pub bindings: Vec<CursorBinding>
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+pub fn CursorTable.decode(program: exe.program.Program, identity: exe.build.Identity) -> CursorTable needs { std.tasks.Tasks } fails { exe.Invalid } {
+    if !exe.build.PINNED_BUILD.matches(identity) && !exe.build.BUILD_1_20_1.matches(identity) && !identity.is_postern_1_20_2() {
+        fail invalid("unrecognised game build: cursor slot bindings are unverified for this executable")
+    }
+    decode_with_anchors(program, Anchors.from_game(), PINNED_ACTION_SLOTS)?
+}
+
+/// Two places for the same action make it unusable, the same place twice does not.
+pub fn CursorTable.from_slots(move slots: Vec<CursorSlot>, pairs: [(CursorAction, u32)]) -> CursorTable {
+    let bindings: Vec<CursorBinding> = []
+    for (action, slot) in pairs {
+        let at: u64 = 0
+        while at < bindings.len() && bindings[at].action < action { at += 1 }
+        if at == bindings.len() || bindings[at].action != action {
+            assert (try bindings.insert(at, CursorBinding { action, slot: .Ok(slot) })).is_ok()
+            continue
+        }
+        let .Ok(before) = bindings[at].slot else { continue }
+        if before != slot { bindings[at].slot = .Err("${action.name()}: conflicting recorded cursor slots ($before and $slot)") }
+    }
+    CursorTable { slots, bindings }
+}
+/// The list as long as the game's loader reads it.
+pub fn CursorTable.from_found(found: [CursorSlot], capacity: u64, pairs: [(CursorAction, u32)]) -> CursorTable {
+    let slots: Vec<CursorSlot> = []
+    for i in 0..capacity { slots.push(if i < found.len() { found[i].clone() } else { .Unusable("not populated in cursor registry") }) }
+    CursorTable.from_slots(move slots, pairs)
+}
+
+/// The file for an action, or why there is none.
+pub fn CursorTable.path_for(table: CursorTable, action: CursorAction) -> str fails { exe.Invalid } {
+    for i in 0..table.bindings.len() {
+        if table.bindings[i].action != action { continue }
+        let slot = match table.bindings[i].slot { .Ok(slot) => slot, .Err(why) => fail invalid(why) }
+        if slot >= table.slots.len() { fail invalid("${action.name()} (slot $slot): exceeds the recorded cursor registry (${table.slots.len()} slots)") }
+        return match table.slots[slot.to_u64()] { .Path(path) => path.clone(), .Unusable(why) => fail invalid("${action.name()} (slot $slot): $why") }
+    }
+    fail invalid("${action.name()}: cursor slot binding is not verified for this build")
+}
+
+pub fn CursorTable.content_digest(table: CursorTable) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(table.slots.len())
+    for slot in table.slots {
+        let (tag, text): (u8, str) = match slot { .Path(path) => (0, path.clone()), .Unusable(why) => (1, why.clone()) }
+        push_text(mut bytes, tag, text)
+    }
+    bytes.push_u64_le(table.bindings.len())
+    for binding in table.bindings {
+        bytes.push_byte(std.arena.Ordinal.index(binding.action).to_u8())
+        match binding.slot {
+            .Ok(slot) => {
+                bytes.push_byte(0)
+                bytes.push_u32_le(slot)
+            }
+            .Err(why) => { push_text(mut bytes, 1, why) }
+        }
+    }
+    std.crypto.sha256(bytes)
+}
+priv fn push_text(mut bytes: std.bytes.Bytes, tag: u8, text: str) {
+    bytes.push_byte(tag)
+    bytes.push_u64_le(text.len())
+    bytes.push_str(text)
+}

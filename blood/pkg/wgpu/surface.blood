@@ -1,12 +1,12 @@
-/// A window as the card sees it. A driver may refuse one at any time, and each refusal is a value the app can try again
-/// after. Windows only so far; choosing a present mode from what the window offers is not here yet.
+/// A window as the card sees it. A driver may refuse one at any time, and each refusal is a value the app can try again after.
 namespace wgpu
 
 /// The system's own handles of a window.
 @derive(Copy, Eq)
-pub struct Window {
-    pub instance: u64
-    pub handle: u64
+pub enum Window {
+    Windows { instance: u64, window: u64 }
+    X11 { display: u64, window: u64 }
+    Wayland { display: u64, surface: u64 }
 }
 
 pub linear struct Surface {
@@ -17,7 +17,28 @@ pub linear struct Surface {
 
 @derive(Copy, Eq) @repr(u32) pub enum PresentMode { Undefined, Fifo, FifoRelaxed, Immediate, Mailbox }
 
-priv fn PresentMode.raw(word: PresentMode) -> bgpu_types.PresentMode {
+/// What a window takes from a card, the driver's first choice first.
+pub struct Offer {
+    pub formats: Vec<TextureFormat>
+    pub presents: Vec<PresentMode>
+    pub usages: u64
+}
+
+/// The format to draw a window in: one that holds colours as they are, or else the first. None where the card cannot
+/// show in the window at all.
+pub fn Offer.format(offer: Offer) -> Option<TextureFormat> {
+    for format in offer.formats { if format == .Rgba8Unorm || format == .Bgra8Unorm { return .Some(format) } }
+    if offer.formats.is_empty() { .None } else { .Some(offer.formats[0]) }
+}
+
+/// How pictures follow each other with the screen's beat and without it, in the order of wgpu's automatic modes.
+/// Every window takes `.Fifo`.
+pub fn Offer.present(offer: Offer, vsync: bool) -> PresentMode {
+    if vsync { return if offer.presents.contains(.FifoRelaxed) { .FifoRelaxed } else { .Fifo } }
+    if offer.presents.contains(.Immediate) { .Immediate } else if offer.presents.contains(.Mailbox) { .Mailbox } else { .Fifo }
+}
+
+fn PresentMode.raw(word: PresentMode) -> bgpu_types.PresentMode {
     match word {
         .Undefined | .Fifo => .Fifo
         .FifoRelaxed => .FifoRelaxed
@@ -33,6 +54,8 @@ pub struct SurfaceAsk {
     pub format: TextureFormat
     pub usage: u64 = TextureUsage.RENDER_ATTACHMENT
     pub present: PresentMode = .Fifo
+    /// How many pictures may wait for the screen at most. One is the quickest, and lets the processor and the card take turns only.
+    pub latency: u32 = 2
 }
 
 /// A window's picture to draw into, or why there is none this time.
@@ -46,10 +69,35 @@ pub enum Acquired {
     Occluded
 }
 
-pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fails { CardFault } {
-    let place = bgpu_core.WindowHandle { display: .Some(.Windows), window: .Win32 { hwnd: window.handle, hinstance: window.instance } }
-    let core = try { card.instance.create_surface(place)? } catch { e => fail CardFault { why: e.text() } }
-    Surface { core: move core }
+fn open_surface(instance: bgpu_core.Instance, shown: Window) -> bgpu_core.Surface needs { Gpu } fails { CardFault } {
+    let place = match shown {
+        .Windows { instance: program, window } => bgpu_core.WindowHandle { display: .Some(.Windows), window: .Win32 { hwnd: window, hinstance: program } }
+        .X11 { display, window } => bgpu_core.WindowHandle { display: .Some(.Xlib { display, screen: 0 }), window: .Xlib { window } }
+        .Wayland { display, surface } => bgpu_core.WindowHandle { display: .Some(.Wayland { display }), window: .Wayland { surface } }
+    }
+    try { instance.create_surface(place)? } catch { e => fail CardFault { why: e.text() } }
+}
+
+/// One more window for a card that is open, or the same one again after it was lost.
+pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fails { CardFault } { Surface { core: open_surface(card.instance, window)? } }
+
+/// Asks the window, which may offer something else after it was moved to another screen.
+pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails { CardFault } {
+    let raw = surface.core.get_capabilities(card.adapter)
+    card.check()?
+    if raw.formats.is_empty() { return Offer { formats: [], presents: [], usages: 0 } }
+    let (formats, presents): (Vec<TextureFormat>, Vec<PresentMode>) = ([], [])
+    for format in raw.formats { if named_format(format) is .Some(known) { formats.push(known) } }
+    for mode in raw.present_modes {
+        match mode {
+            .Fifo => presents.push(.Fifo)
+            .FifoRelaxed => presents.push(.FifoRelaxed)
+            .Immediate => presents.push(.Immediate)
+            .Mailbox => presents.push(.Mailbox)
+            .AutoVsync | .AutoNoVsync => ()
+        }
+    }
+    Offer { formats, presents, usages: raw.usages.to_u64() }
 }
 
 /// Whether a picture is out that its owner still holds. One that was given back without being shown is dropped here.
@@ -65,8 +113,9 @@ priv fn Surface.is_out(mut surface: Surface, card: Card) -> bool needs { Gpu } {
 /// Fits the surface to its window. After a refusal it keeps what it had, and may be asked again.
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
     card.check()?
+    if ask.usage & ~TextureUsage.KNOWN != 0 { fail CardFault { why: "A word of the window's picture names nothing" } }
     if surface.is_out(card) { fail CardFault { why: "In Surface::configure\n  The window's last picture is still out: show it or give it back first" } }
-    surface.core.configure(card.device, bgpu_types.SurfaceConfiguration { usage: ask.usage.to_u32(), format: ask.format.raw()?, width: ask.width, height: ask.height, present_mode: ask.present.raw() })
+    surface.core.configure(card.device, bgpu_types.SurfaceConfiguration { usage: ask.usage.to_u32(), format: ask.format.raw()?, width: ask.width, height: ask.height, present_mode: ask.present.raw(), desired_maximum_frame_latency: ask.latency })
     card.check()?
 }
 
@@ -94,6 +143,11 @@ pub fn Surface.present(mut surface: Surface, card: Card) needs { Gpu } fails { C
     card.check()?
     if status is .Validation { fail CardFault { why: "The window did not take its picture" } }
 }
+
+/// Asks the driver to keep the card's clocks up, or to let them go again, and answers whether it has such a switch: only
+/// NVIDIA's has, with Vulkan. A drag after a rest is slow without it. The first time takes some milliseconds, and each
+/// `configure` turns it off.
+pub fn Surface.keep_awake(mut surface: Surface, card: Card, on: bool) -> bool needs { Gpu } { surface.core.keep_awake(card.device, on) }
 
 pub fn Surface.close(move surface: Surface) needs { Gpu } {
     let Surface { core, .. } = move surface
