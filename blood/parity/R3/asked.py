@@ -9,13 +9,14 @@ hours (blood/parity/hours). EXPECTED holds what the Rust side said, one file a q
     NAME.tables    every recorded table at 20 hours, by lines.rs
     NAME.cells     a digest of every table at 300 hours, by the exporter (`reference cells`)
     NAME.digests   a digest of every change of every cell, by the exporter (`reference digests`)
-and made/, what following.rs wrote, with following.hours. None of it lies in the repository.
+and made/, what following.rs wrote. None of it lies in the repository.
 
 lines.rs, following.rs and saving.rs are examples of the `replay` crate: copy them to crates/replay/examples in a checkout of the app at
 19f46a0997 and build them there. `lines RECORDING [HOURS]` prints NAME.lines, or NAME.tables. `following DIR` writes a recording
 the way the recorder does while a campaign is played, with values that are made up: following.recording (the first run lasts
 longer than a year, the second starts from a save inside the first, the third goes on where the first ended and is still being
-written), following.commits (where each commit ends; a file cut there is what a reader finds at that moment) and
+written), following.commits (where each commit ends; a file cut there is what a reader finds at that moment), following.hours
+(the hours to ask for: about where a table stands otherwise, an epoch or a year ends, and a log is changed later) and
 rewritten.recording (the same after the recorder has laid its finished parts anew, in place). `saving FILE` prints NAME.saves, and
 `saving DIR` writes the saved* files of blood/pkg/record/vectors.
 
