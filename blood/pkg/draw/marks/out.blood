@@ -90,9 +90,10 @@ pub enum BuiltKind { Shape, Text, Number(Option<u32>) }
 pub struct BuiltMark { pub key: Key, pub slot: u16, pub kind: BuiltKind, pub start: u32, pub len: u32, pub owner: Option<u32>, pub laid: Option<Rect> }
 pub struct BuiltHit { pub key: Key, pub slot: u16, pub clip: u16, pub rect: Tween<Rect>, pub act: draw.acts.Act }
 pub struct BuiltNode { pub said: draw.acts.Said, pub slot: u16, pub clip: u16, pub parent: Option<Key> }
-/// A part, or a stretch of loose marks between parts, and where its things begin.
+/// A part, or a stretch of loose marks between parts, and where its things begin. `was`: where the part stood among the items
+/// of the last build, or `NOBODY`.
 @derive(Copy)
-pub struct BuiltItem { pub part: Option<(Key, Stamp)>, pub kept: bool, pub marks: u32, pub hits: u32, pub nodes: u32 }
+pub struct BuiltItem { pub part: Option<(Key, Stamp)>, pub kept: bool, pub marks: u32, pub hits: u32, pub nodes: u32, pub was: u32 = 0xffff_ffff }
 
 @derive(Copy, Eq)
 priv enum Handle { None, Live(u64), Refused(u64), Stale }
@@ -107,7 +108,7 @@ priv struct Pick { slot: SlotId = SlotId {}, clip: ClipId = ClipId {}, parent: O
 priv struct Context { slot: Option<Key> = .None, slot_refused: bool = false, clip: Option<ClipBits> = .None, clip_refused: bool = false, parent: Option<Key> = .None, parent_refused: bool = false }
 /// A part as it was built last. `owner` is a place in the owners of that build, or `NO_OWNER`.
 @derive(Copy)
-priv struct Committed { stamp: Stamp, context: Context, owner: u32, clips: (u64, u64), slots: (u64, u64), uses: (u64, u64), keepable: bool, kept: bool, built: u64, owned: u64, waits: bool }
+priv struct Committed { stamp: Stamp, context: Context, owner: u32, clips: (u64, u64), slots: (u64, u64), uses: (u64, u64), keepable: bool, kept: bool, built: u64, owned: u64, waits: bool, item: u32 }
 /// How much there was at a moment, to go back to it.
 @derive(Copy)
 priv struct Checkpoint { marks: u64 = 0, records: u64 = 0, hits: u64 = 0, nodes: u64 = 0, clips: u64 = 0, slots: u64 = 0, undo: u64 = 0, claimed: u64 = 0 }
@@ -180,6 +181,8 @@ pub struct Out {
     priv broken: bool
     // What earlier builds left, by part.
     priv build_no: u64
+    /// Nothing of the last build is to be kept, though the sheet still has it.
+    priv is_forgotten: bool
     priv committed: Map<Key, Committed>
     priv pending: Map<Key, Committed>
     priv committed_clips: Vec<Rect>
@@ -202,7 +205,7 @@ pub fn Out.new() -> Out {
         marks: [], records: [], slots: [], rides: [], paces: [], clips: [], hits: [], nodes: [], items: [], owners: [], faults: [], hour: .None, fresh: [], kept: 0, is_waiting: false, dropped: [], digits: [], refused_slots: [], refused_clips: [], aliases: [],
         slot_at: Map.new(), slot_body: [], slot_epoch: [], clip_at: Map.new(), clip_body: [], clip_epoch: [], mark_at: Set.new(), node_at: Map.new(), node_epoch: [],
         epoch: 0, build_epoch: 0, owned: 0, pick: Pick {}, owner: .None, owner_at: NO_OWNER, is_open: false, open: Open {}, is_joining: false, join: Join {}, loose: false, skipping: false, bodies: 0, undo: [], joints: [], verified: 0, broken: false,
-        build_no: 0, committed: Map.new(), pending: Map.new(), committed_clips: [], committed_owners: [], declared: [], committed_declared: [], uses: [], committed_uses: [], mark_owner: Map.new(), node_owner: Map.new(), owner_writes: [], claimed: Set.new(), claimed_new: [],
+        build_no: 0, is_forgotten: false, committed: Map.new(), pending: Map.new(), committed_clips: [], committed_owners: [], declared: [], committed_declared: [], uses: [], committed_uses: [], mark_owner: Map.new(), node_owner: Map.new(), owner_writes: [], claimed: Set.new(), claimed_new: [],
     }
 }
 
@@ -505,9 +508,10 @@ priv fn Out.is_part_kept(mut out: Out, key: Key, stamp: Stamp) -> bool {
     let context = out.context()
     let last: Option<Committed> = if duplicate { .None } else { out.committed.lookup(key) }
     let item = out.items.len()
-    let entry = BuiltItem { part: .Some((key, stamp)), kept: false, marks: out.marks.len().to_u32(), hits: out.hits.len().to_u32(), nodes: out.nodes.len().to_u32() }
+    let was: u32 = if last is .Some(c) { c.item } else { NOBODY }
+    let entry = BuiltItem { part: .Some((key, stamp)), kept: false, marks: out.marks.len().to_u32(), hits: out.hits.len().to_u32(), nodes: out.nodes.len().to_u32(), was }
     if last is .Some(c) {
-        let fits = c.keepable && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && out.is_owned_as(c.owner) && clips == c.clips.0 && !out.claimed.contains(key)
+        let fits = c.keepable && !out.is_forgotten && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && out.is_owned_as(c.owner) && clips == c.clips.0 && !out.claimed.contains(key)
         if fits && out.uses_hold(c) && out.replay_fits(c) && out.prefix_holds(clips) {
             out.items.push(BuiltItem { kept: true, ..entry })
             out.kept += 1
@@ -573,7 +577,7 @@ priv fn Out.replay(mut out: Out, key: Key, c: Committed) {
     out.owned += c.owned
     if c.waits { out.is_waiting = true }
     let owner = out.owner_place()
-    let now = Committed { owner, slots: (slots, out.declared.len()), uses: (uses, out.uses.len()), kept: true, ..c }
+    let now = Committed { owner, slots: (slots, out.declared.len()), uses: (uses, out.uses.len()), kept: true, item: (out.items.len() - 1).to_u32(), ..c }
     out.pending.insert(key, now)
 }
 priv fn Out.end_part(mut out: Out) {
@@ -598,7 +602,7 @@ priv fn Out.end_part(mut out: Out) {
     if open.duplicate { return }
     let record = Committed {
         stamp: open.stamp, context: open.context, owner: open.owner, clips: (open.at.clips, out.clips.len()), slots: (open.declared, out.declared.len()), uses: (open.uses, out.uses.len()),
-        keepable: !open.fault && !open.raw, kept: false, built: out.build_no, owned: open.owned, waits,
+        keepable: !open.fault && !open.raw, kept: false, built: out.build_no, owned: open.owned, waits, item: if open.fault { NOBODY } else { open.item.to_u32() },
     }
     out.pending.insert(open.key, record)
     if open.fault { out.dropped.push(open.key) } else { out.owned += open.owned }
@@ -670,7 +674,7 @@ priv fn is_join_member(mut out: Out, key: Key) -> bool {
 
 /// Nothing of the last build is kept in the next one.
 pub fn Out.forget(mut out: Out) {
-    out.committed.clear()
+    out.is_forgotten = true
     out.committed_clips.clear()
     out.committed_owners.clear()
     out.committed_declared.clear()
@@ -747,6 +751,7 @@ pub fn Out.commit(mut out: Out) {
         out.node_owner.retain { _, owner => if out.committed.lookup(owner.0) is .Some(c) { c.built == owner.1 } else { false } }
     }
     out.build_no += 1
+    out.is_forgotten = false
     out.clear()
 }
 
