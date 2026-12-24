@@ -8,7 +8,7 @@ crate = Path(sys.argv[1]).resolve() / "crates" / "trace-replay"
 into = crate / "examples" / "rows"
 into.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(here / "rows.rs", into / "main.rs")
-for name in ("spread.rs", "tell.rs", "walk.rs", "watch.rs"):
+for name in ("spread.rs", "tell.rs", "walk.rs", "watch.rs", "words.rs"):
     shutil.copyfile(here / name, into / name)
 for name in ("pages.rs", "trace.rs"):
     shutil.copyfile(crate / "src" / name, into / name)

@@ -2,6 +2,7 @@
 ///        parity_k1 walk GAME TRACE CAPTURES SEEDS RATE OUT
 ///        parity_k1 watch CASE OUT
 ///        parity_k1 spread CASE OUT
+///        parity_k1 words GAME OUT
 /// `rows.rs` and the files beside it say what is written.
 namespace parity_k1
 
@@ -15,7 +16,8 @@ pub fn main() -> u8 {
             else if args.len() == 7 && args[0] == "walk" { write_file(args[6], walk(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?)?)? }
             else if args.len() == 3 && args[0] == "watch" { provide { collector.timing.Marking } { write_file(args[2], watch(read_file(args[1])?))? } }
             else if args.len() == 3 && args[0] == "spread" { write_file(args[2], spread(read_file(args[1])?))? }
-            else { fail Failure { text: "usage: parity_k1 tell CASE OUT | walk GAME TRACE CAPTURES SEEDS RATE OUT | watch CASE OUT | spread CASE OUT" } }
+            else if args.len() == 3 && args[0] == "words" { write_file(args[2], words(read_file(args[1])?)?)? }
+            else { fail Failure { text: "usage: parity_k1 tell CASE OUT | walk GAME TRACE CAPTURES SEEDS RATE OUT | watch CASE OUT | spread CASE OUT | words GAME OUT" } }
             0
         } catch {
             Failure { text } => {

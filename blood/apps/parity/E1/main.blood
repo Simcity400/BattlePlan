@@ -58,7 +58,6 @@ priv fn answers(move bytes: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
                 2 => texts(numbers, mut out)
                 3 => trees(numbers, mut out)
                 4 => hashes(numbers, mut out)
-                5 => plans(numbers, blobs[1], mut out)
                 6 => rows(numbers, mut out)
                 7 => deployments(mut out)
                 8 => notation(blobs[1], mut out)

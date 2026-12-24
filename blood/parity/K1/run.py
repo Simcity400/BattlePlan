@@ -24,8 +24,8 @@ SCENARIOS = """times play crowded held unproved unreadable within overrun double
     backlog opens-first still-inside undone witness-hook witness-reading""".split()
 
 CALLBACKS = [
-    ("/// What the test's callbacks may do besides", """pub const STOCKS: collector.timing.Watch = collector.timing.Watch.rows(.StockMarks)
-pub const FORTS: collector.timing.Watch = collector.timing.Watch.objects(.FortMarks)
+    ("/// What the test's callbacks may do besides", """pub const STOCKS: collector.timing.Watch = collector.timing.Watch.of(.StockMarks)
+pub const FORTS: collector.timing.Watch = collector.timing.Watch.of(.FortMarks)
 /// The hook whose events name a kept text in their third field.
 pub const RENAME: u32 = 4
 
@@ -78,9 +78,8 @@ pub fn set_stock_before("""),
 READER = [
     ("priv const STOCK_MARKS: u32 = 0\npriv const FORT_MARKS: u32 = 1\n", ""),
     ("    forts: Vec<Row>\n}\n", """    forts: Vec<Row>
-    /// The look of the last frame that was staged, and where the watch had each fort.
+    /// The look of the last frame that was staged.
     looked: u32
-    places: Vec<u32>
 }
 """),
     ("priv fn remember(", """/// What the hooks touched since the last frame, a bit for each row. `.None` when nobody vouches for the rest.
@@ -91,14 +90,11 @@ priv fn touched_stocks(r: Reader, count: u64) -> Option<Vec<u64>> needs { collec
     for row in rows { if row < count { words[row / 64] |= 1u64 << (row % 64) } }
     .Some(move words)
 }
-priv fn touched_forts(mut r: Reader, forts: u64, count: u64) -> Option<Vec<u64>> needs { collector.timing.Marking } {
+priv fn touched_forts(r: Reader, forts: u64, count: u64) -> Option<Vec<u64>> needs { collector.timing.Marking } {
     let words: Vec<u64> = Vec.filled((count + 63) / 64, 0)
     let same: u64 = 0
-    while r.places.len() < count { r.places.push(0) }
     for i in 0..count {
-        let place = r.places[i]
-        if collector.testgame.FORTS.is_same(forts + i * collector.testgame.COUNTRY_BYTES, mut place, r.looked) { same += 1 } else { words[i / 64] |= 1u64 << (i % 64) }
-        r.places[i] = place
+        if collector.testgame.FORTS.is_same(forts + i * collector.testgame.COUNTRY_BYTES, r.looked) { same += 1 } else { words[i / 64] |= 1u64 << (i % 64) }
     }
     if same == 0 { .None } else { .Some(move words) }
 }
@@ -119,22 +115,22 @@ priv fn has_all_texts(events: [collector.core.Event], names: [Name]) -> bool nee
 priv fn remember("""),
     ("priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory,", "priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.timing.Marking, collector.memory.Keeping,"),
     ("    let marks = collector.core.take_marks(STOCK_MARKS, count)\n    let fort_marks = collector.core.take_marks(FORT_MARKS, fort_count)\n",
-     "    if !collector.memory.prepare_texts() { return false }\n    let look = collector.timing.begin_look()\n    let marks = touched_stocks(r, count)\n    let fort_marks = touched_forts(mut r, forts, fort_count)\n"),
+     "    if !collector.memory.prepare_texts() { return false }\n    let look = collector.timing.begin_look()\n    let marks = touched_stocks(r, count)\n    let fort_marks = touched_forts(r, forts, fort_count)\n"),
     ("    let names = NAMES.with { mut names => names.clone() } ?? []\n", "    let names = NAMES.with { mut names => names.clone() } ?? []\n    if !has_all_texts(events, names) { fail collector.core.Unreadable {} }\n"),
     ("    remember(mut r.forts, frame.built)\n", "    remember(mut r.forts, frame.built)\n    r.looked = look\n    for event in frame.events { if event.hook == collector.testgame.RENAME { collector.memory.let_go(event.fields[2]) } }\n"),
     ("pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory,", "pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.timing.Marking, collector.memory.Keeping,"),
     ("        reader.forts = []\n", "        reader.forts = []\n        reader.looked = 0\n"),
     ("pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win,", "pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.timing.Marking, collector.core.Win,"),
     ("    collector.core.open_marks(STOCK_MARKS, rows.to_u64())?\n    collector.core.open_marks(FORT_MARKS, forts.to_u64())?\n", "    collector.testgame.STOCKS.open(rows.to_u64())?\n    collector.testgame.FORTS.open(forts.to_u64())?\n"),
-    ("Reader { world, stocks: [], forts: [] }", "Reader { world, stocks: [], forts: [], looked: 0, places: [] }"),
+    ("Reader { world, stocks: [], forts: [] }", "Reader { world, stocks: [], forts: [], looked: 0 }"),
     ("pub fn close() needs { collector.slots.Native } {\n    READER.close()\n", "pub fn close() needs { collector.slots.Native, collector.timing.Marking } {\n    collector.testgame.STOCKS.close()\n    collector.testgame.FORTS.close()\n    READER.close()\n"),
 ]
 
 WATCH, TEXTS, TIMES, SHELLS = "pkg/collector/native/watch.c", "pkg/collector/native/texts.c", "apps/collector/native/times.c", "apps/collector/native/shells.c"
 TIMING, CAPTURE = "pkg/collector/timing/watch.blood", "pkg/collector/capture/reader.blood"
 CONTROLS = {
-    "forgets-touches": ("play", "no value is older than its hour", [(WATCH, "    stamp(w, key, when);\n}\n", "    (void)when;\n}\n")]),
-    "touches-too-early": ("play", "no value is older than its hour", [(WATCH, "void watch_touch(uint32_t table, uint64_t key) {\n    Watch *w = &watches[table];\n    uint32_t when = atomic_load_explicit(&coming, memory_order_relaxed);", "void watch_touch(uint32_t table, uint64_t key) {\n    Watch *w = &watches[table];\n    uint32_t when = atomic_load_explicit(&coming, memory_order_relaxed) - 1;")]),
+    "forgets-touches": ("play", "no value is older than its hour", [(WATCH, "    else if (find_or_add(w, key + 1, &at)) stamp(w, at, when);\n", "    else if (find_or_add(w, key + 1, &at)) (void)when;\n")]),
+    "touches-too-early": ("play", "no value is older than its hour", [(WATCH, "    uint32_t when = GET(coming);\n    uint64_t at;\n", "    uint32_t when = GET(coming) - 1;\n    uint64_t at;\n")]),
     "trusts-everybody": ("unnamed", "neither change is missing", [(TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
     "remembers-unstaged": ("frame-memory", "the next frame has what the lost one held", [
         (CAPTURE, "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    r.looked = look\n    if !collector.core.stage(encode_frame(frame)) { return false }\n"),
