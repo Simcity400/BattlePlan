@@ -47,8 +47,8 @@ pub enum CensusVisit {
 }
 
 /// The names of ships and the names that players gave them, one behind the other.
-pub struct FleetShipNaming { pub ship_names: Vec<u8>, pub ship_overrides: Vec<u8>, priv designs: Map<u64, u64> }
-pub fn FleetShipNaming.new() -> FleetShipNaming { FleetShipNaming { ship_names: [], ship_overrides: [], designs: Map.new() } }
+pub struct FleetShipNaming { pub ship_names: Vec<u8>, pub ship_overrides: Vec<u8> }
+pub fn FleetShipNaming.new() -> FleetShipNaming { FleetShipNaming { ship_names: [], ship_overrides: [] } }
 
 priv const NO_ROSTER_POINTER: str = "naval roster pointer unreadable or null"
 priv const NO_FLEET: str = "fleet pointer unreadable or null"
@@ -87,6 +87,8 @@ priv struct Census {
     fleet_table: u64
     /// The reference that stands for no leader.
     no_leader: Option<u64>
+    /// The references of the designs that number ships, by where they lie. Another design may lie there an hour later.
+    designs: Map<u64, u64>
     pending: Vec<Pending>
     no_fleets: Option<str>
     no_tasks: Option<str>
@@ -100,13 +102,12 @@ priv fn walk_census(state: u64, mut fleets: Vec<FleetRow>, mut task_forces: Vec<
     let start = now(0)
     let before = (fleets.len(), task_forces.len(), ships.len())
     let census = Census {
-        provinces: ProvinceIds { listed: engine.memory.List {}, known: Map.new() }, tables: [0, 0], fleet_table: 0, no_leader: .None, pending: []
+        provinces: ProvinceIds { listed: engine.memory.List {}, known: Map.new() }, tables: [0, 0], fleet_table: 0, no_leader: .None, designs: Map.new(), pending: []
         no_fleets: .None, no_tasks: .None, no_ships: .None, task_ticks: 0, ship_ticks: 0
     }
-    let shape = ship_shape(wants_names)
-    let walked = try walk_countries(state, mut census, mut fleets, mut task_forces, mut ships, now, visit, mut names, management, shape, wants_names, mut naming, quiet)
+    let walked = try walk_countries(state, mut census, mut fleets, mut task_forces, mut ships, now, visit, mut names, management, wants_names, mut naming, quiet)
     let from = now(2)
-    flush_ships(mut census, mut ships, visit, shape, wants_names, mut naming, quiet)
+    flush_ships(mut census, mut ships, visit, wants_names, mut naming, quiet)
     census.ship_ticks = census.ship_ticks.saturating_add(now(0).saturating_sub(from))
     if walked is .Err(refused) {
         census.no_fleets = .Some(refused.why.clone())
@@ -133,7 +134,7 @@ priv const CENSUS_TASK: engine.memory.Shape<engine.army.Unit> = engine.memory.Sh
     TASK_MISSION_KIND.part(), TASK_MINE_EXPOSURE.part(), engine.memory.Part { from: TaskForce.INFLUENCES.offset, length: engine.memory.List.HEADER }
 ])
 
-priv fn walk_countries(state: u64, mut census: Census, mut fleets: Vec<FleetRow>, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), mut names: Vec<u8>, management: (CensusVisit) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn walk_countries(state: u64, mut census: Census, mut fleets: Vec<FleetRow>, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), mut names: Vec<u8>, management: (CensusVisit) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if exe.sites.at(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA) is .Some(at) { census.no_leader = engine.memory.read<u64>(at) }
     let countries = engine.country.CountryReader.new(state)?
     let .Some(provinces) = the<engine.world.GameState>(state).list(engine.world.GameState.PROVINCES, 8) else { fail engine.memory.Refused { why: "province array unreadable or invalid" } }
@@ -144,19 +145,19 @@ priv fn walk_countries(state: u64, mut census: Census, mut fleets: Vec<FleetRow>
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
         is_found = true
-        walk_country(country, mut census, mut fleets, mut task_forces, mut ships, now, visit, mut names, management, shape, wants_names, mut naming, quiet)?
+        walk_country(country, mut census, mut fleets, mut task_forces, mut ships, now, visit, mut names, management, wants_names, mut naming, quiet)?
     }
     if !is_found { fail engine.memory.Refused { why: NO_COUNTRIES } }
 }
 
-priv fn walk_country(country: engine.memory.Country, mut census: Census, mut fleets: Vec<FleetRow>, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), mut names: Vec<u8>, management: (CensusVisit) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn walk_country(country: engine.memory.Country, mut census: Census, mut fleets: Vec<FleetRow>, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), mut names: Vec<u8>, management: (CensusVisit) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     management(.Country(country))
     let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
     listed.pages(NO_FLEET) { _, page =>
         let rows = engine.memory.gather(page.to_vec(), CENSUS_FLEET)
         for row in 0..rows.len() {
             let (tasks, id) = census_fleet(rows, row, country, mut census, mut fleets, mut names, management)?
-            walk_tasks(rows.object(row).address, id, tasks, mut census, mut task_forces, mut ships, now, visit, management, shape, wants_names, mut naming, quiet)
+            walk_tasks(rows.object(row).address, id, tasks, mut census, mut task_forces, mut ships, now, visit, management, wants_names, mut naming, quiet)
         }
     }?
 }
@@ -204,7 +205,7 @@ priv fn task_page(tasks: engine.memory.List, first: u32, count: u32) -> (Vec<u64
 
 /// The task forces of a fleet. One that is refused leaves its table and that of the ships without rows, and the census
 /// goes on.
-priv fn walk_tasks(fleet: u64, fleet_id: u64, tasks: engine.memory.List, mut census: Census, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), management: (CensusVisit) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
+priv fn walk_tasks(fleet: u64, fleet_id: u64, tasks: engine.memory.List, mut census: Census, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), management: (CensusVisit) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
     let first: u32 = 0
     while first < tasks.count {
         let count = std.num.min((tasks.count - first).to_u64(), engine.memory.PAGE).to_u32()
@@ -218,7 +219,7 @@ priv fn walk_tasks(fleet: u64, fleet_id: u64, tasks: engine.memory.List, mut cen
             let ships_from = now(2)
             match read {
                 .Ok(id) => {
-                    let queued = try queue_ships(rows.object(row).address, id, mut census, mut ships, visit, shape, wants_names, mut naming, quiet)
+                    let queued = try queue_ships(rows.object(row).address, id, mut census, mut ships, visit, wants_names, mut naming, quiet)
                     if queued is .Err(refused) { census.pending.push(.Refused(refused.why.clone())) }
                 }
                 .Err(refused) => {
@@ -248,35 +249,35 @@ priv fn census_task(rows: engine.memory.Gathered<engine.army.Unit>, row: u64, fl
     id
 }
 
-priv fn queue_ships(task: u64, task_id: u64, mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mut ShipRow) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn queue_ships(task: u64, task_id: u64, mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mut ShipRow) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(listed) = the<TaskForce>(task).list(TaskForce.SHIPS, 8) else { fail engine.memory.Refused { why: "ship roster unreadable or invalid" } }
     listed.pointers(NO_ROSTER_POINTER) { ordinal, ship =>
         if ship == 0 { fail engine.memory.Refused { why: NO_ROSTER_POINTER } }
-        if census.pending.len() >= SHIPS_AT_ONCE { flush_ships(mut census, mut ships, visit, shape, wants_names, mut naming, quiet) }
+        if census.pending.len() >= SHIPS_AT_ONCE { flush_ships(mut census, mut ships, visit, wants_names, mut naming, quiet) }
         census.pending.push(.Ship { ship, task, task_id, ordinal })
     }?
 }
 
 /// The crew of a ship: the men it has and those it wants.
 priv const SHIP_CREW: engine.memory.Moved<Ship, u64> = engine.memory.Moved { original: Ship.ACQUIRED_MANPOWER.original }
-/// The fields of a `ShipRow`, with those that lead to the name and the crew if they are wanted.
-priv fn ship_shape(wants_names: bool) -> engine.memory.Shape<Ship> needs { engine.memory.Game } {
-    let parts = [
-        SHIP_TABLE.part(), Ship.HANDLE.part(), Ship.STRENGTH.now().part(), Ship.ORGANISATION.now().part(), Ship.EXPERIENCE.now().part()
-        Ship.CATEGORY.part(), Ship.SUNK_CONVOYS.part(), Ship.CLASS_DATABASE_ID.part(), Ship.TASK_FORCE.now().part()
-        SHIP_CREW.now().part(), Ship.NAME_MEMBER.now().part()
-    ]
-    engine.memory.Shape.new(if wants_names { parts[..] } else { parts[..9] })
-}
+/// The fields of a `ShipRow`, and the same with those that lead to the name and the crew.
+priv const CENSUS_SHIP: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new(
+    [SHIP_TABLE.part(), Ship.HANDLE.part(), Ship.CATEGORY.part(), Ship.SUNK_CONVOYS.part(), Ship.CLASS_DATABASE_ID.part()]
+    [Ship.STRENGTH.part(), Ship.ORGANISATION.part(), Ship.EXPERIENCE.part(), Ship.TASK_FORCE.part()]
+)
+priv const NAMED_SHIP: engine.memory.MovedShape<Ship> = engine.memory.MovedShape.new(
+    [SHIP_TABLE.part(), Ship.HANDLE.part(), Ship.CATEGORY.part(), Ship.SUNK_CONVOYS.part(), Ship.CLASS_DATABASE_ID.part()]
+    [Ship.STRENGTH.part(), Ship.ORGANISATION.part(), Ship.EXPERIENCE.part(), Ship.TASK_FORCE.part(), SHIP_CREW.part(), Ship.NAME_MEMBER.part()]
+)
 
 /// Reads the ships that wait, in the order in which they came.
-priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mut ShipRow) -> (), shape: engine.memory.Shape<Ship>, wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
+priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mut ShipRow) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
     let pending = std.mem.take(mut census.pending)
     if census.no_ships.is_some() { return }
     let pointers: Vec<u64> = []
     for entry in pending { if entry is .Ship { ship, .. } { pointers.push(ship) } }
-    let before = if wants_names { quiet() } else { Option<(u64, u64)>.None }
-    let rows = engine.memory.gather(move pointers, shape)
+    let before = if wants_names && pointers.len() > 0 { quiet() } else { Option<(u64, u64)>.None }
+    let rows = engine.memory.gather(move pointers, if wants_names { NAMED_SHIP.now() } else { CENSUS_SHIP.now() })
     let is_quiet = before.is_some() && quiet() == before
     let member_at: Vec<u64> = [if wants_names { ship_member(rows, row) } else { 0 } for row in 0..rows.len()]
     let members = engine.memory.gather(member_at.clone(), engine.army.NameGroupMember.MEMBER)
@@ -307,7 +308,7 @@ priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mu
                             }
                             if member_at[row] != 0 {
                                 let member = try engine.army.NameGroupMember.member_in(members, row)
-                                let found = names_of(member_at[row], member, mut naming)
+                                let found = names_of(member_at[row], member, mut naming, mut census.designs)
                                 kept.name = found.0
                                 kept.naming = found.1
                             }
