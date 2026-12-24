@@ -1,0 +1,124 @@
+/// Whether a division in training still learns from it.
+namespace engine.army
+
+priv const EXERCISE_MAXIMUM_LEVEL_RVA: exe.Rva = exe.Rva { at: 0x033e_3ff4 }
+priv const EXERCISE_MINIMUM_STRENGTH_RVA: exe.Rva = exe.Rva { at: 0x033e_40b0 }
+priv const EXPERIENCE_THRESHOLDS_RVA: exe.Rva = exe.Rva { at: 0x033e_6ec0 }
+
+/// What a pass over divisions has read of the game's rules, of their armies and of who plays which country.
+priv struct ExerciseMemo {
+    maximum_level: Option<Result<i32, engine.memory.Refused>>
+    minimum_strength: Option<Result<i64, engine.memory.Refused>>
+    threshold_list: Option<Result<engine.memory.List, engine.memory.Refused>>
+    thresholds: Vec<Result<i64, engine.memory.Refused>>
+    training: Map<u64, Result<u8, engine.memory.Refused>>
+    stops: Map<u64, Result<u8, engine.memory.Refused>>
+    control: Option<engine.world.AiControl>
+    autonomous: Map<u32, bool>
+    registry: engine.equipment.HeaderResolver
+}
+priv fn new_exercise_memo() -> ExerciseMemo {
+    ExerciseMemo {
+        maximum_level: .None, minimum_strength: .None, threshold_list: .None, thresholds: [], training: Map.new(), stops: Map.new()
+        control: .None, autonomous: Map.new(), registry: engine.equipment.HeaderResolver {}
+    }
+}
+
+/// A number of the game's rules, or a refusal that is kept as well.
+priv fn rule<T: engine.memory.Raw>(rva: exe.Rva) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let value: Option<T> = global(rva)
+    let .Some(found) = value else { return refused(PRESENTATION)? }
+    found
+}
+
+/// Whether an army is in training, 0 for a division without one. `known` spares the reading.
+priv fn training_of(group: u64, known: Option<Result<u8, engine.memory.Refused>>, mut memo: ExerciseMemo) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if group == 0 { return 0 }
+    if memo.training.lookup(group) is .Some(kept) { return settled(kept)? }
+    let found = known.clone() ?? try object<OrdersGroup>(group).expect(OrdersGroup.TRAINING, PRESENTATION)
+    memo.training.insert(group, found.clone())
+    settled(move found)?
+}
+
+/// Whether nobody plays the country, by the number of the division's owner.
+priv fn is_autonomous(state: u64, countries: engine.country.CountryReader, raw: u32, mut memo: ExerciseMemo) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.autonomous.lookup(raw) is .Some(kept) { return kept }
+    let canonical = if raw == 0 { 0 } else { countries.resolve(raw)?.canonical_slot }
+    let control = std.mem.replace(mut memo.control, .None) ?? engine.world.AiControl.read(state)?
+    let found = try control.autonomous(countries, raw, canonical)
+    memo.control = .Some(move control)
+    let answer = settled(move found)?
+    memo.autonomous.insert(raw, answer)
+    answer
+}
+
+/// How many steps of experience a division has. `held` is its experience where that is known.
+priv fn experience_level(army: u64, held: Option<i64>, mut memo: ExerciseMemo) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let men = presented_list(army.wrapping_add(Army.MANPOWER_DATA.offset), 8)?
+    let manpower: i32 = 0
+    for i in 0..men.count { manpower = manpower.wrapping_add(presented<i32>((men.element(i, 8) ?? 0).wrapping_add(4))?) }
+    let experience: i64 = 0
+    if manpower >= 1 { experience = if held is .Some(value) { value } else { object<Army>(army).expect(Army.EXPERIENCE, PRESENTATION)? } }
+    let share = experience_share(manpower, experience)
+    if memo.threshold_list.is_none() { memo.threshold_list = .Some(try threshold_list()) }
+    let steps = settled(memo.threshold_list.clone() ?? .Err(engine.memory.Refused { why: "exercise thresholds invalid" }))?
+    if steps.count == 0 { return refused("exercise thresholds empty")? }
+    let level: i32 = 0
+    for i in 0..steps.count {
+        if memo.thresholds.len() == i.to_u64() { memo.thresholds.push(try threshold(steps, i)) }
+        if settled(memo.thresholds[i.to_u64()].clone())? > share { break }
+        level += 1
+    }
+    level
+}
+priv fn threshold_list() -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = if exe.sites.at(EXPERIENCE_THRESHOLDS_RVA) is .Some(at) { engine.memory.List.read(at, 8) } else { Option<engine.memory.List>.None }
+    let .Some(found) = list else { return refused("exercise thresholds invalid")? }
+    found
+}
+priv fn threshold(steps: engine.memory.List, index: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<i64>(steps.element(index, 8) ?? 0) else { return refused("exercise threshold unreadable")? }
+    value
+}
+
+/// The game's own numbers for "no number": the two lowest and the highest.
+priv fn is_no_number(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd }
+
+/// The experience of one man. The product wraps as the game's does.
+priv fn experience_share(manpower: i32, experience: i64) -> i64 {
+    if manpower < 1 { return 0 }
+    if is_no_number(experience) { return 0xffff_ffff }
+    experience.wrapping_mul(100_000) / (manpower.to_i64() * 100_000)
+}
+/// How much of its strength a division has, 100,000 being all.
+priv fn strength_share(strength: i64, maximum: i64) -> i64 {
+    if is_no_number(strength) { return 100_000 }
+    std.num.clamp(strength.wrapping_mul(100_000) / maximum, 0, 100_000)
+}
+
+/// Whether a division of an army in training learns: a country that nobody plays stops at the highest level, a division
+/// that is not yet deployed or too weak does not, and an army may be told to stop at the highest level.
+/// `maximum_strength` is read when it is not given and the answer comes to it.
+priv fn is_exercising(state: u64, countries: engine.country.CountryReader, seed: DivisionSeed, held: Option<i64>, maximum_strength: Option<i64>, mut memo: ExerciseMemo) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = known(seed.roster_owner, PRESENTATION)?
+    if memo.maximum_level.is_none() { memo.maximum_level = .Some(try rule<i32>(EXERCISE_MAXIMUM_LEVEL_RVA)) }
+    let maximum = settled(memo.maximum_level.clone() ?? .Ok(0))?
+    let level: Option<i32> = .None
+    if is_autonomous(state, countries, owner, mut memo)? {
+        let found = experience_level(seed.pointer, held, mut memo)?
+        if found >= maximum { return false }
+        level = .Some(found)
+    }
+    if memo.registry.resolve(object<Army>(seed.pointer).expect(Army.DEPLOYMENT, PRESENTATION)?)?.is_some() { return false }
+    let strength = known(seed.strength, PRESENTATION)?
+    let most = if maximum_strength is .Some(found) { found } else { SubUnitDefinition.division_maxima(known(seed.stat_block, PRESENTATION)?)?.effective().0 }
+    if memo.minimum_strength.is_none() { memo.minimum_strength = .Some(try rule<i64>(EXERCISE_MINIMUM_STRENGTH_RVA)) }
+    if strength_share(strength, most) <= settled(memo.minimum_strength.clone() ?? .Ok(0))? { return false }
+    let group = known(seed.orders_group, PRESENTATION)?
+    let kept = memo.stops.lookup(group)
+    let stop = kept ?? try object<OrdersGroup>(group).expect(OrdersGroup.STOP_AT_MAXIMUM, PRESENTATION)
+    if kept.is_none() { memo.stops.insert(group, stop.clone()) }
+    if settled(stop.clone())? == 0 { return true }
+    let steps = if level is .Some(found) { found } else { experience_level(seed.pointer, held, mut memo)? }
+    steps < maximum
+}

@@ -1,9 +1,16 @@
+/// A hit that a ship took or gave in a sea battle.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalCombatHit {}
 
-pub fn NavalCombatHit.record() -> [engine.memory.Part; 5] { sys.missing() }
+pub const NavalCombatHit.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a56f88 }
+priv const NavalCombatHit.TARGET_SLOT: engine.memory.Field<NavalCombatHit, u32> = engine.memory.Field { offset: 0x8 }
+priv const NavalCombatHit.TARGET_NAME: engine.memory.Field<NavalCombatHit, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+priv const NavalCombatHit.CONVOY: engine.memory.Field<NavalCombatHit, u8> = engine.memory.Field { offset: 0x30 }
+priv const NavalCombatHit.DAMAGE: engine.memory.Field<NavalCombatHit, i64> = engine.memory.Field { offset: 0x38 }
+priv const NavalCombatHit.DENOMINATOR: engine.memory.Field<NavalCombatHit, i64> = engine.memory.Field { offset: 0x40 }
+priv const NavalCombatHit.LAST_HIT: engine.memory.Field<NavalCombatHit, u8> = engine.memory.Field { offset: 0x48 }
 
 @derive(Eq)
 pub struct NavalCombatHitRow {
@@ -15,6 +22,15 @@ pub struct NavalCombatHitRow {
     pub last_hit: u8
 }
 
-pub fn NavalCombatHit.read(pointer: u64) -> NavalCombatHitRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCombatHitRow.key(move row: NavalCombatHitRow) -> uint.U128 { sys.missing() }
-pub fn NavalCombatHitRow.allocated_bytes(row: NavalCombatHitRow) -> u64 { sys.missing() }
+pub fn NavalCombatHit.read(pointer: u64) -> NavalCombatHitRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hit: engine.memory.Object<NavalCombatHit> = engine.memory.Object { address: pointer }
+    if table_of(pointer)? != site(NavalCombatHit.VTABLE_RVA, "naval hit module withheld")? { fail engine.memory.Refused { why: "naval hit vtable mismatch" } }
+    NavalCombatHitRow {
+        target_slot: naval(hit, NavalCombatHit.TARGET_SLOT)?
+        target_name: text_or(hit.address_of(NavalCombatHit.TARGET_NAME), "naval hit target name invalid or unreadable")?
+        convoy: naval(hit, NavalCombatHit.CONVOY)?
+        damage: naval(hit, NavalCombatHit.DAMAGE)?
+        denominator: naval(hit, NavalCombatHit.DENOMINATOR)?
+        last_hit: naval(hit, NavalCombatHit.LAST_HIT)?
+    }
+}

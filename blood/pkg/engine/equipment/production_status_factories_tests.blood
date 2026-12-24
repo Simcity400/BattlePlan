@@ -1,0 +1,176 @@
+namespace engine.equipment
+
+/// Numbers that are all different, so that none can stand for another.
+priv fn expected_group(status: u32, group: u32) -> FactoryGroup {
+    let tag = (status * 3 + group).to_i32() + 1
+    let wide = tag.to_i64() * (1i64 << 36)
+    FactoryGroup {
+        levels: match (status, group) { (0, 0) => std.i32.MIN, (0, 1) => std.i32.MAX, (0, 2) => -3, _ => tag * 7 }
+        total_raw: if status == 0 && group == 0 { std.i64.MAX } else { wide + 1 }
+        controlled_raw: wide + 2
+        owned_raw: 0 - wide - 3
+        damaged_raw: if status == 1 && group == 1 { std.i64.MIN } else { wide + 4 }
+        used: tag * 11
+        unavailable: 0 - tag
+        from_subjects: tag * 13
+        to_overlord: tag * 17
+        from_others: if status == 0 && group == 2 { std.i32.MAX } else { tag * 19 }
+        to_others: if status == 1 && group == 2 { std.i32.MIN } else { tag * 23 }
+    }
+}
+priv fn expected_factories(status: u32, country: u32) -> FactoryRow {
+    let tag = status.to_i32() * 100
+    FactoryRow {
+        country
+        military: expected_group(status, 0)
+        naval: expected_group(status, 1)
+        civilian: expected_group(status, 2)
+        civilian_license_exports: tag + 29
+        civilian_trade_exports: tag + 31
+        consumer_goods: tag + 37
+        special_projects: tag + 41
+        license_imports: tag + 43
+        trade_imports: tag + 47
+        contract_payments: tag + 53
+    }
+}
+priv fn factories_at(slot: u32) -> u64 { 0x200_0000 + slot.to_u64() * 0x600 }
+priv fn Made.factories(mut made: Made, slot: u32, row: FactoryRow) {
+    let status = factories_at(slot)
+    made.production(slot, status)
+    // What lies between the numbers must not matter.
+    for i in 0..FACTORY_SPAN / 8 { made.word(status + MILITARY_FACTORIES + i * 8, 0xa5a5_a5a5_a5a5_a5a5) }
+    for (at, group) in [(MILITARY_FACTORIES, row.military), (NAVAL_FACTORIES, row.naval), (CIVILIAN_FACTORIES, row.civilian)] {
+        let start = status + at
+        made.amount(start + engine.parts.FactoryGroup.TOTAL.offset, group.total_raw)
+        made.amount(start + engine.parts.FactoryGroup.CONTROLLED.offset, group.controlled_raw)
+        made.amount(start + engine.parts.FactoryGroup.OWNED.offset, group.owned_raw)
+        made.amount(start + engine.parts.FactoryGroup.DAMAGED.offset, group.damaged_raw)
+        made.number(start + engine.parts.FactoryGroup.LEVELS.offset, group.levels)
+        made.number(start + engine.parts.FactoryGroup.USED.offset, group.used)
+        made.number(start + engine.parts.FactoryGroup.UNAVAILABLE.offset, group.unavailable)
+        made.number(start + engine.parts.FactoryGroup.FROM_SUBJECTS.offset, group.from_subjects)
+        made.number(start + engine.parts.FactoryGroup.TO_OVERLORD.offset, group.to_overlord)
+        made.number(start + engine.parts.FactoryGroup.FROM_OTHERS.offset, group.from_others)
+        made.number(start + engine.parts.FactoryGroup.TO_OTHERS.offset, group.to_others)
+    }
+    made.number(status + CIVILIAN_FACTORIES + engine.parts.FactoryGroup.LICENSE_EXPORTS.offset, row.civilian_license_exports)
+    made.number(status + CIVILIAN_FACTORIES + engine.parts.FactoryGroup.TRADE_EXPORTS.offset, row.civilian_trade_exports)
+    let given = [row.consumer_goods, row.special_projects, row.license_imports, row.trade_imports, row.contract_payments]
+    for i in 0..5u64 {
+        made.word(status + CONSUMERS[i].0, CONSUMERS[i].1.at)
+        made.number(status + CONSUMERS[i].0 + engine.parts.IvFactoryConsumer.ALLOCATED.offset, given[i])
+        made.number(status + CONSUMERS[i].0 + engine.parts.IvFactoryConsumer.AVAILABLE.offset, 0 - given[i])
+    }
+}
+priv fn factories_world(countries: u32) -> Made {
+    let world = MadeWorld.new(countries)
+    let made = move world.made
+    for slot in 1..=countries { made.factories(slot, expected_factories(slot - 1, slot)) }
+    made
+}
+priv fn factories_read(hole: u64, length: u64, move made: Made) -> Result<Vec<FactoryRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Holed(move made, hole, length, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<FactoryRow> = []
+        let read = try ProductionStatus.walk_factories(MADE_STATE, mut rows)
+        if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move rows) }
+    }
+}
+
+test "every count of factories is kept, once for each country" {
+    let made = factories_world(3)
+    made.word(MADE_STATE + 0x3000 + 24, country_at(1))
+    made.half(MADE_STATE + 0x3800 + 12, 1)
+    made.half(country_at(1) + engine.country.Country.ID.offset, 3)
+    let .Ok(rows) = factories_read(0, 0, move made) else { assert false; return }
+    assert rows == [expected_factories(0, 3), expected_factories(1, 2)]
+}
+
+test "factories of more countries than fit one batch" {
+    let .Ok(rows) = factories_read(0, 0, factories_world(70)) else { assert false; return }
+    assert rows.len() == 70
+    for slot in 1..=70u32 { assert rows[slot.to_u64() - 1] == expected_factories(slot - 1, slot) }
+}
+
+test "a production status that is not the country's withholds the factories of all" {
+    let second = factories_at(2)
+    let pointer = country_at(2) + engine.country.Country.PRODUCTION_STATUS.offset
+    for (at, value, why) in [
+        (pointer, 0u64, "production status pointer unreadable or null")
+        (pointer, 0x900_0000, "production status vtable mismatch")
+        (second, 0x1234, "production status vtable mismatch")
+        (second + ProductionStatus.COUNTRY.offset, country_at(1), "production status country mismatch")
+        (second + TRADE, 0x5678, "civilian factory consumer vtable mismatch")
+    ] {
+        let made = factories_world(2)
+        made.word(at, value)
+        assert is_refused(factories_read(0, 0, move made), why)
+    }
+    assert is_refused(factories_read(second + MILITARY_FACTORIES + 8, 1, factories_world(2)), "production status factory totals unreadable")
+}
+
+priv const WAR_PRODUCTION: u64 = 0x5_0000
+priv const WAR_BUILDING: u64 = 0x6_0000
+priv const WAR_TEMPLATE: u64 = 0x6_1000
+/// Country 1 with three core states: its own, one that country 2 controls and none. Each of them and what lies in no
+/// state has the same building with 3 levels.
+priv fn war_made() -> Made {
+    let world = MadeWorld.new(2)
+    let made = move world.made
+    made.production(1, WAR_PRODUCTION)
+    for (at, controller) in [(0x7_0000u64, 1u32), (0x7_1000, 2)] {
+        made.room(at, 0x400)
+        made.word(at, engine.world.State.VTABLE_RVA.at)
+        made.half(at + engine.world.State.CONTROLLER.offset, controller)
+    }
+    made.room(0x7_2000, 0x80)
+    made.word(0x7_2000, engine.world.ProvinceBuildings.VTABLE_RVA.at)
+    made.word(country_at(1) + engine.country.Country.WAR_OVERVIEW_OFFSITE.offset, 0x7_2000)
+    made.room(WAR_BUILDING, 0x200)
+    made.word(WAR_BUILDING, engine.world.Building.VTABLE_RVA.at)
+    made.word(WAR_BUILDING + engine.world.Building.TEMPLATE.offset, WAR_TEMPLATE)
+    made.short(WAR_BUILDING + engine.world.Building.LEVEL.offset, 3)
+    made.room(WAR_TEMPLATE, 0x320)
+    made.word(WAR_TEMPLATE, engine.parts.BuildingTemplate.VTABLE_RVA.at)
+    made.half(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[3].offset, 1)
+    made.room(0x7_3000, 8)
+    made.word(0x7_3000, WAR_BUILDING)
+    for status in [0x7_0000 + engine.world.State.BUILDING_STATUS.offset, 0x7_1000 + engine.world.State.BUILDING_STATUS.offset, 0x7_2000] {
+        made.list(status + engine.world.ProvinceBuildings.ACTIVE_BUILDINGS.offset, 0x7_3000, 1)
+    }
+    made.links(country_at(1) + engine.country.Country.WAR_OVERVIEW_CORE_STATES.offset, 0x7_4000, [0x7_0000u64, 0x7_1000, 0])
+    made
+}
+priv fn war_factories(made: Made) -> Result<i32, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try {
+            let countries = engine.country.CountryReader.new(MADE_STATE)?
+            let templates = WarFactoryTemplates.new()
+            ProductionStatus.war_overview_factories(countries, country(1), mut templates)?
+        }
+    }
+}
+
+test "the war overview counts its own core states, an empty one as what lies in no state, and its sum wraps" {
+    let made = war_made()
+    assert war_factories(made).ok() == .Some(9)
+    made.word(WAR_PRODUCTION, 0)
+    assert war_factories(made).is_err()
+    made.word(WAR_PRODUCTION, ProductionStatus.VTABLE_RVA.at)
+    made.word(WAR_PRODUCTION + ProductionStatus.COUNTRY.offset, country_at(2))
+    assert is_refused(war_factories(made), "war factory production owner mismatch")
+    made.word(WAR_PRODUCTION + ProductionStatus.COUNTRY.offset, country_at(1))
+    made.short(WAR_BUILDING + engine.world.Building.LEVEL.offset, -3)
+    assert war_factories(made).ok() == .Some(-9)
+    // The kind's four numbers are added up as the game does it: this sum is below 0.
+    made.number(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].offset, std.i32.MAX)
+    assert war_factories(made).ok() == .Some(0)
+    made.number(WAR_TEMPLATE + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].offset, 0)
+    made.list(country_at(1) + engine.country.Country.WAR_OVERVIEW_CORE_STATES.offset, 0, 0)
+    let many: Vec<u64> = Vec.filled(65_539, WAR_BUILDING)
+    made.links(0x7_2000 + engine.world.ProvinceBuildings.ACTIVE_BUILDINGS.offset, 0x100_0000, many)
+    made.short(WAR_BUILDING + engine.world.Building.LEVEL.offset, std.i16.MAX)
+    assert war_factories(made).ok() == .Some(65_539i32.wrapping_mul(32_767))
+    made.word(WAR_TEMPLATE, 0)
+    assert war_factories(made).is_err()
+}

@@ -1,0 +1,79 @@
+namespace engine.equipment
+
+priv fn module_at(module: u64) -> u64 { 0x7_0000 + module * 0x20 }
+priv fn modules_status(slot: u32) -> u64 { 0x5_0000 + slot.to_u64() * 0x1000 }
+priv struct ModuleWorld { made: Made, free: u64 }
+priv fn ModuleWorld.new() -> ModuleWorld {
+    let world = MadeWorld.new(2)
+    let made = move world.made
+    for slot in 1..=2u32 { made.production(slot, modules_status(slot)) }
+    made.room(module_at(0), 4 * 0x20)
+    for i in 0..4u64 {
+        made.word(module_at(i), engine.parts.EquipmentModule.VTABLE_RVA.at)
+        made.half(module_at(i) + 8, 0x4000 + i.to_u32())
+    }
+    ModuleWorld { made: move made, free: 0x8_0000 }
+}
+/// Gives a country a new list of modules.
+priv fn ModuleWorld.grant(mut world: ModuleWorld, slot: u32, field: engine.memory.Field<ProductionStatus, engine.memory.List>, modules: [u64]) {
+    let pointers: Vec<u64> = [module_at(module) for module in modules]
+    let at = world.free
+    world.made.links(modules_status(slot) + field.offset, at, pointers)
+    world.free = at + 0x100
+}
+priv fn ModuleWorld.refresh(world: ModuleWorld, mut memo: ProductionStatusEquipmentModulesMemo) -> Result<bool, engine.memory.Refused> { world.refresh_without(.None, mut memo) }
+priv fn ModuleWorld.refresh_without(world: ModuleWorld, withheld: Option<exe.Rva>, mut memo: ProductionStatusEquipmentModulesMemo) -> Result<bool, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld }), engine.memory.Known.Nothing } { try memo.refresh(MADE_STATE) }
+}
+priv fn unlocks(country: u32, unlocked: [u32], newest: [u32]) -> ProductionStatusEquipmentModulesUnlocks { ProductionStatusEquipmentModulesUnlocks { country, unlocked: unlocked.to_vec(), newest: newest.to_vec() } }
+
+test "modules are read as words, and again only when a list has moved" {
+    let world = ModuleWorld.new()
+    world.grant(1, ProductionStatusEquipmentModules.UNLOCKED, [0, 1, 2])
+    world.grant(1, NEWEST_MODULES, [2])
+    let memo = ProductionStatusEquipmentModulesMemo.new()
+    assert world.refresh(mut memo).ok() == .Some(true)
+    assert memo.countries() == [unlocks(1, [0x4000, 0x4001, 0x4002], [0x4002]), unlocks(2, [], [])]
+    assert world.refresh(mut memo).ok() == .Some(false)
+    world.made.half(module_at(2) + 8, 0x9999)
+    assert world.refresh(mut memo).ok() == .Some(false) && memo.countries()[0].unlocked[2] == 0x4002
+    world.grant(2, ProductionStatusEquipmentModules.UNLOCKED, [3])
+    world.grant(2, NEWEST_MODULES, [3])
+    assert world.refresh(mut memo).ok() == .Some(true)
+    assert memo.countries()[0].unlocked[2] == 0x4002 && memo.countries()[1] == unlocks(2, [0x4003], [0x4003])
+    memo.forget()
+    assert world.refresh(mut memo).ok() == .Some(true) && memo.countries()[0].unlocked[2] == 0x9999
+}
+
+test "modules that cannot be right are refused by name, and nothing stays of the hour before" {
+    let world = ModuleWorld.new()
+    world.grant(1, ProductionStatusEquipmentModules.UNLOCKED, [0, 1])
+    world.grant(1, NEWEST_MODULES, [1])
+    let memo = ProductionStatusEquipmentModulesMemo.new()
+    assert world.refresh(mut memo).ok() == .Some(true)
+    world.grant(1, NEWEST_MODULES, [3])
+    assert is_refused(world.refresh(mut memo), "a newest equipment module is not unlocked") && memo.countries().len() == 0
+    world.grant(1, ProductionStatusEquipmentModules.UNLOCKED, [0, 1, 1])
+    world.grant(1, NEWEST_MODULES, [1])
+    assert is_refused(world.refresh(mut memo), "unlocked equipment modules repeat a module")
+    world.grant(1, ProductionStatusEquipmentModules.UNLOCKED, [0, 1])
+    world.made.word(module_at(0), 0x1234)
+    assert is_refused(world.refresh(mut memo), "equipment module vtable mismatch")
+    world.made.word(module_at(0), engine.parts.EquipmentModule.VTABLE_RVA.at)
+    world.made.word(modules_status(2) + ProductionStatus.COUNTRY.offset, country_at(1))
+    assert is_refused(world.refresh(mut memo), "production status country mismatch")
+    world.made.word(modules_status(2) + ProductionStatus.COUNTRY.offset, country_at(2))
+    assert is_refused(world.refresh_without(.Some(engine.parts.EquipmentModule.VTABLE_RVA), mut memo), "equipment module vtable withheld")
+    assert world.refresh(mut memo).ok() == .Some(true)
+}
+
+test "a country that goes or comes back changes the table" {
+    let world = ModuleWorld.new()
+    let memo = ProductionStatusEquipmentModulesMemo.new()
+    assert world.refresh(mut memo).ok() == .Some(true)
+    world.made.word(MADE_STATE + 0x3000 + 16, 0)
+    assert world.refresh(mut memo).ok() == .Some(true) && memo.countries().len() == 1
+    assert world.refresh(mut memo).ok() == .Some(false)
+    world.made.word(MADE_STATE + 0x3000 + 16, country_at(2))
+    assert world.refresh(mut memo).ok() == .Some(true) && memo.countries().len() == 2
+}

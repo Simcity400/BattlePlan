@@ -1,10 +1,107 @@
+/// The provinces as the last hour left them, and which of them changed since.
 namespace engine.world
 
 @derive(Copy, Eq)
-pub struct ProvinceCarryCounts { pub carried: u64, pub read: u64, pub refreshed: u64, pub quiet: bool, pub full: bool }
+pub struct ProvinceCarryCounts { pub carried: u64 = 0, pub read: u64 = 0, pub refreshed: u64 = 0, pub quiet: bool = false, pub full: bool = false }
 
-pub struct RowStore { pub force_full: bool }
+/// `pointer` is 0 for a number that no province has.
+@derive(Copy)
+priv struct HeldProvince { pointer: u64, state: u64, row: ProvinceRow, areas: ProvinceControllerAreasPointers }
+priv const NO_PROVINCE: HeldProvince = HeldProvince {
+    pointer: 0
+    state: 0
+    row: ProvinceRow { id: 0, state: 0, owner: 0, controller: 0, victory_points: 0, fort_positive: 0, move_gate: 0, port_sea: 0 }
+    areas: ProvinceControllerAreasPointers { province: 0, definition: 0, controller: 0, owner: 0 }
+}
 
-pub fn RowStore.new() -> RowStore { sys.missing() }
-pub fn RowStore.forget(mut store: RowStore) { sys.missing() }
-pub fn RowStore.allocated_bytes(store: RowStore) -> u64 { sys.missing() }
+pub struct RowStore {
+    /// The provinces, and the states, that changed since the last walk. Every walk empties them.
+    pub marks: Vec<u32>
+    pub state_marks: Vec<u32>
+    /// The states whose modifiers changed, and the turn in which they were taken: `.None` when nobody can say.
+    pub modifier_marks: Vec<u32>
+    pub modifier_take: Option<u64>
+    /// Read every province once more.
+    pub force_full: bool
+    /// The marks that the rows stand on. `.None` when they do not stand.
+    priv epochs: Option<[u64; 2]>
+    priv building_epoch: Option<u64>
+    priv list: engine.memory.List
+    /// By number, with slot 0.
+    priv held: Vec<HeldProvince>
+    priv rows: u64
+    priv has_conflict: bool
+    priv lacks_bunker: bool
+    /// The turn of the modifiers that the bunkers stand on, and the list of countries at that time.
+    priv bunkers: Option<u64>
+    priv countries: Vec<u8>
+    priv fresh_countries: Vec<u8>
+    /// Which rows the last walk took over, when it did not take over all.
+    priv carried: Vec<u32>
+    priv all_carried: bool
+    /// Counts the changes to `held`.
+    priv turn: u64
+    priv counts: ProvinceCarryCounts
+}
+
+pub fn RowStore.new() -> RowStore {
+    RowStore {
+        marks: [], state_marks: [], modifier_marks: [], modifier_take: .None, force_full: false, epochs: .None, building_epoch: .None, list: engine.memory.List {}, held: [], rows: 0
+        has_conflict: false, lacks_bunker: false, bunkers: .None, countries: [], fresh_countries: [], carried: [], all_carried: false, turn: 1, counts: ProvinceCarryCounts {}
+    }
+}
+
+/// The turn in which changes of buildings were marked. When it is not the last one's, no row stands.
+pub fn RowStore.set_building_take(mut store: RowStore, epoch: Option<u64>) {
+    if epoch.is_none() || store.building_epoch != epoch { store.epochs = .None }
+    store.building_epoch = epoch
+}
+
+/// Lets nothing of the rows stand.
+pub fn RowStore.forget(mut store: RowStore) {
+    store.epochs = .None
+    store.building_epoch = .None
+    store.bunkers = .None
+    store.marks.clear()
+    store.state_marks.clear()
+    store.modifier_marks.clear()
+    store.modifier_take = .None
+    store.carried.clear()
+    store.all_carried = false
+    store.rows = 0
+    store.turn += 1
+}
+pub fn RowStore.holds(store: RowStore) -> bool { store.epochs.is_some() }
+pub fn RowStore.counts(store: RowStore) -> ProvinceCarryCounts { store.counts }
+
+/// Starts a walk over `list`, and answers whether the rows stand.
+fn RowStore.begin(mut store: RowStore, list: engine.memory.List, take: Option<[u64; 2]>) -> bool {
+    store.marks.sort()
+    store.state_marks.sort()
+    store.modifier_marks.sort()
+    store.carried.clear()
+    store.all_carried = false
+    let stands = !store.force_full && take.is_some() && take == store.epochs && store.list == list && store.held.len() == list.count.to_u64()
+    store.force_full = false
+    store.counts = ProvinceCarryCounts { full: !stands, quiet: stands && store.marks.is_empty() && store.state_marks.is_empty() }
+    if !stands {
+        store.list = list
+        store.rows = 0
+        store.held = Vec.filled(list.count.to_u64(), NO_PROVINCE)
+    }
+    stands
+}
+
+/// Whether the province still lies where it did and nothing marked it. One with a border conflict is always read.
+fn RowStore.is_carried(store: RowStore, id: u32, pointer: u64) -> bool {
+    let row = store.held[id.to_u64()].row
+    store.held[id.to_u64()].pointer == pointer && row.move_gate & ProvinceRow.BORDER_CONFLICT == 0 && !holds(store.marks, id) && (row.state == 0 || !holds(store.state_marks, row.state))
+}
+
+/// Whether every province lies where it did.
+fn RowStore.is_unmoved(store: RowStore, list: engine.memory.List) -> bool needs { engine.memory.Game } {
+    let pointers: Vec<u64> = []
+    if !push_pointers(engine.memory.List { data: list.data + 8, count: list.count - 1 }, mut pointers) { return false }
+    for i in 0..pointers.len() { if store.held[i + 1].pointer != pointers[i] { return false } }
+    true
+}
