@@ -248,8 +248,7 @@ priv fn GroundWindows.show(mut own: GroundWindows, now: Picture, made: map.layer
     if icon == .Facility && made.installations is .Some(list) {
         for one in own.seen {
             let .Some(at) = own.offers[one.0.to_u64()].sprite else { continue }
-            let sprite: view str = list.facilities[at.to_u64()].sprite
-            if !map.gui.files.sprite_resolves(given, std.bytes.of_str(sprite)) { canvas.notes.count(.FacilitySprites, sprite, 1) }
+            if !map.gui.files.sprite_resolves(given, std.bytes.of_str(list.facilities[at.to_u64()].sprite)) { canvas.notes.count(.FacilitySprites, list.facilities[at.to_u64()].sprite, 1) }
         }
     }
     let grids = std.mem.replace(mut own.grids, [])

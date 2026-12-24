@@ -583,7 +583,8 @@ priv fn MissionWindows.holder_at(windows: MissionWindows, slot: map.gui.files.Sl
 
 priv fn MissionWindows.draw_area(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, ordinal: u32, all: map.layers.counters.NavalMissions, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
     let now = ask.now
-    let (.Some(offer), .Some(.Ok(spots))) = (offer_of(windows.offers, own.owner), windows.spots) else { return }
+    let .Some(offer) = offer_of(windows.offers, own.owner) else { return }
+    let .Some(.Ok(spots)) = windows.spots else { return }
     let slot = own.slot.at.to_u64()
     if slot >= windows.slots.len() { return }
     let shows = windows.settle_entries(own, spots, ask, tick, mut canvas)
