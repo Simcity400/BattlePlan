@@ -1,0 +1,67 @@
+/// What belongs to no single country: names of provinces, who may go where at sea, the tension, dynamic modifiers, industrial organisations and the fog of the map (Rust:
+/// `world_input_changes.rs`; the doctrines that it also installs have a folder of their own).
+///
+/// Three functions here also matter to other units, which add their own call to the callback: `design_mio_bonuses`, `design_mio_link`, `design_mio_move`, `design_mio_clone`
+/// to the designs (K8), `reset_navy` to the naval map (K12).
+namespace collector.observe.changes.world_inputs
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// Whether any province got another name.
+pub const PROVINCE_NAMES: collector.timing.Watch = collector.timing.Watch.of(.ProvinceNames)
+/// Whether any country lets others into its waters otherwise than before.
+pub const REGION_ACCESS: collector.timing.Watch = collector.timing.Watch.of(.RegionAccess)
+/// Whether the world's tension was summed up anew.
+pub const WORLD_TENSION: collector.timing.Watch = collector.timing.Watch.of(.WorldTension)
+/// The dynamic modifiers of a country, by the country's address. Its other modifiers are in `leaders.MODIFIER_TREES`.
+pub const DYNAMIC_MODIFIERS: collector.timing.Watch = collector.timing.Watch.of(.DynamicModifiers)
+/// The policies and traits of an industrial organisation, by its address.
+pub const ORGANISATION_ROSTERS: collector.timing.Watch = collector.timing.Watch.of(.OrganisationRosters)
+/// Whether the policies of any organisation were read or weighed anew.
+pub const ORGANISATION_POLICIES: collector.timing.Watch = collector.timing.Watch.of(.OrganisationPolicies)
+/// What a design has from its industrial organisation, by the design's address.
+pub const DESIGN_ORGANISATIONS: collector.timing.Watch = collector.timing.Watch.of(.DesignOrganisations)
+/// Whether the fog was switched on or off, or the game entered or left.
+pub const GAME_FOG: collector.timing.Watch = collector.timing.Watch.of(.GameFog)
+
+priv fn modifiers_change(container: u64) needs { collector.observe.changes.Touching } {
+    let country = engine.memory.read<u64>(container.wrapping_add(engine.events.WorldInputMutations.CONTAINER_COUNTRY.offset))
+    if country is .Some(at) { DYNAMIC_MODIFIERS.touch_also(at) } else { DYNAMIC_MODIFIERS.touch_every() }
+}
+
+/// The map is being edited (`enter_nudge_mode`, construction, K16). From then on nothing of it stands for longer than an hour.
+pub fn map_is_edited() needs { collector.timing.Marking, collector.slots.Native } {
+    GAME_FOG.touch_also(ONLY)
+    collector.slots.Slot.MapWasEdited.store(1)
+}
+/// Whether provinces, their terrain and their neighbours are those that the game was started with. `sees_buildings`: the family `building_changes` stands, whose hook tells of the
+/// editing (`collector.core.is_refused`).
+pub fn is_map_stable(sees_buildings: bool) -> bool needs { collector.slots.Native } { sees_buildings && collector.slots.Slot.MapWasEdited.load() == 0 }
+
+pub fn rename_province_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCE_NAMES.touch_also(ONLY); true }
+pub fn reset_province_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { PROVINCE_NAMES.touch_also(ONLY); true }
+pub fn set_region_access_modes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_ACCESS.touch_also(ONLY); true }
+pub fn reset_navy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { REGION_ACCESS.touch_also(ONLY); true }
+pub fn update_threat_total_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WORLD_TENSION.touch_also(ONLY); true }
+pub fn add_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { modifiers_change(call.arguments[0]); true }
+pub fn renew_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { modifiers_change(call.arguments[0]); true }
+pub fn remove_dynamic_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { modifiers_change(call.arguments[0]); true }
+pub fn dynamic_modifier_daily_update_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { modifiers_change(call.arguments[0]); true }
+pub fn mio_queue_append_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_state_copy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_allowed_policies_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_queue_move_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_read_state_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_queue_remove_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_queue_replace_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn mio_unlock_trait_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_ROSTERS.touch_also(call.arguments[0]); true }
+pub fn design_mio_bonuses_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); true }
+pub fn design_mio_link_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); true }
+pub fn design_mio_move_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); DESIGN_ORGANISATIONS.touch_also(call.arguments[1]); true }
+pub fn design_mio_clone_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[1]); true }
+pub fn design_mio_read_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); true }
+pub fn mio_policy_score_refresh_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ORGANISATION_POLICIES.touch_also(ONLY); true }
+pub fn fog_enter_game_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { GAME_FOG.touch_also(ONLY); true }
+pub fn fog_enter_frontend_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { GAME_FOG.touch_also(ONLY); true }
+pub fn fog_leave_nudge_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { GAME_FOG.touch_also(ONLY); true }
+pub fn fog_toggle_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { GAME_FOG.touch_also(ONLY); true }

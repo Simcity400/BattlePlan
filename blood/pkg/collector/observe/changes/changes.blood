@@ -1,0 +1,127 @@
+/// What the game's functions change, told to the readers as touches: which country, state, province, leader, pool or relation may be another
+/// one since a reader looked (`collector.timing.Watch`). Each folder below holds the hooks of one subject, its watches, and what a hook of
+/// another unit says when it changes the same things.
+///
+/// **One touch, before the game's function, is enough.** A hook waits at the gate, so no capture reads between the touch and the change. Rust
+/// marks before and after, counts running calls and throws a mark away that overlaps a reader; none of that is needed here. A few
+/// functions are looked at twice all the same, because only then can it be told whom they were about: a war that gets another
+/// instigator, a state that gets another owner, an overlord, an opinion that may come out as it was.
+///
+/// **Who can't be named touches all.** A callback never guesses: when the memory doesn't say whose row changes, every row counts as touched.
+///
+/// **A watch is blind as long as one of the families is missing that touch it,** also one that another unit has still to write: its MARKS line
+/// names them all, and `awaited/hooks.def` those that aren't there yet. A blind watch vouches for nobody, so its table is read whole.
+///
+/// **What it replaces in Rust:** `quiet()` is `Watch.is_quiet(since)`, `sequence(x)` with a held certificate is `Watch.is_same(x, since)`, `take(visit)` is
+/// `Watch.touched(since, mut keys)`. Several readers may ask one watch, so Rust's second registries with the same marks are gone, and
+/// so are `presize`, `demand`, `collect`, `boundary` and `release`: `open` and `close` below do for all of them.
+namespace collector.observe.changes
+
+/// What most callbacks use: they look at the game's memory and touch.
+pub bundle Touching = { engine.memory.Memory, collector.timing.Marking }
+/// The same for those that ask a reader of `pkg/engine`, which wants to know where the game's parts lie, or that remember something for the thread.
+pub bundle Naming = { Touching, collector.slots.Native }
+
+/// The key of a watch that knows one thing only: it was touched, or it wasn't.
+pub const ONLY: u64 = 0
+
+/// Touches whoever has this number, or all when it can't be told.
+@inline
+pub fn touch_row(watch: collector.timing.Watch, number: Option<u32>) needs { collector.timing.Marking } {
+    if number is .Some(row) { watch.touch_also(row.to_u64()) } else { watch.touch_every() }
+}
+/// The number that an object of the game has. It is never 0.
+pub fn number_in(address: u64, offset: u64) -> Option<u32> needs { engine.memory.Memory } {
+    let number = engine.memory.read<u32>(address.wrapping_add(offset))?
+    if number == 0 { .None } else { .Some(number) }
+}
+
+/// All watches of this package. Each grows by itself; the numbers are what a long campaign touches in an hour.
+priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
+    (collector.observe.changes.advisor_pools.ADVISOR_POOLS, 1024)
+    (collector.observe.changes.air_bases.AIR_BASES, 4096)
+    (collector.observe.changes.characters.CHARACTERS, 1024)
+    (collector.observe.changes.characters.IDENTITIES, 1024)
+    (collector.observe.changes.characters.LEADER_IDEOLOGIES, 1024)
+    (collector.observe.changes.combats.PROVINCE_COMBATS, 1024)
+    (collector.observe.changes.countries.STABILITY, 1024)
+    (collector.observe.changes.countries.STABILITY_LINES, 1024)
+    (collector.observe.changes.countries.RESEARCH, 1024)
+    (collector.observe.changes.countries.TECHNOLOGIES, 1024)
+    (collector.observe.changes.countries.FOCUSES, 1024)
+    (collector.observe.changes.countries.PROJECTS, 1024)
+    (collector.observe.changes.countries.APPEARANCES, 1024)
+    (collector.observe.changes.countries.COUNTERS, 1024)
+    (collector.observe.changes.countries.VISIBILITY, 1024)
+    (collector.observe.changes.countries.SHARED_RESEARCH, 1024)
+    (collector.observe.changes.countries.ACCUMULATORS, 1024)
+    (collector.observe.changes.countries.COUNTRY_NAMES, 1024)
+    (collector.observe.changes.countries.COUNTRY_RESETS, 1024)
+    (collector.observe.changes.countries.INTEL_NETWORKS, 1024)
+    (collector.observe.changes.countries.WEATHER, 1024)
+    (collector.observe.changes.countries.CREWS, 1024)
+    (collector.observe.changes.countries.PROJECT_PARTS, 1024)
+    (collector.observe.changes.divisions.ARMY_STATS, 16384)
+    (collector.observe.changes.divisions.ARMY_EXPERIENCE, 8192)
+    (collector.observe.changes.divisions.ARMY_PROGRESSION, 1024)
+    (collector.observe.changes.divisions.UNIT_HISTORIES, 8192)
+    (collector.observe.changes.divisions.HISTORY_EDITS, 8192)
+    (collector.observe.changes.divisions.EQUIPMENT_POOLS, 65536)
+    (collector.observe.changes.doctrines.DOCTRINES, 1024)
+    (collector.observe.changes.fleets.FLEET_REGIONS, 1024)
+    (collector.observe.changes.leaders.MODIFIER_TREES, 8192)
+    (collector.observe.changes.leaders.LEADER_TRAITS, 8192)
+    (collector.observe.changes.leaders.RETREAT_BANS, 8192)
+    (collector.observe.changes.leaders.LEADERS, 8192)
+    (collector.observe.changes.occupation.OCCUPATION, 8192)
+    (collector.observe.changes.orders.ORDER_GROUPS, 1024)
+    (collector.observe.changes.orders.ORDER_MEMBERS, 1024)
+    (collector.observe.changes.political_status.STRUCTURE, 1024)
+    (collector.observe.changes.political_status.POPULARITIES, 1024)
+    (collector.observe.changes.raids.RAID_STATES, 4096)
+    (collector.observe.changes.raids.PANEL_STATES, 1024)
+    (collector.observe.changes.raids.RESOURCE_COUNTRIES, 1024)
+    (collector.observe.changes.raids.AIR_SITES, 1024)
+    (collector.observe.changes.raids.TRADE_ROUTES, 1024)
+    (collector.observe.changes.raids.TIMED_RESOURCES, 1024)
+    (collector.observe.changes.raids.AIR_CLEARS, 1024)
+    (collector.observe.changes.railways.RAILWAYS, 1024)
+    (collector.observe.changes.relations.OPINIONS, 16384)
+    (collector.observe.changes.relations.WARS, 1024)
+    (collector.observe.changes.relations.WAR_RELATIONS, 1024)
+    (collector.observe.changes.relations.WAR_HISTORIES, 1024)
+    (collector.observe.changes.rosters.CHARACTER_ROSTER, 1024)
+    (collector.observe.changes.rosters.SCIENTISTS, 1024)
+    (collector.observe.changes.rosters.ROLE_CENSUS, 1024)
+    (collector.observe.changes.territory.STATES, 1024)
+    (collector.observe.changes.territory.PROVINCES, 1024)
+    (collector.observe.changes.territory.BUILDING_PROVINCES, 1024)
+    (collector.observe.changes.territory.PROVINCE_STATES, 1024)
+    (collector.observe.changes.territory.MODIFIER_STATES, 1024)
+    (collector.observe.changes.war_goals.WAR_GOALS, 1024)
+    (collector.observe.changes.war_goals.JUSTIFICATIONS, 1024)
+    (collector.observe.changes.wings.WING_POOLS, 8192)
+    (collector.observe.changes.wings.WING_PLACES, 8192)
+    (collector.observe.changes.wings.WING_PREFERENCES, 1024)
+    (collector.observe.changes.world_inputs.PROVINCE_NAMES, 1024)
+    (collector.observe.changes.world_inputs.REGION_ACCESS, 1024)
+    (collector.observe.changes.world_inputs.WORLD_TENSION, 1024)
+    (collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, 1024)
+    (collector.observe.changes.world_inputs.ORGANISATION_ROSTERS, 1024)
+    (collector.observe.changes.world_inputs.ORGANISATION_POLICIES, 1024)
+    (collector.observe.changes.world_inputs.DESIGN_ORGANISATIONS, 1024)
+    (collector.observe.changes.world_inputs.GAME_FOG, 1024)
+] }
+/// Once, from `collector.capture.open`.
+pub fn open() needs { collector.core.Core, collector.timing.Marking, collector.slots.Native, exe.sites.Sites } fails { collector.core.Failure } {
+    for (watch, room) in watches() { watch.open(room)? }
+    if !air_losses.open() || !bombing.open() || !strikes.open() || !causes.open() { fail collector.core.Failure { why: "no memory for the hooks of losses" } }
+}
+/// Once, from `collector.capture.close`.
+pub fn close() needs { collector.timing.Marking, collector.slots.Native } {
+    for (watch, _) in watches() { watch.close() }
+    air_losses.close()
+    bombing.close()
+    strikes.close()
+    causes.close()
+}
