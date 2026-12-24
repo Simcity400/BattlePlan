@@ -1,0 +1,141 @@
+/// What a job of the crew reads of the organisations of some countries, and what is taken over from the day before.
+namespace collector.production.organisations
+
+/// An organisation as it was read last. `since` is the look at which each of its parts was read, or at which nobody had touched it since.
+struct Known { slot: u32, pointer: u64, since: u32, row: engine.production.IndustrialOrganisationDetailsRow }
+/// The policies of a country, whose names and scores the game works out once.
+struct KnownPolicies { slot: u32, status: u64, since: u32, row: game.values.industrial_organisations.CountryPolicies }
+
+/// The countries in the slots from `from` up to `to`, with what is known of them.
+struct Slots {
+    world: u64
+    look: u32
+    from: u32
+    to: u32
+    variables: collector.timing.Watch
+    flags: collector.timing.Watch
+    known: Vec<Known>
+    policies: Vec<KnownPolicies>
+}
+fn Slots.new(at: collector.observe.events.market.At, from: u32, to: u32, variables: collector.timing.Watch, flags: collector.timing.Watch) -> Slots { Slots { world: at.game, look: at.look, from, to, variables, flags, known: [], policies: [] } }
+
+/// What came of it, or of several jobs together. The names and icons of `organisations` lie in `bytes`.
+struct Found {
+    organisations: Vec<engine.production.IndustrialOrganisationRow>
+    history: Vec<engine.production.HistoryRow>
+    bytes: Vec<u8>
+    details: Vec<Known>
+    policies: Vec<KnownPolicies>
+    has_country: bool
+    /// Why there is nothing at all, and why one of the other tables has nothing.
+    refusal: Option<str>
+    history_refusal: Option<str>
+    details_refusal: Option<str>
+    policies_refusal: Option<str>
+    withheld: collector.memory.Withheld
+}
+fn Found.nothing() -> Found {
+    Found { organisations: [], history: [], bytes: [], details: [], policies: [], has_country: false, refusal: .None, history_refusal: .None, details_refusal: .None, policies_refusal: .None, withheld: collector.memory.Withheld.nothing() }
+}
+
+/// Whom the walk has met. What more is to be read of them is read behind it, for a visitor can't read.
+struct Met { countries: Vec<(engine.memory.Country, u64)>, organisations: Vec<(u32, u64, u64, u32)> }
+impl engine.production.IndustrialOrganisationVisitor for Met {
+    fn country(mut met: Met, country: engine.memory.Country, status: u64) { met.countries.push((country, status)) }
+    fn organisation(mut met: Met, pointer: u64, row: engine.production.IndustrialOrganisationRow) {
+        let slot = if met.countries.is_empty() { 0 } else { met.countries[met.countries.len() - 1].0.canonical_slot }
+        met.organisations.push((slot, pointer, row.reference, row.country))
+    }
+}
+
+fn found_of(move slots: Slots) -> Found needs { engine.memory.Game, collector.timing.Marking } {
+    let found = Found.nothing()
+    let withheld = collector.memory.Withheld.nothing()
+    let met = Met { countries: [], organisations: [] }
+    let (walked, has_country) = withheld.reading(.IndustrialOrganisations, { =>
+        engine.production.IndustrialOrganisation.walk_slots_with(slots.world, (slots.from, slots.to), mut found.organisations, mut found.history, mut found.bytes, mut met)
+    })
+    found.has_country = has_country
+    if walked.organisations is .Unavailable(why) {
+        // Nothing that was known is given back, so all is read anew the next time.
+        found.refusal = .Some(why.clone())
+        found.withheld = move withheld
+        return found
+    }
+    if walked.history is .Unavailable(why) { found.history_refusal = .Some(why.clone()) }
+    let read = withheld.reading(.IndustrialOrganisationPolicies, { => try push_policies(met, mut slots, mut found.policies) })
+    if read is .Err(refused) { found.policies_refusal = .Some(refused.why.clone()) }
+    read = withheld.reading(.IndustrialOrganisationDetails, { => try push_details(met, mut slots, mut found.details) })
+    if read is .Err(refused) { found.details_refusal = .Some(refused.why.clone()) }
+    found.withheld = move withheld
+    found
+}
+
+/// The policies of every country. What they cost and how long they last is read each time, and so is the country's modifier.
+priv fn push_policies(met: Met, mut slots: Slots, mut policies: Vec<KnownPolicies>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let next: u64 = 0
+    for (country, status) in met.countries {
+        while next < slots.policies.len() && slots.policies[next].slot < country.canonical_slot { next += 1 }
+        let own = KnownPolicies { slot: country.canonical_slot, status, since: slots.look, row: game.values.industrial_organisations.CountryPolicies { country: country.id, policies: [], cost_modifier_raw: .None } }
+        let is_same = false
+        if next < slots.policies.len() {
+            let held = slots.policies[next]
+            is_same = held.slot == country.canonical_slot && held.row.country == country.id && held.status == status && collector.observe.changes.world_inputs.ORGANISATION_POLICIES.is_quiet(held.since)
+        }
+        if is_same { own.row.policies = std.mem.take(mut slots.policies[next].row.policies) }
+        engine.production.IndustrialOrganisationDetails.capture_policies_selected(status, mut own.row.policies, !is_same)?
+        own.row.cost_modifier_raw = (try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(country.pointer)).ok()
+        policies.push(move own)
+    }
+}
+
+/// Everything else of every organisation: its state and its tasks each time, its traits, variables and flags only when somebody has touched them.
+priv fn push_details(met: Met, mut slots: Slots, mut details: Vec<Known>) needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..slots.known.len() { places.insert(slots.known[i].pointer, i) }
+    for (slot, pointer, reference, country) in met.organisations {
+        let own = Known { slot, pointer, since: slots.look, row: engine.production.IndustrialOrganisationDetailsRow.new() }
+        let fresh = engine.production.IndustrialOrganisationDetailsFreshness.ALL
+        if places.lookup(pointer) is .Some(place) {
+            if slots.known[place].row.organisation == reference {
+                let since = slots.known[place].since
+                fresh = engine.production.IndustrialOrganisationDetailsFreshness {
+                    rosters: !collector.observe.changes.world_inputs.ORGANISATION_ROSTERS.is_same(pointer, since)
+                    variables: !slots.variables.is_same(pointer.wrapping_add(engine.production.IndustrialOrganisationDetails.VARIABLES.offset), since)
+                    flags: !slots.flags.is_same(pointer.wrapping_add(engine.production.IndustrialOrganisationDetails.FLAGS.offset), since)
+                }
+                own.row = std.mem.replace(mut slots.known[place].row, engine.production.IndustrialOrganisationDetailsRow.new())
+            }
+        }
+        engine.production.IndustrialOrganisationDetails.capture_selected(pointer, reference, country, mut own.row, fresh)?
+        details.push(move own)
+    }
+}
+
+@c_fn("collector_production_organisations")
+fn organisations_door(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Slots, Found>(job, { move slots => found_of(move slots) }) } } ?? 0
+    }
+}
+
+/// Puts the countries of the next job behind these. The first reason counts, in the order of the countries.
+fn Found.add(mut found: Found, move next: Found) {
+    let Found { organisations, history, bytes, details, policies, has_country, refusal, history_refusal, details_refusal, policies_refusal, withheld } = move next
+    found.withheld.add(withheld)
+    found.has_country = found.has_country || has_country
+    if found.refusal.is_none() { found.refusal = refusal.clone() }
+    if found.history_refusal.is_none() { found.history_refusal = history_refusal.clone() }
+    if found.details_refusal.is_none() { found.details_refusal = details_refusal.clone() }
+    if found.policies_refusal.is_none() { found.policies_refusal = policies_refusal.clone() }
+    let behind = found.bytes.len()
+    for row in organisations {
+        found.organisations.push(engine.production.IndustrialOrganisationRow {
+            name: engine.equipment.TextSpan { start: row.name.start + behind, len: row.name.len }, icon: engine.equipment.TextSpan { start: row.icon.start + behind, len: row.icon.len }, ..row
+        })
+    }
+    found.bytes.append_move(move bytes)
+    found.history.append_move(move history)
+    found.details.append_move(move details)
+    found.policies.append_move(move policies)
+}

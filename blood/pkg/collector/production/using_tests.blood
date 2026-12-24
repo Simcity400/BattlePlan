@@ -45,14 +45,25 @@ priv fn with_the_gate_open(mut kept: Kept, at: collector.observe.events.market.A
     changed
 }
 
-/// K14: how many provinces the paths of all orders have. K16: takes the plans, changes them and gives the room back.
-priv fn work_with_orders(mut orders: collector.production.orders.Orders) -> u64 {
+/// K14: how many provinces the paths of all orders have. K16: joins the plans of the parts into rows of its own.
+priv fn work_with_orders(orders: collector.production.orders.Orders) -> u64 {
     let provinces: u64 = 0
     for row in orders.rows() { provinces += orders.geometry()[row.path_start..row.path_start + row.path_len].len() }
-    let plans = orders.take_plans()
-    for row in mut plans.rows { row.child_fronts = .None }
-    orders.give_back(move plans)
-    provinces + orders.groups().len()
+    let walked = orders.walked()
+    let plans: Vec<engine.equipment.PlanRow> = []
+    let (assigned, links, names): (Vec<u64>, Vec<u32>, Vec<u8>) = ([], [], [])
+    let order = engine.equipment.PlanOrder {}
+    let hosts: Option<engine.equipment.AssignedSources> = .Some(engine.equipment.AssignedSources {})
+    let _ = engine.equipment.OrderInstance.stitch_plans(orders.plan_parts(), walked.source, mut plans, mut assigned, mut links, mut names, mut order, mut hosts)
+    provinces + orders.groups().len() + plans.len()
+}
+/// K15: how many factories work, in the hour in which the lines are due.
+priv fn working(industry: collector.production.industry.Industry) -> Option<i64> {
+    let went = industry.lines_outcome()?
+    if !(went is .Rows(_)) { return .None }
+    let sum: i64 = 0
+    for line in industry.lines() { sum += line.active_factories.to_i64() }
+    .Some(sum)
 }
 
 /// K5: whether the panel of a division may keep what it knows of a design, and whether it must look the design up again.
@@ -77,7 +88,8 @@ test "the examples for the users of production are compiled" {
             let kept = Kept.new()
             behind_the_gate(mut kept, at, [], [], watch, watch)
             assert with_the_gate_open(mut kept, at, stretch) == 0
-            assert work_with_orders(mut kept.orders) == 0
+            assert work_with_orders(kept.orders) == 0
+            assert working(kept.industry).is_none()
             assert what_stands(1, 1) == (true, false)
             assert rockets_of(1) is .None
             collector.production.designs.change_begins(1)
