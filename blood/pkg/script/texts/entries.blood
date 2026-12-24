@@ -9,7 +9,7 @@ struct Laid { code: script.triggers.Code, texts: Vec<LaidText> }
 struct Active { name: str, scope: u64, scopes: u64, bare: bool, state: Option<u32>, province: Option<u32>, leader: Option<u64> }
 
 fn Content.names(own: Content, word: str) -> view content.texts.scripted_localisation.LazyNames from { own } fails { content.Refused } {
-    if own.scripted.value is .Some(names) { names } else { fail refused("$word: ${own.scripted.why.clone() ?? ""}") }
+    lent(own.scripted, "") catch { content.Refused { why } => fail refused("$word: $why") }
 }
 
 /// The text that the entry `word` gives for whom the bracket led to.
