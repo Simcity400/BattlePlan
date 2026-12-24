@@ -67,7 +67,10 @@ fn under_routes(routes: RouteText, of_region: bool, move below: map.base.Tooltip
     out
 }
 
-priv fn RouteTeller.slot(teller: RouteTeller, raw: u32) -> u32 fails { content.Refused } { present(teller.desk.links().slot(raw), "CountryLinks lacks $raw")? }
+priv fn RouteTeller.slot(teller: RouteTeller, raw: u32) -> u32 fails { content.Refused } {
+    teller.desk.whole(.CountryLinks)?
+    present(teller.desk.links().slot(raw), "CountryLinks lacks $raw")?
+}
 priv fn RouteTeller.country(teller: RouteTeller, raw: u32) -> str fails { content.Refused } { teller.desk.country_name(teller.slot(raw)?)? }
 priv fn RouteTeller.state(teller: RouteTeller, id: u32) -> str fails { content.Refused } { teller.desk.state_name(teller.desk.row<record.tables.domains.world.StateRow>(id.to_u64(), "state row absent")?, "state content name absent")? }
 priv fn RouteTeller.port_state(teller: RouteTeller, province: u32) -> u32 fails { content.Refused } { teller.desk.row<record.tables.domains.world.ProvinceRow>(province.to_u64(), "its port province $province is absent from Provinces")?.state }
@@ -179,7 +182,9 @@ priv fn RouteTeller.contracts(mut teller: RouteTeller, line: map.units.TradeLine
     let wanted = present(teller.ends_of(line.route)?, "its route or its endpoint states are absent from TradeRoutes")?
     let members: Vec<(u32, record.tables.domains.economy.ConvoyClientRow)> = []
     for client in teller.desk.all<record.tables.domains.economy.ConvoyClientRow>()? {
-        if client.category != MARKET_CLIENT || teller.desk.links().slot(if bought { client.other } else { client.owner }) != .Some(teller.desk.ours()) { continue }
+        if client.category != MARKET_CLIENT { continue }
+        teller.desk.whole(.CountryLinks)?
+        if teller.desk.links().slot(if bought { client.other } else { client.owner }) != .Some(teller.desk.ours()) { continue }
         if teller.ends_of(client_route(client))? != .Some(wanted) { continue }
         members.push((present(if bought { client.other_ordinal } else { client.owner_ordinal }, "a contract's list position is unavailable")?, client.clone()))
     }
