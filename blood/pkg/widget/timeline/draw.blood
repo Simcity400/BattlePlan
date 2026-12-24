@@ -37,29 +37,41 @@ priv fn marks_stamp(marks: [LaneMark], look: u64) -> draw.marks.Stamp {
 }
 
 /// Draws marks as a part of their own in the slot that is selected.
-priv fn draw_part(mut out: draw.marks.Out, key: draw.marks.Key, marks: Vec<LaneMark>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
-    out.part(key, marks_stamp(marks, cx.look)) { out =>
-        let owner: Option<draw.marks.Key> = .None
-        let list = key.child("marks")
-        for n in 0..marks.len() {
-            let at = list.child(n)
-            match marks[n] {
-                .Own(place) => owner = place
-                .Hit { key: place, rect } => out.hit(place, rect, .Named)
-                .Fact(_) => {}
-                .Say { key: name_key, role, rect, name, spoken, parent } => {
-                    let said_value: Option<draw.acts.SpokenValue> = .None
-                    if spoken is .Some(own) { said_value = .Some(draw.acts.SpokenValue { printed: own.0.clone(), spoken: own.1.clone() }) }
-                    let _ = out.say_in(draw.acts.Said { key: name_key, role, bounds: rect, name: name.clone(), value: said_value }, parent)
-                }
-                _ => {
-                    let before = if owner is .Some(own) { out.own(.Some(draw.marks.Owner { key: own, reach: draw.marks.Reach.EXACT })) } else { out.own(.None) }
-                    draw_mark(mut out, at, marks[n], cx)
-                    let _ = out.own(before)
-                }
+priv fn draw_part(mut out: draw.marks.Out, key: draw.marks.Key, marks: Vec<LaneMark>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } { draw_stamped(mut out, key, marks_stamp(marks, cx.look), marks, cx) }
+/// The same where the stamp of the marks is known.
+priv fn draw_stamped(mut out: draw.marks.Out, key: draw.marks.Key, stamp: draw.marks.Stamp, marks: Vec<LaneMark>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } { out.part(key, stamp) { out => put_marks(mut out, key.child("marks"), 0, marks, cx) } }
+/// `begin`: how many marks of the list have been drawn.
+priv fn put_marks(mut out: draw.marks.Out, list: draw.marks.Key, begin: u64, marks: Vec<LaneMark>, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let owner: Option<draw.marks.Key> = .None
+    for n in 0..marks.len() {
+        match marks[n] {
+            .Own(place) => owner = place
+            .Hit { key: place, rect } => out.hit(place, rect, .Named)
+            .Fact(_) => {}
+            .Say { key: name_key, role, rect, name, spoken, parent } => {
+                let said_value: Option<draw.acts.SpokenValue> = .None
+                if spoken is .Some(own) { said_value = .Some(draw.acts.SpokenValue { printed: own.0.clone(), spoken: own.1.clone() }) }
+                let _ = out.say_in(draw.acts.Said { key: name_key, role, bounds: rect, name: name.clone(), value: said_value }, parent)
+            }
+            _ => {
+                let before = if owner is .Some(own) { out.own(.Some(draw.marks.Owner { key: own, reach: draw.marks.Reach.EXACT })) } else { out.own(.None) }
+                draw_mark(mut out, list.child(begin + n), marks[n], cx)
+                let _ = out.own(before)
             }
         }
     }
+}
+/// The items of a lane that `pick` takes, as one part. Their marks are counted on from `begin` in `list`, and the count is answered: what
+/// leaves the picture stays above the mark it lay above, which is told by these numbers.
+priv fn draw_items(mut out: draw.marks.Out, key: draw.marks.Key, list: draw.marks.Key, begin: u64, items: Vec<MadeItem>, pick: MadeItem -> bool, cx: widget.core.Cx) -> u64 needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let (d, end) = (draw.marks.Digest.new(), begin)
+    draw.marks.Keyed.feed((cx.look, begin), mut d)
+    for own in items { if pick(own) { d.u64(own.stamp.bits); end += own.marks.len() } }
+    out.part(key, d.stamp()) { out =>
+        let at = begin
+        for own in items { if pick(own) { put_marks(mut out, list, at, own.marks, cx); at += own.marks.len() } }
+    }
+    end
 }
 priv fn draw_mark(mut out: draw.marks.Out, at: draw.marks.Key, mark: LaneMark, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     match mark {
@@ -92,6 +104,15 @@ priv fn draw_diamond(mut out: draw.marks.Out, at: draw.marks.Key, c: draw.marks.
     for n in 0..4u64 { out.line(at.child(("edge", n)), corners[n], corners[(n + 1) % 4], stroke, edge) }
 }
 
+/// The names of what belongs to a lane. They hang on nothing but its key, so they are made once.
+@derive(Copy)
+priv struct LaneKeys { head: draw.marks.Key, lit: draw.marks.Key, names: draw.marks.Key, plot: draw.marks.Key, blanks: draw.marks.Key, open_blanks: draw.marks.Key, cut: draw.marks.Key, runs: draw.marks.Key, live: draw.marks.Key, edge: draw.marks.Key, edges: draw.marks.Key }
+priv fn lane_keys(lane: str) -> LaneKeys {
+    LaneKeys {
+        head: named_key("head", lane), lit: named_key("lit", lane), names: named_key("head group", lane), plot: named_key("plot", lane), blanks: named_key("blanks group", lane), open_blanks: named_key("open blanks group", lane), cut: named_key("cut group", lane)
+        runs: named_key("runs group", lane), live: named_key("live group", lane), edge: named_key("edge", lane), edges: named_key("edge group", lane)
+    }
+}
 priv fn named_key(what: str, lane: str) -> draw.marks.Key { draw.marks.Key.of(("timeline", what.clone(), lane.clone())) }
 priv fn chrome_key(what: str) -> draw.marks.Key { draw.marks.Key.of(("timeline", what.clone())) }
 priv fn lanes_axis() -> draw.marks.Key { draw.marks.Key.of(("timeline", "lanes y")) }
@@ -149,26 +170,33 @@ priv fn draw_lanes(given: TimelineGiven, l: TimelineLayout, mut out: draw.marks.
 }
 priv fn draw_lane(t: Timeline, l: TimelineLayout, own: LanePlace, window: widget.core.TimeWindow, lanes_clip: draw.marks.ClipId, plot_clip: draw.marks.ClipId, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let geo = l.plan.geo
-    let lane = t.lanes[own.lane].key.text
+    let keys = own.keys
     out.set_clip(lanes_clip)
-    let _ = moves.carry(mut out, widget.core.Moving { key: named_key("head", lane), y: own.top, offset: geo.rows_top - l.scroll })
-    if own.is_lit { widget.core.draw_hover_band(mut out, named_key("lit", lane), named_key("head", lane), own.band, cx.styles.timeline.hover_band, cx) }
-    draw_part(mut out, named_key("head group", lane), own.head.marks, cx)
+    let _ = moves.carry(mut out, widget.core.Moving { key: keys.head, y: own.top, offset: geo.rows_top - l.scroll })
+    if own.is_lit { widget.core.draw_hover_band(mut out, keys.lit, keys.head, own.band, cx.styles.timeline.hover_band, cx) }
+    draw_stamped(mut out, keys.names, own.head.stamp, own.head.marks, cx)
     if t.lanes[own.lane].kind is .Heading { return }
     out.set_clip(plot_clip)
     let y = geo.rows_top + own.top - l.scroll + own.offset
     let rows: Option<(draw.marks.Key, (f32, f32))> = .Some((lanes_axis(), (y, y + 1.0)))
-    let _ = moves.project(mut out, widget.core.Projection { key: named_key("plot", lane), x: .Some(window), y: rows })
-    draw_part(mut out, named_key("runs group", lane), own.runs.runs, cx)
-    draw_part(mut out, named_key("live group", lane), own.runs.live, cx)
+    let _ = moves.project(mut out, widget.core.Projection { key: keys.plot, x: .Some(window), y: rows })
+    // What the left edge cuts has its name there, so it is drawn anew in every frame of a drag, and nothing else is.
+    let start = l.window.start
+    let items = own.runs.items
+    draw_part(mut out, keys.blanks, own.runs.blanks, cx)
+    let list = keys.runs.child("marks")
+    let cut = draw_items(mut out, keys.cut, list, own.runs.blanks.len(), items, { item => !item.of.item.is_open && item.of.item.start < start }, cx)
+    let _ = draw_items(mut out, keys.runs, list, cut, items, { item => !item.of.item.is_open && item.of.item.start >= start }, cx)
+    draw_part(mut out, keys.open_blanks, own.runs.open_blanks, cx)
+    let _ = draw_items(mut out, keys.live, keys.live.child("marks"), own.runs.open_blanks.len(), items, { item => item.of.item.is_open }, cx)
     if own.runs.edge is .Some(at) {
-        let _ = moves.project(mut out, widget.core.Projection { key: named_key("edge", lane), x: .Some(window), y: rows, point: .Some(draw.marks.Tween { from: draw.marks.Point { x: at.from, y: 0.0 }, to: draw.marks.Point { x: at.to, y: 0.0 } }) })
-        draw_part(mut out, named_key("edge group", lane), own.runs.edges, cx)
+        let _ = moves.project(mut out, widget.core.Projection { key: keys.edge, x: .Some(window), y: rows, point: .Some(draw.marks.Tween { from: draw.marks.Point { x: at.from, y: 0.0 }, to: draw.marks.Point { x: at.to, y: 0.0 } }) })
+        draw_part(mut out, keys.edges, own.runs.edges, cx)
     }
-    for art in own.runs.arts {
+    for item in own.runs.items {
+        let .Some(art) = item.art else { continue }
         let _ = moves.project(mut out, widget.core.Projection { key: art.key, x: .Some(window), y: rows, point: .Some(draw.marks.still(draw.marks.Point { x: art.at, y: 0.0 })) })
-        let marks: Vec<LaneMark> = [.Picture { rect: art.rect, art: art.art.clone(), radius: cx.styles.timeline.icon_radius, is_alone: false }]
-        draw_part(mut out, art.key.child("group"), marks, cx)
+        draw_part(mut out, art.key.child("group"), art.marks, cx)
     }
     for point in own.runs.points {
         let _ = moves.project(mut out, widget.core.Projection { key: point.key, x: .Some(window), y: rows, point: .Some(draw.marks.still(draw.marks.Point { x: point.at, y: 0.0 })) })

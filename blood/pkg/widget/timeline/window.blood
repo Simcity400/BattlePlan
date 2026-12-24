@@ -14,9 +14,7 @@ priv fn runs_reach(t: Timeline, now: i32) -> Option<(i32, i32)> {
     if t.runs.is_empty() { return .None }
     let first = t.runs[0].start
     if t.has_open { return .Some((first, now)) }
-    let last = std.i32.MIN
-    for run in t.runs { if run.end is .Some(end) { last = std.num.max(last, if run.shape is .Event { end } else { end.saturating_add(1) }) } }
-    .Some((first, std.num.max(std.num.min(last, now), first)))
+    .Some((first, std.num.max(std.num.min(t.last_end, now), first)))
 }
 /// All hours there are to show.
 priv fn full_span(t: Timeline, room: Room) -> Span {

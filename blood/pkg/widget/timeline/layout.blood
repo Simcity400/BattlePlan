@@ -1,8 +1,8 @@
 /// Lays a timeline out: which hours and which lanes are seen, and all that is drawn in them.
 namespace widget.timeline
 
-/// A lane that is seen. `offset`: how far below its top its runs begin.
-pub struct LanePlace { pub lane: u64, pub top: f32, pub height: f32, offset: f32, band: draw.marks.Rect, is_lit: bool, is_wide: bool, of: HeadOf, head: LaneHead, runs: LaneRuns }
+/// A lane that is seen. `offset`: how far below its top its runs begin. `made`: the lane it was drawn from.
+pub struct LanePlace { pub lane: u64, pub top: f32, pub height: f32, offset: f32, band: draw.marks.Rect, is_lit: bool, is_wide: bool, made: Lane, of: HeadOf, head: LaneHead, runs: LaneRuns, keys: LaneKeys }
 pub struct TimelineLayout {
     pub body: draw.marks.Rect
     pub hour: i32
@@ -22,32 +22,24 @@ pub struct TimelineLayout {
     gaps: Vec<LaneMark>
     playhead: Vec<LaneMark>
     focus: Vec<LaneMark>
-    /// The design all of it is measured with.
+    /// The design all of it is measured with, and the timeline it is of.
     look: u64
-    /// What was worked out of the runs of lanes, by the lane.
-    words: Vec<(u64, Vec<RunWords>)>
+    given: draw.marks.Stamp
+    spots: Vec<Spot>
+    dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)>
     date_rooms: value.date.SlotWidths
 }
-/// What is taken over from an earlier layout: `plan` and `words` where both are made from the same, `places` for their heads where the
-/// geometry is the same.
-priv struct Earlier { plan: Option<Plan> = .None, words: Vec<(u64, Vec<RunWords>)> = [], places: Vec<LanePlace> = [], geo: Option<Geometry> = .None, date_rooms: Option<value.date.SlotWidths> = .None }
-priv fn earlier_of(move before: Option<TimelineLayout>, of: draw.marks.Stamp, look: u64) -> Earlier {
-    let out = Earlier {}
+/// What an earlier layout lends to the next one. Each part of it says itself what it was made from.
+priv struct Earlier { given: Option<draw.marks.Stamp> = .None, plan: Option<Plan> = .None, places: Vec<LanePlace> = [], spots: Vec<Spot> = [], dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = [], date_rooms: Option<value.date.SlotWidths> = .None }
+priv fn earlier_of(move before: Option<TimelineLayout>, look: u64) -> Earlier {
     match move before {
-        .None => {}
+        .None => Earlier {}
         .Some(held) => {
             let own = held
-            if own.look != look { return out }
-            out.date_rooms = .Some(own.date_rooms)
-            out.geo = .Some(own.plan.geo.clone())
-            out.places = std.mem.replace(mut own.placed, [])
-            if own.plan.of == of {
-                out.words = std.mem.replace(mut own.words, [])
-                out.plan = .Some(own.plan)
-            }
+            if own.look != look { return Earlier {} }
+            Earlier { given: .Some(own.given), plan: .Some(own.plan), places: own.placed, spots: own.spots, dates: own.dates, date_rooms: .Some(own.date_rooms) }
         }
     }
-    out
 }
 pub fn TimelineLayout.x_of(l: TimelineLayout, hour: i32) -> f32 { x_of_hour(l.window, l.plan.geo.plot, hour) }
 /// The places of `BodyLaid.stops`, for the hover card of one that the keyboard has reached.
@@ -58,12 +50,20 @@ pub fn TimelineLayout.stop(l: TimelineLayout, at: u64) -> Option<draw.marks.Key>
 
 /// The lanes as a list that is scrolled, pointed at and walked with the keyboard.
 @derive(Copy)
-pub struct TimelineRows { t: view Timeline, plan: view Plan }
-pub fn TimelineLayout.rows(l: TimelineLayout, given: TimelineGiven) -> TimelineRows from { l, given } { rows_of(given.now, l.plan) }
-priv fn rows_of(t: Timeline, plan: Plan) -> TimelineRows from { t, plan } { TimelineRows { t, plan } }
-/// What a key of the body stands for, whether it is seen at this moment or not.
-priv fn find_place(t: Timeline, plan: Plan, key: draw.marks.Key) -> Option<TimelinePlace> {
+pub struct TimelineRows { t: view Timeline, plan: view Plan, spots: view Vec<Spot> }
+pub fn TimelineLayout.rows(l: TimelineLayout, given: TimelineGiven) -> TimelineRows from { l, given } { rows_of(given.now, l.plan, l.spots) }
+priv fn rows_of(t: Timeline, plan: Plan, spots: Vec<Spot>) -> TimelineRows from { t, plan, spots } { TimelineRows { t, plan, spots } }
+/// Whether a gap or a stretch without a run that was seen is still there.
+priv fn holds_spot(t: Timeline, plan: Plan, own: Spot) -> bool {
+    if own.lane >= t.lanes.len() || own.lane >= plan.line_of.len() || plan.line_of[own.lane] is .None { return false }
+    if own.is_gap { return t.key(.Gap(own.lane, own.hour)) == own.key && t.spec.gaps.any({ gap => gap.first == own.hour && gap.kind.is_gap() }) }
+    t.key(.Blank(own.lane, own.hour)) == own.key && blank_at(t, own.lane, own.hour) is .Some(_)
+}
+/// What a key of the body stands for, whether it is seen at this moment or not. `spots`: those that were seen last, so that the pointer
+/// on one of them need not be looked for in all lanes.
+priv fn find_place(t: Timeline, plan: Plan, spots: [Spot], key: draw.marks.Key) -> Option<TimelinePlace> {
     if t.places.lookup(key) is .Some(place) { return .Some(place.clone()) }
+    for own in spots { if own.key == key && holds_spot(t, plan, own) { return .Some(if own.is_gap { .Gap(own.lane, own.hour) } else { .Blank(own.lane, own.hour) }) } }
     for entry in plan.entries { if entry.id is .Some(id) { if legend_key(id) == key { return .Some(.Legend(id.clone())) } } }
     for line in plan.lines {
         if line.is_heading { continue }
@@ -74,7 +74,7 @@ priv fn find_place(t: Timeline, plan: Plan, key: draw.marks.Key) -> Option<Timel
     }
     .None
 }
-pub fn TimelineRows.find(rows: TimelineRows, key: draw.marks.Key) -> Option<TimelinePlace> { find_place(rows.t, rows.plan, key) }
+pub fn TimelineRows.find(rows: TimelineRows, key: draw.marks.Key) -> Option<TimelinePlace> { find_place(rows.t, rows.plan, rows.spots.view_of(), key) }
 impl widget.core.Rows for TimelineRows {
     fn row_count(rows: TimelineRows) -> u64 { rows.plan.lines.len() }
     fn key(rows: TimelineRows, at: u64) -> draw.marks.Key { rows.t.key(.Lane(rows.plan.lines[at].lane)) }
@@ -98,20 +98,36 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((frame_stamp(given, state).bits, body), mut d)
     let of = d.stamp()
-    let old = earlier_of(move before, of, cx.look)
-    let kept: Option<Plan> = std.mem.replace(mut old.plan, .None)
-    let plan = match move kept { .Some(own) => own, .None => make_plan(given, state, body, of, cx) }
-    let is_same_room = if old.geo is .Some(geo) { geo == plan.geo } else { false }
-    if !is_same_room || plan.geo.is_stacked { old.places = [] }
-    let list = room.list.settled(rows_of(t, plan))
-    let l = lay_hours(given, state, list, body, move plan, move old, cx)
+    let old = earlier_of(move before, cx.look)
+    let held = std.mem.replace(mut old.plan, .None)
+    let (plan, same) = plan_for(given, state, body, of, move held, cx)
+    same.given = old.given == .Some(given.stamp)
+    let list = room.list.settled(rows_of(t, plan, old.spots))
+    let l = lay_hours(given, state, list, body, move plan, move old, same, cx)
     let stops = [own.1 for own in widget.family.entry_stops(l.plan.entries, l.legend_places)]
     let out = widget.core.BodyLaid { stops, list: .Some(list) }
     if !l.plan.lines.is_empty() { out.natural = .Some(l.plan.natural) }
     (out, l)
 }
+/// The plan of the last layout if it would come out the same, or a new one, and what of it is the same.
+priv fn plan_for(given: TimelineGiven, state: TimelineState, body: draw.marks.Rect, of: draw.marks.Stamp, move held: Option<Plan>, cx: widget.core.Cx) -> (Plan, Same) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let is_kept = if held is .Some(own) { own.of == of || is_same_plan(own.made, given, state, body) } else { false }
+    match move held {
+        .None => (make_plan(given, state, body, of, cx), Same {})
+        .Some(own) => {
+            let was = own
+            if is_kept {
+                was.of = of
+                return (was, Same { geo: true, colours: true })
+            }
+            let new = make_plan(given, state, body, of, cx)
+            let same = Same { geo: was.geo == new.geo, colours: was.series == new.series && was.alike == new.alike && was.geo.is_compact == new.geo.is_compact }
+            (new, same)
+        }
+    }
+}
 priv fn goes_with(now: Timeline, next: Option<Timeline>) -> bool { if next is .Some(own) { own.hour >= now.hour && own.spec.first == now.spec.first && own.spec.reach == now.spec.reach && own.spec.is_compact == now.spec.is_compact } else { false } }
-priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.ListState, body: draw.marks.Rect, move plan: Plan, move old: Earlier, cx: widget.core.Cx) -> TimelineLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.ListState, body: draw.marks.Rect, move plan: Plan, move old: Earlier, same: Same, cx: widget.core.Cx) -> TimelineLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let t = given.now
     let st = cx.styles.timeline
     let geo = plan.geo.clone()
@@ -126,23 +142,21 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     let scroll = track.held(list.scroll.at())
     let seen = track.window(scroll)
     let (first, last) = seen_lines(plan.lines, scroll, seen)
-    let words: Vec<(u64, Vec<RunWords>)> = []
     let date_rooms = old.date_rooms ?? cx.date_rooms(cx.styles.date_chip.font)
-    let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, words: [], date_rooms }
-    let scene = scene_of(given, state, pointed_in(t, l.plan, list), l.plan, has_next, window, next_window, grain_of(window, room.width), origin, cx)
-    let placed: Vec<LanePlace> = []
+    let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, given: given.stamp, spots: [], dates: [], date_rooms }
+    let dark: Vec<(f32, f32)> = [((t.spec.gaps[i].first.to_i64() - origin.to_i64()).to_f32(), (gap_end(t, i).saturating_add(1).to_i64() - origin.to_i64()).to_f32()) for i in gaps_over(t, std.i32.MIN, std.i32.MAX)]
+    let pointed = pointed_in(t, l.plan, old.spots, list)
+    let scene = Scene { given, state, pointed, plan: l.plan, has_next, window, next_window, grain: grain_of(window, room.width), origin, dark, same, cx }
+    let (placed, spots): (Vec<LanePlace>, Vec<Spot>) = ([], [])
     for i in first..last {
         let line = l.plan.lines[i]
-        let own: Vec<RunWords> = []
-        for k in 0..old.words.len() { if old.words[k].0 == line.lane { own = std.mem.replace(mut old.words[k].1, []) } }
-        if own.len() != t.lane_runs[line.lane].len() { own = [run_words(scene, line.lane, run) for run in t.lane_runs[line.lane]] }
-        placed.push(place_lane(scene, line, own, mut old.places))
-        words.push((line.lane, own))
+        placed.push(place_lane(scene, line, mut old.places, mut spots))
     }
     let chip = date_chip(scene, date_rooms)
     let is_sliding = zoom is .None && t.spec.reach is .Trailing(_)
-    let axis = axis_marks(scene, is_sliding, chip)
-    let gaps = gap_marks(scene, placed, scroll, seen)
+    let dates = dates_of(scene, is_sliding, move old.dates)
+    let axis = axis_marks(scene, dates, chip)
+    let gaps = gap_marks(scene, placed, scroll, seen, mut spots)
     let playhead = playhead_marks(scene, chip, placed, scroll)
     let focus = focus_marks(scene, scroll, seen)
     if geo.legend is .Some(rect) { l.legend_places = widget.core.legend_places(l.plan.entries, rect, .None, geo.placed, cx) }
@@ -151,11 +165,9 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     l.gaps = gaps
     l.playhead = playhead
     l.focus = focus
-    l.words = words
+    l.dates = dates
+    l.spots = spots
     l
-}
-priv fn scene_of(given: TimelineGiven, state: TimelineState, pointed: Pointed, plan: Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx) -> Scene from { given, state, plan, cx } {
-    Scene { given, state, pointed, plan, has_next, window, next_window, grain, origin, cx }
 }
 /// The lines between two heights. A heading alone at the lower end waits for what it stands above.
 priv fn seen_lines(lines: [LaneLine], scroll: f32, seen: f32) -> (u64, u64) {
@@ -166,18 +178,31 @@ priv fn seen_lines(lines: [LaneLine], scroll: f32, seen: f32) -> (u64, u64) {
     if last > first && last < lines.len() && lines[last - 1].is_heading { last -= 1 }
     (first, last)
 }
-/// `old`: the lanes of an earlier layout, whose heads may be taken.
-priv fn place_lane(s: Scene, line: LaneLine, words: Vec<RunWords>, mut old: Vec<LanePlace>) -> LanePlace needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+/// `old`: the lanes of an earlier layout.
+priv fn place_lane(s: Scene, line: LaneLine, mut old: Vec<LanePlace>, mut spots: Vec<Spot>) -> LanePlace needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let t = s.given.now
+    let lane = t.lanes[line.lane]
     let is_wide = spans_plot(t, line.lane)
     let offset: f32 = if s.plan.geo.is_stacked && !is_wide { (line.height - s.cx.styles.timeline.heading_height).max(0.0) } else { 0.0 }
     let names = if offset > 0.0 { LaneLine { height: offset, ..line } } else { line }
     let of = head_of(s, names)
-    let kept: Option<LaneHead> = .None
-    if old.find_index({ own => own.lane == line.lane && own.of == of }) is .Some(k) { if (try old.swap_remove(k)) is .Ok(own) { kept = .Some(own.head) } }
-    let head = match move kept { .Some(own) => own, .None => draw_head(s, names, of) }
-    let runs = if line.is_heading { LaneRuns {} } else { draw_runs(s, LaneLine { height: line.height - offset, ..line }, words) }
-    LanePlace { lane: line.lane, top: line.top, height: line.height, offset, band: lane_band(s, line.lane, names.height), is_lit: of.is_hovered, is_wide: is_wide || s.plan.geo.is_stacked, of, head, runs }
+    let (made, head, runs, keys): (Option<Lane>, Option<LaneHead>, LaneRuns, Option<LaneKeys>) = (.None, .None, LaneRuns {}, .None)
+    if old.find_index({ own => own.lane == line.lane && s.same.given || own.made.key == lane.key }) is .Some(k) { if (try old.swap_remove(k)) is .Ok(own) {
+        keys = .Some(own.keys)
+        runs = own.runs
+        if s.same.given || own.made == lane {
+            made = .Some(own.made)
+            // Above its runs a lane names one that is seen, so there its head hangs on the hours.
+            if s.same.geo && !s.plan.geo.is_stacked && own.of == of { head = .Some(own.head) }
+        }
+    } }
+    LanePlace {
+        lane: line.lane, top: line.top, height: line.height, offset, band: lane_band(s, line.lane, names.height), is_lit: of.is_hovered, is_wide: is_wide || s.plan.geo.is_stacked, of
+        head: match move head { .Some(own) => own, .None => draw_head(s, names, of) }
+        runs: if line.is_heading { LaneRuns {} } else { draw_runs(s, LaneLine { height: line.height - offset, ..line }, move runs, mut spots) }
+        made: match move made { .Some(own) => own, .None => lane.clone() }
+        keys: if keys is .Some(own) { own } else { lane_keys(lane.key.text) }
+    }
 }
 
 priv fn playhead_x(s: Scene) -> f32 { x_of_hour(s.window, s.plan.geo.plot, after_now(s)) }
@@ -188,24 +213,31 @@ priv fn date_chip(s: Scene, rooms: value.date.SlotWidths) -> Option<widget.core.
     let date = s.cx.lay_date(s.given.now.hour, value.date.Behind { year: true, time: false }, s.cx.styles.date_chip.font, rooms)
     .Some(widget.core.DateChip.place(date, x, geo.axis.with_x(geo.plot.0, geo.plot.1), s.cx))
 }
-priv fn axis_marks(s: Scene, is_sliding: bool, chip: Option<widget.core.DateChip>) -> Vec<LaneMark> needs { draw.text.Measure } {
+priv fn dates_of(s: Scene, is_sliding: bool, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
+    if s.grain is .None { return [] }
+    let cx = s.cx
+    let geo = s.plan.geo
+    let font = cx.styles.timeline.tick_font
+    let axis = widget.core.DateAxis { from: s.window.start, to: s.window.end, width: geo.plot.1 - geo.plot.0, finest: .Day, short: geo.is_compact }
+    let ticks = if is_sliding { widget.core.sliding_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) } else { widget.core.date_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) }
+    widget.chart.shaped_ticks(move ticks, font, move last, cx)
+}
+priv fn axis_marks(s: Scene, dates: [(widget.core.DateTick, Option<draw.text.Line>)], chip: Option<widget.core.DateChip>) -> Vec<LaneMark> {
     let out: Vec<LaneMark> = []
     if s.grain is .None { return out }
     let cx = s.cx
     let geo = s.plan.geo
     let st = cx.styles.timeline
-    let axis = widget.core.DateAxis { from: s.window.start, to: s.window.end, width: geo.plot.1 - geo.plot.0, finest: .Day, short: geo.is_compact }
-    let ticks = if is_sliding { widget.core.sliding_ticks(axis, cx.styles.date_axis, { words => cx.width(words, st.tick_font) }) } else { widget.core.date_ticks(axis, cx.styles.date_axis, { words => cx.width(words, st.tick_font) }) }
     let (grid, minor) = (cx.ink(st.tick_grid), faded(cx.ink(st.tick_grid), st.minor_grid_opacity))
     push_stroke(mut out, (at_hour(s, s.window.start), geo.axis.y0), (at_hour(s, s.window.end), geo.axis.y0), cx.hairline(), grid)
-    for tick in ticks {
+    for own in dates {
+        let tick = own.0
         let x = at_hour(s, tick.hour)
         push_stroke(mut out, (x, geo.top), (x, geo.axis.y0), cx.hairline(), if tick.major { grid } else { minor })
-        let .Some(words) = tick.label else { continue }
-        let line = cx.shape(words, st.tick_font, .None)
+        let .Some(line) = own.1 else { continue }
         let px = x_of_hour(s.window, geo.plot, tick.hour)
         if chip is .Some(own) { let clear = own.clearance(cx); if px + line.width > clear.0 && px < clear.1 { continue } }
-        out.push(.Words { at: draw.marks.still(draw.marks.Point { x, y: widget.core.baseline(geo.axis.y0, geo.axis.height(), line) }), line, ink: cx.ink(if tick.major { st.year_ink } else { st.tick_ink }) })
+        out.push(.Words { at: draw.marks.still(draw.marks.Point { x, y: widget.core.baseline(geo.axis.y0, geo.axis.height(), line) }), line: line.clone(), ink: cx.ink(if tick.major { st.year_ink } else { st.tick_ink }) })
     }
     out
 }
@@ -213,7 +245,7 @@ priv fn push_stroke(mut out: Vec<LaneMark>, from: (f32, f32), to: (f32, f32), wi
     out.push(.Stroke { from: draw.marks.still(draw.marks.Point { x: from.0, y: from.1 }), to: draw.marks.still(draw.marks.Point { x: to.0, y: to.1 }), width, ink })
 }
 /// Gaps lie over all lanes, in a piece for each, so that a lane under the pointer is the one that is pointed at.
-priv fn gap_marks(s: Scene, placed: [LanePlace], scroll: f32, seen: f32) -> Vec<LaneMark> needs { value.missing.Met } {
+priv fn gap_marks(s: Scene, placed: [LanePlace], scroll: f32, seen: f32, mut spots: Vec<Spot>) -> Vec<LaneMark> needs { value.missing.Met } {
     let t = s.given.now
     let geo = s.plan.geo
     let out: Vec<LaneMark> = []
@@ -229,7 +261,9 @@ priv fn gap_marks(s: Scene, placed: [LanePlace], scroll: f32, seen: f32) -> Vec<
             let y1 = if k + 1 == placed.len() { bottom } else { (geo.rows_top + own.top + own.height - scroll).round().max(top).min(bottom) }
             if y1 <= y0 { continue }
             let is_heading = t.lanes[own.lane].kind is .Heading
-            out.push(.Own(if is_heading { .None } else { .Some(t.key(.Gap(own.lane, first))) }))
+            let key: Option<draw.marks.Key> = if is_heading { .None } else { .Some(t.key(.Gap(own.lane, first))) }
+            if key is .Some(place) { spots.push(Spot { key: place, lane: own.lane, hour: first, is_gap: true }) }
+            out.push(.Own(key))
             out.push(.Missing(still_box(x0, y0, x1, y1)))
             if !is_heading { out.push(.Own(.None)) }
         }
@@ -282,7 +316,10 @@ priv fn focus_marks(s: Scene, scroll: f32, seen: f32) -> Vec<LaneMark> {
 /// What the timeline shows, for scripts.
 pub fn TimelineLayout.drawn_facts(l: TimelineLayout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
-    for own in l.placed { for list in [own.head.marks.view_of(), own.runs.runs.view_of(), own.runs.live.view_of()] { for mark in list { if mark is .Fact(fact) { out.push(fact.clone()) } } } }
+    for own in l.placed {
+        for mark in own.head.marks { if mark is .Fact(fact) { out.push(fact.clone()) } }
+        for item in own.runs.items { for mark in item.marks { if mark is .Fact(fact) { out.push(fact.clone()) } } }
+    }
     for mark in l.gaps { if mark is .Fact(fact) { out.push(fact.clone()) } }
     if l.plan.lines.is_empty() { out.push(widget.family.Drawn { subject: "timeline", fact: "lanes", shown: .Withheld }) }
     out.sort()

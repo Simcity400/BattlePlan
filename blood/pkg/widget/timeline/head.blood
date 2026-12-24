@@ -23,25 +23,32 @@ priv enum LaneMark {
 priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("timeline", "list")) }
 priv fn lane_node(lane: Lane) -> draw.marks.Key { draw.marks.Key.of(("timeline", "lane node", lane.key.text.clone())) }
 
+/// A gap or a stretch without a run that is seen, by the key of its place: `hour` is the first of it.
+@derive(Copy)
+priv struct Spot { key: draw.marks.Key, lane: u64, hour: i32, is_gap: bool }
 /// What is pointed at, looked up once for all lanes: the lane under the pointer and the run, and the lane or the run that the keyboard has
 /// reached.
 @derive(Copy)
 priv struct Pointed { hovered_lane: Option<u64> = .None, hovered_run: Option<u64> = .None, focused_lane: Option<u64> = .None, focused_run: Option<u64> = .None }
-priv fn pointed_in(t: Timeline, plan: Plan, list: widget.core.ListState) -> Pointed {
+priv fn pointed_in(t: Timeline, plan: Plan, spots: [Spot], list: widget.core.ListState) -> Pointed {
     let out = Pointed {}
-    if list.hover is .Some(key) { if find_place(t, plan, key) is .Some(place) {
+    if list.hover is .Some(key) { if find_place(t, plan, spots, key) is .Some(place) {
         out.hovered_lane = t.lane_of(place)
         if place is .Run(run) { out.hovered_run = .Some(run) }
     } }
-    if list.keyboard && list.focus is .Some(key) { if find_place(t, plan, key) is .Some(place) {
+    if list.keyboard && list.focus is .Some(key) { if find_place(t, plan, spots, key) is .Some(place) {
         if place is .Lane(lane) { out.focused_lane = .Some(lane) }
         if place is .Run(run) { out.focused_run = .Some(run) }
     } }
     out
 }
-/// All that the lanes of one build are drawn from. `has_next`: `given.next` goes on from `given.now`.
+/// What is the same as in the last layout: `given` the timeline and what goes with it, `geo` where everything lies, `colours` what its
+/// paints are drawn as.
 @derive(Copy)
-priv struct Scene { given: view TimelineGiven, state: view TimelineState, pointed: Pointed, plan: view Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx }
+priv struct Same { given: bool = false, geo: bool = false, colours: bool = false }
+/// All that the lanes of one build are drawn from. `has_next`: `given.next` goes on from `given.now`. `dark`: the recording gaps.
+@derive(Copy)
+priv struct Scene { given: view TimelineGiven, state: view TimelineState, pointed: Pointed, plan: view Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, dark: view Vec<(f32, f32)>, same: Same, cx: widget.core.Cx }
 /// Where an hour lies in the slot of the plot.
 priv fn at_hour(s: Scene, hour: i32) -> f32 { (hour.to_i64() - s.origin.to_i64()).to_f32() }
 
@@ -112,15 +119,15 @@ priv fn HeadPen.move_picture(mut pen: HeadPen, at: Option<u64>, middle: Option<f
 }
 
 /// `is_titled` and `is_sub_whole`: the title and the second line are drawn whole. `printed`: the second line.
-priv struct LaneHead { marks: Vec<LaneMark>, title: str, printed: str, is_titled: bool, is_sub_whole: bool }
-/// All that a head is drawn from beside the geometry and the design. One that is drawn from the same is taken over.
-@derive(Eq)
-priv struct HeadOf { lane: Lane, line: LaneLine, places: u32, is_wide: bool, is_hovered: bool, is_focused: bool, has_detail: bool, is_plated: bool, swatch: Option<draw.marks.Rgba> }
+priv struct LaneHead { marks: Vec<LaneMark>, stamp: draw.marks.Stamp, title: str, printed: str, is_titled: bool, is_sub_whole: bool }
+/// All that a head is drawn from beside its lane, the geometry and the design. One that is drawn from the same is taken over.
+@derive(Copy, Eq)
+priv struct HeadOf { line: LaneLine, places: u32, is_wide: bool, is_hovered: bool, is_focused: bool, has_detail: bool, is_plated: bool, swatch: Option<draw.marks.Rgba> }
 priv fn head_of(s: Scene, line: LaneLine) -> HeadOf needs { sys.maths.C64 } {
     let t = s.given.now
     let lane = t.lanes[line.lane]
     let swatch: Option<draw.marks.Rgba> = if lane.swatch is .Some(_) { .Some(run_ink(dealt_paint(s.plan.series, lane.swatch), s.cx)) } else { .None }
-    HeadOf { lane: lane.clone(), line: LaneLine { top: if line.top > 0.0 { 1.0 } else { 0.0 }, ..line }, places: s.plan.places, is_wide: spans_plot(t, line.lane), is_hovered: s.pointed.hovered_lane == .Some(line.lane), is_focused: s.pointed.focused_lane == .Some(line.lane), has_detail: has_offered_detail(lane, s.given.around), is_plated: t.spec.plated, swatch }
+    HeadOf { line: LaneLine { top: if line.top > 0.0 { 1.0 } else { 0.0 }, ..line }, places: s.plan.places, is_wide: spans_plot(t, line.lane), is_hovered: s.pointed.hovered_lane == .Some(line.lane), is_focused: s.pointed.focused_lane == .Some(line.lane), has_detail: has_offered_detail(lane, s.given.around), is_plated: t.spec.plated, swatch }
 }
 /// Rust writes facts in the order in which it draws; a card asks whether one is there whole.
 priv fn is_fact_whole(facts: [(str, bool)], fact: str) -> bool { for own in facts { if own.0 == fact && own.1 { return true } }; false }
@@ -138,7 +145,7 @@ priv fn draw_head(s: Scene, line: LaneLine, of: HeadOf) -> LaneHead needs { draw
     let cx = s.cx
     let geo = s.plan.geo
     let st = cx.styles.timeline
-    let lane = of.lane
+    let lane = t.lanes[line.lane]
     let (h, middle) = (line.height, line.height * 0.5)
     let is_group = lane.kind is .Group
     let is_wide = of.is_wide
@@ -257,7 +264,7 @@ priv fn draw_head(s: Scene, line: LaneLine, of: HeadOf) -> LaneHead needs { draw
     }
     let (has_name, is_titled) = (is_fact_whole(pen.whole, "name"), true)
     for own in pen.whole { if own.0 == "pair" && !own.1 { is_titled = false } }
-    LaneHead { is_titled: is_titled && has_name, is_sub_whole: is_fact_whole(pen.whole, "sub"), marks: std.mem.replace(mut pen.marks, []), title, printed }
+    LaneHead { is_titled: is_titled && has_name, is_sub_whole: is_fact_whole(pen.whole, "sub"), stamp: marks_stamp(pen.marks, cx.look), marks: std.mem.replace(mut pen.marks, []), title, printed }
 }
 priv fn push_chevron(mut pen: HeadPen, x: f32, y: f32, is_open: bool, cx: widget.core.Cx) {
     let st = cx.styles.timeline

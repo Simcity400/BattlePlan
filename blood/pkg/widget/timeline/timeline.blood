@@ -96,6 +96,9 @@ pub struct Timeline {
     priv parents: Vec<Option<u64>>
     priv lane_runs: Vec<Vec<u64>>
     priv has_open: bool
+    /// The hour before which all runs had ended that are over, and each colour of a run once, in their order.
+    priv last_end: i32
+    priv paints: Vec<widget.core.Paint>
     /// What the keys of lanes and runs stand for.
     priv places: Map<draw.marks.Key, TimelinePlace>
 }
@@ -163,14 +166,16 @@ pub fn Timeline.of(hour: i32, spec: TimelineSpec, move lanes: Vec<Lane>, runs: [
     // Facts stand in the order in which their labels come first.
     let labels: Vec<str> = []
     for i in order { for fact in runs[i].facts { if !labels.contains(fact.0) { labels.push(fact.0.clone()) } } }
-    let (own_runs, has_open): (Vec<Run>, bool) = ([], false)
+    let (own_runs, has_open, last_end): (Vec<Run>, bool, i32) = ([], false, std.i32.MIN)
+    let (paints, painted): (Vec<widget.core.Paint>, Set<u64>) = ([], Set.new())
     let lane_runs: Vec<Vec<u64>> = [[] for _ in 0..lanes.len()]
     for i in order {
         let run = runs[i].clone()
         check_run(hour, spec.first, run)?
         let .Some(lane) = at.lookup(run.lane.text) else { fail refused_run("names a lane the timeline does not hold", run) }
         if lanes[lane].kind is .Heading { fail refused_run("is on a heading; a heading holds no runs", run) }
-        if run.end is .None { has_open = true }
+        if run.end is .Some(end) { last_end = std.num.max(last_end, if run.shape is .Event { end } else { end.saturating_add(1) }) } else { has_open = true }
+        if run.paint is .Some(paint) { if painted.insert(paint_number(paint)) { paints.push(paint) } }
         if run.since is .HeldBefore && run.start > spec.first { run.since = .By }
         let facts: Vec<(str, value.Value<value.Text>)> = []
         for label in labels { for fact in runs[i].facts { if fact.0 == label { facts.push((label.clone(), fact.1.clone())); break } } }
@@ -181,7 +186,7 @@ pub fn Timeline.of(hour: i32, spec: TimelineSpec, move lanes: Vec<Lane>, runs: [
         lane_runs[lane].push(own_runs.len())
         own_runs.push(run)
     }
-    Timeline { hour, spec: spec.clone(), lanes, runs: own_runs, parents, lane_runs, has_open, places }
+    Timeline { hour, spec: spec.clone(), lanes, runs: own_runs, parents, lane_runs, has_open, last_end, paints, places }
 }
 /// The key of a place, the same as the Rust app's: of a lane, or of a thing in it.
 priv fn place_key(case: u64, lane: str, run: str) -> draw.marks.Key {

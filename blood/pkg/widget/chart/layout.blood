@@ -344,12 +344,15 @@ priv fn date_ticks_of(c: TimeChart, window: (f32, f32), width: f32, is_sliding: 
     let font = cx.styles.time_chart.tick_font
     let axis = widget.core.DateAxis { from: c.origin().saturating_add(window.0.floor().to_i32()), to: c.origin().saturating_add(window.1.ceil().to_i32()), width, finest: .Day, chip }
     let ticks = if is_sliding { widget.core.sliding_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) } else { widget.core.date_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) }
+    shaped_ticks(move ticks, font, move last, cx)
+}
+/// The words of dates, shaped: those that stood at the same hour in the last layout are taken from there.
+pub fn shaped_ticks(move ticks: Vec<widget.core.DateTick>, font: draw.style.TypeRole, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, cx: widget.core.Cx) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
     let out: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = []
     let k: u64 = 0
     for tick in move ticks {
         while k < last.len() && last[k].0.hour < tick.hour { k += 1 }
         let line: Option<draw.text.Line> = .None
-        // The same words at the same hour are taken from the last layout.
         if k < last.len() && last[k].0.hour == tick.hour && last[k].0.label == tick.label { line = std.mem.replace(mut last[k].1, .None) }
         if line is .None && tick.label is .Some(words) { line = .Some(cx.shape(words, font, .None)) }
         out.push((tick, line))

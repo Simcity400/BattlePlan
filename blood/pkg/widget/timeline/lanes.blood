@@ -10,9 +10,27 @@ pub struct LaneLine { pub lane: u64, pub top: f32, pub height: f32, depth: u32, 
 /// behind the name.
 @derive(Eq)
 pub struct Geometry { is_compact: bool, is_stacked: bool, pub label: (f32, f32), pub plot: (f32, f32), pub outcome: Option<(f32, f32)>, pub legend: Option<draw.marks.Rect>, placed: widget.core.LegendAt, pub top: f32, pub axis: draw.marks.Rect, pub rows_top: f32, pub viewport: f32, names: (widget.core.FlagSet, widget.core.FlagSet), alone: Vec<u64>, is_inline: bool }
-/// Everything of a layout that stays while the hours or the list only move. `of`: what it was made from.
+/// All that a plan is made from besides the design, so that an hour that comes makes a new one only where something of it is another.
+@derive(Eq)
+priv struct PlanOf { lanes: Vec<Lane>, has_runs: Vec<bool>, paints: Vec<widget.core.Paint>, legend: Vec<LegendWord>, hidden: Vec<str>, placed: widget.core.LegendAt, is_compact: bool, has_gap: bool, around: widget.family.Around, state: TimelineState, body: draw.marks.Rect }
+priv fn PlanOf.of(given: TimelineGiven, state: TimelineState, body: draw.marks.Rect) -> PlanOf {
+    let t = given.now
+    PlanOf { lanes: t.lanes.clone(), has_runs: [!own.is_empty() for own in t.lane_runs], paints: t.paints.clone(), legend: t.spec.legend.clone(), hidden: t.spec.hidden.clone(), placed: t.spec.placed, is_compact: t.spec.is_compact, has_gap: has_visible_gap(t), around: given.around.clone(), state: TimelineState { zoom: .None, ..state.clone() }, body }
+}
+/// Whether it would come out the same. The spec is named field by field, so that a new one is not forgotten.
+priv fn is_same_plan(own: PlanOf, given: TimelineGiven, state: TimelineState, body: draw.marks.Rect) -> bool {
+    let t = given.now
+    let TimelineSpec { first: _, reach: _, is_compact, gaps: _, legend, empty: _, placed, hidden, plated: _ } = t.spec
+    if own.body != body || own.is_compact != is_compact || own.placed != placed || own.has_gap != has_visible_gap(t) || own.paints != t.paints { return false }
+    if own.legend != legend || own.hidden != hidden || own.around != given.around || own.state != (TimelineState { zoom: .None, ..state.clone() }) { return false }
+    if own.lanes != t.lanes { return false }
+    for i in 0..t.lane_runs.len() { if own.has_runs[i] == t.lane_runs[i].is_empty() { return false } }
+    true
+}
+/// Everything of a layout that stays while the hours or the list only move, or an hour comes. `of`: what it was last asked for with.
 priv struct Plan {
     of: draw.marks.Stamp
+    made: PlanOf
     is_every: bool
     lines: Vec<LaneLine>
     /// Where each begins.
@@ -37,7 +55,7 @@ priv fn deal_series(t: Timeline, tokens: draw.style.Tokens) -> widget.core.Dealt
     let wanted: Vec<(u8, widget.core.Paint)> = []
     let all: Vec<widget.core.Paint> = []
     for word in t.spec.legend { if word.paint is .Some(paint) { all.push(paint) } }
-    for run in t.runs { if run.paint is .Some(paint) { all.push(paint) } }
+    for paint in t.paints { all.push(paint) }
     for lane in t.lanes { if lane.swatch is .Some(paint) { all.push(paint) } }
     for paint in all { if seen.insert(paint_number(paint)) { wanted.push((if paint is .Series(slot) { slot } else { 0 }, paint)) } }
     let book = widget.core.SeriesColours.new()
@@ -52,7 +70,7 @@ priv fn run_ink(paint: Option<widget.core.Paint>, cx: widget.core.Cx) -> draw.ma
 priv fn find_alike(t: Timeline, series: widget.core.Dealt<u8>, cx: widget.core.Cx) -> Vec<widget.core.Paint> needs { sys.maths.C64 } {
     let (known, kept, alike): (Set<u64>, Vec<draw.style.Seen>, Vec<widget.core.Paint>) = (Set.new(), [], [])
     let all: Vec<Option<widget.core.Paint>> = [word.paint for word in t.spec.legend]
-    for run in t.runs { all.push(run.paint) }
+    for paint in t.paints { all.push(.Some(paint)) }
     for given in all {
         let .Some(paint) = dealt_paint(series, given) else { continue }
         if !known.insert(paint_number(paint)) { continue }
@@ -386,6 +404,6 @@ priv fn make_plan(given: TimelineGiven, state: TimelineState, body: draw.marks.R
     for i in 0..lines.len() { lines[i].top = stacked.rows[i].0; lines[i].height = stacked.rows[i].1 }
     name_flags(mut geo, t, lines, given.around, cx)
     close_up(mut geo, stacked.extent, cx)
-    Plan { of, is_every, tops: [line.top for line in lines], lines, line_of, places, extent: stacked.extent, geo, natural: natural_size(width.ceil(), tall), entries, series, alike }
+    Plan { of, made: PlanOf.of(given, state, body), is_every, tops: [line.top for line in lines], lines, line_of, places, extent: stacked.extent, geo, natural: natural_size(width.ceil(), tall), entries, series, alike }
 }
 priv fn natural_size(width: f32, height: f32) -> widget.core.Natural { widget.core.Natural { width: .Some(width), height: .Some(height), stretches: true } }
