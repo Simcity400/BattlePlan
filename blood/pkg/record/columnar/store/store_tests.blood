@@ -43,6 +43,9 @@ test "given keys are the ones a plain list holds, also packed and saved" {
             assert given.holds(uint.U128.from_u64(key)) == plain.contains(key)
             assert again.holds(uint.U128.from_u64(key)) == plain.contains(key)
         }
+        let held = GivenKeys.new()
+        for run in given.runs() { held.hold(run) }
+        assert held.runs() == given.runs() && !held.is_empty() && GivenKeys.new().is_empty()
         // Without the runs this would take 16 bytes a key.
         assert given.bytes() < 300_000
         let refused = try GivenKeys.take(kept.view_of()[..kept.len() - 1], mut 0u64)
@@ -100,13 +103,16 @@ test "a writer's rows land in the order of their keys, and rows that go go last"
         let _ = lent.set(uint.U128.from_u64(2), cells_of(2, 1, ITEMS))?
         lent.delete(uint.U128.from_u64(3))
         lent.delete(uint.U128.from_u64(9))
+        // Until it lands the writer sees new rows, but changed ones as they were.
+        assert lent.kinds() == KINDS.to_vec() && lent.rows().rows() == 5 && lent.rows().value(3, 0) is .Number(81)
+        assert store.rows(0).rows() == 0
         store.take_back(mut lent)
         store.land(lent)?
         store.end_hour()?
         let changes = store.tables[0].changes.clone()
         assert changes.inserted == [4u32]
         assert changes.deleted == [Gone { slot: 1, key: uint.U128.from_u64(3) }]
-        assert changes.columns == [0u32, 1, 2, 3]
+        assert changes.columns == [0u32, 1, 2, 3] && changes.has_written() && !Changes.none().has_written()
         assert changes.written(0) == [3u32]
         assert changes.previous_value(0) is .Number(81)
         assert changes.dropped_value(0, 0, 5) is .Number(27)
@@ -143,7 +149,7 @@ test "a table that few hours use is packed, holds the same afterwards and takes 
         whole.tables[0].rows.fit()
         store.tidy()
         assert store.tables[0].rows.is_frozen()
-        assert store.tables[0].rows.bytes() * 2 < whole.tables[0].rows.bytes()
+        assert store.tables[0].rows.bytes() * 2 < whole.tables[0].rows.bytes() && store.bytes() * 2 < whole.bytes()
         store.thaw(0)
         for slot in 0..3_000u64 {
             assert store.rows(0).key(slot) == whole.rows(0).key(slot)
@@ -225,7 +231,7 @@ test "a log takes new rows and forgets old ones, and a changed row makes it unav
         assert store.strings.get(reason) is .Some(why) && why == b"a log row changed after it was written: Log key 0x1 given again"
         journal.next(mut again, mut store, [1u64, 3, 4, 9], 0)?
         assert store.tables[0].status == .Unavailable { reason }
-        assert store.tables[0].count == 4
+        assert store.tables[0].count == 4 && intake.given_bytes() > 0
     }
 }
 
