@@ -7,7 +7,8 @@ game, and over the same memory with changed and missing words.
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many
 of its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets
-the programs and both sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
+the programs and both sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one
+side, `--only lines` compares what both wrote before.
 
 Each side writes one line for each row, hour by hour, and then all of it SEEDS times again from the last hour's memory with one
 word in RATE changed. With an odd seed some words are gone instead. Standard error names every read that the trace cannot
@@ -15,13 +16,16 @@ answer: the hour, counted from 0, the address and the length.
 
 `--grafts N` compares N more hours, which are the last one with things put into it that no recorded run holds: officers attached
 to task forces, admirals with modifiers, doctrines, terrain, missing fuel, supply, repairs, battles, stays in port with a target
-and searchers, movement, exiles, critical hits, designs that number ships, names that players gave them, air capacity, and enemies
-whose fleets threaten transports. SEEDS damages each of them as well.
+and searchers, movement, exiles, critical hits, designs that number ships, names that players gave them, air capacity, ships that
+their country is most proud of, weather that changes what ships can do, admirals who are better with some kinds of ships, and enemies
+whose fleets threaten transports. SEEDS damages each of them as well. At the end of each, one of its fleets loses its colour or its
+mission regions, in turn: they cannot be read, or the list is one that cannot be.
 
 In every hour that is not damaged both sides are told that the game writes to the crews of ships while they are read.
 
 `made` compares over GAMES made-up games with sea battles, for what no recorded run holds. The battles are those of
-naval_details_fixtures.rs in the crate collector-naval-details. Added are admirals with their characters, fleets, officers
+naval_details_fixtures.rs in the crate collector-naval-details, and every game comes in two layouts: that of the builds before 1.20.2,
+and that of 1.20.2, in which fields of ships, wings, definitions and designs lie further on. Added are admirals with their characters, fleets, officers
 attached to task forces, hits, shot down planes, damaged ships, custom seas and names. Then every number that is no pointer and
 no count gets a value of its own. A place counts as a number when the readers read the same places whatever it holds. It is tried
 with one more first: the length of a list shows itself by that, and a great one would make the Rust readers take 100 GB.
@@ -48,14 +52,13 @@ options.add_argument("--grafts", default="0")
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
 options.add_argument("--ship", action="store_true")
-options.add_argument("--only", choices=["rust", "blood"])
+options.add_argument("--only", choices=["rust", "blood", "lines"])
 options.add_argument("--built", type=Path, help="the Blood side, built already")
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 FIXTURES = root / "crates" / "collector-naval-details" / "src" / "naval_details_fixtures.rs"
 SOURCES = [here / "ships.rs", here / "made.rs", here / "grafts.rs", FIXTURES]
-CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
 
 
 def newest(folder, name, hint):
@@ -79,7 +82,7 @@ def rust():
         (out / path.name).write_text(text, encoding="utf-8")
     hint = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build.glob("trace-replay/*/out/*.d"))
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
-    for crate in CRATES:
+    for crate in [*sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+)::", path.read_text(encoding="utf-8"))}), "zstd"]:
         arguments += ["--extern", f"{crate}={newest(build, crate, hint).as_posix()}"]
     (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
@@ -97,7 +100,7 @@ def sections(side):
     """The lines of each hour and of each seed."""
     found = []
     for line in (out / f"ships.{side}").read_bytes().split(b"\n")[:-1]:
-        if tag(line) in ("hour", "graft", "seed"):
+        if tag(line) in ("hour", "graft", "loss", "seed"):
             found.append([])
         found[-1].append(line)
     return found
@@ -160,11 +163,12 @@ def run(program, side):
         sys.exit(said.stderr[-2000:].decode("utf-8", "replace"))
 
 
-if options.only != "blood":
+if options.only not in ("blood", "lines"):
     run(rust(), "rust")
-if options.only != "rust":
+if options.only not in ("rust", "lines"):
     program = options.built or out / "parity_e5.exe"
     if not options.built:
         subprocess.run([sys.executable, str(root / "tools" / "blood.py"), "build", "parity_e5.main", *([] if options.ship else ["--dev"]), "-o", str(program)], check=True, cwd=root)
     run(program, "blood")
+if options.only != "rust":
     sys.exit(not agree())
