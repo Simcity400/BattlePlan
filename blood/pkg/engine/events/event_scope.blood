@@ -1,16 +1,31 @@
+/// The scope that an event or an effect runs in, `CEventScope`: whom it is about, and the scopes it can go back to.
 namespace engine.events
 
 @derive(Copy)
 pub struct EventScope {}
 
+pub const EventScope.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2852168 }
 pub const EventScope.COUNTRY_TAG: engine.memory.Field<EventScope, u32> = engine.memory.Field { offset: 0x8 }
+priv const EventScope.RANDOM: [engine.memory.Field<EventScope, u32>; 2] = [engine.memory.Field { offset: 0xc }, engine.memory.Field { offset: 0x10 }]
+priv const EventScope.ROOT: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0x18 }
+const EventScope.FROM: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0x20 }
+priv const EventScope.PREV: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0x28 }
+priv const EventScope.STRATEGIC_REGION: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0x48 }
+priv const EventScope.COMBAT_CONTEXT: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0x60 }
+/// Handles of a unit, a character and other objects.
+priv const EventScope.REFERENCES: [engine.memory.Field<EventScope, u64>; 9] = [
+    engine.memory.Field { offset: 0x50 }, engine.memory.Field { offset: 0x58 }, engine.memory.Field { offset: 0x68 }
+    engine.memory.Field { offset: 0x70 }, engine.memory.Field { offset: 0x78 }, engine.memory.Field { offset: 0x80 }
+    engine.memory.Field { offset: 0x88 }, engine.memory.Field { offset: 0x90 }, engine.memory.Field { offset: 0x98 }
+]
+/// The targets that scripts have saved in this scope, and behind them those for its texts.
+priv const EventScope.TARGET_STORAGE: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0xa0 }
+priv const EventScope.STATE_ID: engine.memory.Field<EventScope, i32> = engine.memory.Field { offset: 0xa8 }
+priv const SCOPE_TARGET_STRIDE: u64 = 0x70
 
-@derive(Eq)
-pub struct EventScopeGraph { pub len: u64, pub required: u64, pub failure: Option<str> }
-
-pub struct EventScopeNode { pub operands: EventScopeOperands }
-
-@derive(Eq)
+/// `bindings` are ROOT, FROM and PREV by their place among the scopes that were read. What the recording has no room for is
+/// only marked.
+@derive(Copy, Eq)
 pub struct EventScopeOperands {
     pub country: u32
     pub random: [u32; 2]
@@ -23,6 +38,64 @@ pub struct EventScopeOperands {
     pub tooltip_storage_unrecorded: bool
 }
 
-pub struct IndexSlot {}
+/// Reads the scope at `root` and every scope that it leads to, each once. The scopes in `output` before are not touched,
+/// and `bindings` count from the first new one.
+pub fn EventScope.copy_graph(root: u64, mut output: Vec<EventScopeOperands>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if root == 0 { return refused("event scope root is null")? }
+    let table = site(EventScope.VTABLE_RVA, "event scope vtable unreadable or differs")?
+    let found: Vec<u64> = [root]
+    let places: Map<u64, u32> = Map.new()
+    let _ = places.insert(root, 0)
+    let next: u64 = 0
+    while next < found.len() {
+        let scope = object<EventScope>(found[next])
+        if scope.read(TABLE_OF_SCOPE) != .Some(table) { return refused("event scope vtable unreadable or differs")? }
+        output.push(read_scope(scope, mut found, mut places)?)
+        next += 1
+    }
+}
+priv const TABLE_OF_SCOPE: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0 }
 
-pub fn EventScope.copy_graph(root: u64, mut nodes: [EventScopeNode], mut index: [IndexSlot]) -> EventScopeGraph needs { engine.memory.Game } { sys.missing() }
+priv fn read_scope(scope: engine.memory.Object<EventScope>, mut found: Vec<u64>, mut places: Map<u64, u32>) -> EventScopeOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = scope.expect(EventScope.COUNTRY_TAG, "event scope country unreadable")?
+    let random = [scope.expect(EventScope.RANDOM[0], "event scope random word unreadable")?, scope.expect(EventScope.RANDOM[1], "event scope random word unreadable")?]
+    let bindings: [u32; 3] = [0; 3]
+    let ways = [EventScope.ROOT, EventScope.FROM, EventScope.PREV]
+    for i in 0..ways.len() {
+        let address = scope.expect(ways[i], "event scope binding unreadable")?
+        if address == 0 { return refused("event scope binding is null")? }
+        if places.lookup(address) is .Some(place) { bindings[i] = place }
+        else {
+            bindings[i] = found.len().to_u32()
+            let _ = places.insert(address, bindings[i])
+            found.push(address)
+        }
+    }
+    let references: [u64; 9] = [0; 9]
+    for i in 0..references.len() { references[i] = scope.expect(EventScope.REFERENCES[i], "event scope object reference unreadable")? }
+    let area = scope.expect(EventScope.STRATEGIC_REGION, "event scope strategic region pointer unreadable")?
+    let targets = scope.expect(EventScope.TARGET_STORAGE, "event scope target storage pointer unreadable")?
+    let state = scope.expect(EventScope.STATE_ID, "event scope state unreadable")?
+    let combat = scope.expect(EventScope.COMBAT_CONTEXT, "event scope combat context pointer unreadable")?
+    EventScopeOperands {
+        country
+        random
+        bindings
+        state
+        references
+        strategic_region: scope_area(area)?
+        combat_context_unrecorded: combat != 0
+        target_storage_unrecorded: targets != 0 && holds_targets(targets)
+        tooltip_storage_unrecorded: targets != 0 && holds_targets(targets.wrapping_add(engine.memory.List.STRIDE))
+    }
+}
+priv fn scope_area(area: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if area == 0 { return .None }
+    let other = "event scope strategic region vtable unreadable or differs"
+    check_class(area, engine.world.StrategicRegion.VTABLE_RVA, other, other)?
+    .Some(object<engine.world.StrategicRegion>(area).expect(engine.world.StrategicRegion.ID, "event scope strategic region identity unreadable")?)
+}
+/// Also when the list cannot be read.
+priv fn holds_targets(address: u64) -> bool needs { engine.memory.Memory } {
+    if engine.memory.List.read(address, SCOPE_TARGET_STRIDE) is .Some(targets) { targets.count != 0 } else { true }
+}

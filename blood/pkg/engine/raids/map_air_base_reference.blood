@@ -1,19 +1,130 @@
+/// Where an air base is, found by its handle: its state and province, or the ship that carries it.
 namespace engine.raids
 
 @derive(Copy)
 pub struct MapAirBaseReference {}
 
+/// How many bases to ask for at once, so that their reads overlap.
 pub const MapAirBaseReference.BASE_BATCH: u64 = 64
 
+/// A base on land has a state and, if the game has chosen one, a province. The host is the reference to its ship.
 @derive(Copy, Eq)
-pub struct BaseReference { pub object: u64, pub state: Option<u32>, pub province: Option<u32>, pub host: u64, pub kind: i32 }
+pub struct BaseReference { pub object: u64, pub state: Option<u32> = .None, pub province: Option<u32> = .None, pub host: u64, pub kind: i32 }
 
+/// Who owns the ship of a carrier's base.
 @derive(Copy, Eq)
 pub enum MapAirBaseReferenceHost { Unresolved, NoTaskForce, Owner(u32) }
 
-pub struct MapAirBaseReferencePass {}
+/// One pass over the paused game. It keeps the game's tables that every base needs.
+pub struct MapAirBaseReferencePass {
+    priv resolver: engine.equipment.ScopedResolver
+    priv manager: Option<u64> = .None
+    /// The lists of each state's provinces for the three kinds of bases.
+    priv lists: [Option<engine.memory.List>; 3] = [.None, .None, .None]
+    priv provinces: Option<engine.memory.List> = .None
+}
+pub fn MapAirBaseReferencePass.new() -> MapAirBaseReferencePass { MapAirBaseReferencePass { resolver: engine.equipment.ScopedResolver.new() } }
 
-pub fn MapAirBaseReferencePass.new() -> MapAirBaseReferencePass needs { exe.sites.Sites } { sys.missing() }
-pub fn MapAirBaseReferencePass.read_base(mut pass: MapAirBaseReferencePass, game_state: u64, handle: u64) -> Option<BaseReference> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirBaseReferencePass.read_bases(mut pass: MapAirBaseReferencePass, game_state: u64, handles: [u64], mut output: [Option<BaseReference>]) -> u64 needs { engine.memory.Game } { sys.missing() }
-pub fn MapAirBaseReferencePass.read_host_owner(mut pass: MapAirBaseReferencePass, handle: u64) -> MapAirBaseReferenceHost needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_REFERENCE_FIELD: str = "air reference field unreadable"
+priv const REFERENCE_CLASS: ClassWords = ClassWords { withheld: "air reference module address overflow", mismatch: "air reference object identity mismatch" }
+
+/// The base behind a handle, `.None` when it is gone.
+pub fn MapAirBaseReferencePass.read_base(mut pass: MapAirBaseReferencePass, game_state: u64, handle: u64) -> Option<BaseReference> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(base) = pass.resolver.resolve(handle)? else { return .None }
+    .Some(pass.read_known(game_state, handle, object(base))?)
+}
+
+/// The same for many handles: calls `each` with the place of each handle and what became of it.
+pub fn MapAirBaseReferencePass.read_bases(mut pass: MapAirBaseReferencePass, game_state: u64, handles: [u64], each: (u64, Result<Option<BaseReference>, engine.memory.Refused>) -> ()) needs { engine.memory.Game } {
+    let first: u64 = 0
+    while first < handles.len() {
+        let some = handles[first..std.num.min(first + MapAirBaseReference.BASE_BATCH, handles.len())]
+        for handle in some {
+            let cell = try pass.resolver.first_cell(handle)
+            if cell is .Ok(.Some((_, address))) { engine.memory.Memory.hint(address, engine.parts.ReferenceBucket.STRIDE) }
+        }
+        let found: Vec<Result<Option<u64>, engine.memory.Refused>> = []
+        for handle in some {
+            let resolved = try pass.resolver.resolve(handle)
+            if resolved is .Ok(.Some(base)) { engine.memory.Memory.hint(base, engine.parts.AirBase.SIZE) }
+            found.push(move resolved)
+        }
+        for i in 0..some.len() {
+            each(first + i, match found[i] {
+                .Ok(.Some(base)) => {
+                    let known = try pass.read_known(game_state, some[i], object(base))
+                    match known {
+                        .Ok(reference) => .Ok(.Some(reference))
+                        .Err(refusal) => .Err(refusal.clone())
+                    }
+                }
+                .Ok(.None) => .Ok(.None)
+                .Err(refusal) => .Err(refusal.clone())
+            })
+        }
+        first += some.len()
+    }
+}
+
+priv fn MapAirBaseReferencePass.read_known(mut pass: MapAirBaseReferencePass, game_state: u64, handle: u64, base: engine.memory.Object<engine.parts.AirBase>) -> BaseReference needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "air base reference fields unreadable"
+    let table = some(engine.memory.read<u64>(base.address), unreadable)?
+    let stored = base.expect(engine.parts.AirBase.HANDLE, unreadable)?
+    let host = base.expect(engine.parts.AirBase.HOST_REFERENCE, unreadable)?
+    let zone = base.expect(engine.parts.AirBase.STATE, unreadable)?
+    let place = base.expect(engine.parts.AirBase.PROVINCE, unreadable)?
+    let kind = base.expect(engine.parts.AirBase.KIND, unreadable)?
+    if table != site(engine.parts.AirBase.VTABLE_RVA, REFERENCE_CLASS.withheld)? || stored != handle { return refused("air base reference identity mismatch")? }
+    let reference = BaseReference { object: base.address, host, kind }
+    if zone == 0 { return reference }
+    check_class(zone, engine.world.State.VTABLE_RVA, REFERENCE_CLASS)?
+    let state = object<engine.world.State>(zone).expect(engine.world.State.ID, NO_REFERENCE_FIELD)?
+    reference.state = .Some(state)
+    if place == 0 { reference.province = pass.first_province(game_state, state, kind)? }
+    else {
+        check_class(place, engine.world.Province.VTABLE_RVA, REFERENCE_CLASS)?
+        reference.province = .Some(object<engine.world.Province>(place).expect(engine.world.Province.ID, NO_REFERENCE_FIELD)?)
+    }
+    reference
+}
+
+/// The first province that the game lists for a state and a kind of base. The base stands there when it names none.
+priv fn MapAirBaseReferencePass.first_province(mut pass: MapAirBaseReferencePass, game_state: u64, state: u32, kind: i32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = object<engine.world.GameState>(game_state)
+    let manager = object<engine.parts.StrategicAirManager>(pass.manager ?? 0)
+    if pass.manager.is_none() {
+        manager = object(game.expect(engine.world.GameState.STRATEGIC_AIR_MANAGER, NO_REFERENCE_FIELD)?)
+        check_class(manager.address, engine.parts.StrategicAirManager.VTABLE_RVA, REFERENCE_CLASS)?
+        pass.manager = .Some(manager.address)
+    }
+    let which: u64 = if kind == 1 { 1 } else if kind == 2 { 2 } else { 0 }
+    let invalid = "air manager state province list invalid"
+    if pass.lists[which].is_none() {
+        let place = if which == 1 { engine.parts.StrategicAirManager.KIND1_STATE_PROVINCE_LISTS } else if which == 2 { engine.parts.StrategicAirManager.KIND2_STATE_PROVINCE_LISTS } else { engine.parts.StrategicAirManager.DEFAULT_STATE_PROVINCE_LISTS }
+        pass.lists[which] = .Some(some(manager.list(place, engine.memory.List.STRIDE), invalid)?)
+    }
+    let lists = pass.lists[which] ?? engine.memory.List {}
+    let own = some(engine.memory.List.read(some(lists.element(state, engine.memory.List.STRIDE), invalid)?, 4), invalid)?
+    let .Some(first) = own.element(0, 4) else { return .None }
+    let id = some(engine.memory.read<u32>(first), NO_REFERENCE_FIELD)?
+    let outside = "air manager first province outside the province roster"
+    if pass.provinces.is_none() { pass.provinces = .Some(some(game.list(engine.world.GameState.PROVINCES, 8), outside)?) }
+    let provinces = pass.provinces ?? engine.memory.List {}
+    let pointer = some(engine.memory.read<u64>(some(provinces.element(id, 8), outside)?), NO_REFERENCE_FIELD)?
+    check_class(pointer, engine.world.Province.VTABLE_RVA, REFERENCE_CLASS)?
+    if object<engine.world.Province>(pointer).expect(engine.world.Province.ID, NO_REFERENCE_FIELD)? != id { return refused("air manager first province identity mismatch")? }
+    .Some(id)
+}
+
+/// The country that owns the ship behind a base's host reference.
+pub fn MapAirBaseReferencePass.read_host_owner(mut pass: MapAirBaseReferencePass, handle: u64) -> MapAirBaseReferenceHost needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(pointer) = pass.resolver.resolve(handle)? else { return .Unresolved }
+    let ship = object<engine.ship.Ship>(pointer)
+    check_class(pointer, engine.ship.Ship.VTABLE_RVA, REFERENCE_CLASS)?
+    if ship.expect(engine.ship.Ship.HANDLE, NO_REFERENCE_FIELD)? != handle { return refused("carrier host reference handle mismatch")? }
+    let force = ship.expect(engine.ship.Ship.TASK_FORCE.now(), NO_REFERENCE_FIELD)?
+    if force == 0 { return .NoTaskForce }
+    check_class(force, engine.ship.TaskForce.VTABLE_RVA, REFERENCE_CLASS)?
+    check_class(plus(force, engine.ship.TaskForce.SECONDARY_BASE.offset, "carrier task force address overflow")?, engine.ship.TaskForce.SECONDARY_VTABLE_RVA, REFERENCE_CLASS)?
+    .Owner(object<engine.army.Unit>(force).expect(engine.army.Unit.ROSTER_OWNER, NO_REFERENCE_FIELD)?)
+}

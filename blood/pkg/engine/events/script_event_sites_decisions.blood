@@ -1,19 +1,91 @@
+/// Where the lists of a country's decisions change, and the targets that they could be taken against.
 namespace engine.events
 
 @derive(Copy)
 pub struct ScriptEventSitesDecisions {}
 
-pub fn ScriptEventSitesDecisions.calls() -> [ScriptEventSitesSite; 17] { sys.missing() }
-pub fn ScriptEventSitesDecisions.candidate_finalization() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.clean_targeted() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.clean_targeted_timed() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.clear_candidates() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.entries() -> [ScriptEventSitesSite; 27] { sys.missing() }
-pub fn ScriptEventSitesDecisions.hourly_update() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.reactivate_targeted_days() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.reactivate_targeted_state() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.request_targeted() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.request_targeted_timed() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.taps() -> [ScriptEventSitesSite; 20] { sys.missing() }
-pub fn ScriptEventSitesDecisions.targeted_selection_result() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSitesDecisions.timed_selection_result() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.clean_targeted() -> MutationSite { change_at("DecisionCleanTargeted", 0x7805fe) }
+pub fn ScriptEventSitesDecisions.clean_targeted_timed() -> MutationSite { change_at("DecisionCleanTargetedTimed", 0x78060e) }
+pub fn ScriptEventSitesDecisions.reactivate_targeted_days() -> MutationSite { change_at("DecisionReactivateTargetedDays", 0x3606db) }
+pub fn ScriptEventSitesDecisions.reactivate_targeted_state() -> MutationSite { change_at("DecisionReactivateTargetedState", 0x3606e5) }
+pub fn ScriptEventSitesDecisions.request_targeted() -> MutationSite { change_at("DecisionRequestTargeted", 0x377990) }
+pub fn ScriptEventSitesDecisions.request_targeted_timed() -> MutationSite { change_at("DecisionRequestTargetedTimed", 0x377989) }
+pub fn ScriptEventSitesDecisions.timed_selection_result() -> MutationSite { change_at("DecisionTimedSelectionResult", 0x77de4b) }
+pub fn ScriptEventSitesDecisions.targeted_selection_result() -> MutationSite { change_at("DecisionTargetedSelectionResult", 0x77dd79) }
+pub fn ScriptEventSitesDecisions.candidate_finalization() -> MutationSite { change_at("DecisionCandidateFinalization", 0x780440) }
+pub fn ScriptEventSitesDecisions.hourly_update() -> MutationSite { change_at("DecisionHourlyUpdate", 0x777e30) }
+pub fn ScriptEventSitesDecisions.clear_candidates() -> MutationSite { change_at("DecisionClearCandidates", 0x7807df) }
+
+/// Functions.
+pub fn ScriptEventSitesDecisions.entries() -> [MutationSite; 27] { [
+    change_at("DecisionTimedPass", 0x77f130)
+    change_at("DecisionTargetedPass", 0x77ecd0)
+    change_at("DecisionTargetedTimedPass", 0x77ee10)
+    change_at("DecisionRemovalPass", 0x77f660)
+    change_at("DecisionTakenPass", 0x780140)
+    change_at("DecisionEraseTimerRange", 0x77d750)
+    change_at("DecisionReset", 0x76ef60)
+    change_at("DecisionRestore", 0x77bbc0)
+    change_at("DecisionRandomIncrement", 0x77ffe0)
+    change_at("DecisionCountryCandidate", 0x76a610)
+    change_at("DecisionStateCandidates", 0x76f400)
+    change_at("DecisionGlobalStates", 0x76cef0)
+    change_at("DecisionOwnedStates", 0x76d180)
+    change_at("DecisionControlledStates", 0x76d310)
+    change_at("DecisionRelatedStates", 0x76d4a0)
+    change_at("DecisionFilterCandidates", 0x77a4e0)
+    change_at("DecisionIgnoreToken", 0x1581a10)
+    change_at("DecisionUnignoreToken", 0x1581ea0)
+    ScriptEventSitesDecisions.hourly_update()
+    change_at("DecisionRefreshUpdate", 0x77f510)
+    change_at("AutoMissionActivation", 0x77f850)
+    change_at("ActivateMission", 0x76dfd0)
+    change_at("TimedDecisionSelection", 0x77ddc0)
+    change_at("TargetedIgnoreCommand", 0x11e1280)
+    change_at("IgnoreAllDecisionsCommand", 0x11e0d10)
+    change_at("TargetedRemovalRequest", 0x377860)
+    ScriptEventSitesDecisions.candidate_finalization()
+] }
+/// Calls in the middle of a function.
+pub fn ScriptEventSitesDecisions.calls() -> [MutationSite; 17] { [
+    change_at("DecisionAppendTaken", 0x77d9b7)
+    change_at("DecisionAppendRemoval", 0x77da64)
+    change_at("DecisionTransferReenable", 0x7802f7)
+    change_at("DecisionAppendReenable", 0x780336)
+    change_at("DecisionExpiryTransfer", 0x77f7d3)
+    ScriptEventSitesDecisions.clean_targeted()
+    ScriptEventSitesDecisions.clean_targeted_timed()
+    ScriptEventSitesDecisions.reactivate_targeted_days()
+    ScriptEventSitesDecisions.reactivate_targeted_state()
+    change_at("DecisionConsoleDays", 0x272008)
+    change_at("DecisionConsoleAllDays", 0x27208d)
+    change_at("DecisionIgnoreAllSelected", 0x11e0dcc)
+    ScriptEventSitesDecisions.request_targeted_timed()
+    ScriptEventSitesDecisions.request_targeted()
+    change_at("ExtendMissionTimeoutCall", 0x3623e1)
+    change_at("ExtendDecisionRemovalCall", 0x36245c)
+    change_at("ReplaceEventRetirementCall", 0xa5a6a7)
+] }
+/// Other places in the middle of one.
+pub fn ScriptEventSitesDecisions.taps() -> [MutationSite; 20] { [
+    change_at("DecisionHourlyReenableBegin", 0x777f07)
+    change_at("DecisionRefreshReenableBegin", 0x77f542)
+    change_at("DecisionTimedCancelCut", 0x77f295)
+    change_at("DecisionTimedRemoveCut", 0x77f2ca)
+    change_at("DecisionTimedRemoveAlternateCut", 0x77f305)
+    change_at("DecisionTimedActiveCancelCut", 0x77f344)
+    change_at("DecisionTargetedCancelCut", 0x77ed67)
+    change_at("DecisionTargetedRemoveCut", 0x77ed97)
+    change_at("DecisionTargetedTimedCancelCut", 0x77ef4b)
+    change_at("DecisionTargetedTimedRemoveCut", 0x77ef75)
+    change_at("DecisionTargetedTimedActiveCancelCut", 0x77efb9)
+    change_at("DecisionTimedRetired", 0x77f1bf)
+    change_at("DecisionExplicitTimedRetired", 0x77d8ac)
+    change_at("DecisionRemovalExpiredCut", 0x77f770)
+    change_at("DecisionRemovalRetired", 0x77f7fb)
+    ScriptEventSitesDecisions.timed_selection_result()
+    ScriptEventSitesDecisions.targeted_selection_result()
+    change_at("DecisionTargetedIgnoreResult", 0x11e138f)
+    ScriptEventSitesDecisions.clear_candidates()
+    change_at("DecisionTakenTimerRetired", 0x78037c)
+] }

@@ -1,0 +1,82 @@
+namespace record.columnar.leaf
+
+priv fn slots_back(slots: [u32]) -> Vec<u32> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    put_slots(mut out, slots)?
+    let at: u64 = 0
+    let back: Vec<u32> = []
+    take_slots(out, mut at, SLOT_LIMIT, mut back)?
+    finish(out, at)?
+    back
+}
+
+priv fn refusal(slots: [u8], end: u64) -> str {
+    let at: u64 = 0
+    let back: Vec<u32> = []
+    if (try take_slots(slots, mut at, end, mut back)) is .Err(record.Invalid { why }) { why } else { "" }
+}
+
+test "slots come back from both forms" {
+    let far: Vec<u32> = [0, 63, 64, 4_294_967_295]
+    assert slots_back(far)? == far
+    let many = Vec.from_fn(5_000) { i => (i * 3).to_u32() }
+    assert slots_back(many)? == many
+    let dense = Vec.from_fn(700) { i => (i + 40_000 + i / 5 * 300).to_u32() }
+    assert slots_back(dense)? == dense
+    let none: Vec<u32> = []
+    assert slots_back(none)? == none
+    let twice: Vec<u32> = [4, 4]
+    assert (try slots_back(twice)) is .Err(record.Invalid { why }) && why == "Slot list is not strictly ascending"
+}
+
+test "a damaged slot list is refused in its own words" {
+    assert refusal([1, 0, 9], 9) == "Slot list passes the last slot"
+    assert refusal([3, 0, 0], 2) == "Slot list holds more slots than it may"
+    assert refusal([1, 7], 9) == "Slot list form 7"
+    assert refusal([1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 64) == "Slot bitmap ends in an empty word"
+    assert refusal([1, 0, 0x80, 0], 9) == "Varint is not in its shortest form"
+    assert refusal([1, 0], 9) == "Section ends inside a value"
+}
+
+test "places come back as runs and as a bitmap" {
+    let runs: Vec<u32> = [2, 3, 4, 90, 91]
+    let scattered = Vec.from_fn(400) { i => (i * 2).to_u32() }
+    for (of, positions) in [(92u64, runs), (799u64, scattered)] {
+        let out = std.bytes.Bytes.new()
+        put_positions(mut out, of, positions)?
+        let at: u64 = 0
+        let back: Vec<u32> = []
+        take_positions(out, mut at, of, mut back)?
+        assert back == positions && at == out.len()
+        let start: u64 = 0
+        assert (try take_positions(out, mut start, of - 1, mut back)) is .Err(record.Invalid { .. })
+        assert (try put_positions(mut out, of - 1, positions)) is .Err(record.Invalid { .. })
+    }
+}
+
+test "keys keep all their bits" {
+    let keys: Vec<uint.U128> = [uint.U128.ZERO, uint.U128.from_halves(std.u64.MAX, std.u64.MAX), uint.U128.from_u64(5), uint.U128.from_halves(1 << 63, 0)]
+    let out = std.bytes.Bytes.new()
+    put_keys(mut out, keys)
+    let at: u64 = 0
+    let back: Vec<uint.U128> = []
+    take_keys(out, mut at, keys.len(), mut back)?
+    assert back == keys && at == out.len()
+    for number in [0i64, -1, 1, std.i64.MIN, std.i64.MAX] { assert unzigzag(record.codec.zigzag(number)) == number }
+}
+
+test "lengths and words" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    put_lengths(mut out, [3, 3, 300])?
+    put_words(mut out, [6, std.u64.MAX])
+    let at: u64 = 1
+    let ends: Vec<u32> = []
+    take_lengths(out, mut at, 3, mut ends)?
+    assert ends == [3, 3, 300]
+    let words = take_words(out, mut at, 2)?
+    assert count_bits(words) == 66 && !has_bit(words, 0) && has_bit(words, 1) && has_bit(words, 127)
+    assert (try take_words(out, mut at, std.u64.MAX)) is .Err(record.Invalid { why }) && why == "Section ends inside a value"
+    assert (try put_lengths(mut out, [3, 2])) is .Err(record.Invalid { .. })
+    assert varint_len(0) == 1 && varint_len(127) == 1 && varint_len(128) == 2 && varint_len(std.u64.MAX) == 10
+}

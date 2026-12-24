@@ -1,11 +1,11 @@
+/// An operation of the intelligence agency that is over: whose it was, against whom, and how it ended.
 namespace engine.events
 
 @derive(Copy)
 pub struct OperationOutcomeSites {}
 
+/// The function that ends one.
 pub const OperationOutcomeSites.COMPLETION_RVA: exe.Rva = exe.Rva { at: 0x149f710 }
-
-pub struct OperationOutcomeSitesObservation { pub row: OperationOutcomeSitesRow }
 
 @derive(Copy, Eq)
 pub struct OperationOutcomeSitesRow {
@@ -18,8 +18,47 @@ pub struct OperationOutcomeSitesRow {
     pub bonus: u8
     pub detected: u8
 }
+/// `description` is what the game tells of it. Its bytes are read later.
+@derive(Copy)
+pub struct OperationOutcomeSitesObservation { pub row: OperationOutcomeSitesRow, priv description: engine.memory.Literal }
+pub fn OperationOutcomeSitesObservation.description_len(observation: OperationOutcomeSitesObservation) -> u64 { observation.description.length }
+pub fn OperationOutcomeSitesObservation.description(observation: OperationOutcomeSitesObservation) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    engine.memory.Literal.push_all([observation.description], mut bytes) catch { engine.memory.Refused { .. } => refused<()>("operation completion description bytes unreadable")? }
+    bytes
+}
 
-pub fn OperationOutcomeSites.observe(pointer: u64) -> OperationOutcomeSitesObservation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OperationOutcomeSitesObservation.description_len(observation: OperationOutcomeSitesObservation) -> u64 { sys.missing() }
-pub fn OperationOutcomeSitesObservation.copy_description(observation: OperationOutcomeSitesObservation, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn OperationOutcomeSitesObservation.copy_description_parts(observation: OperationOutcomeSitesObservation, mut first: [u8], mut second: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The operation at an address once the game has ended it.
+pub fn OperationOutcomeSites.observe(pointer: u64) -> OperationOutcomeSitesObservation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let behind = "operation completion address overflow"
+    let withheld = "operation completion module overflow"
+    let table = site(engine.equipment.OperationInstance.VTABLE_RVA, withheld)?
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "operation completion identity unreadable")?
+    if std.bytes.load_u64_le(head, 0) != table { return refused("operation completion instance vtable mismatch")? }
+    let id = held(head, engine.equipment.OperationInstance.HANDLE)
+    if id == 0 { return refused("operation completion null handle")? }
+    let instance = object<engine.equipment.OperationInstance>(pointer)
+    let definition_token = engine.equipment.Operation.definition(take(instance, engine.equipment.OperationInstance.DEFINITION, behind, "operation completion definition unreadable")?)?
+    fill(take(instance, engine.equipment.OperationInstance.OWNER_COUNTRY, behind, "operation completion owner unreadable")?, mut head, "operation completion owner identity unreadable")?
+    if std.bytes.load_u64_le(head, 0) != site(engine.country.Country.VTABLE_RVA, withheld)? { return refused("operation completion owner vtable mismatch")? }
+    let owner = held(head, engine.country.Country.ID)
+    if owner == 0 { return refused("operation completion null owner")? }
+    let target = take(instance, engine.equipment.OperationInstance.TARGET_COUNTRY_ID, behind, "operation completion target unreadable")?
+    let terminal = take(instance, engine.equipment.OperationInstance.TERMINAL, behind, "operation completion terminal unreadable")?
+    let text_at = plus(pointer, engine.equipment.OperationInstance.EFFECT_DESCRIPTION.offset, behind)?
+    let outcome: [u8; 34] = [0; 34]
+    fill(text_at, mut outcome, "operation completion outcomes unreadable")?
+    let bonus = outcome[32]
+    let detected = outcome[33]
+    if terminal != 1 || bonus > 1 || detected > 1 { return refused("operation completion stored flags invalid")? }
+    let limit = engine.equipment.OperationInstance.DESCRIPTION_MAX_LENGTH
+    if held(outcome, engine.memory.Text.LENGTH) > limit || held(outcome, engine.memory.Text.CAPACITY) > limit { return refused("operation completion description exceeds native string maximum")? }
+    let text_head: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut text_head, outcome[..32])
+    let description = engine.memory.Literal.from_header(text_at, text_head) catch { engine.memory.Refused { .. } => refused("operation completion description header invalid")? }
+    engine.memory.Literal.check([description]) catch { engine.memory.Refused { .. } => refused<()>("operation completion description terminator unreadable or invalid")? }
+    let state = need(engine.memory.read<u64>(site(engine.world.GameState.SINGLETON_RVA, "operation completion clock address overflow")?), "operation completion clock unreadable")?
+    let completion_hour = take(object(state), engine.world.GameState.CURRENT_HOUR, "operation completion hour address overflow", "operation completion hour unreadable")?
+    OperationOutcomeSitesObservation { row: OperationOutcomeSitesRow { owner, id, target, definition_token, completion_hour, terminal, bonus, detected }, description }
+}

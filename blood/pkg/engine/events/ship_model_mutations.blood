@@ -1,7 +1,21 @@
+/// Where the numbers behind a ship's figures change.
 namespace engine.events
 
 @derive(Copy)
 pub struct ShipModelMutations {}
 
-pub fn ShipModelMutations.mutations() -> [AdvisorMutationsMutationSite; 10] { sys.missing() }
+/// Which argument of each function is the ship, its base or whatever else changes.
 pub const ShipModelMutations.RECEIVER_ARGUMENT: [u64; 10] = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+pub fn ShipModelMutations.mutations() -> [MutationSite; 10] { [
+    change_at("recalculate_equipment_stats", 0xc937d0)
+    change_at("refit", 0xc8a2a0)
+    change_at("rebuild_experience_modifiers", 0xc93590)
+    change_at("add_carrier_air_base", 0xca8850)
+    change_at("destroy_air_base", 0xca4f20)
+    change_at("rebuild_medal_modifiers", 0x14e87f0)
+    change_at("rebuild_doctrine_tree", 0xdcc750)
+    change_at("rebuild_region_weather_modifiers", 0xfa4fc0)
+    change_at("bind_fleet_leader", 0xdc0550)
+    change_at("reset_reserve_fleet", 0xdc0810)
+] }

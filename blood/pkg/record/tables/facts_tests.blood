@@ -1,0 +1,12 @@
+namespace record.tables
+
+test "tables that format 1 lacks, and those one older table was split into" {
+    let (unknown, parts): (u64, u64) = (0, 0)
+    for id in 0..TABLE_COUNT {
+        let table = Table.of(id.to_u16()) ?? .Clock
+        assert table.id().to_u64() == id
+        if table.unknown_to_format_1() { unknown += 1 }
+        if table.is_transport_part() { parts += 1 }
+    }
+    assert unknown == 6 && parts == 9 && Table.of(535) is .None
+}

@@ -1,17 +1,56 @@
+/// Which countries the people of each division come from, and whether it is at sea.
 namespace engine.land
 
 @derive(Copy)
 pub struct DivisionLandInputs {}
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct DivisionLandInputsContributor { pub country: u32, pub amount: i32 }
 
-@derive(Copy, Eq)
+/// The countries are `len` rows from `start` on in the list of contributors that the capture pushes onto.
+@derive(Copy, Eq, Default)
 pub struct DivisionLandInputsRow { pub division: u64, pub start: u64, pub len: u64, pub naval_transfer: bool }
 
-pub struct DivisionLandInputsScratch { pub pointers: Vec<u64>, pub ordinals: Vec<u64>, pub first: Vec<[u8; 16]> }
+/// Pushes a row for each division of a census, which must be whole. Every division is checked before any is read.
+pub fn DivisionLandInputs.capture(seeds: [engine.army.DivisionSeed], source: engine.memory.Outcome, mut rows: Vec<DivisionLandInputsRow>, mut contributors: Vec<DivisionLandInputsContributor>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count: u64 = 0
+    match source {
+        .Rows(found) => count = found
+        .Partial { .. } => return refuse("division land census incomplete")?
+        .Unavailable(why) => return refuse(why)?
+    }
+    if count > seeds.len() { return refuse("division land census incomplete")? }
+    let foreign = "division land primary identity unavailable"
+    let army = site(engine.army.Army.VTABLE_RVA, foreign)?
+    let values = site(engine.parts.ArmyManpowerValues.VTABLE_RVA, "division manpower vtable mismatch")?
+    let lists: Vec<engine.memory.List> = []
+    let start = contributors.len()
+    for i in 0..count {
+        let list = manpower_of(seeds[i], army, values)?
+        rows.push(DivisionLandInputsRow { division: seeds[i].division, start, len: list.count.to_u64(), naval_transfer: seeds[i].naval_transfer_membership != .Some(0) })
+        start += list.count.to_u64()
+        lists.push(list)
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..count {
+        if i + AHEAD < count { engine.memory.Memory.hint(lists[i + AHEAD].data, engine.country.ManpowerValueEntry.STRIDE * 2) }
+        bytes.clear()
+        let list = lists[i]
+        engine.memory.push_bytes(list.data, list.count.to_u64() * engine.country.ManpowerValueEntry.STRIDE, mut bytes, "division manpower entries unreadable")?
+        for entry in 0..list.count.to_u64() {
+            let at = entry * engine.country.ManpowerValueEntry.STRIDE
+            contributors.push(DivisionLandInputsContributor { country: std.bytes.load_u32_le(bytes, at), amount: std.bytes.load_i32_le(bytes, at + engine.country.ManpowerValueEntry.COUNT.offset) })
+        }
+    }
+}
+/// How many divisions ahead the lists are fetched.
+priv const AHEAD: u64 = 8
 
-pub struct DivisionLandInputsWalk { pub outcome: engine.memory.Outcome, pub contributors: u64, pub required_contributors: u64 }
-
-pub fn DivisionLandInputs.capture(sources: [engine.army.DivisionSeed], source: engine.memory.Outcome, mut rows: Vec<DivisionLandInputsRow>, mut contributors: Vec<DivisionLandInputsContributor>, mut scratch: DivisionLandInputsScratch) -> DivisionLandInputsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DivisionLandInputsRow.key(row: DivisionLandInputsRow) -> (u32, u32, u8, u16, u32) { sys.missing() }
+/// The list of people in a division's seed.
+priv fn manpower_of(seed: engine.army.DivisionSeed, army: u64, values: u64) -> engine.memory.List fails { engine.memory.Refused } {
+    if seed.primary_vtable != .Some(army) { return refuse("division land primary identity unavailable")? }
+    if seed.handle != .Some(seed.division) || seed.naval_transfer_membership.is_none() { return refuse("division land shared operands unavailable")? }
+    let header = need(seed.manpower_values, "division manpower header unavailable")?
+    if std.bytes.load_u64_le(header, 0) != values { return refuse("division manpower vtable mismatch")? }
+    need(engine.memory.List.from_header(header[engine.parts.ArmyManpowerValues.DATA.offset..], engine.country.ManpowerValueEntry.STRIDE), "division manpower array invalid")?
+}
