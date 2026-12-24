@@ -1,14 +1,32 @@
+/// The headquarters of an army while it is being raised or refitted: its design, and what it has and still wants.
 namespace engine.land
 
 @derive(Copy)
 pub struct TemplateHqContext {}
 
+/// Of the army.
 pub const TemplateHqContext.HOLDER: engine.memory.Field<TemplateHqContext, u64> = engine.memory.Field { offset: 0x188 }
+priv const TARGET: engine.memory.Field<TemplateHqContext, u64> = engine.memory.Field { offset: 0x190 }
+/// Two flags side by side: whether the headquarters is deployed, and whether it is queued.
+priv const DEPLOYED: u64 = 0x199
+/// Of the holder, which keeps the headquarters until it is deployed.
+priv const HOLDER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a963c8 }
+priv const HOLDER_PERSISTENT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a96400 }
+priv const REQUIRED_POOL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2807538 }
+priv const PRIORITY: u64 = 0x8
+priv const PERSISTENT: u64 = 0x18
 pub const TemplateHqContext.OWNER: engine.memory.Field<TemplateHqContext, i32> = engine.memory.Field { offset: 0x20 }
+priv const HELD_POOL: u64 = 0x28
+priv const REQUIRED_POOL: u64 = 0x68
+priv const REQUIRED_ENTRIES: u64 = 0x8
+priv const ASSEMBLED_MANPOWER: u64 = 0x88
+priv const REQUESTED_MANPOWER: u64 = 0x8c
+priv const HQ_ORDER: u64 = 0x90
 pub const TemplateHqContext.REQUISITIONED: engine.memory.Field<TemplateHqContext, u8> = engine.memory.Field { offset: 0x94 }
+/// Of the division design.
 pub const TemplateHqContext.TEMPLATE_REQUIREMENTS: engine.memory.Field<TemplateHqContext, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct TemplateHqContextDeployment {
     pub country: u32
     pub priority: i32
@@ -19,15 +37,71 @@ pub struct TemplateHqContextDeployment {
     pub requisitioned: u8
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct TemplateHqContextEquipment { pub variant: u64, pub amount: i64 }
 
-pub struct TemplateHqContextHeader { pub holder: u64, pub target: u64, pub state: [u8; 2], pub deployment: Option<TemplateHqContextDeployment> }
-
-pub struct TemplateHqContextPools { pub equipment: Vec<TemplateHqContextEquipment>, pub required: Vec<TemplateHqContextRequirement> }
-
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct TemplateHqContextRequirement { pub token: u32, pub amount: i64 }
 
-pub fn TemplateHqContext.header(root: engine.army.OrdersGroupRoot) -> TemplateHqContextHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn TemplateHqContext.pools(header: TemplateHqContextHeader, mut output: TemplateHqContextPools) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// `target` is the handle of the design. `deployment` is missing without a holder.
+@derive(Copy, Eq)
+pub struct TemplateHqContextHeader { pub holder: u64, pub target: u64, pub state: [u8; 2], pub deployment: Option<TemplateHqContextDeployment>, priv held: [u8; 16], priv required: [u8; 16] }
+
+@derive(Default)
+pub struct TemplateHqContextPools { pub equipment: Vec<TemplateHqContextEquipment>, pub required: Vec<TemplateHqContextRequirement> }
+
+pub fn TemplateHqContext.header(root: engine.army.OrdersGroupRoot) -> TemplateHqContextHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "headquarters group context unreadable"
+    let bytes: [u8; 19] = [0; 19]
+    let from = TemplateHqContext.HOLDER.offset
+    fill(need(plus(root.pointer, from), lost)?, mut bytes, lost)?
+    let header = TemplateHqContextHeader {
+        holder: std.bytes.load_u64_le(bytes, 0)
+        target: std.bytes.load_u64_le(bytes, TARGET.offset - from)
+        state: [bytes[DEPLOYED - from], bytes[DEPLOYED - from + 1]]
+        deployment: .None
+        held: [0; 16]
+        required: [0; 16]
+    }
+    if header.holder == 0 { return header }
+    let record: [u8; 152] = [0; 152]
+    fill(header.holder, mut record, "headquarters deployment holder unreadable")?
+    if !is_table(record, 0, HOLDER_VTABLE_RVA) || !is_table(record, PERSISTENT, HOLDER_PERSISTENT_VTABLE_RVA) { return refuse("headquarters deployment holder identity mismatch")? }
+    let country = std.bytes.load_u32_le(record, TemplateHqContext.OWNER.offset)
+    if country != root.country { return refuse("headquarters deployment owner mismatch")? }
+    if !is_table(record, HELD_POOL, engine.equipment.EquipmentVariantPool.VTABLE_RVA) || !is_table(record, REQUIRED_POOL, REQUIRED_POOL_VTABLE_RVA) { return refuse("headquarters deployment pool identity mismatch")? }
+    header.deployment = .Some(TemplateHqContextDeployment {
+        country
+        priority: std.bytes.load_i32_le(record, PRIORITY)
+        allow_zero: record[HELD_POOL + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset]
+        assembled_manpower: std.bytes.load_i32_le(record, ASSEMBLED_MANPOWER)
+        requested_manpower: std.bytes.load_i32_le(record, REQUESTED_MANPOWER)
+        order: std.bytes.load_i32_le(record, HQ_ORDER)
+        requisitioned: record[TemplateHqContext.REQUISITIONED.offset]
+    })
+    let held = HELD_POOL + engine.equipment.EquipmentVariantPool.ITEMS.offset
+    sys.bytes.copy(mut header.held, record[held..held + 16])
+    sys.bytes.copy(mut header.required, record[REQUIRED_POOL + REQUIRED_ENTRIES..REQUIRED_POOL + REQUIRED_ENTRIES + 16])
+    header
+}
+priv fn is_table(record: [u8], at: u64, table: exe.Rva) -> bool needs { exe.sites.Sites } { exe.sites.at(table) == .Some(std.bytes.load_u64_le(record, at)) }
+
+/// Fills `output` with the equipment that a headquarters has and what it wants, in place of what was there.
+pub fn TemplateHqContext.pools(header: TemplateHqContextHeader, mut output: TemplateHqContextPools) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.equipment.clear()
+    output.required.clear()
+    if header.deployment.is_none() { return }
+    let held = need(engine.memory.List.from_header(header.held, engine.equipment.EquipmentEntry.STRIDE), "headquarters equipment array invalid")?
+    let required = need(engine.memory.List.from_header(header.required, 16), "headquarters requirements array invalid")?
+    for ordinal in 0..held.count {
+        let entry = engine.equipment.EquipmentEntry.read(need(held.element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "headquarters equipment address overflow")?, ordinal)?
+        output.equipment.push(TemplateHqContextEquipment { variant: entry.variant_handle, amount: entry.amount_raw })
+    }
+    for ordinal in 0..required.count {
+        let entry = need(sixteen(need(required.element(ordinal, 16), "headquarters requirement address overflow")?), "headquarters requirement unreadable")?
+        let identity: [u8; 12] = [0; 12]
+        fill(std.bytes.load_u64_le(entry, 0), mut identity, "headquarters requirement definition unreadable")?
+        if exe.sites.which(std.bytes.load_u64_le(identity, 0), [engine.equipment.EquipmentType.VTABLE_RVA, engine.equipment.EquipmentType.NULL_VTABLE_RVA]).is_none() { return refuse("headquarters requirement definition identity mismatch")? }
+        output.required.push(TemplateHqContextRequirement { token: std.bytes.load_u32_le(identity, 8), amount: std.bytes.load_i64_le(entry, 8) })
+    }
+}

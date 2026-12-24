@@ -1,0 +1,37 @@
+/// The steps that the readers of this folder are made of.
+namespace engine.projects
+
+priv const NO_MODULE: str = "module address overflow"
+
+/// Ends a reader.
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// What an earlier reading came to, as if it were read now.
+priv fn settled<T: std.Copy>(kept: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match kept {
+        .Ok(value) => value
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+
+/// The game object of a class at an address.
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// The address of a place in the program.
+priv fn site(place: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { need(exe.sites.at(place), why)? }
+
+/// The pointer at an address. `why` is for one that is missing or null.
+priv fn target(address: u64, why: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let pointer = engine.memory.read<u64>(address) ?? 0
+    if pointer == 0 { return refused(why)? }
+    pointer
+}
+
+/// A text of the game.
+priv fn text_at(address: u64) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } { engine.memory.TextAt.read(address)?.bytes()? }

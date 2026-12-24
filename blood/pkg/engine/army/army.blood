@@ -1,33 +1,53 @@
+/// A division, `CArmy`: a `Unit` with a template, men, equipment and an army it belongs to.
 namespace engine.army
 
 @derive(Copy)
 pub struct Army {}
 
-pub const Army.ACCLIMATIZATION: engine.memory.Field<Army, engine.memory.Place> = engine.memory.Field { offset: 0x4b8 }
-pub const Army.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xcca1b0 }
-pub const Army.EQUIPMENT_DATA: engine.memory.Field<Army, engine.memory.List> = engine.memory.Field { offset: 0x368 }
-pub const Army.EQUIPMENT_POOL: engine.memory.Field<Army, engine.memory.Place> = engine.memory.Field { offset: 0x348 }
-pub const Army.EXPERIENCE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x430 }
-pub const Army.MANPOWER_DATA: engine.memory.Field<Army, engine.memory.List> = engine.memory.Field { offset: 0x3e0 }
-pub const Army.MANPOWER_VALUES: u64 = 0x3d8
-pub const Army.MAXIMUM_SUPPLY_GRACE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x600 }
-pub const Army.MOVEMENT_NUMERATOR: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x240 }
-pub const Army.NAVAL_TRANSFER_MEMBERSHIP: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x2f8 }
-pub const Army.ORDERS_GROUP: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0xc0 }
-pub const Army.ORGANISATION: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x428 }
-pub const Army.PENDING_STRENGTH_DAMAGE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x448 }
-pub const Army.REMAINING_SUPPLY_GRACE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x610 }
-pub const Army.REQUESTS: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x478 }
-pub const Army.RETREAT: engine.memory.Field<Army, u8> = engine.memory.Field { offset: 0x24c }
+pub const Army.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029d_6d98 }
+pub const Army.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029d_6f78 }
+pub const Army.VTABLE_FIELD: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0 }
 pub const Army.SECONDARY_BASE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x10 }
-pub const Army.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d6f78 }
+pub const Army.NONCORE_SUPPLY_BYPASS: engine.memory.Field<Army, u8> = engine.memory.Field { offset: 0x2e }
+pub const Army.COUNTER_SUPPLY_STATUS: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x40 }
+pub const Army.AIR_SUPPLY: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x58 }
+pub const Army.ORDERS_GROUP: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0xc0 }
+pub const Army.MOVEMENT_SOURCE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x1f8 }
+pub const Army.MOVEMENT_NUMERATOR: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x240 }
+pub const Army.RETREAT: engine.memory.Field<Army, u8> = engine.memory.Field { offset: 0x24c }
+pub const Army.INVALID_ORDERS: engine.memory.Field<Army, u8> = engine.memory.Field { offset: 0x24e }
+pub const Army.NAVAL_TRANSFER_MEMBERSHIP: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x2f8 }
+/// The reference to the deployment that the division still belongs to.
+pub const Army.DEPLOYMENT: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x32c }
+pub const Army.EQUIPMENT_POOL: engine.memory.Field<Army, engine.memory.Place> = engine.memory.Field { offset: 0x348 }
+pub const Army.EQUIPMENT_DATA: engine.memory.Field<Army, engine.memory.List> = engine.memory.Field { offset: 0x368 }
 pub const Army.STANDARD_TEMPLATE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x3b8 }
+pub const Army.PREVIOUS_TEMPLATE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x3c0 }
+pub const Army.FAKE_INTEL_TEMPLATE: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x3c8 }
+pub const Army.MANPOWER_VALUES: u64 = 0x3d8
+pub const Army.MANPOWER_DATA: engine.memory.Field<Army, engine.memory.List> = engine.memory.Field { offset: 0x3e0 }
 pub const Army.STRENGTH: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x420 }
-pub const Army.STRENGTH_FACTOR: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x468 }
-pub const Army.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d6d98 }
+pub const Army.ORGANISATION: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x428 }
+pub const Army.EXPERIENCE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x430 }
+pub const Army.COUNTER_ATTRITION: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x438 }
+pub const Army.PENDING_STRENGTH_DAMAGE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x448 }
+pub const Army.ENTRENCHMENT: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x458 }
+pub const Army.ENTRENCHMENT_CAP: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x460 }
+pub const Army.STRENGTH_FACTOR: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x468 }
+pub const Army.REQUESTS: engine.memory.Field<Army, u64> = engine.memory.Field { offset: 0x478 }
+pub const Army.OUT_OF_SUPPLY_DAYS: engine.memory.Field<Army, i32> = engine.memory.Field { offset: 0x498 }
+/// Which of its models the map shows.
+pub const Army.RETAINED_VISUAL_VARIANT: engine.memory.Field<Army, i32> = engine.memory.Field { offset: 0x4b0 }
+pub const Army.ACCLIMATIZATION: engine.memory.Field<Army, engine.parts.AcclimatizationData> = engine.memory.Field { offset: 0x4b8 }
+pub const Army.MAXIMUM_SUPPLY_GRACE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x600 }
+pub const Army.REMAINING_SUPPLY_GRACE: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x610 }
+pub const Army.FUEL: engine.memory.Field<Army, i64> = engine.memory.Field { offset: 0x620 }
+pub const Army.SEPARATE_COUNTER: engine.memory.Field<Army, u8> = engine.memory.Field { offset: 0x630 }
 
-@derive(Copy, Eq)
-pub struct ArmyCamouflage { pub category: Option<u32> }
+pub const Army.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0x00cc_a1b0 }
+
+/// The word for any field of a division that cannot be read, where the game shows the division.
+priv const PRESENTATION: str = "division presentation field unreadable"
 
 @derive(Eq)
 pub struct ArmyRow {
@@ -44,163 +64,139 @@ pub struct ArmyRow {
     pub theatre: Option<u64>
 }
 
-pub struct DigInMemo {}
+@derive(Copy)
+priv struct ArmyTables { countries: engine.memory.List, links: engine.memory.List, provinces: engine.memory.List }
 
-@derive(Eq)
-pub struct DivisionSeed {
-    pub pointer: u64
-    pub division: u64
-    pub country_ordinal: Option<u32>
-    pub primary_vtable: Option<u64>
-    pub secondary_vtable: Option<u64>
-    pub handle: Option<u64>
-    pub roster_owner: Option<u32>
-    pub logical_owner: Option<u32>
-    pub expeditionary_owner: Option<u32>
-    pub location: Option<u64>
-    pub standard_template: Option<u64>
-    pub strength: Option<i64>
-    pub organisation: Option<i64>
-    pub orders_group: Option<u64>
-    pub class: Option<u32>
-    pub stat_block: Option<u64>
-    pub ordinary_route: Option<[u8; 16]>
-    pub alternate_route: Option<[u8; 16]>
-    pub combat: Option<[u8; 16]>
-    pub movement_numerator: Option<i64>
-    pub movement_target: Option<u64>
-    pub movement_source: Option<u64>
-    pub naval_transfer_membership: Option<u64>
-    pub retreat: Option<u8>
-    pub strategic_redeployment: Option<u8>
-    pub counter_attrition: Option<i64>
-    pub entrenchment: Option<i64>
-    pub entrenchment_cap: Option<i64>
-    pub counter_supply_status: Option<i64>
-    pub invalid_orders: Option<u8>
-    pub strength_factor: Option<i64>
-    pub model_number: Option<i32>
-    pub acclimatization: Option<[u8; 64]>
-    pub map_entity: Option<u64>
-    pub exiled: Option<u8>
-    pub name_member: Option<u64>
-    pub supply_grace_maximum: Option<i64>
-    pub supply_grace_remaining: Option<i64>
-    pub manpower_values: Option<[u8; 24]>
-    pub movement_priority: Option<i32>
-    pub withdrawal: Option<u8>
-    pub alternate_template: Option<u64>
-    pub separate_counter: Option<u8>
-    pub noncore_supply_bypass: Option<u8>
-    pub out_of_supply_days: Option<i32>
-    pub fuel: Option<i64>
-    pub air_supply: Option<i64>
-    pub route_head: Option<Option<u32>>
-    pub location_id: Option<Option<u32>>
-    pub selected: Option<ArmyLeaderSelected>
-    pub theatre: Option<u64>
-    pub queued_actions: Option<i32>
-    pub experience: Option<i64>
+/// Pushes every division of the world, by the slots of their countries and then in the order of the country's list, and
+/// calls `visit` with its address and its row.
+pub fn Army.walk(game_state: u64, mut output: Vec<ArmyRow>, visit: (u64, ArmyRow) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = object<engine.world.GameState>(game_state)
+    let .Some(countries) = state.list(engine.world.GameState.COUNTRIES, 8) else { return refused("country array unreadable or invalid")? }
+    let .Some(links) = state.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return refused("country links unreadable or invalid")? }
+    let .Some(provinces) = state.list(engine.world.GameState.PROVINCES, 8) else { return refused("province array unreadable or invalid")? }
+    if countries.count < 2 { return refused("country table has no country slots")? }
+    if links.count == 0 { return refused("country links have no sentinel slot")? }
+    if provinces.count < 2 { return refused("province table has no province slots")? }
+    let tables = ArmyTables { countries, links, provinces }
+    let has_country = false
+    let theatres = engine.world.UnitTheatres.new()
+    for slot in 1..countries.count {
+        let pointer = tables.country(slot)?
+        if pointer == 0 { continue }
+        let country = object<engine.country.Country>(pointer)
+        if engine.memory.read<u64>(pointer) != .Some(site(engine.country.Country.VTABLE_RVA, "module address overflow")?) { return refused("country vtable mismatch")? }
+        let canonical = tables.canonical(country.expect(engine.country.Country.ID, "country id unreadable")?)?
+        if tables.canonical(slot)? != canonical { return refused("country slot and object resolve to different countries")? }
+        if tables.country(canonical)? != pointer { return refused("canonical country slot points to a different object")? }
+        if slot != canonical { continue }
+        has_country = true
+        let .Some(roster) = country.list(engine.country.Country.DIVISIONS, 8) else { return refused("division roster unreadable or invalid")? }
+        roster.pointers("division roster pointer unreadable") { _, army => if army != 0 {
+            let row = tables.row(army, canonical, pointer, mut theatres)?
+            visit(army, row)
+            output.push(move row)
+        } }?
+    }
+    if !has_country { return refused("country table has no readable countries")? }
 }
 
+priv fn ArmyTables.country(tables: ArmyTables, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(at) = tables.countries.element(slot, 8) else { return refused("country pointer unreadable")? }
+    let .Some(pointer) = engine.memory.read<u64>(at) else { return refused("country pointer unreadable")? }
+    pointer
+}
+priv fn ArmyTables.canonical(tables: ArmyTables, id: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if id == 0 { return refused("country id is zero")? }
+    let slot = engine.memory.read<u32>(tables.links.element(id, 4) ?? 0) ?? 0
+    if slot == 0 || slot >= tables.countries.count { return refused("country link unreadable or outside country table")? }
+    slot
+}
+
+priv fn ArmyTables.row(tables: ArmyTables, pointer: u64, canonical: u32, country: u64, mut theatres: engine.world.UnitTheatres) -> ArmyRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let army = object<Army>(pointer)
+    let unit = object<Unit>(pointer)
+    if engine.memory.read<u64>(pointer) != .Some(site(Army.VTABLE_RVA, "module address overflow")?) { return refused("division primary vtable mismatch")? }
+    if army.read(Army.SECONDARY_BASE) != .Some(site(Army.SECONDARY_VTABLE_RVA, "module address overflow")?) { return refused("division secondary vtable mismatch")? }
+    let id = unit.expect(Unit.HANDLE, "division handle unreadable")?
+    if id == 0 { return refused("non-null division has null handle")? }
+    let roster_owner = unit.expect(Unit.ROSTER_OWNER, "division roster owner unreadable")?
+    if tables.canonical(roster_owner)? != canonical { return refused("division owner differs from roster country")? }
+    let logical_owner = unit.expect(Unit.LOGICAL_OWNER, "division logical owner unreadable")?
+    let expeditionary_owner = unit.expect(Unit.EXPEDITIONARY_OWNER, "division expeditionary owner unreadable")?
+    let province = tables.province(unit.expect(Unit.LOCATION, "division location pointer unreadable")?)?
+    let template = army.expect(Army.STANDARD_TEMPLATE, "division template pointer unreadable")?
+    let handle = template_handle(template)?
+    let reveal_skip = if template == 0 { 0 } else { object<engine.equipment.ReferencedDivisionTemplate>(template).expect(engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP, "division template reveal skip unreadable")? }
+    let hit_points = army.expect(Army.STRENGTH, "division hit points unreadable")?
+    let organisation = army.expect(Army.ORGANISATION, "division organisation unreadable")?
+    let orders_group = army_group_handle(army.expect(Army.ORDERS_GROUP, "division orders group pointer unreadable")?)?
+    let theatre: Option<u64> = .None
+    if unit.read(Unit.THEATRE) is .Some(place) { theatre = (try theatres.handle(country, place)).ok() }
+    ArmyRow { id, roster_owner, logical_owner, expeditionary_owner, province, template: handle, hit_points, organisation, orders_group, reveal_skip, theatre }
+}
+priv fn ArmyTables.province(tables: ArmyTables, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    if engine.memory.read<u64>(pointer) != .Some(site(engine.world.Province.VTABLE_RVA, "module address overflow")?) { return refused("division province vtable mismatch")? }
+    let id = object<engine.world.Province>(pointer).expect(engine.world.Province.ID, "division province id unreadable")?
+    if id == 0 { return refused("non-null division province has zero id")? }
+    let outside = "division province slot unreadable or out of range"
+    let .Some(slot) = tables.provinces.element(id, 8) else { return refused(outside)? }
+    let .Some(registered) = engine.memory.read<u64>(slot) else { return refused(outside)? }
+    if registered != pointer { return refused("division province differs from registered slot")? }
+    id
+}
+priv fn army_group_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut identity) { return refused("division orders group identity unreadable")? }
+    if !is_group_table(std.bytes.load_u64_le(identity, 0)) { return refused("division orders group vtable mismatch")? }
+    let handle = std.bytes.load_u64_le(identity, 8)
+    if handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { return refused("division orders group reference type mismatch")? }
+    handle
+}
+/// The handle of a template, 0 for none.
+priv fn template_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    if engine.memory.read<u64>(pointer) != .Some(site(engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA, "module address overflow")?) { return refused("division template vtable mismatch")? }
+    let handle = object<engine.equipment.ReferencedDivisionTemplate>(pointer).expect(engine.equipment.ReferencedDivisionTemplate.TYPE, "division template handle unreadable")?
+    if handle == 0 { return refused("non-null division template has null handle")? }
+    handle
+}
+
+/// The template that a division is changing away from, 0 for none.
+pub fn Army.pending_template(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    template_handle(object<Army>(army).expect(Army.PREVIOUS_TEMPLATE, "division previous template pointer unreadable")?)?
+}
+
+/// Whether a division has a counter of its own on the map, and the template that others are made to believe in.
 @derive(Copy, Eq)
 pub struct IconInputsRow { pub division: u64, pub separate_counter: u8, pub alternate_template: u64 }
 
-@derive(Copy, Eq)
-pub struct RetreatBanRow { pub division: u64, pub owner: u32, pub bans: u8 }
-
-@derive(Eq)
-pub struct StatusCapacities {
-    pub units: u64
-    pub supply_origins: u64
-    pub manpower: u64
-    pub acclimatization_categories: u64
-    pub thresholds: u64
-    pub modifiers: engine.world.SnapshotCapacity
-    pub membership: MembershipCapacity
+/// From the seed of the division when there is one, or else from the game.
+pub fn Army.read_icon_inputs(source: engine.equipment.DivisionSource, seed: Option<view DivisionSeed>) -> IconInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let army = object<Army>(source.pointer)
+    check_icon(source, seed)?
+    let separate = if seed is .Some(known) { known.separate_counter } else { army.read(Army.SEPARATE_COUNTER) }
+    let .Some(separate_counter) = separate else { return refused("army separate-counter byte unreadable")? }
+    let other = if seed is .Some(known) { known.alternate_template } else { army.read(Army.FAKE_INTEL_TEMPLATE) }
+    let .Some(pointer) = other else { return refused("army alternate template pointer unreadable")? }
+    let is_standard = if seed is .Some(known) { pointer != 0 && known.standard_template == .Some(pointer) } else { false }
+    if is_standard && source.template == 0 { return refused("non-null division template has null handle")? }
+    let alternate_template = if is_standard { source.template } else { template_handle(pointer)? }
+    if seed.is_none() { check_icon(source, seed)? }
+    IconInputsRow { division: source.division, separate_counter, alternate_template }
 }
-
-pub struct StatusPacket {}
-
-@derive(Eq)
-pub struct StatusRow {
-    pub division: u64
-    pub maximum_hit_points: i64
-    pub maximum_organisation: i64
-    pub movement_organisation: Option<Option<[i64; 2]>>
-    pub entrenchment: i64
-    pub entrenchment_cap: i64
-    pub supply_ratio: i64
-    pub supply_grace_maximum: i64
-    pub supply_grace_remaining: i64
-    pub attrition_value: i64
-    pub attrition_threshold: i64
-    pub attrition: u8
-    pub exercising: u8
-    pub has_order: u8
-    pub invalid_orders: u8
-    pub invalid_orders_reason: Option<i32>
-    pub strength_factor: i64
-    pub model_number: i32
-    pub camouflage: Option<ArmyCamouflage>
-    pub weather_factor: Option<i64>
-    pub move_flags: u8
-    pub out_of_supply_days: Option<i32>
-    pub border_combat_stats: Option<[i64; 3]>
-    pub naming: Option<NameGroupMemberInputs>
-    pub country_ordinal: Option<u32>
-    pub supply: Option<UnitSupplyInputs>
-    pub supply_origins_start: u64
-    pub supply_failure: Option<UnitSupplyInputsFailure>
+priv fn check_icon(source: engine.equipment.DivisionSource, seed: Option<view DivisionSeed>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let changed = "army icon source identity changed"
+    let table = site(Army.VTABLE_RVA, "army icon module address overflow")?
+    let second = site(Army.SECONDARY_VTABLE_RVA, "army icon module address overflow")?
+    if source.pointer == 0 || source.division == 0 { return refused(changed)? }
+    let is_same = if seed is .Some(known) {
+        known.pointer == source.pointer && known.division == source.division && known.primary_vtable == .Some(table) && known.secondary_vtable == .Some(second)
+            && known.handle == .Some(source.division) && known.roster_owner == .Some(source.country)
+    } else {
+        engine.memory.read<u64>(source.pointer) == .Some(table) && object<Army>(source.pointer).read(Army.SECONDARY_BASE) == .Some(second)
+            && object<Unit>(source.pointer).read(Unit.HANDLE) == .Some(source.division) && object<Unit>(source.pointer).read(Unit.ROSTER_OWNER) == .Some(source.country)
+    }
+    if !is_same { return refused(changed)? }
 }
-
-pub fn Army.capture_division_movers(mut seeds: [DivisionSeed]) -> u64 needs { engine.memory.Game } { sys.missing() }
-pub fn Army.capture_division_seeds(mut seeds: [DivisionSeed]) -> u64 needs { engine.memory.Game } { sys.missing() }
-pub fn Army.commander_entrenchment(root: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.counter_dig_in_selection_with(seed: DivisionSeed, mut memo: DigInMemo, entrenchment: (u64) -> i64 fails E) -> (i64, u8) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn Army.movement_attacking(state: u64, army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_definition(province: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_destination_controller(province: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_priority_unit(template: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_province_array(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_route_destination(provinces: engine.memory.List, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_route_province(state: u64, route: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_speed_key_demands(template: u64, mut keys: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.movement_speed_keys(template: u64, mut keys: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.pending_template(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.read_icon_inputs(source: engine.equipment.DivisionSource, seed: Option<view DivisionSeed>) -> IconInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Army.walk(game_state: u64, mut output: Vec<ArmyRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DigInMemo.try_with_capacity(divisions: u64) -> DigInMemo { sys.missing() }
-pub fn DigInMemo.vacant() -> DigInMemo { sys.missing() }
-pub fn DigInMemo.capacity(memo: DigInMemo) -> u64 { sys.missing() }
-pub fn DigInMemo.allocated_bytes(memo: DigInMemo) -> u64 { sys.missing() }
-pub fn DigInMemo.clear(mut memo: DigInMemo) { sys.missing() }
-pub fn StatusPacket.new(units: u64) -> StatusPacket { sys.missing() }
-pub fn StatusPacket.vacant() -> StatusPacket { sys.missing() }
-pub fn StatusPacket.with_capacities(move capacities: StatusCapacities) -> StatusPacket { sys.missing() }
-pub fn StatusPacket.clear(mut packet: StatusPacket) { sys.missing() }
-pub fn StatusPacket.outcome(packet: StatusPacket) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.project(packet: StatusPacket, mut output: Vec<StatusRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.supply_origins(packet: StatusPacket, row: StatusRow) -> Option<[UnitSupplyInputsOrigin]> from { packet, row } { sys.missing() }
-pub fn StatusPacket.grow(mut packet: StatusPacket, units: u64, membership: MembershipCapacity) { sys.missing() }
-pub fn StatusPacket.required_capacities(packet: StatusPacket) -> StatusCapacities { sys.missing() }
-pub fn StatusPacket.membership_capacity(packet: StatusPacket) -> MembershipCapacity { sys.missing() }
-pub fn StatusPacket.raise_supply_origins(mut packet: StatusPacket, required: u64) { sys.missing() }
-pub fn StatusPacket.allocated_bytes(packet: StatusPacket) -> u64 { sys.missing() }
-pub fn StatusPacket.unit_maxima(packet: StatusPacket, index: u64) -> Option<DivisionMaxima> { sys.missing() }
-pub fn StatusPacket.commander_movement_at(packet: StatusPacket, position: u64, division: u64, block: u8) -> Option<[Option<i64>; 6]> { sys.missing() }
-pub fn StatusPacket.commander_bans(packet: StatusPacket) -> Vec<Result<Option<RetreatBans>, engine.memory.Refused>> { sys.missing() }
-pub fn StatusPacket.retreat_bans(mut packet: StatusPacket, seeds: [DivisionSeed], source: engine.memory.Outcome, owner: (u32) -> Option<u32> fails E, mut output: Vec<RetreatBanRow>, held: (u64) -> Option<RetreatBans>) -> engine.memory.Outcome needs { engine.memory.Game } fails { E } { sys.missing() }
-pub fn StatusPacket.status_index_at(packet: StatusPacket, position: u64, division: u64) -> Option<u64> { sys.missing() }
-pub fn StatusPacket.status_index(packet: StatusPacket, division: u64) -> Option<u64> { sys.missing() }
-pub fn StatusPacket.capture(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.capture_holding(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome, held: [Option<DivisionMaxima>], experience: [Option<i64>]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.prepare_holding_staged(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome, held: [Option<DivisionMaxima>], experience: [Option<i64>], staged: (u64) -> Option<Result<DivisionMaxima, engine.memory.Refused>>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.prepared_units(packet: StatusPacket) -> u64 { sys.missing() }
-pub fn StatusPacket.capture_border_stats(mut packet: StatusPacket, move demanded: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.fail_border_stats(mut packet: StatusPacket, reason: str) { sys.missing() }
-pub fn StatusPacket.capture_model_inputs(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed], source_outcome: engine.memory.Outcome, mut output: [ModelInputsRow]) -> ModelInputsReport needs { engine.memory.Game } { sys.missing() }
-pub fn StatusPacket.capture_movement_organisation(mut packet: StatusPacket, state: u64, seeds: [DivisionSeed]) -> u64 needs { engine.memory.Game } { sys.missing() }
-pub fn StatusPacket.prepare_status_stitch(mut packet: StatusPacket, parts: [StatusPart]) fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.stitch_status_parts(mut packet: StatusPacket, parts: [StatusPart]) fails { engine.memory.Refused } { sys.missing() }
-pub fn StatusPacket.finish_status_stitch(mut packet: StatusPacket, parts: [StatusPart]) fails { engine.memory.Refused } { sys.missing() }

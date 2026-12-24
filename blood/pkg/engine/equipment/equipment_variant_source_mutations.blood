@@ -1,9 +1,28 @@
+/// Where the game changes the bonuses that a design gets from elsewhere, for the hooks.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct EquipmentVariantSourceMutations {}
 
-pub fn EquipmentVariantSourceMutations.mutations() -> Vec<EquipmentVariantSourceMutationsMutation> { sys.missing() }
-pub fn EquipmentVariantSourceMutations.organisations() -> Vec<EquipmentVariantSourceMutationsMutation> { sys.missing() }
-
 pub struct EquipmentVariantSourceMutationsMutation { pub name: str, pub rva: exe.Rva }
+
+/// The bonuses of ideas and of names.
+pub fn EquipmentVariantSourceMutations.mutations() -> Vec<EquipmentVariantSourceMutationsMutation> {
+    [
+        EquipmentVariantSourceMutationsMutation { name: "ReadAppliedSource", rva: exe.Rva { at: 0x679390 } }
+        EquipmentVariantSourceMutationsMutation { name: "ResetAppliedSource", rva: exe.Rva { at: 0x678e80 } }
+        EquipmentVariantSourceMutationsMutation { name: "PostprocessIdeaSources", rva: exe.Rva { at: 0x1058c70 } }
+        EquipmentVariantSourceMutationsMutation { name: "DestroyAppliedSource", rva: exe.Rva { at: 0x6782c0 } }
+        EquipmentVariantSourceMutationsMutation { name: "AppendNamedSource", rva: exe.Rva { at: 0xed0d80 } }
+        EquipmentVariantSourceMutationsMutation { name: "RemoveNamedSource", rva: exe.Rva { at: 0xee0580 } }
+    ]
+}
+/// The industrial organisations.
+pub fn EquipmentVariantSourceMutations.organisations() -> Vec<EquipmentVariantSourceMutationsMutation> {
+    [
+        EquipmentVariantSourceMutationsMutation { name: "ReconcileOrganisations", rva: exe.Rva { at: 0xec94d0 } }
+        EquipmentVariantSourceMutationsMutation { name: "InitializeOrganisations", rva: exe.Rva { at: 0xee21d0 } }
+        EquipmentVariantSourceMutationsMutation { name: "RepairOrganisationReference", rva: exe.Rva { at: 0xe28570 } }
+        EquipmentVariantSourceMutationsMutation { name: "DestroyOrganisation", rva: exe.Rva { at: 0xe21d60 } }
+    ]
+}

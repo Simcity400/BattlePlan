@@ -1,0 +1,19 @@
+/// The hours for which something that was read stays as it is.
+namespace record.hour
+
+/// Nothing that was read changes in these hours. `from` is one of them, `until` is not.
+@derive(Copy, Eq)
+pub struct Held {
+    pub from: i32
+    pub until: i32
+}
+
+pub const Held.EVER: Held = Held { from: std.i32.MIN, until: std.i32.MAX }
+
+pub fn Held.at(hour: i32) -> Held { Held { from: hour, until: hour.saturating_add(1) } }
+
+@inline
+pub fn Held.holds(held: Held, hour: i32) -> bool { held.from <= hour && hour < held.until }
+
+/// The hours that both hold.
+pub fn Held.and(held: Held, other: Held) -> Held { Held { from: std.num.max(held.from, other.from), until: std.num.min(held.until, other.until) } }

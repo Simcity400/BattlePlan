@@ -1,0 +1,124 @@
+/// What somebody asks: a command with its arguments, from the command line, from MCP or from another process.
+namespace agent.request
+
+pub struct Request {
+    pub command: agent.registry.Command
+    /// An object with the given arguments, by their names in JSON.
+    pub args: std.json.Value
+    pub pretty: bool = false
+    pub progress: bool = false
+    /// The data folder that stands for the user's.
+    pub data: Option<str> = .None
+}
+
+pub fn Request.new(command: agent.registry.Command, move args: std.json.Value) -> Request { Request { command, args } }
+
+/// The argument, if it was given.
+pub fn Request.get(request: Request, key: str) -> Option<view std.json.Value> from { request } {
+    let held = request.args.get_view(key)?
+    if held.is_null() { .None } else { .Some(held) }
+}
+pub fn Request.text(request: Request, key: str) -> Option<str> { request.get(key)?.as_str() }
+pub fn Request.whole(request: Request, key: str) -> Option<i64> { request.get(key)?.as_i64() }
+pub fn Request.number(request: Request, key: str) -> Option<f64> { request.get(key)?.as_f64() }
+pub fn Request.flag(request: Request, key: str) -> bool { if request.get(key) is .Some(held) { held.as_bool() ?? false } else { false } }
+/// A list as texts; one value alone is a list of one.
+pub fn Request.list(request: Request, key: str) -> Vec<str> {
+    let .Some(held) = request.get(key) else { return [] }
+    if held is .List { items } { return [plain(items[i]) for i in 0..items.len()] }
+    [plain(held)]
+}
+pub fn Request.pairs(request: Request, key: str) -> Vec<(str, str)> {
+    if request.get(key) is .Some(.Object { keys, values }) { return [(keys[i].clone(), plain(values[i])) for i in 0..keys.len()] }
+    []
+}
+/// A text as it is, anything else as JSON.
+priv fn plain(value: std.json.Value) -> str { value.as_str() ?? sys.json.text(value) }
+
+pub fn Request.session(request: Request) -> Option<str> { request.text("session") }
+
+/// As it goes to another process.
+pub fn Request.wire(request: Request) -> std.json.Value {
+    game.json.object([
+        ("args", request.args.clone()), ("command", game.json.of_text(request.command.name())), ("data", if request.data is .Some(data) { game.json.of_text(data) } else { .Null }),
+        ("progress", game.json.of_bool(request.progress)), ("schemaVersion", game.json.of_u64(agent.SCHEMA_VERSION.to_u64())),
+    ])
+}
+pub fn Request.from_wire(value: std.json.Value) -> Request fails { agent.Failure } {
+    let .Some(name) = game.json.text_at(value, "command") else { fail agent.Failure.usage("args.invalid", "The request names no command.") }
+    let .Some(command) = agent.registry.find(name) else { fail unknown_command(name) }
+    let args = game.json.copy_at(value, "args")
+    if !args.is_object() { args = game.json.object([]) }
+    check(command, args)?
+    Request { command, args, progress: game.json.bool_at(value, "progress") ?? false, data: game.json.text_at(value, "data") }
+}
+
+/// The path from the folder that the asker stands in.
+pub fn absolute(path: str, folder: str) -> str { if game.text.is_absolute_path(path) { path.clone() } else { game.text.join_path(folder, path) } }
+
+/// Whether an argument says anything.
+priv fn given(args: std.json.Value, name: str) -> bool {
+    match args.get_view(agent.registry.camel(name)) {
+        .None | .Some(.Null) | .Some(.Bool { value: false }) => false
+        .Some(.List { items }) => items.len() > 0
+        _ => true
+    }
+}
+
+/// `--name`, or the name in capitals where the place says which it is.
+fn shown(arg: agent.registry.Arg) -> str { if arg.positional { game.text.upper(arg.name) } else { "--${arg.name}" } }
+
+/// The top fields of a command's answer.
+priv fn fields_of(command: agent.registry.Command) -> Vec<str> {
+    let schema = command.result()
+    if game.json.text_at(schema, "$$ref") is .Some(name) { schema = game.json.copy_at(agent.registry.defs(), definition(name)) }
+    if schema.get_view("properties") is .Some(.Object { keys, .. }) { return [keys[i].clone() for i in 0..keys.len()] }
+    []
+}
+/// The name behind `#/$defs/`.
+pub fn definition(reference: str) -> str {
+    let rest = reference.clone()
+    while rest.starts_with("#/$$defs/") { rest = "${rest["#/$$defs/".len()..]}" }
+    rest
+}
+
+/// Refuses what is missing, out of range or in conflict.
+pub fn check(command: agent.registry.Command, args: std.json.Value) fails { agent.Failure } {
+    let row = agent.registry.COMMANDS[command.at]
+    for arg in row.args {
+        let held = args.get_view(arg.key())
+        let missing = held is .None | .Some(.Null)
+        if arg.required && missing {
+            fail agent.Failure.usage("args.missing", "`${row.name}` needs ${shown(arg)}: ${arg.help}.").with_hint("Example: `battleplan-cli ${row.example}`.")
+        }
+        if held is .Some(value) && value.as_f64() is .Some(number) && !arg.range.holds(number) {
+            fail agent.Failure.usage("args.invalid", "${shown(arg)} takes ${arg.range.words()}, not ${agent.registry.shown(number)}.")
+        }
+    }
+    let needed = command.needs_one_of()
+    if !needed.is_empty() && !needed.any({ name => given(args, name) }) {
+        fail agent.Failure.usage("args.missing", "`${row.name}` needs one of ${names(command, needed, ", ")}.").with_hint("Example: `battleplan-cli ${row.example}`.")
+    }
+    for choices in command.exclusive() {
+        let both = [name.clone() for name in choices if given(args, name)]
+        if both.len() > 1 {
+            fail agent.Failure.usage("args.invalid", "${names(command, both, " and ")} can't be used together.").with_hint("Give one of ${names(command, choices, ", ")}.")
+        }
+    }
+    if row.name == "app drag" && (game.json.text_at(args, "to") ?? "").starts_with("map:") {
+        fail agent.Failure.usage("args.invalid", "--to can't be a map: point, because reaching one moves the camera under the drag.").with_hint("Drag the map --by an offset, or move its camera with `app map --move`.")
+    }
+    if args.get_view("fields") is .Some(.List { items }) {
+        let known = fields_of(command)
+        for i in 0..items.len() {
+            if items[i].as_str() is .Some(field) && !known.contains(field) {
+                fail agent.Failure.usage("args.invalid", "`${row.name}` has no field ${game.text.quoted(field)}.").with_hint("Its fields: ${std.text.join(known, ", ")}.")
+            }
+        }
+    }
+}
+priv fn names(command: agent.registry.Command, all: [str], between: str) -> str {
+    let found: Vec<str> = []
+    for name in all { if command.arg(name) is .Some(arg) { found.push(shown(arg)) } }
+    std.text.join(found, between)
+}

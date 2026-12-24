@@ -1,0 +1,26 @@
+namespace content.raids.tooltips
+
+@derive(Eq)
+pub struct Modifier {
+    pub name: str
+    pub weight: i64
+    pub reference: i64
+    pub start_weight: i64
+    pub start_reference: i64
+    pub custom: Vec<content.parser.Item>
+}
+
+@derive(Eq, Default)
+pub struct Definition {
+    pub days_to_prepare: i32
+    pub target_loc_key: str
+    pub success: Formula
+    pub refused: Option<str>
+    pub misreads: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct Formula {
+    pub base: i64
+    pub modifiers: Vec<Modifier>
+}

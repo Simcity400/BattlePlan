@@ -1,0 +1,691 @@
+/// How each row is told, value by value in the order of `fleets.rs` and `bases.rs`.
+namespace parity_e10
+
+impl E10Told for engine.naval.NavalBaseRow {
+    fn e10_tell(value: engine.naval.NavalBaseRow, mut out: str) {
+        value.province.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+        value.level.e10_tell(mut out)
+        value.healthy_level.e10_tell(mut out)
+        value.countries_start.e10_tell(mut out)
+        value.countries_len.e10_tell(mut out)
+        value.countries_unreadable.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.country.LaunchNavalBase {
+    fn e10_tell(value: engine.country.LaunchNavalBase, mut out: str) {
+        value.base_province.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.TaskSettings {
+    fn e10_tell(value: engine.naval.TaskSettings, mut out: str) {
+        value.repair_mode.e10_tell(mut out)
+        value.repair_split.e10_tell(mut out)
+        value.repair_target.e10_tell(mut out)
+        value.auto_reinforcement.e10_tell(mut out)
+        value.refit_variant.e10_tell(mut out)
+        value.refit_after_repair.e10_tell(mut out)
+        value.composition_token.e10_tell(mut out)
+        value.merge_after_repair.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.CompositionEntry {
+    fn e10_tell(value: engine.naval.CompositionEntry, mut out: str) {
+        value.sub_unit.e10_tell(mut out)
+        value.role.e10_tell(mut out)
+        value.definition.e10_tell(mut out)
+        value.amount.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.BaseSettings {
+    fn e10_tell(value: engine.naval.BaseSettings, mut out: str) {
+        value.priority.e10_tell(mut out)
+        value.dockyards.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalMissionInputsOperands {
+    fn e10_tell(value: engine.naval.NavalMissionInputsOperands, mut out: str) {
+        value.stat_block.e10_tell(mut out)
+        value.location.e10_tell(mut out)
+        value.id.e10_tell(mut out)
+        value.kind.e10_tell(mut out)
+        value.mission_owner.e10_tell(mut out)
+        value.area.e10_tell(mut out)
+        value.raiding_factor.e10_tell(mut out)
+        value.range_base.e10_tell(mut out)
+        each(mut out, value.fuel)
+        value.underway.e10_tell(mut out)
+        each(mut out, value.replenishment)
+        value.expeditionary_owner.e10_tell(mut out)
+        each(mut out, value.local)
+        value.leader.e10_tell(mut out)
+        value.headquarters.e10_tell(mut out)
+        value.range_fleet.e10_tell(mut out)
+        each(mut out, value.range)
+        value.convoys.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.TargetOperands {
+    fn e10_tell(value: engine.naval.TargetOperands, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.convoys.e10_tell(mut out)
+        value.invasion.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.ConvoyDesign {
+    fn e10_tell(value: engine.naval.ConvoyDesign, mut out: str) {
+        value.variant.e10_tell(mut out)
+        value.surface_detection.e10_tell(mut out)
+        value.sub_detection.e10_tell(mut out)
+        value.visibility.e10_tell(mut out)
+        value.maximum_speed.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.SourceSpeed {
+    fn e10_tell(value: engine.naval.SourceSpeed, mut out: str) {
+        value.base.e10_tell(mut out)
+        value.terrain_class.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalMissionInputsPresence {
+    fn e10_tell(value: engine.naval.NavalMissionInputsPresence, mut out: str) {
+        value.positive.e10_tell(mut out)
+        value.total.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalPatrolInputsOperands {
+    fn e10_tell(value: engine.naval.NavalPatrolInputsOperands, mut out: str) {
+        value.target.e10_tell(mut out)
+        value.target_live.e10_tell(mut out)
+        value.progress.e10_tell(mut out)
+        value.chance.e10_tell(mut out)
+        value.surface_detection.e10_tell(mut out)
+        value.carrier_detection.e10_tell(mut out)
+        value.submarine_detection.e10_tell(mut out)
+        value.carrier_submarine_detection.e10_tell(mut out)
+        value.surface_visibility.e10_tell(mut out)
+        value.submarine_visibility.e10_tell(mut out)
+        value.formation_class.e10_tell(mut out)
+        value.radar_cache.e10_tell(mut out)
+        value.air_cache.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalPatrolInputsContext {
+    fn e10_tell(value: engine.naval.NavalPatrolInputsContext, mut out: str) {
+        value.leader.e10_tell(mut out)
+        value.headquarters.e10_tell(mut out)
+        value.local_detection.e10_tell(mut out)
+        value.area.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalModifierTreesRequest {
+    fn e10_tell(value: engine.naval.NavalModifierTreesRequest, mut out: str) {
+        value.accumulator.e10_tell(mut out)
+        value.receiver.e10_tell(mut out)
+        value.kind.e10_tell(mut out)
+        value.owner.e10_tell(mut out)
+        value.sub.e10_tell(mut out)
+        value.combat.e10_tell(mut out)
+        value.side.e10_tell(mut out)
+        value.battle_slot.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.scope.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalAccidentReportRecord {
+    fn e10_tell(value: engine.naval.NavalAccidentReportRecord, mut out: str) {
+        value.kind.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.mine_owner.e10_tell(mut out)
+        value.area.e10_tell(mut out)
+        value.equipment.e10_tell(mut out)
+        value.damage.e10_tell(mut out)
+        value.sunk.e10_tell(mut out)
+        value.ship.e10_tell(mut out)
+        value.owner.e10_tell(mut out)
+        value.expire_hour.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalCombatResultsRow {
+    fn e10_tell(value: engine.naval.NavalCombatResultsRow, mut out: str) {
+        value.id.e10_tell(mut out)
+        value.province.e10_tell(mut out)
+        value.result_hour.e10_tell(mut out)
+        value.retire_hour.e10_tell(mut out)
+        value.category.e10_tell(mut out)
+        value.flag_a.e10_tell(mut out)
+        value.flag_b.e10_tell(mut out)
+        value.subtype.e10_tell(mut out)
+        value.readiness.e10_tell(mut out)
+        value.winning_side.e10_tell(mut out)
+        value.losing_side.e10_tell(mut out)
+        value.province_ordinal.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.MemberRow {
+    fn e10_tell(value: engine.naval.MemberRow, mut out: str) {
+        value.result.e10_tell(mut out)
+        value.member.e10_tell(mut out)
+        value.presence_value.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.side.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.CountryRow {
+    fn e10_tell(value: engine.naval.CountryRow, mut out: str) {
+        value.result.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.list.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalRegionDominanceRow {
+    fn e10_tell(value: engine.naval.NavalRegionDominanceRow, mut out: str) {
+        value.area.e10_tell(mut out)
+        value.region_slot.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+        value.current.e10_tell(mut out)
+        value.base_target.e10_tell(mut out)
+        value.target.e10_tell(mut out)
+        value.individual_ratio.e10_tell(mut out)
+        value.previous.e10_tell(mut out)
+        value.decline_from.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.SunkConvoyInfoRow {
+    fn e10_tell(value: engine.naval.SunkConvoyInfoRow, mut out: str) {
+        value.month.e10_tell(mut out)
+        value.killer_country.e10_tell(mut out)
+        value.owner_country.e10_tell(mut out)
+        value.convoys.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.NavalCombatAirBaseWingsRow {
+    fn e10_tell(value: engine.naval.NavalCombatAirBaseWingsRow, mut out: str) {
+        value.base.e10_tell(mut out)
+        value.wings_start.e10_tell(mut out)
+        value.wings_len.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.CombatTransfers {
+    fn e10_tell(value: engine.naval.CombatTransfers, mut out: str) {
+        value.combat.e10_tell(mut out)
+        each(mut out, value.transfers)
+    }
+}
+impl E10Told for engine.naval.TransferUnits {
+    fn e10_tell(value: engine.naval.TransferUnits, mut out: str) {
+        value.transfer.e10_tell(mut out)
+        each(mut out, value.units)
+    }
+}
+impl E10Told for engine.naval.NavalResultSourcesInputs {
+    fn e10_tell(value: engine.naval.NavalResultSourcesInputs, mut out: str) {
+        value.game_hour.e10_tell(mut out)
+        value.result.e10_tell(mut out)
+        value.combat.e10_tell(mut out)
+        value.registered.e10_tell(mut out)
+        value.port_strike.e10_tell(mut out)
+        value.naval_strike.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.naval.SunkShipInfoRecord {
+    fn e10_tell(value: engine.naval.SunkShipInfoRecord, mut out: str) {
+        value.ship_name.e10_tell(mut out)
+        value.attribution_name.e10_tell(mut out)
+        value.class_name.e10_tell(mut out)
+        value.attribution_class_name.e10_tell(mut out)
+        value.victim_country.e10_tell(mut out)
+        value.attacker_country.e10_tell(mut out)
+        value.sink_hour.e10_tell(mut out)
+        value.class_token.e10_tell(mut out)
+        value.attribution_class_token.e10_tell(mut out)
+        value.attribution_class_present.e10_tell(mut out)
+        value.model_level.e10_tell(mut out)
+        value.victim_equipment_variant.e10_tell(mut out)
+        value.damage_source_reference.e10_tell(mut out)
+        value.province.e10_tell(mut out)
+        value.province_present.e10_tell(mut out)
+        value.battle.e10_tell(mut out)
+        value.cause_record.e10_tell(mut out)
+        value.assisted_kill.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.ship.NavalCombatAirHitRow {
+    fn e10_tell(value: engine.ship.NavalCombatAirHitRow, mut out: str) {
+        value.variant.e10_tell(mut out)
+        value.count.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.ship.NavalCombatHitRow {
+    fn e10_tell(value: engine.ship.NavalCombatHitRow, mut out: str) {
+        value.target_slot.e10_tell(mut out)
+        put_text(mut out, value.target_name)
+        value.convoy.e10_tell(mut out)
+        value.damage.e10_tell(mut out)
+        value.denominator.e10_tell(mut out)
+        value.last_hit.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.ship.SourceRow {
+    fn e10_tell(value: engine.ship.SourceRow, mut out: str) {
+        value.scope.e10_tell(mut out)
+        value.index.e10_tell(mut out)
+        value.selector.e10_tell(mut out)
+        value.reference.e10_tell(mut out)
+        each(mut out, value.weights)
+        value.movement.e10_tell(mut out)
+        each(mut out, value.dynamic_keys)
+        each(mut out, value.terms)
+        value.accumulator.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.ship.ModifierTerm {
+    fn e10_tell(value: engine.ship.ModifierTerm, mut out: str) {
+        value.key.e10_tell(mut out)
+        value.raw.e10_tell(mut out)
+        value.metadata_flags.e10_tell(mut out)
+        value.feature_selector.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.ForeignHomebaseNodeRow {
+    fn e10_tell(value: engine.raids.ForeignHomebaseNodeRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.province.e10_tell(mut out)
+        value.supply.e10_tell(mut out)
+        value.start.e10_tell(mut out)
+        value.penalty.e10_tell(mut out)
+        value.added_penalty.e10_tell(mut out)
+        value.duration.e10_tell(mut out)
+        value.hours.e10_tell(mut out)
+        value.decay.e10_tell(mut out)
+        value.base.e10_tell(mut out)
+        value.source.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.BaseReference {
+    fn e10_tell(value: engine.raids.BaseReference, mut out: str) {
+        value.object.e10_tell(mut out)
+        value.state.e10_tell(mut out)
+        value.province.e10_tell(mut out)
+        value.host.e10_tell(mut out)
+        value.kind.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.MapAirCarrierOperandsRow {
+    fn e10_tell(value: engine.raids.MapAirCarrierOperandsRow, mut out: str) {
+        value.carrier_stance.e10_tell(mut out)
+        value.leader_modifier.e10_tell(mut out)
+        value.task_force_combats.e10_tell(mut out)
+        value.task_force_region.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.MapAirSortieInputsMission {
+    fn e10_tell(value: engine.raids.MapAirSortieInputsMission, mut out: str) {
+        value.coverage_raw.e10_tell(mut out)
+        value.reassignment_penalty_raw.e10_tell(mut out)
+        value.last_target_province.e10_tell(mut out)
+        value.reached.e10_tell(mut out)
+        value.region_pointer.e10_tell(mut out)
+        value.cas_ratio_raw.e10_tell(mut out)
+        value.interception_alert_gate.e10_tell(mut out)
+        value.current_type.e10_tell(mut out)
+        value.effective_aircraft.e10_tell(mut out)
+        value.normalization.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.MapAirSortieInputsNormalization {
+    fn e10_tell(value: engine.raids.MapAirSortieInputsNormalization, mut out: str) {
+        value.night_stat.e10_tell(mut out)
+        each(mut out, value.modifiers)
+        each(mut out, value.detection)
+        value.patrol.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.MapAirSortieInputsPatrolInputs {
+    fn e10_tell(value: engine.raids.MapAirSortieInputsPatrolInputs, mut out: str) {
+        value.disruption.e10_tell(mut out)
+        value.attack.e10_tell(mut out)
+        value.defence.e10_tell(mut out)
+        value.speed.e10_tell(mut out)
+        value.attack_modifier.e10_tell(mut out)
+        value.defence_modifier.e10_tell(mut out)
+        value.night_applied.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.MapAirSortieInputsContainer {
+    fn e10_tell(value: engine.raids.MapAirSortieInputsContainer, mut out: str) {
+        value.capacity_raw.e10_tell(mut out)
+        value.supply_raw.e10_tell(mut out)
+        value.fuel_demand_raw.e10_tell(mut out)
+        value.fuel_allocated_raw.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.ModifierMetadata {
+    fn e10_tell(value: engine.raids.ModifierMetadata, mut out: str) {
+        value.flags.e10_tell(mut out)
+        value.feature_selector.e10_tell(mut out)
+        value.callback_kind.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.MapAirSupplySummary {
+    fn e10_tell(value: engine.raids.MapAirSupplySummary, mut out: str) {
+        value.country_pointer.e10_tell(mut out)
+        value.region_pointer.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+        value.area.e10_tell(mut out)
+        value.severity.e10_tell(mut out)
+        value.needed.e10_tell(mut out)
+        value.supplied.e10_tell(mut out)
+        value.deficit.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RadarGroupSymbol {
+    fn e10_tell(value: engine.raids.RadarGroupSymbol, mut out: str) {
+        value.radius.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RadarGroupRow {
+    fn e10_tell(value: engine.raids.RadarGroupRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.state.e10_tell(mut out)
+        value.symbol.e10_tell(mut out)
+        value.provinces_start.e10_tell(mut out)
+        value.provinces_len.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RaidFacilitiesRow {
+    fn e10_tell(value: engine.raids.RaidFacilitiesRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.id.e10_tell(mut out)
+        value.owner.e10_tell(mut out)
+        value.province.e10_tell(mut out)
+        value.active_project.e10_tell(mut out)
+        value.project_definition.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RaidIntelInputsRow {
+    fn e10_tell(value: engine.raids.RaidIntelInputsRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.strategic_present.e10_tell(mut out)
+        value.country_defense.e10_tell(mut out)
+        value.crypto_strength.e10_tell(mut out)
+        value.operatives_start.e10_tell(mut out)
+        value.operatives_len.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RaidIntelInputsOperative {
+    fn e10_tell(value: engine.raids.RaidIntelInputsOperative, mut out: str) {
+        value.handle.e10_tell(mut out)
+        value.defense.e10_tell(mut out)
+        value.context.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RaidPathMemoRow {
+    fn e10_tell(value: engine.raids.RaidPathMemoRow, mut out: str) {
+        value.source.e10_tell(mut out)
+        value.target.e10_tell(mut out)
+        value.distance.e10_tell(mut out)
+        value.ok.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.InputRow {
+    fn e10_tell(value: engine.raids.InputRow, mut out: str) {
+        value.state.e10_tell(mut out)
+        value.gate.e10_tell(mut out)
+        value.global_factor.e10_tell(mut out)
+        value.origin.e10_tell(mut out)
+        value.infrastructure_level.e10_tell(mut out)
+        value.infrastructure_modifier.e10_tell(mut out)
+        value.supply_route.e10_tell(mut out)
+        value.recruitment.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.ResourceRow {
+    fn e10_tell(value: engine.raids.ResourceRow, mut out: str) {
+        value.state.e10_tell(mut out)
+        value.resource.e10_tell(mut out)
+        value.pool.e10_tell(mut out)
+        value.additive.e10_tell(mut out)
+        value.factor.e10_tell(mut out)
+        value.cost.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.ModifierRow {
+    fn e10_tell(value: engine.raids.ModifierRow, mut out: str) {
+        value.state.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.scope_country.e10_tell(mut out)
+        value.scope_state.e10_tell(mut out)
+        value.token_start.e10_tell(mut out)
+        value.token_len.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.OverrideRow {
+    fn e10_tell(value: engine.raids.OverrideRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.entry.e10_tell(mut out)
+        value.building.e10_tell(mut out)
+        value.count.e10_tell(mut out)
+        value.resource.e10_tell(mut out)
+        value.amount.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.CoreRow {
+    fn e10_tell(value: engine.raids.CoreRow, mut out: str) {
+        value.state.e10_tell(mut out)
+        value.start.e10_tell(mut out)
+        value.len.e10_tell(mut out)
+        value.claims_start.e10_tell(mut out)
+        value.claims_len.e10_tell(mut out)
+        value.locations_start.e10_tell(mut out)
+        value.locations_len.e10_tell(mut out)
+        value.province_locations_start.e10_tell(mut out)
+        value.province_locations_len.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.world.RaidTargetRow {
+    fn e10_tell(value: engine.world.RaidTargetRow, mut out: str) {
+        value.province.e10_tell(mut out)
+        value.leader_province.e10_tell(mut out)
+        value.state.e10_tell(mut out)
+        value.building_type.e10_tell(mut out)
+        value.building_location.e10_tell(mut out)
+        value.building_flags.e10_tell(mut out)
+        value.building_country.e10_tell(mut out)
+        value.leader_reference.e10_tell(mut out)
+        value.leader_country.e10_tell(mut out)
+        value.leader_refused.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.raids.RaidTargetStatusesRow {
+    fn e10_tell(value: engine.raids.RaidTargetStatusesRow, mut out: str) {
+        value.ordinal.e10_tell(mut out)
+        value.valid.e10_tell(mut out)
+        value.scope.e10_tell(mut out)
+        value.detected_start.e10_tell(mut out)
+        value.detected_len.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.CountryFuelStatusRow {
+    fn e10_tell(value: engine.fuel.CountryFuelStatusRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.country_instance.e10_tell(mut out)
+        value.current_raw.e10_tell(mut out)
+        value.maximum_raw.e10_tell(mut out)
+        value.lend_lease_gain_raw.e10_tell(mut out)
+        value.ring_gain_raw.e10_tell(mut out)
+        value.ring_consumed_raw.e10_tell(mut out)
+        value.ring_other_raw.e10_tell(mut out)
+        each(mut out, value.ring_received_raw)
+    }
+}
+impl E10Told for engine.fuel.ConsumerRow {
+    fn e10_tell(value: engine.fuel.ConsumerRow, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.index.e10_tell(mut out)
+        value.priority.e10_tell(mut out)
+        value.requested_raw.e10_tell(mut out)
+        value.received_raw.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelAwardsStarted {
+    fn e10_tell(value: engine.fuel.FuelAwardsStarted, mut out: str) {
+        value.status.e10_tell(mut out)
+        value.country.e10_tell(mut out)
+        value.country_instance.e10_tell(mut out)
+        value.pending_gain.e10_tell(mut out)
+        value.pending_consumed.e10_tell(mut out)
+        value.pending_other.e10_tell(mut out)
+        value.base.e10_tell(mut out)
+        value.states.e10_tell(mut out)
+        value.cost.e10_tell(mut out)
+        value.lend_lease_in.e10_tell(mut out)
+        value.history_index.e10_tell(mut out)
+        value.remaining_hours.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelAwardsSettled {
+    fn e10_tell(value: engine.fuel.FuelAwardsSettled, mut out: str) {
+        each(mut out, value.gains)
+        value.own_gain.e10_tell(mut out)
+        each(mut out, value.transfers)
+        value.consumed.e10_tell(mut out)
+        each(mut out, value.received)
+        value.current.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelAwardsRecipient {
+    fn e10_tell(value: engine.fuel.FuelAwardsRecipient, mut out: str) {
+        value.kind.e10_tell(mut out)
+        value.reference.e10_tell(mut out)
+        value.owner.e10_tell(mut out)
+        value.host.e10_tell(mut out)
+    }
+}
+impl E10Told for game.values.fuel_demand.AirInputs {
+    fn e10_tell(value: game.values.fuel_demand.AirInputs, mut out: str) {
+        value.reached.e10_tell(mut out)
+        value.mission_first.e10_tell(mut out)
+        value.mission_selected.e10_tell(mut out)
+        value.mask.e10_tell(mut out)
+        value.veto.e10_tell(mut out)
+        value.counter.e10_tell(mut out)
+        value.limit.e10_tell(mut out)
+        value.override_reference.e10_tell(mut out)
+        value.override_resolved.e10_tell(mut out)
+        value.planes.e10_tell(mut out)
+        value.capacity_threshold.e10_tell(mut out)
+        value.capacity_divisor.e10_tell(mut out)
+        value.active_count.e10_tell(mut out)
+        value.base_fuel.e10_tell(mut out)
+        value.country_modifier.e10_tell(mut out)
+        value.ace.e10_tell(mut out)
+        value.ace_alive.e10_tell(mut out)
+        value.ace_assigned_wing.e10_tell(mut out)
+        value.ace_assigned_planes.e10_tell(mut out)
+        value.ace_count.e10_tell(mut out)
+        value.ace_cap.e10_tell(mut out)
+        value.ace_modifier.e10_tell(mut out)
+        value.ace_country_modifier.e10_tell(mut out)
+        value.air_weight.e10_tell(mut out)
+        value.mission_cost.e10_tell(mut out)
+        value.period.e10_tell(mut out)
+        value.area.e10_tell(mut out)
+        each(mut out, value.context_counts)
+        each(mut out, value.context_thresholds)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandCountry {
+    fn e10_tell(value: engine.fuel.FuelDemandCountry, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.instance.e10_tell(mut out)
+        value.divisions.e10_tell(mut out)
+        value.army_reason.e10_tell(mut out)
+        value.sites.e10_tell(mut out)
+        value.air_reason.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandDivision {
+    fn e10_tell(value: engine.fuel.FuelDemandDivision, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.reference.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.owners.e10_tell(mut out)
+        value.rate.e10_tell(mut out)
+        value.name.e10_tell(mut out)
+        value.group.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandSite {
+    fn e10_tell(value: engine.fuel.FuelDemandSite, mut out: str) {
+        value.list.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.base.e10_tell(mut out)
+        value.container_owner.e10_tell(mut out)
+        value.capacity.e10_tell(mut out)
+        value.demilitarized.e10_tell(mut out)
+        value.wings.e10_tell(mut out)
+        value.reason.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandWing {
+    fn e10_tell(value: engine.fuel.FuelDemandWing, mut out: str) {
+        value.reference.e10_tell(mut out)
+        value.owner.e10_tell(mut out)
+        value.pool_ordinal.e10_tell(mut out)
+        value.wing_ordinal.e10_tell(mut out)
+        value.name.e10_tell(mut out)
+        value.inputs.e10_tell(mut out)
+        value.context.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandContext {
+    fn e10_tell(value: engine.fuel.FuelDemandContext, mut out: str) {
+        value.area.e10_tell(mut out)
+        value.pointer.e10_tell(mut out)
+        each(mut out, value.sums)
+        each(mut out, value.counts)
+        each(mut out, value.thresholds)
+        value.reason.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandFleet {
+    fn e10_tell(value: engine.fuel.FuelDemandFleet, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.reference.e10_tell(mut out)
+        value.name.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.fuel.FuelDemandTaskForce {
+    fn e10_tell(value: engine.fuel.FuelDemandTaskForce, mut out: str) {
+        value.country.e10_tell(mut out)
+        value.reference.e10_tell(mut out)
+        value.fleet.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.owners.e10_tell(mut out)
+        value.rate.e10_tell(mut out)
+        value.name.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.army.MemberRow {
+    fn e10_tell(value: engine.army.MemberRow, mut out: str) {
+        value.group.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.unit.e10_tell(mut out)
+    }
+}
+impl E10Told for engine.army.ChildRow {
+    fn e10_tell(value: engine.army.ChildRow, mut out: str) {
+        value.group.e10_tell(mut out)
+        value.ordinal.e10_tell(mut out)
+        value.child.e10_tell(mut out)
+    }
+}

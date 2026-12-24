@@ -1,0 +1,220 @@
+/// How many factories a country has and what they work for, and the count that the war overview shows.
+namespace engine.equipment
+
+@derive(Copy, Eq, Default)
+pub struct FactoryGroup {
+    pub levels: i32
+    pub total_raw: i64
+    pub controlled_raw: i64
+    pub owned_raw: i64
+    pub damaged_raw: i64
+    pub used: i32
+    pub unavailable: i32
+    pub from_subjects: i32
+    pub to_overlord: i32
+    pub from_others: i32
+    pub to_others: i32
+}
+
+@derive(Eq)
+pub struct FactoryRow {
+    pub country: u32
+    pub military: FactoryGroup
+    pub naval: FactoryGroup
+    pub civilian: FactoryGroup
+    pub civilian_license_exports: i32
+    pub civilian_trade_exports: i32
+    pub consumer_goods: i32
+    pub special_projects: i32
+    pub license_imports: i32
+    pub trade_imports: i32
+    pub contract_payments: i32
+}
+
+priv const MILITARY_FACTORIES: u64 = 0x2c8
+priv const NAVAL_FACTORIES: u64 = 0x328
+priv const CIVILIAN_FACTORIES: u64 = 0x388
+/// What civilian factories are taken for, and the method table of each.
+priv const CONSUMER_GOODS: u64 = 0x448
+priv const SPECIAL_PROJECTS: u64 = 0x460
+priv const LICENSED_PRODUCTION: u64 = 0x478
+priv const TRADE: u64 = 0x490
+priv const CONTRACT_PAYMENTS: u64 = 0x4a8
+priv const CONSUMERS: [(u64, exe.Rva); 5] = [
+    (0x448, exe.Rva { at: 0x29ecf80 })
+    (0x460, exe.Rva { at: 0x29ecf98 })
+    (0x478, exe.Rva { at: 0x29ecfb0 })
+    (0x490, exe.Rva { at: 0x29ecfc8 })
+    (0x4a8, exe.Rva { at: 0x29ecfe0 })
+]
+/// From the military factories to the end of the last consumer.
+priv const FACTORY_SPAN: u64 = 0x1f8
+priv const FACTORY_SHAPE: engine.memory.Shape<ProductionStatus> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.memory.Part { from: 0x2a8, length: 8 }
+    engine.memory.Part { from: 0x2c8, length: 0x1f8 }
+])
+
+/// Pushes the factories of all countries.
+pub fn ProductionStatus.walk_factories(game_state: u64, mut output: Vec<FactoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let batch: Vec<engine.memory.Country> = []
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = try countries.at(slot)
+        if found is .Err(refused) {
+            push_factories(batch, mut output)?
+            return refuse(refused.why)?
+        }
+        let .Ok(.Some(country)) = found else { continue }
+        has_country = true
+        batch.push(country)
+        if batch.len() == 32 {
+            push_factories(batch, mut output)?
+            batch.clear()
+        }
+    }
+    push_factories(batch, mut output)?
+    if !has_country { return refuse(NO_COUNTRY)? }
+}
+
+priv fn push_factories(batch: [engine.memory.Country], mut output: Vec<FactoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(ProductionStatus.VTABLE_RVA), "module address overflow")?
+    let statuses = [(try ProductionStatus.pointer(country.pointer)).ok() ?? 0 for country in batch]
+    let rows = engine.memory.gather(move statuses, FACTORY_SHAPE)
+    let table: engine.memory.Field<ProductionStatus, u64> = engine.memory.Field { offset: 0 }
+    let span: [u8; 504] = [0; 504]
+    for i in 0..batch.len() {
+        let status = rows.object(i)
+        if status.address == 0 { return refuse("production status pointer unreadable or null")? }
+        if rows.read(i, table) != .Some(expected) { return refuse("production status vtable mismatch")? }
+        if rows.read(i, ProductionStatus.COUNTRY) != .Some(batch[i].pointer) { return refuse("production status country mismatch")? }
+        if rows.bytes(i, MILITARY_FACTORIES, FACTORY_SPAN) is .Some(copied) { sys.bytes.copy(mut span, copied) } else { return refuse("production status factory totals unreadable")? }
+        for (place, rva) in CONSUMERS {
+            if std.bytes.load_u64_le(span, place - MILITARY_FACTORIES) != need(exe.sites.at(rva), "module address overflow")? { return refuse("civilian factory consumer vtable mismatch")? }
+        }
+        output.push(factory_row(batch[i].id, span))
+    }
+}
+
+priv fn factory_row(country: u32, span: [u8]) -> FactoryRow {
+    FactoryRow {
+        country
+        military: factory_group(span, MILITARY_FACTORIES)
+        naval: factory_group(span, NAVAL_FACTORIES)
+        civilian: factory_group(span, CIVILIAN_FACTORIES)
+        civilian_license_exports: number_at(span, CIVILIAN_FACTORIES + engine.parts.FactoryGroup.LICENSE_EXPORTS.offset)
+        civilian_trade_exports: number_at(span, CIVILIAN_FACTORIES + engine.parts.FactoryGroup.TRADE_EXPORTS.offset)
+        consumer_goods: allocated(span, CONSUMER_GOODS)
+        special_projects: allocated(span, SPECIAL_PROJECTS)
+        license_imports: allocated(span, LICENSED_PRODUCTION)
+        trade_imports: allocated(span, TRADE)
+        contract_payments: allocated(span, CONTRACT_PAYMENTS)
+    }
+}
+/// `place` is the offset in the production status, of which `span` holds the factories.
+priv fn number_at(span: [u8], place: u64) -> i32 { std.bytes.load_i32_le(span, place - MILITARY_FACTORIES) }
+priv fn amount_at(span: [u8], place: u64) -> i64 { std.bytes.load_i64_le(span, place - MILITARY_FACTORIES) }
+priv fn allocated(span: [u8], consumer: u64) -> i32 { number_at(span, consumer + engine.parts.IvFactoryConsumer.ALLOCATED.offset) }
+priv fn factory_group(span: [u8], start: u64) -> FactoryGroup {
+    FactoryGroup {
+        levels: number_at(span, start + engine.parts.FactoryGroup.LEVELS.offset)
+        total_raw: amount_at(span, start + engine.parts.FactoryGroup.TOTAL.offset)
+        controlled_raw: amount_at(span, start + engine.parts.FactoryGroup.CONTROLLED.offset)
+        owned_raw: amount_at(span, start + engine.parts.FactoryGroup.OWNED.offset)
+        damaged_raw: amount_at(span, start + engine.parts.FactoryGroup.DAMAGED.offset)
+        used: number_at(span, start + engine.parts.FactoryGroup.USED.offset)
+        unavailable: number_at(span, start + engine.parts.FactoryGroup.UNAVAILABLE.offset)
+        from_subjects: number_at(span, start + engine.parts.FactoryGroup.FROM_SUBJECTS.offset)
+        to_overlord: number_at(span, start + engine.parts.FactoryGroup.TO_OVERLORD.offset)
+        from_others: number_at(span, start + engine.parts.FactoryGroup.FROM_OTHERS.offset)
+        to_others: number_at(span, start + engine.parts.FactoryGroup.TO_OTHERS.offset)
+    }
+}
+
+/// Which kinds of building count for the war overview, by the address of the kind. They stand while the game runs.
+pub struct WarFactoryTemplates { priv counted: Map<u64, bool> }
+pub fn WarFactoryTemplates.new() -> WarFactoryTemplates { WarFactoryTemplates { counted: Map.new() } }
+
+priv const BUILDING_SHAPE: engine.memory.Shape<engine.world.Building> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }, engine.world.Building.TEMPLATE.part()])
+priv const LEVEL_SHAPE: engine.memory.Shape<engine.world.Building> = engine.memory.Shape.new([engine.world.Building.LEVEL.part()])
+priv const TEMPLATE_SHAPE: engine.memory.Shape<engine.parts.BuildingTemplate> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].part()
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[1].part()
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[2].part()
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[3].part()
+])
+
+priv fn war_field<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { object.expect(field, "war factory field unreadable or address overflow")? }
+priv fn check_war_table(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if object == 0 || engine.memory.read<u64>(object) != exe.sites.at(table) { return refuse("war factory vtable mismatch")? }
+}
+
+/// The levels of all factories in the core states that the country controls, and of those that lie in no state.
+pub fn ProductionStatus.war_overview_factories(countries: engine.country.CountryReader, country: engine.memory.Country, mut templates: WarFactoryTemplates) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+    let production: engine.memory.Object<ProductionStatus> = engine.memory.Object { address: war_field(owner, engine.country.Country.PRODUCTION_STATUS)? }
+    check_war_table(production.address, ProductionStatus.VTABLE_RVA)?
+    if war_field(production, ProductionStatus.COUNTRY)? != country.pointer { return refuse("war factory production owner mismatch")? }
+    let core_at = owner.address.wrapping_add(engine.country.Country.WAR_OVERVIEW_CORE_STATES.offset)
+    let core = need(engine.memory.List.read(core_at, 8), "war factory core array invalid or unreadable")?
+    let total: i32 = 0
+    let active = engine.world.ProvinceBuildings.ACTIVE_BUILDINGS.offset
+    // Behind the core states comes, as for an empty slot among them, what lies in no state.
+    for i in 0..=core.count.to_u64() {
+        let state: engine.memory.Object<engine.world.State> = engine.memory.Object { address: if i == core.count.to_u64() { 0 } else { need(engine.memory.read<u64>(core.element(i.to_u32(), 8) ?? 0), "war factory core pointer unreadable")? } }
+        let buildings = if state.address == 0 {
+            let offsite = war_field(owner, engine.country.Country.WAR_OVERVIEW_OFFSITE)?
+            check_war_table(offsite, engine.world.ProvinceBuildings.VTABLE_RVA)?
+            offsite.wrapping_add(active)
+        } else {
+            check_war_table(state.address, engine.world.State.VTABLE_RVA)?
+            let controller = war_field(state, engine.world.State.CONTROLLER)?
+            if controller == 0 { continue }
+            if countries.resolve(controller)?.canonical_slot != country.canonical_slot { continue }
+            state.address.wrapping_add(engine.world.State.BUILDING_STATUS.offset + active)
+        }
+        let list = need(engine.memory.List.read(buildings, 8), "war factory building array invalid or unreadable")?
+        let levels = factory_levels(list, mut templates)?
+        total = total.wrapping_add(levels)
+    }
+    total
+}
+
+priv fn factory_levels(buildings: engine.memory.List, mut templates: WarFactoryTemplates) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page: [u8; 512] = [0; 512]
+    let total: i32 = 0
+    let first: u32 = 0
+    while first < buildings.count {
+        let count = std.num.min(buildings.count - first, 64).to_u64()
+        fill(need(buildings.element(first, 8), "war factory building address overflow")?, mut page[..count * 8], "war factory building pointer unreadable")?
+        let rows = engine.memory.gather([std.bytes.load_u64_le(page, i * 8) for i in 0..count], BUILDING_SHAPE)
+        for i in 0..count { if !rows.is_whole(i) { return refuse("war factory building record unreadable")? } }
+        let expected = need(exe.sites.at(engine.world.Building.VTABLE_RVA), "war factory vtable address overflow")?
+        let table: engine.memory.Field<engine.world.Building, u64> = engine.memory.Field { offset: 0 }
+        for i in 0..count { if rows.get(i, table) != .Some(expected) { return refuse("war factory vtable mismatch")? } }
+        let kinds = [rows.get(i, engine.world.Building.TEMPLATE) ?? 0 for i in 0..count]
+        learn_templates(kinds, mut templates)?
+        let counting = [rows.object(i).address for i in 0..count if templates.counted.lookup(kinds[i]) == .Some(true)]
+        let levels = engine.memory.gather(move counting, LEVEL_SHAPE)
+        for i in 0..levels.len() { total = total.wrapping_add(need(levels.get(i, engine.world.Building.LEVEL), "war factory level record unreadable")?.to_i32()) }
+        first += count.to_u32()
+    }
+    total
+}
+
+/// Looks at the kinds that are not known yet. A kind counts when it gives any production.
+priv fn learn_templates(kinds: [u64], mut templates: WarFactoryTemplates) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unknown: Vec<u64> = []
+    for kind in kinds { if !templates.counted.contains(kind) && !unknown.contains(kind) { unknown.push(kind) } }
+    let rows = engine.memory.gather(move unknown, TEMPLATE_SHAPE)
+    for i in 0..rows.len() { if !rows.is_whole(i) { return refuse("war factory template record unreadable")? } }
+    let table: engine.memory.Field<engine.parts.BuildingTemplate, u64> = engine.memory.Field { offset: 0 }
+    for i in 0..rows.len() {
+        if rows.get(i, table) != .Some(need(exe.sites.at(engine.parts.BuildingTemplate.VTABLE_RVA), "war factory template vtable address overflow")?) { return refuse("war factory vtable mismatch")? }
+        let sum: i32 = 0
+        for field in engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION { sum = sum.wrapping_add(rows.get(i, field) ?? 0) }
+        templates.counted.insert(rows.object(i).address, sum > 0)
+    }
+}

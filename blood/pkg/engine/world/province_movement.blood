@@ -1,0 +1,94 @@
+/// What the speed of units asks of a province.
+namespace engine.world
+
+/// Each value or why it could not be read.
+@derive(Eq)
+pub struct MovementProvince {
+    pub state: Result<u64, engine.memory.Refused>
+    pub controller: Result<u32, engine.memory.Refused>
+    pub controller_area: Result<u64, engine.memory.Refused>
+    pub strategic_region: Result<u64, engine.memory.Refused>
+    pub terrain_flags: Result<u8, engine.memory.Refused>
+}
+pub fn MovementProvince.land(province: MovementProvince) -> bool fails { engine.memory.Refused } { is_land(province.terrain_flags)? }
+priv fn is_land(flags: Result<u8, engine.memory.Refused>) -> bool fails { engine.memory.Refused } {
+    match flags {
+        .Ok(flags) => flags & game.values.native.province.LAND_FLAG != 0
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+
+/// What of a province stays the same for a campaign.
+@derive(Eq)
+pub struct StaticMovementProvince { pub pointer: u64, pub state: u64, pub strategic_region: u64, pub terrain_flags: Result<u8, engine.memory.Refused> }
+
+priv const MOVEMENT_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([
+    Province.TABLE.part()
+    Province.ID.part()
+    Province.DEFINITION.part()
+    Province.STATE.part()
+    Province.CONTROLLER.part()
+    Province.CONTROLLER_AREA.part()
+    Province.STRATEGIC_REGION.part()
+])
+priv const TERRAIN_FLAGS_SHAPE: engine.memory.Shape<ProvinceDefinition> = engine.memory.Shape.new([ProvinceDefinition.TERRAIN_FLAGS.part()])
+priv const CONTROLLER_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.CONTROLLER.part()])
+priv const CONTROLLER_AREA_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.CONTROLLER_AREA.part()])
+
+/// Calls `each` with every number of `ids` and its province, or why there is none.
+pub fn Province.movement_provinces(provinces: engine.memory.List, ids: [u32], each: (u32, Result<MovementProvince, engine.memory.Refused>) -> ()) needs { engine.memory.Game } {
+    Province.movement_provinces_with_pointers(provinces, ids) { id, _, province => each(id, province) }
+}
+/// The same, with the address of a province that was read whole.
+pub fn Province.movement_provinces_with_pointers(provinces: engine.memory.List, ids: [u32], each: (u32, Option<u64>, Result<MovementProvince, engine.memory.Refused>) -> ()) needs { engine.memory.Game } {
+    let own_table = exe.sites.at(Province.VTABLE_RVA)
+    let first: u64 = 0
+    while first < ids.len() {
+        let batch = ids[first..std.num.min(first + engine.memory.PAGE, ids.len())]
+        let entries = [engine.memory.read<u64>(provinces.element(id, 8) ?? 0) for id in batch]
+        let records = engine.memory.gather([entry ?? 0 for entry in entries], MOVEMENT_SHAPE)
+        let definitions = engine.memory.gather([records.get(i, Province.DEFINITION) ?? 0 for i in 0..batch.len()], TERRAIN_FLAGS_SHAPE)
+        for i in 0..batch.len() {
+            let is_listed = batch[i] < provinces.count
+            let province = try movement_province(records, definitions, i, batch[i], is_listed, entries[i].is_some(), own_table)
+            let pointer: Option<u64> = if province.is_ok() && records.is_whole(i) { .Some(records.object(i).address) } else { .None }
+            each(batch[i], pointer, province)
+        }
+        first += batch.len()
+    }
+}
+priv fn movement_province(records: engine.memory.Gathered<Province>, definitions: engine.memory.Gathered<ProvinceDefinition>, at: u64, id: u32, is_listed: bool, is_read: bool, own_table: Option<u64>) -> MovementProvince needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_listed { fail engine.memory.Refused { why: "movement province outside the province array" } }
+    if !is_read { fail engine.memory.Refused { why: "movement province entry unreadable" } }
+    let mismatch = "movement province identity mismatch"
+    let unreadable = "movement province field unreadable"
+    if records.object(at).address == 0 { return refused(mismatch)? }
+    let own = some(records.read(at, Province.TABLE), unreadable)?
+    if own_table != .Some(own) || records.read(at, Province.ID) != .Some(id) { return refused(mismatch)? }
+    MovementProvince {
+        state: try some(records.read(at, Province.STATE), unreadable)
+        controller: try some(records.read(at, Province.CONTROLLER), "movement province controller unreadable")
+        controller_area: try some(records.read(at, Province.CONTROLLER_AREA), unreadable)
+        strategic_region: try some(records.read(at, Province.STRATEGIC_REGION), unreadable)
+        terrain_flags: try terrain_flags(definitions, at, records.read(at, Province.DEFINITION))
+    }
+}
+priv fn terrain_flags(definitions: engine.memory.Gathered<ProvinceDefinition>, at: u64, definition: Option<u64>) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let definition = some(definition, "movement province field unreadable")?
+    let copied = definitions.get(at, ProvinceDefinition.TERRAIN_FLAGS)
+    let flags = if copied.is_some() || definition == 0 { copied } else { engine.memory.Object<ProvinceDefinition> { address: definition }.read(ProvinceDefinition.TERRAIN_FLAGS) }
+    some(flags, "movement province definition flags unreadable")?
+}
+
+/// Fills `out` with the controllers of the provinces at these addresses.
+pub fn Province.movement_province_controllers_only(pointers: [u64], mut out: [Result<u32, engine.memory.Refused>]) needs { engine.memory.Game } {
+    assert pointers.len() == out.len()
+    let records = engine.memory.gather(pointers.to_vec(), CONTROLLER_SHAPE)
+    for i in 0..pointers.len() { out[i] = try some(records.read(i, Province.CONTROLLER), "movement province controller unreadable") }
+}
+/// The same with the areas that their controllers hold.
+pub fn Province.movement_province_controller_areas(pointers: [u64], mut out: [Result<u64, engine.memory.Refused>]) needs { engine.memory.Game } {
+    assert pointers.len() == out.len()
+    let records = engine.memory.gather(pointers.to_vec(), CONTROLLER_AREA_SHAPE)
+    for i in 0..pointers.len() { out[i] = try some(records.read(i, Province.CONTROLLER_AREA), "movement province field unreadable") }
+}

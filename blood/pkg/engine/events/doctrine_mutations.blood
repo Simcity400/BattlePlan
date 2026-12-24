@@ -1,16 +1,34 @@
+/// Where the doctrines of a country change.
 namespace engine.events
 
 @derive(Copy)
 pub struct DoctrineMutations {}
 
-pub const DoctrineMutations.DOMAINS: u64 = 11
-pub const DoctrineMutations.EFFECTIVE_GAIN_STORES: [exe.Rva; 2] = [exe.Rva { at: 0x104c825 }, exe.Rva { at: 0x104c82c }]
-pub fn DoctrineMutations.sites() -> [DoctrineMutationsSite; 16] { sys.missing() }
-
-@derive(Copy, Eq)
+/// Which part of them. The marks of the parts are kept apart, in this order.
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum DoctrineMutationsDomain { Status, Folder, Track, Gains, Costs, Grants, Equipment, GrantExpiry, Bank, Progress, StatusFolders }
+pub const DoctrineMutations.DOMAINS: u64 = 11
 
 pub struct DoctrineMutationsSite { pub name: str, pub rva: exe.Rva, pub domain: DoctrineMutationsDomain }
+priv fn doctrine_change(name: str, at: u64, domain: DoctrineMutationsDomain) -> DoctrineMutationsSite { DoctrineMutationsSite { name: name.clone(), rva: exe.Rva { at }, domain } }
 
-pub fn DoctrineMutationsDomain.structure(domain: DoctrineMutationsDomain) -> bool { sys.missing() }
-pub fn DoctrineMutationsDomain.popularity(domain: DoctrineMutationsDomain) -> bool { sys.missing() }
+pub fn DoctrineMutations.sites() -> [DoctrineMutationsSite; 16] { [
+    doctrine_change("reset_status", 0x1468db0, .StatusFolders)
+    doctrine_change("select_grand", 0x104b3d0, .Folder)
+    doctrine_change("select_sub", 0x1518130, .Track)
+    doctrine_change("reset_track", 0x1517ee0, .Track)
+    doctrine_change("clear_track", 0x1517e90, .Track)
+    doctrine_change("add_mastery", 0x15178a0, .Progress)
+    doctrine_change("add_bank", 0x1517870, .Bank)
+    doctrine_change("refresh_sources", 0x104d770, .Gains)
+    doctrine_change("complete_sub", 0x104d160, .Folder)
+    doctrine_change("add_cost", 0x1465270, .Costs)
+    doctrine_change("consume_cost", 0x1469790, .Costs)
+    doctrine_change("add_grant", 0x14653c0, .Grants)
+    doctrine_change("daily_grants", 0x1467b70, .GrantExpiry)
+    doctrine_change("apply_reward", 0x1467e20, .Equipment)
+    doctrine_change("remove_reward", 0x14699e0, .Equipment)
+    doctrine_change("post_read", 0x1468a30, .Status)
+] }
+/// Where the game stores how much mastery a country gains, once for each of two ways through the function.
+pub const DoctrineMutations.EFFECTIVE_GAIN_STORES: [exe.Rva; 2] = [exe.Rva { at: 0x104c825 }, exe.Rva { at: 0x104c82c }]

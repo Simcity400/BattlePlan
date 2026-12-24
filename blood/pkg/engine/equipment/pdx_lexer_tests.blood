@@ -1,0 +1,102 @@
+namespace engine.equipment
+
+/// A lexer with the words "x" and "yz".
+priv fn lexer_made() -> Made {
+    let made = Made.with(0x2800, 0x200)
+    made.words(["x", "yz"])
+    made
+}
+priv fn words_of(made: Made) -> Result<Vec<u8>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try words_read() }
+}
+priv fn words_read() -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<PdxLexerRow> = [std.Default.default()]
+    let text = std.bytes.of_str("old")
+    let read = try PdxLexer.walk(mut rows, mut text)
+    if read is .Err(_) { assert rows.len() == 1 && text.len() == 3 }
+    read?
+    assert rows[1..] == [PdxLexerRow { token: 0, text_start: 3, text_len: 1 }, PdxLexerRow { token: 1, text_start: 4, text_len: 2 }]
+    text
+}
+
+test "all words are read in the order of their numbers" {
+    assert words_of(lexer_made()).ok() == .Some(std.bytes.of_str("oldxyz"))
+}
+
+/// Says from the read `busy` on that somebody is adding a word.
+layer engine.memory.Memory.Writing(move image: Made, busy: u64): engine.memory.Memory {
+    let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(address: u64, width: u64) -> Option<u64> {
+        if address == PdxLexer.WRITER_FLAG_RVA.at {
+            looks.set(looks.get() + 1)
+            assert looks.get() <= 4
+            return .Some(if looks.get() == busy { 1 } else { 0 })
+        }
+        let bytes: [u8; 8] = [0; 8]
+        if made_copy(image, address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { made_copy(image, address, mut to) }
+    fn rows(_objects: [u64], _parts: [engine.memory.Part], _stride: u64, mut _to: [u8]) -> u64 { 0 }
+}
+
+test "a word that is being added at any moment of the walk spoils it, and nobody tries again" {
+    for busy in 1..=4u64 {
+        provide { engine.memory.Memory.Writing(lexer_made(), busy), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try words_read(), "lexer writer active or unreadable") }
+    }
+    provide { engine.memory.Memory.Writing(lexer_made(), 5), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try words_read()).is_ok() }
+    let within = lexer_made()
+    within.half(PdxLexer.WRITER_FLAG_RVA.at, 1)
+    provide { engine.memory.Memory.Writing(move within, 5), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try words_read(), "lexer writer active during witness") }
+}
+
+test "a lexer that is not ready, whose numbers do not fit or that changes is refused" {
+    let unready = lexer_made()
+    unready.byte(PdxLexer.INITIALIZED_RVA.at, 0)
+    assert is_refused(words_of(unready), "lexer is not initialized")
+    for (member, value) in [(PdxLexer.DYNAMIC_COUNT_RVA, -1i32), (PdxLexer.MAX_TOKEN_ID_RVA, std.i32.MAX), (PdxLexer.TOKEN_CAPACITY_RVA, 1), (PdxLexer.TOKEN_ALLOCATION_RVA, 1)] {
+        let made = lexer_made()
+        made.number(member.at, value)
+        assert words_of(made).is_err()
+    }
+    let changed = lexer_made()
+    changed.byte(PdxLexer.INITIALIZED_RVA.at, 0)
+    provide { engine.memory.Memory.Moving(lexer_made(), changed), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try words_read(), "lexer is not initialized") }
+    provide { engine.memory.Memory.Holed(lexer_made(), 0x2800, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try words_read(), "lexer token string header unreadable") }
+}
+
+test "a word keeps every byte, and none is cut short" {
+    let made = Made.with(0x1000, 128)
+    made.put(0x1000, [120u8, 0, 255, 121])
+    made.word(0x1010, 4)
+    made.word(0x1018, 15)
+    made.long_text(0x1020, 0x1060, std.bytes.of_str("a_long_token_name"))
+    made.word(0x1038, 31)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let names = TokenNames { table: 0x1000, maximum: 1 }
+        let first = names.text(0)?
+        let output: [u8; 32] = [99; 32]
+        assert (try first.copy_to(mut output[..3])).is_err() && output[0] == 99
+        first.copy_to(mut output)?
+        assert output[..4] == [120u8, 0u8, 255u8, 121u8]
+        let second = names.text(1)?
+        assert second.len() == 17 && second.is_word(std.bytes.of_str("a_long_token_name"))? && !second.is_word(std.bytes.of_str("a_long_token_namf"))?
+        second.copy_to(mut output)?
+        assert output[..17] == std.bytes.of_str("a_long_token_name")
+        assert is_refused(try names.text(2), "lexer token exceeds native maximum")
+    }
+}
+
+priv fn first_word(made: Made) -> Result<TokenText, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try TokenNames { table: 0x1000, maximum: 0 }.text(0) }
+}
+test "a word with a wrong header or without an end is refused" {
+    let made = Made.with(0x1000, 32)
+    assert is_refused(first_word(made), "lexer token string header invalid")
+    made.word(0x1010, 3)
+    made.word(0x1018, 15)
+    made.put(0x1000, std.bytes.of_str("fail"))
+    assert is_refused(first_word(made), "lexer token terminator unreadable or invalid")
+    made.byte(0x1003, 0)
+    let .Ok(word) = first_word(made) else { assert false; return }
+    assert word.len() == 3
+}

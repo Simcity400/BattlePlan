@@ -1,6 +1,0 @@
-namespace engine.army
-
-@derive(Copy)
-pub struct ArmyStrategicAction {}
-
-pub fn ArmyStrategicAction.read_inputs(game_state: u64, owner_raw: u32, owner: u64, roster: () -> u32 fails E, current_state: () -> u64 fails E) -> game.values.strategic_action.StrategicRedeploymentInputs needs { engine.memory.Game } fails { game.values.strategic_action.StrategicActionFailure, E } { sys.missing() }

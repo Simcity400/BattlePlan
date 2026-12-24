@@ -1,30 +1,119 @@
+/// Where the resources of a state or a country change, its air bases, its claims, and the routes of its trade. The name
+/// comes from the first reader of these marks, the targets of raids.
 namespace engine.events
 
 @derive(Copy)
 pub struct RaidMutations {}
 
-pub fn RaidMutations.daily_capacities() -> AdvisorMutationsMutationSite { sys.missing() }
-pub fn RaidMutations.mutations() -> [(AdvisorMutationsMutationSite, RaidMutationsReceiver); 35] { sys.missing() }
+/// Places in the list: the first that is about a route, and the one that sets the route of a resource's origin again.
+pub const RaidMutations.FIRST_ROUTE_SITE: u64 = 29
 pub const RaidMutations.ORIGIN_ROUTE_SITE: u64 = 34
 
+/// What the arguments of the function are. `Every..`: any of them can have changed.
 @derive(Copy, Eq)
-pub enum RaidMutationsReceiver {
-    State
-    StatePool
-    OriginState
-    Origin
-    CountryResources
-    StrategicAir
-    CountryTag
-    EveryCountry
-    PoolCapacity
-    Province
-    Route
-    OriginRoute
-    RouteSender
-    EveryRoute
+pub enum RaidMutationsReceiver { State, StatePool, OriginState, Origin, CountryResources, StrategicAir, CountryTag, EveryCountry, PoolCapacity, Province, Route, OriginRoute, RouteSender, EveryRoute }
+
+pub fn RaidMutations.mutations() -> [(MutationSite, RaidMutationsReceiver); 35] { [
+    (change_at("refresh_resource_modifier_gates", 0xa2aff0), .State)
+    (change_at("add_building_dynamic_modifier", 0xa1c5a0), .State)
+    (change_at("remove_building_dynamic_modifier", 0xa28210), .State)
+    (change_at("add_resource", 0xa1bee0), .State)
+    (change_at("expire_timed_resource", 0xc20fd0), .StatePool)
+    (change_at("destroy_state", 0xa1b040), .State)
+    (change_at("add_core", 0xa1c3f0), .State)
+    (change_at("remove_core", 0xa28180), .State)
+    (change_at("construct_resource_origin", 0xd04290), .OriginState)
+    (change_at("destroy_resource_origin", 0xd04cf0), .Origin)
+    (change_at("add_building_resource_modifier", 0xd05640), .CountryResources)
+    (change_at("clear_country_resources", 0xd0a270), .CountryResources)
+    (change_at("construct_strategic_air", 0xca4660), .CountryTag)
+    (change_at("append_air_site", 0xca8330), .StrategicAir)
+    (change_at("append_missile_site", 0xca9110), .StrategicAir)
+    (change_at("refresh_air_base_access", 0xcc1a80), .StrategicAir)
+    (change_at("populate_air_sites", 0xcb7c00), .EveryCountry)
+    (change_at("repair_air_base_containers", 0xcb61a0), .EveryCountry)
+    (change_at("withdraw_air_site", 0xcbfb00), .StrategicAir)
+    (change_at("withdraw_missile_site", 0xcc0610), .StrategicAir)
+    (change_at("transfer_air_base", 0xcc11a0), .CountryTag)
+    (change_at("clear_air_sites", 0xcac4c0), .StrategicAir)
+    (change_at("clear_missile_sites", 0xcac720), .StrategicAir)
+    (change_at("destroy_strategic_air", 0xca57d0), .StrategicAir)
+    (change_at("set_country_pool_capacity", 0xcc0d40), .PoolCapacity)
+    (change_at("add_claim", 0xa1c2a0), .State)
+    (change_at("remove_claim", 0xa27fe0), .State)
+    (change_at("add_state_strategic_location", 0xa1c640), .State)
+    (change_at("add_province_strategic_location", 0xeeb010), .Province)
+    (change_at("update_trade_route", 0xd1c280), .Route)
+    (change_at("construct_trade_route", 0xd040d0), .RouteSender)
+    (change_at("construct_country_resources", 0xd03a70), .RouteSender)
+    (change_at("load_trade_route", 0xd17c20), .EveryRoute)
+    (change_at("update_supply_trade_route", 0xd1c7c0), .Route)
+    (change_at("refresh_origin_trade_route", 0xd093a0), .OriginRoute)
+] }
+/// Where the game works out each day anew how much room the air bases of a country have.
+pub fn RaidMutations.daily_capacities() -> MutationSite { change_at("daily_refresh_base_capacities", 0xca9400) }
+
+/// The memory does not say whose change it is, so every one of them can have changed.
+@derive(Copy, Eq)
+pub struct Unreadable {}
+
+/// Where the origin of a resource keeps whose it is.
+priv const ORIGIN_OWNER_AT: u64 = 0x18
+
+priv fn raid_value<T: engine.memory.Raw>(address: u64, offset: u64) -> T needs { engine.memory.Memory } fails { Unreadable } {
+    let .Some(value) = engine.memory.read<T>(address.wrapping_add(offset)) else { fail Unreadable {} }
+    value
+}
+/// The number of a country at an address. 0 is nobody.
+priv fn raid_country(address: u64, offset: u64) -> Option<u32> needs { engine.memory.Memory } fails { Unreadable } {
+    let country = raid_value<u32>(address, offset)?
+    if country == 0 { .None } else { .Some(country) }
+}
+priv fn raid_state_id(state: u64) -> Option<u32> needs { engine.memory.Memory } fails { Unreadable } {
+    let id = raid_value<u32>(state, engine.world.State.ID.offset)?
+    if id == 0 { fail Unreadable {} }
+    .Some(id)
 }
 
-pub fn RaidMutationsReceiver.handle(receiver: RaidMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn RaidMutationsReceiver.own(receiver: RaidMutationsReceiver) -> RaidMutationsReceiver { sys.missing() }
-pub fn RaidMutationsReceiver.renames(receiver: RaidMutationsReceiver) -> bool { sys.missing() }
+/// The state that a change is about, by the first and the third argument. Nothing when it is about none.
+pub fn RaidMutations.state(receiver: RaidMutationsReceiver, first: u64, third: u64) -> Option<u32> needs { engine.memory.Memory } fails { Unreadable } {
+    match receiver {
+        .State => raid_state_id(first)?
+        .StatePool => {
+            if first < engine.world.State.RESOURCE_POOL.offset { fail Unreadable {} }
+            raid_state_id(first - engine.world.State.RESOURCE_POOL.offset)?
+        }
+        .OriginState => if third == 0 { .None } else { raid_state_id(third)? }
+        .Origin => raid_state_behind(first, engine.parts.ResourceOrigin.STATE.offset)?
+        .Province => raid_state_behind(first, engine.world.Province.STATE.offset)?
+        _ => fail Unreadable {}
+    }
+}
+priv fn raid_state_behind(address: u64, offset: u64) -> Option<u32> needs { engine.memory.Memory } fails { Unreadable } {
+    let state = raid_value<u64>(address, offset)?
+    if state == 0 { .None } else { raid_state_id(state)? }
+}
+/// The country whose resources lie at an address.
+pub fn RaidMutations.country(resources: u64) -> Option<u32> needs { engine.memory.Memory } { (try raid_country(resources, engine.parts.CountryResources.OWNER.offset)).ok() ?? .None }
+/// The country that a change of air bases is about.
+pub fn RaidMutations.site_country(receiver: RaidMutationsReceiver, first: u64, second: u64, third: u64) -> Option<u32> needs { engine.memory.Memory } fails { Unreadable } {
+    match receiver {
+        .StrategicAir => raid_country(first, engine.world.StrategicAir.COUNTRY.offset)?
+        .CountryTag => raid_country(second, 0)?
+        .PoolCapacity => raid_country(third, 0)?
+        _ => fail Unreadable {}
+    }
+}
+/// The country whose route changes.
+pub fn RaidMutations.route_country(receiver: RaidMutationsReceiver, first: u64, second: u64) -> Option<u32> needs { engine.memory.Memory } fails { Unreadable } {
+    match receiver {
+        .Route => raid_country(first, engine.parts.ResourceMap.ROUTE_LINKS[0].offset)?
+        .OriginRoute => raid_country(first, ORIGIN_OWNER_AT)?
+        .RouteSender => raid_country(second, 0)?
+        _ => fail Unreadable {}
+    }
+}
+/// What kind of route leads from the origin of a resource.
+pub fn RaidMutations.origin_route_kind(origin: u64) -> Option<u8> needs { engine.memory.Memory } {
+    engine.memory.read<u8>(origin.wrapping_add(engine.parts.ResourceOrigin.DELIVERY_ROUTE.offset + engine.parts.ResourceMap.ROUTE_KIND.offset))
+}

@@ -1,0 +1,451 @@
+/// Made-up operands for the functions that need no recording: the questions of `pure.rs`.
+namespace parity_r7
+
+const ODD: [i64; 11] = [0, 1, -1, 100_000, -100_000, 99_999, 4_294_967_295, std.i64.MAX, std.i64.MIN, std.i64.MIN + 1, std.i64.MAX - 1]
+fn wide(seed: u64, which: u64) -> i64 {
+    let number = made(seed, which)
+    if number % 8 == 0 { return ODD[number / 8 % 11] }
+    let span: u64 = 1
+    for _ in 0..number % 12 + 1 { span *= 10 }
+    (number / 16 % (2 * span)).to_i64() - span.to_i64()
+}
+fn small(seed: u64, which: u64, span: u64, offset: i64) -> i64 { (made(seed, which) % span).to_i64() - offset }
+priv fn small32(seed: u64, which: u64, span: u64, offset: i64) -> i32 { small(seed, which, span, offset).to_i32() }
+
+fn tell_pure(options: Vec<str>) -> std.bytes.Bytes fails { Failed } {
+    let (first, count) = (whole(options[0])?.to_u64(), whole(options[1])?.to_u64())
+    let tell = Tell.new(options)
+    for seed in first..first + count {
+        let at = "seed $seed"
+        for name in ["dominance", "naval", "speed", "fight", "air", "flags", "relations", "mines", "modes", "colours", "playhead", "words", "censuses"] {
+            if !tell.wants(name) { continue }
+            let lines = Lines.new()
+            for round in 0..40u64 { one_round(mut lines, name, seed * 1000 + round) }
+            tell.topic(at, name, lines)
+        }
+    }
+    let Tell { out, .. } = move tell
+    move out
+}
+priv fn one_round(mut out: Lines, name: str, seed: u64) {
+    match name {
+        "dominance" => dominance(mut out, seed)
+        "naval" => naval(mut out, seed)
+        "speed" => speed(mut out, seed)
+        "fight" => fight(mut out, seed)
+        "air" => air(mut out, seed)
+        "flags" => flags(mut out, seed)
+        "relations" => made_relations(mut out, seed)
+        "mines" => made_mines(mut out, seed)
+        "modes" => modes(mut out, seed)
+        "colours" => colours(mut out, seed)
+        "playhead" => playhead(mut out, seed)
+        "censuses" => made_censuses(mut out, seed)
+        _ => file_words(mut out, seed)
+    }
+}
+
+priv fn fixed(seed: u64, file: str, name: str) -> i64 fails { record.Invalid } {
+    let number = made(seed, digest(std.bytes.of_str(name)) ^ digest(std.bytes.of_str(file)))
+    if number % 97 == 0 { fail record.Invalid { why: "$file.$name is not there" } }
+    (number % 300_000).to_i64() - 50_000
+}
+
+priv fn dominance(mut out: Lines, seed: u64) {
+    let read: Result<record.derive.naval.DominanceDefines, record.Invalid> = try record.derive.naval.DominanceDefines.read<record.Invalid>({ file, name => fixed(seed, file, name)? })
+    if read is .Err(refused) {
+        out.refused(refused)
+        return
+    }
+    let .Ok(defines) = read else { return }
+    let counts = record.derive.naval.BuildingCounts { naval_base: small32(seed, 20, 50, 10), air_base: small32(seed, 21, 50, 10), radar: small32(seed, 22, 50, 10) }
+    let all = record.derive.naval.dominance_sources(wide(seed, 31), wide(seed, 32), wide(seed, 33), wide(seed, 34), wide(seed, 35))
+    out.say("${record.derive.naval.ship_power([wide(seed, 10), wide(seed, 11), wide(seed, 12), wide(seed, 13), wide(seed, 14)], defines)} ${record.derive.naval.strike_effect(wide(seed, 30), small32(seed, 36, 12, 2), defines)} ${numbers(counts.modifiers(defines))} ${record.derive.naval.building_factor(counts.modifiers(defines))}")
+    out.say("${all.patrol} ${all.strike_multiplier} ${all.enemy_raiding} ${all.building_multiplier} ${all.target}")
+    out.say("${record.derive.naval.building_factor([wide(seed, 40), wide(seed, 41), wide(seed, 42)])}")
+}
+
+priv fn naval(mut out: Lines, seed: u64) {
+    let read: Result<record.derive.naval.MissionDefines, record.Invalid> = try record.derive.naval.MissionDefines.read<record.Invalid>({ file, name => fixed(seed, file, name)? })
+    if read is .Err(refused) {
+        out.refused(refused)
+        return
+    }
+    let .Ok(defines) = read else { return }
+    let place: Option<record.derive.naval.Location> = .None
+    if made(seed, 1) % 3 != 0 { place = .Some(record.derive.naval.Location { terrain: wide(seed, 2), weather: wide(seed, 3), weather_reduction: wide(seed, 4), local: wide(seed, 5) }) }
+    let staff = [wide(seed, 7 + at) for at in 0..made(seed, 6) % 4]
+    out.say("${record.derive.naval.combined(wide(seed, 11), place, wide(seed, 12), staff)}")
+    out.say("${record.derive.naval.headquarters_sum([wide(seed, 13), wide(seed, 14), wide(seed, 15), wide(seed, 16)])}")
+    out.say("${record.derive.naval.weather_reduction(wide(seed, 17))}")
+    let classes = [(small32(seed, 19 + at, 9, 2), small(seed, 29 + at, 400_000, 200_000)) for at in 0..made(seed, 18) % 5]
+    out.say("${record.derive.naval.terrain_mean(classes)}")
+    out.say("${record.derive.naval.fuel_fraction(wide(seed, 35), wide(seed, 36))}")
+    out.say("${record.derive.naval.underway_bonus(small32(seed, 37, 20, 2), small32(seed, 38, 20, 2), wide(seed, 39), wide(seed, 40))}")
+    out.say("${record.derive.naval.mission_range(record.derive.naval.RangeInputs { base: wide(seed, 41), additive: wide(seed, 42), factor: wide(seed, 43), fuel: wide(seed, 44), requested: wide(seed, 45), fuel_define: wide(seed, 46), underway: wide(seed, 47), distance_define: wide(seed, 48) })}")
+    let coordination = small(seed, 49, 200_000, 50_000)
+    out.say("${record.derive.naval.escort_capacity(coordination, defines)} ${record.derive.naval.escort_region_ratio(coordination, defines)} ${record.derive.naval.raid_region_ratio(coordination, defines)}")
+    let shares = [record.derive.naval.EscortShare { ships: small(seed, 51 + at, 20, 0).to_u32(), capacity: small(seed, 61 + at, 3_000_000, 100_000) } for at in 0..made(seed, 50) % 5]
+    let span = small32(seed, 70, 12, 1)
+    out.say(answer(try record.derive.naval.escort_efficiency(shares, small32(seed, 71, 500, 10), small(seed, 72, 200_000, 50_000), small(seed, 73, 400_000, 1000), span, defines)))
+    out.say(answer(try record.derive.naval.raiding_efficiency(made(seed, 74) % 5 != 0, span, small32(seed, 75, 60, 5), small(seed, 76, 400_000, 1000), small(seed, 77, 200_000, 50_000), small(seed, 78, 200_000, 50_000), defines)))
+    let registered = [record.derive.naval.Registration { kind: made(seed, 81 + at).to_u32() % 12, fleet: made(seed, 91 + at) % 4, convoys: small32(seed, 101 + at, 9, 2) } for at in 0..made(seed, 80) % 7]
+    let asked: Vec<u64> = []
+    let ledger = try record.derive.naval.escort_ledger(registered, { at =>
+        asked.push(at)
+        efficiency_of(seed, at)
+    })
+    out.say("${answer(ledger)} asked ${numbers(asked)}")
+    let raids = [wide(seed, 131 + at) for at in 0..made(seed, 130) % 5]
+    out.say("${record.derive.naval.raiding_ledger(raids)}")
+    let presence = record.derive.naval.presence(made(seed, 140) % 4 != 0, small32(seed, 141, 50, 5), small32(seed, 142, 50, 5))
+    out.say("$presence ${record.derive.naval.escort_shown(wide(seed, 143), presence)} ${bit(record.derive.naval.escort_alert(wide(seed, 144), presence, defines))}")
+}
+priv fn efficiency_of(seed: u64, at: u64) -> Result<i64, record.Invalid> { if made(seed, 110 + at) % 11 == 0 { .Err(record.Invalid { why: "no efficiency" }) } else { .Ok(small(seed, 120 + at, 200_000, 50_000)) } }
+
+priv fn near(seed: u64, which: u64) -> i64 { small(seed, which, 300_000, 150_000) }
+priv fn share_of(seed: u64) -> Result<i64, record.Invalid> { if made(seed, 31) % 5 == 0 { .Err(record.Invalid { why: "nobody counted them" }) } else { .Ok(small(seed, 32, 100_001, 0)) } }
+priv fn perhaps(asked: bool, value: i64) -> Option<i64> { if asked { .Some(value) } else { .None } }
+priv fn speed(mut out: Lines, seed: u64) {
+    out.say("${record.derive.movement.combat_base(perhaps(made(seed, 1) % 3 != 0, wide(seed, 2)), wide(seed, 3))}")
+    let modifiers = record.derive.movement.CommonModifiers {
+        combat_base: perhaps(made(seed, 4) % 4 == 0, near(seed, 5))
+        country_speed: near(seed, 6)
+        leader_speed: near(seed, 7)
+        armour_speed: [near(seed, 8), near(seed, 9)]
+        country_attack_speed: near(seed, 10)
+        state_speed: near(seed, 11)
+        state_attack_speed: near(seed, 12)
+        unit_speed: near(seed, 13)
+        noncore: near(seed, 14)
+        weather: [near(seed, 15), near(seed, 16), near(seed, 17), near(seed, 18)]
+    }
+    out.say("${record.derive.movement.common_modifier(modifiers, made(seed, 19) % 2 == 0, wide(seed, 20), wide(seed, 21), wide(seed, 22), wide(seed, 23))}")
+    let operands = record.derive.movement.SupplyOperands { grace_maximum: small(seed, 24, 600_000, 1000), grace_remaining: small(seed, 25, 600_000, 1000), ratio: small(seed, 26, 130_000, 10_000), days: small32(seed, 27, 40, 5), supply_days: small32(seed, 28, 40, 5), supply_grace: small32(seed, 29, 40, 5), penalty: near(seed, 30) }
+    let special: [i64; 2] = if made(seed, 33) % 3 == 0 { [0, 0] } else { [near(seed, 34), near(seed, 35)] }
+    out.say(answer(try record.derive.movement.supply_severity(operands, record.derive.movement.SupplyFactors { country: near(seed, 36), leader: near(seed, 37), special_forces: special }, { => share_of(seed) })))
+    out.say(answered(try record.derive.movement.fuel_factor(wide(seed, 38), wide(seed, 39), wide(seed, 40), wide(seed, 41))))
+    out.say(answered(try record.derive.movement.fuel_factor(small(seed, 42, 3_000_000, 0), small(seed, 43, 300_000, 0), small(seed, 44, 3_000_000, 0), small(seed, 45, 100_000, 0))))
+    let term: record.derive.movement.EdgeTerm = if made(seed, 46) % 3 == 0 { .Fixed(wide(seed, 47)) } else { .Scaled { speed: small(seed, 48, 3_000_000, 0), scale: near(seed, 49) } }
+    let terms = record.derive.movement.SpeedTerms { modifier: near(seed, 50), organisation: perhaps(made(seed, 51) % 2 == 0, near(seed, 52)), fuel: perhaps(made(seed, 53) % 2 == 0, near(seed, 54)), base_speed: perhaps(made(seed, 55) % 3 != 0, small(seed, 56, 900_000, 0)) }
+    out.say(answer(try record.derive.movement.edge_speed(term, terms, rules_of(seed))))
+}
+
+priv fn share(friendly: i64, enemy: i64) -> Result<i64, record.Invalid> { try record.derive.naval.Sides { friendly, enemy }.share() }
+priv fn control_by(friendly: i64, enemy: i64, minimum: i64, ratio: i64) -> Result<u8, record.Invalid> { try record.derive.naval.Sides { friendly, enemy }.control(minimum, ratio) }
+priv fn fight(mut out: Lines, seed: u64) {
+    out.say(numbers(record.derive.attack.river([wide(seed, 1), wide(seed, 2)], wide(seed, 3), wide(seed, 4))))
+    let fort: Option<[i64; 2]> = record.derive.attack.fort([wide(seed, 5), wide(seed, 6)], wide(seed, 7), small32(seed, 8, 13, 2), wide(seed, 9))
+    out.say(if fort is .Some(pair) { numbers(pair) } else { "-" })
+    out.say(numbers(record.derive.attack.weather([wide(seed, 10), wide(seed, 11)], wide(seed, 12))))
+    out.say("${record.derive.attack.night(wide(seed, 13), wide(seed, 14), wide(seed, 15), wide(seed, 16))}")
+    out.say("${record.derive.combat.attacker_progress(wide(seed, 17), wide(seed, 18))}")
+    out.say("${record.derive.combat.attacker_progress(small(seed, 19, 900_000, 0), small(seed, 20, 900_000, 0))}")
+    out.say(answer(try record.derive.visibility.intel_fraction(wide(seed, 21), wide(seed, 22))))
+    out.say(yes(try record.derive.visibility.active_war([(made(seed, 23) % 3).to_u8(), (made(seed, 24) % 3).to_u8()])))
+    out.say(answer(share(wide(seed, 25), wide(seed, 26))))
+    out.say(answer(control_by(wide(seed, 27), wide(seed, 28), wide(seed, 29), wide(seed, 30))))
+    out.say("${answer(share(small(seed, 31, 900_000, 0), small(seed, 32, 900_000, 0)))} ${answer(control_by(small(seed, 33, 900_000, 0), small(seed, 34, 900_000, 0), small(seed, 35, 900_000, 0), small(seed, 36, 900_000, 0) / 9))}")
+}
+
+priv fn visited(seed: u64, pass: i32) -> Result<bool, record.Invalid> {
+    let number = made(seed, pass.to_i64().to_u64()) % 9
+    if number == 0 { .Err(record.Invalid { why: "nobody saw $pass" }) } else { .Ok(number < 3) }
+}
+priv fn air(mut out: Lines, seed: u64) {
+    let hour = 60_759_371 + small32(seed, 1, 5000, 100)
+    out.say("${maybe(record.derive.air.last_pass(hour))} ${record.derive.air.cutoff(hour, small32(seed, 2, 2000, 10))}")
+    out.say(answered(try record.derive.air.visiting_pass(hour, hour - small32(seed, 3, 400, 20), { pass => visited(seed, pass) })))
+    out.say(yes(try record.derive.air.pass_visited(hour, made(seed, 4) % 2 == 0, made(seed, 5) % 2 == 0)))
+    let counts: [i32; 18] = [-1; 18]
+    for at in 0..5u64 { record.derive.air.count_mission(mut counts, small32(seed, 10 + at, 200, 1), made(seed, 20 + at).to_u32() & made(seed, 30 + at).to_u32()) }
+    out.say(numbers(counts))
+    let records: Vec<[i64; 89]> = []
+    for row in 0..12u64 {
+        let one: [i64; 89] = [0; 89]
+        for column in 0..89 { one[column] = wide(seed, 1000 + row * 89 + column) / 4 }
+        records.push(one)
+    }
+    let sums: Vec<i64> = []
+    for step in 0..13u64 { sums.push(record.derive.combat.channel_total(records, made(seed, 40) % 13, made(seed, 41) % 2 == 0, step * 7)) }
+    out.say(numbers(sums))
+    out.say("${record.derive.combat.window_sum(records[0])}")
+}
+
+priv fn flags(mut out: Lines, seed: u64) {
+    let all: [record.derive.engaged.Engaged; 5] = [.Yes, .No, .Unknown, .Ambiguous(.Scope), .Ambiguous(.Order)]
+    let (first, second) = (all[made(seed, 1) % 5], all[made(seed, 2) % 5])
+    out.say("${first.code()} ${second.code()} ${first.either(second).code()} ${maybe(record.derive.engaged.engaged_seen(first))}")
+    out.say("${record.derive.engaged.Ambiguity.Scope.reason()} | ${record.derive.engaged.Ambiguity.Order.reason()}")
+    let icons: [record.derive.engaged.KeptIcon; 5] = [.Frame(made(seed, 3).to_u32() % 900), .Fresh, .Unobserved, .Undecided, .Unindexed]
+    let kept = icons[made(seed, 4) % 5]
+    out.say("${kept.number()} ${kept.limitation(if seed % 2 == 0 { "land" } else { "sea" })}")
+    let last: Option<(i32, bool)> = if made(seed, 6) % 5 != 0 { .Some((500, made(seed, 7) % 2 == 0)) } else { .None }
+    let load: Option<i32> = if made(seed, 8) % 3 == 0 { .Some(500 + small32(seed, 9, 6, 3)) } else { .None }
+    out.say(match record.derive.engaged.continuity_of(last, 500 + small32(seed, 5, 6, 3), load, made(seed, 10) % 4 == 0) {
+        .Load => "load"
+        .Next => "next"
+        .Gap => "gap"
+    })
+    let tags = ["", "GER", "SOV", "D01"]
+    let groups = ["", "neutrality", "fascism"]
+    let selected: Option<str> = if made(seed, 11) % 3 != 0 { .Some(tags[made(seed, 12) % 4].clone()) } else { .None }
+    let group: Option<str> = if made(seed, 13) % 3 != 0 { .Some(groups[made(seed, 14) % 3].clone()) } else { .None }
+    out.say(std.text.join(record.derive.names.flag_keys(selected, tags[made(seed, 15) % 4], group), "|"))
+}
+
+priv fn raw_of(seed: u64, which: u64) -> u32 { 100 + (made(seed, which) % 14).to_u32() }
+priv fn pairs_of(seed: u64, count: u64, base: u64) -> Vec<(u32, u32)> { [(raw_of(seed, base + at), raw_of(seed, base + 20 + at)) for at in 0..made(seed, count) % 6] }
+priv fn slots_such(asked: u32 -> bool) -> str {
+    let held = [slot for slot in 0..12u32 if asked(slot)]
+    numbers(held)
+}
+priv fn seldom(seed: u64, which: u64) -> Option<u32> { if made(seed, which) % 4 != 0 { .Some((made(seed, which + 10) % 11).to_u32()) } else { .None } }
+priv fn targets_of(index: record.derive.wars.WarIndex, slot: u32) -> str fails { record.Invalid } { numbers(index.targets(slot)?) }
+priv fn made_relations(mut out: Lines, seed: u64) {
+    let linked = [(raw + 100, raw % 11) for raw in 0..14u32 if made(seed, raw.to_u64()) % 23 != 0]
+    let links = record.derive.Links.of(linked)
+    let factions = [(raw_of(seed, 31 + at), made(seed, 41 + at) % 3) for at in 0..made(seed, 30) % 7]
+    let (wars, subjects) = (pairs_of(seed, 50, 60), pairs_of(seed, 51, 100))
+    match (try record.derive.visibility.Relations.of(factions, wars, subjects, links)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => {
+            let rows = [(raw_of(seed, 141 + at), (made(seed, 151 + at) % 11).to_u32(), made(seed, 161 + at).to_u8()) for at in 0..made(seed, 140) % 9]
+            let read = try record.derive.visibility.AccessLinks.of(rows, links)
+            for a in 0..12u32 {
+                out.say("$a ${numbers(held.enemies(a))} ${slots_such({ b => held.shared(a, b) })}")
+                if read is .Ok(access) {
+                    out.say("${slots_such({ b => access.military(a, b) })} ${slots_such({ b => access.docking(a, b) })} ${slots_such({ b => held.known_port(access, a, b) })}")
+                    for at in 0..6u64 {
+                        let province = record.derive.visibility.ProvinceAccess { lake: made(seed, 200 + at) % 5 == 0, sea: made(seed, 210 + at) % 3 == 0, state_owner: seldom(seed, 220 + at), controller: seldom(seed, 240 + at) }
+                        out.say(bit(held.province_access(access, a, province)))
+                    }
+                }
+            }
+            if read is .Err(refused) { out.refused(refused) }
+        }
+    }
+    let known: Vec<(u32, u64)> = []
+    for one in factions { if links.slot(one.0) is .Some(slot) { known.push((slot, one.1)) } }
+    let bound = [(war.0 % 11, war.1 % 11) for war in wars]
+    let families = record.derive.visibility.Families.of(known, bound)
+    for a in 0..12u32 { out.say("${numbers(families.partners(a))} ${slots_such({ b => families.counter_shared(a, b) })}") }
+    let index = record.derive.wars.WarIndex.of(wars, links)
+    for slot in 0..12u32 { out.say(answer(try targets_of(index, slot))) }
+}
+
+priv fn made_mines(mut out: Lines, seed: u64) {
+    let linked = [(raw + 100, raw % 5) for raw in 0..6u32]
+    let links = record.derive.Links.of(linked)
+    let rows: Vec<record.tables.domains.naval.NavalRegionalMineRow> = []
+    for country in 0..6u32 {
+        let own = country.to_u64()
+        if made(seed, own) % 5 == 0 { continue }
+        let count = small(seed, 10 + own, 5, 0).to_u32()
+        if made(seed, 20 + own) % 7 != 0 { rows.push(record.tables.domains.naval.NavalRegionalMineRow { country: country + 100, kind: 0, area: count, amount: if made(seed, 30 + own) % 60 == 0 { 1 } else { 0 } }) }
+        for area in 0..count {
+            let number = made(seed, 100 + own * 10 + area.to_u64())
+            if number % 19 != 0 { rows.push(record.tables.domains.naval.NavalRegionalMineRow { country: country + 100, kind: 1, area, amount: small(number, 1, 1_000_000, 100) }) }
+        }
+    }
+    match (try record.derive.naval.MineLevels.of(move rows, links)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => for country in 99..107u32 {
+            let said: Vec<str> = []
+            for area in 0..6u32 { said.push(answer(try held.amount(links, country, area))) }
+            out.say(words(said))
+        }
+    }
+}
+
+priv fn one_if(so: bool) -> u8 { if so { 1 } else { 0 } }
+priv fn made_censuses(mut out: Lines, seed: u64) {
+    let flags = [0u64, 128, 64, 256, 192, 384]
+    let members: Vec<record.derive.engaged.CensusMember> = []
+    for at in 0..made(seed, 1) % 14 {
+        let number = made(seed, 2 + at)
+        members.push(record.derive.engaged.CensusMember { combat: number % 3, side: (number / 8 % 2).to_u8() + one_if(number / 16 % 40 == 0), ship: number / 1024 % 1000, member_source: one_if(number / 4096 % 5 == 0), group_index: if number / 32768 % 6 == 0 { std.u32.MAX } else { 4 }, live_convoy: one_if(number / 262_144 % 3 == 0), live_ship: one_if(number / 1_048_576 % 3 != 0), formation_flags: flags[number / 8_388_608 % 6] })
+    }
+    census_told(mut out, members)
+}
+
+priv fn style_of(seed: u64, which: u64) -> record.derive.Style {
+    let number = made(seed, which)
+    record.derive.Style { color: [number.to_u8(), (number >> 8).to_u8(), (number >> 16).to_u8(), (number >> 24).to_u8()], pulse: number % 3 == 0, fill: (number % 1000).to_f32() / 7.0 }
+}
+priv fn layer_of(seed: u64, which: u64) -> Option<record.derive.ModeLayer> {
+    if made(seed, which) % 4 == 0 { return .None }
+    let thickness: Option<f32> = if made(seed, which + 9) % 2 == 0 { .Some(1.5) } else { .None }
+    .Some(record.derive.ModeLayer { region_of: [(made(seed, which * 100 + at) % 4).to_u32() for at in 0..20u64], styles: [record.derive.StyleOf { key, style: style_of(seed, which + key.to_u64()) } for key in 1..4u32], thickness, gradient: .Some(which.to_u8()), channel: [0.25, which.to_f32()] })
+}
+fn hex32(number: u32) -> str {
+    let text = hex64(number.to_u64())
+    "${text[8..]}"
+}
+priv fn style_told(held: record.derive.Style) -> str { "${numbers(held.color)}/${bit(held.pulse)}/${hex32(std.f32.to_bits(held.fill))}" }
+priv fn bits_of(pair: [f32]) -> str {
+    let all = [std.f32.to_bits(one) for one in pair]
+    numbers(all)
+}
+priv fn layer_told(layer: Option<record.derive.ModeLayer>) -> str {
+    let .Some(held) = layer else { return "-" }
+    let styles = ["${one.key}=${style_told(one.style)}" for one in held.styles]
+    let thickness: Option<u32> = .None
+    if held.thickness is .Some(width) { thickness = .Some(std.f32.to_bits(width)) }
+    "[${numbers(held.region_of)}] ${words(styles)} ${maybe(thickness)} ${maybe(held.gradient)} ${bits_of(held.channel)}"
+}
+priv fn program_of(seed: u64, which: u64) -> record.derive.LayerProgram {
+    let targets: std.BTreeMap<record.derive.TargetId, record.derive.TargetOp> = std.BTreeMap.new()
+    for at in 0..made(seed, which) % 6 {
+        let number = made(seed, which * 50 + at)
+        let few = (number / 8 % 6).to_u32()
+        let id: record.derive.TargetId = if number % 3 == 0 { .Country(few) } else if number % 3 == 1 { .State(few) } else { .Portion { state: few, controller: (number / 64 % 3).to_u32() } }
+        let kind = number / 4096 % 4
+        let operation: record.derive.ColourOp = if kind < 2 { .Keep } else if kind == 2 { .Set(style_of(number, 1)) } else { .Clear }
+        targets.insert(id, record.derive.TargetOp { id, provinces: [few + step.to_u32() * 3 + (number / 100_000 % 2).to_u32() for step in 0..number / 512 % 5], operation })
+    }
+    let program = record.derive.LayerProgram {}
+    targets.for_each { _, target => program.targets.push(target.clone()) }
+    if made(seed, which + 1) % 5 == 0 { program.refusals.push("refusal $which") }
+    program.refused = made(seed, which + 2) % 9 == 0
+    program
+}
+priv fn closed_of(seed: u64, which: u64) -> record.derive.ClosedLayer {
+    let sort = made(seed, which + 3) % 3
+    let kind: record.derive.NativeLayer = if sort == 0 { .Country } else if sort == 1 { .States } else { .Diplomacy }
+    let number = made(seed, which) % 6
+    if number == 0 { return .Empty }
+    if number < 3 { return .Game { kind, layer: layer_of(seed, which + 5), warnings: ["warning $which"] } }
+    .Colour { program: program_of(seed, which + 7), settings: record.derive.ColourSettings { thickness: .Some(0.5), gradient: .None, channel: [0.1, 0.2], province_count: 12 } }
+}
+priv fn source_name(source: record.derive.Source) -> str {
+    match source {
+        .Strategic => "Strategic"
+        .Country => "Country"
+        .Mode => "Mode"
+        .Second => "Second"
+        .Empty => "Empty"
+    }
+}
+priv fn target_name(id: record.derive.TargetId) -> str {
+    match id {
+        .Country(number) => "c$number"
+        .State(number) => "s$number"
+        .Portion { state, controller } => "p$state/$controller"
+    }
+}
+priv fn modes(mut out: Lines, seed: u64) {
+    let held: Option<record.derive.ColourState> = .None
+    for step in 0..6u64 {
+        let now = seed * 7 + step
+        let forced: record.derive.RefreshDecision = if made(now, 3) % 7 == 0 { .Refused("no occurrence") } else { .Value(made(now, 4) % 2 == 0) }
+        let program = record.derive.ScriptedProjection { mode: if step == 4 { "mode 1" } else { "mode 0" }, hour: 60_000_000 + (made(now, 1) % 3).to_i32() * 8, update_daily: made(now, 2) % 2 == 0, forced, political: [0.5, 0.75], layers: [closed_of(now, 1000), closed_of(now, 2000)] }
+        let fill = if held is .Some(before) { program.apply(.Some(before)) } else { program.apply(.None) }
+        out.say("${source_name(fill.draw.channels[0])} ${source_name(fill.draw.channels[1])} ${std.text.join(fill.warnings, "|")}")
+        out.say("${layer_told(fill.draw.country)} | ${layer_told(fill.draw.layer)} | ${layer_told(fill.draw.second)}")
+        let mixed: Vec<str> = []
+        for pair in fill.draw.channel_constants() { mixed.push(if pair is .Some(two) { bits_of(two) } else { "-" }) }
+        out.say(words(mixed))
+        if fill.colour is .Some(colour) {
+            for layer in colour.layers {
+                out.say("${bit(layer.refused)} ${std.text.join(layer.refusals, "|")}")
+                for border in layer.borders { out.say("${target_name(border.id)} [${numbers(border.provinces)}] ${if border.style is .Some(style) { style_told(style) } else { "-" }}") }
+            }
+            held = .Some(colour.clone())
+        }
+    }
+}
+
+priv fn part_of(seed: u64, which: u64) -> f32 { small(seed, which, 2000, 700).to_f32() / 37.0 }
+priv fn colours(mut out: Lines, seed: u64) {
+    let counts = [10u64, 15, 25, 5, 12]
+    let value = part_of(seed, 2)
+    let list: Vec<f32> = []
+    for at in 0..counts[made(seed, 1) % 5] {
+        if at % 5 != 0 {
+            list.push(part_of(seed, 100 + at))
+            continue
+        }
+        value += (made(seed, 200 + at) % 4).to_f32() * 0.7
+        list.push(value)
+    }
+    for at in 0..8u64 {
+        let asked: f32 = if at == 7 { std.f32.NAN } else { part_of(seed, 2) + small(seed, 300 + at, 100, 20).to_f32() / 10.0 }
+        out.say(bits_of(record.derive.listed_colour(list, asked)))
+    }
+    let gradient: Option<u8> = if made(seed, 5) % 2 == 0 { .Some(made(seed, 6).to_u8()) } else { .None }
+    out.say("${record.derive.Attributes { control: made(seed, 3).to_u8(), contested: made(seed, 4).to_u8(), gradient }.packed()}")
+    let point = record.derive.world_from_pixel(made(seed, 7).to_u32() % 4000, part_of(seed, 8), part_of(seed, 9))
+    out.say("${std.f32.to_bits(point.0)} ${std.f32.to_bits(point.1)}")
+    let summary = record.derive.SnowSummary { provinces: made(seed, 10) % 3 * 1234, complete: made(seed, 11) % 2 == 0, with_snow: made(seed, 12) % 3 * 1234, shown_snow: made(seed, 13) % 3 * 1234, shown_mud: made(seed, 14) % 3 * 1234, missing_edges: made(seed, 15) % 3 * 1234 }
+    out.say(summary.line())
+    let letters: Vec<record.derive.Letter> = []
+    for at in 0..made(seed, 16) % 4 {
+        let corners: [[f32; 3]; 4] = [[0.0; 3]; 4]
+        for corner in 0..4u64 { for axis in 0..3u64 { corners[corner][axis] = part_of(seed, 400 + at * 20 + corner * 3 + axis) } }
+        letters.push(record.derive.Letter { corners, uv: [0.0, 0.25, 0.5, 1.0], page: at, color: [1.0; 4] })
+    }
+    let named: Option<record.derive.WorldName> = record.derive.WorldName.new("GER", "Gro\u{df} \"D\"\n", letters, 0.5)
+    let .Some(name) = named else {
+        out.say("no letter")
+        return
+    }
+    name.font_size = part_of(seed, 17)
+    name.spaces = 2
+    out.say("${name.summary()} ${bits_of(name.bounds)}")
+}
+
+priv fn playhead(mut out: Lines, seed: u64) {
+    let base: u64 = 1_000_000_000_000
+    let first: i32 = 60_000_000
+    let head = record.derive.Playhead.new(first, first + small32(seed, 1, 500, 0), 24.0, base)
+    let (now, jump): (u64, u64) = (base, 0)
+    for step in 0..40u64 {
+        let number = made(seed, 100 + step)
+        now += number % 700_000_001
+        let hour = first + small32(number, 1, 600, 50)
+        let speed = small(number, 2, 5000, 0).to_f64() / 13.0
+        match number / 8 % 9 {
+            0 => {
+                jump += 1
+                head.seek(hour, jump)
+            }
+            1 => head.place(hour, now)
+            2 | 3 => head.play(speed, now)
+            4 => head.pause(now)
+            5 => head.anchor(hour.to_f64() + 0.75, number % 3 == 0, speed, now)
+            6 => head.shown(jump, now)
+            7 => head.shown(jump + 1, now)
+            _ => out.say("${head.frame(now)}")
+        }
+        out.say("${head.hour(now)} ${hex64(std.f64.to_bits(head.position(now)))} ${bit(head.is_playing())} ${maybe(head.held())} ${maybe(head.held_hour())} ${hex64(std.f64.to_bits(head.speed()))}")
+    }
+    let drawn: Option<i32> = if made(seed, 2) % 3 != 0 { .Some(small32(seed, 3, 9, 0)) } else { .None }
+    out.say(bit(record.derive.whole_picture_drawn(made(seed, 4) % 2 == 0, drawn, 2, 5)))
+}
+
+const PIECES: [str; 40] = ["a", "Z", "9", " ", "  ", ".", "..", "/", "\\", ":", "<", ">", "|", "?", "*", "\"", "\t", "\n", "\u{0}", "\u{85}", "\u{7f}", "\u{a0}", "\u{3000}", "\u{e9}", "\u{df}", "\u{1f600}", "\u{4e2d}", "CON", "com1", "LPT\u{b9}", "nul.txt", "aux", "campaign", "GER", " (2)", " (1)", " (02)", ".battleplan", ".BATTLEPLAN", "\u{130}"]
+priv fn text_made(seed: u64, which: u64, most: u64) -> str {
+    let text = ""
+    for at in 0..made(seed, which) % most { text = "$text${PIECES[made(seed, which * 100 + at) % 40]}" }
+    text
+}
+priv fn shown(text: str) -> str { text_of(std.bytes.of_str(text)) }
+priv fn shown_stem(text: str) -> str { if record.settings.file_stem(text) is .Some(stem) { shown(stem) } else { "-" } }
+priv fn file_words(mut out: Lines, seed: u64) {
+    let long = text_made(seed, 1, 9).repeat(made(seed, 2) % 90 + 1)
+    out.say(shown_stem(text_made(seed, 3, 6)))
+    out.say(shown_stem(long))
+    out.say("${record.settings.name_units(long)} ${shown(record.settings.truncate(long, made(seed, 4) % 300))} ${record.settings.MAX_STEM}")
+    let wanted = text_made(seed, 5, 3)
+    out.say("${bit(record.settings.stem_is("$wanted${text_made(seed, 6, 3)}", wanted))} ${bit(record.settings.stem_is("$wanted (${made(seed, 7) % 4})", wanted))}")
+    let plain = text_made(seed, 8, 6).replace("\u{0}", "")
+    out.say(bit(record.settings.is_recording(plain)))
+    let other = text_made(seed, 9, 5).replace("\u{0}", "")
+    out.say(bit(record.settings.same_path(plain, other)))
+    let twisted = if made(seed, 10) % 2 == 0 { game.text.upper(plain) } else { plain.replace("/", "\\") }
+    out.say("${bit(record.settings.same_path(plain, twisted))} ${bit(record.settings.same_path("\\\\?\\$plain", plain))}")
+    out.say(bit(record.settings.same_path("\\\\?\\UNC\\$plain", "\\\\$plain")))
+    let name: Option<str> = if made(seed, 11) % 9 != 0 { .Some(plain) } else { .None }
+    out.say(shown(record.settings.folder_in("C:\\root", name)))
+}

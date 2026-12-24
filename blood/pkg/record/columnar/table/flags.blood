@@ -1,0 +1,86 @@
+/// One bit for each slot of a table. Slots behind the last word have none set.
+namespace record.columnar.table
+
+/// No slot. The format's slots are 32 bits wide, and the last one is never used.
+pub const NONE: u64 = std.u64.MAX
+
+@derive(Eq)
+pub struct Flags { words: Vec<u64> }
+
+pub fn Flags.none() -> Flags { Flags { words: [] } }
+
+@inline
+pub fn Flags.get(flags: Flags, slot: u64) -> bool {
+    let at = slot / 64
+    at < flags.words.len() && (flags.words[at] >> (slot % 64)) & 1 != 0
+}
+
+@inline
+pub fn Flags.set(mut flags: Flags, slot: u64) {
+    let at = slot / 64
+    if at >= flags.words.len() { flags.reach(at + 1) }
+    flags.words[at] |= 1u64 << (slot % 64)
+}
+
+@cold
+priv fn Flags.reach(mut flags: Flags, words: u64) {
+    if flags.words.cap() < words { flags.words = regrown(flags.words, words) }
+    while flags.words.len() < words { flags.words.push(0) }
+}
+
+@inline
+pub fn Flags.clear(mut flags: Flags, slot: u64) {
+    let at = slot / 64
+    if at < flags.words.len() { flags.words[at] &= ~(1u64 << (slot % 64)) }
+}
+
+pub fn Flags.put(mut flags: Flags, slot: u64, set: bool) { if set { flags.set(slot) } else { flags.clear(slot) } }
+
+pub fn Flags.count(flags: Flags) -> u64 {
+    let count: u64 = 0
+    for word in flags.words { count += word.popcount() }
+    count
+}
+
+/// The first slot from `from` on whose bit is set, or `NONE`.
+@inline
+pub fn Flags.next(flags: Flags, from: u64) -> u64 {
+    let at = from / 64
+    if at >= flags.words.len() { return NONE }
+    let rest = flags.words[at] >> (from % 64)
+    if rest != 0 { return from + rest.trailing_zeros() }
+    loop {
+        at += 1
+        if at >= flags.words.len() { return NONE }
+        if flags.words[at] != 0 { return at * 64 + flags.words[at].trailing_zeros() }
+    }
+}
+
+/// The first slot from `from` on whose bit is not set.
+pub fn Flags.next_clear(flags: Flags, from: u64) -> u64 {
+    let slot = from
+    loop {
+        let at = slot / 64
+        if at >= flags.words.len() { return slot }
+        let rest = ~flags.words[at] >> (slot % 64)
+        if rest != 0 { return slot + rest.trailing_zeros() }
+        slot = (at + 1) * 64
+    }
+}
+
+/// Lets go of the words behind the last bit that is set.
+fn Flags.fit(mut flags: Flags) {
+    let words = flags.words.len()
+    while words > 0 && flags.words[words - 1] == 0 { words -= 1 }
+    flags.words.truncate(words)
+    if flags.words.cap() > words + words / 16 + 512 { flags.words = regrown(flags.words, words) }
+}
+
+pub fn Flags.bytes(flags: Flags) -> u64 { flags.words.cap() * 8 }
+
+/// The same items with room for `wanted` and a little more, instead of twice as much.
+fn regrown<T: std.Copy>(items: Vec<T>, wanted: u64) -> Vec<T> {
+    let grown: Vec<T> = Vec.with_capacity(wanted + std.num.max(wanted / 16, 8))
+    grown.append_copy(items)
+    grown
+}

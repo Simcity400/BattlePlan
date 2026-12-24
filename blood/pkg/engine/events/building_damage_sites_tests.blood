@@ -1,0 +1,205 @@
+namespace engine.events
+
+priv const DAMAGED_GAME: u64 = 0x100
+priv const HIT_STATE: u64 = 0x1000
+priv const HIT_PROVINCE: u64 = 0x2000
+priv const HIT: u64 = 0x3000
+priv const HIT_KIND: u64 = 0x3800
+priv const HIT_STATES: u64 = 0x4000
+priv const HIT_INDICES: u64 = 0x4200
+priv const HIT_BUILDINGS: u64 = 0x4300
+priv const HITTER: u64 = 0x5000
+priv const HIT_WING: u64 = 0x6000
+priv const HIT_POOL: u64 = 0x7000
+priv const HIT_AIR: u64 = 0x8000
+priv const HIT_TYPE: u32 = 0xaabb_cc55
+priv const DAMAGE_HERE: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000 }
+
+priv fn put_health(mut made: engine.country.Made, total: i16, healthy: i16, partial: i64) {
+    for (at, value) in [(engine.world.Building.LEVEL.offset, total), (engine.world.Building.HEALTHY_LEVEL.offset, healthy)] {
+        made.put_8(HIT + at, (value.to_u16() & 0xff).to_u8())
+        made.put_8(HIT + at + 1, (value.to_u16() >> 8).to_u8())
+    }
+    made.put_i64(HIT + engine.world.Building.PARTIAL_HEALTH.offset, partial)
+}
+/// Where the buildings of the state, or of the province in it, begin.
+priv fn place_of(in_province: bool) -> u64 { if in_province { HIT_PROVINCE + engine.world.Province.BUILDING_STATUS.offset } else { HIT_STATE + engine.world.State.BUILDING_STATUS.offset } }
+
+/// A building of the sixth kind, which is the first in its place, and a wing of country 6001 that attacks it.
+priv fn damaged_world(in_province: bool) -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x9000)
+    let place = place_of(in_province)
+    for (at, table) in [
+        (HIT_STATE, engine.world.State.VTABLE_RVA)
+        (HIT_PROVINCE, engine.world.Province.VTABLE_RVA)
+        (HIT, engine.world.Building.VTABLE_RVA)
+        (place, engine.world.ProvinceBuildings.VTABLE_RVA)
+        (HIT_WING, engine.parts.AirWing.VTABLE_RVA)
+        (HIT_POOL, engine.parts.AirWingPool.VTABLE_RVA)
+        (HIT_AIR, engine.world.StrategicAir.VTABLE_RVA)
+    ] { made.put_64(at, DAMAGE_HERE.base + table.at) }
+    for (at, value) in [
+        (HIT_PROVINCE + engine.world.Province.STATE.offset, HIT_STATE)
+        (HIT + engine.world.Building.BUILDING_STATUS.offset, place)
+        (HIT + engine.world.Building.TEMPLATE.offset, HIT_KIND)
+        (HIT_STATES + 3 * 8, HIT_STATE)
+        (0x4100 + 4 * 8, HIT_PROVINCE)
+        (HIT_BUILDINGS, HIT)
+        (HITTER + SOURCE_WING_AT, HIT_WING)
+        (HIT_WING + engine.parts.AirWing.POOL.offset, HIT_POOL)
+        (HIT_POOL + engine.parts.AirWingPool.OWNER.offset, HIT_AIR)
+    ] { made.put_64(at, value) }
+    for (at, value) in [
+        (HIT_STATE + engine.world.State.ID.offset, 3u32)
+        (HIT_STATE + engine.world.State.CONTROLLER.offset, 5001)
+        (HIT_PROVINCE + engine.world.Province.ID.offset, 4)
+        (HIT_PROVINCE + engine.world.Province.CONTROLLER.offset, 5002)
+        (HIT + engine.world.Building.TYPE_ID.offset, HIT_TYPE)
+        (HIT_KIND + engine.parts.BuildingTemplate.TYPE_ID.offset, HIT_TYPE)
+        (HIT_KIND + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 5)
+        (place + engine.world.ProvinceBuildings.FLAGS.offset, if in_province { PROVINCE_SCOPE } else { STATE_SCOPE })
+        (place + engine.world.ProvinceBuildings.ID.offset, if in_province { 4 } else { 3 })
+        (place + engine.world.ProvinceBuildings.COUNTRY.offset, 9999)
+        (HITTER, AIR_SOURCE)
+        (HIT_WING + engine.parts.AirWing.ID.offset, 71)
+        (HIT_AIR + engine.world.StrategicAir.COUNTRY.offset, 6001)
+    ] { made.put_32(at, value) }
+    made.put_list(DAMAGED_GAME + engine.world.GameState.STATES.offset, HIT_STATES, 8)
+    made.put_list(DAMAGED_GAME + engine.world.GameState.PROVINCES.offset, 0x4100, 8)
+    made.put_list(place + engine.world.ProvinceBuildings.BUILDING_INDICES.offset, HIT_INDICES, 9)
+    made.put_list(place + engine.world.ProvinceBuildings.BUILDINGS.offset, HIT_BUILDINGS, 1)
+    put_health(mut made, 5, 2, 4_000_000)
+    made
+}
+
+priv fn before_damage(made: engine.country.Made, caller: exe.Rva) -> Result<BuildingDamageSitesSnapshot, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DAMAGE_HERE), engine.memory.Known.Nothing } { return try BuildingDamageSites.snapshot(DAMAGED_GAME, HIT, HITTER, DAMAGE_HERE.base + caller.at, 12_345) }
+}
+priv fn told(made: engine.country.Made, before: BuildingDamageSitesSnapshot) -> Result<BuildingDamageSitesSnapshot, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DAMAGE_HERE), engine.memory.Known.Nothing } { return try BuildingDamageSites.attribution(before) }
+}
+priv fn seen_damage(made: engine.country.Made, caller: exe.Rva) -> Result<BuildingDamageSitesSnapshot, engine.memory.Refused> {
+    match before_damage(made, caller) {
+        .Ok(before) => told(made, before)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn damage_done(made: engine.country.Made, before: BuildingDamageSitesSnapshot) -> Result<i64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DAMAGE_HERE), engine.memory.Known.Nothing } { return try BuildingDamageSites.applied_damage(before) }
+}
+priv const MISSION: exe.Rva = BuildingDamageSites.CALLERS[0].0
+priv fn attacker_in(made: engine.country.Made) -> Option<u32> { if seen_damage(made, MISSION) is .Ok(seen) { seen.attacker } else { .Some(std.u32.MAX) } }
+
+test "a building of a state or of a province keeps its kind, its health and who holds the place" {
+    for in_province in [false, true] {
+        let made = damaged_world(in_province)
+        let .Ok(seen) = seen_damage(made, MISSION) else { assert false; return }
+        assert (seen.building_type, seen.attacker, seen.victim, seen.state) == (HIT_TYPE, .Some(6001), if in_province { 5002 } else { 5001 }, 3)
+        assert seen.province == (if in_province { Option<u32>.Some(4) } else { Option<u32>.None })
+        assert (seen.health_raw, seen.game_hour, seen.native_cause) == (24_000_000, 12_345, 1)
+        assert seen.cause == .AirMission && !seen.attribution_failed
+        // Nobody holds the place: that is an answer, and the damage counts as before.
+        made.put_32(if in_province { HIT_PROVINCE + engine.world.Province.CONTROLLER.offset } else { HIT_STATE + engine.world.State.CONTROLLER.offset }, 0)
+        let .Ok(held) = seen_damage(made, MISSION) else { assert false; return }
+        assert held.victim == 0
+        put_health(mut made, 5, 2, 3_000_000)
+        assert damage_done(made, held) == .Ok(1_000_000)
+    }
+}
+
+test "the country of a wing is the one it flies for, else the one whose planes they are" {
+    let made = damaged_world(false)
+    let flies_for = HIT_WING + engine.parts.AirWing.COUNTRY_OVERRIDE.original
+    for (raw, country) in [(7i32, 7u32), (0, 6001), (-9, 6001)] { assert attacker_in(made.with_32(flies_for, raw.to_u32())) == .Some(country) }
+    let poolless = made.with_64(HIT_WING + engine.parts.AirWing.POOL.offset, 0)
+    assert attacker_in(poolless.with_32(flies_for, 7001)) == .Some(7001)
+    assert attacker_in(poolless) == .None
+}
+
+test "damage without a wing has no attacker, and its cause is told by the caller" {
+    let made = damaged_world(false)
+    assert attacker_in(made.with_64(HITTER + SOURCE_WING_AT, 0)) == .None
+    for kind in [0u32, 2, 3, 99] {
+        let other = made.with_32(HITTER, kind).with_64(HITTER + SOURCE_WING_AT, std.u64.MAX)
+        for (caller, cause) in BuildingDamageSites.CALLERS {
+            let .Ok(seen) = seen_damage(other, caller) else { assert false; return }
+            assert (seen.native_cause, seen.attacker) == (kind, .None) && seen.cause == cause
+        }
+        let .Ok(stray) = seen_damage(other, exe.Rva { at: 0x23456 }) else { assert false; return }
+        assert (stray.native_cause, stray.attacker) == (kind, .None) && stray.cause == .Unknown
+    }
+}
+
+test "what a building has lost is its health before less its health now" {
+    let made = damaged_world(false)
+    let .Ok(before) = seen_damage(made, MISSION) else { assert false; return }
+    for (healthy, partial, lost) in [(1i16, 1_000_000i64, 13_000_000i64), (0, 0, 24_000_000), (2, 4_000_000, 0), (3, 0, -6_000_000)] {
+        put_health(mut made, 5, healthy, partial)
+        assert damage_done(made, before) == .Ok(lost)
+    }
+    put_health(mut made, 6, 2, 0)
+    assert engine.country.why(damage_done(made, before)) == "building damage total level changed during call"
+    put_health(mut made, 5, 1, 0)
+    assert engine.country.why(damage_done(made.with_32(HIT + engine.world.Building.TYPE_ID.offset, HIT_TYPE + 1), before)) == "building damage identity changed during call"
+    // More health than a whole level has.
+    put_health(mut made, 1, 0, 10_000_000)
+    let .Ok(full) = seen_damage(made, MISSION) else { assert false; return }
+    put_health(mut made, 1, 0, 11_000_000)
+    assert damage_done(made, full) == .Ok(-1_000_000)
+    let .Ok(fuller) = seen_damage(made, MISSION) else { assert false; return }
+    assert fuller.health_raw == 11_000_000
+}
+
+test "a building that isn't where it says is refused by the first thing that is wrong" {
+    let made = damaged_world(false)
+    let place = place_of(false)
+    let ordinal = HIT_KIND + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset
+    for (broken, reason) in [
+        (made.with_64(HIT, 0), "building damage vtable mismatch")
+        (made.with_64(place, 0), "building damage status vtable mismatch")
+        (made.with_32(place + engine.world.ProvinceBuildings.FLAGS.offset, 0), "building damage status scope unsupported")
+        (made.with_64(HIT_STATE, 0), "building damage location vtable mismatch")
+        (made.with_32(HIT_STATE + engine.world.State.ID.offset, 0), "building damage location identity mismatch")
+        (made.with_32(HIT_KIND + engine.parts.BuildingTemplate.TYPE_ID.offset, 0), "building damage template type mismatch")
+        (made.with_64(HIT_BUILDINGS, 0), "building damage instance differs from status slot")
+        (made.with_32(ordinal, 99), "building damage template outside indices")
+        (made.with_32(place + engine.world.ProvinceBuildings.BUILDING_INDICES.offset + 12, 5), "building damage template outside indices")
+        (made.with_32(HIT_INDICES + 5 * 4, std.u32.MAX), "building damage index outside vector")
+        (damaged_world(true).with_64(HIT_STATES + 3 * 8, 0), "building damage province state identity mismatch")
+    ] { assert engine.country.why(seen_damage(broken, MISSION)) == reason }
+    for (total, healthy, partial) in [(1i16, 2i16, 0i64), (1, 0, -1), (-1, 0, 0)] {
+        let ill = made.clone()
+        put_health(mut ill, total, healthy, partial)
+        assert seen_damage(ill, MISSION).is_err()
+    }
+    for end in [HIT + engine.world.Building.PARTIAL_HEALTH.offset + 7, ordinal + 3, HITTER + 3] { assert seen_damage(made.until(end), MISSION).is_err() }
+    assert seen_damage(made.with_32(ordinal, 0), MISSION).is_ok()
+    let .Ok(stateless) = seen_damage(damaged_world(true).with_64(HIT_PROVINCE + engine.world.Province.STATE.offset, 0), MISSION) else { assert false; return }
+    assert stateless.state == 0
+}
+
+test "an attacker that can't be read is something else than none" {
+    let made = damaged_world(false)
+    for at in [HIT_WING, HIT_WING + engine.parts.AirWing.ID.offset, HIT_POOL, HIT_AIR] {
+        let .Ok(seen) = seen_damage(made.with_64(at, 0), MISSION) else { assert false; return }
+        assert seen.attacker == .None && seen.attribution_failed
+    }
+    for at in [HITTER, HITTER + SOURCE_WING_AT] {
+        let .Ok(seen) = seen_damage(made.with_64(at, 0), MISSION) else { assert false; return }
+        assert seen.attacker == .None && !seen.attribution_failed
+    }
+}
+
+test "who holds the place is asked after the damage" {
+    let made = damaged_world(false)
+    let .Ok(before) = before_damage(made, MISSION) else { assert false; return }
+    made.put_32(HIT_STATE + engine.world.State.CONTROLLER.offset, 7001)
+    put_health(mut made, 5, 1, 0)
+    assert damage_done(made, before) == .Ok(14_000_000)
+    let .Ok(after) = told(made, before) else { assert false; return }
+    assert after.victim == 7001
+    made.put_64(HIT_STATE, 0)
+    put_health(mut made, 5, 2, 4_000_000)
+    assert damage_done(made, before) == .Ok(0)
+    assert told(made, before).is_err()
+}

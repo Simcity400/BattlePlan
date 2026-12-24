@@ -1,0 +1,44 @@
+/// Nested values that begin with a number of flags, one for each part that follows. A part that holds nothing is left out.
+namespace record.rows
+
+/// The bit that says a part follows.
+pub fn flag(held: bool, bit: u64) -> u64 { if held { 1u64 << bit } else { 0 } }
+
+/// The bit for a part that is not zero.
+pub fn flag_of<T: Value>(x: T, bit: u64) -> u64 { flag(!Value.is_zero(x), bit) }
+
+/// Writes a part, unless it is zero.
+pub fn put_held<T: Value>(x: T, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if !Value.is_zero(x) { Value.put(x, mut out)? }
+}
+
+/// Reads a part if its flag is set. `why` refuses one that is zero all the same.
+pub fn take_held<T: Value>(flags: u64, bit: u64, bytes: [u8], mut at: u64, why: str) -> T from {} fails { record.Invalid } {
+    if (flags >> bit) & 1 == 0 { return Value.zero() }
+    let x: T = Value.take(bytes, mut at)?
+    if Value.is_zero(x) { fail record.Invalid { why: why.clone() } }
+    x
+}
+
+/// Writes a part that may be missing. Its flag says whether it is there, so it has no tag of its own.
+pub fn put_maybe<T: Value>(x: Option<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    if x is .Some(value) { Value.put(value, mut out)? }
+}
+
+pub fn take_maybe<T: Value>(flags: u64, bit: u64, bytes: [u8], mut at: u64) -> Option<T> from {} fails { record.Invalid } {
+    if (flags >> bit) & 1 == 0 { .None } else { .Some(Value.take(bytes, mut at)?) }
+}
+
+/// Two flags for a byte that is mostly 0 or 1: 0, 1, or 2 when the byte itself follows.
+pub fn two_flags(x: u8, bit: u64) -> u64 { std.num.min(x, 2).to_u64() << bit }
+
+pub fn put_two(x: u8, mut out: std.bytes.Bytes) { if x > 1 { out.push_byte(x) } }
+
+/// The byte that `two_flags` and `put_two` wrote. The caller has refused 3.
+pub fn take_two(flags: u64, bit: u64, bytes: [u8], mut at: u64, why: str) -> u8 fails { record.Invalid } {
+    let held = ((flags >> bit) & 3).to_u8()
+    if held < 2 { return held }
+    let x = record.codec.take_byte(bytes, mut at)?
+    if x < 2 { fail record.Invalid { why: why.clone() } }
+    x
+}

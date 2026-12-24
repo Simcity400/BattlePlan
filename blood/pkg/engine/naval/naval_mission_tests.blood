@@ -1,0 +1,429 @@
+/// Task forces with their missions: what a raid, an escort and a patrol see, and who leads them.
+namespace engine.naval
+
+priv const TASK: u64 = 0x1000
+priv const MISSION_AT: u64 = TASK + 0x360
+priv const STATS: u64 = 0x2000
+priv const SHORE: u64 = 0x2400
+priv const WATERS: u64 = 0x2600
+priv const FLEET_AT: u64 = 0x2800
+priv const RANGE_FLEET: u64 = 0x2a00
+priv const OFFICER: u64 = 0x2d00
+priv const COMMANDER_OF_OFFICER: u64 = 0x2e00
+priv const NOTHING: engine.memory.ModifierValue = engine.memory.ModifierValue { raw: 0, present: false }
+priv fn value(raw: i64) -> engine.memory.ModifierValue { engine.memory.ModifierValue { raw, present: true } }
+
+priv fn sailing() -> Made {
+    let made = Made.new()
+    made.object(TASK, 0x760, engine.ship.TaskForce.VTABLE_RVA)
+    made.u64(MISSION_AT, PROGRAM + engine.parts.NavalMission.VTABLE_RVA.at)
+    made.u64(MISSION_AT + 8, TASK)
+    made.u32(MISSION_AT + 0x10, 9)
+    made.u32(MISSION_AT + 0x40, 12)
+    made.u64(MISSION_AT + 0xf0, RANGE_FLEET)
+    made.u32(MISSION_AT + 0xf8, 1)
+    made.u32(MISSION_AT + 0xfc, 4)
+    made.u64(TASK + 0x138, STATS)
+    made.u64(TASK + 0x1f0, SHORE)
+    made.zeros(STATS, 0x200)
+    made.i64(STATS + 0x1f8, 20_000)
+    made.object(SHORE, 0x100, engine.world.Province.VTABLE_RVA)
+    made.u64(SHORE + engine.world.Province.STRATEGIC_REGION.offset, WATERS)
+    made.object(WATERS, 0x100, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u64(WATERS + 8, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.u32(WATERS + engine.world.StrategicRegion.ID.offset, 44)
+    made.object(RANGE_FLEET, 0x100, engine.ship.Fleet.VTABLE_RVA)
+    made.u64(RANGE_FLEET + 8, reference(2, 61))
+    made.modifiers(TASK + 0x668, 0x3000, [(game.values.modifier_keys.NAVAL_COORDINATION, 5_000), (game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR, -1_000), (0x200, 9)])
+    made.longs(TASK + 0x728, 0x2c00, [OFFICER, OFFICER + 0x80])
+    made.zeros(OFFICER, 0x100)
+    made.u64(OFFICER + 0x40, COMMANDER_OF_OFFICER)
+    made.zeros(COMMANDER_OF_OFFICER, 0x10)
+    made.u64(COMMANDER_OF_OFFICER + 8, reference(5, 73))
+    made
+}
+priv fn visit(kind: u32) -> engine.ship.TaskForceVisit {
+    engine.ship.TaskForceVisit { country: engine.memory.Country { pointer: 0, canonical_slot: 1, id: 1 }, task: TASK, id: 77, kind, fleet: FLEET_AT, fleet_handle: reference(1, 61), leader: reference(9, 4713) }
+}
+priv const ESCORT: u32 = game.values.native.naval_missions.ESCORT
+priv const RAIDING: u32 = game.values.native.naval_missions.RAIDING
+
+priv struct Sailed { operands: Result<NavalMissionInputsOperands, engine.memory.Refused>, officers: Vec<u64>, original: OriginalSelectors }
+priv fn sailed(made: Made) -> Sailed {
+    let officers: Vec<u64> = []
+    let original = OriginalSelectors {}
+    let operands = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { try NavalMissionInputs.read_task_force(visit(ESCORT), mut officers, mut original) }
+    Sailed { operands: move operands, officers: move officers, original: move original }
+}
+
+test "a task force has everything that its efficiency comes from" {
+    let found = sailed(sailing())
+    let expected = NavalMissionInputsOperands {
+        stat_block: STATS, location: SHORE, id: 77, kind: ESCORT, mission_owner: 9, area: 44, raiding_factor: 20_000, range_base: 0, fuel: [0, 0], underway: 0, replenishment: [0, 0], expeditionary_owner: 0
+        local: [value(5_000), NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, value(-1_000), NOTHING, NOTHING]
+        leader: reference(9, 4713), headquarters: 2, range_fleet: reference(2, 61), range: [1, 4], convoys: 12
+    }
+    assert found.operands? == expected && found.officers == [reference(5, 73), 0]
+    assert found.original.stats is .Some(.Ok(STATS)) && found.original.location is .Some(.Ok(SHORE)) && found.original.owner is .Some(.Ok(9))
+}
+test "in port nothing around the task force is asked for" {
+    let made = sailing()
+    made.u64(TASK + 0x1f0, 0)
+    made.i32(TASK + 0x670, -1)
+    let row = sailed(made).operands?
+    assert row.area == 0 && row.local == [NOTHING; 9]
+}
+test "a task force is refused by what is wrong with it" {
+    for (place, number, reason) in [
+        (SHORE, 1u64, "task-force location is not a province"), (MISSION_AT + 8, 7, "naval mission identity mismatch"), (TASK + 0x138, 0, "task-force stat block null")
+        (RANGE_FLEET, 1, "mission range fleet vtable mismatch"), (0x2c00, 0, "task-force headquarters entry unreadable or null")
+    ] {
+        let made = sailing()
+        made.u64(place, number)
+        assert why(sailed(made).operands) == reason
+    }
+    let made = sailing()
+    made.i32(TASK + 0x670, -1)
+    assert why(sailed(made).operands) == "modifier accumulator header unreadable or invalid"
+}
+test "what other tables need of a task force is kept up to the part that is missing" {
+    let made = sailing()
+    made.forget(TASK + 0x1f0, 8)
+    let found = sailed(made)
+    assert why(found.operands) == "task force operands unreadable"
+    assert found.original.stats is .Some(.Ok(STATS)) && found.original.location is .Some(.Err(_)) && found.original.owner.is_none()
+}
+
+priv fn grid(made: Made, kind: u32) -> Option<RaidingGrid> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let resolver = engine.equipment.ScopedResolver.new()
+        NavalMissionInputs.read_raiding_grid(visit(kind), mut resolver)
+    }
+}
+test "only a raider in its regions sees anything" {
+    let made = sailing()
+    assert grid(made, ESCORT).is_none() && grid(Made.new(), ESCORT).is_none()
+    assert grid(made, RAIDING) == .Some(RaidingGrid {})
+    made.u8(MISSION_AT + 0x30, 7)
+    made.i64(MISSION_AT + 0x80, -50_001)
+    made.u64(MISSION_AT + 0xe8, WATERS)
+    made.references([])
+    let expected = RaidingGrid { active: 7, area: .Some(44), spotting: .Some(-50_001), targets: .Some([.Some(false), .Some(false)]) }
+    assert grid(made, RAIDING) == .Some(expected.clone())
+    made.forget(MISSION_AT + 0x80, 1)
+    expected.spotting = .None
+    assert grid(made, RAIDING) == .Some(move expected)
+}
+test "a raider's target is the trade before the troops, and nothing when trade cannot be told" {
+    let made = sailing()
+    made.u8(MISSION_AT + 0x30, 1)
+    let trade = reference(1, 40)
+    let troops = reference(2, 41)
+    made.u64(MISSION_AT + 0x90, trade)
+    made.u64(MISSION_AT + 0x98, troops)
+    made.zeros(0x3800, 0x40)
+    made.u32(0x3800 + 0x18, 3)
+    made.i32(0x3800 + 0x28, -4)
+    made.zeros(0x3900, 0xa0)
+    made.u32(0x3900 + 0x58, 2)
+    made.u8(0x3900 + 0x5c, 7)
+    made.u32(0x3900 + 0x90, 9)
+    made.references([(trade, 0x3800), (troops, 0x3900)])
+    let .Some(found) = grid(made, RAIDING) else { assert false; return }
+    assert found.targets == .Some([.Some(true), .Some(true)]) && found.target == TargetOperands { country: .Some(3), convoys: .Some(-4) }
+    made.references([(troops, 0x3900)])
+    made.forget(0x3900 + 0x90, 4)
+    let .Some(found) = grid(made, RAIDING) else { assert false; return }
+    assert found.targets == .Some([.Some(false), .Some(true)]) && found.target == TargetOperands { country: .Some(2), invasion: .Some(7) }
+    made.forget(PROGRAM + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + 40 * 8, 8)
+    let .Some(found) = grid(made, RAIDING) else { assert false; return }
+    assert found.targets == .Some([.None, .Some(true)]) && found.target == TargetOperands {}
+}
+test "a raider's own speed and terrain class can be missing alone" {
+    let made = Made.new()
+    made.i32(STATS + 8, -1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        assert NavalMissionInputsConvoyTargets.read_source_speed(.Some(STATS)) == SourceSpeed { terrain_class: .Some(-1) }
+        assert NavalMissionInputsConvoyTargets.read_source_speed(.None) == SourceSpeed {} && NavalMissionInputsConvoyTargets.read_source_speed(.Some(0)) == SourceSpeed {}
+    }
+}
+
+/// Country 2 has convoy ships of these amounts, of one design each.
+priv fn convoy_design(amounts: [i64], lost: u64) -> ConvoyDesign fails { engine.memory.Refused } {
+    let made = Made.new()
+    made.countries(3)
+    let pool = made_country(2) + engine.country.Country.CONVOY_STATE.offset
+    made.object(pool, 0x90, engine.parts.Convoys.VTABLE_RVA)
+    made.u32(pool + 8, 2)
+    made.u64(pool + 0x10, PROGRAM + engine.equipment.EquipmentVariantPool.VTABLE_RVA.at)
+    made.header(pool + 0x10 + engine.equipment.EquipmentVariantPool.ITEMS.offset, 0x8000, amounts.len().to_u32())
+    for i in 0..amounts.len() {
+        let design = 0x9000 + i * 0x400
+        made.u64(0x8000 + i * 16, design)
+        made.i64(0x8008 + i * 16, amounts[i])
+        made.object(design, 0x300, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+        made.u64(design + 8, reference(7 + i, game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()))
+        for (offset, number) in [(0x198u64, 11i64), (0x1a0, -12), (0x1a8, 13), (0x208, 14)] { made.i64(design + offset, number) }
+    }
+    if lost > 0 { made.forget(lost, 1) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let designs = ConvoyDesigns.new()
+        let countries = engine.country.CountryReader.new(MADE_GAME)?
+        let first = designs.read(countries, 2)
+        assert designs.read(countries, 2) == first
+        first
+    }
+}
+test "a country's convoy ship is the first design that it has any of, even less than none" {
+    let expected = ConvoyDesign { variant: .Some(reference(8, game.values.native.equipment_variant.REFERENCE_TYPE.to_u64())), surface_detection: .Some(11), sub_detection: .Some(-12), visibility: .Some(13), maximum_speed: .Some(14) }
+    assert convoy_design([0, -1, 20], 0)? == expected
+    // What lies behind it is not asked for.
+    assert convoy_design([0, -1, 20], 0x8020)? == expected
+    assert convoy_design([], 0)? == ConvoyDesign { variant: .Some(0) } && convoy_design([0, 0], 0)? == ConvoyDesign { variant: .Some(0) }
+    assert convoy_design([1], 0x9008)? == ConvoyDesign {}
+}
+
+test "a navy's ledgers are read across batches, and only where there are missions" {
+    let made = Made.new()
+    made.header(0x100 + engine.ship.StrategicNavy.REGION_MISSIONS.offset, 0x1000, 130)
+    made.zeros(0x1000, 130 * 0x18)
+    for area in [3u64, 129] { made.header(0x1000 + area * 0x18, 0x4000, 1) }
+    made.longs(0x1000 + 7 * 0x18, 0x5000, [0x5360, 0x4360, 0x5360])
+    let areas: Vec<u32> = []
+    let missions: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        NavalMissionInputs.ledger_regions(0x100) { area, list =>
+            areas.push(area)
+            if area == 7 { NavalMissionInputs.ledger(list, mut missions)? }
+        }?
+    }
+    assert areas == [3u32, 7, 129] && missions == [0x5360u64, 0x4360, 0x5360]
+    made.forget(0x1000 + 130 * 0x18 - 1, 1)
+    made.u64(0x5008, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        assert why(try NavalMissionInputs.ledger_regions(0x100) { _, _ => {} }) == "navy ledger region headers unreadable"
+        assert why(try NavalMissionInputs.ledger(engine.memory.List { data: 0x5000, count: 3 }, mut missions)) == "navy ledger mission unreadable or null"
+    }
+}
+test "a navy's hubs keep their order" {
+    let made = Made.new()
+    let hubs = [(i % 7).to_u32() for i in 0u64..300]
+    made.numbers(0x100 + engine.parts.NavalMissionInputs.HUBS.offset, 0x1000, hubs)
+    let found: Vec<u32> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalMissionInputs.navy_hubs_buffer(0x100, mut found)? }
+    assert found == hubs
+    made.forget(0x1000 + 1199, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        assert why(try NavalMissionInputs.navy_hubs_buffer(0x100, mut found)) == "navy supply hub unreadable" && why(try NavalMissionInputs.navy_hubs_buffer(0x900, mut found)) == "navy supply hubs invalid"
+    }
+}
+
+priv const PERSON: u64 = 0x100
+priv const LEADER: u64 = 0x4000
+priv fn known(handle: u64) -> Option<u64> { match handle >> 32 { 5 => .Some(PERSON), 6 => .Some(LEADER), _ => .None } }
+test "an attached officer counts only as an admiral, with four sources" {
+    let made = Made.new()
+    made.object(PERSON, 0xd8, engine.equipment.Character.VTABLE_RVA)
+    made.u64(PERSON + 0xc8, reference(6, 4713))
+    made.zeros(LEADER, 0x1000)
+    made.i32(LEADER + 0xe7c, 2)
+    let sources = [0xf70u64, 0xf80, 0xfa0, 0xf90]
+    for i in 0u64..4 {
+        made.u64(LEADER + sources[i], 0x2000 + i * 0x200)
+        made.modifiers(0x2000 + i * 0x200 + 0xe0, 0x2100 + i * 0x200, [(game.values.modifier_keys.NAVAL_COORDINATION, i.to_i64() + 1)])
+    }
+    let found = [[NOTHING; 9]; 4]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        NavalMissionInputs.headquarters_modifiers(reference(5, 73), { handle => known(handle) }, mut found)?
+        assert [own[0].raw for own in found] == [1i64, 2, 3, 4]
+        let .Some(admiral) = NavalMissionInputs.headquarters_sources(reference(5, 73), { handle => known(handle) })? else { assert false; return }
+        assert admiral.0 == LEADER && NavalMissionInputs.headquarters_sources(reference(8, 73), { handle => known(handle) })?.is_none()
+    }
+    made.i32(LEADER + 0xe7c, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert NavalMissionInputs.headquarters_sources(reference(5, 73), { handle => known(handle) })?.is_none() }
+}
+test "a fleet's leader has to be an admiral" {
+    let made = Made.new()
+    made.object(0x100, 0x430, engine.parts.NavyLeader.VTABLE_RVA)
+    made.modifiers(0x100 + 0x418, 0x800, [(game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR, 2_500)])
+    let found = [NOTHING; 9]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        NavalMissionInputs.leader_modifiers(1, { handle => if handle == 1 { .Some(0x100u64) } else { .None } }, mut found)?
+        assert found[6] == value(2_500)
+        NavalMissionInputs.leader_modifiers(2, { _ => .None }, mut found)?
+        assert found[6] == value(2_500)
+        assert why(try NavalMissionInputs.leader_modifiers(1, { _ => .Some(0x108u64) }, mut found)) == "fleet leader is not a navy leader"
+    }
+}
+
+@overflow(wrap)
+priv fn home(slot: u32) -> u64 {
+    let first = ((slot >> 16) ^ slot) * 0x045d_9f3b
+    let second = ((first >> 16) ^ first) * 0x045d_9f3b
+    (((second >> 16) ^ second) & 7).to_u64()
+}
+/// A navy's table with eight places: where a region stands, its number, its distance and its ring.
+@derive(Copy)
+priv struct Ring { at: u64, slot: u32, distance: u8, data: u64, capacity: i32, head: i32, tail: i32 }
+priv fn rings(entries: [Ring]) -> Made {
+    let made = Made.new()
+    let map = 0x100 + engine.parts.NavalMissionInputs.PRESENCE_ENTRIES.offset
+    made.u64(map, 0x1000)
+    made.u32(map + 8, entries.len().to_u32())
+    made.u32(map + 12, 7)
+    made.u8(map + 16, 5)
+    made.zeros(0x1000, 14 * 0x28)
+    for ring in entries {
+        let entry = 0x1000 + ring.at * 0x28
+        made.u8(entry + 4, ring.distance)
+        made.u32(entry + 8, ring.slot)
+        made.u64(entry + 0x10, ring.data)
+        made.i32(entry + 0x18, ring.capacity)
+        made.i32(entry + 0x1c, ring.head)
+        made.i32(entry + 0x20, ring.tail)
+    }
+    made
+}
+priv fn presence(made: Made, slot: u32) -> Result<Option<NavalMissionInputsPresence>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        try {
+            let map = PresenceMap.read(0x100)?
+            let batch: [Option<NavalMissionInputsPresence>; 1] = [.None]
+            let single = map.presence(slot)?
+            map.presences_batch([slot], mut batch)?
+            assert batch[0] == single
+            single
+        }
+    }
+}
+test "how long ships were in a region follows the game's own steps through its table" {
+    let first: u32 = 11
+    let second: u32 = 12
+    while home(second) != home(first) { second += 1 }
+    let at = home(first)
+    let made = rings([Ring { at, slot: first, distance: 1, data: 0x3000, capacity: 4, head: 1, tail: 0 }, Ring { at: at + 1, slot: second, distance: 2, data: 0x4000, capacity: 1_000, head: 998, tail: 2 }])
+    for (i, number) in [(0u64, 7i32), (1, 2), (2, -1), (3, 0)] { made.i32(0x3000 + i * 4, number) }
+    for (i, number) in [(998u64, 5i32), (999, 0), (0, -3), (1, 1)] { made.i32(0x4000 + i * 4, number) }
+    assert presence(made, first)? == .Some(NavalMissionInputsPresence { positive: 1, total: 2 }) && presence(made, second)? == .Some(NavalMissionInputsPresence { positive: 2, total: 3 })
+    let absent: u32 = 1
+    while home(absent) != (at + 4) % 8 { absent += 1 }
+    assert presence(made, absent)?.is_none()
+    made.forget(0x4000 + 999 * 4, 4)
+    assert why(presence(made, second)) == "presence ring unreadable"
+}
+test "only thirty days count, and a ring without a true end goes round" {
+    let at = home(11)
+    let made = rings([Ring { at, slot: 11, distance: 1, data: 0x3000, capacity: 1_000, head: 0, tail: 999 }])
+    for i in 0u64..999 { made.i32(0x3000 + i * 4, 1) }
+    assert presence(made, 11)? == .Some(NavalMissionInputsPresence { positive: 720, total: 720 })
+    let short = rings([Ring { at, slot: 11, distance: 1, data: 0x3000, capacity: 4, head: 1, tail: -1 }])
+    for (i, number) in [(0u64, 7i32), (1, 2), (2, -1), (3, 0)] { short.i32(0x3000 + i * 4, number) }
+    assert presence(short, 11)? == .Some(NavalMissionInputsPresence { positive: 360, total: 540 })
+    let empty = rings([Ring { at, slot: 11, distance: 1, data: 0, capacity: 0, head: 3, tail: 3 }])
+    assert presence(empty, 11)? == .Some(NavalMissionInputsPresence {})
+}
+
+test "the weather of a region that is not there adds nothing" {
+    let made = Made.new()
+    made.u64(MADE_GAME + engine.world.GameState.WEATHER_MANAGER.offset, 0x800)
+    made.object(0x800, 0x400, engine.world.WeatherManager.VTABLE_RVA)
+    made.header(0x800 + engine.world.WeatherManager.REGIONS.offset, 0x1000, 2)
+    made.zeros(0x1000, 0x160)
+    made.object(0x1160, 0x160, engine.world.WeatherManagerRegionWeather.VTABLE_RVA)
+    made.u32(0x1168, 1)
+    made.modifiers(0x1160 + 0x58, 0x1800, [(game.values.modifier_keys.NAVAL_COORDINATION, -20_000)])
+    let found = [NOTHING; 9]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let weather = engine.world.WeatherManagerReader.new(MADE_GAME)?
+        NavalMissionInputs.region_weather(weather, 1, mut found)?
+        assert found[0] == value(-20_000) && found[1] == NOTHING
+        NavalMissionInputs.region_weather(weather, 2, mut found)?
+        assert found == [NOTHING; 9]
+    }
+}
+
+/// A patrol with this target, which has spotted some of it.
+priv fn patrolling(target: u64) -> Made {
+    let made = sailing()
+    made.u64(MISSION_AT + 0x88, target)
+    made.i64(MISSION_AT + 0x80, -123)
+    made.i64(MISSION_AT + 0x78, 456)
+    made.i64(STATS + 0x138, 777)
+    made.i64(STATS + 0x160, -88)
+    made.references([(reference(99, 61), 0x800)])
+    made
+}
+priv fn patrol(made: Made, convoys: bool) -> NavalPatrolInputsOperands {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let resolver = engine.equipment.ScopedResolver.new()
+        NavalPatrolInputs.read_member_observed_stats(visit(2), .None, .None, convoys, mut resolver)
+    }
+}
+test "a patrol without a target has no progress, unless convoys are hunted" {
+    let sight = NavalPatrolInputsOperands { target: .Some(0), target_live: .Some(0), surface_detection: .Some(777), carrier_detection: .Some(-88), submarine_detection: .Some(0), carrier_submarine_detection: .Some(0) }
+    assert patrol(patrolling(0), false) == sight
+    let hunting = patrol(patrolling(0), true)
+    assert hunting.progress == .Some(-123) && hunting.chance == .Some(456) && hunting.radar_cache == .Some(0) && hunting.air_cache == .Some(0) && hunting.surface_visibility == .Some(0) && hunting.submarine_visibility == .Some(0) && hunting.formation_class == .Some(0)
+}
+test "a patrol's target is there, gone, or cannot be told" {
+    let made = patrolling(reference(99, 61))
+    let row = patrol(made, false)
+    assert row.target_live == .Some(1) && row.progress == .Some(-123) && row.chance == .Some(456)
+    assert patrol(patrolling(reference(98, 61)), false).target_live == .Some(0)
+    made.forget(MISSION_AT + 0x80, 8)
+    made.forget(PROGRAM + engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + 61 * 8, 8)
+    let row = patrol(made, false)
+    assert row.target == .Some(reference(99, 61)) && row.target_live.is_none() && row.progress.is_none() && row.chance == .Some(456) && row.carrier_detection == .Some(-88)
+}
+test "what somebody has read before is not read again" {
+    let made = Made.new()
+    made.i64(STATS + 0x138, 5)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let resolver = engine.equipment.ScopedResolver.new()
+        let row = NavalPatrolInputs.read_member_observed_stats(visit(2), .Some(.Err(engine.memory.Refused { why: "gone" })), .Some(.Ok(STATS)), false, mut resolver)
+        assert row == NavalPatrolInputsOperands { surface_detection: .Some(5) }
+        let blind = NavalPatrolInputs.read_member_observed_stats(visit(2), .None, .Some(.Err(engine.memory.Refused { why: "gone" })), true, mut resolver)
+        assert blind == NavalPatrolInputsOperands {}
+    }
+}
+test "where a patrol is, and who is with it" {
+    let made = sailing()
+    made.modifiers(TASK + 0x668, 0x3000, [(game.values.modifier_keys.NAVAL_DETECTION, 7)])
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let officers: Vec<u64> = []
+        let context = NavalPatrolInputs.read_context_with_location(visit(2), .None, mut officers)
+        assert context.area == .Some(44) && context.local_detection == .Some(value(7)) && context.headquarters? == 2 && officers == [reference(5, 73), 0] && context.leader == reference(9, 4713)
+        let lost = NavalPatrolInputs.read_context_with_location(visit(2), .Some(.Err(engine.memory.Refused { why: "gone" })), mut officers)
+        assert lost.area.is_none() && lost.local_detection.is_none()
+        let header = NavalPatrolInputs.read_header(visit(2))?
+        assert NavalPatrolInputs.read_owner(visit(2), .Ok(header))? == 9
+    }
+    made.u64(TASK + 0x1f0, 0)
+    made.header(TASK + 0x728, 0, 0)
+    made.forget(TASK + 0x668, 16)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let officers: Vec<u64> = []
+        let context = NavalPatrolInputs.read_context_with_location(visit(2), .None, mut officers)
+        assert context.area == .Some(0) && context.headquarters? == 0 && context.local_detection == .Some(NOTHING)
+    }
+}
+
+test "no list of a task force is trusted with memory" {
+    assert sailing().tear { made =>
+        let _ = sailed(made)
+        for kind in [ESCORT, RAIDING] { let _ = grid(made, kind) }
+    } > 1
+    assert patrolling(reference(99, 61)).tear { made => let _ = patrol(made, true) } > 1
+    let ledgers = Made.new()
+    ledgers.longs(0x100 + engine.ship.StrategicNavy.REGION_MISSIONS.offset, 0x1000, [0x2000])
+    ledgers.header(0x1000, 0x2000, 2)
+    ledgers.longs(0x100 + 0x400, 0x2000, [0x3000, 0x3100])
+    assert ledgers.tear { made =>
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            let _ = try NavalMissionInputs.ledger_regions(0x100) { _, list =>
+                let own: Vec<u64> = []
+                let _ = try NavalMissionInputs.ledger(list, mut own)
+            }
+        }
+    } > 1
+}

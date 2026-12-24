@@ -1,0 +1,218 @@
+namespace engine.country
+
+priv const NAMES_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const TAG: u64 = engine.memory.Text.STRIDE
+priv const NOBODY: u64 = 0x11000
+priv const DATABASE: u64 = 0xe000
+
+/// The two countries with what names them: the first split from the country with the tag GER, and is ruled by a party
+/// with a leader.
+pub fn named_countries() -> Made {
+    let made = two_countries()
+    for country in [0x3000u64, 0x5000] {
+        for text in [Country.COSMETIC_TAG, Country.GRAPHICAL_CULTURE, Country.GRAPHICAL_CULTURE_2D] { made.put_text(country + text.offset, b"") }
+    }
+    made.put_text(0x3000 + Country.GRAPHICAL_CULTURE.offset, b"western_gfx")
+    made.put_text(0x5000 + Country.GRAPHICAL_CULTURE_2D.offset, b"eastern_2d")
+    made.put_text(0x3000 + Country.OLD_NAME.offset, b"Old Reich")
+    made.put_text(0x3000 + Country.OLD_ADJECTIVE.offset, b"")
+    made.put_text(0x3000 + Country.OLD_DEFINITE_NAME.offset, b"the Old Reich")
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_TAGS.offset, 0xc000, 4)
+    made.put_i32(0x8000 + engine.parts.DiplomacyStatus.OVERLORD.offset, 1)
+    made.put_text(0xc000 + 2 * TAG, b"GER")
+    made.put_i32(0x3000 + Country.ORIGINAL_TAG.offset, 2)
+    made.put_64(0x3000 + Country.POLITICAL_STATUS.offset, 0xa000)
+    made.put_table(0xa000, engine.parts.PoliticalStatus.VTABLE_RVA)
+    made.put_table(0xa400, engine.equipment.PoliticalParty.VTABLE_RVA)
+    made.put_table(0xa900, engine.parts.CountryLeader.VTABLE_RVA)
+    made.put_64(0xa000 + engine.parts.PoliticalStatus.RULING_PARTY.offset, 0xa400)
+    made.put_list(0xa400 + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, 0xa800, 1)
+    made.put_64(0xa800, 0xa900)
+    made.put_64(0xa900 + engine.parts.CountryLeader.CURRENT_IDEOLOGY.offset, 0xaa00)
+    made.put_text(0xaa00 + Ideology.NAME.offset, b"despotism")
+    made.put_64(0xa900 + engine.parts.CountryLeader.CHARACTER.offset, 0xab00)
+    made.put_table(0xab00, engine.equipment.Character.VTABLE_RVA)
+    made.put_32(0xab00 + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(0xab00 + engine.equipment.Character.ID.offset, 777)
+    made
+}
+
+/// The same with a reserved country, whose tag ZER is in the game's own database.
+priv fn reserved_country() -> Made {
+    let made = named_countries()
+    made.put_64(0x2000, NOBODY)
+    made.put_table(NOBODY, Country.VTABLE_RVA)
+    made.put_text(NOBODY + Country.COSMETIC_TAG.offset, b"MOD_ZERO")
+    made.put_list(DATABASE, 0xc000, 4)
+    made.put_32(DATABASE + engine.parts.CountryDatabase.DYNAMIC_TAG_BOUNDARY.offset, 1)
+    made.put_text(0xc000, b"ZER")
+    made.put_elsewhere(engine.parts.CountryDatabase.SINGLETON_RVA.at, DATABASE)
+    made
+}
+
+priv fn of(name: RelationSubjectName, names: Vec<u8>) -> [u8] from { names } { names.view_of()[name.start..name.start + name.len] }
+priv fn is_whole(walk: ReservedNamingWalk) -> bool { walk.outcome == .Rows(1) }
+
+test "the reserved country is named by its own tag, and only when it is the reserved country" {
+    let made = reserved_country()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let walk = Country.read_reserved_naming(0x1000, mut names)
+        assert is_whole(walk)
+        assert walk.row.built == 0
+        assert walk.row.group == .None
+        assert walk.row.autonomy == .None
+        assert of(walk.row.tag, names) == b"ZER"
+        assert of(walk.row.cosmetic_tag, names) == b"MOD_ZERO"
+        assert walk.row.original_tag == .Some(RelationSubjectName { start: 11, len: 0 })
+        assert walk.row.original_tag_failure == .None
+        assert (walk.bytes_len, walk.required_bytes) == (11, 11)
+    }
+    for (changed, reason) in [
+        (made.with_32(NOBODY + Country.ID.offset, 1), "reserved country id is not zero")
+        (made.with_64(NOBODY, 0), "reserved country object identity mismatch")
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+            let names: Vec<u8> = []
+            assert Country.read_reserved_naming(0x1000, mut names).outcome == .Unavailable(reason.clone())
+            assert names.is_empty()
+        }
+    }
+}
+
+test "the number of states is signed and does not depend on the names" {
+    let field = NOBODY + Country.OWNED_STATE_COUNT.offset
+    for count in [std.i32.MIN, -1, 0, 7, std.i32.MAX] {
+        provide { engine.memory.Memory.Recorded(reserved_country().with_32(field, count.to_u32()).image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+            let names: Vec<u8> = []
+            let walk = Country.read_reserved_naming(0x1000, mut names)
+            assert is_whole(walk)
+            assert walk.row.owned_state_count == .Some(count)
+            assert walk.row.owned_state_count_failure == .None
+        }
+    }
+    provide { engine.memory.Memory.Recorded(reserved_country().without(field, 4).image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let walk = Country.read_reserved_naming(0x1000, mut names)
+        assert is_whole(walk)
+        assert walk.row.owned_state_count == .None
+        assert walk.row.owned_state_count_failure == .Some("reserved owned state count unreadable")
+        assert walk.row.original_tag_failure == .None
+        assert of(walk.row.tag, names) == b"ZER"
+        assert (walk.bytes_len, walk.required_bytes) == (11, 11)
+    }
+}
+
+test "the reserved country's faction is none, a whole number, or a refusal of its own" {
+    let made = reserved_country()
+    let diplomacy = made.alloc(0x400)
+    let faction = made.alloc(0x100)
+    let handle = 0xffff_ffff_0000_0058u64
+    made.put_64(NOBODY + Country.DIPLOMACY_STATUS.offset, diplomacy)
+    made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, NOBODY)
+    made.put_table(faction, Faction.VTABLE_RVA)
+    made.put_64(faction + Faction.REFERENCE.offset, handle)
+    let field = diplomacy + engine.parts.DiplomacyStatus.FACTION.offset
+    for (pointer, expected) in [(0u64, 0u64), (faction, handle)] {
+        provide { engine.memory.Memory.Recorded(made.with_64(field, pointer).image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+            let names: Vec<u8> = []
+            let walk = Country.read_reserved_naming(0x1000, mut names)
+            assert is_whole(walk)
+            assert walk.row.faction == .Some(expected)
+            assert walk.row.faction_failure == .None
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.without(field, 8).image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let walk = Country.read_reserved_naming(0x1000, mut names)
+        assert is_whole(walk)
+        assert walk.row.faction == .None
+        assert walk.row.faction_failure == .Some("reserved faction pointer unreadable")
+        assert walk.row.owned_state_count == .Some(0)
+    }
+}
+
+test "the original tag does not depend on whether the game names the country by it" {
+    for original in [std.i32.MIN, 0, 2] {
+        for (boundary, names_it) in [(0u32, true), (1, false), (0x8000_0000, true), (0x7fff_ffff, false)] {
+            let made = reserved_country()
+            made.put_i32(NOBODY + Country.ORIGINAL_TAG.offset, original)
+            made.put_32(DATABASE + engine.parts.CountryDatabase.DYNAMIC_TAG_BOUNDARY.offset, boundary)
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+                let names: Vec<u8> = []
+                let walk = Country.read_reserved_naming(0x1000, mut names)
+                assert is_whole(walk)
+                let .Some(tag) = walk.row.original_tag else { continue }
+                assert tag.len == (if original > 0 { 3 } else { 0 })
+                if original > 0 { assert of(tag, names) == b"GER" }
+                assert walk.row.original_tag_failure == .None
+                assert walk.row.original_tag_reference == original
+                assert walk.row.dynamic_tag_boundary == boundary.to_i32()
+                assert walk.required_bytes == (if original > 0 { 14 } else { 11 })
+                if original > 0 && names_it { assert tag == walk.row.name_tag }
+                if original > 0 && !names_it { assert (walk.row.name_tag.len, tag.start) == (0, 11) }
+            }
+        }
+    }
+}
+
+test "an original tag that cannot be read leaves the other names whole" {
+    let made = reserved_country()
+    let long = made.alloc(0x1000)
+    let tag = 0xc000 + 2 * TAG
+    made.put_i32(NOBODY + Country.ORIGINAL_TAG.offset, 2)
+    made.put(long, Vec.filled(2048, 0xffu8))
+    made.put_64(tag, long)
+    made.put_64(tag + 16, 2048)
+    made.put_64(tag + 24, 2048)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let walk = Country.read_reserved_naming(0x1000, mut names)
+        assert (walk.bytes_len, walk.required_bytes) == (2059, 2059)
+        assert walk.row.original_tag == .Some(RelationSubjectName { start: 11, len: 2048 })
+        assert names[11..] == Vec.filled(2048, 0xffu8)
+    }
+    for (broken, reason, required) in [
+        (made.without(tag, 32), "string header unreadable", 11u64)
+        (made.without(long, 1), "string bytes unreadable", 2059)
+        (made.with_32(NOBODY + Country.ORIGINAL_TAG.offset, 0x7fff_ffff), "country original tag outside live tag strings", 11)
+    ] {
+        provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+            let names: Vec<u8> = []
+            let walk = Country.read_reserved_naming(0x1000, mut names)
+            assert is_whole(walk)
+            assert (walk.bytes_len, walk.required_bytes) == (11, required)
+            assert walk.row.original_tag == .None
+            assert walk.row.original_tag_failure == .Some(reason.clone())
+            assert names == b"ZERMOD_ZERO"
+        }
+    }
+}
+
+test "the ruling ideology and the state of autonomy name the reserved country too" {
+    let made = reserved_country()
+    made.put_64(NOBODY + Country.POLITICAL_STATUS.offset, 0xa000)
+    made.put_64(0xa400 + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, 0xb000)
+    made.put_table(0xb000, engine.parts.IdeologyGroup.VTABLE_RVA)
+    made.put_text(0xb000 + engine.parts.IdeologyGroup.TOKEN.offset, b"mod_group")
+    made.put_64(NOBODY + Country.DIPLOMACY_STATUS.offset, 0x8000)
+    made.put_64(0x8000 + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, 0xb100)
+    made.put_table(0xb100, engine.parts.CurrentAutonomyStatus.VTABLE_RVA)
+    made.put_64(0xb100 + engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY.offset, NOBODY)
+    let state = 0xb100 + engine.parts.CurrentAutonomyStatus.STATE.offset
+    made.put_64(state, 0xb200)
+    made.put_text(0xb200 + engine.parts.AutonomyStateDefinition.NAME.offset, b"mod_subject")
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        let row = Country.read_reserved_naming(0x1000, mut names).row
+        assert of(row.leader_ideology, names) == b"despotism"
+        assert of(row.group ?? NO_NAME, names) == b"mod_group"
+        assert of(row.autonomy ?? NO_NAME, names) == b"mod_subject"
+        assert row.overlord == 1
+    }
+    provide { engine.memory.Memory.Recorded(made.with_64(state, 0).image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
+        let names: Vec<u8> = []
+        assert Country.read_reserved_naming(0x1000, mut names).outcome == .Unavailable("reserved autonomy definition is null")
+    }
+}

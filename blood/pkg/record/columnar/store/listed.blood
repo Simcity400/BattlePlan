@@ -1,0 +1,95 @@
+/// The rows of a log that were not forgotten again, by their numbers. Logs forget their oldest rows first, so the bits begin
+/// where the first row is that is still listed.
+namespace record.columnar.store
+
+const NONE: u64 = record.columnar.table.NONE
+
+@derive(Eq)
+pub struct Listed {
+    /// The number that the first bit stands for, a multiple of 64.
+    base: u64
+    words: Vec<u64>
+}
+
+pub fn Listed.none() -> Listed { Listed { base: 0, words: [] } }
+
+pub fn Listed.is_empty(listed: Listed) -> bool { listed.words.is_empty() }
+
+@inline
+pub fn Listed.get(listed: Listed, row: u64) -> bool {
+    if row < listed.base { return false }
+    let at = (row - listed.base) / 64
+    at < listed.words.len() && (listed.words[at] >> (row % 64)) & 1 != 0
+}
+
+/// Lists a row whose number is higher than every other's.
+pub fn Listed.append(mut listed: Listed, row: u64) {
+    if listed.words.is_empty() { listed.base = row / 64 * 64 }
+    assert row >= listed.base
+    let at = (row - listed.base) / 64
+    while listed.words.len() <= at { listed.words.push(0) }
+    listed.words[at] |= 1u64 << (row % 64)
+}
+
+/// The bits of word number `at` that stand for rows from `from` up to `end`.
+priv fn Listed.mask(listed: Listed, at: u64, from: u64, end: u64) -> u64 {
+    let first = listed.base + at * 64
+    let mask = std.u64.MAX
+    if from > first { mask <<= from - first }
+    if end - first < 64 { mask &= (1u64 << (end - first)) - 1 }
+    mask
+}
+
+priv fn Listed.end(listed: Listed) -> u64 { listed.base + listed.words.len() * 64 }
+
+/// Forgets the rows from `first` up to `behind`.
+pub fn Listed.clear(mut listed: Listed, first: u64, behind: u64) {
+    let from = std.num.max(first, listed.base)
+    let end = std.num.min(behind, listed.end())
+    if from >= end { return }
+    for at in (from - listed.base) / 64..(end - listed.base + 63) / 64 { listed.words[at] &= ~listed.mask(at, from, end) }
+    let blank: u64 = 0
+    while blank < listed.words.len() && listed.words[blank] == 0 { blank += 1 }
+    if blank != 0 {
+        listed.words.drop_front(blank)
+        listed.base += blank * 64
+    }
+    let words = listed.words.len()
+    while words > 0 && listed.words[words - 1] == 0 { words -= 1 }
+    listed.words.truncate(words)
+    if words == 0 { listed.base = 0 }
+    if listed.words.cap() > 64 && words * 4 < listed.words.cap() { listed.words = listed.words.view_of().to_vec() }
+}
+
+/// Whether every row from `from` up to `end` is listed.
+pub fn Listed.has_all(listed: Listed, from: u64, end: u64) -> bool {
+    if from >= end { return true }
+    if from < listed.base || end > listed.end() { return false }
+    for at in (from - listed.base) / 64..(end - listed.base + 63) / 64 {
+        let mask = listed.mask(at, from, end)
+        if listed.words[at] & mask != mask { return false }
+    }
+    true
+}
+
+/// The first listed row from `first` on, or `record.columnar.table.NONE`.
+pub fn Listed.next(listed: Listed, first: u64) -> u64 {
+    let from = std.num.max(first, listed.base)
+    let at = (from - listed.base) / 64
+    if at >= listed.words.len() { return NONE }
+    let rest = listed.words[at] >> (from % 64)
+    if rest != 0 { return from + rest.trailing_zeros() }
+    loop {
+        at += 1
+        if at >= listed.words.len() { return NONE }
+        if listed.words[at] != 0 { return listed.base + at * 64 + listed.words[at].trailing_zeros() }
+    }
+}
+
+pub fn Listed.count(listed: Listed) -> u64 {
+    let count: u64 = 0
+    for word in listed.words { count += word.popcount() }
+    count
+}
+
+pub fn Listed.bytes(listed: Listed) -> u64 { listed.words.cap() * 8 }

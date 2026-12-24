@@ -1,3 +1,192 @@
+/// What a country gains because others that it shares technologies with have one already.
 namespace engine.research
 
-pub struct ResearchModifiersSharingWitnesses {}
+/// A group as one of its members sees it. `members` holds numbers of countries, or countries when `is_faction`.
+struct SharingGroup { id: u32, base: i64, bonus: i64, members: engine.memory.List, is_faction: bool, filters: engine.memory.List, name: Vec<u8> }
+
+@derive(Copy)
+priv struct SharingTemplate {}
+priv const SHARING_TEMPLATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29c11e0 }
+/// The game's other kind of group, which has no template.
+priv const FACTION_SHARING_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
+priv const SHARING_NAME: engine.memory.Field<SharingTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+priv const SHARING_IS_FACTION: engine.memory.Field<SharingTemplate, u8> = engine.memory.Field { offset: 0x78 }
+priv const SHARING_FILTERS: engine.memory.Field<SharingTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+
+/// The game's name of a category of technologies with its number behind it.
+priv const CATEGORY_STRIDE: u64 = 40
+priv const CATEGORY_NUMBER_AT: u64 = 32
+
+priv const TEMPLATE_CATEGORIES: engine.memory.Field<TechnologyTemplate, engine.memory.Place> = engine.memory.Field { offset: 0x2c0 }
+priv const TEMPLATE_IS_DOCTRINE: engine.memory.Field<TechnologyTemplate, u8> = engine.memory.Field { offset: 0x409 }
+priv const TECHNOLOGY_PREDECESSORS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0xc8 }
+/// The number of the country at the end of a pointer out of a faction's list of members.
+priv const MEMBER_NUMBER_AT: u64 = 8
+
+/// The groups alone, for a country that researches nothing.
+priv fn push_sharing_roster(status: u64, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = list_at(object<TechnologyStatus>(status).address_of(TechnologyStatus.SHARING_GROUPS), 8)?
+    out.push(.SharingRoster, -1, 0, roster.count, 0, [])
+    each_linked(roster) { group =>
+        let head: [u8; 12] = [0; 12]
+        if !engine.memory.read_bytes(group, mut head) { return refused("scripted sharing group identity unreadable")? }
+        if exe.sites.which(std.bytes.load_u64_le(head, 0), [TechnologySharingGroup.VTABLE_RVA, FACTION_SHARING_VTABLE_RVA]).is_none() { return refused("scripted sharing group identity unsupported")? }
+        out.push_value(.SharingRoster, std.bytes.load_u32_le(head, 8).to_i64())
+    }?
+}
+
+priv fn read_sharing_groups(countries: engine.country.CountryReader, country: engine.memory.Country, status: u64) -> Vec<SharingGroup> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let groups: Vec<SharingGroup> = []
+    each_linked(list_at(object<TechnologyStatus>(status).address_of(TechnologyStatus.SHARING_GROUPS), 8)?) { pointer => groups.push(read_sharing_group(pointer, countries, country)?) }?
+    groups
+}
+
+priv fn read_sharing_group(pointer: u64, countries: engine.country.CountryReader, country: engine.memory.Country) -> SharingGroup needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 72] = [0; 72]
+    if !engine.memory.read_bytes(pointer, mut head) { return refused("research sharing group unreadable")? }
+    let class = exe.sites.which(std.bytes.load_u64_le(head, 0), [TechnologySharingGroup.VTABLE_RVA, FACTION_SHARING_VTABLE_RVA])
+    if class.is_none() { return refused("research sharing vtable unsupported")? }
+    let members = list_of(head[TechnologySharingGroup.MEMBERS.offset..TechnologySharingGroup.MEMBERS.offset + 16], 4)?
+    let bonuses = list_of(head[TechnologySharingGroup.BONUSES.offset..TechnologySharingGroup.BONUSES.offset + 16], 8)?
+    if members.count != bonuses.count { return refused("research sharing members invalid")? }
+    let group = SharingGroup {
+        id: std.bytes.load_u32_le(head, TechnologySharingGroup.ID.offset)
+        base: std.bytes.load_i64_le(head, TechnologySharingGroup.BASE_BONUS.offset)
+        bonus: 0
+        members
+        is_faction: false
+        filters: engine.memory.List {}
+        name: []
+    }
+    let place = place_of_member(members, countries, country)?
+    if place is .Some(index) { group.bonus = need(engine.memory.read<i64>(bonuses.data + index.to_u64() * 8), "research sharing bonus unreadable")? }
+    if class != .Some(TechnologySharingGroup.VTABLE_RVA) { return group }
+
+    let template = object<SharingTemplate>(linked(object<TechnologySharingGroup>(pointer).address_of(TechnologySharingGroup.TEMPLATE))?)
+    if engine.memory.read<u64>(template.address) != .Some(site(SHARING_TEMPLATE_VTABLE_RVA, OVERFLOW)?) { return refused("research sharing template identity mismatch")? }
+    let is_faction = template.expect(SHARING_IS_FACTION, "research sharing faction mode unreadable")?
+    group.filters = list_at(template.address_of(SHARING_FILTERS), CATEGORY_STRIDE)?
+    group.name = text_at(template.address_of(SHARING_NAME))?
+    if is_faction != 0 {
+        group.members = faction_members(country)?
+        group.is_faction = true
+    }
+    group
+}
+
+/// Where a list of countries' numbers names this country first.
+priv fn place_of_member(members: engine.memory.List, countries: engine.country.CountryReader, country: engine.memory.Country) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < members.count {
+        let numbers = member_page(members, first)?
+        for i in 0..numbers.len() {
+            if numbers[i] == country.id || countries.resolve(numbers[i])?.canonical_slot == country.canonical_slot { return .Some(first + i.to_u32()) }
+        }
+        first += numbers.len().to_u32()
+    }
+    .None
+}
+/// Up to 64 numbers from `first` on.
+priv fn member_page(members: engine.memory.List, first: u32) -> Vec<u32> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let numbers: Vec<u32> = []
+    members.window(first, std.num.min(members.count - first, 64), 4)?.push_numbers(mut numbers, "research sharing members unreadable")?
+    numbers
+}
+
+/// The members of the country's faction, nobody when it has none.
+priv fn faction_members(country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = linked(object<engine.country.Country>(country.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?
+    let faction = object<engine.parts.DiplomacyStatus>(diplomacy).expect(engine.parts.DiplomacyStatus.FACTION, "research sharing faction unreadable")?
+    if faction == 0 { return engine.memory.List {} }
+    if engine.memory.read<u64>(faction) != .Some(site(engine.country.Faction.VTABLE_RVA, OVERFLOW)?) { return refused("research sharing faction identity mismatch")? }
+    list_at(object<engine.country.Faction>(faction).address_of(engine.country.Faction.MEMBERS), 8)?
+}
+
+/// What each group adds to the technology of a slot, and how far its members have it.
+priv fn push_sharing(input: ResearchInputsRow, countries: engine.country.CountryReader, groups: [SharingGroup], mut witnesses: ResearchModifiersSharingWitnesses, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if groups.len() == 0 { return }
+    let template = object<TechnologyTemplate>(input.template_pointer)
+    let is_doctrine = template.expect(TEMPLATE_IS_DOCTRINE, "research sharing doctrine flag unreadable")?
+    out.push_value(.SharingDoctrine, is_doctrine.to_i64())
+    if is_doctrine != 0 { return }
+    push_categories(list_at(template.address_of(TEMPLATE_CATEGORIES), CATEGORY_STRIDE)?, .SharingCategory, std.u32.MAX, mut out)?
+    for group in groups {
+        let ordinal = out.ordinal
+        out.push(.Sharing, group.base, group.bonus, group.members.count, group.id, group.name.clone())
+        push_categories(group.filters, .SharingFilter, ordinal, mut out)?
+        if group.is_faction {
+            each_linked(group.members) { member =>
+                let number = need(engine.memory.read<u32>(member.wrapping_add(MEMBER_NUMBER_AT)), "research sharing faction member unreadable")?
+                witnesses.push_member(number, input, ordinal, countries, mut out)?
+            }?
+            continue
+        }
+        let first: u32 = 0
+        while first < group.members.count {
+            let numbers = member_page(group.members, first)?
+            for number in numbers { witnesses.push_member(number, input, ordinal, countries, mut out)? }
+            first += numbers.len().to_u32()
+        }
+    }
+}
+
+/// `owner` is the row that the categories belong to.
+priv fn push_categories(categories: engine.memory.List, kind: ResearchModifiersKind, owner: u32, mut out: ModifierRows) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    for i in 0..categories.count {
+        let entry = categories.data + i.to_u64() * CATEGORY_STRIDE
+        let number = need(engine.memory.read<u32>(entry + CATEGORY_NUMBER_AT), "research sharing category hash unreadable")?
+        out.push(kind, 0, 0, owner, number, text_at(entry)?)
+    }
+}
+
+/// How far a country has a technology. `present` is false for one that it does not have.
+@derive(Copy)
+priv struct SharingWitness { level: i32, present: bool, predecessors: engine.memory.List }
+@derive(Copy)
+priv struct SharingMember { id: u32, status: u64, technologies: engine.memory.List }
+
+/// What the countries of an hour say of each other's technologies, by the number that a group knows a country by. The
+/// members of a group all ask the same.
+pub struct ResearchModifiersSharingWitnesses { priv members: Map<u32, SharingMember>, priv entries: Map<(u32, u64), SharingWitness> }
+
+pub fn ResearchModifiersSharingWitnesses.new() -> ResearchModifiersSharingWitnesses { ResearchModifiersSharingWitnesses { members: Map.new(), entries: Map.new() } }
+
+/// `group` is the row of the group that has this member.
+priv fn ResearchModifiersSharingWitnesses.push_member(mut witnesses: ResearchModifiersSharingWitnesses, number: u32, input: ResearchInputsRow, group: u32, countries: engine.country.CountryReader, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = witnesses.entries.lookup((number, input.template_pointer))
+    let witness = if kept is .Some(witness) { witness } else {
+        let member = member_of(mut witnesses, number, countries)?
+        let read = read_witness(member, input)?
+        witnesses.entries.insert((number, input.template_pointer), read)
+        read
+    }
+    let ordinal = out.ordinal
+    out.push(if witness.present { .SharingMember } else { .SharingMissingMember }, witness.level.to_i64(), input.template_max_level.to_i64(), group, number, [])
+    each_linked(witness.predecessors) { predecessor =>
+        let classifier = object<Technology>(predecessor).expect(Technology.CLASSIFIER, "research sharing predecessor unreadable")?
+        out.push(.SharingPredecessor, classifier.to_i64(), 0, ordinal, 0, [])
+    }?
+}
+
+priv fn member_of(mut witnesses: ResearchModifiersSharingWitnesses, number: u32, countries: engine.country.CountryReader) -> SharingMember needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if witnesses.members.lookup(number) is .Some(member) { return member }
+    let country = countries.resolve(number)?
+    let status = TechnologyStatus.of_country(country.pointer)?
+    let member = SharingMember { id: country.id, status, technologies: list_at(object<TechnologyStatus>(status).address_of(TechnologyStatus.TECHNOLOGIES), 8)? }
+    witnesses.members.insert(number, member)
+    member
+}
+
+priv fn read_witness(member: SharingMember, input: ResearchInputsRow) -> SharingWitness needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if input.template_index < 1 { return refused("research sharing template index invalid")? }
+    let index = (input.template_index - 1).to_u32()
+    let missing = SharingWitness { level: 0, present: false, predecessors: engine.memory.List {} }
+    if index >= member.technologies.count { return missing }
+    let technology = need(engine.memory.read<u64>(member.technologies.data + index.to_u64() * 8), "research sharing technology link unreadable")?
+    if technology == 0 { return missing }
+    let copies = engine.memory.gather([technology], Technology.FIELDS)
+    if !copies.is_whole(0) { return refused("research sharing technology unreadable")? }
+    let instance = technology_instance(copies, 0, site(Technology.VTABLE_RVA, NO_MODULE)?, member.status, member.id)?
+    if instance.template != input.template_pointer || instance.row.technology_handle != input.slot.technology_handle { return refused("research sharing technology identity mismatch")? }
+    SharingWitness { level: instance.row.level, present: true, predecessors: list_at(object<Technology>(technology).address_of(TECHNOLOGY_PREDECESSORS), 8)? }
+}
