@@ -195,7 +195,8 @@ def hour_pictures(out, draw):
 COASTS = [(2856.0, 1330.0), (2790.0, 1420.0), (3010.0, 1300.0), (850.0, 1250.0), (4980.0, 1180.0), (3320.0, 1500.0), (5000.0, 520.0), (2700.0, 1560.0)]
 
 
-def pictures(kind="all"):
+def pictures(only=()):
+    """Each picture draws its numbers from a seed of its own, so that some of them can be asked for alone."""
     draw = random.Random(5)
     out = Out()
     hour_pictures(out, draw)
@@ -223,11 +224,11 @@ def pictures(kind="all"):
     for _ in range(12):
         x, z = draw.choice(COASTS + [(20.0, 900.0), (WIDTH - 5.0, 1500.0)])
         cases.append((draw.randrange(4), GROUND | draw.choice([0, HATCH]) | draw.choice([0, 0, BORDERS]), free(draw, x, z, draw.uniform(20, 500), draw.choice([size, (640, 480)]))))
-    if kind == "one":
-        cases = [cases[int(number)] for number in (0, 3, 6)]
-    out.u(len(cases))
-    line = 0
-    for turn, (quality, wanted, camera) in enumerate(cases):
+    chosen = [int(number) for number in only] or range(len(cases))
+    out.u(len(chosen))
+    for turn in chosen:
+        quality, wanted, camera = cases[turn]
+        draw = random.Random(1000 + turn)
         out.u(quality, wanted)
         out.camera(camera)
         clock = draw.uniform(0.5, 400)
@@ -235,7 +236,6 @@ def pictures(kind="all"):
         out.u(turn % 3 != 1)
         x, z = camera[0], camera[1]
         out.lights([light(draw, x, z + 60) for _ in range(draw.choice([0, 3, 40]))])
-        line += 1
         if not wanted & PARTICLES:
             out.u(0)
             continue
@@ -245,10 +245,10 @@ def pictures(kind="all"):
         for step in range(steps):
             field = None
             if step == 0:
-                own = fields(draw, line, 5000)
-                field = (line, 5000, 1, own[2])
+                own = fields(draw, turn, 5000)
+                field = (turn, 5000, 1, own[2])
             put_step(out, camera, 1.0 + step / 15, 1, field, hanging.at(step / 15))
-    hours = snow_hours(draw)
+    hours = [] if only else snow_hours(random.Random(6))
     out.u(len(hours))
     for clock, hour in hours:
         out.f(clock)

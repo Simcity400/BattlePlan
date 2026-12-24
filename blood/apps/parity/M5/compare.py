@@ -4,7 +4,8 @@
     python blood/apps/parity/M5/compare.py --rust OUT/m5.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK --dxc DXC
         [--recording FILE --hours FILE] [--dump] [KIND ..]
 
-KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `pictures:STACK` or `one:STACK` (three pictures). `snow` reads the
+KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `pictures:STACK` or
+`pictures=3,15:STACK` (only those). `snow` reads the
 hours `RUN HOUR` of --hours in --recording. Both programs write named pieces of bytes, equal only byte for byte. A Rust answer stays
 until another program or other cases are given. `--dump` keeps the pictures of `pictures` that differ and says how far."""
 import argparse
@@ -24,7 +25,7 @@ spec = importlib.util.spec_from_file_location("m1_compare", Path(__file__).paren
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 
-MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures, "one": lambda: cases.pictures("one")}
+MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures}
 
 
 def run(program, arguments, env, what):
@@ -69,27 +70,27 @@ def main():
     bad = total = count = 0
     for kind in args.kinds:
         what, stack = kind.split(":")
+        what, _, only = what.partition("=")
         user = args.stacks / stack
-        command = "pictures" if what == "one" else what
         if what == "snow":
             name = f"snow-{stack}-{args.recording.stem}-{args.hours.stem}-{rust_id}"
             rust, given = args.work / f"{name}.rust", args.work / f"{name}.given"
             first, second = [args.recording, args.hours, given], [args.dxc, given, args.hours]
         else:
-            made = bytes(MADE[what]())
+            made = bytes(cases.pictures(only.split(",")) if only else MADE[what]())
             name = f"{what}-{stack}-{hashlib.sha256(made).hexdigest()[:8]}-{rust_id}"
             case, rust, given = args.work / f"{name}.cases", args.work / f"{name}.rust", args.work / f"{name}.given"
             case.write_bytes(made)
-            first, second = [case] + [given] * (command == "pictures"), [args.dxc, case] + [given] * (command == "pictures")
+            first, second = [case] + [given] * (what == "pictures"), [args.dxc, case] + [given] * (what == "pictures")
             if args.dump:
                 for side, more in (("rust", first), ("blood", second)):
                     (args.work / f"dump-{side}").mkdir(exist_ok=True)
                     more.append(args.work / f"dump-{side}")
         blood = args.work / f"{what}-{stack}.blood"
         if args.dump or not rust.is_file():
-            run(args.rust, [command, args.game, user, args.work / "cache-rust", rust, *first], env, kind)
+            run(args.rust, [what, args.game, user, args.work / "cache-rust", rust, *first], env, kind)
         blood.unlink(missing_ok=True)
-        run(args.blood, [command, args.game, user, args.work / "cache-blood", blood, *second], env, kind)
+        run(args.blood, [what, args.game, user, args.work / "cache-blood", blood, *second], env, kind)
         left, right = list(shared.pieces(rust)), list(shared.pieces(blood))
         if [one[0] for one in left] != [one[0] for one in right]:
             print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left if one[0] not in dict(right)][:20]}, Blood {[one[0] for one in right if one[0] not in dict(left)][:20]}")
@@ -104,7 +105,7 @@ def main():
                     print(f"{kind}: {piece} DIFFERS: {told(piece, data, ours[piece])}")
         bad += wrong
         print(f"{kind}: {len(left)} pieces, {wrong} differ")
-        if command == "pictures":
+        if what == "pictures":
             print(f"{kind}: " + passes(left, ours))
             if args.dump:
                 for file in sorted((args.work / "dump-rust").glob("*.raw"), key=lambda file: (int(file.name.split("-")[0]), file.stat().st_mtime_ns)):

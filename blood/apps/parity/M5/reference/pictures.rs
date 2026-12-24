@@ -228,6 +228,7 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
             quality.sky.draw(&arena, &mut encoder, &targets, bytemuck::bytes_of(&globals), own("ReflectionCubeMap"))?;
             shot(&mut shots, &mut encoder, &arena, &targets, "sky", wanted & (LAND | HATCH | TREES | WATER | PARTICLES) == 0)?;
         }
+        shots.send(&mut encoder, &arena);
         out.words(&format!("picture {turn}"), &std::mem::take(&mut shots.words));
         out.lines(&format!("picture {turn} refusals"), &quality.weather.warnings().collect::<Vec<_>>());
     }
