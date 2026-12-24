@@ -1,0 +1,46 @@
+unit = "Z8"
+folders = ["pkg/pace", "../perf"]
+how = """
+The harness times programs, so its proof is made of times and not of files, and `blood.py compare` has no program for it.
+z8.main and blood/apps/parity/Z8/oracle do the same work, ours with pkg/record, pkg/codec and pkg/wgpu, the other with the Rust
+app's own reader, its PNG library, its allocator and wgpu. The oracle is built by
+python blood/apps/parity/Z8/oracle/build.py CHECKOUT FOLDER, in a checkout of the reference commit.
+
+  python perf/pace.py prove                                       the judging, on made-up runs and made-up programs, in seconds
+  python perf/pace.py prove --program COMMAND [--card]            and every clock and count of a program against work whose size is known
+  python perf/pace.py run --rust COMMAND --blood COMMAND ...      the pairs, with the control and what was added on purpose
+  python perf/pace.py chain --program COMMAND --wall ...          on a machine of its own (perf/alone.py), held to four cores by itself
+  python perf/pace.py judge RAW ..                                a row by all its runs
+  python perf/pace.py table --check                               the 59 rows against perf/desktop-baseline.toml
+
+COMMAND is `z8.exe RECORDING HOURS COLUMNS CARD oracle/src/layers.wgsl PICTURE ..` with BLOOD_THREADS=1, or
+`z8-oracle.exe one RECORDING HOURS COLUMNS CARD PICTURE ..`; HOURS is a file of blood/parity/hours, COLUMNS a line `TABLE FIELD`
+for each column. A run whose answers, control or added work are not right says that it counts for nothing and ends with 3. The
+operations of the two programs have numbers from 2000 on, so that no run of theirs can pass for a row of the speed gate: held
+against one with --row it is judged like the row's own and stays open.
+"""
+
+[[case]]
+name = "judging"
+kind = "times"
+what = "made-up runs of which each breaks one rule or one condition of a row, or leaves it open: that rule and no other has to be named, and what cannot be told is never met and never missed. The commands themselves on made-up programs, judged by all their runs"
+
+[[case]]
+name = "known work"
+kind = "times"
+what = "the clock of a thread, of all threads and of the card, the waits and what helpers do for them, beside them and aside, the timers, waits that nobody told of, a picture in two sends, the rounds that warm up, work outside the clock, the emptied cache, the memory of the process now and at most and of the card, in both languages and on both cards"
+
+[[case]]
+name = "answers"
+kind = "digests"
+what = "every column that is read or refused, every pixel that is unpacked and a corner of what is drawn, in every round of every pair. In a drag the exact rounds alone, against what Rust shows when it may take its time"
+
+[[case]]
+name = "pairs"
+kind = "times"
+what = "a small and a large PNG; columns at an hour from the file and from kept sections, and with the cache emptied; opening a recording and reading an hour; frames of a drag; 400 layers on the card"
+
+[[case]]
+name = "free cores"
+kind = "times"
+what = "opening a recording and reading an hour on 4 cores of a machine that does nothing else: what must run one after another against the time that passed"

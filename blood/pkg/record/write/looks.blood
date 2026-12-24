@@ -1,0 +1,39 @@
+/// Puts the looks of the map into a recording.
+namespace record.write
+
+/// Adds the looks of every run that has ended and has none for these rules yet. Nothing counts before the next commit. Answers for how many
+/// runs it did. A run of which something cannot be read gets none, so that it is worked out, and refused by name, whenever it is opened.
+pub fn Writer.add_looks(mut writer: Writer, on: record.file.Recording, rules: record.looks.Rules) -> u64 needs { Writing } fails { NotWritten } {
+    let unpacker = on.container.unpacker()
+    let done = try writer.add_missing_looks(on, rules, mut unpacker)
+    unpacker.close()
+    done?
+}
+
+priv fn Writer.add_missing_looks(mut writer: Writer, on: record.file.Recording, rules: record.looks.Rules, mut unpacker: record.file.Unpacker) -> u64 needs { Writing } fails { NotWritten } {
+    let added: u64 = 0
+    for run in 0..on.runs.len() {
+        if !on.runs[run].directory.finished || record.looks.held_for(on, run, rules, mut unpacker) is .Some(_) { continue }
+        let looks = record.looks.work_out(on, run, rules)
+        if !looks.is_whole() { continue }
+        writer.put_named(record.looks.section_of(looks.run), looks.encode(rules))?
+        added += 1
+    }
+    added
+}
+
+/// Adds the looks to the recording at `path`, which must be a copy of ours and that nobody else has open. What is in the file stays byte for byte
+/// as it is; the looks, a root and a footer come behind it. Answers for how many runs it did, and writes nothing when that is none. A
+/// recording of format 1 can't be gone on with: it is converted.
+pub fn add_looks_to_copy(path: str, rules: record.looks.Rules) -> u64 needs { Writing } fails { NotWritten, record.file.NotOpened, std.sys.IoError } {
+    let unpacker = record.file.Unpacker.open()
+    let opened = try record.file.Recording.open_runs(path, .Today, mut unpacker)
+    unpacker.close()
+    let on = opened?
+    defer on.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, on.container, LIVE_RULES)?
+    defer writer.close()
+    let added = writer.add_looks(on, rules)?
+    if added > 0 { writer.commit()? }
+    added
+}
