@@ -1,6 +1,7 @@
 /// How a line goes from one run into the next, for a dataset that takes something along.
 namespace facts.kit
 
+@derive(Copy)
 pub struct Handover {
     /// The hour of the run before that the tables stand at.
     pub at: record.file.RunHour

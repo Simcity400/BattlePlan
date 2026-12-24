@@ -34,7 +34,7 @@ pub fn NotOpened.text(why: NotOpened) -> str {
 pub fn Campaign.open(path: str, datasets: [facts.all.Dataset], mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let campaign = Campaign.with_histories(path, mut unpacker)?
     errdefer campaign.close()
-    campaign.make_ready(datasets)?
+    campaign.prepare(datasets)?
     campaign
 }
 /// The recording and its histories, with nothing made ready.
@@ -58,7 +58,7 @@ pub fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {
 
 /// Works out what questions about these datasets need besides their hour, as far as that is not done yet: the findings that
 /// the file does not hold, and what each run goes on from. A dataset answers only after this.
-pub fn Campaign.make_ready(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
+pub fn Campaign.prepare(mut campaign: Campaign, datasets: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let fresh: Vec<facts.all.Dataset> = []
     for dataset in datasets { if !fresh.contains(dataset) && !campaign.is_ready(dataset) { fresh.push(dataset) } }
     if fresh.is_empty() { return }
@@ -96,7 +96,7 @@ priv fn find_in(recording: record.file.Recording, run: record.file.Run, wanted: 
 /// Makes the datasets of a page ready and keeps their unpacked sections, so that a question only decodes them. Those of the
 /// page before are let go.
 pub fn Campaign.show(mut campaign: Campaign, page: [facts.all.Dataset]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
-    campaign.make_ready(page)?
+    campaign.prepare(page)?
     let columns: Vec<record.file.Column> = []
     for dataset in page {
         for fields in [dataset.reads(), dataset.name_reads(), dataset.key_reads()] {

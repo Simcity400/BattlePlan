@@ -88,7 +88,7 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         assert given[1].missing is .Some(told) && told.why == "Countries are not available at this hour"
         // Making ready what is ready adds nothing, and letting go of the sections changes no answer.
         let count = opened.entries.len()
-        opened.make_ready([losses, .ProductionLines])?
+        opened.prepare([losses, .ProductionLines])?
         assert opened.entries.len() == count
         opened.release()
         assert opened.kept.bytes() == 0

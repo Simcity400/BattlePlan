@@ -66,6 +66,7 @@ pub struct LossEntry { pub from: i32, pub before: LossTotals, pub joined: bool }
 pub fn LossEntry.first(from: i32) -> LossEntry { LossEntry { from, before: LossTotals.nothing(), joined: false } }
 
 /// What an hour is judged by: when the campaign began, and whether the log keeps a month past its end.
+@derive(Copy)
 priv struct Judge { start: Option<i32>, retention: Doubt }
 priv fn Judge.at(tables: facts.kit.Tables) -> Judge needs { facts.kit.Content } {
     let retention: Doubt = match facts.kit.Content.define("NGame", "COMBAT_LOG_MAX_MONTHS") {
@@ -344,6 +345,7 @@ priv fn Added.push_rows(added: Added, before: LossTotals, mut answer: facts.kit.
     }
 }
 /// The numbers of what was said already, or 0. A reason for nothing stands before `BOUND`, one for a lower bound behind it.
+@derive(Copy)
 priv struct Sayings { numbers: [u16; 32] }
 const BOUND: u64 = 16
 priv fn push_amount(mut answer: facts.kit.Answer, mut sayings: Sayings, month: Shown, amount: game.number.Wide) {
