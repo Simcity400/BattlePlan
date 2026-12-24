@@ -515,8 +515,8 @@ def judge(files, say=print):
     """Puts the runs of each row together. A row is met when at least three pair runs at different times count, one of them with
     the cache emptied, each of them meets every condition, and all did the same with the same two programs. How much longer the waits
     of Blood took than what they were for is what the best start of all these runs says, because neighbours hold up some starts and a
-    program all. A wait that nobody told of is excused by nothing. A goal in milliseconds asks for three runs of `pace.py chain` on a machine that
-    does nothing else as well: what passed there and what the card took here have to stay below it together."""
+    program all. A wait that nobody told of is excused by nothing. A goal in milliseconds asks for three runs of `pace.py chain` on
+    a machine that does nothing else as well: what passed there and what the card took here have to stay below it together."""
     rows = defaultdict(lambda: ([], []))
     for lines in files:
         row = known(lines)[0]["row"]
