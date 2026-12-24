@@ -16,7 +16,7 @@ priv fn told(table: record.tables.Table, made: record.tables.Table, hour: i32, s
     match rows(recording, Kept.nothing(), run, [table], hour)[0] {
         .Ok(rows) => {
             let sum: i64 = 0
-            for row in rows.rows { sum = sum.wrapping_add(rows.number(4, row.to_u64())) }
+            for row in rows.rows { sum = sum.wrapping_add(rows.columns[4].numbers[row.to_u64()]) }
             "${rows.rows.len()} rows, sum $sum, row 7 ${rows.row_of(record.file.Key { high: 0, low: 7 }) == .Some(7)}, row 3000 ${rows.row_of(record.file.Key { high: 0, low: 3_000 }) is .None}"
         }
         .Err(refused) => refused.told_at(hour)
@@ -55,4 +55,31 @@ test "a table that is not whole at an hour says so from there until it is whole 
         for hour in [200i32, 249, 250, 299] { assert told(.ProvinceSupply, .ProvinceSupply, hour, standings)? == "hour $hour ProvinceSupply is unavailable: the game was loading" }
         for hour in [300i32, 349] { assert told(.ProvinceSupply, .ProvinceSupply, hour, standings)? == "hour $hour ProvinceSupply is not recorded in a full recording" }
     }
+}
+
+test "a log is not told as damaged, and a cell that its field cannot say is told by the kind of the column" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let .Err(refused) = rows(on, Kept.nothing(), on.runs[0], [.LeaderTraitGains], 5_000)[0] else { assert false; return }
+        assert refused.told_at(5_000) == "hour 5000 LeaderTraitGains is unavailable: LeaderTraitGains is a log, whose rows are born one by one"
+    }
+    let lost = record.file.Plane.with_capacity(.Bytes, 1)
+    lost.clear(0, .Missing, 3)
+    for (kind, name) in [(record.rows.Kind.Bytes, "text"), (record.rows.Kind.U32List, "U32List"), (record.rows.Kind.Opaque, "Opaque")] {
+        let made = Known { name: "Made", id: .Recorded(0), columns: [record.rows.Column { name: "held", kind, step: .None, may_lack: false }] }
+        let .Err(refused) = (try check_cells([0], [lost.clone()], made)) else { assert false; return }
+        assert refused.told_at(5) == "hour 5 Made is unavailable: A Missing cell in a $name column"
+    }
+}
+
+test "a row comes out as its type, and says when a column of it is not recorded" {
+    let country = record.file.Plane.with_capacity(.Number, 2)
+    country.put_number(0, 7)
+    country.put_number(1, 70_000)
+    let table = TableRows { keys: [record.file.Key { high: 0, low: 5 << 32 }, record.file.Key { high: 0, low: (6 << 32) + 2 }], rows: [0, 1], columns: [country, record.file.Plane.unrecorded(.Bytes, 2)] }
+    let row: record.tables.domains.intelligence.CountryLeaderRoleRow = table.typed(1)?
+    assert row.character == 6 && row.ideology == 2 && row.country == 70_000 && row.current_ideology is .NotRecorded
 }
